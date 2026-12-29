@@ -27,6 +27,7 @@ export function codexSessions(scenarios: CodexScenarios): OpenSession {
       release: (mark) => model.release(mark),
       rows: async () => host.shown("").map(({ text }) => text),
       records: async () => host.records(),
+      savesAnswers: true,
       holdRecord: async (delivery) => {
         const from = host.events().length;
         host.control("append", "hold", JSON.parse(delivery.data).event_id);

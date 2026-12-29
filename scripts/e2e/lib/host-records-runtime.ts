@@ -11,12 +11,22 @@ import {
   readlinkSync,
   writeFileSync,
 } from "node:fs";
-import { createConnection, type Socket } from "node:net";
+import { createConnection, isIPv4, type Socket } from "node:net";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 export class Refusal extends Error {}
+
+export function driverAddress(placement: "local" | "pod"): string {
+  if (placement === "local") return "127.0.0.1";
+  const address = process.env.HOST_RECORDS_ADVERTISE_HOST ?? "";
+  if (!isIPv4(address) || address === "0.0.0.0")
+    throw new Refusal(
+      "A pod run needs HOST_RECORDS_ADVERTISE_HOST, the IPv4 address of this machine on the kind network"
+    );
+  return address;
+}
 
 export type Json = Record<string, any>;
 export function jsonl(raw: string): Json[] {

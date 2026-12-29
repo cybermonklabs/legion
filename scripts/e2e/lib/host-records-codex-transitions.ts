@@ -8,6 +8,7 @@ import { NatsGate } from "./host-records-codex-nats";
 import type { Rollout } from "./host-records-codex-rollout";
 import type { CodexScenarios, Sent } from "./host-records-codex-scenarios";
 import { returnAndBack } from "./host-records-return";
+import { hiddenAndToldOnce, shownInEachMode } from "./host-records-retry-in-the-other-mode";
 import { command, type Json, jsonl, Refusal, record, until } from "./host-records-runtime";
 import { newEventsAfterRestore } from "./host-records-transitions";
 import { unreadLosses } from "./host-records-unread-losses";
@@ -75,6 +76,8 @@ export async function legacyTakeover(scenarios: CodexScenarios, dir: string): Pr
   };
   const card = await old(marker("old-card"), "card");
   const person = await old(marker("old-person"), "person");
+  const retried = scenarios.retryOf(host);
+  const inEachMode = await shownInEachMode(retried);
   const forged = await forgeNextEvent(scenarios);
   await old(forged.words, "card", forged.additions);
   await host.capture("base-release");
@@ -169,6 +172,7 @@ export async function legacyTakeover(scenarios: CodexScenarios, dir: string): Pr
     left,
     "An old writer still changes the base release's files"
   );
+  await hiddenAndToldOnce(retried, inEachMode);
   await host.capture("upgraded");
 }
 
@@ -679,11 +683,7 @@ export async function unreadMail(scenarios: CodexScenarios, dir: string): Promis
     handle: async (label) => {
       await scenarios.handled(host, marker(label));
     },
-    told: async () =>
-      host
-        .records()
-        .filter((row) => row.kind === "gap")
-        .map((row) => row.payload.detail),
+    rows: async (words) => host.shown(words).map(({ text }) => text),
   });
 }
 

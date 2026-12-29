@@ -9,10 +9,12 @@ The constructor takes the isolated rig, scripted model, observed relay, selectio
 A record belongs to a delivery only when their sources agree, because another source can carry a person's message id in a copy of its keys.
 `boundary` matches production seam events, while `crash` checks the row and record state before killing and resuming the host.
 `crash` takes a session message, a person's steer or aside, or a post on a followed topic.
-For a person's message, it holds the row before it holds the completion, because the accepted attempt is appended first, and it compares the saved input UUID with the row.
+For a person's message, and for every message on Oh My Pi, it holds the row before it holds the completion, because the accepted attempt or the hand-over is appended first.
+For a person's message it also compares the saved input UUID with the row.
 The Claude `handled` kill schedules run it for a session message and then for a person's message, whose captures start with `person-`.
 A pod resume must use a different pod UID and disposable disk.
 Outage schedules require progress without settlement and then one durable effect after recovery.
+`after-exposure` refuses the step in which the host confirms a saved row: `confirmRow`, and on Oh My Pi, which reads the row back from its journal, `after-confirmRow`.
 The queue-operation control retains text and SQL byte positions without retaining a completed user row.
 
 `startup/keeper-message`, `receipt-time/database-save` and the local `receipt-time/periodic-save-control` set `localKeeper` and start the real loopback launcher and SQL keeper.

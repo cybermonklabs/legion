@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import {
   appendFileSync,
   existsSync,
@@ -28,16 +28,26 @@ import {
   Process,
   present,
   Refusal,
+  record,
   until,
   writeJsonlFile,
 } from "./host-records-runtime";
 
-export type PiRig = Rig & { omp: string; natives: string; ompPin: string; confirms: boolean };
+export type PiRig = Rig & { omp: string; natives: string; ompPin: string };
 export type PiStart = {
   storage?: "file" | "sql";
   environment?: Readonly<Record<string, string>>;
   listener?: string;
+  /** The tools of Oh My Pi itself that the agent has besides the plugin's. */
+  tools?: readonly string[];
 };
+/** A save into a session's journal that PostgreSQL holds. */
+export interface SaveHold {
+  /** Tells whether a save waits. */
+  readonly isHeld: () => Promise<boolean>;
+  /** Lets the save go, and holds no later one. */
+  readonly release: () => Promise<void>;
+}
 
 export class PiHost extends Host {
   declare readonly rig: PiRig;
@@ -45,6 +55,9 @@ export class PiHost extends Host {
   readonly podSetup = "";
   readonly storage: "file" | "sql";
   listener: string;
+  /** Extensions that Oh My Pi loads before the plugin, from the next start on. */
+  extensionsBefore: readonly string[] = [];
+  private readonly tools: readonly string[];
   private locks = 0;
   constructor(
     rig: PiRig,
@@ -57,22 +70,26 @@ export class PiHost extends Host {
     run?: string
   ) {
     super(rig, model, dir, placement, false, id, run);
-    this.storage = placement === "pod" ? "sql" : (start.storage ?? "file");
+    this.storage = placement === "pod" ? "sql" : (start.storage ?? (process.env.HOST_RECORDS_PI_STORAGE === "sql" ? "sql" : "file"));
+    record(join(dir, "actual-storage.jsonl"), { storage: this.storage, placement });
     this.environment = start.environment ?? {};
     this.listener = start.listener ?? rig.listener;
+    this.tools = start.tools ?? [];
   }
   podEnvironment(): string[] {
     return [];
   }
   launch(resume: boolean, plugin = this.rig.plugin): Json {
     const pod = this.placement === "pod";
-    const { omp, natives, ompPin, confirms } = this.rig;
-    const pin = this.image !== undefined ? undefined : confirms ? ompPin : ompPin.split("-")[0];
+    const { omp, natives, ompPin } = this.rig;
+    const pin = this.image === undefined ? ompPin.split("-")[0] : undefined;
     return {
       session: this.id,
       run: this.run,
       root: this.root,
       plugin,
+      extensionsBefore: this.extensionsBefore,
+      tools: this.tools,
       omp,
       natives,
       pin,
@@ -195,8 +212,47 @@ export class PiHost extends Host {
     assert((await this.request("/nats", { online })).ok);
   }
   async holdDatabase(): Promise<() => Promise<void>> {
-    assert.equal(this.storage, "sql");
     const path = (await this.sqlTranscriptPath()).replaceAll("'", "''");
+    return this.lock(`from public.omp_session_files where path='${path}' for update`);
+  }
+  /**
+   * Holds each save that brings a piece with all of `parts` into a session's journal.
+   * One that is held at its insert is lost if the program dies, and one that is held at its commit is kept.
+   */
+  async holdSave(parts: readonly string[], at: "insert" | "commit" = "insert"): Promise<SaveHold> {
+    const key = randomInt(1, 2 ** 31);
+    const name = `public.host_records_hold_${key}`;
+    const release = await this.lock(`from pg_advisory_lock(${key})`);
+    const holds = parts
+      .map((part) => `position('${part.replaceAll("'", "''")}' in new.content) > 0`)
+      .join(" and ");
+    const trigger =
+      at === "insert"
+        ? `create trigger host_records_hold_${key} before insert on public.omp_session_files_parts`
+        : `create constraint trigger host_records_hold_${key} after insert on public.omp_session_files_parts deferrable initially deferred`;
+    try {
+      await this.sql(
+        `create function ${name}() returns trigger language plpgsql as $$ begin if ${holds} then perform pg_advisory_xact_lock(${key}); end if; return new; end $$; ${trigger} for each row execute function ${name}()`
+      );
+    } catch (error) {
+      await release();
+      throw error;
+    }
+    return {
+      isHeld: async () => {
+        const [row] = await this.sql(
+          `select json_build_object('waiting', count(*)) from pg_locks where locktype='advisory' and objid=${key} and not granted`
+        );
+        return row?.waiting > 0;
+      },
+      release: async () => {
+        await release();
+        await this.sql(`drop function ${name}() cascade`);
+      },
+    };
+  }
+  private async lock(clause: string): Promise<() => Promise<void>> {
+    assert.equal(this.storage, "sql");
     const url = new URL(readFileSync(this.rig.databaseFile, "utf8").trim());
     const lock = new Process(
       ["psql", "-XAtq", "-v", "ON_ERROR_STOP=1"],
@@ -209,16 +265,28 @@ export class PiHost extends Host {
         PGDATABASE: url.pathname.slice(1),
       })
     );
-    lock.child.stdin.write(
-      `begin; select json_build_object('held', true) from public.omp_session_files where path='${path}' for update;\n`
-    );
-    await until("PostgreSQL to hold the session's row", () =>
-      lock.rows.find((row) => row.held === true)
-    );
+    lock.child.stdin.write(`begin; select json_build_object('held', true) ${clause};\n`);
+    await until("PostgreSQL to give the lock", () => lock.rows.find((row) => row.held === true));
     return async () => {
       lock.child.stdin.end("rollback;\n");
-      assert.equal(await lock.exited, 0, "The row lock did not end cleanly");
+      assert.equal(await lock.exited, 0, "The lock did not end cleanly");
     };
+  }
+  /** What Oh My Pi and its plugin wrote into the program's own log, over all starts of a local host. */
+  programLog(): string {
+    const directory = join(this.root, "home", ".omp", "logs");
+    if (!existsSync(directory)) return "";
+    return readdirSync(directory)
+      .filter((name) => name.endsWith(".log"))
+      .sort()
+      .map((name) => readFileSync(join(directory, name), "utf8"))
+      .join("");
+  }
+  /** How long each wait for a save lasted that the plugin gave up and wrote into the log, in milliseconds. */
+  savesGivenUp(): number[] {
+    return [...this.programLog().matchAll(/no save within ([\d.]+) seconds/g)].map(
+      ([, seconds]) => Number(seconds) * 1_000
+    );
   }
   appendStopped(additions: readonly { customType: string; data: Json }[]): void {
     const file = this.journalFile();
@@ -241,15 +309,11 @@ export class PiHost extends Host {
     });
     appendFileSync(file, asJsonl(lines));
   }
-  rewriteStopped(change: (entry: Json) => Json): void {
-    const file = this.journalFile();
-    assert(
-      !this.active && this.storage === "file" && file !== undefined,
-      "Only a stopped host's journal file can be changed"
-    );
-    writeFileSync(
-      file,
-      readFileSync(file, "utf8")
+  /** Changes entries of a stopped host's journal. In PostgreSQL a changed line must keep its length. */
+  async rewriteStopped(change: (entry: Json) => Json): Promise<void> {
+    assert(!this.active, "Only a stopped host's journal can be changed");
+    const changed = (raw: string): string =>
+      raw
         .split("\n")
         .map((line) => {
           if (line.trim() === "") return line;
@@ -257,8 +321,30 @@ export class PiHost extends Host {
           const next = change(entry);
           return next === entry ? line : JSON.stringify(next);
         })
-        .join("\n")
+        .join("\n");
+    if (this.storage === "file") {
+      const file = this.journalFile();
+      assert(file !== undefined, "The session has no journal file");
+      writeFileSync(file, changed(readFileSync(file, "utf8")));
+      return;
+    }
+    const quoted = (value: string): string => `'${value.replaceAll("'", "''")}'`;
+    const path = quoted(await this.sqlTranscriptPath());
+    const pieces = await this.sql(
+      `select row_to_json(t) from (select 'omp_session_files' as relation, null::bigint as start_offset, content from public.omp_session_files where path=${path} union all select 'omp_session_files_parts', start_offset, content from public.omp_session_files_parts where path=${path}) t`
     );
+    for (const { relation, start_offset: offset, content } of pieces) {
+      const next = changed(content);
+      if (next === content) continue;
+      assert.equal(
+        Buffer.byteLength(next),
+        Buffer.byteLength(content),
+        "A piece of the journal in PostgreSQL changed its length"
+      );
+      await this.sql(
+        `update public.${relation} set content=${quoted(next)} where path=${path}${offset === null ? "" : ` and start_offset=${offset}`}`
+      );
+    }
   }
   truncateStopped(last: (entry: Json) => boolean): void {
     const file = this.journalFile();

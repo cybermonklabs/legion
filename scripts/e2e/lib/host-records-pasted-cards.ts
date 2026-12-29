@@ -8,6 +8,7 @@ import type { Host } from "./host-records-host";
 import { type Json, jsonl, Refusal, record, rowText, until } from "./host-records-runtime";
 import type { Scenarios } from "./host-records-scenarios";
 import { startBusyTurn } from "./host-records-terminal";
+import { firstHalf } from "./host-records-upgrade-boundary";
 
 const IN_THE_TURN_MS = 5_000;
 const IDLE_MS = 3_000;
@@ -101,6 +102,17 @@ export async function pastedCards(scenarios: Scenarios, host: Host): Promise<voi
     "The row of the first post says itself that a person wrote it"
   );
   assert(saysPerson(idle!), "The row of the second post does not say that a person wrote it");
+  const read = await Promise.all(
+    [listed, unlisted].map(async ({ words }) => ({
+      words,
+      delivery: await relay.delivery(reader.id, words),
+    }))
+  );
+  const posted = [
+    { words: listed.words, delivery: first.delivery },
+    { words: unlisted.words, delivery: second.delivery },
+  ];
+  if (await firstHalf(scenarios, host, posted, [{ host: reader, messages: read }])) return;
   turns.rows = turns.rows.filter((row: Json) => row.message_id !== second.id);
   writeFileSync(file, `${JSON.stringify(turns)}\n`, { mode: 0o600 });
 

@@ -46,6 +46,15 @@ async function rows({ at }: Terminal, words: string): Promise<number> {
   return matching(await at.stored("transcript"), at.id, words).length;
 }
 
+/** How many cards with the words Claude Code itself kept at an Esc, for the next turn of that conversation. */
+async function keptAtEsc(at: Host, words: string): Promise<number> {
+  return jsonl(await at.stored("transcript")).filter(
+    ({ attachment }) =>
+      attachment?.type === "plugin_note" &&
+      JSON.stringify(attachment.heldContent ?? []).includes(words)
+  ).length;
+}
+
 function openTerminal(scenarios: Scenarios, dir: string): Host {
   const host = scenarios.host(dir, true);
   host.pluginData = PLUGIN_DIR_DATA;
@@ -99,7 +108,10 @@ async function tenInACall(scenarios: Scenarios, { by, at }: Terminal): Promise<I
   };
 }
 
-/** Each message has one row and one record, and the request of the person's next prompt holds it once. */
+/**
+ * Each message has one row and one record, and the request of the person's next prompt holds it once.
+ * A request without tools only asks for the conversation's title.
+ */
 async function eachReadOnce(
   scenarios: Scenarios,
   terminal: Terminal,
@@ -115,7 +127,12 @@ async function eachReadOnce(
   const prompt = tag("the-person-goes-on");
   await by.prompt(prompt);
   const { input } = await until("the model request with the person's prompt", () =>
-    model.requests.slice(from).find((each) => JSON.stringify(each.input.messages).includes(prompt))
+    model.requests
+      .slice(from)
+      .find(
+        ({ input }) =>
+          (input.tools ?? []).length > 0 && JSON.stringify(input.messages).includes(prompt)
+      )
   );
   assert.deepEqual(
     cards.map(({ words }) => timesRead(input, words)),
@@ -173,7 +190,6 @@ async function cleared(scenarios: Scenarios, dir: string, holdsRole: boolean): P
   const old = { by: host, at: host };
   const cards = await tenInACall(scenarios, old);
   await cards.escape();
-  const left = await Promise.all(cards.saved.map(({ words }) => rows(old, words)));
   const next = await sessionAfterClear(scenarios, host);
   const terminal = { by: host, at: next };
   const taken = holdsRole ? cards.all : cards.saved;
@@ -188,12 +204,13 @@ async function cleared(scenarios: Scenarios, dir: string, holdsRole: boolean): P
   await next.kill();
   if (holdsRole) return;
 
+  const kept = await Promise.all(cards.saved.map(({ words }) => keptAtEsc(host, words)));
   await host.start(true);
   await eachReadOnce(scenarios, old, cards.open);
   assert.deepEqual(
     await Promise.all(cards.saved.map(({ words }) => rows(old, words))),
-    left,
-    "A saved card that went along showed in the conversation before the /clear too"
+    kept,
+    "The conversation before the /clear shows other saved cards than Claude Code kept there"
   );
   await host.capture("resumed");
 }

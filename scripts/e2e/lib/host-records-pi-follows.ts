@@ -3,11 +3,13 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { Kvm } from "@nats-io/kv";
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "../../../packages/envoy-client/src/host/follows";
-import { PiListenerGate } from "./host-records-pi-doors";
+import { PiHttpGate } from "./host-records-pi-doors";
 import type { PiHost, PiStart } from "./host-records-pi-host";
 import { piTag, teamTopic } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
 import { type Json, Refusal, until } from "./host-records-runtime";
+
+const STAYS_MS = 12_000;
 
 export interface PiAccessPhase {
   readonly listener: string;
@@ -95,12 +97,16 @@ async function roleEnded(scenarios: PiScenarios, host: PiHost, roles: Roles): Pr
   const own = await post(scenarios, host, roles.own, "own-after-role-end");
   await shownOnce(scenarios, host, [own]);
   await scenarios.relay.done(await scenarios.relay.delivery(host.id, late.words));
+  for (const end = Date.now() + STAYS_MS; Date.now() < end; await Bun.sleep(1_000))
+    assert(
+      (await scenarios.topics(host.id)).includes(roles.roleOnly),
+      "The topic of a role that ended left the listener's row"
+    );
   assert.equal(
     (await scenarios.rows(host, late.words)).length,
     0,
     "A post on the topic of a role the session lost was shown"
   );
-  await scenarios.awaitFollow(host.id, roles.roleOnly, false);
   await scenarios.awaitFollow(host.id, roles.own, true);
 }
 async function roleStands(scenarios: PiScenarios, host: PiHost, roles: Roles): Promise<void> {
@@ -238,12 +244,11 @@ export async function roleReleased(scenarios: PiScenarios, dir: string): Promise
   await roleEnded(scenarios, host, roles);
 }
 
-const heldStart = (scenarios: PiScenarios): Record<string, string> =>
-  scenarios.rig.confirms ? {} : { ENVOY_HEARTBEAT_MS: "10000" };
+const HELD_START = { ENVOY_HEARTBEAT_MS: "10000" };
 async function startUnheld(
   scenarios: PiScenarios,
   host: PiHost,
-  gate: PiListenerGate,
+  gate: PiHttpGate,
   roles: Roles,
   during: () => Promise<void>
 ): Promise<Post[]> {
@@ -288,13 +293,13 @@ async function startUnheld(
 
 export async function roleWithoutHolder(scenarios: PiScenarios, dir: string): Promise<void> {
   const roles = rolesFor(teamTopic("own"), teamTopic("role"));
-  const gate = new PiListenerGate(
+  const gate = new PiHttpGate(
     scenarios.rig.listener,
     join(scenarios.rig.work, "pi-listener-gate-no-holder.jsonl")
   );
   const host = await startWithRole(scenarios, dir, roles, {
     listener: gate.url,
-    environment: heldStart(scenarios),
+    environment: HELD_START,
   });
   const owed = await startUnheld(scenarios, host, gate, roles, async () => {
     for (const end = Date.now() + 5_000; Date.now() < end; await Bun.sleep(250)) {
@@ -311,13 +316,13 @@ export async function roleWithoutHolder(scenarios: PiScenarios, dir: string): Pr
 
 export async function roleClaimRefused(scenarios: PiScenarios, dir: string): Promise<void> {
   const roles = rolesFor(teamTopic("own"), teamTopic("role"));
-  const gate = new PiListenerGate(
+  const gate = new PiHttpGate(
     scenarios.rig.listener,
     join(scenarios.rig.work, "pi-listener-gate-refused.jsonl")
   );
   const host = await startWithRole(scenarios, dir, roles, {
     listener: gate.url,
-    environment: heldStart(scenarios),
+    environment: HELD_START,
   });
   const other = await rival(scenarios, dir, roles);
   const from = gate.calls.length;

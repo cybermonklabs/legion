@@ -14,8 +14,9 @@ Each host is stopped from outside, by the exact process id:
   Codex then goes on and writes the row.
 
 - **Oh My Pi**: the plugin runs inside the program.
-  [`host-records-row-freeze.ts`](host-records-row-freeze.md) reads the journal in a tight loop and stops the whole program as soon as the row is there.
-  A record can be faster, so the schedule goes on with further messages until one kill came before the record, and fails when none of 12 did.
+  With files, [`host-records-row-freeze.ts`](host-records-row-freeze.md) stops the whole program as soon as the row is saved; that race may need another message.
+  With PostgreSQL, a trigger refuses a combined row-and-record batch so Oh My Pi saves its lines in order, then holds the record after the row commits.
+  The watcher stops every thread, ends the stopped program's database connections and removes the trigger before the caller restarts it.
 
 Each kill is made for a card and for a person's message.
 While the plugin stands still, the host must not have answered for a message without a record.
@@ -23,4 +24,5 @@ An Oh My Pi release that does not confirm its writes can answer before the save,
 After the restart the message must be settled and have one row, and a copy of each after one more restart must change nothing.
 
 `watchForRow` starts the watcher for any file and process.
+The watcher is ended when the row does not come within two minutes, and it ends by itself after two and a half.
 `kill-at-the-row.jsonl` says for each message whether it had a record and an answer at the kill.

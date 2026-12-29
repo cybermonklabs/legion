@@ -3,8 +3,8 @@
 `DatabaseGate` is a TCP route to the isolated PostgreSQL that can hold one client between two of its transactions.
 The [session helper](host-records-claude-sessions.md) uses it for `lost-record/old-pod-saves` of the [pod proof](../host-records-pod-kind.md).
 
-`open(target)` listens on every address of the machine, so that a pod can reach it, and connects each client to `target`.
-Set `sessionDatabase` of the [host helper](host-records-host.md) to the machine's advertised address and the gate's `port` to send one pod through it.
+`open(target, address)` listens on that address of the machine alone, and connects each client to `target`.
+A pod reaches the machine's advertised address, so set `sessionDatabase` of the [host helper](host-records-host.md) to it and the gate's `port` to send one pod through the gate.
 Every other pod keeps the direct address, so the gate never holds it.
 
 `holdAfterReading(words)` waits for a connection that receives `words` and then the end of that transaction.

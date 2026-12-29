@@ -9,17 +9,16 @@ import { piSessions } from "./host-records-pi-answers";
 import { PiModelDoor } from "./host-records-pi-doors";
 import type { PiAccess } from "./host-records-pi-follows";
 import { PiHost, type PiRig, type PiStart } from "./host-records-pi-host";
-import { noticedLosses } from "./host-records-pi-losses";
 import { piEntries, piTag } from "./host-records-pi-rows";
 import { ownPiSchedules } from "./host-records-pi-schedules";
 import type { Relay } from "./host-records-relay-wire";
 import {
   command,
+  driverAddress,
   hostRecords,
   type Json,
   jsonl,
   matching,
-  Refusal,
   saveFinal,
   until,
 } from "./host-records-runtime";
@@ -37,7 +36,6 @@ export type Told = { attempts: Json[]; replies: string[] };
 
 export async function openPiScenarios(context: PiContext): Promise<PiScenarios> {
   const { rig, selection } = context;
-  const confirms = process.env.HOST_RECORDS_PI_UNCONFIRMED !== "1";
   if (selection.placement === "pod") {
     const ompPin = readFileSync(join(rig.root, ".omp-pin"), "utf8").trim().split("@").at(-1)!;
     return new PiScenarios(
@@ -48,7 +46,6 @@ export async function openPiScenarios(context: PiContext): Promise<PiScenarios> 
         omp: "/opt/omp/bin/omp",
         natives: "/home/legion/.omp/natives",
         ompPin,
-        confirms,
       },
       context
     );
@@ -67,7 +64,6 @@ export async function openPiScenarios(context: PiContext): Promise<PiScenarios> 
         PiRig,
         "plugin" | "basePlugin" | "omp" | "natives" | "ompPin"
       >),
-      confirms,
     },
     context
   );
@@ -80,18 +76,10 @@ export class PiScenarios extends Scenarios {
   constructor(rig: PiRig, context: PiContext) {
     super(rig, context.model, context.relay, context.selection, context.stackCommand);
     this.access = context.access;
-    const pod = context.selection.placement === "pod";
     this.door = new PiModelDoor(
       context.model,
       join(rig.work, "pi-model-door.jsonl"),
-      pod ? "0.0.0.0" : "127.0.0.1",
-      pod ? process.env.HOST_RECORDS_ADVERTISE_HOST! : "127.0.0.1",
-      async (marker) => {
-        for (const host of this.hosts as PiHost[])
-          if (host.active && (await host.journal()).includes(marker)) return true;
-        return false;
-      },
-      () => rig.confirms
+      driverAddress(context.selection.placement)
     );
   }
   host(dir: string, _terminal = false, id?: string, run?: string): PiHost {
@@ -116,11 +104,7 @@ export class PiScenarios extends Scenarios {
     return piSessions(this);
   }
   async run(schedule: Schedule, dir: string): Promise<void> {
-    const unsaved = this.door.unsaved.length;
-    const own =
-      schedule.case === "expiry" && !this.rig.confirms
-        ? () => noticedLosses(this, schedule.name, dir)
-        : ownPiSchedules[`${schedule.case}/${schedule.name}`];
+    const own = ownPiSchedules[`${schedule.case}/${schedule.name}`];
     if (own) {
       let hasFailed = false;
       try {
@@ -139,25 +123,14 @@ export class PiScenarios extends Scenarios {
         await this.gapsShown(quiet, 0);
       }
     }
-    assert.deepEqual(
-      this.door.unsaved.slice(unsaved),
-      [],
-      "The provider was sent a message before the session's store held it"
-    );
   }
   async committed(host: Host, delivery: Json): Promise<Json> {
     const completion = await super.committed(host, delivery);
-    const { confirmation } = completion.payload;
-    if (!this.rig.confirms)
-      assert.equal(
-        confirmation,
-        "unconfirmed-host",
-        "A release without the confirmed calls kept a record that says it was confirmed"
-      );
-    else if (confirmation !== "confirmed")
-      throw new Refusal(
-        `The pinned Oh My Pi ${this.rig.ompPin} has no confirmed entry calls, so pi-envoy kept a "${confirmation}" record; take the released fork pin first`
-      );
+    assert.equal(
+      completion.payload.confirmation,
+      "confirmed",
+      "The record does not say that the store holds the message"
+    );
     return completion;
   }
   async records(host: PiHost, kind: string): Promise<Json[]> {
@@ -248,13 +221,7 @@ export class PiScenarios extends Scenarios {
     const attempts = await host.dispatchSql(
       `select row_to_json(t) from (select attempt,state,error,command_outcome,withdrawn_at is not null as withdrawn from public.message_deliveries where message_id='${messageId}' order by attempt) t`
     );
-    const thread = await this.relay.messageThread(messageId);
-    return {
-      attempts,
-      replies: (thread.replies ?? [])
-        .filter((reply: Json) => reply.in_reply_to === messageId)
-        .map((reply: Json) => reply.body),
-    };
+    return { attempts, replies: await this.relay.repliesTo(messageId) };
   }
   async laterAttempt(
     host: PiHost,

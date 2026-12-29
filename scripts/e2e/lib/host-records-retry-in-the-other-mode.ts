@@ -1,13 +1,20 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { watchForPiRow } from "./host-records-pi-sql-row-watch";
+import type { PiHost, SaveHold } from "./host-records-pi-host";
 import { piTag } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
+import { untilHeld, whileHeld } from "./host-records-pi-kill-in-save";
 import type { Relay } from "./host-records-relay-wire";
 import { type Json, record, rowText, until } from "./host-records-runtime";
 
 const IN_THE_TURN_MS = 5_000;
 const QUIET_MS = 5_000;
+const KILLS = 12;
 const CARD = /^envoy:$/m;
+const CARD_ATTEMPT = /^ *attempt: (\d+)$/m;
+const STAYS_HIDDEN = /before its plugin was updated/;
 
 /** A running session of one host, whose agent the model can keep at work. */
 export interface RetrySession {
@@ -23,10 +30,22 @@ export interface RetrySession {
   readonly restart: () => Promise<void>;
   readonly capture: (label: string) => Promise<void>;
 }
-
-interface Retried {
+/** A session that began on the released build. */
+export type UpgradedSession = Omit<RetrySession, "works">;
+/** A person's message that the released build showed, with the mode that it was not sent in. */
+export interface ShownInOneMode {
   readonly words: string;
-  readonly deliveries: readonly Json[];
+  readonly id: string;
+  readonly other: "steer" | "aside";
+}
+
+interface SentTwice {
+  readonly words: string;
+  readonly taken: number;
+  readonly deliveries: readonly [Json, Json];
+}
+
+interface Retried extends SentTwice {
   readonly shown: readonly string[];
 }
 
@@ -36,7 +55,28 @@ function sentAs({ data }: Json): { readonly attempt: number; readonly mode: stri
   return { attempt: delivery.attempt, mode: delivery.mode };
 }
 
-async function shownOnce(session: RetrySession, words: string): Promise<readonly string[]> {
+function attemptAt(
+  { relay, id: target }: UpgradedSession,
+  words: string,
+  attempt: number
+): Promise<Json> {
+  return until(`attempt ${attempt} of the message at the session`, () =>
+    relay.deliveries.find(
+      (row) => row.session === target && row.data.includes(words) && sentAs(row).attempt === attempt
+    )
+  );
+}
+
+async function takenAttempt(relay: Relay, messageId: string): Promise<number | undefined> {
+  const { message } = await relay.messageThread(messageId);
+  return (message.deliveries as Json[]).find((each) => each.accepted_at !== null)?.attempt;
+}
+
+async function shownOnce(
+  session: RetrySession,
+  words: string,
+  taken: number
+): Promise<readonly string[]> {
   const rows = await session.rows(words);
   const cards = rows.filter((text) => CARD.test(text));
   assert.equal(
@@ -44,45 +84,66 @@ async function shownOnce(session: RetrySession, words: string): Promise<readonly
     1,
     `The person's own words did not show once: ${rows.length - cards.length} times`
   );
-  assert(cards.length <= 1, `The Retry came as ${cards.length} cards`);
+  assert(cards.length <= 1, `The other attempt came as ${cards.length} cards`);
+  for (const card of cards)
+    assert.notEqual(
+      Number(CARD_ATTEMPT.exec(card)?.[1]),
+      taken,
+      "A card shows the attempt that already stands as the person's line"
+    );
   return rows;
 }
 
-async function retried(session: RetrySession, first: string, other: string): Promise<Retried> {
+async function sentInTheTurn(
+  session: RetrySession,
+  first: string,
+  other: string,
+  waitsForTheFirst = false,
+  holdFirst?: () => Promise<SaveHold>
+): Promise<SentTwice & { readonly release: () => void }> {
   const { relay, id: target } = session;
   const words = session.tag(`${first}-then-${other}`);
-  const attemptOf = (attempt: number): Promise<Json> =>
-    until(`attempt ${attempt} of the message at the session`, () =>
-      relay.deliveries.find(
-        (row) =>
-          row.session === target && row.data.includes(words) && sentAs(row).attempt === attempt
-      )
-    );
   const release = await session.works();
-  const { id } = await relay.person(target, words, first);
-  const original = await attemptOf(1);
-  const { attempt } = await relay.retryPerson(id, other);
-  const retry = await attemptOf(attempt);
+  const hold = await holdFirst?.();
+  const send = async () => {
+    const { id } = await relay.person(target, words, first);
+    const original = await attemptAt(session, words, 1);
+    if (waitsForTheFirst)
+      await until("Dispatch to give the session the first attempt", () => takenAttempt(relay, id));
+    if (hold) await untilHeld(hold);
+    const { attempt } = await relay.retryPerson(id, other);
+    return { id, original, attempt };
+  };
+  const { id, original, attempt } = await (hold ? whileHeld(hold, send) : send());
+  const retry = await attemptAt(session, words, attempt);
   assert.deepEqual([original, retry].map(sentAs), [
     { attempt: 1, mode: first },
     { attempt, mode: other },
   ]);
-  await Bun.sleep(IN_THE_TURN_MS);
-  const answersInTheTurn = [original, retry].map(
-    (delivery) => relay.answers(delivery).at(-1)?.data
+  const taken = await until("Dispatch to give the session an attempt", () =>
+    takenAttempt(relay, id)
   );
+  await Bun.sleep(IN_THE_TURN_MS);
+  return { words, taken, deliveries: [original, retry], release };
+}
+
+async function retried(session: RetrySession, first: string, other: string): Promise<Retried> {
+  const { relay } = session;
+  const { words, taken, deliveries, release } = await sentInTheTurn(session, first, other);
+  const answersInTheTurn = deliveries.map((delivery) => relay.answers(delivery).at(-1)?.data);
   release();
-  for (const delivery of [original, retry]) await relay.done(delivery);
+  for (const delivery of deliveries) await relay.done(delivery);
   await Bun.sleep(QUIET_MS);
-  const shown = await shownOnce(session, words);
+  const shown = await shownOnce(session, words, taken);
   record(join(session.dir, "retry-in-the-other-mode.jsonl"), {
     at: Date.now(),
+    taken,
     first,
     other,
     answersInTheTurn,
     cards: shown.length - 1,
   });
-  return { words, deliveries: [original, retry], shown };
+  return { words, taken, deliveries, shown };
 }
 
 /** The agent works, a person sends a message, and sends it again in the other mode before the turn ends. */
@@ -103,12 +164,81 @@ export async function retriedInTheOtherMode(session: RetrySession): Promise<void
   await session.capture("restarted");
 }
 
-export async function piRetriedInTheOtherMode(scenarios: PiScenarios, dir: string): Promise<void> {
+/** Sends one message as a Send and one as an Aside, and returns them once the running build has shown them. */
+export async function shownInEachMode(
+  session: UpgradedSession
+): Promise<readonly ShownInOneMode[]> {
+  const { relay, id: target, tag, rows } = session;
+  const sent: ShownInOneMode[] = [];
+  for (const [mode, other] of [
+    ["steer", "aside"],
+    ["aside", "steer"],
+  ] as const) {
+    const words = tag(`shown-as-${mode}`);
+    const { id } = await relay.person(target, words, mode);
+    await relay.done(await attemptAt(session, words, 1));
+    await until(
+      `the released build to show the ${mode}`,
+      async () => ((await rows(words)).length === 1 ? true : undefined),
+      120_000
+    );
+    sent.push({ words, id, other });
+  }
+  return sent;
+}
+
+async function toldOf(relay: Relay, id: string): Promise<readonly Json[]> {
+  const { message } = await relay.messageThread(id);
+  return [
+    ...(message.deliveries as Json[])
+      .filter(({ error }) => typeof error === "string" && error !== "")
+      .map(({ attempt, error }) => ({ attempt, words: error })),
+    ...(await relay.repliesTo(id)).map((words) => ({ words })),
+  ];
+}
+
+/** After the upgrade the person sends each message again in its other mode. It stays hidden, and Dispatch says so exactly once. */
+export async function hiddenAndToldOnce(
+  session: UpgradedSession,
+  sent: readonly ShownInOneMode[]
+): Promise<void> {
+  const { relay, dir, rows } = session;
+  const retries: Json[] = [];
+  for (const { words, id, other } of sent) {
+    const { attempt } = await relay.retryPerson(id, other);
+    const retry = await attemptAt(session, words, attempt);
+    await relay.done(retry);
+    retries.push(retry);
+  }
+  const check = async (step: string): Promise<void> => {
+    for (const { words, id } of sent) {
+      const told = await toldOf(relay, id);
+      const shown = (await rows(words)).length;
+      record(join(dir, "hidden-retries.jsonl"), { step, words, shown, told });
+      assert.equal(shown, 1, "A message that the released build showed did not stay hidden");
+      assert(told.length > 0, "The person was not told that the Retry stays hidden");
+      assert.equal(told.length, 1, `The person was told ${told.length} times of a hidden Retry`);
+      assert.match(told[0]!.words, STAYS_HIDDEN, "The person was told something else");
+    }
+  };
+  await Bun.sleep(QUIET_MS);
+  await check("sent-again");
+  await session.restart();
+  for (const retry of retries) await relay.done(await relay.redeliver(retry));
+  await Bun.sleep(QUIET_MS);
+  await check("restarted");
+}
+
+async function withPiSession(
+  scenarios: PiScenarios,
+  dir: string,
+  run: (host: PiHost, session: RetrySession) => Promise<void>
+): Promise<void> {
   const host = scenarios.pi(dir);
   await host.start();
   const unwatch = scenarios.relay.watchTurns(host.id);
   try {
-    await retriedInTheOtherMode({
+    await run(host, {
       relay: scenarios.relay,
       id: host.id,
       dir,
@@ -124,4 +254,88 @@ export async function piRetriedInTheOtherMode(scenarios: PiScenarios, dir: strin
   } finally {
     unwatch();
   }
+}
+
+export async function piRetriedInTheOtherMode(scenarios: PiScenarios, dir: string): Promise<void> {
+  await withPiSession(scenarios, dir, (_host, session) => retriedInTheOtherMode(session));
+}
+
+async function killedAtTheLine(
+  scenarios: PiScenarios,
+  host: PiHost,
+  session: RetrySession,
+  wanted: 1 | 2
+): Promise<boolean> {
+  const { relay, dir } = session;
+  const { words, taken, deliveries, release } = await sentInTheTurn(
+    session,
+    "aside",
+    "steer",
+    wanted === 1,
+    wanted === 2 && host.storage === "sql"
+      ? () => host.holdSave(["envoy-host-record", '"kind":"acceptance-attempt"'])
+      : undefined
+  );
+  const { pid } = await host.state();
+  const stopped = await watchForPiRow({
+    host,
+    words,
+    pid,
+    evidence: join(dir, `row-watch-${randomUUID()}`),
+  });
+  release();
+  await stopped();
+  const { event_id: eventId } = JSON.parse(deliveries[taken === 1 ? 0 : 1].data);
+  const isRecorded = (await scenarios.records(host, "completion")).some(
+    ({ payload }) => payload.identity.eventId === eventId
+  );
+  record(join(dir, "retry-killed-at-the-row.jsonl"), {
+    at: Date.now(),
+    words,
+    wanted,
+    taken,
+    isRecorded,
+  });
+  await shownOnce(session, words, taken);
+  await session.capture("at-the-line");
+  await session.restart();
+  for (const { attempt } of deliveries.map(sentAs))
+    await until(
+      `attempt ${attempt} of ${words} to end`,
+      () =>
+        relay.deliveries.some(
+          (row) =>
+            row.session === session.id &&
+            row.data.includes(words) &&
+            sentAs(row).attempt === attempt &&
+            relay.answers(row).some(({ data }) => data === "done")
+        ) || undefined,
+      120_000
+    );
+  await Bun.sleep(QUIET_MS);
+  const shown = await shownOnce(session, words, taken);
+  for (const delivery of deliveries) await relay.done(await relay.redeliver(delivery));
+  await Bun.sleep(QUIET_MS);
+  assert.deepEqual(
+    await session.rows(words),
+    shown,
+    "A copy of the message or of its Retry showed again"
+  );
+  await session.capture(`after-the-kill-${taken}`);
+  return taken === wanted && !isRecorded;
+}
+
+/** A message and its Retry wait for the end of the turn, and the program is killed between the person's line and its record. */
+export async function piRetryKilledAtTheRow(scenarios: PiScenarios, dir: string): Promise<void> {
+  await withPiSession(scenarios, dir, async (host, session) => {
+    for (const wanted of [1, 2] as const) {
+      let isBetween = false;
+      for (let count = 1; count <= KILLS && !isBetween; count += 1)
+        isBetween = await killedAtTheLine(scenarios, host, session, wanted);
+      assert(
+        isBetween,
+        `None of ${KILLS} kills came between the line of attempt ${wanted} and its record`
+      );
+    }
+  });
 }

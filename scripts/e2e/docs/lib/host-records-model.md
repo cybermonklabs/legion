@@ -3,7 +3,7 @@
 `Model` is the scripted Messages API backend for real Claude Code and Oh My Pi sessions in the [relay proof](../host-records-relay.md) and [pod proof](../host-records-pod-kind.md).
 It replaces the model service, not the host executable or packed plugin.
 
-The constructor takes an evidence path and optional bind and advertised hostnames, then listens on a kernel-selected port.
+The constructor takes an evidence path and the address to listen on, and takes a port that the kernel selects.
 Only POST paths ending in `/messages` and the paths `/shell/<uuid>` are served.
 Requests are retained in memory and as JSONL evidence.
 Between a call of `summarize()` and the function it returns, only each request's time, message count and byte length are recorded.

@@ -5,6 +5,7 @@ import type { DispatchGate, DispatchState } from "./host-records-dispatch-gate";
 import type { Relay } from "./host-records-relay-wire";
 import { type Json, Refusal, record, sideBySide, until } from "./host-records-runtime";
 
+const NOT_KNOWN = /result is (?:not known|unknown)/i;
 const MINUTE_MS = 60_000;
 const AWAY_MS = 12 * MINUTE_MS;
 const NOTICE_AFTER_MS = 10 * MINUTE_MS;
@@ -35,6 +36,7 @@ interface AnsweringSession {
   /** The text of each row that the conversation shows, in order. */
   readonly rows: () => Promise<string[]>;
   readonly records: () => Promise<Json[]>;
+  readonly savesAnswers?: boolean;
   /** Holds the next record of the message, and returns a wait for the host to be there. */
   readonly holdRecord: (delivery: Json) => Promise<() => Promise<unknown>>;
   /** Kills the host, runs `between`, and starts it again without a hold. */
@@ -103,11 +105,6 @@ async function firstAnswer(session: AnsweringSession, { mark, id }: Post): Promi
   return sent.body;
 }
 
-async function repliesTo(session: AnsweringSession, id: string): Promise<string[]> {
-  const { replies = [] } = await session.relay.messageThread(id);
-  return replies.filter((reply: Json) => reply.in_reply_to === id).map((reply: Json) => reply.body);
-}
-
 async function seen(session: AnsweringSession, { mark, id }: Post, answer: string): Promise<Seen> {
   return {
     told: (await session.rows()).filter((text) => text.includes(answer) && text.includes(id))
@@ -116,8 +113,88 @@ async function seen(session: AnsweringSession, { mark, id }: Post, answer: strin
       (row) => row.kind === "completion" && row.payload.identity.person?.id === id
     ).length,
     ran: session.runs(mark),
-    replies: await repliesTo(session, id),
+    replies: await session.relay.repliesTo(id),
   };
+}
+
+async function hasSavedAnswer(
+  session: AnsweringSession,
+  { id }: Post,
+  answer: string
+): Promise<boolean> {
+  const records = (await session.records()).filter(
+    (row) => row.payload.identity?.person?.id === id
+  );
+  assert.equal(
+    records.filter((row) => row.kind === "completion").length,
+    0,
+    "The crash cut already has a completion record"
+  );
+  const debt = records.findLast((row) => row.kind === "owed")?.payload.debt;
+  const savedAnswer = debt?.kind === "answer";
+  assert.equal(
+    savedAnswer,
+    session.savesAnswers === true,
+    "The stopped host's answer debt does not match its declared persistence contract"
+  );
+  if (!savedAnswer) return false;
+  assert.equal(debt.reply.body, answer, "The saved debt does not hold the original answer");
+  assert(
+    typeof debt.key === "string" && debt.key.trim() !== "",
+    "The saved answer has no request key"
+  );
+  assert.equal(
+    session.gate.triesOf(id)[0]?.key,
+    debt.key,
+    "The answer was not sent under the saved key"
+  );
+  if (session.asked === "command")
+    assert.equal(debt.reply.command_outcome, "ran", "The saved command result is not known");
+  return true;
+}
+
+/** A completed refusal stays refused; an unfinished saved answer is sent unchanged once Dispatch opens. */
+function assertAnswers(
+  session: AnsweringSession,
+  state: "refuses" | "may-have-stored",
+  {
+    id,
+    answer,
+    replies,
+    wasRecorded,
+    savedAnswer = false,
+  }: {
+    id: string;
+    answer: string;
+    replies: readonly string[];
+    wasRecorded: boolean;
+    savedAnswer?: boolean;
+  }
+): void {
+  const { asked, gate } = session;
+  const expectsSavedAnswer = !wasRecorded && session.savesAnswers === true;
+  assert.equal(savedAnswer, expectsSavedAnswer, "The required saved answer did not survive");
+  if (expectsSavedAnswer) {
+    const tries = gate.triesOf(id);
+    for (const { sent, key } of tries) {
+      assert.equal(key, tries[0]?.key, "The saved answer was sent under another key");
+      assert.equal(sent.body, answer, "The host changed its saved answer after the crash");
+      if (asked === "command")
+        assert.equal(sent.command_outcome, "ran", "The host forgot its saved command result");
+    }
+  }
+  if (state === "may-have-stored" || expectsSavedAnswer) {
+    assert.deepEqual(replies, [answer], "Dispatch does not hold the stored answer alone");
+    return;
+  }
+  const expected = asked === "command" && !wasRecorded ? 1 : 0;
+  assert.equal(replies.length, expected, `Dispatch holds another answer: ${replies.join(" | ")}`);
+  for (const reply of replies)
+    assert.match(
+      reply,
+      NOT_KNOWN,
+      "Dispatch says something else than that the result is not known"
+    );
 }
 
 function note(session: AnsweringSession, row: Json): void {
@@ -223,8 +300,10 @@ async function killedBeforeNotice(
   );
   relay.assertHeld(given.delivery);
   await session.capture(`${asked}-${state}-before-the-notice`);
+  let savedAnswer = false;
   const floor = relay.deliveries.length;
   await session.restart(async () => {
+    savedAnswer = await hasSavedAnswer(session, given, answer);
     gate.become(state);
     await until("Dispatch to have done with the answer of the dead host", () =>
       gate.triesOf(given.id).every(({ end }) => end !== undefined) ? true : undefined
@@ -234,14 +313,28 @@ async function killedBeforeNotice(
   await settled(session, given, floor);
   await brought(session, given);
   const { replies, ...last } = await seen(session, given, answer);
-  note(session, { asked, state, cut: "before-the-notice", id: given.id, answer, replies, ...last });
+  note(session, {
+    asked,
+    state,
+    cut: "before-the-notice",
+    id: given.id,
+    answer,
+    savedAnswer,
+    replies,
+    ...last,
+  });
   assert.deepEqual(
     last,
     { told: 0, recorded: 1, ran: 1 },
-    "After a kill before the notice the message did not go on as after any crash"
+    "After a kill with Dispatch's response held the message did not recover once without a notice"
   );
-  if (asked === "command")
-    assert(replies.length > 0, "Dispatch says nothing of a command that a kill cut off");
+  assertAnswers(session, state, {
+    id: given.id,
+    answer,
+    replies,
+    wasRecorded: false,
+    savedAnswer,
+  });
 }
 
 async function killedAfterRecord(
@@ -271,6 +364,7 @@ async function killedAfterRecord(
     { told: 1, recorded: 1, ran: 1 },
     "After a kill right after the record the message did not stay as it was"
   );
+  assertAnswers(session, state, { id: given.id, answer, replies, wasRecorded: true });
 }
 
 async function killedBeforeRecord(
@@ -301,17 +395,37 @@ async function killedBeforeRecord(
   relay.assertHeld(given.delivery);
   await session.capture(`${asked}-${state}-before-the-record`);
   const floor = relay.deliveries.length;
-  await session.restart(async () => gate.become("open"));
+  let savedAnswer = false;
+  await session.restart(async () => {
+    savedAnswer = await hasSavedAnswer(session, given, answer);
+    gate.become("open");
+  });
   await settled(session, given, floor);
   await brought(session, given);
   await heard(session, given, answer);
   const { replies, ...last } = await seen(session, given, answer);
-  note(session, { asked, state, cut: "before-the-record", id: given.id, answer, replies, ...last });
+  note(session, {
+    asked,
+    state,
+    cut: "before-the-record",
+    id: given.id,
+    answer,
+    savedAnswer,
+    replies,
+    ...last,
+  });
   assert.deepEqual(
     last,
     { told: 1, recorded: 1, ran: 1 },
     "After a kill between the notice and the record the message did not go on as after any crash"
   );
+  assertAnswers(session, state, {
+    id: given.id,
+    answer,
+    replies,
+    wasRecorded: false,
+    savedAnswer,
+  });
 }
 
 async function whileAway(session: AnsweringSession, state: Away, mark: string): Promise<void> {
@@ -444,17 +558,37 @@ async function killedWhileHeld(
   relay.assertHeld(given.delivery);
   await session.capture(`${asked}-${state}-notice-held`);
   const floor = relay.deliveries.length;
-  await session.restart(async () => gate.become("open"));
+  let savedAnswer = false;
+  await session.restart(async () => {
+    savedAnswer = await hasSavedAnswer(session, given, answer);
+    gate.become("open");
+  });
   await settled(session, given, floor);
   await brought(session, given);
   await heard(session, given, answer);
   const { replies, ...last } = await seen(session, given, answer);
-  note(session, { asked, state, cut: "notice-held", id: given.id, answer, replies, ...last });
+  note(session, {
+    asked,
+    state,
+    cut: "notice-held",
+    id: given.id,
+    answer,
+    savedAnswer,
+    replies,
+    ...last,
+  });
   assert.deepEqual(
     last,
     { told: 1, recorded: 1, ran: 1 },
     "After a kill with the notice held it was not told once, or the message ran again"
   );
+  assertAnswers(session, state, {
+    id: given.id,
+    answer,
+    replies,
+    wasRecorded: false,
+    savedAnswer,
+  });
 }
 
 /** Runs one schedule, with a session of its own for each ask and each thing that Dispatch does, side by side. */

@@ -27,23 +27,26 @@ interface PodSession extends Running {
   readonly topic: string;
 }
 
-function unloadThreadsSoon({ codexHome }: CodexHost): void {
+const SOON_SECS = 5;
+const AFTER_THE_RUN_SECS = 3_600;
+
+function unloadThreadsAfter({ codexHome }: CodexHost, seconds: number): void {
   const config = join(codexHome, "config.toml");
-  writeFileSync(config, `thread_unload_delay_secs = 5\n${readFileSync(config, "utf8")}`);
+  writeFileSync(config, `thread_unload_delay_secs = ${seconds}\n${readFileSync(config, "utf8")}`);
 }
 
 interface PodOptions {
   readonly mode?: CodexMode;
-  readonly unloadsSoon?: true;
+  readonly unloadSecs?: number;
 }
 
 async function podSession(
   scenarios: CodexScenarios,
   dir: string,
-  { mode, unloadsSoon }: PodOptions
+  { mode, unloadSecs }: PodOptions
 ): Promise<PodSession> {
   const host = scenarios.host(dir, mode, undefined, undefined, Bun.randomUUIDv7());
-  if (unloadsSoon) unloadThreadsSoon(host);
+  if (unloadSecs !== undefined) unloadThreadsAfter(host, unloadSecs);
   await host.start();
   const topic = `notifications.team.host-records-pod-${randomUUID()}`;
   await host.follow(topic);
@@ -373,22 +376,53 @@ async function waitingInTheQueue({ scenarios, host }: Running): Promise<string> 
 }
 
 async function interruptedThread(session: PodSession): Promise<void> {
+  const older = session.host.thread;
   await interruptATurn(session);
   const sent = await newThreadBehindAQueue(session, async () => [
     await waitingInTheQueue(session),
     ...(await sentToEach(session, "after-the-interrupt")),
   ]);
   await takenAfterThePrompt(session.host, sent);
+  assert(
+    !isUnloaded(session.host, older),
+    "Codex unloaded the interrupted thread, so the unload can have freed its queue"
+  );
   const mail: Mail[] = [];
   for (const words of sent) mail.push(await shownOnce(session, words));
   await bringAgain(session, mail, "after the older thread was interrupted");
   await goesOn(session, "after-the-interrupted-thread");
 }
 
+const RESUME_PROMPT = "HOST-RECORDS-CODEX-RESUME-";
+const COPY_IS_ASKED_ABOUT_MS = 5_000;
+
+async function resumedBeforeItsQueueRuns(
+  { scenarios: { relay, model }, host }: Running,
+  words: string
+): Promise<void> {
+  const since = relay.deliveries.length;
+  const askedAbout = async (): Promise<void> => {
+    await relay.delivery(host.id, words, since);
+    await Bun.sleep(COPY_IS_ASKED_ABOUT_MS);
+    assert(
+      isQueued(host, host.thread, words),
+      "Codex took the message from its queue before the plugin had time to ask about the copy"
+    );
+    model.release(RESUME_PROMPT);
+  };
+  model.hold(RESUME_PROMPT);
+  try {
+    await Promise.all([host.resume(), askedAbout()]);
+  } finally {
+    model.release(RESUME_PROMPT);
+  }
+}
+
 async function staysUntilTheResume(
   { scenarios, host }: Running,
   older: string,
-  words: string
+  words: string,
+  resume: () => Promise<void> = () => host.resume()
 ): Promise<void> {
   await Bun.sleep(2 * QUEUE_LOOK_MS);
   assert.deepEqual(
@@ -398,7 +432,7 @@ async function staysUntilTheResume(
   );
   await host.kill();
   host.thread = older;
-  await host.resume();
+  await resume();
   const mail = await shownOnce({ scenarios, host }, words);
   await bringAgain({ scenarios, host }, [mail], "after a person resumed the older session");
 }
@@ -415,15 +449,25 @@ async function interruptedOutsideAPod(scenarios: CodexScenarios, dir: string): P
   const own = marker("to-the-new-session");
   await scenarios.relay.publish(host.id, own);
   await bringAgain(running, [await shownOnce(running, own)], "in the new session");
-  await staysUntilTheResume(running, older, words!);
+  await staysUntilTheResume(running, older, words!, () =>
+    resumedBeforeItsQueueRuns(running, words!)
+  );
 }
+
+const runsAQueuedMessageAtOnce = ({ mode }: CodexHost): boolean => mode === "shared";
 
 async function unloadedWithAQueue(session: PodSession): Promise<void> {
   const { scenarios, host } = session;
   const older = host.thread;
-  await scenarios.handled(host, marker("before-the-unload"));
+  if (runsAQueuedMessageAtOnce(host)) await interruptATurn(session);
+  else await scenarios.handled(host, marker("before-the-unload"));
   const sent = await newThreadBehindAQueue(session, () =>
     sentToEach(session, "in-the-unloaded-threads-queue")
+  );
+  assert.deepEqual(
+    sent.filter((words) => !isQueued(host, older, words)),
+    [],
+    "The older thread did not leave its messages in its queue"
   );
   const before = await mailUntilTheUnload(session, older);
   const after = await sentToEach(session, "after-the-unload");
@@ -443,7 +487,7 @@ async function unloadedWithAQueueOutsideAPod(
   dir: string
 ): Promise<void> {
   const host = scenarios.host(dir);
-  unloadThreadsSoon(host);
+  unloadThreadsAfter(host, SOON_SECS);
   await host.start();
   const older = host.thread;
   await scenarios.handled(host, marker("before-the-unload"));
@@ -464,7 +508,7 @@ async function unloadedWithAQueueOutsideAPod(
 async function unloadedOutsideAPod(scenarios: CodexScenarios, dir: string): Promise<void> {
   const host = scenarios.host(dir);
   const session = { scenarios, host };
-  unloadThreadsSoon(host);
+  unloadThreadsAfter(host, SOON_SECS);
   await host.start();
   const older = host.thread;
   await scenarios.handled(host, marker("in-the-older-session"));
@@ -478,7 +522,7 @@ async function unloadedOutsideAPod(scenarios: CodexScenarios, dir: string): Prom
 async function unloadedInTheSharedServer(scenarios: CodexScenarios, dir: string): Promise<void> {
   const host = scenarios.host(dir, "shared");
   const running = { scenarios, host };
-  unloadThreadsSoon(host);
+  unloadThreadsAfter(host, SOON_SECS);
   await host.start();
   const older = host.thread;
   await interruptATurn(running);
@@ -594,14 +638,14 @@ const runs: Readonly<Record<string, Run>> = {
   },
   "pod-restart-and-kills": inPod(kills),
   "pod-new-thread": inPod((session) => replacedThread(session)),
-  "pod-new-thread-interrupted": inPod(interruptedThread),
+  "pod-new-thread-interrupted": inPod(interruptedThread, { unloadSecs: AFTER_THE_RUN_SECS }),
   "pod-new-thread-queued": inPod(queuedInTheOlderThread),
-  "pod-thread-unloaded": inPod(unloadedThread, { mode: "shared", unloadsSoon: true }),
-  "pod-thread-unloaded-own-process": inPod(unloadedThread, { unloadsSoon: true }),
-  "pod-thread-unloaded-queued": inPod(unloadedWithAQueue, { unloadsSoon: true }),
+  "pod-thread-unloaded": inPod(unloadedThread, { mode: "shared", unloadSecs: SOON_SECS }),
+  "pod-thread-unloaded-own-process": inPod(unloadedThread, { unloadSecs: SOON_SECS }),
+  "pod-thread-unloaded-queued": inPod(unloadedWithAQueue, { unloadSecs: SOON_SECS }),
   "pod-thread-unloaded-queued-shared": inPod(unloadedWithAQueue, {
     mode: "shared",
-    unloadsSoon: true,
+    unloadSecs: SOON_SECS,
   }),
   "pod-thread-deleted": inPod(deletedThread),
   "pod-thread-archived": inPod(archivedThread),

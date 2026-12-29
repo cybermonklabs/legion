@@ -254,6 +254,10 @@ export class Relay {
   messageThread(messageId: string): Promise<Json> {
     return this.get(this.rig.dispatch, `/api/v1/messages/${messageId}`, true);
   }
+  async repliesTo(messageId: string): Promise<string[]> {
+    const { replies = [] } = await this.messageThread(messageId);
+    return (replies as Json[]).map(({ body }) => body);
+  }
   /** What Dispatch says became of a person's command, as the session's answers show it, or `undefined` for other messages. */
   async commandOutcome(session: string, messageId: string): Promise<string | undefined> {
     const { items } = await this.get(

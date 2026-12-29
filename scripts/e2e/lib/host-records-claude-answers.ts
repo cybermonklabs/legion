@@ -38,6 +38,7 @@ export function claudeSessions(scenarios: Scenarios, isByBridge: boolean): OpenS
       release: (mark) => model.release(mark),
       rows: async () => matching(await host.stored("transcript"), host.id, "").map(rowText),
       records: async () => jsonl(await host.stored("records")),
+      savesAnswers: true,
       holdRecord: async ({ data }) => {
         const eventId = JSON.parse(data).event_id;
         const from = jsonl(await host.file("events")).length;

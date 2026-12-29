@@ -23,6 +23,7 @@ import {
   command,
   commandToFile,
   DeadlineError,
+  driverAddress,
   type Json,
   jsonl,
   lines,
@@ -123,6 +124,8 @@ export class Host {
   server?: Server;
   rpc?: Rpc;
   private launcherExit?: Json;
+  /** The `legion` that runs the bridge and the local launcher, where it is not the head's. */
+  legion?: string;
   private recordsEnding?: "ndjson" | "jsonl";
   readonly launcherSockets = new Set<Socket>();
   active = false;
@@ -143,6 +146,12 @@ export class Host {
   forkFrom?: string;
   receiptEvidence = false;
   localKeeper = false;
+  /** What a local launcher's start adds to the environment that the launcher itself reads. */
+  launcherEnvironment: Readonly<Record<string, string>> = {};
+  /** How many starts of a program that does not exist go before the next start, in a local launcher. */
+  startsThatFail = 0;
+  /** The launcher's answers to those starts. */
+  readonly refusals: string[] = [];
   readonly agentFile: string = "scripts/e2e/lib/host-records-agent.ts";
   readonly podSetup: string =
     "mkdir -p /proof/claude; cp /opt/legion/claude-code/package*.json /proof/claude/; cd /proof/claude && npm ci --ignore-scripts --no-audit --no-fund && ";
@@ -300,7 +309,8 @@ export class Host {
           ? "/proof/claude/node_modules/@anthropic-ai/claude-code-linux-x64/claude"
           : this.rig.claude,
       claudeVersion: this.rig.claudeVersion,
-      legion: this.placement === "pod" ? "/opt/legion/bin/legion" : this.rig.legion,
+      legion:
+        this.placement === "pod" ? "/opt/legion/bin/legion" : (this.legion ?? this.rig.legion),
       bind: "127.0.0.1",
       controlPort: this.placement === "pod" ? 8787 : 0,
       environment: this.environment,
@@ -464,7 +474,7 @@ export class Host {
     });
     const listening = Promise.withResolvers<void>();
     this.server.once("error", listening.reject);
-    this.server.listen(0, this.placement === "pod" ? "0.0.0.0" : "127.0.0.1", listening.resolve);
+    this.server.listen(0, driverAddress(this.placement), listening.resolve);
     await bounded(`the launcher server of ${this.where()} to listen`, listening.promise, 10_000);
     const address = this.server.address();
     assert(address && typeof address !== "string");
@@ -483,6 +493,7 @@ export class Host {
       id: randomUUID(),
       generation: this.generation,
       claim: this.run,
+      taskScope: true,
       argv,
       env,
       ...(transcript ? { resumeFile: transcript } : {}),
@@ -499,7 +510,7 @@ export class Host {
     const { port, connected } = await this.openLauncher();
     const launcher = new Process(
       [
-        this.rig.legion,
+        this.legion ?? this.rig.legion,
         "launcher",
         "--connect",
         `tcp://127.0.0.1:${port}`,
@@ -533,7 +544,36 @@ export class Host {
       "connected",
       `The local launcher ended with ${connectedOrExited.kind === "exited" ? connectedOrExited.status : ""} before it connected`
     );
+    const environment = cleanEnvironment({
+      HOST_RECORDS_RUN: this.run,
+      HOME: home,
+      LEGION_CLAUDE_SESSION_ID: this.id,
+      CLAUDE_CONFIG_DIR: join(this.root, "config"),
+      OMP_SESSION_STORAGE: "sql",
+      OMP_SESSION_SQL_DSN_FILE: this.rig.databaseFile,
+      OMP_SESSION_SQL_CREATE_TABLE: "1",
+      ...this.launcherEnvironment,
+    });
+    for (; this.startsThatFail > 0; this.startsThatFail -= 1) {
+      const answer = await this.rpc!.call({
+        type: "launcher_start",
+        id: randomUUID(),
+        generation: this.generation,
+        claim: this.run,
+      taskScope: true,
+        argv: ["/host-records-no-such-program"],
+        env: Object.entries(environment).flatMap(([name, value]) =>
+          value === undefined ? [] : [`${name}=${value}`]
+        ),
+        ...(resume ? { resumeFile: await this.sqlTranscriptPath() } : {}),
+      });
+      assert.equal(answer.ok, false, "The launcher started a program that does not exist");
+      this.refusals.push(String(answer.error));
+      this.generation += 1;
+      mkdirSync(join(this.dir, `launch-${this.generation}`), { recursive: true });
+    }
     const env = cleanEnvironment({
+      ...this.launcherEnvironment,
       HOST_RECORDS_LAUNCH_JSON: JSON.stringify(this.launch(resume, plugin)),
       HOST_RECORDS_RUN: this.run,
       HOME: home,
@@ -561,8 +601,6 @@ export class Host {
           image === process.env.HOST_RECORDS_VERIFIED_LOCAL_IMAGE),
       "The candidate image must have a verified digest or a source-bound local image ID"
     );
-    const advertise = process.env.HOST_RECORDS_ADVERTISE_HOST;
-    assert(advertise, "The native VM address must be reachable from kind");
     const { port, connected } = await this.openLauncher();
     const name = `host-records-${this.run.slice(0, 8)}-${this.generation}`;
     this.pod = name;
@@ -662,7 +700,7 @@ export class Host {
                   `mkdir -p /proof/private; printf '%s' "$1" > /proof/token; ${this.podSetup}exec legion launcher --connect "$2" --sandbox "$3" --pod-uid "$POD_UID" --token-file /proof/token --role implementer --private-dir /proof/private`,
                   "host-records",
                   this.run,
-                  `tcp://${advertise}:${port}`,
+                  `tcp://${driverAddress(this.placement)}:${port}`,
                   name,
                 ],
               },
@@ -829,7 +867,7 @@ export class Host {
       !readFileSync(this.bundle(), "utf8").includes("LEGION_HOST_RECORDS_PROOF_DIR")
     )
       throw new Refusal(
-        "The packed plugin holds and refuses no step; build it with the control patch that lets a schedule do so"
+        "The packed plugin holds and refuses no step; apply the patch of its host in scripts/e2e/controls/host-records first"
       );
   }
   async control(operation: string, action = "hold", eventId?: string): Promise<void> {
@@ -1211,6 +1249,11 @@ export class Host {
     await step(() => this.closeServer());
     this.active = false;
     this.raise("Cleanup", failures);
+  }
+  /** Empties the disk of a stopped session, as a new pod finds it. */
+  emptyRoot(): void {
+    for (const name of readdirSync(this.root))
+      rmSync(join(this.root, name), { recursive: true, force: true });
   }
   removeRoot(): void {
     if (this.placement === "local") rmSync(this.root, { recursive: true, force: true });

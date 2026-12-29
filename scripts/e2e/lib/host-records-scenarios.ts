@@ -6,6 +6,7 @@ import { type OpenSession, runAnswers } from "./host-records-answers";
 import { cardsInATurn } from "./host-records-card-in-a-turn";
 import { claudeSessions } from "./host-records-claude-answers";
 import { cutOffTurns } from "./host-records-claude-cut-off";
+import { claudeForkTopics } from "./host-records-claude-fork-topics";
 import {
   follow,
   handed,
@@ -39,6 +40,7 @@ import { type CutSession, killedAtTheRow } from "./host-records-kill-at-the-row"
 import { type LineSession, lineStopsNothing } from "./host-records-line-stops-nothing";
 import type { Model } from "./host-records-model";
 import { oldLauncherSaves } from "./host-records-old-launcher";
+import { baseLegion, olderBridge } from "./host-records-older-bridge";
 import type { Schedule, Selection } from "./host-records-options";
 import { outageLine } from "./host-records-outage-line";
 import { pastedCards } from "./host-records-pasted-cards";
@@ -48,10 +50,24 @@ import {
   type ReceiptWorkload,
   readReceiptWorkload,
 } from "./host-records-receipt-workload";
+import { newWorkspace } from "./host-records-new-workspace";
+import { claudeEarlyReturn, claudeEarlyReturnResumeOnly, claudeEarlyReturnMissingRecords } from "./host-records-early-return";
 import type { Relay } from "./host-records-relay-wire";
 import { releasedPluginStop } from "./host-records-released-plugin-stop";
+import {
+  claudeCorrectedWords,
+  claudeKilledAfterTheNote,
+  claudeKilledAtTheTake,
+  claudeLateWhileDispatchIsAway,
+  claudeOtherModeAfterTheUpgrade,
+  claudeRetryWithItsOwnKey,
+} from "./host-records-claude-later-copies";
+import { claudeKilledAfterAcceptBeforeNote } from "./host-records-claude-accepted-before-note";
+import { claudeDelayedCommand } from "./host-records-command-delay-claude";
+import type { CommandDelay } from "./host-records-command-delay";
+import { claudeEnvoyOnlyStop } from "./host-records-envoy-only-stop";
 import { type RetrySession, retriedInTheOtherMode } from "./host-records-retry-in-the-other-mode";
-import { returnAndBack } from "./host-records-return";
+import { type ReturnAndBackOptions, returnAndBack } from "./host-records-return";
 import { roleMessage } from "./host-records-role";
 import {
   eligible,
@@ -86,6 +102,7 @@ import {
 } from "./host-records-transitions";
 import { damagedRecords, type RecordsHost, silentRecords } from "./host-records-unanswered-records";
 import { unreadLosses } from "./host-records-unread-losses";
+import { type BaseMessage, firstHalf } from "./host-records-upgrade-boundary";
 
 type CrashInput = "session" | "steer" | "aside" | { readonly topic: string };
 const NOTES_WRITTEN_MS = 5_000;
@@ -326,7 +343,8 @@ export class Scenarios {
     const person = input === "steer" || input === "aside";
     const topic = typeof input === "object" ? input.topic : undefined;
     const sentId = randomUUID();
-    const first = person && operation === "after-append" ? "after-confirmRow" : operation;
+    const afterRow = operation === "after-append" && (person || this.selection.host === "pi");
+    const first = afterRow ? "after-confirmRow" : operation;
     await host.control(first, "hold", person ? undefined : sentId);
     if (person) await this.relay.person(host.id, words, input);
     else await this.relay.publish(host.id, words, { event_id: sentId }, topic);
@@ -670,13 +688,16 @@ export class Scenarios {
     build: "base" | "head",
     between?: () => Promise<unknown>
   ): Promise<void> {
-    await host.capture(`before-${build}-${host.generation}`);
-    await host.kill();
+    if (host.active) {
+      await host.capture(`before-${build}-${host.generation}`);
+      await host.kill();
+    }
     await between?.();
     host.image = build === "base" ? this.selection.baseImage : undefined;
     await host.start(true, build === "base" ? this.rig.basePlugin : this.rig.plugin);
   }
   private async commandCut(host: Host): Promise<void> {
+    const sent: BaseMessage[] = [];
     await cutCommand({
       relay: this.relay,
       model: this.model,
@@ -687,15 +708,44 @@ export class Scenarios {
           `---\ndescription: The long command of the return proof.\nallowed-tools: Bash\n---\n!\`${this.model.command(mark)}\`\n`;
         return `/hr-cut ${mark}`;
       },
-      handle: (label) => this.take(host, marker(label)),
+      handle: async (label) => {
+        const words = marker(label);
+        sent.push({ words, delivery: await this.take(host, words) });
+      },
       changeBuild: (build, between) => this.changeBuild(host, build, between),
       rows: async (words) => matching(await host.stored("transcript"), host.id, words).length,
       baseTells: false,
       mayShow: host.placement === "pod",
+      boundary: host.placement === "pod" ? undefined : () => firstHalf(this, host, sent),
     });
   }
-  private async returned(host: Host): Promise<void> {
+  /** The return of a session whose launcher keeps it in the session database, each time on an empty disk. */
+  private async returnedOnTheDatabase(dir: string): Promise<void> {
+    const host = this.host(dir, false);
+    const legion = await baseLegion(this.rig);
+    host.localKeeper = true;
+    host.legion = legion;
+    await host.start(false, this.rig.basePlugin);
+    await this.returned(
+      host,
+      (build, between) =>
+        this.changeBuild(host, build, async () => {
+          await between?.();
+          host.emptyRoot();
+          host.legion = build === "base" ? legion : undefined;
+        }),
+      true
+    );
+  }
+  private async returned(
+    host: Host,
+    changeBuild: ReturnAndBackOptions["changeBuild"] = (build, between) =>
+      this.changeBuild(host, build, between),
+    losesFiles = false
+  ): Promise<void> {
     await returnAndBack({
+      losesFiles,
+      boundary: losesFiles ? undefined : (sent) => firstHalf(this, host, sent),
       relay: this.relay,
       dir: host.dir,
       session: () => host.id,
@@ -703,7 +753,7 @@ export class Scenarios {
         const words = marker(label);
         return { words, delivery: await this.take(host, words, from === "person") };
       },
-      changeBuild: (build, between) => this.changeBuild(host, build, between),
+      changeBuild,
       follow: (topic) => follow(this, host, topic),
       unfollow: (topic) => follow(this, host, topic, true),
       interests: () => interests(this, host),
@@ -714,7 +764,7 @@ export class Scenarios {
         await handed(this, host, sent.delivery.data, sent.words, expected);
       },
     });
-    await host.capture("returned-and-back");
+    if (host.active) await host.capture("returned-and-back");
   }
   private async outageLine(host: Host): Promise<void> {
     await outageLine({
@@ -902,6 +952,52 @@ export class Scenarios {
       );
       return;
     }
+    const delayed = /^command-delay-(restart|store|turn)$/.exec(schedule.name.replace(BY_BRIDGE, ""));
+    if (delayed !== null) {
+      await this.inOwnSessions(() => claudeDelayedCommand(this, dir, !schedule.name.endsWith(BY_BRIDGE), delayed[1] as CommandDelay));
+      return;
+    }
+    if (schedule.case === "stop" &&
+        ["still-in-envoy", "still-in-envoy-by-bridge"].includes(schedule.name)) {
+      await this.inOwnSessions(() =>
+        claudeEnvoyOnlyStop(this, dir, !schedule.name.endsWith(BY_BRIDGE))
+      );
+      return;
+    }
+    if (schedule.name === "early-return") {
+      await this.inOwnSessions(() => claudeEarlyReturn(this, dir));
+      return;
+    }
+    if (schedule.name === "early-return-synthetic-resume-only") {
+      await this.inOwnSessions(() => claudeEarlyReturnResumeOnly(this, dir));
+      return;
+    }
+    if (schedule.name === "early-return-missing-records") {
+      await this.inOwnSessions(() => claudeEarlyReturnMissingRecords(this, dir));
+      return;
+    }
+    const later = {
+      "corrected-words": claudeCorrectedWords,
+      "killed-after-the-note": claudeKilledAfterTheNote,
+      "killed-after-accept-before-note": claudeKilledAfterAcceptBeforeNote,
+      "killed-at-the-take": claudeKilledAtTheTake,
+      "retry-with-its-own-key": claudeRetryWithItsOwnKey,
+      "late-while-dispatch-is-away": claudeLateWhileDispatchIsAway,
+      "other-mode-after-the-upgrade": claudeOtherModeAfterTheUpgrade,
+    }[schedule.name.replace(BY_BRIDGE, "")];
+    if (later !== undefined) {
+      await this.inOwnSessions(() => later(this, dir, !schedule.name.endsWith(BY_BRIDGE)));
+      return;
+    }
+    if (schedule.name === "new-workspace") {
+      await this.inOwnSessions(() => newWorkspace(this, dir));
+      return;
+    }
+    const forkTopics = claudeForkTopics[schedule.name];
+    if (forkTopics !== undefined) {
+      await this.inOwnSessions(() => forkTopics(this, dir));
+      return;
+    }
     if (schedule.name === "cut-off-turn") {
       await this.inOwnSessions(() => cutOffTurns(this, dir));
       return;
@@ -922,6 +1018,14 @@ export class Scenarios {
           ? `${schedule.case}/${schedule.name} requires --base <40-hex commit> packed by host-records-stack.sh`
           : `${schedule.case}/${schedule.name} requires --base-image <image@sha256:digest>`
       );
+    }
+    if (schedule.name === "older-bridge") {
+      await this.inOwnSessions(() => olderBridge(this, dir));
+      return;
+    }
+    if (schedule.name === "return-on-the-database") {
+      await this.inOwnSessions(() => this.returnedOnTheDatabase(dir));
+      return;
     }
     const workload = schedule.case === "receipt-time" ? readReceiptWorkload() : undefined;
     const cleared = local && schedule.name === "new-session";
@@ -968,7 +1072,11 @@ export class Scenarios {
           await this.outage(host, "findRow");
           break;
         case "after-exposure":
-          await this.outage(host, "confirmRow", true);
+          await this.outage(
+            host,
+            this.selection.host === "pi" ? "after-confirmRow" : "confirmRow",
+            true
+          );
           break;
         case "records-silent":
           await silentRecords(this.recordsOf(host));
@@ -1147,12 +1255,10 @@ export class Scenarios {
             handle: async (label) => {
               await handled(this, host, label);
             },
-            told: async () =>
-              jsonl(await host.stored("records"))
-                .filter((row) => row.kind === "gap")
-                .map((row) => row.payload.detail),
+            rows: async (words) =>
+              matching(await host.stored("transcript"), host.id, words).map(rowText),
           });
-          if (this.selection.host === "claude") await lossesTold(host, 2);
+          if (this.selection.host === "claude") await lossesTold(host, 5);
           break;
         case "terminal-retained-handle":
           await terminalRetained(this, host);

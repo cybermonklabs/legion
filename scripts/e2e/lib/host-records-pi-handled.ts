@@ -1,22 +1,25 @@
 import assert from "node:assert/strict";
+import { appendStopped, rewriteStopped } from "./host-records-pi-stopped-journal";
 import { randomUUID } from "node:crypto";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { digestOfWords } from "../../../packages/envoy-client/src/host/identity";
 import { backUpStream, restoreStream } from "./host-records-codex-nats";
-import { killedAtTheRow, watchForRow } from "./host-records-kill-at-the-row";
+import { watchForPiRow } from "./host-records-pi-sql-row-watch";
+import { killedAtTheRow } from "./host-records-kill-at-the-row";
 import type { PiHost } from "./host-records-pi-host";
 import { keptNotices, piRows, piTag, teamTopic } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
-import { aged, type Json, jsonl, Refusal, rowText, until } from "./host-records-runtime";
+import { aged, type Json, jsonl, Refusal, rowText, until, withoutMarks } from "./host-records-runtime";
 import { silentRecords } from "./host-records-unanswered-records";
 
-const STALL_MS = 20_000;
+const STALL_MS = 35_000;
 
+const RECORD_ENTRY = "envoy-host-record";
 const boundaries = [
-  { name: "before-effect", rows: 0, completed: false },
-  { name: "after-confirmRow", rows: 1, completed: false },
-  { name: "after-append", rows: 1, completed: true },
+  { name: "before-effect", topicHold: "findRow", rows: 0, completed: false },
+  { name: "after-confirmRow", topicHold: "after-confirmRow", rows: 1, completed: false },
+  { name: "after-append", topicHold: "after-confirmRow", rows: 1, completed: true },
 ] as const;
 
 export async function messageKinds(scenarios: PiScenarios, dir: string): Promise<void> {
@@ -33,11 +36,7 @@ export async function messageKinds(scenarios: PiScenarios, dir: string): Promise
       let eventId: string | undefined;
       if (kind === "topic") {
         eventId = randomUUID();
-        await host.control(
-          boundary.name === "before-effect" ? "findRow" : boundary.name,
-          "hold",
-          eventId
-        );
+        await host.control(boundary.topicHold, "hold", eventId);
         await relay.publish(host.id, words, { event_id: eventId }, topic);
       } else {
         await host.control("before-hand");
@@ -47,9 +46,22 @@ export async function messageKinds(scenarios: PiScenarios, dir: string): Promise
         if (boundary.name !== "before-effect") await host.control(boundary.name, "hold", eventId);
       }
       const delivery = await relay.delivery(host.id, words, floor);
-      if (boundary.name !== "before-effect")
+      if (kind === "topic") {
+        await scenarios.boundary(host, boundary.topicHold, from, eventId);
+        if (boundary.name === "after-append") {
+          await host.control("after-append", "hold", eventId);
+          const { id: completion } = await scenarios.committed(host, delivery);
+          await until("the hold after the append of the post's completion", async () =>
+            jsonl(await host.file("events"))
+              .slice(from)
+              .find(
+                (event) =>
+                  event.operation === "after-append" && event.recordIds?.includes(completion)
+              )
+          );
+        }
+      } else if (boundary.name !== "before-effect")
         await scenarios.boundary(host, boundary.name, from, eventId);
-      else if (kind === "topic") await scenarios.boundary(host, "findRow", from, eventId);
       assert.equal(
         (await scenarios.rows(host, words)).length,
         boundary.rows,
@@ -115,7 +127,7 @@ export async function sideQuestion(scenarios: PiScenarios, dir: string): Promise
   const from = await scenarios.eventCount(host);
   await host.control("append", "hold", JSON.parse(third.delivery.data).event_id);
   model.release(unrecorded);
-  await scenarios.boundary(host, "append", from);
+  await scenarios.boundary(host, "append", from, JSON.parse(third.delivery.data).event_id);
   assert.equal(
     (await scenarios.told(host, third.id)).replies.length,
     1,
@@ -153,6 +165,8 @@ export async function burstNextStep(scenarios: PiScenarios, dir: string): Promis
   const { model, relay, door } = scenarios;
   const host = scenarios.pi(dir);
   await host.start();
+  if (!(await host.state()).proofControls.includes("findRow"))
+    throw new Refusal("The packed pi-envoy has no findRow observation for burst admission");
   const busy = piTag("busy");
   model.hold(busy);
   await host.prompt(busy);
@@ -213,7 +227,22 @@ export async function manyRecords(scenarios: PiScenarios, dir: string): Promise<
   await scenarios.shown(host, words);
   const { journalId } = await scenarios.committed(host, delivery);
   await scenarios.relay.done(delivery);
+  const { event_id: oldest, source_event_id: source, dedupe_key: key } = JSON.parse(delivery.data);
+  const others = new Map<string, string>(
+    [oldest, source, key]
+      .filter((name) => name !== undefined)
+      .map((name) => [name, name.replace(/[^.]+$/, randomUUID())])
+  );
   await scenarios.restart(host, async () => {
+    let hidden = 0;
+    await rewriteStopped(host, (entry) => {
+      let line = JSON.stringify(entry);
+      if (entry.customType === RECORD_ENTRY || !line.includes(oldest)) return entry;
+      if (line.includes(words)) hidden += 1;
+      for (const [name, other] of others) line = line.replaceAll(name, other);
+      return JSON.parse(withoutMarks(line));
+    });
+    assert.equal(hidden, 1, "The journal does not hold the one card to hide");
     const recordedAt = Date.now();
     const load = Array.from({ length: 20_001 }, (_, index) => {
       const eventId = randomUUID();
@@ -239,14 +268,16 @@ export async function manyRecords(scenarios: PiScenarios, dir: string): Promise<
         },
       };
     });
-    host.appendStopped(
+    await appendStopped(host,
       Array.from({ length: Math.ceil(load.length / 100) }, (_, batch) => ({
-        customType: "envoy-host-record",
+        customType: RECORD_ENTRY,
         data: { records: load.slice(batch * 100, (batch + 1) * 100) },
       }))
     );
   });
   await scenarios.again(host, delivery, words);
+  await scenarios.relay.done(await scenarios.relay.deliverDirectly(host.id, delivery.data));
+  await scenarios.shown(host, words);
   const fresh = piTag("after-load");
   const next = await scenarios.send(host, fresh);
   await scenarios.shown(host, fresh);
@@ -254,6 +285,24 @@ export async function manyRecords(scenarios: PiScenarios, dir: string): Promise<
   await scenarios.relay.done(next);
   const kept = (await scenarios.records(host, "completion")).length;
   assert(kept > 20_000, `The session kept ${kept} completions`);
+
+  await scenarios.restart(host, async () => {
+    await rewriteStopped(host, (entry) =>
+      entry.customType === RECORD_ENTRY && JSON.stringify(entry).includes(oldest)
+        ? {
+            ...entry,
+            data: {
+              ...entry.data,
+              records: entry.data.records.filter(
+                (row: Json) => !JSON.stringify(row).includes(oldest)
+              ),
+            },
+          }
+        : entry
+    );
+  });
+  await scenarios.relay.done(await scenarios.relay.deliverDirectly(host.id, delivery.data));
+  await scenarios.shown(host, words, 2);
 }
 
 export async function twoRoutes(scenarios: PiScenarios, dir: string): Promise<void> {
@@ -302,61 +351,38 @@ export async function twoRoutes(scenarios: PiScenarios, dir: string): Promise<vo
   }
 }
 
-export async function modelWaitsForLine(scenarios: PiScenarios, dir: string): Promise<void> {
-  const { relay, door } = scenarios;
-  if (!scenarios.rig.confirms)
-    throw new Refusal(
-      "outage/database-stall needs an Oh My Pi that confirms a saved line; run outage/database-answers-again on this one"
-    );
-  const host = scenarios.pi(dir, { storage: "sql" });
-  await host.start();
-  const release = await host.holdDatabase();
-  const messages = [piTag("held-first"), piTag("held-second")];
-  const deliveries: Json[] = [];
-  try {
-    for (const words of messages) deliveries.push(await scenarios.send(host, words));
-    const end = Date.now() + 65_000;
-    while (Date.now() < end) {
-      for (const [index, words] of messages.entries()) {
-        relay.assertHeld(deliveries[index]!);
-        assert.equal(
-          door.requests(words).length,
-          0,
-          "The provider was sent a message whose line PostgreSQL does not hold"
-        );
-      }
-      await Bun.sleep(500);
-    }
-    for (const words of messages) assert.equal((await scenarios.rows(host, words)).length, 0);
-    for (const delivery of deliveries)
-      assert(
-        relay.answers(delivery).some((answer) => answer.data === "progress"),
-        "Held work sent no relay progress"
-      );
-  } finally {
-    await release();
-  }
-  for (const [index, words] of messages.entries()) {
-    await scenarios.shown(host, words);
-    await scenarios.committed(host, deliveries[index]!);
-    await relay.done(deliveries[index]!);
-    await until("the provider to get the saved message", () =>
-      door.requests(words).length > 0 ? true : undefined
-    );
-  }
+export const HOUR_MS = 3_600_000;
+/** A message that shows in a session, and how much older the driver makes what the journal holds of it. */
+export interface AgedMessage {
+  /** The person's message, or the event of a session's or a topic's message. */
+  readonly id: string;
+  readonly words: string;
+  readonly ms: number;
 }
-
-const hour = 3_600_000;
-function age(host: PiHost, id: string, words: string, ms: number): void {
-  const older = { rows: 0, records: 0 };
-  host.rewriteStopped((entry) => {
-    const line = JSON.stringify(entry);
-    const isRecord = entry.type === "custom" && entry.customType === "envoy-host-record";
-    if (!line.includes(isRecord ? id : words)) return entry;
-    older[isRecord ? "records" : "rows"] += 1;
-    return JSON.parse(aged(line, ms));
+/** Moves the times that a stopped session's journal holds of each message back, in its lines and in its records. No clock changes. */
+export async function age(host: PiHost, messages: readonly AgedMessage[]): Promise<void> {
+  const older = messages.map(() => ({ rows: 0, records: 0 }));
+  const moved = (value: Json, kind: "rows" | "records"): Json => {
+    const line = JSON.stringify(value);
+    const index = messages.findIndex(({ id, words }) =>
+      line.includes(kind === "records" ? id : words)
+    );
+    if (index < 0) return value;
+    older[index]![kind] += 1;
+    return JSON.parse(aged(line, messages[index]!.ms));
+  };
+  await rewriteStopped(host, (entry) => {
+    if (entry.type !== "custom" || entry.customType !== RECORD_ENTRY) return moved(entry, "rows");
+    const before: Json[] = entry.data.records;
+    const records = before.map((row) => moved(row, "records"));
+    return records.every((row, index) => row === before[index])
+      ? entry
+      : { ...entry, data: { ...entry.data, records } };
   });
-  assert(older.rows > 0 && older.records > 0, "The person's message has no row or no record");
+  assert(
+    older.every(({ rows, records }) => rows > 0 && records > 0),
+    "A message to make older has no row or no record"
+  );
 }
 
 export async function laterAttempts(scenarios: PiScenarios, dir: string): Promise<void> {
@@ -368,44 +394,121 @@ export async function laterAttempts(scenarios: PiScenarios, dir: string): Promis
   await scenarios.shown(host, words);
   await scenarios.committed(host, delivery);
   await relay.done(delivery);
-  await scenarios.restart(host, async () => age(host, id, words, 71 * hour));
+  await scenarios.restart(host, () => age(host, [{ id, words, ms: 71 * HOUR_MS }]));
   await relay.done(await scenarios.laterAttempt(host, delivery, id, 2));
   assert.equal(
     (await scenarios.rows(host, words)).length,
     1,
     "A later attempt showed again within 72 hours"
   );
-  await scenarios.restart(host, async () => age(host, id, words, 2 * hour));
+  await scenarios.restart(host, () => age(host, [{ id, words, ms: 2 * HOUR_MS }]));
   await relay.done(await scenarios.laterAttempt(host, delivery, id, 3));
   await scenarios.shown(host, words, 2);
+
+  const own = piTag("retry-under-its-own-key");
+  const first = await scenarios.personMail(host, own);
+  await scenarios.shown(host, own);
+  await scenarios.committed(host, first.delivery);
+  await relay.done(first.delivery);
+  const { attempt } = await relay.retryPerson(first.id);
+  const retry = await relay.deliverDirectly(
+    host.id,
+    JSON.stringify({
+      ...JSON.parse(relay.laterAttempt(first.delivery.data, attempt)),
+      dedupe_key: `host-records-retry-${randomUUID()}`,
+    })
+  );
+  await relay.done(retry);
+  const shown = await scenarios.shown(host, own, 2);
+  assert.equal(
+    shown.filter(({ card }) => card === true).length,
+    1,
+    "A Retry under a key of its own did not come as one card"
+  );
+  await scenarios.restart(host);
+  await relay.done(await relay.redeliver(retry));
+  await scenarios.shown(host, own, 2);
 }
 
-/** PostgreSQL saves nothing of the session for a while, and then answers again. */
+/** The store gives no answer from the save of a first message on. Two more come before it answers again. */
 export async function databaseAnswersAgain(scenarios: PiScenarios, dir: string): Promise<void> {
-  const { relay } = scenarios;
+  const { relay, door } = scenarios;
   const host = scenarios.pi(dir, { storage: "sql" });
   await host.start();
-  const sent: { words: string; delivery: Json }[] = [];
-  const release = await host.holdDatabase();
+  const sent: { words: string; delivery: Json; isPerson: boolean }[] = [];
+  const send = async (label: string, isPerson = false): Promise<string> => {
+    const words = piTag(label);
+    sent.push({ words, delivery: await scenarios.send(host, words, isPerson), isPerson });
+    return words;
+  };
+  const hold = await host.holdSave(["HOST-RECORDS-PI-read-as-the-stall-began-"]);
   try {
-    for (const from of ["session", "person"]) {
-      const words = piTag(`during-the-stall-${from}`);
-      sent.push({ words, delivery: await scenarios.send(host, words, from === "person") });
-    }
-    await Bun.sleep(STALL_MS);
-    for (const { words } of sent)
+    const read = await send("read-as-the-stall-began");
+    await until("PostgreSQL to hold the save of the first message", async () =>
+      (await hold.isHeld()) ? true : undefined
+    );
+    await until("the agent to read the first message", () =>
+      door.requests(read).length > 0 ? true : undefined
+    );
+    const waiting = [
+      await send("during-the-stall-session"),
+      await send("during-the-stall-person", true),
+    ];
+    const nothingEnds = (): void => {
+      for (const { delivery } of sent) relay.assertHeld(delivery);
+      for (const words of waiting)
+        assert.equal(
+          door.requests(words).length,
+          0,
+          "The agent got a message while the store gave no answer"
+        );
+    };
+    const limit = await until(
+      "the plugin to give up its first wait for the save",
+      () => {
+        nothingEnds();
+        return host.savesGivenUp()[0];
+      },
+      120_000
+    );
+    for (const end = Date.now() + limit + STALL_MS; Date.now() < end; await Bun.sleep(500))
+      nothingEnds();
+    for (const { words, delivery, isPerson } of sent) {
       assert.equal(
         (await scenarios.rows(host, words)).length,
         0,
-        "PostgreSQL saved a message while its row was held, so nothing was stalled"
+        "PostgreSQL saved a message in the stall, so nothing was stalled"
       );
+      if (isPerson) {
+        assert(delivery.headers["Envoy-First-Handling"], "The Send has no first-handling proof");
+        assert.equal(
+          relay.answers(delivery).length,
+          0,
+          "The pending first-handling Send was acknowledged before it was claimed"
+        );
+        assert(
+          relay.deliveries.filter((copy) => copy.reply === delivery.reply).length >= 2,
+          "The listener did not retain and resend the pending Send during the stall"
+        );
+      } else {
+        assert(
+          relay.answers(delivery).some(({ data }) => data === "progress"),
+          "Envoy did not hear that a message still waits"
+        );
+      }
+    }
   } finally {
-    await release();
+    await hold.release();
   }
   for (const { words, delivery } of sent) {
     await scenarios.shown(host, words);
     await scenarios.committed(host, delivery);
     await relay.done(delivery);
+    assert.equal(
+      relay.answers(delivery).filter(({ data }) => data === "done").length,
+      1,
+      "Envoy got the answer to a message from the stall more than once"
+    );
   }
   for (const { words, delivery } of sent) await scenarios.again(host, delivery, words);
   await scenarios.restart(host);
@@ -508,11 +611,9 @@ export async function killAtTheRow(scenarios: PiScenarios, dir: string): Promise
     dir,
     tries: 12,
     stopAtTheRow: async (words, sort) => {
-      const file = host.journalFile();
-      assert(file !== undefined, "The session has no journal file");
       const { pid } = await host.state();
-      const stopped = await watchForRow({
-        file,
+      const stopped = await watchForPiRow({
+        host,
         words,
         pid,
         evidence: join(dir, `row-watch-${randomUUID()}`),

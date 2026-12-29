@@ -3,6 +3,9 @@
 Shared process, wait, socket and evidence utilities for the [relay proof](../host-records-relay.md) and [pod proof](../host-records-pod-kind.md).
 The caller supplies isolated paths, command environments and operation names; these utilities do not select schedules or report proof passes.
 
+`driverAddress` gives the one address that the driver's own servers listen on: loopback for a local run, and `HOST_RECORDS_ADVERTISE_HOST` for a pod run.
+It refuses a pod run where that is missing, no IPv4 address or `0.0.0.0`, because whoever reaches the scratch Dispatch can write as a person.
+
 `jsonl` reads complete newline-terminated JSON rows, `present` treats only a missing file as empty, and `record` appends JSONL evidence.
 `hostRecords` reads a record file as the hosts do: a line that repeats a record's `id` is the same record, written again after a save that was not confirmed.
 `jsonlFile` yields the complete rows of a file one at a time, and `writeJsonlFile` streams rows to a file, for evidence that is too large to hold in memory.

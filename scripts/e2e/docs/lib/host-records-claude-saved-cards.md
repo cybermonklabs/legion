@@ -15,7 +15,8 @@ Every schedule first requires this state: the two are answered, their text was i
 - `saved-cards-clear`: the person ends the turn by Esc and types `/clear`, in two sessions.
   With a role held, the listener hands the eight over, so each of the ten shows once in the new conversation, the saved ones first.
   Without a role, the two saved cards show once in the new conversation, and the eight show once when the person resumes the old one.
-  The two do not show in the old conversation then.
+  Claude Code 2.1.358 keeps each waiting card at the Esc in a row of the old conversation, and gives it to the agent at the next turn there.
+  So the two show once in the old conversation too when that Claude Code kept them, and otherwise not at all.
 
 - `saved-cards-resume`: the person ends the turn by Esc, goes to another conversation with `/resume`, and comes back.
   None of the ten shows in the other conversation, and each shows once after the return, the saved ones first.

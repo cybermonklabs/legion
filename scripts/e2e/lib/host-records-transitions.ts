@@ -20,6 +20,7 @@ import {
 } from "./host-records-runtime";
 import type { Scenarios } from "./host-records-scenarios";
 import { forgeNextEvent } from "./host-records-terminal";
+import { firstHalf } from "./host-records-upgrade-boundary";
 
 const tag = (name: string) => `HOST-RECORDS-${name}-${randomUUID()}`;
 
@@ -599,6 +600,16 @@ export async function legacyTakeover(scenarios: Scenarios, host: Host): Promise<
 
   await host.capture("base-plugin-before-upgrade");
   await host.kill();
+  const forged = scenarios.relay.deliveries.find(
+    ({ session, data }) => session === host.id && data.includes(`"${forgedEventId}"`)
+  );
+  assert(forged, "The session got no message under the forged id");
+  const endsHere = await firstHalf(scenarios, host, [
+    { words: oldCardWords, delivery: oldCardDelivery },
+    { words: oldPersonWords, delivery: oldPersonDelivery },
+    { words: JSON.parse(forged.data).payload_summary, delivery: forged },
+  ]);
+  if (endsHere) return;
   const genuineWords = tag("dispatch-after-forged");
   await scenarios.relay.commentIssue(issue, genuineWords);
 
@@ -1016,6 +1027,7 @@ export async function expiryLosses(scenarios: Scenarios, host: Host): Promise<vo
     90_000
   );
   await host.capture("after-loss-1");
+  await handled(scenarios, host, "after-the-first-loss");
 
   await host.kill();
   await host.start(true);

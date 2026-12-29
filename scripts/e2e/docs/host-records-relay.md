@@ -17,19 +17,21 @@ bash scripts/e2e/host-records-startup.sh --evidence-dir /work/out/host-records-s
 
 Set `LEGION_TEST_PG_DSN` to the isolated loopback PostgreSQL server with pgvector.
 Install the checked-out frozen Bun workspace first.
-The command uses the driver's production plugin packaging and pinned Claude installation with `npm ci --ignore-scripts`.
-It starts the production `legion launcher` on loopback and sends real launcher hello and start frames.
-The launcher's own keeper saves the actual Claude transcript and HostRecords in a new session database.
+The command uses the driver's production plugin packaging and the pinned installation of the host.
 Only the model provider is scripted.
+It runs `startup/waiting-mail` of Oh My Pi, which the [start check](lib/host-records-pi-startup.md) describes.
 
-The `startup/keeper-message` schedule sends one relay message.
+With `--host claude` it runs `startup/keeper-message` of Claude Code, which `npm ci --ignore-scripts` installs.
+That schedule starts the production `legion launcher` on loopback and sends real launcher hello and start frames.
+The launcher's own keeper saves the actual Claude transcript and HostRecords in a new session database.
+The schedule sends one relay message.
 It holds the production boundary after row confirmation and requires exactly one eligible row in SQL without completion or settlement.
 It then holds the completion append and requires exactly one completion in SQL while the relay remains unsettled.
 The completion must contain the real keeper's receipt, not local-file confirmation.
 Only after both SQL captures does the schedule release the hold and require `done`.
 A keeper request naming a different session must return `unavailable`.
+Its evidence includes `claude/startup/keeper-message/startup-proof.json`, the rejected request, SQL captures, raw launcher frames and process logs.
 
-Evidence includes `claude/startup/keeper-message/startup-proof.json`, the rejected request, SQL captures, raw launcher frames and process logs.
 The root retains source identity, the working-copy patch, executable hashes and install logs.
 The stack removes only its own databases and processes.
 This startup check does not replace the pod conformance schedules or the receipt workload.
@@ -57,23 +59,19 @@ No model credential is needed.
 - `HOST_RECORDS_PI_OMP_ARCHIVE` can point to a local copy of the pinned Oh My Pi Linux x64 release archive.
   The installer still verifies it against `OMP_SHA256` before extraction.
 
-- `HOST_RECORDS_PI_UNCONFIRMED=1` says that the pinned Oh My Pi release is from before the confirmed calls.
-  Each completion must then say `unconfirmed-host`, and a `confirmed` one fails the run; without the setting it is the other way round.
-  Such a run proves what the message flow does on that release, and no durable write.
-
 - Codex requires `XDG_CACHE_HOME` (or `$HOME/.cache`) outside `/tmp` and `$TMPDIR`, because Codex refuses helper links under a temporary directory.
 
 ## Selectors
 
 Options are `--case`, `--schedule`, `--host`, `--base`, `--claude-version` and `--evidence-dir`.
-Cases are `startup`, `conformance`, `handled`, `outage`, `upgrade`, `lost-record`, `follows`, `origin`, `stop`, `expiry`, `receipt-time`, `event-restore` and `all`.
+Cases are `startup`, `conformance`, `handled`, `repeat`, `outage`, `upgrade`, `lost-record`, `follows`, `origin`, `stop`, `gap`, `expiry`, `receipt-time`, `event-restore` and `all`.
 Hosts are `pi`, `claude` and `codex`.
 Omitting `--host` runs every applicable host for the selected case and schedule; omitting `--case` defaults to `all`.
 `--case all` orders `receipt-time` schedules after correctness schedules.
 Unknown or inapplicable host, case or schedule combinations exit 2 without starting the stack.
 `HOST_RECORDS_VALIDATE_ONLY=1` checks CLI selection and prints the resolved schedule list as JSON without requiring PostgreSQL or starting services.
 
-`--base <40-hex commit>` is required whenever `upgrade/legacy-takeover`, `upgrade/return-and-back`, `upgrade/cut-command`, `upgrade/pasted-card`, `upgrade/waiting-message`, `upgrade/card-in-a-turn`, `stop/released-plugin-stop` or `lost-record/unseen-post` is selected (including `--case upgrade`, `--case stop`, `--case lost-record` and `--case all`).
+`--base <40-hex commit>` is required whenever `upgrade/legacy-takeover`, `upgrade/return-and-back`, `upgrade/return-on-the-database`, `upgrade/over-an-older-build`, `upgrade/over-an-older-build-on-the-database`, `upgrade/cut-command`, `upgrade/pasted-card`, `upgrade/waiting-message`, `upgrade/card-in-a-turn`, `upgrade/older-bridge`, `gap/told-on-return`, `stop/released-plugin-stop` or `lost-record/unseen-post` is selected (including `--case upgrade`, `--case stop`, `--case lost-record` and `--case all`).
 
 `--claude-version <version>` runs a [locked Claude Code](lib/host-records-claude-version.md) other than the worker's, and requires `--host claude`.
 Schedules that need a newer version are selected only with it, and `report.json` names the version that ran under `hostPins.claude`.
@@ -87,7 +85,7 @@ Schedules that need a newer version are selected only with it, and `report.json`
 - `handled`: `effect-before-record`, `record-before-answer`, `after-answer` (including a Retry-within-72h frame handed directly to the host), `before-effect`, `message-kinds`, `side-question`, `answer-not-taken`, `answer-not-taken-by-bridge`, `answer-waits`, `answer-waits-by-bridge`, `kill-at-the-row`, `burst-admission`, `over-20000-records`, `source-collisions`, `two-routes`, `later-attempts`, `retry-in-the-other-mode`, `retry-in-the-other-mode-by-bridge`, `nats-restore`, `terminal-retained-handle`, `bridge-repeat-echo`, `outage-line`, `cut-off-turn`, `saved-cards-kill`, `saved-cards-clear`, `saved-cards-resume`, and with a newer Claude Code `held-card` (pod also runs `answer-behind-a-proxy`).
   The first four run for a session message and for a person's message.
   The [kill at the row](lib/host-records-kill-at-the-row.md) describes `kill-at-the-row` for all three hosts.
-  The [Retry in the other mode](lib/host-records-retry-in-the-other-mode.md) describes `retry-in-the-other-mode` for all three hosts.
+  The [Retry in the other mode](lib/host-records-retry-in-the-other-mode.md) describes `retry-in-the-other-mode` for all three hosts, and `retry-killed-at-the-row` for Oh My Pi.
   The [cut-off turns](lib/host-records-claude-cut-off.md) describe `cut-off-turn`.
   The [held card](lib/host-records-claude-held-card.md) describes `held-card`, which kills the host while Claude Code keeps a card back.
   The [saved cards](lib/host-records-claude-saved-cards.md) describe `saved-cards-kill`, `saved-cards-clear` and `saved-cards-resume`: ten messages during one tool call, and then a kill, a `/clear` or a `/resume`.
@@ -99,10 +97,11 @@ Schedules that need a newer version are selected only with it, and `report.json`
   The [unanswered records](lib/host-records-unanswered-records.md) describe `records-silent` and `records-damaged`, which run in a terminal for the same reason.
   The [line that stops nothing](lib/host-records-line-stops-nothing.md) describes the last two, one in a terminal and one behind the bridge of a Legion pane.
 
-- `upgrade`: `legacy-takeover`, `return-and-back`, `cut-command`, `pasted-card`, `keeper-blank-line`, and with a newer Claude Code `waiting-message` and `card-in-a-turn`.
+- `upgrade`: `legacy-takeover`, `return-and-back`, `return-on-the-database`, `cut-command`, `pasted-card`, `keeper-blank-line`, `older-bridge`, and with a newer Claude Code `waiting-message` and `card-in-a-turn`.
   The [return schedule](lib/host-records-return.md) goes from the base release to the head, back, and forward again.
   The [cut command](lib/host-records-cut-command.md) goes the same way while a command runs.
   The [pasted card](lib/host-records-pasted-cards.md) brings the message of a card that a person had posted before the upgrade.
+  The [older bridge](lib/host-records-older-bridge.md) runs the plugin of the head behind the bridge of the base release.
   The [waiting message](lib/host-records-claude-waiting.md) describes `waiting-message`, whose base release must keep a message that waits for the running turn.
   The [card in a turn](lib/host-records-card-in-a-turn.md) describes `card-in-a-turn`, whose cards the base release handled during a turn.
 
@@ -133,25 +132,34 @@ Schedules that need a newer version are selected only with it, and `report.json`
 
 - `conformance`: `store-unavailable`, `read-failure`, `effect-before-record`.
 
-- `handled`: `effect-before-record`, `record-before-answer`, `after-answer`, `before-effect`, `message-kinds`, `side-question`, `shell-command`, `answer-not-taken`, `answer-waits`, `answer-behind-a-proxy`, `kill-at-the-row`, `burst-admission`, `over-20000-records`, `source-collisions`, `two-routes`, `later-attempts`, `retry-in-the-other-mode`, `nats-restore`, `outage-line`.
+- `handled`: `effect-before-record`, `record-before-answer`, `after-answer`, `before-effect`, `message-kinds`, `side-question`, `shell-command`, `answer-not-taken`, `answer-waits`, `answer-behind-a-proxy`, `kill-at-the-row`, `burst-admission`, `over-20000-records`, `source-collisions`, `two-routes`, `later-attempts`, `retry-in-the-other-mode`, `retry-killed-at-the-row`, `nats-restore`, `outage-line`, `cannot-tell-saves`.
   The [answer schedules](lib/host-records-answers.md) describe the three that begin with `answer-`.
   The [outage step](lib/host-records-outage-line.md) describes `outage-line`.
+  The [program that cannot tell a save](lib/host-records-pi-cannot-tell-saves.md) describes `cannot-tell-saves`.
 
-- `outage`: `before-admission`, `after-exposure`, `records-silent`, `database-stall`, `database-answers-again` (these two with the journal in PostgreSQL), `line-stops-nothing`.
-  `database-stall` needs a release that confirms a saved line, and is refused with exit 2 under `HOST_RECORDS_PI_UNCONFIRMED=1`; `database-answers-again` runs on both.
+- `repeat`: `killed-after-the-note`, `killed-before-the-note` (these two with the journal in PostgreSQL), `killed-while-a-picture-loads`.
+  The [repeat schedules](lib/host-records-pi-repeat.md) kill the program with a message that its store does not have.
+
+- `outage`: `before-admission`, `after-exposure`, `records-silent`, `database-answers-again`, `killed-in-the-save` (these two with the journal in PostgreSQL), `line-stops-nothing`.
+  In `database-answers-again` the store gives no answer until the plugin has given up its wait and for 35 seconds more, and `killed-in-the-save` [kills the program while a save is under way](lib/host-records-pi-kill-in-save.md).
   The [line that stops nothing](lib/host-records-line-stops-nothing.md) describes the last.
 
-- `upgrade`: `legacy-takeover`, `cut-command`.
+- `upgrade`: `legacy-takeover`, `return-and-back`, `over-an-older-build`, `over-an-older-build-on-the-database`, `cut-command`.
+  The [return schedule](lib/host-records-return.md) goes from the base release to the head, back, and forward again.
+  The [older build](lib/host-records-pi-cannot-tell-saves.md) goes from the base release to the head on a program that cannot tell a save, and then to the head on the pinned one.
   The [cut command](lib/host-records-cut-command.md) returns to the base release while a command runs, and goes forward again.
 
 - `follows`: `restart-backlog`, `new-session`, `session-switch`, `listener-only-topic`, `role-kept`, `role-message`, `role-moved`, `role-released`, `role-without-holder`, `role-claim-refused`, `access-changed`, `access-changed-role-moved`.
 
 - `origin`: `session-dispatch-collision` (the forged-before-upgrade half runs inside `upgrade/legacy-takeover`).
 
-- `stop`: `stop-not-known-retry`.
+- `stop`: `stop-not-known-retry`, `still-in-envoy` (also in a pod).
+  The [Stop that leaves Envoy's mail](lib/host-records-pi-envoy-only-stop.md) describes the second.
+
+- `gap`: `told-on-return`.
+  The [notice of missing mail](lib/host-records-pi-gap.md) comes from the listener of the head, when a session comes back to another or an emptied stream.
 
 - `expiry`: `two-losses-quiet-control`, `reconnect-losses`, `unread-losses`.
-  With `HOST_RECORDS_PI_UNCONFIRMED=1` they read the [loss notices](lib/host-records-pi-losses.md) in the conversation, because such a release records no loss.
 
 - `receipt-time`: `requested-save`.
 
@@ -201,11 +209,21 @@ It writes two scoped DPoP token-file credentials with overlapping project lists 
 The schedule rotates credentials across restart and compares the listener's recorded projects with each phase.
 The helper reads `projects` and `broker_token` directly from the listener's `envoy_sessions` JetStream KV entry.
 
-## Faults and evidence
+## A plugin whose steps can be held
 
-A schedule that holds or refuses a step of the plugin, or reads its events, needs a plugin that is built with the control patch for that, and is refused with exit 2 on any other.
+A schedule that holds or refuses a step of the plugin, or reads its events, needs a plugin that is built with the patch of its host, and is refused with exit 2 on any other.
+[`controls/host-records/`](../controls/host-records) holds the patches, and [a test](control-patches.md#the-tests) keeps them applying.
+Apply one in a checkout of its own, and run the schedule there:
+
+```sh
+git apply scripts/e2e/controls/host-records/pi.patch
+```
+
 Such a build reads `LEGION_HOST_RECORDS_PROOF_DIR`; the plugin as it ships names no such variable, and every other schedule runs on it.
 `patchedLines` in `report.json` names the lines of `packages/` that the checkout changes on top of `testedCommit`, so a run on a patched build says so.
+
+## Faults and evidence
+
 The driver writes `control.json` with `operation`, `action` and an optional `eventId`, and reads sanitized `events.jsonl` from the production seam.
 For Oh My Pi, `PiModelDoor` checks every schedule and fails if the model provider receives a marked message before the session's store holds it.
 The messages of the receipt replay carry no marker, so this check does not cover them.
@@ -246,7 +264,7 @@ See the [receipt replay](lib/host-records-receipt-workload.md) for the input fie
 - `event-restore`: Dispatch startup sequence repair for restored event IDs.
   Each host's schedule waits more than three minutes, which is the least time between two starts that the repair covers.
 
-- Pi confirmation schedules: released `.omp-pin` fork build carrying confirmed append/message entry APIs.
+- Oh My Pi: the `.omp-pin` release, whose session manager has `flushSyncThenConfirm`.
 
 ## Runner placement
 

@@ -12,9 +12,11 @@ import { type AddressInfo, connect, type Socket } from "node:net";
 import { join } from "node:path";
 import type { Rig } from "./host-records-host";
 import type { Placement } from "./host-records-options";
-import { command, type Json, record } from "./host-records-runtime";
+import { command, driverAddress, type Json, record } from "./host-records-runtime";
 
 const ANSWER = /^\/api\/v\d+\/(?:messages|comments)\/([^/]+)\/(?:reply|direct-replies)$/;
+const ACCEPT =
+  /^\/api\/v\d+\/(?:messages|comments)\/([^/]+)\/deliveries\/\d+\/(?:accept|state)$/;
 const BEHIND_THE_PROXY = "dispatch.host-records.test";
 const PROXY_REFUSAL = { "cipher-proxy-forwarded": "false", "cipher-proxy-code": "GRANT_ENDED" };
 
@@ -33,6 +35,10 @@ export type DispatchState =
   | "may-have-stored"
   | "silent"
   | "signed-out"
+  | "unavailable"
+  | "holds-accepts"
+  | "answers-accepts-late"
+  | "holds-pictures"
   | "proxy-refuses"
   | "tunnel-refused";
 
@@ -41,6 +47,7 @@ export interface AnswerTry {
   readonly at: number;
   readonly message: string;
   readonly sent: Json;
+  readonly key?: string | undefined;
   /** What the route did with it, once it has done so. */
   end?: string;
 }
@@ -52,8 +59,6 @@ export interface DispatchGateOptions {
   /** The address that the host reaches, and the port, or 0 for a free one. */
   readonly address: string;
   readonly port: number;
-  /** Where the server listens, if not on `address`. */
-  readonly bind?: string;
   /** Makes the host reach Dispatch over TLS through an HTTP proxy. */
   readonly asProxy?: boolean;
 }
@@ -81,6 +86,31 @@ async function listening(server: Server, port: number, host: string): Promise<nu
 /** One host's own HTTP route to the scratch Dispatch, which can refuse, lose, hold or not answer what the host sends. */
 export class DispatchGate {
   readonly tries: AnswerTry[] = [];
+  readonly acceptReads: { at: number; message: string; attempt: number; path: string; method: string; status?: number; answer?: Json; endedAt?: number }[] = [];
+  readonly pictureReads: { at: number; path: string; releasedAt?: number; closedAt?: number }[] = [];
+  holdsPicture(read: DispatchGate["pictureReads"][number]): boolean {
+    return this.state === "holds-pictures" && read.releasedAt === undefined &&
+      read.closedAt === undefined && !this.free.has(read.path);
+  }
+  /** Reads the whole answer to a take as it comes, so that it is known also while the route keeps it back. */
+  private async wholeAnswer(
+    response: IncomingMessage,
+    read: DispatchGate["acceptReads"][number]
+  ): Promise<Buffer> {
+    const parts: Buffer[] = [];
+    for await (const part of response) parts.push(part);
+    const whole = Buffer.concat(parts);
+    try { read.answer = JSON.parse(whole.toString("utf8")) as Json; }
+    catch { read.answer = { unreadable: true }; }
+    read.endedAt = Date.now();
+    this.note({ kind: "own-picture-accept", ...read });
+    return whole;
+  }
+  /** The messages whose turn the host asked for, in order. */
+  readonly accepts: string[] = [];
+  /** The pictures that the host asked for, in order. */
+  readonly pictures: string[] = [];
+  private readonly free = new Set<string>();
   private state: DispatchState = "open";
   private changed = Promise.withResolvers<void>();
   private readonly tunnels = new Set<Socket>();
@@ -102,7 +132,7 @@ export class DispatchGate {
         ? (_, answer) => say(answer, 405, "METHOD_NOT_ALLOWED", "this proxy opens tunnels only")
         : take
     );
-    const port = await listening(outer, options.port, options.bind ?? options.address);
+    const port = await listening(outer, options.port, options.address);
     gate.servers.push(outer);
     gate.address = `http://${options.address}:${port}`;
     if (options.asProxy) await gate.openInside(outer, take);
@@ -119,6 +149,12 @@ export class DispatchGate {
     this.changed.resolve();
     this.changed = Promise.withResolvers<void>();
     if (state === "tunnel-refused") for (const socket of this.tunnels) socket.destroy();
+  }
+  /** Answers for one picture while the state holds the others. */
+  letGo(picture: string): void {
+    this.free.add(picture);
+    this.changed.resolve();
+    this.changed = Promise.withResolvers<void>();
   }
   /** Each time that the host sent the answer to `message`, in order. */
   triesOf(message: string): AnswerTry[] {
@@ -186,10 +222,39 @@ export class DispatchGate {
     }
     const body = Buffer.concat(chunks);
     const message = request.method === "POST" ? ANSWER.exec(target.pathname)?.[1] : undefined;
+    const ownAccept = /^\/api\/v\d+\/(?:messages|comments)\/([^/]+)\/deliveries\/(\d+)\/(?:accept|state)$/.exec(target.pathname);
+    const acceptRead: DispatchGate["acceptReads"][number] | undefined =
+      ownAccept === null || request.method === "GET" ? undefined : {
+        at: Date.now(), message: ownAccept[1]!, attempt: Number(ownAccept[2]),
+        path: target.pathname, method: request.method ?? "",
+      };
+    if (acceptRead !== undefined) this.acceptReads.push(acceptRead);
+    const asked = ACCEPT.exec(target.pathname)?.[1];
+    if (asked !== undefined && request.method !== "GET") this.accepts.push(asked);
+    while (asked !== undefined && this.state === "holds-accepts") await this.changed.promise;
+    if (request.method === "GET" && target.pathname.includes("/artifacts/")) {
+      this.pictures.push(target.pathname);
+      const picture: DispatchGate["pictureReads"][number] = { at: Date.now(), path: target.pathname };
+      this.pictureReads.push(picture);
+      this.note({ kind: "own-picture-read", ...picture });
+      answer.once("close", () => {
+        picture.closedAt = Date.now();
+        this.note({ kind: "own-picture-closed", ...picture });
+      });
+      while (this.state === "holds-pictures" && !this.free.has(target.pathname))
+        await this.changed.promise;
+      picture.releasedAt = Date.now();
+      this.note({ kind: "own-picture-released", ...picture });
+    }
     const sent: AnswerTry | undefined =
       message === undefined
         ? undefined
-        : { at: Date.now(), message, sent: JSON.parse(body.toString("utf8")) as Json };
+        : {
+            at: Date.now(),
+            message,
+            sent: JSON.parse(body.toString("utf8")) as Json,
+            key: [request.headers["idempotency-key"]].flat()[0],
+          };
     if (sent !== undefined) this.tries.push(sent);
     while (sent !== undefined && this.state === "holds") await this.changed.promise;
     const { state } = this;
@@ -208,6 +273,10 @@ export class DispatchGate {
     if (state === "signed-out") {
       say(answer, 401, "UNAUTHORIZED", "invalid bearer token");
       return ended("signed out");
+    }
+    if (state === "unavailable") {
+      say(answer, 503, "UNAVAILABLE", "the proof's route to Dispatch is not available");
+      return ended("not available");
     }
     if (state === "proxy-refuses") {
       say(
@@ -237,6 +306,14 @@ export class DispatchGate {
       },
       (response) => {
         const status = response.statusCode ?? 502;
+        let taken: Promise<Buffer> | undefined;
+        if (acceptRead !== undefined) {
+          acceptRead.status = status;
+          taken = this.wholeAnswer(response, acceptRead);
+          taken.catch((error: unknown) =>
+            this.note({ kind: "own-picture-accept-failed", ...acceptRead, error: String(error) })
+          );
+        }
         if (sent !== undefined && state === "may-have-stored" && status < 300) {
           response.resume();
           response.on("end", () => {
@@ -245,9 +322,23 @@ export class DispatchGate {
           });
           return;
         }
-        answer.writeHead(status, response.headers);
-        response.pipe(answer);
-        response.on("end", () => ended(`passed on, ${status}`));
+        const passOn = (): void => {
+          if (taken !== undefined) {
+            void taken
+              .then((whole) => {
+                answer.writeHead(status, response.headers);
+                answer.end(whole);
+              })
+              .catch(() => answer.destroy());
+            return;
+          }
+          answer.writeHead(status, response.headers);
+          response.pipe(answer);
+          response.on("end", () => ended(`passed on, ${status}`));
+        };
+        if (asked !== undefined && state === "answers-accepts-late")
+          void this.changed.promise.then(passOn);
+        else passOn();
       }
     );
     onward.on("error", () => {
@@ -267,20 +358,14 @@ export async function openDispatchGate(
   dir: string,
   asProxy = false
 ): Promise<DispatchGate> {
-  if (placement === "pod") {
-    const address = process.env.HOST_RECORDS_ADVERTISE_HOST;
-    assert(address, "A pod needs an address of this machine for its route to Dispatch");
+  if (placement === "pod" || asProxy)
     return DispatchGate.open({
       target: rig.dispatch,
       dir,
-      address,
+      address: driverAddress(placement),
       port: 0,
-      bind: "0.0.0.0",
       asProxy,
     });
-  }
-  if (asProxy)
-    return DispatchGate.open({ target: rig.dispatch, dir, address: "127.0.0.1", port: 0, asProxy });
   opened += 1;
   assert(opened <= LAST_GATE_ADDRESS, "The stack names no further address for a route to Dispatch");
   return DispatchGate.open({

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { codexLayout, prepareCodexLayout } from "./host-records-codex-layout";
 import { randomUUID } from "node:crypto";
 import {
   copyFileSync,
@@ -14,6 +15,7 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
 import { Kvm } from "@nats-io/kv";
+import { codeModeConfig } from "./host-records-codex-code-mode";
 import type { CodexModel } from "./host-records-codex-model";
 import {
   freeze,
@@ -135,6 +137,7 @@ function cacheDirectory(): string {
 
 export class CodexHost {
   readonly rig: Rig;
+  readonly layout = codexLayout();
   readonly root: string;
   readonly ownRoot: boolean;
   readonly tmux: string;
@@ -160,30 +163,36 @@ export class CodexHost {
     this.rig = relay.rig;
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     this.ownRoot = parent === undefined;
-    this.root = parent?.root ?? mkdtempSync(join(cacheDirectory(), "hrc-"));
+    this.root = parent?.root ?? this.layout?.root ?? mkdtempSync(join(cacheDirectory(), "hrc-"));
+    if (this.layout) prepareCodexLayout(this.layout, model.url, install.head.work);
     this.tmux = join(this.root, `t-${this.run.slice(0, 8)}`);
-    this.queues = parent?.queues ?? new QueueWatch(this.root, join(dir, "queue-runs.jsonl"));
+    this.queues = parent?.queues ?? new QueueWatch(this.root, join(dir, "queue-runs.jsonl"), this.codexHome);
     this.group = parent?.group ?? new Set();
     if (parent !== undefined) this.market = parent.market;
-    else this.prepareHome();
+    else if (!this.layout?.restore) this.prepareHome();
+    else {
+      mkdirSync(join(this.home, ".config", "legion"), { recursive: true });
+      this.writeEnvoyConfig(this.rig.dispatch);
+      writeFileSync(this.machineTokenFile, "host-records-proof-placeholder", { mode: 0o600 });
+    }
   }
   get id(): string {
     return this.podSession ?? this.thread;
   }
   get codexHome(): string {
-    return join(this.root, "c");
+    return this.layout?.codexHome ?? join(this.root, "c");
   }
   get home(): string {
-    return join(this.root, "h");
+    return this.layout?.home ?? join(this.root, "h");
   }
   get cwd(): string {
-    return join(this.root, "w");
+    return this.layout?.cwd ?? join(this.root, "w");
   }
   get tmp(): string {
-    return join(this.root, "t");
+    return this.layout?.tmp ?? join(this.root, "t");
   }
   get proofDir(): string {
-    return join(this.root, "p");
+    return this.layout?.proofDir ?? join(this.root, "p");
   }
   get stateDir(): string {
     assert(this.market !== "", "Plugin marketplace name is not known before install");
@@ -231,6 +240,7 @@ export class CodexHost {
         'trust_level = "trusted"',
         "[tui]",
         "screen_reader_detection_done = true",
+        ...codeModeConfig(),
         "",
       ].join("\n"),
       { mode: 0o600 }
@@ -264,7 +274,12 @@ export class CodexHost {
       HOME: this.home,
       CODEX_HOME: this.codexHome,
       XDG_CONFIG_HOME: join(this.home, ".config"),
-      XDG_STATE_HOME: join(this.home, ".local", "state"),
+      XDG_STATE_HOME: this.layout ? process.env.XDG_STATE_HOME : join(this.home, ".local", "state"),
+      ...(this.layout ? {
+        XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
+        XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+        XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+      } : {}),
       TMPDIR: this.tmp,
       ENVOY_HEARTBEAT_MS: "5000",
       AGENT_SECRETS_URL: this.rig.accessBroker,
@@ -382,6 +397,17 @@ export class CodexHost {
     const match = /^(?:.*│)?[ \t]*›(?:[ \t](.*))?$/.exec(line.trimEnd());
     return match === null ? undefined : (match[1] ?? "");
   }
+  async emptyComposer(): Promise<void> {
+    await until(
+      "the Codex composer to be empty",
+      async () => {
+        await this.sendKeys("C-u");
+        const held = await this.composerText();
+        return held === "" || held?.startsWith("Ask Codex") ? true : undefined;
+      },
+      30_000
+    );
+  }
   private async waitForComposer(): Promise<void> {
     let answeredModel = false;
     let last = "";
@@ -419,7 +445,7 @@ export class CodexHost {
     if (this.mode === "custom") {
       this.remoteSocket = join(this.root, `ep-${this.generation}.sock`);
       await this.serve(`unix://${this.remoteSocket}`, this.remoteSocket);
-    } else if (this.mode === "shared" && this.podSession !== undefined) {
+    } else if (this.mode === "shared" && (this.podSession !== undefined || this.layout !== undefined)) {
       const socket = join(this.codexHome, "app-server-control", "app-server-control.sock");
       await this.serve("unix://", socket);
     }
@@ -830,7 +856,7 @@ export class CodexHost {
   requireProofHook(): void {
     if (!this.install.head.namesProofVariable)
       throw new Refusal(
-        "The packed plugin holds and refuses no step; build it with the control patch that lets a schedule do so"
+        "The packed plugin holds and refuses no step; apply the patch of its host in scripts/e2e/controls/host-records first"
       );
   }
   control(operation: string, action: "hold" | "unavailable" = "hold", eventId?: string): void {
