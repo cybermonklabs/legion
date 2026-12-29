@@ -25,7 +25,11 @@ const pgStatementsExtension = "pg_stat_statements"
 
 const pgLockInterval = 2 * time.Second
 
-const pgActivityInterval = time.Minute
+const pgActivityInterval = time.Second
+
+// pgStatementsApplication names each connection of pg-statements, so a sample of the active backends
+// leaves out all of them.
+const pgStatementsApplication = "loadgen-pg-statements"
 
 const pgTopStatements = 50
 
@@ -204,7 +208,7 @@ type pgStatsDB interface {
 }
 
 var openPGStats = func(ctx context.Context, url string) (pgStatsDB, error) {
-	conn, err := connectAs(ctx, url, "loadgen-pg-statements")
+	conn, err := connectAs(ctx, url, pgStatementsApplication)
 	if err != nil {
 		return nil, err
 	}
@@ -395,8 +399,8 @@ func (d *pgxStatsDB) sharedBuffers(ctx context.Context) (int64, error) {
 
 func (d *pgxStatsDB) activity(ctx context.Context) (pgActivitySample, error) {
 	rows, err := d.conn.Query(ctx, `select coalesce(wait_event_type, ''), count(*)::int, (count(*) filter (where wait_event = 'ClientWrite'))::int from pg_catalog.pg_stat_activity
-where state = 'active' and pid <> pg_catalog.pg_backend_pid()
-group by 1`)
+where state = 'active' and application_name is distinct from $1
+group by 1`, pgStatementsApplication)
 	if err != nil {
 		return pgActivitySample{}, err
 	}
@@ -414,6 +418,31 @@ group by 1`)
 		}
 	}
 	return s, rows.Err()
+}
+
+// sampleActivity counts the active backends once an interval, on a connection of its own: a read of
+// pg_locks can take longer than the interval.
+func sampleActivity(ctx context.Context, url string, from, to time.Time, interval time.Duration, lg *log.Logger) *pgActivityWindow {
+	a := &pgActivityWindow{IntervalS: interval.Seconds(), Samples: []pgActivitySample{}}
+	const name = "pg-statements activity"
+	db, err := openPGStats(ctx, url)
+	if err != nil {
+		lg.Printf("%s: its connection failed: %v", name, err)
+		a.Failures = 1
+		return a
+	}
+	defer db.close()
+	a.Failures = poll(ctx, from, to, interval, name, lg, func(context.Context) error {
+		read, cancel := context.WithTimeout(context.Background(), pgLockReadTimeout)
+		defer cancel()
+		s, err := db.activity(read)
+		if err != nil {
+			return err
+		}
+		a.Samples = append(a.Samples, s)
+		return nil
+	})
+	return a
 }
 
 const (
@@ -693,20 +722,11 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	}
 	go func() { sent <- sampler.loop(counting, opt.pg, start, to, opt.lg) }()
 	samples := make([]pgLockSample, 0, 1024)
-	out.Activity = &pgActivityWindow{IntervalS: opt.activityInterval.Seconds(), Samples: []pgActivitySample{}}
-	nextActivity := start
+	active := make(chan *pgActivityWindow, 1)
+	go func() { active <- sampleActivity(ctx, opt.pg, start, until, opt.activityInterval, opt.lg) }()
 	out.LockSampleFailures = poll(ctx, start, until, opt.interval, "pg-statements lock waits", opt.lg, func(context.Context) error {
 		read, cancel := context.WithTimeout(context.Background(), pgLockReadTimeout)
 		defer cancel()
-		if now := time.Now(); !now.Before(nextActivity) {
-			nextActivity = now.Add(opt.activityInterval)
-			if s, err := db.activity(read); err != nil {
-				out.Activity.Failures++
-				opt.lg.Printf("pg-statements activity: %v", err)
-			} else {
-				out.Activity.Samples = append(out.Activity.Samples, s)
-			}
-		}
 		waits, err := db.lockWaits(read, waitstart)
 		if err != nil {
 			return err
@@ -716,6 +736,7 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	})
 	out.LockSamples = len(samples)
 	out.LockWaits = append(out.LockWaits, summarizePGLockWaits(samples, opt.interval)...)
+	out.Activity = <-active
 	if opt.counting == nil {
 		out.QueueCount = new(<-queued)
 	}
@@ -847,10 +868,11 @@ pg-statements.json fields:
   shared_buffers, each at the window's start; extensions is each extension of the database
   then, name and version.
   activity is interval_s, failures (reads of pg_stat_activity that failed) and samples, one
-  every -activity-interval from the window's start: at, active (the backends of every
-  database in state active, the watcher's own left out) and waiting (those of them waiting,
-  by wait_event_type; an active backend with none waits on nothing). A login without
-  pg_read_all_stats reads no state of another login's backends, which then count for none.
+  every -activity-interval from the window's start on a connection of its own: at, active (the
+  backends of every database in state active, those of pg-statements left out) and waiting
+  (those of them waiting, by wait_event_type; an active backend with none waits on nothing).
+  A login without pg_read_all_stats reads no state of another login's backends, which then
+  count for none.
   search_statements is patterns (the -search-statements expressions) and statements, every
   statement of the window whose text one of them matches, in the form of statements.
   queue_count is the count of search_items_queue once a second from the window's start, on a

@@ -108,6 +108,7 @@ type judgeInput struct {
 	RequestLines            []requestLineCount
 	RequestLinesUnread      string
 	SearchFound             *searchFoundReading
+	SearchSlots             *searchSlotReadings
 	DiskLimits              diskLimits
 	ProjectionBytes         int64
 	DiskType                string
@@ -1971,6 +1972,7 @@ func renderReportMarkdown(r report) string {
 		}
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n", m.ID, m.State, value, limit, basis, strings.ReplaceAll(m.Reason, "|", "\\|"))
 	}
+	renderSearchSlotsMarkdown(&b, r.SearchSlots)
 	renderGraphQLPricingMarkdown(&b, r.Run.GraphQLPricing)
 	renderFleetMarkdown(&b, r.Fleet)
 	renderCPUMarkdown(&b, r.CPU)
@@ -2053,6 +2055,7 @@ type judgeInputJSON struct {
 	RequestLines            []requestLineCount       `json:"request_lines"`
 	RequestLinesUnread      string                   `json:"request_lines_unread,omitempty"`
 	SearchFound             *searchFoundReading      `json:"search_found,omitempty"`
+	SearchSlots             *searchSlotReadings      `json:"search_slots,omitempty"`
 	QueueCount              *pgQueueCount            `json:"queue_count,omitempty"`
 	QueueCountStatements    []rankedStatement        `json:"queue_count_statements"`
 	Writes                  *pgWritesWindow          `json:"writes"`
@@ -2131,6 +2134,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		RequestLines:            j.RequestLines,
 		RequestLinesUnread:      j.RequestLinesUnread,
 		SearchFound:             j.SearchFound,
+		SearchSlots:             j.SearchSlots,
 		QueueCount:              j.QueueCount,
 		QueueCountStatements:    j.QueueCountStatements,
 		Writes:                  j.Writes,

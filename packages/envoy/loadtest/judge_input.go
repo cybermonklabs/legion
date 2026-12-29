@@ -250,9 +250,10 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 		j.Statements, j.StatementsPartial, j.LockWaits = stmts.Statements, stmts.StatementsPartial, new(len(stmts.LockWaits))
 		j.IO, j.HotSet, j.MeaningGraphs = stmts.IO, stmts.HotSet, stmts.MeaningGraphs
 		j.DatabaseBytes, j.SharedBuffersBytes, j.Extensions = stmts.DatabaseBytes, stmts.SharedBuffersBytes, stmts.Extensions
-		j.Activity, j.SearchStatements, j.QueueCountStatements = stmts.Activity, stmts.SearchStatements, stmts.QueueCountStatements
+		j.Activity, j.SearchStatements, j.QueueCountStatements = stmts.Activity.oneAMinute(), stmts.SearchStatements, stmts.QueueCountStatements
 		j.Writes, j.StatementsWindowS = stmts.Writes, stmts.WindowS
 	}
+	j.SearchSlots = searchSlotsOf(step, stmts, layout, ws, we)
 	j.QueueCount = queueCountOf(stmts, unread[partPGStatements])
 	if j.MeaningGraphs == nil {
 		note, found, err := readStepFile[stepMeaningGraphsNote](filepath.Join(step, meaningGraphsNoteFile), "meaning graphs", "a meaning-graphs record", true)
