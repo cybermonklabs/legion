@@ -154,7 +154,6 @@ while IFS= read -r -d '' path; do
 done < "$work/fragments"
 if [ -z "$content_decision" ] && [ ${#npm_packages[@]} -gt 0 ] && [ "$#" -eq 0 ]; then
   if [ "$previous" = 0.0.0 ]; then
-    # No prior release to compare against; content is new by definition.
     content_decision=changed
   else
     pre_build_args=()
@@ -165,11 +164,11 @@ if [ -z "$content_decision" ] && [ ${#npm_packages[@]} -gt 0 ] && [ "$#" -eq 0 ]
       printf 'release-plan.sh: pack comparison failed for %s; cannot establish prior content\n' "$package" >&2
       exit 1
     }
-    if [ "$content_decision" != changed ] && [ "$content_decision" != unchanged ]; then
-      printf 'release-plan.sh: pack decision must be changed or unchanged, got: %s\n' "$content_decision" >&2
-      exit 1
-    fi
   fi
+fi
+if [ -n "$content_decision" ] && [ "$content_decision" != changed ] && [ "$content_decision" != unchanged ]; then
+  printf 'release-plan.sh: pack decision must be changed or unchanged, got: %s\n' "$content_decision" >&2
+  exit 1
 fi
 if [ "$content_decision" = unchanged ]; then skip_release false; fi
 version=''
@@ -215,6 +214,8 @@ else
         printf 'release-plan.sh: %s is not on npm and has no prior release; skipping\n' "$name" >&2
         skip_release false
       fi
+      printf 'release-plan.sh: %s returned E404 but has prior release %s; refusing to plan\n' "$name" "$previous" >&2
+      exit 1
     else
       printf 'Could not read npm version for %s.\n' "$name" >&2
       exit 1

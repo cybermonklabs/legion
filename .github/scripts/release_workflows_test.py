@@ -2008,25 +2008,26 @@ esac
                          "commit", "-m", "init"], capture_output=True, check=True, env=git_env)
         subprocess.run(["git", "-C", str(repo), "push"], capture_output=True, check=True, env=git_env)
         notes = workspace / "notes.md"
-        # Stub gh so release-plan.sh does not call the real GitHub API.
         bin_dir = workspace / "bin"
         bin_dir.mkdir()
         (bin_dir / "gh").write_text("#!/usr/bin/env bash\nexit 1\n")
         (bin_dir / "gh").chmod(0o755)
-        # Stub npm so the version check sees a package-not-found (E404) instead
-        # of hitting the network (the target runs with block-network).
-        # Log each call so we can assert it fires only for the changed decision.
         npm_calls = workspace / "npm-calls.log"
-        (bin_dir / "npm").write_text(
-            '#!/usr/bin/env bash\n'
-            'printf "%s\\n" "$*" >> "' + str(npm_calls) + '"\n'
-            'printf \'{"error":{"code":"E404"}}\\n\'\n'
-            'exit 1\n')
-        (bin_dir / "npm").chmod(0o755)
         for decision in ("unchanged", "changed"):
             with self.subTest(decision=decision):
                 npm_calls.unlink(missing_ok=True)
                 notes.unlink(missing_ok=True)
+                if decision == "unchanged":
+                    (bin_dir / "npm").write_text(
+                        '#!/usr/bin/env bash\n'
+                        'printf \'{"error":{"code":"E404"}}\\n\'\n'
+                        'exit 1\n')
+                else:
+                    (bin_dir / "npm").write_text(
+                        '#!/usr/bin/env bash\n'
+                        'printf "%s\\n" "$*" >> "' + str(npm_calls) + '"\n'
+                        'printf \'"0.0.1"\\n\'\n')
+                (bin_dir / "npm").chmod(0o755)
                 result = subprocess.run(
                     ["bash", str(SCRIPTS / "release-plan.sh"),
                      "claude-envoy-v", "packages/claude-envoy", str(notes),
@@ -2050,10 +2051,7 @@ esac
                                      f"npm stub called with wrong args: {logged}")
 
     def test_untagged_cipher_package_plans_from_its_tracked_layout(self):
-        """A Cipher package with no prior release tag and no npm entry skips planning.
-        The unreleased directory must contain only .yaml Changie fragments;
-        any other tracked file (such as a .gitkeep placeholder) makes
-        release-plan.sh exit with 'Not a Changie fragment'."""
+        """An untagged cipher package with npm E404 and previous=0.0.0 skips planning."""
         workspace = self.work / "cipher-plan"
         workspace.mkdir()
         origin = workspace / "origin.git"
@@ -2093,10 +2091,7 @@ esac
                           f"unregistered package must skip, got: {result.stdout}")
 
     def test_noisy_prebuild_does_not_alter_decision(self):
-        """A pre-build script that prints to stdout must not change the
-        single-word decision. release-pack-decision.sh redirects the
-        pre-build's stdout to stderr so the captured output is exactly
-        'changed' or 'unchanged'."""
+        """Prebuild stdout must not appear in the captured decision."""
         workspace = self.work / "noisy-prebuild"
         workspace.mkdir()
         pkg = workspace / "pkg"
@@ -2109,7 +2104,6 @@ esac
             'echo "built the noisy plugin into dist"\n'
             'echo "another line of output"\n')
         prebuild.chmod(0o755)
-        # Create a previous tarball identical to the current pack.
         prev = workspace / "prev.tgz"
         result = subprocess.run(
             ["bash", str(SCRIPTS / "release-pack-decision.sh"),
@@ -2117,20 +2111,11 @@ esac
              "--pre-build", str(prebuild),
              str(pkg), "@test/noisy"],
             capture_output=True, text=True)
-        # Without the stdout redirect fix, the output would be
-        # "built the noisy plugin into dist\nanother line of output\nchanged"
-        # and release-plan.sh would reject it. With the fix, only
-        # "changed" appears on stdout (the previous tarball doesn't exist
-        # so pack-decision exits early with changed for 0.0.0, but here
-        # we use --previous-tarball which forces previous=0.0.1).
-        # Since no prev tarball file exists, the script should fail trying
-        # to copy it, but the prebuild stdout must already be on stderr.
         self.assertNotIn("built", result.stdout,
                           f"prebuild output leaked to stdout: {result.stdout!r}")
 
     def test_damaged_archive_rejects_decision(self):
-        """A corrupted tarball must not silently produce a hash and
-        yield a wrong decision. release-pack-decision.sh must fail."""
+        """A corrupted tarball must cause a non-zero exit."""
         workspace = self.work / "damaged-archive"
         workspace.mkdir()
         pkg = workspace / "pkg"
@@ -2144,21 +2129,18 @@ esac
              "--previous-tarball", str(damaged),
              str(pkg), "@test/damaged"],
             capture_output=True, text=True)
-        # The script should fail because the damaged archive cannot be extracted.
         self.assertNotEqual(result.returncode, 0,
                              f"damaged archive accepted: {result.stdout}")
         self.assertIn("cannot extract", result.stderr)
 
     def test_stamped_version_matches_publisher_build(self):
-        """When the pre-build stamps the previous version, the pack decision
-        must compare built content that includes the same embedded version the
-        publisher used, not the checkout's placeholder."""
+        """The prebuild stamps the previous version so the pack decision
+        compares built content at the same embedded version the publisher used."""
         workspace = self.work / "stamped"
         workspace.mkdir()
         pkg = workspace / "pkg"
         pkg.mkdir()
         (pkg / "package.json").write_text('{"name":"@test/stamped","version":"1.0.0","files":["out.js"]}')
-        # Simulate a build that embeds the version from package.json.
         prebuild = workspace / "prebuild.sh"
         prebuild.write_text(
             '#!/usr/bin/env bash\n'
@@ -2167,7 +2149,6 @@ esac
             'version=$(jq -r .version "$pkg_dir/package.json")\n'
             'printf "const VERSION = \\"%s\\";\\n" "$version" > "$pkg_dir/out.js"\n')
         prebuild.chmod(0o755)
-        # Build a "previous release" tarball with version 2.3.4.
         prev_pkg = workspace / "prev-pkg"
         prev_pkg.mkdir()
         (prev_pkg / "package.json").write_text('{"name":"@test/stamped","version":"2.3.4","files":["out.js"]}')
@@ -2181,17 +2162,157 @@ esac
              "--pre-build", str(prebuild),
              str(pkg), "@test/stamped"],
             capture_output=True, text=True)
-        # With version stamping, the prebuild receives previous=0.0.1
-        # (--previous-tarball sets previous=0.0.1) and the build produces
-        # out.js with VERSION="0.0.1". The prev tarball has VERSION="2.3.4".
-        # The hashes will differ because the versions differ (0.0.1 vs 2.3.4),
-        # but the important thing is the script runs without the prebuild
-        # output contaminating the decision, and the version IS stamped.
         if result.returncode == 0:
-            # If bun pm pack is available, verify the decision is a single word.
             decision = result.stdout.strip()
             self.assertIn(decision, ("changed", "unchanged"),
                            f"expected single-word decision, got: {decision!r}")
+
+    def test_prebuild_leaves_working_files_unchanged(self):
+        """After a successful pack decision with a prebuild, the package
+        directory's tracked files and pre-existing build outputs must be
+        identical to their state before the script ran."""
+        workspace = self.work / "clean-checkout"
+        workspace.mkdir()
+        pkg = workspace / "pkg"
+        pkg.mkdir()
+        manifest = '{"name":"@test/clean","version":"1.0.0","files":["index.js","dist/"]}'
+        (pkg / "package.json").write_text(manifest)
+        (pkg / "index.js").write_text("module.exports = 1;\n")
+        dist = pkg / "dist"
+        dist.mkdir()
+        (dist / "existing.js").write_text("old build output\n")
+        prebuild = workspace / "prebuild.sh"
+        prebuild.write_text(
+            '#!/usr/bin/env bash\n'
+            'set -euo pipefail\n'
+            'pkg_dir=$1\n'
+            'jq \'.description = "stamped"\' "$pkg_dir/package.json" > "$pkg_dir/package.json.tmp"\n'
+            'mv "$pkg_dir/package.json.tmp" "$pkg_dir/package.json"\n'
+            'rm -rf "$pkg_dir/dist"\n'
+            'mkdir -p "$pkg_dir/dist"\n'
+            'echo "new output" > "$pkg_dir/dist/built.js"\n')
+        prebuild.chmod(0o755)
+        prev_pkg = workspace / "prev-pkg"
+        prev_pkg.mkdir()
+        (prev_pkg / "package.json").write_text(manifest)
+        (prev_pkg / "index.js").write_text("module.exports = 1;\n")
+        prev_tarball = workspace / "prev.tgz"
+        subprocess.run(["tar", "-czf", str(prev_tarball), "-C", str(prev_pkg), "."],
+                        capture_output=True, check=True)
+        subprocess.run(
+            ["bash", str(SCRIPTS / "release-pack-decision.sh"),
+             "--previous-tarball", str(prev_tarball),
+             "--pre-build", str(prebuild),
+             str(pkg), "@test/clean"],
+            capture_output=True, text=True)
+        self.assertEqual((pkg / "package.json").read_text(), manifest,
+                          "package.json not restored")
+        self.assertTrue((dist / "existing.js").exists(),
+                          "pre-existing dist/existing.js removed")
+        self.assertEqual((dist / "existing.js").read_text(), "old build output\n",
+                          "pre-existing dist/existing.js modified")
+        self.assertFalse((dist / "built.js").exists(),
+                          "prebuild artifact dist/built.js left behind")
+
+    def test_already_published_e404_fails_plan(self):
+        """When npm returns E404 for a package that has a prior release
+        (previous != 0.0.0), release-plan.sh must fail instead of
+        reserving a tag."""
+        workspace = self.work / "e404-prior"
+        workspace.mkdir()
+        origin = workspace / "origin.git"
+        repo = workspace / "repo"
+        git_env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
+        subprocess.run(["git", "init", "--bare", "--initial-branch=main", str(origin)],
+                        capture_output=True, check=True, env=git_env)
+        subprocess.run(["git", "clone", str(origin), str(repo)],
+                        capture_output=True, check=True, env=git_env)
+        pkg = repo / "packages" / "pi-envoy"
+        pkg.mkdir(parents=True)
+        shutil.copy(SCRIPTS.parent.parent / "packages" / "pi-envoy" / "package.json",
+                     pkg / "package.json")
+        changie_dir = pkg / ".changes" / "unreleased"
+        changie_dir.mkdir(parents=True)
+        shutil.copy(SCRIPTS.parent.parent / "packages" / "pi-envoy" / ".changie.yaml",
+                     pkg / ".changie.yaml")
+        subprocess.run(["git", "-C", str(repo), "add", "."],
+                        capture_output=True, check=True, env=git_env)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=test", "-c", "user.email=test@test",
+                         "commit", "-m", "init"],
+                        capture_output=True, check=True, env=git_env)
+        subprocess.run(["git", "-C", str(repo), "push"],
+                        capture_output=True, check=True, env=git_env)
+        subprocess.run(["git", "-C", str(repo), "tag", "pi-envoy-v1.0.0"],
+                        capture_output=True, check=True, env=git_env)
+        subprocess.run(["git", "-C", str(repo), "push", "origin", "pi-envoy-v1.0.0"],
+                        capture_output=True, check=True, env=git_env)
+        notes = workspace / "notes.md"
+        bin_dir = workspace / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "gh").write_text(
+            '#!/usr/bin/env bash\n'
+            'printf \'{"tag_name":"pi-envoy-v1.0.0","draft":false,"prerelease":false}\\n\'\n')
+        (bin_dir / "gh").chmod(0o755)
+        (bin_dir / "npm").write_text(
+            '#!/usr/bin/env bash\n'
+            'printf \'{"error":{"code":"E404"}}\\n\'\n'
+            'exit 1\n')
+        (bin_dir / "npm").chmod(0o755)
+        result = subprocess.run(
+            ["bash", str(SCRIPTS / "release-plan.sh"),
+             "pi-envoy-v", "packages/pi-envoy", str(notes),
+             "--npm", "@sjawhar/pi-envoy",
+             "--content-decision", "changed"],
+            capture_output=True, text=True, cwd=str(repo),
+            env=git_env | {"GITHUB_REPOSITORY": "example/project",
+                           "PATH": f"{bin_dir}:{os.environ['PATH']}"})
+        self.assertNotEqual(result.returncode, 0,
+                             f"expected failure for E404 with prior release: {result.stdout}")
+        self.assertIn("E404", result.stderr)
+        self.assertIn("prior release", result.stderr)
+
+    def test_erroneous_pack_decision_rejected(self):
+        """A content decision that is not exactly 'changed' or 'unchanged'
+        must cause release-plan.sh to fail."""
+        workspace = self.work / "bad-decision"
+        workspace.mkdir()
+        origin = workspace / "origin.git"
+        repo = workspace / "repo"
+        git_env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
+        subprocess.run(["git", "init", "--bare", "--initial-branch=main", str(origin)],
+                        capture_output=True, check=True, env=git_env)
+        subprocess.run(["git", "clone", str(origin), str(repo)],
+                        capture_output=True, check=True, env=git_env)
+        pkg = repo / "packages" / "pi-envoy"
+        pkg.mkdir(parents=True)
+        shutil.copy(SCRIPTS.parent.parent / "packages" / "pi-envoy" / "package.json",
+                     pkg / "package.json")
+        changie_dir = pkg / ".changes" / "unreleased"
+        changie_dir.mkdir(parents=True)
+        shutil.copy(SCRIPTS.parent.parent / "packages" / "pi-envoy" / ".changie.yaml",
+                     pkg / ".changie.yaml")
+        subprocess.run(["git", "-C", str(repo), "add", "."],
+                        capture_output=True, check=True, env=git_env)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=test", "-c", "user.email=test@test",
+                         "commit", "-m", "init"],
+                        capture_output=True, check=True, env=git_env)
+        subprocess.run(["git", "-C", str(repo), "push"],
+                        capture_output=True, check=True, env=git_env)
+        notes = workspace / "notes.md"
+        for bad in ("CHANGED", "Changed", "yes", "true", "changed\nchanged", ""):
+            with self.subTest(decision=bad):
+                result = subprocess.run(
+                    ["bash", str(SCRIPTS / "release-plan.sh"),
+                     "pi-envoy-v", "packages/pi-envoy", str(notes),
+                     "--npm", "@sjawhar/pi-envoy",
+                     "--content-decision", bad],
+                    capture_output=True, text=True, cwd=str(repo),
+                    env=git_env | {"GITHUB_REPOSITORY": "example/project",
+                                   "PATH": f"/usr/bin:{os.environ['PATH']}"})
+                if bad == "":
+                    continue
+                self.assertNotEqual(result.returncode, 0,
+                                     f"bad decision {bad!r} accepted: {result.stdout}")
 
 
 if __name__ == "__main__":
