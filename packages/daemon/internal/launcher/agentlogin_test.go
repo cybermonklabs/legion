@@ -604,6 +604,56 @@ func TestARunOfAnAgentRefusesARequestOfAnotherGeneration(t *testing.T) {
 	}
 }
 
+func TestTheProviderKeysOfAPodReachTheProgramAndOverrideNothing(t *testing.T) {
+	t.Parallel()
+	const key = "sk-ant-the-providers-secret-5"
+	providers := t.TempDir()
+	if err := os.WriteFile(filepath.Join(providers, "ANTHROPIC_API_KEY"), []byte(key+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(providers, "..data"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		dir   string
+		env   []string
+		holds bool
+		says  string
+	}{
+		{name: "a key of the pod's providers", dir: providers, holds: true},
+		{name: "a name the start already sets", dir: providers, env: []string{"ANTHROPIC_API_KEY=from-the-order"},
+			says: "already a variable"},
+		{name: "a providers directory that is not there", dir: filepath.Join(providers, "gone"),
+			says: "is unreadable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newLoginRig(t)
+			r.login.providers = tc.dir
+			env, err := r.login.Open(t.Context(), append(slices.Clone(r.env), tc.env...))
+			if tc.says != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.says) {
+					t.Fatalf("the start answered %v, want a refusal that says %q", err, tc.says)
+				}
+				if strings.Contains(err.Error(), key) || strings.Contains(r.said.String(), key) {
+					t.Fatal("the refusal or the launcher's log carries the key itself")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			if !slices.Contains(env, "ANTHROPIC_API_KEY="+key) {
+				t.Fatalf("the program's environment carries no key of the pod's providers")
+			}
+			if strings.Contains(r.said.String(), key) {
+				t.Fatal("the launcher's log carries the key itself")
+			}
+		})
+	}
+}
+
 func TestTheEnvironmentOfAProgramWhosePodHoldsNoProviderKeys(t *testing.T) {
 	t.Parallel()
 	m := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{}}
