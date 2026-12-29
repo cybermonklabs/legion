@@ -512,7 +512,8 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
-  `pass issue-last-event-fill`, `pass version-counts-fill`, `pass workflow-step-order-fill` and
+  `pass issue-last-event-fill` and `pass version-counts-fill` (while this build's receipt is missing),
+  `pass workflow-step-order-fill` (until the fill is done),
   `pass decisions-phase-1` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
