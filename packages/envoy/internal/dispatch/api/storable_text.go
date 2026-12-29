@@ -81,6 +81,9 @@ func unstorableBufferedRunes(value *bufio.Reader, units *int) error {
 		*units += text.RuneUnits16(char)
 		read += width
 	}
+	if read < len(held) {
+		held[read] = 'z'
+	}
 	_, err = value.Discard(read)
 	return err
 }
