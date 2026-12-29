@@ -750,19 +750,20 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	session.Subject, session.Username = claims.Principal, claims.Principal
 	session.Principal, session.Instance, session.Fleet = claims.Principal, claims.Instance, claims.Fleet
 	session.AccessLifetime = claims.Lifetime
-	written := oauthwire.Claims{
-		Session: claims.Session, Person: claims.Person, PersonPod: claims.PersonPod, Service: claims.Service, Machine: claims.Actor,
-		Introspectors: p.exchange.introspectorsOf(claims.Principal),
-		CredentialID:  subjectClaims.CredentialID, RecordID: subjectClaims.RecordID, Operator: subjectClaims.Operator, Host: subjectClaims.Host,
-		DispatchScopes: subjectClaims.DispatchScopes, Act: subjectClaims.Act,
-	}
+	written := subjectClaims
+	written.Session, written.Person, written.Service, written.Machine = claims.Session, claims.Person, claims.Service, claims.Actor
+	written.PersonPod = claims.PersonPod
+	written.SandboxUID = ""
 	if claims.PersonPod {
 		written.SandboxUID = claims.SandboxUID
 	}
+	written.Introspectors = p.exchange.introspectorsOf(claims.Principal)
+	written.AccountIssuer, written.AccountSubject, written.CredentialCreatedAt = "", "", 0
 	if err := writeProjectScope(request, &written, claims, read); err != nil {
 		return "", err
 	}
 	session.IssueCreateEligible = claims.IssueCreate && !read
+	written.AsOf = ""
 	if !cut.IsZero() {
 		written.AsOf = cut.UTC().Format(cutLayout)
 	}

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  A test process may shorten the 150-second bound on one Define with `DISPATCH_TEST_DEFINE_BOUND`
+  under `DISPATCH_TEST_HOOKS=1`, never lengthen it. The browser harness sets 10 s where its server
+  calls the stand-in model, so the Define rows that wait for Dispatch to end a held statement wait
+  10 s rather than 150 s.
+time: 2026-12-12T06:00:00Z
+custom:
+    Issue: define-ends-clock

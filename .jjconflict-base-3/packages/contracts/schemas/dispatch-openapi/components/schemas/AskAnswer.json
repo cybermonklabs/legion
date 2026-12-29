@@ -1,0 +1,39 @@
+{
+  "properties": {
+    "act": {
+      "$ref": "#/components/schemas/ActorAct"
+    },
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "selected": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "text": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "user": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "user",
+    "selected",
+    "text",
+    "at"
+  ],
+  "type": "object"
+}

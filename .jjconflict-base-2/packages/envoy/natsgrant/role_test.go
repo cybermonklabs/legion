@@ -57,7 +57,10 @@ func TestARoleDispatchIsBoundToItsMachineID(t *testing.T) {
 
 func TestOnlyACallersOwnGrantPublishesItsSend(t *testing.T) {
 	kinds := map[string]string{"RoleSession": "session", "RoleDispatch": "dispatch", "WithinProjects": "daemon"}
-	daemons := []string{"priv"}
+	var daemons []string
+	for _, project := range tableProjects {
+		daemons = append(daemons, strings.ToLower(project))
+	}
 	callers := map[string]bool{}
 	for name, grant := range grantTable(t) {
 		for _, entry := range grant.Publish {
