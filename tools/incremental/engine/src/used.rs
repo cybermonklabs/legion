@@ -3,7 +3,7 @@
 //!
 //! A record has the list that its run saw, and the keys that the run used. Where today's list is another one, the plug-in
 //! says once for each two answers under which keys they give something else, and the record holds if its run used none of
-//! them.
+//! them. `Incremental/Seen.lean` proves that this keeps nothing wrongly where the plug-in names every such key.
 //!
 //! Only a run writes a record. That a record also holds at another list is a note beside it, for one version of the plug-in
 //! and of the engine. It says what a comparison gave, a later comparison can start from it, and it can go at any time. A
