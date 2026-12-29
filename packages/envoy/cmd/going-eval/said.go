@@ -184,7 +184,14 @@ func (a alternative) in(text string) bool {
 				continue
 			}
 			if slices.ContainsFunc(lefts, func(left span) bool {
-				return gap(left, right) <= pairNear && (kind == kindPhrase || subject(kinds, right) != nil && within(*subject(kinds, right), left))
+				if gap(left, right) > pairNear {
+					return false
+				}
+				if kind == kindPhrase {
+					return true
+				}
+				found := subject(kinds, right, kind == kindKey)
+				return found != nil && found.from < left.to && left.from < found.to
 			}) {
 				return true
 			}
@@ -193,24 +200,25 @@ func (a alternative) in(text string) bool {
 	return false
 }
 
-func subject(kinds []span, right span) *span {
-	var before, after *span
+func subject(kinds []span, right span, before bool) *span {
+	var earlier, later *span
 	for i := range kinds {
 		token := &kinds[i]
 		if token.to <= right.from {
-			before = token
-		} else if token.from >= right.to && after == nil {
-			after = token
+			earlier = token
+		} else if token.from >= right.to && later == nil {
+			later = token
 		}
 	}
-	if before != nil {
-		return before
+	switch {
+	case earlier == nil:
+		return later
+	case later == nil || before:
+		return earlier
+	case gap(*later, right) < gap(*earlier, right):
+		return later
 	}
-	return after
-}
-
-func within(token, outer span) bool {
-	return outer.from <= token.from && token.to <= outer.to
+	return earlier
 }
 
 func gap(a, b span) int {
@@ -225,4 +233,24 @@ func gap(a, b span) int {
 
 func said(item, text string) bool {
 	return slices.ContainsFunc(parseItem(item), func(a alternative) bool { return a.in(text) })
+}
+
+func otherKeys(only []string, text string) []string {
+	projects := map[string]bool{}
+	for _, key := range only {
+		project, _, _ := strings.Cut(strings.ToLower(key), "-")
+		projects[project] = true
+	}
+	var others []string
+	for _, token := range tokens(text) {
+		key := text[token.from:token.to]
+		project, _, _ := strings.Cut(key, "-")
+		if token.kind != kindKey || !projects[project] || slices.ContainsFunc(only, func(want string) bool { return strings.EqualFold(want, key) }) {
+			continue
+		}
+		if upper := strings.ToUpper(key); !slices.Contains(others, upper) {
+			others = append(others, upper)
+		}
+	}
+	return others
 }

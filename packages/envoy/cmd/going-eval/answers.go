@@ -30,6 +30,7 @@ type answerCheck struct {
 	Words   string   `json:"words,omitempty"`
 	Must    []string `json:"must,omitempty"`
 	MustNot []string `json:"must_not,omitempty"`
+	Only    []string `json:"only,omitempty"`
 }
 
 type answerRun struct {
@@ -292,6 +293,9 @@ func grade(task eval.Task, check answerCheck, answer string, blocks []json.RawMe
 		if said(mustNot, plain) {
 			failures = append(failures, fmt.Sprintf("says %q", mustNot))
 		}
+	}
+	for _, key := range otherKeys(check.Only, text) {
+		failures = append(failures, "names "+key+", which is not one of "+strings.Join(check.Only, ", "))
 	}
 	return failures
 }
