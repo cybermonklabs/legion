@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -45,12 +46,12 @@ func newUnansweredDelete(t *testing.T, sessionID string, plant func(relay *testn
 	return d
 }
 
-func (d *unansweredDelete) register(t *testing.T, epoch string) <-chan *httptest.ResponseRecorder {
+func (d *unansweredDelete) register(t *testing.T, body string) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		recorder := httptest.NewRecorder()
-		d.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(consumerRegistration(d.sessionID, epoch))))
+		d.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
 		answered <- recorder
 	}()
 	testwait.Until(t, "the registration to wait for the session's lock", func() (int, bool) {
@@ -82,7 +83,7 @@ func TestARegistrationBehindADeleteWhoseAnswerWasLostIsAccepted(t *testing.T) {
 	if err := testwait.Receive(t, "the delete to be carried out", carriedOut); err != nil {
 		t.Fatalf("carry the delete out: %v", err)
 	}
-	answered := d.register(t, "epoch-2")
+	answered := d.register(t, consumerRegistration(d.sessionID, "epoch-2"))
 	d.fake.AwaitArmedAt(t, "the read that follows an unanswered delete", d.start.Add(2*time.Second))
 	d.fake.Set(d.start.Add(2 * time.Second))
 	if recorder := testwait.Receive(t, "the registration's answer", answered); recorder.Code != http.StatusOK {
@@ -99,7 +100,7 @@ func TestARegistrationBehindADeleteWhoseAnswerWasLostIsAccepted(t *testing.T) {
 func TestALateConsumerDeleteHoldsTheSessionsLockUntilItIsAnswered(t *testing.T) {
 	release := make(chan struct{})
 	d := newUnansweredDelete(t, "ses_delete_late", func(relay *testnats.UnansweredRelay, _ *bus.Client, _ string) { relay.HoldNext(release) })
-	first := d.register(t, "epoch-2")
+	first := d.register(t, consumerRegistration(d.sessionID, "epoch-2"))
 	d.fake.AwaitArmedAt(t, "the read that follows an unanswered delete", d.start.Add(2*time.Second))
 	d.fake.Set(d.start.Add(2 * time.Second))
 	d.fake.AwaitArmedAt(t, "the first registration's budget", d.start.Add(sendRequestBudget))
@@ -107,7 +108,7 @@ func TestALateConsumerDeleteHoldsTheSessionsLockUntilItIsAnswered(t *testing.T) 
 	if recorder := testwait.Receive(t, "the first registration's answer", first); recorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("the registration = %d %s, want 503 while the delete can still arrive", recorder.Code, recorder.Body.String())
 	}
-	second := d.register(t, "epoch-3")
+	second := d.register(t, consumerRegistration(d.sessionID, "epoch-3"))
 	close(release)
 	if recorder := testwait.Receive(t, "the second registration's answer", second); recorder.Code != http.StatusOK {
 		t.Fatalf("the registration = %d %s, want 200 once the delete was carried out", recorder.Code, recorder.Body.String())
@@ -119,65 +120,131 @@ func TestALateConsumerDeleteHoldsTheSessionsLockUntilItIsAnswered(t *testing.T) 
 }
 
 // Where the consumer is gone by another delete, this listener's own can still arrive and take the
-// consumer that the session's restart made. The listener looks again when its delete is answered, and
-// at the latest when the delete's 5 seconds end, and gives the session a consumer again.
+// consumer that the session has by then. The listener looks again when its delete is answered, and at
+// the latest when the delete's 5 seconds end, and gives the session a consumer again. That one starts
+// where the one that was taken stood, so the session misses nothing of what it asked for, and is not
+// sent again what the consumer of before had settled.
 //
 //nolint:paralleltest // every consumer read of the process shares the count of open repeats.
 func TestADeleteThatArrivesAfterTheRestartLeavesTheSessionAConsumer(t *testing.T) {
-	const elsewhere = "test.consumer.delete.elsewhere"
+	const sessionID, elsewhere = "ses_delete_after_restart", "test.consumer.delete.elsewhere"
+	const stored, resume = 4, 2
+	below := func(t *testing.T, d *unansweredDelete, epoch string) string {
+		return consumerResumeRegistration(sessionID, epoch, d.streamID(t), resume)
+	}
+	type restart func(t *testing.T, d *unansweredDelete, other *sessionConsumerRig, deleteFirst func()) <-chan *httptest.ResponseRecorder
+	here := func(t *testing.T, d *unansweredDelete, _ *sessionConsumerRig, deleteFirst func()) <-chan *httptest.ResponseRecorder {
+		deleteFirst()
+		return d.register(t, below(t, d, "epoch-2"))
+	}
+	madeByOther := func(t *testing.T, d *unansweredDelete, other *sessionConsumerRig, deleteFirst func()) <-chan *httptest.ResponseRecorder {
+		deleteFirst()
+		d.deps.consumers.beforeDeleteRepair = func(string) { other.subscribe(t, below(t, d, "epoch-2")) }
+		return nil
+	}
+	foundByOther := func(t *testing.T, _ *unansweredDelete, other *sessionConsumerRig, deleteFirst func()) <-chan *httptest.ResponseRecorder {
+		other.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+		deleteFirst()
+		return nil
+	}
+	repairedByOther := func(t *testing.T, d *unansweredDelete, other *sessionConsumerRig, deleteFirst func()) <-chan *httptest.ResponseRecorder {
+		d.deps.consumers.beforeDeleteRepair = func(string) {
+			other.deps.consumers.repairRegistered(testwait.Context(t), other.deps, sessionID, repairFloor{seq: stored}, repairAfterRegistration)
+		}
+		return foundByOther(t, d, other, deleteFirst)
+	}
 	for _, row := range []struct {
-		name   string
-		plant  func(relay *testnats.UnansweredRelay, release <-chan struct{})
-		arrive func(t *testing.T, d *unansweredDelete, release chan struct{}, other *bus.Client, consumer string)
+		name       string
+		restart    restart
+		again      bool
+		answerLost bool
+		start      uint64
 	}{
-		{"and is answered", func(relay *testnats.UnansweredRelay, release <-chan struct{}) { relay.HoldNext(release) },
-			func(_ *testing.T, _ *unansweredDelete, release chan struct{}, _ *bus.Client, _ string) {
-				close(release)
-			}},
-		{"and its answer is lost", func(relay *testnats.UnansweredRelay, _ <-chan struct{}) { relay.Misdirect(0, 1, elsewhere) },
-			func(t *testing.T, d *unansweredDelete, _ chan struct{}, other *bus.Client, consumer string) {
-				if err := other.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
-					t.Fatalf("carry the late delete out: %v", err)
-				}
-				d.fake.AwaitArmedAt(t, "the end of the delete's 5 seconds", d.start.Add(sessionConsumerCallTimeout))
-				d.fake.Set(d.start.Add(sessionConsumerCallTimeout))
-			}},
+		{name: "restarted here, below the old consumer's floor", restart: here, start: resume + 1},
+		{name: "restarted here, and the late delete's answer lost", restart: here, answerLost: true, start: resume + 1},
+		{name: "restarted on another listener, below the old consumer's floor", restart: madeByOther, start: resume + 1},
+		{name: "restarted on another listener, which found the old consumer", restart: foundByOther, start: stored + 1},
+		{name: "restarted on another listener, which found the old consumer and made it again", restart: repairedByOther, start: stored + 1},
+		{name: "restarted on another listener twice, the second time below the floor", restart: foundByOther, again: true, start: resume + 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			release := make(chan struct{})
-			var other *bus.Client
+			var owner *bus.Client
 			var consumer string
-			d := newUnansweredDelete(t, "ses_delete_after_restart", func(relay *testnats.UnansweredRelay, owner *bus.Client, name string) {
-				other, consumer = owner, name
-				if _, err := owner.Connection().Subscribe(elsewhere, func(*nats.Msg) {}); err != nil {
-					t.Fatal(err)
+			deleteElsewhere := func() {
+				if err := owner.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
+					t.Fatalf("delete the consumer as another listener does: %v", err)
 				}
-				if err := owner.Connection().Flush(); err != nil {
-					t.Fatal(err)
-				}
-				row.plant(relay, release)
-			})
-			if err := other.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
-				t.Fatalf("delete the consumer as another listener does: %v", err)
 			}
-			answered := d.register(t, "epoch-2")
+			d := newUnansweredDelete(t, sessionID, func(relay *testnats.UnansweredRelay, client *bus.Client, name string) {
+				owner, consumer = client, name
+				settleOwnMessages(t, client, name, sessionID, stored)
+				if !row.answerLost {
+					relay.HoldNext(release)
+					return
+				}
+				if _, err := client.Connection().Subscribe(elsewhere, func(*nats.Msg) {}); err != nil {
+					t.Fatal(err)
+				}
+				if err := client.Connection().Flush(); err != nil {
+					t.Fatal(err)
+				}
+				relay.Misdirect(0, 1, elsewhere)
+			})
+			looks := make(chan struct{}, 2)
+			d.deps.consumers.afterDeleteRepairFence = func(string) { looks <- struct{}{} }
+			url := owner.Connection().ConnectedUrl()
+			other := newSessionConsumerRigWithConnections(t, owner, url, url, nil, nil)
+			answered := row.restart(t, d, other, deleteElsewhere)
 			d.fake.AwaitArmedAt(t, "the read that follows an unanswered delete", d.start.Add(2*time.Second))
 			d.fake.Set(d.start.Add(2 * time.Second))
-			if recorder := testwait.Receive(t, "the registration's answer", answered); recorder.Code != http.StatusOK {
-				t.Fatalf("the registration = %d %s, want 200", recorder.Code, recorder.Body.String())
-			}
-			restarted, err := other.JS().ConsumerInfo(bus.Stream, consumer)
-			if err != nil {
-				t.Fatalf("read the consumer of the restarted session: %v", err)
-			}
-			row.arrive(t, d, release, other, consumer)
-			testwait.Until(t, "a consumer of the session made after the late delete", func() (string, bool) {
-				info, err := other.JS().ConsumerInfo(bus.Stream, consumer)
-				if err != nil {
-					return err.Error(), false
+			testwait.Receive(t, "the first look", looks)
+			if answered != nil {
+				if recorder := testwait.Receive(t, "the registration's answer", answered); recorder.Code != http.StatusOK {
+					t.Fatalf("the registration = %d %s, want 200", recorder.Code, recorder.Body.String())
 				}
-				return "made at " + info.Created.Format(time.RFC3339Nano), !info.Created.Equal(restarted.Created)
-			})
+			}
+			if row.again {
+				other.deregister(t, sessionID, "")
+				other.subscribe(t, below(t, d, "epoch-3"))
+			}
+			if start := d.startSeq(t, sessionID); start != row.start {
+				t.Fatalf("the restarted session's consumer starts at %d, want %d", start, row.start)
+			}
+			if row.answerLost {
+				deleteElsewhere()
+				d.fake.AwaitArmedAt(t, "the end of the delete's 5 seconds", d.start.Add(sessionConsumerCallTimeout))
+				d.fake.Set(d.start.Add(sessionConsumerCallTimeout))
+			} else {
+				close(release)
+			}
+			testwait.Receive(t, "the second look", looks)
+			if start := d.startSeq(t, sessionID); start != row.start {
+				t.Errorf("the consumer made after the late delete starts at %d, want %d", start, row.start)
+			}
 		})
+	}
+}
+
+func settleOwnMessages(t *testing.T, client *bus.Client, consumer, sessionID string, count int) {
+	t.Helper()
+	subject := contracts.LegacyAgentSubject(sessionID)
+	for range count {
+		if _, err := client.JS().Publish(subject, marshalListenerEnvelope(t, listenerTestEnvelope(subject, "settled-"+subject))); err != nil {
+			t.Fatalf("store a message of the session: %v", err)
+		}
+	}
+	pull, err := client.JS().PullSubscribe("", "", nats.Bind(bus.Stream, consumer))
+	if err != nil {
+		t.Fatalf("pull from the session's consumer: %v", err)
+	}
+	messages, err := pull.Fetch(count, nats.Context(testwait.Context(t)))
+	if err != nil || len(messages) != count {
+		t.Fatalf("%d messages of the session, %v; want %d", len(messages), err, count)
+	}
+	for _, message := range messages {
+		if err := message.AckSync(); err != nil {
+			t.Fatalf("settle a message of the session: %v", err)
+		}
 	}
 }

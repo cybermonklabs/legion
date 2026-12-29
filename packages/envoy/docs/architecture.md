@@ -1442,10 +1442,15 @@ consumer is not found frees the session's lock, so its next registration goes on
 say which delete took the consumer: another listener's may have, and this one can then still arrive and
 take the consumer of the new registration. So the listener looks at the session once more when its delete
 is answered, and at the latest when the call's 5 s end, and gives a registered session that has no
-consumer one again (`repairRegistered`). Where the answer of such a late delete is lost too, the
-session's relay finds no consumer in the meantime and pauses. The session's mail then waits for its
-next heartbeat, and none of it is lost. A relay's restart, which deletes a consumer to make it again
-under the same name, always waits for the delete's own answer.
+consumer one again (`repairRegistered`). That one starts at the floor of the consumer that the session
+had after the first look, as long as the session's record still has the epoch it had then, and else at
+the start in that record, so no message the session asked for is skipped. Where another listener's
+registration found the consumer before it went and wrote the record only after the first look, that
+start is the old consumer's, and the session gets messages again. Where the answer of such a late delete
+comes more than about a second after the consumer went, or is lost, the session's relay finds no
+consumer in the meantime and pauses. The session's mail then waits for its next heartbeat, and none of
+it is lost. A relay's restart, which deletes a consumer to make it again under the same name, always
+waits for the delete's own answer.
 
 A consumer that is still there, a read that no server answers and any other
 error leave the call waiting for the delete's own answer until its budget ends. The read takes a place

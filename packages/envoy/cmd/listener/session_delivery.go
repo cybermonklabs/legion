@@ -291,7 +291,7 @@ func (m *sessionDelivery) confirmRegistered(ctx context.Context, d *listenerDeps
 		return repairResult{}
 	}
 	for {
-		repair := m.repairRegistered(ctx, d, sessionID, ackFloor, repairAfterRegistration)
+		repair := m.repairRegistered(ctx, d, sessionID, repairFloor{seq: ackFloor}, repairAfterRegistration)
 		if !m.relockAfterReconnect(ctx, sessionID, unlock, repair.lost) {
 			return repair
 		}
@@ -370,7 +370,9 @@ const (
 // the revision.
 //
 // The result records the last target revision, whether its consumer call was confirmed, whether
-// any pass created a consumer, whether a pass found no record of the session (gone), the fence's
+// any pass created a consumer, the ack floor of the consumer the last pass made or found, with the
+// epoch of the record it read (none where it had no consumer or the record names no epoch), whether a
+// pass found no record of the session (gone), the fence's
 // end, and the first read or call of the repair whose connection was lost
 // (bus.ErrRequestLostWithConnection), nil for every other end. Callers answer
 // as before, but cannot retain an unconfirmed registration, and make a repair that lost its
@@ -380,7 +382,7 @@ const (
 //
 // A failure is logged and returned: the caller's answer does not change, the record is deleted
 // or not whatever this call did, and the session's next registration repairs the consumer again.
-func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps, sessionID string, ackFloor uint64, after string) repairResult {
+func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps, sessionID string, floor repairFloor, after string) repairResult {
 	var result repairResult
 	var lost error
 	askAfterDelete := func() {
@@ -392,9 +394,9 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 		if m.beforeRepairPlan != nil {
 			m.beforeRepairPlan()
 		}
-		want, found, err := m.registeredTarget(ctx, d, sessionID, ackFloor, after)
+		want, found, err := m.registeredTarget(ctx, d, sessionID, floor, after)
 		lost = cmp.Or(lost, err)
-		result.confirmed = false
+		result.confirmed, result.floor = false, repairFloor{}
 		result.revision = want.revision
 		switch found {
 		case registeredRecordGone:
@@ -416,6 +418,9 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 		}
 		start, err := m.consumers.Ensure(ctx, sessionID, want.filter, want.start)
 		result.confirmed = err == nil
+		if want.epoch != "" {
+			result.floor = repairFloor{seq: start.AckFloor, epoch: want.epoch}
+		}
 		result.created = result.created || start.Created
 		switch {
 		case err != nil:
@@ -432,7 +437,7 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 			m.registrations.mark(sessionID)
 			m.logger.Warn("listener created the consumer of a session the bucket holds a record for again",
 				slog.String("session_id", sessionID), slog.String("after", after), slog.Any("filter", want.filter),
-				slog.Uint64("consumer_start", want.start), slog.Uint64("ack_floor", ackFloor))
+				slog.Uint64("consumer_start", want.start), slog.Uint64("ack_floor", floor.seq))
 			m.consumerCounts.repaired(sessionID)
 		case start.Updated:
 			m.logger.Warn("listener set the filter of the consumer of a session to the topics the bucket holds for it",
@@ -453,8 +458,17 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 	return result
 }
 
+// repairFloor is an ack floor that a repair starts a session's consumer after, 0 for none. One with an
+// epoch was read of the consumer of that registration, and counts only while the session's record has
+// that epoch: a later registration can have asked for messages below it.
+type repairFloor struct {
+	seq   uint64
+	epoch string
+}
+
 type repairResult struct {
 	revision  uint64
+	floor     repairFloor
 	confirmed bool
 	created   bool
 	gone      bool
@@ -466,6 +480,7 @@ type registeredConsumer struct {
 	filter   []string
 	start    uint64
 	revision uint64
+	epoch    string
 }
 
 type registeredFinding int
@@ -511,7 +526,7 @@ const (
 // cluster, and these tests run one server.
 //
 // The start is the later of the start the record names (session.SessionEntry.ConsumerStart) and
-// the sequence after ackFloor, the floor the caller read of the consumer that is gone: the
+// the sequence after floor (repairFloor), which the caller read of the consumer that is gone: the
 // record's start is the sequence that registration's own answer promised the session, so nothing
 // the answer named is skipped, and the floor is what the session has acked since, so nothing it
 // has acked is offered again. A caller that read no floor passes 0 - the stream held no such
@@ -534,7 +549,7 @@ const (
 // not gone holds the repair as registeredHeld, logged by holdForMissingRow as a repair after
 // after: a target built from it would filter the consumer on the agent subject alone, or create it
 // so.
-func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps, sessionID string, ackFloor uint64, after string) (registeredConsumer, registeredFinding, error) {
+func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps, sessionID string, floor repairFloor, after string) (registeredConsumer, registeredFinding, error) {
 	entry, err := d.sessions.Refresh(ctx, sessionID)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
@@ -558,8 +573,8 @@ func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps,
 		return registeredConsumer{}, registeredHeld, nil
 	}
 	start := entry.ConsumerStart
-	if ackFloor > 0 {
-		start = max(start, ackFloor+1)
+	if floor.seq > 0 && (floor.epoch == "" || floor.epoch == entry.Epoch) {
+		start = max(start, floor.seq+1)
 	}
 	filter, err := m.storedRowFilter(ctx, d.registry, sessionID, topics)
 	if err != nil {
@@ -567,7 +582,7 @@ func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps,
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		return registeredConsumer{}, registeredReadFailed, lostConnection(err)
 	}
-	return registeredConsumer{filter: filter, start: start, revision: revision}, registeredTargetBuilt, nil
+	return registeredConsumer{filter: filter, start: start, revision: revision, epoch: entry.Epoch}, registeredTargetBuilt, nil
 }
 
 func (m *sessionDelivery) mark() uint64 { return m.marks.Add(1) }
@@ -1112,7 +1127,7 @@ func (m *sessionDelivery) land(d *listenerDeps, sessionID string, creating *cons
 	defer cancel()
 	locked := bus.WithLockHeld(ctx)
 	for {
-		repair := m.repairRegistered(locked, d, sessionID, creating.landed.AckFloor, repairAfterCreate)
+		repair := m.repairRegistered(locked, d, sessionID, repairFloor{seq: creating.landed.AckFloor}, repairAfterCreate)
 		if repair.gone {
 			unlock()
 			return

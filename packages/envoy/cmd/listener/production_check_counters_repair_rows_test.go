@@ -114,7 +114,7 @@ func runRepairCounterSite(t *testing.T, site string) {
 		m.beforeConsumerDelete = func(string) { prepare() }
 		m.beforeDeleteRepair = func(string) {
 			if strings.Contains(site, "already created") {
-				want, finding, _ := m.registeredTarget(ctx, r.deps, id, 0, repairAfterDelete)
+				want, finding, _ := m.registeredTarget(ctx, r.deps, id, repairFloor{}, repairAfterDelete)
 				if finding != registeredTargetBuilt {
 					t.Errorf("target before the competing create = %v", finding)
 					return
@@ -164,7 +164,7 @@ func runRepairCounterSite(t *testing.T, site string) {
 			t.Error("the delete did not reach its repair")
 		}
 	case site == "registration repair writes nothing":
-		m.repairRegistered(ctx, r.deps, id, 0, repairAfterRegistration)
+		m.repairRegistered(ctx, r.deps, id, repairFloor{}, repairAfterRegistration)
 	default:
 		counterFilterCause(t, r, site, w)
 	}

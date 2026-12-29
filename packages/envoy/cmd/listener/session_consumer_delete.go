@@ -203,7 +203,10 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 // (bus.SessionConsumerDelete.Late). Another listener's delete may have taken it, and this one can
 // still arrive and take the consumer that the session's next registration makes. So this delete frees
 // the lock there, and repairs once more, under the lock and within a budget of its own, when it is
-// answered or its own budget has ended.
+// answered or its own budget has ended. That repair uses the floor of the consumer that the first one
+// left (repairResult), since that one is what the late delete can take: a registration can have made
+// it below the floor of the consumer that was gone. Where the first repair left none, or the session has
+// registered anew since (repairFloor), the start in the session's record decides.
 //
 // A listener whose NATS user may not manage session consumers deletes nothing while its refusal
 // episode stands (grantRefused): the delete would be refused, and the episode's one warning has
@@ -266,7 +269,7 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		if m.beforeDeleteRepair != nil {
 			m.beforeDeleteRepair(sessionID)
 		}
-		m.repairDeleted(ctx, d, sessionID, deleted.Floor, &unlock)
+		left := m.repairDeleted(ctx, d, sessionID, repairFloor{seq: deleted.Floor}, &unlock)
 		if deleted.Late != nil {
 			unlock()
 			select {
@@ -277,16 +280,17 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 			again, cancel := clock.WithShownTimeout(m.clk(), caller, sessionConsumerCallTimeout)
 			defer cancel()
 			m.awaitCreate(again, sessionID)
-			m.repairDeleted(again, d, sessionID, deleted.Floor, &unlock)
+			m.repairDeleted(again, d, sessionID, left, &unlock)
 		}
 		return consumerDeleted
 	}
 }
 
-func (m *sessionDelivery) repairDeleted(ctx context.Context, d *listenerDeps, sessionID string, floor uint64, unlock *func()) {
+func (m *sessionDelivery) repairDeleted(ctx context.Context, d *listenerDeps, sessionID string, floor repairFloor, unlock *func()) repairFloor {
 	created := false
+	var repair repairResult
 	for {
-		repair := m.repairRegistered(bus.WithLockHeld(ctx), d, sessionID, floor, repairAfterDelete)
+		repair = m.repairRegistered(bus.WithLockHeld(ctx), d, sessionID, floor, repairAfterDelete)
 		created = created || repair.created
 		if !m.relockAfterReconnect(ctx, sessionID, unlock, repair.lost) {
 			break
@@ -298,6 +302,7 @@ func (m *sessionDelivery) repairDeleted(ctx context.Context, d *listenerDeps, se
 	if created {
 		m.rewriteAfterDelete(ctx, d, sessionID)
 	}
+	return repair.floor
 }
 
 func (m *sessionDelivery) rewriteAfterDelete(ctx context.Context, d *listenerDeps, sessionID string) {
