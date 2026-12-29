@@ -20,6 +20,7 @@ func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackOnTheDaemons
 		configure: func(cfg *config.Config) {
 			cfg.Runtime.Kubernetes.Plugins = &pinned
 			cfg.ProbeInterval = time.Second
+			cfg.PromptFailureLimit = 1
 		},
 		Clock:       supervise.RealClock{},
 		orphanSweep: time.Hour,
