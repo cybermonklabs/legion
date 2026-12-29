@@ -2147,3 +2147,60 @@ exports_files(
         "//scripts/e2e/lib:__pkg__",
     ],
 )
+
+_SEED_SPECS = [
+    "e2e/status-marks.stub.e2e.ts",
+    "e2e/unknown-directive.stub.e2e.ts",
+]
+
+e2e_import_closure(
+    name = "seed_record_closure",
+    testonly = True,
+    srcs = [":e2e_closure_srcs"],
+    reads = _E2E_READERS,
+    specs = _SEED_SPECS,
+    stack = "real",
+)
+
+bun_script_test(
+    name = "seed_record",
+    size = "large",
+    timeout = "eternal",
+    command = ["e2e/run-browser-shard.sh"] + _BUILT + [
+        "e2e/seed-record.sh",
+        "$(rlocationpath :web_dist)",
+    ],
+    data = [
+        ":e2e_group_command",
+        ":layout_postgres_template",
+        "e2e/seed-check.py",
+        "e2e/seed-record.sh",
+        "e2e/stub/static-server.ts",
+    ] + glob([
+        "e2e/__recordings__/stub/status-marks/**",
+        "e2e/__recordings__/stub-phone/status-marks/**",
+        "e2e/__recordings__/stub/unknown-directive/**",
+    ]) + _BUILT_DATA + _REAL_BROWSER_DATA,
+    env = _UTF8_LOCALE | {
+        "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
+        "DISPATCH_E2E_CPU_BUDGET": "3",
+    } | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
+    env_inherit = [
+        "DISPATCH_E2E_FILE_STORE_ENDPOINT",
+        "DISPATCH_E2E_PG_CONNECTIONS",
+    ],
+    overlay = ":seed_record_closure",
+    tags = [
+        "browser",
+        "cpu:4",
+        "x86_64",
+    ],
+    tools = [
+        "node",
+        "playwright_all",
+        "postgresql_server",
+        "tar",
+        "weed",
+        "wget",
+    ],
+)
