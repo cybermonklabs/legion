@@ -336,7 +336,8 @@ A protection in the server's code, such as a generation, a hold or a lock, works
   For example, a build older than a loop's check of its lease generation ([Dispatch's architecture record](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md)) neither advances nor checks one for that loop, so while a roll from it runs, a late write of its processes, or of a process that one of them took a lease from, still commits.
 
 Generation 9's retention durable covers every notification subject, including the GitHub continuous integration references and receipts that sessions read on their usual consumer.
-Generation 11 adds `private.*.notifications.legion.*.wake` to generation 9's subjects at the same `MaxAge` and `Duplicates`, and its retention durable `keep-to-max-age-g11` keeps it.
+Generation 10 keeps the stream's `allow_batched` as the stream holds it, which a writer of generation 9 drops, and its retention durable `keep-to-max-age-g10` replaces `keep-to-max-age-g9`.
+Generation 11 adds `private.*.notifications.legion.*.wake` to generation 10's subjects at the same `MaxAge` and `Duplicates` and keeps `allow_batched` as generation 10 does; its retention durable `keep-to-max-age-g11` keeps that family and replaces `keep-to-max-age-g10`.
 Project daemons may read that family; listener consumers do not.
 An owning build leaves a stream stamped with a higher generation than its own as it is (`keepStream`).
 
