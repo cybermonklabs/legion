@@ -228,11 +228,6 @@ exports_files(
 
 _AIRLOCK_MUTANTS_APPLY_PARTS = 4
 
-# Each mutant of airlock-mutants.sh checked against the unpatched tree with patch --dry-run, with
-# no test run (--apply-only), so a change that leaves a mutant that no longer applies fails here
-# and names it. Whether each mutant is still caught needs a full run, by hand (README.md). Each
-# part checks every fourth mutant (--part): as one test, the 906 mutants took 55.2 s of the 60 s
-# small-test limit on a CI runner.
 # keep
 [
     tool_harness_test(

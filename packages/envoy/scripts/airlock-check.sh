@@ -2092,7 +2092,7 @@ check_k15() {
 	judge "$([ "$seed_status" = 0 ] && [ "$fuzz_status" = 0 ] && echo 0 || echo 1)" \
 		"the comparison fuzz test passes for ten minutes" \
 		"the seed corpus exited $seed_status and $fuzzed"
-	control "none: #12649 deleted the ten go-* and lean-* mutants this check ran"
+	control "none"
 }
 
 

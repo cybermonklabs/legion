@@ -108,7 +108,8 @@ else 3 when a mutant was not run or when no mutant ran at all, else 0. It exits
 nats-*.patch header it refuses, the lock above held by another process, or a missing tool (go,
 both patch and git, timeout for the proxy, policy, requests and NATS mutants, diff and flock for
 the NATS mutants, lake for the model mutants; with --apply-only, only GNU patch), a --part it
-does not take, or a --part whose sort of the mutant names fails or gives another number of names.
+does not take, a --part whose sort of the mutant names fails or gives another number of names, or,
+with no name given, two patches of one name in the directories it reads, naming both.
 EOF
 }
 
@@ -208,9 +209,6 @@ check_patch() {
 	patch -p1 --batch --forward --dry-run -d "$REPO_DIR" -i "$1" >"$2" 2>&1
 }
 
-# The files patch named while it checked a patch, into the array CHECKED, each without ./ segments
-# or doubled slashes, so two spellings of one file read as one; a renamed or copied file adds the
-# file it came from. Read in bash, so a mutant that applies starts no process but patch.
 checked_files() {
 	local log="$1" line file from='^(.*) \((renamed|copied|read) from (.*)\)$'
 	local -a named
@@ -233,8 +231,6 @@ checked_files() {
 	done <"$log"
 }
 
-# The dry run's own lines for a patch that did not apply, each after the file patch was checking;
-# a file patch said nothing more about is left out.
 failed_hunks() {
 	local line file="" text=""
 	while IFS= read -r line; do
@@ -251,9 +247,6 @@ failed_hunks() {
 	echo "$text"
 }
 
-# Sets PATCH_FILE to the patch of mutant $1; for a nats-* name, to each NATS package's patch of that
-# name, one a line, so none or two read as such. It runs in this shell, not in a $(...) subshell,
-# so naming a mutant starts no process.
 locate_mutant() {
 	local dir
 	PATCH_FILE=""
@@ -285,30 +278,43 @@ if [[ ${#names[@]} -gt 0 ]]; then
 		mutants+=("$name")
 	done
 else
+	declare -A discovered=()
+	twice=()
 	for patch_file in "$MUTANT_DIR"/*.patch "$PROXY_MUTANT_DIR"/proxy-*.patch "$POLICY_MUTANT_DIR"/policy-*.patch "$REQUESTS_MUTANT_DIR"/requests-*.patch; do
 		if [[ -e "$patch_file" ]]; then
 			name="${patch_file##*/}"
-			mutants+=("${name%.patch}")
+			name="${name%.patch}"
+			if [[ -n "${discovered[$name]:-}" ]]; then
+				twice+=("$name: ${discovered[$name]} and $patch_file")
+			else
+				discovered[$name]="$patch_file"
+				mutants+=("$name")
+			fi
 		fi
 	done
 	for dir in "${NATS_MUTANT_PACKAGES[@]}"; do
 		for patch_file in "$ENVOY_DIR/$dir/testdata/mutants"/nats-*.patch; do
 			if [[ -e "$patch_file" ]]; then
 				name="${patch_file##*/}"
-				mutants+=("${name%.patch}")
+				name="${name%.patch}"
+				if [[ -n "${discovered[$name]:-}" ]]; then
+					twice+=("$name: ${discovered[$name]} and $patch_file")
+				else
+					discovered[$name]="$patch_file"
+					mutants+=("$name")
+				fi
 			fi
 		done
 	done
+	if [[ ${#twice[@]} -gt 0 ]]; then
+		printf 'airlock-mutants: two patches have the name %s; a run reads only one patch of a name\n' "${twice[@]}" >&2
+		exit 2
+	fi
 fi
 
-# --part=<i>/<n> keeps every n-th mutant from the i-th, so each of CI's n tests stays within the
-# small-test limit as mutants are added. It counts in byte order (LC_ALL=C sort), not the locale's
-# glob order, so parts run under different locales still divide one list. A part left with no
-# mutant exits 3, as any run in which no mutant ran does.
 if [[ "$PART_GIVEN" == true ]]; then
 	ordered=()
 	if [[ ${#mutants[@]} -gt 0 ]]; then
-		# A command substitution, not mapfile from a process substitution, which drops sort's exit.
 		if ! sorted=$(printf '%s\n' "${mutants[@]}" | LC_ALL=C sort); then
 			echo "airlock-mutants: LC_ALL=C sort of the ${#mutants[@]} mutant names failed, so no part can be chosen" >&2
 			exit 2
@@ -766,13 +772,6 @@ run_nats_mutant() {
 	esac
 }
 
-# --apply-only: apply_patch's own patch with --dry-run against the unpatched tree, which it reads
-# and never writes. Applying each mutant to one shared copy and reversing it there is not safe:
-# patch can reverse a hunk at another place than it applied it, both with exit 0, and leave the
-# copy changed for the next mutant. Two cases a dry run cannot judge fail here: a file a full run's
-# copy does not hold (outside packages/envoy, or the Lean build directory copy_envoy leaves out of a
-# mutant not named lean-*), which the tree may hold, and a file named twice, whose second section a
-# dry run checks against the unpatched file and a full run against the file its first one changed.
 apply_only() {
 	local name="$1" patch_file="$2" log="$WORK_DIR/$1.log" status=0 file outside="" twice="" seen=" "
 	check_patch "$patch_file" "$log" || status=$?

@@ -728,8 +728,7 @@ these are the check's own steps. `k7` fetches `shims/gh`, the two scripts it run
 `gh api`. `k15` needs no stack: it builds the Lean model with `lake`, prints its
 theorem statements and their axioms, and runs the comparison fuzz test for ten minutes
 with a worker for each CPU the process may use (`go -C tools run ./models/cmd/models cpus`,
-the count the models runner gives its own fuzz stage). It has no negative control: #12649 deleted
-the ten `go-*` and `lean-*` mutants it ran.
+the count the models runner gives its own fuzz stage). It has no negative control.
 
 Before starting `k7`, set these operator inputs. An absent or empty input is a usage
 error (exit 2), reported before setup starts, and so is a broker name that is not
@@ -1454,18 +1453,21 @@ or, for a mutant not named `lean-*`, one in the Lean build directory. No mutant 
 header checks still run, a `requests-*` or `nats-session-path-*` mutant needs no database, and the
 run needs no `go`, `lake`, `timeout`, `diff` or `flock`, but needs GNU `patch`. It exits 1 when a
 mutant fails, 2 without `patch`, for a `--part` it does not take, or when sorting the names for
-`--part` fails or gives another number of names, 3 when it found no mutant, else 0.
+`--part` fails or gives another number of names, 3 when it found no mutant, else 0. With no
+name given, two patches of one name in the directories it reads stop any run with exit 2 before
+`--part` divides the list, naming both files, since a run reads only one patch of a name; names
+given on the command line are not checked this way.
 `--part=<i>/<n>` checks only every `n`-th mutant from the `i`-th, counted in byte order of the
 names whatever the locale, and prints `part <i> of <n>: <k> of the <all> mutants`; a part left
 with no mutant exits 3. CI runs it as the test suite
 `//packages/envoy/scripts:airlock_mutants_apply_test`: four small tests,
-`airlock_mutants_apply_part_1_test` to `_4_test`, each with `--part=<i>/4`, as one test took 55.2 s
-of the 60 s small-test limit on a CI runner, and the repository allows no new test more than one
-shard. Their inputs are every file of `packages/envoy`. A pull request's own `ci` check runs them
-when the pull request changes a file of `packages/envoy/scripts`. The merge bot's `ci` run of a
-group selects the tests its change affects, so it runs them when the group changes any file of
-`packages/envoy`, and a group that leaves a mutant that no longer applies fails there, naming the
-mutant. They do not show that a mutant is still caught: only a full run shows that.
+`airlock_mutants_apply_part_1_test` to `_4_test`, each with `--part=<i>/4`, so that each stays
+well within the 60 s small-test limit. Their inputs are every file of `packages/envoy`. A pull
+request's own `ci` check runs them when the pull request changes a file of
+`packages/envoy/scripts`. The merge bot's `ci` run of a group selects the tests its change
+affects, so it runs them when the group changes any file of `packages/envoy`, and a group that
+leaves a mutant that no longer applies fails there, naming the mutant. They do not show that a
+mutant is still caught: only a full run shows that.
 
 ## listener-deploy-probe.sh
 
