@@ -277,3 +277,26 @@ test("a subagent whose call has no result yet opens through the record's meta fi
     live.runner.stop()
   }
 })
+
+test("a page keeps every recorded row when a link is missing and a row repeats", async () => {
+  const repeated = childRow("c-a", "gone-a", 110, "row a")
+  const { options } = await record(
+    lines([
+      childRow("c-root", null, 100, "row root"),
+      repeated,
+      childRow("c-b", "c-a", 120, "row b"),
+      childRow("c-c", "gone-c", 130, "row c"),
+      repeated,
+      childRow("c-d", "c-c", 140, "row d"),
+    ]),
+  )
+  const live = running(undefined, SESSION, options)
+  try {
+    const cursor = await cursorFor(live)
+    expect(drawn(await page(live, cursor, "_INBOX.repeated"))).toEqual(
+      ["root", "a", "b", "c", "d"].map((word) => said(`row ${word}`)),
+    )
+  } finally {
+    live.runner.stop()
+  }
+})

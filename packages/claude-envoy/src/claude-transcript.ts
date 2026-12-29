@@ -597,22 +597,11 @@ function describeNativeRow(
   ]
 }
 
-function rowsBefore(native: JsonlIndex<NativeRow>): Map<string, string> {
-  const order = [...native.rows.values()].sort((left, right) => left.start - right.start)
-  const before = new Map<string, string>()
-  for (let index = 1; index < order.length; index += 1) {
-    const row = order[index]
-    const earlier = order[index - 1]
-    if (row !== undefined && earlier !== undefined) before.set(row.uuid, earlier.uuid)
-  }
-  return before
-}
-
-function activeRows(native: JsonlIndex<NativeRow>, bridged = false): NativeRow[] {
+function activeRows(native: JsonlIndex<NativeRow>, inFileOrder = false): NativeRow[] {
+  if (inFileOrder) return [...native.rows.values()]
   const chain: NativeRow[] = []
   const visited = new Set<string>()
   const seenResults = new Set<string>()
-  const before = bridged ? rowsBefore(native) : undefined
   let leaf = native.leaf
   while (leaf !== undefined && !visited.has(leaf)) {
     const row = native.rows.get(leaf)
@@ -621,10 +610,8 @@ function activeRows(native: JsonlIndex<NativeRow>, bridged = false): NativeRow[]
     chain.push(row)
     for (const result of row.append?.results ?? []) seenResults.add(result.toolCallId)
     leaf = row.parent
-    if (before !== undefined && (leaf === undefined || !native.rows.has(leaf))) {
-      leaf = before.get(row.uuid)
-    }
   }
+
   const lastBatchResult = new Map<string, number>()
   for (const row of chain) {
     const source = row.append?.sourceToolAssistantUuid
