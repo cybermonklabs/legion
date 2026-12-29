@@ -1060,7 +1060,7 @@ fn looked_at(number: usize, orders: &[&str], file: &str, accepts: bool) -> (bool
 /// told of is a result that is kept wrongly.
 #[test]
 fn a_unit_looked_at_a_path_whoever_did_it_for_it_and_whatever_was_there() {
-    let cases: [(&str, &[&str], &str, bool); 16] = [
+    let cases: [(&str, &[&str], &str, bool); 18] = [
         ("at another file", &["begin one", "runs /bin/cat tool/x", "end one"], "tool/y", false),
         ("a program that it started", &["begin one", "runs /bin/cat tool/x", "end one"], "tool/x", true),
         ("its own program", &["begin one", "read tool/x", "end one"], "tool/x", true),
@@ -1089,6 +1089,18 @@ fn a_unit_looked_at_a_path_whoever_did_it_for_it_and_whatever_was_there() {
         (
             "two at once, in a directory from before them",
             &["dir tool/dir", "begin one", "begin two", "read tool/dir/none", "end two", "end one"],
+            "tool/dir/none",
+            true,
+        ),
+        (
+            "the first time that it ran",
+            &["dir tool/dir", "begin one", "read tool/dir/none", "end one", "begin one", "end one"],
+            "tool/dir/none",
+            true,
+        ),
+        (
+            "a helper of another unit, which lives on",
+            &["dir tool/dir", "begin two", "helper", "ask tool/dir/none", "end two", "begin one", "end one"],
             "tool/dir/none",
             true,
         ),
