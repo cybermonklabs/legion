@@ -249,12 +249,14 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 					t.Fatal("claim released approved rows during an issuer outage")
 				}
 				issuer.FailToken(0, "")
+				seedExec(t, w.db, "the hold passes", `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, started)
 			}
 			if tc.signsInAgain == "claim" {
 				signInAgainDuringTheRefresh()
 				if tc.againLapsed {
 					_, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "newer-sign-in"})
 					requireUnavailable("claim whose newer sign-in is due for a refresh too", err)
+					seedExec(t, w.db, "the hold passes", `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, started)
 				}
 			}
 			run, step := claimCommandRows(t, client, started, []int{0})

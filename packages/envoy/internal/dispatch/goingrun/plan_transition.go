@@ -41,13 +41,15 @@ func PlanFrame(ctx context.Context, tx pgx.Tx, id string, number int, state stri
 }
 
 // ResumePlan releases the previous worker's lease and makes the original run
-// claimable, or parks it for review. The caller holds the run row lock.
+// claimable, or parks it for review. A claimable run starts its work with no crash of its
+// planning counted. The caller holds the run row lock.
 func ResumePlan(ctx context.Context, tx pgx.Tx, id, state string) error {
 	if state != "queued" && state != "waiting" {
 		return fmt.Errorf("invalid plan run state %q", state)
 	}
 	if _, err := tx.Exec(ctx, `update going_runs set state = $2, lease_owner = null,
-		lease_token = null, lease_ends_at = null where id = $1::uuid`, id, state); err != nil {
+		lease_token = null, lease_ends_at = null, kills = case when $2 = 'queued' then 0 else kills end
+		where id = $1::uuid`, id, state); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `select pg_notify($1, $2)`, RunsChannel, id)

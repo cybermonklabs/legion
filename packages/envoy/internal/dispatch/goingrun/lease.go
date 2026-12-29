@@ -24,6 +24,7 @@ const (
 	// Claim and Recover use the same deadline: the expired lease plus the work time the run had left.
 	workingBudgetMS = `(case r.level when 'fast' then 90000 when 'deep' then 1200000 else 300000 end)`
 	modelCallLimit  = `(case r.level when 'fast' then 6 when 'deep' then 80 else 24 end)`
+	notHeld         = `(r.lease_ends_at is null or r.lease_ends_at <= statement_timestamp())`
 	abandonedUntil  = `r.lease_ends_at + make_interval(secs =>
 		greatest(` + workingBudgetMS + ` - coalesce((r.budget_used->>'working_ms')::bigint, 0), 0) / 1000.0)`
 )
@@ -60,6 +61,8 @@ type SavedStep struct {
 // Claim takes the oldest ready run it can lock, or returns nil. A positive limit bounds the
 // instance's live leases. Every takeover gives the run a new token, even for the same instance.
 // A lease that ran out counts against its run as a crash does, and the third ends the run instead.
+// So a server that dies counts against each run it held, unlike ReleaseInstance, which counts a
+// crash only against a run its process held alone. A run that HoldClaim set aside waits out its hold.
 func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) (*Claimed, error) {
 	if instance == "" {
 		return nil, errors.New("a claim must name its instance")
@@ -87,7 +90,7 @@ func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) 
 	rows, err := tx.Query(ctx, `
 		select r.id::text, r.author_login from going_runs r
 		where r.state in ('queued', 'working') and r.shape <= $1
-		  and (r.state = 'queued' or (r.lease_ends_at <= statement_timestamp() and `+abandonedUntil+` > statement_timestamp()))
+		  and ((r.state = 'queued' and `+notHeld+`) or (r.lease_ends_at <= statement_timestamp() and `+abandonedUntil+` > statement_timestamp()))
 		order by r.created_at, r.id
 		limit $2 for no key update skip locked
 	`, Shape, claimBatch)
@@ -444,6 +447,25 @@ func ReleaseClaim(ctx context.Context, pool *store.Pool, id, token string) error
 		return err
 	}
 	if err := requeueRuns(ctx, tx, []string{id}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// HoldClaim returns an unhanded run to the queue only under the exact live lease Claim made, and
+// keeps every claim from taking it until hold passes. It leaves the saved steps, budget and crash
+// count alone.
+func HoldClaim(ctx context.Context, pool *store.Pool, id, token string, hold time.Duration) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockLease(ctx, tx, id, token); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `update going_runs set state = 'queued', lease_owner = null, lease_token = null,
+		lease_ends_at = statement_timestamp() + make_interval(secs => $2) where id = $1::uuid`, id, hold.Seconds()); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
