@@ -244,6 +244,7 @@ type routeRow struct {
 	PublisherReads      bool
 	DeploysScope        bool
 	TargetsPathIssue    bool
+	SendsOnLaterPost    bool
 
 	CLI        []cliBinding
 	NoCommand  string
@@ -341,7 +342,7 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 		StatusChangeForm: declaration.StatusChangeForm, AnswersLatency: declaration.AnswersLatency,
 		AbsentFields: declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
 		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, DeploysScope: declaration.DeploysScope,
-		TargetsPathIssue: declaration.TargetsPathIssue, ProjectOf: projectPathOf(declaration.ProjectOf, declaration.Pattern),
+		TargetsPathIssue: declaration.TargetsPathIssue, SendsOnLaterPost: declaration.SendsOnLaterPost, ProjectOf: projectPathOf(declaration.ProjectOf, declaration.Pattern),
 	}
 	switch {
 	case declaration.HandlerKey != "":
