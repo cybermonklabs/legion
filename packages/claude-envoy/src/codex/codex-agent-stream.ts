@@ -34,6 +34,7 @@ export interface CodexAgentStreamOptions {
   readonly warn?: (text: string) => void
   readonly admitted?: (session: string) => Promise<void>
   readonly liveView?: boolean
+  readonly startedAt?: number
   readonly followChild?: (id: string, options: CodexChildOptions) => ChildFollower
   readonly transcriptSources: (session: string, rollout?: string) => TranscriptSources
 }
@@ -202,7 +203,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     publisher.setPlan(framesSubject(), plan)
     publisher.setSubagents(framesSubject(), subagents)
   })
-  const work = new CodexWork({ publish: hold.publish, startedAt: now() })
+  const work = new CodexWork({ publish: hold.publish, startedAt: options.startedAt ?? now() })
   let children: ChildFollowers | undefined
   let firstRead: (() => void) | undefined
   const childEvent = (id: string, event: CodexTranscriptEvent): void => {

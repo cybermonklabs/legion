@@ -127,7 +127,13 @@ import {
   unregisterServer,
   waitForOwnership,
 } from "./codex-owner"
-import { beginStop, onStop, processStarted, processStartedLater } from "./codex-process-reads"
+import {
+  beginStop,
+  onStop,
+  processStarted,
+  processStartedAt,
+  processStartedLater,
+} from "./codex-process-reads"
 import {
   codexRuntime,
   codexRuntimesDirectory,
@@ -1916,6 +1922,7 @@ function startCodexThreadRuntime(
         connection,
         liveView: dialled.liveView,
         sessionId: id.id,
+        startedAt: processStartedAt(codexPid, Date.now()),
         warn,
         transcriptSources,
         ...(admission === undefined

@@ -20,6 +20,7 @@ import { settled, until } from "@legion/test-fixtures/wait"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { followCodexChild } from "../src/codex/codex-child-rollouts"
 import { followRollout } from "../src/codex/codex-history"
+import { processStartedAt } from "../src/codex/codex-process-reads"
 import type { TranscriptFollower } from "../src/codex/codex-transcript"
 import {
   CLEARED,
@@ -1132,6 +1133,74 @@ test("a Codex child whose own rollout records a new turn and its clean end befor
     stream.stop()
     await nats.close()
   }
+})
+
+function shifted(lines: readonly string[], by: number): string[] {
+  return lines.map((line) => {
+    const row = JSON.parse(line) as { timestamp: string; payload: Record<string, unknown> }
+    row.timestamp = new Date(Date.parse(row.timestamp) + by).toISOString()
+    for (const key of ["started_at_ms", "completed_at_ms"]) {
+      const value = row.payload[key]
+      if (typeof value === "number") row.payload[key] = value + by
+    }
+    return JSON.stringify(row)
+  })
+}
+
+test("a Codex host that starts after a subagent's records shows it running and follows it while the Codex process that holds it runs, incomplete when that process started after the records, and takes now when the start cannot be read", async () => {
+  const CHILD = "01a2bf85-075d-7660-bcd5-a256594513b5"
+  const main = fixture("codex/work-0.174.0-idle-fail.jsonl")
+  const child = fixture(`codex/work-0.174.0-idle-fail/${CHILD}.jsonl`)
+  const before = Date.now()
+  const codex = Bun.spawn(["cat"], { stdin: "pipe", stdout: "ignore" })
+  try {
+    const startedAt = processStartedAt(codex.pid, Date.now() + 60_000)
+    expect(startedAt).toBeGreaterThanOrEqual(before - 1_500)
+    expect(startedAt).toBeLessThanOrEqual(Date.now())
+    const living = startedAt + 1 - Date.parse(JSON.parse(main[0] ?? "{}").timestamp)
+    for (const [how, by, through, expected] of [
+      ["into its second turn, Codex still running", living, 11, "notes_checker running"],
+      ["in its first turn, Codex still running", living, 10, "notes_checker running"],
+      ["in its first turn, Codex started after", 0, 10, "notes_checker incomplete"],
+    ] as const) {
+      const rollout = await codexRollout(
+        shifted(main.slice(0, through), by),
+        new Map([[CHILD, shifted(child.slice(0, 1), by)]]),
+      )
+      const opened: string[] = []
+      const nats = new FakeNats()
+      const stream = startCodexAgentStream({
+        connection: nats,
+        followChild: (id, options) => {
+          opened.push(id)
+          return followCodexChild(id, { ...options, pollMs: 20 })
+        },
+        sessionId: CODEX_SESSION,
+        startedAt,
+        transcriptSources: () => RECORDED_SOURCES,
+      })
+      const watched = await watchedCodex(nats)
+      const follower = followRollout({ ...rollout, pollMs: 20, stream, warn: () => {} })
+      try {
+        await follower.read()
+        await until(
+          `the list after the first read, ${how}`,
+          () => shown(workFrames(nats, CODEX_SESSION, watched)).subagents?.length,
+        )
+        const rows = shown(workFrames(nats, CODEX_SESSION, watched)).subagents
+        expect([how, subagentRows(rows)]).toEqual([how, [expected]])
+        expect([how, opened]).toEqual([how, [CHILD]])
+      } finally {
+        follower.stop()
+        stream.stop()
+        await nats.close()
+      }
+    }
+  } finally {
+    codex.kill()
+    await codex.exited
+  }
+  expect(processStartedAt(codex.pid, BEFORE_ROWS)).toBe(BEFORE_ROWS)
 })
 
 test("a watched Codex switch clears the old transcript's work before stating the next transcript", async () => {
