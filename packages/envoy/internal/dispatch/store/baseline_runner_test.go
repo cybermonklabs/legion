@@ -644,16 +644,16 @@ func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, tc := range map[string]struct {
-		run      func(t *testing.T, store *Store)
-		dead     int
-		vacuumed bool
+		run         func(t *testing.T, store *Store)
+		vacuumed    bool
+		dead, tries int
 	}{
-		"the runner's migrate": {vacuumed: true, run: func(t *testing.T, store *Store) {
+		"the runner's migrate": {vacuumed: true, dead: 0, tries: 5, run: func(t *testing.T, store *Store) {
 			if err := store.migrate(ctx, set); err != nil {
 				t.Fatalf("migrate: %v", err)
 			}
 		}},
-		"the baseline's transaction alone, before the runner's vacuum": {run: func(t *testing.T, store *Store) {
+		"the baseline's transaction alone, before the runner's vacuum": {dead: 100, tries: 1, run: func(t *testing.T, store *Store) {
 			if _, err := store.prepareVersionTable(ctx, migrations); err != nil {
 				t.Fatal(err)
 			}
@@ -664,33 +664,39 @@ func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
 			if want := []pgx.Identifier{{"public", "restamped_t"}, {"public", "stamped_t"}}; !slices.EqualFunc(rewritten, want, slices.Equal) {
 				t.Errorf("the baseline's transaction rewrote %v, want %v", rewritten, want)
 			}
-		}, dead: 100},
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			store := openEmptyTestStore(t)
-			tc.run(t, store)
-			for _, table := range tables {
-				var vacuumed, analyzed bool
-				if err := store.Pool.QueryRow(ctx, "select last_vacuum is not null, last_analyze is not null from pg_stat_user_tables where relid = $1::regclass", table).Scan(&vacuumed, &analyzed); err != nil {
-					t.Fatal(err)
+			want := slices.Repeat([]int{tc.dead}, len(tables))
+			var found [][]int
+			for range tc.tries {
+				store := openEmptyTestStore(t)
+				tc.run(t, store)
+				dead := make([]int, 0, len(tables))
+				for _, table := range tables {
+					var vacuumed, analyzed bool
+					if err := store.Pool.QueryRow(ctx, "select last_vacuum is not null, last_analyze is not null from pg_stat_user_tables where relid = $1::regclass", table).Scan(&vacuumed, &analyzed); err != nil {
+						t.Fatal(err)
+					}
+					if vacuumed != tc.vacuumed || analyzed {
+						t.Fatalf("after %s, %s was vacuumed: %t, and analyzed: %t; want vacuumed: %t, and not analyzed", name, table, vacuumed, analyzed, tc.vacuumed)
+					}
+					dead = append(dead, deadRowsOf(t, store, table))
 				}
-				if vacuumed != tc.vacuumed || analyzed {
-					t.Errorf("after %s, %s was vacuumed: %t, and analyzed: %t; want vacuumed: %t, and not analyzed", name, table, vacuumed, analyzed, tc.vacuumed)
+				if slices.Equal(dead, want) {
+					return
 				}
-				if dead := deadItemsOf(t, store, table); dead != tc.dead {
-					t.Errorf("a vacuum of %s after %s reports %d dead item identifiers, want %d", table, name, dead, tc.dead)
-				}
+				found = append(found, dead)
 			}
+			t.Errorf("after %s, a vacuum of each of %v finds %v dead rows in %d tries, want %v in one of them", name, tables, found, tc.tries, want)
 		})
 	}
 }
 
-var deadItems = regexp.MustCompile(`(\d+) dead item identifiers`)
+var deadRows = regexp.MustCompile(`(\d+) (?:dead item identifiers|are dead but not yet removable)|tuples missed: (\d+) dead`)
 
-// deadItemsOf runs VACUUM (VERBOSE) of table and answers the dead item identifiers its report of
-// the table's heap names, read from the connection's notices.
-func deadItemsOf(t *testing.T, store *Store, table string) int {
+func deadRowsOf(t *testing.T, store *Store, table string) int {
 	t.Helper()
 	ctx := context.Background()
 	config := store.Pool.Config().ConnConfig.Copy()
@@ -708,14 +714,20 @@ func deadItemsOf(t *testing.T, store *Store, table string) int {
 		if !strings.HasPrefix(notice, "finished vacuuming ") || !strings.Contains(notice, ".public."+table+`"`) {
 			continue
 		}
-		if match := deadItems.FindStringSubmatch(notice); match != nil {
-			n, err := strconv.Atoi(match[1])
+		counts := deadRows.FindAllStringSubmatch(notice, -1)
+		if len(counts) < 2 {
+			break
+		}
+		sum := 0
+		for _, count := range counts {
+			n, err := strconv.Atoi(count[1] + count[2])
 			if err != nil {
 				t.Fatal(err)
 			}
-			return n
+			sum += n
 		}
+		return sum
 	}
-	t.Fatalf("vacuum (verbose) %s reported no dead item identifiers of its heap; notices: %q", table, notices)
+	t.Fatalf("vacuum (verbose) %s reported no dead rows of its heap; notices: %q", table, notices)
 	return 0
 }

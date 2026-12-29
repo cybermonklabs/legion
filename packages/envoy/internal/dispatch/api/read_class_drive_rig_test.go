@@ -450,7 +450,7 @@ func (g *driveGitHub) serve(t *testing.T) string {
 			fmt.Fprint(w, `{"message":"Not Found"}`)
 			return
 		}
-		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, repoOf(r))
+		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, testRepositoryIDOf(repoOf(r)), repoOf(r))
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{ref}", func(w http.ResponseWriter, r *http.Request) {
 		if repoOf(r) == architectureRepo {

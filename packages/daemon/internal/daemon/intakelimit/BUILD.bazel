@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "intakelimit",
+    srcs = ["intakelimit.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/daemon/intakelimit",
+    visibility = [
+        "//packages/daemon/internal/app:__pkg__",
+        "//packages/daemon/internal/daemon:__pkg__",
+    ],
+    deps = [
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/intake",
+    ],
+)
+
+go_test(
+    name = "intakelimit_test",
+    size = "small",
+    srcs = ["intakelimit_test.go"],
+    embed = [":intakelimit"],
+    race = "on",  # keep
+    tags = ["x86_64"],
+    deps = ["//packages/daemon/internal/config"],
+)

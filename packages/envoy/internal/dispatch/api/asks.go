@@ -511,6 +511,9 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		}
 		asThePerson = &person
 	}
+	if !s.requireAskReads(w, r) {
+		return model.Ask{}, false
+	}
 
 	tx, err := s.begin(r.Context())
 	if err != nil {

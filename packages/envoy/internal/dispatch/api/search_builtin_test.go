@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -9,12 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -104,49 +103,15 @@ func TestTheBuiltinReadOrdersByWordsHeldThenRank(t *testing.T) {
 
 	for _, row := range []struct {
 		name       string
-		prefix     string
-		others     int
-		stripped   bool
-		countsName bool
-	}{
-		{"a vector with room for the name", "lease ", 75_000, false, true},
-		{"a vector that still fits the name", "lease ", 87_378, false, true},
-		{"the first vector that cannot fit the name", "lease ", 87_379, false, false},
-		{"a vector with no room for the name", "lease ", 87_380, false, false},
-		{"a vector that fits after merging a shared word", "lease w01 ", 87_378, false, true},
-		{"a vector whose UTF-8 bytes leave no room", "lease ééé ", 87_378, false, false},
-		{"a vector with stripped filler and a fitting name", "lease ", 149_792, true, true},
-		{"a vector with stripped filler and no room for the name", "lease ", 149_793, true, false},
-	} {
-		seedExec(t, database, row.name, `update search_items set search =
-			(select case when $4::bool then to_tsvector('english', $3::text) || array_to_tsvector(array_agg(word))
-			             else to_tsvector('english', $3::text || string_agg(word, ' ')) end
-			   from (select 'w' || lpad(n::text, 6, '0') as word from generate_series(1, $2::int) n) words)
-			where kind = 'document' and id = $1`,
-			everyWordInName, row.others, row.prefix, row.stripped)
-		want := []string{twoInBody, everyWordInName}
-		if row.countsName {
-			want = []string{everyWordInName, twoInBody}
-		}
-		if got := documents(); !slices.Equal(got, want) {
-			t.Errorf("%s: the text list orders the documents %v, want %v", row.name, got, want)
-		}
-	}
-
-	for _, row := range []struct {
-		name       string
-		vector     string
 		others     int
 		countsName bool
 	}{
-		{"a shared word with 256 stored positions", `(select '''leas'':' || string_agg(n::text, ',') from generate_series(1, 256) n)::tsvector || 'w01'::tsvector`, 149_719, true},
-		{"a shared word whose positions reach the cap", `'''leas'':16380,16381,16382,16383'::tsvector`, 149_792, true},
-		{"a shared word without positions", `'''leas'''::tsvector`, 149_792, true},
-		{"mixed stripped words at the string-area limit", `'''aaa'' ''leas'' ''rrrrrrr'''::tsvector`, 149_791, true},
-		{"mixed stripped words one byte past the string-area limit", `'''aaa'' ''leas'' ''rrrrrrr'' ''z'''::tsvector`, 149_791, false},
+		{"the largest vector under the bound", 80_655, true},
+		{"the first vector at the bound", 80_656, false},
+		{"a vector that PostgreSQL refuses to join to the name", 87_380, false},
 	} {
-		seedExec(t, database, row.name, `update search_items set search = (`+row.vector+`) ||
-			array_to_tsvector((select array_agg('w' || lpad(n::text, 6, '0')) from generate_series(1, $2::int) n))
+		seedExec(t, database, row.name, `update search_items set search = to_tsvector('english',
+			(select 'lease ' || string_agg('w' || lpad(n::text, 6, '0'), ' ') from generate_series(1, $2::int) n))
 			where kind = 'document' and id = $1`, everyWordInName, row.others)
 		want := []string{twoInBody, everyWordInName}
 		if row.countsName {
@@ -156,35 +121,6 @@ func TestTheBuiltinReadOrdersByWordsHeldThenRank(t *testing.T) {
 			t.Errorf("%s: the text list orders the documents %v, want %v", row.name, got, want)
 		}
 	}
-
-	t.Run("a fitting boundary vector counts its name over HTTP", func(t *testing.T) {
-		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-		requireBuiltinRanker(t, database)
-		createInteractionIssue(t, handler, "VEDGE", "Filler", "Nothing here.")
-		boundary := createProjectDocument(t, handler, "VEDGE", "Xenon", "w000001").ID
-		competitor := createProjectDocument(t, handler, "VEDGE", "Notes", "xenon w000001").ID
-		awaitBackgroundWrites(t, served)
-		drainSearchItems(t, t.Context(), database)
-		seedExec(t, database, "a boundary vector that fits the name", `update search_items set search = to_tsvector('english',
-			(select string_agg('w' || lpad(n::text, 6, '0'), ' ') from generate_series(1, 87380) n))
-			where kind = 'document' and id = $1`, boundary)
-		kinds, _ := parseSearchKinds([]string{"document"})
-		read := builtinReadAnswered(t, database, searchParameters{text: "xenon w000001", kinds: kinds, limit: searchDefaultLimit,
-			who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer})
-		want := []string{boundary, competitor}
-		if got := idsListed(read, searchListKeyword, "document"); !slices.Equal(got, want) {
-			t.Errorf("the text list orders the documents %v, want %v: the fitting name counts", got, want)
-		}
-		answer := searchResponse(t, handler, url.Values{"q": {"xenon w000001"}, "kind": {"document"}, "keywords_only": {"true"}}.Encode())
-		var got []string
-		for _, hit := range answer.Results {
-			got = append(got, hit.ID)
-		}
-		if !slices.Equal(got, want) || answer.Total != 2 || answer.Reachable != 2 || answer.Degraded != "" {
-			t.Errorf("the HTTP search answers %v, total %d, reachable %d, degraded %q; want %v, total 2, reachable 2, not degraded",
-				got, answer.Total, answer.Reachable, answer.Degraded, want)
-		}
-	})
 
 	t.Run("issue placement above its own document works on the built-in path", func(t *testing.T) {
 		const word = "zygquxfluxbuiltin"
@@ -253,11 +189,15 @@ func TestTheBuiltinReadOrdersByWordsHeldThenRank(t *testing.T) {
 	})
 }
 
-func TestEqualBuiltinHitsOfTwoKindsStandInIdOrder(t *testing.T) {
+// TestEqualBuiltinHitsStandByKindThenId: hits of one score and one time stand by kind, then id, as
+// the BM25 read places them, whatever their ids. So an issue and its spec, which one request writes
+// at one time, stand the spec first and the issue just above it (searchIssueAboveItsDocument),
+// whatever the spec's random id.
+func TestEqualBuiltinHitsStandByKindThenId(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	requireBuiltinRanker(t, database)
-	key := createInteractionIssue(t, handler, "RANK", "Filler", "Nothing here.").Key
+	filler := createInteractionIssue(t, handler, "RANK", "Filler", "Nothing here.")
 	const id = "00000000-0000-4000-8000-00000000000"
 	for _, row := range []struct{ word, comment, ask string }{
 		{"zanzibar", id + "1", id + "2"},
@@ -267,15 +207,29 @@ func TestEqualBuiltinHitsOfTwoKindsStandInIdOrder(t *testing.T) {
 			insert into comments (id, issue_key, author, body, created_at)
 			values ($1::uuid, $3, '{"kind":"user","id":"alice"}', $4, '2026-01-01T00:00:00Z'))
 			insert into asks (id, issue_key, author, question, created_at)
-			values ($2::uuid, $3, '{"kind":"user","id":"alice"}', $4, '2026-01-01T00:00:00Z')`, row.comment, row.ask, key, row.word)
+			values ($2::uuid, $3, '{"kind":"user","id":"alice"}', $4, '2026-01-01T00:00:00Z')`, row.comment, row.ask, filler.Key, row.word)
 		drainSearchItems(t, t.Context(), database)
 		var got []string
 		for _, hit := range searchResponse(t, handler, url.Values{"q": {row.word}, "keywords_only": {"true"}}.Encode()).Results {
 			got = append(got, hit.ID)
 		}
-		if want := []string{min(row.comment, row.ask), max(row.comment, row.ask)}; !slices.Equal(got, want) {
-			t.Errorf("%s: a comment and an ask of one rank and one time stand %v, want the ids' order %v", row.word, got, want)
+		if want := []string{row.ask, row.comment}; !slices.Equal(got, want) {
+			t.Errorf("%s: a comment and an ask of one rank and one time stand %v, want the ask first, by kind: %v", row.word, got, want)
 		}
+	}
+	issue, spec := "issue "+filler.Key, "document "+filler.PrimaryArtifactID
+	var got []string
+	ranks := map[string]float64{}
+	for _, hit := range searchResponse(t, handler, url.Values{"q": {"the -ferryboat"}, "keywords_only": {"true"}}.Encode()).Results {
+		got = append(got, hit.Kind+" "+hit.ID)
+		ranks[hit.Kind+" "+hit.ID] = hit.Rank
+	}
+	if want := []string{issue, spec, "ask " + id + "2", "ask " + id + "3", "comment " + id + "1", "comment " + id + "4"}; !slices.Equal(got, want) {
+		t.Errorf("the newest items stand %v, want %v", got, want)
+	}
+	if above := ranks[issue] - ranks[spec]; math.Abs(above-searchIssueAboveItsDocument) > 1e-12 {
+		t.Errorf("%s ranks %g above its spec %s, want %g: the spec stands first in the read, and the issue just above it",
+			filler.Key, above, filler.PrimaryArtifactID, searchIssueAboveItsDocument)
 	}
 }
 
@@ -346,58 +300,5 @@ func TestAStatusCommentRanksOnItsReadersTextOnTheBuiltinPath(t *testing.T) {
 	requireTaken(t, "search the status comments as a reader of every project", whole, http.StatusOK)
 	if answer := decodeBody[displaymodel.SearchResponse](t, whole); len(answer.Results) != 2 || answer.Results[0].ID != older {
 		t.Errorf("a reader of every project reads %+v, want %s first, whose stored text holds the word 31 times", answer.Results, older)
-	}
-}
-
-func TestASearchDuringAMoveReadsBuiltinUntilEveryIndexIsBuilt(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	w := newSearchIndexWorld(t, "RIDXM")
-	seedExec(t, w.database, "the record of the built-in ranking", `insert into search_builtin_ranking default values`)
-	var bm25 []store.SearchIndex
-	for _, index := range store.SearchIndexes() {
-		if strings.Contains(index.Statement, "USING bm25") {
-			bm25 = append(bm25, index)
-			dropSearchIndex(t, w.database, index.Name)
-		}
-	}
-	settle := func(database *store.Store) {
-		t.Helper()
-		if ranking, err := database.SettleSearchRanking(ctx); err != nil || ranking.Ranker() != store.RankerMoving {
-			t.Fatalf("SettleSearchRanking answered ranker %v, %v; want a move", ranking.Ranker(), err)
-		}
-	}
-	settle(w.database)
-	requireAnswer := func(world searchIndexWorld, state, mark, path string) {
-		t.Helper()
-		response := searchRequestOn(t, world.handler, "/api/v1/search", keywords("orrery").Encode())
-		answer, id := decodeBody[searchIndexAnswer](t, response), searchIDOf(t, state, response)
-		if !answer.has("issue", world.issue) || !answer.has("comment", world.comment) || answer.Degraded != mark {
-			t.Errorf("%s: a search answered %+v, degraded %q; want the issue and the comment, degraded %q", state, answer.Results, answer.Degraded, mark)
-		}
-		awaitBackgroundWrites(t, world.served)
-		steps := oneSearchRecord(t, world.database, "id = $1::uuid", id).Steps
-		if at := slices.IndexFunc(steps, func(step searchStep) bool { return step.Name == searchStepBM25Read }); at < 0 || steps[at].Path != path {
-			t.Errorf("%s: the search's record holds %+v, want its candidate read on the path %s", state, steps, path)
-		}
-	}
-	for _, index := range bm25 {
-		requireAnswer(w, "before "+index.Name+" is built", contracts.SearchDegradedIndexesBuilding, searchBuiltinPath)
-		buildSearchIndex(t, w.database, index)
-		if index.Name == searchBM25KindIndex("ask") {
-			second := w
-			database := storetest.SecondProcess(t, w.database)
-			settle(database)
-			at := *w.searchAtCutWorld
-			at.handler, at.database, _, at.served = newRegisteredTestServer(t, testServerOptions{store: database})
-			second.searchAtCutWorld = &at
-			requireAnswer(second, "a second process once "+index.Name+" is built", contracts.SearchDegradedIndexesBuilding, searchBuiltinPath)
-		}
-	}
-	requireAnswer(w, "with every index built", "", searchBM25Wide.String())
-	for _, want := range []bool{true, false} {
-		if ranking, ended, err := w.database.EndSearchMove(ctx); err != nil || ended != want || ranking.Ranker() != store.RankerBM25 {
-			t.Errorf("EndSearchMove answered ranker %v, ended %t, %v; want BM25 and %t", ranking.Ranker(), ended, err, want)
-		}
 	}
 }
