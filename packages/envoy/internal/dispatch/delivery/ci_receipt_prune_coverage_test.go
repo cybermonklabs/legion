@@ -168,6 +168,9 @@ func TestAnAnswerOutlivesThePruneOfTheReceiptItCovered(t *testing.T) {
 		t.Fatalf("the prune kept %d rows of covered receipt-1 past the receipt window, want 0", n)
 	}
 	p.apply(p.receiptRaw("receipt-2", "", 4, time.Time{}, 0))
+	if n := p.rows("receipt-2"); n != 1 {
+		t.Fatalf("ci_receipt_debts holds %d rows of receipt-2, want 1", n)
+	}
 	if n := p.uncovered("receipt-2"); n != 0 {
 		t.Errorf("receipt-2 is uncovered %d times, want 0: the answer through 5 covers copy 4", n)
 	}

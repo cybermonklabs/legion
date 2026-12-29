@@ -108,6 +108,9 @@ func TestAnAnswerCoversAReceiptInsertedInEitherOrder(t *testing.T) {
 			if err := first.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
+			if n := rig.receipts("receipt-2"); n != 1 {
+				t.Fatalf("ci_receipt_debts holds %d rows of receipt-2, want 1", n)
+			}
 			if n := rig.uncovered("receipt-2"); n != 0 {
 				t.Fatalf("receipt-2 is uncovered %d times, want 0: the answer through 3 covers copy 2", n)
 			}
@@ -571,14 +574,14 @@ func TestTheScanMarksNoReceiptWhoseVersionArrivesDuringTheMark(t *testing.T) {
 			hits++
 			tx, err := rig.pool.Begin(ctx)
 			if err != nil {
-				t.Error(err)
+				done <- err
 				return
 			}
 			if _, err := ApplyBatch(ctx, tx, NewRegistry(), []Raw{rig.receiptRaw("st-1", contracts.GitHubCIReceipt{
 				Kind: contracts.GithubStatusKind, Context: "ci/m", RawSequence: 1,
 				StatusCreatedAt: c.Add(time.Minute).Format(time.RFC3339), StatusID: 7})}); err != nil {
-				t.Error(err)
 				_ = tx.Rollback(ctx)
+				done <- err
 				return
 			}
 			holder := backend(t, tx)
@@ -710,6 +713,43 @@ func TestTheRepairWaitsForThePreviousReleaseToDrain(t *testing.T) {
 	rig.pass(nil)
 	if a, b := rig.reads("70000"), rig.reads("70001"); a != 1 || b != 1 {
 		t.Errorf("once drained the pass read runs 70000 and 70001 %d and %d times, want once each", a, b)
+	}
+}
+
+// A pass that passed the drain check claims, reads and marks nothing once a process of the release
+// before serves again: a rollback can start between the check and the pass's writes, and that
+// release's marks cannot be proved. Runs 70000 and 70001 are owed; receipt-2 holds that release's
+// mark. Before the pass reads its ranges, a live process of the release before starts, so the page
+// reads receipt-2 as covered by that release's rule. The pass reads nothing and marks nothing; once
+// that process has gone, receipt-2 is uncovered. A mark that takes the rule in force marks receipt-2
+// (fails: receipt-2 uncovered 0 times).
+func TestAPassMarksNothingOnceTheReleaseBeforeServesAgain(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newKeyRig(t, 2)
+	rig.exec(`update ci_receipt_debts set answered_through = raw_seq where delivery_guid = 'receipt-2'`)
+	var instance string
+	hits := 0
+	step := rig.hooked("order by checked_at, id limit", func(context.Context, uint32) {
+		hits++
+		if hits != 1 {
+			return
+		}
+		if err := rig.pool.QueryRow(ctx, `insert into server_processes (instance, signing_keys, heartbeat_at, owner_lock_protocol)
+			values (gen_random_uuid(), '{key}', now(), $1) returning instance::text`, store.OwnerLockProtocol).Scan(&instance); err != nil {
+			t.Errorf("start a process of the release before: %v", err)
+		}
+	})
+	step.Run(ctx, time.Now().Add(keyPass))
+	if hits != 1 {
+		t.Fatalf("the discovery hook ran %d times, want 1", hits)
+	}
+	if a, b := rig.reads("70000"), rig.reads("70001"); a != 0 || b != 0 {
+		t.Fatalf("with the release before serving again the pass read runs 70000 and 70001 %d and %d times, want 0", a, b)
+	}
+	rig.exec(`delete from server_processes where instance = $1::uuid`, instance)
+	if n := rig.uncovered("receipt-2"); n != 1 {
+		t.Errorf("once the release before has gone again receipt-2 is uncovered %d times, want 1", n)
 	}
 }
 
@@ -942,8 +982,28 @@ func TestAColdStartAnswerBeforeItsReceiptCovers(t *testing.T) {
 		Phase: contracts.RepairPhaseObject, Body: json.RawMessage(statusBody(restStatus(30, "ci/c", "success", c)))}
 	rig.applyAnswers(envelopeRaw(t, contracts.GithubCIRepairEnvelope(in), rig.epoch+100, 3_000_000))
 	rig.receiveStatus("cold", "ci/c", 40, c, 30, true)
+	if n := rig.receipts("cold"); n != 1 {
+		t.Fatalf("ci_receipt_debts holds %d rows of the receipt after the cold-start answer, want 1", n)
+	}
 	if n := rig.uncovered("cold"); n != 0 {
 		t.Errorf("the receipt after the cold-start answer is uncovered %d times, want 0", n)
+	}
+}
+
+// A cold-start status answer read through boundary 0, before the copy stream held a copy, applies and
+// adds no proof: no receipt has a copy at or below 0. The proof table refuses a proof through 0
+// (covered_through > 0), so an answer that wrote one would fail its apply and stop the intake
+// (fails: the intake's apply returns the constraint's error).
+func TestAColdStartAnswerThroughBoundaryZeroAppliesWithNoProof(t *testing.T) {
+	t.Parallel()
+	c := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	rig := newKeyRig(t, 1)
+	in := contracts.RepairInput{Kind: contracts.GithubStatusKind, Repo: keyRepo, ObjectName: "ci/zero", HeadSHA: readerSHA,
+		Reason: contracts.RepairColdStart, Boundary: 0, BoundaryEpoch: rig.epoch, ReadAt: time.Now(), Status: http.StatusOK,
+		Phase: contracts.RepairPhaseObject, Body: json.RawMessage(statusBody(restStatus(31, "ci/zero", "success", c)))}
+	rig.applyAnswers(envelopeRaw(t, contracts.GithubCIRepairEnvelope(in), rig.epoch+100, 3_000_001))
+	if n := rig.count(`select count(*) from ci_receipt_proofs where context = 'ci/zero'`); n != 0 {
+		t.Errorf("the answer through boundary 0 added %d proofs, want 0", n)
 	}
 }
 
@@ -967,7 +1027,12 @@ func TestAStoredAnswerPendingSendsNoRead(t *testing.T) {
 	if reads := rig.reads("70000"); reads != 1 {
 		t.Fatalf("with its answer stored and unapplied, three lapses of the plain lease read run 70000 %d times in all, want 1", reads)
 	}
-	rig.ageClaims(CIRepairStoredAnswerLease)
+	rig.ageClaims(CIRepairStoredAnswerLease - 3*(CIRepairClaimLease+time.Minute) - time.Minute)
+	rig.pass(nil)
+	if reads := rig.reads("70000"); reads != 1 {
+		t.Fatalf("a minute before a day had passed the pass read run 70000 %d times in all, want 1", reads)
+	}
+	rig.ageClaims(2 * time.Minute)
 	rig.pass(nil)
 	if reads := rig.reads("70000"); reads != 2 {
 		t.Fatalf("after a day the pass read run 70000 %d times in all, want 2", reads)
@@ -1002,8 +1067,8 @@ func TestAnAnswerMissingTheObjectEndsAfterThreeReads(t *testing.T) {
 
 // A read paused after its claim committed sends nothing once its lease has ended: its request's
 // deadline is the claim's end. The claim lease is 2 s. Pass A claims run 70000 and pauses; once the
-// claim has lapsed, pass B takes it over and reads. A then resumes and sends nothing. The release
-// before never pauses here (fails: the takeover ran 0 times).
+// claim has lapsed, pass B takes it over and reads once. A then resumes and sends nothing. The
+// release before never pauses here (fails: the takeover ran 0 times).
 func TestAPausedReadSendsNothingAfterItsLeaseEnds(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1011,7 +1076,7 @@ func TestAPausedReadSendsNothingAfterItsLeaseEnds(t *testing.T) {
 	rig.step.ClaimLease = 2 * time.Second
 	paused := NewRepairStep(rig.pool, rig.step.Publisher, nil)
 	paused.ClaimLease, paused.Rereads = rig.step.ClaimLease, rig.step.Rereads
-	takeovers := 0
+	takeovers, takenOver := 0, 0
 	paused.afterClaim = func() {
 		var until time.Time
 		if err := rig.pool.QueryRow(ctx, `select claim_until from ci_receipt_repairs where object_id = 70000`).Scan(&until); err != nil {
@@ -1028,13 +1093,47 @@ func TestAPausedReadSendsNothingAfterItsLeaseEnds(t *testing.T) {
 		})
 		takeovers++
 		rig.pass(nil)
+		takenOver = rig.reads("70000")
 	}
 	paused.Run(ctx, time.Now().Add(keyPass))
 	if takeovers != 1 {
 		t.Fatalf("the takeover ran %d times, want 1", takeovers)
 	}
+	if takenOver != 1 {
+		t.Fatalf("the pass that took the lapsed claim over read run 70000 %d times, want 1", takenOver)
+	}
 	if reads := rig.reads("70000"); reads != 1 {
-		t.Errorf("run 70000 was read %d times, want once, by the pass that took the lapsed claim over", reads)
+		t.Errorf("run 70000 was read %d times in all, want once: the paused read sent %d", reads, reads-takenOver)
+	}
+}
+
+// A claim whose commit outlasts its lease sends nothing: the request's deadline counts the lease from
+// before the claim's statement, not from its commit. The claim lease is 2 s. Pass A's claim statement
+// runs, and its commit waits 2.5 s; A then sends nothing. The next pass takes the lapsed claim over
+// and reads run 70000 once (control: the rig reads). A deadline counted from the commit lets A send
+// (fails: the slow claim read run 70000 1 times).
+func TestAClaimWhoseCommitOutlastsItsLeaseSendsNothing(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newKeyRig(t, 1)
+	rig.step.ClaimLease = 2 * time.Second
+	slow := NewRepairStep(rig.pool, rig.step.Publisher, nil)
+	slow.ClaimLease, slow.Rereads = rig.step.ClaimLease, rig.step.Rereads
+	waits := 0
+	slow.beforeClaimCommit = func() {
+		waits++
+		time.Sleep(rig.step.ClaimLease + 500*time.Millisecond)
+	}
+	slow.Run(ctx, time.Now().Add(keyPass))
+	if waits != 1 {
+		t.Fatalf("the claim's commit waited %d times, want 1", waits)
+	}
+	if reads := rig.reads("70000"); reads != 0 {
+		t.Fatalf("the slow claim read run 70000 %d times, want 0", reads)
+	}
+	rig.pass(nil)
+	if reads := rig.reads("70000"); reads != 1 {
+		t.Errorf("the next pass read run 70000 %d times, want 1", reads)
 	}
 }
 

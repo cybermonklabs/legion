@@ -507,6 +507,12 @@ func (rig *keyRig) uncovered(guid string) int {
 	return rig.count(`select count(*) from ci_receipt_uncovered where delivery_guid = $1`, guid)
 }
 
+// receipts is how many rows of ci_receipt_debts name delivery guid.
+func (rig *keyRig) receipts(guid string) int {
+	rig.t.Helper()
+	return rig.count(`select count(*) from ci_receipt_debts where delivery_guid = $1`, guid)
+}
+
 // owed is how many rows of ci_receipt_owed name delivery guid.
 func (rig *keyRig) owed(guid string) int {
 	rig.t.Helper()
