@@ -524,6 +524,19 @@ func runtimeResultsEventReads(t *testing.T) {
 	last := waitForRuntimeResultsGroup(h, mergebotstore.New(h.database.Pool),
 		gateNoRow, gateBranchNoRow, gateLowerOf[gateNoRow], gateLowerOf[gateBranchNoRow])
 	head := func(number int) string { return h.pulls[number-1].Head }
+	testwait.Until(t, fmt.Sprintf("the window's check row of #%d at its head, or an exit", gateOtherApp), func() (withOutput[string], bool) {
+		select {
+		case <-h.process.Exited:
+			return readWith("Dispatch exited", h.process.Output), true
+		case <-h.worker.Exited:
+			return readWith("the conflict worker exited", h.process.Output), true
+		default:
+		}
+		var rows int
+		err := h.database.Pool.QueryRow(t.Context(), `select count(*) from pull_request_serving_window_checks where repo = $1 and number = $2 and head_sha = $3`,
+			runtimeRepo, gateOtherApp, head(gateOtherApp)).Scan(&rows)
+		return readWith(fmt.Sprintf("%d rows (%v)", rows, err), h.process.Output), err == nil && rows > 0
+	})
 
 	var gateHeads []string
 	for _, number := range slices.Sorted(maps.Keys(scenario.Issues)) {
