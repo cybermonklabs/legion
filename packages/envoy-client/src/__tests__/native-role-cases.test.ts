@@ -2511,6 +2511,40 @@ describe("the end", () => {
     expect(isFree(bench)).toBe(true);
   });
 
+  test("E3: a release while the claim after lost leases has won, and its answer is lost", async () => {
+    for (const isReadOpen of [false, true]) {
+      const bench = await heldWithOpen("m1");
+      const step = async (verb: "read" | "claim") => {
+        bench.forgetAsked();
+        while (bench.asked(verb).length === 0) await bench.run(0.001);
+      };
+      bench.service.loseLeases();
+      bench.service.plan("claim", { answer: "lost" });
+      await step("read");
+      if (isReadOpen) {
+        void bench.program.mail.holder(REVIEWER);
+        await bench.run(0.012);
+        bench.service.give("reviewer", SESSION, "process-1");
+        bench.service.plan("read", { answer: { lateBy: 1_000 } });
+        await step("read");
+      } else await step("claim");
+      await bench.run(0.05);
+      const won = epochOf(bench);
+      const taken = bench.program.mail.release(REVIEWER, "release");
+      bench.forgetAsked();
+      await bench.run(7);
+      expect(bench.asked("release", "receipt")).toEqual([]);
+      bench.answer("m1", "handled");
+      await bench.run(1);
+      expect(bench.asked("receipt", "release").map((text) => text.split(" ")[0])).toEqual([
+        "receipt",
+        "release",
+      ]);
+      expect(bench.asked("release")[0]).toContain(String(won));
+      expect([await taken, isFree(bench), bench.service.waiting()]).toEqual(["taken", true, 0]);
+    }
+  });
+
   test("E3: after a renewal that is under way the host's new wish still gets a claim of its own", async () => {
     const bench = await heldWithOpen("m1");
     bench.program.break();
