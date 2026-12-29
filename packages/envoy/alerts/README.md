@@ -93,7 +93,7 @@ Look at that caller's program and at `frameprojects.Read`, correct the one that 
 Every role goes on by the store that is left, but nothing stands behind it any more.
 The error line in the service's log, "one of the two stores of the groups' records cannot be opened, and the other one alone counts" or "a store did not have the latest record of a group", says which one it is.
 Make a missing bucket again, empty: the next minute pass fills it.
-`cmd/role-service/README.md`, "Which side serves a role", says what to do where two records name different sides.
+`cmd/role-service/README.md`, "Two records that name different sides", says what to do where the log names that.
 
 ## The read service's rules
 

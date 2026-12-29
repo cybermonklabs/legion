@@ -175,7 +175,8 @@ The group counts as one without a record then, and the log says why.
 Outside a hold, the grants of this repository let only the service's own login `role-storage` write a group's record or delete a key of the role stores.
 So the step that makes the stores, and whoever moves a group or deletes a key, needs a login that has these rights.
 
-**Write no group's record by hand.** One without the next number is followed by nobody.
+**Write no group's record by hand.**
+One without the next number is followed by nobody.
 Start the service's program once with its own settings and its own account instead:
 
 | Command | What it does |
@@ -452,6 +453,20 @@ The log says `the stores hold an earlier record of a group than this process has
 
 2. If they go on under each server, run `envoy-role-service groups write` with the two records from the log.
    Take those with the highest number that any process names.
+
+### Two records that name different sides
+
+The log says `the two stores name different sides or moves of a group, and no number says which is later`, and every role of the group hears `unavailable`.
+Nobody but you can say which record is right: the group is with the side that took its messages last.
+
+1. Print both with `envoy-role-service groups`.
+
+2. Delete the wrong one from its bucket, for example with `nats stream purge KV_envoy_role_groups_copy --subject '$KV.envoy_role_groups_copy.group.rest'`.
+   The other one counts at once, and the next minute pass writes it into the bucket that you emptied.
+
+If the log says `a store holds a record of a group that this release cannot decode`, a later release wrote it: run that release again.
+
+### No good record in either bucket
 
 If every value of a record is spoiled in both buckets, no process that starts can say which side serves the group.
 Run the same command with the records from the log of a process that still runs, or with the side that you know to serve each group.
