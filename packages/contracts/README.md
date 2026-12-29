@@ -53,8 +53,8 @@ Change the source and regenerate; never edit these by hand.
   connection and the saved requests, from `schemas/launcher.schema.json`),
   and here `src/block-schema.generated.ts`, `src/envelope.generated.ts` and
   `src/launcher.generated.ts`.
-  `listenerwire/native/role_service_generated.go`, `token_generated.go` and
-  `rolecaller/question_generated.go` come from `src/envoy-native-*.ts` in the same way.
+  `listenerwire/native/role_service_generated.go`, `session_list_generated.go`, `session_mail_generated.go`,
+  `token_generated.go` and `rolecaller/question_generated.go` come from `src/envoy-native-*.ts` in the same way.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
@@ -193,17 +193,19 @@ A role form's is `mailbox_stream_id`, `mailbox_subject` and `mailbox_seq`, with 
 `decodeRolePush` and `encodeRolePush`, with Go's `DecodeRolePush` and `EncodeRolePush`, are the codec of the push that tells the holder of a role that mail waits: `{"protocol":1,"role":"<role>","holder_epoch":<epoch>}`.
 The role is one subject token of at most `ENVOY_ROLE_MAX_BYTES`, and the epoch a whole number from 1 to `JSON_SEQUENCE_MAX`.
 The reader passes over each field that it does not know.
-A push is the body of a message on the session's live subject, which also carries the session's frames.
-A frame always has the header `Nats-Stream`, and a push has no header, so `Nats-Stream` alone tells them apart.
-A client reads a message with `Nats-Stream` as a frame (`decodeFrame`) and any other as a push.
-It never gives the push reader a message that has this header, not even one that `decodeFrame` refused: the push reader sees the body alone, and a session's mail can hold `role` and `holder_epoch` too, as `session_frames` in `role-push.json` shows.
-`Envoy-Frame` does not tell the two apart, because a republished frame has none.
+A push is the body of a message on the session's live subject, which also carries the session's frames and the live copies of its mail.
+A live copy has the header `Envoy-Mailbox-Id`, a frame always has `Nats-Stream`, and a push has no header.
+A live copy has `Nats-Stream` too, so a client looks for `Envoy-Mailbox-Id` first: it reads a message with it as a live copy (`decodeSessionLiveCopy`), any other with `Nats-Stream` as a frame (`decodeFrame`), and the rest as a push.
+It never gives the push reader a message that has one of these headers, not even one that its own reader refused: the push reader sees the body alone, and a session's mail can hold `role` and `holder_epoch` too, as `session_frames` in `role-push.json` shows.
+`Envoy-Frame` does not tell a frame from a push, because a republished frame has none.
 
-Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role lease reads, the calls of a role holder, role pushes, the catch-up forms, the role service's chain request and answer, a role send's request, answer and authority, a token's authority, and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
+Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role lease reads, the calls of a role holder, role pushes, the calls of session mail, the catch-up forms, the role service's chain request and answer, a role send's request, answer and authority, a token's authority, and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
 Each takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate, and refuses a body that is not UTF-8, as Go does, where a lenient decoder would read U+FFFD in place of the bytes.
 Of two fields a record does not name, the refusal names the first in the byte order of their UTF-8, as Go's does, so one body is refused alike in both languages.
-A presence is not refused for such a field: both languages' decoders ignore it, in the record and in its `tmux_place`, whatever its value, so a field that a later release adds stops no older reader.
-They still refuse a presence with a field missing or wrong.
+A presence and the calls of session mail are not refused for such a field: both languages' decoders ignore it, whatever its value, so a field that a later release adds stops no older reader.
+For a presence that holds in the record and in its `tmux_place`.
+They still refuse a body with a field missing or wrong.
+Optional heartbeat `mail` is read apart: a malformed mail part leaves valid presence standing and gives `mail_fault`, which encoders refuse; the service answers that request's mail as `unknown` with `HEARTBEAT_MAIL_RETRY_MS`, while a library waits for its next regular heartbeat after an unreadable mail answer.
 The shared vectors in `fixtures/envoy-native/` hold both readers to these refusals; a vector's `splice` puts raw bytes in place of a marker in its text, and its `reason` ends each decoder's refusal, or stands anywhere in it where the file's description says that the refusals hold it.
 
 ## Browser snippet authority and accounts
