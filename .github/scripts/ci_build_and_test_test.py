@@ -15,6 +15,8 @@ ROOT = Path(__file__).absolute().parents[2]
 STEPS = {step.get("name"): step.get("run") for step in yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_text())["jobs"]["ci"]["steps"]}
 HEAD = "a" * 40
 LIMIT, STEP_SECONDS = 1 << 20, 30
+# ci.yaml's own budget, so that a change to it does not need an edit here.
+CI_BUDGET = re.search(r"\bci_bazel_prepare [0-9]+", STEPS["Build and test"]).group()
 BAZEL = r"""#!/usr/bin/env bash
 phase=${ci_bazel_phase:-$1} events=/dev/null
 for arg in "$@"; do case $arg in --build_event_json_file=*) events=${arg#*=} ;; esac; done
@@ -151,7 +153,7 @@ class RecorderTest(unittest.TestCase):
         for path in full:
             (state / path).symlink_to("/dev/full")
         (runner / "affected-targets.txt").write_text("//:small\n")
-        return runner, cls.step("Build and test", runner, ("ci_bazel_prepare 3590", f"ci_bazel_prepare {deadline}"),
+        return runner, cls.step("Build and test", runner, (CI_BUDGET, f"ci_bazel_prepare {deadline}"),
                                 unwritten_files_left_empty(before), **given)
 
     def record(self, runner):

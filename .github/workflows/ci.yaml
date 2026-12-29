@@ -436,14 +436,16 @@ jobs:
         run: df -h /
 
       - name: Build and test
-        # Reserve 40 minutes for setup, cancellation, cache save and Build Event Protocol upload.
-        timeout-minutes: 60
+        # The job's 100 minutes less the 12 the steps before this one need and the 10 the steps
+        # after it declare. An uncached build of a large pull request does not fit even this; see
+        # INFRA-6469's cache, which is what returns this step to 60 minutes.
+        timeout-minutes: 78
         run: |
           set -euo pipefail
           trap 'rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"' EXIT
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
             source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
-            PATH="${BAZEL:+${BAZEL%/*}:}$PATH" ci_bazel_prepare 3590
+            PATH="${BAZEL:+${BAZEL%/*}:}$PATH" ci_bazel_prepare 4670
             bazel() { ci_bazel_run "$@"; }
           else
             mkdir -p "$BEP_DIR"

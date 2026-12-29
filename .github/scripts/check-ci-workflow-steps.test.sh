@@ -231,4 +231,42 @@ for name in '' '-rest' '-${{ matrix.part }}-2'; do
   check "bazel-bep$name fails" "$(is "$status" 1)"
 done
 
+echo "case: the build step must spend the job's limit, and give Bazel that limit less the watchdog's margin"
+# budget <timeout-minutes> <budget line>...: a Build and test step that gives Bazel a budget.
+budget_step() {
+  printf '      - name: Build and test\n        timeout-minutes: %s\n        run: |' "$1"
+  shift
+  printf '\n          ci_bazel_prepare %s' "$@"
+}
+# budget_pair <name> <build step>: the pair whose one build step is the given one.
+budget_pair() {
+  local built
+  built=$(steps "$base_step" "$checkout_step" "$(setup_step "$permitted_input" "$shared_input")" "$2")
+  pair "$1" "$built" \
+    "$(steps "$fetch_step" "$take_step" "$checkout_step" "$(setup_step "$shared_input")" "$2")"
+}
+run_check "$(budget_pair spent "$(budget_step 78 4670)")"
+check "the job's 100 minutes less 12 and 10 passes" "$(is "$status" 0)"
+
+run_check "$(budget_pair unspent "$(budget_step 60 3590)")"
+check "a 60 minute step of a 100 minute job fails" "$(is "$status" 1)"
+check "names the minutes the job leaves the build" \
+  "$(contains "$out" "::error::.github/workflows/ci.yaml: step Build and test has timeout-minutes 60, and the job's 100 less 12 before the build and 10 after it leaves 78")"
+check "names the budget those minutes leave Bazel" \
+  "$(contains "$out" "::error::.github/workflows/ci.yaml: step Build and test gives Bazel 3590 s, and a 78 minute step less the 10 s the watchdog keeps leaves 4670")"
+
+run_check "$(budget_pair short-budget "$(budget_step 78 3590)")"
+check "a budget under its own step's limit fails" "$(is "$status" 1)"
+check "names only the budget" "$(is "$(grep -c '^::error::' <<< "$out")" 1)"
+
+run_check "$(budget_pair two-budgets "$(budget_step 78 4670 4670)")"
+check "two budgets in one step fail" "$(is "$status" 1)"
+check "counts them" \
+  "$(contains "$out" "::error::.github/workflows/ci.yaml: step Build and test gives Bazel 2 build budgets, not 1")"
+
+run_check "$(budget_pair two-steps "$(budget_step 78 4670)"$'\n'"$(budget_step 78 4670 | sed 's/Build and test/Build again/')")"
+check "two steps giving a budget fail" "$(is "$status" 1)"
+check "counts them" \
+  "$(contains "$out" "::error::.github/workflows/ci.yaml: 2 steps of job ci give Bazel a build budget, not 1")"
+
 summary "check-ci-workflow-steps.sh"

@@ -2,6 +2,7 @@
 set -euo pipefail
 
 PYTHONDONTWRITEBYTECODE=1 python3 - "${1:-.}" <<'PY'
+import re
 import sys
 from pathlib import Path
 
@@ -22,6 +23,19 @@ SETUP_BAZEL = "./.github/actions/setup-bazel"
 CI_ONLY_SETUP_INPUT = ("restore-repository-cache", "false")
 # Each part uploads its own Bazel records, and a run holds one artifact of a name.
 CI_ARTIFACT, PART_ARTIFACT = "bazel-bep", "bazel-bep-${{ matrix.part }}"
+# The ci job's limit pays for three things: the steps before the build, the build itself, and the
+# steps after it. The build gets what the other two do not need, so that no part of the job's limit
+# goes unspent.
+# PRE_BUILD_MINUTES: job start to the build's start was 678 s at the 99th percentile over the 7,048
+# ci jobs of 2026-12-28 and 2026-12-29 (events.ci_job_steps_public), so 12 minutes holds it.
+# POST_BUILD_MINUTES: the limits the steps after the build declare (4 + 2 + 2) and two minutes for
+# the upload of the records, which declares none.
+# BUDGET_MARGIN_SECONDS: the watchdog stops Bazel this far before the step's own limit, so that the
+# step still prints which phase ran out and keeps the records that phase wrote.
+PRE_BUILD_MINUTES = 12
+POST_BUILD_MINUTES = 10
+BUDGET_MARGIN_SECONDS = 10
+BUDGET = re.compile(r"\bci_bazel_prepare ([0-9]+)\b")
 
 
 def job_settings(path, job):
@@ -68,8 +82,34 @@ def mirrors(ci_step, cache_step):
     return ci_step == cache_step or permits_ci_cache_skip(ci_step, cache_step)
 
 
+def budget_problems(job_timeout, steps):
+    giving = [step for step in steps if BUDGET.search(str(step.get("run") or ""))]
+    if not giving:
+        return []
+    if len(giving) > 1:
+        return [f"{CI}: {len(giving)} steps of job ci give Bazel a build budget, not 1"]
+    step = giving[0]
+    budgets = BUDGET.findall(str(step.get("run")))
+    if len(budgets) > 1:
+        return [f"{CI}: step {label(step)} gives Bazel {len(budgets)} build budgets, not 1"]
+    step_timeout = step.get("timeout-minutes")
+    want_step = job_timeout - PRE_BUILD_MINUTES - POST_BUILD_MINUTES
+    found = []
+    if step_timeout != want_step:
+        found.append(
+            f"{CI}: step {label(step)} has timeout-minutes {step_timeout}, and the job's {job_timeout}"
+            f" less {PRE_BUILD_MINUTES} before the build and {POST_BUILD_MINUTES} after it leaves {want_step}")
+        step_timeout = want_step
+    want_budget = step_timeout * 60 - BUDGET_MARGIN_SECONDS
+    if int(budgets[0]) != want_budget:
+        found.append(
+            f"{CI}: step {label(step)} gives Bazel {budgets[0]} s, and a {step_timeout} minute step"
+            f" less the {BUDGET_MARGIN_SECONDS} s the watchdog keeps leaves {want_budget}")
+    return found
+
+
 ci_timeout, ci = shared(CI, "ci", {OWN_BASE})
-problems = []
+problems = budget_problems(ci_timeout, ci)
 mirrored = set()
 for job, own in MAIN_CACHE_JOBS.items():
     timeout, steps = shared(MAIN_CACHE, job, own)
