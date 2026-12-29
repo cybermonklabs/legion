@@ -186,7 +186,14 @@ class Seen:
 
     def found(self, path: str, what: int) -> None:
         if self.got.setdefault(path, what) != what:
-            self.got[path] = _hooks.SOMETHING
+            self.got[path] = what if self._waited_for(path) else _hooks.SOMETHING
+
+    def _waited_for(self, path: str) -> bool:
+        """Whether the looks there only made it wait until somebody else changed something."""
+        if path in self.reads or not _kept.is_of_one_place(path):
+            return False
+        inside = path + "/"
+        return not any(inside.startswith(own + "/") for own in self.changed())
 
     def load(self, path: str) -> None:
         """A module of which the host does not know. Before a stage it is the host that loads."""
