@@ -249,20 +249,18 @@ func MarkApprovalDecided(ctx context.Context, tx pgx.Tx, store Store, root Issue
 	return err
 }
 
-// KeptApprovalOwedSource marks each approval that a run of a tree owed its root, whether or not a message
-// named it since: "<root> <step> <run>". Nothing deletes the marks. The way back of
-// 20261229143831_kept_forgotten reads them, because a release before it can lose one of two approvals that
-// one run owed.
-const KeptApprovalOwedSource = "kept-approval-owed"
+const keptApprovalOwedSource = "kept-approval-owed"
 
-// MarkApprovalsOwed records that the present run of root owes each approval kept for it.
+// MarkApprovalsOwed records that the present run of root owes each approval kept for it, whether or not a
+// message names it since. Nothing deletes the marks. The way back of 20261229143831_kept_forgotten reads
+// them, because a release before it can lose one of two approvals that one run owed.
 func MarkApprovalsOwed(ctx context.Context, tx pgx.Tx, store Store, root Issue) error {
 	owed, err := store.ReadmittedApprovals(ctx, tx, root.Key)
 	if err != nil {
 		return err
 	}
 	for _, approval := range owed {
-		if _, err := store.MarkProcessed(ctx, tx, KeptApprovalOwedSource, approvalOfRun(root.Key, approval.Step, root.TreeRun())); err != nil {
+		if _, err := store.MarkProcessed(ctx, tx, keptApprovalOwedSource, approvalOfRun(root.Key, approval.Step, root.TreeRun())); err != nil {
 			return err
 		}
 	}

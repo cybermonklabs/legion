@@ -41,7 +41,7 @@ func owedApprovals(t *testing.T, pool *pgxpool.Pool) []owedApproval {
 
 func owedByRuns(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
-	rows, err := pool.Query(context.Background(), "select event_id from processed_events where source = $1 order by event_id", record.KeptApprovalOwedSource)
+	rows, err := pool.Query(context.Background(), "select event_id from processed_events where source = 'kept-approval-owed' order by event_id")
 	if err != nil {
 		t.Fatalf("read the records of what each run owed: %v", err)
 	}
