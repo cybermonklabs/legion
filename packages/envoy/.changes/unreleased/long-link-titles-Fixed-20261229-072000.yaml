@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch reads a long link title in time that grows with its length, in a document, a comment
+  and a message, and so it does a paragraph of many links or footnote references. What it reads
+  stays the same.
+time: 2026-12-29T07:20:00Z
+custom:
+  Issue: INFRA-7437

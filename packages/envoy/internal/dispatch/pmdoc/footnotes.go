@@ -321,7 +321,7 @@ func (footnoteReferenceParser) Parse(parent ast.Node, block gmtext.Reader, pc pa
 	}
 	label := line[start+1 : start+1+closure]
 	definitions := footnoteDefinitionsOf(pc)
-	written := block.Value(gmtext.NewSegment(segment.Start+start+1, segment.Start+start+1+closure))
+	written := lineSeeker{Reader: block, lines: parent.Lines()}.Value(gmtext.NewSegment(segment.Start+start+1, segment.Start+start+1+closure))
 	definition, exact := definitions.byLabel[string(written)], true
 	if definition == nil {
 		definition, exact = definitions.byKey[FootnoteLabelKey(string(label))], false
