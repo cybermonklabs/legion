@@ -28,7 +28,7 @@ import { askBack, openAskRecipients, pressMenuItem } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import { needsYouCards } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
-import { controlRow, listTrigger, pickFromList } from "./filters";
+import { barAction, controlRow, listTrigger, pickFromList } from "./filters";
 import { frameAndTask } from "./focus";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { peekTrigger } from "./inbox-drawer";
@@ -1394,8 +1394,10 @@ test("clearing the filter lists every question, and the Unassigned filter lists 
     await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
 
     await page.goto("/");
-    await expect(page.getByTestId(`ask-${hersAsk.id}`)).toBeVisible();
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
+    await (await barAction(page, "Clear filters")).click();
     await expect(page.locator("[data-inbox-row]")).toHaveCount(1);
+    await expect(inboxRow(page, hersAsk.id)).toBeVisible();
 
     await page.goto("/?assignee=unassigned");
     await expect(page.getByText("Nothing matches this filter")).toBeVisible();
@@ -1842,12 +1844,19 @@ test("a chip clicked with nothing taken off hands no focus on when a narrowing f
       if (box === null || room === undefined || room === null) {
         throw new Error("The live link has no chip box or strip room");
       }
+      const search = room.parentElement?.querySelector("[data-row-search]");
+      const searchFloor = search?.querySelector("[data-row-search-floor]");
+      if (!search || !searchFloor) {
+        throw new Error("Inbox Search has no slot or rendered floor to measure");
+      }
       return {
         chip: box.getBoundingClientRect().width,
         room: room.getBoundingClientRect().width,
+        searchSpare:
+          search.getBoundingClientRect().width - searchFloor.getBoundingClientRect().width,
       };
     });
-    const width = Math.ceil(2400 - geometry.room + geometry.chip + 40);
+    const width = Math.ceil(2400 - geometry.room - geometry.searchSpare + geometry.chip + 40);
     expect(width, "the sidebar must be a column at the chosen viewport").toBeGreaterThanOrEqual(
       1280
     );

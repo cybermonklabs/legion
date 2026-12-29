@@ -892,6 +892,7 @@ async function drive(script: readonly Kind[]): Promise<{ run: Run; error?: unkno
   const writeRetry: DispatchWriteRetry = {
     pausesMs: [1],
     withinMs: 1,
+    queueFullWithinMs: 1,
     silenceMs: 1,
     inFlightPauseMs: 1,
     inFlightWithinMs: 2,

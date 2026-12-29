@@ -76,6 +76,7 @@ go_test(
     ],
     data = [
         "//packages/contracts:fixtures/envoy-native/role-mail-runs.json",  # keep
+        "//packages/contracts:fixtures/native-session-grant.json",  # keep
     ],
     deadline = 60,
     embed = [":nativeclient"],
@@ -90,7 +91,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
-        "//packages/envoy/natsgrant",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

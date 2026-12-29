@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/pgdsn"
 )
 
 func mergeWindowTail(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
@@ -38,13 +37,9 @@ func mergeWindowTail(ctx context.Context, args []string, env settingValues, out,
 		fmt.Fprintln(errOut, "merge-window-tail: DATABASE_URL is required")
 		return 1
 	}
-	if err := pgdsn.Refusal(store.DSNSetting, databaseURL); err != nil {
-		fmt.Fprintf(errOut, "merge-window-tail: %v\n", err)
-		return 1
-	}
 	conn, err := store.Connect(ctx, databaseURL, "envoy-dispatch merge-window-tail")
 	if err != nil {
-		fmt.Fprintf(errOut, "merge-window-tail: %v\n", pgdsn.ConnectError(store.DSNSetting, databaseURL, err))
+		fmt.Fprintf(errOut, "merge-window-tail: %v\n", err)
 		return 1
 	}
 	defer conn.Close(ctx)

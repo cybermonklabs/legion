@@ -5,7 +5,9 @@ package nativeclient_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -20,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 type wire struct {
@@ -93,14 +94,28 @@ func newWire(t *testing.T, signIns ...native.TokenAnswer) *wire {
 
 func wireGrant(t *testing.T, contextID string) testnats.Grant {
 	t.Helper()
-	grant, err := natsgrant.NativeSession(mySession, contextID)
+	raw, err := os.ReadFile("../../contracts/fixtures/native-session-grant.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return testnats.Grant{
-		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
-		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
+	var grant struct {
+		SessionID string   `json:"session_id"`
+		ContextID string   `json:"context_id"`
+		Publish   []string `json:"publish"`
+		Subscribe []string `json:"subscribe"`
 	}
+	fixture := json.NewDecoder(bytes.NewReader(raw))
+	fixture.DisallowUnknownFields()
+	if err := fixture.Decode(&grant); err != nil {
+		t.Fatal(err)
+	}
+	ours := strings.NewReplacer(grant.SessionID, mySession, grant.ContextID, contextID)
+	for _, subjects := range [][]string{grant.Publish, grant.Subscribe} {
+		for i, subject := range subjects {
+			subjects[i] = ours.Replace(subject)
+		}
+	}
+	return testnats.Grant{Publish: testnats.GrantRules{Allow: grant.Publish}, Subscribe: testnats.GrantRules{Allow: grant.Subscribe}}
 }
 
 func (w *wire) reach(uri string) {
