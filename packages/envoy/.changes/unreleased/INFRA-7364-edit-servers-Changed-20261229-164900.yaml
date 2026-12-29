@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Document edits ask other servers to store their pending room updates before opening the write transaction.
+  A server that does not answer adds its first wait before the issue lock is taken.
+time: 2026-12-29T16:49:00Z
+custom:
+  Issue: INFRA-7364

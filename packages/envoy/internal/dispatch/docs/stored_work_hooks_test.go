@@ -4,8 +4,8 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 
@@ -60,7 +60,7 @@ func TestCountStoredWorkReportsEachDecode(t *testing.T) {
 			t.Fatal(err)
 		}
 		counted := storedWorkOf(t)
-		if lost, err := service.lostAtStoredHead(context.Background(), rooms, &liveWrite{artifactID: artifactID, loss: &lossCheck{}}, false); err != nil || len(lost) != 0 {
+		if lost, err := service.lostAtStoredHead(context.Background(), rooms, &liveWrite{artifactID: artifactID, loss: &lossCheck{}}, false, nil); err != nil || len(lost) != 0 {
 			t.Fatalf("judge the published write: lost %v, %v", lost, err)
 		}
 		if want := []StoredWork{{Kind: StoredDecode, Bytes: stored}}; !slices.Equal(counted(), want) {
@@ -69,21 +69,22 @@ func TestCountStoredWorkReportsEachDecode(t *testing.T) {
 	})
 	t.Run("the decode cap", func(t *testing.T) {
 		fork := newDocumentCopy()
-		fragment := fork.GetXmlFragment(fragmentName)
+		array := fork.GetArray(oversizedArray)
 		fork.Transact(func(transaction *crdt.Transaction) {
-			paragraph := crdt.NewYXmlElement("paragraph")
-			fragment.InsertElement(transaction, 0, paragraph)
-			text := crdt.NewYXmlText()
-			paragraph.InsertText(transaction, 0, text)
-			text.Insert(transaction, 0, strings.Repeat("a", maxUpdateItems), nil)
+			for range maxUpdateItems + 1 {
+				array.Insert(transaction, 0, []any{1})
+			}
 		})
+		if count := fork.StructCount(); count != maxUpdateItems+1 {
+			t.Fatalf("the fixture holds %d items, want %d", count, maxUpdateItems+1)
+		}
 		stored := len(crdt.EncodeStateAsUpdateV1(fork, nil))
 		counted := storedWorkOf(t)
-		if err := refuseUndecodable(fork); err != nil {
-			t.Fatal(err)
+		if err := refuseUndecodable(fork); !errors.Is(err, ErrDocumentTooLarge) {
+			t.Fatalf("checking a document past the decode cap answered %v, want ErrDocumentTooLarge", err)
 		}
 		if want := []StoredWork{{Kind: StoredDecode, Bytes: stored}}; !slices.Equal(counted(), want) {
-			t.Errorf("asking whether a document past %d characters decodes reported %v, want %v", maxUpdateItems, counted(), want)
+			t.Errorf("asking whether a document past %d items decodes reported %v, want %v", maxUpdateItems, counted(), want)
 		}
 	})
 	t.Run("a render", func(t *testing.T) {
