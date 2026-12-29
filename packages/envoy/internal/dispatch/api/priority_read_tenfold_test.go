@@ -25,6 +25,10 @@ const tenfold = 10
 // members in one hour, and with those of every member in one hour, the most rows of the newest hour
 // that the read can take the newest time from (priorityReadQuery's newest_by_project). Each answer
 // is the walk's, byte for byte.
+//
+// The limits are for a cache that holds the heap of issues, where the read visits the page of every
+// open issue in flight. So the test prints shared_buffers beside the size of that heap before each
+// state's reads, and fails there where the setting is the smaller.
 func TestThePrioritiesReadAtTenTimesTheMembers(t *testing.T) {
 	// Not parallel: the wall-clock gate measures unloaded request latency.
 	requireHeavyPrioritiesFixture(t, "the corpus of production's counts at ten times its members")
@@ -75,7 +79,7 @@ func moveNewestEventsIntoOneHour(t *testing.T, database *store.Store, name, memb
 			with target as materialized (
 				select distinct m.issue_key from priority_members m where `+members+`
 			), hour as materialized (
-				select date_bin('1 hour', max(last_event_at), timestamptz '2000-01-01 00:00:00+00') + interval '1 hour' as start from issues
+				select max(newest_event_hour) + interval '1 hour' as start from priority_members
 			), moved as (
 				update issues i set last_event_at = hour.start + interval '1 microsecond' * (abs(hashtext(i.key)::bigint) % 3600000000)
 				from target, hour
@@ -99,8 +103,25 @@ func moveNewestEventsIntoOneHour(t *testing.T, database *store.Store, name, memb
 	}
 }
 
+func requireIssuesFitTheCache(t *testing.T, database *store.Store, state string) {
+	t.Helper()
+	var cache, heap string
+	var fits bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select current_setting('shared_buffers'), pg_size_pretty(pg_relation_size('issues')),
+		       pg_relation_size('issues') <= pg_size_bytes(current_setting('shared_buffers'))`).Scan(&cache, &heap, &fits); err != nil {
+		t.Fatalf("read shared_buffers and the size of issues: %v", err)
+	}
+	fmt.Printf("priorities-tenfold: state=%q shared_buffers=%s issues=%q\n", state, cache, heap)
+	if !fits {
+		t.Fatalf("shared_buffers is %s and the heap of issues is %s with %s: the limits are for a server whose cache holds that table, so set shared_buffers above it",
+			cache, heap, state)
+	}
+}
+
 func requireTenfoldReads(t *testing.T, database *store.Store, state string, full, summary time.Duration) {
 	t.Helper()
+	requireIssuesFitTheCache(t, database, state)
 	walked := make(map[bool][]byte, len(prioritiesReadForms))
 	for _, form := range prioritiesReadForms {
 		walked[form.summary] = walkedPrioritiesBytes(t, database, []string{}, form.summary)
@@ -118,7 +139,7 @@ func requireTenfoldReads(t *testing.T, database *store.Store, state string, full
 						t.Fatalf("%s sends no statement over the stored membership and its fields", form.called)
 					}
 					if got, want := listRead(t, served.handler, target, listReadOptions{}).Body.Bytes(), walked[form.summary]; !bytes.Equal(got, want) {
-						t.Fatalf("%s answers %d bytes over the stored membership and %d over the walk: %s", form.called, len(got), len(want), firstJSONDifference(got, want))
+						t.Fatalf("%s answers %d bytes over the stored membership and %d over the walk: %s", form.called, len(got), len(want), bodyDifference(string(got), string(want)))
 					}
 					if faults := readCorpusAnswerFaultsAt(decodeBody[displaymodel.Priorities](t, answer), form.summary, tenfold); len(faults) > 0 {
 						t.Fatalf("%s differs from the tenfold corpus's answer: %s", form.called, strings.Join(faults, "; "))
