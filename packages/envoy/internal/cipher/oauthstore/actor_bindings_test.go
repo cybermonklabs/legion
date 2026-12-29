@@ -2,6 +2,7 @@ package oauthstore_test
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -137,6 +138,109 @@ func TestAnEndTurnsOffTheTokenOfAMintItWaitedOn(t *testing.T) {
 					t.Errorf("the token the mint committed while the end waited is active=%t (%v); want it turned off", active, err)
 				}
 			})
+		}
+	}
+}
+
+// TestARegistrationNamesTheHolderItTookTheNameFor records, on the binding, the principal the
+// registration held the session name for, so a reservation pass can tell that hold from one
+// another principal took later (migration 0075 and ReserveSessions).
+func TestARegistrationNamesTheHolderItTookTheNameFor(t *testing.T) {
+	ctx := context.Background()
+	s, pool := newStore(t)
+	b := registeredActorBinding(t, s)
+	holderOf := func(when string) string {
+		t.Helper()
+		var holder *string
+		if err := pool.QueryRow(ctx, `select holder from oauth_actor_bindings where id = $1`, b.ID).Scan(&holder); err != nil {
+			t.Fatalf("%s: read the holder of the binding: %v", when, err)
+		}
+		if holder == nil {
+			return ""
+		}
+		return *holder
+	}
+	if holder := holderOf("after the registration"); holder != "google:pilot@example.com" {
+		t.Errorf("after the registration the binding names holder %q; want google:pilot@example.com", holder)
+	}
+	if _, err := pool.Exec(ctx, `update oauth_actor_bindings set holder = null where id = $1`, b.ID); err != nil {
+		t.Fatalf("take the holder off the binding, as a build before migration 0075 wrote it: %v", err)
+	}
+	if again := registeredActorBinding(t, s); again.ID != b.ID {
+		t.Fatalf("the registration of the same grant again stored %s; want the same row %s", again.ID, b.ID)
+	}
+	if holder := holderOf("after the same registration again"); holder != "google:pilot@example.com" {
+		t.Errorf("after the same registration again the binding names holder %q; want google:pilot@example.com", holder)
+	}
+}
+
+// TestTheHolderMigrationNamesTheHolderOfAHoldWithNoExpiry gives each binding a build before
+// migration 0075 wrote the holder of a hold of its name with no expiry, which only a registration
+// or a configuration that fixes the name makes. A hold with an expiry is not the registration's
+// to claim, and an ended binding holds nothing, so those name no holder and no pass restores
+// their holds.
+func TestTheHolderMigrationNamesTheHolderOfAHoldWithNoExpiry(t *testing.T) {
+	ctx := context.Background()
+	_, pool := newStore(t)
+	if _, err := pool.Exec(ctx, `alter table oauth_actor_bindings drop column holder`); err != nil {
+		t.Fatalf("put oauth_actor_bindings back to its schema before the migration: %v", err)
+	}
+	const otherPrincipal = "account:system:serviceaccount:example-ns:example-other"
+	for _, row := range []struct {
+		session, hold, expiry string
+		ended                 bool
+	}{
+		{session: "held-with-no-expiry", hold: accountPrincipal, expiry: "'infinity'::timestamptz"},
+		{session: "held-with-an-expiry", hold: otherPrincipal, expiry: "now() + interval '90 days'"},
+		{session: "held-by-a-lapsed-hold", hold: accountPrincipal, expiry: "now() - interval '1 second'"},
+		{session: "held-by-no-one", hold: "", expiry: ""},
+		{session: "ended-with-no-expiry", hold: accountPrincipal, expiry: "'infinity'::timestamptz", ended: true},
+	} {
+		if _, err := pool.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, person, project_scope, projects, ended_at)
+			values (gen_random_uuid(), $1, 'actor-uid', 1, $2, 'example-session', 'key-thumbprint', 'ada@example.com', 'named', '{ACME}', case when $3 then now() else null end)`,
+			row.session, registrarA, row.ended); err != nil {
+			t.Fatalf("write the binding of %s: %v", row.session, err)
+		}
+		if row.hold != "" {
+			if _, err := pool.Exec(ctx, `insert into oauth_session_bindings (session, principal, expires_at) values ($1, $2, `+row.expiry+`)`,
+				row.session, row.hold); err != nil {
+				t.Fatalf("write the hold of %s: %v", row.session, err)
+			}
+		}
+	}
+	migration, err := os.ReadFile("../store/migrations/0075_oauth_actor_bindings_holder.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, string(migration)); err != nil {
+		t.Fatalf("apply 0075: %v", err)
+	}
+	want := map[string]string{
+		"held-with-no-expiry":   accountPrincipal,
+		"held-with-an-expiry":   "",
+		"held-by-a-lapsed-hold": "",
+		"held-by-no-one":        "",
+		"ended-with-no-expiry":  "",
+	}
+	rows, err := pool.Query(ctx, `select session, coalesce(holder, '') from oauth_actor_bindings`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	got := map[string]string{}
+	for rows.Next() {
+		var session, holder string
+		if err := rows.Scan(&session, &holder); err != nil {
+			t.Fatal(err)
+		}
+		got[session] = holder
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for session, holder := range want {
+		if named, ok := got[session]; !ok || named != holder {
+			t.Errorf("after the migration the binding of %s names holder %q (read %t); want %q", session, named, ok, holder)
 		}
 	}
 }

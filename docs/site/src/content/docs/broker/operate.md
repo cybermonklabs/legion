@@ -2169,7 +2169,13 @@ binding is live: the pass, which it runs once before its first token exchange or
 gives each name held with no expiry that its own settings do not fix a 90-day expiry, but never
 the session of a live actor binding. A pass of a broker from before this rule may have given that
 hold a 90-day expiry, so the pass also gives a live hold with an expiry of a live binding's session
-no expiry again; it leaves a hold whose expiry has passed as it is. While the binding is live, a
+no expiry again, where the registration's own account still holds it. It leaves a hold whose
+expiry has passed, and one another identity took while the binding's hold had an expiry, as they
+are: a hold is the registration's only where the binding names that holder, which every
+registration writes from this release on. A binding an earlier release registered names none
+until its registrar registers the same generation and key again, which holds the name with no
+expiry itself; until then no pass gives its hold back its lack of an expiry.
+While the binding is live, a
 broker that cannot tell whom the hold's holder acts for refuses a pane registration under the
 pilot's session that the route's earlier checks let through with
 `409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR`, and writes no pane row, whatever that hold's expiry,

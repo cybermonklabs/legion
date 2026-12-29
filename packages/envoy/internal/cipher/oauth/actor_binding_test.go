@@ -669,6 +669,103 @@ func TestAReplicaRefusesAPaneUnderALiveBindingsHoldWhateverItsExpiry(t *testing.
 	}
 }
 
+// reservationPassOf runs broker's reservation pass, by a trade of a name no registration holds,
+// which the broker refuses after the pass.
+func reservationPassOf(t *testing.T, broker *fixture, when string) {
+	t.Helper()
+	status, _, body := broker.post(t, "/token", exchangeForm("unregistered", oauthwire.SubjectTokenTypePaneSession, "unregistered-pane"), newKey(t))
+	if status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["access_token"] != nil {
+		t.Fatalf("%s: the trade that runs the reservation pass = %d %v, want 400 invalid_grant", when, status, body)
+	}
+}
+
+// holdOf answers the principal that holds session and whether its hold has a live expiry.
+func holdOf(t *testing.T, f *signInFixture, session string) (string, bool) {
+	t.Helper()
+	var holder string
+	var live bool
+	if err := f.pool.QueryRow(t.Context(), `select principal, isfinite(expires_at) and expires_at > now()
+		from oauth_session_bindings where session = $1`, session).Scan(&holder, &live); err != nil {
+		t.Fatalf("read the hold of %s: %v", session, err)
+	}
+	return holder, live
+}
+
+// tradeThePilotsNameTo trades a Google token of machine for the pilot's session through a broker
+// whose settings do not name the pilot, as a replica a rollout has not reached runs. The trade
+// takes the name while the pilot's hold has lapsed, and the hold it leaves has an expiry.
+func tradeThePilotsNameTo(t *testing.T, f *signInFixture, machine, fleet string) {
+	t.Helper()
+	config, identities := f.config, f.identities
+	identities.machines = []google.GoogleEntry{{Account: machine, Service: fleet}}
+	config.Registry, config.ActorPilot = identities.registry(t), nil
+	config.MachineCredentials, config.PersonSignIns = recordCredential, f.record
+	trading := newFixtureOn(t, f.dsn, func(c *oauth.Config) { c.Exchange = config })
+	form := exchangeForm(f.machineToken(t, machine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession)
+	form.Set(oauthwire.FormLauncherCredential, oauthwire.FormLauncherCredentialDeclined)
+	status, _, body := trading.post(t, "/token", form, newKey(t))
+	accessTokenOf(t, status, body)
+}
+
+// TestAPassLeavesTheHoldAnotherPrincipalTookFromTheBindingsName gives the pilot's hold an expiry,
+// as the pass of a broker from before the rule that keeps it left it, and lets it lapse. Another
+// machine then trades the name through a broker whose settings do not name the pilot, as a
+// replica a rollout has not reached, and holds it with an expiry of its own. The pilot's binding
+// is still live, so a pass must not read the binding as the hold's registration and make that
+// machine's hold permanent: the hold the registration took is the one it names (migration 0075).
+func TestAPassLeavesTheHoldAnotherPrincipalTookFromTheBindingsName(t *testing.T) {
+	t.Parallel()
+	f := pilotFixture(t)
+	binding := registerPilot(t, f, newKey(t), 1)
+	lapsePilotHold(t, f, "before another machine trades the name")
+	tradeThePilotsNameTo(t, f, secondMachine, secondFleet)
+	claimant := google.Principal(secondMachine)
+	if holder, live := holdOf(t, f, pilotSession); holder != claimant || !live {
+		t.Fatalf("after the trade, %s is held by %q with a live expiry = %t; want %q with one", pilotSession, holder, live, claimant)
+	}
+	replica := f.withoutPilot(t, func(*oauth.Config) {})
+	unfixed := holdAsAnEarlierConfiguration(t, f)
+	reservationPassOf(t, replica, "with another machine holding the pilot's name")
+	expectReleased(t, f, unfixed, "after the replica's reservation pass")
+	if live, err := f.store.ActorBindingForSession(t.Context(), pilotSession); err != nil || live.ID != binding.ID {
+		t.Fatalf("the pilot's binding after the pass = %+v (%v); want %s, still live", live, err, binding.ID)
+	}
+	if holder, live := holdOf(t, f, pilotSession); holder != claimant || !live {
+		t.Fatalf("after the pass, %s is held by %q with a live expiry = %t; want %q with one", pilotSession, holder, live, claimant)
+	}
+}
+
+// TestARegistrationNamesTheHolderOfAHoldAnEarlierBuildTook takes the holder off the pilot's
+// binding and gives its hold an expiry, as a build from before migration 0075 registered it and
+// an older pass left it. No pass gives that hold back its lack of an expiry, since the row names
+// no holder. The pilot's own broker registers the same generation and key again, an exact retry,
+// which names the holder and holds the name with no expiry; a later pass of a replica whose
+// settings do not name the pilot then leaves the hold alone.
+func TestARegistrationNamesTheHolderOfAHoldAnEarlierBuildTook(t *testing.T) {
+	t.Parallel()
+	f := pilotFixture(t)
+	key := newKey(t)
+	registerPilot(t, f, key, 1)
+	pilot := google.Principal(signInMachine)
+	earlier, err := f.pool.Exec(t.Context(), `update oauth_actor_bindings set holder = null where session = $1`, pilotSession)
+	if err != nil || earlier.RowsAffected() != 1 {
+		t.Fatalf("take the holder off the binding, as a build before migration 0075 wrote it: %d rows, %v", earlier.RowsAffected(), err)
+	}
+	aged, err := f.pool.Exec(t.Context(), `update oauth_session_bindings set expires_at = now() + interval '90 days' where session = $1`, pilotSession)
+	if err != nil || aged.RowsAffected() != 1 {
+		t.Fatalf("give the pilot's hold the expiry an older pass left: %d rows, %v", aged.RowsAffected(), err)
+	}
+	replica := f.withoutPilot(t, func(*oauth.Config) {})
+	reservationPassOf(t, replica, "with the binding naming no holder")
+	if holder, live := holdOf(t, f, pilotSession); holder != pilot || !live {
+		t.Fatalf("after the pass, %s is held by %q with a live expiry = %t; want %q with one, which no pass restores", pilotSession, holder, live, pilot)
+	}
+	registerPilot(t, f, key, 1)
+	pilotHasFixedHold(t, f, "after the registration of the same generation and key again")
+	reservationPassOf(t, replica, "after the registration named the holder")
+	pilotHasFixedHold(t, f, "after the next pass of the replica")
+}
+
 // TestTheSweepKeepsAHoldRegisteredWhileItWaits waits until the sweep tries to delete a claim
 // while the transaction that makes it permanent still holds its lock.
 func TestTheSweepKeepsAHoldRegisteredWhileItWaits(t *testing.T) {

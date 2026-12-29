@@ -369,8 +369,10 @@ func (s *Store) PairedWith(principal string) []string {
 // actor pilot, during a rollout of those settings, must not shorten it. For the same reason it
 // gives a live hold with an expiry of a session a live actor binding holds no expiry again, as the
 // pass of a broker from before that rule gave such a hold a SessionRetention expiry; a name
-// reserved maps is left to the hold above. A hold that has lapsed holds nothing, and keeps its
-// expiry.
+// reserved maps is left to the hold above. It gives no expiry back to a hold another principal
+// took, which it reads from the holder the registration named (RegisterActorBinding), so a hold
+// traded away while the registration's hold had an expiry keeps its own. A hold that has lapsed
+// holds nothing, and keeps its expiry.
 //
 // It is one read-committed transaction of its own, so a ctx already carrying a transaction is
 // refused; no caller passes one. It first takes a transaction-level advisory lock that every pass
@@ -419,7 +421,8 @@ func (s *Store) ReserveSessions(ctx context.Context, reserved map[string]string)
 			update oauth_session_bindings set expires_at = `+heldByConfiguration+`
 			where expires_at <> `+heldByConfiguration+` and expires_at > now() and session <> all($1)
 				and exists (select 1 from oauth_actor_bindings actor
-					where actor.session = oauth_session_bindings.session and actor.ended_at is null)
+					where actor.session = oauth_session_bindings.session and actor.ended_at is null
+						and actor.holder = oauth_session_bindings.principal)
 		), held as (
 			insert into oauth_session_bindings (session, principal, expires_at)
 			select session, principal, `+heldByConfiguration+` from unnest($1::text[], $2::text[]) as r (session, principal)
