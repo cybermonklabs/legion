@@ -118,6 +118,8 @@ type changeWork struct {
 	step    int
 	tokens  int
 	lastTry bool
+	filed   string
+	spec    string
 }
 
 func (a *AgentListener) workChange(process context.Context, instance string, run agentwire.ClaimedRun) {
@@ -149,6 +151,9 @@ func (a *AgentListener) workChange(process context.Context, instance string, run
 	if err != nil {
 		end.State, end.Reason = changeEnding(err)
 		a.s.log().Warn("dispatch: a command-bar change did not finish", "run", run.ID, "state", end.State, "error", err)
+	}
+	if w.filed != "" {
+		end.Issue, end.Offers = w.filed, append(end.Offers, agentwire.OfferUndo)
 	}
 	ending, done := context.WithTimeout(context.WithoutCancel(ctx), changeEndTime)
 	defer done()
@@ -201,7 +206,7 @@ func (w *changeWork) do(ctx context.Context) (state string, err error) {
 			err = goingAgentRefusal(agentwire.CodeCallPanicked, "%v", recovered)
 		}
 	}()
-	if len(w.run.Rows) != 0 {
+	if len(w.run.Rows) != 0 && !goingFiledRun(w.run) {
 		return w.carryOut(ctx)
 	}
 	pool := w.a.s.deps.Store.Pool
@@ -210,9 +215,13 @@ func (w *changeWork) do(ctx context.Context) (state string, err error) {
 		return "", err
 	}
 	plan, err := goingplan.PlanOf(ctx, pool, w.run.ID, lease.Login)
-	switch {
-	case err != nil:
+	if err != nil {
 		return "", err
+	}
+	if goingFiledRun(w.run) {
+		return w.fileIssue(ctx, lease.Login, plan)
+	}
+	switch {
 	case plan != nil && plan.State == "waiting":
 		return agentwire.StateWaiting, nil
 	case plan != nil:
@@ -277,25 +286,33 @@ func passingRefusal(refusal *agentwire.Error) bool {
 	return refusal.Code == agentwire.CodeCallFailed || refusal.Code == agentwire.CodeSignInUnavailable
 }
 
-func (w *changeWork) propose(ctx context.Context, login string) (string, error) {
+func (w *changeWork) asked(ctx context.Context, login string) (changeplan.Request, error) {
 	pool := w.a.s.deps.Store.Pool
 	page, err := goingrun.ReadContext(ctx, pool, w.run.ID, login)
 	if err != nil {
-		return "", err
+		return changeplan.Request{}, err
 	}
 	turns, err := goingrun.EarlierTurns(ctx, pool, w.run.ID, login, changeEarlierTurns)
 	if err != nil {
-		return "", err
+		return changeplan.Request{}, err
 	}
 	asked := changeplan.Request{Words: w.run.Words, Person: login, Now: w.a.s.clock().Now()}
 	if page != nil {
 		asked.Issue, asked.Project, asked.Selected, asked.Session = page.Issue, page.Project, page.Issues, page.Session
 		if asked.Block, err = w.block(ctx, page.Block); err != nil {
-			return "", err
+			return changeplan.Request{}, err
 		}
 	}
 	for _, turn := range turns {
 		asked.Earlier = append(asked.Earlier, changeplan.Turn{Words: turn.Words, Reply: turn.Reply, Done: turn.Changed, Dropped: turn.Dropped})
+	}
+	return asked, nil
+}
+
+func (w *changeWork) propose(ctx context.Context, login string) (string, error) {
+	asked, err := w.asked(ctx, login)
+	if err != nil {
+		return "", err
 	}
 	outcome, err := changeplan.Plan(ctx, w, asked)
 	if err != nil {
@@ -325,7 +342,10 @@ func (w *changeWork) reply(ctx context.Context, words string) error {
 func changeEnding(err error) (state, reason string) {
 	var refusal *agentwire.Error
 	var fault changeplan.ModelFault
+	var unfiled goingFilingFailed
 	switch {
+	case errors.As(err, &unfiled):
+		return agentwire.StateFailed, unfiled.Error()
 	case errors.Is(err, context.DeadlineExceeded):
 		return agentwire.StateFailed, "MODEL_CALL_TIME: the change was not planned in time"
 	case errors.As(err, &fault):

@@ -499,12 +499,12 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 		return agentwire.EndAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "an end names a terminal run state")
 	}
 	for _, offer := range req.Offers {
-		if offer != agentwire.OfferContinue {
+		if offer != agentwire.OfferContinue && offer != agentwire.OfferUndo {
 			return agentwire.EndAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "invalid end offer %q", offer)
 		}
 	}
 	err := goingrun.Finish(a.storeContext(ctx), a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingrun.End{
-		State: req.State, Reason: req.Reason, Offers: req.Offers,
+		State: req.State, Reason: req.Reason, Offers: req.Offers, Issue: req.Issue,
 		Used: goingrun.Used{Calls: req.Used.Calls, WorkingMS: req.Used.WorkingMS, Tokens: req.Used.Tokens,
 			ModelMS: req.Used.ModelMS, PaceMS: req.Used.PaceMS, ToolMS: req.Used.ToolMS},
 	})

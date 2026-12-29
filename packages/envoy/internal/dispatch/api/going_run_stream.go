@@ -260,6 +260,22 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	if again, err := goingrun.Repeated(ctx, tx, run, goingNewIssueRepeat); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	} else if again != "" {
+		made, err := goingrun.Read(ctx, tx, again, grant.login)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if err := tx.Commit(ctx); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		WriteJSON(w, http.StatusOK, made)
+		return
+	}
 	started, err := goingrun.Create(ctx, tx, run, goingrun.Grant{Kind: grant.kind, Login: grant.login,
 		Generation: grant.generation, Expires: grant.expires, Token: grant.token})
 	switch {
