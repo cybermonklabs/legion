@@ -82,11 +82,15 @@ func TestAMessageGoesOnTheIssueTheRequestNames(t *testing.T) {
 		"the page's issue when the words only name another as news": {worker("DEMO-1", "DEMO-2"), on("DEMO-1", 1.0, "DEMO-2", 0.1),
 			Request{Words: news, Issue: "DEMO-1", Project: "DEMO"}, sent("DEMO-1")},
 		"an issue the judgment is unsure of": {worker("DEMO-1", "DEMO-2"), on("DEMO-1", 1.0, "DEMO-2", 0.4),
-			Request{Words: news, Issue: "DEMO-1", Project: "DEMO"}, "Implementer works on DEMO-2 and DEMO-1. Which issue should the message go on?"},
+			Request{Words: news, Issue: "DEMO-1", Project: "DEMO"}, "Implementer works on DEMO-1 and DEMO-2. Which issue should the message go on?"},
 		"one issue the judgment is unsure of, beside one it is not meant for": {worker("DEMO-1", "DEMO-2"), on("DEMO-1", 0.4, "DEMO-2", 0.1),
-			Request{Words: news, Issue: "DEMO-1", Project: "DEMO"}, "Implementer works on DEMO-2 and DEMO-1. Which issue should the message go on?"},
+			Request{Words: news, Issue: "DEMO-1", Project: "DEMO"}, "Implementer works on DEMO-1 and DEMO-2. Which issue should the message go on?"},
 		"the issue the answer to that names": {worker("DEMO-1", "DEMO-2"), on("DEMO-1", 0.4, "DEMO-2", 0.4), Request{Words: "on DEMO-1", Issue: "DEMO-1", Project: "DEMO",
-			Earlier: []Turn{{Words: news, Reply: "Implementer works on DEMO-2 and DEMO-1. Which issue should the message go on?"}}}, sent("DEMO-1")},
+			Earlier: []Turn{{Words: news, Reply: "Implementer works on DEMO-1 and DEMO-2. Which issue should the message go on?"}}}, sent("DEMO-1")},
+		"an issue named in the answer to another question": {worker("DEMO-1", "DEMO-9"), on("DEMO-1", 1.0, "DEMO-9", 0.0), Request{Words: "P1, the same as DEMO-9", Issue: "DEMO-1", Project: "DEMO",
+			Earlier: []Turn{{Words: "tell the implementer of this issue to rebase first", Reply: "What should the priority of DEMO-1 be?"}}}, sent("DEMO-1")},
+		"the issue the answer to that rules out": {worker("DEMO-1", "DEMO-9"), on("DEMO-1", 1.0, "DEMO-9", 0.0), Request{Words: "not DEMO-9", Issue: "DEMO-1", Project: "DEMO",
+			Earlier: []Turn{{Words: "tell the implementer on DEMO-1 and DEMO-9 to rebase first", Reply: "Implementer works on DEMO-1 and DEMO-9. Which issue should the message go on?"}}}, sent("DEMO-1")},
 		"two named issues the agent works on": {worker("DEMO-2", "DEMO-3"), on("DEMO-2", 1.0, "DEMO-3", 1.0),
 			Request{Words: "tell the agent on DEMO-2 and DEMO-3 to rebase first", Issue: "DEMO-1", Project: "DEMO"}, question},
 		"the issue the answer names": {worker("DEMO-2", "DEMO-3"), on("DEMO-2", 1.0, "DEMO-3", 1.0), Request{Words: "DEMO-3", Issue: "DEMO-1", Project: "DEMO",
@@ -500,6 +504,190 @@ func TestPastTheQuestionLimitEachItemWaitsForEveryRow(t *testing.T) {
 	for _, batch := range batches {
 		if slices.ContainsFunc(batch, func(id string) bool { return strings.HasPrefix(id, "needs:") || strings.HasPrefix(id, "after:") }) {
 			t.Errorf("a decision asked what waits for what past the limit: %q", batch)
+		}
+	}
+}
+
+// A comment is weighed only against the rows and left-out parts it may speak of, so nine issues that
+// each get a comment, the first one closed, stay under the question limit and keep eight comments.
+// Past the limit an item waits for every row and item before it, and is left out only when a
+// judgment of its own says that it speaks of what is left out.
+func TestEachCommentIsWeighedAgainstWhatItMaySpeakOf(t *testing.T) {
+	t.Parallel()
+	closed := func(i *Issue) { i.Status = "done" }
+	for name, tc := range map[string]struct {
+		count   int
+		follows []string
+		judged  bool
+		line    string
+	}{
+		"nine issues, the first one closed": {9, nil, true,
+			"Left out: the comment on DEMO-1, since its words speak of what is left out: DEMO-1 is closed, so its priority cannot change"},
+		"twelve issues, past the limit": {12, nil, false,
+			"Left out: the comment on DEMO-1, since its words speak of a part of your request that is left out"},
+		"twelve issues, one comment that speaks of the comment left out": {12, []string{"comment:DEMO-5"}, false,
+			"Left out: the comment on DEMO-1, since its words speak of a part of your request that is left out"},
+	} {
+		var issues []Issue
+		var keys, items []string
+		yes := []string{"op:priority", "only:priority", "op:comment", "only:comment", "gone:comment:DEMO-1:L1", "gone:comment:DEMO-1"}
+		choices := map[string]string{}
+		for n := 1; n <= tc.count; n++ {
+			key := fmt.Sprintf("DEMO-%d", n)
+			if n == 1 {
+				issues = append(issues, demo(key, closed))
+			} else {
+				issues = append(issues, demo(key, nil))
+			}
+			keys = append(keys, key)
+			yes = append(yes, "pick:comment:"+key)
+			choices["priority:"+key] = "1"
+			items = append(items, `{"id":"comment:`+key+`","body":"This is P1 now."}`)
+		}
+		for _, id := range tc.follows {
+			yes = append(yes, "follows:"+id)
+		}
+		var notes []string
+		var batches [][]string
+		source := recording{scripted{issues: board(issues...), yes: yesTo(yes...), choices: choices, notes: &notes,
+			bodies: `{"items":[` + strings.Join(items, ",") + `]}`}, &batches}
+		got := changes(t, source, Request{Words: "make " + strings.Join(keys, ", ") + " P1 and comment on each that it is P1 now", Project: "DEMO"})
+		fields := tc.count - 1
+		if want := fields - len(tc.follows); len(got) != fields+want {
+			t.Fatalf("%s: plan = %q; want %d priority changes and %d comments", name, got, fields, want)
+		}
+		comments := got[fields:]
+		if !slices.Contains(notes, tc.line) {
+			t.Errorf("%s: notes = %q; want the line %q", name, notes, tc.line)
+		}
+		for _, id := range tc.follows {
+			line := "Left out: the " + strings.Replace(id, "comment:", "comment on ", 1) + ", since its words speak of the comment on DEMO-1, which is left out"
+			if !slices.Contains(notes, line) {
+				t.Errorf("%s: notes = %q; want the line %q", name, notes, line)
+			}
+		}
+		if dropped := slices.DeleteFunc(slices.Clone(notes), func(note string) bool { return !strings.HasPrefix(note, "Left out: the comment on") }); len(dropped) != 1+len(tc.follows) {
+			t.Errorf("%s: lines %q; want no other comment left out", name, dropped)
+		}
+		asked := 0
+		for _, batch := range batches {
+			for _, id := range batch {
+				if strings.HasPrefix(id, "needs:") || strings.HasPrefix(id, "after:") || strings.HasPrefix(id, "gone:") {
+					asked++
+				}
+				if strings.HasPrefix(id, "needs:comment:DEMO-3:") {
+					t.Errorf("%s: asked %s; want the comment on DEMO-3 weighed only against what it may speak of", name, id)
+				}
+			}
+		}
+		if tc.judged {
+			if asked == 0 || asked > maxNeedQuestions {
+				t.Errorf("%s: %d questions of what waits for what; want some, and at most %d", name, asked, maxNeedQuestions)
+			}
+			for at, row := range comments {
+				if want := fmt.Sprintf("needs [%d]", at); !strings.HasSuffix(row, want) {
+					t.Errorf("%s: comment %q; want it to wait only for the priority change of its own issue: %s", name, row, want)
+				}
+			}
+			continue
+		}
+		for at, row := range comments {
+			var waits []string
+			for before := range fields + at {
+				waits = append(waits, strconv.Itoa(before))
+			}
+			if want := "needs [" + strings.Join(waits, ",") + "]"; !strings.HasSuffix(row, want) {
+				t.Errorf("%s: comment %q; want it to wait for every row before it: %s", name, row, want)
+			}
+		}
+	}
+}
+
+// Where comments wait for each other in a ring, only the ring is cut: the comment on DEMO-1 waits for
+// the one on DEMO-2, and DEMO-2 and DEMO-3 wait for each other, so DEMO-2 goes first and DEMO-1 still
+// waits for it. When the comment on DEMO-3 is left out, the comments that speak of it, at once or
+// through another, are left out too, wherever the ring was cut.
+func TestARingOfWaitsIsCutOnlyInsideTheRing(t *testing.T) {
+	t.Parallel()
+	closed := func(i *Issue) { i.Status = "done" }
+	yes := []string{"op:comment", "only:comment", "pick:comment:DEMO-1", "pick:comment:DEMO-2", "pick:comment:DEMO-3",
+		"after:comment:DEMO-1:comment:DEMO-2", "after:comment:DEMO-2:comment:DEMO-3", "after:comment:DEMO-3:comment:DEMO-2"}
+	bodies := `{"items":[{"id":"comment:DEMO-1","body":"See DEMO-2."},{"id":"comment:DEMO-2","body":"This goes with DEMO-3."},{"id":"comment:DEMO-3","body":"This goes with DEMO-2."}]}`
+	got := changes(t, scripted{issues: board(demo("DEMO-1", nil), demo("DEMO-2", nil), demo("DEMO-3", nil)), yes: yesTo(yes...), bodies: bodies},
+		Request{Words: "comment on DEMO-1, DEMO-2 and DEMO-3 that they go together", Project: "DEMO"})
+	want := []string{`dispatch_comment {"body":"This goes with DEMO-3.","issue":"DEMO-2"}`,
+		`dispatch_comment {"body":"See DEMO-2.","issue":"DEMO-1"} needs [0]`,
+		`dispatch_comment {"body":"This goes with DEMO-2.","issue":"DEMO-3"} needs [0]`}
+	if !slices.Equal(got, want) {
+		t.Errorf("a ring beside a comment outside it: plan = %q; want %q", got, want)
+	}
+	var notes []string
+	source := scripted{issues: board(demo("DEMO-1", nil), demo("DEMO-2", nil), demo("DEMO-3", closed)), notes: &notes, bodies: bodies,
+		yes: yesTo(append(yes, "op:priority", "only:priority", "gone:comment:DEMO-3:L1")...), choices: map[string]string{"priority:DEMO-3": "1"}}
+	got = changes(t, source, Request{Words: "make DEMO-3 P1 and comment on DEMO-1, DEMO-2 and DEMO-3 that they go together", Project: "DEMO"})
+	if want := "DEMO-3 is closed, so its priority cannot change. Should I reopen it first?"; !slices.Equal(got, []string{want}) {
+		t.Errorf("the comment on DEMO-3 left out: plan = %q; want %q", got, want)
+	}
+	for _, line := range []string{
+		"Left out: the comment on DEMO-3, since its words speak of what is left out: DEMO-3 is closed, so its priority cannot change",
+		"Left out: the comment on DEMO-2, since its words speak of the comment on DEMO-3, which is left out",
+		"Left out: the comment on DEMO-1, since its words speak of the comment on DEMO-2, which is left out",
+	} {
+		if !slices.Contains(notes, line) {
+			t.Errorf("the comment on DEMO-3 left out: notes = %q; want the line %q", notes, line)
+		}
+	}
+}
+
+// Past one batch of agents, a request for a reviewer and an implementer gets both, even when the
+// narrowed list holds only the implementers; when the bar finds no second agent, a line says so; and
+// a request for one agent does not weigh the others.
+func TestARequestForTwoAgentsGetsBothPastOneBatch(t *testing.T) {
+	t.Parallel()
+	roster := func(reviewers, implementers int) map[string][]Agent {
+		var agents []Agent
+		for n := 1; n <= reviewers; n++ {
+			agents = append(agents, Agent{ID: fmt.Sprintf("session-rev-%02d", n), Title: fmt.Sprintf("Reviewer %d", n), Role: "reviewer", State: "live"})
+		}
+		for n := 1; n <= implementers; n++ {
+			agents = append(agents, Agent{ID: fmt.Sprintf("session-impl-%02d", n), Title: fmt.Sprintf("Implementer %d", n), Role: "implementer", State: "live"})
+		}
+		return map[string][]Agent{"": agents}
+	}
+	both := "tell the reviewer and the implementer that the build is green"
+	reviewer := `dispatch_send_to_agent {"body":"The build is green.","delivery":"aside","session":"session-rev-07"}`
+	implementer := `dispatch_send_to_agent {"body":"The build is green.","delivery":"aside","session":"session-impl-04"}`
+	for name, tc := range map[string]struct {
+		agents  map[string][]Agent
+		words   string
+		yes     []string
+		want    []string
+		line    string
+		weighed bool
+	}{
+		"50 agents":                {roster(30, 20), both, []string{"pick:send:session-rev-07", "another"}, []string{implementer, reviewer}, "", true},
+		"35 agents":                {roster(21, 14), both, []string{"pick:send:session-rev-07"}, []string{reviewer, implementer}, "", true},
+		"50 agents, no second one": {roster(30, 20), both, []string{"another"}, []string{implementer}, "Left out: a message to another agent beside Implementer 4, since I found no such agent", true},
+		"50 agents, one asked for": {roster(30, 20), "tell the implementer that the build is green", nil, []string{implementer}, "", false},
+	} {
+		var notes []string
+		var batches [][]string
+		yes := append([]string{"op:send", "pick:send:session-impl-04"}, tc.yes...)
+		source := recording{scripted{issues: board(demo("DEMO-3", nil)), agents: tc.agents, notes: &notes, yes: yesTo(yes...),
+			choices: map[string]string{"val:send:session-rev-07:delivery": "aside", "val:send:session-impl-04:delivery": "aside"},
+			bodies:  `{"items":[{"id":"send:session-rev-07","body":"The build is green."},{"id":"send:session-impl-04","body":"The build is green."}]}`}, &batches}
+		if got := calls(t, source, Request{Words: tc.words, Project: "DEMO"}); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: plan = %q; want %q", name, got, tc.want)
+		}
+		if tc.line != "" && !slices.Contains(notes, tc.line) {
+			t.Errorf("%s: notes = %q; want the line %q", name, notes, tc.line)
+		}
+		if tc.line == "" && noted(notes, "Left out:") {
+			t.Errorf("%s: notes = %q; want no line that leaves something out", name, notes)
+		}
+		weighed := slices.ContainsFunc(batches, func(batch []string) bool { return slices.Contains(batch, "pick:send:session-rev-07") })
+		if weighed != tc.weighed {
+			t.Errorf("%s: the reviewers were weighed: %t; want %t", name, weighed, tc.weighed)
 		}
 	}
 }

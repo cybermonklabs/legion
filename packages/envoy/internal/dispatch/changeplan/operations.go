@@ -184,8 +184,9 @@ func (p *planner) agentTargets() ([]target, error) {
 
 // narrowed keeps the agents that the pick decisions weigh first. Up to one batch, that is all of
 // them. Past it, it is the agents on the request's issues and those whose title, role or id share
-// the request's rarer words, the closest first, up to agentsShown; the others wait in agentsLater
-// for the case that none of these is picked.
+// the request's rarer words, the closest first, up to agentsShown. The others wait in agentsLater,
+// which pickLater weighs when none of these is picked or when the request asks for another agent
+// beside those picked.
 func (p *planner) narrowed(found []target) []target {
 	if len(found) <= batchSize {
 		return found
@@ -409,19 +410,37 @@ func (p *planner) picks(offered []chosen, extraState map[string]any, extra map[s
 }
 
 // pickLater weighs the agents that narrowed set aside when none of those it kept was picked, so a
-// narrower list never loses the agent that the whole list would have given; otherwise it says that
-// only the closest were weighed.
+// narrower list never loses the agent that the whole list would have given. When some were picked,
+// a typed judgment asks whether the request asks to message another agent too; when it says yes or
+// is unsure, the bar weighs the others as well, and says so when it finds none. Otherwise it says
+// that only the closest were weighed, when it set some aside for their words.
 func (p *planner) pickLater(offered []chosen, found answers) ([]chosen, error) {
 	if len(p.agentsLater) == 0 {
 		return offered, nil
 	}
 	send := &actions[slices.IndexFunc(actions, func(a action) bool { return a.id == "send" })]
-	if slices.ContainsFunc(offered, func(c chosen) bool { return c.action == send && found.yes("pick:"+c.id()) }) {
-		if p.agentsCapped == 0 {
-			return offered, nil
+	sent := map[string]any{}
+	for _, c := range offered {
+		if c.action == send && found.yes("pick:"+c.id()) {
+			sent[c.target.id] = c.target.about
 		}
-		weighed := len(offered) - slices.IndexFunc(offered, func(c chosen) bool { return c.action == send })
-		return offered, p.source.Note(p.ctx, fmt.Sprintf("Weighed only the %d of %d agents closest to your words, so others may fit too", weighed, weighed+len(p.agentsLater)))
+	}
+	another := false
+	if len(sent) != 0 {
+		answered, err := p.decide(map[string]any{"picked_agents": sent}, map[string]agentloop.Question{
+			"another": noul("Does `request` ask to send a message to an agent that is not one of `picked_agents`, such as a second role, a second title or another agent that it names?"),
+		})
+		if err != nil {
+			return nil, err
+		}
+		if answered["another"].Noul <= perhaps {
+			if p.agentsCapped == 0 {
+				return offered, nil
+			}
+			weighed := len(offered) - slices.IndexFunc(offered, func(c chosen) bool { return c.action == send })
+			return offered, p.source.Note(p.ctx, fmt.Sprintf("Weighed only the %d of %d agents closest to your words, so others may fit too", weighed, weighed+len(p.agentsLater)))
+		}
+		another = answered.yes("another")
 	}
 	later := make([]chosen, len(p.agentsLater))
 	for at, t := range p.agentsLater {
@@ -432,19 +451,33 @@ func (p *planner) pickLater(offered []chosen, found answers) ([]chosen, error) {
 		return nil, err
 	}
 	maps.Copy(found, more)
+	if another && !slices.ContainsFunc(later, func(c chosen) bool { return more["pick:"+c.id()].Noul > perhaps }) {
+		if err := p.leftOut("a message to another agent beside " + listed(agentNames(sent)) + ", since I found no such agent"); err != nil {
+			return nil, err
+		}
+	}
 	return append(offered, later...), nil
+}
+
+// agentNames names the agents, in the order of their ids.
+func agentNames(agents map[string]any) []string {
+	var names []string
+	for _, id := range slices.Sorted(maps.Keys(agents)) {
+		names = append(names, agentName(target{id: id, about: agents[id]}))
+	}
+	return names
 }
 
 // place asks how each picked message reaches its agent and which of the request's issues it goes
 // on. Like a comment, a message goes on an issue only when the request means its agent as one that
 // works on that issue or asks for the message there, not when the issue is only news inside the
 // message. When that is unsure between issues, or the request means more than one, the bar asks.
-// An answer to that question that names one of the agent's issues settles it.
+// The answer to that very question settles it when it names one of the agent's issues and the
+// judgment does not say no to that issue.
 func (p *planner) place(picked []chosen, found answers) error {
 	state, questions := map[string]any{}, map[string]agentloop.Question{}
 	var keys []string
-	settled := map[int]bool{}
-	for at, c := range picked {
+	for _, c := range picked {
 		if c.action.values == nil {
 			continue
 		}
@@ -456,11 +489,6 @@ func (p *planner) place(picked []chosen, found answers) error {
 		group[c.target.id] = c.target.about
 		for name, question := range c.action.values(c.target) {
 			questions["val:"+c.id()+":"+name] = question
-		}
-		said := slices.DeleteFunc(slices.Clone(c.target.on), func(key string) bool { return !slices.Contains(p.latest, key) })
-		if p.request.answering() && len(said) == 1 {
-			picked[at].target.issue, settled[at] = said[0], true
-			continue
 		}
 		for _, key := range c.target.on {
 			questions["on:"+c.id()+":"+key] = noul("Is issue `message_on.%s` where the message to agent `agents.%s` goes, because `request` means that agent as one that works on that issue, or asks for the message on it? Answer no when `request` names that issue only inside what the message is to say, such as news about it, or only for another change.", key, c.target.id)
@@ -481,7 +509,14 @@ func (p *planner) place(picked []chosen, found answers) error {
 	}
 	maps.Copy(found, answered)
 	for at, c := range picked {
-		if settled[at] || len(c.target.on) == 0 {
+		if len(c.target.on) == 0 {
+			continue
+		}
+		question := whichIssue(c.target)
+		answered := p.request.answering() && p.request.Earlier[len(p.request.Earlier)-1].Reply == question
+		said := slices.DeleteFunc(slices.Clone(c.target.on), func(key string) bool { return !slices.Contains(p.latest, key) })
+		if answered && len(said) == 1 && found["on:"+c.id()+":"+said[0]].Noul > perhaps {
+			picked[at].target.issue = said[0]
 			continue
 		}
 		var meant []string
@@ -494,13 +529,12 @@ func (p *planner) place(picked []chosen, found answers) error {
 				meant, sure = append(meant, key), false
 			}
 		}
-		question := whichIssue(c.target)
 		switch {
 		case len(meant) == 0:
 			picked[at].target.issue = ""
 		case len(c.target.on) == 1 || len(meant) == 1 && sure:
 			picked[at].target.issue = meant[0]
-		case p.request.answering() && p.request.Earlier[len(p.request.Earlier)-1].Reply == question:
+		case answered:
 			// The answer to this very question still means several issues, as "both" does. A
 			// message goes on one issue, so it goes on the first the person meant, with a line.
 			picked[at].target.issue = meant[0]
@@ -515,9 +549,22 @@ func (p *planner) place(picked []chosen, found answers) error {
 }
 
 // whichIssue is the question the bar asks when it cannot tell which of an agent's issues its
-// message goes on.
+// message goes on. It lists the issues in key order, so the same question reads the same however
+// the answer orders the issues.
 func whichIssue(t target) string {
-	return fmt.Sprintf("%s works on %s. Which issue should the message go on?", agentName(t), joined(t.on))
+	return fmt.Sprintf("%s works on %s. Which issue should the message go on?", agentName(t), joined(slices.SortedFunc(slices.Values(t.on), byKey)))
+}
+
+// byKey orders issue keys by project, then by number.
+func byKey(a, b string) int {
+	ap, an, _ := strings.Cut(a, "-")
+	bp, bn, _ := strings.Cut(b, "-")
+	if c := cmp.Compare(ap, bp); c != 0 {
+		return c
+	}
+	ai, _ := strconv.Atoi(an)
+	bi, _ := strconv.Atoi(bn)
+	return cmp.Compare(ai, bi)
 }
 
 // agentName names an agent by its title, or by its session id when it has no title.
@@ -541,6 +588,11 @@ func (p *planner) missing(a *action) string {
 // a change happened are worse than words held back with the change that failed. The same judgment
 // weighs what the plan leaves out of the request: words that speak of it are left out too, with a
 // line that says why, and so are the words that speak of those.
+//
+// An item is weighed only against the rows and left-out parts it may speak of, as mayConcern says.
+// When even those questions are more than maxNeedQuestions, the bar asks none of them: each item
+// waits for every row and for each item before it, and it is left out only when a judgment of its
+// own says that it speaks of a left-out part of the request or of a left-out item.
 func (p *planner) settle(asked intent, picked []chosen, found answers, bodies map[string]string) ([]chosen, map[string][]int, error) {
 	rows := map[string][]int{}
 	var subjects []string
@@ -560,30 +612,33 @@ func (p *planner) settle(asked intent, picked []chosen, found answers, bodies ma
 		rows[key] = append(rows[key], at)
 		shown[key] = append(shown[key], change.Tool+" "+string(change.Arguments))
 	}
-	gone := slices.Concat(p.gone, p.shutLines(), p.unplanned(asked))
 	left := map[string]string{}
-	for n, line := range gone {
-		left["L"+strconv.Itoa(n+1)] = line
+	var lines []string
+	for n, line := range slices.Concat(p.gone, p.shutLines(), p.unplanned(asked)) {
+		name := "L" + strconv.Itoa(n+1)
+		left[name], lines = line, append(lines, name)
 	}
-	items := map[string]any{}
+	items, named := map[string]any{}, map[string]string{}
 	for _, c := range picked {
 		item := c.action.write(p, c.target, found)
 		item["kind"], item["body"] = c.action.item, bodies[c.id()]
-		items[c.id()] = item
+		items[c.id()], named[c.id()] = item, c.action.name(c.target)
 	}
+	concerns := mayConcern(picked, bodies)
 	type pair struct{ item, of string }
 	weighed := map[string]pair{}
 	questions := map[string]agentloop.Question{}
 	needs := map[string][]int{}
 	for _, c := range picked {
 		for _, key := range subjects {
-			if key == c.target.issue {
+			switch {
+			case key == c.target.issue:
 				needs[c.id()] = append(needs[c.id()], rows[key]...)
-				continue
+			case concerns(c, subjectKeys(key)):
+				id := "needs:" + c.id() + ":" + key
+				weighed[id] = pair{c.id(), key}
+				questions[id] = noul("Does item `items.%s` report, follow from or rely on the changes in `changes.%s`, by its own words or by what `request` asks it to say? Answer yes when you are not sure.", c.id(), key)
 			}
-			id := "needs:" + c.id() + ":" + key
-			weighed[id] = pair{c.id(), key}
-			questions[id] = noul("Does item `items.%s` report, follow from or rely on the changes in `changes.%s`, by its own words or by what `request` asks it to say? Answer yes when you are not sure.", c.id(), key)
 		}
 		for _, other := range picked {
 			if other.id() != c.id() {
@@ -592,13 +647,17 @@ func (p *planner) settle(asked intent, picked []chosen, found answers, bodies ma
 				questions[id] = noul("Does item `items.%s` report, follow from or rely on item `items.%s`, such as words that point to it or say that it was posted or sent, by its own words or by what `request` asks it to say? Answer yes when you are not sure.", c.id(), other.id())
 			}
 		}
-		for name := range left {
-			id := "gone:" + c.id() + ":" + name
-			weighed[id] = pair{c.id(), name}
-			questions[id] = noul("Does item `items.%s` report, follow from or rely on `left_out.%s`, a part of `request` that the plan leaves out, so that it does not happen, by its own words or by what `request` asks it to say? Answer yes when you are not sure.", c.id(), name)
+		for _, name := range lines {
+			if concerns(c, issueKeys(left[name])) {
+				id := "gone:" + c.id() + ":" + name
+				weighed[id] = pair{c.id(), name}
+				questions[id] = noul("Does item `items.%s` report, follow from or rely on `left_out.%s`, a part of `request` that the plan leaves out, so that it does not happen, by its own words or by what `request` asks it to say? Answer yes when you are not sure.", c.id(), name)
+			}
 		}
 	}
-	after := map[string][]string{}
+	// speaks holds what the judgment says each item speaks of; waits holds what each item is posted
+	// after, which inNeededOrder may cut where items wait for each other in a ring.
+	speaks, waits := map[string][]string{}, map[string][]string{}
 	why := map[string]string{}
 	state := map[string]any{"items": items, "changes": shown, "left_out": left}
 	if len(questions) > maxNeedQuestions {
@@ -608,10 +667,16 @@ func (p *planner) settle(asked intent, picked []chosen, found answers, bodies ma
 				needs[c.id()] = append(needs[c.id()], rows[key]...)
 			}
 			for _, earlier := range picked[:at] {
-				after[c.id()] = append(after[c.id()], earlier.id())
+				waits[c.id()] = append(waits[c.id()], earlier.id())
 			}
-			if len(left) != 0 {
-				questions["gone:"+c.id()] = noul("Does item `items.%s` report, follow from or rely on any part of `left_out`, the parts of `request` that the plan leaves out, so that they do not happen, by its own words or by what `request` asks it to say? Answer yes when you are not sure.", c.id())
+			var near []string
+			for _, name := range lines {
+				if concerns(c, issueKeys(left[name])) {
+					near = append(near, "`left_out."+name+"`")
+				}
+			}
+			if len(near) != 0 {
+				questions["gone:"+c.id()] = noul("Does item `items.%s` report, follow from or rely on any of %s, the parts of `request` that the plan leaves out, so that they do not happen, by its own words or by what `request` asks it to say? Answer yes when you are not sure.", c.id(), strings.Join(near, ", "))
 			}
 		}
 		answered, err := p.decideAll(state, questions)
@@ -619,9 +684,12 @@ func (p *planner) settle(asked intent, picked []chosen, found answers, bodies ma
 			return nil, nil, err
 		}
 		for _, c := range picked {
-			if _, weighs := questions["gone:"+c.id()]; weighs && answered["gone:"+c.id()].Noul > perhaps {
+			if answered["gone:"+c.id()].Noul > perhaps {
 				why[c.id()] = "its words speak of a part of your request that is left out"
 			}
+		}
+		if err := p.followLeftOut(state, picked, named, why); err != nil {
+			return nil, nil, err
 		}
 	} else {
 		answered, err := p.decideAll(state, questions)
@@ -637,23 +705,19 @@ func (p *planner) settle(asked intent, picked []chosen, found answers, bodies ma
 			case strings.HasPrefix(id, "needs:"):
 				needs[wanted.item] = append(needs[wanted.item], rows[wanted.of]...)
 			case strings.HasPrefix(id, "after:"):
-				after[wanted.item] = append(after[wanted.item], wanted.of)
+				speaks[wanted.item] = append(speaks[wanted.item], wanted.of)
+				waits[wanted.item] = append(waits[wanted.item], wanted.of)
 			case why[wanted.item] == "":
 				why[wanted.item] = "its words speak of what is left out: " + left[wanted.of]
 			}
 		}
+		spread(picked, speaks, named, why)
 	}
-	ordered := inNeededOrder(picked, after)
+	ordered := inNeededOrder(picked, waits)
 	var kept []chosen
 	for _, c := range ordered {
-		for _, other := range after[c.id()] {
-			if why[c.id()] == "" && why[other] != "" {
-				at := slices.IndexFunc(picked, func(o chosen) bool { return o.id() == other })
-				why[c.id()] = "its words speak of " + picked[at].action.name(picked[at].target) + ", which is left out"
-			}
-		}
 		if why[c.id()] != "" {
-			if err := p.leftOut(c.action.name(c.target) + ", since " + why[c.id()]); err != nil {
+			if err := p.leftOut(named[c.id()] + ", since " + why[c.id()]); err != nil {
 				return nil, nil, err
 			}
 			continue
@@ -665,8 +729,10 @@ func (p *planner) settle(asked intent, picked []chosen, found answers, bodies ma
 		row[c.id()] = len(p.changes) + at
 	}
 	for _, c := range kept {
-		for _, other := range after[c.id()] {
-			needs[c.id()] = append(needs[c.id()], row[other])
+		for _, other := range waits[c.id()] {
+			if at, posted := row[other]; posted {
+				needs[c.id()] = append(needs[c.id()], at)
+			}
 		}
 		slices.Sort(needs[c.id()])
 		needs[c.id()] = slices.Compact(needs[c.id()])
@@ -674,20 +740,123 @@ func (p *planner) settle(asked intent, picked []chosen, found answers, bodies ma
 	return kept, needs, nil
 }
 
-// inNeededOrder puts each comment or message after those it speaks of, and otherwise keeps the
-// order it was picked in. Of two that speak of each other, the earlier one stops waiting for the
-// later one.
-func inNeededOrder(picked []chosen, after map[string][]string) []chosen {
+// mayConcern says whether an item may speak of something that names the keys. It may, unless each
+// key is the issue of another picked item and neither the item's own issue nor a key in its words:
+// a comment on DEMO-3 is not weighed against the change on DEMO-4 that the comment on DEMO-4 speaks
+// of, unless its words name DEMO-4. Something that names no key, such as a new issue, and an item on
+// no issue whose words name no key, are weighed against everything.
+func mayConcern(picked []chosen, bodies map[string]string) func(c chosen, keys []string) bool {
+	on := map[string]bool{}
+	for _, c := range picked {
+		if c.target.issue != "" {
+			on[c.target.issue] = true
+		}
+	}
+	return func(c chosen, keys []string) bool {
+		own := issueKeys(bodies[c.id()])
+		if c.target.issue != "" {
+			own = append(own, c.target.issue)
+		}
+		if len(own) == 0 || len(keys) == 0 {
+			return true
+		}
+		return slices.ContainsFunc(keys, func(key string) bool { return !on[key] || slices.Contains(own, key) })
+	}
+}
+
+// subjectKeys are the keys a subject of settle names: its issue, or none for a new issue.
+func subjectKeys(subject string) []string {
+	if strings.HasPrefix(subject, "$") {
+		return nil
+	}
+	return []string{subject}
+}
+
+// spread leaves out each item that speaks of an item that is left out, until no more are.
+func spread(picked []chosen, speaks map[string][]string, named, why map[string]string) {
+	for more := true; more; {
+		more = false
+		for _, c := range picked {
+			if why[c.id()] != "" {
+				continue
+			}
+			if at := slices.IndexFunc(speaks[c.id()], func(other string) bool { return why[other] != "" }); at >= 0 {
+				why[c.id()] = "its words speak of " + named[speaks[c.id()][at]] + ", which is left out"
+				more = true
+			}
+		}
+	}
+}
+
+// followLeftOut asks of each item still kept, past maxNeedQuestions, whether it speaks of any of
+// the items just left out, and again for those it leaves out, until no more are.
+func (p *planner) followLeftOut(state map[string]any, picked []chosen, named, why map[string]string) error {
+	weighed := map[string]bool{}
+	for {
+		var fresh, names []string
+		for _, c := range picked {
+			if why[c.id()] != "" && !weighed[c.id()] {
+				weighed[c.id()] = true
+				fresh, names = append(fresh, "`items."+c.id()+"`"), append(names, named[c.id()])
+			}
+		}
+		questions := map[string]agentloop.Question{}
+		for _, c := range picked {
+			if len(fresh) != 0 && why[c.id()] == "" {
+				questions["follows:"+c.id()] = noul("Does item `items.%s` report, follow from or rely on any of %s, which the plan leaves out, such as words that point to one or say that it was posted or sent, by its own words or by what `request` asks it to say? Answer yes when you are not sure.", c.id(), strings.Join(fresh, ", "))
+			}
+		}
+		if len(questions) == 0 {
+			return nil
+		}
+		answered, err := p.decideAll(state, questions)
+		if err != nil {
+			return err
+		}
+		for _, c := range picked {
+			if _, weighs := questions["follows:"+c.id()]; weighs && answered["follows:"+c.id()].Noul > perhaps {
+				if len(names) == 1 {
+					why[c.id()] = "its words speak of " + names[0] + ", which is left out"
+				} else {
+					why[c.id()] = "its words speak of one of " + strings.Join(names, ", ") + ", which are left out"
+				}
+			}
+		}
+	}
+}
+
+// inNeededOrder puts each comment or message after those it waits for, and otherwise keeps the
+// order it was picked in. Where items wait for each other in a ring, the earliest item of the ring
+// stops waiting for the items of the ring that are not yet placed; every other wait stays.
+func inNeededOrder(picked []chosen, waits map[string][]string) []chosen {
 	placed := map[string]bool{}
+	reaches := func(from, to string) bool {
+		seen, next := map[string]bool{}, []string{from}
+		for len(next) != 0 {
+			id := next[len(next)-1]
+			next = next[:len(next)-1]
+			for _, other := range waits[id] {
+				if other == to {
+					return true
+				}
+				if !placed[other] && !seen[other] {
+					seen[other] = true
+					next = append(next, other)
+				}
+			}
+		}
+		return false
+	}
 	ordered := make([]chosen, 0, len(picked))
 	for len(ordered) < len(picked) {
 		at := slices.IndexFunc(picked, func(c chosen) bool {
-			return !placed[c.id()] && !slices.ContainsFunc(after[c.id()], func(other string) bool { return !placed[other] })
+			return !placed[c.id()] && !slices.ContainsFunc(waits[c.id()], func(other string) bool { return !placed[other] })
 		})
 		if at < 0 {
-			at = slices.IndexFunc(picked, func(c chosen) bool { return !placed[c.id()] })
-			id := picked[at].id()
-			after[id] = slices.DeleteFunc(after[id], func(other string) bool { return !placed[other] })
+			ring := slices.IndexFunc(picked, func(c chosen) bool { return !placed[c.id()] && reaches(c.id(), c.id()) })
+			id := picked[ring].id()
+			waits[id] = slices.DeleteFunc(slices.Clone(waits[id]), func(other string) bool { return !placed[other] && reaches(other, id) })
+			continue
 		}
 		placed[picked[at].id()] = true
 		ordered = append(ordered, picked[at])
