@@ -199,6 +199,9 @@ func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topi
 			return notify.Published{}, fmt.Errorf("keep the key of update ask %d before publishing: %w", row.ID, err)
 		}
 	}
+	if _, sent := r.unheldWarned.LoadOrStore(fmt.Sprintf("sent %d", row.ID), true); !sent && row.FirstPublish != nil {
+		first.DedupeKey += ":started-again"
+	}
 	publish := r.notices.Publish
 	if keep {
 		publish = r.notices.PublishKept
