@@ -1218,7 +1218,6 @@ function proofEnvelope(
   repository = repo
 ): Record<string, string> {
   return {
-    ...(pull.base_sha === undefined ? {} : { base_sha: pull.base_sha }),
     action,
     author: pull.author ?? "octocat",
     base_ref: pull.base_ref ?? "main",

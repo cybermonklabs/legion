@@ -17,8 +17,9 @@ LEGION_TEST_PG_DSN names. The target hands it each of those instead:
 So the run builds nothing and reaches no network, and Bazel reuses a pass until an input changes.
 The script still makes its own checks and prints its own PASS or FAIL line, as it does by hand.
 
-fixture_proof_test makes one entry script that judges committed fixtures a test: it runs a judge
-(consumer-lag-judge.sh, trees-in-flight-judge.sh) over scripts/e2e/testdata and needs jq alone.
+fixture_proof_test makes an entry script that judges committed fixtures a test, or, given
+partitions, one test per part and a test suite of the parts: it runs a judge (consumer-lag-judge.sh,
+trees-in-flight-judge.sh) over scripts/e2e/testdata and needs jq alone.
 
 live_proofs also makes pane-environment-tmux.sh, the one pane proof that needs no root, a test
 (pane_environment_tmux_test). Run by hand, it builds legion, legiond and a nats-server with the
