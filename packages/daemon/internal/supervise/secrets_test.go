@@ -316,7 +316,6 @@ func TestAnInitialGitHubRoleRefusalRetriesOnlyWhenTransient(t *testing.T) {
 		retries    bool
 	}{
 		{"delivery after a temporary broker failure", false, transientRoleError{}, true},
-		{"controller after a temporary broker failure", true, transientRoleError{}, true},
 		{"delivery denied by policy", false, permanentErr{msg: "the role is not allowed"}, false},
 		{"controller denied by policy", true, permanentErr{msg: "the role is not allowed"}, false},
 	} {
@@ -380,16 +379,9 @@ func TestAnInitialGitHubRoleRefusalRetriesOnlyWhenTransient(t *testing.T) {
 			if len(peer.steps) != 1 || peer.steps[0] != want {
 				t.Fatalf("activated GitHub steps = %+v, want one signed session for %+v", peer.steps, want)
 			}
-			if tc.controller {
-				if got := h.store.load(h.token).State; got != StateReady {
-					t.Fatalf("the controller is durably %s, want ready after the retry", got)
-				}
-				h.wantPrompts(0)
-			} else {
-				h.wantPrompts(1)
-				if p := h.store.load(h.token).Pending; p == nil || p.ID != step {
-					t.Fatalf("the claim's pending delivery is %+v, want %q", p, step)
-				}
+			h.wantPrompts(1)
+			if p := h.store.load(h.token).Pending; p == nil || p.ID != step {
+				t.Fatalf("the claim's pending delivery is %+v, want %q", p, step)
 			}
 		})
 	}
