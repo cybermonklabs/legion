@@ -143,21 +143,27 @@ func (s *server) tryIntent(
 	} else if err := stampFirstTry(ctx); err != nil {
 		return model.IntentOutcome{}, err
 	}
-	if failure := s.searchIntakeFailure(ctx, intent, deref(send.target.SessionID)); failure != "" {
-		return settle(relaySettle{
-			claim: state.claim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
-			failure: &failure, updateAttempt: true,
-		})
+	if intent.Reason == model.IntentReasonSearchIntake {
+		send.beforeSend = func(ctx context.Context, target ResolvedMention) error {
+			return s.checkSearchIntakeRecipient(ctx, intent.Target, deref(target.SessionID))
+		}
 	}
 	outcome := s.sendResolvedDelivery(ctx, send)
-	if errors.Is(outcome.beforeSendErr, errStaleFixFinding) {
+	switch err := outcome.beforeSendErr; {
+	case errors.Is(err, errSearchIntakeClaimsUnread):
+		return s.recordIntentRetry(ctx, intent, sendOutcome{failure: err.Error()}, fence)
+	case errors.Is(err, errSearchIntakeController):
+		return settle(relaySettle{
+			claim: state.claim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
+			failure: new(err.Error()), updateAttempt: true,
+		})
+	case errors.Is(err, errStaleFixFinding):
 		return settle(relaySettle{
 			claim: message.pending.attemptClaim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
 			failure: new(errStaleFixFinding.Error()), updateAttempt: true,
 		})
-	}
-	if outcome.beforeSendErr != nil {
-		return model.IntentOutcome{}, outcome.beforeSendErr
+	case err != nil:
+		return model.IntentOutcome{}, err
 	}
 	outcome.observeDelivered(fence)
 	fence.Answered()
@@ -175,6 +181,9 @@ func (s *server) tryIntent(
 	answer, err := attempt.answer(ctx, outcome)
 	if err != nil {
 		return model.IntentOutcome{}, err
+	}
+	if answer.retry {
+		return s.recordIntentRetry(ctx, intent, answer.outcome, fence)
 	}
 	if answer.secondarySend {
 		answer.outcome.observeDelivered(fence)
@@ -203,27 +212,25 @@ func (s *server) tryIntent(
 	})
 }
 
-// searchIntakeFailure is why the relay does not send intent, an automatic Search intake message,
-// to the session it names or to resolved: either holds a controller role, or the holders could not
-// be read. It is empty for every other reason, and for an intake whose recipients hold none.
-func (s *server) searchIntakeFailure(ctx context.Context, intent model.DeliveryIntent, resolved string) string {
-	if intent.Reason != model.IntentReasonSearchIntake {
-		return ""
-	}
-	const unread = "Dispatch could not read controller claims for this search intake message"
+var (
+	errSearchIntakeClaimsUnread = errors.New("Dispatch could not read controller claims for this search intake message")
+	errSearchIntakeController   = errors.New("Dispatch does not send automatic search intake messages to a controller")
+)
+
+func (s *server) checkSearchIntakeRecipient(ctx context.Context, requested, resolved string) error {
 	if s.deps.ControllerHolders == nil {
-		return unread
+		return errSearchIntakeClaimsUnread
 	}
 	holders, err := s.deps.ControllerHolders(ctx)
 	if err != nil {
-		return unread
+		return errSearchIntakeClaimsUnread
 	}
-	_, requestedIsController := holders[strings.TrimPrefix(intent.Target, "session:")]
+	_, requestedIsController := holders[strings.TrimPrefix(requested, "session:")]
 	_, resolvedIsController := holders[resolved]
 	if requestedIsController || resolvedIsController {
-		return "Dispatch does not send automatic search intake messages to a controller"
+		return errSearchIntakeController
 	}
-	return ""
+	return nil
 }
 
 type relayedAttempt interface {
@@ -265,6 +272,7 @@ type relayAnswer struct {
 	handOn        bool
 	cutoff        error
 	secondarySend bool
+	retry         bool
 }
 
 type relaySettle struct {

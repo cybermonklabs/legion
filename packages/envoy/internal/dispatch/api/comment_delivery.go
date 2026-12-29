@@ -118,10 +118,10 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 		return sendOutcome{failure: "could not read the receiving session's audience"}
 	}
 	d.frame = frame
-	if d.beforeSend != nil && target.redirect != nil {
-		return sendOutcome{beforeSendErr: errStaleFixFinding}
-	}
 	if target.redirect != nil && target.redirect.keepForRole != "" {
+		if d.beforeSend != nil {
+			return sendOutcome{beforeSendErr: errStaleFixFinding}
+		}
 		return s.publishForRole(ctx, d)
 	}
 	if target.SessionID == nil {

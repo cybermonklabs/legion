@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -98,6 +99,141 @@ func TestSearchIntakeDoesNotSendToASessionThatJustBecameController(t *testing.T)
 		t.Fatalf("addressed message reached %v, want exactly one send to %s", sends, session)
 	}
 	t.Logf("the deliberate message reached %s", session)
+}
+
+func TestSearchIntakeChecksClaimsAfterStampingItsFirstTry(t *testing.T) {
+	const session = "s-intake-late-controller"
+	const body = "Search capture while its recipient takes controller"
+	var controller atomic.Bool
+	stamp := &holdConversationStatement{prefix: stampFirstTrySQL}
+	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+		session: {capabilities: []string{"aside"}},
+	}, nil)
+	rig := newIntentRig(t, "LATE", listener, nil, testServerOptions{
+		newIssueSession: session,
+		tracer:          stamp,
+		controllerHolders: func(context.Context) (map[string]struct{}, error) {
+			if controller.Load() {
+				return map[string]struct{}{session: {}}, nil
+			}
+			return nil, nil
+		},
+	})
+	runRelayBeside(t, rig.served)
+	awaitSearchIntakeReader(t, rig)
+	claim := func() { controller.Store(true) }
+	stamp.before.Store(&claim)
+	response := dispatchRequest(t, rig.handler, http.MethodPost, searchIntakePath(rig.issue),
+		map[string]string{"session": session, "body": body}, "alice")
+	post := rig.createdMessage(t, body, response)
+	intents := awaitIntentsSettled(t, rig.database, post)
+	if !controller.Load() {
+		t.Fatal("the outbox did not reach the first-try write that makes the session a controller")
+	}
+	if sends := rig.listened.sendsOf(body); len(sends) != 0 || len(intents) != 1 || intents[0].State != model.IntentRefused {
+		t.Fatalf("after the late claim, listener received %v and intents are %+v, want no send and one refusal", sends, intents)
+	}
+}
+
+func TestSearchIntakeRetriesAfterControllerClaimReadFailure(t *testing.T) {
+	t.Run("before the listener send", func(t *testing.T) { searchIntakeRetriesClaimRead(t, false) })
+	t.Run("before the offline queue publish", func(t *testing.T) { searchIntakeRetriesClaimRead(t, true) })
+}
+
+func searchIntakeRetriesClaimRead(t *testing.T, offline bool) {
+	t.Helper()
+	const session = "s-intake-claims-retry"
+	const target = "session:" + session
+	const body = "Search capture during a controller claim read failure"
+	lookupErr := errors.New("temporary controller claim read failure")
+	var claimsUnavailable, failedRead atomic.Bool
+	var guardedReads atomic.Int32
+	publisher := NewAgentPublishRecorder()
+	sessionEntry := readAsBeforeSession{capabilities: []string{"aside"}}
+	if offline {
+		sessionEntry.answer = readAsBeforeNoLiveSession
+	}
+	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+		session: sessionEntry,
+	}, nil)
+	rig := newIntentRig(t, "RETRY", listener, nil, testServerOptions{
+		newIssueSession: session,
+		agentPublisher:  publisher,
+		takeoverWindow:  time.Nanosecond,
+		controllerHolders: func(context.Context) (map[string]struct{}, error) {
+			if claimsUnavailable.Load() && (guardedReads.Add(1) > 1 || !offline) {
+				failedRead.Store(true)
+				return nil, lookupErr
+			}
+			return nil, nil
+		},
+	})
+	settings := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/settings/new-issue", nil, "alice")
+	if settings.Code != http.StatusOK {
+		t.Fatalf("read Search settings: %d %s", settings.Code, settings.Body)
+	}
+	if offered := decodeBody[newIssueSettings](t, settings).Session; offered != session {
+		t.Fatalf("Search offered %q, want %q", offered, session)
+	}
+	rig.served.beforeDeliveryCommit = func(context.Context, pgx.Tx, deliveryWrite) error {
+		claimsUnavailable.Store(true)
+		return nil
+	}
+	runRelayBeside(t, rig.served)
+	awaitSearchIntakeReader(t, rig)
+
+	response := dispatchRequest(t, rig.handler, http.MethodPost, searchIntakePath(rig.issue),
+		map[string]string{"session": session, "body": body}, "alice")
+	post := rig.createdMessage(t, body, response)
+	intent := testwait.Until(t, "the outbox to record the relay result while controller claims are unavailable", func() (model.DeliveryIntent, bool) {
+		intents := intentsOf(t, rig.database, post)
+		if len(intents) != 1 || intents[0].Reason != model.IntentReasonSearchIntake || intents[0].Target != target || intents[0].EventID == nil {
+			t.Fatalf("Search left %+v, want one Search intake intent for %s with an outbox event", intents, target)
+		}
+		intent := intents[0]
+		if intent.State != model.IntentPending || intent.AttemptCount > 0 {
+			return intent, true
+		}
+		attempts, _ := eventAttempts(t, rig.database, *intent.EventID)
+		return intent, attempts > 0
+	})
+	if !failedRead.Load() {
+		t.Fatal("the outbox recorded a relay result without reaching the failing controller claim read")
+	}
+	attempts := messageAttempts(t, rig.database, post)
+	if len(attempts) != 1 || attempts[0].Attempt != intent.Attempt {
+		t.Fatalf("Search left %+v, want only the delivery attempt named by intent %s", attempts, intent.ID)
+	}
+	if intent.State != model.IntentPending || intent.SettledAt != nil || attempts[0].State != model.DeliveryStatePending {
+		t.Fatalf("after the controller claim read failed, intent state = %q, attempt state = %q, intent settled at %v, want both pending",
+			intent.State, attempts[0].State, intent.SettledAt)
+	}
+	wantSends, intentState, attemptState := 0, model.IntentSent, model.DeliveryStateSent
+	if offline {
+		wantSends, intentState, attemptState = 1, model.IntentQueued, model.DeliveryStateQueued
+	}
+	if sends, queued := rig.listened.sendsOf(body), publisher.Published(); len(sends) != wantSends || len(queued) != 0 {
+		t.Fatalf("while claims were unavailable, listener requests = %v, queued copies = %v, want %d requests and no queued copy", sends, queued, wantSends)
+	}
+
+	claimsUnavailable.Store(false)
+	settled := awaitIntentsSettled(t, rig.database, post)
+	if len(settled) != 1 || settled[0].ID != intent.ID || settled[0].State != intentState {
+		t.Fatalf("after the role read recovered, intents = %+v, want original intent %s in state %s", settled, intent.ID, intentState)
+	}
+	attempts = messageAttempts(t, rig.database, post)
+	if len(attempts) != 1 || attempts[0].Attempt != intent.Attempt || attempts[0].State != attemptState || attempts[0].SessionID != session {
+		t.Fatalf("after the role read recovered, attempts = %+v, want original attempt in state %s for %s", attempts, attemptState, session)
+	}
+	if sends := rig.listened.sendsOf(body); len(sends) != wantSends+1 || sends[len(sends)-1].session != session {
+		t.Fatalf("after the role read recovered, listener requests = %v, want %d with the last to %s", sends, wantSends+1, session)
+	}
+	queued := publisher.Published()
+	if offline && (len(queued) != 1 || queued[0].Topic != contracts.LegacyAgentSubject(session) || deref(attempts[0].EnvelopeID) != queued[0].EventID) {
+		t.Fatalf("the original attempt queued %v, want the recorded envelope for %s", queued, session)
+	} else if !offline && len(queued) != 0 {
+		t.Fatalf("online intake also queued %v", queued)
+	}
 }
 
 func TestSearchIntakeRequiresAReasonCapablePublisher(t *testing.T) {

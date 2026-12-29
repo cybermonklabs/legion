@@ -208,17 +208,22 @@ func (m *messageRelay) answer(ctx context.Context, outcome sendOutcome) (relayAn
 				beforePublish = func(ctx context.Context) error {
 					return m.validateFixFinding(ctx, ResolvedMention{SessionID: &renewed.resolved.attemptSessionID})
 				}
-			}
-			if failure := m.s.searchIntakeFailure(ctx, m.intent, m.pending.resolved.attemptSessionID); failure != "" {
-				outcome = sendOutcome{failure: failure}
-			} else {
-				outcome, answer.cutoff = m.s.queueForUnknownSession(
-					ctx, m.message, m.pending, m.intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure, beforePublish)
-				if errors.Is(outcome.beforeSendErr, errStaleFixFinding) {
-					outcome = sendOutcome{failure: errStaleFixFinding.Error()}
-				} else if outcome.beforeSendErr != nil {
-					return relayAnswer{}, outcome.beforeSendErr
+			} else if m.intent.Reason == model.IntentReasonSearchIntake {
+				beforePublish = func(ctx context.Context) error {
+					return m.s.checkSearchIntakeRecipient(ctx, m.intent.Target, renewed.resolved.attemptSessionID)
 				}
+			}
+			outcome, answer.cutoff = m.s.queueForUnknownSession(
+				ctx, m.message, m.pending, m.intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure, beforePublish)
+			switch err := outcome.beforeSendErr; {
+			case errors.Is(err, errSearchIntakeClaimsUnread):
+				outcome = sendOutcome{failure: err.Error()}
+				answer.retry = true
+			case errors.Is(err, errSearchIntakeController), errors.Is(err, errStaleFixFinding):
+				outcome = sendOutcome{failure: err.Error()}
+			case err != nil:
+				return relayAnswer{}, err
+			default:
 				answer.secondarySend = true
 			}
 		}
