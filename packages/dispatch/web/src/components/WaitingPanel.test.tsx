@@ -1,14 +1,17 @@
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
-// biome-ignore lint/style/noRestrictedImports: user-event has no form for the words an input method is still writing.
+import type { Column } from "@tanstack/react-table";
+// biome-ignore lint/style/noRestrictedImports: user-event has no form for the words an input method is still writing, nor for a press whose click comes later than its end.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../__tests__/act-warnings";
+import { DEPLOY_NOUN } from "../__tests__/deploy-table";
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { useKeymap } from "../features/shell/keymap";
+import { ColumnFilter } from "./ColumnFilter";
 import { ContextRing } from "./ContextRing";
 import { type ListClosing, MultiSelect } from "./MultiSelect";
 import { PanelCard } from "./PanelCard";
@@ -160,7 +163,7 @@ test("a wait says so only once it is long, and its words go as the panel comes",
 });
 
 test("a failed load says so with a way to reload, takes the focus, and the next press tries again", async () => {
-  const quiet = spyOn(console, "error").mockImplementation(() => undefined);
+  const quiet = quietConsoleError();
   try {
     const { trigger, user } = openPage();
     await user.click(trigger);
@@ -186,6 +189,127 @@ test("a failed load says so with a way to reload, takes the focus, and the next 
   } finally {
     quiet.mockRestore();
   }
+});
+
+test("a press outside that begins before the code has come and ends after it closes the panel", async () => {
+  const { trigger, user } = openPage();
+  await user.click(trigger);
+  await user.pointer({ keys: "[MouseLeft>]", target: document.body });
+  await arrives();
+  await user.pointer({ keys: "[/MouseLeft]", target: document.body });
+  expect(trigger).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("a finger's press outside, whose click comes later than its end, closes the panel too", async () => {
+  const { trigger, user } = openPage();
+  await user.click(trigger);
+  fireEvent.pointerDown(document.body);
+  await arrives();
+  fireEvent.pointerUp(document.body);
+  await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(document.body);
+  expect(trigger).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("a press outside that the browser takes for a scroll leaves the panel to open", async () => {
+  const { trigger, user } = openPage();
+  await user.click(trigger);
+  fireEvent.pointerDown(document.body);
+  await arrives();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.pointerCancel(document.body);
+  expect(await screen.findByRole("dialog", { name: "Columns" })).toBeVisible();
+});
+
+for (const keys of ["{Tab}{Tab}", "{Shift>}{Tab}{/Shift}"]) {
+  test(`${keys} from the words of a failed load goes to the button, as it does from an open panel`, async () => {
+    const quiet = quietConsoleError();
+    try {
+      const { trigger, user } = openPage();
+      await user.click(trigger);
+      await act(async () => {
+        fail(new Error("Not found"));
+        await code.catch(() => undefined);
+      });
+      expect(screen.getByRole("alert")).toBeVisible();
+      await user.keyboard(keys);
+      expect(trigger).toHaveFocus();
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      quiet.mockRestore();
+    }
+  });
+}
+
+function TitleFilter({ filtered }: { filtered: string[] }) {
+  const [open, setOpen] = useState(false);
+  const [value, setValue] = useState<string>();
+  const column = {
+    columnDef: { header: "Title", meta: { text: true } },
+    getFilterValue: () => value,
+    setFilterValue: (next: string | undefined) => {
+      filtered.push(next ?? "");
+      setValue(next);
+    },
+  } as unknown as Column<unknown, unknown>;
+  return (
+    <ColumnFilter
+      column={column}
+      counts={new Map()}
+      noun={DEPLOY_NOUN}
+      onOpenChange={setOpen}
+      open={open}
+      unloaded={[]}
+    />
+  );
+}
+
+async function openTitleFilter() {
+  const filtered: string[] = [];
+  render(<TitleFilter filtered={filtered} />, { wrapper: MemoryRouter });
+  const user = userEvent.setup();
+  const trigger = screen.getByRole("button", { name: "Filter Title" });
+  await user.click(trigger);
+  return { filtered, trigger, user };
+}
+
+const titleBox = () => screen.getByRole("textbox", { name: "Filter Title" });
+
+test("the text box of a column filter takes words before the code has come, and keeps them as it comes", async () => {
+  const { filtered, user } = await openTitleFilter();
+  await user.keyboard("in p");
+  expect(filtered).toEqual(["i", "in", "in ", "in p"]);
+  expect(titleBox()).toHaveFocus();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await arrives();
+  expect(screen.getByRole("dialog")).toContainElement(titleBox());
+  expect(titleBox()).toHaveFocus();
+  await user.keyboard("r");
+  expect(titleBox()).toHaveValue("in pr");
+});
+
+test("the text box of a column filter goes on filtering when the code fails, and Tab goes back to its button", async () => {
+  const { filtered, trigger, user } = await openTitleFilter();
+  await user.keyboard("a");
+  await act(async () => {
+    fail(new Error("Not found"));
+    await code.catch(() => undefined);
+  });
+  await user.keyboard("b");
+  expect(filtered).toEqual(["a", "ab"]);
+  expect(screen.queryByRole("alert")).toBeNull();
+  await user.tab();
+  expect(trigger).toHaveFocus();
+  expect(screen.queryByRole("textbox")).toBeNull();
+
+  holdCode();
+  await user.click(trigger);
+  await arrives();
+  expect(screen.getByRole("dialog")).toContainElement(titleBox());
+  expect(load).toHaveBeenCalledTimes(2);
 });
 
 test("typing on in the field that kept the focus ends the wait, and the panel does not take the focus as its code comes", async () => {
@@ -493,7 +617,7 @@ function Ring() {
 }
 
 test("the words of a failed load take the focus from the context ring, so the keyboard reaches the reload", async () => {
-  const quiet = spyOn(console, "error").mockImplementation(() => undefined);
+  const quiet = quietConsoleError();
   try {
     render(<Ring />, { wrapper: MemoryRouter });
     const user = userEvent.setup();
