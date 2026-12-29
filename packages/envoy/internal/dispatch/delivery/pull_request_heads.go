@@ -2527,6 +2527,10 @@ type identityOut struct {
 	writeID             int64
 }
 
+func (out identityOut) needsForkIdentity(heldID, observedID int64) bool {
+	return out.fork && heldID <= 0 && (out.answer != identityOther || observedID <= 0)
+}
+
 // headIdentity is the one rule every writer of a head row asks of its head (INFRA-3663): a pull
 // request whose head is its own repository's is held to the row's key; one whose head is another
 // repository's is held to that repository, known by its GitHub id where the row holds one, so a
@@ -3343,7 +3347,8 @@ func (a *Attributor) readPullRequestHead(
 		}
 	}
 	checkedAt := &now
-	if attributed.commitReadUnanswered && stored.readVia == "" || read.out.fork && read.facts.ids.heldID() <= 0 {
+	forkIdentityUnread := payload.Head.Repo != nil && read.out.needsForkIdentity(read.facts.ids.heldID(), read.in.headID)
+	if attributed.commitReadUnanswered && stored.readVia == "" || forkIdentityUnread {
 		checkedAt = nil
 	}
 	facts := read.facts
@@ -3705,7 +3710,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		}
 	}
 	var checkedAt *time.Time
-	if attributed.complete && stated && attributed.kept == nil && (!out.fork || facts.ids.heldID() > 0) {
+	if attributed.complete && stated && attributed.kept == nil && !out.needsForkIdentity(facts.ids.heldID(), in.headID) {
 		now := time.Now()
 		checkedAt = &now
 	}

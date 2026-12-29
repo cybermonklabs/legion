@@ -33,7 +33,7 @@ func TestIndependentSharedPullNumberKeepsBothRows(t *testing.T) {
 	}
 }
 
-func TestIndependentInstalledParentUnknownHeadPreservesCreditUntilARead(t *testing.T) {
+func TestIndependentInstalledParentUnknownHeadWaitsUntilGitHubConfirmsDeletion(t *testing.T) {
 	t.Parallel()
 	r := newWriterRig(t, true)
 	p := r.serve(writerPull{number: 693, deleted: true, headRef: "popup-fix", title: "Fix " + r.issue, commits: []string{"Dispatch: " + r.issue}})
@@ -41,11 +41,18 @@ func TestIndependentInstalledParentUnknownHeadPreservesCreditUntilARead(t *testi
 	if err := r.event(p, false); err != nil {
 		t.Fatal(err)
 	}
-	r.check("an installed parent's event with no head or stored identity", p, writerWant{issue: r.issue, incomplete: true, commits: 0})
+	r.check("an installed parent's event with no head or stored identity", p, writerWant{unread: true, commits: 0})
+	due, err := ListStalePullRequestHeads(r.ctx, r.pool, 1)
+	if err != nil || len(due) != 1 || due[0].Repo != p.repo || due[0].Number != p.number {
+		t.Fatalf("control: the unresolved event offers %+v, %v; want %s ready for a refresh", due, err, p.key())
+	}
 	if err := r.refresh(p); err != nil {
 		t.Fatal(err)
 	}
 	r.check("GitHub confirms that the head is gone", p, writerWant{commits: 0})
+	if due, err := ListStalePullRequestHeads(r.ctx, r.pool, 1); err != nil || len(due) != 0 {
+		t.Errorf("after GitHub confirms deletion, the reconcile still offers %+v, %v; want no repeat read", due, err)
+	}
 }
 
 func TestIndependentEitherReadThroughCanAgreeWithItsLockedPredecessor(t *testing.T) {
@@ -118,7 +125,7 @@ func TestIndependentStoredPassRechecksTheGoneForkOverrideUnderLock(t *testing.T)
 				t.Fatal(err)
 			}
 			p := writerPull{repo: parentRepo, number: 698, headRef: "popup-fix", title: "Fix " + parentIssue}
-			r.storedPassRow(p, new(parentRepo), writerSeed{}, nil)
+			r.storedPassRow(p, new(parentRepo), writerSeed{pullRepoID: testRepositoryID(parentRepo)}, nil)
 			r.overtake(p, func(tx pgx.Tx) {
 				if changes {
 					setLocked(r, p, forkRepo, 0, "")(tx)
@@ -160,7 +167,7 @@ func TestAPreviouslyCreditedForkWithoutARepositoryIDWaitsForRefresh(t *testing.T
 	}
 }
 
-func TestIndependentCompletedMergeWithUnknownForkKeepsTheHeadsCredit(t *testing.T) {
+func TestIndependentCompletedMergeWithUnknownForkDefersNewAttribution(t *testing.T) {
 	t.Parallel()
 	r := newWriterRig(t, true)
 	p := writerPull{repo: parentRepo, number: 700, headRef: "legion/" + writerOmpIssue, title: "Fix " + writerOmpIssue}
@@ -179,8 +186,8 @@ func TestIndependentCompletedMergeWithUnknownForkKeepsTheHeadsCredit(t *testing.
 	}
 	r.storedCredits("unknown fork in a completed merge", p, r.issue, r.issue)
 	var stale bool
-	if err := r.pool.QueryRow(r.ctx, `select attribution_inputs_stale from delivery_pull_requests where repo = $1 and number = $2`, p.repo, p.number).Scan(&stale); err != nil || stale {
-		t.Errorf("stored inputs marked stale %v, %v; want fresh", stale, err)
+	if err := r.pool.QueryRow(r.ctx, `select attribution_inputs_stale from delivery_pull_requests where repo = $1 and number = $2`, p.repo, p.number).Scan(&stale); err != nil || !stale {
+		t.Errorf("stored inputs marked stale %v, %v; want a refresh before the unverified merge inputs can decide attribution", stale, err)
 	}
 }
 
@@ -232,7 +239,7 @@ func TestIndependentForkTransferAndReusedNameWithNewerEvents(t *testing.T) {
 	}{
 		{"initial fork", forkRepo, writerForkID, true, writerWant{issue: r.issue, headRepo: forkRepo, headRepoID: writerForkID}},
 		{"renamed fork", writerRenamed, writerForkID, true, writerWant{issue: r.issue, headRepo: writerRenamed, headRepoID: writerForkID}},
-		{"unproven transfer", writerStranger, writerForkID, false, writerWant{issue: r.issue, headRepo: writerRenamed, headRepoID: writerForkID, incomplete: true}},
+		{"unproven transfer", writerStranger, writerForkID, false, writerWant{headRepo: writerRenamed, headRepoID: writerForkID, unread: true}},
 		{"same ID after transfer", writerStranger, writerForkID, true, writerWant{issue: r.issue, headRepo: writerStranger, headRepoID: writerForkID}},
 		{"original name reused", forkRepo, writerOtherID, true, writerWant{headRepo: writerStranger, headRepoID: writerForkID}},
 		{"reused name read again", forkRepo, writerOtherID, true, writerWant{headRepo: writerStranger, headRepoID: writerForkID}},
@@ -265,7 +272,7 @@ func TestIndependentRetestStoredPassAlsoStopsWhenForkOverrideDisappears(t *testi
 		t.Run(fmt.Sprint(changes), func(t *testing.T) {
 			r := newWriterRig(t, true)
 			p := writerPull{repo: parentRepo, number: 804, headRef: "legion/" + r.issue}
-			r.storedPassRow(p, new(parentRepo), writerSeed{headRepo: forkRepo}, nil)
+			r.storedPassRow(p, new(parentRepo), writerSeed{headRepo: forkRepo, headRepoID: writerForkID}, nil)
 			r.overtake(p, func(tx pgx.Tx) {
 				if changes {
 					setLocked(r, p, parentRepo, 0, "")(tx)

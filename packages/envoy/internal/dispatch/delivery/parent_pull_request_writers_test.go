@@ -208,6 +208,7 @@ func (r *writerRig) commitsRead(p writerPull) int32 {
 type writerSeed struct {
 	headRepo   string
 	headRepoID int64
+	pullRepoID int64
 	readVia    string
 	issue      string
 	missing    bool
@@ -229,10 +230,10 @@ func (r *writerRig) seed(p writerPull, seed writerSeed) {
 	}
 	if _, err := r.pool.Exec(r.ctx, `
 		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
-			attribution_complete, title, url, event_at, checked_at, facts_at, attribution_rule, read_via, head_repo, head_repo_id)
-		values ($1, $2, $3, $4, 'main', 'open', $5, $6, true, $7, $8, $9, $9, $9, $10, nullif($11, ''), nullif($12, ''), nullif($13::bigint, 0))
+			attribution_complete, title, url, event_at, checked_at, facts_at, attribution_rule, read_via, head_repo, head_repo_id, pull_repository_id)
+		values ($1, $2, $3, $4, 'main', 'open', $5, $6, true, $7, $8, $9, $9, $9, $10, nullif($11, ''), nullif($12, ''), nullif($13::bigint, 0), nullif($14::bigint, 0))
 	`, p.repo, p.number, p.sha(), p.headRef, issue, source, p.title, p.url(), at, AttributionRuleVersion,
-		seed.readVia, seed.headRepo, seed.headRepoID); err != nil {
+		seed.readVia, seed.headRepo, seed.headRepoID, seed.pullRepoID); err != nil {
 		r.t.Fatalf("seed (%s, %d): %v", p.repo, p.number, err)
 	}
 }
@@ -283,6 +284,7 @@ type writerWant struct {
 	headRepoID int64
 	readVia    string
 	incomplete bool
+	unread     bool
 	commits    int32
 }
 
@@ -290,10 +292,11 @@ func (r *writerRig) check(step string, p writerPull, want writerWant) {
 	r.t.Helper()
 	row := r.row(p.repo, p.number)
 	complete := !want.incomplete
+	read := complete && !want.unread
 	if !row.found || row.issue != want.issue || row.headRepo != want.headRepo || row.headRepoID != want.headRepoID ||
-		row.readVia != want.readVia || row.complete != complete || row.read != complete {
-		r.t.Errorf("%s: (%s, %d) = %+v; want issue %q, head_repo %q, head_repo_id %d, read_via %q, complete and read %v",
-			step, p.repo, p.number, row, want.issue, want.headRepo, want.headRepoID, want.readVia, complete)
+		row.readVia != want.readVia || row.complete != complete || row.read != read {
+		r.t.Errorf("%s: (%s, %d) = %+v; want issue %q, head_repo %q, head_repo_id %d, read_via %q, complete %v, read %v",
+			step, p.repo, p.number, row, want.issue, want.headRepo, want.headRepoID, want.readVia, complete, read)
 	}
 	if reads := r.commitsRead(p); want.commits >= 0 && reads != want.commits {
 		r.t.Errorf("%s: %s's commits were read %d times, want %d", step, p.key(), reads, want.commits)
