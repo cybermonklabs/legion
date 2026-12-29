@@ -555,9 +555,11 @@ lists no message under its key or a delete marker (`session.SessionRegistry.Refr
 with `keep_for` skips that read, since it then resolves the role's holder from the leaders
 (`resolveMarkedKeepSend`). The known-session record of a target with no entry comes from this listener's
 copy, and one the copy does not hold from that bucket's leader by the same rule, within one second more
-(`stoppedRecord`, `cmd/listener/api.go`). Those reads and the publish share one 3.5 s budget taken from
-the caller's own request context, so a store or a bus this listener cannot reach is answered inside the
-caller's attempt:
+(`leaderRecord`, `cmd/listener/api.go`). For a session that the private rule hides from the caller, the
+listener makes the requests that it makes for a session with no entry and no record, so that they do not
+tell the two apart (`soughtConfirmed` and `withAgentConfirmed`, `cmd/listener/private_projects.go`).
+Those reads and the publish share one 3.5 s budget taken from the caller's own request context, so a
+store or a bus this listener cannot reach is answered inside the caller's attempt:
 
 | Outcome of the attempt | Answer |
 | --- | --- |

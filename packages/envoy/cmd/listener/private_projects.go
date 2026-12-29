@@ -657,8 +657,11 @@ type soughtSession struct {
 	state    session.State
 	known    session.KnownSession
 	recorded bool
-	unread   error
-	unseen   error
+	// copied is whether the record is this listener's copy, which soughtConfirmed takes without a
+	// request.
+	copied bool
+	unread error
+	unseen error
 }
 
 func unseenSession(why error) soughtSession {
@@ -737,6 +740,40 @@ func (d *listenerDeps) sought(hold *privateHold, sessionID string, entry session
 	return soughtSession{entry: entry, state: state, known: known, recorded: recorded, unread: unread}, err
 }
 
+// soughtConfirmed is sought for a caller that acts on an absence: where this listener's copy holds no
+// record, the bucket's leader is asked for one. It is asked the same of a session the private rule
+// hides, so that the reads do not tell a hidden session from a missing one.
+func (d *listenerDeps) soughtConfirmed(ctx context.Context, hold *privateHold, sessionID string, entry session.SessionEntry, state session.State, err error) (soughtSession, error) {
+	sought, soughtErr := d.sought(hold, sessionID, entry, state, err, d.copiedRecord)
+	if !errors.Is(soughtErr, nats.ErrKeyNotFound) || sought.recorded {
+		sought.copied = sought.recorded
+		return sought, soughtErr
+	}
+	record, recorded, unread := d.leaderRecord(ctx, hold, sessionID)
+	if sought.unseen != nil {
+		if unread != nil {
+			return soughtSession{}, unread
+		}
+		return sought, soughtErr
+	}
+	return d.sought(hold, sessionID, entry, state, err, func(string) (session.KnownSession, bool, error) {
+		return record, recorded, unread
+	})
+}
+
+// withAgentConfirmed is withAgent for what soughtConfirmed answered. A session that its Legion agent
+// registry entry alone hides can have a record in this listener's copy, so the leader is asked for that
+// record here, as for the other sessions the private rule hides.
+func (d *listenerDeps) withAgentConfirmed(ctx context.Context, hold *privateHold, sessionID string, sought soughtSession, read legionEntryRead) (soughtSession, bool, error) {
+	if read.unseen != nil && sought.copied {
+		if _, _, unread := d.leaderRecord(ctx, hold, sessionID); unread != nil {
+			return soughtSession{}, false, unread
+		}
+	}
+	judged, needsList := sought.withAgent(read, hold)
+	return judged, needsList, nil
+}
+
 func (d *listenerDeps) copiedRecord(sessionID string) (session.KnownSession, bool, error) {
 	record, recorded := d.known.Get(sessionID)
 	return record, recorded, nil
@@ -748,6 +785,15 @@ func (h *privateHold) mayHide() bool {
 	}
 	unnamed, err := h.unnamed()
 	return err != nil || len(unnamed) > 0
+}
+
+// shownEntry says of an entry whether the rule shows its session to the caller. It is nil where the
+// rule hides no session from him.
+func (h *privateHold) shownEntry() func(session.SessionEntry) bool {
+	if !h.mayHide() {
+		return nil
+	}
+	return func(entry session.SessionEntry) bool { return h.unseen(entryScope(entry)) == nil }
 }
 
 func (h *privateHold) hidesScope(scopes ...sessionScope) (bool, error) {
