@@ -81,7 +81,6 @@ type AgentLogin struct {
 	end        context.CancelFunc
 	enrollment string
 	endRenewal context.CancelFunc
-	refused    map[string]bool
 	thumbprint string
 	podToken   string
 }
@@ -251,7 +250,7 @@ func (l *AgentLogin) enrol(enrollmentID string, generation uint64) error {
 	if err := writeAgentSecretsEnrollment(l.keyDir, enrollmentID); err != nil {
 		return err
 	}
-	if l.enrollment == enrollmentID || l.refused[enrollmentID] {
+	if l.enrollment == enrollmentID {
 		return nil
 	}
 	if l.endRenewal != nil {
@@ -368,8 +367,7 @@ func (l *AgentLogin) renew(ctx context.Context, enrollmentID string) {
 			Env:  l.env,
 		})
 		if exit, ended := commandEnded(err); ended && exit.Code == agentSecretsRefusedExit {
-			l.refuse(enrollmentID)
-			l.say("launcher: agent-secrets: the renewer of enrollment %s was permanently refused (exit %d); its own lines above say why, and it is not started again for that enrollment",
+			l.say("launcher: agent-secrets: the renewer of enrollment %s was permanently refused (exit %d); its own lines above say why, and the daemon sends that enrollment again only as the one this run holds, which has a renewer no more",
 				enrollmentID, agentSecretsRefusedExit)
 			return
 		}
@@ -383,15 +381,6 @@ func (l *AgentLogin) renew(ctx context.Context, enrollmentID string) {
 			return
 		}
 	}
-}
-
-func (l *AgentLogin) refuse(enrollmentID string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.refused == nil {
-		l.refused = map[string]bool{}
-	}
-	l.refused[enrollmentID] = true
 }
 
 func (l *AgentLogin) providerEnv(env []string) ([]string, error) {
