@@ -702,6 +702,12 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	if modeErr == nil {
 		ciMaps, mapFailed = cichecks.ReadHeads(ctx, c.pool, mapRepos)
 	}
+	evidence := c.evidence
+	if event && mapFailed == nil && len(mapRepos) > 0 {
+		if stored, ok := evidence.(cievents.StoreReader); ok {
+			evidence, _, _ = stored.AtReceiptBoundary(ctx)
+		}
+	}
 	type ciBasis struct {
 		check, commit string
 	}
@@ -719,7 +725,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		switch {
 		case mapFailed != nil:
 		case event:
-			cis, err = checkStatesCIAt(ctx, c.evidence, c.dispatch, head)
+			cis, err = checkStatesCIAt(ctx, evidence, c.dispatch, head)
 		default:
 			var expiry ciExpiry
 			var whole ciWholeReads

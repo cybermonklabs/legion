@@ -9733,6 +9733,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge"]	120	-
+//packages/envoy/cmd/dispatch:dispatch_bus_handshake_start_test	go	["TestAServerWhoseBusHandshakeHangsServesAfterTheBound"]	120	["//packages/envoy/cmd/dispatch:dispatch_test","go",["TestAServerWhoseBusHandshakeHangsServesAfterTheBound"]]
 //packages/envoy/cmd/dispatch:dispatch_full_margin_memory_test	go	["TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBound"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound"]	300	-
@@ -9878,7 +9879,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAServerListensBeforeItsRecountEnds"]	120	["//packages/envoy/cmd/dispatch:dispatch_test","go",["TestTheServerFillsTheCoverageCountsAfterItListens"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAServerWhoseBusAnswersLateWithoutTheStreamReportsIt"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_12","go",["TestAServerWhoseBusAnswersLateWithoutTheStreamReportsIt"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAServerWhoseBusDoesNotAnswerServes"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_10","go",["TestAServerWhoseBusDoesNotAnswerServes"]]
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestAServerWhoseBusHandshakeHangsServesAfterTheBound"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_11","go",["TestAServerWhoseBusHandshakeHangsServesAfterTheBound"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAServerWhoseBusHoldsNoStreamExitsNamingIt"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_9","go",["TestAServerWhoseBusHoldsNoStreamExitsNamingIt"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_20","go",["TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestASignInIssuerOutageAnswersThePageAndTheAPI503AndKeepsTheCookie"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_10","go",["TestASignInIssuerOutageAnswersThePageAndTheAPI503AndKeepsTheCookie"]]

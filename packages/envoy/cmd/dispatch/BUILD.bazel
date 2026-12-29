@@ -593,6 +593,20 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
+        cases = ["TestAServerWhoseBusHandshakeHangsServesAfterTheBound"],
+        rule = dict(
+            name = "dispatch_bus_handshake_start_test",
+            size = "medium",
+            timeout = "moderate",
+            of = "dispatch_test",
+            deadline = 120,
+            case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_bus_handshake_start_test.tsv",
+            services = ["postgres_dispatch"],
+            shared = True,
+            tools = ["git", "jq"],
+        ),
+    ),
+    dict(
         cases = ["TestASignalledStopExitsByItsBudgetWithStandardErrorHeld"],
         rule = dict(
             name = "dispatch_signalled_stop_test",
@@ -765,7 +779,7 @@ go_test(
     embedsrcs = ["ci-backfill-job.jq"],
     env = {"ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES)},  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 24,  # keep
+    shards = 23,  # keep
     tools = [
         "git",
         "jq",
