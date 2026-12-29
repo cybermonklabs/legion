@@ -1036,7 +1036,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRulesRig(t)
-			key := r.seedReason(tc.status)
+			key := r.seedReason(tc.status, testRepo)
 			r.pass()
 			r.assertPull(1, key, true)
 			r.assertCloseComment(1, tc.body)
@@ -1107,34 +1107,36 @@ func TestTheCloseCommentTellsNothingOfAPrivateProjectsIssue(t *testing.T) {
 				values ($1, 'main', 'base', '{}', $2, $3)`, testRepo, r.now, private)
 		}
 	}
-	for _, repository := range []struct {
-		name string
-		seed func(*rulesRig)
-		body string
+	for _, tc := range []struct {
+		name, repo, status string
+		seed               func(*rulesRig)
+		body               string
 	}{
-		{"a private repository", recorded(new(true)), unnamedInPrivateRepository},
-		{"a public repository", recorded(new(false)), unnamedComment},
-		{"a repository whose read recorded no visibility", recorded(nil), unnamedComment},
-		{"a repository that no read recorded", func(*rulesRig) {}, unnamedComment},
+		{"a private repository", testRepo, "done", recorded(new(true)), unnamedInPrivateRepository},
+		{"a private repository that GitHub spells with capitals", "Acme/Widgets", "done", recorded(new(true)), unnamedInPrivateRepository},
+		{"a public repository", testRepo, "done", recorded(new(false)), unnamedComment},
+		{"a repository whose read recorded no visibility", testRepo, "done", recorded(nil), unnamedComment},
+		{"a repository that no read recorded", testRepo, "done", func(*rulesRig) {}, unnamedComment},
+		{"an issue in the backlog", testRepo, "backlog", recorded(new(true)), unnamedInPrivateRepository},
+		{"an idle issue", testRepo, "in_progress", recorded(new(true)), unnamedInPrivateRepository},
 	} {
-		for _, status := range []string{"done", "backlog", "in_progress"} {
-			t.Run(repository.name+" / "+status, func(t *testing.T) {
-				t.Parallel()
-				r := newRulesRig(t)
-				key := r.seedReason(status)
-				repository.seed(r)
-				r.exec(`update projects set visibility = 'private', owner = 'alex' where key = 'ACME'`)
-				r.pass()
-				r.assertPull(1, key, true)
-				r.assertCloseComment(1, repository.body)
-			})
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRulesRig(t)
+			r.github.repos[tc.repo] = r.github.repos[testRepo]
+			r.seedReason(tc.status, tc.repo)
+			tc.seed(r)
+			r.exec(`update projects set visibility = 'private', owner = 'alex' where key = 'ACME'`)
+			r.pass()
+			r.assertGitHubState(1, "closed")
+			r.assertCloseComment(1, strings.ReplaceAll(tc.body, testRepo, tc.repo))
+		})
 	}
 
 	t.Run("an issue of a public project in a private repository", func(t *testing.T) {
 		t.Parallel()
 		r := newRulesRig(t)
-		key := r.seedReason("done")
+		key := r.seedReason("done", testRepo)
 		recorded(new(true))(r)
 		r.pass()
 		r.assertPull(1, key, true)
@@ -1142,13 +1144,13 @@ func TestTheCloseCommentTellsNothingOfAPrivateProjectsIssue(t *testing.T) {
 	})
 }
 
-// seedReason has pull request 1 stale by the rule that its issue's status gives, since
-// 2026-01-02T03:04:05Z.
-func (r *rulesRig) seedReason(status string) string {
+func (r *rulesRig) seedReason(status, repo string) string {
 	r.t.Helper()
 	since := time.Date(2026, time.January, 2, 4, 4, 5, 0, time.FixedZone("UTC+1", 3600))
 	r.now = since.Add(8 * 24 * time.Hour)
-	key := r.seedClose(1, status, since)
+	key := r.issue("ACME", 1, nil, nil)
+	r.move(key, status, since, true)
+	r.pullInRepo(1, key, since, since, repo, repo)
 	if status == "in_progress" {
 		r.priority(key, false)
 	}
@@ -1157,18 +1159,22 @@ func (r *rulesRig) seedReason(status string) string {
 
 func (r *rulesRig) assertCloseComment(number int, format string) {
 	r.t.Helper()
+	r.github.mu.Lock()
+	pull := r.github.pulls[number]
+	r.github.mu.Unlock()
 	var id int64
-	must(r.t, r.pool.QueryRow(r.ctx, `select id from pull_request_closes where repo = $1 and number = $2`, testRepo, number).Scan(&id))
-	want := fmt.Sprintf(format, id)
-	for _, req := range r.github.pullRequests(number) {
-		if req.method != http.MethodPost {
+	must(r.t, r.pool.QueryRow(r.ctx, `select id from pull_request_closes where repo = $1 and number = $2`, pull.repo, number).Scan(&id))
+	var bodies []string
+	for _, req := range r.github.requests() {
+		if req.method != http.MethodPost || req.path != pull.commentsPath() {
 			continue
 		}
 		var comment struct{ Body string }
 		must(r.t, json.Unmarshal([]byte(req.body), &comment))
-		if comment.Body != want {
-			r.t.Errorf("comment body = %q\nwant         = %q", comment.Body, want)
-		}
+		bodies = append(bodies, comment.Body)
+	}
+	if want := []string{fmt.Sprintf(format, id)}; !slices.Equal(bodies, want) {
+		r.t.Errorf("comments = %q\nwant     = %q", bodies, want)
 	}
 }
 

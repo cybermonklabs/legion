@@ -245,10 +245,6 @@ func (row candidate) commentURL() string {
 
 var errProjectTurnedPrivate = errors.New("the issue's project turned private after its comment was written")
 
-// postComment posts the comment that row's pull request gets. GitHub shows it to every reader of
-// the repository, so it names the issue and the rule only for a public project. The request can
-// wait for its rate limit, so a comment that names them asks for the project again just before it
-// is sent. One whose project turned private stays unsent, and the next pass writes it anew.
 func (c *Closer) postComment(ctx context.Context, token, owner, repo string, row candidate) (githubapp.IssueComment, error) {
 	public, err := issueIsPublic(ctx, c.pool, row.issue)
 	if err != nil {
@@ -280,8 +276,6 @@ func issueIsPublic(ctx context.Context, q store.Queryer, issue string) (bool, er
 	return held && !project.Private, nil
 }
 
-// unnamedCommentBody says that a private project is involved only in a repository known to be
-// private, as the merge window's check run does.
 func (c *Closer) unnamedCommentBody(ctx context.Context, row candidate) (string, error) {
 	repository, err := delivery.ReadWindowRepository(ctx, c.pool, row.repo)
 	if err != nil {

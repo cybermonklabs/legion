@@ -262,7 +262,7 @@ func TestACloseWhoseLeaseMovedOnWritesAndSendsNothingMore(t *testing.T) {
 func TestACloseCommentThatWaitedNamesNoIssueWhoseProjectTurnedPrivate(t *testing.T) {
 	t.Parallel()
 	r := newRulesRig(t)
-	key := r.seedReason("done")
+	key := r.seedReason("done", testRepo)
 	minted, turned := false, false
 	turn := sync.OnceFunc(func() {
 		tag, err := r.pool.Exec(r.ctx, `update projects set visibility = 'private', owner = 'alex' where key = 'ACME'`)
@@ -323,7 +323,7 @@ func TestAReadThatFailsLeavesTheCloseCommentUnsent(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRulesRig(t)
-			key := r.seedReason("done")
+			key := r.seedReason("done", testRepo)
 			r.exec(`update projects set visibility = $1, owner = 'alex' where key = 'ACME'`, tc.visibility)
 			pool, fault := r.pool, &failedRead{sql: tc.sql, at: tc.at}
 			r.pool = storetest.Traced(t, pool, fault, nil)

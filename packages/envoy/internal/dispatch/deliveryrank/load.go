@@ -139,7 +139,7 @@ func IssueProjects(ctx context.Context, q store.Queryer, keys []string) (map[str
 		where i.key = any($1)
 	`, keys)
 	if err != nil {
-		return nil, readFailure(ctx, "read delivery rank candidates", err)
+		return nil, readFailure(ctx, "read the projects of issues", err)
 	}
 	defer rows.Close()
 	projects := make(map[string]IssueProject, len(keys))
@@ -147,12 +147,12 @@ func IssueProjects(ctx context.Context, q store.Queryer, keys []string) (map[str
 		var key string
 		var project IssueProject
 		if err := rows.Scan(&key, &project.Key, &project.Private); err != nil {
-			return nil, readFailure(ctx, "scan delivery rank candidates", err)
+			return nil, readFailure(ctx, "scan the projects of issues", err)
 		}
 		projects[key] = project
 	}
 	if err := rows.Err(); err != nil {
-		return nil, readFailure(ctx, "read delivery rank candidates", err)
+		return nil, readFailure(ctx, "read the projects of issues", err)
 	}
 	return projects, nil
 }
