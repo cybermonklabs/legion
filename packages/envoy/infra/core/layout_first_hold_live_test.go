@@ -320,7 +320,7 @@ func TestEachFamilysNamedWriterPublishesAndOthersAreRefused(t *testing.T) {
 }
 
 var writersWithoutALogin = []string{
-	reviewed.IdentityBrokerWake, reviewed.IdentityRoleMove, reviewed.IdentitySessionMove, reviewed.IdentityMarkOwner, reviewed.IdentityEndTool,
+	reviewed.IdentityRoleMove, reviewed.IdentitySessionMove, reviewed.IdentityMarkOwner, reviewed.IdentityEndTool,
 }
 
 func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
@@ -422,6 +422,11 @@ func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 	require.NoError(t, err)
 	writers[reviewed.IdentityTopology] = familyWriter{map[string]*rigClient{natslayout.ClientsAccount: provisioning}, func(f reviewed.Family) []string {
 		return grantSubjects(f, natsgrant.Topology())
+	}}
+	broker, err := service(t, r.s.url, natsgrant.KindBrokerWake, "", "")
+	require.NoError(t, err)
+	writers[reviewed.IdentityBrokerWake] = familyWriter{map[string]*rigClient{natslayout.BrokerWakeAccount: broker}, func(f reviewed.Family) []string {
+		return crossingSubjects(string(step), f, []string{natsgrant.KindBrokerWake})
 	}}
 	held := familyWriter{clients: map[string]*rigClient{}}
 	for _, f := range reviewed.Families() {
@@ -1166,7 +1171,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 			probes := map[string]*rigStatic{}
 			for _, a := range l.Accounts {
 				if a.JetStream == nil {
-					probes[a.Name] = &rigStatic{name: "fixture-import-probe-" + strings.ToLower(a.Name), account: a.Name, grant: natsgrant.Permissions{Publish: []string{"$JS.API.>", "$JS.ACK.>"}, Subscribe: []string{"_INBOX.>"}}}
+					probes[a.Name] = &rigStatic{name: "fixture-import-probe-" + strings.ToLower(a.Name), account: a.Name, grant: natsgrant.Permissions{Publish: []string{"$JS.API.>", "$JS.ACK.>", native.BrokerWakePrefix + "*"}, Subscribe: []string{"_INBOX.>"}}}
 					added = append(added, probes[a.Name])
 				}
 			}
@@ -1205,7 +1210,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 				var subjects []string
 				switch {
 				case stream == bus.Stream:
-					subjects = bus.StreamCarriedSubjects()
+					subjects = append(bus.StreamCarriedSubjects(), native.BrokerWakePrefix+">")
 				case strings.HasPrefix(stream, "KV_"):
 					subjects = []string{"$KV." + strings.TrimPrefix(stream, "KV_") + ".>"}
 				case strings.HasPrefix(stream, "OBJ_"):
@@ -1460,22 +1465,24 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, v.Flush())
 			info := "$JS.API.STREAM.INFO." + bus.Stream
-			aimers := []struct {
+			type aimer struct {
 				name, request string
 				conn          *rigClient
-			}{{"clients", info, static(t, r.s.url, requester.name, requester.seed)}}
+				stores        uint64
+			}
+			aimers := []aimer{{"clients", info, static(t, r.s.url, requester.name, requester.seed), 0}}
 			for _, account := range slices.Sorted(maps.Keys(probeConns)) {
 				if account == natslayout.ClientsAccount {
 					continue
 				}
-				request := aims[account]
-				if request == "" {
-					request = "$JS.API.INFO"
+				a := aimer{strings.ToLower(account), aims[account], probeConns[account], 0}
+				switch {
+				case account == natslayout.BrokerWakeAccount:
+					a.request, a.stores = native.BrokerWakePrefix+"aimed", 1
+				case a.request == "":
+					a.request = "$JS.API.INFO"
 				}
-				aimers = append(aimers, struct {
-					name, request string
-					conn          *rigClient
-				}{strings.ToLower(account), request, probeConns[account]})
+				aimers = append(aimers, a)
 			}
 			stored := func(t *testing.T) [3]uint64 {
 				return [3]uint64{streamMsgs(t, notifications), streamMsgs(t, bucket), streamMsgs(t, excluded)}
@@ -1491,6 +1498,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 					for _, a := range aimers {
 						require.NoError(t, a.conn.PublishRequest(a.request, target.subject, nil))
 						require.NoError(t, a.conn.Flush())
+						before[0] += a.stores
 					}
 					testwait.Span(t, noAnswer, "a refused answer never comes, so the test listens for the wait before it reads what was stored")
 					require.Equal(t, before, stored(t), "an answer aimed at %s was stored: the counts of %s, %s and LAYOUT_ROUTE_EXCLUSION", target.subject, bus.Stream, kvStream(bus.ListenerStateBucket))
@@ -1501,6 +1509,10 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 			}
 			for _, a := range aimers {
 				t.Run("aimed/twin/"+a.name, func(t *testing.T) {
+					if a.stores > 0 {
+						requireStored(t, a.conn.Conn, notifications, a.request)
+						return
+					}
 					answer := requireAPIAnswer(t, a.conn.Conn, a.request, nil)
 					if a.request == info {
 						require.Equal(t, bus.Stream, streamInfoName(t, answer.Data))

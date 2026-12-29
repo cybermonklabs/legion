@@ -41,6 +41,7 @@ const (
 	IdentityDispatchOutbox      = "dispatch-outbox"
 	IdentityEdgeListener        = "edge-listener"
 	IdentityIntakeReceiver      = "intake-receiver"
+	IdentityBrokerWake          = "broker-wake"
 	IdentityDaemon              = "daemon"
 	IdentityFanout              = "fanout"
 	IdentityRoleStorage         = "role-storage"
@@ -54,7 +55,6 @@ const (
 	IdentityReadinessProbe      = "readiness-probe"
 	IdentityNonWriter           = "non-writer"
 	IdentityRoleMarkerCollector = "role-marker-collector"
-	IdentityBrokerWake          = "broker-wake"
 	IdentityRoleMove            = "role-move"
 	IdentitySessionMove         = "session-move"
 	IdentityMarkOwner           = "owner"
@@ -322,10 +322,11 @@ type familyRow struct {
 var identities = []string{
 	IdentityListener, IdentityWebhookListener, IdentityDispatchListener, IdentityDispatchOutbox,
 	IdentityEdgeListener, IdentityIntakeReceiver, IdentityDaemon, IdentityFanout, IdentityRoleStorage, IdentityRoleNonWriter,
+	IdentityBrokerWake,
 	IdentityCatchupStore, IdentityHeldOperator, IdentityJSAPIRequester,
 	IdentityStreamCreator, IdentityConsumerCreator, IdentityReadinessReader, IdentityReadinessProbe,
 	IdentityNonWriter, IdentityRoleMarkerCollector,
-	IdentityBrokerWake, IdentityRoleMove, IdentitySessionMove, IdentityMarkOwner, IdentityEndTool, IdentityTopology,
+	IdentityRoleMove, IdentitySessionMove, IdentityMarkOwner, IdentityEndTool, IdentityTopology,
 }
 
 func decodeFamilies(raw []byte, into *reviewedData) error {
