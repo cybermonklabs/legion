@@ -10,10 +10,11 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, in signalHeld), a process-wide CompareAndSwap that refuses a second test hooking the server at once.
@@ -117,16 +118,16 @@ func holdSignals(t *testing.T, rig *intakeRig) (signal *testnats.Hold, let func(
 	if err != nil {
 		t.Fatalf("open JetStream on the rig's publisher: %v", err)
 	}
-	paused, err := js.PauseConsumer(testwait.Context(t), bus.Stream, bus.DispatchLegionStateDurable, time.Now().Add(24*time.Hour))
+	paused, err := js.PauseConsumer(testwait.Context(t), testnatsstream.NotificationsStream, envoybustest.DispatchLegionStateDurable, time.Now().Add(24*time.Hour))
 	if err != nil || !paused.Paused {
 		t.Fatalf("pause the intake's durable: %+v, %v", paused, err)
 	}
 	stored := rig.storedSeq()
-	signal = hooks.Hold(streamSignal, testnats.Stream(bus.Stream), testnats.Subject(contracts.LegionStateSubject("infra")),
+	signal = hooks.Hold(streamSignal, testnats.Stream(testnatsstream.NotificationsStream), testnats.Subject(contracts.LegionStateSubject("infra")),
 		testnats.Where(fmt.Sprintf("stream sequence after %d", stored), func(e testnats.Event) bool { return e.Seq > stored }))
 	let = func() {
 		t.Helper()
-		resumed, err := js.ResumeConsumer(testwait.Context(t), bus.Stream, bus.DispatchLegionStateDurable)
+		resumed, err := js.ResumeConsumer(testwait.Context(t), testnatsstream.NotificationsStream, envoybustest.DispatchLegionStateDurable)
 		if err != nil || resumed.Paused {
 			t.Fatalf("resume the intake's durable: %+v, %v", resumed, err)
 		}

@@ -21,6 +21,7 @@ export const credentialPendingQuery = () =>
     queryKey: ["credential-pending"],
     queryFn: () => api.getCredentialPending(),
     refetchInterval: (query) => (holdsList(query) ? CREDENTIAL_POLL_INTERVAL_MS : false),
+    refetchOnWindowFocus: "always",
   });
 
 export function reaskHeldCredentialList(queryClient: QueryClient): void {
