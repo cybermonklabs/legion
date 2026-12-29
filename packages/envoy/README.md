@@ -1,6 +1,5 @@
 # envoy
 
-Envoy is Legion's event transport over NATS JetStream: webhooks in, routing, and delivery to agent sessions.
 The module `github.com/sjawhar/envoy` in `packages/envoy` holds the transport, the Dispatch server and the secrets broker.
 The module `github.com/sjawhar/envoy/infra` in `packages/envoy/infra` holds the Pulumi components that deploy them.
 `ARCHITECTURE.md` holds the components, their dependency rules and their architecture notes, and `AGENTS.md` holds the local checks and the traps of a change here.
@@ -185,4 +184,3 @@ Run `bun run gen:go` in that package before validating or releasing `packages/en
 
 Each `legion-envoy-v` release publishes the changelog entries its own tag first shipped:
 this package's fragment files (`.changes/unreleased/`) are rendered into that GitHub release's notes.
-`CHANGELOG.md` is the history before that and stops where the fragments begin.

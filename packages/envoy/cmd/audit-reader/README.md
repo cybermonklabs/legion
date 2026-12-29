@@ -82,6 +82,7 @@ Each of the other texts is cut at 1 KiB of JSON.
 ### `heartbeat`
 
 One for each clock minute, from the first that the reader reads whole, also for a minute without a connection.
+
 | Key | Value |
 | --- | --- |
 | `start`, `end` | the minute |
@@ -106,6 +107,23 @@ One or more for each disconnect, and one for each minute and cause in which even
 | `cause` | `disconnect`: no connection counted as reading; `drop`: the reader was slower than the events came; `undecoded`: an event had a form that the reader does not know |
 | `start`, `end` | the span |
 | `events_dropped` | how many events were lost; absent on a disconnect, whose count nobody knows |
+
+### Losses that no line shows
+
+A deployment runs two readers or more, so that one covers losses within these limits: apart from the losses inside the hub, a running reader loses only seconds at a gap's start, after a new subscription or at a handover, and a killed or stopped reader loses at most the 10 seconds at the end of its last counted minute.
+
+1. A connection is silent for less than 5 seconds and then closes, whatever closed it.
+   Those seconds come before the gap's start.
+
+2. The hub cuts a reader that is too slow, whose last event is at most 5 seconds old.
+   Up to 5 seconds come before the gap's start.
+
+3. A server of the hub learns of the new subscription more than 2 seconds after the hub confirmed it.
+   Its answers from then until it does are lost after the gap's end, or after the first heartbeat's start.
+
+4. The same happens at a renewal, and that server answers nothing in the compared 2 seconds in which both connections stand, so the reader does not see that the new one lacks its events.
+
+The minute in which a reader dies has no heartbeat, and neither has a minute in which no process runs.
 
 ## Test it against a hub
 

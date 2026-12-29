@@ -43,6 +43,7 @@ The public listener accepts HTTP/1.1 and cleartext HTTP/2 (h2c, with prior knowl
 
 - `POST /webhook/github`: raw HMAC-SHA256 verification, then durable storage; at most 25 MiB and seven seconds.
 - `POST /webhook/slack`: Slack v0 verification with a timestamp within five minutes, then durable storage; at most 1 MiB and two seconds.
+- A delivery whose stored message, its header block and its content together, would take more than 1 MiB (1,048,576 bytes), the delivery stream's largest message, gets 503 `store_error` before any object is put.
 
 Before startup, use [`envoy-infra topology apply`](../../infra/README.md#envoy-infra-topology)
 with the topology credential to create `ENVOY_INTAKE_DELIVERIES`, `envoy-intake-github`,

@@ -1,6 +1,5 @@
 # envoy-probe
 
-The probe of Envoy's delivery.
 Its target listener and hub are settings, so it runs against any cluster.
 
 The envoy image carries it as `/usr/local/bin/envoy-probe`.
