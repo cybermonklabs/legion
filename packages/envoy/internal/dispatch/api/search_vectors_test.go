@@ -111,26 +111,42 @@ func TestASearchAtACutAnswersFromTheSearchVectorsAsFromEmbeddings(t *testing.T) 
 		t.Run(fmt.Sprintf("no equals, project %q", project), func(t *testing.T) { check(t, project, 0, true) })
 	}
 
+	shuffle := func(kind string) {
+		t.Helper()
+		exec(`create table moved as select * from search_vectors where kind = '` + kind + `'`)
+		exec(`delete from search_vectors where kind = $1`, kind)
+		exec(`insert into search_vectors select * from moved order by md5(id)`)
+		exec(`drop table moved`)
+	}
 	tie := embed.Literal(angledVector(0.99, 2))
 	kinds := slices.Sorted(slices.Values([]string{"issue", "ask_part", "message_block"}))
 	for _, kind := range kinds {
 		exec(`create table kept_vectors as select kind, id, embedding from embeddings where kind = $1`, kind)
 		exec(`update embeddings set embedding = $2::vector where kind = $1`, kind, tie)
-		exec(`create table moved as select * from search_vectors where kind = '` + kind + `'`)
-		exec(`delete from search_vectors where kind = $1`, kind)
-		exec(`insert into search_vectors select * from moved order by md5(id)`)
+		shuffle(kind)
 		for _, project := range projects {
 			t.Run(fmt.Sprintf("more equals than places, %s, project %q", kind, project), func(t *testing.T) { check(t, project, 1, true) })
 		}
 		exec(`update embeddings e set embedding = k.embedding from kept_vectors k where e.kind = k.kind and e.id = k.id`)
-		exec(`drop table kept_vectors, moved`)
+		exec(`drop table kept_vectors`)
 	}
 
 	exec(`create table nearest as select id, dense_rank() over (order by split_part(id, '#', 1)) as message, count(*) over (partition by split_part(id, '#', 1)) as windows
 		from embeddings where kind = 'message_block'`)
 	exec(`create table tied as select id, message, sum(1) over (order by message, id) as place from nearest where windows = 2`)
 	exec(`update embeddings set embedding = $1::vector where kind = 'message_block' and id in (select id from tied where place <= $2)`, tie, searchWindowCandidates+20)
+	shuffle("message_block")
 	t.Run("a full list with an equal past it", func(t *testing.T) { check(t, "", 1, false) })
-	exec(`update messages set deleted_at = now(), deleted_by = author where 'message/' || id::text in (select split_part(id, '#', 1) from tied where place > $1 and place <= $1 + 20)`, searchWindowCandidates)
+	const past = `where 'message/' || id::text in (select split_part(id, '#', 1) from tied where place > $1 and place <= $1 + 20)`
+	exec(`create table kept_bodies as select id, body from messages`)
+	exec(`update messages set body = body || ' changed' `+past, searchWindowCandidates)
+	t.Run("a full list whose equals past it hold another text since", func(t *testing.T) { check(t, "", 0, true) })
+	exec(`update messages m set body = k.body from kept_bodies k where k.id = m.id and k.body <> m.body`)
+	t.Run("a full list with an equal past it again", func(t *testing.T) { check(t, "", 1, false) })
+	exec(`update messages set deleted_at = now(), deleted_by = author `+past, searchWindowCandidates)
 	t.Run("a full list whose equals past it are deleted", func(t *testing.T) { check(t, "", 0, true) })
+
+	exec(`update search_vectors_fill set ready = false`)
+	exec(`delete from search_vectors where md5(id) < '8'`)
+	t.Run("a copy that is half filled", func(t *testing.T) { check(t, "", 3, false) })
 }
