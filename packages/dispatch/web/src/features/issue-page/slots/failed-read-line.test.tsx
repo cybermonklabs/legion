@@ -78,6 +78,10 @@ test("a failed read's Retry reads busy and stays enabled while its read runs aga
       retry.getAttribute("aria-busy"),
       "the Retry does not read busy while its read runs again"
     ).toBe("true");
+    expect(
+      retry.getAttribute("aria-disabled"),
+      "the Retry does not say that it takes no press while its read runs again"
+    ).toBe("true");
     await user.keyboard("{Enter}");
     expect(asks, "a second press while the read runs asked it again").toBe(1);
   } finally {

@@ -1,8 +1,9 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
+import { InlineTextarea } from "@legion/design/ui";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { bgTransparent, borderStrongHover, focusBorder } from "../../theme/classes";
+import { borderStrongHover, focusWithinBorder } from "../../theme/classes";
 import { borderTransparent, focusVisibleRing, pageInkText } from "../../theme/shell-classes";
 import { useTextareaHistory } from "../conversation/textarea-history";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
@@ -146,38 +147,45 @@ export function IssueTitleRow({
         />
       )}
       {editing ? (
-        <textarea
-          aria-describedby={drafts.titleError === null ? undefined : "issue-title-help"}
-          aria-label="Issue title"
-          className={`${box} resize-none overflow-hidden outline-none ${borderTransparent} ${bgTransparent} ${borderStrongHover} ${focusBorder}`}
-          disabled={isClosed}
-          maxLength={ISSUE_TITLE_MAX}
-          onBlur={(event) => {
-            if (!event.currentTarget.ownerDocument.hasFocus()) {
-              sendAway();
-              return;
-            }
-            endEdit();
+        // biome-ignore lint/a11y/noStaticElementInteractions: a press on the frame's own edge must leave the focus in the text area, whose blur ends the edit.
+        <div
+          className={`${box} ${borderTransparent} ${focusWithinBorder}`}
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) event.preventDefault();
           }}
-          onChange={(event) => writeTitle(event.target.value)}
-          onKeyDown={(event) => {
-            if (inputMethodKey(event)) return;
-            if (event.key === "Escape") {
-              drafts.discardTitle();
-              returning.current = true;
-              setEditing(false);
-              return;
-            }
-            if (event.key === "Enter") {
-              event.preventDefault();
-              returning.current = true;
-              event.currentTarget.blur();
-            }
-          }}
-          ref={attachHistory}
-          rows={1}
-          value={shown}
-        />
+        >
+          <InlineTextarea
+            aria-describedby={drafts.titleError === null ? undefined : "issue-title-help"}
+            disabled={isClosed}
+            focusShownBy="container"
+            label="Issue title"
+            maxLength={ISSUE_TITLE_MAX}
+            onBlur={(event) => {
+              if (!event.currentTarget.ownerDocument.hasFocus()) {
+                sendAway();
+                return;
+              }
+              endEdit();
+            }}
+            onChange={(event) => writeTitle(event.target.value)}
+            onKeyDown={(event) => {
+              if (inputMethodKey(event)) return;
+              if (event.key === "Escape") {
+                drafts.discardTitle();
+                returning.current = true;
+                setEditing(false);
+                return;
+              }
+              if (event.key === "Enter") {
+                event.preventDefault();
+                returning.current = true;
+                event.currentTarget.blur();
+              }
+            }}
+            ref={attachHistory}
+            value={shown}
+          />
+        </div>
       ) : null}
     </div>
   );
