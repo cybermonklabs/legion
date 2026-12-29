@@ -1037,7 +1037,8 @@ var upsertHeadQuery = `
 		head_before_sha = case when ` + upsertHeadReplaced + ` then stored.head_before_sha
 			when excluded.head_before_sha is not null or excluded.head_sha <> stored.head_sha then excluded.head_before_sha
 			else stored.head_before_sha end
-	where ` + upsertHeadGuard + `
+	where (` + upsertHeadGuard + `) or ($17::boolean and stored.state = 'merged'
+		and excluded.state = 'closed' and excluded.event_at > stored.event_at)
 	returning 1)
 	select exists (select from written)`
 
