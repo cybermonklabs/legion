@@ -10,6 +10,7 @@ import {
 import type { HostWord, MailHost, RoleNotice } from "../../../src/native/host";
 import { type MailWire, NativeMail, type RoleHolder } from "../../../src/native/native-mail";
 import type { RoleRequest } from "../../../src/native/role";
+import { rightsTo } from "../role-bench";
 import { decodeAnswer } from "./calls";
 import type { Letter, Rights } from "./data";
 import type { Answer, Client, Env, Outside, Told } from "./world";
@@ -90,7 +91,8 @@ export function startRoleMail(outside: Outside, env: Env): Client {
     random: () => 0.5,
   });
   for (const l of env.roles) mail.want(names[l], env.previous);
-  mail.up();
+  const under = { context_id: "c".repeat(64), rights: rightsTo("ACME") };
+  mail.up(under);
   return {
     claim: (l, byForce) => {
       const name = names[l];
@@ -123,10 +125,10 @@ export function startRoleMail(outside: Outside, env: Env): Client {
     },
     rights: (next) => {
       rights = next;
-      mail.rights();
+      mail.rights(under);
     },
     down: () => mail.down(),
-    up: () => mail.up(),
+    up: () => mail.up(under),
     push: (role, epoch) => mail.push(role, epoch),
     stop: (withinMs) => void mail.close(withinMs),
     crash: () => {

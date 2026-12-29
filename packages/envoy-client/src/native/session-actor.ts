@@ -26,6 +26,7 @@ export interface SessionActorOptions {
   ) => () => void;
   readonly moved: () => void;
   readonly beatBy: (at: number) => void;
+  readonly signInAgain: (done: () => void) => void;
   readonly ready: () => void;
   readonly endPresence: () => void;
   readonly line: (line: Extract<SessionAct, { kind: "line" }>) => void;
@@ -113,6 +114,9 @@ export class SessionActor extends Actor<Session, SessionEvent, SessionAct> {
         return;
       case "beat-by":
         this.#options.beatBy(act.at);
+        return;
+      case "sign-in-again":
+        this.#options.signInAgain(() => this.on({ kind: "signed-in-again" }));
         return;
       case "ready":
         this.#options.ready();

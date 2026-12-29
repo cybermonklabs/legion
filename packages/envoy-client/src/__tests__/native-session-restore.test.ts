@@ -122,6 +122,7 @@ for (const noList of [false, true]) {
     } else {
       rig.answer("list", {
         status: "changed",
+        context_id: "c".repeat(64),
         list: { ...list, log_id: "l2", list_seq: 3n, topics: [] },
       });
       rig.answer("list", {

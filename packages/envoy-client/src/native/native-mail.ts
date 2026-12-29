@@ -1,6 +1,6 @@
 import type { RoleReleaseMode } from "@legion/contracts/envoy-native";
 import { type NativeClock, systemClock } from "./clock";
-import type { RoleName, SessionMailNotice, SessionNotice, TopicChange } from "./host";
+import type { MailStatus, RoleName, SessionMailNotice, SessionNotice, TopicChange } from "./host";
 import { MailHeartbeat } from "./mail-heartbeat";
 import type { Ended, NativeMailOptions, RoleHolder } from "./mail-options";
 import { MailRoles } from "./mail-roles";
@@ -8,21 +8,9 @@ import { MailWaiters } from "./mail-waiters";
 import { END_MS, type EndTimes, endTimes, type RoleEvent } from "./role";
 import { hasEnded, heartbeatFence, heartbeatMail, type SessionEvent, status } from "./session";
 import { SessionActor } from "./session-actor";
+import type { SessionUnder } from "./session-rights";
 
 export type { Ended, MailWire, NativeMailOptions, RoleHolder } from "./mail-options";
-/** Current progress of this program's session-mail reading. */
-export interface MailStatus {
-  readonly number: { readonly seq: bigint; readonly log_seq: bigint; readonly log_id: string };
-  readonly reach: bigint;
-  readonly answered?: { readonly seq: bigint; readonly log_seq: bigint; readonly log_id: string };
-  readonly movedAt?: number;
-  readonly oldestOpen?: number;
-  readonly handledAbove: number;
-  readonly live: number;
-  readonly page: number;
-  readonly dropped: number;
-  readonly reads: Readonly<Record<string, number>>;
-}
 
 /** Roles and optional session mail of one program, with one connection and heartbeat. */
 export class NativeMail {
@@ -64,7 +52,9 @@ export class NativeMail {
         const { mailbox_id, at_host } = heartbeatMail(this.#session.session);
         return {
           mail: mailbox_id === undefined || at_host === undefined ? {} : { mailbox_id, at_host },
-          ...(this.#roles.up ? { fence: heartbeatFence(this.#session.session) } : {}),
+          ...(this.#roles.up
+            ? { fence: heartbeatFence(this.#session.session, this.#clock.now()) }
+            : {}),
         };
       },
       answered: (fence, answer) => {
@@ -94,6 +84,7 @@ export class NativeMail {
         send: options.wire.ask,
         moved: () => this.#waiters.look(),
         beatBy: (at) => this.#heartbeat.on({ kind: "beat-by", at }),
+        signInAgain: options.wire.signInAgain,
         ready: () => this.#readiness.resolve(),
         endPresence: () => {
           this.#presenceWanted = true;
@@ -147,8 +138,8 @@ export class NativeMail {
     this.#session?.on(event);
   }
 
-  up(): void {
-    this.#connected("up");
+  up(under: SessionUnder): void {
+    this.#connected("up", under);
   }
 
   heartbeatUp(): void {
@@ -162,11 +153,11 @@ export class NativeMail {
 
   rightsEnd(): void {
     this.#roles.up = false;
-    this.#tellAll({ kind: "down" }, { kind: "rights" });
+    this.#tellAll({ kind: "down" }, { kind: "rights-ended" });
   }
 
-  rights(): void {
-    this.#connected("rights");
+  rights(under: SessionUnder): void {
+    this.#connected("rights", under);
   }
 
   noRights(): void {
@@ -176,12 +167,12 @@ export class NativeMail {
     this.#tellSession({ kind: "no-rights" });
   }
 
-  #connected(kind: "up" | "rights"): void {
+  #connected(kind: "up" | "rights", under: SessionUnder): void {
     this.#roles.up = true;
     this.#roles.hasRights = true;
     const actors = this.#roles.hear({ kind });
-    if (kind === "rights") this.#session?.hear({ kind: "rights" });
-    this.#session?.hear({ kind: "up" });
+    if (kind === "rights") this.#session?.hear({ kind, under });
+    this.#session?.hear({ kind: "up", under });
     this.#heartbeat.on({ kind: "up" });
     for (const actor of actors) actor.act();
     this.#session?.act();

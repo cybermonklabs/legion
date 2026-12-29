@@ -313,6 +313,30 @@ Each kind of call has one lane with its own wait, and an answer ends only the tr
 A wait that the service named holds for the service; a wait that a page named ends with that page's mailbox.
 A finished receipt and refusal go out before the end of the session's presence, and nothing goes out after it.
 
+- **A list can stand under other rights than the program's own,** since a second program of the session or the service can have stored it, and nobody can see which of the two rights are the newer ones.
+  So the library keeps the context of the list that it holds, and compares it with its own before each list that it sends, not only when an answer brings another list.
+  Where they differ, a token that is asked for after that list decides: the library asks for one by `signInAgain`, states its list alone, and then sends its own changes.
+  A connection that comes back is no such sign-in, and neither are new rights alone, since nobody can tell when their token was asked for.
+  Its own last list needs none: rights that change once bring one list.
+
+- What the library owes only for other rights stands apart from `due`, which holds back every read.
+  So live mail, reads and receipts go on while a token fails.
+  Where the program's own start waits for that token, its mail does stand still, and the host hears it as `mail-silent`.
+
+- A list that carries nothing waits ten minutes after the last one for the same two rights, and is never dropped.
+  Else two programs with different rights for good would sign in and write the list in turn at every heartbeat.
+  A change of the agent, a word of the service that the host has saved, or a start that is owed ends that wait at once.
+
+- What such a list left out is a loss in `projectRecord`, which the host saves whole and only the library reads (`project-record.ts`).
+  A loss begins at the last time at which the session's list surely stood, and ends with the first list under the program's own rights that has the project again.
+  A project that those rights lack stays an open loss.
+  A loss goes into the same `save` as the list that told of it, and its end into the same `save` as its notice, so a stop in between loses neither and tells nothing twice.
+
+- `listConfirmedAt` and `nothingMissingAt` are the times at which a heartbeat went out, and never those of its answer, so neither is ever too late.
+  A `stored` confirms nothing, since fan-out has not read that list yet.
+  An answer with a gap confirms nothing either, since a loss that is open would then count as told, and nor does one that comes while a list or a loss waits for its `save`.
+  The library keeps both in memory alone: the host saves `listConfirmedAt` with what it has handled, and gives it back at a start.
+
 The tests of session mail have a stand-in of the read service of their own (`test/native/session-mail/`).
 It takes encoded requests, gives encoded answers and imports nothing of `src/native`, so the library and its stand-in cannot share a mistake about the wire.
 It also judges its callers, by the calls and by what the test tells it of the host (`callers.ts`), and never by the state of the library.

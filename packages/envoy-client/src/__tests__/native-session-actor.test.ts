@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
-import { copy, page, session, STORED } from "../../test/native/session-bench";
+import { copy, page, STORED, session, under } from "../../test/native/session-bench";
 import type { SessionMailHost } from "../native/host";
-import { SessionActor, type SessionActorOptions } from "../native/session-actor";
 import { newSession, type Session, type SessionAct, type SessionEvent } from "../native/session";
+import { SessionActor, type SessionActorOptions } from "../native/session-actor";
 
 function rig() {
   const clock = new Timeline(0, 12);
@@ -18,7 +18,7 @@ function rig() {
   const words: string[] = [];
   const options: SessionActorOptions = {
     session,
-    options: { changes: [], isNew: false },
+    options: { changes: [], isNew: false, listConfirmedAt: clock.now() },
     clock,
     random: () => 0,
     host: {
@@ -43,6 +43,7 @@ function rig() {
     beatBy: (at) => {
       words.push(`beat ${at}`);
     },
+    signInAgain: (done) => done(),
     ready: () => {
       words.push("ready");
     },
@@ -61,7 +62,7 @@ function rig() {
     last.answer({ request_id: "id", result } as Parameters<typeof last.answer>[0]);
   };
   const start = () => {
-    actor.on({ kind: "up" });
+    actor.on({ kind: "up", under });
     actor.on({ kind: "capabilities", capabilities: ["steer"] });
     answer(STORED);
     answer(page([copy(1), copy(2)]));
@@ -71,11 +72,11 @@ function rig() {
 
 test("S3 actor: requests are cancelled when their step no longer waits", () => {
   const r = rig();
-  r.actor.on({ kind: "up" });
+  r.actor.on({ kind: "up", under });
   expect(r.sent).toHaveLength(1);
   r.actor.on({ kind: "down" });
   expect(r.sent[0]?.dropped).toBe(true);
-  r.actor.on({ kind: "up" });
+  r.actor.on({ kind: "up", under });
   expect(r.sent).toHaveLength(2);
   r.actor.end();
 });
@@ -176,5 +177,8 @@ test("S3 actor: completed durable host calls return their ids and whole-list wor
   expect(r.words).toEqual(["beat 3000", "ready", "end", "last-handled"]);
   actor.end();
   r.actor.end();
-  expect(newSession({ session, options: { changes: [], isNew: false } }).capabilities).toEqual([]);
+  expect(
+    newSession({ session, options: { changes: [], isNew: false, listConfirmedAt: r.clock.now() } })
+      .capabilities
+  ).toEqual([]);
 });

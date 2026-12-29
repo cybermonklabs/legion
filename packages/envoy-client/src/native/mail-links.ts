@@ -14,6 +14,7 @@ import type { MailWire, OpenNativeMailOptions } from "./mail-options";
 import { SignInRequests } from "./mail-sign-in";
 import { NativeMail, type NativeMailOptions } from "./native-mail";
 import { type FittedPresence, fittingPresence } from "./presence";
+import type { SessionUnder } from "./session-rights";
 
 export type { SignedIn } from "./mail-connection";
 
@@ -32,7 +33,7 @@ export interface MailLinksOptions {
 interface Current {
   readonly connection: NatsConnection;
   readonly link: MailLink | undefined;
-  readonly context: string | undefined;
+  readonly under: SessionUnder | undefined;
   readonly since: number;
   readonly unfollow: (() => void) | undefined;
   readonly refresh: SignedIn["refresh"];
@@ -208,8 +209,11 @@ export class MailLinks implements MailWire {
       this.#leave({ connection, link, unfollow });
       return;
     }
-    const context = rights && tokenAnswerContextId(rights, this.#options.session);
-    current = { connection, link, context, since: this.#clock.now(), unfollow, refresh };
+    const under = rights && {
+      context_id: tokenAnswerContextId(rights, this.#options.session),
+      rights,
+    };
+    current = { connection, link, under, since: this.#clock.now(), unfollow, refresh };
     void connection.closed().then(() => {
       if (!isCurrent()) return;
       if (link !== undefined) this.#mail?.down();
@@ -226,11 +230,12 @@ export class MailLinks implements MailWire {
   }
 
   #tellMail(before: Current | undefined, now: Current): void {
-    if (now.link === undefined) {
+    if (now.under === undefined) {
       if (before !== undefined && before.link === undefined) return;
       if (before !== undefined) this.#mail?.down();
       if (!this.#isOver) this.#mail?.noRights();
-    } else if (before !== undefined && before.context !== now.context) this.#mail?.rights();
+    } else if (before !== undefined && before.under?.context_id !== now.under.context_id)
+      this.#mail?.rights(now.under);
     else {
       if (before !== undefined) this.#mail?.down();
       if (!this.#isOver) this.#up();
@@ -238,8 +243,9 @@ export class MailLinks implements MailWire {
   }
 
   #up(): void {
+    const under = this.#current?.under;
     if (this.#rightsEnded) this.#mail?.heartbeatUp();
-    else this.#mail?.up();
+    else if (under !== undefined) this.#mail?.up(under);
   }
 
   #linkOver(

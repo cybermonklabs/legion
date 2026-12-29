@@ -3,6 +3,7 @@ import type {
   SessionTopicGap,
   SessionTopicRefusal,
 } from "@legion/contracts/envoy-native";
+import type { ProjectRecord } from "./project-record";
 
 export interface TopicChange {
   readonly id: string;
@@ -19,6 +20,23 @@ export interface ListAt {
   readonly logId: string;
   readonly listSeq: bigint;
 }
+
+/** What the agent has to hear of its projects. The host saves it as owed, and shows it once. */
+export type SessionWord =
+  | { readonly kind: "project-lost"; readonly project: string; readonly since: number }
+  /** Mail of this project can be missing in this time. */
+  | {
+      readonly kind: "project-back";
+      readonly project: string;
+      readonly since: number;
+      readonly until: number;
+    }
+  /** Mail can be missing, and nobody can say of which project. Without times: of the last 72 hours. */
+  | {
+      readonly kind: "mail-may-be-missing";
+      readonly since?: number;
+      readonly until?: number;
+    };
 
 export interface SessionNews {
   readonly answered: readonly string[];
@@ -38,6 +56,8 @@ export interface SessionNews {
   readonly pathChangeSaved?: string;
   readonly listWasAsked?: true;
   readonly listAskIsOver?: true;
+  readonly projectRecord?: ProjectRecord;
+  readonly notices?: readonly SessionWord[];
 }
 
 export interface NewsEntry {
