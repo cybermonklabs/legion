@@ -1,4 +1,4 @@
-import { Field, Input } from "@legion/design/ui";
+import { Button, Field, Input } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
@@ -16,7 +16,6 @@ import {
   dangerText,
   linkHoverText,
   linkText,
-  surfaceBg,
   surfaceMutedBg,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
@@ -113,20 +112,25 @@ export function DocumentList({ project }: { project: string }): ReactNode {
           />
         </Field>
         <ArtifactDropZone upload={upload}>
-          <button
-            className={`w-full rounded-xl border border-dashed p-4 text-center ${borderStrong} ${surfaceMutedBg}`}
-            onClick={upload.openPicker}
-            type="button"
+          {/* biome-ignore lint/a11y/noStaticElementInteractions: the whole dashed area stays pressable and hands the press to Choose file, which is its only tab stop */}
+          {/* biome-ignore lint/a11y/useKeyWithClickEvents: a keyboard reaches Choose file, the button inside this area */}
+          <div
+            className={`w-full rounded-lg border border-dashed p-4 text-center ${borderStrong} ${surfaceMutedBg}`}
+            onClick={(event) => {
+              if (!(event.target instanceof Element) || event.target.closest("button") === null) {
+                upload.openPicker();
+              }
+            }}
           >
             <span className={`block text-sm ${textSecondaryOnSurface}`}>
               Drop a file here, or choose one to upload.
             </span>
-            <span
-              className={`mt-3 inline-block rounded-lg border px-3 py-2 text-sm font-medium ${borderStrong} ${surfaceBg} ${textSecondaryOnSurface}`}
-            >
-              Choose file
+            <span className="mt-3 inline-block">
+              <Button onClick={upload.openPicker} variant="secondary">
+                Choose file
+              </Button>
             </span>
-          </button>
+          </div>
         </ArtifactDropZone>
         <ArtifactUploadStatus upload={upload} />
       </section>

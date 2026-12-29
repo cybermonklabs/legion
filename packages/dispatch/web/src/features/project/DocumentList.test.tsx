@@ -383,3 +383,24 @@ test("Create pressed again with the title a stopped create carried goes under a 
     realClock();
   }
 });
+
+test("the upload zone hands a press to Choose file, and draws no button of its own", async () => {
+  const user = userEvent.setup();
+  const { listProjectArtifacts, view } = renderList([]);
+  const opened = spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
+
+  try {
+    const choose = await screen.findByRole("button", { name: "Choose file" });
+    expect(screen.queryAllByRole("button", { name: /Drop a file here/ })).toEqual([]);
+
+    await user.click(screen.getByText("Drop a file here, or choose one to upload."));
+    expect(opened).toHaveBeenCalledTimes(1);
+
+    await user.click(choose);
+    expect(opened).toHaveBeenCalledTimes(2);
+  } finally {
+    opened.mockRestore();
+    view.unmount();
+    listProjectArtifacts.mockRestore();
+  }
+});
