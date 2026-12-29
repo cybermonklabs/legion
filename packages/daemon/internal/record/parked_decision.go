@@ -223,7 +223,7 @@ func KeptForgotten(ctx context.Context, tx pgx.Tx, store Store, issue, key strin
 		}
 	}
 	gone, err := store.Processed(ctx, tx, KeptForgottenSource, forgottenApproval(key, issue, catchUp.Generation, named.KeptApproval))
-	if err != nil || !gone {
+	if err != nil || !gone || catchUp.Generation < root.TreeRun() {
 		return forgotten, false, err
 	}
 	decided, err := approvalDecidedSince(ctx, tx, store, *root, named.Step.OrSpec(), catchUp.Generation)
