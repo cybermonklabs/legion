@@ -19,6 +19,20 @@ type Refusal struct {
 	Code      Code
 }
 
+var (
+	CloseInputInvalid         = Condition{"verified close body names no request_id UUID or expected_revision"}
+	CloseCallerNotPermitted   = Condition{"close request by a caller without the issue's close right for the requested disposition"}
+	CloseRevisionMoved        = Condition{"verified close of an issue whose revision moved since its caller read it"}
+	CloseChildNotDone         = Condition{"verified close of an issue with a child that is not done"}
+	ClosePullRequestStillOpen = Condition{"verified close of an issue with an attributed pull request still open"}
+	CloseDeliveryAbsent       = Condition{"verified close of an issue with a planned merge not delivered, or with no protected merge and no approved check"}
+	CloseCheckStandsFailed    = Condition{"verified close of an issue with a current check whose fail stands"}
+	CloseCheckNotPassed       = Condition{"verified close of an issue with a current check that has no standing pass"}
+	CloseDefectRecorded       = Condition{"verified close of an issue with an open defect"}
+	CloseAskNotSettled        = Condition{"verified close of an issue with an ask neither answered nor resolved"}
+	CloseRequestChanged       = Condition{"verified close whose request_id names another expected_revision or actor"}
+)
+
 // The objects a v2 path names, each missing: the path's {key}, {id}, {block_id}, {number} or
 // {attempt} names a row Dispatch stores, and that row does not exist. VersionMissing is also the
 // version a Define body names (POST /api/v2/definitions's version) that its document does not
@@ -35,6 +49,12 @@ var (
 	RunReportCallerWrong     = Condition{"caller is not the issue daemon or the launch's worker as required"}
 	RunReportAbsent          = Condition{"run, launch binding, or report receipt missing"}
 	RunReportDoesNotStand    = Condition{"launch is stale or the receipt state does not permit this write"}
+	RunReportPullUnproved    = Condition{"Dispatch cannot confirm the original repository and pull request IDs yet"}
+	TaskNeedsFleetUnshared   = Condition{"task needs another issue's work before its deployment confirms compatible serving processes"}
+	WorkflowWaitAbsent       = Condition{"this issue does not hold the wait"}
+	WorkflowWaitCallerWrong  = Condition{"caller is not the issue's current proven architect"}
+	WorkflowWaitChanged      = Condition{"request does not match the recorded wait or its answer"}
+	WorkflowWaitNotOnPerson  = Condition{"declared ask is not with a person and holds no matching person answer"}
 	BroadcastMissing         = Condition{"broadcast missing"}
 	PriorityMissing          = Condition{"priority missing"}
 	ResultMissing            = Condition{"result missing"}
@@ -69,6 +89,10 @@ var (
 	// SourceMapMissing is the {file} of GET /api/v2/source-maps/{file} that names no source map
 	// a build stored: a name that is no chunk's map (`<chunk>.js.map`), or one no build stored.
 	SourceMapMissing = Condition{"source map missing"}
+	// UnsubscribeRequestMissing is an {event_id} of PUT
+	// /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report that is malformed,
+	// unknown, of another session, or not an unsubscribe request.
+	UnsubscribeRequestMissing = Condition{"unsubscribe request missing"}
 )
 
 var (
@@ -218,9 +242,12 @@ var (
 	SessionNotSubscribed = Condition{"session not subscribed"}
 	// TopicNotRemovable is the unsubscription of a session that only a broader topic matches.
 	TopicNotRemovable = Condition{"topic not removable"}
-	// UnsubscribeOfAnotherSession is the unsubscription of a session other than the one the
-	// request acts as, from a credential that does not hold the person scope.
-	UnsubscribeOfAnotherSession = Condition{"unsubscription of another session without the person scope"}
+	// UnsubscribeUnproven is the unsubscription of a session by a credential that neither proves
+	// that session nor holds the person scope.
+	UnsubscribeUnproven = Condition{"unsubscription by a credential that neither proves the session nor holds the person scope"}
+	// UnsubscribeFromEarlierPage is an unsubscription from a page that names its build and not the
+	// unsubscribe-request capability: that page would say "unsubscribed" for a request.
+	UnsubscribeFromEarlierPage = Condition{"unsubscription from a page that predates requests"}
 	// RequestKeyNotReceiving is the caller's key under which this process reads no body
 	// (receivingBodies).
 	RequestKeyNotReceiving = Condition{"request key receiving no body"}
@@ -384,6 +411,9 @@ var (
 	// DirectThreadOfAnotherSession is a direct conversation read as a session it is not addressed
 	// to and that has not replied in it.
 	DirectThreadOfAnotherSession = Condition{"direct conversation read as a session outside it"}
+	// UnsubscribeRequestNotTheSession is a read or report of a session's unsubscribe requests
+	// from a person's cookie or from another session.
+	UnsubscribeRequestNotTheSession = Condition{"unsubscribe request read or report from a cookie or another session"}
 )
 
 // The conditions of the delivery attempt an accept names (PUT
@@ -568,7 +598,9 @@ var (
 	// Legion child; and where the project's proven sessions are on, a move of Legion work to triage,
 	// icebox, backlog or done, or a change of its parent, by a writer that is no person or controller,
 	// apart from the daemon's status writes, which only the listed-project rule judges, a proven
-	// managing architect's backlog of its child in Todo or in flight outside a listed project, and its
+	// managing architect's backlog of a child of its own in flight (in_progress, testing,
+	// needs_review or retro, model.IssueStatusesInFlight), which a listed project and a project with
+	// proven sessions on both allow and which a child still waiting in todo is outside, and its
 	// move of an issue it manages under another issue of its own tree.
 	StatusWriterNotPermitted = Condition{"status or parent write by a writer the management rule does not allow"}
 	// LegionLabelRemovalNotPermitted is a removal of the legion label by a writer that is neither a
@@ -623,6 +655,9 @@ var (
 	ResultRetractedBefore            = Condition{"result retracted before"}
 	RetractionByOther                = Condition{"retraction by a caller the result is not open to"}
 	RetractionReasonBlank            = Condition{"retraction reason blank"}
+	ResultSupersessionInvalid        = Condition{"supersession input or pair invalid"}
+	ResultSupersessionReviewer       = Condition{"supersession without independent reviewer identity"}
+	ResultSupersessionAlreadySet     = Condition{"supersession already recorded with different details"}
 	StepInputInvalid                 = Condition{"step input invalid"}
 	StepOfAnotherIssue               = Condition{"step of another issue"}
 	StepWriterNotTheDaemon           = Condition{"step or plan written by another than the project's daemon"}
@@ -829,8 +864,6 @@ var (
 	// EnvoyListRefilling is a route that needs the listener's agent list while the listener
 	// refills it.
 	EnvoyListRefilling = Condition{"envoy listener refilling"}
-	// EnvoyUnsubscribeRefused is an unsubscription the listener did not take.
-	EnvoyUnsubscribeRefused = Condition{"envoy unsubscribe failed"}
 	// FileStoreDown is a file the file store did not take or did not return.
 	FileStoreDown = Condition{"file store unavailable"}
 	// FileBytesMissing is a file version whose bytes the file store does not hold.
