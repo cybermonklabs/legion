@@ -89,6 +89,7 @@ The holder receives with a core subscription on the durable's deliver subject, n
 It becomes active only after a round trip shows that the server did not refuse that subscription.
 An independent timer ends the term at its validity deadline, cancels its holder loops and revokes its relays even while a lease call is unanswered.
 Renewals move that timer to their new validity; an answer after the previous validity ended starts a new settling term, never revives the old one.
+An expired term logs its lapse before a release after a receive-connection loss, even when the bucket cannot answer the release.
 Every lease call is bounded: renewal and its own-record read by the validity being renewed, take by its proposed validity, a try after a lapse by the 2 s request wait, and release by 2 s (`handBackReleaseWait`) within the stop's remaining budget.
 A deadline leaves a write's outcome unknown, so the next read reconciles it.
 Messages received by a term that no longer holds are dropped without acknowledgement and return at the durable's ack wait.
@@ -216,6 +217,7 @@ it fails with messages missing on v2.10.29.
   A message it took comes back only after the consumer's ack wait (60 s, `bus.SessionConsumerAckWait`), so the session gets it that late, and behind later ones.
   A pod that is killed or stops closes its connection, which ends its requests.
   A pod that takes its own lease back after such a loss drops the requests that its earlier term left on the consumers, before it pulls (`sessionRelays.mayMeetOwnRequest`).
+  A consumer list read while an old request could still take a message is not used to restart that session, even if the request ended before the restart.
 
 - **Subscription evidence and a clean stop after a hard one.**
   `subscribed` is written by an immediate renewal only after the server has accepted this holder's subscription.
@@ -473,7 +475,7 @@ A probe contract that fits these answers:
 Every pod of a machine id reads and writes the same records, so a pod that takes over, or a standby answering `/v1`, answers as the active pod would, except where it answers from a record of its own (below):
 
 - **Role-claim grace** counts from the machine's service start, `service_since` in the lease record:
-  the server's time of the write that took the lease when no pod of the machine was serving (no record, or one last written more than two TTLs before).
+  the server's time of the write that took the lease when no pod of the machine was serving (no record, an unstamped take, or one last written more than two TTLs before).
   A claim stored before `service_since` keeps its grace for `ENVOY_SESSION_LIVE_WINDOW` (5 minutes by default) after it; every pod answers a claim alike, whenever it started.
 
 - **Registry writes** are compare-and-set at the revision the pod read, a write over a key that held no entry included, and what each answers once it loses that race differs:

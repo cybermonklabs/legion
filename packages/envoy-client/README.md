@@ -706,9 +706,11 @@ freeze and one sent after it are each shown once, neither as a replay. A test th
 runs only with `LEGION_E2E_ENVOY_STACK=1`. This package's two stall files run from this directory
 through a script each, `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:nats`
 (`src/__tests__/nats-stall.test.ts`) and `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:session`
-(`test/session-stall.ts`, whose name `bun test` does not discover). The newer-subject delivery row
-(`src/__tests__/newer-subject-delivery.test.ts`) runs the same way, through
-`LEGION_E2E_ENVOY_STACK=1 bun run test:newer-subject`. In Bazel, run
+(`test/session-stall.ts`, whose name `bun test` does not discover).
+The newer-subject delivery rows and the live held-frame and written-frame repeat rows
+(`src/__tests__/newer-subject-delivery.test.ts`) run through
+`LEGION_E2E_ENVOY_STACK=1 bun run test:newer-subject`.
+In Bazel, run
 `//packages/envoy-client:bun_test_nats_stall`, `:bun_test_session_stall`, or
 `:bun_test_newer_subject_delivery` without setting that variable. Each target sets it
 and starts the toolchain it declares. `:bun_test_nats_auth` also starts a declared

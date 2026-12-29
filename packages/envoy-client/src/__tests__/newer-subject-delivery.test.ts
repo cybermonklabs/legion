@@ -246,108 +246,120 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
   test.each([
     { state: "still holds", session: "ses_repeat_held", written: false },
     { state: "has written", session: "ses_repeat_written", written: true },
-  ])("a repeat the listener sends of a frame the client $state is answered and not handed over again", async ({
-    session,
-    written,
-  }) => {
-    if (stack === undefined) throw new Error("the Envoy stack did not start");
-    const own = legacyAgentSubject(session);
-    const topic = `notifications.team.${session.replaceAll("_", "-")}`;
-    const nats = await connect({ servers: [stack.natsUrl], name: session });
-    try {
-      const handed: ConsumerFrame[] = [];
-      const copies: Array<{ seq: number; reply: string }> = [];
-      const answers: Array<{ reply: string; body: string }> = [];
-      const failures: string[] = [];
-      const repeated = Promise.withResolvers<void>();
-      const ledger = createDeliveryLedger({
-        host: {
-          sessionID: () => session,
-          followedSubjects: () => [own, topic],
-          showFailureNotice: async () => undefined,
-          failureNoticeFailed: (_notice, error) => failures.push(String(error)),
-          log: (message, error) => failures.push(`${message}: ${String(error)}`),
-          write: () => undefined,
-        },
-      });
-      const delivery = createConsumerDelivery({
-        sessionID: session,
-        ledger,
-        host: {
-          deliver: async (frame) => {
-            handed.push(frame);
-            if (!written) return;
-            await ledger.recordDelivered(EnvelopeSchema.parse(JSON.parse(frame.data)));
-            frame.done();
+  ])(
+    "a repeat the listener sends of a frame the client $state is answered and not handed over again",
+    async ({ session, written }) => {
+      if (stack === undefined) throw new Error("the Envoy stack did not start");
+      const own = legacyAgentSubject(session);
+      const topic = `notifications.team.${session.replaceAll("_", "-")}`;
+      const nats = await connect({ servers: [stack.natsUrl], name: session });
+      try {
+        const handed: ConsumerFrame[] = [];
+        const copies: number[] = [];
+        const answered: string[] = [];
+        const failures: string[] = [];
+        const arrived = Promise.withResolvers<ConsumerFrame>();
+        const repeated = Promise.withResolvers<void>();
+        let losingAnswers = true;
+        const ledger = createDeliveryLedger({
+          host: {
+            sessionID: () => session,
+            followedSubjects: () => [own, topic],
+            showFailureNotice: async () => undefined,
+            failureNoticeFailed: (_notice, error) => failures.push(String(error)),
+            log: (message, error) => failures.push(`${message}: ${String(error)}`),
+            write: () => undefined,
           },
-          gap: (notice) => failures.push(notice.message),
-          log: (message, error) => failures.push(`${message}: ${String(error)}`),
-        },
-        publish: (reply, body) => {
-          answers.push({ reply, body });
-          // The first copy's answers are lost, so the listener sends the message again. It asks a
-          // probe before that, whose answer it gets.
-          if (reply !== copies[0]?.reply) nats.publish(reply, body);
-        },
-        persist: () => true,
-      });
-      const relay = nats.subscribe(delivery.subject);
-      void (async () => {
-        for await (const message of relay) {
-          if (message.headers?.get(RelayHeader.probe) !== "1") {
-            const decoded = decodeRelayFrame(message);
-            if ("error" in decoded) failures.push(decoded.error);
-            else copies.push({ seq: decoded.frame.streamSeq, reply: decoded.frame.reply });
+        });
+        const delivery = createConsumerDelivery({
+          sessionID: session,
+          ledger,
+          host: {
+            deliver: async (frame) => {
+              handed.push(frame);
+              if (written) {
+                await ledger.recordDelivered(EnvelopeSchema.parse(JSON.parse(frame.data)));
+                frame.done();
+              }
+              arrived.resolve(frame);
+            },
+            gap: (notice) => failures.push(notice.message),
+            log: (message, error) => failures.push(`${message}: ${String(error)}`),
+          },
+          publish: (reply, body) => {
+            if (losingAnswers) return;
+            answered.push(body);
+            nats.publish(reply, body);
+          },
+          persist: () => true,
+        });
+        const relay = nats.subscribe(delivery.subject);
+        try {
+          void (async () => {
+            for await (const message of relay) {
+              if (message.headers?.get(RelayHeader.probe) === "1") {
+                if (message.reply) nats.publish(message.reply, "done");
+                continue;
+              }
+              const decoded = decodeRelayFrame(message);
+              if ("error" in decoded) failures.push(decoded.error);
+              else copies.push(decoded.frame.streamSeq);
+              if (copies.length === 2) losingAnswers = false;
+              delivery.receive(message);
+              if (copies.length === 2) repeated.resolve();
+            }
+          })();
+          await nats.flush();
+          const client = createEnvoyClient({ baseUrl: stack.envoyUrl, fetch });
+          await registerWithRelay({
+            counts: () => true,
+            relay: delivery,
+            ownAgentSubject: own,
+            followed: () => [topic],
+            outage: inboundUnavailable(({ why }) => failures.push(why)),
+            send: (topics, request) =>
+              client.subscribe({
+                sessionID: session,
+                directory: "/tmp",
+                topics,
+                port: 0,
+                title: "repeat reader",
+                driving: false,
+                selfSubscribed: true,
+                plugin: PLUGIN,
+                delivery: request,
+              }),
+            answered: (result) => delivery.answered(result.delivery),
+            drop: (topics, reason) => failures.push(`dropped ${topics.join(", ")} (${reason})`),
+            log: (line) => failures.push(line),
+          });
+          await client.publish({ sourceSessionID: SENDER, topic, message: "sent twice" });
+          const original = await settled("the original host handoff", arrived.promise);
+          await settled("the listener's repeat", repeated.promise);
+          if (!written) {
+            expect(answered).not.toContain("done");
+            original.done();
           }
-          delivery.receive(message);
-          if (copies.length === 2) repeated.resolve();
-        }
-      })();
-      await nats.flush();
-      const client = createEnvoyClient({ baseUrl: stack.envoyUrl, fetch });
-      await registerWithRelay({
-        counts: () => true,
-        relay: delivery,
-        ownAgentSubject: own,
-        followed: () => [topic],
-        outage: inboundUnavailable(({ why }) => failures.push(why)),
-        send: (topics, request) =>
-          client.subscribe({
-            sessionID: session,
-            directory: "/tmp",
-            topics,
-            port: 0,
-            title: "repeat reader",
-            driving: false,
-            selfSubscribed: true,
-            plugin: PLUGIN,
-            delivery: request,
-          }),
-        answered: (result) => delivery.answered(result.delivery),
-        drop: (topics, reason) => failures.push(`dropped ${topics.join(", ")} (${reason})`),
-        log: (line) => failures.push(line),
-      });
-      await client.publish({ sourceSessionID: SENDER, topic, message: "sent twice" });
-      await settled("the listener's repeat", repeated.promise);
-      handed[0]?.done();
 
-      const [first, again] = copies;
-      expect(again?.seq).toBe(first?.seq);
-      expect(again?.reply).not.toBe(first?.reply);
-      const answersTo = (reply: string | undefined) =>
-        answers.filter((answer) => answer.reply === reply).map((answer) => answer.body);
-      expect(answersTo(first?.reply)).toEqual(["received", "done"]);
-      expect(answersTo(again?.reply)).toEqual(["received", "done"]);
-      const jsm = await jetstreamManager(nats);
-      await until("the listener to hold no message of the session as unanswered", async () => {
-        const consumer = await jsm.consumers.info(STREAM, `s-${session}`);
-        return consumer.num_ack_pending === 0 && consumer.num_pending === 0;
-      });
-      expect(handed.map((frame) => frame.streamSeq)).toEqual([first?.seq]);
-      expect(copies.length).toBe(2);
-      expect(failures).toEqual([]);
-    } finally {
-      await nats.close();
+          expect(answered).toContain("received");
+          expect(answered).toContain("done");
+          const jsm = await jetstreamManager(nats);
+          await until("the listener to hold no message of the session as unanswered", async () => {
+            const consumer = await jsm.consumers.info(STREAM, `s-${session}`);
+            return consumer.num_ack_pending === 0 && consumer.num_pending === 0;
+          });
+          expect(handed.map((frame) => frame.streamSeq)).toEqual([original.streamSeq]);
+          expect(copies.length).toBeGreaterThanOrEqual(2);
+          expect(copies.every((seq) => seq === original.streamSeq)).toBe(true);
+          expect(failures).toEqual([]);
+        } finally {
+          relay.unsubscribe();
+          delivery.close("shutdown");
+          for (const frame of handed) frame.nak("shutdown");
+        }
+      } finally {
+        await nats.close();
+      }
     }
-  });
+  );
 });

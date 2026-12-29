@@ -304,6 +304,7 @@ func TestAListenerWhoseGrantRefusesItsDurablesCreateStaysLiveAndUnready(t *testi
 
 	lapsed := lapses()
 	thaw := granted.Freeze(t)
+	t.Cleanup(thaw)
 	testwait.WithinPolling(t, 30*time.Second, 200*time.Millisecond, "the listener to lose its lease while the bus answers nothing", func() bool {
 		check()
 		return lapses() > lapsed

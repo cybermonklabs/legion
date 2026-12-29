@@ -194,9 +194,6 @@ func TestLeaseServiceSinceStartsAgainOverAnUnreleasedRecordOlderThanTwoTTL(t *te
 	}
 }
 
-// A holder that died between the write that took the record and the one that stamps it leaves the
-// service start of the holder before it, however long ago that one served. The next holder starts
-// it again, so an outage before the unstamped take keeps the role claims' grace.
 func TestLeaseServiceSinceStartsAgainOverARecordThatWasNeverStamped(t *testing.T) {
 	t.Parallel()
 	kv := leaseBucket(t)

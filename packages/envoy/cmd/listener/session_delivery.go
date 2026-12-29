@@ -1048,10 +1048,6 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 // registration answered before that (detached), it takes the create out of flight, keeping the
 // start of one that failed for the session's next registration (keptCreate) in the same step, so a
 // registration finds either the create in flight or its kept start, and lands it.
-//
-// A create still unconfirmed at its end can reach the stream later, where no registration waits
-// for it. Its landing starts the session's relay, which paused for the create in flight and now
-// looks for the consumer itself (sessionRelays.lookAgain).
 func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessionID string, create *bus.SessionConsumerCreate, creating *consumerCreate) {
 	sendCtx, cancelSend := m.clk().WithDeadline(ctx, creating.ends.Add(-consumerCreateInfoShare))
 	var landed bus.SessionConsumerStart

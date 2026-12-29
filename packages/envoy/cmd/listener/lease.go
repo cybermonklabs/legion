@@ -567,6 +567,9 @@ func (l *lease) step() time.Duration {
 	case givingUp:
 		return l.giveUp()
 	case held && down && lasted >= l.cfg.receiveLost:
+		if !holding {
+			l.lapse()
+		}
 		return l.releaseReceiveLost(lasted)
 	case holding:
 		wait := l.renew()
