@@ -93,7 +93,7 @@ The three share one module, which pins their dependency versions, and one image;
   Documents and events are published only after a commit that succeeded, by the caller of `Commit` and not by the queue.
 
 - An open document sends every reader the same marks, and the same record beside each comment's mark, and some readers may not see the agent that wrote one.
-  So a new mark or record names a person, and `unknown` for an agent (`docs.MarkWriter`); the comment routes name the agent.
+  So a new mark or record names a person, and `unknown` for an agent (`docs.MarkAuthorOf`); the comment routes name the agent.
   A mark that an earlier build wrote keeps its agent's id.
   Such a record keeps it until Dispatch stores the record again: at an edit or a deletion in the thread, a change of the comment's state, or a reply.
   An answer to a mention's delivery stores no record, and neither does any write in a retired document.
