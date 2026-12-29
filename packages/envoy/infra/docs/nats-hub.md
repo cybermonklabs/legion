@@ -2406,6 +2406,8 @@ ready in the Service while `GET /v1/sessions` and `GET /v1/interests/` answer th
 `refilling`.
 A listener build without the delivery lease answers `/healthz` 200 `starting`, with no `role`, from
 its first answer, before its `/v1` opens, so its pod is Ready before it serves.
+So put out the listener's image before, or together with, the envoy-infra version that has these
+probes, and take them back together.
 The PodDisruptionBudget `<n>-listener` allows no eviction of the pod, so emptying its node
 [waits for it](clustered-nats-hub.md#the-session-listener). The pod-down alert below names this pod
 and its container.
