@@ -27,6 +27,7 @@ type mixRequest struct {
 	sources            []string
 	scheduleMinute     *mixMinuteCounts
 	landed             func()
+	sender             string
 }
 
 type mixDrawer struct {
@@ -41,10 +42,11 @@ type mixDrawer struct {
 	pinFamily  mixTargetIdentity
 	pinReady   bool
 	pinArrival bool
+	plannedIDs []string
 }
 
 func newMixDrawer(s *mixSetup, ids []string, nonce int64, marker func() int64) *mixDrawer {
-	d := &mixDrawer{s: s, ids: ids, nonce: nonce, marker: marker}
+	d := &mixDrawer{s: s, ids: ids, plannedIDs: s.opt.rosterIDs, nonce: nonce, marker: marker}
 	for _, e := range s.entries {
 		if s.drawn(e) {
 			d.total += e.total
@@ -164,6 +166,9 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 			id := ""
 			if len(d.ids) > 0 {
 				id = d.ids[d.pollNext%len(d.ids)]
+				if len(d.plannedIDs) > 0 {
+					req.sender = d.plannedIDs[d.pollNext%len(d.plannedIDs)]
+				}
 				d.pollNext++
 			}
 			req.reader = id
@@ -234,6 +239,13 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 			}
 			req.body, req.target = gen(s, e, r, mixBodyIn{marker: markerTag(d.nonce, req.marker), session: session, target: target})
 		}
+	}
+	switch {
+	case e.poll:
+	case bodySession(req.body) != "":
+		req.sender = session
+	default:
+		req.sender = req.namedSender(nil)
 	}
 	return req, true
 }
