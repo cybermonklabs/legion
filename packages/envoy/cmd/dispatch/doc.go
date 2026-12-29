@@ -575,6 +575,10 @@
 //     bound for a transactional migration's statements (pgmigrate.MigrationStatementTimeout).
 //     Nothing has measured it at production's size, and a backfill that fails costs more than a
 //     slow analysis.
+//   - 4 min, SearchIndexStepTimeout: a step that joins segments of a bm25 index
+//     (store/search_index_compaction.go, CompactSearchIndex), its lock waits included. It is no
+//     measured bound: a concurrent index build of any table waits for a running step, and gives up
+//     after pgmigrate.IndexBuildLockTimeout, five minutes.
 //   - 55 s, textTreeDetachStatementTimeout: a detach of a partition of text_trees and its
 //     FINALIZE (store/text_tree_partitions.go, withDetachTimeouts), and the repair's attach of a
 //     detach-pending partition again (attachPendingTextTreePartitionAgain). The boot repairs on the
@@ -721,7 +725,8 @@
 // lock_timeout, the meaning vectors partition attach its own 500 ms lock_timeout
 // (attachMeaningVectorPartitionInTx), the text trees' partition key its own 500 ms lock_timeout
 // (withTextTreePartitionKey), their guarded drop its own 1 s lock_timeout
-// (guardedDropTextTreePartition) and the write counts' triggers install its own 500 ms
+// (guardedDropTextTreePartition), a search index compaction step its own 40 s lock_timeout
+// (store.SearchIndexStepLockTimeout) and the write counts' triggers install its own 500 ms
 // lock_timeout (store.InstallEmbeddingsWriteCountsTriggers), and a migration's lock waits run under
 // pgmigrate.LockTimeout. The write phase's owner lock (store.QueueLockOwner) waits past the
 // default like every lock-only statement, and returns at once where the read phase holds it.
