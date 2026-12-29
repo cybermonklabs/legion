@@ -7,9 +7,11 @@ import (
 	"net/http/httptest"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -179,6 +181,40 @@ func requireOneKey(t *testing.T, requests []rolesend.Request, post listenerwire.
 	}
 	if first := requests[0].Envelope.EventID; first == "" || first == requests[1].Envelope.EventID {
 		t.Errorf("both tries carried the event id %q, want one of its own for each", first)
+	}
+}
+
+// A send with a check of its own is for one session, and the role service would choose the holder
+// after the check.
+func TestASendWithACheckOfItsOwnDoesNotTakeTheRoleService(t *testing.T) {
+	t.Parallel()
+	var sent atomic.Int32
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		sent.Add(1)
+		_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"s1"}`))
+	}))
+	testcleanup.Add(t, listener.Close)
+	roles := &toldRoleSender{}
+	s := &server{deps: Deps{
+		Envoy:      envoy.New(listener.URL, envoy.WithTimeout(pastTheRun), envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL))),
+		RoleSender: roles,
+	}}
+	for _, row := range []struct {
+		name    string
+		refusal error
+		sends   int32
+	}{
+		{"the check passes", nil, 1},
+		{"the check refuses", errStaleFixFinding, 0},
+	} {
+		sent.Store(0)
+		send := testDelivery(ResolvedMention{Target: "role:planner", Delivery: "steer", SessionID: new("s1")}, "role:planner")
+		send.beforeSend = func(context.Context, ResolvedMention) error { return row.refusal }
+		outcome := s.sendResolvedDelivery(t.Context(), send)
+		if asked := len(roles.requests()); asked != 0 || sent.Load() != row.sends || !errors.Is(outcome.beforeSendErr, row.refusal) {
+			t.Errorf("%s: the role service was asked %d times and the listener %d times, with the outcome %+v, want no ask and %d sends",
+				row.name, asked, sent.Load(), outcome, row.sends)
+		}
 	}
 }
 

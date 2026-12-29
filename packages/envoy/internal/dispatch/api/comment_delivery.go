@@ -68,16 +68,17 @@ func resolvedMention(target, delivery string, found deliveryTarget) ResolvedMent
 }
 
 type sendOutcome struct {
-	envelopeID  *string
-	duplicate   bool
-	queued      bool
-	kept        bool
-	failure     string
-	refused     *ResolvedMention
-	reached     string
-	roleNotKept bool
-	destination string
-	answer      *rolesend.Answer
+	envelopeID    *string
+	duplicate     bool
+	queued        bool
+	kept          bool
+	failure       string
+	refused       *ResolvedMention
+	reached       string
+	roleNotKept   bool
+	destination   string
+	beforeSendErr error
+	answer        *rolesend.Answer
 }
 
 func (outcome sendOutcome) observeDelivered(fence model.Fence) {
@@ -101,6 +102,7 @@ type resolvedDelivery struct {
 	frame          []byte
 	connectedOnly  bool
 	directSend     *listenerwire.DirectSend
+	beforeSend     func(context.Context, ResolvedMention) error
 	project        string
 	deadline       func() time.Time
 }
@@ -108,7 +110,7 @@ type resolvedDelivery struct {
 func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) sendOutcome {
 	target := d.target
 	role := routeRole(d.route)
-	throughRoleService := role != "" && s.deps.RoleSender != nil
+	throughRoleService := role != "" && s.deps.RoleSender != nil && d.beforeSend == nil
 	if target.ResolveError != "" && !throughRoleService {
 		return sendOutcome{failure: target.ResolveError}
 	}
@@ -125,6 +127,9 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	if throughRoleService {
 		return s.sendToRole(ctx, d, role)
 	}
+	if d.beforeSend != nil && target.redirect != nil {
+		return sendOutcome{beforeSendErr: errStaleFixFinding}
+	}
 	if target.redirect != nil && target.redirect.keepForRole != "" {
 		return s.publishForRole(ctx, d)
 	}
@@ -138,6 +143,11 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 		input.Role = role
 	}
 	input.DirectSend = d.directSend
+	if d.beforeSend != nil {
+		if err := d.beforeSend(ctx, target); err != nil {
+			return sendOutcome{beforeSendErr: err}
+		}
+	}
 	send, err := s.deps.Envoy.Send(ctx, input)
 	if target.redirect != nil && errors.Is(err, dispatchenvoy.ErrNotFound) {
 		return refusedWith(&target.redirect.listenerAnswer)
