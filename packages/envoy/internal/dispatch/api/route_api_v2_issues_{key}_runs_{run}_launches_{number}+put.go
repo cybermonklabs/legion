@@ -10,7 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/launches/{number}", Caller: callerRule{Kind: callerReportDaemon}, Versions: onlyV2,
-		Sight: sightPath,
+		Sight: sightPath, OutsideTeam: OutsideTeamOfRun,
 		Description: "Confirm a task launch as the attempt's executing daemon or bind a projected step run as the issue's daemon. " +
 			"A task confirmation sends team_run and binding_id and records the attempt's placement. A later write can bind its worker session. " +
 			"The report_write_route query marks a launch for durable report submission. A marked task confirmation returns that route. " +

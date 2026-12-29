@@ -598,6 +598,7 @@ The session's subscription then ends in the agent's own program, or a person uns
 
 A request has no time limit and nobody can take it back, so it also ends a subscription that the agent makes before its program acts.
 Until the report, the subscriber lists show the session with `unsubscribe_requested: true`, also where Envoy's records name none of the topics any more, for as long as Envoy knows the session.
+A reader who may not see a session, by the rule of the agents list, gets its row with no title and no state, and with `last_seen` the time of its newest open request, or 0 where it has none.
 A `subscription.removed` event without `reported: true` is a request too, and no sign that the agent has stopped.
 
 ## Topics and subscriptions
@@ -713,10 +714,12 @@ role, the listener raises the role's wake report again every five minutes, so a 
 role comes back to take it. A sender that keeps its own queue can send `keep: false`.
 With no live holder and no successful handoff, the listener then returns `404` with reason
 `unclaimed` or `holder_lapsed`. A keep that is known to have stored nothing returns the same refusal, except in the cases below.
-For `keep: false`, the listener confirms with the leaders of the role and session buckets that no
-live session holds the role. When it cannot read them, or they name a live holder that it had not
-seen, it hands nothing to the role's daemon and returns `503` with `Retry-After: 1`, and the sender
-can send the message again. A sender that may not see the holder still gets the `404`.
+A role of a Legion project whose daemon takes handoffs has one more check, unless the request says
+`handoff: false`. Before the listener hands a `keep: false` message to that daemon, it confirms with
+the leaders of the role and session buckets that no live session holds the role. When it cannot read
+them, or they name a live holder that it had not seen, it hands nothing over and returns `503` with
+`Retry-After: 1`, and the sender can send the message again. A sender that may not see the holder
+still gets the `404`. For every other role the `404` comes with no such check.
 By default, an otherwise eligible role publish receives `404` when no live session holds the role,
 no handoff succeeds, and the request names no `source_session`, no `dispatch_post` and no `keep_for`.
 The error says why the listener kept nothing: no session could receive a dead letter.
