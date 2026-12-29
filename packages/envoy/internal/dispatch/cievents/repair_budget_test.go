@@ -460,6 +460,62 @@ func TestARefusedFirstRequestLeavesTheReceiptUnclaimed(t *testing.T) {
 	})
 }
 
+// The reads under a key's claim go through the metered client, so an installation's allowance
+// bounds them while GitHub names thousands of requests left (x-ratelimit-remaining 6000 of
+// 15000): every object request that reached GitHub is one the count admitted, and every App
+// request too; the read after the allowance is refused allowance before it is sent, which stops
+// the installation alone, records no hold and releases the receipt's claim; the next pass sends
+// nothing more under the installation. Mutants: the allowance check dropped (the fourth read
+// reaches GitHub; fails); the server's repair client built without its meter (cmd/dispatch,
+// TestEveryGitHubCallerCountsUnderItsOwnKind; fails).
+func TestTheAllowanceBoundsTheReadsUnderAKeysClaim(t *testing.T) {
+	holds := &passHolds{}
+	rig := newPassRig(t, passSetup{owners: []string{"x", "x", "x", "x", "x", "y"}, meters: true, limits: holds})
+	rig.github.answer = func(w http.ResponseWriter, _ *http.Request, _ int) bool {
+		w.Header().Set("X-RateLimit-Limit", "15000")
+		w.Header().Set("X-RateLimit-Remaining", "6000")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+		return false
+	}
+	rig.exec(`insert into ci_repair_allowances (installation_id, calls, set_at, reason) values (101, 3, now(), 'test')`)
+	appRequests := func() int {
+		n := 0
+		for _, account := range []string{"x", "y"} {
+			n += rig.github.count("GET /repos/"+account+"/app/installation") +
+				rig.github.count(fmt.Sprintf("POST /app/installations/%d/access_tokens", passInstallations[account]))
+		}
+		return n
+	}
+	for pass := 1; pass <= 2; pass++ {
+		rig.pass()
+		if got := rig.github.readsBy("x"); !slices.Equal(got, []int64{run(1), run(2), run(3)}) {
+			t.Fatalf("after pass %d the installation's object reads were %v, want the 3 its allowance admits", pass, got)
+		}
+		if got := rig.github.readsBy("y"); !slices.Equal(got, []int64{run(6)}) {
+			t.Fatalf("after pass %d the other installation's object reads were %v, want [%d]", pass, got, run(6))
+		}
+		calls := rig.calls()
+		if calls[101] != 3 || calls[202] != 1 || calls[0] != appRequests() {
+			t.Fatalf("after pass %d the count holds %v; want {101: 3, 202: 1} and key 0 at the %d App requests GitHub received",
+				pass, calls, appRequests())
+		}
+		stopped := rig.logged("dispatch ci loss recovery: stopped")
+		if len(stopped) != pass {
+			t.Fatalf("after pass %d the stop lines are %v, want one a pass", pass, stopped)
+		}
+		if s := stopped[pass-1]; s["scope"] != "installation" || s["installation"] != "101" || s["owner"] != "x" ||
+			s["reason"] != "allowance" || s["claim"] != "released" {
+			t.Fatalf("pass %d's stop line is %v; want installation 101, owner x, allowance, claim released", pass, s)
+		}
+		if claimed := rig.claimed(4); claimed != 0 {
+			t.Fatalf("after pass %d the refused receipt is claimed through %d, want its claim released", pass, claimed)
+		}
+		if wait, _, _ := holds.Wait(t.Context(), githubapp.InstallationScope(101)); wait != 0 {
+			t.Fatalf("after pass %d installation 101 is held %s; want no hold, since GitHub refused nothing", pass, wait)
+		}
+	}
+}
+
 // A rate limit GitHub answers for one installation stops that installation alone for the pass,
 // whether or not the hold was written: its later receipts are not read, the other installation's
 // are, and the cursor is pinned before its first unread receipt.

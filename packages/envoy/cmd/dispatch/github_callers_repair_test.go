@@ -67,6 +67,16 @@ func (c *ciRepairCensus) drive(t *testing.T, natsClient *bus.Client, database *s
 	if _, sent := c.reads.Load(http.MethodPost + " /graphql"); !sent {
 		t.Errorf("the repair's pass sent no GraphQL query for its status context, of %s at %s", ciRepairCensusRepo, sha)
 	}
+	// The step's client is metered: each of the five object reads above is counted under the
+	// repository's installation before it is sent.
+	var metered int64
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(sum(calls), 0)::bigint from ci_repair_calls
+		where installation_id <> 0`).Scan(&metered); err != nil {
+		t.Fatalf("read the CI repair count: %v", err)
+	}
+	if metered < 5 {
+		t.Errorf("the CI repair count holds %d requests under an installation, want at least the pass's 5 object reads", metered)
+	}
 }
 
 func seedCIRepairReceipts(t *testing.T, client *bus.Client, pool *store.Pool, sha string) {
