@@ -517,7 +517,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, follow ...rec
 
 func (r *outbox) finishing(ctx context.Context, row record.OutboxRow, write func(context.Context, pgx.Tx) error) error {
 	if record.NamesKept(row) {
-		return store.TransactKept(ctx, r.pool, "finish a row that names kept decisions", write)
+		return store.Transact(ctx, r.pool, write)
 	}
 	return store.Transact(ctx, r.pool, write)
 }
