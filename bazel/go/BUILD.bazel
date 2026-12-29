@@ -106,6 +106,7 @@ exports_files(
         "//packages/envoy/internal/cipher/natscallout:__pkg__",
         "//packages/envoy/internal/cmdtest:__pkg__",
         "//packages/envoy/internal/testnats:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
         "//tests/models:__pkg__",
     ],
 )

@@ -83,7 +83,9 @@ export interface GoBuild {
   readonly signal?: AbortSignal;
 }
 
-const NATS_SERVER_COMMANDS = new Set([STACK_COMMANDS.natsd, STACK_COMMANDS.fixturebuckets]);
+const NATS_SERVER_COMMANDS = new Set(
+  ["natsd", "fixturebuckets"].map((name) => STACK_COMMANDS[name])
+);
 
 function natsServerStamp(module: string): string[] {
   const helper = path.join(module, "scripts", "nats-server-stamp.sh");

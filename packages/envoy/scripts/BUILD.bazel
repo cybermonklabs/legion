@@ -121,6 +121,8 @@ filegroup(
     srcs = [
         "lib/nats-host.sh",
         "lib/pg-url.sh",
+        "nats-server-stamp.sh",
+        "//bazel/go:nats_server_stamp.bzl",
     ],
     visibility = ["//packages/pi-legion:__pkg__"],
 )
