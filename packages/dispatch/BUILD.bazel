@@ -259,6 +259,7 @@ _RELEASE_SMOKE_ADMISSION = "(schema|precondition|read-only|writable|socket recei
             spec,
         ],
         data = _SCHEMA_ADMISSION_FIXTURES + [
+            "e2e/acceptance/production-read-receipt.ts",
             "e2e/acceptance/release-smoke.sh",
             "e2e/acceptance/release-smoke-check-pair.ts",
             "e2e/acceptance/release-smoke-phases.json",

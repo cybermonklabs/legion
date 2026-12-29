@@ -196,7 +196,8 @@ export async function syncedProbe(
   browser: Browser,
   target: DispatchProcess,
   artifactId: string,
-  query: Readonly<Record<string, string>> = {}
+  query: Readonly<Record<string, string>> = {},
+  scope: PageScope = "read-write"
 ): Promise<RoomProbe> {
   const probe = await openRoomProbe(browser, target, artifactId, "alice", query);
   const name = `the raw socket on ${target}${query.web_capabilities === undefined ? "" : " with the capability"}`;
@@ -208,7 +209,7 @@ export async function syncedProbe(
     .toBe(true);
   expect(probe.failure(), name).toBeUndefined();
   expect(probe.closes, name).toEqual([]);
-  expect(probe.scope(), name).toBe("read-write");
+  expect(probe.scope(), name).toBe(scope);
   return probe;
 }
 

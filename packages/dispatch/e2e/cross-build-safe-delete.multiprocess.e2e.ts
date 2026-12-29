@@ -20,14 +20,21 @@ import { smokeCliDeleteRestore, smokePageDeleteRestore } from "./cross-build-del
 import {
   builds,
   capableSocket,
+  note,
+  type PageScope,
   paragraphEdit,
+  pollReading,
   resetCrossBuild,
   syncedProbe,
+  unknown,
 } from "./cross-build-test-helpers";
+import { expectTimeout } from "./expect-timeout";
+import { sql } from "./psql";
 import { setSafeDeleteSwitches, storedHolds } from "./safe-delete";
+import { admits, manifestNumbers, readLiveFleet } from "./schema-admission";
 import { expect, test } from "./test";
 import { decodeFrame } from "./witness/doc-wire";
-import { frameOf, type RoomProbe } from "./witness/room-probe";
+import { frameOf, manifestOf, type RoomProbe } from "./witness/room-probe";
 import { holdDocumentLock, type StoreGate } from "./witness/store-gate";
 
 test.describe.configure({ timeout: 24_000 });
@@ -134,6 +141,31 @@ async function crossProcessDocument(title: string): Promise<string> {
   return artifact.id;
 }
 
+async function storeSocketQueries() {
+  const fleet = await pollReading(async () => {
+    const live = await readLiveFleet(sql);
+    return live.length === 2 ? live : undefined;
+  }, expectTimeout);
+  if (fleet === undefined) unknown("the store fixture has no two-build schema fleet");
+  const writable = {
+    version: Math.max(...fleet.map(({ schema_version }) => schema_version)),
+    creatable: Math.min(...fleet.map(({ schema_creatable }) => schema_creatable)),
+  };
+  const earlier = manifestNumbers(manifestOf("b"));
+  const earlierScope: PageScope = admits(earlier, fleet) ? "read-write" : "readonly";
+  const inputs = JSON.stringify({ fleet, writable, earlier, earlierScope });
+  note("store socket schema", inputs);
+  expect(admits(writable, fleet), `the raw writer is writable for ${inputs}`).toBe(true);
+  return {
+    writerQuery: {
+      ...capableSocket,
+      schema_version: String(writable.version),
+      schema_creatable: String(writable.creatable),
+    },
+    earlierScope,
+  };
+}
+
 async function sendUpdate(probe: RoomProbe, artifactId: string, update: Uint8Array): Promise<void> {
   const frame = frameOf(artifactId, MessageType.Sync, (encoder) => {
     writeVarUint(encoder, 2);
@@ -217,9 +249,10 @@ test("safe delete: store across processes: held append: no socket on B receives 
   browser,
 }) => {
   const id = await crossProcessDocument("Held append");
-  const writer = await syncedProbe(browser, "a", id, capableSocket);
-  const capableOnB = await syncedProbe(browser, "b", id, capableSocket);
-  const earlierOnB = await syncedProbe(browser, "b", id);
+  const { writerQuery, earlierScope } = await storeSocketQueries();
+  const writer = await syncedProbe(browser, "a", id, writerQuery);
+  const capableOnB = await syncedProbe(browser, "b", id, writerQuery);
+  const earlierOnB = await syncedProbe(browser, "b", id, {}, earlierScope);
   const opened = [writer, capableOnB, earlierOnB];
   let gate: StoreGate | undefined;
   try {
@@ -228,7 +261,7 @@ test("safe delete: store across processes: held append: no socket on B receives 
     gate = await holdDocumentLock(id, Date.now() + 60_000);
     const sentAt = Date.now();
     await sendUpdate(writer, id, edit);
-    const freshOnB = await syncedProbe(browser, "b", id, capableSocket);
+    const freshOnB = await syncedProbe(browser, "b", id, writerQuery);
     opened.push(freshOnB);
     const roomOfBHeldE = freshOnB.holds(edit);
     const onB = { capableOnB, earlierOnB, freshOnB };
@@ -273,8 +306,10 @@ test("safe delete: store across processes: held append: no socket on B receives 
       "sockets on B that got a frame holding E before the row let the store go"
     ).toEqual([]);
     expect(
-      held.filter((sample) => (sample.receipts.writer ?? []).length > 0),
-      "samples in which the writer on A had an answer while the store was held"
+      [...held, ...released].filter(
+        (sample) => !sample.stored && (sample.receipts.writer ?? []).length > 0
+      ),
+      "no receipt on A before doc_updates holds E"
     ).toEqual([]);
     const last = released.at(-1);
     expect(last?.stored, "doc_updates holds E once the store is let go").toBe(true);
@@ -299,9 +334,10 @@ test("safe delete: store across processes: receipt on B: a socket on B gets no r
   browser,
 }) => {
   const id = await crossProcessDocument("Receipt on B");
-  const replayer = await syncedProbe(browser, "b", id, capableSocket);
-  const capableOnB = await syncedProbe(browser, "b", id, capableSocket);
-  const earlierOnB = await syncedProbe(browser, "b", id);
+  const { writerQuery, earlierScope } = await storeSocketQueries();
+  const replayer = await syncedProbe(browser, "b", id, writerQuery);
+  const capableOnB = await syncedProbe(browser, "b", id, writerQuery);
+  const earlierOnB = await syncedProbe(browser, "b", id, {}, earlierScope);
   const opened = [replayer, capableOnB, earlierOnB];
   const others = { capableOnB, earlierOnB };
   const names = Object.keys(others);
@@ -345,6 +381,9 @@ test("safe delete: store across processes: receipt on B: a socket on B gets no r
     const last = released.at(-1);
     expect(last?.stored, "doc_updates holds G once the store is let go").toBe(true);
     expect(last?.receipts.replayer, "the socket's answer to G, once stored").toEqual([true]);
+    for (const name of names) {
+      expect(last?.holds[name], `the socket on B ${name} holds G once it is stored`).toBe(true);
+    }
 
     await setSafeDeleteSwitches("b", { fail_next_append: id });
     const failed = paragraphEdit(replayer.state(), `Edit H ${randomUUID()}`);

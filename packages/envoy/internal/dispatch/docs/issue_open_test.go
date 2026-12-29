@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -36,31 +35,6 @@ import (
 )
 
 const closeCutTestMargin = time.Hour
-
-func newHeldAppendsService(t *testing.T, database *store.Store) (*Service, *httptest.Server) {
-	t.Helper()
-	return newHeldAppendsServiceWithCloseMargin(t, database, 0)
-}
-
-func newHeldAppendsServiceWithCloseMargin(t *testing.T, database *store.Store, margin time.Duration) (*Service, *httptest.Server) {
-	t.Helper()
-	service := New(Deps{
-		Store:       database,
-		Events:      events.NewBroker(),
-		Identity:    headerIdentity(database),
-		Origins:     testOrigins,
-		Settle:      time.Hour,
-		CloseMargin: margin,
-		TestHooks:   true,
-	})
-	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
-	return service, newTestServer(t, service)
-}
 
 func TestABatchStraddlingTheIssuesCloseStoresWhatTheRoomTookInTime(t *testing.T) {
 	t.Parallel()
@@ -650,17 +624,6 @@ func settlementRow(t *testing.T, service *Service, artifactID string) string {
 		t.Fatalf("read the pending-settlement row of %s: %v", artifactID, err)
 	}
 	return row
-}
-
-func closeIssueOnItsOwnGoroutine(t *testing.T, service *Service, issueKey string) chan struct{} {
-	t.Helper()
-	writeIssueClosed(t, service.store, issueKey, true)
-	handled := make(chan struct{})
-	go func() {
-		defer close(handled)
-		service.issueOpenChanged(poolguard.WithTransactionTracking(context.Background()), issueKey)
-	}()
-	return handled
 }
 
 func pendingSettlementActor(t *testing.T, service *Service, artifactID string) *model.Actor {
