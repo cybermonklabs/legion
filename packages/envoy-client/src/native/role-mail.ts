@@ -22,7 +22,7 @@ function sharesOf(withinMs: number): { readonly host: number; readonly receipts:
   return { host: withinMs - presence - receipts, receipts: withinMs - presence };
 }
 
-interface RoleWire {
+export interface RoleWire {
   readonly send: RoleActorOptions["send"];
   readonly beat: (end: boolean, answer: (answer: HeartbeatAnswer) => void) => () => void;
   readonly close: () => void;
