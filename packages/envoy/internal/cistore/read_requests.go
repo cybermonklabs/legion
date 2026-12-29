@@ -623,7 +623,8 @@ func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) (int64
 			ask.lastAt = now
 			ask.nextAt = now + readAskAfter(ask.asks).Milliseconds()
 		} else {
-			read.why, read.owed = ask.owedAt(now)
+			read.why, _ = ask.owedAt(now)
+			read.owed = ask.dues[0].at
 			ask.asked(now)
 			asIfServed := ask
 			asIfServed.served(now)
