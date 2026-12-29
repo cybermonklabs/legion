@@ -33,6 +33,7 @@ import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
+import { quotableSelection, quoteSelection } from "../threads/quote-reply";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { marginReplySendKey } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
@@ -238,6 +239,89 @@ test.each([
     createComment.mockRestore();
   }
 });
+
+test.each([false, true])(
+  "selected words in a reply have their own quote target with deleted root %s",
+  async (deletedRoot) => {
+    const quoted: { id: string; blocks: readonly string[] }[] = [];
+    const second = { ...reply, id: "reply-2", body: "Second reply" };
+    const view = renderCard(
+      thread({
+        replies: [reply, second],
+        root: {
+          comment: {
+            ...root,
+            ...(deletedRoot
+              ? { deleted_at: "2026-09-10T00:03:00Z", deleted_by: root.author }
+              : {}),
+          },
+          kind: "comment",
+        },
+      }),
+      {
+        onQuoteReply: (blocks) => quoted.push({ id: root.id, blocks }),
+        replyToReply: {
+          disabled: false,
+          press: () => {},
+          quote: (reply, blocks) => quoted.push({ id: reply.id, blocks }),
+        },
+      }
+    );
+    try {
+      const words = await screen.findByText("Second reply");
+      act(() => within(view.container).getAllByRole("button", { name: "Edit" })[0]?.focus());
+      const range = document.createRange();
+      range.selectNodeContents(words);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      act(() => {
+        quoteSelection();
+      });
+      expect(quoted).toEqual([{ id: "reply-2", blocks: ["Second reply"] }]);
+    } finally {
+      view.unmount();
+      window.getSelection()?.removeAllRanges();
+    }
+  }
+);
+
+test.each(["deleted", "disabled"] as const)(
+  "selected words in a %s reply do not use the root's quote target",
+  async (held) => {
+    const view = renderCard(
+      thread({
+        replies: [
+          {
+            ...reply,
+            ...(held === "deleted"
+              ? { deleted_at: "2026-09-10T00:03:00Z", deleted_by: root.author }
+              : {}),
+          },
+        ],
+      }),
+      {
+        onQuoteReply: () => {},
+        replyToReply: { disabled: held === "disabled", press: () => {}, quote: () => {} },
+      }
+    );
+    try {
+      const words = await screen.findByText(
+        held === "deleted" ? /^Deleted by alice/ : "First reply"
+      );
+      act(() => within(view.container).getAllByRole("button", { name: "Edit" })[0]?.focus());
+      const range = document.createRange();
+      range.selectNodeContents(words);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      expect(quotableSelection()).toBeNull();
+    } finally {
+      view.unmount();
+      window.getSelection()?.removeAllRanges();
+    }
+  }
+);
 
 test("a margin reply that names a passage quotes it as its author's, or says it was removed", async () => {
   const bob = { id: "bob", kind: "user" } as const;

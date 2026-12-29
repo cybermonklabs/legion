@@ -59,6 +59,7 @@ import { issueArtifactItemPath, itemRoute, type PagedReferenceRoute } from "../r
 import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { quoteInto, useQuoteTarget } from "../threads/quote-reply";
+import { QuotableText } from "../threads/SelectedWordsBar";
 import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
@@ -140,7 +141,11 @@ export interface ThreadCardProps {
   onSelect?(): void;
   onToggle(): void;
   onQuoteReply?: ((blocks: readonly string[]) => void) | null;
-  replyToReply?: { readonly disabled: boolean; readonly press: (reply: ThreadComment) => void };
+  replyToReply?: {
+    readonly disabled: boolean;
+    readonly press: (reply: ThreadComment) => void;
+    readonly quote: (reply: ThreadComment, blocks: readonly string[]) => void;
+  };
   owner: MarginOwner;
   pendingAction: boolean;
   renderDeliveries?(comment: ThreadComment): ReactNode;
@@ -750,6 +755,15 @@ export function ThreadCard({
                     reply.reply_block == null
                       ? undefined
                       : passageItem(reply.reply_block, threadItems);
+                  const body = (
+                    <CommentBody
+                      artifactSlug={artifactSlug}
+                      comment={reply}
+                      owner={owner}
+                      showOrphan={false}
+                      showReference={showReference}
+                    />
+                  );
                   return (
                     <li
                       aria-current={reply.id === currentReplyId ? "true" : undefined}
@@ -780,13 +794,19 @@ export function ThreadCard({
                               )}
                             />
                           )}
-                          <CommentBody
-                            artifactSlug={artifactSlug}
-                            comment={reply}
-                            owner={owner}
-                            showOrphan={false}
-                            showReference={showReference}
-                          />
+                          {replyToReply === undefined ? (
+                            body
+                          ) : (
+                            <QuotableText
+                              onQuote={
+                                replyToReply.disabled || postDeletion(reply) !== null
+                                  ? undefined
+                                  : (blocks) => replyToReply.quote(reply, blocks)
+                              }
+                            >
+                              {body}
+                            </QuotableText>
+                          )}
                           {postDeletion(reply) === null ? null : (
                             <DeletedCommentEdit commentId={reply.id} />
                           )}
