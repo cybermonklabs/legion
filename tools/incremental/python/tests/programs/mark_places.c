@@ -1,0 +1,23 @@
+// mark_places: whether the look at machine code (watch.c) finds the mark wherever it stands, and none that is cut off. The
+// code ends where the memory of this process does, so a look behind its end is a crash. Prints how many places it tried.
+#include "../../watch/watch.c"
+
+int main(void) {
+    static const unsigned char mark[] = {0xb8, SYS_openat & 0xff, SYS_openat >> 8, 0, 0, 0x0f, 0x05};
+    unsigned char *room = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (room == MAP_FAILED || mprotect(room + 4096, 4096, PROT_NONE)) return 2;
+    int tried = 0;
+    for (size_t size = sizeof mark; size <= 80; size++)
+        for (size_t at = 0; at + sizeof mark <= size; at++, tried++) {
+            unsigned char *code = room + 4096 - size;
+            memset(code, 0x0f, size);  // half of the instruction at each place, and at the end
+            memcpy(code + at, mark, sizeof mark);
+            if (!has_mark(code, size)) return printf("not found: at %zu of %zu\n", at, size), 1;
+            code[at + 5] = 0x90;
+            if (has_mark(code, size)) return printf("found without its instruction: at %zu of %zu\n", at, size), 1;
+        }
+    for (size_t size = 0; size < sizeof mark; size++)
+        if (has_mark(memcpy(room + 4096 - size, mark, size), size)) return printf("found in %zu bytes\n", size), 1;
+    printf("%d\n", tried);
+    return 0;
+}

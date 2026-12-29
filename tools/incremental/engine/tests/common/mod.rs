@@ -5,6 +5,7 @@ use incremental::Result;
 use incremental::clock::{Clock, settle};
 use incremental::drive::{End, drive};
 use incremental::engine::Engine;
+use incremental::foreseen::Entry;
 use incremental::message::{
     Answer, Asked, Asker, Claim, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Output, Question, Ran, Two,
     Unit, Use, Why,
@@ -98,6 +99,10 @@ type RunWith<'a> = Box<dyn FnMut(&str) -> Ran + 'a>;
 type DiffersWith<'a> = Box<dyn FnMut(&Two) -> Option<Vec<Group>> + 'a>;
 type ClaimWith<'a> = Box<dyn FnMut(&str, Use) -> Claim + 'a>;
 
+/// A unit, its output, what lies there once it is put back, what the file has in it where it is one, and how many questions
+/// came before.
+pub type PutBack = (String, String, Vec<(PathBuf, Entry)>, Option<String>, usize);
+
 /// Each unit may be kept and nothing is known of it before, except where `answer` says something else than `null`.
 pub struct Closures<'a> {
     pub version: &'a str,
@@ -140,6 +145,8 @@ pub struct Closures<'a> {
     pub claims: RefCell<Vec<String>>,
     /// Each unit that ended without a run, with how many requests to run units came before the engine said so.
     pub without_run: RefCell<Vec<(usize, WithoutRun)>>,
+    /// What [`Plugin::foresees`] said, in turn.
+    pub foreseen: Vec<PutBack>,
     /// Where it takes the times of the file systems of the outputs when a unit ended, which the engine gives.
     clock: Option<Clock>,
     /// How many requests it takes at a time.
@@ -181,6 +188,7 @@ impl<'a> Closures<'a> {
             claim: None,
             claims: RefCell::default(),
             without_run: RefCell::default(),
+            foreseen: Vec::new(),
             clock: None,
             takes: 1,
             slowest: None,
@@ -338,6 +346,13 @@ impl Plugin for Closures<'_> {
     fn ended_without_run(&mut self, units: Vec<WithoutRun>) -> Result<()> {
         let started = self.started.borrow().len();
         self.without_run.borrow_mut().extend(units.into_iter().map(|unit| (started, unit)));
+        Ok(())
+    }
+
+    fn foresees(&mut self, unit: &str, output: &str, entries: &[(PathBuf, Entry)], file: Option<&Path>) -> Result<()> {
+        let before = self.asked.borrow().len();
+        let text = file.map(|file| fs::read_to_string(file).unwrap());
+        self.foreseen.push((unit.to_owned(), output.to_owned(), entries.to_vec(), text, before));
         Ok(())
     }
 

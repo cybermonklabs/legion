@@ -1293,7 +1293,10 @@ impl<'a> Engine<'a> {
                     let why = format!("it rests on the load of the project, which does not hold in this run: {why}");
                     (verdict, record) = (Verdict::Run(Why::Excluded(why)), None);
                 }
-                let again = record.as_ref().and_then(|record| self.again(&candidate, record, &looks, &mut lists, at));
+                let again = record.as_ref().and_then(|record| {
+                    let again = self.again(&candidate, record, &looks, &mut lists, at);
+                    again.or_else(|| self.in_this_version(record))
+                });
                 let kept = match &verdict {
                     Verdict::Keep { observed_by, outputs } | Verdict::Restore { observed_by, outputs } => {
                         Some((*observed_by, outputs.clone()))
@@ -1814,6 +1817,13 @@ impl<'a> Engine<'a> {
         is_new.then(|| Record { id, of, standpoint: candidate.standpoint, notes, ..record.clone() })
     }
 
+    /// The same record for this version of the engine to write, where the version before wrote it. The next version reads this
+    /// one, and not that before.
+    fn in_this_version(&self, record: &Record) -> Option<Record> {
+        let again = || Record { id: String::new(), of: Some(record.first().to_owned()), ..record.clone() };
+        self.store.is_of_before(record).then(again)
+    }
+
     /// The verdict, and the record that holds.
     fn decide(&self, candidate: &Candidate, looks: &Map<*const NoteNo, Look>) -> (Verdict, Option<Rc<Record>>) {
         let Candidate { unit, asker, records, .. } = candidate;
@@ -1980,11 +1990,12 @@ impl<'a> Engine<'a> {
 
     /// Why a unit that [`Engine::hold`] said to restore runs, where its record has a file or a directory for an output that
     /// is not in its place, and a symbolic link stands there now: a record of an engine that kept a link as what it led to,
-    /// or somebody's link. Nobody can tell which, so nothing is put over the link.
+    /// or somebody's link. Nobody can tell which, so nothing is put over the link. A link that the host's checkout put there
+    /// ([`World::checking_out`]) is its copy of a content, over which the output is put back.
     fn link_in_place(&self, name: &str, path: &Below, content: &str) -> Option<String> {
         let why =
             || format!("its output {name} is a symbolic link now, and the record has a file or a directory there");
-        (world::kind_of(content).0 != world::Kind::Link && self.world.is_link(path)).then(why)
+        (world::kind_of(content).0 != world::Kind::Link && self.world.is_link_of_no_checkout(path)).then(why)
     }
 
     /// How the outputs of a unit that [`Engine::hold`] said to restore are put in their places, as the run puts them there
@@ -2040,8 +2051,8 @@ impl<'a> Engine<'a> {
 
     /// What the run does with the result of a unit that [`Engine::hold`] said to restore, as a status foresees it. Nothing
     /// is written: from now on until [`Engine::forget_foreseen`], what the world answers about each output that is put
-    /// back is what the run finds once it is back.
-    pub fn foresee(&self, unit: &str, outputs: &BTreeMap<String, Kept>) -> Result<Foresight> {
+    /// back is what the run finds once it is back, and the plug-in is told what that is ([`Plugin::foresees`]).
+    pub fn foresee(&mut self, unit: &str, outputs: &BTreeMap<String, Kept>) -> Result<Foresight> {
         let mut writable = self.world.foreseen_writable();
         let puts = match self.placing(unit, outputs, &mut writable) {
             Placing::Runs(why) => return Ok(Foresight::Runs(why)),
@@ -2059,6 +2070,9 @@ impl<'a> Engine<'a> {
         let mut is_told = puts.is_empty() || !self.of_others(unit, outputs).into_iter().any(is_taken);
         for put in &puts {
             let entries = self.store.entries(&put.content).on(&put.content)?.unwrap_or_default();
+            if let Some(plugin) = self.plugin.as_deref_mut() {
+                plugin.foresees(unit, &put.name, &entries, self.store.file_of(&put.content).as_deref())?;
+            }
             is_told &= self.world.foresee(&put.at, unit, entries);
             if let Some(dir) = &put.chmod {
                 self.world.foresee_writable(dir.clone());
@@ -2629,7 +2643,13 @@ impl<'a> Engine<'a> {
         if !places.is_below(path) {
             return Ok(Err(format!("it says that it made {:?}, which is no path below the project", path.path)));
         }
-        let content = match self.store.put(&at, search) {
+        // A link of the host's checkout is its copy of a content, kept as that content, as a copy or a hard link would be.
+        let put = if self.world.leads_into_checkout(&at) {
+            self.store.put_through(&at, search)
+        } else {
+            self.store.put(&at, search)
+        };
+        let content = match put {
             Ok(content) => content,
             // Where the output itself can't be read, only its unit fails. Any other error is the store's.
             Err(error) => {

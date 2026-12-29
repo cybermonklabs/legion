@@ -208,6 +208,8 @@ pub struct Store {
     newest: u64,
     withdrawn: RefCell<Rc<Withdrawn>>,
     files: HashSet<String>,
+    /// Those that the version before wrote, here or in another store.
+    of_before: HashSet<String>,
     checked: RefCell<HashSet<String>>,
     used: RefCell<BTreeSet<String>>,
     written_to: RefCell<Vec<PathBuf>>,
@@ -255,6 +257,7 @@ impl Store {
             newest: 0,
             withdrawn: RefCell::default(),
             files: HashSet::new(),
+            of_before: HashSet::new(),
             checked: RefCell::default(),
             written_to: RefCell::default(),
             used: RefCell::default(),
@@ -365,6 +368,9 @@ impl Store {
             let mut is_damaged = bytes.is_err();
             let records = bytes.and_then(|bytes| {
                 let records = file::read_records(&mut self.facts, &name, &bytes).on(path.display());
+                if file::is_of_before(&bytes) {
+                    self.of_before.insert(name.clone());
+                }
                 is_damaged = records.is_err() && !file::is_whole(&name, &bytes);
                 records
             });
@@ -663,6 +669,12 @@ impl Store {
         if own.exists() { own } else { of_others().unwrap_or(own) }
     }
 
+    /// Where the store has the object of this file, without a look at what is in it: `None` for a directory and a link.
+    pub fn file_of(&self, content: &str) -> Option<PathBuf> {
+        let (kind, digest) = world::kind_of(content);
+        matches!(kind, Kind::File | Kind::Program).then(|| self.object_of_any(digest)).filter(|object| object.exists())
+    }
+
     /// Where the store has a file with this content, if it has one that is as it was.
     pub fn file(&self, content: &str) -> Option<PathBuf> {
         let (kind, digest) = world::kind_of(content);
@@ -699,6 +711,13 @@ impl Store {
     /// The record with this name, or one that states it anew.
     pub fn record(&self, id: &str) -> Option<&Record> {
         self.records.values().flatten().find(|record| record.id == id || record.first() == id).map(|record| &**record)
+    }
+
+    /// Whether the version before wrote this record into this store. That of another store is only read: what somebody withdraws
+    /// there later would not reach a copy.
+    pub fn is_of_before(&self, record: &Record) -> bool {
+        let file = file_of(record);
+        self.of_before.contains(file) && self.files.contains(file)
     }
 
     /// Notes that the result of this record was used. A file of records goes only a while after its last use.
@@ -738,6 +757,11 @@ impl Store {
             search.whole(to.as_os_str().as_bytes());
             return Ok(Some(world::link_content(to.as_os_str().as_bytes())));
         }
+        self.put_through(path, search)
+    }
+
+    /// As [`Store::put`], but a symbolic link at the path is kept as what it leads to: where a host's checkout put it there.
+    pub fn put_through(&self, path: &Path, search: &mut Search) -> Result<Option<String>> {
         match world::content(path, &mut |object| self.put_object(object, search)) {
             Ok(content) => Ok(Some(content)),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
