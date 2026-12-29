@@ -347,13 +347,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	if err != nil {
 		return false, "", err
 	}
-	for i, m := range unit {
-		if err := l.store.IntentStands(ctx, id); err != nil {
-			if i == 0 {
-				return false, "", err
-			}
-			return false, "", l.revokeAfter(ctx, id, "the merge bot stopped before the merge", err)
-		}
+	for _, m := range unit {
 		delete(l.b.sweep[l.s.Repo], m.Head)
 		if _, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, mergeBotPost(id, m.Head, true, "")); err != nil {
 			return false, "", l.revokeAfter(ctx, id, "a merge-bot post failed before the merge", err)
@@ -517,10 +511,7 @@ func (l *landing) revokeAfter(ctx context.Context, id int64, reason string, caus
 	return cause
 }
 
-const (
-	landUnitBudget   = 30 * time.Second
-	successMayArrive = 2 * landUnitBudget
-)
+const landUnitBudget = 30 * time.Second
 
 func unitContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), landUnitBudget)
@@ -602,13 +593,6 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			continue
 		}
 		reason := "the merge bot stopped before the merge"
-		if a.Action == MergeIntended && a.Age < successMayArrive {
-			if err := postFailures(ctx, writes, repo, a.ID, unmerged, reason); err != nil {
-				return settlement{}, err
-			}
-			found.waiting = true
-			continue
-		}
 		if failed != "" {
 			if err := store.RefuseMerge(ctx, a.ID, RefusedStackMergeFailed, failed); err != nil {
 				return settlement{}, err
@@ -641,19 +625,12 @@ func layerMerges(ctx context.Context, reads LandReads, repo string, a MergeActio
 }
 
 func failUnmerged(ctx context.Context, store LandStore, writes LandWrites, repo string, a MergeAction, layers, unmerged []MergeLayer, reason string) error {
-	if err := postFailures(ctx, writes, repo, a.ID, unmerged, reason); err != nil {
-		return err
-	}
-	return store.PostedFailure(ctx, a.ID, layers)
-}
-
-func postFailures(ctx context.Context, writes LandWrites, repo string, id int64, unmerged []MergeLayer, reason string) error {
 	for _, layer := range unmerged {
-		if _, err := writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), repo, mergeBotPost(id, layer.Head, false, reason)); err != nil {
+		if _, err := writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), repo, mergeBotPost(a.ID, layer.Head, false, reason)); err != nil {
 			return err
 		}
 	}
-	return nil
+	return store.PostedFailure(ctx, a.ID, layers)
 }
 
 func mergeBotPost(id int64, head string, success bool, reason string) githubapp.CheckRunPost {

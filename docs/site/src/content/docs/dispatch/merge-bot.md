@@ -654,11 +654,7 @@ each unit not merged yet it:
    of the unit's heads, and records the post on the row. The merge uses the grant
    taken first. Each head's post takes the grant of `GITHUB_DISPATCH_CHECKS`, which Dispatch asks the
    broker for again once its last release of it is past its reuse, so in a stack's unit such a
-   request can fall between the first head's post and the merge. Right before each of those posts
-   the bot asks the database whether the row still stands and whether no later pass took the
-   merge-window lease, and the record of the post asks the same. If either fails, it posts no
-   further success and ends the step; where it had posted one for the unit, it first posts failure
-   on each head of the unit that did not merge.
+   request can fall between the first head's post and the merge.
 6. Merges. A plain pull request merges through `PUT /repos/{owner}/{repo}/pulls/{number}/merge`
    with `merge_method` `squash`, `sha` pinned to the tested head, and `commit_message` of two
    lines, `Train-Run: <run>` and `Train-Member: #<number> <tested head>`, where the run is the run
@@ -752,18 +748,14 @@ track the request after discard.
 Each landing step in drain and land mode sets `merge-bot` back to failure on every head of its own staging whose success no running stack merge
 holds and whose pull request did not merge. Each staging step in drain mode, and in land mode once landing is allowed, also sets
 `merge-bot` back to failure on each head that did not merge of every journal row of another
-staging that is neither confirmed nor `failure_posted` and has no stack merge pending: a process
-that stopped between a post and its merge, or a landing that ended, leaves such a success behind. A
-row that records no success posted (`merge`) gets that failure at each step until a minute after its
-intent, and once more after it, since a process that lost the lease can still deliver its success
-until then; the landing in flight merges nothing while a row of its own waits. Where every layer of such a row
+staging that is neither confirmed nor `failure_posted` and has no stack merge pending: a process that stopped between a post and
+its merge, or a landing that ended, leaves such a success behind. Where every layer of such a row
 merged, the row is confirmed only where the squash commits chain from the commit the bot read
 before its post, as [a merge found done](#a-merge-found-done) requires; any other such merge is
 none of the bot's, and its row records the refusal and the failure, never a confirmation.
 
 At each start of the process, before its first merge, the bot waits while a stack merge of the
-landing in flight still runs or a row of another staging still waits out its minute, then lists
-every open pull request from GitHub with the `merge-bot`
+landing in flight still runs, then lists every open pull request from GitHub with the `merge-bot`
 check runs of its App at each one's current head, 100 pull requests a GraphQL query (about 4
 points each), and posts failure on each success there that did not merge. A head whose page did
 not hold all of its App's check suites or `merge-bot` runs is read alone through REST. A list it

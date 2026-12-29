@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"os/exec"
@@ -13,10 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type landingGitHub struct {
@@ -364,15 +365,12 @@ func wireLandingGitHub(r *stagingRig, stacks ...[]int) *landingGitHub {
 	}
 	g.members = len(r.group.Members)
 	r.b.StagingGitHub, r.b.Writes = g, g
-	r.b.WindowLease = landingLease(r.p)
-	return g
-}
-
-func landingLease(p *store.Pool) func(context.Context, func(context.Context) error) (bool, error) {
-	window := &mergewindow.Evaluator{}
-	return func(ctx context.Context, pass func(context.Context) error) (bool, error) {
-		return window.LeasedPass(ctx, p, pass)
+	r.b.WindowLease = func(ctx context.Context, fn func(context.Context) error) (bool, error) {
+		var callErr error
+		ran := duty.Exclusive(ctx, slog.Default(), r.p, "merge-window", time.Time{}, 0, func(ctx context.Context) { callErr = fn(ctx) })
+		return ran, callErr
 	}
+	return g
 }
 
 func newLandingRig(t *testing.T, layers ...int) (*stagingRig, *landingGitHub) {

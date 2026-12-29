@@ -103,7 +103,6 @@ type MergeAction struct {
 	Action                            string
 	Main                              string
 	IntendedAt, PostedAt, ConfirmedAt time.Time
-	Age                               time.Duration
 	RefusedAt, FailurePostedAt        time.Time
 	RefusedKind, Refused, Request     string
 	Layers                            []MergeLayer
@@ -124,7 +123,6 @@ type LandStore interface {
 	UnsettledMerges(ctx context.Context, repo string) ([]MergeAction, error)
 	JournalHeads(ctx context.Context, repo string) ([]MergeLayer, error)
 	IntendMerge(ctx context.Context, repo string, staging uuid.UUID, unit []Member, main string) (int64, error)
-	IntentStands(ctx context.Context, id int64) error
 	PostedSuccess(ctx context.Context, id int64) error
 	RecordStackMerge(ctx context.Context, id int64, request string) error
 	ConfirmMerge(ctx context.Context, id int64, layers []MergeLayer, found bool) error

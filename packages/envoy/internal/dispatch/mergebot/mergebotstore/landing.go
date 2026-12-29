@@ -11,8 +11,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -33,7 +31,8 @@ func (s *Store) IntendMerge(ctx context.Context, repo string, staging uuid.UUID,
 	if err != nil {
 		return 0, err
 	}
-	ids, err := duty.CollectFenced(ctx, s.pool, pgx.RowTo[int64], `with authority as (
+	var id int64
+	err = s.pool.QueryRow(ctx, `with authority as (
 		select s.repo,s.id from merge_bot_stagings s
 		where s.repo=$1 and s.id=$2 and s.ended_at is null and s.verdict in ('passed','lands')
 		and s.discarded_at is null and s.landing_failure=''
@@ -44,30 +43,15 @@ func (s *Store) IntendMerge(ctx context.Context, repo string, staging uuid.UUID,
 		select $1,$2,'merge',$4,$3::jsonb from authority
 		on conflict (repo,staging,((layers->0->>'number')::integer)) where action in ('merge','success_posted') and confirmed_at is null
 		do update set main_before=excluded.main_before
-		returning id`, repo, staging, string(encoded), main)
-	if err != nil {
-		return 0, err
-	}
-	if len(ids) != 1 {
+		returning id`, repo, staging, string(encoded), main).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, errors.New("merge does not name members of a passed staging whose landing is in flight")
 	}
-	return ids[0], nil
-}
-
-func (s *Store) IntentStands(ctx context.Context, id int64) error {
-	standing, err := duty.CollectFenced(ctx, s.pool, pgx.RowTo[int64], `select id from merge_bot_merges
-		where id=$1 and action in ('merge','success_posted') and confirmed_at is null`, id)
-	if err != nil {
-		return err
-	}
-	if len(standing) != 1 {
-		return fmt.Errorf("merge %d is absent, confirmed, or failed", id)
-	}
-	return nil
+	return id, err
 }
 
 func (s *Store) PostedSuccess(ctx context.Context, id int64) error {
-	tag, err := duty.ExecFenced(ctx, s.pool, `update merge_bot_merges set action='success_posted',posted_at=clock_timestamp()
+	tag, err := s.pool.Exec(ctx, `update merge_bot_merges set action='success_posted',posted_at=clock_timestamp()
 		where id=$1 and action in ('merge','success_posted') and confirmed_at is null`, id)
 	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or failed", id))
 }
@@ -188,7 +172,7 @@ func oneRow(tag pgconn.CommandTag, err error, absent string) error {
 	return nil
 }
 
-const mergeColumns = `id,staging,action,main_before,intended_at,clock_timestamp()-intended_at,posted_at,confirmed_at,refused_at,failure_posted_at,refused_kind,refused_reason,stack_request,layers`
+const mergeColumns = `id,staging,action,main_before,intended_at,posted_at,confirmed_at,refused_at,failure_posted_at,refused_kind,refused_reason,stack_request,layers`
 
 func scanMerges(rows pgx.Rows, err error) ([]mergebot.MergeAction, error) {
 	if err != nil {
@@ -198,7 +182,7 @@ func scanMerges(rows pgx.Rows, err error) ([]mergebot.MergeAction, error) {
 		var a mergebot.MergeAction
 		var staging *uuid.UUID
 		var posted, confirmed, refused, failed *time.Time
-		err := row.Scan(&a.ID, &staging, &a.Action, &a.Main, &a.IntendedAt, &a.Age, &posted, &confirmed, &refused, &failed, &a.RefusedKind, &a.Refused, &a.Request, &a.Layers)
+		err := row.Scan(&a.ID, &staging, &a.Action, &a.Main, &a.IntendedAt, &posted, &confirmed, &refused, &failed, &a.RefusedKind, &a.Refused, &a.Request, &a.Layers)
 		if staging != nil {
 			a.Staging = *staging
 		}
@@ -262,7 +246,7 @@ func (s *Store) FailLanding(ctx context.Context, repo string, staging uuid.UUID,
 	if reason == "" {
 		return errors.New("landing failure needs a reason")
 	}
-	tx, err := duty.BeginFenced(ctx, s.pool, pgx.TxOptions{})
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
@@ -288,7 +272,7 @@ func (s *Store) FailLanding(ctx context.Context, repo string, staging uuid.UUID,
 }
 
 func (s *Store) RecordLandingDeparture(ctx context.Context, left mergebot.StagingLeft) error {
-	_, err := duty.ExecFenced(ctx, s.pool, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log)
+	_, err := s.pool.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log)
 		select $1,$2,$3,$4,$5,$6,$7,$8,$9 where exists (select 1 from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null)
 		on conflict do nothing`, left.Repo, left.Staging, left.Number, left.Head, left.IssueKey, left.Reason, left.Run, left.Test, left.Log)
 	return err
