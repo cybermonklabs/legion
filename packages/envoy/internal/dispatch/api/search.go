@@ -583,7 +583,6 @@ func (k searchKinds) candidateKinds() searchKinds {
 }
 
 const searchMeaningUnindexedKinds = searchKinds(1<<searchDocumentKind | 1<<searchCommentKind)
-const searchMeaningIndexedKinds = searchNoKind &^ searchMeaningUnindexedKinds
 
 func (k searchKinds) hasMeaningArm() bool {
 	return k|searchMeaningUnindexedKinds != searchNoKind
