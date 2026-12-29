@@ -2,6 +2,8 @@ load("//bazel/bun:defs.bzl", "bun_build", "bun_output", "bun_script_test", "bun_
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
+_CODEX_BOUNDARY_PROGRESS = "tests/codex-boundary-progress.ts"
+
 _PACKAGE = glob(
     ["**"],
     exclude = [
@@ -9,6 +11,7 @@ _PACKAGE = glob(
         ".cache/**",
         "dist/**",
         "legion/**",
+        _CODEX_BOUNDARY_PROGRESS,
     ],
 )
 
@@ -105,6 +108,7 @@ bun_script_test(
     size = "small",
     timeout = "moderate",
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
+        _CODEX_BOUNDARY_PROGRESS,
         "//packages/contracts:api_documents",
     ],
     tags = ["resources:memory:1200"],
@@ -326,7 +330,10 @@ bun_test(
         _CODEX_WORKING_COPY_TEST,
         _CODEX_HANDOFF_BOUNDARY_TEST,
     ],
-    data = _TEST_DATA + ["//packages/daemon/cmd/legion"],
+    data = _TEST_DATA + [
+        _CODEX_BOUNDARY_PROGRESS,
+        "//packages/daemon/cmd/legion",
+    ],
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_WORKING_COPY_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion)",
     },
