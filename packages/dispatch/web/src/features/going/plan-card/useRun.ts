@@ -61,7 +61,7 @@ function freshLocal(id: string | undefined): RunLocal {
 
 export const PLAN_READ_MS = 600;
 
-const LANDING_READ_MS = 1000;
+export const LANDING_READ_MS = 1000;
 
 const NEEDS_SIGN_IN = "RUN_NEEDS_PERSON_CREDENTIAL";
 
