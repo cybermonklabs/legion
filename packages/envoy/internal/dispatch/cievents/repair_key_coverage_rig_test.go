@@ -234,6 +234,8 @@ type keyGitHub struct {
 	mismatched map[string]bool
 	// status names check runs GitHub answers with this HTTP status and a message.
 	status map[string]int
+	// padded names check runs GitHub answers with a details_url this many bytes long.
+	padded map[string]int
 	// rest is the REST status list at readerSHA; graph the GraphQL answer by context, a context
 	// GitHub holds no status of where absent.
 	rest  []map[string]any
@@ -262,7 +264,7 @@ func (g *keyGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"id":`))
 			return
 		}
-		answerID, status := id, g.status[id]
+		answerID, status, pad := id, g.status[id], g.padded[id]
 		if g.mismatched[id] {
 			answerID = "1" + id
 		}
@@ -272,7 +274,8 @@ func (g *keyGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		fmt.Fprintf(w, `{"id":%s,"name":"build","head_sha":%q,"status":"completed","conclusion":"success",`+
-			`"app":{"id":15368,"slug":"github-actions"},"check_suite":{"id":900}}`, answerID, readerSHA)
+			`"details_url":"https://example.invalid/%s",`+
+			`"app":{"id":15368,"slug":"github-actions"},"check_suite":{"id":900}}`, answerID, readerSHA, strings.Repeat("x", pad))
 	case r.Method == http.MethodGet && r.URL.Path == "/repos/"+keyRepo+"/commits/"+readerSHA+"/statuses":
 		g.mu.Lock()
 		g.objects["statuses"]++

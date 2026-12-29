@@ -15,10 +15,12 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -987,6 +989,38 @@ func TestAColdStartAnswerBeforeItsReceiptCovers(t *testing.T) {
 	}
 	if n := rig.uncovered("cold"); n != 0 {
 		t.Errorf("the receipt after the cold-start answer is uncovered %d times, want 0", n)
+	}
+}
+
+// An answer the hub stores without its body ends reads of its receipt's version (reason too_large),
+// as GitHub's own too-large answer does: no later read can store the body either. GitHub answers run
+// 70000 with a body past the 8 KiB payload of the pass's hub client, so the answer is stored with no
+// body; ci_receipt_ends then holds run 70000's version, too_large, and a pass after the stored-answer
+// lease sends nothing (control: the rig reads run 70000 once). A pass that takes the bodiless answer
+// for GitHub's keeps a stored answer's lease (fails: ci_receipt_ends holds 0 too_large rows).
+func TestAnAnswerTheHubStoresWithoutItsBodyEndsReads(t *testing.T) {
+	t.Parallel()
+	rig := newKeyRig(t, 1)
+	rig.github.padded = map[string]int{"70000": 20_000}
+	capped := bustest.Client(t, rig.client.Connection().ConnectedUrl(),
+		bustest.Answered(t, bus.WithEnvironment(testnats.SeedOnly("")), bus.WithMaxPayloadCap(8<<10))...)
+	publisher := *rig.step.Publisher
+	publisher.Bus = capped
+	step := NewRepairStep(rig.pool, &publisher, nil)
+	step.Rereads = rig.step.Rereads
+	rig.pass(step)
+	if reads := rig.reads("70000"); reads != 1 {
+		t.Fatalf("the pass read run 70000 %d times, want 1", reads)
+	}
+	if n := rig.count(`select count(*) from ci_receipt_ends where object_id = 70000 and ended_reason = 'too_large'
+		and ended_through > 0`); n != 1 {
+		t.Fatalf("ci_receipt_ends holds %d too_large rows of run 70000, want 1", n)
+	}
+	rig.intake()
+	rig.ageClaims(CIRepairStoredAnswerLease + time.Minute)
+	rig.pass(nil)
+	if reads := rig.reads("70000"); reads != 1 {
+		t.Errorf("after the stored-answer lease the pass read run 70000 %d times in all, want 1", reads)
 	}
 }
 
