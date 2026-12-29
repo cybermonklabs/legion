@@ -888,14 +888,15 @@ func (c *rigClients) write(client, method string, args ...any) clientAnswer {
 }
 
 type proxyRecord struct {
-	At      time.Time
-	Address string
-	Method  string
-	Route   string
-	Scheme  string
-	Token   string
-	Status  int
-	Code    string
+	At          time.Time
+	Address     string
+	Method      string
+	Route       string
+	Scheme      string
+	Token       string
+	Status      int
+	Code        string
+	HeldAttempt string
 }
 
 type recordingProxy struct {
@@ -937,6 +938,22 @@ func (p *recordingProxy) at(address string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		record := proxyRecord{At: time.Now(), Address: address, Method: request.Method, Route: request.URL.RequestURI()}
 		record.Scheme, record.Token = p.credential(request.Header.Get("Authorization"))
+		if request.Method == http.MethodPost && strings.HasPrefix(request.URL.Path, "/api/v2/issues/") &&
+			strings.HasSuffix(request.URL.Path, "/take") && request.Body != nil {
+			body, err := io.ReadAll(request.Body)
+			_ = request.Body.Close()
+			if err != nil {
+				http.Error(w, "read the fixture's task take", http.StatusBadGateway)
+				return
+			}
+			request.Body = io.NopCloser(bytes.NewReader(body))
+			var take struct {
+				HeldAttempt string `json:"held_attempt"`
+			}
+			if json.Unmarshal(body, &take) == nil {
+				record.HeldAttempt = take.HeldAttempt
+			}
+		}
 		p.mu.Lock()
 		ready := p.target != nil
 		index := len(p.records)
@@ -1738,13 +1755,13 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("ProjectDefaultRepo", true, func() error { _, err := client.ProjectDefaultRepo(ctx, rigP); return err })
 	call("CheckProjectRead", true, func() error { return client.CheckProjectRead(ctx, rigP) })
 	call("ListChildren", true, func() error { _, err := client.ListChildren(ctx, issueKey); return err })
+	call("RankOrder", true, func() error { _, err := client.RankOrder(ctx, rigP); return err })
 	call("DeliveryRank", true, func() error {
 		_, err := client.DeliveryRank(ctx, rigP, nil, []string{issueKey}, nil, []string{issueKey})
 		return err
 	})
 	call("IssueRow", true, readIssue)
 	call("IssueChildren", true, func() error { _, err := client.IssueChildren(ctx, issueKey); return err })
-	call("BlockerEvidence", true, func() error { _, err := client.BlockerEvidence(ctx, issueKey); return err })
 	call("WebhookAppInstalled", true, func() error {
 		_, err := client.WebhookAppInstalled(ctx, "example-org/example-repo")
 		return err
@@ -1759,11 +1776,6 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("IssueRow", true, readIssue)
 	call("SetStatusAtKeyed", false, func() error {
 		_, err := client.SetStatusAtKeyed(ctx, issue, "in_progress", "legion:set_status:"+issueKey+":"+uuid.NewString())
-		return err
-	})
-	call("IssueRow", true, readIssue)
-	call("SetStatusMarked", false, func() error {
-		_, err := client.SetStatusMarked(ctx, issue, "in_progress", uuid.NewString(), 0)
 		return err
 	})
 	call("IssueRow", true, readIssue)
@@ -1815,13 +1827,6 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 			dispatch.AttestationWrite{Step: stepID, Entry: 1, Attempt: 1, SourceHead: rigCommit, ReadHead: rigCommit, Verdict: "pass"})
 	})
 	call("ReleaseClaim", false, func() error { return client.ReleaseClaim(ctx, issueKey) })
-	call("IssueRow", true, readIssue)
-	call("SetAcceptanceStatus", false, func() error {
-		_, err := client.SetAcceptanceStatus(ctx, dispatch.AcceptanceWrite{
-			Key: "legion:sign_off:" + issueKey + ":" + uuid.NewString(), Issue: issueKey, Status: "retro", Sequence: issue.LastSeq,
-		})
-		return err
-	})
 	call("Artifacts", true, func() error { _, err := client.Artifacts(ctx, issueKey); return err })
 	call("Ask", true, func() error { _, err := client.Ask(ctx, refs.ask); return err })
 	call("ReplyOnAsk", false, func() error {
@@ -1939,6 +1944,12 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("OutageEnd", false, func() error { return client.OutageEnd(ctx, rigP, item, effect+1) })
 	call("IssueResults", true, func() error { _, err := client.IssueResults(ctx, issueKey); return err })
 	call("IssueResultsAt", true, func() error { _, err := client.IssueResultsAt(ctx, issueKey, rigCommit); return err })
+	call("IssueRow", true, readIssue)
+	call("RequestClose", false, func() error {
+		_, err := client.RequestClose(ctx, issueKey, dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: issue.LastSeq})
+		return err
+	})
+	call("ReadCloseState", true, func() error { _, err := client.ReadCloseState(ctx, issueKey); return err })
 	return writes
 }
 

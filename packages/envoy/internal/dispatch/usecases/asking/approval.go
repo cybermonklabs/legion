@@ -35,6 +35,9 @@ type ApprovalRequest struct {
 	// the open request that the new one renews, or nil. For an open one Judge returns whom it
 	// waits on: "human" or "agent".
 	Judge func(ctx context.Context, tx store.Tx, open *asks.Ask, documents []model.AskApprovalDocument) (string, error)
+	// Changed hears, before the write commits, which documents the open request named, none where no
+	// request was open, and which it names now. An error of it undoes the request.
+	Changed func(ctx context.Context, tx store.Tx, previous, current []model.AskApprovalDocument) error
 }
 
 // Requested are the documents that a request names, read under their owner's lock.
@@ -89,10 +92,13 @@ func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who
 		if open == nil {
 			opened = true
 			var event *model.Event
-			ask, event, err = a.openRequest(joined, tx, ledger, requested, request.Summary, who)
+			if ask, event, err = a.openRequest(joined, tx, ledger, requested, request.Summary, who); err != nil {
+				return err
+			}
 			appended = []*model.Event{event}
-			return err
+			return request.Changed(ctx, tx, nil, ask.Approval.Documents)
 		}
+		previous := slices.Clone(open.Approval.Documents)
 		if ask, appended, err = a.renewRequest(joined, ledger, requested, *open, renewal{documents: documents, summary: request.Summary, waitsOn: waitsOn}, who); err != nil {
 			return err
 		}
@@ -105,7 +111,7 @@ func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who
 			return fmt.Errorf("ask %q has no event", ask.ID)
 		}
 		ask.OpenedEventID = &opening
-		return nil
+		return request.Changed(ctx, tx, previous, ask.Approval.Documents)
 	})
 	if errors.Is(err, errApprovedAlready) {
 		return Requesting{}, nil

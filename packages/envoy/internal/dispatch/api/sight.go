@@ -152,8 +152,8 @@ func asksSeen(ctx context.Context, q store.Queryer, reader model.Viewer, ids []s
 	if len(ids) == 0 {
 		return seen, nil
 	}
-	rows, err := q.Query(ctx, `select named.id from unnest($1::text[]) named(id) join asks a on a.id = `+store.CastableUUID("named.id")+`
-		where `+access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2"), ids, access.VisibilityArgument(reader))
+	rows, err := q.Query(ctx, `select named.id from unnest($1::text[]) named(id) join `+askrows.Sight("$2")+` a on a.id = `+store.CastableUUID("named.id")+`
+		where a.sees`, ids, access.VisibilityArgument(reader))
 	if err != nil {
 		return nil, fmt.Errorf("read which asks the caller sees: %w", err)
 	}
@@ -449,7 +449,7 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				return
 			}
 			if !found || !sees {
-				writeError(w, r, notFound, noun+" not found")
+				writeError(w, r, notFound, noun)
 				return
 			}
 			next(w, r)
@@ -546,12 +546,16 @@ type sightRow struct {
 func sightNotFound(of ProjectPath, ids *IDRoute) (apicode.Code, string) {
 	row, held := sightStatements[of]
 	if !held {
-		return apicode.NotFound, "row"
+		return apicode.NotFound, "row not found"
 	}
+	code, message := row.code, row.noun+" not found"
 	if ids != nil && row.kind != "" && ids.Kind == row.kind && !ids.NotFound.IsZero() {
-		return ids.NotFound, row.noun
+		code = ids.NotFound
+		if ids.NotFoundMessage != "" {
+			message = ids.NotFoundMessage
+		}
 	}
-	return row.code, row.noun
+	return code, message
 }
 
 func (s *server) sightOf(of projectPath) (sightResolver, bool) {

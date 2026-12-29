@@ -119,6 +119,7 @@ type issueWriteStep struct {
 	parentBefore *string
 	reparent     bool
 	parentAfter  *string
+	fold         bool
 }
 
 func (step issueWriteStep) changesStatus() bool {

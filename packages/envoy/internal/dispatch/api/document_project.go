@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -142,6 +143,11 @@ func (s *server) roomReadBy(r *http.Request, reader model.Actor) bool {
 	return false
 }
 
+func canonicalUUID(value string) bool {
+	id, err := uuid.Parse(value)
+	return err == nil && id.String() == value
+}
+
 func (s *server) callerReads(ctx context.Context, caller model.Actor, project string) (bool, error) {
 	viewer, err := s.viewerAt(ctx, caller)
 	if err != nil {
@@ -156,17 +162,6 @@ func (s *server) callerReadsIssue(ctx context.Context, caller model.Actor, key s
 		return err == nil, err
 	}
 	return s.callerReads(ctx, caller, project)
-}
-
-func (s *server) unreadAsMissing(ctx context.Context, caller model.Actor, project string, err error) error {
-	if err != nil || project == "" {
-		return err
-	}
-	reads, err := s.callerReads(ctx, caller, project)
-	if err == nil && !reads {
-		return pgx.ErrNoRows
-	}
-	return err
 }
 
 const documentProjectsByID = `select id::text, project_key from public.artifacts where id = any($1::uuid[]) and project_key is not null`

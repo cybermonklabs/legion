@@ -29,6 +29,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(askroutes.OpenAskOwner{}):          "OpenAskItemOwner",
 	reflect.TypeOf(displaymodel.MyAnswerItem{}):       "MyAnswerRow",
 	reflect.TypeOf(page[displaymodel.MyAnswerItem]{}): "PageOfMyAnswerRow",
+	reflect.TypeOf(issueWorkflowRead{}):               "IssueWorkflowSnapshot",
 
 	reflect.TypeOf(acceptedComment{}):          "AcceptSuggestionResponse",
 	reflect.TypeOf(acceptedDelivery{}):         "AcceptedMessageDelivery",
