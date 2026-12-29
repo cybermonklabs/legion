@@ -27,4 +27,8 @@ func init() {
 			RowSecurityClasses[name] = table
 		}
 	}
+	activateDeliveryRowSecurity(RowSecurityClasses)
+	mapping := RowSecurityClasses["repo_projects"]
+	mapping.Unkeyed, mapping.Activated = false, true
+	RowSecurityClasses["repo_projects"] = mapping
 }

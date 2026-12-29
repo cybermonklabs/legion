@@ -18,19 +18,6 @@ var graphRowSecurityTables = []string{
 	"priority_nodes", "priority_tuples", "refs", "workflow_nodes", "workflow_tuples",
 }
 
-const graphTuplesBlockOwnerIndex = `create index if not exists graph_tuples_block_owner on public.graph_tuples (split_part(to_id, '#', 1) collate "C")
-	where to_kind in ('block', 'comment_block', 'ask_block', 'message_block')`
-
-const graphLookupIndexes = graphTuplesBlockOwnerIndex + `;
-create index if not exists graph_nodes_block_owner on public.graph_nodes (split_part(id, '#', 1) collate "C")
-	where kind in ('block', 'comment_block', 'ask_block', 'message_block');
-create index if not exists refs_from_block_owner on public.refs (split_part(from_id, '#', 1) collate "C")
-	where from_kind in ('block', 'comment_block', 'ask_block', 'message_block');
-create index if not exists workflow_tuples_block_owner on public.workflow_tuples (split_part(to_id, '#', 1) collate "C")
-	where to_kind in ('block', 'comment_block', 'ask_block', 'message_block');
-create index if not exists graph_nodes_role_project on public.graph_nodes (upper(substring(id from '^legion-([a-z][a-z0-9]{1,9})-.')))
-	where kind = 'role'`
-
 func graphPropagationClasses() RowSecurityList {
 	classes := contentFinalRegistry()
 	for _, name := range graphRowSecurityTables {
@@ -175,7 +162,13 @@ func installedPropagationLookups(t *testing.T, database *Store) []propagationLoo
 type propagationPlanner struct {
 	session *pgx.Conn
 	keys    *explaintest.IndexKeys
+	// enough is an index condition that counts as a search although it does not name the changed row, or empty.
+	enough string
 }
+
+// everyRoleNode is how a new project finds the nodes of its roles. A project comes a few times a month and production
+// holds some ten thousand role nodes, so an index on the project in their ids would cost more than it saves.
+const everyRoleNode = "(kind = 'role'::text)"
 
 func newPropagationPlanner(t *testing.T, database *Store) propagationPlanner {
 	t.Helper()
@@ -195,6 +188,9 @@ func (p propagationPlanner) problems(t *testing.T, lookup propagationLookup) []s
 	}
 	plan := explaintest.GenericPlan(t, t.Context(), p.session, "propagation_lookup", statement,
 		[]string{"public." + lookup.source}, []string{"null"}, "set local enable_seqscan = off")
+	if lookup.source == "projects" && lookup.child == "graph_nodes" {
+		p.enough = everyRoleNode
+	}
 	problems := p.unsearched(t, plan, lookup.alias, changedRowColumn)
 	if lookup.upper != "" {
 		problems = append(problems, p.unsearched(t, plan, "p", childRowColumn)...)
@@ -214,12 +210,17 @@ func (p propagationPlanner) passesNothing(t *testing.T, lookup propagationLookup
 	return !slices.ContainsFunc(explaintest.Nodes(t, plan), func(node explaintest.Node) bool { return node.Relation != "" })
 }
 
+// unsearched describes the reads of alias in plan that no index searches by a column that by finds. A kind finds too
+// many rows to count as a search, and so does each column of broad.
 func (p propagationPlanner) unsearched(t *testing.T, plan json.RawMessage, alias string, by *regexp.Regexp, broad ...string) []string {
 	t.Helper()
 	nodes := explaintest.Nodes(t, plan)
 	children := explaintest.Children(nodes)
 	searched := func(at int) bool {
 		node := nodes[at]
+		if p.enough != "" && node.IndexCond == p.enough {
+			return true
+		}
 		return node.IndexCond != "" && explaintest.CondNamesFirstKey(node.IndexCond, p.keys.FirstKey(t, node.Index)) &&
 			slices.ContainsFunc(by.FindAllStringSubmatch(node.IndexCond, -1), func(column []string) bool {
 				return column[1] != "kind" && !slices.Contains(broad, column[1])
@@ -266,7 +267,7 @@ func (p propagationPlanner) unsearched(t *testing.T, plan json.RawMessage, alias
 }
 
 // TestEveryPropagationLookupSearchesAnIndexWithTheChangedRow plants rows in the graph's tables: with few rows, an index
-// on the kind alone costs the planner no more than the index on the owner or the role.
+// on the kind alone costs the planner no more than the index on the owner.
 func TestEveryPropagationLookupSearchesAnIndexWithTheChangedRow(t *testing.T) {
 	t.Parallel()
 	database, classes := openTestStore(t), contentFinalRegistry()
@@ -428,7 +429,6 @@ func TestAPropagationTakesAnUpperRowOnlyWhereOneOfItsEdgesCanReachIt(t *testing.
 func TestTheLookupCheckRefusesAnUpdateThatLosesTheHintOfOneEdge(t *testing.T) {
 	t.Parallel()
 	database, classes := openTestStore(t), graphPropagationClasses()
-	changeRow(t, database, graphLookupIndexes)
 	plantTuples(t, database)
 	planner := newPropagationPlanner(t, database)
 	for _, update := range []struct {
@@ -480,32 +480,32 @@ func TestTheLookupCheckRefusesAPlanThatDoesNotSearchForTheChangedRow(t *testing.
 		blocks      = `t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')`
 		documentRow = blocks + ` and p.ref_key = split_part(t.to_id, '#', 1)`
 		commentRow  = blocks + ` and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)`
+		ownedBlocks = documentRow + ` and split_part(t.to_id, '#', 1) collate "C" = p.ref_key`
 	)
 	database := openTestStore(t)
-	changeRow(t, database, `drop index if exists public.graph_tuples_block_owner`)
 	changeRow(t, database, `drop index public.user_ask_snooze_ask`)
 	plantTuples(t, database)
 	planner := newPropagationPlanner(t, database)
 	for _, row := range []struct {
 		name, source, child, on string
-		indexed, searched       bool
+		missing, searched       bool
 	}{
 		{name: "a kind that only the tuple's side computes", source: "graph_nodes", child: "graph_tuples", on: sameKind},
 		{name: "the changed row's kind alone", source: "graph_nodes", child: "graph_tuples", on: searchKind},
-		{name: "a fixed kind alone", source: "artifacts", child: "graph_tuples", on: documentRow},
 		{name: "a later column of an index", source: "asks", child: "user_ask_snooze", on: "p.id = t.ask_id"},
 		{name: "the changed row's kind and id", source: "graph_nodes", child: "graph_tuples", on: sameKind + " and " + searchKind, searched: true},
-		{name: "the document of a block address in the database's order", source: "artifacts", child: "graph_tuples", on: documentRow, indexed: true},
-		{name: "the document of a block address", source: "artifacts", child: "graph_tuples", indexed: true, searched: true,
-			on: documentRow + ` and split_part(t.to_id, '#', 1) collate "C" = p.ref_key`},
-		{name: "the comment of a block address without a range", source: "comments", child: "graph_tuples", on: commentRow, indexed: true},
-		{name: "the comment of a block address", source: "comments", child: "graph_tuples", indexed: true, searched: true,
+		{name: "the document of a block address in the database's order", source: "artifacts", child: "graph_tuples", on: documentRow},
+		{name: "the document of a block address", source: "artifacts", child: "graph_tuples", on: ownedBlocks, searched: true},
+		{name: "the comment of a block address without a range", source: "comments", child: "graph_tuples", on: commentRow},
+		{name: "the comment of a block address", source: "comments", child: "graph_tuples", searched: true,
 			on: commentRow + ` and split_part(t.to_id, '#', 1) collate "C" >= 'comment/' || p.id::text and split_part(t.to_id, '#', 1) collate "C" < 'comment/' || p.id::text || '0'`},
 		{name: "the first column of an index", source: "asks", child: "ask_followers", on: "p.id = t.ask_id", searched: true},
+		{name: "a fixed kind alone", source: "artifacts", child: "graph_tuples", on: documentRow, missing: true},
+		{name: "the document of a block address without the index of the owners", source: "artifacts", child: "graph_tuples", on: ownedBlocks, missing: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if row.indexed {
-				changeRow(t, database, graphTuplesBlockOwnerIndex)
+			if row.missing {
+				changeRow(t, database, `drop index if exists public.graph_tuples_block_owner`)
 			}
 			column := "to_id"
 			if row.child != "graph_tuples" {

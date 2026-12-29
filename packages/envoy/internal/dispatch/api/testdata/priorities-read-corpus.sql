@@ -435,13 +435,14 @@ select i.key, i.project, i.number, i.title, i.status,
        case when i.claimed then i.updated_at end as claimed_at
 from corpus_issues i;
 
--- They are written in that one order, the first 1,000 and then the rest, with embeddings analyzed
--- between the two writes. Each issue a write adds enqueues its embedding, and the triggers that
+-- They are written in that one order, the first 1,000 and then the rest, with embeddings and
+-- search_coverage_issues analyzed between the two writes. Each issue a write adds enqueues its embedding, and the triggers that
 -- runs read embeddings back (search_coverage_issue_refresh, meaning_vectors_queue_owner_if_source)
 -- under the plan made while the table held only the caller's 23 rows: a scan of every row, so one
 -- write of every issue costs the square of its issues, some 35 s of the corpus's build. Analyzed
 -- once it holds rows, the table is read through its key, as writeListCorpus reads it for the same
--- reason. An issue's parent can stand anywhere in the order, so the first write would refuse a
+-- reason. search_coverage_issues is read back in the same way, since each issue passes its keys on
+-- to its row there. An issue's parent can stand anywhere in the order, so the first write would refuse a
 -- parent the second writes: the parent's foreign key is deferred to the end of this file, which
 -- checks every row then and makes the key immediate again. The rows, their order and every
 -- trigger's writes are those of one write of them all.
@@ -461,7 +462,7 @@ from corpus_issue_rows
 order by project, number
 limit 1000;
 
-analyze embeddings;
+analyze embeddings, search_coverage_issues;
 
 insert into issues (key, project_key, number, title, status, created_by, rank, parent_key, created_at, updated_at,
                     closed_at, last_seq, claimed_by, claimed_at)

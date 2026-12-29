@@ -1,0 +1,137 @@
+package store
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+)
+
+var listedOutsider = Viewer{Person: "eve", Sees: []string{"PUB"}, Open: true}
+
+func openListedIssues(t *testing.T) *Store {
+	t.Helper()
+	database := openTestStore(t)
+	graphRelationshipExec(t, database.Pool, `
+		insert into projects (key, name, default_assignee, visibility, owner) values
+			('PUB', 'Visible', 'alice', 'public', 'alice'), ('PRIV', 'Hidden', 'alice', 'private', 'alice');
+		insert into issues (key, project_key, number, title, parent_key, created_by, rank) values
+			('PRIV-1', 'PRIV', 1, 'Hidden parent', null, '{"kind":"user","id":"alice"}', '1'),
+			('PRIV-2', 'PRIV', 2, 'Hidden issue', null, '{"kind":"user","id":"alice"}', '2'),
+			('PUB-1', 'PUB', 1, 'Visible child', 'PRIV-1', '{"kind":"user","id":"alice"}', '3'),
+			('PUB-2', 'PUB', 2, 'Visible issue', null, '{"kind":"user","id":"alice"}', '4');
+		insert into events (issue_key, seq, type, actor, payload, notify) values
+			('PRIV-1', 1, 'issue.updated', '{"kind":"user","id":"alice"}', '{}', false),
+			('PUB-1', 1, 'issue.updated', '{"kind":"user","id":"alice"}', '{}', false);
+		insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id) values
+			('PRIV-1', '00000000-0000-4000-8000-000000000921', 1, 'a', 'step', 1, 1, 'hidden-worker', '00000000-0000-4000-8000-000000000923'),
+			('PUB-1', '00000000-0000-4000-8000-000000000922', 1, 'a', 'step', 1, 1, 'visible-worker', '00000000-0000-4000-8000-000000000924');
+		insert into workflow_run_launch_seals (issue_key, run_id, launch) values
+			('PRIV-1', '00000000-0000-4000-8000-000000000921', 2), ('PUB-1', '00000000-0000-4000-8000-000000000922', 2);
+		insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks) values
+			('PRIV-1', '00000000-0000-4000-8000-000000000921', 1, 'Hidden words', 'passed', '', '{}'),
+			('PUB-1', '00000000-0000-4000-8000-000000000922', 1, 'Visible words', 'passed', '', '{}');
+		insert into search_builtin_ranking default values`)
+	return database
+}
+
+func TestARequestReadsNoRowOfAHiddenIssueInTheListAndRunTables(t *testing.T) {
+	t.Parallel()
+	database := openListedIssues(t)
+	ctx := t.Context()
+	request, err := OpenRequestPoolForTest(ctx, database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outsider := WithViewer(ctx, listedOutsider)
+	member := WithViewer(ctx, Viewer{Person: "alice", Sees: []string{"PRIV", "PUB"}, Open: true})
+	for _, table := range []struct {
+		name, key string
+		all       []string
+	}{
+		{"issue_folds", "key", []string{"PRIV-1", "PRIV-2", "PUB-1", "PUB-2"}},
+		{"issue_last_event", "key", []string{"PRIV-1", "PUB-1"}},
+		{"issues_never_appended", "key", []string{"PRIV-1", "PRIV-2", "PUB-1", "PUB-2"}},
+		{"workflow_run_launches", "issue_key", []string{"PRIV-1", "PUB-1"}},
+		{"workflow_run_launch_seals", "issue_key", []string{"PRIV-1", "PUB-1"}},
+		{"workflow_run_reports", "issue_key", []string{"PRIV-1", "PUB-1"}},
+	} {
+		t.Run(table.name, func(t *testing.T) {
+			keys := `select coalesce(array_agg(` + table.key + ` order by ` + table.key + `), '{}') from public.` + table.name
+			visible := slices.DeleteFunc(slices.Clone(table.all), func(key string) bool { return strings.HasPrefix(key, "PRIV-") })
+			requireProjectionKeys(t, ctx, database.Pool, keys, table.all)
+			requireProjectionKeys(t, member, request, keys, table.all)
+			requireProjectionKeys(t, outsider, request, keys, visible)
+		})
+	}
+	t.Run("search_builtin_ranking", func(t *testing.T) {
+		const count = `select count(*) from public.search_builtin_ranking`
+		var stored int
+		if err := database.Pool.QueryRow(ctx, count).Scan(&stored); err != nil || stored != 1 {
+			t.Fatalf("the owner reads %d rows (%v), want the 1 stored", stored, err)
+		}
+		for _, statement := range []string{count, `insert into public.search_builtin_ranking default values`} {
+			if _, err := request.Exec(member, statement); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+				t.Errorf("a request's %q answers %v, want SQLSTATE 42501", statement, err)
+			}
+		}
+	})
+}
+
+func TestTheIssueListMaintenanceKeepsItsOtherSettings(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	maintenance := []string{
+		"events_issue_last_event_delete", "events_issue_last_event_insert", "events_issue_last_event_truncate",
+		"issue_folds_truncate", "issue_folds_write", "issues_never_appended_truncate", "issues_never_appended_write",
+	}
+	down, err := migrationFiles.ReadFile("migrations/20261227153001_issue_list_maintenance.down.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type function struct {
+		Name          string
+		Owner, Public bool
+		Settings      []string
+	}
+	read := func(q Queryer) []function {
+		t.Helper()
+		rows, err := q.Query(t.Context(), `select p.proname::text, p.prosecdef, has_function_privilege('public'::name, p.oid, 'EXECUTE'),
+			coalesce((select array_agg(setting order by setting) from unnest(p.proconfig) setting), '{}')
+			from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any($1) order by 1`, maintenance)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held, err := pgx.CollectRows(rows, pgx.RowToStructByPos[function])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	require := func(state string, held []function, owner bool, shared ...string) {
+		t.Helper()
+		if len(held) != len(maintenance) {
+			t.Fatalf("%s: the catalog holds %d of the %d functions", state, len(held), len(maintenance))
+		}
+		for _, function := range held {
+			want := slices.Clone(shared)
+			if function.Name == "events_issue_last_event_insert" {
+				want = slices.Insert(want, 0, "enable_seqscan=off")
+			}
+			if function.Owner != owner || function.Public == owner || !slices.Equal(function.Settings, want) {
+				t.Errorf("%s: %+v, want it to run as the owner %t, open to every role %t, with the settings %q", state, function, owner, !owner, want)
+			}
+		}
+	}
+	require("migrated", read(database.Pool), true, "search_path=pg_catalog, public, pg_temp")
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+	graphRelationshipExec(t, tx, string(down))
+	require("rolled back", read(tx), false)
+}

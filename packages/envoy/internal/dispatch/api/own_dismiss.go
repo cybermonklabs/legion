@@ -41,6 +41,8 @@ func queueOwnReplyDismissal(ctx context.Context, b *store.WriteBatch, login, thr
 	})
 }
 
+// ownAgentReplyLockRoot makes a session's reply and a write that cites the root wait until this reply ends. That closes no
+// circle of locks: a direct message cites nothing, and its event takes no owner lock.
 const ownAgentReplyLockRoot = `select 1 from messages where id = $1 for update`
 
 func queueOwnAgentReplyRootLock(b *store.WriteBatch, root string) {

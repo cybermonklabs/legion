@@ -20,10 +20,10 @@ func requireInstalledRowSecurity(t *testing.T, database *Store) {
 	t.Helper()
 	catalog := readCatalogRelations(t, database)
 	for name, entry := range RowSecurityClasses {
-		if entry.View || !entry.Keyed() || entry.Surface != "" && !entry.Activated {
+		if entry.View || !entry.Keyed() && entry.Class != RowSecurityBeside || entry.Surface != "" && !entry.Activated {
 			continue
 		}
-		if entry.Unkeyed {
+		if entry.Unkeyed && !entry.TargetOnly {
 			t.Errorf("installed row-security relation %s remains Unkeyed", name)
 		}
 		relation, found := catalog[name]
@@ -100,6 +100,19 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 		if parent := table.PartitionOf; parent != "" && RowSecurityClasses[parent].Class != table.Class {
 			t.Errorf("%s has the class %s, and its partitioned table %s has %s", name, table.Class, parent, RowSecurityClasses[parent].Class)
 		}
+		if table.Class == RowSecurityBeside {
+			if table.KeylessReason == "" {
+				t.Errorf("%s stores no keys and does not say why in KeylessReason", name)
+			}
+			for _, column := range []string{"project_key", "target_project_key", "target_project_keys"} {
+				if slices.Contains(relation.Columns, column) {
+					t.Errorf("%s stores no keys, and the table holds %s", name, column)
+				}
+			}
+			if !RowSecurityClasses[table.Beside.Table].Keyed() {
+				t.Errorf("%s is about a row of %s, which holds no keys either", name, table.Beside.Table)
+			}
+		}
 		if table.View || !table.Keyed() {
 			continue
 		}
@@ -112,8 +125,10 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 			if len(missing) != 0 {
 				t.Errorf("%s: RowSecurityClasses says TargetOnly=true, and the table lacks target columns %v", name, missing)
 			}
-			if slices.Contains(relation.Columns, table.KeyColumn()) {
-				t.Errorf("%s: RowSecurityClasses says TargetOnly=true, and the table already holds source column %s", name, table.KeyColumn())
+			for _, column := range []string{table.KeyColumn(), "owner", table.PartiesColumn()} {
+				if slices.Contains(relation.Columns, column) {
+					t.Errorf("%s: RowSecurityClasses says TargetOnly=true, and the table already holds source column %s", name, column)
+				}
 			}
 		} else if table.Unkeyed != (len(missing) > 0) && !early {
 			t.Errorf("%s: RowSecurityClasses says unkeyed=%t, and the table lacks the columns %v", name, table.Unkeyed, missing)

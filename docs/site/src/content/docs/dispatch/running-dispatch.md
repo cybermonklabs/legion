@@ -784,7 +784,7 @@ more, so each such start logs the ERROR again until this statement gives those c
 update comment_fallback_copies set settled_at = now() where settled_at is null;
 ```
 
-Four more counters count events worth watching.
+Five more counters count events worth watching.
 `envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
 replaced a document without naming the version they replace, which Dispatch takes unchecked until
 every client names one, and `envoy_dispatch_file_replacements_unguarded_total` counts the same for
@@ -1249,6 +1249,10 @@ What a reader sees while two servers are serving:
   `orphaned` or `gone`. An `orphaned` line says `no in-band cure, unless an older build's removal made it during a two-build roll: this build's block-index tick then states that node gone`.
 - Once the rollout is done, run `envoy-dispatch backfill-graph-store`. It gives each run of the
   command bar recorded before this version its interaction node, and it clears each `gone` line.
+  While it runs, a request that creates an item other than an issue may fail once with a server
+  error, if the references of a document already name that item: repeat the request. When a batch of
+  references meets such a creation five times in a row, the command stops and names the batch's first
+  reference. Run it again; it goes on from that batch.
 - A comment that a server of the earlier version writes during the rollout, and a document block
   it indexes then, can keep a record that names no project: `envoy-dispatch census --store` then
   names it `unscoped`. Once every server runs this version, run
