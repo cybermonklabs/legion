@@ -1651,11 +1651,11 @@ func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 	before := len(accessLines(t, logged))
 	found := 0
 	accesslog.HandlerFuncOn(goingRoute, func(w http.ResponseWriter, r *http.Request) {
-		hits, err := served.goingSearch(searchorigin.ForAnswerRun(r), "GOING", model.Actor{}, model.BrowserActor("alice"))(r.Context(), "lighthouse")
+		answer, err := served.goingSearch(searchorigin.ForAnswerRun(r), "GOING", model.Actor{}, model.BrowserActor("alice"))(r.Context(), "lighthouse")
 		if err != nil {
 			t.Errorf("the answerer's search: %v", err)
 		}
-		for _, hit := range hits {
+		for _, hit := range answer.Hits {
 			if hit.ID == issue.Key {
 				found++
 			}

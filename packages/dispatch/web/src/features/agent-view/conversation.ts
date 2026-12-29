@@ -400,6 +400,10 @@ export function mergeHistory(
 
 type ThreadPart = Exclude<ThreadMessageLike["content"], string>[number];
 
+export type ToolThreadPart = Extract<ThreadPart, { type: "tool-call" }> & {
+  readonly title?: string;
+};
+
 export interface StreamPosition {
   readonly at: number;
   readonly historyTie?: string;
@@ -500,16 +504,16 @@ export function toThreadMessages(
         if (message.role !== "assistant") return [];
         if (part.type === "reasoning") return [{ text: part.text, type: "reasoning" as const }];
         const result = state.results[part.toolCallId];
-        return [
-          {
-            argsText: part.argsText,
-            isError: result?.isError ?? false,
-            result: result?.output,
-            toolCallId: part.toolCallId,
-            toolName: part.toolName,
-            type: "tool-call" as const,
-          },
-        ];
+        const call: ToolThreadPart = {
+          argsText: part.argsText,
+          isError: result?.isError ?? false,
+          result: result?.output,
+          toolCallId: part.toolCallId,
+          toolName: part.toolName,
+          type: "tool-call",
+          ...(part.title === undefined ? {} : { title: part.title }),
+        };
+        return [call];
       }),
     createdAt: new Date(message.at),
     id: message.id,
