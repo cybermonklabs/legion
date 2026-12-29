@@ -127,6 +127,10 @@ func TestTaskCopiesLive(t *testing.T) {
 		fixture: f, processes: processes, main: main, participants: map[string][]composedWorkerStart{},
 		deliverE: control == "" || control == "e-wrong-opener" || control == "e-tester-main",
 	}
+	var listener *statesListener
+	if l.deliverE {
+		listener = f.deliveryListener()
+	}
 	example := f.issue(f.home, "Independent tasks and their joined inputs", "backlog", "")
 	conflict := f.issue(f.home, "Conflicting task inputs", "backlog", "")
 	f.home.boot()
@@ -136,7 +140,7 @@ func TestTaskCopiesLive(t *testing.T) {
 		l.twoTasksTwoCopies()
 	})
 	var finishExample func()
-	l.check("d-starts-from-the-join", func() { finishExample = l.dStartsFromTheJoin() })
+	l.check("d-starts-from-the-join", func() { finishExample = l.dStartsFromTheJoin(listener) })
 	l.check("join-conflict-repaired", func() {
 		l.selectPlan(conflict, true)
 		l.twoTasksTwoCopies()
@@ -542,7 +546,7 @@ func (l *taskCopiesLive) walkToD() composedWorker {
 	return d
 }
 
-func (l *taskCopiesLive) dStartsFromTheJoin() func() {
+func (l *taskCopiesLive) dStartsFromTheJoin(listener *statesListener) func() {
 	l.t.Helper()
 	d := l.walkToD()
 	l.commitAndReport("d", d, l.prepare("d", d, "a", "c"))
@@ -577,11 +581,11 @@ func (l *taskCopiesLive) dStartsFromTheJoin() func() {
 	issue, receipts := l.key, l.receipts
 	return func() {
 		l.key, l.receipts = issue, receipts
-		l.publishAndTestE(e, stepE)
+		l.publishAndTestE(listener, e, stepE)
 	}
 }
 
-func (l *taskCopiesLive) publishAndTestE(e composedWorker, step taskStep) {
+func (l *taskCopiesLive) publishAndTestE(listener *statesListener, e composedWorker, step taskStep) {
 	l.t.Helper()
 	head := l.receipts["d"].Commit
 	if remote := l.repo.Head(l.t, step.branch); remote != "" {
@@ -600,7 +604,6 @@ func (l *taskCopiesLive) publishAndTestE(e composedWorker, step taskStep) {
 	if l.control == "e-wrong-opener" {
 		token = "fixture-review-credential"
 	}
-	listener := l.fixture.deliveryListener()
 	status, body := dispatchAnswerWith(l.t, l.fixture.home.github, http.MethodPost, "/repos/"+composedSourceRepo+"/pulls", map[string]string{
 		"head": step.branch, "base": "main", "title": l.key + " joined work", "body": l.key,
 	}, func(req *http.Request) { req.Header.Set("Authorization", "Bearer "+token) })
@@ -666,25 +669,53 @@ func (l *taskCopiesLive) publishAndTestE(e composedWorker, step taskStep) {
 	l.deliverTestedE(listener, pull)
 }
 
+func (l *taskCopiesLive) assertEReviewBases() {
+	l.t.Helper()
+	ctx := l.t.Context()
+	db, err := pgx.Connect(ctx, l.fixture.board.database)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	defer db.Close(ctx)
+	for _, id := range []string{"a", "b", "c", "d", "review-a", "review-b", "review-c", "review-d"} {
+		receipt := l.receipts[id]
+		var base string
+		err := db.QueryRow(ctx, `select coalesce(review_base, '') from workflow_run_launches
+			where issue_key = $1 and run_id = $2::uuid and launch = $3 and session = $4
+			and placement->>'repository' = $5`, l.key, receipt.Run, int64(receipt.Launch), receipt.Session, composedSourceRepo).Scan(&base)
+		if err != nil || base != l.main {
+			l.t.Fatalf("E's joined input %s, receipt %s, launch %d froze review base %q, want %s (%v)",
+				id, receipt.ID, receipt.Launch, base, l.main, err)
+		}
+	}
+}
+
 func (l *taskCopiesLive) deliverTestedE(listener *statesListener, pull composedPull) {
 	l.t.Helper()
+	l.assertEReviewBases()
 	if close := l.fixture.readClose("before-e-protected-merge", l.key); close.State != "open" || l.repo.Head(l.t, "main") != l.main {
 		l.t.Fatalf("E was delivered before its tested pull request merged: %+v", close)
 	}
 	e := l.workflow("tested-e").slot(l.t, "e").Key
 	need := []string{"e", "review-a", "review-b", "review-c", "review-d", "test-e"}
 	mergerID, retroID := "generated/merger/1/"+e, "generated/retro/1/"+e
-	testwait.WithinPolling(l.t, 30*time.Second, testwait.Poll, "E's generated merger and retro after the separate test", func() bool {
+	var mergerSlot, retroSlot composedOutsideSlot
+	if !testwait.Holds(30*time.Second, testwait.Poll, func() bool {
 		view := l.workflow("e-ready-to-merge")
-		for _, id := range []string{mergerID, retroID} {
-			if !slices.ContainsFunc(view.Tasks, func(task composedOutsideSlot) bool {
-				return task.ID == id && (task.Ready || task.Attempt != "")
-			}) {
-				return false
+		mergerSlot, retroSlot = composedOutsideSlot{}, composedOutsideSlot{}
+		for _, task := range view.Tasks {
+			switch task.ID {
+			case mergerID:
+				mergerSlot = task
+			case retroID:
+				retroSlot = task
 			}
 		}
-		return true
-	})
+		return (mergerSlot.Ready || mergerSlot.Attempt != "") && (retroSlot.Ready || retroSlot.Attempt != "")
+	}) {
+		l.t.Fatalf("E's tested pull #%d at %s did not release both generated roles: %s %+v, %s %+v",
+			pull.number, pull.head, mergerID, mergerSlot, retroID, retroSlot)
+	}
 	merger := l.start(mergerID, claim.RoleMerger, need...)
 	retro := l.start(retroID, claim.RoleRetro, need...)
 	l.fixture.report(retro, report.Facts{Summary: "Recorded the walk through E's independent test"})
