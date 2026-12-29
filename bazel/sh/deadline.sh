@@ -45,7 +45,6 @@ while [ "$status" -gt 128 ] && kill -0 "$pid" 2>/dev/null; do
   status=0
   wait "$pid" || status=$?
 done
-# A service can finish gracefully on cancellation and leave children in timeout's group.
 if [ "$status" -ne 0 ] || [ "$canceled" -ne 0 ]; then
   kill -KILL -- "-$pid" 2>/dev/null || :
 fi
