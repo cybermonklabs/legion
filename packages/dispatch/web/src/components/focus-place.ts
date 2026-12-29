@@ -812,6 +812,7 @@ function nativePressTarget(target: Element): Element {
 function isPress(event: Event): event is Event & { readonly target: Element } {
   const { target } = event;
   if (!(target instanceof Element)) return false;
+  if (target.matches('input[type="checkbox"][aria-hidden="true"]')) return false;
   if (event.type === "change" || event.type === "input") return !commitsOnBlur(target);
   if (!(event instanceof KeyboardEvent)) return true;
   if (inputMethodKey(event)) return false;

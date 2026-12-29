@@ -1165,6 +1165,20 @@ test("x selects the focused issue and the bar is told, in the order the table li
   expect(readSelectedIssues()).toEqual(["CORE-1"]);
 });
 
+test("a click that moves no focus, as Safari makes it, on the one marked row's checkbox takes the focus from the bar it closes", async () => {
+  const user = userEvent.setup();
+  table([issue("CORE-1"), issue("CORE-2")]);
+  const box = await screen.findByRole("checkbox", { name: "Select CORE-1" });
+  await user.click(box);
+  const clear = screen.getByRole("button", { name: "Clear selection" });
+  act(() => clear.focus());
+  expect(document.activeElement).toBe(clear);
+  act(() => box.click());
+  expect(box).not.toBeChecked();
+  expect(clear.isConnected).toBe(false);
+  expect(document.activeElement).toBe(box);
+});
+
 test("an issue the table stops listing drops out of the selection and out of what the bar acts on", async () => {
   const user = userEvent.setup();
   table([issue("CORE-1", { title: "Sextant" }), issue("CORE-2", { title: "Astrolabe" })]);
