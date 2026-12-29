@@ -815,6 +815,7 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 		err               error
 		noPublisher       bool
 		retry             bool
+		pastBound         bool
 		settleErr         error
 		wantCount         int
 		wantState         string
@@ -836,6 +837,8 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 			handoff: true, noPublisher: true, wantCount: 1, wantState: model.IntentFailed, wantFailure: "no live session ghost"},
 		{name: "stopped handoff remains observed while application refusal retries",
 			handoff: true, retry: true, wantCount: 1, wantState: model.IntentPending, wantFailure: "no live session ghost"},
+		{name: "stopped handoff whose secondary queue would come past the bound stays refused and is observed once",
+			handoff: true, pastBound: true, wantCount: 1, wantState: model.IntentFailed, wantFailure: "no live session ghost"},
 		{name: "both acknowledgements remain observed when settlement fails", handoff: true, settleErr: errors.New("settlement refused"),
 			wantCount: 2, wantState: model.IntentPending},
 	} {
@@ -889,12 +892,17 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 			if tc.retry {
 				window = time.Hour
 			}
-			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+			options := testServerOptions{
 				envoyURL:         listener.URL,
 				takeoverWindow:   window,
 				agentPublisher:   publisher,
 				noAgentPublisher: tc.noPublisher,
-			})
+			}
+			fake := newFixedStartFake()
+			if tc.pastBound {
+				options.clock = fake
+			}
+			handler, database, _, served := newRegisteredTestServer(t, options)
 
 			created := postAgentMessage(t, handler, "ghost", map[string]any{"body": "Queue me", "delivery": "steer"}, "alice")
 			message := requireCreatedMessage(t, created)
@@ -915,8 +923,12 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 					}
 					observed = append(observed, destination)
 				},
-				OnAnswered: func() { answered++ },
+				OnAnswered: func() {
+					answered++
+					fake.Set(intents[0].DayEnd().Add(time.Minute))
+				},
 			}
+			fake.Set(intents[0].DayEnd().Add(-time.Minute))
 			if tc.settleErr != nil {
 				fence.Hold = func(context.Context, pgx.Tx) error { return tc.settleErr }
 			}
@@ -955,7 +967,7 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 				t.Fatalf("unknown-session sends = %d, want none", len(sends))
 			}
 			wantPublishes := 1
-			if tc.noPublisher || tc.retry {
+			if tc.noPublisher || tc.retry || tc.pastBound {
 				wantPublishes = 0
 			}
 			if len(published) != wantPublishes {
