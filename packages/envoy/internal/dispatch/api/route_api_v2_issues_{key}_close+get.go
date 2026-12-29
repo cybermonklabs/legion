@@ -64,6 +64,12 @@ func (s *server) verifiedCloseState(ctx context.Context, key string) (issueClose
 		if err != nil {
 			return issueCloseState{}, err
 		}
+		confirmed := func() {}
+		if s.closeConfirming != nil {
+			if done := s.closeConfirming(ctx, key); done != nil {
+				confirmed = done
+			}
+		}
 		answer := issueCloseState{Issue: key, Blockers: []issueCloseBlocker{}}
 		err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 			issue := model.Issue{Key: key}
@@ -102,6 +108,7 @@ func (s *server) verifiedCloseState(ctx context.Context, key string) (issueClose
 			}
 			return err
 		})
+		confirmed()
 		if !errors.Is(err, errStaleCloseChecks) {
 			return answer, err
 		}

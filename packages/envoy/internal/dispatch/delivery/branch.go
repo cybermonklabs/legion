@@ -80,7 +80,15 @@ func (c *Branches) CacheState() string {
 // precedence over the process cache for the rest of that request. A writer passes nil and
 // updates the process cache instead.
 type BranchCarry struct {
-	known map[string]cachedBranch
+	known  map[string]cachedBranch
+	stored map[CloseBranchQuery]BranchAnswer
+}
+
+// StoredAnswers returns, for each commit a read through the carry looked up in storage, the
+// stored membership answer that stood when it looked, keyed by the branch it looked on. The
+// first lookup of a key gives its answer.
+func (c *BranchCarry) StoredAnswers() map[CloseBranchQuery]BranchAnswer {
+	return c.stored
 }
 
 type RepositoryRead int
@@ -222,6 +230,9 @@ func (c *Branches) readCommitOnBranch(
 		_, read = c.branchOf(ctx, client, write, carry, repoFull, now, false)
 	}
 	stored, found, err := readBranchCommit(ctx, pool, repoFull, branch, sha)
+	if err == nil && carry != nil {
+		c.keepStored(carry, CloseBranchQuery{Repo: strings.ToLower(repoFull), Branch: branch, Commit: sha}, effectiveStoredBranchAnswer(stored, found, now))
+	}
 	if err != nil {
 		slog.Warn("dispatch: read a commit's branch answer", "repo", repoFull, "branch", branch, "commit", sha, "error", err)
 	} else if mergeLearnedOnBranch(answers, repoFull, branch, sha) {
@@ -344,6 +355,18 @@ func (c *Branches) isDefaultBranch(carry *BranchCarry, repo, branch string) bool
 	defer c.mu.Unlock()
 	held, _ := c.heldLocked(carry, repo)
 	return held.branch == branch
+}
+
+func (c *Branches) keepStored(carry *BranchCarry, key CloseBranchQuery, answer BranchAnswer) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, held := carry.stored[key]; held {
+		return
+	}
+	if carry.stored == nil {
+		carry.stored = map[CloseBranchQuery]BranchAnswer{}
+	}
+	carry.stored[key] = answer
 }
 
 func cannotSeeRepository(err error) bool {

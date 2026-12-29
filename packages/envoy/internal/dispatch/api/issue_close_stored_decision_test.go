@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"net/http"
 	"sync/atomic"
 	"testing"
 
@@ -122,6 +123,55 @@ func TestAVerifiedCloseReadsAgainABranchAnswerThatExpiredAfterItsRead(t *testing
 			}
 			if got := storedCarries(t, rig, mergeCommit); got != 1 {
 				t.Errorf("the read again stored %d answers that main carries %s, want GitHub's one", got, mergeCommit)
+			}
+		})
+	}
+}
+
+// The read of a verified close's state confirms each stored branch answer its read looked up, as
+// main's StillCurrent did: a row that changes between the read and the confirmation makes the
+// read run again, and a row that changes at every attempt answers 503 ISSUE_CHECKS_CHANGED.
+func TestTheVerifiedCloseStateReadsAgainABranchRowThatChangesDuringTheRead(t *testing.T) {
+	t.Parallel()
+	for _, every := range []bool{true, false} {
+		name := "once"
+		if every {
+			name = "every_attempt"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newDocumentCloseRig(t, map[bool]string{true: "VCSE", false: "VCSF"}[every])
+			rig.record(t, "d1", "pass", mergeCommit)
+			writeBranchAnswer(t, rig.database, closeRepo, "main", mergeCommit, true)
+			var attempts atomic.Int64
+			rig.served.closeConfirming = func(context.Context, string) func() {
+				attempt := attempts.Add(1)
+				switch {
+				case attempt > 1 && !every:
+				case attempt%2 == 1:
+					seedExec(t, rig.database, "the branch row goes after the read", `
+						delete from branch_commits where repo = lower($1) and branch = 'main' and sha = $2
+					`, closeRepo, mergeCommit)
+				default:
+					writeBranchAnswer(t, rig.database, closeRepo, "main", mergeCommit, true)
+				}
+				return nil
+			}
+			route := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v2/issues/" + rig.issue + "/close"}}
+			response := rig.serve(rig.request(t, route, tourRequest{As: rig.daemon}, ""))
+			if every {
+				wantCloseError(t, response, apicode.IssueChecksChanged)
+				if got := attempts.Load(); got != closeCheckAttempts {
+					t.Errorf("the close state confirmed %d reads, want %d", got, closeCheckAttempts)
+				}
+				return
+			}
+			state := decodeBody[issueCloseState](t, wantStatus(t, "read the close state", response, http.StatusOK))
+			if state.State != "open" || len(state.Blockers) != 0 {
+				t.Errorf("the close state read again is %s with blockers %+v, want open with none", state.State, state.Blockers)
+			}
+			if got := attempts.Load(); got != 2 {
+				t.Errorf("the close state confirmed %d reads, want 2", got)
 			}
 		})
 	}

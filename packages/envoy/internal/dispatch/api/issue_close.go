@@ -724,6 +724,7 @@ func readerCloseRecord(record issueCloseRecord, sees func(string) bool) issueClo
 type verifiedCloseCheckRead struct {
 	close        *closeCheckRead
 	containing   map[[2]string][]workflowstore.ContainingMerge
+	branches     map[delivery.CloseBranchQuery]delivery.BranchAnswer
 	exactCommits map[[3]string]delivery.BranchAnswer
 	deploys      map[string]closeDeployRead
 	checks       []displaymodel.CheckBlock
@@ -853,6 +854,7 @@ func (s *server) readVerifiedCloseState(ctx context.Context, issueKey string) (*
 	}
 	read.checks = checks
 	read.containing = reader.containingMerges
+	read.branches = reader.live().carried.StoredAnswers()
 	read.exactCommits = reader.exactCommits
 	read.deploys = checkedDeployReads(checks, reader.deploys)
 	return read, nil
@@ -1012,7 +1014,31 @@ func (s *server) verifiedCloseStateBlockers(ctx context.Context, q pgx.Tx, issue
 	if err := confirmContainingMerges(ctx, q, read.containing); err != nil {
 		return nil, err
 	}
+	if err := s.confirmStoredBranches(ctx, q, issue.Key, read.branches); err != nil {
+		return nil, err
+	}
 	return closeBlockers(ctx, q, issue, read.checks, sees, nil)
+}
+
+func (s *server) confirmStoredBranches(ctx context.Context, q queryer, issueKey string, read map[delivery.CloseBranchQuery]delivery.BranchAnswer) error {
+	if len(read) == 0 {
+		return nil
+	}
+	snapshot, err := delivery.ReadCloseFacts(ctx, q, issueKey, delivery.CloseFactQueries{Branches: slices.Collect(maps.Keys(read))})
+	if err != nil {
+		return err
+	}
+	current := make(map[delivery.CloseBranchQuery]delivery.CloseBranchFact, len(snapshot.Stored.Branches))
+	for _, fact := range snapshot.Stored.Branches {
+		current[delivery.CloseBranchQuery{Repo: strings.ToLower(fact.Repo), Branch: fact.Branch, Commit: fact.Commit}] = fact
+	}
+	now := s.resultsNow()
+	for key, before := range read {
+		if fact, held := current[key]; !held || fact.Answer(now) != before {
+			return errStaleCloseChecks
+		}
+	}
+	return nil
 }
 
 type closeCheckList struct {
