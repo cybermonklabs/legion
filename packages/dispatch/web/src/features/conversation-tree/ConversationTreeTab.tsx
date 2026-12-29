@@ -14,6 +14,7 @@ import {
   useState,
 } from "react";
 
+import type { WriteRequest } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import { useNearCards } from "../../lib/near-cards";
@@ -524,6 +525,76 @@ export default function ConversationTreeTab({
     [issueKey, mayWrite, tree]
   );
 
+  /** Where the row stands now: under this node, after the row above it. */
+  const standingPlace = useCallback(
+    (row: TreeRow): { readonly under: string; readonly after?: string } | undefined => {
+      const siblings =
+        row.parent === null ? tree.roots : (tree.rows.get(row.parent)?.children ?? []);
+      const at = siblings.indexOf(row.id);
+      const above = at > 0 ? siblings[at - 1] : undefined;
+      const under = underAddress(issueKey, row.parent, tree);
+      if (under === undefined) return undefined;
+      const over = above === undefined ? undefined : underAddress(issueKey, above, tree);
+      return { under, ...(over === undefined ? {} : { after: over }) };
+    },
+    [issueKey, tree]
+  );
+
+  /** Whose row a press on Delete takes away: the reader's own, with nothing under it, and a
+      question only while it is open, since Dispatch takes a question back by retracting it. */
+  const mayDelete = useCallback(
+    (row: TreeRow): boolean => {
+      if (!mayWrite || isRemoved(row.state) || row.children.length > 0) return false;
+      if (!wroteBy(row, reader)) return false;
+      if (isProposalKind(row.kind)) return row.address !== undefined;
+      if (row.node.kind === "comment") return true;
+      return (
+        row.node.kind === "ask" && row.node.answer === undefined && closedOf(row) === undefined
+      );
+    },
+    [mayWrite, reader]
+  );
+
+  const deleteRow = useCallback(
+    (id: string) => {
+      const row = treeNow.current.rows.get(id);
+      if (row === undefined || !mayDelete(row)) return;
+      select(id, false);
+      const key = encodeURIComponent(issueKey);
+      const node = encodeURIComponent(row.node.id);
+      const place = standingPlace(row);
+      const gone: WriteRequest | undefined =
+        row.node.kind === "comment"
+          ? { body: {}, method: "DELETE", path: `/api/v2/comments/${node}` }
+          : row.node.kind === "ask"
+            ? {
+                body: { kind: "retracted", reason: TREE_WORDS.takenBack },
+                method: "POST",
+                path: `/api/v1/asks/${node}/resolve`,
+              }
+            : undefined;
+      /** The server has no undelete for a post or a question, so Ctrl+Z writes it again with the
+          same words where it stood. */
+      const again: WriteRequest | undefined =
+        place === undefined || row.node.kind === "requirement" || row.node.kind === "check"
+          ? undefined
+          : row.node.kind === "comment"
+            ? {
+                body: { body: row.text, ...place },
+                method: "POST",
+                path: `/api/v2/issues/${key}/comments`,
+              }
+            : {
+                body: { question: row.text, ...place },
+                method: "POST",
+                path: `/api/v2/issues/${key}/asks`,
+              };
+      acts.drop(row, gone, again);
+      acts.say(id, TREE_WORDS.reports.deleted);
+    },
+    [acts, issueKey, mayDelete, select, standingPlace, treeNow]
+  );
+
   const moveRow = useCallback(
     (id: string, way: "indent" | "outdent") => {
       const row = treeNow.current.rows.get(id);
@@ -650,6 +721,10 @@ export default function ConversationTreeTab({
           moveRow(id, act);
           return;
         }
+        if (act === "delete") {
+          deleteRow(id);
+          return;
+        }
       },
       stopAnswer: (id: string) => {
         setAnswering((now) => (now === id ? null : now));
@@ -657,7 +732,7 @@ export default function ConversationTreeTab({
         requestAnimationFrame(() => focusRow(id, false));
       },
     }),
-    [acts, focusRow, moveRow, openUnder, save, select, startEdit, toggleFold, zoomTo]
+    [acts, deleteRow, focusRow, moveRow, openUnder, save, select, startEdit, toggleFold, zoomTo]
   );
 
   const linesNow = useRef({ itemOf, kindsAt, lineOf, lines, shown });
@@ -931,6 +1006,7 @@ export default function ConversationTreeTab({
         words: way === "indent" ? TREE_WORDS.menu.indent : TREE_WORDS.menu.outdent,
       });
     }
+    if (mayDelete(row)) items.push({ act: "delete", words: TREE_WORDS.menu.delete });
     if (row.children.length > 0) {
       items.push({
         act: "fold",

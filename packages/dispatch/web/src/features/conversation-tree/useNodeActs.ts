@@ -70,6 +70,9 @@ export interface NodeActs {
   readonly pending: ReadonlySet<string>;
   readonly undoSteps: readonly UndoStep[];
   accept(row: TreeRow): void;
+  /** Takes the row away: a proposal through node-operations, a post or a question through its own
+   *  route, with the write that puts it back where it stood. */
+  drop(row: TreeRow, gone: WriteRequest | undefined, again: WriteRequest | undefined): void;
   move(row: TreeRow, to: NodePlace, back: NodePlace): void;
   reject(row: TreeRow): void;
   /** What a key or a menu item could not do, said on the row the reader is on. */
@@ -311,6 +314,34 @@ export function useNodeActs({
     [placeOps, send]
   );
 
+  const drop = useCallback(
+    (row: TreeRow, gone: WriteRequest | undefined, again: WriteRequest | undefined) => {
+      if (gone === undefined) {
+        if (row.address === undefined) return;
+        send({
+          act: "reject",
+          ops: [withRevision({ node: row.address, op: "delete" })],
+          rows: [row.id],
+          step: { addresses: [row.address], kind: "reject", rows: [row.id] },
+        });
+        return;
+      }
+      send({
+        act: "reject",
+        ops: [],
+        request: gone,
+        rows: [row.id],
+        step: {
+          addresses: [],
+          kind: "reject",
+          rows: [row.id],
+          ...(again === undefined ? {} : { request: again }),
+        },
+      });
+    },
+    [send, withRevision]
+  );
+
   const reject = useCallback(
     (row: TreeRow) => {
       if (row.address === undefined) return;
@@ -450,5 +481,5 @@ export function useNodeActs({
 
   const say = useCallback((row: string, words: string | undefined) => note([row], words), [note]);
 
-  return { accept, move, notes, pending, reject, remember, save, say, undo, undoSteps };
+  return { accept, drop, move, notes, pending, reject, remember, save, say, undo, undoSteps };
 }
