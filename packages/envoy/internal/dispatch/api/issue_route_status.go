@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -316,7 +317,30 @@ func (s *server) listRouteRoster(ctx context.Context) routeRoster {
 	case err != nil:
 		return routeRoster{reason: model.RouteReasonUnreachable, err: err}
 	}
+	if s.deps.RoleHolders != nil {
+		held, err := s.deps.RoleHolders.Holders(ctx)
+		if err != nil {
+			return routeRoster{reason: model.RouteReasonUnreachable, err: err}
+		}
+		giveRolesToTheirHolders(sessions, held)
+	}
 	return buildRouteRoster(sessions)
+}
+
+func giveRolesToTheirHolders(listed []envoy.Session, held []envoy.HeldRole) {
+	rolesOf := make(map[string][]string, len(held))
+	leased := make(map[string]struct{}, len(held))
+	for _, role := range held {
+		rolesOf[role.SessionID] = append(rolesOf[role.SessionID], role.Role)
+		leased[role.Role] = struct{}{}
+	}
+	for index := range listed {
+		listenersOwn := slices.DeleteFunc(listed[index].Roles, func(role string) bool {
+			_, elsewhere := leased[role]
+			return elsewhere
+		})
+		listed[index].Roles = append(listenersOwn, rolesOf[listed[index].SessionID]...)
+	}
 }
 
 func buildRouteRoster(listed []envoy.Session) routeRoster {

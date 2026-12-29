@@ -1,0 +1,233 @@
+package outbox
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+	"github.com/sjawhar/envoy/internal/dispatch/roleservicetest"
+	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/roleresolution"
+)
+
+const heldFor = 72*time.Hour + time.Minute
+
+type realRoles struct {
+	to    rolesend.Sender
+	told  *toldRoles
+	loses atomic.Bool
+}
+
+func (r *realRoles) Send(ctx context.Context, request rolesend.Request) rolesend.Answer {
+	r.told.mu.Lock()
+	r.told.asked = append(r.told.asked, request)
+	r.told.mu.Unlock()
+	answer := r.to.Send(ctx, request)
+	if r.loses.Load() {
+		return rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored}
+	}
+	return answer
+}
+
+type fullRig struct {
+	*servedRig
+	service *roleservicetest.Service
+	sends   *realRoles
+}
+
+func newFullRig(t *testing.T) *fullRig {
+	t.Helper()
+	full := &fullRig{sends: &realRoles{}}
+	full.servedRig = newRigSending(t, func(rig *servedRig) rolesend.Sender {
+		full.service = roleservicetest.Start(t, roleservicetest.At(rig.url), roles.GroupService)
+		caller, client := connectToRoleService(t, rig.url)
+		quiet := slog.New(slog.DiscardHandler)
+		rig.held.service = dispatchenvoy.NewRoleReader(caller, client, clock.Real(), quiet)
+		full.sends.to, full.sends.told = dispatchenvoy.NewRoleSender(caller, client, clock.Real(), quiet), rig.told
+		return full.sends
+	})
+	return full
+}
+
+func (rig *fullRig) session(t *testing.T, id string) *roleservicetest.Session {
+	t.Helper()
+	return roleservicetest.NewSession(t, roleservicetest.At(rig.url), id, "process-of-"+id, "TT")
+}
+
+func (rig *fullRig) readNotices(t *testing.T) {
+	t.Helper()
+	rig.outbox.passKeptExpiries(t.Context(), unfenced{})
+}
+
+func (rig *fullRig) repeatNotice(t *testing.T, role string) {
+	t.Helper()
+	notices := storedOn(t, rig.client, envoybustest.KeptExpiredSubject(role))
+	if len(notices) == 0 {
+		t.Fatalf("the role service stored no notice of a message for %s", role)
+	}
+	last := notices[len(notices)-1]
+	if _, err := rig.client.JS().Publish(last.Subject, last.Data, natsgo.MsgId(last.MsgID+"-again")); err != nil {
+		t.Fatalf("store the notice again: %v", err)
+	}
+	rig.readNotices(t)
+}
+
+func TestARoleMessageEndsOnceUnderTheFullService(t *testing.T) {
+	t.Parallel()
+	ends := map[string]func(t *testing.T, rig *fullRig, role string){
+		"expired": func(t *testing.T, rig *fullRig, _ string) { rig.service.Pass(t, heldFor) },
+		"recipient_refused": func(t *testing.T, rig *fullRig, role string) {
+			holder := rig.session(t, "ses_refuses")
+			holder.Take(t, role)
+			holder.Refuse(t, role)
+		},
+	}
+	type message struct {
+		role string
+		told func(t *testing.T, says ...string)
+	}
+	writes := map[string]func(t *testing.T, rig *fullRig) message{
+		"an event": func(t *testing.T, rig *fullRig) message {
+			event, first := rig.event(t), rig.now()
+			return message{rig.route, func(t *testing.T, says ...string) { rig.requireEventTold(t, event, first, says...) }}
+		},
+		"a comment": func(t *testing.T, rig *fullRig) message {
+			post := rig.comment(t)
+			return message{rig.mention, func(t *testing.T, says ...string) { rig.requirePostTold(t, post, says...) }}
+		},
+		"a message": func(t *testing.T, rig *fullRig) message {
+			post := rig.message(t)
+			return message{rig.mention, func(t *testing.T, says ...string) { rig.requirePostTold(t, post, says...) }}
+		},
+	}
+
+	for reason, end := range ends {
+		for what, write := range writes {
+			t.Run(what+" stored for nobody ends as "+reason, func(t *testing.T) {
+				t.Parallel()
+				rig := newFullRig(t)
+				sent := write(t, rig)
+				rig.pass(t)
+				end(t, rig, sent.role)
+				rig.readNotices(t)
+				sent.told(t, finalEnds()[reason]...)
+				rig.repeatNotice(t, sent.role)
+				rig.requireNoMoreTold(t, "the same notice again")
+			})
+			for _, noticeFirst := range []bool{true, false} {
+				order := "before"
+				if !noticeFirst {
+					order = "after"
+				}
+				t.Run(what+" whose answer is lost ends as "+reason+", with the notice "+order+" the next try", func(t *testing.T) {
+					t.Parallel()
+					rig := newFullRig(t)
+					sent := write(t, rig)
+					rig.sends.loses.Store(true)
+					rig.pass(t)
+					rig.sends.loses.Store(false)
+					end(t, rig, sent.role)
+					if noticeFirst {
+						rig.readNotices(t)
+						rig.requireNoMoreTold(t, "the notice of a message whose answer was lost")
+					}
+					rig.pass(t)
+					sent.told(t, finalEnds()[reason]...)
+					rig.readNotices(t)
+					rig.requireNoMoreTold(t, "the notice after the next try")
+				})
+			}
+		}
+	}
+
+	t.Run("a notice without a last word", func(t *testing.T) {
+		t.Parallel()
+		rig := newContractRig(t)
+		event := rig.event(t)
+		rig.told.tell(rolesend.Answer{Outcome: rolesend.Stored})
+		rig.pass(t)
+		expire(t, rig.client, rig.route, newestCopyOf(t, rig.roleRig, rig.route, event.ID))
+		rig.keepAgain(t)
+		if asked := rig.asked(fmt.Sprint(event.ID)); len(asked) != 2 {
+			t.Errorf("the event was sent %d times, want it kept once more", len(asked))
+		}
+		rig.requireNothingTold(t)
+	})
+
+	t.Run("a refusal is repeated for its id", func(t *testing.T) {
+		t.Parallel()
+		var mu sync.Mutex
+		var asked []rolesend.Request
+		refused := map[string]rolesend.Answer{}
+		var controllerRuns atomic.Bool
+		rig := newRigSending(t, func(*servedRig) rolesend.Sender {
+			return sendsRoles(func(request rolesend.Request) rolesend.Answer {
+				mu.Lock()
+				defer mu.Unlock()
+				asked = append(asked, request)
+				if before, known := refused[request.PublicationID]; known {
+					return before
+				}
+				switch {
+				case request.Role == feedRole && !controllerRuns.Load():
+					refused[request.PublicationID] = rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.SessionStopped}
+				case request.Role != feedRole && !payloadLeftOut(t, request):
+					refused[request.PublicationID] = rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.TooLarge}
+				default:
+					return rolesend.Answer{Outcome: rolesend.Stored, EventID: request.Envelope.EventID}
+				}
+				return refused[request.PublicationID]
+			})
+		})
+		event := rig.event(t)
+		rig.pass(t)
+		requireNumbers(t, "the event that is too large", asked, 1, 2)
+		if publishedAt(t, rig.database, event.ID) == nil {
+			t.Error("the event is still owed after its small copy was sent")
+		}
+
+		asked = nil
+		rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+		feed := appendFeedCopy(t, rig.roleRig, model.Actor{Kind: "user", ID: "alice"})
+		rig.pass(t)
+		controllerRuns.Store(true)
+		rig.pass(t)
+		requireNumbers(t, "the feed event", asked, 1, 2)
+		if publishedAt(t, rig.database, feed.ID) == nil {
+			t.Error("the feed event is still owed once a controller runs")
+		}
+		rig.requireNothingTold(t)
+	})
+
+	for _, write := range []string{"comment", "message"} {
+		t.Run("a "+write+" that a session was sent", func(t *testing.T) {
+			t.Parallel()
+			const holder = "ses_reads"
+			rig := newFullRig(t)
+			rig.session(t, holder).Take(t, rig.mention)
+			post := map[string]func(*testing.T) sentPost{"comment": rig.comment, "message": rig.message}[write]
+			unread, answered := post(t), post(t)
+			rig.pass(t)
+			for _, sent := range []sentPost{unread, answered} {
+				rig.requireAttempt(t, sent, model.DeliveryStateSent)
+			}
+			createdID(t, "the reply", rig.reply(t, answered, holder))
+			rig.service.Pass(t, heldFor)
+			rig.readNotices(t)
+			rig.requireAttempt(t, answered, model.DeliveryStateSent)
+			rig.requireAttempt(t, unread, model.DeliveryStateFailed)
+			rig.requirePostTold(t, unread, append([]string{"Session `" + holder + "` was sent it"}, finalEnds()["expired"]...)...)
+		})
+	}
+}

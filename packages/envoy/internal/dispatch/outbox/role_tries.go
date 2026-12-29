@@ -88,13 +88,9 @@ func pastRoleLimit(triedFor float64, since time.Duration) bool {
 }
 
 func (e *batchEvent) pastRoleLimit(role string, now time.Time) bool {
-	triedFor, tried := e.roleTriedFor[role]
-	return tried && e.event.Type != model.ControllerFeedEventType && pastRoleLimit(triedFor, now.Sub(e.readAt))
+	triedFor := e.roleSends[role].TriedFor
+	return triedFor != nil && e.event.Type != model.ControllerFeedEventType && pastRoleLimit(*triedFor, now.Sub(e.readAt))
 }
-
-const roleTriedForSQL = `(select jsonb_object_agg(r.addressee, extract(epoch from now() - r.first_tried_at))
-	        from event_recipients r
-	        where r.event_id = e.id and r.addressee_kind = '` + model.RecipientKindRole + `' and r.first_tried_at is not null)`
 
 const roleRowSQL = `(values (true)) one
 			left join event_recipients r on r.event_id = $1 and r.addressee_kind = '` + model.RecipientKindRole + `'
