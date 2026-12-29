@@ -128,7 +128,7 @@ func (w *workflowRuntime) recoverProjectTaskLocator(ctx context.Context, launch 
 		return w.bootStore.BindTaskProcess(ctx, launch, held.Generation)
 	}
 	clearLaunch := func(ctx context.Context, _ claim.Token, generation uint64) error {
-		return w.bootStore.ClearUnstartedTaskProcess(ctx, launch, generation)
+		return nil
 	}
 	if settled, err := machine.SettleCutStart(ctx, launch.ProcessGeneration, clearLaunch); settled || err != nil {
 		return err
