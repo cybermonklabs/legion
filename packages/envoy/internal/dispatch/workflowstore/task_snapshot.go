@@ -1998,6 +1998,7 @@ func (w *TaskWorkflow) unfinishedChangeOf(slot *TaskSlot) (string, bool) {
 			if source := w.Attempt(input.Attempt); source != nil && source.TaskKey == duty.serves {
 				return strings.ToLower(source.Definition.FixesDefect), true
 			}
+			break
 		}
 		return "", false
 	}
