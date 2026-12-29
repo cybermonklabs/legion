@@ -11,8 +11,9 @@ package api
 // A role's environment is part of the daemon API contract (version.go), so this adds an entry
 // even though no HTTP request, answer or settings shape changes. The runtime owns the name, so
 // pod.env, launch specs and provider keys cannot replace it, for every backend and not for Claude
-// Code's roles alone: one rule for all, and no deployment sets the name today. An older worker
-// under this daemon ignores the variable and puts its socket where it did before.
+// Code's roles alone: one rule for all, and no deployment sets the name today. The plugin reads
+// XDG_RUNTIME_DIR first before this change too, so a worker image older than this daemon puts its
+// socket in the new directory as well, which is where the daemon's wrapper makes it.
 const claudeRuntimeDirectoryContract = 20261229113545
 
 func init() {
