@@ -438,7 +438,10 @@ func TestARefusalIsRecordedUnderItsOwnResetAndHoldsWithinTheDrift(t *testing.T) 
 			{"another installation's row at X's reset", WindowScope(InstallationScope(77), githubrate.Core, reset), false},
 		} {
 			rows.rows = []string{row.row}
-			held := client.heldRoute(t.Context(), InstallationScope(7), route)
+			held, read := client.heldRoute(t.Context(), InstallationScope(7), route)
+			if !read {
+				t.Fatalf("%s: the route did not read its holds", row.name)
+			}
 			if row.held && (held == nil || held.Scope != row.row) {
 				t.Errorf("%s: heldRoute = %v, want held under %s", row.name, held, row.row)
 			}
@@ -447,8 +450,8 @@ func TestARefusalIsRecordedUnderItsOwnResetAndHoldsWithinTheDrift(t *testing.T) 
 			}
 		}
 		rows.rows = []string{WindowScope(InstallationScope(7), githubrate.Core, reset)}
-		if held := client.heldRoute(t.Context(), InstallationScope(7), githubrate.Route(http.MethodGet, "/repos/acme/web/pulls/2")); held != nil {
-			t.Errorf("a route no answer named is held by %v, want it sent", held)
+		if held, read := client.heldRoute(t.Context(), InstallationScope(7), githubrate.Route(http.MethodGet, "/repos/acme/web/pulls/2")); !read || held != nil {
+			t.Errorf("a route no answer named has hold %v, read=%t, want a read with no hold", held, read)
 		}
 	})
 }
@@ -489,9 +492,9 @@ func TestTheRowThatEndsLastNamesTheHold(t *testing.T) {
 		{"another window's row ends last of all", []string{other, installation, x}, map[string]time.Duration{other: 90 * time.Minute, installation: 10 * time.Minute, x: 40 * time.Minute}, x},
 	} {
 		rows.rows, rows.ends = row.rows, row.ends
-		held := client.heldRoute(t.Context(), installation, route)
-		if held == nil || held.Scope != row.want || held.Wait != row.ends[row.want] {
-			t.Errorf("%s: heldRoute = %v, want held under %s for %s", row.name, held, row.want, row.ends[row.want])
+		held, read := client.heldRoute(t.Context(), installation, route)
+		if !read || held == nil || held.Scope != row.want || held.Wait != row.ends[row.want] {
+			t.Errorf("%s: heldRoute = %v, read=%t, want held under %s for %s", row.name, held, read, row.want, row.ends[row.want])
 		}
 	}
 }

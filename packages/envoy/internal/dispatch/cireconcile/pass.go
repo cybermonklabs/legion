@@ -440,6 +440,8 @@ type passHooks struct {
 	headLocked    func(repo string, number int, sha string)
 	beforeClear   func(head unreadHead)
 	ledgerRead    func(scopes []string)
+	answersWait   func(running int)
+	takenUp       func(head contracts.CIHead, read bool)
 }
 
 const leaveUnreadTimeout = 2 * time.Second

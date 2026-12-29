@@ -385,7 +385,6 @@ func TestADeferralIsWrittenAgainForAnotherRequestAtTheSameEnd(t *testing.T) {
 	r := &Reconciler{now: func() time.Time { return harnessStart }, Logger: slog.New(slog.DiscardHandler)}
 	writer := &deferralWriter{}
 	head := contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA}
-	key := verifyHeadKey(head)
 	until := harnessStart.Add(2 * time.Hour)
 	for _, step := range []struct {
 		name     string
@@ -403,7 +402,8 @@ func TestADeferralIsWrittenAgainForAnotherRequestAtTheSameEnd(t *testing.T) {
 	} {
 		before := len(writer.deferrals)
 		request := contracts.CIVerifyRequest{Head: head, Revision: step.revision, Stream: step.stream}
-		r.deferVerify(t.Context(), writer, request, key, r.verifyFailed[key], step.until, nil)
+		failed, _ := r.heldVerifyFailure(request)
+		r.deferVerify(t.Context(), writer, request, failed, step.until, nil)
 		if wrote := len(writer.deferrals) > before; wrote != step.writes {
 			t.Errorf("%s: a deferral was written %t, want %t", step.name, wrote, step.writes)
 		}

@@ -120,6 +120,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -177,6 +178,7 @@ type Reconciler struct {
 	VerdictAppID string
 	Logger       *slog.Logger
 	Pace         time.Duration
+	VerifyPace   time.Duration
 	PassTimeout  time.Duration
 	PassDeadline clock.Deadline
 	Instance     func() string
@@ -189,7 +191,10 @@ type Reconciler struct {
 	// a pass's duration (Pass) and Verify's next answer read time.Now.
 	now func() time.Time
 	// passClock owns pass deadlines and pacing gaps. Nil uses clock.Real.
-	passClock clock.Clock
+	passClock       clock.Clock
+	verifyPaceMu    sync.Mutex
+	verifySlotAt    time.Time
+	verifyStartedAt time.Time
 	// hooks are a test's pauses inside a pass and a verify read (passHooks), nil in every
 	// Reconciler but a test's.
 	hooks *passHooks
@@ -199,8 +204,9 @@ type Reconciler struct {
 	// it, and each pass starts it afresh.
 	recordAge recordAge
 
+	verifyMu          sync.Mutex
 	verifyFailed      map[string]verifyFailure
-	readFailed        map[string]verifyFailure
+	readFailed        map[readFailureKey]verifyFailure
 	verifyCurrentness map[verifyCurrentnessKey]verifyCurrentness
 	// headWaits is the heads the pass left to read again on purpose: a head whose read failed,
 	// one whose records do not carry it after its read (CarriesHead's effective answer), and,
@@ -231,9 +237,6 @@ type Reconciler struct {
 	carriedRepairs  map[headKey]time.Time
 	deferredRollups map[headKey]time.Time
 	held            heldHeads
-	// readsListedAt is when the verify loop last listed the read requests (ReadRequestInterval).
-	// Only Verify touches it.
-	readsListedAt time.Time
 
 	readRequestsRead atomic.Int64
 	readRequestCalls atomic.Int64

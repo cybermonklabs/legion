@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -44,6 +45,7 @@ type restCall struct {
 	cancel  context.CancelFunc
 	request *http.Request
 	route   string
+	known   map[string]*rememberedHold
 
 	refused       *restPermitRefusal
 	answer        *restAnswer
@@ -141,24 +143,32 @@ func (c *Client) buildREST() error {
 	}
 	shared := restTransport(func(req *http.Request) (*http.Response, error) {
 		call, _ := req.Context().Value(restCallKey{}).(*restCall)
+		refuse := func(held *RateLimitError) (*http.Response, error) {
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
+			resource, _, named := windowOf(held.Scope, call.scope)
+			if !named {
+				resource = restResource(c.apiPath(req.URL))
+			}
+			c.countRefused(call.caller, call.scope, req.Header.Get("Authorization"), resource)
+			return nil, held
+		}
 		if call != nil && call.bounded == nil {
 			call.route = githubrate.Route(req.Method, c.apiPath(req.URL))
+			known := c.holdInLedger(call.view())
 			var held *RateLimitError
+			var read bool
 			if call.pastHold {
-				held = c.heldSharedLimit(call.caller, call.scope)
+				held, read = c.heldSharedLimit(call.caller, call.scope)
 			} else {
-				held = c.heldRoute(call.caller, call.scope, call.route)
+				held, read = c.heldRoute(call.caller, call.scope, call.route)
+			}
+			if read {
+				call.known = known
 			}
 			if held != nil {
-				if req.Body != nil {
-					_ = req.Body.Close()
-				}
-				resource, _, named := windowOf(held.Scope, call.scope)
-				if !named {
-					resource = restResource(c.apiPath(req.URL))
-				}
-				c.countRefused(call.caller, call.scope, req.Header.Get("Authorization"), resource)
-				return nil, held
+				return refuse(held)
 			}
 		}
 		permitCtx := req.Context()
@@ -175,6 +185,11 @@ func (c *Client) buildREST() error {
 					call.refused = refused
 				}
 				return nil, refused
+			}
+			if call != nil {
+				if held := c.heldSince(call.view(), call.route, call.known); held != nil {
+					return refuse(held)
+				}
 			}
 		}
 		if call == nil {
@@ -403,17 +418,100 @@ func restEndpoint(method, path string) string {
 	return method + " " + strings.Join(parts, "/")
 }
 
-func (c *Client) heldSharedLimit(ctx context.Context, scope string) *RateLimitError {
+type holdView struct {
+	scope       string
+	pastPrimary bool
+}
+
+func (call *restCall) view() holdView {
+	return holdView{scope: call.scope, pastPrimary: call.pastHold}
+}
+
+type rememberedHold struct {
+	until, recorded time.Time
+	inLedger        bool
+}
+
+func (c *Client) rememberHold(scope, limitScope string, hold rememberedHold, restOnly bool) {
+	now := c.limitNow()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, pastPrimary := range [...]bool{false, true} {
+		if pastPrimary && restOnly {
+			break
+		}
+		view := holdView{scope: scope, pastPrimary: pastPrimary}
+		holds := c.holds[view]
+		if holds == nil {
+			holds = make(map[string]*rememberedHold)
+			c.holds[view] = holds
+		}
+		for key, known := range holds {
+			if !known.until.After(now) {
+				delete(holds, key)
+			}
+		}
+		if known := holds[limitScope]; known == nil ||
+			known.until.Before(hold.until) ||
+			known.until.Equal(hold.until) && hold.inLedger && !known.inLedger {
+			latest := hold
+			holds[limitScope] = &latest
+		}
+	}
+}
+
+func (c *Client) rememberLedgerHold(scope string, row limitstate.Limit) {
+	c.rememberHold(scope, row.Scope, rememberedHold{until: row.Until, recorded: row.Recorded(), inLedger: true}, row.RESTOnly)
+}
+
+func (c *Client) holdInLedger(view holdView) map[string]*rememberedHold {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var known map[string]*rememberedHold
+	for scope, hold := range c.holds[view] {
+		if hold.inLedger {
+			if known == nil {
+				known = make(map[string]*rememberedHold)
+			}
+			known[scope] = hold
+		}
+	}
+	return known
+}
+
+func (c *Client) heldSince(view holdView, route string, known map[string]*rememberedHold) *RateLimitError {
+	c.mu.Lock()
+	holds := maps.Clone(c.holds[view])
+	c.mu.Unlock()
+	now := c.limitNow()
+	var latest *RateLimitError
+	for scope, hold := range holds {
+		if hold == known[scope] || !hold.until.After(now) || !c.routeHolds(view.scope, route, scope) {
+			continue
+		}
+		if latest == nil || hold.until.After(latest.Until) {
+			latest = &RateLimitError{
+				Wait: hold.until.Sub(now), Until: hold.until, Scope: scope, Held: true, Recorded: hold.recorded,
+			}
+		}
+	}
+	return latest
+}
+
+func (c *Client) heldSharedLimit(ctx context.Context, scope string) (*RateLimitError, bool) {
 	if c.limits == nil || scope == "" {
-		return nil
+		return nil, false
 	}
 	limit, found, err := c.limitInForce(ctx, scope, true)
 	if err != nil {
-		slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; the request is sent", "scope", scope, "error", err)
-	} else if found {
-		return heldRateLimit(limit)
+		slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; a permitted request still checks the client's known holds", "scope", scope, "error", err)
+		return nil, false
 	}
-	return nil
+	if found {
+		c.rememberLedgerHold(scope, limit)
+		return heldRateLimit(limit), true
+	}
+	return nil, true
 }
 
 func (c *Client) countRefused(ctx context.Context, scope, authorization, resource string) {
@@ -438,14 +536,14 @@ func restResource(path string) string {
 	return githubrate.Core
 }
 
-func (c *Client) heldRoute(ctx context.Context, scope, route string) *RateLimitError {
+func (c *Client) heldRoute(ctx context.Context, scope, route string) (*RateLimitError, bool) {
 	if c.limits == nil || scope == "" {
-		return nil
+		return nil, false
 	}
 	limits, err := c.limitsHeld(ctx, scope)
 	if err != nil {
-		slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; the request is sent", "scope", scope, "error", err)
-		return nil
+		slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; a permitted request still checks the client's known holds", "scope", scope, "error", err)
+		return nil, false
 	}
 	var held *limitstate.Limit
 	for i := range limits {
@@ -455,9 +553,10 @@ func (c *Client) heldRoute(ctx context.Context, scope, route string) *RateLimitE
 		}
 	}
 	if held == nil {
-		return nil
+		return nil, true
 	}
-	return heldRateLimit(*held)
+	c.rememberLedgerHold(scope, *held)
+	return heldRateLimit(*held), true
 }
 
 func exhaustedWindow(header http.Header) bool {
@@ -506,6 +605,8 @@ func (c *Client) recordRESTLimit(ctx context.Context, scope, endpoint string, li
 	if c.limits == nil || limitScope == "" {
 		return
 	}
+	now := c.limitNow()
+	c.rememberHold(scope, limitScope, rememberedHold{until: now.Add(limited.Wait), recorded: now}, primary)
 	record, cancel := c.limitRecordContext(ctx)
 	defer cancel()
 	write := c.limits.Record
@@ -517,6 +618,7 @@ func (c *Client) recordRESTLimit(ctx context.Context, scope, endpoint string, li
 		slog.Error("dispatch githubapp: GitHub's rate limit was not recorded; other processes may ask GitHub inside it", "scope", limitScope, "wait", limited.Wait, "error", err)
 		return
 	}
+	c.rememberLedgerHold(scope, row)
 	limited.useRecordedLimit(row)
 	if limitScope != scope {
 		slog.Warn("dispatch githubapp: GitHub refused a call on one rate window; calls whose last answer named that window wait for the recorded hold to end",

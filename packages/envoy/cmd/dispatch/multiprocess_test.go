@@ -6748,19 +6748,6 @@ func (f *rateLimitGitHub) reads() []string {
 	return slices.Clone(f.tokenReads)
 }
 
-func (p *dispatchProcess) proxyRead(t *testing.T, path string) (status int, retryAfter, code string) {
-	t.Helper()
-	answered, err := p.trySend(http.MethodGet, path, "", asUser(dispatchTestLogin))
-	if err != nil {
-		t.Fatalf("GET %s: %v", path, err)
-	}
-	var body struct {
-		Code string `json:"code"`
-	}
-	_ = json.Unmarshal(answered.body, &body)
-	return answered.status, answered.header.Get("Retry-After"), body.Code
-}
-
 func TestARateLimitOneProcessMetStopsTheOtherFromCallingGitHub(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
