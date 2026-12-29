@@ -610,8 +610,10 @@ a daemon's dead letter and receipt each carry the key the daemon gave the messag
 `source_dedupe_key`. A copy that Dispatch answers for sends neither. A role publish that sent a
 forward the stream may hold, and that the listener did not withdraw, is never answered with a `4xx`
 refusal or a `504`, which say that nothing was stored. It is answered `200`, `202` when the listener
-keeps the message for the role's next holder, or `503` with code `maybe_stored`: send it again under
-the same key. A kept publish that repeats a dedupe key while its first copy is still kept stores
+keeps the message for the role's next holder, or `503`: with code `maybe_stored`, or without a code
+when the stream already knew the message from an earlier request, the listener could not read that
+copy, and no forward of this request went unanswered. After either `503`, send it again under the
+same key. A kept publish that repeats a dedupe key while its first copy is still kept stores
 nothing new.
 While a kept message has at least 20 minutes of its hour left and no live session holds the
 role, the listener raises the role's wake report again every five minutes, so a released Legion
@@ -644,8 +646,8 @@ than its size, cannot keep a new one after that copy has ended, is the `503` wit
 the same key. An unread copy raises no exception, because it can still wait for the role's next
 holder, and costs the sender one. A keep that may
 have stored the copy, because its publish was not acknowledged or an earlier attempt of it is still
-in process, is the `503` with code `maybe_stored`, also when a later attempt of it was denied: send
-it again under the same key. A keep whose error does not say whether anything was stored is the
+in process, is the `503` with code `maybe_stored`, also when a later attempt of it was denied or
+too large: send it again under the same key. A keep whose error does not say whether anything was stored is the
 `503` with `Retry-After: 1` and without that code. The last is a keep while
 the stream does not capture the role's kept lane `notifications.envoy.kept.role.<role>`, as during a
 hub move's quiesce. When a read of its subjects made for the request confirms that, the listener sends nothing and answers the `503` with `Retry-After: 1` that says the message was not

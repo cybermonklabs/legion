@@ -569,7 +569,7 @@ attempt:
 | The stream refuses the publish because it holds its byte limit (`bus.ErrStreamFull`) | `503 {"error":"envoy: the message bus refused the message because its stream is full: <reason>"}` with `Retry-After: 1`, recorded `stream_full` |
 | The stream answers the publish as a duplicate of another request's copy (a repeat under the same key), and the listener reads that copy back at the sequence the verdict named | `200` as the rows above, with `duplicate: true` and an answer read from the stored copy (`publishHeld`, `cmd/listener/stored_copy.go`): the copy's envelope whole (its `event_id`, `issued_at` and body) to the request's own copy and to the copy's own sender (the same `source` and the `source_session` the copy names, and, where the request presents a broker token, the session it proves; a copy that names no session is whole only to its own request); to anyone else, where the request names `Envoy-Reads: key-taken` (`listenerwire.ReadsHeader`), only the copy's `event_id`, times, `topic`, `dedupe_key` and `expects_reply`, and otherwise the envelope the listener built for the request (`requestSender.answer`); the record line names the copy's `event_id` and the request's own sender; a verdict on a resend (`bus.StoredAck.Resent`: the bus's own after the connection's loss took the first send's answer, or one `publishPastInProcess` made after an unanswered send was refused as still in process) that names this request's first send is answered as a new copy, with no `duplicate`; a role send's repeat from a session that has since taken the role, which forwards nothing, is answered from the forward this listener's record names for the earlier holder for the same request (`settledBeforeForward`): the record is the listener's own and lasts 10 minutes; a repeat after that or on another listener answers its own new envelope |
 | The stream answers the publish as a duplicate, and the copy cannot be read back: the read fails or does not answer, the verdict names sequence 0, or that sequence no longer holds a copy with the request's dedupe key. A keep that the stream has once answered as a duplicate is refused after that only for its size (`storeKeptRoleCopy`): it ends here when the read of its copy or of the lane's cursor fails, and when that copy has ended and the keep's next publish fails for a reason other than its size | `503 {"error":"envoy: the stream already knows this message's id, and no stored copy of it was read: <reason>"}` with `Retry-After: 1` and no envelope, recorded `stored_copy_unreadable`, and with `"code":"maybe_stored"` where an earlier send of the same publish went unanswered (`bus.ErrUnacknowledged`) or an attempt of it is still in process; the same request again gets the copy once it can be read, or is kept anew where that copy has ended |
-| The server denies the publish under this listener's own grant (`bus.ErrPublishDenied`), and no earlier attempt of it may be stored | `403 {"error":"envoy: the message bus denied the publish under this listener's own permissions: <reason>"}` with no `Retry-After`, recorded `publish_denied` (below) |
+| The server denies the publish under this listener's own grant (`bus.ErrPublishDenied`), and none of the three exceptions below holds | `403 {"error":"envoy: the message bus denied the publish under this listener's own permissions: <reason>"}` with no `Retry-After`, recorded `publish_denied` (below) |
 | NATS was reconnecting and the publish waited for the connection until the budget ended (`bus.ErrReconnecting`) before it sent anything | `503 {"error":"envoy: the message bus did not answer: <reason>"}` with `Retry-After: 1`, whose reason says `bus: NATS is reconnecting`; nothing was sent, and nothing is sent later |
 | The publish was sent and no acknowledgement arrived: the budget ended first, or the connection's loss took the answer and the resend's too, or came too near the budget's end for a resend, or NATS denied the resend, whose error then holds `bus.ErrPublishDenied` too, or a reply came that is no stream answer (`nats.ErrInvalidJSAck`), which starts no resend (`bus.ErrUnacknowledged`) | `503 {"error":"envoy: the message bus did not answer: <reason>","code":"maybe_stored"}` with `Retry-After: 1`. A send whose answer the connection's loss took on a running client is sent again under the same `Nats-Msg-Id` once the connection is back (`bus.Reconnected`), so the stream keeps one copy, and the route answers that resend's acknowledgement, marked `Resent`, as the rows above. A retry under the same event-naming key answers the stored copy with `duplicate: true` if the first send landed, or stores the first copy otherwise. The failed send does not increment `envoy_sends_unresponsive_total`; its retry increments it only for a successful nonduplicate send to an unresponsive session |
 | A clustered stream refuses the publish because an earlier publish under the same message id is still in process (`bus.ErrDuplicateInProcess`) | The listener publishes again every 50 ms until the stream names the earlier copy, and answers that copy as the duplicate rows above do (`publishPastInProcess`, `publishHeld`); a request whose budget ends first gets `503 {"error":"envoy: an earlier attempt of this message is still being stored: <reason>","code":"maybe_stored"}` with `Retry-After: 1`, recorded `earlier_attempt_in_process`, which costs its sender nothing unless a send of its own went out unanswered |
@@ -609,7 +609,8 @@ Any other failed keep is a `503` of the table. A keep the bus refuses for
 its size is no such 404 but the table's `413`. That holds too where the stream already knew the message and its
 copy was handed over or has ended: the `413` then says both, since no retry of that message can fit. A keep that may have stored the copy, since its
 publish went out and was never acknowledged or an earlier attempt of it is still in process, is the
-table's `503` with `code: "maybe_stored"`, as on the send route (`roleSend.keepFailed`). A keep that
+table's `503` with `code: "maybe_stored"`, also when a later attempt of it was denied or too large,
+as on the send route (`roleSend.keepFailed`). A keep that
 the stream answered as a duplicate and whose copy was not read back is the table's `503` for an
 unread copy, on both routes. It is recorded `stored_copy_unreadable` and raises no refusal exception,
 since the copy can still wait for the role's next holder, and its wake costs the sender one. A role send
@@ -637,7 +638,10 @@ refusal exception, whose wake costs the sender one. A role topic's send then run
 4 s and answers its 200, 202, 403 `capability` or 504 as "Role delivery and exceptions" says.
 
 A publish the server denies under this listener's own grant (`bus.ErrPublishDenied`) is the
-table's `403` on either route, unless an earlier attempt of it may be stored (below). A publish on either transport can be denied this way: a core
+table's `403` on either route, with three exceptions: an earlier attempt of it may be stored
+(below); it is a keep whose message the stream already knew and whose copy has ended, which is the
+table's `503` for an unread copy; or it is any other keep of a role publish, which is the `404`
+above. A publish on either transport can be denied this way: a core
 publish reads the denial from the connection's last error across its flush (`confirmPublished`,
 `internal/bus/confirm.go`), and a JetStream publish, which the stream acknowledges with nothing
 when the server refuses it, reads the violation the server reported under its own subject
@@ -1584,7 +1588,8 @@ the `503` with `Retry-After: 1` of a holder that could not be read, also where t
 holder that the listener's own read missed: nothing was handed to the daemon,
 and no wake was reported. Where the stream may hold an earlier forward of the send, that `503`
 carries `code: "maybe_stored"` (`roleSend.refuse`). A sender that may not see the holder the leaders name gets the `404` of an
-unclaimed role all the same, and so does a send with `"handoff": false`, for which no leader is asked. A keep
+unclaimed role all the same, and so does a send with `"handoff": false`, for which no leader is asked,
+both only when no earlier forward of the send may be stored. A keep
 the bus refused before it sent anything, as a read of its subjects made for the request confirms
 (`bus.ErrSubjectNotDeployed`), is the not-sent `503` recorded `subject_not_deployed` ("Send and
 publish answers"), with no wake reported when the listener found the refusal before the wake
@@ -1626,8 +1631,7 @@ payload's delivery mode; and `504` with `reason`, `event_id`, `dedupe_key`, `hol
 `attempts` once the four seconds passed, which keeps nothing, since keeping is the 202 answer
 above. That reason is always `delivery_failed`, the one 504 reason the route gives: no forward of the message
 can have been stored for its holder (no live holder to forward to, a holder lookup
-that failed or ran out of time, or forwards that the stream refused, that were answered
-no-responders or that ended before their publish). When the stream may hold a forward, the answer is the `503` with
+that failed or ran out of time, or forwards none of which can have been stored, as below). When the stream may hold a forward, the answer is the `503` with
 `code: "maybe_stored"` instead (below). A forward a send stored itself - a new copy, or a duplicate of a send
 of its own that went out unanswered - later than `roles.ForwardFenceAge` and the route's 3.5 s
 budget after the resolution that chose its holder (`roles.ForwardStoredTooLate`) may sit on a
@@ -1683,7 +1687,8 @@ first sent, so the message can stand beside a newer one of the same sender and l
 the withdrawal cannot be written or read back, the copy or its read fails, or an edge listener
 cannot use the kept lane, the send returns `503` with `code: "maybe_stored"` and `Retry-After: 1`. The listener
 records `forward_unsettled`. If a key reused for a second role meets a withdrawn frame of the first role,
-the publish route returns `409` and records `forward_key_conflict`. The sender must use a new key
+the publish route returns `409` and records `forward_key_conflict`, when no earlier forward of the
+send may be stored. The sender must use a new key
 for a different message. A frame for another role that was not withdrawn still gets the duplicate
 answer for the frame that stands. The drain ends a conflicting kept copy with a dead letter to its
 sender or a notice to Dispatch, as applicable. If the copy names no sender session and is not
