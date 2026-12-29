@@ -556,7 +556,7 @@ func upsertPreparedHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Broke
 	if err != nil {
 		return headWritten{}, err
 	}
-	if err := requirePreparedOwners(held, prepared.owners); err != nil {
+	if err := requirePreparedOwners(held, nil); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
 	prepared.owners = held
