@@ -23,7 +23,7 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		body []byte
 		plan *goingplan.Plan
 	)
-	err := a.s.withGoingSources(ctx, func() error {
+	err := a.s.withGoingSources(ctx, func(filled bool) error {
 		return goingrun.WithLeasedPlan(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
 			caller, refused := a.authorizeCallOn(ctx, tx, request, true)
 			if refused != nil {
@@ -46,6 +46,11 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 				return 0, err
 			}
 			if inserted {
+				if !filled {
+					if err := backend.protection.refuseUnfilled(); err != nil {
+						return 0, err
+					}
+				}
 				if err := keepGoingPlanProtection(ctx, tx, plan.Run, plan.Number, backend.protection); err != nil {
 					return 0, err
 				}

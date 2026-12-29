@@ -445,18 +445,20 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 		whole = &text
 	}
 	step := goingrun.NewStep{Number: req.Step, Kind: req.Kind, Body: req.Body, Note: req.Note, Whole: whole, Frames: goingFrames(req.Frames)}
+	filled := false
 	if slices.ContainsFunc(req.Frames, func(f agentwire.Frame) bool { return f.Name == goingReplyFrame }) {
 		caller, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken})
 		if refusal != nil {
 			return agentwire.StepAnswer{}, refusal
 		}
 		step.PrepareFrames = func(ctx context.Context, tx pgx.Tx, frames []goingrun.Frame) error {
-			return a.s.goingKeepLinkWords(ctx, tx, req.Run, caller.actor, frames)
+			return a.s.goingKeepLinkWords(ctx, tx, req.Run, caller.actor, frames, filled)
 		}
 	}
 	var seq int64
 	err := a.workerWrite(ctx, req.Run, req.LeaseToken, func(ctx context.Context) error {
-		return a.s.withGoingSources(ctx, func() (err error) {
+		return a.s.withGoingSources(ctx, func(tried bool) (err error) {
+			filled = tried
 			seq, err = goingrun.Step(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken, step)
 			return err
 		})

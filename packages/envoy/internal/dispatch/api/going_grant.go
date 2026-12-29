@@ -241,8 +241,12 @@ func refreshGoingMembership(membership *identity.Membership, ctx context.Context
 func currentGoingMembership(membership *identity.Membership, ctx context.Context, q queryer, login string) error {
 	read := membership.People.Membership
 	if postgres, ok := membership.People.(*peoplestore.PgPeopleStore); ok && q != nil {
-		read = func(ctx context.Context, login string) (auth.PersonMembership, bool, error) {
-			return postgres.MembershipOn(ctx, q, login)
+		read = func(ctx context.Context, login string) (current auth.PersonMembership, found bool, err error) {
+			err = store.AsOwnerIn(ctx, q, store.OwnerReadsGoingRunGrant, func(q store.Queryer) error {
+				current, found, err = postgres.MembershipOn(ctx, q, login)
+				return err
+			})
+			return current, found, err
 		}
 	}
 	return membership.ConfirmCurrent(ctx, login, read)
@@ -255,15 +259,17 @@ func (s *server) goingTokenCaller(ctx context.Context, q queryer, grant goingGra
 	var scopes, projects []string
 	var revokedAt *time.Time
 	var expired bool
-	err := q.QueryRow(ctx, `
-		with current_token as materialized (
-			select owner, name, scopes, projects, revoked_at, expires_at
-			from agent_tokens
-			where id = $1::uuid`+lock+`
-		)
-		select owner, name, scopes, projects, revoked_at, expires_at <= clock_timestamp()
-		from current_token
-	`, *grant.token).Scan(&owner, &name, &scopes, &projects, &revokedAt, &expired)
+	err := store.AsOwnerIn(ctx, q, store.OwnerReadsGoingRunGrant, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			with current_token as materialized (
+				select owner, name, scopes, projects, revoked_at, expires_at
+				from agent_tokens
+				where id = $1::uuid`+lock+`
+			)
+			select owner, name, scopes, projects, revoked_at, expires_at <= clock_timestamp()
+			from current_token
+		`, *grant.token).Scan(&owner, &name, &scopes, &projects, &revokedAt, &expired)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenRevoked}
 	}
