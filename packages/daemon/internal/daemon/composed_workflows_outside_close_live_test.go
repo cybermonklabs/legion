@@ -437,7 +437,7 @@ func TestFormerImplementerCanUploadUntilVerifiedClose(t *testing.T) {
 	f.admitWithApprovedSpec(r, issue)
 	worker := f.worker(r, issue.Key, claim.RoleImplementer)
 	f.assertStart(worker, issue.Key, f.workflow("own-worker-started", issue.Key).slot(t, "work"))
-	result := f.report(worker, report.Facts{Summary: "Reconciled the ledger.", Commit: pull.head, PullRequest: pull.result()})
+	result := f.report(worker, report.Facts{Summary: "Reconciled the ledger.", Commit: pull.head, Body: `{}`, PullRequest: pull.result()})
 	f.completed("own-worker-reported", issue.Key, worker, result)
 	f.passDeliveryCheck(pull, "check")
 	landed := f.landDeliveryPull(listener, "own-protected-merge", pull, true)
