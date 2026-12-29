@@ -5099,6 +5099,9 @@ describe("dispatch resend command removed", () => {
       saved_at: new Date().toISOString(),
     });
 
+    const savedFile = join(dir, `${key}.json`);
+    const bytesBefore = readFileSync(savedFile);
+
     let fetchCalled = false;
     const stdout: string[] = [];
     const stderr: string[] = [];
@@ -5108,7 +5111,9 @@ describe("dispatch resend command removed", () => {
         return new Response("{}", { status: 200 });
       },
       {
-        preconnect(_url: string | URL, _options?: { dns?: boolean; tcp?: boolean }): void {},
+        preconnect(_url: string | URL, _options?: { dns?: boolean; tcp?: boolean }): void {
+          fetchCalled = true;
+        },
       }
     );
     const io: DispatchCliIo = {
@@ -5123,6 +5128,9 @@ describe("dispatch resend command removed", () => {
     expect(fetchCalled).toBe(false);
     const outText = stdout.join("");
     expect(outText).toContain("resend");
+    expect(outText).toContain("unknown command");
+    const bytesAfter = readFileSync(savedFile);
+    expect(bytesAfter).toEqual(bytesBefore);
     const answerFiles = readdirSync(dir).filter((f) => f.endsWith(".answer.json"));
     expect(answerFiles).toHaveLength(0);
     const lockFiles = readdirSync(dir).filter((f) => f.endsWith(".lock"));
