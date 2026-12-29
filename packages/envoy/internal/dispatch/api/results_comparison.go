@@ -182,6 +182,7 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	}
 	markNotCounted(check, compared)
 	check.PassStands = passStandsOf(*check, compared)
+	check.CIUnread = ciUnread(*check, compared)
 	return nil
 }
 
