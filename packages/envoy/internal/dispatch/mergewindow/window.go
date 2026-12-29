@@ -970,7 +970,9 @@ func recordAsked(asked map[string]int, number int, facts ...string) map[string]i
 		if asked == nil {
 			asked = map[string]int{}
 		}
-		asked[fact] = number
+		if _, held := asked[fact]; !held {
+			asked[fact] = number
+		}
 	}
 	return asked
 }
@@ -1089,7 +1091,9 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	}
 	for _, q := range asked {
 		x, other := w.prs[q.x], w.prs[q.q]
-		mayLand := w.mayLandOnDefault(q.q)
+		// A pull request the window would never judge, and that no unread queue place could put in
+		// front of the subject, can hold nothing, so it is never named.
+		mayLand := w.subject(q.q) || w.queueUnread(q.q)
 		if q.noHead {
 			fact := fmt.Sprintf("the state of #%d", other.Number)
 			unread.add(fact, "")

@@ -122,6 +122,26 @@ func PeerReadDeferred(s Snapshot, a Answers) map[int]bool {
 	return deferred
 }
 
+// PeerReadKept is, by head, whether the window keeps the run already posted at that head while
+// only a peer's facts are unread (keepPeerReadPublications), with the read bound of every deferred
+// verdict still open, as a pass that has just set it holds it (boundPeerReads), for those tests.
+func PeerReadKept(s Snapshot, a Answers, now time.Time) map[string]bool {
+	e := Evaluate(s, a)
+	for i := range e.Heads {
+		for j := range e.Heads[i].PullRequests {
+			if v := &e.Heads[i].PullRequests[j]; v.peerReadOnly {
+				v.PeerReadUntil = now.Add(GitHubReadBound)
+			}
+		}
+	}
+	keepPeerReadPublications(s, e, now)
+	kept := map[string]bool{}
+	for _, h := range e.Heads {
+		kept[h.Head] = h.keepForPeerRead
+	}
+	return kept
+}
+
 // Budget is repo's pass budget at e and whether a pace has set it (askState), for those tests.
 func Budget(e *Evaluator, repo string) (int, bool) {
 	e.mu.Lock()

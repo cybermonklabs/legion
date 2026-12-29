@@ -3,7 +3,9 @@ package mergewindow_test
 import (
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
@@ -87,6 +89,7 @@ func TestANotJudgedCheckSaysWhyItNamesAnotherPullRequest(t *testing.T) {
 			pull(3, issueAt("ACME", 20), func(p *mergewindow.PullRequest) { p.ChecksHead = "older" }),
 		)
 		heads := mergewindow.Evaluate(s, answer(s, edge{headOf(1), headOf(3)})).Heads
+		lines := 0
 		for _, n := range []int{1, 2} {
 			h, v := verdictOf(t, heads, n)
 			if v.Kind != mergewindow.NotJudged {
@@ -95,6 +98,16 @@ func TestANotJudgedCheckSaysWhyItNamesAnotherPullRequest(t *testing.T) {
 			if want := "Not judged: whether #3 holds it; the checks of #3 at h3"; h.Title != want {
 				t.Fatalf("the title of the head #%d shares = %q, want %q", n, h.Title, want)
 			}
+			// A member's own line carries the relation only where its own judgement recorded it, so
+			// no member reads a claim about itself that its judgement did not make.
+			if strings.Contains(v.Line, "cannot tell whether #3 holds it") {
+				lines++
+			} else if strings.Contains(v.Line, "cannot tell whether") {
+				t.Fatalf("#%d's line = %q, want it to name #3 or no pull request at all", n, v.Line)
+			}
+		}
+		if lines == 0 {
+			t.Fatalf("neither member's line named #3, want the member whose judgement asked about #3 to name it")
 		}
 	})
 	t.Run("a number in the path of a fact", func(t *testing.T) {
@@ -133,6 +146,7 @@ func TestANotJudgedCheckSaysWhyItNamesAnotherPullRequest(t *testing.T) {
 // read of a peer clears it.
 func TestANotReadyPullRequestKeepsItsRunThroughAPeerRead(t *testing.T) {
 	t.Parallel()
+	now := time.Date(2026, 12, 29, 7, 57, 48, 0, time.UTC)
 	for _, row := range []struct {
 		name   string
 		change func(*mergewindow.PullRequest)
@@ -156,6 +170,16 @@ func TestANotReadyPullRequestKeepsItsRunThroughAPeerRead(t *testing.T) {
 			if deferred := mergewindow.PeerReadDeferred(s, a); !deferred[1] {
 				t.Errorf("#1 defers the peer read = %v, want true: a not-ready subject keeps its run too", deferred[1])
 			}
+			// The deferral is only the first half: what the reader sees is the run already posted,
+			// kept where the window would otherwise replace it.
+			if kept := mergewindow.PeerReadKept(s, a, now)[headOf(1)]; !kept {
+				t.Errorf("#1's head keeps its posted run = %v, want true", kept)
+			}
+			required := window(s.PullRequests...)
+			required.RequiredChecks = append(required.RequiredChecks, checknames.MergeWindowCheck)
+			if kept := mergewindow.PeerReadKept(required, a, now)[headOf(1)]; kept {
+				t.Errorf("#1's head keeps its posted run where the repository requires the merge-window check = %v, want false", kept)
+			}
 		})
 	}
 	t.Run("a fact of its own is unread", func(t *testing.T) {
@@ -167,6 +191,9 @@ func TestANotReadyPullRequestKeepsItsRunThroughAPeerRead(t *testing.T) {
 		a := answer(s, edge{headOf(1), headOf(2)})
 		if deferred := mergewindow.PeerReadDeferred(s, a); deferred[1] {
 			t.Errorf("#1 defers the peer read = %v, want false: no read of a peer clears its own stack", deferred[1])
+		}
+		if kept := mergewindow.PeerReadKept(s, a, now)[headOf(1)]; kept {
+			t.Errorf("#1's head keeps its posted run = %v, want false: no read of a peer clears its own stack", kept)
 		}
 	})
 }

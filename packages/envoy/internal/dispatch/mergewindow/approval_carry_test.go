@@ -67,6 +67,59 @@ func TestUnreadCarryOfStackLenderCannotFreeAConflictingHead(t *testing.T) {
 	}
 }
 
+// TestANotJudgedCheckNamesNoDraftAsAPossibleHolder: #3 cannot be judged because the approval of
+// the pull request its change conflicts with may or may not carry to that pull request's head.
+// Where that pull request is an ordinary one, the check says the window cannot tell whether it
+// holds #3. Where it is a draft the queue does not hold, it can never land, so it can hold
+// nothing: the fact stays unread and stays named, and the words that say it may hold #3 are not
+// written. A reviewer found the window writing them on 2026-12-29.
+func TestANotJudgedCheckNamesNoDraftAsAPossibleHolder(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		draft bool
+		named bool
+	}{
+		{"an open pull request it conflicts with", false, true},
+		{"a draft the queue does not hold", true, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := carryStack()
+			s.PullRequests[0].Approvals = []Approval{{Reviewer: "alice", Commit: "oldbottom"}}
+			s.PullRequests[0].Draft = row.draft
+			s.approvalCarry = map[conflicts.ForwardMergePair]rankEligibility{
+				{From: "older", To: "top"}:        rankEligible,
+				{From: "oldbottom", To: "bottom"}: rankCarryUnread,
+			}
+			w := newWindow(s)
+			answers := Answers{}
+			for _, q := range w.needed() {
+				verdict := conflicts.VerdictClean
+				if q.Head == "middle" && q.Protected == "bottom" {
+					verdict = conflicts.VerdictConflict
+				}
+				answers[ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{Question: q, Verdict: verdict}
+			}
+			for _, head := range w.evaluate(answers).Heads {
+				if head.Head != "middle" {
+					continue
+				}
+				if head.PullRequests[0].Kind != NotJudged || !strings.Contains(head.Title, "the approval of #1") {
+					t.Fatalf("middle = kind %v, title %q; want Not judged on the unread carry of #1", head.PullRequests[0].Kind, head.Title)
+				}
+				if named := strings.Contains(head.Title, "whether #1 holds it"); named != row.named {
+					t.Fatalf("middle's title = %q, names #1 as a possible holder = %v, want %v", head.Title, named, row.named)
+				}
+				if named := strings.Contains(head.PullRequests[0].Line, "cannot tell whether #1 holds it"); named != row.named {
+					t.Fatalf("middle's line = %q, names #1 as a possible holder = %v, want %v", head.PullRequests[0].Line, named, row.named)
+				}
+				return
+			}
+			t.Fatal("no verdict for the middle-ranked head")
+		})
+	}
+}
+
 func TestCarryReadsOmittedBaseMergeVerdictAsUnknown(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
