@@ -18,7 +18,7 @@ These packages of `packages/envoy` hold to [the rule above](a-test-in-a-package-
 
 Those whose tests open a database (architecture, duty, events, files, mergebotstore, processes, redeliver, routes, sessionanswers, startup, dpopreplay, peoplestore, projectowners, textversions and pglisten) run 4 at once:
 each `TestMain` calls `storetest.SetDefaultParallel` before `storetest.Main`, `storetest.MainEager`, `storetest.MainEagerBuilt`, `storetest.Run`, `storetest.RunEager` or `storetest.RunEagerBuilt`, and `storetest.DefaultParallel` says why it is 4.
-Each test has a database of its own (`storetest.Open`), a NATS account of its own (`testnats`, in redeliver), or nothing it shares.
+Each test has a database of its own (`storetest.Open`), a NATS server of its own (`testnats`, in redeliver), or nothing it shares.
 In textversions, the startup and idle tests run beside the others.
 They use `synctest` to advance time while the server has not started or the fill has no work.
 Only tests that ask for a filled template build one.
@@ -29,7 +29,7 @@ Seven of its tests stay serial, each with its comment:
 the grammar re-index's xid window (`Measure` needs the process to itself), the statement timings, the excerpt statement plans, three resolver tests that replace the default logger, and `TestAKindComparesTheAuthorOrTheCredentialItsEntryStates` (`visibility_comparison_test.go`), which adds two kinds to the process's node registry.
 
 `internal/dispatch/cireconcile` also runs 4 at once through `storetest.SetDefaultParallel`.
-Each harness has its own database, GitHub stand-in and NATS account on the package's shared server.
+Each harness has its own database, GitHub stand-in and NATS server.
 A test that needs to advance a pass deadline gives the reconciler a `clocktest.Fake` through its unexported `passClock` (`clock.Clock`) field.
 The harness's wrapper checks the configured `PassTimeout`; the fake preserves `context.DeadlineExceeded`.
 The listener's summary loop runs on the harness's `ciClock` at `cmd/listener`'s 5 s debounce and 1 s tick, and a test that waits for what the loop writes moves that clock (`driveLoop`, `drivenUntil`).

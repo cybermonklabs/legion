@@ -366,7 +366,7 @@ def private_saved_run(path, set_path, *, build_commit, mode, label, planned_vers
         if row.keys() != {"id", "requests", "results"} or len(row["results"]) > header["limit"]:
             raise OutputRefused("invalid saved answer")
         for attempt in row["requests"]:
-            if attempt.keys() != {"at", "status", "took_ms", "wall_ms", "degraded", "error"}:
+            if attempt.keys() != {"at", "status", "took_ms", "wall_ms", "degraded", "rerank_fallback", "error"}:
                 raise OutputRefused("invalid saved request fields")
             public_timestamp(attempt["at"])
             status = attempt["status"]
@@ -380,6 +380,8 @@ def private_saved_run(path, set_path, *, build_commit, mode, label, planned_vers
                     raise OutputRefused("invalid saved request duration")
             if attempt["degraded"] is not None and type(attempt["degraded"]) is not bool:
                 choice(attempt["degraded"], quality_run.DEGRADED_REASONS, "saved degraded status")
+            if attempt["rerank_fallback"] is not None and type(attempt["rerank_fallback"]) is not bool:
+                choice(attempt["rerank_fallback"], quality_run.RERANK_FALLBACKS, "saved rerank fallback")
             if attempt["error"] is not None:
                 if status is not None and attempt["error"] == f"HTTPError {status}":
                     continue
