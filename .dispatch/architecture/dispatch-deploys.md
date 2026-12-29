@@ -8,8 +8,6 @@ paths:
   - packages/envoy/internal/dispatch/api/apicode/deploys_conditions.go
   - packages/envoy/internal/cistore/reader.go
   - packages/envoy/internal/cistore/reader_test.go
-  - packages/envoy/dispatchwire/deploys
-  - packages/envoy/dispatchwire/events/deploys.go
   - packages/envoy/internal/dispatch/api/deps_deploys.go
   - packages/envoy/internal/dispatch/api/core/deps_deploys.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_deploys.go

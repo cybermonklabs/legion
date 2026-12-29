@@ -9,8 +9,6 @@ paths:
   - packages/envoy/internal/dispatch/model/agents_model.go
   - packages/envoy/internal/dispatch/api/apicode/agents_codes.go
   - packages/envoy/internal/dispatch/api/apicode/agents_conditions.go
-  - packages/envoy/dispatchwire/agents
-  - packages/envoy/dispatchwire/events/agents.go
   - packages/envoy/cmd/dispatch/settings_pod_view.go
   - packages/envoy/cmd/dispatch/settings_pod_view_test.go
   - packages/envoy/internal/dispatch/api/deps_agents.go

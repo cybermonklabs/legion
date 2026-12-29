@@ -9,8 +9,6 @@ paths:
   - packages/envoy/internal/dispatch/model/search_model.go
   - packages/envoy/internal/dispatch/api/apicode/search_codes.go
   - packages/envoy/internal/dispatch/api/apicode/search_conditions.go
-  - packages/envoy/dispatchwire/search
-  - packages/envoy/dispatchwire/events/search.go
   - packages/envoy/cmd/dispatch/settings_search.go
   - packages/envoy/cmd/dispatch/settings_meaning_vectors.go
   - packages/envoy/cmd/dispatch/settings_search_test.go

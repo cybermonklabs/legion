@@ -8,8 +8,6 @@ paths:
   - packages/envoy/internal/dispatch/model/identity_model.go
   - packages/envoy/internal/dispatch/api/apicode/identity_codes.go
   - packages/envoy/internal/dispatch/api/apicode/identity_conditions.go
-  - packages/envoy/dispatchwire/identity
-  - packages/envoy/dispatchwire/events/identity.go
   - packages/envoy/cmd/dispatch/settings_identity.go
   - packages/envoy/cmd/dispatch/settings_auth.go
   - packages/envoy/cmd/dispatch/settings_identity_test.go

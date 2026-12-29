@@ -9,8 +9,6 @@ paths:
   - packages/envoy/internal/dispatch/model/documents_model.go
   - packages/envoy/internal/dispatch/api/apicode/documents_codes.go
   - packages/envoy/internal/dispatch/api/apicode/documents_conditions.go
-  - packages/envoy/dispatchwire/documents
-  - packages/envoy/dispatchwire/events/documents.go
   - packages/envoy/cmd/dispatch/settings_text_trees.go
   - packages/envoy/cmd/dispatch/settings_text_trees_test.go
   - packages/envoy/internal/dispatch/api/deps_documents.go
