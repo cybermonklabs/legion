@@ -63,3 +63,5 @@ func run(lookup func(string) (string, bool), getenv func(string) string, stdout,
 	}
 	return exitStopped
 }
+
+var _ = probeClock
