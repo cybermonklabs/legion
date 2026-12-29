@@ -1909,7 +1909,7 @@
 # merge_window, chat, model_gateway, identity, secrets_broker, embed, embed_documents, legion and
 # file_store, each {answer_time: "sample", day, source, answers, p50_seconds, p95_seconds} or
 # {answer_time: "fallback", latency, why}, with served: {alive, answered, refused, abandoned,
-# failed_publishes}, a stand-in the run did not
+# failed_publishes}, and published for one that publishes (legion), a stand-in the run did not
 # start absent); hub-store.json, each hub pod's claim and its peak use (The hub's data volumes,
 # above); pods-window-start.json and pods-window-end.json, kubectl's -o json List of every pod of
 # the run as loadgen run starts and after the drain, before Dispatch is scaled to 0, which

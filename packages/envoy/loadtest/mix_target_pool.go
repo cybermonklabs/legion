@@ -336,7 +336,21 @@ func (d *mixDrawer) drawPooled(r *rand.Rand, e *mixEntry, pool *mixTargetPool, s
 	if moved {
 		remapped = 1
 	}
+	if spec.refusesOnceTaken {
+		taken := t
+		t.landed = func() { pool.refuse(taken) }
+	}
 	return d.advance(t, pool, spec), cmp.Or(src, t.source), remapped, true
+}
+
+func (p *mixTargetPool) refuse(t mixTarget) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.refused == nil {
+		p.refused = newMixTargetPool(p.perReplica, nil)
+	}
+	t.refused = true
+	p.refused.hold(t)
 }
 
 func (d *mixDrawer) advance(t mixTarget, pool *mixTargetPool, spec mixTargetSpec) mixTarget {

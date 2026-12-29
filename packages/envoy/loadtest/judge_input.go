@@ -213,6 +213,7 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 		Window:                window,
 		Families:              families,
 		RouteDaily:            routeDaily,
+		PlannedRoutes:         plannedRoutes(sum.Mix),
 		ShortEntries:          shorts,
 		CPUMinutesExpected:    int(we.Sub(ws) / cloudsqlAlignment),
 		Restarts:              restarts,
@@ -238,6 +239,7 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 		RequestLines:          lines.counts(sum.Mix),
 		RequestLinesUnread:    lines.unread,
 		SearchFound:           searchFoundOf(sum.Mix),
+		LiveDeliveries:        liveDeliveriesOf(sum.Live),
 		DisturbedPods:         disturbed,
 		FixturePreparation:    readStepFixturePreparation(step),
 	}
@@ -724,6 +726,24 @@ func plannedFamiliesAndRouteDaily(rec *mixRecord) ([]routeClass, map[string]int6
 		}
 	}
 	return families, daily
+}
+
+func plannedRoutes(rec *mixRecord) []string {
+	if rec == nil {
+		return nil
+	}
+	planned := map[string]bool{}
+	for _, e := range rec.Entries {
+		if e.PerSecond > 0 {
+			planned[e.Method+" "+e.Route] = true
+		}
+	}
+	for _, s := range rec.Sockets {
+		if s.Sockets > 0 {
+			planned[s.Method+" "+s.Route] = true
+		}
+	}
+	return sortedKeys(planned)
 }
 
 func mixHolds(sum summary, keep func(map[string]string) bool) bool {

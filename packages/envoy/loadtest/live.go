@@ -162,8 +162,11 @@ type liveSummary struct {
 	Frames                   int    `json:"live_frames"`
 	Transport                string `json:"transport,omitempty"`
 	OrderViolations          int    `json:"live_order_violations"`
+	FramesWithinLimit        int64  `json:"live_frames_within_limit"`
 	FrameMsFromCreatedAt     stat   `json:"live_frame_ms_from_created_at"`
 	FrameMsFromWriteResponse stat   `json:"live_frame_ms_from_write_response"`
+
+	Bus *deliveryTimes `json:"bus_deliveries,omitempty"`
 }
 
 func summarizeLive(frames []liveFrame, end int64, writes []writeRec, commits []commitRow) liveSummary {
@@ -192,7 +195,11 @@ func summarizeLive(frames []liveFrame, end int64, writes []writeRec, commits []c
 			continue
 		}
 		if f.created != 0 {
-			fromCreated = append(fromCreated, float64(f.at-f.created)/1e6)
+			took := time.Duration(f.at - f.created)
+			fromCreated = append(fromCreated, float64(took)/1e6)
+			if took.Seconds() <= liveDeliveryLimit {
+				out.FramesWithinLimit++
+			}
 		}
 		if t, ok := committed[f.marker]; ok && f.id == t.primaryID {
 			fromResponse = append(fromResponse, float64(f.at-t.response)/1e6)

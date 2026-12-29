@@ -81,10 +81,13 @@ func graphQLPricingWindow(from, to *githubfake.Counts) (*githubfake.GraphQLPrici
 		return nil, reason
 	}
 	window := &githubfake.GraphQLPricing{TableSHA256: end.TableSHA256, Priced: priced, Unpriced: unpriced}
+	if start.Formula == end.Formula {
+		window.Formula = end.Formula
+	}
 	if end.TableSHA256 == "" {
 		reason = "the GitHub fake loaded no GraphQL cost table: its table hash is empty at the window's start and at its end"
 	}
-	if len(unpriced) == 0 {
+	if len(unpriced) == 0 || window.Formula != "" {
 		return window, reason
 	}
 	named := make([]string, 0, len(unpriced))
@@ -95,6 +98,20 @@ func graphQLPricingWindow(from, to *githubfake.Counts) (*githubfake.GraphQLPrici
 		reason += "; "
 	}
 	return window, reason + "the window holds unpriced GraphQL requests, by fingerprint: " + strings.Join(named, ", ")
+}
+
+func pricedByFormula(p *githubfake.GraphQLPricing) string {
+	if p == nil || p.Formula == "" || len(p.Unpriced) == 0 {
+		return ""
+	}
+	table, formula := 0, 0
+	for _, n := range p.Priced {
+		table += n
+	}
+	for _, n := range p.Unpriced {
+		formula += n
+	}
+	return fmt.Sprintf("%d of the window's %d GraphQL requests match no entry of the cost table and are charged what GitHub's published formula gives their text (%s)", formula, table+formula, p.Formula)
 }
 
 func requestsAdded(from, to map[string]int, noun string) (map[string]int, string) {

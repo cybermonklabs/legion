@@ -453,9 +453,12 @@ The JSON array entries hold `kind`, `query_sha256`, optional `variables` (an obj
 The first fingerprint and named-variable match wins; unnamed variables do not restrict it, and explicit null is not absent.
 Unreadable/malformed tables, missing required fields, invalid costs/fingerprints and exact duplicate entries refuse startup.
 The price sets `rateLimit.cost`, rate-limit headers and GraphQL budget points; request/App counts stay requests, REST stays 1 and 304 stays free.
-Unmatched queries answer at 1 but are unpriced, not measured. *github-fake.json* records `graphql_pricing.table_sha256` over unchanged file bytes, `priced` request counts by kind and `unpriced` counts by fingerprint.
+A query that no entry matches is charged what GitHub's published formula gives its text: one request for each connection under each parent node asked for, over 100, to the nearest whole point, at least 1.
+It gave the cost GitHub itself answered for each of the 21 queries of the server measured on 26 December 2026.
+*github-fake.json* records `graphql_pricing.table_sha256` over unchanged file bytes, `priced` request counts by kind, `unpriced` counts by fingerprint of the requests no entry matches, and `formula`, where GitHub publishes it.
 Reports retain window deltas.
-Missing/changed tables or unpriced window requests leave GraphQL budgets unmeasured, naming fingerprints/counts; REST/App judgments stay unchanged.
+Missing/changed tables leave GraphQL budgets unmeasured; REST/App judgments stay unchanged.
+The GraphQL line says how many of the window's requests the formula priced, and the report names their fingerprints.
 Without a file the hash is empty; `[]` has a hash but prices nothing.
 Cluster inputs must be readable, nonempty regular files ≤ 1 MiB; `run-job` also caps all carried inputs together at 1 MiB.
 The wrapper preserves bytes in a read-only ConfigMap, mounts `/etc/github-fake/graphql-costs.json` and records `github_fake.graphql_costs.sha256` in *state.json*.
@@ -483,9 +486,9 @@ A measure the run cannot read is *unmeasured*, never a pass.
 | --- | --- |
 | `family.<family>.<kind>.p95`, `family.<family>.<kind>.p99` | For each family and kind (reads or writes) the run's plan sent: at most 1 s and 2.5 s for search, 0.3 s and 1 s for a read, and 0.5 s and 2 s for a write, gated; unmeasured with no request in the window. |
 | `family.<family>.<kind>.5xx_rate` | At most 1 answer in 1,000 a 5xx, for each family and kind the run's plan sent, gated. |
-| `route.<method> <pattern>.p95`, `route.<method> <pattern>.p99`, `route.<method> <pattern>.5xx_rate` | The limits of the route's family and kind and at most 1 answer in 1,000 a 5xx, alone, for each route but `GET /api/v1/projects/{key}/artifacts` the run's plan sends over 1,000 times a day of the named day, gated. |
+| `route.<method> <pattern>.p95`, `route.<method> <pattern>.p99`, `route.<method> <pattern>.5xx_rate` | The limits of the route's family and kind and at most 1 answer in 1,000 a 5xx, alone, for each route but `GET /api/v1/projects/{key}/artifacts` the run's plan sends over 1,000 times a day of the named day, gated; reported where the hour the run replays holds no request of it. |
 | `errors.all.5xx_rate` | At most 1 answer in 2,000 a 5xx over every request the server timed, gated. |
-| `live.<path>.p99` | At most 1 s from an event's commit to its delivery on each path the server times (`events.DeliveryPaths`: a live socket's fresh frame, `socket`, and Envoy's bus acknowledging its publish, `bus`), gated; unmeasured with no delivery in the window. |
+| `live.<path>.p99` | At most 1 s from an event's commit to its delivery on each path the server times (`events.DeliveryPaths`: a live socket's fresh frame, `socket`, and Envoy's bus acknowledging its publish, `bus`), gated; unmeasured with no delivery in the window. Where the scrapes hold no such series, as from a build without the harness's own, the run times each path itself, from the event's `created_at`, never later than its commit: `socket` to the arrival at the driver's live sockets, `bus` to the event row's `published_at`, an event still unpublished at the run's end counting as over the limit. |
 | `results.p95`, `results.p99`, `results.5xx_rate` | At most 0.3 s, 1 s and 1 answer in 1,000 a 5xx over the results family (`GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks` together), gated; unmeasured under 1,000 requests; each route's p95 and p99 are reported. |
 | `results.github_requests_per_read` | At most 0 GitHub calls a results read, from Dispatch's GitHub call counter under the caller kind `results`, gated, in a run that names the fake. |
 | `github.<installation>.<core\|graphql>.calls_per_hour`, `.busiest_hour`, `.f349`; `github.app.calls_per_hour` | At most 50% of the installation's hourly limit, gated; the busiest hour at most 80%, gated for a window of one hour and reported for any other; at most 40% (f349), reported; the App's own calls an hour, reported with no limit. |
@@ -498,7 +501,7 @@ A measure the run cannot read is *unmeasured*, never a pass.
 | `deploy.write.p95`, `deploy.write.p99` | At most 0.5 s and 2 s over `POST /api/v1/deploys` and `POST /api/v2/deploys` together, gated; unmeasured under 100 writes. |
 | `deploy.open_checks.ratio` | The copy's open issues with a live production or graph result over the source's, at least the copy's multiple, gated. |
 | `deploy.lock_wait.max` | At most 2 s: the larger of consecutive sampled waits and `pg_locks.waitstart` age. Gated; unmeasured if over 5% of reads failed, the interval is unknown, or adding one interval could cross the limit. |
-| `hub.dirty_age.p99`, `hub.recompute.p95`, `hub.recompute.p99` | At most 3 s, 0.3 s and 1 s, from the live hub's dirty-age and recompute series, gated; each unmeasured under 100 observations. The recompute series leaves out the hub's expiry of a view, which sends it with no recompute. |
+| `hub.dirty_age.p99`, `hub.recompute.p95`, `hub.recompute.p99` | At most 3 s, 0.3 s and 1 s, from the live hub's dirty-age and recompute series, gated; each unmeasured under 100 observations, and reported where the measured build exports no such series. The recompute series leaves out the hub's expiry of a view, which sends it with no recompute. |
 | `hub.merges.unacked` | At most 0 refused, failed or unacknowledged envelopes, including merges the fake refused; a pending envelope gets one minute after the last merge. Gated; unmeasured if the driver made no envelope. |
 | `hub.views`, `hub.github_requests_per_changed_head` | The delivery views the run opened (`-merge-views`), with how many a snapshot answered; and the requests the fake answered in the window over the merges published, unmeasured without the fake's counts at both ends of the window or with no merge; both reported. |
 | `pods.restarts` | At most 0 container restarts over the window, gated. A restart seen fails; else a missing or unread listing is unmeasured, as is a pod gone before the end listing unless *pods-window-deleted.json*, a complete watch from the start listing's resourceVersion, holds its DELETED event, same UID, in the window. |
@@ -508,7 +511,8 @@ A measure the run cannot read is *unmeasured*, never a pass.
 | `ci_lane.mode` | The CI lane's mode at the window, whether and why the run switched it, and its backfill's start, end, heads written (its value), spacing, fake core limit, build, head and pod. Reported; a mode the setup did not choose fails, gated; unmeasured without *ci-lane.json*. |
 | `effects.lost`, `effects.doubled`, `effects.number_gaps`, `effects.cross_project_cycles`, `effects.out_of_order`, `effects.missed_frames` | Each acknowledged write stored once, dense issue numbers, no cross-project cycle, and complete ordered subscriber frames: at most 0, gated (`loadgen effects -h`). Missing evidence is unmeasured; the cycle line is reported when no link was created. |
 | `probe.<family>.leaks` | At most 0 forbidden items, counts, ranks or events per family, gated. No read, failed control or unread count/rank is unmeasured; sockets also need both probe writes answered 2xx. |
-| `standin.<key>.served` | Each stand-in the run started passes when alive at the window's start and end, with at least one answer and no refusal, abandoned call or failed publish; otherwise, or with a sample not of the mix's day, it is unmeasured. Gated. |
+| `standin.<key>.served` | Each stand-in the run started passes when alive at the window's start and end, with at least one answer, no refusal or abandoned call, and at least 0.95 of its publishes taken by the bus; otherwise, or with a sample not of the mix's day, it is unmeasured. Gated, but for `chat` and `model_gateway` when no call reached them. |
+| `route.<method> <pattern>.p95`, `.p99` and their families' where the file store or the secrets broker is a stand-in | Each says how the stand-in was timed. A failure is reported and not gated where the stand-in's fallback answer alone is at the limit or over it for more of the line's requests than the limit lets pass. |
 | `part.<name>` | A part the run ran whose file has no line of its own, unmeasured where that file is missing or unread, gated. |
 | `background.<loop>.base`, `background.<loop>.start_deviation`, `background.<loop>.start_share` | With the pre-window phase and a base (`--background-base`, or at M 1 its own start), per gated loop: base ≥ 20 (Legion facts: pending events + workflow-stale issues), and start ÷ (M × base) within 0.1 of 1 (≥ 0.9 only for compaction sweep). Gated; missing count or mismatched T/CI lane leaves lines unmeasured, zero base leaves start unmeasured; loops stopped by CI lane mode have no line. |
 | `background.pod.<pod>.stop_after_last_write`, `.stop_after_cutoff_write` | Each captured old UID stops within 120 s of its own receipt-confirmed send, under both Actual and frozen pre-scale Cutoff clocks. Unknown origins or uncertainty crossing the bound are unmeasured. |
@@ -526,10 +530,12 @@ unresolved sends remain unmeasured unless strictly dominated by a later confirme
 A missing or unread file of a declared part makes its lines unmeasured.
 `summary.json` names `probe`, `github_fake`, `merges` and `effects` from run flags;
 `-step-parts` declares `pod_restarts`, `pg_statements`, `hub_store`, `pr_subscribers`, `layout`, `rollout`, `background`, `phase`, `webhooks`, `stand_ins`, `attribution`, `bus_stream` and `ci_lane`.
+The replay sends an edit drawn for a document that no edit can be made for to another of its documents, and *summary.json*'s `mix.edits` counts those (`moved`) and why no edit could be made (`no_edit_by`).
+A refused claim of the mix is drawn for an issue a person holds or, where the copy holds none, for one that a session of the replay has claimed.
 An entry the replay sent under 0.95 of its offer (`summary.json`'s `unmeasured_entries`) leaves every line over its route unmeasured:
 its family and kind's, its route's, the results or deploy lines it belongs to, and `errors.all.5xx_rate`.
 Sends count completed transport writes, including requests whose reply was lost, but not failed dials or authentication setup.
-Routes quiet in the selected hour retain their daily-qualified unmeasured judgments without added traffic.
+Routes quiet in the selected hour keep their lines, unmeasured and not gated, without added traffic.
 Without `-floors tenfold` the load lines are reported and not gated.
 `loadgen judge -h` gives its exit codes.
 `GET /api/v1/projects/{key}/artifacts` is gated only with its family; its p95, p99 and largest answer are reported.

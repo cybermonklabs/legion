@@ -97,7 +97,7 @@ replay_background() {
     -out "/work/steps/$name/background-$phase.json" -pg-file "$JOB_SECRETS/pg-url" -nats "nats://${P}nats.$NS.svc:4222" ${BACKGROUND_CANCELS[@]+"${BACKGROUND_CANCELS[@]}"}
   rc=$(runner_wait "$job" "$BACKGROUND_SECONDS" "$RUN_DIR/steps/$name")
   [ "$rc" != 0 ] || return 0
-  note "replay-mix $name: loadgen background -phase $phase ended with $rc, so the report has no $phase count; see $RUN_DIR/steps/$name/$job.log"
+  note "replay-mix $name: loadgen background -phase $phase ended with $rc, so the report has no $phase count: $(tail -n 5 "$RUN_DIR/steps/$name/$job.log" 2>/dev/null | tr '\n' ' ')(see $RUN_DIR/steps/$name/$job.log)"
 }
 
 replay_phase_count() {

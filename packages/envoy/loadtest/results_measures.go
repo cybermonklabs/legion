@@ -164,7 +164,7 @@ func githubBudgetMeasures(fake *githubFakeWindow, window reportWindow) []measure
 		return []measure{{ID: measureFakeUnhandled, Unit: unitCount, Limit: &unhandledLimit, Comparison: compareAtMost, Gated: true, State: measureUnmeasured, Reason: reason}}
 	}
 	perHour := func(calls int) float64 { return float64(calls) * time.Hour.Seconds() / span.Seconds() }
-	_, graphQLReason := graphQLPricingWindow(fake.From, fake.To)
+	pricing, graphQLReason := graphQLPricingWindow(fake.From, fake.To)
 	if graphQLReason == "" {
 		graphQLReason = backwardsGraphQLPoints(fake.From, fake.To)
 	}
@@ -186,6 +186,9 @@ func githubBudgetMeasures(fake *githubFakeWindow, window reportWindow) []measure
 			f349 := atMostMeasure(id("f349"), value, githubF349Share*limit, unitCallsPerHour)
 			f349.Gated = false
 			lines := []measure{atMostMeasure(id("calls_per_hour"), value, githubBudgetShare*limit, unitCallsPerHour), busiest, f349}
+			if counter.name == "graphql" {
+				lines[0].Reason = pricedByFormula(pricing)
+			}
 			if counter.name == "graphql" && graphQLReason != "" {
 				for i := range lines {
 					lines[i].State, lines[i].Value, lines[i].Reason = measureUnmeasured, nil, graphQLReason

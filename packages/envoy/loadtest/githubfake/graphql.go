@@ -56,7 +56,7 @@ func prepareGraphQLCosts(table []GraphQLCost) ([]GraphQLCost, []byte, error) {
 	return prepared, encoded, nil
 }
 
-func (f *Fake) graphQLPrice(query string, variables map[string]any) (GraphQLCost, string) {
+func (f *Fake) graphQLPrice(query string, set []selection, variables map[string]any) (GraphQLCost, string) {
 	sum := sha256.Sum256([]byte(query))
 	fingerprint := hex.EncodeToString(sum[:])
 	for _, entry := range f.graphQLCosts[fingerprint] {
@@ -72,7 +72,32 @@ func (f *Fake) graphQLPrice(query string, variables map[string]any) (GraphQLCost
 			return entry, fingerprint
 		}
 	}
-	return GraphQLCost{Cost: 1}, fingerprint
+	return GraphQLCost{Cost: graphQLQuery{variables: variables}.formulaCost(set)}, fingerprint
+}
+
+const graphQLPageMax = 100
+
+func (q graphQLQuery) formulaCost(set []selection) int {
+	return max(1, (q.connectionRequests(set, 1)+50)/100)
+}
+
+func (q graphQLQuery) connectionRequests(set []selection, parents int) int {
+	requests := 0
+	for _, s := range set {
+		nodes := parents
+		first, isFirst := s.arguments["first"]
+		last, isLast := s.arguments["last"]
+		if isFirst || isLast {
+			page, ok := q.resolve(cmp.Or(first, last)).(float64)
+			if !ok {
+				page = graphQLPageMax
+			}
+			requests += parents
+			nodes = parents * int(page)
+		}
+		requests += q.connectionRequests(s.children, nodes)
+	}
+	return requests
 }
 
 func (c *call) graphQL() answer {
@@ -87,7 +112,7 @@ func (c *call) graphQL() answer {
 	if err != nil {
 		return unhandledAnswer("a query it cannot read: " + err.Error())
 	}
-	price, fingerprint := c.fake.graphQLPrice(request.Query, request.Variables)
+	price, fingerprint := c.fake.graphQLPrice(request.Query, set, request.Variables)
 	query := graphQLQuery{variables: request.Variables, types: c.fake.graphQLTypes()}
 	data, err := query.answer(c.fake.queryRoot(price.Cost), set)
 	if err != nil {

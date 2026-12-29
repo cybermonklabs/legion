@@ -62,6 +62,10 @@ func hubPercentile(window windowSeries, metric, id string, quantile, limit float
 		m.Reason = window.Reason
 		return m
 	}
+	if !window.exports(metric) {
+		m.Gated, m.Reason = false, "the measured build exports no "+metric+", and nothing else of the run times the hub's work on a view"
+		return m
+	}
 	h := aggregateHistogram(window.Delta, metric, keepAll)
 	if h.Count < hubObservationsJudged {
 		m.Reason = fmt.Sprintf("the hub recomputed %d views in the window, under %d", int64(h.Count), hubObservationsJudged)

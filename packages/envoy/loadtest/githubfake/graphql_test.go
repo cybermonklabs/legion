@@ -847,3 +847,47 @@ func TestGraphQLPricingMatchesExactQueriesAndNamedVariablesInFileOrder(t *testin
 		t.Errorf("unhandled query answered %d and changed counts from %+v to %+v, pricing from %+v to %+v; want one unhandled request without a charge or pricing count", response.StatusCode, before, after, pricingBefore, pricingAfter)
 	}
 }
+
+// TestAQueryTheTableLacksIsChargedByGitHubsFormula: a query no entry prices is charged what GitHub's
+// published formula gives its text. The first three are queries of the server's, each charged what
+// GitHub itself answered for it on 26 December 2026; the last takes its page size from a variable.
+func TestAQueryTheTableLacksIsChargedByGitHubsFormula(t *testing.T) {
+	t.Parallel()
+	base := serve(t, syntheticPricingCommand(t, "[]").Options)
+	token := mint(t, base, "acme/widgets")
+	for _, row := range []struct {
+		name, document string
+		variables      map[string]any
+		cost           int
+	}{
+		{"100 pull requests, 100 labels and 20 reviews each", `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:OPEN,first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft mergeable reviewDecision stack{number baseRefName} labels(first:100){pageInfo{hasNextPage} nodes{name}} latestOpinionatedReviews(first:20,writersOnly:true){pageInfo{hasNextPage endCursor} nodes{databaseId state submittedAt author{login} commit{oid}}}}}}rateLimit{cost}}`, nil, 2},
+		{"100 pull requests, 3 parents each", `query($owner:String!,$name:String!,$cursor:String){
+		  repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:OPEN,first:100,after:$cursor){
+		  totalCount pageInfo{hasNextPage endCursor} nodes{number state headRefOid baseRefName isDraft mergeable reviewDecision stack{number baseRefName} baseRef{target{oid}} potentialMergeCommit{oid parents(first:3){nodes{oid}}}}}}rateLimit{cost}}`, nil, 1},
+		{"the merge queue's first page", `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner isPrivate defaultBranchRef{name target{oid}} mergeQueue{entries(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{headCommit{oid} position state pullRequest{number headRefOid}}}}}rateLimit{cost}}`, nil, 1},
+		{"a page size by variable", `query($owner:String!,$name:String!,$page:Int!){repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:$page){nodes{labels(first:1){nodes{name}} commits(last:1){nodes{commit{oid}}} latestOpinionatedReviews(first:1){nodes{state}}}}} rateLimit{cost}}`,
+			map[string]any{"page": 100}, 3},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			variables := map[string]any{"owner": "acme", "name": "widgets", "cursor": nil}
+			maps.Copy(variables, row.variables)
+			before := pricingOf(t, base)
+			response, body := call(t, http.MethodPost, base+"/graphql", token, map[string]any{"query": row.document, "variables": variables}, nil)
+			if response.StatusCode != http.StatusOK {
+				t.Fatalf("query answered %d %s", response.StatusCode, body)
+			}
+			answered := decode[struct {
+				Data struct {
+					RateLimit struct{ Cost int } `json:"rateLimit"`
+				} `json:"data"`
+			}](t, body)
+			if answered.Data.RateLimit.Cost != row.cost {
+				t.Errorf("rateLimit.cost = %d, want %d", answered.Data.RateLimit.Cost, row.cost)
+			}
+			after := pricingOf(t, base)
+			if after.Formula != githubfake.GraphQLFormula || after.Unpriced[sha256Hex(row.document)] != before.Unpriced[sha256Hex(row.document)]+1 {
+				t.Errorf("pricing %+v, want the formula named and one more request of this fingerprint", after)
+			}
+		})
+	}
+}

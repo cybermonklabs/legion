@@ -468,8 +468,8 @@ func TestStubLegionCountsAMessageItFailedToPublish(t *testing.T) {
 	refused := errors.New("nats: no responders available for request")
 	stand.publishOne(func(*natsgo.Msg) error { return refused }, stand.states["LGA"], 0, 3, false)
 	stand.publishOne(func(*natsgo.Msg) error { return nil }, stand.states["LGA"], 0, 1, false)
-	if served := standInServedAt(t, server)[stubLegionKey]; served != (standInServed{Alive: true, FailedPublishes: 3}) {
-		t.Errorf("after 3 messages failed to publish and 1 published, the stand-in served %+v, want 3 failed publishes", served)
+	if served := standInServedAt(t, server)[stubLegionKey]; served != (standInServed{Alive: true, FailedPublishes: 3, Published: 1}) {
+		t.Errorf("after 3 messages failed to publish and 1 published, the stand-in served %+v, want 3 failed publishes and 1 published", served)
 	}
 }
 

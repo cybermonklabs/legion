@@ -13,9 +13,42 @@ func testSeedStart(t *testing.T, tc *testCampaign) (string, []string) {
 	t.Helper()
 	seed := writeRestoreTestSeedParts(t, []byte("a seed's dump"))
 	start := dropFlags(testDryRunStart(tc.start), "-dump-bucket", "-dump-prefix", "-dump-snapshot")
-	start = withCampaignArgs(t, start, "-up-args", "--github-fake", "sample", "--github-fake-image", "example.invalid/github-fake"+testDigest)
+	start = withCampaignArgs(t, start, "-up-args", "--github-fake", "sample", "--github-fake-image", "example.invalid/github-fake"+testDigest,
+		"--github-fake-graphql-costs", testGraphQLCosts(t))
 	start = withCampaignArgs(t, start, "-replay-args", "--merges-per-day", "1450")
 	return seed.manifest, append(start, "-seed-manifest", seed.manifest, "-seed-issue", restoreTestSeedIssue)
+}
+
+// A campaign whose copies call the GitHub fake starts only with a readable cost table for its
+// GraphQL queries, and refuses a start without one, or with one the fake would refuse, before it
+// makes a Job.
+func TestCampaignRefusesAGitHubFakeWithNoGraphQLCosts(t *testing.T) {
+	t.Parallel()
+	malformed := filepath.Join(t.TempDir(), "malformed.json")
+	if err := os.WriteFile(malformed, []byte(`[{"kind":"example"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name  string
+		extra []string
+		want  string
+	}{
+		{"no table", nil, "no --github-fake-graphql-costs"},
+		{"a table of no fingerprint", []string{"--github-fake-graphql-costs", malformed}, malformed},
+		{"no file", []string{"--github-fake-graphql-costs", malformed + ".absent"}, malformed + ".absent"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tc := newTestCampaign(t, nil)
+			args := append([]string{"--github-fake", "sample", "--github-fake-image", "example.invalid/github-fake" + testDigest}, c.extra...)
+			err := tc.run(withCampaignArgs(t, tc.start, "-up-args", args...)...)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("the campaign answered %v, want a refusal naming %s", err, c.want)
+			}
+			if len(tc.cluster.creates) != 0 {
+				t.Errorf("the refused campaign made %v", tc.cluster.creates)
+			}
+		})
+	}
 }
 
 func testSeedCopyJobs(st *campaignState) []string {

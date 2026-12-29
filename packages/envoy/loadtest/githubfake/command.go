@@ -56,7 +56,8 @@ Each entry holds kind, query_sha256, optional variables, cost (a whole number of
 source. The query_sha256 is the lowercase hex SHA-256 of the exact request query string.
 The first entry in file order whose fingerprint and named JSON variable values match sets
 rateLimit.cost and the GraphQL points charged. Explicit null matches null, not an absent variable.
-Unmatched queries still answer and charge 1 point, and count as unpriced by fingerprint.
+Unmatched queries still answer, count as unpriced by fingerprint, and charge what GitHub's published
+formula gives their text (%s).
 REST charges stay one point, and requests stay request counts.
 It refuses an unreadable or malformed file, invalid entries and exact duplicate entries.
 The pricing table hash is SHA-256 of the supplied file bytes, including whitespace.
@@ -73,7 +74,7 @@ limit switch and each making of the heads' CI. It counts no request to %s or %s.
 cluster.sh up --github-fake sample|0 --github-fake-image <ref> runs it as the Deployment and Service
 github-fake of the loadtest image, reading the copy's database, and results-load.sh runs it beside
 its stack.`,
-	CoreLimit, GraphQLLimit, LimitsPath, CIMadePath, MergesPath, TokenInstallation, TokenAppJWT, TokenUser, TokenUnknown, TokenNone, CountsPath,
+	CoreLimit, GraphQLLimit, LimitsPath, CIMadePath, MergesPath, GraphQLFormula, TokenInstallation, TokenAppJWT, TokenUser, TokenUnknown, TokenNone, CountsPath,
 	LimitsPath, CIMadePath)
 
 // Flags are github-fake's flags on a flag set (RegisterFlags), read once the set has parsed
@@ -92,7 +93,7 @@ func RegisterFlags(fs *flag.FlagSet) *Flags {
 		latency:      fs.String("latency", string(LatencySample), "sample: wait as long as the sample's read of each endpoint class took; 0: answer at once"),
 		repos:        fs.String("repos", "", "the copy's repositories, owner/name, comma separated: one installation for each owner (required)"),
 		pgFile:       fs.String("pg-file", "", "file holding the Postgres URL of the copy's dispatch database, whose open, closed and merged pull request heads the fake reads once at start: each open head is an open pull request the fake lists, each closed one is answered closed, and each merged head is one its search finds (none without it)"),
-		graphQLCosts: fs.String("graphql-costs", "", "JSON file holding GraphQL point costs: array of {kind, query_sha256, variables?, cost, source}; first match in file order sets rateLimit.cost and GraphQL point charges, and unmatched queries charge 1 point and count unpriced by query SHA-256"),
+		graphQLCosts: fs.String("graphql-costs", "", "JSON file holding GraphQL point costs: array of {kind, query_sha256, variables?, cost, source}; first match in file order sets rateLimit.cost and GraphQL point charges, and unmatched queries charge what GitHub's published formula gives their text and count unpriced by query SHA-256"),
 	}
 }
 
@@ -142,30 +143,38 @@ func (f *Flags) Command(ctx context.Context) (Command, error) {
 		}
 	}
 	if *f.graphQLCosts != "" {
-		raw, err := os.ReadFile(*f.graphQLCosts)
+		costs, sum, err := ReadGraphQLCosts(*f.graphQLCosts)
 		if err != nil {
-			return Command{}, fmt.Errorf("-graphql-costs: %w", err)
+			return Command{}, fmt.Errorf("-graphql-costs %w", err)
 		}
-		var costs []GraphQLCost
-		decoder := json.NewDecoder(bytes.NewReader(raw))
-		if err := decoder.Decode(&costs); err != nil {
-			return Command{}, fmt.Errorf("-graphql-costs %s: %w", *f.graphQLCosts, err)
-		}
-		var trailing any
-		if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-			return Command{}, fmt.Errorf("-graphql-costs %s: trailing data after the JSON array", *f.graphQLCosts)
-		}
-		if costs == nil {
-			return Command{}, fmt.Errorf("-graphql-costs %s: want a JSON array, not null", *f.graphQLCosts)
-		}
-		if _, _, err := prepareGraphQLCosts(costs); err != nil {
-			return Command{}, fmt.Errorf("-graphql-costs %s: %w", *f.graphQLCosts, err)
-		}
-		sum := sha256.Sum256(raw)
-		options.GraphQLCosts = costs
-		options.graphQLTableSHA256 = hex.EncodeToString(sum[:])
+		options.GraphQLCosts, options.graphQLTableSHA256 = costs, sum
 	}
 	return Command{Listen: *f.listen, Options: options}, nil
+}
+
+// ReadGraphQLCosts reads the cost table at path, a JSON array of GraphQLCost entries, and its bytes'
+// SHA-256. It refuses an unreadable or malformed file and invalid or duplicate entries, naming path.
+func ReadGraphQLCosts(path string) (costs []GraphQLCost, sha string, err error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, "", err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if err := decoder.Decode(&costs); err != nil {
+		return nil, "", fmt.Errorf("%s: %w", path, err)
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return nil, "", fmt.Errorf("%s: trailing data after the JSON array", path)
+	}
+	if costs == nil {
+		return nil, "", fmt.Errorf("%s: want a JSON array, not null", path)
+	}
+	if _, _, err := prepareGraphQLCosts(costs); err != nil {
+		return nil, "", fmt.Errorf("%s: %w", path, err)
+	}
+	sum := sha256.Sum256(raw)
+	return costs, hex.EncodeToString(sum[:]), nil
 }
 
 // ParseCommand reads the command line of `loadgen github-fake` on a flag set of its own.

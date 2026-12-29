@@ -139,11 +139,17 @@ type GraphQLCost struct {
 	Source      string         `json:"source"`
 }
 
-// GraphQLPricing counts priced requests by kind and unpriced requests by exact query fingerprint.
-// TableSHA256 hashes the supplied file bytes for Command, or the ordered table's JSON encoding
-// for direct Options. A nil table has no hash.
+// GraphQLFormula is where GitHub publishes how a query's points follow from its text: one request
+// for each connection under each parent node asked for, over 100, to the nearest whole point, and
+// at least 1.
+const GraphQLFormula = "https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api"
+
+// GraphQLPricing counts the requests the cost table prices by kind, and by exact query fingerprint
+// those it does not, which are charged by Formula. TableSHA256 hashes the supplied file bytes for
+// Command, or the ordered table's JSON encoding for direct Options. A nil table has no hash.
 type GraphQLPricing struct {
 	TableSHA256 string         `json:"table_sha256"`
+	Formula     string         `json:"formula,omitempty"`
 	Priced      map[string]int `json:"priced"`
 	Unpriced    map[string]int `json:"unpriced"`
 }
@@ -249,7 +255,7 @@ func New(options Options) (*Fake, error) {
 		apps:         map[string]int{},
 		graphQLCosts: map[string][]GraphQLCost{},
 		graphQLPricing: GraphQLPricing{
-			TableSHA256: tableHash, Priced: map[string]int{}, Unpriced: map[string]int{},
+			TableSHA256: tableHash, Formula: GraphQLFormula, Priced: map[string]int{}, Unpriced: map[string]int{},
 		},
 	}
 	for _, entry := range table {
@@ -548,8 +554,8 @@ func (f *Fake) Counts() Counts {
 		Started: f.started, Requests: make(map[string]map[string]int, len(f.requests)), Unhandled: f.unhandled,
 		Installations: make(map[string]InstallationCounts, len(f.installations)), Apps: maps.Clone(f.apps),
 		GraphQLPricing: &GraphQLPricing{
-			TableSHA256: f.graphQLPricing.TableSHA256,
-			Priced:      maps.Clone(f.graphQLPricing.Priced), Unpriced: maps.Clone(f.graphQLPricing.Unpriced),
+			TableSHA256: f.graphQLPricing.TableSHA256, Formula: f.graphQLPricing.Formula,
+			Priced: maps.Clone(f.graphQLPricing.Priced), Unpriced: maps.Clone(f.graphQLPricing.Unpriced),
 		},
 	}
 	for class, byToken := range f.requests {

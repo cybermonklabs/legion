@@ -778,6 +778,62 @@ func TestReadMissedEventRowsReadsTheCopysEventsTable(t *testing.T) {
 	}
 }
 
+func asJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// TestBusDeliveriesAreReadFromTheEventsRows: the bus path's times are the window's events alone, each
+// from its created_at to its published_at; one still unpublished past the limit counts as over it,
+// with no p99 where the p99 is such an event; and an event the outbox never sends (one pending, one
+// withdrawn) counts nowhere. A read that fails names its error.
+func TestBusDeliveriesAreReadFromTheEventsRows(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice')`); err != nil {
+		t.Fatal(err)
+	}
+	from := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	to := from.Add(15 * time.Minute)
+	seq := 0
+	add := func(n int, typ, payload string, created time.Time, took *time.Duration) {
+		t.Helper()
+		var published *time.Time
+		if took != nil {
+			published = new(created.Add(*took))
+		}
+		if _, err := database.Pool.Exec(ctx, `
+			insert into events (project_key, seq, type, actor, payload, notify, created_at, published_at)
+			select 'ACME', $1::int + n, $2, '{"kind":"user","id":"alice"}', $3::jsonb, false, $4, $5 from generate_series(1, $6::int) n`,
+			seq, typ, payload, created, published, n); err != nil {
+			t.Fatal(err)
+		}
+		seq += n
+	}
+	pg := isolatedTestDatabaseURL(t, ctx, database)
+	add(99, "comment.created", `{}`, from, new(200*time.Millisecond))
+	add(1, "comment.created", `{}`, from.Add(time.Minute), new(3*time.Second))
+	add(5, "comment.created", `{}`, from.Add(-time.Second), new(time.Minute))
+	add(5, "comment.created", `{}`, to, new(time.Minute))
+	add(5, "comment.created", `{"pending":true}`, from, nil)
+	add(5, "message.withdrawn", `{}`, from, new(time.Duration(0)))
+	if got, want := readBusDeliveries(ctx, pg, from, to), (&deliveryTimes{Count: 100, WithinLimit: 99, P99S: new(0.2)}); !reflect.DeepEqual(got, want) {
+		t.Errorf("the window's bus deliveries are %s, want %s", asJSON(t, got), asJSON(t, want))
+	}
+	add(2, "comment.created", `{}`, to.Add(-time.Second), nil)
+	if got, want := readBusDeliveries(ctx, pg, from, to), (&deliveryTimes{Count: 102, WithinLimit: 99, Unpublished: 2}); !reflect.DeepEqual(got, want) {
+		t.Errorf("with 2 events unpublished they are %s, want %s", asJSON(t, got), asJSON(t, want))
+	}
+	if got := readBusDeliveries(ctx, "postgres://loadtest@127.0.0.1:1/none?connect_timeout=5", from, to); got.Unmeasured == "" || got.Count != 0 {
+		t.Errorf("a read of a server that is not there gave %+v, want it unmeasured, naming the error", got)
+	}
+}
+
 // TestAMixRunWithTrackingOffReachesTheJudge: a mix run's marked writes on a server with tracking
 // off are read back committed with no time, its summary carries the mix's record, and the step
 // does not fail on the missing time, so summary.json reaches the judge.

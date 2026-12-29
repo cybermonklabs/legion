@@ -194,6 +194,7 @@ go_library(
         "legion_settings.go",
         "link_cost.go",
         "live.go",
+        "live_deliveries.go",
         "live_documents.go",
         "lockprobe.go",
         "locksampler.go",

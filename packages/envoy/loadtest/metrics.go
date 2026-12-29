@@ -376,6 +376,15 @@ type windowSeries struct {
 	ByScrape   []processByScrape `json:"ByScrape,omitempty"`
 }
 
+func (w windowSeries) exports(histogram string) bool {
+	for key := range w.Delta {
+		if name, _ := splitMetricKey(key); name == histogram+"_count" {
+			return true
+		}
+	}
+	return false
+}
+
 type processByScrape struct {
 	Address string    `json:"address"`
 	Pod     string    `json:"pod,omitempty"`
