@@ -59,6 +59,31 @@ func TestAWorkerDownAtItsWaitsTimeIsWokenInItsSessionWithItsNextCheck(t *testing
 	w.noDelivery()
 	w.held.release(w.issue)
 
+	defer func() {
+		if !t.Failed() {
+			return
+		}
+		var timer string
+		timerErr := w.pool.QueryRow(ctx, `select json_build_object('id', id, 'next_at', next_at, 'last_error', last_error)::text
+			from outbox where issue = $1 and kind = 'wait_due' and payload->>'id' = $2`, w.issue, due.ID).Scan(&timer)
+		saved, savedFound, savedErr := w.mounted.store.LatestTaskLaunch(ctx, w.issue, worker.launch.Task, worker.launch.Attempt)
+		current, claimFound, claimErr := w.mounted.store.ReadClaim(ctx, old.Token)
+		_, turning := current.OpenTurn()
+		eligible, eligibleErr := w.client.TaskLaunchEligible(ctx, saved.TaskLaunch, due.Session, saved.TaskLaunchProof)
+		view, viewErr := w.client.WorkflowSnapshot(ctx, w.issue)
+		attempt, attemptFound := taskAttemptOf(view, due.Attempt)
+		t.Logf("due wait %s: outbox=%s outbox_read=%v wait_current=%t", due.ID, timer, timerErr, w.read(due.ID).Current)
+		t.Logf("local launch found=%t read=%v number=%d ended=%v process_ended=%v; claim found=%t read=%v state=%s generation=%d keeps_task=%t open_turn=%t can_resume=%t",
+			savedFound, savedErr, saved.Launch, saved.EndedAt, saved.ExecutionEndedAt,
+			claimFound, claimErr, current.State, current.Generation, current.EndKeptTask, turning, taskWaitCanResume(current, saved, due.ID))
+		t.Logf("exact launch eligibility=%t read=%v; workflow read=%v attempt_found=%t launch_count=%d", eligible, eligibleErr, viewErr, attemptFound, len(attempt.Launches))
+		for _, remote := range attempt.Launches {
+			t.Logf("public launch %d same_session=%t retired=%t binding_visible=%t binding_matches=%t placement=%t route=%q",
+				remote.Number, remote.Session == due.Session, remote.Retired, remote.BindingID != "",
+				remote.BindingID == saved.BindingID, remote.Placement != nil, remote.ReportWriteRoute)
+		}
+	}()
+
 	var resumed fake.Call
 	testwait.WithinPolling(t, max(0, time.Until(deadline))+taskCutoverObservation, testwait.Poll,
 		"the due wait to relaunch the exact stopped process's session", func() bool {
