@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -419,32 +420,32 @@ func TestACommentOutwaitsItsDocument(t *testing.T) {
 		edits    bool
 		want     int
 		inMemory int
-		hold     func(t *testing.T, documents *docs.Service, versioned *docs.PgVersioned, artifactID string, write func() *httptest.ResponseRecorder) (release func())
+		hold     func(t *testing.T, documents *docs.Service, versioned *docs.PgVersioned, artifactID string, outsideTurn, comment func() error) (release func())
 	}{
-		{"load", false, http.StatusCreated, 0, func(t *testing.T, documents *docs.Service, versioned *docs.PgVersioned, artifactID string, _ func() *httptest.ResponseRecorder) func() {
+		{"load", false, http.StatusCreated, 0, func(t *testing.T, documents *docs.Service, versioned *docs.PgVersioned, artifactID string, _, _ func() error) func() {
 			if err := documents.Evict(context.Background(), artifactID); err != nil {
 				t.Fatalf("close the document's room: %v", err)
 			}
 			return versioned.HoldFoldsForTest()
 		}},
-		{"previous writer", true, http.StatusOK, 0, func(t *testing.T, documents *docs.Service, _ *docs.PgVersioned, artifactID string, write func() *httptest.ResponseRecorder) func() {
+		{"previous writer", true, http.StatusOK, 0, func(t *testing.T, documents *docs.Service, _ *docs.PgVersioned, artifactID string, outsideTurn, _ func() error) func() {
 			documents.SetWriterWaitForTest(time.Minute, shortIdleBound/3)
-			return holdPreviousWriter(t, documents, artifactID, write)
+			return holdPreviousWriter(t, documents, artifactID, outsideTurn)
 		}},
-		{"previous writer past the wait's limit", true, http.StatusServiceUnavailable, 0, func(t *testing.T, documents *docs.Service, _ *docs.PgVersioned, artifactID string, write func() *httptest.ResponseRecorder) func() {
+		{"previous writer past the wait's limit", true, http.StatusServiceUnavailable, 0, func(t *testing.T, documents *docs.Service, _ *docs.PgVersioned, artifactID string, outsideTurn, _ func() error) func() {
 			documents.SetWriterWaitForTest(4*shortIdleBound, shortIdleBound/3)
-			return holdPreviousWriter(t, documents, artifactID, write)
+			return holdPreviousWriter(t, documents, artifactID, outsideTurn)
 		}},
-		{"previous comment past that limit", false, http.StatusCreated, 1, func(t *testing.T, documents *docs.Service, _ *docs.PgVersioned, artifactID string, write func() *httptest.ResponseRecorder) func() {
+		{"previous comment past that limit", false, http.StatusCreated, 1, func(t *testing.T, documents *docs.Service, _ *docs.PgVersioned, artifactID string, _, comment func() error) func() {
 			documents.SetWriterWaitForTest(shortIdleBound, shortIdleBound/3)
-			return holdPreviousWriter(t, documents, artifactID, write)
+			return holdPreviousWriter(t, documents, artifactID, comment)
 		}},
 	} {
 		t.Run(wait.name, func(t *testing.T) {
 			t.Parallel()
 			database := withShortIdleBound(t, storetest.Open(t), nil)
 			versioned := docs.NewPgVersioned(database)
-			handler, _, deps, _ := newRegisteredTestServer(t, testServerOptions{store: database, documentTestHooks: true,
+			handler, _, deps, _ := newRegisteredTestServer(t, testServerOptions{store: database, documentTestHooks: true, settle: pastTheRun,
 				persistence: func(*store.Store) docs.VersionedStore { return versioned }})
 			issue := createInteractionIssue(t, handler, "IDLE", "An issue whose document is slow", text)
 			comment := func(quote string) *httptest.ResponseRecorder {
@@ -452,7 +453,14 @@ func TestACommentOutwaitsItsDocument(t *testing.T) {
 					"body": "On " + quote, "anchor": map[string]string{"artifact": "spec", "quote": quote},
 				}, "alice")
 			}
-			release := wait.hold(t, deps.Docs.(*docs.Service), versioned, issue.PrimaryArtifactID, func() *httptest.ResponseRecorder { return comment("Alpha paragraph") })
+			release := wait.hold(t, deps.Docs.(*docs.Service), versioned, issue.PrimaryArtifactID, func() error {
+				return insertLiveBlocks(database, deps.Docs, issue.PrimaryArtifactID, "Written outside the turn.", model.Actor{Kind: "user", ID: "alice"})
+			}, func() error {
+				if answer := comment("Alpha paragraph"); answer.Code != http.StatusCreated {
+					return fmt.Errorf("status=%d body=%s, want 201", answer.Code, answer.Body.String())
+				}
+				return nil
+			})
 			send := func() *httptest.ResponseRecorder { return comment("Bravo paragraph") }
 			if wait.edits {
 				send = func() *httptest.ResponseRecorder {
@@ -475,20 +483,43 @@ func TestACommentOutwaitsItsDocument(t *testing.T) {
 			if answer.Code != wait.want {
 				t.Fatalf("the write that waited for its document's %s: status=%d body=%s, want %d", wait.name, answer.Code, answer.Body.String(), wait.want)
 			}
-			if stored := commentsNamed(t, database, issue.Key, "On Bravo paragraph"); !wait.edits && stored != 1 {
-				t.Errorf("the comment is stored %d times, want once", stored)
+			want := 1
+			if wait.want == http.StatusServiceUnavailable {
+				want = 0
+			}
+			stored := commentsNamed(t, database, issue.Key, "On Bravo paragraph")
+			if wait.edits {
+				stored = strings.Count(documentMarkdown(t, handler, issue.PrimaryArtifactID), "Charlie paragraph.")
+			}
+			if stored != want {
+				t.Errorf("the write is stored %d times, want %d", stored, want)
 			}
 			requireUsualIdleBound(t, database)
 		})
 	}
 }
 
-func holdPreviousWriter(t *testing.T, documents *docs.Service, artifactID string, write func() *httptest.ResponseRecorder) (release func()) {
+func insertLiveBlocks(database *store.Store, documentService docs.API, artifactID, markdown string, actor model.Actor) error {
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := documentService.Join(ctx, tx)
+	defer ledger.Discard()
+	if _, err := documentService.ApplyOps(joined, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: markdown}}, actor, nil); err != nil {
+		return err
+	}
+	return ledger.Commit(ctx)
+}
+
+func holdPreviousWriter(t *testing.T, documents *docs.Service, artifactID string, write func() error) (release func()) {
 	t.Helper()
 	if err := documents.ArmLiveWritePause(artifactID, docs.PauseAfterCommit); err != nil {
 		t.Fatalf("arm the pause after the previous write's commit: %v", err)
 	}
-	wrote := make(chan *httptest.ResponseRecorder, 1)
+	wrote := make(chan error, 1)
 	go func() { wrote <- write() }()
 	if err := documents.AwaitLiveWriteParked(testwait.Context(t), artifactID, docs.PauseAfterCommit); err != nil {
 		t.Fatalf("the previous write never parked between its commit and its publish: %v", err)
@@ -497,8 +528,8 @@ func holdPreviousWriter(t *testing.T, documents *docs.Service, artifactID string
 		if _, err := documents.ReleaseLiveWritePause(artifactID, docs.PauseAfterCommit); err != nil {
 			t.Errorf("release the previous write: %v", err)
 		}
-		if answer := testwait.Receive(t, "the previous write to finish", wrote); answer.Code != http.StatusCreated {
-			t.Errorf("the previous write: status=%d body=%s, want 201", answer.Code, answer.Body.String())
+		if err := testwait.Receive(t, "the previous write to finish", wrote); err != nil {
+			t.Errorf("the previous write: %v", err)
 		}
 	})
 	testcleanup.Add(t, release)
