@@ -1,7 +1,14 @@
 ---
 title: Dispatch search
 parent: dispatch-server
-depends_on: {dispatch-documents: build, dispatch-posts: build, dispatch-asks: build, dispatch-issues: build, dispatch-projects: build, dispatch-versions: build, dispatch-pmdoc: build}
+depends_on:
+  dispatch-asks: build
+  dispatch-documents: build
+  dispatch-issues: build
+  dispatch-pmdoc: build
+  dispatch-posts: build
+  dispatch-projects: build
+  dispatch-versions: build
 paths:
   - packages/envoy/internal/dispatch/store/searchtest
   - packages/envoy/internal/dispatch/searchorigin
