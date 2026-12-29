@@ -614,6 +614,19 @@ test("a notice Claude Code delivers after SendMessage resumed its subagent does 
   ])
 })
 
+test("a subagent that SendMessage resumed stays while it runs after its late notice, also when a turn starts", () => {
+  const view = watching(BEFORE_ROWS)
+  const absorbed = resumeRace.findIndex(
+    (row) => fields(row["attachment"])?.["commandMode"] === "task-notification",
+  )
+  view.feed(resumeRace.slice(0, absorbed + 1))
+  view.work.row(prompt("next", "21:25:00.000"))
+  view.work.row(prompt("again", "21:26:00.000"))
+  expect(view.last().subagents.map(({ id, state }) => [id, state])).toEqual([
+    ["toolu_msg_thinking_1_0", "running"],
+  ])
+})
+
 test("two subagents whose notices Claude Code queues together both show completed, and each stays through the turn its delivery starts", () => {
   const view = watching(BEFORE_ROWS)
   const at29 = (time: string): number => Date.parse(`2026-12-29T${time}Z`)
