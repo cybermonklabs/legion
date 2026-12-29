@@ -131,14 +131,7 @@ export function AlertDialogTrigger<Payload = unknown>({
   );
 }
 
-export type DialogPlacement =
-  | "center"
-  | "top"
-  | "top-card"
-  | "below-bar"
-  | "left"
-  | "right"
-  | "bottom";
+export type DialogPlacement = "center" | "top" | "top-card" | "below-bar" | "right";
 const PLACEMENTS: Record<DialogPlacement, string> = {
   center:
     "border left-1/2 top-1/2 w-[calc(100%_-_var(--spacing)*8)] -translate-x-1/2 -translate-y-1/2 rounded-lg p-4 shadow-lg",
@@ -146,9 +139,7 @@ const PLACEMENTS: Record<DialogPlacement, string> = {
   "top-card":
     "border left-1/2 top-20 w-[calc(100%_-_var(--spacing)*8)] -translate-x-1/2 rounded-lg p-4 shadow-xl",
   "below-bar": "inset-x-0 top-14 bottom-0 rounded-t-[14px]",
-  left: "border inset-y-0 left-0 w-full p-4 shadow-lg",
   right: "border inset-y-0 right-0 w-full p-4 shadow-lg",
-  bottom: "border inset-x-0 bottom-0 rounded-t-lg p-4 shadow-lg",
 };
 
 export type DialogWidth = "sm" | "md" | "lg" | "2xl";
@@ -173,8 +164,8 @@ const SIDE_WIDTHS: Record<DialogWidth, string> = {
 
 function widthOf(placement: DialogPlacement, width: DialogWidth) {
   if (placement === "top") return WIDE_WIDTHS[width];
-  if (placement === "left" || placement === "right") return SIDE_WIDTHS[width];
-  return placement === "bottom" || placement === "below-bar" ? "" : WIDTHS[width];
+  if (placement === "right") return SIDE_WIDTHS[width];
+  return placement === "below-bar" ? "" : WIDTHS[width];
 }
 
 export type DialogBackdrop = "none" | 40 | 50;

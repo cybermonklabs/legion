@@ -17,6 +17,7 @@ const ROLES = [
   ["danger", "bg-danger"],
   ["success", "bg-success"],
   ["progress", "bg-progress"],
+  ["backdrop", "bg-backdrop"],
   ["merged", "bg-merged"],
 ] as const;
 

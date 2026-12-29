@@ -34,12 +34,10 @@ test("the top placement spans the width under 1280 px and caps it above", () => 
 });
 
 test("a drawer at the side spans the width under 768 px and caps it above", () => {
-  for (const placement of ["left", "right"] as const) {
-    const { classes, view } = popupWith({ placement, width: "md" });
-    expect(classes).toEqual(expect.arrayContaining(["w-full", "md:max-w-md"]));
-    expect(classes).not.toContain("max-w-md");
-    view.unmount();
-  }
+  const { classes, view } = popupWith({ placement: "right", width: "md" });
+  expect(classes).toEqual(expect.arrayContaining(["w-full", "md:max-w-md"]));
+  expect(classes).not.toContain("max-w-md");
+  view.unmount();
 });
 
 test("a popup for the page's keymap lets letters through and is not a panel", () => {
