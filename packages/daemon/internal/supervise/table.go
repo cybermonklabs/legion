@@ -787,7 +787,9 @@ func fillTable(t *builder) {
 	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed, StateQueued, StateReady, StateIdle}, live...)
 	t.ignore(onProbeTimer, noProcess, processless...)
 
-	t.row(onGitHubRoleTimer, "retry the current delivery's Cipher GitHub session after a transport outage", retryGitHubRole, nil, live...)
+	t.row(onGitHubRoleTimer, "retry the Cipher GitHub session and resume readiness or task delivery", retryGitHubRole,
+		[]ClaimState{StateReady, StateWorking}, StateRegistered, StateReady, StateIdle)
+	t.row(onGitHubRoleTimer, "retry the current delivery's Cipher GitHub session", retryGitHubRole, nil, StateLaunching, StateShimConnected, StateWorking)
 	t.ignore(onGitHubRoleTimer, noProcess, processless...)
 
 	t.row(onRelaunchTimer, "the waiting relaunch is tried again", relaunchAgain,
@@ -1084,12 +1086,21 @@ func reconnected(m *Machine, ctx context.Context, ev Event) error {
 	return m.sendPending(ctx)
 }
 
-func retryGitHubRole(m *Machine, ctx context.Context, _ Event) error {
+func retryGitHubRole(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.ensureEnrolled(ctx); err != nil {
 		if step := m.githubRoleRetry; step != "" {
 			m.arm(TimerGitHubRole, gitHubRoleRetryDelay, step)
 		}
 		return err
+	}
+	if m.claim.State == StateRegistered && m.claim.Role == claim.RoleController {
+		return ready(m, ctx, ev)
+	}
+	if p := m.claim.Pending; p != nil && p.ID == m.githubRoleRetry && p.ConfirmedAt.IsZero() &&
+		(m.claim.State == StateReady || m.claim.State == StateIdle) && m.send == nil && m.asked.delivery != p.ID {
+		if _, connected := m.deps.Conns.Conn(m.claim.Token); connected {
+			return m.sendPending(ctx)
+		}
 	}
 	return m.restoreGitHubRole(ctx, false)
 }
@@ -2074,6 +2085,9 @@ func (m *Machine) finishRegistration(ctx context.Context, plugin int, activate f
 }
 
 func ready(m *Machine, ctx context.Context, _ Event) error {
+	if err := m.startControllerGitHub(ctx); err != nil {
+		return err
+	}
 	m.keptPlace = wakepace.KeptPlace{}
 	m.claim.WakePlace = nil
 	m.claim.State = StateReady
@@ -2094,9 +2108,6 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 }
 
 func finishReady(m *Machine, ctx context.Context) error {
-	if err := m.startControllerGitHub(ctx); err != nil {
-		return err
-	}
 	if err := m.durableWrite(ctx, StateReady, m.persist); err != nil {
 		return err
 	}
@@ -2107,6 +2118,9 @@ func finishReady(m *Machine, ctx context.Context) error {
 }
 
 func reready(m *Machine, ctx context.Context, _ Event) error {
+	if err := m.startControllerGitHub(ctx); err != nil {
+		return err
+	}
 	return finishReady(m, ctx)
 }
 

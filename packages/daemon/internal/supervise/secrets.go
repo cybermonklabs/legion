@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"slices"
 	"strings"
 	"time"
@@ -237,11 +236,7 @@ func (m *Machine) hasGitHubEnrollmentRoute() bool {
 }
 
 func githubCipherUnreachable(err error) bool {
-	if errors.Is(err, runtime.ErrGitHubCipherUnreachable) {
-		return true
-	}
-	op, ok := err.(*net.OpError)
-	return ok && op.Op == "dial" && strings.HasPrefix(op.Net, "tcp")
+	return errors.Is(err, runtime.ErrGitHubCipherUnreachable)
 }
 
 func (m *Machine) startGitHubRoleStep(ctx context.Context, conn runtime.Conn, step string, role claim.Role) error {
@@ -275,7 +270,7 @@ func (m *Machine) startGitHubRoleStep(ctx context.Context, conn runtime.Conn, st
 	unreachable := id == "" && githubCipherUnreachable(enrollmentErr)
 	if id != "" {
 		if m.claim.Enrollment != nil && !m.enrollmentSent {
-			return m.githubRoleStartFailed(ctx, step, id, errors.New("the worker has not taken its Cipher enrollment yet"))
+			return m.githubRoleStartFailed(ctx, step, id, fmt.Errorf("%w: the worker has not taken it yet", errGitHubEnrollmentPending))
 		}
 		calling, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC)
 		previous, _, callErr := broker.GitHubRoleStep(calling, id)
@@ -288,9 +283,9 @@ func (m *Machine) startGitHubRoleStep(ctx context.Context, conn runtime.Conn, st
 			return m.githubRoleStartFailed(ctx, step, id, fmt.Errorf("authorize the worker's Cipher GitHub role %s: %w", leaseRole, callErr))
 		}
 	} else if !unreachable {
-		err := errors.New("the worker's Cipher enrollment is still pending")
+		err := errGitHubEnrollmentPending
 		if enrollmentErr != nil {
-			err = fmt.Errorf("%s: %w", err, enrollmentErr)
+			err = fmt.Errorf("%w: %w", err, enrollmentErr)
 		}
 		return m.githubRoleStartFailed(ctx, step, id, err)
 	}
@@ -314,6 +309,9 @@ func (m *Machine) startGitHubRoleStep(ctx context.Context, conn runtime.Conn, st
 
 const gitHubRoleRetryDelay = 5 * time.Second
 
+var errGitHubEnrollmentPending = errors.New("the worker's Cipher enrollment is still pending")
+var errGitHubConnectionPending = errors.New("the worker's connection for its Cipher GitHub session is still pending")
+
 func (m *Machine) clearGitHubRetry(step string) {
 	if m.githubRoleRetry == step {
 		m.githubRoleRetry = ""
@@ -328,18 +326,23 @@ func (m *Machine) stopGitHubFallback(ctx context.Context, step, enrollment strin
 }
 
 func (m *Machine) githubRoleStartFailed(ctx context.Context, step, enrollment string, err error) error {
-	if m.githubRoleRetry == step {
-		m.stopGitHubFallback(ctx, step, enrollment)
-		var permanent PermanentError
-		if !errors.As(err, &permanent) || !permanent.Permanent() {
-			m.githubRoleRetry = step
-			m.arm(TimerGitHubRole, gitHubRoleRetryDelay, step)
-		}
+	retry := m.githubRoleRetry == step || errors.Is(err, errGitHubEnrollmentPending) || errors.Is(err, errGitHubConnectionPending)
+	var permanent PermanentError
+	if errors.As(err, &permanent) {
+		retry = !permanent.Permanent()
+	}
+	m.stopGitHubFallback(ctx, step, enrollment)
+	if retry {
+		m.githubRoleRetry = step
+		m.arm(TimerGitHubRole, gitHubRoleRetryDelay, step)
 	}
 	return err
 }
 
 func (m *Machine) restoreGitHubRole(ctx context.Context, reconnect bool) error {
+	if !m.hasGitHubEnrollmentRoute() {
+		return nil
+	}
 	step := m.githubRoleRetry
 	if step == "" && !reconnect {
 		return nil
@@ -368,12 +371,12 @@ func (m *Machine) restoreGitHubRole(ctx context.Context, reconnect bool) error {
 }
 
 func (m *Machine) startControllerGitHub(ctx context.Context) error {
-	if m.claim.Role != claim.RoleController {
+	if m.claim.Role != claim.RoleController || !m.hasGitHubEnrollmentRoute() {
 		return nil
 	}
 	conn, ok := m.deps.Conns.Conn(m.claim.Token)
 	if !ok {
-		return nil
+		return m.githubRoleStartFailed(ctx, "controller", m.gitHubEnrollmentID(), errGitHubConnectionPending)
 	}
 	return m.startGitHubRoleStep(ctx, conn, "controller", claim.RoleController)
 }

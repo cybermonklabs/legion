@@ -358,6 +358,9 @@ func TestAnInitialGitHubRoleRefusalRetriesOnlyWhenTransient(t *testing.T) {
 				t.Fatalf("the first decision returned %v, want the broker refusal %v", err, tc.refusal)
 			}
 			h.wantState(waiting)
+			if got := h.store.load(h.token).State; got != waiting {
+				t.Fatalf("the state after a refused authorization is durably %s, want %s", got, waiting)
+			}
 			h.wantPrompts(0)
 			if len(peer.steps) != 0 {
 				t.Fatal("the refusal activated a GitHub session or a direct fallback")
