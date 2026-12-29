@@ -29,6 +29,7 @@ type mixRequest struct {
 	landed             func()
 	sender             string
 	topUp              bool
+	search             *searchDraw
 }
 
 type mixDrawer struct {
@@ -44,6 +45,7 @@ type mixDrawer struct {
 	pinReady   bool
 	pinArrival bool
 	plannedIDs []string
+	search     *searchDraw
 }
 
 func newMixDrawer(s *mixSetup, ids []string, nonce int64, marker func() int64) *mixDrawer {
@@ -108,6 +110,7 @@ func (d *mixDrawer) pick(u float64) *mixEntry {
 
 func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 	s := d.s
+	d.search = nil
 	e := d.pick(r.Float64())
 	req := mixRequest{entry: e, method: e.Method, caller: e.callerKind(r.Float64())}
 	req.topUp = e.toppedUp
@@ -229,6 +232,10 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 		}
 		query += modeled
 	}
+	req.search = d.search
+	if req.search != nil && req.search.Missing != "" {
+		return req, false
+	}
 	req.path = b.String()
 	if query != "" {
 		req.path += "?" + query
@@ -309,7 +316,7 @@ func (d *mixDrawer) modeledQuery(r *rand.Rand, e *mixEntry, issueKey string, cor
 			kind, id := s.questionSource(r)
 			value = "kind=" + url.QueryEscape(kind) + "&id=" + url.QueryEscape(id)
 		case drawSearch:
-			value = s.searchQuery(r, e)
+			value = d.searchQuery(r, e)
 		case drawProject:
 			value = url.QueryEscape(s.project(r))
 		case drawKeyRef:
@@ -374,8 +381,13 @@ func (s *mixSetup) twoWords(r *rand.Rand) string {
 }
 
 func (s *mixSetup) searchQuery(r *rand.Rand, e *mixEntry) string {
+	return (&mixDrawer{s: s}).searchQuery(r, e)
+}
+
+func (d *mixDrawer) searchQuery(r *rand.Rand, e *mixEntry) string {
+	s := d.s
 	route := e.source
-	q := s.twoWords(r)
+	q := ""
 	shape := ""
 	if len(route.SearchShapes) > 0 {
 		var sum float64
@@ -393,6 +405,18 @@ func (s *mixSetup) searchQuery(r *rand.Rand, e *mixEntry) string {
 		}
 	}
 	shape = strings.TrimSuffix(shape, "+broadened")
+	if s.opt.searchProfile != nil {
+		scope := "every"
+		if shape == "meaning-scoped" || shape == "meaning-joined" {
+			scope = "one"
+		}
+		if shape != "none" {
+			drawn := (&searchSampler{input: s.opt.searchProfile, pools: s.pools.search}).draw(r, scope)
+			d.search = &drawn
+			return drawn.query(shape == "keyword")
+		}
+	}
+	q = s.twoWords(r)
 	out := "q=" + url.QueryEscape(q)
 	switch shape {
 	case "keyword":
