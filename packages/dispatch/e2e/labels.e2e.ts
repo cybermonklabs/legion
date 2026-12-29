@@ -385,3 +385,62 @@ test("twelve thirty-character labels wrap in the header, ten then +2, without wi
     await context.close();
   }
 });
+
+// SLOW(>=2s): a project, an issue and twelve long labels are seeded, and the header is read twice.
+test("under a finger at 1280 px the +N label control takes a 44 px press that reaches no chip beside it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Long labels under a finger" });
+  const labels = Array.from({ length: 12 }, (_, index) => `label-${index}-`.padEnd(30, "x"));
+  await patchIssue(issue.key, { labels });
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}`);
+    const more = page.getByRole("button", { name: "+2, show all 12 labels" });
+    await expect(more).toHaveText("+2");
+    const press = await more.evaluate((control) => {
+      const box = control.getBoundingClientRect();
+      const before = getComputedStyle(control, "::before");
+      const drawn = (value: string) => (value.endsWith("px") ? Number.parseFloat(value) : 0);
+      const width = Math.max(box.width, drawn(before.width));
+      const height = Math.max(box.height, drawn(before.height));
+      const middle = { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+      return {
+        bottom: middle.y + height / 2,
+        height: Math.round(height),
+        left: middle.x - width / 2,
+        right: middle.x + width / 2,
+        top: middle.y - height / 2,
+        width: Math.round(width),
+      };
+    });
+    expect(
+      Math.min(press.width, press.height),
+      `the "+2" control takes a press of ${press.width}x${press.height} px under a finger`
+    ).toBeGreaterThanOrEqual(44);
+    const reached = await page
+      .getByTestId("issue-labels")
+      .locator("span")
+      .filter({ hasText: /^label-/ })
+      .evaluateAll((chips, square) => {
+        const reaches = (box: DOMRect) => {
+          const x = box.left + box.width / 2;
+          const y = box.top + box.height / 2;
+          return x >= square.left && x <= square.right && y >= square.top && y <= square.bottom;
+        };
+        return chips
+          .filter((chip) => reaches(chip.getBoundingClientRect()))
+          .map((chip) => (chip.textContent ?? "").trim());
+      }, press);
+    expect(reached, `the "+2" press reaches the middle of ${reached.join(", ")}`).toEqual([]);
+    await more.tap();
+    await expect(page.getByText(labels[11] ?? "", { exact: true })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
