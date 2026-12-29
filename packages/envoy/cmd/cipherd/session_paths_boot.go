@@ -76,9 +76,9 @@ func preparesASignIn(schema string) func(context.Context, *pgx.Conn) error {
 	}
 }
 
-func newSessionPaths(pool *pgxpool.Pool, schema string, settings config.NATSSessionPaths, metrics *natscallout.Metrics) sessionPaths {
+func newSessionPaths(pool *pgxpool.Pool, schema string, settings config.NATSSessionPaths, looks bool, metrics *natscallout.Metrics) sessionPaths {
 	return sessionPaths{
-		store: sessionpath.Store{Pool: pool, Schema: schema}, lists: sessionlist.Store{Pool: pool, Schema: schema},
+		store: sessionpath.Store{Pool: pool, Schema: schema}, lists: sessionlist.Store{Pool: pool, Schema: schema, Looks: looks},
 		rules: settings.Rules, text: settings.Install, metrics: metrics,
 	}
 }
