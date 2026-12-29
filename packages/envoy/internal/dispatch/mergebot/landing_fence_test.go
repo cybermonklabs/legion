@@ -46,6 +46,18 @@ func (s failingThen) RecordLandingDeparture(ctx context.Context, left mergebot.S
 	return s.landingStore.RecordLandingDeparture(ctx, left)
 }
 
+type planningThen struct {
+	landingStore
+	before, after func()
+}
+
+func (s planningThen) PlanFailure(ctx context.Context, id int64, layers []mergebot.MergeLayer, reason string) (mergebot.MergeAction, error) {
+	s.before()
+	saved, err := s.landingStore.PlanFailure(ctx, id, layers, reason)
+	s.after()
+	return saved, err
+}
+
 type intentErrs struct {
 	landingStore
 	asked *int
@@ -91,14 +103,6 @@ type answeredMerge struct {
 	*landingGitHub
 	stackErr error
 	then     func()
-}
-
-func (w answeredMerge) SquashMerge(ctx context.Context, repo string, number int, head, message string, workflows bool) (string, error) {
-	commit, err := w.landingGitHub.SquashMerge(ctx, repo, number, head, message, workflows)
-	if err != nil {
-		w.then()
-	}
-	return commit, err
 }
 
 func (w answeredMerge) MergeStack(context.Context, string, int, string, bool) (string, error) {
@@ -297,19 +301,52 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 			}
 		})
 	}
-	t.Run("the lease moves during a merge GitHub refuses", func(t *testing.T) {
-		t.Parallel()
-		r, g := newLandingRig(t)
-		g.refuse[2] = "Pull Request is not mergeable"
-		next := sweptProcess(t, r, g)
-		r.b.Writes = answeredMerge{landingGitHub: g, then: windowTakesTheLease(t, r)}
-		r.step(t)
-		next.step(t)
-		if merges := g.merges(); !slices.Equal(merges, []string{"merge #1 head-1", "merge #2 head-2"}) || g.check("head-2") != "failure" ||
-			!strings.Contains(landingFailure(t, r), "GitHub refused the merge of #2") {
-			t.Fatalf("merges = %v, want no second call for #2; head-2 merge-bot = %q; landing failure = %q", merges, g.check("head-2"), landingFailure(t, r))
-		}
-	})
+	for _, moves := range []struct {
+		when  string
+		store func(landingStore, func()) landingStore
+	}{
+		{"before the failure is planned", func(s landingStore, take func()) landingStore {
+			return planningThen{landingStore: s, before: take, after: func() {}}
+		}},
+		{"after the failure is planned", func(s landingStore, take func()) landingStore {
+			return planningThen{landingStore: s, before: func() {}, after: take}
+		}},
+		{"after the failure is posted", func(s landingStore, take func()) landingStore {
+			return failingThen{landingStore: s, then: take}
+		}},
+	} {
+		t.Run("GitHub refuses a merge and the lease moves "+moves.when, func(t *testing.T) {
+			t.Parallel()
+			r, g := newLandingRig(t)
+			g.refuse[2] = "Pull Request is not mergeable"
+			next := sweptProcess(t, r, g)
+			r.b.Stagings = moves.store(r.s, windowTakesTheLease(t, r))
+			r.step(t)
+			next.step(t)
+			if merges, failure := g.merges(), landingFailure(t, r); !slices.Equal(merges, []string{"merge #1 head-1", "merge #2 head-2"}) || g.check("head-2") != "failure" ||
+				!strings.Contains(failure, "GitHub refused the merge of #2") {
+				t.Fatalf("merges = %v, want no second call for #2; head-2 merge-bot = %q; landing failure = %q", merges, g.check("head-2"), failure)
+			}
+		})
+		t.Run("GitHub fails a stack merge and the lease moves "+moves.when, func(t *testing.T) {
+			t.Parallel()
+			r, g := newLandingRig(t, 2, 3)
+			g.pending = 5
+			next := sweptProcess(t, r, g)
+			r.step(t)
+			g.mu.Lock()
+			g.requests["request-1"].status, g.requests["request-1"].reason = mergebot.StackMergeFailed, "Merge conflict"
+			g.mu.Unlock()
+			r.b.Stagings = moves.store(r.s, windowTakesTheLease(t, r))
+			r.step(t)
+			next.step(t)
+			if merges, failure := g.merges(), landingFailure(t, r); !slices.Equal(merges, []string{"merge #1 head-1", "merge-async #3 head-3"}) ||
+				g.check("head-2") != "failure" || g.check("head-3") != "failure" || !strings.Contains(failure, "GitHub failed the stack merge of #3") {
+				t.Fatalf("merges = %v, want no second call for the stack; merge-bot of head-2 = %q and of head-3 = %q; landing failure = %q",
+					merges, g.check("head-2"), g.check("head-3"), failure)
+			}
+		})
+	}
 	t.Run("the lease moves after a merge landed on another commit", func(t *testing.T) {
 		t.Parallel()
 		r, g := newLandingRig(t)

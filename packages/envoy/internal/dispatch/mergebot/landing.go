@@ -1,6 +1,7 @@
 package mergebot
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -602,6 +603,9 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 	requests := map[string]StackMerge{}
 	for _, a := range merges {
 		if a.settled() {
+			if a.Action == MergeFailurePosted {
+				found.failed = cmp.Or(found.failed, a.landingStop())
+			}
 			continue
 		}
 		if a.FailurePlan.Reason != "" {
@@ -613,9 +617,7 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 				found.waiting = true
 				continue
 			}
-			if a.RefusedKind == RefusedStackMergeFailed {
-				found.failed = a.Refused
-			}
+			found.failed = cmp.Or(found.failed, a.landingStop())
 			continue
 		}
 		failed := ""
@@ -683,15 +685,10 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			continue
 		}
 		reason := "the merge bot stopped before the merge"
-		switch {
-		case failed != "":
-			if err := store.RefuseMerge(ctx, a.ID, RefusedStackMergeFailed, failed); err != nil {
-				return settlement{}, err
-			}
-		case a.RefusedKind == RefusedByGitHub:
-			failed = fmt.Sprintf("GitHub refused the merge of #%d: %s", a.top().Number, a.Refused)
-		default:
-			failed = a.Refused
+		if failed == "" {
+			failed = a.landingStop()
+		} else if err := store.RefuseMerge(ctx, a.ID, RefusedStackMergeFailed, failed); err != nil {
+			return settlement{}, err
 		}
 		if failed != "" {
 			found.failed, reason = failed, failed

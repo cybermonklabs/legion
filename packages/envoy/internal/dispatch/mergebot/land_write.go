@@ -3,6 +3,7 @@ package mergebot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -136,6 +137,16 @@ func (a MergeAction) top() MergeLayer { return a.Layers[len(a.Layers)-1] }
 
 func inDoubt(a MergeAction) bool {
 	return a.Request == "" && a.StackCall && a.Refused == "" && !a.settled()
+}
+
+func (a MergeAction) landingStop() string {
+	switch {
+	case a.RefusedKind == RefusedStackMergeFailed:
+		return a.Refused
+	case a.RefusedKind == RefusedByGitHub && slices.ContainsFunc(a.Layers, func(l MergeLayer) bool { return !l.ObservedMerged && l.Commit == "" }):
+		return fmt.Sprintf("GitHub refused the merge of #%d: %s", a.top().Number, a.Refused)
+	}
+	return ""
 }
 
 func (a MergeAction) of(unit []Member) bool {

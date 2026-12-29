@@ -664,7 +664,8 @@ each unit not merged yet it:
    request can fall between the first head's post and the merge. Right before each of those posts
    the bot asks the database whether the row still stands and whether a later pass took the
    merge-window lease. If either is so, it posts no further success and ends the step. If the
-   database gives no answer, it also posts failure on the unit's unmerged heads. A pass that lost
+   database gives no answer, it also tries to post failure on the unit's unmerged heads. That post
+   needs the database too, so while the database stays away, a later step posts it. A pass that lost
    the lease records nothing more of the landing, except what GitHub did with its merges: a refusal,
    a stack merge's request, that the call was never sent, that a layer merged, that the unit merged,
    or that it merged on another commit than the one the bot read.
@@ -748,6 +749,11 @@ default branch as it is. Where a member's own change stopped it (a moved, closed
 another base, or a member no longer ready), that member leaves with a `not_ready` departure told
 on its issue. Each failure names why the pull request did not merge, and says that it waits to be
 tested again in a later group, before which no success stands on its head.
+
+A refused merge and a failed stack merge stay on their journal row. So where the process stopped or
+lost the lease before it recorded the stop, the next step stops the landing from that row and does
+not ask GitHub for that merge again. A refused unit whose heads merged in another way in the
+meantime stops nothing.
 
 A failed check post or a plain merge whose outcome is unknown stops that step. The bot clears
 successes on heads that did not merge. The next step reads the pull requests again and checks any
