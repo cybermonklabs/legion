@@ -185,7 +185,7 @@ func TestAnEditAsksTheOtherServersBeforeItsLock(t *testing.T) {
 			rig := newServerEditRig(t, storetest.Open(t), func(options *testServerOptions) { options.documentClock, options.settle = fake, 0 })
 			document := rig.upload(t, "asked.md", "# Asked\n\nThe first place.\n\nThe second place.\n")
 			if test.conditional {
-				test.edit.guard = rig.guard(t, document, rig.blockWith(t, document, "The second place."))
+				test.edit.guard = rig.guard(t, document, editPlace{block: rig.blockWith(t, document, "The second place.")})
 			}
 			runDocumentRoomSync(t, rig.database, rig.documents)
 			questions := listenInSilence(t, rig.database)
@@ -324,7 +324,7 @@ func TestAnEditWithoutAPreconditionIsNotRefusedByAFullQueue(t *testing.T) {
 	const waitingElsewhere = 32
 	rig := newServerEditRig(t, storetest.Open(t))
 	document := rig.upload(t, "queued.md", "# Queued\n\nThe first place.\n\nThe second place.\n")
-	guard := rig.guard(t, document, rig.blockWith(t, document, "The second place."))
+	guard := rig.guard(t, document, editPlace{block: rig.blockWith(t, document, "The second place.")})
 	runDocumentRoomSync(t, rig.database, rig.documents)
 	runDocumentRoomSync(t, rig.database, rig.second.documents)
 	seedExec(t, rig.database, "the edits that wait on the other server",
