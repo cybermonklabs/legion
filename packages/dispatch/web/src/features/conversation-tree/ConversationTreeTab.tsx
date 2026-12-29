@@ -4,6 +4,7 @@ import {
   type FocusEvent,
   type KeyboardEvent,
   type MouseEvent,
+  type PointerEvent,
   type ReactNode,
   useCallback,
   useEffect,
@@ -138,6 +139,7 @@ export default function ConversationTreeTab({
     [focusRow]
   );
 
+  const focusAfterDrop = useRef<string | undefined>(undefined);
   useEffect(() => {
     const arrived = lines.lines.filter(
       (line) =>
@@ -150,16 +152,24 @@ export default function ConversationTreeTab({
     );
     if (arrived.length === 0) return;
     const chosen = arrived.find((line) => line.key === selected);
-    const hadFocus =
-      chosen !== undefined &&
-      document.activeElement === document.getElementById(rowDomId(chosen.key));
+    const lost = document.activeElement === null || document.activeElement === document.body;
+    const focused =
+      arrived.find(
+        (line) =>
+          document.getElementById(rowDomId(line.key))?.contains(document.activeElement) === true
+      ) ?? (lost ? chosen : undefined);
     lines.drop(arrived.map((line) => line.key));
-    if (chosen?.stored !== undefined) {
-      const id = storedRowId(chosen.stored);
-      setSelected(id);
-      if (hadFocus) requestAnimationFrame(() => focusRow(id, false));
-    }
-  }, [focusRow, lines, selected, tree.rows]);
+    if (chosen?.stored !== undefined) setSelected(storedRowId(chosen.stored));
+    if (focused?.stored !== undefined) focusAfterDrop.current = storedRowId(focused.stored);
+  }, [lines, selected, tree.rows]);
+  useLayoutEffect(() => {
+    const id = focusAfterDrop.current;
+    if (id === undefined) return;
+    const element = document.getElementById(rowDomId(id));
+    if (element === null) return;
+    focusAfterDrop.current = undefined;
+    element.focus({ preventScroll: true });
+  });
 
   const opened = useRef(false);
   useEffect(() => {
@@ -265,10 +275,10 @@ export default function ConversationTreeTab({
   );
 
   const placeFor = useCallback(
-    (parent: string | null, kind: LineKind): string | null => {
+    (parent: string | null): string | null => {
       if (parent === null || isLineKey(parent)) return parent;
       const node = nodeRowOf(parent);
-      if (kind !== "post" && tree.rows.has(answerRowId(node))) return answerRowId(node);
+      if (tree.rows.has(answerRowId(node))) return answerRowId(node);
       return tree.rows.has(node) ? node : parent;
     },
     [tree.rows]
@@ -289,7 +299,7 @@ export default function ConversationTreeTab({
     (parent: string | null) => {
       if (!mayWrite) return;
       if (kindsAt(parent).length === 0) return;
-      const at = placeFor(parent, "post");
+      const at = placeFor(parent);
       if (at !== null) {
         setFolded((before) => {
           if (!before.has(at)) return before;
@@ -368,8 +378,8 @@ export default function ConversationTreeTab({
 
   useEffect(() => () => window.clearTimeout(pause.current), []);
 
-  const linesNow = useRef({ itemOf, kindsAt, lineOf, lines, placeFor, shown });
-  linesNow.current = { itemOf, kindsAt, lineOf, lines, placeFor, shown };
+  const linesNow = useRef({ itemOf, kindsAt, lineOf, lines, shown });
+  linesNow.current = { itemOf, kindsAt, lineOf, lines, shown };
 
   const lineHands = useMemo<LineHands>(() => {
     const previousOf = (key: string): string | undefined => {
@@ -378,11 +388,7 @@ export default function ConversationTreeTab({
       return at > 0 ? order[at - 1] : undefined;
     };
     const pick = (key: string, kind: LineKind, rest: string) => {
-      const { itemOf: items, lines: held, placeFor: place } = linesNow.current;
-      const parent = items.get(key)?.parent ?? null;
-      held.setKind(key, kind, rest);
-      const target = place(parent, kind);
-      if (target !== parent) held.move(key, { after: null, parent: target });
+      linesNow.current.lines.setKind(key, kind, rest);
     };
     const closeTo = (target: string | undefined) => {
       if (target === undefined) return;
@@ -508,7 +514,14 @@ export default function ConversationTreeTab({
     tree,
   });
 
+  const pressed = useRef<{ readonly selected: string | null; readonly touch: boolean }>(undefined);
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    pressed.current = { selected, touch: event.pointerType === "touch" };
+  };
+
   const onClick = (event: MouseEvent<HTMLDivElement>) => {
+    const press = pressed.current;
+    pressed.current = undefined;
     const target = event.target;
     if (!(target instanceof Element)) return;
     const link = target.closest<HTMLAnchorElement>("a[href]");
@@ -539,9 +552,9 @@ export default function ConversationTreeTab({
       setSelected(id);
       return;
     }
-    const again = selected === id;
+    const again = (press === undefined ? selected : press.selected) === id;
     select(id, false);
-    if (again && window.matchMedia(TAP_TWICE).matches) enter();
+    if (again && (press?.touch === true || window.matchMedia(TAP_TWICE).matches)) enter();
   };
 
   const onFocus = (event: FocusEvent<HTMLDivElement>) => {
@@ -625,6 +638,7 @@ export default function ConversationTreeTab({
                 aria-label={TREE_WORDS.treeLabel}
                 onClick={onClick}
                 onFocus={onFocus}
+                onPointerDown={onPointerDown}
                 ref={setList}
                 role="tree"
               >
