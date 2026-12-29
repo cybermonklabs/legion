@@ -191,21 +191,45 @@ func instrumentHooksForProbe(t *testing.T, pluginDir, probePath string) {
 
 // writeDiagScript creates the diagnostic extractor script that the hook
 // wrapper calls after each invocation. It parses the hook's stdin JSON and
-// stdout to record booleans only: agent_id_nonempty, session_is_parent,
-// has_transcript_path, canary_in_output, and exit code.
+// stdout to record booleans and counts only. It replicates the rolloutThreadId
+// logic from codex-tool-hook.ts: parsing the rollout filename with the same
+// regex and date validation, then comparing the extracted thread UUID against
+// the session_id.
 func writeDiagScript(t *testing.T, probePath, sessionID, canary string) {
 	t.Helper()
 	sid, _ := json.Marshal(sessionID)
 	can, _ := json.Marshal(canary)
-	script := fmt.Sprintf(`const fs = require("fs");
+	script := fmt.Sprintf(`const { basename } = require("path");
+const fs = require("fs");
 const inp = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const out = fs.readFileSync(process.argv[3], "utf8");
 const rc = parseInt(process.argv[4], 10);
+const UUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+const ROLLOUT_FILE_NAME = new RegExp(
+  ` + "`" + `^rollout-(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2})-(\\d{2})-(\\d{2})-(${UUID})(?:_${UUID})?\\.jsonl(?:\\.zst)?$` + "`" + `
+);
+function rolloutThreadId(tp) {
+  if (typeof tp !== "string") return undefined;
+  const m = ROLLOUT_FILE_NAME.exec(basename(tp));
+  if (!m) return undefined;
+  const [, yr, mo, dy, hr, mi, se, thread] = m;
+  const date = new Date(0);
+  date.setUTCFullYear(Number(yr), Number(mo) - 1, Number(dy));
+  const valid =
+    date.getUTCMonth() === Number(mo) - 1 &&
+    date.getUTCDate() === Number(dy) &&
+    Number(hr) < 24 && Number(mi) < 60 && Number(se) < 60;
+  return valid ? thread.toLowerCase() : undefined;
+}
+const parentSID = %s;
+const threadFromPath = rolloutThreadId(inp.transcript_path);
 const d = {
   agent_id_nonempty: typeof inp.agent_id === "string" && inp.agent_id !== "",
-  session_is_parent: inp.session_id === %s,
-  has_transcript_path: typeof inp.transcript_path === "string" && inp.transcript_path !== "",
+  session_is_parent: inp.session_id === parentSID,
+  rollout_thread_matches: threadFromPath === parentSID.toLowerCase(),
+  rollout_thread_valid: threadFromPath !== undefined,
   canary_in_output: out.includes(%s),
+  tool_name: typeof inp.tool_name === "string" ? inp.tool_name : "",
   exit: rc,
 };
 process.stdout.write(JSON.stringify(d) + "\n");
@@ -213,6 +237,39 @@ process.stdout.write(JSON.stringify(d) + "\n");
 	if err := os.WriteFile(probePath+".diag.js", []byte(script), 0o600); err != nil {
 		t.Fatalf("write diag script: %v", err)
 	}
+}
+
+// diagEntry represents one JSON line from the diagnostic extractor script.
+type diagEntry struct {
+	AgentIDNonempty    bool   `json:"agent_id_nonempty"`
+	SessionIsParent    bool   `json:"session_is_parent"`
+	RolloutThreadMatch bool   `json:"rollout_thread_matches"`
+	RolloutThreadValid bool   `json:"rollout_thread_valid"`
+	CanaryInOutput     bool   `json:"canary_in_output"`
+	ToolName           string `json:"tool_name"`
+	Exit               int    `json:"exit"`
+}
+
+func parseDiag(t *testing.T, probePath string) []diagEntry {
+	t.Helper()
+	data, err := os.ReadFile(probePath + ".diag")
+	if err != nil {
+		t.Logf("no diagnostic file: %v", err)
+		return nil
+	}
+	var entries []diagEntry
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if line == "" {
+			continue
+		}
+		var e diagEntry
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Errorf("bad diag line: %v", err)
+			continue
+		}
+		entries = append(entries, e)
+	}
+	return entries
 }
 
 func copyPlugin(t *testing.T, srcPlugin, destDir string) string {
@@ -243,8 +300,8 @@ func copyPlugin(t *testing.T, srcPlugin, destDir string) string {
 
 // createPreFixMutant removes both the agent_id guard and the transcript_path
 // guard, reproducing the hook behavior before the fix in 2c98ca0db. With both
-// guards removed, a child agent's PostToolUse processes the root's inbox
-// (they share the same session_id) and delivers the canary to the helper.
+// guards removed, a child agent's PostToolUse can process the root's inbox
+// when the inbox path matches, delivering the canary to the wrong recipient.
 func createPreFixMutant(t *testing.T, srcPlugin, destRoot string) string {
 	t.Helper()
 	mutantDir := copyPlugin(t, srcPlugin, filepath.Join(destRoot, "prefix-plugins"))
@@ -565,7 +622,7 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	if pluginData == "" {
 		t.Fatal("PostToolUse hook did not write the probe file after tools phase")
 	}
-	t.Logf("PLUGIN_DATA length=%d", len(pluginData))
+	t.Logf("plugin_data_present=%t", pluginData != "")
 
 	inboxDir := filepath.Join(pluginData, "codex-inbox", sessionID)
 	waitingDir := filepath.Join(inboxDir, "waiting")
@@ -600,7 +657,7 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			close(messageInjected)
 			return
 		}
-		t.Logf("canary injected at %s/%s", waitingDir, canaryName)
+		t.Logf("canary injected: bytes=%d", len(data))
 		close(messageInjected)
 	}()
 
@@ -639,29 +696,41 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		}
 	}
 
-	t.Logf("helperPayload=%d rootPayload=%d helperReqs=%d rootPostReqs=%d childFollowup=%t postchildProbe=%t canaryTaken=%t taken=%v",
-		gotHelperPayload, gotRootPayload, gotHelperReqs, gotRootPostReqs, gotChildFollowupOutput, gotPostchildProbe, canaryTaken, takenFiles)
+	t.Logf("helperPayload=%d rootPayload=%d helperReqs=%d rootPostReqs=%d childFollowup=%t postchildProbe=%t canaryTaken=%t takenCount=%d",
+		gotHelperPayload, gotRootPayload, gotHelperReqs, gotRootPostReqs, gotChildFollowupOutput, gotPostchildProbe, canaryTaken, len(takenFiles))
 
-	// Log hook-boundary diagnostics: boolean fields only, no paths or IDs.
-	if diagData, err := os.ReadFile(dataProbe + ".diag"); err == nil {
-		for _, line := range strings.Split(strings.TrimSpace(string(diagData)), "\n") {
-			if line != "" {
-				t.Logf("hook-diag: %s", line)
-			}
-		}
-	}
-
-	_ = filepath.WalkDir(inboxDir, func(path string, d fs.DirEntry, err error) error {
+	// Count inbox files without logging paths.
+	var inboxFileCount int
+	_ = filepath.WalkDir(inboxDir, func(_ string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
-		rel, _ := filepath.Rel(inboxDir, path)
 		if !d.IsDir() {
-			info, _ := d.Info()
-			t.Logf("inbox: %s (%d bytes)", rel, info.Size())
+			inboxFileCount++
 		}
 		return nil
 	})
+	t.Logf("inboxFileCount=%d", inboxFileCount)
+
+	// Parse structured diagnostics from hook invocations.
+	diag := parseDiag(t, dataProbe)
+	t.Logf("diagEntries=%d", len(diag))
+	for i, e := range diag {
+		t.Logf("diag[%d]: agent_id_nonempty=%t session_is_parent=%t rollout_thread_matches=%t rollout_thread_valid=%t canary_in_output=%t tool=%s exit=%d",
+			i, e.AgentIDNonempty, e.SessionIsParent, e.RolloutThreadMatch, e.RolloutThreadValid, e.CanaryInOutput, e.ToolName, e.Exit)
+	}
+
+	// At least one diagnostic entry must come from the exec_command tool calls
+	// we explicitly issued (root_probe, child_probe, or postchild_probe).
+	var diagFromProbe int
+	for _, e := range diag {
+		if e.ToolName == "exec_command" {
+			diagFromProbe++
+		}
+	}
+	if diagFromProbe == 0 {
+		t.Error("no diagnostic entries from exec_command tool calls")
+	}
 
 	if gotHelperReqs < 2 {
 		t.Errorf("helperRequests=%d, want >= 2", gotHelperReqs)
@@ -678,16 +747,13 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 
 	if expectHelperSees {
 		// Pre-fix control: both guards removed (agent_id and transcript_path).
-		// Child and root share the same session_id, so the child's PostToolUse
-		// processes the root's inbox. The canary appears in the helper's model
-		// request, proving the pre-fix hook delivered to the wrong recipient.
+		// Without the guards, the child's PostToolUse can process the root's
+		// inbox and deliver the canary to the helper's model request.
 		if gotHelperPayload == 0 {
 			t.Error("pre-fix control: helper did not see canary (expected wrong delivery)")
 		}
-		// The canary was taken by the child, so the root's postchild turn
-		// should NOT see it (already consumed).
-		if gotRootPayload != 0 {
-			t.Errorf("pre-fix control: rootPayloadCount=%d, want 0 (child should have consumed it)", gotRootPayload)
+		if !canaryTaken {
+			t.Error("pre-fix control: canary file was not moved to taken/")
 		}
 	} else {
 		// Current hook: both guards present. Only the root's PostToolUse
