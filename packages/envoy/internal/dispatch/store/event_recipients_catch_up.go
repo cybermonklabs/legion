@@ -176,17 +176,18 @@ func (s *Store) catchUpBatch(ctx context.Context, read *catchUpRead) (catchUpBat
 	}
 	query := `
 		select p.id, case when isfinite(p.created_at) then p.created_at end, p.published_at, e.published_destinations
-		  from event_delivery_published p
-		  cross join lateral (select one.actor, one.type, one.published_destinations
-		                        from event_delivery one where one.id = p.id offset 0) e
-		 where e.actor->>'kind' = 'user' and e.type in ` + read.types + ` and p.published_at is not null
-		   and p.published_at < $1`
+		  from (select p.id, p.created_at, p.published_at from event_delivery_published p
+		         where p.published_at is not null and p.published_at < $1`
 	args := []any{read.tm, read.size}
 	if from != nil {
 		query += ` and (p.published_at, p.id) > ($3, $4)`
 		args = append(args, from.at, from.id)
 	}
-	query += ` order by p.published_at, p.id limit $2`
+	query += ` order by p.published_at, p.id limit $2) p
+		  cross join lateral (select one.actor, one.type, one.published_destinations
+		                        from event_delivery one where one.id = p.id offset 0) e
+		 where e.actor->>'kind' = 'user' and e.type in ` + read.types + `
+		 order by p.published_at, p.id`
 	started := time.Now()
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
