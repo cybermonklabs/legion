@@ -67,7 +67,7 @@ func TestAFootnoteDocumentReadTwoInstallsOvertakeAnswers503InsteadOfAPartial200(
 	testcleanup.Add(t, func() { service.OnResidentBuildForTest(nil) })
 	response := read()
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), docs.ErrSchemaChangedDuringRead.Error()) {
-		t.Fatalf("the footnote document read two installs overtook answered %d %s, want the retryable read 503, never a partial 200", response.Code, response.Body.String())
+		t.Fatalf("the footnote document read two installs overtook answered %d %q, want the retryable read 503, never a partial 200", response.Code, response.Body.String())
 	}
 	if builds != 2 {
 		t.Fatalf("the footnote document read built %d times, want its two schema attempts", builds)

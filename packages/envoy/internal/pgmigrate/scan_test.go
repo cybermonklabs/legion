@@ -56,6 +56,8 @@ func TestStatementsSplitsAtTheSemicolonsOutsideQuotesAndComments(t *testing.T) {
 		{"alter table asks add column a text;\n-- why\nselect 1;", []string{"alter table asks add column a text", "select 1"}},
 		{"select ';'; select \"a;b\"; select $$;$$ -- ;\n", []string{"select ';'", `select "a;b"`, "select $$;$$"}},
 		{"alter table asks add column a text; -- c\rinsert into asks values (1);", []string{"alter table asks add column a text", "insert into asks values (1)"}},
+		{"select 1 -- why\n;create function f() returns int language sql as $$ -- kept; as psql keeps it\nselect 1 $$;",
+			[]string{"select 1", "create function f() returns int language sql as $$ -- kept; as psql keeps it\nselect 1 $$"}},
 		{"  ;\n-- only a comment\n;", nil},
 	} {
 		if got := Statements(tc.text); !slices.Equal(got, tc.want) {
