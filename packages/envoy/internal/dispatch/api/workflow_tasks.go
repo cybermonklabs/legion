@@ -867,7 +867,9 @@ func (s *server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 		if repository == "" {
 			repository = taskSourceRepository(workflow, workflowstore.PlanTask(a.Definition))
 		}
-		if workflow.Pull(repository, input.PullRequest) == nil {
+		if known, err := s.launchPullKnown(ctx, write.tx, write.writer, workflow, a, repository, input.PullRequest); err != nil {
+			return nil, err
+		} else if !known {
 			return nil, errReportStale
 		}
 	}

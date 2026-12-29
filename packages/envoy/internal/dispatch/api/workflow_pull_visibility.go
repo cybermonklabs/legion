@@ -229,11 +229,24 @@ func (s *server) cutTaskWriteAnswer(ctx context.Context, q store.Queryer, writer
 	return cutWorkflowWriteAnswer(cut, answer, holds(workflow.Attempt(attempt))), nil
 }
 
-// hidesLaunchPull decides before the launch is stored. Its caller refuses as it does for a pull request
-// that the workflow does not hold: a difference would tell the daemon that the hidden one exists.
+// launchPullKnown decides before the launch is stored. Its caller gives one refusal for a pull request
+// that Dispatch does not know and for one hidden from the daemon: a difference would tell the daemon
+// that the hidden one exists.
+func (s *server) launchPullKnown(ctx context.Context, q store.Queryer, writer issueWriter, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, repository string, number int) (bool, error) {
+	if workflow.Pull(repository, number) == nil {
+		head, err := workflowstore.ReadTaskPullHead(ctx, q, repository, number)
+		if err != nil || head.Repository == "" {
+			return false, err
+		}
+	}
+	hidden, err := s.hidesLaunchPull(ctx, q, writer, workflow, attempt, &report.Placement{Repository: repository, PullRequest: number})
+	return !hidden, err
+}
+
 func (s *server) hidesLaunchPull(ctx context.Context, q store.Queryer, writer issueWriter, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, placement *report.Placement) (bool, error) {
 	reader, _ := viewerFrom(ctx)
-	cut, _, err := s.workflowPullCut(ctx, q, reader, func() (*workflowstore.TaskWorkflow, error) { return workflow, nil })
+	cut, _, err := s.workflowPullCut(ctx, q, reader, func() (*workflowstore.TaskWorkflow, error) { return workflow, nil },
+		answerPullObservations(report.Confirmation{Placement: placement})...)
 	if err != nil || cut.Empty() {
 		return false, err
 	}

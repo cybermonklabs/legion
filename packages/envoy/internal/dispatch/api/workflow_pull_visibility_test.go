@@ -252,7 +252,7 @@ func TestWorkflowPullVisibilityOnlyTheLaunchConfirmationKeepsTheDaemonsPull(t *t
 	if !confirmed.HiddenFromProject {
 		t.Fatalf("the confirmation does not say that others may not see its pull: %+v", confirmed)
 	}
-	f.reportFor(t, attempt, binding["binding_id"].(string), worker, report.Facts{Summary: "Own words", Commit: taskWorkflowHead})
+	f.reportFor(t, attempt, binding["binding_id"].(string), worker, report.Facts{Summary: "Own words", Commit: taskWorkflowHead, Body: "{}"})
 	retired := decodeBody[report.Retirement](t, wantStatus(t, "retire the reported launch", f.call(t, http.MethodDelete, launch+"?cancel=true", f.daemon, nil), http.StatusOK))
 	if retired.Receipt == nil || retired.Receipt.Summary != "Own words" || retired.Receipt.PullRequest != nil || retired.Receipt.Commit != "" {
 		t.Fatalf("the retirement answered the daemon with %+v, want the report without the hidden pull", retired.Receipt)
@@ -264,8 +264,12 @@ func TestWorkflowPullVisibilityALaunchOnAHiddenPullIsRefusedAsOnAnUnknownOne(t *
 	for _, workspace := range []string{"issue", "worktree"} {
 		t.Run(workspace, func(t *testing.T) {
 			f := newTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer", "merges": true, "workspace": workspace})
-			f.served.workflowPullVisibility = func(context.Context, store.Queryer, model.Viewer, []workflowstore.PullReference) (workflowPullSight, error) {
-				return workflowPullSight{Hidden: []workflowstore.PullReference{{Repository: settlementRepo, Number: settlementPull}}}, nil
+			hidden := workflowstore.PullReference{Repository: settlementRepo, Number: settlementPull}
+			f.served.workflowPullVisibility = func(_ context.Context, _ store.Queryer, _ model.Viewer, asked []workflowstore.PullReference) (workflowPullSight, error) {
+				if !slices.Contains(asked, hidden) {
+					return workflowPullSight{}, nil
+				}
+				return workflowPullSight{Hidden: []workflowstore.PullReference{hidden}}, nil
 			}
 			t.Cleanup(func() { f.served.workflowPullVisibility = nil })
 			attempt := f.take(t, "work", f.team)
