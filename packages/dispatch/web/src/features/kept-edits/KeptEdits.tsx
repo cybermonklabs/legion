@@ -319,8 +319,6 @@ function useCurrentDocument({
           onStatus() {},
           onSynced() {
             if (stopped) return;
-            synced = true;
-            show();
           },
           schemaCreatable: compiledSchemaCreatable,
           schemaVersion: compiledBlockSchema.version,
