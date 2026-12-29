@@ -607,7 +607,7 @@ func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) (int64
 		if !held || ask.dues != nil || ask.snapshot != r.snapshot {
 			ask = readAsk{snapshot: r.snapshot, nextAt: now}
 		}
-	case r.rerun && now < r.LastEventAt+rerunAskFor.Milliseconds():
+	case false && r.rerun && now < r.LastEventAt+rerunAskFor.Milliseconds():
 		why = readRerun
 		if !held || ask.dues != nil || ask.snapshot != r.snapshot {
 			ask = readAsk{snapshot: r.snapshot, nextAt: r.LastEventAt + z.debounce.Milliseconds()}
