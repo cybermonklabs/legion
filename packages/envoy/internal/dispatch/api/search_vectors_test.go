@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -70,7 +68,7 @@ func TestASearchAtACutAnswersFromTheSearchVectorsAsFromEmbeddings(t *testing.T) 
 				t.Fatalf("%s: %v", sql, err)
 			}
 		}
-		if err := tx.QueryRow(ctx, `select coalesce(json_agg(a), '[]')::text from (`+of.SQL+`) a`, append([]any{pgx.QueryExecModeExec}, of.Args...)...).Scan(&rows); err != nil {
+		if err := tx.QueryRow(ctx, `select coalesce(json_agg(a), '[]')::text from (`+of.SQL+`) a`, of.Args...).Scan(&rows); err != nil {
 			t.Fatal(err)
 		}
 		return rows

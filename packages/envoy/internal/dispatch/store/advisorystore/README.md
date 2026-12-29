@@ -138,6 +138,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `process-registry`
 - `build-announce`
 - `meaning-vectors-owner`
+- `search-vectors-owner`
 - `priority-members`
 - `clickhouse-migration`
 - `deferred-index-build`
