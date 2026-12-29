@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A comment thread, a message thread and an ask's replies at a past time (`as_of`) read the blocks that their replies answer by the replies' ids.
+  The read no longer goes through every post of the deployment, which took seconds on a large table and could end at the statement limit.
+time: 2026-12-29T08:00:00.000000000Z
+custom:
+    Issue: reply-blocks-at-a-cut
