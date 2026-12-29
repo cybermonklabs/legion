@@ -91,6 +91,7 @@ go_library(
         "reject.go",
         "removed_by.go",
         "render_stamp.go",
+        "replaced_history.go",
         "replica.go",
         "resident_read.go",
         "resume.go",
@@ -181,6 +182,7 @@ go_library(
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//persistence",
         "@com_github_reearth_ygo//provider/websocket",
+        "@com_github_reearth_ygo//sync",
         "@org_golang_x_sync//singleflight",
     ],
 )
