@@ -40,7 +40,7 @@ func TestEachReplicaKeepsItsCommentScopeMarks(t *testing.T) {
 		copyTestPost(t, newCopyTestServer(t, database), "/api/v1/projects/SCM/artifacts", `{"name":"sealed.md","content":"# Sealed\n"}`)
 	})
 	if tag, err := database.Pool.Exec(ctx, `update graph_nodes set visibility = 'author' where kind = 'artifact'
-		and id = (select ref_key from artifacts where slug = 'sealed')`); err != nil || tag.RowsAffected() != 1 {
+		and id = (select ref_key from artifacts where name = 'sealed.md')`); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("reserve a document's node: %d rows, %v", tag.RowsAffected(), err)
 	}
 	var marking string
