@@ -136,25 +136,28 @@ test.each([
 test.each([
   ["", false],
   [", and the busy button was pressed again", true],
-])("the first row never drawn has the focus when a new row came first and pushed an old one out while the last rows were read%s", async (_, again) => {
-  const answer = Promise.withResolvers<void>();
-  const drawn = (pages: readonly (readonly string[])[]) => (
-    <Pages pages={pages} read={answer.promise} />
-  );
-  const { rerender } = render(drawn([["One", "Two"], ["Three"]]));
-  await pressMore();
-  rerender(
-    drawn([
-      ["New", "One"],
-      ["Two", "Three"],
-    ])
-  );
-  expect(screen.queryByTestId("Two")).toBeNull();
-  if (again) await pressMore();
-  await act(async () => answer.resolve());
-  await afterFrameAndTasks();
-  expect(screen.getByRole("link", { name: "Three" })).toHaveFocus();
-});
+])(
+  "the first row never drawn has the focus when a new row came first and pushed an old one out while the last rows were read%s",
+  async (_, again) => {
+    const answer = Promise.withResolvers<void>();
+    const drawn = (pages: readonly (readonly string[])[]) => (
+      <Pages pages={pages} read={answer.promise} />
+    );
+    const { rerender } = render(drawn([["One", "Two"], ["Three"]]));
+    await pressMore();
+    rerender(
+      drawn([
+        ["New", "One"],
+        ["Two", "Three"],
+      ])
+    );
+    expect(screen.queryByTestId("Two")).toBeNull();
+    if (again) await pressMore();
+    await act(async () => answer.resolve());
+    await afterFrameAndTasks();
+    expect(screen.getByRole("link", { name: "Three" })).toHaveFocus();
+  }
+);
 
 test("a control that takes the focus as the last rows come keeps it", async () => {
   render(<Pages pages={PAGES.slice(0, 2)} takesFocus="Four" />);

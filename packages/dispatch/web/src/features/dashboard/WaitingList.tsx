@@ -225,6 +225,11 @@ function ItemBody({
   }
 }
 
+function headingOf(section: HTMLElement | null): HTMLElement | null {
+  const heading = section?.querySelector("h2");
+  return heading == null ? null : ownStopOf(heading);
+}
+
 export function WaitingList({
   drawn,
   issue,
@@ -244,14 +249,14 @@ export function WaitingList({
 }): ReactNode {
   const shown = items?.slice(0, drawn) ?? [];
   const left = (items?.length ?? 0) - shown.length;
-  const heading = useRef<HTMLHeadingElement>(null);
+  const section = useRef<HTMLElement>(null);
   const { list, moreLeft } = useFirstNewRow<HTMLOListElement>(
     shown.map((item) => `${item.kind}-${item.id}`),
     ownStopOf,
-    (rows) => lastRowOf(rows) ?? heading.current
+    (rows) => lastRowOf(rows) ?? headingOf(section.current)
   );
   return (
-    <section aria-label={DASHBOARD_WORDS.parts.waiting} className="space-y-3">
+    <section aria-label={DASHBOARD_WORDS.parts.waiting} className="space-y-3" ref={section}>
       <div className="flex items-baseline gap-3">
         {items === undefined ? null : (
           <p
@@ -263,12 +268,7 @@ export function WaitingList({
             {items.length}
           </p>
         )}
-        <h2
-          className={`text-base font-semibold ${pageInkText}`}
-          ref={heading}
-          tabIndex={-1}
-          {...pageChrome}
-        >
+        <h2 className={`text-base font-semibold ${pageInkText}`} {...pageChrome}>
           {DASHBOARD_WORDS.parts.waiting}
         </h2>
       </div>
