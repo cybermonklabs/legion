@@ -60,13 +60,13 @@ func (s *server) takeBootMark() {
 
 func (s *server) horizon() *events.Horizon {
 	s.horizonOnce.Do(func() {
-		pool, err := s.deps.Store.Pool.Horizon()
+		_, err := s.deps.Store.Pool.Horizon()
 		if err != nil && !errors.Is(err, store.ErrPoolClosed) {
 			slog.Error("dispatch: could not open the event horizon's pool; the event log's live readers observe through the shared request pool, behind the API's requests, until the process restarts",
 				"error", err)
 		}
 		if err == nil {
-			s.eventHorizon = events.NewHorizon(pool)
+			s.eventHorizon = events.NewHorizon(s.deps.Store.Pool)
 		} else {
 			s.eventHorizon = events.NewHorizon(s.deps.Store.Pool)
 		}
