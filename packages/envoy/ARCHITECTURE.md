@@ -135,6 +135,8 @@ The three share one module, which pins their dependency versions, and one image;
   Every process's overdue check reads the store's declarations of each marked build (`index_build_declarations`) beside its own owed set, so an earlier build still reports an index that only a later build declared.
   Readiness waits for every migration of the build to be recorded, and the runner records an owed build's migration before the job builds its index.
 
+- An empty database gets the index of each marked build its newest baseline covers inside that baseline, so the runner neither declares nor owes that build there; on a database that records versions the runner records such a baseline without running it, and a covered build stays declared and owed as the database holds it.
+
 - A migration runner reads its embedded set with `pgmigrate.LoadBuilt`, which does not parse a non-transactional migration's statement with libpg_query: compiling libpg_query's WebAssembly module costs about 1.7 s of CPU and 220 MiB of heap in a process, and about ten times that time under `-race`.
 
 - A finished one-time fill leaves the server before a later release drops its progress table, because earlier builds still read that table during a roll.
@@ -519,6 +521,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   They also give the sample one defect at a time, and the judge has to find each by the check that is for it, so a judge that sees nothing fails too.
   Two more right clients, the sample at a quicker and at a slower speed, play a part of the list each, so a judge that asks for the sample's own timing fails too.
   The ordinary tests play the calls that the file names, and the test argument `-every` plays all runs, and each fault at every call that goes out.
+  From the block `words` of the file it makes the runs of the host's words, such as a claim or a release, in every order, since no list of single orders is complete.
+  The longer sequences are for the libraries: the sample client does not hold in all of them, so its own tests leave them out.
 
 - `publish` stores the daemon's state lane and agent-input family in the notification stream, over the daemon's own connection and grant.
   A publication id ends in a nonce that the daemon stores in its outbox row before the first publish, so a duplicate answer is always the row's own earlier publish.
@@ -527,6 +531,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The first publisher on a connection owns its error handler, because the server refuses a subject outside the grant only through that handler, and the error names a subject, not a publish.
   So calls on one subject go one at a time, each behind a flush unless it takes over from an open call whose answer was certain, and every publish to such a subject goes through the package.
   A call ends at its wait even while the NATS client is stuck in a write or a dial, and the send that it leaves behind keeps the subject's turn until it ends.
+
+- `rolecaller` holds what a service that calls the role service needs and the listener does not: the subject and the header of its question who holds a role, and the summary of a message that it sends.
+  Nearly every package imports `listenerwire` and few call the role service, so it stands apart: a change of it builds and tests its callers alone.
 
 - `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.
   The webhook normalizer and that package use one parser, `internal/prtext`, which imports the standard library alone so intake links no Dispatch implementation.

@@ -52,13 +52,7 @@ func baselineRunnerOrdinarySet(edited bool) fstest.MapFS {
 }
 
 func baselineText(covers []pgmigrate.Covered, body string) string {
-	var text strings.Builder
-	text.WriteString("-- pgmigrate:baseline\n-- pgmigrate:from " + strings.Repeat("a", 40) + "\n-- pgmigrate:release " + strings.Repeat("b", 40) + "\n")
-	for _, c := range covers {
-		text.WriteString(c.Line() + "\n")
-	}
-	text.WriteString(body)
-	return text.String()
+	return pgmigrate.Baseline{From: strings.Repeat("a", 40), Release: strings.Repeat("b", 40), Covers: covers}.Header() + body
 }
 
 func baselineRunnerSet(t *testing.T) (fstest.MapFS, map[int]pgmigrate.Covered) {
@@ -367,6 +361,19 @@ func TestMigrateVersionsRunsABaselineOnlyWhereTheListHoldsAllItRecords(t *testin
 			}
 		})
 	}
+	t.Run("a listed baseline whose covered file is omitted", func(t *testing.T) {
+		t.Parallel()
+		store := openEmptyTestStore(t)
+		if _, err := store.MigrateVersions(context.Background(), files, []int{10, 20, 25, 40}); err == nil {
+			t.Error("MigrateVersions recorded baseline 40 although its covered version 30 was not selected")
+		}
+		if rows := versionsOfRows(readVersionRows(t, store)); !slices.Equal(rows, []int64{10, 20, 25}) {
+			t.Errorf("schema_migrations records %v, want only the selected ordinary versions [10 20 25]", rows)
+		}
+		if ran := checkpointsRan(t, store); len(ran) != 0 {
+			t.Errorf("baselines ran %v although the list omitted a covered file", ran)
+		}
+	})
 }
 
 func TestTwoBootsOnAnEmptyTableRunTheBaselineOnce(t *testing.T) {
@@ -599,7 +606,7 @@ func TestABaselineProofKeepsTheSourceRunnersAppliedTexts(t *testing.T) {
 	}
 }
 
-// stampedFile creates a table whose column at a baseline computes again: the baseline loads a
+// stampedTable creates a table whose column at a baseline computes again: the baseline loads a
 // fixed value and its UPDATE sets now(), as the shipped baseline loads the cut's frozen literal and
 // computes graph_tuples.at again. The column is indexed, so each row the UPDATE sets is a new
 // version, not a HOT one, and leaves a dead item that only an index vacuum frees. The UPDATE sets
@@ -607,20 +614,31 @@ func TestABaselineProofKeepsTheSourceRunnersAppliedTexts(t *testing.T) {
 // plain VACUUM (INDEX_CLEANUP AUTO) finds dead items on fewer than 2% of its pages and skips index
 // vacuuming, as it does for graph_tuples in a grown database. The table has autovacuum off, so no
 // autovacuum frees them before the test counts them.
-const stampedFile = "create table stamped_t (id integer primary key, at timestamptz not null) with (autovacuum_enabled = false);\n" +
-	"create index stamped_t_at on stamped_t (at);\n" +
-	"insert into stamped_t (id, at) select g, '2000-01-01 00:00:00+00' from generate_series(1, 20000) g;\n"
+func stampedTable(table string) string {
+	return "create table " + table + " (id integer primary key, at timestamptz not null) with (autovacuum_enabled = false);\n" +
+		"create index " + table + "_at on " + table + " (at);\n" +
+		"insert into " + table + " (id, at) select g, '2000-01-01 00:00:00+00' from generate_series(1, 20000) g;\n"
+}
 
-// stampedBaseline answers stampedFile's migration and a baseline that covers it and sets the first
-// 100 rows' at again, as files and as the loaded set.
+// stampedTables are the tables stampedBaseline's migration creates.
+var stampedTables = []string{"restamped_t", "stamped_t"}
+
+// stampedBaseline answers a migration that creates each of stampedTables (stampedTable) and a
+// baseline that covers it and sets the first 100 rows' at of each again, as files and as the loaded
+// set.
 func stampedBaseline(t *testing.T) (fstest.MapFS, []pgmigrate.Migration) {
 	t.Helper()
-	file := &fstest.MapFile{Data: []byte(stampedFile)}
+	var stamped, restamp strings.Builder
+	for _, table := range stampedTables {
+		stamped.WriteString(stampedTable(table))
+		restamp.WriteString("update " + table + " set at = now() where id <= 100;\n")
+	}
+	file := &fstest.MapFile{Data: []byte(stamped.String())}
 	ordinary, err := pgmigrate.LoadBuilt(fstest.MapFS{"migrations/0010_stamped.up.sql": file}, "migrations")
 	if err != nil {
 		t.Fatal(err)
 	}
-	baseline := baselineText([]pgmigrate.Covered{pgmigrate.CoveredRecord(ordinary[0])}, stampedFile+"update stamped_t set at = now() where id <= 100;\n")
+	baseline := baselineText([]pgmigrate.Covered{pgmigrate.CoveredRecord(ordinary[0])}, stamped.String()+restamp.String())
 	set := fstest.MapFS{
 		"migrations/0010_stamped.up.sql":  file,
 		"migrations/0020_baseline.up.sql": &fstest.MapFile{Data: []byte(baseline)},
@@ -633,9 +651,9 @@ func stampedBaseline(t *testing.T) (fstest.MapFS, []pgmigrate.Migration) {
 }
 
 // The runner's vacuum of a table its baseline rewrote (vacuumRewritten) gives way to the
-// background job: after the baseline's transaction rewrote stamped_t, S builds an index of
-// stamped_t behind H's snapshot, holding SHARE UPDATE EXCLUSIVE on it, which the vacuum waits for
-// until its lock_timeout of 200 ms refuses it (SQLSTATE 55P03). Where S carries the job's
+// background job: after the baseline's transaction rewrote restamped_t and stamped_t, S builds an
+// index of stamped_t behind H's snapshot, holding SHARE UPDATE EXCLUSIVE on it, which the vacuum
+// waits for until its lock_timeout of 200 ms refuses it (SQLSTATE 55P03). Where S carries the job's
 // application_name, the run cancels S at the refused lock (pgmigrate.Locking.GiveWayOn) and the
 // vacuum finishes on a later attempt within its retry budget of 6 s, and S's build fails with
 // 57014. The control is the same build in a session of another application_name, which the run
@@ -654,7 +672,7 @@ func TestTheBaselineVacuumGivesWayToTheJobsBuild(t *testing.T) {
 				t.Fatalf("prepare the version table: %v", err)
 			}
 			rewritten, _, err := store.executeBaselineWith(ctx, run, migrations, migrations[1])
-			if want := []pgx.Identifier{{"public", "stamped_t"}}; err != nil || !slices.EqualFunc(rewritten, want, slices.Equal) {
+			if want := []pgx.Identifier{{"public", "restamped_t"}, {"public", "stamped_t"}}; err != nil || !slices.EqualFunc(rewritten, want, slices.Equal) {
 				t.Fatalf("the baseline's transaction rewrote %v, %v; want %v", rewritten, err, want)
 			}
 			built := startBuildBehindSnapshot(t, store, row.application, "stamped_t_job", "stamped_t (id)")
@@ -691,7 +709,7 @@ func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
 			if err != nil {
 				t.Fatalf("run the baseline: %v", err)
 			}
-			if want := []pgx.Identifier{{"public", "stamped_t"}}; !slices.EqualFunc(rewritten, want, slices.Equal) {
+			if want := []pgx.Identifier{{"public", "restamped_t"}, {"public", "stamped_t"}}; !slices.EqualFunc(rewritten, want, slices.Equal) {
 				t.Errorf("the baseline's transaction rewrote %v, want %v", rewritten, want)
 			}
 		}, dead: 100},
@@ -700,15 +718,17 @@ func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
 			t.Parallel()
 			store := openEmptyTestStore(t)
 			tc.run(t, store)
-			var vacuumed, analyzed bool
-			if err := store.Pool.QueryRow(ctx, "select last_vacuum is not null, last_analyze is not null from pg_stat_user_tables where relid = 'stamped_t'::regclass").Scan(&vacuumed, &analyzed); err != nil {
-				t.Fatal(err)
-			}
-			if vacuumed != tc.vacuumed || analyzed {
-				t.Errorf("after %s, stamped_t was vacuumed: %t, and analyzed: %t; want vacuumed: %t, and not analyzed", name, vacuumed, analyzed, tc.vacuumed)
-			}
-			if dead := deadItemsOf(t, store, "stamped_t"); dead != tc.dead {
-				t.Errorf("a vacuum of stamped_t after %s reports %d dead item identifiers, want %d", name, dead, tc.dead)
+			for _, table := range stampedTables {
+				var vacuumed, analyzed bool
+				if err := store.Pool.QueryRow(ctx, "select last_vacuum is not null, last_analyze is not null from pg_stat_user_tables where relid = $1::regclass", table).Scan(&vacuumed, &analyzed); err != nil {
+					t.Fatal(err)
+				}
+				if vacuumed != tc.vacuumed || analyzed {
+					t.Errorf("after %s, %s was vacuumed: %t, and analyzed: %t; want vacuumed: %t, and not analyzed", name, table, vacuumed, analyzed, tc.vacuumed)
+				}
+				if dead := deadItemsOf(t, store, table); dead != tc.dead {
+					t.Errorf("a vacuum of %s after %s reports %d dead item identifiers, want %d", table, name, dead, tc.dead)
+				}
 			}
 		})
 	}

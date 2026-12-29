@@ -16,7 +16,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -335,6 +334,10 @@ func (s *Store) MigrateSet(ctx context.Context, set fs.FS) error {
 	return s.migrate(ctx, set)
 }
 
+func (s *Store) MigrateSetThrough(ctx context.Context, set fs.FS, version int) error {
+	return s.migrateThrough(ctx, set, version)
+}
+
 func (s *Store) MigrateSetWithAppliedTexts(ctx context.Context, set fs.FS, applied map[int]string) error {
 	return s.migrateSet(ctx, func() ([]pgmigrate.Migration, error) {
 		return loadMigrationsWithTexts(set, "migrations", func([]pgmigrate.Migration) pgmigrate.EarlierTexts {
@@ -525,7 +528,9 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 	if err != nil {
 		return nil, err
 	}
-	if slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return selected(m.Version) && createsTextsearch(m) }) {
+	if slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool {
+		return (m.Baseline == nil || len(recorded) == 0) && selected(m.Version) && createsTextsearch(m)
+	}) {
 		if _, err := s.decideSearchRanking(ctx, s.inMigrationLockTx); err != nil {
 			return nil, err
 		}
@@ -564,101 +569,6 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 		}
 	}
 	return applied, s.grantRunnerTables(ctx, run)
-}
-
-func (s *Store) executeBaselineWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, baseline pgmigrate.Migration) (rewritten []pgx.Identifier, recorded []int, err error) {
-	err = locking.RetryLockTimeouts(ctx, baseline.Name, func(ctx context.Context) error {
-		rewritten, recorded = nil, nil
-		return s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			if err := locking.Pin(ctx, tx); err != nil {
-				return fmt.Errorf("pin the runner's settings: %w", err)
-			}
-			var recordsAny bool
-			if err := tx.QueryRow(ctx, "select exists (select from schema_migrations)", pgx.QueryExecModeExec).Scan(&recordsAny); err != nil {
-				return fmt.Errorf("check that schema_migrations records no version: %w", err)
-			}
-			if recordsAny {
-				return nil
-			}
-			if err := locking.ExecBaseline(ctx, tx, baseline, s.Pool.Config().BeforeConnect); err != nil {
-				return executeError{err}
-			}
-			versions, err := pgmigrate.RecordBaseline(ctx, tx, versionTable, migrations, baseline)
-			if err != nil {
-				return err
-			}
-			tables, err := rewrittenTables(ctx, tx)
-			if err != nil {
-				return err
-			}
-			rewritten, recorded = tables, versions
-			if s.inBaseline != nil {
-				return s.inBaseline(ctx)
-			}
-			return nil
-		})
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	return rewritten, recorded, nil
-}
-
-func rewrittenTables(ctx context.Context, tx pgx.Tx) ([]pgx.Identifier, error) {
-	var counts string
-	if err := tx.QueryRow(ctx, "select current_setting('track_counts')", pgx.QueryExecModeExec).Scan(&counts); err != nil {
-		return nil, fmt.Errorf("read the tables the baseline rewrote: %w", err)
-	}
-	if counts != "on" {
-		return nil, fmt.Errorf("read the tables the baseline rewrote: track_counts is %s, so pg_stat_xact_user_tables counts no row the baseline rewrote", counts)
-	}
-	rows, err := tx.Query(ctx, "select schemaname::text, relname::text from pg_stat_xact_user_tables where n_tup_upd + n_tup_del > 0 order by schemaname, relname", pgx.QueryExecModeExec)
-	if err != nil {
-		return nil, fmt.Errorf("read the tables the baseline rewrote: %w", err)
-	}
-	tables, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (pgx.Identifier, error) {
-		var schema, table string
-		err := row.Scan(&schema, &table)
-		return pgx.Identifier{schema, table}, err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("read the tables the baseline rewrote: %w", err)
-	}
-	return tables, nil
-}
-
-func (s *Store) vacuumRewritten(ctx context.Context, locking pgmigrate.Locking, baseline pgmigrate.Migration, tables []pgx.Identifier) error {
-	for _, table := range tables {
-		name := table.Sanitize()
-		err := locking.RetryTableLockTimeouts(ctx, "a runner's vacuum of a table a baseline rewrote", name, func(ctx context.Context) error {
-			return s.withSessionKey(ctx, migrationLockKey, migrationLockName, func(ctx context.Context, conn *pgxpool.Conn) error {
-				if err := locking.PinSession(ctx, conn.Conn()); err != nil {
-					return fmt.Errorf("pin the runner's settings: %w", err)
-				}
-				var exists bool
-				if err := conn.QueryRow(ctx, "select to_regclass($1) is not null", pgx.QueryExecModeExec, name).Scan(&exists); err != nil {
-					return err
-				}
-				if !exists {
-					return nil
-				}
-				if _, err := conn.Exec(ctx, `select set_config('statement_timeout', '0', false),
-					case when current_setting('transaction_timeout', true) is null then null
-					     else set_config('transaction_timeout', '0', false) end`, pgx.QueryExecModeExec); err != nil {
-					return fmt.Errorf("clear the session's statement and transaction timeouts: %w", err)
-				}
-				_, err := conn.Exec(ctx, "vacuum (index_cleanup on) "+name, pgx.QueryExecModeSimpleProtocol)
-				if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-					return errors.Join(err, locking.GiveWayOn(ctx, conn.Conn(), "baseline "+baseline.Name, name, pgmigrate.ShareUpdateExclusiveLock))
-				}
-				return err
-			})
-		})
-		if err != nil {
-			return fmt.Errorf("vacuum %s, which baseline %s rewrote: %w", name, baseline.Name, err)
-		}
-	}
-	return nil
 }
 
 const migrationLockKey int64 = 8150001
@@ -884,7 +794,7 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 				return err
 			}
 			if len(missing) > 0 {
-				return fmt.Errorf("record baseline %s: %s records no row of the versions %v it covers, so the baseline is not recorded; the next boot applies them and records it", migration.Name, versionTable, missing)
+				return fmt.Errorf("record baseline %s: %s records no row of the versions %v it covers, so the baseline is not recorded; the next run applies them and records it", migration.Name, versionTable, missing)
 			}
 			return pgmigrate.Record(ctx, tx, versionTable, migration)
 		}
