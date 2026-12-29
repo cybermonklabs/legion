@@ -69,3 +69,16 @@ test("a key in the box of a card's held foot, under the card's scroller and outs
   );
   expect(outsideAskCard()).toBe(false);
 });
+
+test("a key on the scroller of a card in the reading column is the page's, so h and e reach the list", () => {
+  const box = document.createElement("div");
+  box.innerHTML =
+    '<article data-ask-card="ask-1"><section data-inbox-pane-scroller="" tabindex="0">' +
+    `${openBody(ANSWER)}</section><div data-held-foot-slot=""></div></article>`;
+  document.body.append(box);
+  drawn.push(box);
+  const scroller = box.querySelector<HTMLElement>("[data-inbox-pane-scroller]");
+  scroller?.focus();
+  expect(document.activeElement).toBe(scroller);
+  expect(outsideAskCard()).toBe(true);
+});
