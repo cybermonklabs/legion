@@ -282,7 +282,7 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	}
 	owedCtx := testwait.Context(t)
 	owedDeadline, _ := owedCtx.Deadline()
-	bounds, waits := &waitBounds{}, recordLockWaitBounds(t, database)
+	bounds, waits := &waitBounds{}, recordLockWaits(t, database)
 	traced := waits.store(t, bounds)
 	requireSessionTimeouts(t, traced.Pool, "a session of the step's pool", store.RoleStatementTimeout)
 	since := bounds.mark()

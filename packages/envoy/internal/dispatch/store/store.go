@@ -171,6 +171,7 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 		config.ConnConfig.OnPgError = reportingIdleSessionEnds(poolTable[sharedPool].Name, onPgError, options.idleSessionEnded)
 	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
+	config.ConnConfig.OnNotice = pgmigrate.LogWarning
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
@@ -617,7 +618,7 @@ func (s *Store) applySelection(ctx context.Context, migrations []pgmigrate.Migra
 	if slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool {
 		return (m.Baseline == nil || len(recorded) == 0) && selected(m.Version) && createsTextsearch(m)
 	}) {
-		if _, err := s.decideSearchRanking(ctx, s.inMigrationLockTx); err != nil {
+		if err := s.decideSearchRanking(ctx, s.inMigrationLockTx); err != nil {
 			return nil, err
 		}
 		migrations = withoutTextsearchCreation(migrations)
