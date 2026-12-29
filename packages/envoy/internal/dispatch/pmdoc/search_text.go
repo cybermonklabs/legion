@@ -4,72 +4,63 @@ import (
 	"log/slog"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/yuin/goldmark/ast"
 	extensionast "github.com/yuin/goldmark/extension/ast"
+	gmtext "github.com/yuin/goldmark/text"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// SearchTextOutsideLinkAddresses projects raw Markdown text outside link addresses,
-// separating formatting and block boundaries for PostgreSQL's number-word parser.
+// SearchTextOutsideLinkAddresses projects Markdown with link-address digits masked.
+// A bar replaces removed syntax so PostgreSQL cannot turn separated text into an HTML tag.
 // Display refusals use the page's literal fallback and are logged without source text.
 func SearchTextOutsideLinkAddresses(markdown string) (projected string, err error) {
 	defer recoverPanic(&projected, &err, "projecting search text")
 	unmarked, _ := text.WithoutLeadingMark(markdown)
 	source := nulAsReplacement(lineending.ToLF(unmarked))
-	var read searchTextRead
+	read := searchTextRead{source: source}
+	read.out.Grow(len(source))
 	displayDocument(source, DisplayLatest, &read)
-	var out strings.Builder
-	out.Grow(len(source))
-	at := 0
-	if read.body > 0 {
-		out.WriteString(source[:read.body])
-		out.WriteByte(' ')
-		at = read.body
-	}
-	for _, part := range read.parts {
-		if at < part.start {
-			out.WriteString(source[at:part.start])
-			out.WriteByte(' ')
-			read.fallback = true
-		}
-		out.WriteString(part.text)
-		at = part.stop
-	}
-	if at < len(source) {
-		out.WriteString(source[at:])
-		read.fallback = true
-	}
+	read.copyTo(len(source))
 	if read.fallback {
 		slog.Warn("pmdoc: search text used the display reader's literal fallback")
 	}
-	return searchTextWithoutAddresses(out.String()), nil
-}
-
-type searchTextPart struct {
-	start, stop int
-	text        string
+	return searchTextWithMaskedAddresses(read.out.String()), nil
 }
 
 type searchTextRead struct {
 	unvisitedDisplay
+	source   string
+	out      strings.Builder
 	body     int
-	parts    []searchTextPart
+	copied   int
+	stop     int
+	blocks   map[int]ast.Node
 	fallback bool
 }
 
 func (read *searchTextRead) spans(body int, _ []textRange) {
 	read.body = body
+	read.keep([]byte(read.source[:body]), 0, body)
+	read.copied = body
 }
 
-func (*searchTextRead) parsed(root ast.Node, _ []byte, _ int) {
+func (read *searchTextRead) parsed(root ast.Node, _ []byte, _ int) {
+	read.blocks = make(map[int]ast.Node)
 	var definitions []*ast.LinkReferenceDefinition
 	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
-		if definition, ok := node.(*ast.LinkReferenceDefinition); ok && entering {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		if definition, ok := node.(*ast.LinkReferenceDefinition); ok {
 			definitions = append(definitions, definition)
 			return ast.WalkSkipChildren, nil
+		}
+		if node.Type() == ast.TypeBlock && !convertedBlocks[node.Kind()] {
+			read.blocks[max(sourceStart(node), 0)] = node
 		}
 		return ast.WalkContinue, nil
 	})
@@ -79,88 +70,151 @@ func (*searchTextRead) parsed(root ast.Node, _ []byte, _ int) {
 }
 
 func (read *searchTextRead) drawn(root ast.Node, source []byte, offset int) {
-	var out strings.Builder
+	base := read.body + offset
+	read.copyTo(base)
+	segment := func(part gmtext.Segment) {
+		read.keep(part.Value(source), base+part.Start, base+part.Stop)
+	}
+	lines := func(parts *gmtext.Segments) {
+		for index := range parts.Len() {
+			segment(parts.At(index))
+		}
+	}
+	display := func(node ast.Node, value string) {
+		if original, ok := read.blocks[node.Pos()]; ok {
+			lines(original.Lines())
+			if html, ok := original.(*ast.HTMLBlock); ok && html.HasClosure() {
+				segment(html.ClosureLine)
+			}
+			return
+		}
+		start := node.Pos()
+		if start >= 0 && start+len(value) <= len(source) && string(source[start:start+len(value)]) == value {
+			read.keep([]byte(value), base+start, base+start+len(value))
+			return
+		}
+		read.keep([]byte(value), -1, -1)
+	}
 	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
 		switch current := node.(type) {
 		case *ast.Text:
-			if entering {
-				out.Write(current.Segment.Value(source))
-				if current.SoftLineBreak() || current.HardLineBreak() {
-					out.WriteByte(' ')
-				}
-			}
+			segment(current.Segment)
 		case *ast.String:
-			if entering {
-				out.Write(current.Value)
-			}
+			read.keep(current.Value, -1, -1)
 		case *ast.AutoLink:
-			out.WriteByte(' ')
+			start := current.Pos()
+			stop := start + len(current.Label(source))
+			if source[start] == '<' {
+				stop += 2
+			}
+			read.keep([]byte(searchMaskedAddress(string(source[start:stop]))), base+start, base+stop)
 			return ast.WalkSkipChildren, nil
 		case *ast.FencedCodeBlock, *ast.CodeBlock:
-			if entering {
-				out.WriteByte(' ')
-				out.WriteString(segmentsText(current.Lines(), source))
-				out.WriteByte(' ')
-			}
+			lines(current.Lines())
 			return ast.WalkSkipChildren, nil
 		case *ast.RawHTML:
-			if entering {
-				out.WriteByte(' ')
-				out.WriteString(segmentsText(current.Segments, source))
-				out.WriteByte(' ')
-			}
+			lines(current.Segments)
 			return ast.WalkSkipChildren, nil
 		case *displayText:
-			if entering {
-				out.WriteByte(' ')
-				out.WriteString(current.text)
-				out.WriteByte(' ')
-			}
+			display(current, current.text)
 			return ast.WalkSkipChildren, nil
 		case *displayHTML:
-			if entering {
-				out.WriteByte(' ')
-				out.WriteString(current.value)
-				out.WriteByte(' ')
-			}
+			display(current, current.value)
 			return ast.WalkSkipChildren, nil
 		case *typedDirective:
-			out.WriteByte(' ')
-			if entering {
-				out.WriteString(displayOpeningLine(current, source))
-				out.WriteByte(' ')
-			}
+			opening := displayOpeningLine(current, source)
+			start := startOf(current)
+			read.keep([]byte(opening), base+start, base+start+len(opening))
 		case *extensionast.Footnote:
-			out.WriteByte(' ')
-			if entering {
-				out.Write(current.Ref)
-				out.WriteByte(' ')
-			}
+			read.keep(current.Ref, -1, -1)
 		case *extensionast.FootnoteLink:
-			if entering {
-				if label, ok := current.AttributeString(string(referenceLabelAttr)); ok {
-					out.WriteByte(' ')
-					out.WriteString(label.(string))
-					out.WriteByte(' ')
-				}
+			if label, ok := current.AttributeString(string(referenceLabelAttr)); ok {
+				read.keep([]byte(label.(string)), -1, -1)
 			}
 			return ast.WalkSkipChildren, nil
-		default:
-			out.WriteByte(' ')
 		}
 		return ast.WalkContinue, nil
 	})
-	read.parts = append(read.parts, searchTextPart{
-		start: read.body + offset, stop: read.body + offset + len(source), text: out.String(),
-	})
+	read.copied = base + len(source)
+}
+
+func (read *searchTextRead) keep(value []byte, start, stop int) {
+	if len(value) == 0 {
+		return
+	}
+	positioned := start >= 0 && stop >= start && stop <= len(read.source)
+	if read.out.Len() > 0 {
+		if positioned && read.stop >= 0 && start >= read.stop && strings.TrimSpace(read.source[read.stop:start]) == "" {
+			read.out.WriteString(read.source[read.stop:start])
+		} else {
+			read.out.WriteString(" | ")
+		}
+	}
+	read.out.Write(value)
+	read.stop = -1
+	if positioned {
+		read.stop = stop
+	}
+}
+
+func (read *searchTextRead) copyTo(stop int) {
+	if read.copied < stop {
+		read.keep([]byte(read.source[read.copied:stop]), read.copied, stop)
+		read.fallback = true
+	}
 }
 
 func (read *searchTextRead) literal() {
-	read.body, read.parts, read.fallback = 0, nil, true
+	read.body, read.copied, read.stop = 0, 0, 0
+	read.out.Reset()
+	read.fallback = true
 }
 
-var searchAbsoluteAddress = regexp.MustCompile("(?i)(?:[a-z][a-z0-9+.-]*://(?:\\[[0-9a-f:.]+\\])?|mailto:|www\\.)[^\\t\\n\\f\\r \\p{Z}<>\"'`\\[\\]|]+")
+var searchAddressPrefix = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://|mailto:|www\.)`)
 
-func searchTextWithoutAddresses(value string) string {
-	return searchAbsoluteAddress.ReplaceAllString(value, " ")
+func searchTextWithMaskedAddresses(value string) string {
+	var out strings.Builder
+	out.Grow(len(value))
+	for {
+		prefix := searchAddressPrefix.FindStringIndex(value)
+		if prefix == nil {
+			out.WriteString(value)
+			return out.String()
+		}
+		out.WriteString(value[:prefix[0]])
+		end := prefix[1] + searchAddressEnd(value[prefix[1]:])
+		out.WriteString(searchMaskedAddress(value[prefix[0]:end]))
+		value = value[end:]
+		if len(value) > 0 && strings.ContainsRune(")]}|`", rune(value[0])) {
+			out.WriteByte(' ')
+		}
+	}
+}
+
+func searchMaskedAddress(value string) string {
+	return strings.Map(func(char rune) rune {
+		if char >= '0' && char <= '9' {
+			return 'x'
+		}
+		return char
+	}, value)
+}
+
+func searchAddressEnd(rest string) int {
+	var open [3]int
+	for at, char := range rest {
+		opener, closer := strings.IndexRune("([{", char), strings.IndexRune(")]}", char)
+		switch {
+		case opener >= 0:
+			open[opener]++
+		case closer >= 0 && open[closer] > 0:
+			open[closer]--
+		case closer >= 0 || unicode.IsSpace(char) || strings.ContainsRune("\"'`<>|", char):
+			return at
+		}
+	}
+	return len(rest)
 }

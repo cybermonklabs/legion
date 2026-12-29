@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 )
 
 const (
@@ -169,8 +171,10 @@ func TestABareRunIDListsTheItemsThatHoldItFirst(t *testing.T) {
 						if overlap := page(25); !slices.Equal(overlap, all[25:75]) {
 							t.Errorf("offset 25 = %q, want the same fused order %q", overlap, all[25:75])
 						}
-						if past := page(reachable); len(past) != 0 {
-							t.Errorf("offset %d = %q, want no results", reachable, past)
+						for _, past := range []int{reachable, 1 << 31} {
+							if got := page(past); len(got) != 0 {
+								t.Errorf("offset %d = %q, want no results", past, got)
+							}
 						}
 					})
 				}
@@ -448,6 +452,16 @@ func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
 		{"address and dotted word", "comment", "https://ci.example.org?run=" + searchedRunID + "\n\nAttempt " + searchedRunID + ".foo passed.", 0},
 		{"address and prefixed number", "comment", "https://ci.example.org?run=" + searchedRunID + "\n\nAttempt x" + searchedRunID + " passed.", 0},
 		{"address and formatted fragments", "comment", "47011**001522** https://ci.example.org?run=" + searchedRunID, 0},
+		{"bracketed query", "comment", "`curl https://ci.example.org?filter[run_id]=" + searchedRunID + "`", 0},
+		{"array query", "comment", "`curl https://ci.example.org?run_ids[]=" + searchedRunID + "`", 0},
+		{"after a bracketed query", "comment", "`curl https://ci.example.org?filter[run_id]=7 " + searchedRunID + "`", 0},
+		{"code link shape", "comment", "`[https://ci.example.org](" + searchedRunID + ")`", 0},
+		{"address and HTML attribute", "comment", "https://ci.example.org?run=" + searchedRunID + "\n\n<span\n data-run=" + searchedRunID + ">label</span>", 0},
+		{"HTML text", "comment", "<b>" + searchedRunID + "</b>", 0},
+		{"between underscores", "comment", "build_" + searchedRunID + "_linux", 0},
+		{"after code containing a tag opener", "comment", "`a <b` in run " + searchedRunID + " -> passed", 0},
+		{"address in a tag", "comment", "<a href=https://ci.example.org/x data-run=" + searchedRunID + "> https://ci.example.org?run=" + searchedRunID, 0},
+		{"bracketed address in a tag", "comment", "<a href=https://ci.example.org/x?f[a]=1 data-run=" + searchedRunID + "> https://ci.example.org?run=" + searchedRunID, 0},
 	} {
 		var id string
 		if row.kind == "message" {
@@ -476,13 +490,17 @@ func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
 	referenceIssue := createSearchIssue(t, handler, "LINKS", "Sandpiper\nreference ledger", "Daily entries.")
 	referenceDocument := readTestIssue(t, handler, referenceIssue).PrimaryArtifactID
 	w.names[referenceIssue], w.names[referenceDocument] = "leading reference issue", "leading reference document"
-	if written, err := database.Pool.Exec(t.Context(), `
-		insert into artifact_versions (artifact_id, number, markdown, authors)
-		select artifact_id, max(number) + 1, $2, '[]'::jsonb
-		  from artifact_versions where artifact_id = $1 group by artifact_id
-	`, referenceDocument, referenceBody); err != nil || written.RowsAffected() != 1 {
-		t.Fatalf("store a version beginning with a reference definition: %v, %d rows; want one", err, written.RowsAffected())
+	storeVersion := func(document, markdown string) {
+		t.Helper()
+		if written, err := database.Pool.Exec(t.Context(), `
+			insert into artifact_versions (artifact_id, number, markdown, authors)
+			select artifact_id, max(number) + 1, $2, '[]'::jsonb
+			  from artifact_versions where artifact_id = $1 group by artifact_id
+		`, document, markdown); err != nil || written.RowsAffected() != 1 {
+			t.Fatalf("store a version of document %s: %v, %d rows; want one", document, err, written.RowsAffected())
+		}
 	}
+	storeVersion(referenceDocument, referenceBody)
 	processAllPending(t, database, embedder)
 	drainSearchItems(t, t.Context(), database)
 	var splitText string
@@ -505,26 +523,48 @@ func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
 			t.Fatalf("%s indexed text = %q, want metadata and one newline before %q", row.kind, indexed, referenceBody)
 		}
 	}
-	holders := []string{"after an address", "code call", "compact table", "dotted code call", "italic", "literal", "numeric label", "parenthesized words", "questioned code call", "underscored"}
+	const returned, indexed = 36, 32
+	t.Run("a token reads the number where the quoted match does", func(t *testing.T) {
+		var quoted int
+		var differing []string
+		if err := database.Pool.QueryRow(t.Context(), `
+			select count(*) filter (where word.quoted),
+			       coalesce(array_agg(s.id) filter (where word.quoted is distinct from word.token), '{}')
+			  from search_items s
+			 cross join lateral (
+			   select s.search @@ phraseto_tsquery('english', $1) as quoted,
+			          exists (select from ts_parse('default', s.text) parsed where parsed.token = $1) as token) word
+		`, searchedRunID).Scan(&quoted, &differing); err != nil {
+			t.Fatal(err)
+		}
+		if quoted != indexed {
+			t.Errorf("%d items match the quoted number, want %d", quoted, indexed)
+		}
+		for _, id := range differing {
+			t.Errorf("the two readings differ on %q", w.names[id])
+		}
+	})
+	holders := []string{"HTML text", "after a bracketed query", "after an address", "after code containing a tag opener", "between underscores", "bracketed address in a tag", "code call", "code link shape", "compact table", "dotted code call", "italic", "literal", "numeric label", "parenthesized words", "questioned code call", "underscored"}
 	for route, search := range map[string]func(*testing.T, url.Values) displaymodel.SearchResponse{"/api/v1": w.search, "/api/v2": w.searchV2} {
 		t.Run(route, func(t *testing.T) {
 			query := url.Values{"q": {searchedRunID}, "limit": {"50"}}
 			answer := search(t, query)
 			got := w.named(answer)
-			if len(got) != 26 {
-				t.Fatalf("results = %q, want twenty-six returned candidates", got)
+			if len(got) != returned {
+				t.Fatalf("results = %q, want %d returned candidates", got, returned)
 			}
 			first := slices.Clone(got[:len(holders)])
 			slices.Sort(first)
 			if !slices.Equal(first, holders) {
 				t.Errorf("results = %q, want the quoted-number holders %q first", got, holders)
 			}
-			requireCounts(t, answer, 26)
+			requireCounts(t, answer, returned)
 			query["kind"] = []string{"issue", "document", "comment", "ask", "message"}
 			control := search(t, query)
 			controlNames := w.named(control)
 			for _, address := range []string{"query address", "split address", "decimal", "angle destination", "relative reference destination",
-				"address and decimal", "address and signed number", "address and dotted word", "address and prefixed number", "address and formatted fragments", "reference description ask"} {
+				"address and decimal", "address and signed number", "address and dotted word", "address and prefixed number", "address and formatted fragments", "reference description ask",
+				"bracketed query", "array query", "address and HTML attribute", "address in a tag"} {
 				if before, linked := slices.Index(controlNames, "meaning alone"), slices.Index(controlNames, address); before < 0 || linked <= before {
 					t.Fatalf("control = %q, want meaning alone before %q", controlNames, address)
 				}
@@ -539,18 +579,18 @@ func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
 				t.Errorf("nonholders = %q, want unchanged order %q", got, want)
 			}
 			delete(query, "kind")
-			query.Set("limit", "10")
+			query.Set("limit", strconv.Itoa(len(holders)))
 			page := search(t, query)
 			first = w.named(page)
 			slices.Sort(first)
 			if !slices.Equal(first, holders) {
 				t.Errorf("first page = %q, want %q", first, holders)
 			}
-			requireCounts(t, page, 26)
+			requireCounts(t, page, returned)
 			query.Set("limit", "50")
 			query.Set("q", `"`+searchedRunID+`"`)
 			quoted := search(t, query)
-			requireCounts(t, quoted, 22)
+			requireCounts(t, quoted, indexed)
 			query["kind"] = []string{"issue", "document", "comment", "ask", "message"}
 			quotedControl := search(t, query)
 			if got, want := w.named(quoted), w.named(quotedControl); !slices.Equal(got, want) {
@@ -562,8 +602,8 @@ func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
 			}
 		})
 	}
+	served.deps.SearchItemsWorkerRuns = true
 	t.Run("an edited ask uses its current field boundaries", func(t *testing.T) {
-		served.deps.SearchItemsWorkerRuns = true
 		for _, row := range []struct {
 			name, question, label, description string
 			holder, sameText                   bool
@@ -618,8 +658,102 @@ func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
 						t.Errorf("results = %q, want meaning alone before the address-only ask", got)
 					}
 				}
-				requireCounts(t, answer, 26)
+				requireCounts(t, answer, returned)
 			})
+		}
+	})
+	t.Run("a message edited after the window opens leads while its index row is old", func(t *testing.T) {
+		embedder := &fakeEmbedder{vectors: map[string][]float32{searchedRunID: queryVector()}}
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+		served.deps.SearchItemsWorkerRuns = true
+		host := createInteractionIssue(t, handler, "LINKS", "Harbour logbook", "Daily entries.").Key
+		w := runIDWorld{handler: handler, names: map[string]string{}}
+		edited := searchIssueMessage(t, handler, host, "alice", "Run "+searchedRunID+" started.")
+		drainSearchItems(t, t.Context(), database)
+		var since time.Time
+		if err := database.Pool.QueryRow(t.Context(), `
+			select written_at + interval '1 microsecond' from search_items where kind = 'message' and id = $1
+		`, edited).Scan(&since); err != nil {
+			t.Fatal(err)
+		}
+		response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/messages/"+edited,
+			map[string]any{"body": "Run " + searchedRunID + " finished."}, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("edit the message: status=%d body=%s", response.Code, response.Body.String())
+		}
+		nearer := searchIssueMessage(t, handler, host, "alice", "The pier is quiet.")
+		w.names[edited], w.names[nearer] = "edited", "nearer"
+		embedWindowsAs(t, database, embedder, "message_block", "message/"+edited, angledVector(0.9, 2))
+		embedWindowsAs(t, database, embedder, "message_block", "message/"+nearer, angledVector(0.95, 3))
+		processAllPending(t, database, embedder)
+		var pending, matches bool
+		if err := database.Pool.QueryRow(t.Context(), `
+			select s.written_at < $2 and m.edited_at >= $2, s.search @@ phraseto_tsquery('english', $3)
+			  from search_items s join messages m on m.id::text = s.id
+			 where s.kind = 'message' and s.id = $1
+		`, edited, since, searchedRunID).Scan(&pending, &matches); err != nil || !pending || !matches {
+			t.Fatalf("pending message edit: %v, only the message is inside the window=%t, its index row matches=%t; want true, true", err, pending, matches)
+		}
+		for _, row := range []struct {
+			name    string
+			cleared bool
+			filters url.Values
+		}{
+			{"by its time", false, nil},
+			{"by its project, issue and author", true, url.Values{"project": {"LINKS"}, "author": {"alice"}, "status": {readTestIssue(t, handler, host).Status}}},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				if row.cleared {
+					if written, err := database.Pool.Exec(t.Context(), `
+						update search_items set project_key = null, issue_key = null, author = null where kind = 'message' and id = $1
+					`, edited); err != nil || written.RowsAffected() != 1 {
+						t.Fatalf("clear the index row's fields: %v, %d rows; want one", err, written.RowsAffected())
+					}
+				}
+				search := func(more url.Values) displaymodel.SearchResponse {
+					t.Helper()
+					query := url.Values{"q": {searchedRunID}, "updated_since": {since.UTC().Format(time.RFC3339Nano)}}
+					maps.Copy(query, row.filters)
+					maps.Copy(query, more)
+					return w.search(t, query)
+				}
+				if got := w.named(search(url.Values{"keywords_only": {"true"}})); len(got) != 0 {
+					t.Fatalf("keyword results = %q, want none: meaning alone selects the edited message", got)
+				}
+				control := search(url.Values{"kind": {"issue", "document", "comment", "ask", "message"}})
+				if got, want := w.named(control), []string{"nearer", "edited"}; !slices.Equal(got, want) {
+					t.Fatalf("explicitly named kinds = %q, want both by meaning, %q", got, want)
+				}
+				answer := search(nil)
+				if got, want := w.named(answer), []string{"edited", "nearer"}; !slices.Equal(got, want) {
+					t.Errorf("results = %q, want %q", got, want)
+				}
+				if answer.Total != control.Total || answer.Reachable != control.Reachable || answer.TotalCapped != control.TotalCapped {
+					t.Errorf("counts = %d/%d/%t, want %d/%d/%t as with the kinds named", answer.Total, answer.Reachable, answer.TotalCapped,
+						control.Total, control.Reachable, control.TotalCapped)
+				}
+			})
+		}
+	})
+	t.Run("a document at the vector limit keeps the number at its end", func(t *testing.T) {
+		const wordsAtTheLimit = 87_379
+		document := uploadSearchDocument(t, handler, host, "tide-tables-for-the-north-quay.md", "# Draft\n").ID
+		w.names[document] = "long document"
+		markdown := searchtest.DistinctWords(wordsAtTheLimit, "\n") + searchedRunID
+		storeVersion(document, markdown)
+		drainSearchItems(t, t.Context(), database)
+		var held, joined bool
+		if err := database.Pool.QueryRow(t.Context(), `
+			select s.search @@ phraseto_tsquery('english', $3),
+			       public.search_vector('', a.name || E'\n' || a.slug || E'\n' || $2::text) @@ phraseto_tsquery('english', $3)
+			  from search_items s join artifacts a on a.id::text = s.id
+			 where s.kind = 'document' and s.id = $1
+		`, document, markdown, searchedRunID).Scan(&held, &joined); err != nil || !held || joined {
+			t.Fatalf("document at the limit: %v, indexed number=%t, number beside its name and slug=%t; want true, false", err, held, joined)
+		}
+		got := w.named(w.search(t, url.Values{"q": {searchedRunID}, "limit": {"50"}}))
+		if long, near := slices.Index(got, "long document"), slices.Index(got, "meaning alone"); long < 0 || near < 0 || long >= near {
+			t.Errorf("results = %q, want the long document before meaning alone", got)
 		}
 	})
 }
@@ -684,9 +818,11 @@ func TestABareRunIDLeadsOnlyFromVisibleStatusCommentText(t *testing.T) {
 	rig := newPrivateProjectRig(t, testServerOptions{embedder: embedder})
 	parent := rig.issue(t, brokerTestProject, "Harbour logbook", nil)
 	hidden := rig.issue(t, privateTestProject, "Private crew notes", nil)
-	status := storeLegacyStatusComment(t, rig, parent,
-		"Dispatch changed the issues below.\n\n- "+hidden+" moved from `run "+searchedRunID+"` to `done` (`include_children`)\n"+
-			"- "+parent+" moved from `https://ci.example.org?run="+searchedRunID+"` to `done` (`include_children`)")
+	statusBody := func(hiddenState, visibleState string) string {
+		return "Dispatch changed the issues below.\n\n- " + hidden + " moved from `" + hiddenState + "` to `done` (`include_children`)\n" +
+			"- " + parent + " moved from `" + visibleState + "` to `done` (`include_children`)"
+	}
+	status := storeLegacyStatusComment(t, rig, parent, statusBody("run "+searchedRunID, "https://ci.example.org?run="+searchedRunID))
 	literal := searchComment(t, rig.handler, parent, "alice", "Run "+searchedRunID+" passed. "+searchedRunID)
 	near := searchIssueMessage(t, rig.handler, parent, "alice", "The quay is quiet.")
 	embedWindowsAs(t, rig.database, embedder, "message_block", "message/"+near, angledVector(0.95, 4))
@@ -726,6 +862,30 @@ func TestABareRunIDLeadsOnlyFromVisibleStatusCommentText(t *testing.T) {
 		t.Errorf("restricted nonholders = %q, want unchanged order %q", got, want)
 	}
 	requireCounts(t, control, 3)
+	t.Run("a pending edit is read as the reader now sees it", func(t *testing.T) {
+		rig.served.deps.SearchItemsWorkerRuns = true
+		update := func(hiddenState, visibleState string) {
+			t.Helper()
+			if written, err := rig.database.Pool.Exec(t.Context(), `update comments set body = $2, edited_at = now() where id = $1`,
+				status, statusBody(hiddenState, visibleState)); err != nil || written.RowsAffected() != 1 {
+				t.Fatalf("edit the status comment: %v, %d rows; want one", err, written.RowsAffected())
+			}
+		}
+		update("run "+searchedRunID, "review")
+		drainSearchItems(t, t.Context(), rig.database)
+		update("review", "run "+searchedRunID)
+		w.names[status] = "visible text"
+		delete(query, "kind")
+		names := w.named(search())
+		if len(names) != 3 {
+			t.Fatalf("restricted results = %q, want three", names)
+		}
+		leading := slices.Clone(names[:2])
+		slices.Sort(leading)
+		if want := []string{"literal", "visible text"}; !slices.Equal(leading, want) {
+			t.Errorf("restricted results = %q, want both holders %q before meaning alone", names, want)
+		}
+	})
 }
 
 func TestExactNumberProjectionUsesTheSearchesRemainingBound(t *testing.T) {
@@ -754,7 +914,7 @@ func TestExactNumberProjectionUsesTheSearchesRemainingBound(t *testing.T) {
 			})}
 			projected, err := projectSearchExactNumberSources(t.Context(), parameters, start.Add(row.budget), sources)
 			if !row.wantErr {
-				if err != nil || !slices.Equal(projected.ids, []string{"RUN-1", "comment"}) {
+				if err != nil || !slices.Equal(slices.Compact(slices.Clone(projected.ids)), []string{"RUN-1", "comment"}) {
 					t.Fatalf("projection = %+v, %v; want both sources within the existing bound", projected, err)
 				}
 				return
@@ -787,7 +947,13 @@ func TestExactNumberProjectionKeepsFieldBoundariesAndCallerCancellation(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(projected.texts) != 2 || strings.Contains(projected.texts[0], searchedRunID) || !strings.Contains(projected.texts[1], searchedRunID) {
+	var holding []string
+	for at, text := range projected.texts {
+		if strings.Contains(text, searchedRunID) {
+			holding = append(holding, projected.ids[at])
+		}
+	}
+	if !slices.Equal(holding, []string{"rearranged"}) {
 		t.Fatalf("projected fields = %q, want only the rearranged description to retain the number", projected.texts)
 	}
 	ctx, cancel := context.WithCancel(t.Context())

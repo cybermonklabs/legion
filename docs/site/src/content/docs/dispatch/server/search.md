@@ -182,11 +182,17 @@ Adding an issue that is not itself a hit, which `DISPATCH_SEARCH_ADDED_ISSUES` t
 Go normalizes issue-key forms so the statement can join by the `issues` primary key instead of testing a pattern against every issue.
 A key takes the short path of an issue-only search only where its project exists and the reader can read it, so a hidden project answers as a missing one does, and a word such as `utf-8` still gets the full search.
 A present search of one bare number of at least 10 digits, with no kind named, puts candidates whose own text holds that number as a whole word outside link addresses before other candidates.
-The indexed vector must match the quoted number, and Dispatch's Markdown parser removes addresses from each current source field before PostgreSQL applies the same word test.
+The indexed vector must match the quoted number, and Dispatch's Markdown parser projects each current source field before PostgreSQL's text parser tests the whole field for that number.
+The current-field test builds no size-limited vector, so a long field cannot lose a number near its end.
+Between kept text spans, a source gap containing removed markup becomes ` | `; gaps containing only white space keep white space.
+Addresses that stand in text, code or raw HTML keep every character with their digits masked as `x`, so the text around them retains its PostgreSQL token context.
+An address ending at a closing bracket, a `|` or a backtick gets a following space, so PostgreSQL cannot read the next number as part of it.
+For addresses left in text or code, white space, quotes, backticks, `<`, `>` and `|` end the address, as does a closing bracket that the address did not open.
 An item that has just lost the number loses the lead at once.
 A newly added plain-text occurrence leads immediately if the indexed text already matches the number, for example through an old `?run=` address; otherwise it waits until indexing supplies that match.
 Visible link labels count as text, and a candidate found only by meaning receives the same lead.
 This classification reads only the finished candidates and shares the answering search's snapshot and deadline.
+The source read reuses the selected identities without reapplying request filters or indexed project labels, so a pending index update cannot withhold the lead from a candidate selected by its current fields.
 Keep the page's project in `number_project`, not `project`, so a bare issue number can prefer that project without narrowing the search to it.
 Past-time search divides the fused scores of hits not promoted by key by `searchFusionK + 1` to retain the published `rank` scale.
 Without a status, author or `updated_since` filter, and with words to rank by, it leaves out deleted posts by an anti-join on the partial index of deleted ids, so that it reads far fewer posts' rows before it ranks the matches: 38,588 matched comments took 1.7 s of a first run to read.

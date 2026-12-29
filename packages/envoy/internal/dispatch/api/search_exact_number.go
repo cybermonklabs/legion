@@ -38,10 +38,7 @@ func searchExactNumberDocumentSource(markdown string) string {
 	return `public.search_without_plan_bindings(regexp_replace(coalesce(` + markdown + `, ''), '(?s):::ask\{.*?:::', '', 'g'))`
 }
 
-func searchExactNumberSourcesSQL(projects searchProjectScope, window searchWindow, kinds searchKinds) string {
-	p := searchBM25ReadParams(window)
-	viewer := searchParam(p.viewer)
-	visibleIndexed := searchStatusCommentVectorSQL(searchStatusProjectedBodySQL("s.text", viewer))
+func searchExactNumberSourcesSQL() string {
 	spec := `(select ` + versions.TextOf("v") + `
                    from public.artifacts a join public.artifact_versions v on v.artifact_id = a.id
                   where a.issue_key = i.key and a.is_primary
@@ -50,7 +47,7 @@ func searchExactNumberSourcesSQL(projects searchProjectScope, window searchWindo
                   where v.artifact_id = a.id order by v.number desc limit 1)`
 	return `with selected as materialized (
   select c.kind, c.id
-    from jsonb_to_recordset(` + searchParam(p.viewer+1) + `::jsonb) as c(kind text, id text)
+    from jsonb_to_recordset($3::jsonb) as c(kind text, id text)
 )
 select s.kind, s.id,
        case s.kind
@@ -58,26 +55,18 @@ select s.kind, s.id,
                               from public.issues i where i.key = s.id)
          when 'document' then (select array[a.name, a.slug, ` + searchExactNumberDocumentSource(body) + `]
                                  from public.artifacts a where a.id = ` + store.CanonicalUUID("s.id") + `)
-         when 'comment' then (select array[` + searchStatusCommentBodySQL("c.body", "c.author", searchParam(p.viewer)) + `]
+         when 'comment' then (select array[` + searchStatusCommentBodySQL("c.body", "c.author", "$2") + `]
                                 from public.comments c where c.id = ` + store.CanonicalUUID("s.id") + `)
          when 'ask' then (select ` + askSearchPiecesOf("k") + ` from public.asks k where k.id = ` + store.CanonicalUUID("s.id") + `)
          when 'message' then (select array[m.body] from public.messages m where m.id = ` + store.CanonicalUUID("s.id") + `)
        end as fields
   from selected c join public.search_items s on s.kind = c.kind and s.id = c.id
- where s.search @@ phraseto_tsquery('english', $1)
-   and (not ` + searchBM25StatusComment(viewer) + ` or ` + visibleIndexed + ` @@ phraseto_tsquery('english', $1))
-   and ` + searchBM25Label(projects) + searchBM25Filters(projects, kinds, p)
+ where s.search @@ phraseto_tsquery('english', $1)`
 }
 
 func readSearchExactNumberSources(ctx context.Context, tx pgx.Tx, parameters searchParameters, candidates searchExactNumberCandidates) ([]searchExactNumberSource, error) {
-	window := searchSince
-	if parameters.until != nil {
-		window = searchUntil
-	}
-	statement := searchExactNumberSourcesSQL(parameters.projectScope(), window, parameters.kinds.candidateKinds())
-	arguments := searchBM25CountArguments(parameters, searchEngine{ranked: strings.TrimSpace(parameters.text)})
-	arguments = append(arguments, candidates.items)
-	rows, err := tx.Query(ctx, statement, arguments...)
+	rows, err := tx.Query(ctx, searchExactNumberSourcesSQL(), strings.TrimSpace(parameters.text),
+		access.VisibilityArgument(parameters.viewer), candidates.items)
 	if err != nil {
 		return nil, fmt.Errorf("read exact-number sources: %w", err)
 	}
@@ -112,7 +101,6 @@ func projectSearchExactNumberSources(ctx context.Context, parameters searchParam
 		return projection, err
 	}
 	for _, source := range sources {
-		var text strings.Builder
 		for _, field := range source.fields {
 			if err := searchExactNumberWithinBound(ctx, parameters, deadline); err != nil {
 				return searchExactNumberProjection{}, err
@@ -124,12 +112,10 @@ func projectSearchExactNumberSources(ctx context.Context, parameters searchParam
 			if err := searchExactNumberWithinBound(ctx, parameters, deadline); err != nil {
 				return searchExactNumberProjection{}, err
 			}
-			text.WriteString(projected)
-			text.WriteByte('\n')
+			projection.kinds = append(projection.kinds, source.kind)
+			projection.ids = append(projection.ids, source.id)
+			projection.texts = append(projection.texts, projected)
 		}
-		projection.kinds = append(projection.kinds, source.kind)
-		projection.ids = append(projection.ids, source.id)
-		projection.texts = append(projection.texts, text.String())
 	}
 	if err := searchExactNumberWithinBound(ctx, parameters, deadline); err != nil {
 		return searchExactNumberProjection{}, err
@@ -145,7 +131,7 @@ type searchExactNumberCandidates struct {
 
 func searchExactNumberCandidatesSQL(projects searchProjectScope, window searchWindow, kinds searchKinds, p searchBM25Params, missing store.SearchIndexSet) string {
 	inputs := fmt.Sprintf(`page_inputs as (
-  select $3::integer as page_limit, $5::text as headline_options, $6::integer as page_offset,
+  select $3::integer as page_limit, $5::text as headline_options, $6::bigint as page_offset,
          $%d::boolean as origins, $%d::timestamptz as cut
 ),
 `, p.seen+2, p.seen+3)
@@ -209,9 +195,13 @@ func querySearchPage(ctx context.Context, tx pgx.Tx, parameters searchParameters
 
 const searchLiteralItemsSQL = `literal_items as materialized (
   select candidate.kind, candidate.id,
-         coalesce(public.search_vector('', public.search_text(own.text)) @@ phraseto_tsquery('english', substring($1 from '[0-9]+')), false) as literal
+         exists (select from literal_texts own
+                  where own.kind = candidate.kind and own.id = candidate.id
+                    and case when position(substring($1 from '[0-9]+') in own.text) > 0
+                             then exists (select from ts_parse('default', public.search_text(own.text)) word
+                                           where word.token = substring($1 from '[0-9]+'))
+                             else false end) as literal
     from fused_unplaced candidate
-    left join literal_texts own on own.kind = candidate.kind and own.id = candidate.id
 ),
 `
 

@@ -264,7 +264,10 @@ The three share one module, which pins their dependency versions, and one image;
   A present search of one bare number of at least 10 digits, with no kind named, classifies its bounded candidates by their own text outside link addresses, independently of the list that found them, so an unavailable keyword index cannot change a returned holder's lead.
   Its first statement returns the finished candidates, scores, passages and totals; the meaning search runs once.
   The same transaction reads only those candidates' current source fields whose indexed vectors match the quoted number, then projects each field separately through the Markdown parser.
-  Both the indexed vector and the projected current text must match PostgreSQL's quoted-number rules before the page statement gives the candidate its lead.
+  The indexed vector must match PostgreSQL's quoted-number rules; each whole projected field then uses PostgreSQL's text parser to find the same number without building a size-limited vector.
+  A source gap containing removed markup leaves a bar between kept text spans; a gap containing only white space keeps white space.
+  Addresses that stand in text keep their punctuation with their digits masked, so PostgreSQL reads the surrounding text in the same context without matching a number inside the address.
+  The source read reuses the selected identities without reapplying request filters or indexed project labels, because the current rows have already passed them in that snapshot.
   Candidate selection, parsing and paging share one snapshot and one deadline, and the split adds no cap beyond the existing list depths.
   Other searches use the shared ranking pieces in one final statement.
 
