@@ -1751,6 +1751,7 @@ func TestMain(m *testing.M) {
 		}
 	}
 	flag.Parse()
+	storetest.LetStoresSitIdle()
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
 		code := mergewindowtest.Run(func() int {
