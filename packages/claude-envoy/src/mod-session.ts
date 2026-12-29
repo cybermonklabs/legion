@@ -23,10 +23,14 @@ import type { TmuxPaneInput } from "./session-title"
 
 const COMPOSER_TIMEOUT_MS = 3_000
 
+const STATE_READ_MS = 1_000
+
+const STATE_READ_MAX_MS = 30_000
+
 export class ComposerSendRefused extends Error {}
 
 export type ModStopEvent =
-  | { readonly kind: "state"; readonly state: ModSessionState | undefined }
+  | { readonly kind: "state"; readonly state: ModSessionState }
   | Extract<ModEvent, { kind: "hello" | "turn-start" | "turn-complete" }>
 
 export interface ModStopSession {
@@ -132,11 +136,11 @@ interface OpenMessage {
 export function modSession(options: ModSessionOptions): ModSession {
   const { link, warn } = options
   let turnRevision = 0
+  let stateRefresh = 0
   let lastStopEvent: ModStopEvent | undefined
   const stopListeners = new Set<(event: ModStopEvent) => void>()
   const reportStopEvent = (event: ModStopEvent): void => {
     lastStopEvent = event
-    turnRevision += 1
     for (const report of stopListeners) report(event)
   }
   const stopState = async (timeoutMs = 1_000): Promise<ModSessionState> => {
@@ -398,21 +402,34 @@ export function modSession(options: ModSessionOptions): ModSession {
       }
     },
     refreshStopState() {
-      const revision = turnRevision
-      void stopState().then(
-        (state) => {
+      const refresh = ++stateRefresh
+      const read = (timeoutMs: number): void => {
+        const revision = turnRevision
+        const began = Date.now()
+        const again = (): void => {
+          const wait = setTimeout(
+            () => {
+              if (refresh !== stateRefresh || !link.connected()) return
+              read(Math.min(timeoutMs * 2, STATE_READ_MAX_MS))
+            },
+            Math.max(0, began + timeoutMs - Date.now()),
+          )
+          wait.unref()
+        }
+        void stopState(timeoutMs).then((state) => {
+          if (refresh !== stateRefresh) return
           if (revision === turnRevision) reportStopEvent({ kind: "state", state })
-        },
-        () => {
-          if (revision === turnRevision) reportStopEvent({ kind: "state", state: undefined })
-        },
-      )
+          else again()
+        }, again)
+      }
+      read(STATE_READ_MS)
     },
     waitingEnd: (messageId) =>
       [...open].find((message) => message.messageId === messageId)?.end.promise,
     observe(event) {
       observeEnds(event)
       if (event.kind === "hello" || event.kind === "turn-start" || event.kind === "turn-complete") {
+        turnRevision += 1
         reportStopEvent(event)
       }
       if (event.kind === "command-complete") {

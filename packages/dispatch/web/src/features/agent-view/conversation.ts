@@ -31,7 +31,7 @@ import {
   trimmedLines,
 } from "@legion/contracts/dispatch-text-rules";
 import { dispatchMetadata, type KeyedMessage } from "./dispatch-marks";
-import { isRenderableFrame } from "./renderable-frame";
+import { readRenderableFrame } from "./renderable-frame";
 
 export type AgentStreamContextFrame = Extract<AgentStreamFrame, { kind: "context" }>;
 
@@ -101,10 +101,11 @@ export function compareMessages(left: StreamOrderKey, right: StreamOrderKey): nu
 }
 
 export function liveFrame(
-  frame: unknown,
+  value: unknown,
   afterSeq = 0
 ): Exclude<AgentStreamFrame, { kind: "conversation" }> | undefined {
-  if (!isRenderableFrame(frame)) return undefined;
+  const frame = readRenderableFrame(value);
+  if (frame === undefined) return undefined;
   if ((frame.kind === "message" || frame.kind === "tool-result") && frame.seq <= afterSeq) {
     return undefined;
   }
@@ -112,7 +113,8 @@ export function liveFrame(
 }
 
 export function applyFrame(state: AgentConversation, frame: unknown): AgentConversation {
-  return isRenderableFrame(frame) ? applyRenderableFrame(state, frame) : state;
+  const renderable = readRenderableFrame(frame);
+  return renderable === undefined ? state : applyRenderableFrame(state, renderable);
 }
 
 export function applyRenderableFrame(
@@ -214,8 +216,9 @@ export function applyFrames(
   frames: readonly unknown[]
 ): AgentConversation {
   let conversation = state;
-  for (const frame of frames) {
-    if (!isRenderableFrame(frame)) continue;
+  for (const value of frames) {
+    const frame = readRenderableFrame(value);
+    if (frame === undefined) continue;
     conversation = applyRenderableFrame(conversation, frame);
   }
   return conversation;
@@ -351,8 +354,9 @@ export function mergeHistory(
   const known = new Map(state.messages.map((message) => [message.id, message]));
   let completions: Map<string, AgentStreamMessage["parts"]> | undefined;
   let older = EMPTY_CONVERSATION;
-  for (const frame of frames) {
-    if (!isRenderableFrame(frame)) continue;
+  for (const value of frames) {
+    const frame = readRenderableFrame(value);
+    if (frame === undefined) continue;
     if (frame.kind === "message") {
       const previous = known.get(frame.message.id);
       if (previous === undefined) {
