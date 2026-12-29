@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "assignee": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "key": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "title",
+    "assignee"
+  ],
+  "type": "object"
+}
