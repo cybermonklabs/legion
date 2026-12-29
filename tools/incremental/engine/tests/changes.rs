@@ -155,6 +155,32 @@ fn a_program_that_was_replaced_while_the_unit_ran() {
     assert_eq!(scratch.read("out"), "2", "{ends:?}");
 }
 
+/// Where `PATH` leads is one question, and what is in the file another.
+#[test]
+fn where_a_program_is_counts_without_its_content() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let can_run = |yes: bool| {
+        let mode = fs::Permissions::from_mode(if yes { 0o755 } else { 0o644 });
+        fs::set_permissions(scratch.path("bin/tool"), mode).unwrap();
+    };
+    scratch.write("bin/tool", "1");
+    can_run(true);
+    let name = scratch.path("bin/tool").display().to_string();
+    for (question, runs) in [(Question::OnPath(name.clone()), false), (Question::Program(name), true)] {
+        let run = |name: &str| done(name, vec![Asked::Alone(question.clone())]);
+        let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+        let mut ran = || matches!(scratch.drive(&mut plugin)["u"], End::Ran(..));
+        assert!(ran() && !ran(), "{question:?}");
+        scratch.write("bin/tool", "another text");
+        assert_eq!(ran(), runs, "{question:?}: another content");
+        can_run(false);
+        assert!(ran(), "{question:?}: it can no longer be run");
+        can_run(true);
+        ran();
+    }
+}
+
 #[test]
 fn an_output_that_was_edited_while_a_unit_read_it() {
     let scratch = Scratch::new();
@@ -2044,13 +2070,14 @@ fn what_came_and_went_while_the_unit_ran() {
     type Kind = fn(String, (String, Vec<String>)) -> Question;
     let mine = || ("d".to_owned(), vec!["mine".to_owned()]);
     let path = |scratch: &Scratch| scratch.path("d/new").display().to_string();
-    let kinds: [Kind; 6] = [
+    let kinds: [Kind; 7] = [
         |path, _| Question::File(path),
         |path, _| Question::Link(path),
         |path, _| Question::Program(path),
         |_, (dir, _)| Question::Dir(dir),
         |_, (dir, mine)| Question::DirWithout(dir, mine),
         |_, (dir, mine)| Question::OthersIn(dir, mine),
+        |path, _| Question::OnPath(path),
     ];
     for (place, kind) in kinds.into_iter().enumerate() {
         for says in ["the question alone", "nothing, since it was known", "what it got"] {

@@ -147,6 +147,9 @@ pub enum Question {
     Accepted(String),
     /// `{"program": "name"}`: the file that `PATH` gives for this name, and its content. The engine answers it.
     Program(String),
+    /// `{"on_path": "name"}`: the file that `PATH` gives for this name, without its content. A path below the root is given
+    /// from the root. The engine answers it.
+    OnPath(String),
     /// `{"place": "name"}`: where a place is ([`Reply::Plugin::places`]), or the root with the empty name. The engine answers
     /// it, and adds it to the record of each unit that knows it: one whose questions name it, or whose outputs have it in
     /// their bytes.
