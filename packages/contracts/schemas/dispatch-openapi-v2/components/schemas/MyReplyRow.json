@@ -39,6 +39,9 @@
     "issue": {
       "$ref": "#/components/schemas/OpenAskIssue"
     },
+    "issue_status": {
+      "type": "string"
+    },
     "kind": {
       "type": "string"
     },

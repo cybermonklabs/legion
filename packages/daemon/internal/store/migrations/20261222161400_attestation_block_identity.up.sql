@@ -8,7 +8,7 @@
 -- rollback fails every attestation write until the way back runs.
 -- On rollback, stop every daemon sharing this database. Keep only the evidence that still
 -- matches the current plan before restoring the slug-only key. Remove the new outbox fields
--- before an older decoder reads them. See docs/rollbacks/20261222161400_attestation_block_identity.md.
+-- before an older decoder reads them.
 --
 -- begin;
 -- do $$ begin
