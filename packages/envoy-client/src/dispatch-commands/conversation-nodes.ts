@@ -25,6 +25,7 @@ const NOT_FIELDS: Readonly<Record<string, true>> = {
   under: true,
   text: true,
   serves: true,
+  informed_by: true,
   revision: true,
   delete: true,
 };
@@ -51,6 +52,8 @@ const NEXT_STEP: Readonly<Record<string, string>> = {
     "delete the checks it names first, or give each another requirement with dispatch check --node <check> --serves <other requirement>, adding --under <other requirement> when the check stands under this one",
   ISSUE_CLOSED:
     "the issue is done or canceled and takes no requirement or check: write them on an open issue",
+  INFORMED_BY_UNREADABLE:
+    "drop that --informed-by, or name an ask, comment, message or constraint of this issue that dispatch read --ref shows you",
 };
 
 function storedAddress(ref: string, kinds: readonly string[]): string | undefined {
@@ -87,7 +90,16 @@ function addressProblems(args: ToolArguments, kind: Kind): string[] {
   }
   for (const served of optionalStringArray(args, "serves") ?? []) {
     if (storedAddress(served, ["requirement"]) === undefined) {
-      problems.push(`--serves must be a dispatch://requirement/<uuid>, got ${JSON.stringify(served)}`);
+      problems.push(
+        `--serves must be a dispatch://requirement/<uuid>, got ${JSON.stringify(served)}`
+      );
+    }
+  }
+  for (const informed of optionalStringArray(args, "informed_by") ?? []) {
+    if (sourceAddress(informed, "requirement") === undefined) {
+      problems.push(
+        `--informed-by must be one of ${SOURCES.requirement}, got ${JSON.stringify(informed)}`
+      );
     }
   }
   return problems;
@@ -108,9 +120,13 @@ export function conversationNodeProblems(args: ToolArguments, kind: Kind): strin
     }
   }
   if (new Set(serves).size !== serves.length) problems.push("--serves names a requirement twice");
-  const edits = ["under", "text", "serves", ...Object.keys(fieldsOf(args) ?? {})].filter(
-    (name) => args[name] !== undefined
-  );
+  const edits = [
+    "under",
+    "text",
+    "serves",
+    "informed_by",
+    ...Object.keys(fieldsOf(args) ?? {}),
+  ].filter((name) => args[name] !== undefined);
   if (node === undefined) {
     if (optionalBoolean(args, "delete") !== undefined || optionalString(args, "revision")) {
       problems.push("--delete and --revision go with --node");
@@ -138,7 +154,7 @@ export function conversationNodeProblems(args: ToolArguments, kind: Kind): strin
       );
     }
   } else if (edits.length === 0) {
-    problems.push("--node needs an edit (--text, --under or a field) or --delete");
+    problems.push("--node needs an edit (--text, --under, --informed-by or a field) or --delete");
   }
   return problems;
 }
@@ -151,6 +167,9 @@ export function conversationOperations(args: ToolArguments, kind: Kind): NodeOpe
   const serves = optionalStringArray(args, "serves")?.map(
     (served) => storedAddress(served, ["requirement"]) ?? served
   );
+  const informedBy = optionalStringArray(args, "informed_by")?.map(
+    (informed) => sourceAddress(informed, "requirement") ?? informed
+  );
   const fields = fieldsOf(args);
   if (node === undefined) {
     return [
@@ -160,6 +179,7 @@ export function conversationOperations(args: ToolArguments, kind: Kind): NodeOpe
         ...defined("text", text),
         ...defined("under", under),
         ...defined("serves", serves),
+        ...defined("informed_by", informedBy),
         ...defined("fields", fields),
       },
     ];
@@ -169,11 +189,12 @@ export function conversationOperations(args: ToolArguments, kind: Kind): NodeOpe
   if (optionalBoolean(args, "delete") === true) {
     ops.push({ op: "delete", node: address });
   } else {
-    if (serves !== undefined || fields !== undefined) {
+    if (serves !== undefined || informedBy !== undefined || fields !== undefined) {
       ops.push({
         op: "set",
         node: address,
         ...defined("serves", serves),
+        ...defined("informed_by", informedBy),
         ...defined("fields", fields),
       });
     }

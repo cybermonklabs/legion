@@ -58,7 +58,8 @@ async function cli(argv: readonly string[], answer: Answer) {
               path,
               body: request.method === "POST" ? await request.json() : null,
             });
-            if (path !== route) return Response.json({ error: "unexpected route" }, { status: 500 });
+            if (path !== route)
+              return Response.json({ error: "unexpected route" }, { status: 500 });
             return Response.json(answer.body, { status: answer.status });
           }
         ),
@@ -82,6 +83,61 @@ test("dispatch requirement proposes a node under an answer and prints its addres
   expect(run.output).toBe(
     `${first}\nState: proposed. It waits for a person to accept it in the Tree tab of DSP-1.\nRevision: 41\n`
   );
+});
+
+test("dispatch requirement names each further source with --informed-by, and an edit replaces the list", async () => {
+  const comment = "dispatch://DSP-1/comment/01234567-0000-4000-8000-00000000000A";
+  const constraint = "dispatch://constraint/01234567-0000-4000-8000-000000000005";
+  const created = await cli(
+    [
+      "requirement",
+      "--issue",
+      "DSP-1",
+      "--under",
+      ask,
+      "--text",
+      "Keep each row.",
+      "--informed-by",
+      comment,
+      "--informed-by",
+      constraint,
+    ],
+    written([first, "proposed", "41"])
+  );
+  expect(created.code, created.output).toBe(0);
+  expect(created.ops).toEqual([
+    [
+      {
+        op: "create",
+        kind: "requirement",
+        text: "Keep each row.",
+        under: ask,
+        informed_by: [
+          comment.toLowerCase().replace("dispatch://dsp-1", "dispatch://DSP-1"),
+          constraint,
+        ],
+      },
+    ],
+  ]);
+  const edited = await cli(
+    [
+      "requirement",
+      "--issue",
+      "DSP-1",
+      "--node",
+      first,
+      "--revision",
+      "41",
+      "--informed-by",
+      constraint,
+    ],
+    written([first, "settled", "42"])
+  );
+  expect(edited.code, edited.output).toBe(0);
+  expect(edited.ops).toEqual([
+    [{ op: "set", node: first, informed_by: [constraint], revision: "41" }],
+  ]);
+  expect(edited.output).toBe(`${first}\nState: settled.\nRevision: 42\n`);
 });
 
 test("dispatch check stands under its first requirement and sends each field as text", async () => {
@@ -112,7 +168,11 @@ test("dispatch check stands under its first requirement and sends each field as 
         kind: "check",
         text: "Reload the page and count the rows.",
         serves: [first, second],
-        fields: { negative_control: "Drop the last row on save.", surface: "browser", removes: "true" },
+        fields: {
+          negative_control: "Drop the last row on save.",
+          surface: "browser",
+          removes: "true",
+        },
       },
     ],
   ]);
@@ -162,7 +222,13 @@ test("each refusal of the route prints Dispatch's words and the next step on its
   const create = ["requirement", "--issue", "DSP-1", "--under", ask, "--text", "Keep each row."];
   const edit = ["check", "--issue", "DSP-1", "--node", check, "--when", "before_merge"];
   for (const [argv, status, code, error, step] of [
-    [create, 400, "NODE_NEEDS_SOURCE", "no person answered the ask", "ask the person with dispatch ask"],
+    [
+      create,
+      400,
+      "NODE_NEEDS_SOURCE",
+      "no person answered the ask",
+      "ask the person with dispatch ask",
+    ],
     [
       edit,
       400,
@@ -199,6 +265,13 @@ test("each refusal of the route prints Dispatch's words and the next step on its
       "ask a person to reject this one in the issue's Tree tab",
     ],
     [create, 409, "ISSUE_CLOSED", "DSP-1 is done", "write them on an open issue"],
+    [
+      [...create, "--informed-by", "dispatch://DSP-1/message/01234567-0000-4000-8000-000000000009"],
+      400,
+      "INFORMED_BY_UNREADABLE",
+      "informed_by names a message of DSP-1 that this writer does not read",
+      "drop that --informed-by",
+    ],
   ] as const) {
     const run = await cli(argv, { status, body: { code, error } });
     expect(run.code, run.output).not.toBe(0);
@@ -214,7 +287,15 @@ test("the command refuses a call it can judge before it sends anything", async (
   for (const [argv, problem] of [
     [["requirement", "--issue", "DSP-1", "--text", "Keep each row."], "--under is required"],
     [
-      ["requirement", "--issue", "DSP-1", "--under", "dispatch://DSP-1/spec#b-r1", "--text", "Keep."],
+      [
+        "requirement",
+        "--issue",
+        "DSP-1",
+        "--under",
+        "dispatch://DSP-1/spec#b-r1",
+        "--text",
+        "Keep.",
+      ],
       "--under must be one of",
     ],
     [[...create, "--serves", first], "--negative-control is required for a before_merge check"],
@@ -228,6 +309,14 @@ test("the command refuses a call it can judge before it sends anything", async (
     [
       ["requirement", "--issue", "DSP-1", "--node", first, "--delete", "--text", "Keep."],
       "--delete takes no edit: drop --text",
+    ],
+    [
+      ["requirement", "--issue", "DSP-1", "--node", first, "--informed-by", first],
+      "--informed-by must be one of",
+    ],
+    [
+      [...create, "--serves", first, "--negative-control", "Drop one.", "--informed-by", ask],
+      "unknown flag --informed-by",
     ],
   ] as const) {
     const run = await cli(argv, written());
