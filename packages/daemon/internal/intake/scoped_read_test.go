@@ -12,7 +12,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testnatsinprocess"
 	"golang.org/x/tools/go/packages"
@@ -43,7 +42,7 @@ func TestScopedReadFindsFirstStoredMessageAfterBoundary(t *testing.T) {
 		Name: notificationStream, Subjects: []string{"private.*.notifications.legion.*.wake"},
 	})
 	consumer, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
-		Durable: consumernames.FreshName(logical), FilterSubject: filter, AckPolicy: jetstream.AckExplicitPolicy,
+		Durable: logical, FilterSubject: filter, AckPolicy: jetstream.AckExplicitPolicy,
 	})
 	if err != nil {
 		t.Fatalf("create the real durable: %v", err)

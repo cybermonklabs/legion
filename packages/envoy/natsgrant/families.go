@@ -4,7 +4,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -32,8 +31,6 @@ type ProtectedFamily struct {
 	Writers []string
 }
 
-// A family's deny covers its capture and can be wider. A hostOnly family is one that listeners and
-// the listener beside Dispatch write, so only the user a host's sessions share is refused it.
 type protectedFamily struct {
 	ProtectedFamily
 	deny     string
@@ -117,16 +114,15 @@ func FamilyDeny(p Permissions, grant FamilyGrant) Permissions {
 // Builder is one entry of Grants with the family denies that FamilyDeny adds where the grant leaves
 // Envoy, by its builder's name without arguments. It lacks the protected-consumer denies
 // (ProtectedConsumers.Deny), which come from a deployment's own lists. Each phase of Operator is an
-// entry of its own, and so are each consumer of DaemonGenerationGrant and each grant that a builder
-// makes of another builder's grant, such as HeldAPI(Measure).
+// entry of its own, and so is each grant that a builder makes of another builder's grant,
+// such as HeldAPI(Measure).
 type Builder struct {
 	Name  string
 	Grant Permissions
 }
 
 func Builders() []Builder {
-	grants, err := Grants("ses_fixture", []string{"fixture"}, []string{"FIXTURE"},
-		"system:serviceaccount:fixture:daemon", strings.Repeat("0", consumernames.FreshSuffixLength))
+	grants, err := Grants("ses_fixture", []string{"fixture"}, []string{"FIXTURE"}, "system:serviceaccount:fixture:daemon")
 	if err != nil {
 		panic("natsgrant: Builders' own input is refused: " + err.Error())
 	}
@@ -137,9 +133,6 @@ func Builders() []Builder {
 			name += "(" + built + ")"
 		} else if name == "Operator" {
 			name += "(" + arguments
-		} else if name == "DaemonGenerationGrant" {
-			consumer, _, _ := strings.Cut(arguments[strings.LastIndex(arguments, " ")+1:], "/")
-			name += "(" + consumer + ")"
 		}
 		family := FamilyGrantNone
 		switch {

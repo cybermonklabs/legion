@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-func Grants(sessionID string, machineIDs, projects []string, daemonAccount, generation string) (map[string]Permissions, error) {
+func Grants(sessionID string, machineIDs, projects []string, daemonAccount string) (map[string]Permissions, error) {
 	session, err := Session(sessionID)
 	if err != nil {
 		return nil, err
@@ -53,20 +53,6 @@ func Grants(sessionID string, machineIDs, projects []string, daemonAccount, gene
 		return nil, err
 	}
 	grants["WithinProjects(Daemon(), "+list+", "+daemonAccount+")"] = scoped
-	for _, project := range projects {
-		rows, err := DaemonConsumers(project)
-		if err != nil {
-			return nil, err
-		}
-		for _, row := range rows {
-			connection := row.Name + "/" + generation
-			grant, err := DaemonGenerationGrant(projects, daemonAccount, connection)
-			if err != nil {
-				return nil, err
-			}
-			grants["DaemonGenerationGrant("+list+", "+daemonAccount+", "+connection+")"] = grant
-		}
-	}
 	for _, phase := range []OperatorPhase{OperatorPhaseReleased, OperatorPhasePrepare, OperatorPhaseHeld} {
 		grants["Operator("+string(phase)+")"] = Operator(phase)
 	}

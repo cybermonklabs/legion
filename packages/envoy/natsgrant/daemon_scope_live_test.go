@@ -15,7 +15,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -24,18 +23,14 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-func TestEveryDaemonGrantRowIsAcceptedByFreshNaming(t *testing.T) {
+func TestDaemonGrantRowsKeepTheirFixedNames(t *testing.T) {
 	t.Parallel()
 	const project = "ACME1"
-	family, err := consumernames.DaemonFamily(project)
-	require.NoError(t, err)
 	rows, err := natsgrant.DaemonConsumers(project)
 	require.NoError(t, err)
 	var names []string
 	for _, row := range rows {
 		names = append(names, row.Name)
-		_, err := consumernames.FamilyNaming(family, row.Name)
-		require.NoError(t, err, "grant row %s", row.Name)
 	}
 	require.ElementsMatch(t, []string{
 		"legion-go-ACME1-dispatch", "legion-go-ACME1-project", "legion-go-ACME1-project-access",

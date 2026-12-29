@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/testexec"
 
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
@@ -245,7 +244,6 @@ func defaultsFor(port int) Config {
 		PodUpdateGrace:          30 * time.Minute,
 		GoalCheckInterval:       time.Hour,
 		ControllerLaunch:        ControllerLaunchOperator,
-		ConsumerNames:           consumernames.ModeFixed,
 		ControllerSessionMaxAge: 72 * time.Hour,
 		Hooks:                   DefaultHooks(),
 	}
@@ -2635,8 +2633,6 @@ func TestAFileYAMLCannotDecodeIsRefusedQuotingNothingOfIt(t *testing.T) {
 func TestDaemonTLSConfiguration(t *testing.T) {
 	t.Parallel()
 	const files = "tls_cert_file: tls/server.pem\ntls_key_file: tls/server.key\n"
-	// The half-pair cases name an https daemon_url, so only the rule that the two keys come together
-	// can refuse them.
 	const https = "daemon_url: https://daemon.example.test:13370\n"
 	for _, tc := range []struct{ name, settings, missing string }{
 		{"key missing", https + "tls_cert_file: tls/server.pem\n", "tls_key_file"},

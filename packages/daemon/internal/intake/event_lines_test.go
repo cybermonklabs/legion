@@ -25,63 +25,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The intake writes one envoy.durable_ack line for each answer it sends on its legion-go-PROJECT-*
-// durables, run in process: an applied Dispatch fact's acknowledgement, a listener wake's
-// acknowledgement, the nak of a Dispatch fact whose handler fails, and that fact's give-up at its second delivery,
-// which the server takes as a term, as its advisory of the terminated message shows, and which
-// writes one give_up line and no term line. Each line names the durable's logical name, the
-// stream sequence, the subject's family and the delivery count. A CONSUMER.INFO of a missing
-// consumer writes one envoy.jetstream_api_error line, and no other line of that kind is written
-// while it runs: a line names no consumer, and the start's own lookups of the durables it creates
-// answer 10014 too. Every line carries the daemon's stamp, its lifetime start among it, the line
-// numbers run from 1 with no gap, and a mark after the last of them names the number before it.
-// On fresh names, where the consumer the server holds has a fresh name of its own, the lines of
-// an acknowledgement, a nak and a give-up name the logical name, not that one.
-//
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
-func TestTheIntakeWritesOneLineForEachAnswerItSends(t *testing.T) {
-	t.Run("on fixed names", answerLinesOnFixedNames)
-	t.Run("on fresh names", answerLinesOnFreshNames)
-}
-
-// A missing notification stream is reported when the intake opens it and when a fresh wake
-// consumer tries to recreate at its retained position. The first answer names STREAM.INFO
-// and the second names CONSUMER.CREATE.
-//
-//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
-func TestAMissingStreamWritesTheLinesOfIntakeOpenAndWakeRecreate(t *testing.T) {
+func TestAMissingStreamWritesTheLineOfIntakeOpen(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", time.Hour)
 	pool := migratedPool(t)
 	js := testnats.JetStream(t)
-	spec := freshSpec(t, &lockedBuffer{}, js)
+	spec := consumerSpec(&lockedBuffer{})
 	ctx := testwait.Context(t)
 	if _, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec); !errors.Is(err, jetstream.ErrStreamNotFound) {
 		t.Fatalf("OpenConsumers with no %s = %v, want %v", notificationStream, err, jetstream.ErrStreamNotFound)
 	}
-	d, err := newDurableNames(js, pool, spec, &remadeFailures{})
-	if err != nil {
-		t.Fatalf("the daemon's creator: %v", err)
-	}
-	defer d.close()
-	wake := WakeConsumerName(spec.Project)
-	create := d.create(jetstream.ConsumerConfig{Durable: wake, FilterSubject: legionWakeSubject, AckPolicy: jetstream.AckExplicitPolicy})
-	if _, err := create(ctx, consumernames.FreshName(wake), consumernames.Start{Seq: 5}); !errors.Is(err, jetstream.ErrStreamNotFound) {
-		t.Fatalf("the recreate of %s at stream sequence 5 on a server with no %s = %v, want %v", wake, notificationStream, err, jetstream.ErrStreamNotFound)
-	}
-	code := int(jetstream.JSErrCodeStreamNotFound)
 	want := []eventlinetest.APIError{
-		{Family: "STREAM.INFO", Code: code, Caller: "readNotificationStream"},
-		{Family: "CONSUMER.CREATE", Code: code, Caller: "durableNames.create"},
+		{Family: "STREAM.INFO", Code: int(jetstream.JSErrCodeStreamNotFound), Caller: "readNotificationStream"},
 	}
 	if got := lines.APIErrors(t); !slices.Equal(got, want) {
 		t.Fatalf("the missing stream wrote the API error lines %+v, want %+v", got, want)
 	}
 }
 
-// A scoped daemon's consumers each read one filter. The acknowledgement of a project event the
-// daemon does not follow and that of a private Dispatch event write one line each, with the lane's
-// logical name and the family dispatch.
-//
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestAScopedIntakeWritesOneLineForAnEventItSkipsAndForAPrivateOne(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", time.Hour)
@@ -112,10 +73,6 @@ func TestAScopedIntakeWritesOneLineForAnEventItSkipsAndForAPrivateOne(t *testing
 	}
 }
 
-// Each of the two scoped reads asks again while an earlier probe still holds its probe's name, and
-// each such answer of the server writes one line: every request to create the probe but the last,
-// which makes it.
-//
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestAScopedReadWritesALineForEachAnswerThatItsProbesNameIsTaken(t *testing.T) {
 	const logical, filter = "legion-go-CAPTURE-dispatch", "notifications.dispatch.issue.>"
@@ -185,10 +142,6 @@ func TestAScopedReadWritesALineForEachAnswerThatItsProbesNameIsTaken(t *testing.
 	}
 }
 
-// The read that settles an update whose answer was lost writes the line of its own answer: one of
-// family CONSUMER.INFO and caller writeEachTry. The open whose update it settles writes none for that
-// answer, which was no answer to its update. The try that got no answer carries no code and writes none.
-//
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestTheReadThatSettlesALostUpdateWritesTheLineOfItsAnswer(t *testing.T) {
 	unavailable := &jetstream.APIError{Code: 503, ErrorCode: 10008, Description: "JetStream system temporarily unavailable"}
@@ -221,52 +174,8 @@ func TestTheReadThatSettlesALostUpdateWritesTheLineOfItsAnswer(t *testing.T) {
 	}
 }
 
-func answerLinesOnFreshNames(t *testing.T) {
-	lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", time.Hour)
-	pool := migratedPool(t)
-	cutover(t, pool, consumernames.CutoverDone)
-	js, stream, _ := freshJetStream(t)
-	spec := freshSpec(t, &lockedBuffer{}, js)
-	spec.GiveUpDeliveries, spec.GiveUpAfter = 2, time.Nanosecond
-	spec.HandlerLimit, _ = HandlerLimitFor(spec.AckWait)
-	spec.AckWait = testwait.Remaining(t)
-	consumers, err := OpenConsumers(testwait.Context(t), js, testpg.ForProject(pool), spec)
-	if err != nil {
-		t.Fatalf("OpenConsumers on fresh names: %v", err)
-	}
-	t.Cleanup(consumers.Close)
-	stop := runConsumers(t, consumers, handlerFunc(failsOnCAPTURE3))
-
-	dispatch := dispatchConsumerName(spec.Project)
-	wake := WakeConsumerName(spec.Project)
-	physical := currentName(t, pool, dispatch)
-	physicalWake := currentName(t, pool, wake)
-	if physical == dispatch {
-		t.Fatalf("on fresh names %s's consumer is %s, its logical name, so the row tests nothing", dispatch, physical)
-	}
-	if physicalWake == wake {
-		t.Fatalf("on fresh names %s's consumer is %s, its logical name, so the row tests nothing", wake, physicalWake)
-	}
-	applied := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
-	woken := publish(t, js, legionWakeSubject, nativeWakeEnvelope(t, "wake-fresh-answer"))
-	failing := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
-	waitGivenUp(t, pool, dispatch, failing.Sequence)
-	assertAcknowledgedThrough(t, stream, physical, failing)
-	assertAcknowledgedThrough(t, stream, physicalWake, woken)
-	stop()
-
-	want := sortedAnswerLines(
-		answerLine{dispatch, "dispatch", "ack", applied.Sequence, 1},
-		answerLine{wake, "legion", "ack", woken.Sequence, 1},
-		answerLine{dispatch, "dispatch", "nak", failing.Sequence, 1},
-		answerLine{dispatch, "dispatch", "give_up", failing.Sequence, 2},
-	)
-	if got := answerLinesOf(lines.Entries(t)); !slices.Equal(got, want) {
-		t.Errorf("through %s and %s the intake wrote the answer lines %+v, want %+v: two acknowledgements, a nak and a give-up, each naming its logical consumer", physical, physicalWake, got, want)
-	}
-}
-
-func answerLinesOnFixedNames(t *testing.T) {
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestTheIntakeWritesOneLineForEachAnswerItSends(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", 20*time.Millisecond)
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
@@ -327,8 +236,8 @@ func answerLinesOnFixedNames(t *testing.T) {
 	if got := answerLinesOf(events); !slices.Equal(got, want) {
 		t.Errorf("the intake wrote the answer lines %+v, want %+v: one line for each acknowledgement, nak and give-up, and no term line", got, want)
 	}
-	if len(apiErrors) != 1 || apiErrors[0]["family"] != "CONSUMER.INFO" || apiErrors[0]["code"] != float64(10014) || apiErrors[0]["caller"] != "fixedNaming.info" {
-		t.Errorf("while it ran, the info of %s wrote the API error lines %v, want one of family CONSUMER.INFO, code 10014 and caller fixedNaming.info", missing, apiErrors)
+	if len(apiErrors) != 1 || apiErrors[0]["family"] != "CONSUMER.INFO" || apiErrors[0]["code"] != float64(10014) || apiErrors[0]["caller"] != "Consumers.consumerInfo" {
+		t.Errorf("while it ran, the info of %s wrote the API error lines %v, want one of family CONSUMER.INFO, code 10014 and caller Consumers.consumerInfo", missing, apiErrors)
 	}
 
 	hex := regexp.MustCompile(`^[0-9a-f]{32}$`)

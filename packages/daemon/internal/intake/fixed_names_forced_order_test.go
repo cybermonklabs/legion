@@ -17,7 +17,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/testnatsinprocess"
 
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -122,7 +121,7 @@ type topology struct {
 
 var topologies = []topology{{name: "one copy"}, {name: "an R1 cluster", servers: 3, replicas: 1}, {name: "R3", servers: 3, replicas: 3}}
 
-func collide(t *testing.T, where topology, order collisionOrder, specFor func(jetstream.JetStream) ConsumerSpec, fresh bool) collision {
+func collide(t *testing.T, where topology, order collisionOrder) collision {
 	t.Helper()
 	for _, point := range []testnatsinprocess.Point{order.predecessor, order.replacement} {
 		if point == "" {
@@ -156,26 +155,17 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 	}
 	hooks := testnatsinprocess.Hook(t)
 	js := inProcessJetStream(t, url)
-	stream, _ := identifiedStreamOf(t, js, where.replicas)
+	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}, Replicas: max(where.replicas, 1)})
 	pool := migratedPool(t)
-	if fresh {
-		cutover(t, pool, consumernames.CutoverDone)
-	}
-	spec := specFor(js)
+	spec := consumerSpec(&lockedBuffer{})
 	wake := WakeConsumerName(spec.Project)
-	current := func(pool *pgxpool.Pool) string {
-		if fresh {
-			return currentName(t, pool, wake)
-		}
-		return wake
-	}
 	ctx := context.Background()
 
 	clustered := where.servers > 0
 	bootAs(t, "the first boot", js, stream, pool, spec)
 	awaitGroups(t, "after the first boot", stream, clustered, where.replicas)
 	publishWakes(t, js, 30)
-	predecessor := current(pool)
+	predecessor := wake
 	ackThrough(t, stream, predecessor, 20)
 	applied, err := stream.GetMsg(ctx, 20)
 	if err != nil {
@@ -200,7 +190,7 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 	if order.replacement != "" {
 		replacement = hooks.Hold(order.replacement, testnatsinprocess.OnServer(target),
 			testnatsinprocess.Where("a later store of "+wake, func(e testnatsinprocess.Event) bool {
-				return consumernames.LogicalOf(e.Consumer) == wake && e.Gen > parked.Gen
+				return e.Consumer == wake && e.Gen > parked.Gen
 			}))
 	}
 	mark := hooks.Mark()
@@ -227,7 +217,7 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 	if result.boot != nil {
 		return result
 	}
-	selected := current(pool)
+	selected := wake
 	restart()
 	restarted := inProcessJetStream(t, url)
 	var after jetstream.Stream
@@ -373,23 +363,11 @@ func leadOn(t *testing.T, conn *nats.Conn, stream jetstream.Stream, name, server
 
 // If this test fails because it is brittle, delete it.
 //
-//nolint:paralleltest // it installs the server's forced-order hook (testnatsinprocess.Hook, through collide), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds consumer state writes at that hook's hold points (Hooks.Hold).
-func TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWrite(t *testing.T) {
-	const (
-		control = iota
-		treatment
-	)
-	row, variant := -1, -1
+//nolint:paralleltest // The server hook holds process-wide consumer state writes.
+func TestForcedOrderAFixedConsumerKeepsTheServersLateWriteOutcome(t *testing.T) {
+	row := -1
 	orders := len(collisionOrders)
-	r3 := len(topologies) - 1
-	total := os.Getenv("TEST_TOTAL_SHARDS")
-	if raw := os.Getenv("FORCED_ORDER_INTAKE_R3_TREATMENT"); raw != "" {
-		order, err := strconv.Atoi(raw)
-		if err != nil || order < 0 || order >= orders || (total != "" && total != "1") || topologies[r3].replicas != 3 {
-			t.Fatalf("forced-order R3 treatment requires one unsharded case, got order %q and shard count %q", raw, total)
-		}
-		row, variant = r3*orders+order, treatment
-	} else if total != "" && total != "1" {
+	if total := os.Getenv("TEST_TOTAL_SHARDS"); total != "" && total != "1" {
 		count := len(topologies) * orders
 		if total != strconv.Itoa(count) {
 			t.Fatalf("forced-order matrix has %d rows, but Bazel configured %s shards", count, total)
@@ -399,53 +377,35 @@ func TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWri
 			t.Fatalf("invalid forced-order matrix shard %q for %d rows", os.Getenv("TEST_SHARD_INDEX"), count)
 		}
 		row = shard
-		if row/orders == r3 {
-			variant = control
-		}
 	}
 	for i, where := range topologies {
-		if row >= 0 && row/len(collisionOrders) != i {
+		if row >= 0 && row/orders != i {
 			continue
 		}
 		t.Run(where.name, func(t *testing.T) {
 			for j, order := range collisionOrders {
-				if row >= 0 && row%len(collisionOrders) != j {
+				if row >= 0 && row%orders != j {
 					continue
 				}
 				t.Run(order.name, func(t *testing.T) {
-					if variant == -1 || variant == control {
-						t.Run("control: the fixed name made again", func(t *testing.T) {
-							got := collide(t, where, order, func(jetstream.JetStream) ConsumerSpec { return consumerSpec(&lockedBuffer{}) }, false)
-							want := order.control
-							if where.replicas > 1 {
-								want = order.controlR3
-							}
-							switch {
-							case want == refuses:
-								if got.boot == nil || !strings.Contains(got.boot.Error(), "10012") {
-									t.Fatalf("the boot in the create-error order = %v, delivered %v; want the create refused with 10012", got.boot, got.delivered)
-								}
-							case got.boot != nil:
-								t.Fatalf("the third boot on fixed names: %v", got.boot)
-							case want == loses && !slices.Equal(got.delivered, seqRange(22, 30)):
-								t.Fatalf("the fixed name made again at message 20 delivered %v after the restart, want 22 to 30: the predecessor's floor 21 in its state", got.delivered)
-							case want == delivers && !slices.Equal(got.delivered, seqRange(20, 30)):
-								t.Fatalf("the fixed name made again at message 20 delivered %v after the restart, want 20 to 30: the late write lands nothing it serves from", got.delivered)
-							case want == losesOrDelivers && !slices.Equal(got.delivered, seqRange(22, 30)) && !slices.Equal(got.delivered, seqRange(20, 30)):
-								t.Fatalf("the fixed name made again at message 20 delivered %v after the restart, want 22 to 30 or 20 to 30", got.delivered)
-							}
-						})
+					got := collide(t, where, order)
+					want := order.control
+					if where.replicas > 1 {
+						want = order.controlR3
 					}
-					if variant == -1 || variant == treatment {
-						t.Run("treatment: a fresh name made again", func(t *testing.T) {
-							got := collide(t, where, order, func(js jetstream.JetStream) ConsumerSpec { return freshSpec(t, &lockedBuffer{}, js) }, true)
-							if got.boot != nil {
-								t.Fatalf("the third boot: %v, want the wake consumer made again", got.boot)
-							}
-							if want := seqRange(21, 30); !slices.Equal(got.delivered, want) {
-								t.Fatalf("the wake consumer made again delivered %v after the restart, want %v: every message from the predecessor's last floor + 1", got.delivered, want)
-							}
-						})
+					switch {
+					case want == refuses:
+						if got.boot == nil || !strings.Contains(got.boot.Error(), "10012") {
+							t.Fatalf("the boot in the create-error order = %v, delivered %v; want the create refused with 10012", got.boot, got.delivered)
+						}
+					case got.boot != nil:
+						t.Fatalf("the third boot on fixed names: %v", got.boot)
+					case want == loses && !slices.Equal(got.delivered, seqRange(22, 30)):
+						t.Fatalf("the fixed name made again at message 20 delivered %v after the restart, want 22 to 30: the predecessor's floor 21 in its state", got.delivered)
+					case want == delivers && !slices.Equal(got.delivered, seqRange(20, 30)):
+						t.Fatalf("the fixed name made again at message 20 delivered %v after the restart, want 20 to 30: the late write lands nothing it serves from", got.delivered)
+					case want == losesOrDelivers && !slices.Equal(got.delivered, seqRange(22, 30)) && !slices.Equal(got.delivered, seqRange(20, 30)):
+						t.Fatalf("the fixed name made again at message 20 delivered %v after the restart, want 22 to 30 or 20 to 30", got.delivered)
 					}
 				})
 			}
@@ -453,80 +413,68 @@ func TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWri
 	}
 }
 
-//nolint:paralleltest // it installs the server's forced-order hook (testnatsinprocess.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds a create at that hook's hold point (Hooks.Hold at APIWorker).
-func TestForcedOrderACreateNobodyAnsweredIsRetiredAndNeverSelected(t *testing.T) {
-	server, url := testnats.StartInProcess(t)
-	hooks := testnatsinprocess.Hook(t)
-	js := inProcessJetStream(t, url)
-	stream, _ := identifiedStream(t, js)
-	pool := migratedPool(t)
-	cutover(t, pool, consumernames.CutoverDone)
-	logs := &lockedBuffer{}
-	spec := freshSpec(t, logs, js)
-	wake := WakeConsumerName(spec.Project)
-	calls := watchConsumerCalls(t, js.Conn())
-	createPrefix := "$JS.API.CONSUMER.CREATE." + notificationStream + "." + wake + "~"
+func heldInfo(t testing.TB, stream jetstream.Stream, name string) *jetstream.ConsumerInfo {
+	t.Helper()
+	consumer, err := stream.Consumer(context.Background(), name)
+	if errors.Is(err, jetstream.ErrConsumerNotFound) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("read consumer %s: %v", name, err)
+	}
+	return consumer.CachedInfo()
+}
 
-	held := hooks.Hold(testnatsinprocess.APIWorker, testnatsinprocess.OnServer(server),
-		testnatsinprocess.Where("the create of a fresh name of "+wake, func(e testnatsinprocess.Event) bool { return strings.HasPrefix(e.Subject, createPrefix) }))
-	paused, cancel := context.WithCancel(context.Background())
-	stopped := make(chan error, 1)
-	go func() {
-		_, err := OpenConsumers(paused, js, testpg.ForProject(pool), spec)
-		stopped <- err
-	}()
-	parked := held.Reached(t)
-	cancel()
-	if err := testwait.Receive(t, "the paused boot to stop", stopped); err == nil {
-		t.Fatal("the boot whose create was held opened, want it stopped with no answer")
-	} else {
-		t.Logf("the paused boot stopped: %v", err)
+func fetchSeqs(t testing.TB, stream jetstream.Stream, name string) []uint64 {
+	t.Helper()
+	consumer, err := stream.Consumer(context.Background(), name)
+	if err != nil {
+		t.Fatalf("bind %s: %v", name, err)
 	}
-	candidate := strings.Split(strings.TrimPrefix(parked.Subject, "$JS.API.CONSUMER.CREATE."+notificationStream+"."), ".")[0]
-	if op := selectionOf(t, pool, wake).Op; op == nil || op.Kind != consumernames.OpCreate || op.Candidate != candidate {
-		t.Fatalf("the stopped boot left %+v, want the create of %s open", op, candidate)
-	}
-	published := hooks.Events(testnatsinprocess.ClientPublish, testnatsinprocess.Subject(parked.Subject))
-	if len(published) == 0 {
-		t.Fatalf("no publish of %s was reported", parked.Subject)
-	}
-	for _, event := range published {
-		if event.Client != GenerationConnection(candidate) {
-			t.Fatalf("the create of %s was published on the connection %q, want %q", candidate, event.Client, GenerationConnection(candidate))
+	var seqs []uint64
+	for {
+		batch, err := consumer.Fetch(10, jetstream.FetchMaxWait(time.Second))
+		if err != nil {
+			t.Fatalf("fetch from %s: %v", name, err)
+		}
+		n := 0
+		for msg := range batch.Messages() {
+			n++
+			metadata, err := msg.Metadata()
+			if err != nil {
+				t.Fatalf("read a message's metadata: %v", err)
+			}
+			seqs = append(seqs, metadata.Sequence.Stream)
+			if err := msg.DoubleAck(context.Background()); err != nil {
+				t.Fatalf("ack stream sequence %d: %v", metadata.Sequence.Stream, err)
+			}
+		}
+		if err := batch.Error(); err != nil {
+			t.Fatalf("fetch from %s: %v", name, err)
+		}
+		if n == 0 {
+			return seqs
 		}
 	}
+}
 
-	openIntake(t, js, pool, spec)
-	settled := selectionOf(t, pool, wake)
-	if settled.Current == candidate || !isFresh(wake, settled.Current) || !slices.Contains(settled.Retired, candidate) {
-		t.Fatalf("the next boot left %+v, want %s retired and another fresh name selected", settled, candidate)
+func seqRange(from, through uint64) []uint64 {
+	var seqs []uint64
+	for seq := from; seq <= through; seq++ {
+		seqs = append(seqs, seq)
 	}
-	held.Release()
-	testwait.Eventually(t, "the held create of "+candidate+" served", func() bool {
-		_, err := stream.Consumer(context.Background(), candidate)
-		return err == nil
-	})
+	return seqs
+}
 
-	openIntake(t, js, pool, spec)
-	if again := selectionOf(t, pool, wake).Current; again != settled.Current {
-		t.Fatalf("the third boot selected %s, want %s kept: the late candidate is never selected", again, settled.Current)
+func publishWakes(t testing.TB, js jetstream.JetStream, n int) []uint64 {
+	t.Helper()
+	var seqs []uint64
+	for i := range n {
+		ack, err := js.Publish(context.Background(), legionWakeSubject, fmt.Appendf(nil, `{"kind":"message","role":"r","session":"s-%d","at":1}`, i))
+		if err != nil {
+			t.Fatalf("publish wake %d: %v", i, err)
+		}
+		seqs = append(seqs, ack.Sequence)
 	}
-	calls.noNameCreatedTwice(t, spec.Project)
-
-	listed, err := storeOf(t, rigFamily(), pool).List(context.Background())
-	if err != nil {
-		t.Fatalf("status: list the daemon's records: %v", err)
-	}
-	if !slices.Contains(listed[wake].Retired, candidate) {
-		t.Fatalf("status lists %s as %+v, want %s retired", wake, listed[wake], candidate)
-	}
-	if err := consumernames.CheckFamily(rigFamily(), wake, listed[wake]); err != nil {
-		t.Fatalf("status judges the record of %s by its family's naming: %v, want it served", wake, err)
-	}
-	if deleted, err := operatorCleanup(t, pool, stream, wake); err != nil || deleted != 1 {
-		t.Fatalf("cleanup = %d, %v; want the late candidate deleted", deleted, err)
-	}
-	if _, err := stream.Consumer(context.Background(), candidate); !errors.Is(err, jetstream.ErrConsumerNotFound) {
-		t.Fatalf("%s after cleanup: %v, want it gone", candidate, err)
-	}
+	return seqs
 }
