@@ -95,6 +95,7 @@ type bootConfig struct {
 	IntakeTakeDeadline            clock.Deadline
 	RedeliveryInterval            time.Duration
 	DeliveryReconcileInterval     time.Duration
+	WindowReconcileInterval       time.Duration
 	LeaseInterval                 time.Duration
 	DeliveryReconcilePassDeadline clock.Deadline
 	ParentPullRequestReadEvery    time.Duration
