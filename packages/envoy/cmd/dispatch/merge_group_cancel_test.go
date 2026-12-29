@@ -9,11 +9,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -235,7 +237,7 @@ func TestMergeGroupCancelDisabledMakesNoCalls(t *testing.T) {
 	run.publishRuns(t, run.github.workflowRuns()...)
 	last := run.publish(t, eventB, eventD, eventC, eventF, eventB2)
 	testwait.Until(t, "the delivery intake to acknowledge every envelope", func() (withOutput[string], bool) {
-		info, err := run.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := run.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		if err != nil {
 			return readWith(err.Error(), run.outputs()), false
 		}
@@ -298,7 +300,7 @@ func TestMergeGroupCancelOffWithoutThePrimaryAppKey(t *testing.T) {
 	if started := groupCancelLines(output, "dispatch: merge group cancel on"); len(started) != 0 {
 		t.Errorf("the process logged the cancel's start without the primary App key: %v", started)
 	}
-	holdNames := []string{"delivery-intake-" + bus.DispatchCICopiesPosition, "delivery-intake-" + bus.DispatchDeliveryDurable, "delivery-intake-" + bus.DispatchJobDurable}
+	holdNames := []string{"delivery-intake-" + envoybustest.DispatchCICopiesPosition, "delivery-intake-" + consumernames.DispatchDeliveryDurable, "delivery-intake-" + consumernames.DispatchJobDurable}
 	held := testwait.Until(t, "the process to take the CI intake's hold", func() (withOutput[[]string], bool) {
 		var names []string
 		if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(name order by name), '{}') from duty_holds where expires_at > now() and name = any($1)`,
