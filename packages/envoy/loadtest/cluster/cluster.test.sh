@@ -246,7 +246,7 @@ fail() {
   fi
   exit 1
 }
-pass() { printf 'PASS: %s\n' "$*"; }
+pass() { printf 'PASS: %s\n' "$*"; printf '%s PASS %.60s\n' "$EPOCHREALTIME" "$*" >>"$tmp/note-times"; }
 perm_bits() {
   local m
   m=$(stat -c %a "$1")
@@ -3750,8 +3750,10 @@ reset_fake() {
 
 run_cluster() {
   set +e
+  printf '%s RUN %.60s\n' "$EPOCHREALTIME" "$*" >>"$tmp/note-times"
   bash "$cluster" "$@" >"$tmp/out" 2>&1
   RC=$?
+  printf '%s RAN %.60s\n' "$EPOCHREALTIME" "$*" >>"$tmp/note-times"
   set -e
 }
 
@@ -13161,5 +13163,11 @@ if [[ $cluster_test_part == image-* ]]; then
 source "$here/test-image.sh"
 fi
 
+printf '%s PART\n' "$EPOCHREALTIME" >>"$tmp/note-times"
 "part_${cluster_test_part//-/_}"
+printf '%s PARTEND\n' "$EPOCHREALTIME" >>"$tmp/note-times"
 check_part_end "$cluster_test_part" "$CLUSTER_TEST_MARK" "$fake"
+printf '%s END\n' "$EPOCHREALTIME" >>"$tmp/note-times"
+times
+sort -n "$tmp/note-times" | awk -v s="${CLUSTER_TEST_MARK#*.}" -v p="$cluster_test_part" 'BEGIN { last = s } { d = $1 - last; last = $1; t = $1 - s; if (d >= 0.3 || /RUN|RAN|PART|END|PASS/) printf "DIAG %s %6.2f +%5.2f before: %s\n", p, t, d, substr($0, 19) }'
+false

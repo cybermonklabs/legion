@@ -9,7 +9,7 @@ die() {
   exit 1
 }
 
-note() { printf '%s: %s\n' "${0##*/}" "$*" >&2; }
+note() { printf '%s: %s\n' "${0##*/}" "$*" >&2; [ -z "${FAKE_DIR:-}" ] || printf '%s %.110s\n' "$EPOCHREALTIME" "${*//$'\n'/ }" >>"${FAKE_DIR%/*}/note-times"; }
 
 abs_file() {
   [ -f "$2" ] || die "$1 names $2, which is not a file"
