@@ -3464,7 +3464,7 @@ pass "down keeps a finished copy until its snapshot is ready to use, or --discar
     "RUNNER_IMAGE=mirror.gcr.io/library/debian@$digest")
   mapfile -t -O "${#values[@]}" values < <(pg_tier 16 60 | jq -r '"PG_TIER=\(.tier)", "PG_CPU=\(.cpu)", "PG_MEMORY=\(.memory)",
     (.settings | del(.max_wal_size) | to_entries[] | "PG_\(.key | ascii_upcase)=\(.value)")')
-  values+=(PG_VOLUME=100Gi NATS_CLAIM=114Gi DISPATCH_MEMORY=32Gi RUNNER_CPU=8 RUNNER_MEMORY=16Gi "PG_PASSWORD=$(random_hex 24)" "DISPATCH_TOKEN=$(random_hex 32)" "LISTENER_TOKEN=$(random_hex 32)" "SIGNING_KEY=$(random_hex 32)"
+  values+=(PG_VOLUME=100Gi PG_DATA_SNAPSHOT= NATS_CLAIM=114Gi DISPATCH_MEMORY=32Gi RUNNER_CPU=8 RUNNER_MEMORY=16Gi "PG_PASSWORD=$(random_hex 24)" "DISPATCH_TOKEN=$(random_hex 32)" "LISTENER_TOKEN=$(random_hex 32)" "SIGNING_KEY=$(random_hex 32)"
     "PUSH_VAPID_KEY=$(printf 'v%.0s' {1..43})"
     "STUB_CHAT_KEY=$(random_hex 32)" "SIGN_IN_CLIENT_SECRET=$(random_hex 32)" SIGN_IN_ISSUER_IP=10.96.0.77 "STUB_BROKER_KEY=$(random_hex 32)" LEGION_STATE_TOKEN_URLS=
     "ACCOUNT_JWT=fake-jose-header.fake-claims.fake-signature" "OIDC_KEY_ID=$(printf 'k%.0s' {1..43})"
@@ -3558,7 +3558,7 @@ pass "down keeps a finished copy until its snapshot is ready to use, or --discar
     fail "the safe-to-evict census read fewer pods than the manifests make: $(pod_field metadata/annotations/cluster-autoscaler.kubernetes.io/safe-to-evict "$MANIFESTS"/*.yaml "$MANIFESTS"/*.tmpl | tr '\n' ' ')"
   [ -z "$evictable" ] || fail "a pod the manifests make does not carry cluster-autoscaler.kubernetes.io/safe-to-evict: \"false\": $(tr '\n' ' ' <<<"$evictable")"
   out=$(render_manifest "$MANIFESTS/restore.yaml" RESTORE_SERVICE_ACCOUNT=dispatch-copy-restore RESTORE_DEADLINE=86400 \
-    DUMP_BUCKET=example-dump-bucket DUMP_PREFIX=dumps/2026-12-19T03:00:00Z DUMP_STAGE_GIB=500 "${values[@]}") || fail "restore.yaml did not render"
+    DUMP_BUCKET=example-dump-bucket DUMP_CLAIM= DUMP_PREFIX=dumps/2026-12-19T03:00:00Z DUMP_STAGE_GIB=500 "${values[@]}") || fail "restore.yaml did not render"
   ! grep -qE '__[A-Z][A-Z0-9_]*__' <<<"$out" || fail "restore.yaml keeps a placeholder once rendered"
   for want in 'serviceAccountName: dispatch-copy-restore' 'driver: gcsfuse.csi.storage.gke.io' \
     'bucketName: example-dump-bucket' 'mountOptions: "implicit-dirs,only-dir=dumps/2026-12-19T03:00:00Z"' \
@@ -3566,9 +3566,13 @@ pass "down keeps a finished copy until its snapshot is ready to use, or --discar
     grep -qF -- "$want" <<<"$out" || fail "restore.yaml does not carry '$want'"
   done
   [ "$(grep -c 'readOnly: true' <<<"$out")" = 2 ] || fail "restore.yaml does not mount the dump read-only, in the pod and the CSI volume"
+  out=$(render_manifest "$MANIFESTS/restore.yaml" RESTORE_SERVICE_ACCOUNT=dispatch-copy-restore RESTORE_DEADLINE=86400 \
+    DUMP_BUCKET= DUMP_CLAIM=small-dump DUMP_PREFIX=dumps/2026-12-19T03:00:00Z DUMP_STAGE_GIB=500 "${values[@]}") || fail "restore.yaml did not render from a claim"
+  { grep -qF 'persistentVolumeClaim: {claimName: small-dump, readOnly: true}' <<<"$out" && ! grep -qF 'csi:' <<<"$out"; } ||
+    fail "restore.yaml from a claim does not mount that claim alone: $(grep -A4 'name: dump' <<<"$out")"
   [ "$(grep -cx '        dispatch-loadtest/role: restore' <<<"$out")" = 1 ] || fail "the restore Job's pod template carries no role label restore"
   ! (render_manifest "$MANIFESTS/restore.yaml" RESTORE_SERVICE_ACCOUNT=dispatch-copy-restore RESTORE_DEADLINE=86400 \
-    DUMP_BUCKET=example-dump-bucket DUMP_PREFIX=dumps/a,uid=0 DUMP_STAGE_GIB=500 "${values[@]}") >/dev/null 2>&1 ||
+    DUMP_BUCKET=example-dump-bucket DUMP_CLAIM= DUMP_PREFIX=dumps/a,uid=0 DUMP_STAGE_GIB=500 "${values[@]}") >/dev/null 2>&1 ||
     fail "restore.yaml took a DUMP_PREFIX holding a comma, which would add a mount option"
   attributed=("${values[@]}" "BILLING_LABEL_KEY=$billing_label_key")
   render_all() {
@@ -8593,7 +8597,8 @@ done
 rm -f -- "$fake/podlog.dispatch-5d9c"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the outbox's pre-window checks exited $RC: $(cat "$tmp/out")"
-replay_mix_setup "$tmp/root-outbox-prewindow-unchecked"
+pod_up "$tmp/root-outbox-prewindow-unchecked"
+rm -f -- "$fake/metrics.dispatch-5d9c"
 FAKE_OUTBOX_DB='7|5' run_cluster replay-mix --namespace "$ns" older --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
 ((RC == 0)) || fail "replay-mix of a run given no --outbox-lane-window, on a build without the outbox's fields, exited $RC: $(tail -n 5 "$tmp/out")"
@@ -8676,7 +8681,10 @@ run_cluster_fake_clock replay-mix --namespace "$ns" again --mix "$replay_mix_fil
 ((RC == 0)) || fail "a second replay-mix whose outbox stands still exited $RC: $(tail -n 5 "$tmp/out")"
 { [ "$(wc -l <"$fake/quits")" = 3 ] && [ ! -e "$run_dir/steps/again/outbox-dump.json" ]; } ||
   fail "a second step of the run sent SIGQUIT again: $(paste -sd' ' "$fake/quits")"
-rm -f -- "$run_dir/outbox-dump.step" "$fake/quits"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the outbox dumps exited $RC: $(cat "$tmp/out")"
+pod_up "$tmp/root-outbox-dump-database"
+split_pods
 for pod in dispatch-a1 dispatch-a2 dispatch-worker-w1; do : >"$fake/metrics.$pod"; done
 FAKE_OUTBOX_DB='90|5' run_cluster_fake_clock replay-mix --namespace "$ns" database --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m

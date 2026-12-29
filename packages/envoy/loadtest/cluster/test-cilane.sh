@@ -70,7 +70,7 @@ grep -qF -- "exec -i dispatch-5d9c -c envoy-dispatch -- curl -fsS --max-time 30 
 grep -qF -- "exec -i dispatch-5d9c -c envoy-dispatch -- /usr/local/bin/envoy-dispatch ci-lane activate --generation 3 --id loadtest-$run-lane1-activate --evidence -" "$fake/kubectl.log" ||
   fail "ci-lane activate did not run in the copy's Dispatch pod: $(grep -F 'ci-lane activate' "$fake/kubectl.log")"
 # shellcheck disable=SC2016 # $1 is the backfill pod's sh's, as kubectl.log holds it
-grep -qF -- "exec dispatch-5d9c -c envoy-dispatch -- sh -c b=\$1;" "$fake/kubectl.log" ||
+grep -qF -- "exec -i dispatch-5d9c -c envoy-dispatch -- sh -c b=\$1;" "$fake/kubectl.log" ||
   fail "a build that takes the spacing hook did not run its backfill in its own Dispatch pod: $(grep -F 'sh -c b=$1' "$fake/kubectl.log")"
 [ ! -s "$fake/ci-backfill-pod.log" ] || fail "a build that takes the spacing hook made a backfill pod of its own: $(cat "$fake/ci-backfill-pod.log")"
 activate=$(awk '$3 == "activate" { print $1; exit }' "$fake/ci-lane-calls")

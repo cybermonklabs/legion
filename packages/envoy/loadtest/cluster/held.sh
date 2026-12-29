@@ -366,7 +366,7 @@ held_window_options() {
       report-note) REPORT_NOTES+=("${words[i + 1]}") ;;
       api-replicas | worker-replicas)
         [[ ${words[i + 1]} =~ ^[1-9][0-9]?$ ]] || die "tenfold: window ${words[0]}: ${words[i]} '${words[i + 1]}' is not a whole number from 1 to 99"
-        [ "$(state '.layout // "all"')" = split ] || die "tenfold: window ${words[0]}: ${words[i]} is only for a run of --layout split"
+        [ "${OPT[layout]:-all}" = split ] || die "tenfold: window ${words[0]}: ${words[i]} is only for a run of --layout split"
         OPT[$flag]=${words[i + 1]}
         ;;
       *) OPT[$flag]=${words[i + 1]} ;;
