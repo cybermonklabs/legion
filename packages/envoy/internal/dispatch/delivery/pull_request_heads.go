@@ -861,7 +861,7 @@ func headLaidRules(complete, hasMerge, hasReadVia, fromEvent, replacedHead, iden
 		noNewer := headEventNotNewer(fromEvent)
 		unordered := "(" + noNewer + " and " + stateDiffers + " and " + writeState + " <> " + compare.merged + ")"
 		state = "case when " + unordered + " then 'open' else excluded.state end"
-		moved := "(" + noNewer + " and " + headDiffers + ")"
+		moved := "(" + noNewer + " and " + headDiffers + " and excluded.event_at is not null)"
 		baseConflict := headEventBaseConflict(fromEvent)
 		ambiguous := unordered + " or " + moved + " or " + baseConflict + " or " + readConflict
 		checked = "case when " + ambiguous + " then null when " + noNewer + " then stored.checked_at else excluded.checked_at end"
