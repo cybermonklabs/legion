@@ -194,14 +194,16 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 }
 
 type testServerOptions struct {
-	testHooks              bool
-	servedOrigins          []string
-	formerOrigins          []string
-	pushPublicKey          string
-	pushEndpointOrigins    []string
-	store                  *store.Store
-	telemetry              *telemetry.Reader
-	settle                 time.Duration
+	testHooks           bool
+	servedOrigins       []string
+	formerOrigins       []string
+	pushPublicKey       string
+	pushEndpointOrigins []string
+	store               *store.Store
+	telemetry           *telemetry.Reader
+	settle              time.Duration
+	// recipientsAtCommit is DISPATCH_RECIPIENTS_AT_COMMIT=on.
+	recipientsAtCommit     bool
 	documentClock          clock.Clock
 	identity               identity.Identity
 	identityCache          *identity.Cache
@@ -394,6 +396,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}
 	}
 	broker := events.NewBroker()
+	if options.recipientsAtCommit {
+		broker.RecordRecipients()
+	}
 	documentPersistence := docsTestPersistence(options.docsTestOptions, database)
 	brokerTokens := identityTestBrokerTokens(options.identityTestOptions, database)
 	origins := text.ServerOrigins(testServerURL, options.servedOrigins, options.formerOrigins)

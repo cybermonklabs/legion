@@ -1,25 +1,28 @@
 kind: Changed
 body: |-
-  Dispatch decides who receives an event when the write commits. Each write records its event's
-  static recipients as rows of the new table `event_recipients`, in its own transaction: the
+  With the new setting `DISPATCH_RECIPIENTS_AT_COMMIT=on`, Dispatch decides who receives an event
+  when the write commits. The setting is `off` by default. Leave it off until the release that
+  turns it on: a server of the release before would send such an event by its own lookups while it
+  holds the outbox during a roll. With it on, a write records its event's static recipients as rows of the
+  new table `event_recipients`, in its own transaction: the
   issue's route, the issue's session claimant, the authors of the issue's primary document and a
   document's credits, a thread's members, a thread root's and a replied message's author, the
   session that a follow or a subscription change names, an ask's followers, an answer's parties,
   the previous claimant and, for a `controller.feed`, its project's controller role. A role is
   recorded as the role, and its holder is still resolved when the copy is delivered. A session's
   row also records whether the event reaches it because it follows the comment's thread, which the
-  copy says (`follows_thread`). The write marks the event in `event_recipients_written`.
+  copy says (`follows_thread`). Such a write marks the event in `event_recipients_written`.
 
   The outbox sends a marked event to its owner topics, its delivery intents and then its rows,
   without using the current route or claim to choose its static recipients; the recipients a
   write answers come from the same rows. So a route or a claim that changes after a write no
-  longer changes who receives that write's event. An event that a server before this release
-  wrote has no mark: the outbox chooses its recipients as before, and records each one that a copy
+  longer changes who receives a marked event. An event written with the setting off, or by a server
+  of the release before, has no mark: the outbox chooses its recipients as before, and records each one that a copy
   reached as a row.
 
-  A route that does not parse, or a session longer than 1,905 bytes (the longest session id Envoy
-  holds), gets no row and no copy at the write and holds back none of the event's other copies.
-  On the older path such a session gets its copy and no row. A role gets its row whatever its
+  For a marked event, a route that does not parse, or a session longer than 1,905 bytes (the longest
+  session id Envoy holds), gets no row and no copy and holds back none of the event's other copies.
+  For an event with no mark such a session gets its copy and no row. A role gets its row whatever its
   name's length, and its copy unless its name is too long for a subject on the bus, which takes at
   most 4,032 bytes: that copy is refused for good and holds back nothing. Where the role's subject
   (`notifications.role.` and the role) is longer than 2,696 bytes, the longest the index of
@@ -36,9 +39,9 @@ body: |-
   `queued`.
 
   An agent's answers read (`GET /api/v1/agents/{session_id}/answers` and its `/api/v2` successor)
-  lists an item from its write's commit, before any copy is sent: a routed item from its rows, and a
-  mention or a message to the session from the delivery intent its own write commits, until that
-  delivery's receipt. A message stays listed after a Retry in another mode replaces its attempt,
+  lists a mention or a message to the session from its write's commit, before any copy is sent, by
+  the delivery intent that its own write commits, until that delivery's receipt. It lists a routed
+  item once a copy reached the session, and that of a marked event from the write's commit. A message stays listed after a Retry in another mode replaces its attempt,
   until a later attempt's receipt. A message's reply routes refuse, with `400 INVALID_MESSAGE`, an
   error in the exact words that Dispatch writes for a replaced attempt, so a session cannot keep a
   message that failed on its list. A `/` or `!` command that a person sent to the session itself as
@@ -48,7 +51,7 @@ body: |-
   of the holder's. At a past time the read no longer leaves out `items` and `total`.
 
   The v1 incremental read accounts for recipient rows that catch-up can add after publication,
-  including a marked event that an older outbox sent. For an older build's event the outbox records
+  including a marked event that an older outbox sent. For an event with no mark the outbox records
   a session's row only once its copy reached the session's subject, and the catch-up pass from the
   copies an older outbox recorded, so such a row counts from its write at the present, as the
   release before listed the event, and at a past time once the event was published. A full read of

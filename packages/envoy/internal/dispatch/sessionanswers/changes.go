@@ -124,7 +124,7 @@ func fromMicroseconds(us int64) time.Time {
 //     through the outbox's own index of the events it has not published (events_outbox_owner,
 //     which holds every unpublished event that is no pending subscription command, migration
 //     20261101143203), a handful where the outbox keeps up: the outbox's lookup path writes a
-//     session's row of an older build's event once that copy reached the session, at a record of
+//     session's row of an event with no mark once that copy reached the session, at a record of
 //     an attempt while the event still owes others (outbox.recordBatch), and the catch-up pass
 //     records the rows of an older build's unpublished events too.
 //   - A person's published event of the five types at or below it that the catch-up pass has not
@@ -248,10 +248,10 @@ const cursorCheckQuery = `
 // its comment.answered names only as answers. These arms read own, the walked events of the types
 // they read whose actor is the session.
 //
-// The session's rows of event_recipients can change with no event the walk reads: the outbox's
-// lookup path and the catch-up pass write the rows of an event at or below the cursor's event after
-// the read that took the cursor, each once a copy of the event reached the session, and the row
-// counts from its write (recipientsArm), which no event the walk reads marks. So the walk names the
+// The session's rows of event_recipients can change with no event the walk reads: the outbox and the
+// catch-up pass write the rows of an event at or below the cursor's event after the read that took
+// the cursor, on the lookup path once a copy of the event reached the session, and the row counts
+// from its write (recipientsArm), which no event the walk reads marks. So the walk names the
 // items of the session's rows of such events at or below the cursor's event that the write did not
 // record at its commit, of an event_at from $3 on, the cursor's Unsettled held to the window (null
 // reads none, readTouched), read through event_recipients_session as the full read reads the
