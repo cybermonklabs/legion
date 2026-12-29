@@ -13,6 +13,7 @@ import (
 )
 
 type intakeTuning struct {
+	repository              string
 	messageTimeout          time.Duration
 	maxAckPending           int
 	ackLanding              time.Duration
@@ -67,6 +68,11 @@ func addDurable(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts 
 // IntakeOption sets a part of an intake's tuning a caller outside this package may set:
 // StartIntakes and NewHeldDurable take them.
 type IntakeOption func(*intakeTuning)
+
+// WithIntakeRepository limits GitHub delivery and job intake to the broker reader's repository.
+func WithIntakeRepository(repository string) IntakeOption {
+	return func(tuning *intakeTuning) { tuning.repository = repository }
+}
 
 // WithTakeDeadline ends each try to take the durable's hold, its read and its take, at deadline in
 // place of production's bound from the try's start (intakeTuning.takeDeadline). Every process passes
