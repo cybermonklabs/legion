@@ -41,8 +41,8 @@ func TestMarkQuoteWritesMarkAndReturnsCoveredText(t *testing.T) {
 		t.Fatalf("FindMark = %v %q %v", r, got, ok)
 	}
 	attrs, _ := pmdoc.FindMarkAttrs(tree, "dispatchAsk", "ask-1")
-	if by := attrs.By().Value(); by != "session:s1" {
-		t.Fatalf("by = %q", by)
+	if by := attrs.By().Value(); by != "unknown" {
+		t.Fatalf("by = %q, want no agent named", by)
 	}
 	if text, _ := service.Text(context.Background(), artifactID); text != "The quick brown fox\n" {
 		t.Fatalf("marks must not render: %q", text)
@@ -54,6 +54,21 @@ func TestMarkQuoteWritesMarkAndReturnsCoveredText(t *testing.T) {
 	}
 	if _, err := joinedMarkQuote(service, artifactID, spec, "purple", nil); !errors.Is(err, pmdoc.ErrTargetNotFound) {
 		t.Fatalf("missing quote err = %v", err)
+	}
+}
+
+func TestAMarkNamesAPersonAndNoAgent(t *testing.T) {
+	t.Parallel()
+	for writer, want := range map[model.Actor]string{
+		{Kind: "user", ID: "alice"}: "user:alice",
+		{Kind: "session", ID: "s1"}: "unknown",
+	} {
+		for _, kind := range []MarkKind{MarkAsk, MarkComment, MarkSuggestion} {
+			mark := MarkSpec{Kind: kind, ID: "m1", By: writer}.pmMark()
+			if by := mark.Attrs.By().Value(); by != want {
+				t.Errorf("the %s of %s %s is by %q, want %q", kind, writer.Kind, writer.ID, by, want)
+			}
+		}
 	}
 }
 
@@ -128,7 +143,10 @@ func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 		Settle:   time.Hour,
 		MarkWait: 300 * time.Millisecond,
 	})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 
 	arms, misses := holdMarkWaits(service)
@@ -192,7 +210,10 @@ func TestVerifyMarkReadsTheDocumentAgainWhenItsWaitEnds(t *testing.T) {
 		Settle:   time.Hour,
 		MarkWait: 300 * time.Millisecond,
 	})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 
 	arms, misses := holdMarkWaits(service)
@@ -622,7 +643,10 @@ func newUnrecordedMarkService(t *testing.T) (*Service, string, func(age time.Dur
 	started := time.Now()
 	var aged atomic.Int64
 	service.now = func() time.Time { return started.Add(time.Duration(aged.Load())) }
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	return service, artifactID, func(age time.Duration) { aged.Store(int64(age)) }
 }
 
@@ -815,7 +839,10 @@ func TestSettleKeepsTheAnchoredMarkOfAnAskThatAlsoNamesABlock(t *testing.T) {
 	started := time.Now()
 	var aged atomic.Int64
 	service.now = func() time.Time { return started.Add(time.Duration(aged.Load())) }
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	seedServiceText(t, service, documentA, "The quick brown fox")
 	seedServiceText(t, service, documentB, "The quick brown fox")
 	askID := insertAnchoredAsk(t, service, documentA, "brown")
@@ -853,8 +880,13 @@ func TestMarkOnlyUpdateSweepsUnrecordedMarksWithoutCanonicalizingLegacyTable(t *
 	settleCurrentGeneration(t, service, artifactID)
 	aged.Store(int64(markSweepTTL))
 	settleCurrentGeneration(t, service, artifactID)
+	reading := testwait.ReadingContext(t)
 	testwait.Until(t, "the settlement after the mark's TTL to sweep the unrecorded mark", func() (string, bool) {
-		_, _, found := pmdoc.FindMark(liveTree(t, service, artifactID), "proofComment", "dangling")
+		tree, err := readLiveTree(t, reading, service, artifactID)
+		if err != nil {
+			return err.Error(), false
+		}
+		_, _, found := pmdoc.FindMark(tree, "proofComment", "dangling")
 		return fmt.Sprintf("the live document holds the mark: %t", found), !found
 	})
 	assertTableCellPipeVersionAndEventCounts(t, service.store, artifactID, 1, 0)
@@ -966,7 +998,7 @@ func TestProjectMarkRearmsPendingSettlement(t *testing.T) {
 	}, model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("project mark: %v", err)
 	}
-	if err := ledger.commit(context.Background()); err != nil {
+	if err := ledger.writes.Commit(context.Background()); err != nil {
 		t.Fatalf("commit projection transaction: %v", err)
 	}
 	ledger.publish()
@@ -1018,7 +1050,7 @@ func TestTransactionalMarkWritesSettleWithoutAVersion(t *testing.T) {
 	}, alice); err != nil {
 		t.Fatalf("project mark: %v", err)
 	}
-	if err := ledger.commit(context.Background()); err != nil {
+	if err := ledger.writes.Commit(context.Background()); err != nil {
 		t.Fatalf("commit comment transaction: %v", err)
 	}
 	ledger.publish()

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Each Envoy and Dispatch test that calls `testnats.URL` has a NATS server of its own, which stops when the test ends.
+  Before, the tests of a binary shared one server, so one test's storage reservation could refuse another test's stream, and an address that a test kept still answered after it ended.
+  A test server without limits of its own no longer takes them from the machine's free disk and memory.
+  Only tests change.
+time: 2026-12-27T14:16:43Z
+custom:
+    Issue: nats-server-per-test
