@@ -1,0 +1,14 @@
+# nats-people-list-lock-is-outage: an access-list lock is counted as an ordinary outage.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestAccessListDistinguishesLockedUnavailableUnansweredAndMalformed/locked
+--- a/packages/envoy/internal/cipher/projectaccess/list.go
++++ b/packages/envoy/internal/cipher/projectaccess/list.go
+@@ -40,7 +40,7 @@
+ 		cause := ErrListRefused
+ 		switch {
+ 		case response.Status == http.StatusServiceUnavailable && dispatchread.RefusalCode(response.Body) == "ACCESS_LIST_LOCKED":
+-			cause = ErrListLocked
++			cause = ErrListUnavailable
+ 		case response.Status >= 500, response.Status == http.StatusTooManyRequests, response.Status == http.StatusRequestTimeout:
+ 			cause = ErrListUnavailable
+ 		}

@@ -1,0 +1,14 @@
+# nats-people-list-empty-answer-counts: a JSON object without the signed envelope counts as an answer.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestAccessListDistinguishesLockedUnavailableUnansweredAndMalformed/missing-signed
+--- a/packages/envoy/internal/cipher/projectaccess/list.go
++++ b/packages/envoy/internal/cipher/projectaccess/list.go
+@@ -51,7 +51,7 @@
+ 	if err := json.Unmarshal(response.Body, &answer); err != nil {
+ 		return accesswire.Answer{}, fmt.Errorf("%w: %w", ErrListMalformed, err)
+ 	}
+-	if answer.Signed == "" {
++	if false && answer.Signed == "" {
+ 		return accesswire.Answer{}, ErrListMalformed
+ 	}
+ 	return answer, nil
