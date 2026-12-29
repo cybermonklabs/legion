@@ -1694,6 +1694,132 @@ test("a broadcast sent again after Stop trying keeps its key only while it is un
   }
 });
 
+test.each(["broadcast", "issue comment"] as const)(
+  "a %s to two recipients that is refused after one with no answer says that an earlier send may have been posted, and says so again at the next refusal",
+  async (kind) => {
+    const keys: string[] = [];
+    let refused = false;
+    let hold: Promise<never> | undefined;
+    const send = spyOn(api, "send").mockImplementation(async (request, bounds) => {
+      bounds.sent?.(request);
+      keys.push(bounds.key);
+      if (hold !== undefined) return hold;
+      throw refused
+        ? new ApiError(400, { code: "SEND_REFUSED", error: "Dispatch refused it" })
+        : new ApiError(503, { code: "UNAVAILABLE", error: "The server is down" });
+    });
+    const listIssues = mockIssueList();
+    const dialog = renderDialog();
+    let recovery: RenderResult | undefined;
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const pane = within(screen.getByRole("dialog", { name: "New message" }));
+    const press = async () => {
+      await user.click(pane.getByRole("button", { name: "Send to 2" }));
+      await tick(0);
+    };
+    const earlier = "Couldn't send — Dispatch refused it. An earlier send may have been posted.";
+    try {
+      dialog.queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+      await pickRecipients(user, ["Planner", "Reviewer"]);
+      if (kind === "issue comment") await pickIssue(user);
+      await write(user, "Broadcast message", "Status please.");
+      await press();
+      await failToTheDeadline();
+      await user.click(pane.getByRole("button", { name: "Stop trying" }));
+      await tick(0);
+      const first = keys[0];
+      expect(new Set(keys)).toEqual(new Set([first]));
+
+      await jump(IDEMPOTENCY_KEY_TTL_MS);
+      const tries = keys.length;
+      await press();
+      expect(keys, "a key too old went out").toHaveLength(tries);
+
+      refused = true;
+      await press();
+      expect(keys).toHaveLength(tries + 1);
+      expect(keys.at(-1)).not.toBe(first);
+      expect(pane.getByRole("alert")).toHaveTextContent(earlier);
+      expect(pane.getByRole("textbox", { name: "Broadcast message" })).toHaveValue(
+        "Status please."
+      );
+      expect(writesOf(dialog.queryClient).rows()).toEqual([]);
+
+      await press();
+      expect(keys).toHaveLength(tries + 2);
+      expect(keys.at(-1)).not.toBe(keys.at(-2));
+      expect(pane.getByRole("alert")).toHaveTextContent(earlier);
+      expect(writesOf(dialog.queryClient).rows()).toEqual([]);
+
+      hold = Promise.withResolvers<never>().promise;
+      await press();
+      const [pending, ...more] = writesOf(dialog.queryClient).rows();
+      expect(more).toEqual([]);
+      expect(pending).toMatchObject({ status: "sending", unseen: "elsewhere" });
+      hold = undefined;
+      const client = reloadAfterSend(dialog);
+      recovery = renderRecovery(client);
+      act(() => writesOf(client).resume("alice"));
+      await tick(0);
+      const restored = within(screen.getByRole("region", { name: "Pending changes" }));
+      expect(restored.getByRole("note")).toHaveTextContent("Status please.");
+      expect(restored.getByText(/it may have been (delivered|posted)/)).toHaveTextContent(
+        "Dispatch refused it"
+      );
+      expect(restored.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+    } finally {
+      recovery?.unmount();
+      dialog.restore();
+      realClock();
+      listIssues.mockRestore();
+      send.mockRestore();
+    }
+  }
+);
+
+test.each(["broadcast", "issue comment"] as const)(
+  "a %s to two recipients edited after Stop trying says, when refused, that an earlier send may have been posted",
+  async (kind) => {
+    const keys: string[] = [];
+    const send = spyOn(api, "send").mockImplementation(async (request, bounds) => {
+      bounds.sent?.(request);
+      keys.push(bounds.key);
+      throw JSON.stringify(request.body).includes("Now.")
+        ? new ApiError(400, { code: "SEND_REFUSED", error: "Dispatch refused it" })
+        : new ApiError(503, { code: "UNAVAILABLE", error: "The server is down" });
+    });
+    const listIssues = mockIssueList();
+    const dialog = renderDialog();
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const pane = within(screen.getByRole("dialog", { name: "New message" }));
+    try {
+      await pickRecipients(user, ["Planner", "Reviewer"]);
+      if (kind === "issue comment") await pickIssue(user);
+      await write(user, "Broadcast message", "Status please.");
+      await user.click(pane.getByRole("button", { name: "Send to 2" }));
+      await tick(0);
+      await failToTheDeadline();
+      await user.click(pane.getByRole("button", { name: "Stop trying" }));
+      await tick(0);
+
+      await write(user, "Broadcast message", " Now.");
+      await user.click(pane.getByRole("button", { name: "Send to 2" }));
+      await tick(0);
+      expect(keys.at(-1)).not.toBe(keys[0]);
+      expect(pane.getByRole("alert")).toHaveTextContent(
+        "Couldn't send — Dispatch refused it. An earlier send may have been posted."
+      );
+    } finally {
+      dialog.restore();
+      realClock();
+      listIssues.mockRestore();
+      send.mockRestore();
+    }
+  }
+);
+
 test("closing the dialog over a message asks before it discards it", async () => {
   const user = userEvent.setup();
   const dialog = renderDialog();

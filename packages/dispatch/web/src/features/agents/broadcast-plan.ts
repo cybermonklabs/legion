@@ -8,6 +8,7 @@ import type { Agent, MessageDeliveryMode } from "../../api/types";
 import { MODE_LABELS } from "../conversation/delivery";
 import type { AgentPart } from "../refs/AgentName";
 import { ownWords } from "../threads/quote-reply";
+import type { Unseen } from "../writes/keyed-write";
 
 export interface BroadcastExclusionPlan {
   readonly agent: Agent | undefined;
@@ -124,6 +125,7 @@ export interface ComposedBroadcast {
   readonly input: BroadcastRequest;
   readonly key: string;
   readonly plan: BroadcastPlan;
+  readonly unseen?: Unseen;
 }
 
 export interface RestoredBroadcast {
@@ -138,6 +140,7 @@ export function composedBroadcast(
     readonly restored: RestoredBroadcast | null;
     readonly selected: ReadonlySet<string>;
     readonly sendKey: string;
+    readonly unseen?: Unseen;
   },
   roster: BroadcastRoster
 ): ComposedBroadcast {
@@ -147,6 +150,7 @@ export function composedBroadcast(
       input: restored.input,
       key: restored.key,
       plan: restoredBroadcastPlan(restored.input, selected, roster),
+      unseen: composition.unseen,
     };
   }
   const plan = broadcastPlan(selected, roster, delivery);
@@ -154,6 +158,7 @@ export function composedBroadcast(
     input: { body: draft, delivery, session_ids: [...plan.recipients] },
     key: sendKey,
     plan,
+    unseen: composition.unseen === undefined ? undefined : "elsewhere",
   };
 }
 

@@ -5,7 +5,7 @@ import { newSendKey } from "../../lib/send-key";
 import { broadcastDelivery } from "../conversation/delivery";
 import type { MentionFieldHandle } from "../conversation/MentionField";
 import { resetTextareaHistory } from "../conversation/textarea-history";
-import { retriesUnderItsKey } from "../writes/keyed-write";
+import { retriesUnderItsKey, type Unseen, unseenUnderANewKey } from "../writes/keyed-write";
 import type { RestoredBroadcast } from "./broadcast-plan";
 import type { BroadcastSend } from "./broadcast-queue";
 
@@ -16,6 +16,7 @@ export interface BroadcastComposition {
   readonly restored: RestoredBroadcast | null;
   readonly selected: ReadonlySet<string>;
   readonly sendKey: string;
+  readonly unseen: Unseen | undefined;
   readonly setDelivery: (delivery: MessageDeliveryMode) => void;
   readonly setDraft: (draft: string) => void;
   readonly setSelected: (update: (current: ReadonlySet<string>) => ReadonlySet<string>) => void;
@@ -51,6 +52,7 @@ export function useBroadcastComposition(): BroadcastComposition {
     restored: null,
     selected: new Set(),
     sendKey: newSendKey(),
+    unseen: undefined,
   }));
   const field = useRef<MentionFieldHandle | null>(null);
   return {
@@ -58,6 +60,8 @@ export function useBroadcastComposition(): BroadcastComposition {
     field,
     pressed: () => setState((current) => ({ ...current, sendKey: newSendKey() })),
     restore: (send, refusal) => {
+      const underItsKey = retriesUnderItsKey(refusal);
+      const open = unseenUnderANewKey(refusal);
       resetTextareaHistory(field.current?.textarea() ?? null, send.input.body);
       setState((current) => ({
         ...current,
@@ -65,9 +69,12 @@ export function useBroadcastComposition(): BroadcastComposition {
         draft: send.input.body,
         restored: {
           input: send.input,
-          key: retriesUnderItsKey(refusal) ? send.key : newSendKey(),
+          key: underItsKey ? send.key : newSendKey(),
         },
         selected: new Set(send.selected),
+        unseen: underItsKey
+          ? (send.unseen ?? (open === undefined ? undefined : "under-key"))
+          : open,
       }));
     },
     sent: () =>
@@ -77,13 +84,19 @@ export function useBroadcastComposition(): BroadcastComposition {
         restored: null,
         selected: new Set(),
         sendKey: newSendKey(),
+        unseen: undefined,
       })),
     setDelivery: (delivery) => setState((current) => ({ ...current, delivery, restored: null })),
     setDraft: (draft) =>
       setState((current) =>
         current.draft === draft && current.restored === null
           ? current
-          : { ...current, draft, restored: null }
+          : {
+              ...current,
+              draft,
+              restored: null,
+              unseen: draft.trim() === "" ? undefined : current.unseen,
+            }
       ),
     setSelected: (update) =>
       setState((current) => ({ ...current, restored: null, selected: update(current.selected) })),

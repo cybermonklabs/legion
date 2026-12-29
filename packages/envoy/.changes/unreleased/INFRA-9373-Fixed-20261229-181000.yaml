@@ -4,6 +4,9 @@ body: |-
   The warning stays after a reload and clears when the send succeeds.
   Retrying the same change after its request key expires replaces the old pending row.
   A Retry that saves the change leaves no other Retry for it on the page or in Pending changes.
+  Restoring a broadcast draft keeps that warning through changes to its text or recipients.
+  Clearing the draft removes the warning.
+  Sends to several recipients from New message keep the warning through further refusals.
 time: 2026-12-29T18:10:00Z
 custom:
   Issue: INFRA-9373

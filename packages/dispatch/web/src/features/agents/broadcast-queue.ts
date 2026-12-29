@@ -4,6 +4,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { api, type WriteBounds } from "../../api/client";
 import { agentCommentsQuery } from "../../api/queries";
 import type { BroadcastCreated } from "../../api/types";
+import type { Unseen } from "../writes/keyed-write";
 import { type Shape, shape } from "../writes/tab-storage";
 import {
   defineWriteKind,
@@ -20,6 +21,7 @@ export interface BroadcastSend {
   readonly key: string;
   readonly selected: readonly string[];
   readonly picked: boolean;
+  readonly unseen?: Unseen;
 }
 
 interface Broadcast {
@@ -98,7 +100,7 @@ const broadcastSend = defineBroadcastKind<Broadcast>({
   name: "broadcast",
 });
 
-export function broadcastWrite(send: Pick<BroadcastSend, "input" | "key">) {
+export function broadcastWrite(send: Pick<BroadcastSend, "input" | "key" | "unseen">) {
   return {
     key: send.key,
     label: `Broadcast to ${send.input.session_ids.length}`,
@@ -106,6 +108,7 @@ export function broadcastWrite(send: Pick<BroadcastSend, "input" | "key">) {
     method: "POST",
     presentation: "composer",
     target: "broadcast",
+    unseen: send.unseen,
     write: (bounds: WriteBounds) => api.createBroadcast(send.input, bounds),
   } as const;
 }
@@ -118,7 +121,7 @@ export function broadcastRows(rows: readonly Write[]): BroadcastSendRow[] {
     const { input, picked, pressed, selected } = write.detail;
     const base = {
       id: write.id,
-      send: { input, key: write.key, picked, pressed, selected },
+      send: { input, key: write.key, picked, pressed, selected, unseen: write.unseen },
       signingOutElsewhere: write.signingOutElsewhere,
       submittedAt: write.pressedAt,
     };

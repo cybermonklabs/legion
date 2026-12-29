@@ -1,12 +1,12 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { countEngineParses, displayTree, type EngineParses } from "../../__tests__/display-trees";
-import { onFakeClock, settle } from "../../__tests__/fake-clock";
+import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import {
   keptTab,
   keyMinted,
@@ -21,9 +21,11 @@ import type {
   MessageDelivery,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { FIRST_BACKOFF_MS, SendExpiredError } from "../writes/keyed-write";
+import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS, SendExpiredError } from "../writes/keyed-write";
 import { Writes } from "../writes/write-store";
 import { BroadcastSends } from "./BroadcastSends";
+import { useBroadcastComposition } from "./broadcast-composition";
+import { composedBroadcast } from "./broadcast-plan";
 import {
   type BroadcastSend,
   type BroadcastSendRow,
@@ -511,6 +513,63 @@ test.each(["unanswered", "refused"] as const)(
     });
   }
 );
+
+test("restoring a stopped broadcast keeps the mark of an earlier key while reusing its own key", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const client = signedIn();
+    const writes = new Writes(client, tab.page(), memoryFiles());
+    const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
+      bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
+      return Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
+    });
+    const composition = renderHook(() => useBroadcastComposition());
+    try {
+      enqueueBroadcast(writes, press("Keep this.", keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS)));
+      await settle();
+      await tick(FIRST_BACKOFF_MS);
+      writes.retry(writes.rows()[0]?.id ?? 0);
+      await tick(SEND_DEADLINE_MS);
+      writes.stop(writes.rows()[0]?.id ?? 0);
+      await tick(0);
+      const [stopped] = broadcastRows(writes.rows());
+      if (stopped?.status !== "failed") throw new Error("No stopped broadcast is shown.");
+      const key = stopped.send.key;
+      act(() => composition.result.current.restore(stopped.send, stopped.error));
+      writes.discard(stopped.id);
+      createBroadcast.mockImplementation((input, bounds) => {
+        bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
+        return Promise.reject(new ApiError(400, { code: "BROADCAST_INPUT", error: "no recipient is running" }));
+      });
+      const restored = composedBroadcast(
+        { ...composition.result.current, delivery: "btw" },
+        { agents: [], current: true, refilling: false }
+      );
+      enqueueBroadcast(writes, { ...restored, picked: false, selected: ["planner-session"] });
+      await tick(0);
+      expect(createBroadcast.mock.calls.at(-1)?.[1].key).toBe(key);
+      const view = render(createElement(QueryClientProvider, { client },
+        createElement(MemoryRouter, null, createElement(BroadcastSends, {
+          onDiscard: () => {}, onRestore: () => {}, onRetry: () => {}, onStop: () => {},
+          restoreRefusal: null, rows: broadcastRows(writes.rows()),
+        }))
+      ));
+      try {
+        expect(screen.getByRole("status")).toHaveTextContent(
+          "Could not send to 1 agent: no recipient is running. An earlier send may have been posted."
+        );
+        expect(writes.rows()).toHaveLength(1);
+        expect(tab.kept(key)).toMatchObject({ unseen: "elsewhere" });
+      } finally {
+        view.unmount();
+      }
+    } finally {
+      composition.unmount();
+      createBroadcast.mockRestore();
+      tab.close();
+    }
+  });
+});
 
 // If this test fails because it is brittle, delete it.
 test("a made broadcast's row draws its answer's tree, and a refused one draws its draft", async () => {

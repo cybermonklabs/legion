@@ -127,6 +127,7 @@ export function BroadcastComposer({
           key: mode.composed.key,
           picked: !mode.defaulted,
           selected: [...selected],
+          unseen: mode.composed.unseen,
         },
         mode.composed.plan
       );

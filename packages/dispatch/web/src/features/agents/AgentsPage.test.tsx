@@ -10,7 +10,10 @@ import {
   test,
 } from "bun:test";
 import type { AgentCommentRow, AgentConversationRead } from "@legion/contracts";
-import { RECEIPT_TIMEOUT_CAUSE } from "@legion/contracts/dispatch-api-constants";
+import {
+  IDEMPOTENCY_KEY_TTL_MS,
+  RECEIPT_TIMEOUT_CAUSE,
+} from "@legion/contracts/dispatch-api-constants";
 import {
   DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
   NO_LIVE_SESSION,
@@ -80,6 +83,7 @@ import type { AgentPart } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { documentItemPath } from "../refs/routes";
 import { KEYED_SEND_ATTEMPT_MS, SendStoppedError } from "../writes/keyed-write";
+import { writesOf } from "../writes/write-store";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import { GROUPING_HOLD_MS } from "./AgentsPage";
 import type { AgentGroup } from "./agent-groups";
@@ -3479,6 +3483,78 @@ test("Restore draft re-sends the refused request word for word, and the first ed
     page.restore();
   }
 });
+
+test.each(["unchanged", "with its text edited", "with a recipient added"] as const)(
+  "a broadcast restored after one with no answer and sent %s says, when refused, that an earlier send may have been posted, until its text is emptied",
+  async (change) => {
+    const page = renderAgents();
+    const region = await screen.findByRole("region", { name: "Agents" });
+    page.createBroadcast.mockImplementation((input, bounds) => {
+      bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
+      return Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
+    });
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const box = () => screen.getByRole("textbox", { name: "Broadcast message" });
+    const sends = () => screen.getByRole("region", { name: "Sends" });
+    const pickPlanner = () =>
+      user.click(within(region).getByRole("checkbox", { name: "Select Planner for broadcast" }));
+    const send = async () => {
+      await user.click(screen.getByRole("button", { name: /^Send to \d+$/ }));
+      await tick(0);
+    };
+    const earlier = "An earlier send may have been posted.";
+    try {
+      await pickPlanner();
+      await type(user, box(), "Keep this.");
+      await send();
+      await jump(IDEMPOTENCY_KEY_TTL_MS);
+      const oldKey = postedKey(page, 0);
+      expect(within(sends()).getByRole("status")).toHaveTextContent("Sending to 1 agent ended");
+
+      await user.click(within(sends()).getByRole("button", { name: "Restore draft" }));
+      if (change === "with its text edited") await type(user, box(), "Keep the edit.");
+      if (change === "with a recipient added") {
+        await user.click(
+          within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
+        );
+      }
+      page.createBroadcast.mockImplementation((input, bounds) => {
+        bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
+        return refuseBroadcast();
+      });
+      await send();
+      const refused = within(sends()).getByRole("status");
+      expect(refused).toHaveTextContent(BROADCAST_REFUSED);
+      expect(refused).toHaveTextContent(earlier);
+      const rows = writesOf(page.queryClient)
+        .rows()
+        .filter((row) => row.kind === "broadcast");
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.key).not.toBe(oldKey);
+      expect(window.sessionStorage.getItem(`dispatch.write:${oldKey}`)).toBeNull();
+
+      await pickPlanner();
+      await type(user, box(), "Another.");
+      await send();
+      const [newest, marked, ...more] = within(sends()).getAllByRole("status");
+      expect(more).toEqual([]);
+      expect(newest).not.toHaveTextContent(earlier);
+      expect(marked).toHaveTextContent(earlier);
+
+      await user.click(within(sends()).getAllByRole("button", { name: "Restore draft" })[1]);
+      await user.clear(box());
+      await type(user, box(), "A fresh draft.");
+      await send();
+      expect(within(sends()).getAllByRole("status")).toHaveLength(2);
+      expect(sends()).not.toHaveTextContent(earlier);
+    } finally {
+      realClock();
+      page.view.unmount();
+      page.restore();
+    }
+  }
+);
 
 test("Restore draft keeps a mode the sender did not pick unpicked, so it still follows the selection", async () => {
   const user = userEvent.setup();

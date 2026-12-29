@@ -2743,6 +2743,45 @@ test("an edit's save an older server refuses keeps the draft", async () => {
   }
 });
 
+test("an edit that is refused after a save with no answer says that the earlier save may have gone through", async () => {
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(
+    bodyRead("Alpha\n\nBeta", ALPHA_BETA)
+  );
+  const answers = [
+    new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }),
+    new ApiError(400, { code: "COMMENT_INPUT", error: "the body is empty" }),
+  ];
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockImplementation((request, bounds) => {
+    bounds.sent?.(request);
+    return Promise.reject(answers.shift());
+  });
+  const { view } = renderComposer({ edit: { body: "Alpha\n\nBeta", id: "comment-1" } });
+
+  try {
+    await waitFor(() => expect(getCommentBody).toHaveBeenCalledWith("comment-1"));
+    await act(async () => {});
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Edit comment");
+    await user.click(field);
+    await user.keyboard("{Control>}a{/Control}");
+    await user.paste("Alpha\n\nBeta gamma");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await tick(0);
+    await jump(1_000);
+    expect(saveCommentBody).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "the body is empty. An earlier save may have gone through."
+    );
+    expect(field.value).toBe("Alpha\n\nBeta gamma");
+  } finally {
+    realClock();
+    view.unmount();
+    getCommentBody.mockRestore();
+    saveCommentBody.mockRestore();
+  }
+});
+
 test("a block cut and pasted elsewhere keeps its id in the edit's save", async () => {
   const user = userEvent.setup();
   const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(

@@ -982,6 +982,47 @@ test.each(["composer", "dialog"] as const)(
   }
 );
 
+test.each([
+  [true, "Could not send: sign in. An earlier send may have been posted."],
+  [false, "Could not send: sign in"],
+] as const)(
+  "a message refused after a try with no answer goes by whether Dispatch looked its key up first (refused before the key: %p)",
+  async (beforeKey, words) => {
+    await onFakeClock(async () => {
+      let answer: () => Promise<CommentWithTrees> = down;
+      const { createDirectPost, keys } = postsAnswered(() => answer());
+      const { held } = heldOf();
+      try {
+        held.send(agentKey, agentSend);
+        await settle();
+        answer = () =>
+          Promise.reject(
+            new ApiError(
+              403,
+              { code: "FORBIDDEN", error: "sign in" },
+              undefined,
+              undefined,
+              beforeKey
+            )
+          );
+        jest.advanceTimersByTime(FIRST_BACKOFF_MS);
+        await settle();
+        expect(keys).toEqual([agentSend.sendKey, agentSend.sendKey]);
+        const refused = held.get(agentKey);
+        if (refused?.status !== "refused") throw new Error("No refused send is held.");
+        const turn = heldTurn(refused, { discard: () => {}, retry: () => {}, stop: () => {} });
+        try {
+          expect(turn.getByTestId("agent-send-error").textContent).toBe(words);
+        } finally {
+          turn.unmount();
+        }
+      } finally {
+        createDirectPost.mockRestore();
+      }
+    });
+  }
+);
+
 test("a composer's late Retry removes the old comment row before the new write lands", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();

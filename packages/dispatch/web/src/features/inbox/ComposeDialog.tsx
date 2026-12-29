@@ -71,7 +71,13 @@ import { partyMention } from "../refs/party-mention";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
 import { useDialog } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import {
+  earlierWriteNote,
+  SendStoppedError,
+  stoppedWriteNote,
+  type Unseen,
+  unseenUnderANewKey,
+} from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
 import { useWriteSelection, useWrites } from "../writes/write-store";
 import {
@@ -128,7 +134,9 @@ function refusalWords(
   method: WriteMethod
 ): string {
   if (!(refusal instanceof SendStoppedError)) {
-    return `${COMPOSER_WORDS.refused.before}${refusal.message}`;
+    const reason = `${COMPOSER_WORDS.refused.before}${refusal.message}`;
+    const earlier = earlierWriteNote(refusal, method);
+    return earlier === undefined ? reason : `${reason}. ${earlier}`;
   }
   const { made, what } = SEND_KIND_WORDS[kind];
   return stoppedWriteNote(what, made, { method, stopped: refusal });
@@ -324,7 +332,9 @@ export function ComposeDialog({
   const [issueKey, setIssueKey] = useState("");
   const [dialogId] = useState(newSendKey);
   const broadcastBox = useRef<HTMLDivElement>(null);
-  const refusedComment = useRef<{ request: SentRequest; error: Error } | undefined>(undefined);
+  const refusedComment = useRef<
+    { request: SentRequest; error: Error; unseen: Unseen | undefined } | undefined
+  >(undefined);
   const [out, setOut] = useState<string | null>(null);
   const outNow = useRef(false);
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -462,6 +472,10 @@ export function ComposeDialog({
       plainDelivery: delivery,
       replyTo: null,
     });
+    const unseen =
+      request.sendKey === prior?.request.sendKey
+        ? prior.unseen
+        : unseenUnderANewKey(prior?.error);
     beginSend(request.sendKey);
     writes
       .run({
@@ -479,6 +493,7 @@ export function ComposeDialog({
         made: SEND_KIND_WORDS[sendKind(request)].made,
         method: sendMethod(request),
         presentation: "composer",
+        unseen,
         write: sendAttempt(request, writes.carried(request.sendKey)),
       })
       .then(
@@ -494,7 +509,7 @@ export function ComposeDialog({
         (error: unknown) => {
           const refused = error instanceof Error ? error : new Error(String(error));
           outNow.current = false;
-          refusedComment.current = { error: refused, request };
+          refusedComment.current = { error: refused, request, unseen };
           setOut(null);
           setRefusal(refusalWords(refused, sendKind(request), sendMethod(request)));
         }

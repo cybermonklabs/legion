@@ -159,7 +159,7 @@ export function earlierWriteNote(
   if (
     !(ending instanceof Error) ||
     ending instanceof SendStoppedError ||
-    unseenBefore.get(ending) !== "elsewhere"
+    !unseenBefore.has(ending)
   ) {
     return undefined;
   }
