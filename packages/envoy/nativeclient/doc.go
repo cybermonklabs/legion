@@ -54,9 +54,9 @@
 // The package's Bazel target names each package that may import it. A program enters that list only with a
 // build that carries the commit it is made from (buildversion.commit), since operators find a program by
 // the build in its connection's name. The step that releases it reads the stamp of what it built, as
-// release.yaml does for the listener with go version -m.
+// release.yaml does for the listener with go version -m, and the image's Dockerfile for the delivery probe.
 //
-// A program also enters that list only once the role service refuses, with a 403 at the send, every source
-// but "agent" or none from a session, a daemon and an operator. The library hands the source of a message on
-// as it came, and does not check who may state it.
+// A program whose session holds a role also enters that list only once the role service refuses, with a 403
+// at the send, every source but "agent" or none from a session, a daemon and an operator. The library hands
+// the source of a role's message on as it came, and does not check who may state it.
 package nativeclient
