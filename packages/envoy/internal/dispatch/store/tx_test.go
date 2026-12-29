@@ -73,7 +73,7 @@ func statementsOfEachClass() []txStatement {
 func TestATransactionKnowsWhatItWrote(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	pool := storetest.Open(t).Pool
+	pool := store.OpenTestStore(t).Pool
 	if _, err := pool.Exec(ctx, `create table tx_items (id bigint generated always as identity, note text not null)`); err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestATransactionKnowsWhatItWrote(t *testing.T) {
 
 func TestATransactionCountsWhatItsBeginSent(t *testing.T) {
 	t.Parallel()
-	pool := storetest.Open(t).Pool
+	pool := store.OpenTestStore(t).Pool
 	ctx := t.Context()
 	for begin, wrote := range map[string]bool{
 		"begin isolation level repeatable read":                                          false,
@@ -192,7 +192,7 @@ func TestATransactionRefusesWhatGoesPastItsRecord(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	sent := new(storetest.SentStatements)
-	pool := storetest.SentStore(t, storetest.Open(t), sent).Pool
+	pool := storetest.SentStore(t, store.OpenTestStore(t), sent).Pool
 	if _, err := pool.BeginTx(ctx, pgx.TxOptions{CommitQuery: "commit; select 1"}); !refusedMethod(err) {
 		t.Errorf("a transaction with a commit of its caller's own: %v, want it refused", err)
 	}
@@ -272,7 +272,7 @@ func refusedMethod(err error) bool {
 func TestRollbackAndReleaseLeavesNoSavepoint(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	pool := storetest.Open(t).Pool
+	pool := store.OpenTestStore(t).Pool
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

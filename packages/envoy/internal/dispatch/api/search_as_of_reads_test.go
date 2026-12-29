@@ -803,7 +803,7 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 			reads = append(reads, send(fence.catalogBlocks))
 		}
 	}
-	results, err := tx.Conn().PgConn().Exec(ctx, strings.Join(message, ";\n")).ReadAll()
+	results, err := store.ConnForTest(tx).PgConn().Exec(ctx, strings.Join(message, ";\n")).ReadAll()
 	if err != nil {
 		t.Fatalf("run the message the %s is explained in: %v", what, err)
 	}

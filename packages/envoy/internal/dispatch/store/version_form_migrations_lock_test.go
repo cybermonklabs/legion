@@ -262,12 +262,13 @@ func requireTaskRunStartsMigrationDoesNotQueue(t *testing.T, store *Store, formI
 		t.Fatalf("reader %d does not hold the form table: held=%t, err=%v", holderPID, held, err)
 	}
 
-	attempt, err := store.Pool.Begin(ctx)
+	conn := connectForTest(t, ctx, store)
+	attempt, err := conn.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer attempt.Rollback(context.Background())
-	attemptPID := BackendPID(attempt)
+	attemptPID := conn.PgConn().PID()
 	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	finished := make(chan error, 1)
 	exited := make(chan struct{})
@@ -412,7 +413,7 @@ func migrationLocks(t *testing.T, store *Store, migration pgmigrate.Migration) [
 	for _, oid := range oids {
 		existed[oid] = true
 	}
-	tx, err := store.Pool.Begin(ctx)
+	tx, err := connectForTest(t, ctx, store).Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin %s: %v", migration.Name, err)
 	}

@@ -120,7 +120,7 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 	var id int
 	var takeover, aside, repeating bool
 	var commitErr, operationErr error
-	var commitSQL []storetest.SentStatement
+	var commitSQL []string
 	rig = newKeyedRigWith(t, testServerOptions{store: database}, keyedRigPattern,
 		func(requestRun int32, w http.ResponseWriter, r *http.Request) {
 			defer answerRun(requestRun, w, r)
@@ -155,18 +155,13 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 				}
 			}
 			if id == 1 {
-				from := len(sent.Statements())
+				from := sent.RoundTripCount()
 				commitErr = tx.Commit(r.Context())
-				commitSQL = slices.Clone(sent.Statements()[from:])
-				end := slices.IndexFunc(commitSQL, func(statement storetest.SentStatement) bool {
-					return strings.EqualFold(statement.SQL, "commit")
-				})
-				if end < 0 {
-					operationErr = errors.New("the recorder saw no COMMIT")
-					return
+				for _, trip := range sent.RoundTripsSince(from) {
+					for _, statement := range trip.Statements {
+						commitSQL = append(commitSQL, statement.SQL)
+					}
 				}
-				conn := commitSQL[end].Conn
-				commitSQL = slices.DeleteFunc(commitSQL[:end+1], func(statement storetest.SentStatement) bool { return statement.Conn != conn })
 				return
 			}
 			commitErr = tx.Commit(r.Context())
@@ -235,12 +230,39 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 	if blind := sent.Blind(); len(blind) != 0 {
 		t.Fatalf("could not record all statements: %v", blind)
 	}
-	if len(commitSQL) != 2 || !strings.EqualFold(commitSQL[1].SQL, "commit") {
-		t.Fatalf("returning-only write's commit sent %v, want one mark statement then COMMIT", commitSQL)
+	if len(commitSQL) != 2 || !strings.EqualFold(commitSQL[1], "commit") {
+		t.Fatalf("returning-only write's commit sent %q, want one mark statement then COMMIT", commitSQL)
 	}
 	for _, statement := range sent.Statements() {
 		if namesPGLocks.MatchString(statement.SQL) {
 			t.Errorf("a keyed write sent a statement that reads pg_locks: %s", statement.SQL)
 		}
+	}
+}
+
+func TestTheAdmissionOfAConditionalEditMarksNoKey(t *testing.T) {
+	t.Parallel()
+	const document = "7f3b1c5e-0a2d-4c69-9e47-5d8b6a1f2c30"
+	var rig *keyedRig
+	rig = newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
+		release, err := rig.server.deps.Docs.AcquireConditionalEdit(r.Context(), document)
+		if err != nil {
+			t.Errorf("admit a conditional edit: %v", err)
+			return
+		}
+		defer release()
+		if queued := countRows(t, rig.database, `select coalesce(sum(queued), 0) from doc_conditional_edit_queue where artifact_id = $1`, document); queued != 1 {
+			t.Errorf("the document's queue holds %d edits, want this request's", queued)
+		}
+		answerRun(run, w, r)
+	})
+	seedExec(t, rig.database, "a project", `insert into projects (key, name, default_assignee) values ('EDQ', 'Queued edits', 'alice')`)
+	seedExec(t, rig.database, "a document", `insert into artifacts (id, project_key, slug, name, kind, created_by)
+		values ($1, 'EDQ', 'notes', 'notes.md', 'doc', '{"kind":"user","id":"alice"}')`, document)
+	if answer := rig.send(t, "edit", nil, "alice", "admitted"); answer.Code != http.StatusCreated {
+		t.Fatalf("the keyed request: status=%d body=%s", answer.Code, answer.Body.String())
+	}
+	if committedAt(t, rig.database, "admitted") {
+		t.Error("the admission to the queue marked the key of an edit that nobody made")
 	}
 }
