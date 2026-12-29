@@ -5668,6 +5668,8 @@ function installAgentStream(
     settleWritten,
     unwritten,
     runningShellCommands,
+    answers,
+    answerKey,
     RESUBSCRIBE_DELAY_MS,
     confirmSubscribed,
     agentStreams,
@@ -6363,7 +6365,7 @@ function installAgentStream(
             input.state === "accepted" ||
             (input.state === "handed" && typed.includes(input.address.message_id))
         ),
-        ...heldInputsIn({ owner }),
+        ...[...heldInputsIn({ owner })].filter((input) => !answers.has(answerKey(input.address))),
       ];
       const tags = [...new Set([...inputs.map((input) => input.address.message_id), ...typed])];
       const withdrawn = new Set(

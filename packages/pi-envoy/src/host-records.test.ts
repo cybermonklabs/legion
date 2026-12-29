@@ -2120,6 +2120,49 @@ describe("a Stop says only what it knows", () => {
     })
   );
 
+  test.each([
+    ["another mode", "aside"],
+    ["the same mode", "steer"],
+  ] as const)(
+    "a Stop says nothing of a copy in %s of a shell command that runs, and its person gets the one result",
+    async (_, mode) =>
+      await inRow(async () => {
+        const cwd = workDirectory();
+        const runs = join(cwd, "runs");
+        const body = "!echo run >> runs; while [ ! -f go ]; do sleep 0.01; done";
+        const host = await bootRecordedHost(`stop-command-copy-${mode}`, new ConfirmedJournal(), {
+          cwd,
+        });
+        const inbox = host.relay(1, personMail({ body }));
+        await until(
+          "the command to run",
+          rowProbe(() => existsSync(runs) && readFileSync(runs, "utf8") === "run\n")
+        );
+        await host.startTurn();
+        const copy = host.relay(2, personMail({ body, mode, event: "dispatch-send-again" }));
+        await host.beat();
+
+        const withdrawn = await host.pressStop();
+        await host.abortTurn();
+        await until(
+          "the Stop's answer",
+          rowProbe(() => {
+            passStopLimit();
+            return host.stopAnswers().length > 0;
+          })
+        );
+        await settle();
+        expect(withdrawn()).toEqual([]);
+        expect(host.dispatch.replies).toEqual([]);
+
+        writeFileSync(join(cwd, "go"), "");
+        for (const each of [inbox, copy]) await settlement(host, each);
+        expect([inbox, copy].map((each) => host.settled(each))).toEqual([["done"], ["done"]]);
+        expect(readFileSync(runs, "utf8")).toBe("run\n");
+        expect(host.dispatch.replies.map(({ body }) => body.command_outcome)).toEqual(["ran"]);
+      })()
+  );
+
   test(
     "a message the harness already had is told as not known and stays away, until a Retry shows it once",
     inRow(async () => {
