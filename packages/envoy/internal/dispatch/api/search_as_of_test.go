@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -682,6 +683,29 @@ func TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch(t *testing.T) {
 	at := w.searchAt(t, keywords("varnish"), cut)
 	if hit := at.hit("message", message); hit == nil || strings.Contains(hit.Snippet, "!") {
 		t.Errorf("the keyword search at the cut finds the message as %+v, want it by its words with its text at the cut", hit)
+	}
+}
+
+// The cosine distance of a zero vector is NaN, which PostgreSQL ranks above every similarity and JSON
+// cannot hold. pgvector's index leaves such a vector out, and a comparison of every text reads it.
+func TestAPastTimeSearchLeavesOutATextWhoseVectorIsZero(t *testing.T) {
+	t.Parallel()
+	w := newSearchAtCutWorld(t, "ASZV", "Rig the schooner", "The rigging plan.")
+	near, zero := w.message(t, "The keel needs fresh varnish"), w.message(t, "The mast needs a new stay")
+	w.embedPost(t, "message", near, angledVector(0.9, 2))
+	w.embedPost(t, "message", zero, make([]float32, embed.Dimension))
+	processAllPending(t, w.database, w.embedder)
+	cut := w.cut(t)
+	w.fill(t, cut)
+	for _, project := range []string{"", "ASZV"} {
+		query := meaning(searchAtCutQuery)
+		if project != "" {
+			query.Set("project", project)
+		}
+		at := w.searchAt(t, query, cut)
+		if at.hit("message", near) == nil || at.hit("message", zero) != nil || at.Degraded != "" {
+			t.Errorf("the search at the cut of the project %q answers %+v, degraded %q, want the message near the query and not the one with a zero vector", project, at.Results, at.Degraded)
+		}
 	}
 }
 

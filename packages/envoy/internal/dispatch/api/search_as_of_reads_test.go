@@ -195,67 +195,7 @@ func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 	}
 }
 
-// TestTheTestOfATextAtACutCostsNoMoreOverMoreIssues: the estimated cost of the ask and the message
-// arm of a search of every project does not double when the database has two thousand times its
-// issues, with each filter: a read of the kept posts' issues, once for the arm, may add to it.
-// It stands for the choice that Postgres makes there between a sort of every text, which is exact,
-// and a walk of the vector index, which can miss some. It takes the two for equal once their
-// difference is under 1% of the whole, and the test of each text is in the whole, so a test that
-// reads the issues for each text can turn the sort into the walk on a large database. This one is
-// too small to show the turn, so the planner is told of three million issues.
-func TestTheTestOfATextAtACutCostsNoMoreOverMoreIssues(t *testing.T) {
-	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, false)
-	database, cut := built.database, built.cut
-	at := store.TextVersions{Cut: cut.Time()}
-	status, since := cutReadsFilters(t, database, built.project, cut)
-	var author string
-	if err := database.Pool.QueryRow(t.Context(), `select m.author->>'id' from messages m join issues i on i.key = m.issue_key
-		where i.project_key = $1 group by 1 order by count(*) desc, 1 limit 1`, built.project).Scan(&author); err != nil {
-		t.Fatalf("read who wrote the most messages of %s: %v", built.project, err)
-	}
-	filters := []struct {
-		name string
-		set  func(*searchParameters)
-	}{
-		{"no filter", func(*searchParameters) {}},
-		{"one author", func(p *searchParameters) { p.author = author }},
-		{"one status", func(p *searchParameters) { p.status = status }},
-		{"changed since", func(p *searchParameters) { p.since = &since }},
-	}
-	costs := func() []map[string]float64 {
-		t.Helper()
-		found := make([]map[string]float64, len(filters))
-		for index, filter := range filters {
-			parameters := searchParameters{text: searchAtCutQuery, limit: searchDefaultLimit,
-				who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
-			filter.set(&parameters)
-			bound, err := asof.Bind(searchAsOfMeaningQuery(at, parameters.ranksFirstAtACut(), meaningEveryProject, searchWholeUnlessRanked(parameters.ranksFirstAtACut()), 0), cut)
-			if err != nil {
-				t.Fatal(err)
-			}
-			args := searchMeaningArgumentsAtACut(t, database, cut, parameters, parameters.ranksFirstAtACut(), (&fakeEmbedder{}).Identity())
-			found[index] = searchArmCosts(t, database, explaintest.Statement{SQL: bound, Args: args})
-		}
-		return found
-	}
-	before := costs()
-	if _, err := database.Pool.Exec(t.Context(), `select pg_restore_relation_stats('schemaname', 'public', 'relname', 'issues',
-		'relpages', greatest(pg_relation_size('public.issues') / current_setting('block_size')::bigint, 1)::integer,
-		'reltuples', 3000000::real, 'relallvisible', 0::integer)`); err != nil {
-		t.Fatalf("tell the planner of three million issues: %v", err)
-	}
-	for index, after := range costs() {
-		for _, kind := range []string{"ask", "message"} {
-			if was := before[index][kind]; after[kind] > 2*was {
-				t.Errorf("%s: the %s arm is estimated at %.0f, and at %.0f once the planner is told of three million issues: its test of a text reads more than the text's own issue",
-					filters[index].name, kind, was, after[kind])
-			}
-		}
-	}
-}
-
-func TestASearchWalksNoApproximateIndexOfAKindItComparesWhole(t *testing.T) {
+func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutReadsCounts, false)
 	at := store.TextVersions{Cut: built.cut.Time()}
@@ -271,141 +211,47 @@ func TestASearchWalksNoApproximateIndexOfAKindItComparesWhole(t *testing.T) {
 		args := searchMeaningArgumentsAtACut(t, built.database, built.cut, parameters, true, (&fakeEmbedder{}).Identity())
 		var indexes []string
 		for _, node := range explaintest.Nodes(t, explainSearch(t, built.database, explaintest.Statement{SQL: bound, Args: args}, unsorted, "costs", "search at the cut", 1)) {
-			if strings.HasPrefix(node.Index, "embeddings_cosine_") {
+			if strings.HasPrefix(node.Index, "embeddings_cosine") {
 				indexes = append(indexes, node.Index)
 			}
 		}
 		slices.Sort(indexes)
 		return slices.Compact(indexes)
 	}
-	indexes := map[int]string{searchIssueKind: "embeddings_cosine_issue", searchAskKind: "embeddings_cosine_ask_part", searchMessageKind: "embeddings_cosine_message_block"}
-	for whole := range searchEveryKindWhole + 1 {
-		if whole&^searchEveryKindWhole != 0 {
-			continue
-		}
-		var want []string
-		for kind, index := range indexes {
-			if whole&(1<<kind) == 0 {
-				want = append(want, index)
+	walks := []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}
+	for _, project := range []string{"", built.project} {
+		for _, ranksFirst := range []bool{true, false} {
+			sql := searchAsOfMeaningQuery(at, ranksFirst, 0)
+			if project != "" {
+				sql = searchAsOfMeaningScopedQuery(at, ranksFirst, 0)
 			}
-		}
-		slices.Sort(want)
-		if got := walked(built.project, searchAsOfMeaningQuery(at, true, meaningOneProject, whole, 0)); !slices.Equal(got, want) {
-			t.Errorf("with no sort the search that compares the kinds %05b whole walks %v, want the vector index of each other kind, %v", whole, got, want)
-		}
-	}
-}
-
-func TestASearchAtACutComparesAKindWholeUpToItsLimit(t *testing.T) {
-	t.Parallel()
-	built := newUnsharedCutReadsCorpus(t, cutReadsCounts)
-	database, cut := built.database, built.cut
-	seedExec(t, database, "embed a tenth of the project's texts after the cut", `
-		update embeddings set embedded_at = $2::timestamptz + interval '1 hour'
-		where project_key = $1 and id in (select id from embeddings where project_key = $1 order by md5(id) limit (select count(*) / 10 from embeddings where project_key = $1))`, built.project, cut.Time())
-	held := map[string]int{}
-	rows, err := database.Pool.Query(t.Context(), `select kind, count(*) from embeddings where project_key = $1 and embedded_at <= $2 group by kind`, built.project, cut.Time())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for rows.Next() {
-		var kind string
-		var count int
-		if err := rows.Scan(&kind, &count); err != nil {
-			t.Fatal(err)
-		}
-		held[kind] = count
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	kinds := []struct {
-		kind  int
-		texts string
-	}{{searchIssueKind, "issue"}, {searchAskKind, "ask_part"}, {searchMessageKind, "message_block"}}
-	if held["issue"] == 0 || held["ask_part"] == 0 || held["message_block"] == 0 {
-		t.Fatalf("the project holds %v texts at the cut, want some of each kind", held)
-	}
-	statements := &statementCounter{}
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}})
-	for _, asked := range []searchKinds{0, searchNoKind &^ (1 << searchAskKind)} {
-		query := url.Values{"q": {searchAtCutQuery}, "project": {built.project}}
-		if asked != 0 {
-			query.Set("kind", "ask")
-		}
-		target := withAsOf(t, "/api/v1/search/results?"+query.Encode(), cut)
-		count := searchStatementSent(t, statements, handler, target, cut.String(), "counts of the project's texts",
-			func(sql string) bool { return strings.Contains(sql, "held) <= $2") }, cutRoutedPageCheck(0))
-		for _, of := range kinds {
-			if counted := strings.Contains(count.SQL, "x.kind = '"+of.texts+"'"); counted != (asked&(1<<of.kind) == 0) {
-				t.Errorf("GET %s: the texts of %s are counted: %t, want only those of a kind that the search asks for", target, of.texts, counted)
+			if got := walked(project, sql); len(got) != 0 {
+				t.Errorf("with no sort a search of the project %q that ranks first %t walks %v, want no vector index: the walk is approximate and can miss a text", project, ranksFirst, got)
 			}
-			for limit, name := range map[int]string{held[of.texts]: "as many as", held[of.texts] - 1: "one more than"} {
-				served.searchWholeTexts = limit
-				var whole searchWholeKinds
-				for _, other := range kinds {
-					if held[other.texts] <= limit && asked&(1<<other.kind) == 0 {
-						whole |= 1 << other.kind
-					}
-				}
-				want, err := asof.Bind(searchAsOfMeaningQuery(store.TextVersions{Cut: cut.Time()}, true, meaningOneProject, whole, asked), cut)
-				if err != nil {
-					t.Fatal(err)
-				}
-				sent := searchStatementSent(t, statements, handler, target, cut.String(), "meaning statements",
-					func(sql string) bool { return strings.Contains(sql, "meaning_ask_candidates") }, cutRoutedPageCheck(0))
-				if sent.SQL != want {
-					t.Errorf("GET %s with %s the limit of %d texts of %s, of %v: the search does not compare the kinds %05b whole, and no other", target, name, limit, of.texts, held, whole)
-				}
+			if got := walked(project, strings.ReplaceAll(sql, searchComparedDistance, "x.embedding <=> $9::vector")); !slices.Equal(got, walks) {
+				t.Errorf("the control, a search of the project %q that ranks first %t and orders by the distance alone, walks %v, want %v", project, ranksFirst, got, walks)
 			}
 		}
 	}
 }
 
-func TestASearchAtACutWithAFilterComparesEveryText(t *testing.T) {
-	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, false)
-	status, since := cutReadsFilters(t, built.database, built.project, built.cut)
-	statements := &statementCounter{}
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: built.database, tracer: statements, embedder: &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}})
-	served.searchWholeTexts = 1
-	for project, scope := range map[string]meaningProjectScope{"": meaningEveryProject, built.project: meaningOneProject} {
-		want, err := asof.Bind(searchAsOfMeaningQuery(store.TextVersions{Cut: built.cut.Time()}, false, scope, searchEveryKindWhole, 0), built.cut)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for name, value := range map[string]string{"status": status, "updated_since": since.Format(time.RFC3339Nano)} {
-			target := withAsOf(t, "/api/v1/search/results?"+url.Values{"q": {searchAtCutQuery}, "project": {project}, name: {value}}.Encode(), built.cut)
-			mark := statements.mark()
-			sent := searchStatementSent(t, statements, handler, target, built.cut.String(), "meaning statements",
-				func(sql string) bool { return strings.Contains(sql, "meaning_ask_candidates") }, func(displaymodel.SearchResponse) string { return "" })
-			if sent.SQL != want {
-				t.Errorf("GET %s, with a limit of one text of a kind: the search does not compare every text of each kind", target)
-			}
-			if slices.ContainsFunc(statements.sent[mark:], func(sent sentStatement) bool { return strings.Contains(sent.sql, "held) <= $2") }) {
-				t.Errorf("GET %s: the search counts the texts, and compares them all whatever their number", target)
-			}
-		}
-	}
-}
-
-type countAhead struct {
+type wordsAhead struct {
 	*statementCounter
 	by    time.Duration
 	ahead atomic.Int64
 }
 
-func (d *countAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "held) <= $2") {
+func (d *wordsAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "'standing', (select") {
 		d.ahead.Add(int64(d.by))
 	}
 	return d.statementCounter.TraceQueryStart(ctx, conn, data)
 }
 
-func TestASearchAtACutTakesTheTimeOfItsCountFromItsBound(t *testing.T) {
+func TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutReadsCounts, false)
-	ahead := &countAhead{statementCounter: &statementCounter{}}
+	ahead := &wordsAhead{statementCounter: &statementCounter{}}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: built.database, tracer: ahead,
 		clock:    clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(time.Duration(ahead.ahead.Load())) }),
 		embedder: &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}})
@@ -428,43 +274,8 @@ func TestASearchAtACutTakesTheTimeOfItsCountFromItsBound(t *testing.T) {
 		}
 	}
 	if most := bound - ahead.by; left > most || left < most/2 {
-		t.Errorf("after a count that took %s of the %s of its search, the search's own statement may take %s, want what is left, at most %s", ahead.by, bound, left, most)
+		t.Errorf("after a ranking of the words that took %s of the %s of its search, the search's own statement may take %s, want what is left, at most %s", ahead.by, bound, left, most)
 	}
-}
-
-func searchArmCosts(t *testing.T, database *store.Store, statement explaintest.Statement) map[string]float64 {
-	t.Helper()
-	plan := explainSearch(t, database, statement, searchMeaningScan, "costs", "search at the cut", 1)
-	type costed struct {
-		Total float64  `json:"Total Cost"`
-		Plans []costed `json:"Plans"`
-	}
-	var root costed
-	if err := json.Unmarshal(plan, &root); err != nil {
-		t.Fatalf("decode the costs of the plan: %v", err)
-	}
-	var totals []float64
-	var collect func(node costed)
-	collect = func(node costed) {
-		totals = append(totals, node.Total)
-		for _, child := range node.Plans {
-			collect(child)
-		}
-	}
-	collect(root)
-	arms, found := newSearchPlanTree(t, plan).meaningArms(t, newPlanIndexCatalog(database))
-	if !found {
-		t.Fatalf("the meaning statement's plan holds no kinds union:\n%s", explaintest.Outline(t, plan))
-	}
-	costs := map[string]float64{}
-	for _, kind := range []string{"ask", "message"} {
-		nodes := arms[searchMeaningArmKinds[kind]]
-		if len(nodes) == 0 {
-			t.Fatalf("the plan has no %s arm:\n%s", kind, explaintest.Outline(t, plan))
-		}
-		costs[kind] = totals[nodes[0]]
-	}
-	return costs
 }
 
 func searchRowsAtTheCut(t *testing.T, w *searchAtCutWorld, statements *statementCounter, cut asof.Cut, target, part string, scan, hits []string, tables ...string) rowsRead {

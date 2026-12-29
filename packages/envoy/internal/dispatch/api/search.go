@@ -2031,16 +2031,12 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	var words json.RawMessage
 	if parameters.versions != nil {
 		read.deadline = parameters.boundClock().Now().Add(bound)
-		whole, err := s.searchKindsComparedWhole(ctx, tx, parameters, read.deadline)
-		if err != nil {
-			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
-		}
 		if parameters.ranksFirstAtACut() {
 			if err := tx.QueryRow(ctx, searchAsOfWordsQuery(*parameters.versions, parameters.kinds), searchAsOfWordsArguments(parameters)...).Scan(&words); err != nil {
 				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 			}
 		}
-		statement, shape = meaningStatementAtACut(parameters, whole)
+		statement, shape = meaningStatementAtACut(parameters)
 	} else {
 		filtered := parameters.filtered()
 		statements := parameters.statements()
@@ -2128,12 +2124,12 @@ func meaningStatementForSeveral(statements *searchStatements, filtered bool) (st
 	return statements.meaningSeveral, searchShapeMeaningScoped
 }
 
-func meaningStatementAtACut(parameters searchParameters, whole searchWholeKinds) (statement, shape string) {
-	scope, shape := meaningEveryProject, searchShapeMeaningAsOf
+func meaningStatementAtACut(parameters searchParameters) (statement, shape string) {
+	versions, ranksFirst := *parameters.versions, parameters.ranksFirstAtACut()
 	if parameters.project != "" {
-		scope, shape = meaningOneProject, searchShapeMeaningAsOfScoped
+		return searchAsOfMeaningScopedQuery(versions, ranksFirst, parameters.kinds), searchShapeMeaningAsOfScoped
 	}
-	return searchAsOfMeaningQuery(*parameters.versions, parameters.ranksFirstAtACut(), scope, whole, parameters.kinds), shape
+	return searchAsOfMeaningQuery(versions, ranksFirst, parameters.kinds), searchShapeMeaningAsOf
 }
 
 func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, error) {

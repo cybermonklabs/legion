@@ -590,15 +590,6 @@ func TestNumericIssueKeysKeepExplicitPrecedenceAndProjectNarrowing(t *testing.T)
 	})
 }
 
-// TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead: search, past-time search, the
-// related-item check and the answerer hold every item to the projects their caller may read now
-// (access.Resolve over the request's credential), before any candidate limit, count or rank.
-// VAULT is private and alice's, and each of its items matches every search below. bob, a full
-// member, reads no VAULT item in any route form or statement shape, no hit names VAULT, and every
-// count he reads is the count he reads where VAULT was never written; alice reads VAULT's items,
-// which is what shows each read can see them. alice's personal token, whose list names no
-// project, reads as bob does.
-// If this test fails because it is brittle, delete it.
 func TestASearchOfAProjectItsCallerMayNotReadComparesNoTextOfIt(t *testing.T) {
 	t.Parallel()
 	held := seedProjectAccess(t, true)
@@ -618,6 +609,15 @@ func TestASearchOfAProjectItsCallerMayNotReadComparesNoTextOfIt(t *testing.T) {
 	}
 }
 
+// TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead: search, past-time search, the
+// related-item check and the answerer hold every item to the projects their caller may read now
+// (access.Resolve over the request's credential), before any candidate limit, count or rank.
+// VAULT is private and alice's, and each of its items matches every search below. bob, a full
+// member, reads no VAULT item in any route form or statement shape, no hit names VAULT, and every
+// count he reads is the count he reads where VAULT was never written; alice reads VAULT's items,
+// which is what shows each read can see them. alice's personal token, whose list names no
+// project, reads as bob does.
+// If this test fails because it is brittle, delete it.
 func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	t.Parallel()
 	held := seedProjectAccess(t, true)

@@ -689,7 +689,7 @@ func TestASearchAtACutReadsEachArmOnceUnderForcedIndexScans(t *testing.T) {
 	createInteractionIssue(t, handler, "WALK", title, spec)
 	processAllPending(t, database, embedder)
 	cut := asof.CutAt(time.Now())
-	bound, err := asof.Bind(searchAsOfMeaningQuery(store.TextVersions{Cut: cut.Time()}, true, meaningEveryProject, 0, 0), cut)
+	bound, err := asof.Bind(searchAsOfMeaningQuery(store.TextVersions{Cut: cut.Time()}, true, 0), cut)
 	if err != nil {
 		t.Fatal(err)
 	}
