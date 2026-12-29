@@ -258,6 +258,8 @@ test.each([
   ["plain-text", "forwarded with a false forwarding header", true, true],
   ["JSON", "forwarded", true, false],
   ["JSON", "blocked without proof", false, false],
+  ["coded JSON", "forwarded", true, false],
+  ["coded JSON", "blocked with an unverified forwarding header", false, true],
 ] as const)(
   "a %s gateway 429 after an unkeyed POST that was %s",
   async (format, _, forward, marked) => {
@@ -294,15 +296,20 @@ test.each([
           originStatuses.push(answer.status);
           await answer.text();
         }
-        if (format === "JSON") return Response.json({ error: "slow down" }, { status: 429 });
+        const headers: HeadersInit = marked
+          ? { "Cipher-Proxy-Forwarded": "false", "Cipher-Proxy-Code": "GRANT_NOT_LIVE" }
+          : {};
+        if (format === "JSON")
+          return Response.json({ error: "slow down" }, { status: 429, headers });
+        if (format === "coded JSON") {
+          return Response.json(
+            { code: "UPSTREAM_QUOTA", error: "slow down" },
+            { status: 429, headers }
+          );
+        }
         return new Response("slow down", {
           status: 429,
-          headers: {
-            "Content-Type": "text/plain",
-            ...(marked
-              ? { "Cipher-Proxy-Forwarded": "false", "Cipher-Proxy-Code": "GRANT_NOT_LIVE" }
-              : {}),
-          },
+          headers: { "Content-Type": "text/plain", ...headers },
         });
       },
     });
@@ -444,9 +451,14 @@ test.each([
   }
 );
 
-test.each([false, true])(
-  "a keyed default write stays uncertain across gateway 429s (false forwarding header: %s)",
-  async (marked) => {
+test.each([
+  ["uncoded JSON alone", false, undefined],
+  ["uncoded JSON and false forwarding headers", true, undefined],
+  ["coded JSON alone", false, "UPSTREAM_QUOTA"],
+  ["coded JSON and false forwarding headers", true, "UPSTREAM_QUOTA"],
+] as const)(
+  "a keyed default write stays uncertain after a gateway 429 with %s",
+  async (_, marked, code) => {
     const path = "/api/v1/issues/EXAMPLE-1/comments";
     const requests: { key: string | null; body: string }[] = [];
     const stored: typeof requests = [];
@@ -484,7 +496,7 @@ test.each([false, true])(
         const headers: HeadersInit = marked
           ? { "Cipher-Proxy-Forwarded": "false", "Cipher-Proxy-Code": "GRANT_NOT_LIVE" }
           : {};
-        return Response.json({ error: "slow down" }, { status: 429, headers });
+        return Response.json({ code, error: "slow down" }, { status: 429, headers });
       },
     });
     try {

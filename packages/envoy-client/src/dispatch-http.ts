@@ -1183,8 +1183,12 @@ function refusalError(
   );
 }
 
+function writeQueueRefusal(code: string | undefined): boolean {
+  return code === "OVERLOADED" || code === "EDIT_QUEUE_FULL";
+}
+
 function waitsOut(method: string, status: number, code: string | undefined): boolean {
-  if (status === 429) return code === "OVERLOADED" || code === "EDIT_QUEUE_FULL";
+  if (status === 429) return writeQueueRefusal(code);
   return (
     status === 503 && method === "GET" && (code === "DATABASE_BUSY" || code === "REQUEST_TIMEOUT")
   );
@@ -1304,7 +1308,7 @@ function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent
   if (!textRefusal && retriesUnderKey(status, answer.code)) {
     if (status === 409) return "in-flight";
     return answer.error === undefined ||
-      isUncodedRateLimit(status, answer.code) ||
+      isUnrecognizedWriteRateLimit(status, answer.code) ||
       mayHaveReachedServer(status)
       ? "may-have-run"
       : "try-later";
@@ -1406,8 +1410,13 @@ function gatewayClears(status: number): boolean {
   return outage(status) || (status >= 200 && status < 300);
 }
 
-function isUncodedRateLimit(status: number, code: string | undefined): boolean {
-  return status === 429 && !code?.trim();
+function isUnrecognizedWriteRateLimit(status: number, code: string | undefined): boolean {
+  return (
+    status === 429 &&
+    !writeQueueRefusal(code) &&
+    !tokenNotCheckedAnswer(status, code) &&
+    code !== "GOING_RUN_QUEUE_FULL"
+  );
 }
 
 interface UnkeyedRequest {
@@ -4603,7 +4612,7 @@ export class DispatchClient {
       if (
         !redirect &&
         refusal !== undefined &&
-        !(writes && isUncodedRateLimit(response.status, refusal.code))
+        !(writes && isUnrecognizedWriteRateLimit(response.status, refusal.code))
       ) {
         if (response.status === 409 && refusal.code === IDEMPOTENCY_KEY_COMMITTED) {
           throw new DispatchWriteLandedError(

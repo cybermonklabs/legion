@@ -16,7 +16,8 @@ Dispatch's own refusal is JSON with a string `error`.
 The error's message is that text, under its `code`, or under `HTTP_<status>` when Dispatch set no code, and `fromDispatch` is true.
 
 The client reports a gateway's HTML page, an empty error body, or JSON of another shape as a `DispatchGatewayError`, whose `fromDispatch` is false.
-A write that receives a 429 with an uncoded JSON `error` also takes this path. That body gives no proof that a gateway kept the request from Dispatch.
+A write that receives a 429 without a recognized Dispatch write refusal also takes this path.
+An unfamiliar JSON error code gives no proof that a gateway kept the request from Dispatch.
 Its message names the method and the request's URL as built, its query included, where the configured URL is a plain http(s) URL, and that URL's fixed phrase otherwise (`requestForText`, `@legion/contracts/log-text`).
 The bearer is a header, so no message names it.
 The message then names the status and the reason phrase, a one-line plain-text excerpt of the body, and what asking again can do.
@@ -34,7 +35,7 @@ Raw `dispatch api` passes through other successful bodies, including an HTML pag
 
 For a read, a gateway's 408, 429 or 5xx can clear on a retry.
 For a write, a gateway's status alone tells you nothing about whether it forwarded the request.
-A gateway can return a plain-text or uncoded JSON 429 after Dispatch accepted the write.
+A gateway can return a plain-text or JSON 429 after Dispatch accepted the write.
 The client ignores forwarding claims on ordinary responses, including the default route used for raw and keyed writes.
 Check whether such a write took effect before retrying.
 A caller that knows more about its own request can give its own advice from the error's `answer`, `advice`, `transient` and `mayHaveReachedDispatch`.
@@ -83,8 +84,10 @@ For a keyed POST or PATCH, an outage, such as a 503, is a connection that never 
 Every other status ends a keyed POST or PATCH at once, a 407 for a grant that ended among them.
 A review, whose `via` names Cipher's proxy, ends with a `DispatchProxyRefusalError` in place of the tunnel error, whatever the status (`#proxyRefusal`): it names the proxy by its origin, with the status and the proxy's `Cipher-Proxy-Code`, or the client's own `AIRLOCK_TUNNEL_REFUSED` when the proxy sent none, or sent one not in the code form (`PROXY_CODE_FORM`), and once an attempt may have reached Dispatch, it is the `last` of a `DispatchWriteUnsettledError`.
 When the broker answers `503 GRANT_UNREADABLE` and no attempt may have reached Dispatch, the error names the grant read failure and advises trying again when the broker can read grants. If an earlier attempt may have reached Dispatch, check whether the review took effect before retrying.
-The client makes one attempt of an unkeyed write, so the write ends at the first refusal, whatever the status; inside that one attempt, Bun can still send a PUT or a DELETE twice.
-A PUT or a DELETE may have reached Dispatch before the refusal: Bun 1.4.4 keeps tunnels open for reuse, and when a reused one resets before the answer, it sends such a request again through a new tunnel; after an orderly close of a reused tunnel, it sends nothing again.
+The client makes one attempt of an unkeyed write through the proxy, so the write ends at the first refusal, whatever the status.
+The default transport disables connection reuse.
+When a transport reuses a tunnel, Bun 1.4.4 can send a PUT or DELETE twice if that tunnel resets before the answer.
+An orderly close of the reused tunnel sends no second copy.
 So an unkeyed PUT or DELETE that meets a refused tunnel ends as `DispatchWriteUnsettledError`, which says to check whether the write took effect, and a keyed one counts the refusal as `proxy-unsettled`: it is asked again under its key, and at the end it is unsettled.
 The unsettled error's message names the refusal as `the airlock proxy refused the connection for it (<status> <reason>)`, without the tunnel error's "nothing was sent to Dispatch", which its `last` and `cause` still carry.
 
@@ -170,7 +173,8 @@ A refusal carries its `Retry-After` as `retryAfterMs`.
 
 ## An answer to a copy Bun sent again
 
-Bun 1.4 sends a `PUT` or a `DELETE` again on a new connection when a kept-alive one closes before the answer, and Bun 1.4.4 sends one again through a new tunnel when a reused proxy tunnel resets before the answer (`sentAgainByBun`).
+With connection reuse enabled, Bun 1.4 sends a `PUT` or `DELETE` again on a new connection when a kept-alive one closes before the answer.
+Bun 1.4.4 also sends one again through a new tunnel after a reset (`sentAgainByBun`).
 So the answer that the client reads may be Dispatch's answer to a second copy, after an earlier copy reached Dispatch and took effect.
 The client cannot see whether Bun sent a second copy.
 An answer settles an unkeyed `PUT` or `DELETE` only where Dispatch gives it to every copy of the request alike, whatever an earlier copy did (`sameForEveryCopy`).
