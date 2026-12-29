@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  The command bar's agent reads GitHub and the web as the person. A GitHub read reaches only a repository that Dispatch maps to a project the person can read, and only the paths the bar answers from. A web read opens only an address that is in the person's words or in what Dispatch holds: an address seen only in a web page or in text from GitHub is refused. Every connection a web read makes must reach a public address, judged after the name's DNS answer and on each redirect, and a read stops at 1 MB or 10 seconds and says it was cut. A separate read describes a kind of Dispatch record: its fields, its links and the installed block definitions.
+  The command bar's agent reads GitHub and the web as the person. A GitHub read reaches only a repository that Dispatch maps to a project the person can read, and only the paths the bar answers from. A web read opens any http or https address, and every connection it makes must reach a public address, judged after the name's DNS answer and on each redirect; a read stops at 1 MB or 10 seconds and says it was cut. A separate read describes a kind of Dispatch record: its fields, its links and the installed block definitions.
 time: 2026-12-29T12:40:28Z
 custom:
   Issue: INFRA-1588

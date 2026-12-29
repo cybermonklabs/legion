@@ -3,16 +3,14 @@ package api
 // going_agent_reads.go is the agent's two reads outside Dispatch, which the server makes for it,
 // since the agent holds no secret and reads nothing but its socket: a GitHub read, of one of the
 // reads the bar answers from (goingGitHubReadable) in a repository that is the default repository
-// of a project the run's person can read, through the server's GitHub App; and a web read, of an
-// address the person's words or a record of Dispatch names, which must resolve to a public
-// address, checked on every connection the read makes - after the DNS answer and on each redirect
-// - through its dialer's Control hook, so a name that resolves to a public address once and a
-// private one the next time cannot pass. A read stops at agentwire.CallBodyLimit or
-// goingWebReadTime and says it was cut.
+// of a project the run's person can read, through the server's GitHub App; and a web read, of any
+// address that resolves to a public address, checked on every connection the read makes - after
+// the DNS answer and on each redirect - through its dialer's Control hook, so a name that
+// resolves to a public address once and a private one the next time cannot pass. A read stops at
+// agentwire.CallBodyLimit or goingWebReadTime and says it was cut.
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -37,16 +35,7 @@ const (
 	goingWebReadTime = 10 * time.Second
 	// goingWebRedirects is how many redirects a web read follows.
 	goingWebRedirects = 5
-	// goingWebReadTool and goingGitHubReadTool are the two reads outside Dispatch, as the agent
-	// names them in the call it saves.
-	goingWebReadTool    = "web_read"
-	goingGitHubReadTool = "github_read"
 )
-
-// goingOutsideReadTools are the reads whose answers are not what Dispatch holds: a web page and
-// the text of GitHub. An address a run saw in one of them alone is no address a web read opens
-// (dispatch://INFRA-1588/spec#b-r12).
-var goingOutsideReadTools = []string{goingWebReadTool, goingGitHubReadTool}
 
 // goingRepositoryPart is an owner or a repository name as GitHub spells one.
 var goingRepositoryPart = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
@@ -138,202 +127,14 @@ func goingRepositoryPath(path string) (string, *agentwire.Error) {
 	return "/" + parsed.String(), nil
 }
 
-// webRead reads a web address for a run: the address must be in the person's words or in what
-// Dispatch holds (goingAddressSeen), and the read itself is the listener's goingWebReader.
+// webRead reads a web address for a run through the listener's goingWebReader, which admits a
+// public address alone.
 func (a *AgentListener) webRead(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
 	address := strings.TrimSpace(request.URL)
 	if address == "" {
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a web read names its address")
 	}
-	seen, err := a.s.goingAddressSeen(ctx, request.Run, address, goingOutsideReadTools)
-	if err != nil {
-		return agentwire.CallAnswer{}, goingAgentFailed(agentwire.CallCall, err)
-	}
-	if !seen {
-		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeAddressUnseen,
-			"%s is in none of your words and in nothing Dispatch holds that this run read, so the server does not read it", address)
-	}
 	return a.web.read(ctx, address)
-}
-
-// goingAddressSeen reports whether address is in the person's words - those of run and of the
-// runs of its conversation before it - or in what Dispatch holds that run read: a saved tool
-// step's body, which holds what the model was told and not the whole answer of a read that the
-// step keeps for a block in its column whole, or the answer a write of the run landed with. A
-// step whose call names a tool of outside is no such record: an address a run saw only in a web
-// page, or only in text from GitHub, is left out, so a page cannot name the next address the
-// server opens. A source holds address only where it holds that whole address
-// (goingAddressesIn): a piece of a longer one names another host or another page.
-func (s *server) goingAddressSeen(ctx context.Context, run, address string, outside []string) (bool, error) {
-	want, ok := goingAddressKey(address)
-	if !ok {
-		return false, nil
-	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select coalesce(r.words, '') from going_runs r where r.id = $1::uuid
-		union all
-		select coalesce(c.words, '') from going_runs r
-		join going_runs c on c.conversation_id = coalesce(r.conversation_id, r.id) and c.created_at <= r.created_at
-		where r.id = $1::uuid
-		union all
-		select st.body::text from going_run_steps st where st.run_id = $1::uuid and st.kind = $2
-		  and coalesce(st.body->'call'->>'tool', '') <> all(coalesce($3::text[], '{}'::text[]))
-		union all
-		select coalesce(l.answer::text, '') from going_plan_landings l where l.run_id = $1::uuid
-	`, run, agentwire.StepTool, outside)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var source string
-		if err := rows.Scan(&source); err != nil {
-			return false, err
-		}
-		if goingSourceHolds(source, want) {
-			return true, nil
-		}
-	}
-	return false, rows.Err()
-}
-
-// goingSourceHolds reports whether source holds the address whose key is want. A source that is
-// JSON - a saved step, a landing's answer - is read value by value, and a value that is itself
-// JSON, as a read's answer saved in a step is, is read the same way, so an address a record holds
-// is the address its reader sees and not its escaped form.
-func goingSourceHolds(source, want string) bool {
-	if json.Valid([]byte(source)) {
-		var value any
-		if json.Unmarshal([]byte(source), &value) == nil {
-			return goingValueHolds(value, want, goingJSONDepth)
-		}
-	}
-	return goingTextHolds(source, want) || goingTextHolds(strings.ReplaceAll(source, `\/`, "/"), want)
-}
-
-const goingJSONDepth = 8
-
-func goingValueHolds(value any, want string, depth int) bool {
-	switch value := value.(type) {
-	case string:
-		if goingTextHolds(value, want) {
-			return true
-		}
-		trimmed := strings.TrimSpace(value)
-		if depth > 0 && (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) && json.Valid([]byte(trimmed)) {
-			var inner any
-			return json.Unmarshal([]byte(trimmed), &inner) == nil && goingValueHolds(inner, want, depth-1)
-		}
-	case []any:
-		for _, item := range value {
-			if goingValueHolds(item, want, depth) {
-				return true
-			}
-		}
-	case map[string]any:
-		for key, item := range value {
-			if goingTextHolds(key, want) || goingValueHolds(item, want, depth) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func goingTextHolds(text, want string) bool {
-	for _, address := range goingAddressesIn(text) {
-		if key, ok := goingAddressKey(address); ok && key == want {
-			return true
-		}
-	}
-	return false
-}
-
-// goingAddressesIn is every web address text writes, each whole, as a reader reads it: it starts at
-// a scheme of http or https and runs to a space, a control character, an angle bracket, a double
-// quote, a backtick or the "](" that ends a Markdown link's text; then a full stop, comma or other
-// punctuation that ends it is dropped, with a closing bracket that opens nowhere in it, so the
-// brackets around an address and those of a Markdown link are not part of it.
-func goingAddressesIn(text string) []string {
-	var addresses []string
-	for at := range len(text) {
-		if !goingSchemeAt(text, at) {
-			continue
-		}
-		end := at
-		for end < len(text) && !goingAddressEnds(text, end) {
-			end++
-		}
-		if address := goingTrimAddress(text[at:end]); address != "" {
-			addresses = append(addresses, address)
-		}
-	}
-	return addresses
-}
-
-func goingSchemeAt(text string, at int) bool {
-	for _, scheme := range []string{"https://", "http://"} {
-		if len(text)-at >= len(scheme) && strings.EqualFold(text[at:at+len(scheme)], scheme) {
-			return true
-		}
-	}
-	return false
-}
-
-func goingAddressEnds(text string, at int) bool {
-	switch c := text[at]; {
-	case c <= ' ' || c == 0x7f || c == '<' || c == '>' || c == '"' || c == '`':
-		return true
-	case c == ']':
-		return at+1 < len(text) && text[at+1] == '('
-	}
-	return false
-}
-
-func goingTrimAddress(address string) string {
-	for address != "" {
-		last := address[len(address)-1]
-		switch {
-		case strings.IndexByte(".,;:!?'*_~", last) >= 0:
-			address = address[:len(address)-1]
-		case last == ')' && strings.Count(address, ")") > strings.Count(address, "("),
-			last == ']' && strings.Count(address, "]") > strings.Count(address, "["),
-			last == '}' && strings.Count(address, "}") > strings.Count(address, "{"):
-			address = address[:len(address)-1]
-		default:
-			return address
-		}
-	}
-	return address
-}
-
-// goingAddressKey is the form two addresses are compared in: an http or https address with a
-// host, its scheme and host in lower case, an empty path written as "/", and no fragment, which
-// a read never sends. Everything else stays as written, so a host, path or query cut short is a
-// different key.
-func goingAddressKey(address string) (string, bool) {
-	parsed, err := url.Parse(strings.TrimSpace(address))
-	if err != nil || parsed.Host == "" || parsed.Opaque != "" {
-		return "", false
-	}
-	scheme := strings.ToLower(parsed.Scheme)
-	if scheme != "http" && scheme != "https" {
-		return "", false
-	}
-	key := scheme + "://"
-	if parsed.User != nil {
-		key += parsed.User.String() + "@"
-	}
-	key += strings.ToLower(parsed.Host)
-	if path := parsed.EscapedPath(); path != "" {
-		key += path
-	} else {
-		key += "/"
-	}
-	if parsed.ForceQuery || parsed.RawQuery != "" {
-		key += "?" + parsed.RawQuery
-	}
-	return key, true
 }
 
 // goingWebAdmit says whether a web read may connect to an address: goingPublicAddress, which a

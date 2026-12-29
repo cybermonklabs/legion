@@ -212,7 +212,6 @@ const (
 	CodeSignInUnavailable  = "SIGN_IN_UNAVAILABLE"
 	CodeRepositoryUnmapped = "GITHUB_REPOSITORY_UNMAPPED"
 	CodeGitHubUnavailable  = "GITHUB_UNAVAILABLE"
-	CodeAddressUnseen      = "WEB_ADDRESS_UNSEEN"
 	CodeAddressRefused     = "WEB_ADDRESS_REFUSED"
 	CodeWebFailed          = "WEB_READ_FAILED"
 	CodeInternal           = "INTERNAL"
