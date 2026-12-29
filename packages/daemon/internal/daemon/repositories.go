@@ -1411,7 +1411,11 @@ func sortedRepositories(named map[string]ghrepo.Repository) []ghrepo.Repository 
 	return repos
 }
 
+var launchRepositoryMu sync.Mutex
+
 func (w *workflowRuntime) issueLaunchRepository(ctx context.Context, key string) (launchRepository, error) {
+	launchRepositoryMu.Lock()
+	defer launchRepositoryMu.Unlock()
 	return w.repositoryOf(ctx, key, true)
 }
 
