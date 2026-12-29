@@ -312,7 +312,6 @@ A fact passes through one pipeline:
   A role that needs a different checkout waits for that pod's update round before it starts.
 
 - No pod is released for idle time.
-  How a pod and its disk end: [The disk dies with its pod](../../docs/kubernetes/the-disk-dies-with-its-pod.md).
   Ordinary workflow teardown deletes the pod of a child that left the workflow after its roles stop and no retro or production check keeps it, without reading its workspace.
   While its tree runs on, a separate cleanup pass for such a pod found still standing closes it only after a workspace read finds no unpushed work, or when no path can read its disk and a recorded confirmation permits its workspace to go.
   Both paths delete the pod and its volume, so durable work belongs in pushed commits or Dispatch.
@@ -444,7 +443,7 @@ A fact passes through one pipeline:
 
 `legion` builds under the root `go.work` and Bazel; a merge to `main` releases it through `.github/workflows/release.yaml`, tagged `legion-v<version>`, when `.github/scripts/release-plan.sh` finds a new version in the commits since the last public release, from their Changie fragments or from those of them on Legion's paths, by their types and the patch paths they touch.
 `release.yaml` builds the worker image on a push to `main` or from a selected `source_commit` on manual dispatch from `main`.
-An issue's agents run as tmux panes on one host (`docs/deployment.md`) or in one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
+An issue's agents run as tmux panes on one host (`docs/deployment.md`) or in one Agent Sandbox pod per issue.
 
 ## Where to start
 
