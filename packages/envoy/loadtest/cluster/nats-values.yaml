@@ -28,14 +28,16 @@ config:
     port: 8222
 
 container:
+  env:
+    GOMEMLIMIT: 26214MiB
   resources:
     requests:
-      cpu: "2"
-      memory: 4Gi
+      cpu: "5"
+      memory: 32Gi
       ephemeral-storage: 1Gi
     limits:
-      cpu: "2"
-      memory: 4Gi
+      cpu: "5"
+      memory: 32Gi
       ephemeral-storage: 1Gi
 
 reloader:
