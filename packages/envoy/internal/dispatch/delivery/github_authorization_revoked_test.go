@@ -10,26 +10,26 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func linkedAccountRows(t *testing.T, ctx context.Context, pool *store.Pool) map[string]map[string]any {
+func rowsBySubject(t *testing.T, ctx context.Context, pool *store.Pool, table string) map[string]map[string]any {
 	t.Helper()
-	rows, err := pool.Query(ctx, `select subject, to_jsonb(c) - 'updated_at' from github_connections c`)
+	rows, err := pool.Query(ctx, `select subject, to_jsonb(c) - 'updated_at' from `+table+` c`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
-	accounts := map[string]map[string]any{}
+	held := map[string]map[string]any{}
 	for rows.Next() {
 		var subject string
-		var account map[string]any
-		if err := rows.Scan(&subject, &account); err != nil {
+		var row map[string]any
+		if err := rows.Scan(&subject, &row); err != nil {
 			t.Fatal(err)
 		}
-		accounts[subject] = account
+		held[subject] = row
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	return accounts
+	return held
 }
 
 func TestARevokedGitHubAuthorizationEndsEachConnectionOfItsUserAndKeepsItsAccountAndRefreshClaim(t *testing.T) {
@@ -54,12 +54,16 @@ func TestARevokedGitHubAuthorizationEndsEachConnectionOfItsUserAndKeepsItsAccoun
 			t.Fatalf("seed the %s: %v", what, err)
 		}
 	}
-	want := linkedAccountRows(t, ctx, pool)
+	want := map[string]map[string]map[string]any{}
+	for _, table := range []string{"github_connections", "github_reader_proofs", "github_pending_links"} {
+		want[table] = rowsBySubject(t, ctx, pool, table)
+	}
 	for _, subject := range []string{"alice", "alice-work"} {
-		account := want[subject]
+		account := want["github_connections"][subject]
 		account["state"] = "reconnect_required"
 		account["access_token"], account["refresh_token"] = nil, nil
 		account["connection_generation"] = account["connection_generation"].(float64) + 1
+		delete(want["github_reader_proofs"], subject)
 	}
 
 	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
@@ -73,19 +77,9 @@ func TestARevokedGitHubAuthorizationEndsEachConnectionOfItsUserAndKeepsItsAccoun
 		t.Fatalf("route the revocation: handled=%t error=%v", handled, err)
 	}
 
-	if got := linkedAccountRows(t, ctx, pool); !reflect.DeepEqual(got, want) {
-		t.Errorf("the connections after the revocation:\n%v\nwant:\n%v", got, want)
-	}
-	for table, left := range map[string]string{
-		"github_reader_proofs": "bob",
-		"github_pending_links": "alice alice-work bob",
-	} {
-		var subjects string
-		if err := pool.QueryRow(ctx, `select coalesce(string_agg(subject, ' ' order by subject), '') from `+table).Scan(&subjects); err != nil {
-			t.Fatal(err)
-		}
-		if subjects != left {
-			t.Errorf("%s holds the rows of %q after the revocation, want %q", table, subjects, left)
+	for table, left := range want {
+		if got := rowsBySubject(t, ctx, pool, table); !reflect.DeepEqual(got, left) {
+			t.Errorf("%s after the revocation:\n%v\nwant:\n%v", table, got, left)
 		}
 	}
 }
