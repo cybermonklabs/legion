@@ -42,7 +42,7 @@ func (e *Engine) RepairOpenChecks(ctx context.Context, tx pgx.Tx) (looks, genera
 		case !check.LookOpen || check.Looks <= 0:
 		case check.CurrentLookID() == "":
 			reissue, why = true, "the look has no look id of its own"
-		case !record.RunsAgain(*issue) || check.Reassesses(*issue):
+		case check.CanRunIn(*issue):
 			if why, err = e.lookTaskRepairReason(ctx, tx, issue, &check); err != nil {
 				return 0, 0, err
 			}
@@ -128,7 +128,10 @@ func (e *Engine) lookTaskRepairReason(ctx context.Context, tx pgx.Tx, issue *rec
 }
 
 func bootGeneration(issue record.Issue, check record.ProductionCheck) uint64 {
-	if record.RunsAgain(issue) && !check.Reassesses(issue) && issue.Generation > 0 {
+	if check.Generation != 0 {
+		return check.Generation
+	}
+	if record.RunsAgain(issue) && issue.Generation > 0 {
 		return issue.Generation - 1
 	}
 	return issue.Generation
