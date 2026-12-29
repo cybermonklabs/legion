@@ -260,6 +260,16 @@ func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent, nil, waits)
 }
 
+// IndexMayBeValidError is an error of a concurrent index build whose statement PostgreSQL ran
+// without an error, where nothing showed the index not to be valid: the read of its state failed, or
+// the session's settings could not be given back. The next attempt skips an index that it finds
+// valid, so a caller that owes work for each index built owes it on this error too.
+type IndexMayBeValidError struct{ Err error }
+
+func (e *IndexMayBeValidError) Error() string { return e.Err.Error() }
+
+func (e *IndexMayBeValidError) Unwrap() error { return e.Err }
+
 func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration Migration, statement concurrentStatement, signIn func(context.Context, *pgx.ConnConfig) error, sent func(), before func(context.Context, *pgx.Conn) error, waits bool) (err error) {
 	pinned := l.pinSettings()
 	names := make([]string, 0, len(pinned)+len(resetSettings)+len(indexBuildSettingNames))
@@ -275,6 +285,12 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 	if err != nil {
 		return fmt.Errorf("migration %s: read session settings: %w", migration.Name, err)
 	}
+	var mayBeValid bool
+	defer func() {
+		if mayBeValid && err != nil {
+			err = &IndexMayBeValidError{Err: err}
+		}
+	}()
 	defer func() {
 		cleanup := ctx
 		if err != nil || !l.deadline().IsZero() || sent != nil {
@@ -351,7 +367,8 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 		check, cancel = l.deadline().WithTimeout(l.clock(), context.WithoutCancel(ctx), diagnosisCleanupTimeout)
 		defer cancel()
 	}
-	return requireValidIndex(check, conn, migration, statement.Build)
+	mayBeValid, err = requireValidIndex(check, conn, migration, statement.Build)
+	return err
 }
 
 func (m Migration) buildStatementTimeout(override time.Duration) time.Duration {
@@ -380,6 +397,12 @@ func (s indexStatement) target() string {
 	return table.Sanitize()
 }
 
+type indexReadError struct{ err error }
+
+func (e indexReadError) Error() string { return e.err.Error() }
+
+func (e indexReadError) Unwrap() error { return e.err }
+
 // findOwnIndex reads the index that a build's statement names: its qualified name, empty where
 // nothing has that name, and whether it is valid. A relation of that name that the build cannot have
 // made is an error.
@@ -398,7 +421,7 @@ func findOwnIndex(ctx context.Context, conn *pgx.Conn, migration Migration, inde
 		return "", false, nil
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("migration %s: check for a relation named %s: %w", migration.Name, index.Idxname, err)
+		return "", false, indexReadError{fmt.Errorf("migration %s: check for a relation named %s: %w", migration.Name, index.Idxname, err)}
 	}
 	qualified = pgx.Identifier{schema, index.Idxname}.Sanitize()
 	switch {
@@ -416,12 +439,16 @@ func findOwnIndex(ctx context.Context, conn *pgx.Conn, migration Migration, inde
 	return qualified, valid, nil
 }
 
-func requireValidIndex(ctx context.Context, conn *pgx.Conn, migration Migration, index indexStatement) error {
+func requireValidIndex(ctx context.Context, conn *pgx.Conn, migration Migration, index indexStatement) (mayBeValid bool, err error) {
 	_, valid, err := findOwnIndex(ctx, conn, migration, index)
-	if err != nil || valid {
-		return err
+	if err != nil {
+		var unread indexReadError
+		return errors.As(err, &unread), err
 	}
-	return fmt.Errorf("migration %s: no valid index %s on %s after its build: IF NOT EXISTS skips over an index that another session's build left INVALID. The next attempt drops that index and builds it again", migration.Name, pgx.Identifier{index.Idxname}.Sanitize(), index.target())
+	if valid {
+		return true, nil
+	}
+	return false, fmt.Errorf("migration %s: no valid index %s on %s after its build: IF NOT EXISTS skips over an index that another session's build left INVALID. The next attempt drops that index and builds it again", migration.Name, pgx.Identifier{index.Idxname}.Sanitize(), index.target())
 }
 
 func (l Locking) dropOwnLeftover(ctx context.Context, conn *pgx.Conn, migration Migration, index indexStatement, signIn func(context.Context, *pgx.ConnConfig) error) error {
