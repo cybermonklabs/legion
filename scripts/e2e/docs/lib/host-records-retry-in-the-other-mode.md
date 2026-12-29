@@ -16,5 +16,18 @@ For each it requires:
 
 `retry-in-the-other-mode.jsonl` holds what each delivery had answered while the turn ran, and whether the Retry came as a card.
 
-**Control:** a build in which the Retry takes the line of the first attempt.
-The first delivery then never ends, and the schedule fails while it waits for that `done`.
+In a running Oh My Pi that does not confirm its writes, a message ends even when its line belongs to the Retry.
+So on such a release this schedule cannot show which attempt has the line, and the next one does.
+
+`piRetryKilledAtTheRow` is `handled/retry-killed-at-the-row`, on Oh My Pi.
+A message in `aside` and its Retry in `steer` wait for the end of the turn, and both attempts are in the journal.
+[`host-records-row-freeze.ts`](host-records-row-freeze.md) stops the program as soon as the person's line is there, and the program is killed and started again.
+A record can be faster, so the schedule goes on with further messages until one kill came before the record, and fails when none of 12 did.
+
+After the restart both attempts must end with `done`, the person's own words must stand once, and the Retry is one card or nothing.
+A copy of each must then change nothing.
+
+`retry-killed-at-the-row.jsonl` says for each kill whether the line had a record.
+
+**Control of the second schedule:** a build in which the line belongs to the newest attempt before it.
+The first attempt then finds no line of its own after the restart, and the words show twice.

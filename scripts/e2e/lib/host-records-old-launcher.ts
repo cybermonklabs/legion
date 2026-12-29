@@ -73,11 +73,14 @@ export async function oldLauncherSaves(scenarios: Scenarios, host: Host): Promis
         .slice(atTheTake)
         .filter((words) => inTheOldPod.includes(words)).length,
       savedAfterTheTake: typed.slice(atTheTake).filter((words) => settled.includes(words)).length,
-      changedLate: typed.filter((words) => saved.includes(words) !== settled.includes(words)).length,
+      changedLate: typed.filter((words) => saved.includes(words) !== settled.includes(words))
+        .length,
       hasGap: kept.slice(0, kept.lastIndexOf(true) + 1).includes(false),
-      brokenLines: settled.split("\n").filter((line) => line.trim() !== "" && !isWhole(line)).length,
+      brokenLines: settled.split("\n").filter((line) => line.trim() !== "" && !isWhole(line))
+        .length,
       afterRows: matching(settled, next.id, after.words).length,
-      beforeRowsAfterARepeat: matching(await next.stored("transcript"), next.id, before.words).length,
+      beforeRowsAfterARepeat: matching(await next.stored("transcript"), next.id, before.words)
+        .length,
     };
     record(join(host.dir, "old-launcher.jsonl"), result);
     console.log(`LIST old-launcher ${JSON.stringify(result)}`);
