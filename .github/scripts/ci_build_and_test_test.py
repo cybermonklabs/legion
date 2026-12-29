@@ -191,6 +191,15 @@ class RecorderTest(unittest.TestCase):
         return runner, cls.step("Build and test", runner, ("ci_bazel_prepare 3590", f"ci_bazel_prepare {deadline}"),
                                 unwritten_files_left_empty(before), **given)
 
+    def test_only_required_stops_on_the_first_build_or_test_failure(self):
+        for mode in ("required", "larger", ""):
+            with self.subTest(mode=mode):
+                runner, ran = self.build_and_test(f"stop-{mode}", LEGION_PACKAGE_TESTS=mode, BAZEL_EXIT_test="3")
+                self.assertEqual(ran.returncode, 3, ran.stderr)
+                arguments = (runner / "test.args").read_text().splitlines()
+                for flag in ("--nokeep_going", "--notest_keep_going"):
+                    self.assertEqual(mode == "required", flag in arguments, flag)
+
     def test_required_runs_only_tests_and_preserves_their_exit(self):
         for status in (0, 1, 3, 4):
             runner, ran = self.build_and_test(f"required-{status}", LEGION_PACKAGE_TESTS="required", BAZEL_EXIT_test=str(status),
