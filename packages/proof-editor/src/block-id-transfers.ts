@@ -243,12 +243,14 @@ function joinedPieces(
     const depth = $from.depth - up;
     const around = $from.node(depth);
     const id = pastedAtStart(up);
-    const split = $left.before($left.depth - up);
+    const at = $left.depth - up;
+    const split = $left.before(at);
     const rest = restOf(up);
     if (
       id === null ||
       rest === null ||
       split === rest.at ||
+      (at <= $right.depth && $right.before(at) === split) ||
       (up > 0 && rest.node.type !== around.type)
     ) {
       break;

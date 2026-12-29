@@ -247,6 +247,38 @@ describe("a paste that joins the blocks around it", () => {
     });
   });
 
+  test("a copy from a paragraph's start to the end of a bullet list inside a quote, pasted at the start of an ordered item's paragraph, leaves the item that encloses the paste its id and gives the pasted bullet item a new one", async () => {
+    await withEditor("P\n\n> - X\n\n1. B\n2. C\n", ({ view }) => {
+      const held = everyBlock(view.state.doc).map((block) => block.id);
+      selectRange(view, startOfWords(view.state.doc, "P"), endOfText(view.state.doc, "X"));
+      const copy = copySelection(view);
+      placeCaret(view, startOfWords(view.state.doc, "B"));
+      withHTMLElementGlobal(() => pasteEvent(view, copy));
+
+      const after = everyBlock(view.state.doc);
+      expect(after.map((block) => [block.type, block.text])).toEqual([
+        ["paragraph", "P"],
+        ["blockquote", "X"],
+        ["bullet_list", "X"],
+        ["list_item", "X"],
+        ["paragraph", "X"],
+        ["ordered_list", "PXBC"],
+        ["list_item", "PXB"],
+        ["paragraph", "P"],
+        ["blockquote", "XB"],
+        ["bullet_list", "XB"],
+        ["list_item", "XB"],
+        ["paragraph", "XB"],
+        ["list_item", "C"],
+        ["paragraph", "C"],
+      ]);
+      expect(after.slice(0, 7).map((block) => block.id)).toEqual(held.slice(0, 7));
+      for (const pasted of after.slice(7, 11)) expect(held).not.toContain(pasted.id);
+      expect(after.slice(11).map((block) => block.id)).toEqual(held.slice(7));
+      expectEachIdOnce(view.state.doc);
+    });
+  });
+
   test("a copy from a callout's start to the next callout's, pasted over the end of the first callout's text to the next one's start, leaves both callouts and their paragraphs their ids", async () => {
     const callout = (id: string, words: string) =>
       `:::callout{#${id} kind="note" title="T"}\n${words}\n:::\n`;
