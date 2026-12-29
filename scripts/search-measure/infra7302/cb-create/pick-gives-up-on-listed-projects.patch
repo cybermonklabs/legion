@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/api/related_terms.go
++++ b/packages/envoy/internal/dispatch/api/related_terms.go
+@@ -558,6 +558,9 @@
+ 		return 0, nil, err
+ 	}
+ 	if items == nil {
++		return 0, nil, context.DeadlineExceeded
++	}
++	if items == nil {
+ 		items, df, err = queryRelatedTermCounts(ctx, q, relatedTermCountsSQL, append(arguments, refs.VisibilityArg(who), access.VisibilityArgument(viewer))...)
+ 		if err != nil {
+ 			return 0, nil, err

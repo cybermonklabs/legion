@@ -1,0 +1,38 @@
+--- a/packages/envoy/internal/dispatch/api/duplicates.go
++++ b/packages/envoy/internal/dispatch/api/duplicates.go
+@@ -85,7 +85,7 @@
+ }
+ 
+ func duplicateQueuedSQL(kind, idExpr string) string {
+-	return `exists (select 1 from search_items_queue q where q.kind = '` + kind + `' and q.item_id = ` + idExpr + `)`
++	return `false`
+ }
+ 
+ func duplicateUntakenIssuesSQL(candidate string) string {
+@@ -93,7 +93,7 @@
+   select i.key, issue_search_vector(i.key, i.title, issue_embedding_spec(i.key)) as search
+     from (select distinct q.item_id as key from search_items_queue q where q.kind = 'issue') u
+     join issues i on i.key = u.key
+-   where ` + candidate + `
++   where false and ` + candidate + `
+ )`
+ }
+ 
+@@ -130,7 +130,7 @@
+     from (select distinct q.item_id as id from search_items_queue q where q.kind = 'document') u
+     join artifacts a on a.id = ` + store.CastableUUID("u.id") + ` and a.kind = 'doc' and a.is_primary
+     join issues i on i.key = a.issue_key
+-   where ` + duplicateScoreCandidate + ` and ` + duplicateScoreDocument + `
++   where false and ` + duplicateScoreCandidate + ` and ` + duplicateScoreDocument + `
+ ),
+ probed as materialized (
+   select s.kind, s.id, w.lexeme, w.idf
+@@ -214,7 +214,7 @@
+          and not `+duplicateQueuedSQL("document", "s.id")+`
+       union all
+       select `+duplicateLatestDocumentVectorSQL("a.id")+`
+-       where `+duplicateQueuedSQL("document", "a.id::text")+`
++       where false
+     ) spec on true
+    where coalesce(tsvector_to_array(spec.search), '{}') = n.spec_lex
+    order by h.updated_at desc`) + `
