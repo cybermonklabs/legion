@@ -8,11 +8,12 @@
  */
 import { chromium } from "@playwright/test";
 
+import { createIssue, requestApproval, withOpenedAsk } from "./api";
 import { designFindings } from "./design-audits";
 import { nextFrames, settledScrollTop } from "./frames";
 import { boxOf, HEIGHT, openInbox, seedQuestions } from "./inbox-layout-widths";
 import { inboxPane, paneScroller, readingView, selectRow } from "./inbox-pane";
-import { replyRowId, seedCommentThread } from "./inbox-threads";
+import { asSession, replyRowId, seedCommentThread } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { expect, type Locator, type Page, test } from "./test";
@@ -315,8 +316,8 @@ async function swipeItem(page: Page, way: "left" | "right"): Promise<void> {
 // it - a swipe to the left the next, to the right the previous - as the strip's Previous and
 // Next do; one swipe is one navigation, to that item, and never the browser's own back gesture;
 // a scroll down opens no other item; and a pan inside a code block or a table scrolls that block.
-// SLOW(>=2s): five questions and two threads seeded, then three windows, each swiped through four
-// times, stepped with Previous and Next, scrolled with a thumb and panned inside two blocks.
+// SLOW(>=2s): five questions, two threads and an approval seeded, then three windows, each swiped
+// through four times, stepped with Previous and Next, scrolled with a thumb and panned inside two blocks.
 test("a swipe opens the next or the previous item @phone", async ({ baseURL }) => {
   test.slow();
   const names = ["eastern", "northern", "western", "southern", "coastal"];
@@ -324,6 +325,29 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
     wideQuestion(names[index] ?? "")
   );
   const replyIds: string[] = [];
+  const cards = new Map<string, { kind: "question" | "approval" | "thread"; card: string }>();
+  for (const ask of asks) {
+    cards.set(ask, {
+      card: `[data-ask-card="${ask}"] [data-ask-kind="question"]`,
+      kind: "question",
+    });
+  }
+  const moved = await createIssue({
+    project: "CORE",
+    spec: "# Ledger cluster move\n\nThe mirror moves first and the ledger one day later.\n",
+    title: "Ledger cluster move",
+  });
+  const approval = withOpenedAsk(
+    await requestApproval(
+      moved.primary_artifact_id,
+      { summary: "The mirror-first plan." },
+      asSession()
+    )
+  ).ask.id;
+  cards.set(approval, {
+    card: `[data-ask-card="${approval}"] [data-ask-kind="approval"]`,
+    kind: "approval",
+  });
   for (const [index, root] of [
     "The mirror's window moved an hour later last night, and nobody said why.",
     "The replica waited three hours after the drain, against the two the cap allows.",
@@ -334,6 +358,10 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
       "The window moves back tonight."
     );
     replyIds.push(replyRowId(thread));
+    cards.set(replyRowId(thread), {
+      card: `article[data-inbox-thread-card="${thread}"]`,
+      kind: "thread",
+    });
   }
   const wide = asks[2] ?? "";
   for (const size of SWIPE_WINDOWS) {
@@ -350,19 +378,34 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
       await page.goto("/");
       await expect(
         page.locator("[data-inbox-row]"),
-        `${named}: the seven seeded items`
-      ).toHaveCount(7);
-      // The list has drawn its seven rows, which the line above waited for, so this reads them.
-      const [, , third, fourth, fifth] = await drawnIds(page);
-      if (third === undefined || fourth === undefined || fifth === undefined) {
-        throw new Error(`${named}: the list holds no fifth row`);
+        `${named}: the eight seeded items`
+      ).toHaveCount(8);
+      // The list has drawn its eight rows, which the line above waited for, so this reads them.
+      const drawn = await drawnIds(page);
+      const from = Math.max(0, drawn.indexOf(approval) - 1);
+      const [start, next, after] = drawn.slice(from, from + 3);
+      if (start === undefined || next === undefined || after === undefined) {
+        throw new Error(`${named}: the list holds no three items around the approval`);
       }
       const view = readingView(page);
+      const swiped = new Set<string>();
       const opened = async (what: string, id: string) => {
         await expect(view, `${named}: ${what}`).toHaveAttribute("data-inbox-reading-row", id);
         expect(new URL(page.url()).searchParams.get("item"), `${named}: ${what}: the address`).toBe(
           id
         );
+        const shown = cards.get(id);
+        if (shown === undefined) throw new Error(`${named}: ${id} is no seeded item`);
+        await expect(
+          view.locator(shown.card),
+          `${named}: ${what}: the ${shown.kind} card`
+        ).toBeVisible();
+        if (shown.kind === "approval") {
+          await expect(
+            view.getByRole("region", { name: /^Document version/u }),
+            `${named}: ${what}: the approval's document`
+          ).toBeVisible();
+        }
       };
       const moveTo = async (move: () => Promise<void>, what: string, id: string) => {
         const addresses: string[] = [];
@@ -384,24 +427,26 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
           `${named}: ${what}, in one navigation and no other: ${JSON.stringify(addresses)}`
         ).toEqual([id]);
       };
-      const swipeTo = (way: "left" | "right", what: string, id: string) =>
-        moveTo(() => swipeItem(page, way), what, id);
+      const swipeTo = async (way: "left" | "right", what: string, id: string) => {
+        await moveTo(() => swipeItem(page, way), what, id);
+        swiped.add(cards.get(id)?.kind ?? id);
+      };
 
-      await page.goto(`/?item=${third}`);
-      await opened("the third item is open", third);
-      await swipeTo("left", "a swipe to the left opens the next item", fourth);
-      await swipeTo("left", "a second swipe to the left opens the item after it", fifth);
-      await swipeTo("right", "a swipe to the right opens the previous item", fourth);
-      await swipeTo("right", "a second swipe to the right opens the third item again", third);
+      await page.goto(`/?item=${start}`);
+      await opened("the first item of the walk is open", start);
+      await swipeTo("left", "a swipe to the left opens the next item", next);
+      await swipeTo("left", "a second swipe to the left opens the item after it", after);
+      await swipeTo("right", "a swipe to the right opens the previous item", next);
+      await swipeTo("right", "a second swipe to the right opens the first item again", start);
 
       const strip = view.locator("[data-inbox-reading-bar]");
       await strip.getByRole("button", { exact: true, name: "Next item" }).click();
-      await opened("Next opens the item a swipe to the left opens", fourth);
+      await opened("Next opens the item a swipe to the left opens", next);
       await strip.getByRole("button", { exact: true, name: "Previous item" }).click();
-      await opened("Previous opens the item a swipe to the right opens", third);
+      await opened("Previous opens the item a swipe to the right opens", start);
 
       await page.goto("/");
-      await expect(page.locator("[data-inbox-row]")).toHaveCount(7);
+      await expect(page.locator("[data-inbox-row]")).toHaveCount(8);
       const order = await drawnIds(page);
       const [firstReply, secondReply] = order.filter((id) => replyIds.includes(id));
       if (firstReply === undefined || secondReply === undefined) {
@@ -442,6 +487,10 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
         );
         await expect(page).toHaveURL(firstAddress);
       });
+      expect(
+        [...swiped].sort(),
+        `${named}: the swipes land on an ask card, an approval card and a thread card`
+      ).toEqual(["approval", "question", "thread"]);
 
       // A thumb's scroll down - 320 px up the screen with the 60 px across its arc carries - moves
       // the item and opens nothing.

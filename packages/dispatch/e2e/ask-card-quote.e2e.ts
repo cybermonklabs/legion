@@ -259,6 +259,36 @@ test("in the Inbox the bar over an ask's question and first option offers Quote 
   await expectQuoted(box, ORDER_QUOTE);
 });
 
+// SLOW(>=2s): an approval request seeded, the Inbox, and one selection of its request quoted.
+test("in the Inbox the bar over an approval request's question offers Quote reply and Define, and q quotes it into the request's reply box", async ({
+  page,
+}) => {
+  await page.setViewportSize(WIDE);
+  await seedProject();
+  const issue = await createIssue({
+    assignee: "alice",
+    force: true,
+    project: PROJECT,
+    spec: "# Order\n\nThe quick brown fox moves first.\n",
+    title: "Order",
+  });
+  const approval = withOpenedAsk(
+    await requestApproval(
+      issue.primary_artifact_id,
+      { summary: "The order of the moves, for review." },
+      asTester
+    )
+  ).ask.id;
+  await page.goto(`/?item=${approval}`);
+  const card = inboxPane(page).locator(`[data-ask-card="${approval}"]`).first();
+  const question = card.locator("[data-ask-question]");
+  await expect(question).toContainText("The order of the moves, for review.");
+  await selectWords(question, "order of the moves");
+  expect(await barActions(page)).toEqual(["Quote replyq", "Defined"]);
+  await page.keyboard.press("q");
+  await expectQuoted(card.locator("[data-ask-answer]"), "> order of the moves\n\n");
+});
+
 // SLOW(>=2s): two asks quoted in the Inbox, one answered, then its record read on its issue.
 test("two options quote as two blocks, a described option's label and description apart, and a quoted __tests__ is sent and drawn as it reads", async ({
   page,
