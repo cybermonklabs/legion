@@ -42,6 +42,9 @@ func (r *rig) must(err error) {
 
 func (r *rig) reopen() {
 	r.t.Helper()
+	if r.Journal != nil {
+		r.must(r.Close())
+	}
 	opened, err := Open(r.dir, func() time.Time { return r.at })
 	r.must(err)
 	opened.disk.sync = noSync
@@ -80,11 +83,12 @@ func (r *rig) wantMessage(when, message string, want Message) {
 	if got := r.Message(message); got != want {
 		r.t.Errorf("%s: %s is %+v, want %+v", when, message, got, want)
 	}
-	reopened, err := Open(r.dir, func() time.Time { return r.at })
+	reopened, err := Open(copyOf(r.t, r.dir), func() time.Time { return r.at })
 	r.must(err)
 	if got := reopened.Message(message); got != want {
 		r.t.Errorf("%s, opened again: %s is %+v, want %+v", when, message, got, want)
 	}
+	r.must(reopened.Close())
 }
 
 func turnsOf(ends []End) []string {
@@ -298,6 +302,34 @@ func TestAStopLeavesTheMessageOfAnInterruptedTurn(t *testing.T) {
 	r.end(interrupted, launcherwire.EndReasonInterrupted)
 	r.must(r.Stop(r.begin("message-2")))
 	r.wantMessage("after the stop of another turn", "message-1", Message{State: MessageOwed, Turn: interrupted})
+}
+
+func TestAStopHoldsBackAWaitingMessageWhoseOwnTurnWasInterrupted(t *testing.T) {
+	t.Parallel()
+	waits := map[string]func(r *rig){
+		"the launcher answered busy for it": func(r *rig) {
+			turn := r.begin("message-2")
+			r.busy("message-1")
+			r.end(turn, launcherwire.EndReasonCompleted)
+		},
+		"an earlier stop held it back": func(r *rig) {
+			turn := r.begin("message-1")
+			r.must(r.Stop(turn))
+			r.end(turn, launcherwire.EndReasonStopped)
+		},
+	}
+	for why, wait := range waits {
+		t.Run(why, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			wait(r)
+			own := r.begin("message-1")
+			r.end(own, launcherwire.EndReasonInterrupted)
+			r.wantMessage("after its own turn was interrupted", "message-1", Message{State: MessageOwed, Turn: own})
+			r.must(r.Stop(r.begin("message-3")))
+			r.wantMessage("after the stop of a later turn", "message-1", Message{State: MessageStopped, Turn: own})
+		})
+	}
 }
 
 func TestAStartedMessageStaysStarted(t *testing.T) {

@@ -1,13 +1,16 @@
 package journal
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -36,6 +39,15 @@ func names(t *testing.T, dir string) []string {
 	return names
 }
 
+func copyOf(t *testing.T, dir string) string {
+	t.Helper()
+	copied := filepath.Join(t.TempDir(), "agent")
+	if err := os.CopyFS(copied, os.DirFS(dir)); err != nil {
+		t.Fatal(err)
+	}
+	return copied
+}
+
 type killed struct {
 	step    string
 	dir     string
@@ -52,11 +64,7 @@ type killer struct {
 
 func (k *killer) kill(step string, renamed bool) {
 	k.t.Helper()
-	dir := filepath.Join(k.t.TempDir(), "agent")
-	if err := os.CopyFS(dir, os.DirFS(k.dir)); err != nil {
-		k.t.Fatal(err)
-	}
-	k.kills = append(k.kills, killed{step: step, dir: dir, renamed: renamed})
+	k.kills = append(k.kills, killed{step: step, dir: copyOf(k.t, k.dir), renamed: renamed})
 }
 
 func (k *killer) watched() disk {
@@ -161,7 +169,8 @@ func TestAKillAtEachStepOfASaveLeavesTheStateBeforeOrAfterTheChange(t *testing.T
 		if want := []string{"create", "sync the file", "rename", "sync the directory"}; !slices.Equal(k.steps, want) {
 			t.Errorf("%s took the steps %q, want one save with the steps %q", change.name, k.steps, want)
 		}
-		for _, kill := range append(k.kills, killed{step: "after the method returned", dir: dir, renamed: true}) {
+		k.kill("after the method returned", true)
+		for _, kill := range k.kills {
 			kills++
 			want, which := before, "before"
 			if kill.renamed {
@@ -175,8 +184,11 @@ func TestAKillAtEachStepOfASaveLeavesTheStateBeforeOrAfterTheChange(t *testing.T
 			if got := written(t, opened); got != want {
 				t.Errorf("%s, killed %s:\n got %s\nwant the state %s the change:\n     %s", change.name, kill.step, got, which, want)
 			}
-			if left := names(t, kill.dir); slices.ContainsFunc(left, func(name string) bool { return name != fileName }) {
+			if left := names(t, kill.dir); slices.ContainsFunc(left, func(name string) bool { return name != fileName && name != lockName }) {
 				t.Errorf("%s, killed %s: the directory has %q after the open", change.name, kill.step, left)
+			}
+			if err := opened.Close(); err != nil {
+				t.Errorf("%s, killed %s: close: %v", change.name, kill.step, err)
 			}
 		}
 	}
@@ -194,15 +206,6 @@ func TestAFailedSaveChangesNothingInMemory(t *testing.T) {
 			d.sync = func(*os.File) error { return failure }
 		},
 		"rename": func(d *disk) { d.rename = func(string, string) error { return failure } },
-		"sync the directory": func(d *disk) {
-			sync := d.sync
-			d.sync = func(file *os.File) error {
-				if info, err := file.Stat(); err != nil || info.IsDir() {
-					return errors.Join(failure, err)
-				}
-				return sync(file)
-			}
-		},
 	}
 	for step, fail := range steps {
 		t.Run(step, func(t *testing.T) {
@@ -221,7 +224,7 @@ func TestAFailedSaveChangesNothingInMemory(t *testing.T) {
 			if after := written(t, r.Journal); after != before {
 				t.Errorf("after the failed saves:\n got %s\nwant %s", after, before)
 			}
-			if left := names(t, r.dir); !slices.Equal(left, []string{fileName}) {
+			if left := names(t, r.dir); !slices.Equal(left, []string{lockName, fileName}) {
 				t.Errorf("after the failed saves the directory has %q", left)
 			}
 			r.disk = working
@@ -231,6 +234,62 @@ func TestAFailedSaveChangesNothingInMemory(t *testing.T) {
 				t.Errorf("opened after a save that repeats the state in memory:\n got %s\nwant %s", after, before)
 			}
 		})
+	}
+}
+
+func TestAChangeCountsWhenOnlyTheSyncOfItsDirectoryFails(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	failure := errors.New("the directory cannot be synced")
+	fails, saves, synced := true, 0, 0
+	r.disk.create = func(path string) (*os.File, error) { saves++; return createPrivate(path) }
+	r.disk.sync = func(file *os.File) error {
+		info, err := file.Stat()
+		switch {
+		case err != nil || !info.IsDir():
+			return err
+		case fails:
+			return failure
+		}
+		synced++
+		return nil
+	}
+	check := func(change string, err error) {
+		t.Helper()
+		if !errors.Is(err, ErrNotSynced) || !errors.Is(err, failure) {
+			t.Errorf("%s = %v, want ErrNotSynced with the error of the disk", change, err)
+		}
+		restarted, err := Open(copyOf(t, r.dir), time.Now)
+		r.must(err)
+		if memory, disk := written(t, r.Journal), written(t, restarted); memory != disk {
+			t.Errorf("%s is on the disk and not in the journal:\n     the disk has %s\nthe journal has %s", change, disk, memory)
+		}
+		r.must(restarted.Close())
+	}
+	turn, err := r.BeginTurn(KindWork, "message-1")
+	check("BeginTurn", err)
+	if open, _ := r.OpenTurn(); turn.ID == "" || open.ID != turn.ID {
+		t.Errorf("BeginTurn gave the turn %q, and the open turn is %q", turn.ID, open.ID)
+	}
+	busy, err := r.Busy("message-2")
+	check("Busy", err)
+	if busy != turn.ID {
+		t.Errorf("Busy gave the turn %q, want %q", busy, turn.ID)
+	}
+	check("Saved", r.Saved("report-1"))
+	end, err := r.EndTurn(turn.ID, Ending{Reason: launcherwire.EndReasonFailed, NextTry: start.Add(time.Hour)})
+	check("EndTurn", err)
+	if !errors.Is(err, ErrNoNewTry) || end.Turn != turn.ID || end.Number != 1 {
+		t.Errorf("EndTurn = %+v, %v, want end 1 of %q with ErrNoNewTry too", end, err, turn.ID)
+	}
+	if saves != 4 {
+		t.Errorf("the journal saved %d times for 4 changes", saves)
+	}
+
+	check("SetLaunch", r.SetLaunch(launch(1)))
+	fails = false
+	if err := r.SetLaunch(launch(1)); err != nil || synced != 1 {
+		t.Errorf("the same SetLaunch again = %v after %d syncs of the directory, want nil after one", err, synced)
 	}
 }
 
@@ -251,7 +310,7 @@ func TestAnEmptyJournalIsPrivateOnTheRealDisk(t *testing.T) {
 		if err := j.NewRun("run-1"); err != nil {
 			t.Fatal(err)
 		}
-		for path, want := range map[string]fs.FileMode{dir: 0o700, filepath.Join(dir, fileName): 0o600} {
+		for path, want := range map[string]fs.FileMode{dir: 0o700, filepath.Join(dir, fileName): 0o600, filepath.Join(dir, lockName): 0o600} {
 			info, err := os.Stat(path)
 			if err != nil {
 				t.Fatal(err)
@@ -281,9 +340,137 @@ func TestOpenRefusesAFileThatItCannotRead(t *testing.T) {
 			if err := write(path); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := Open(dir, time.Now); err == nil || !strings.Contains(err.Error(), path) {
-				t.Errorf("Open = %v, want an error that names %s", err, path)
+			for range 2 {
+				if _, err := Open(dir, time.Now); err == nil || !strings.Contains(err.Error(), path) || errors.Is(err, ErrInUse) {
+					t.Errorf("Open = %v, want an error of the file that names %s", err, path)
+				}
 			}
 		})
+	}
+}
+
+func TestAJournalIsOpenOnceUntilItIsClosed(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	for run := range 3 {
+		if _, err := Open(r.dir, time.Now); !errors.Is(err, ErrInUse) {
+			t.Fatalf("run %d: Open of a journal that is open = %v, want ErrInUse", run, err)
+		}
+		r.end(r.begin(""), launcherwire.EndReasonCompleted)
+		closed := r.Journal
+		r.reopen()
+		if ends := r.Unconfirmed(); len(ends) != run+1 {
+			t.Errorf("run %d: the journal has %d ends after Close and Open, want %d", run, len(ends), run+1)
+		}
+		if err := closed.SetLaunch(launch(1)); !errors.Is(err, os.ErrClosed) {
+			t.Errorf("run %d: SetLaunch after Close = %v, want os.ErrClosed", run, err)
+		}
+		if err := closed.Close(); err != nil {
+			t.Errorf("run %d: a second Close = %v", run, err)
+		}
+	}
+	r.reopen()
+	if got, has := r.Launch(); has {
+		t.Errorf("a journal that was closed wrote the launch %+v", got)
+	}
+}
+
+func TestCloseGivesTheLockBackWhileAChildStarts(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	forked, err := syscall.Dup(int(r.lock.Fd()))
+	r.must(err)
+	defer func() { r.must(syscall.Close(forked)) }()
+	r.must(r.Close())
+	if _, err := Open(r.dir, time.Now); err != nil {
+		t.Errorf("Open after Close, while a child that is not yet its own program has the file = %v", err)
+	}
+}
+
+const holderVariable = "JOURNAL_TEST_HOLDER"
+
+func TestHolderHelper(t *testing.T) {
+	t.Parallel()
+	dir := os.Getenv(holderVariable)
+	if dir == "" {
+		return
+	}
+	j, err := Open(dir, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := exec.Command("cat")
+	agent.Stdin, agent.Stdout = os.Stdin, os.Stdout
+	if err := errors.Join(agent.Run(), j.Close()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTheLockEndsWithTheLauncherAndNotWithItsChild(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.must(r.Close())
+	self, err := os.Executable()
+	r.must(err)
+	stdin, toAgent, err := os.Pipe()
+	r.must(err)
+	defer toAgent.Close()
+	fromAgent, stdout, err := os.Pipe()
+	r.must(err)
+	defer fromAgent.Close()
+	launcher := exec.Command(self, "-test.run=^TestHolderHelper$")
+	launcher.Env = append(os.Environ(), holderVariable+"="+r.dir, "TEST_TOTAL_SHARDS=")
+	launcher.Stdin, launcher.Stdout = stdin, stdout
+	r.must(launcher.Start())
+	r.must(errors.Join(stdin.Close(), stdout.Close()))
+	answers := bufio.NewReader(fromAgent)
+	agentAnswers := func(when string) {
+		t.Helper()
+		if _, err := toAgent.WriteString(when + "\n"); err != nil {
+			t.Fatal(err)
+		}
+		if answer, err := answers.ReadString('\n'); answer != when+"\n" {
+			t.Fatalf("the agent answered %q, %v, want %q", answer, err, when)
+		}
+	}
+	agentAnswers("the launcher runs")
+	if _, err := Open(r.dir, time.Now); !errors.Is(err, ErrInUse) {
+		t.Errorf("Open while another launcher has the journal open = %v, want ErrInUse", err)
+	}
+	r.must(launcher.Process.Kill())
+	if err := launcher.Wait(); err == nil {
+		t.Error("the launcher ended before it was killed")
+	}
+	agentAnswers("the launcher is dead")
+	next, err := Open(r.dir, time.Now)
+	if err != nil {
+		t.Fatalf("Open while the agent of a dead launcher lives = %v", err)
+	}
+	if !next.Locked() {
+		t.Error("the next launcher holds no lock")
+	}
+	agentAnswers("the next launcher runs")
+}
+
+func TestAFileSystemWithoutLocksIsNotHidden(t *testing.T) {
+	t.Parallel()
+	for _, refusal := range []error{syscall.ENOLCK, syscall.ENOSYS, syscall.EOPNOTSUPP} {
+		j, err := open(t.TempDir(), time.Now, func(int, int) error { return refusal })
+		if err != nil {
+			t.Errorf("Open where a lock gives %q = %v, want a journal", refusal, err)
+			continue
+		}
+		if j.Locked() {
+			t.Errorf("Locked is true where a lock gives %q", refusal)
+		}
+		if err := errors.Join(j.NewRun("run-1"), j.Close()); err != nil {
+			t.Errorf("NewRun and Close where a lock gives %q = %v", refusal, err)
+		}
+	}
+	if _, err := open(t.TempDir(), time.Now, func(int, int) error { return syscall.EIO }); !errors.Is(err, syscall.EIO) {
+		t.Errorf("Open where a lock fails = %v, want the error of the lock", err)
+	}
+	if r := newRig(t); !r.Locked() {
+		t.Error("Locked is false on a file system with locks")
 	}
 }
