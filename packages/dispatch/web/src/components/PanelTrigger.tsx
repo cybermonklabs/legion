@@ -161,7 +161,7 @@ export function PanelTrigger({
             panelClassName ??
             (fields
               ? `${FIELDS_FRAME} text-sm font-normal ${card}`
-              : `${PANEL_FRAME} text-sm font-normal ${stacked ? "items-start gap-2 p-2" : "p-1"} ${card}`)
+              : `${PANEL_FRAME} text-sm font-normal ${stacked ? "items-start gap-2 p-2 xl:any-pointer-coarse:gap-y-3" : "p-1"} ${card}`)
           }
           focusOnOpen={focusOnOpen}
           label={title ?? panelLabel ?? (typeof label === "string" ? label : undefined)}

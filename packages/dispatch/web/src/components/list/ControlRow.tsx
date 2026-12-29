@@ -31,7 +31,7 @@ import { SEARCH_HINT_ROOM, SearchBox, type SearchBoxProps } from "../SearchBox";
 import { SegmentedControl, type SegmentedControlProps } from "../SegmentedControl";
 import { ViewPanel, type ViewPanelOptions } from "../ViewPanel";
 
-const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2 ${card}`;
+const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2 xl:any-pointer-coarse:gap-y-3 ${card}`;
 
 export type FilterTriggerProps = Omit<ViewPanelOptions, "label">;
 
@@ -203,7 +203,7 @@ function PanelChips({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which chip of the list took the focus, for the hand-off when a commit takes that chip away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the list (`armOnPress`), so the list needs no role of its own.
     <div
-      className="flex w-full flex-col items-start gap-2"
+      className="flex w-full flex-col items-start gap-2 xl:any-pointer-coarse:gap-y-3"
       {...ARM_ON_PRESS}
       onFocus={noteFocus}
       ref={list}
