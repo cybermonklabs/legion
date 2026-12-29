@@ -358,7 +358,7 @@ func (b *readSize) inboxReads(call askSizeCall, open []string) {
 			call.route += "&waiting_on=me"
 			read.where(inboxsql.AskedOfPersonExpression + " = " + read.argument(call.who.ID))
 		}
-		read.where(inboxsql.InboxAskVisible(access.ResolveArgumentSQL(read.argument(string(credential)))))
+		read.visibleTo(credential)
 		b.stage(call, "askSnapshotV2Query", askSnapshotV2Query)
 		b.stage(call, "askV2Read.countsQuery("+mode+")", read.countsQuery(), read.arguments...)
 		ids := b.v2AskPage(call, mode, read, includedPageDefault(v2AskList))

@@ -334,12 +334,14 @@ func TestAnAskListAnswersNoKeptRouteThatExpiredWhileItHeldItsSnapshot(t *testing
 	t.Parallel()
 	for _, kept := range []struct {
 		name      string
+		byAnother bool
 		expires   bool
 		wantRoute string
 		wantCalls int32
 	}{
-		{"the kept answer still holds", false, model.RouteLive, 1},
-		{"the kept answer has expired", true, model.RouteNoHolder, 2},
+		{"the kept answer still holds", false, false, model.RouteLive, 1},
+		{"the kept answer has expired", false, true, model.RouteNoHolder, 2},
+		{"another server's answer still holds", true, false, model.RouteLive, 1},
 	} {
 		for index, list := range []string{"the Inbox", "the ask list"} {
 			t.Run(kept.name+"/"+list, func(t *testing.T) {
@@ -351,12 +353,17 @@ func TestAnAskListAnswersNoKeptRouteThatExpiredWhileItHeldItsSnapshot(t *testing
 				openAskAs(t, handler, routedIssueKey(t, handler, "session:s1"), "s1", "Routed question?")
 				roundTripSeedRead[json.RawMessage](t, handler, "/api/v1/agents")
 				expireStoredRoster(t, served)
+				refresher := handler
+				if kept.byAnother {
+					refresher, _ = secondRouteStatusServer(t, served)
+				}
 				before := roster.lookups.Load()
 				snapshot.act = func() {
-					roundTripSeedRead[json.RawMessage](t, handler, "/api/v1/agents")
+					roundTripSeedRead[json.RawMessage](t, refresher, "/api/v1/agents")
 					roster.end("s1")
 					if kept.expires {
 						served.rosters.ttl = time.Nanosecond
+						expireStoredRoster(t, served)
 					}
 				}
 				snapshot.armed.Store(true)
@@ -500,4 +507,95 @@ func TestAReadWhoseRequestEndsWhileItWaitsReturnsPromptly(t *testing.T) {
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("four reads made %d listener calls, want 1", got)
 	}
+}
+
+func forgetBuiltRoster(served *server) {
+	served.rosters.mu.Lock()
+	defer served.rosters.mu.Unlock()
+	served.rosters.builtSent = time.Time{}
+}
+
+func TestTheAskReadsAnswerWhileALockHoldsTheStorageOfTheListenersAnswer(t *testing.T) {
+	t.Parallel()
+	seeder, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	issue := routedIssueKey(t, seeder, "role:sre")
+	ask := openAskAs(t, seeder, issue, "s1", "Routed question?")
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into route_roster (answered, sessions, sent_at, expires_at)
+		values (true, '[]', now() - interval '2 minutes', now() - interval '1 minute')
+	`); err != nil {
+		t.Fatalf("store an expired listener answer: %v", err)
+	}
+	lifetime, shutdown := context.WithCancel(t.Context())
+	defer shutdown()
+	listenerURL, calls, answer := heldRosterListener(t)
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
+		store: database, settle: time.Hour, envoyURL: listenerURL, clock: clocktest.Held(), lifetime: lifetime,
+	})
+	served.rosters.ttl = pastTheRun
+	const lockTheRow = `select 1 from route_roster for update`
+	release := holdLock(t, database, lockTheRow)
+	requireOneStorageHeld := func(after string) {
+		t.Helper()
+		testwait.Until(t, "one storage of a listener answer to wait for the lock "+after+" (the sessions waiting)", func() (int, bool) {
+			waiting := lockWaiters(t, database)
+			return waiting, waiting == 1
+		})
+	}
+	start := func(target string) <-chan string {
+		body := make(chan string, 1)
+		go func() { body <- dispatchRequest(t, handler, http.MethodGet, target, nil, "alice").Body.String() }()
+		return body
+	}
+	requireLive := func(target string, body <-chan string) {
+		t.Helper()
+		if got := testwait.Receive(t, "GET "+target+" to answer while a lock holds the storage of the listener's answer", body); !strings.Contains(got, liveRouteMember) {
+			t.Errorf("GET %s answers no live route: %s", target, got)
+		}
+	}
+
+	targets := append([]string{
+		"/api/v2/me/inbox", "/api/v1/asks/" + ask, "/api/v2/asks/" + ask + "?include=thread",
+		"/api/v1/issues/" + issue + "/asks?thread=1", "/api/v2/issues/" + issue + "/asks?include=thread",
+	}, routedListTargets...)
+	bodies := make([]<-chan string, len(targets))
+	for index, target := range targets {
+		bodies[index] = start(target)
+	}
+	awaitCalls(t, calls, 1)
+	awaitRosterWaits(t, served, calls, int32(len(targets)))
+	answer()
+	for index, target := range targets {
+		requireLive(target, bodies[index])
+	}
+	requireOneStorageHeld("once the reads answered")
+	requireLive(targets[0], start(targets[0]))
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("%d reads inside the TTL made %d listener calls, want 1", len(targets)+1, got)
+	}
+
+	forgetBuiltRoster(served)
+	testwait.Returns(t, "an agents list to answer from a call of its own while the lock holds the storage of the answer before", func() { agentIDs(t, handler) })
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("a read past the first answer made %d listener calls in all, want 2", got)
+	}
+	requireOneStorageHeld("after a second answer")
+
+	release()
+	testwait.Returns(t, "the storage to end once the lock is released", served.readWorkers.Wait)
+	other, _ := secondRouteStatusServer(t, served)
+	if got := detailReach(t, other, issue); got != "live ses-sre" || calls.Load() != 2 {
+		t.Fatalf("another server reads %s with %d listener calls in all, want the stored live ses-sre with 2", got, calls.Load())
+	}
+
+	expireStoredRoster(t, served)
+	forgetBuiltRoster(served)
+	holdLock(t, database, lockTheRow)
+	requireLive(targets[0], start(targets[0]))
+	requireOneStorageHeld("before the shutdown")
+	if !workRunning(&served.detached) {
+		t.Fatal("the storage of a listener answer is no part of the server's background work")
+	}
+	shutdown()
+	testwait.Returns(t, "the shutdown to end the storage that the lock holds", served.detached.Wait)
 }

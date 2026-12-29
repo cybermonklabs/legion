@@ -60,14 +60,21 @@ type rosterCache struct {
 	builtSent time.Time
 	fetch     *rosterFetch
 	waiting   atomic.Int32
+	storing   sync.Mutex
 }
 
 type rosterFetch struct {
-	done   chan struct{}
-	roster routeRoster
+	answered chan struct{}
+	answer   routeRoster
+	stored   chan struct{}
+	roster   routeRoster
 }
 
 func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
+	return s.sendRouteRoster(ctx).finish(ctx, s, true)
+}
+
+func (s *server) sendRouteRoster(ctx context.Context) *queuedRouteRoster {
 	var b pgx.Batch
 	read := s.queueRouteRoster(&b)
 	if b.Len() != 0 {
@@ -75,10 +82,10 @@ func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
 		read.err = s.deps.Store.Pool.SendBatch(ctx, &b).Close()
 		read.readTime = time.Since(started)
 	}
-	return read.finish(ctx, s)
+	return read
 }
 
-func (s *server) finishRouteRoster(ctx context.Context, roster routeRoster, fresh bool, now, seen time.Time) routeRoster {
+func (s *server) finishRouteRoster(ctx context.Context, roster routeRoster, fresh bool, now, seen time.Time, awaitStorage bool) routeRoster {
 	if fresh {
 		return roster
 	}
@@ -91,16 +98,24 @@ func (s *server) finishRouteRoster(ctx context.Context, roster routeRoster, fres
 			cache.mu.Unlock()
 			return roster
 		}
-		fetch = &rosterFetch{done: make(chan struct{})}
+		fetch = &rosterFetch{answered: make(chan struct{}), stored: make(chan struct{})}
 		cache.fetch = fetch
-		s.goReadWorker(func() { s.fetchRouteRoster(s.lifetime, fetch, now) })
+		s.detached.Begin(1)
+		s.goReadWorker(func() {
+			defer s.detached.Done()
+			s.fetchRouteRoster(s.lifetime, fetch, now)
+		})
 	}
 	cache.waiting.Add(1)
 	cache.mu.Unlock()
 	defer cache.waiting.Add(-1)
+	done, answer := fetch.answered, &fetch.answer
+	if awaitStorage {
+		done, answer = fetch.stored, &fetch.roster
+	}
 	select {
-	case <-fetch.done:
-		return fetch.roster
+	case <-done:
+		return *answer
 	case <-ctx.Done():
 		return routeRoster{reason: model.RouteReasonUnreachable, err: fmt.Errorf("%w: %w", envoy.ErrUnavailable, ctx.Err())}
 	}
@@ -165,7 +180,7 @@ func (s *server) queueRouteRoster(b *pgx.Batch) *queuedRouteRoster {
 	return read
 }
 
-func (read *queuedRouteRoster) finish(ctx context.Context, s *server) (routeRoster, error) {
+func (read *queuedRouteRoster) finish(ctx context.Context, s *server, awaitStorage bool) (routeRoster, error) {
 	if read == nil {
 		return routeRoster{reason: model.RouteReasonUnreachable}, nil
 	}
@@ -179,7 +194,7 @@ func (read *queuedRouteRoster) finish(ctx context.Context, s *server) (routeRost
 	if read.uncached {
 		roster = s.listRouteRoster(ctx)
 	} else {
-		roster = s.finishRouteRoster(ctx, read.roster, read.fresh, read.now, read.sent)
+		roster = s.finishRouteRoster(ctx, read.roster, read.fresh, read.now, read.sent, awaitStorage)
 	}
 	wait += time.Since(started)
 	return roster, nil
@@ -254,12 +269,25 @@ func (c *rosterCache) keep(sent time.Time, roster routeRoster) {
 }
 
 func (s *server) fetchRouteRoster(ctx context.Context, fetch *rosterFetch, sent time.Time) {
-	fetch.roster = s.storeRouteRoster(ctx, sent, s.listRouteRoster(ctx))
+	defer close(fetch.stored)
 	cache := &s.rosters
+	answer, fresh, now, _, err := s.storedRouteRoster(ctx)
+	if err == nil {
+		sent = now
+	}
+	if !fresh {
+		answer = s.listRouteRoster(ctx)
+		cache.keep(sent, answer)
+	}
+	fetch.answer, fetch.roster = answer, answer
 	cache.mu.Lock()
 	cache.fetch = nil
 	cache.mu.Unlock()
-	close(fetch.done)
+	close(fetch.answered)
+	if !fresh && cache.storing.TryLock() {
+		defer cache.storing.Unlock()
+		fetch.roster = s.storeRouteRoster(ctx, sent, answer)
+	}
 }
 
 const storeRouteRosterQuery = `
@@ -290,7 +318,6 @@ func (s *server) storeRouteRoster(ctx context.Context, sent time.Time, own route
 		own.answered, sessions, sent, s.rosters.ttl.Seconds(), s.rosters.silenceTTL.Seconds(),
 		own.reason, own.retryAfter).Scan(&stored)
 	if err == nil {
-		s.rosters.keep(sent, own)
 		return own
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
