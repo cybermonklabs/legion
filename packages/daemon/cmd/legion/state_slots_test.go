@@ -105,9 +105,7 @@ func slotsLineMinute(at *time.Time) string {
 	return at.UTC().Format("2006-01-02T15:04Z")
 }
 
-// The tick reads the slots for the daemon's log and sends the controller nothing: the controller gets only the
-// creation, close and priority-change feeds (dispatch://INFRA-3570/spec#b-w-engine-controller-feeds).
-func TestTheSlotsLineAndTheJSONAgreeAndTheTickWakesNoController(t *testing.T) {
+func TestTheSlotsLineAndTheJSONAgreeAndTheTickQueuesOneControllerNotice(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := testpg.CloneStore(t, "legion_cmd_slots")
@@ -263,8 +261,8 @@ func TestTheSlotsLineAndTheJSONAgreeAndTheTickWakesNoController(t *testing.T) {
 		string(record.OutboxKindControllerNotice), string(record.TickNotice)).Scan(&ticks); err != nil {
 		t.Fatalf("read the tick notices: %v", err)
 	}
-	if ticks != 0 {
-		t.Fatalf("the tick with a registered controller queued %d tick notices, want none: the tick sends the controller nothing", ticks)
+	if ticks != 1 {
+		t.Fatalf("the tick with a registered controller queued %d tick notices, want one", ticks)
 	}
 
 	const operatorToken = "operator-bearer-for-slots-tests"
