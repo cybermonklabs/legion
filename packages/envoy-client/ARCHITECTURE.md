@@ -88,7 +88,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   An older build applies each copy, and could bring back a topic that was ended in between, so a host looks in its store for the id before it appends a record again.
   The projection refuses a record that names another session, whatever its kind.
   A fork copies the first session's entries, so its store leaves those out before projecting them.
-  The fork takes over no follow, list, change or notice.
+  So no list, change or notice of the first session counts for the fork, and a host that lets it go on with the follows saves them in a record of the fork's own.
   `computeLegacyTakeover` makes the records of completed legacy effects and replaces the follows at each detected older-writer takeover, and its records have new ids each time.
 
 - On the native path the first list that Envoy gives replaces the follows too, since it is the whole list.
