@@ -1,0 +1,15 @@
+kind: Removed
+body: |-
+  The daemon keeps no copy of the state of a check. Dispatch holds the state of each check, and the
+  daemon reads it from the issue's task workflow. Migration `20261228153530_check_states_dropped`
+  drops the tables `check_states` and `check_state_sets` (migration `20261207134402_check_states`)
+  with their rows, and `record.Store` no longer has `PutCheckState`, `PutCheckSet` or `HeadStates`.
+  The workflow takes a `check.state_changed` fact (`intake.DispatchCheckState`) and changes nothing:
+  it writes no state, logs no `workflow: a check state is held`, and tells no agent of a failed CI
+  run from the event. A rollback to a release before this one runs the way back that ends the
+  migration's header, with every daemon of the database stopped and before that release starts: it
+  creates both tables empty, with the triggers of the write fence, and deletes the migration's
+  `schema_version` row.
+time: 2026-12-28T09:25:44Z
+custom:
+  Issue: INFRA-3570

@@ -2007,10 +2007,14 @@ func BlockTargets(
 		own[node.ID] = node.Type
 	}
 	found := make(map[string]pmdoc.BlockTarget, len(pointers))
-	var elsewhere, qualified []string
+	var elsewhere, qualified, issues []string
 	for _, pointer := range pointers {
 		target := pointer.Target
 		nodeID := text.TargetID(target)
+		if target.Kind == "issue" {
+			issues = append(issues, nodeID)
+			continue
+		}
 		// A ref_key holds no '#', so the node id's document part ends at its first one.
 		if document, _, _ := strings.Cut(nodeID, "#"); document != writing.Document {
 			elsewhere = append(elsewhere, nodeID)
@@ -2019,6 +2023,11 @@ func BlockTargets(
 			}
 		} else if typ, ok := own[target.Block]; ok {
 			found[nodeID] = pmdoc.BlockTarget{Types: []string{typ}, Document: writing.Document, Issue: writing.Issue}
+		}
+	}
+	if len(issues) != 0 && writing.Issue != "" && actor.Credential != nil {
+		if err := issueNeedTargets(ctx, q, actor, issues, found); err != nil {
+			return pmdoc.BlockWriting{}, nil, err
 		}
 	}
 	if len(elsewhere) == 0 {
@@ -2092,9 +2101,31 @@ func BlockTargets(
 	return writing, found, nil
 }
 
+func issueNeedTargets(ctx context.Context, q store.Queryer, actor model.Actor, issues []string, found map[string]pmdoc.BlockTarget) error {
+	viewer, err := access.Resolve(ctx, q, actor)
+	if err != nil {
+		return err
+	}
+	rows, err := q.Query(ctx, `select i.key from issues i where i.key = any($1) and `+
+		access.ProjectClause("i.project_key", "$2")+` and `+VisibleKind("issue", "i.key", "$3"),
+		issues, access.VisibilityArgument(viewer), VisibilityArg(actor))
+	if err != nil {
+		return fmt.Errorf("read the issues the plan needs: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var issue string
+		if err := rows.Scan(&issue); err != nil {
+			return err
+		}
+		found[issue] = pmdoc.BlockTarget{Issue: issue}
+	}
+	return rows.Err()
+}
+
 // blockFirstVersion is a left join lateral, aliased alias, over the first version that held block
 // block of document artifact (SQL expressions of the outer row): F, the lowest version
-// document_block_texts records a text of the block in, as alias.version, and F's authors and
+// document_block_history records a text of the block in, as alias.version, and F's authors and
 // time as alias.authors and alias.created_at. alias.known is whether Dispatch knows the block was
 // made in F (madeThereSQL). A block first seen when its document was first indexed, or after a
 // version no block-aware build indexed, may be older than F. A block with no recorded text leaves
@@ -2103,9 +2134,9 @@ func blockFirstVersion(alias, artifact, block string) string {
 	return `left join lateral (
 		select t.version, ` + madeThereSQL("t.artifact_id", "t.version") + ` as known,
 		       v.authors, v.created_at
-		from document_block_texts t
+		from document_block_history t
 		left join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.version
-		where t.artifact_id = ` + artifact + ` and t.block_id = ` + block + ` and t.text is not null
+		where t.artifact_id = ` + artifact + ` and t.block_id = ` + block + ` and t.present
 		order by t.version limit 1
 	) ` + alias + ` on true`
 }

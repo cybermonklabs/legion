@@ -1,9 +1,10 @@
 # How it is built — and the iteration rule
 
 Production builds run in `release.yaml` on pushes to `main`.
-The reusable `release-plan-reserve.yaml` workflow holds `release-production` with `queue: max` and `cancel-in-progress: false`.
-Before checkout, its read-only job lists this workflow's main-push runs with `actions: read`.
-It ends without a plan only if a non-completed run is at a strict descendant of its source.
+Its `admission` job runs `.github/scripts/release-admission.sh` from a sparse checkout of that one file, with `actions: read` and `contents: read`, outside every queue.
+The script lists this workflow's main-push runs and ends the run without a plan only if a non-completed run is at a strict descendant of its source, so a run that a newer push supersedes before this job starts never waits for `release-production`.
+Only an admitted run calls the reusable `release-plan-reserve.yaml` workflow, which holds `release-production` with `queue: max` and `cancel-in-progress: false`.
+Its read-only job runs the same script again before its full checkout, since a newer push can arrive while the run waits in that queue.
 A failed run-list or ancestry read fails without reserving anything.
 Every later production job requires `planned=true`; manual chosen-commit builds are independent of this admission and lock.
 Its read-only job allocates the seven automatic-version families together from one checkout.
@@ -21,8 +22,11 @@ If tag creation returns 403 and authenticated reads prove that difference, the f
 The next eligible push includes its unreleased changes.
 An unproved 403, a read failure or another reservation failure stops the job.
 An existing lightweight or annotated tag at the same source is accepted unchanged; a different source is refused.
-Each versioned publisher reacquires `release-production` with the same queue settings before its first public write.
-It rechecks the exact remote tag and refuses a missing or moved tag.
+Each signer's `publish` job holds a queue of its own (`release-publish-worker`, `release-publish-listener` or `release-publish-infra`) with the same settings, and checks the source before each versioned write it makes.
+The worker image's commit and version tags, the Legion release, the Listener's commit indexes and the PostgreSQL fixture are written once per commit or per version, so their jobs hold no queue.
+The worker and Listener jobs among them run the same source check first, and the worker job runs it again just before the Legion version tag.
+A newer Legion release can still become public between that second check and the Legion release; the older release then appears after it, which no reader depends on, since readers find a release by its tag.
+The check rereads the exact remote tag and refuses a missing or moved tag.
 For an automatic-version family, a higher public release or a public release containing this source also stops publication.
 The fixed-version AWS provider checks only its exact tag.
 Publication never recreates the tag and creates the release without naming a target commit.
@@ -81,8 +85,8 @@ Pin deployments only to an attested digest from `main`.
 Read a failed build's log before you retry it.
 Only retry the newest push-triggered production release after the cutover with `gh run rerun <run-id> --failed`.
 GitHub reruns use the original workflow and trigger, so an older rerun can attempt an obsolete release.
-The `release-production` queue keeps up to 100 waiting entries without cancelling a running publisher; GitHub cancels additional entries.
-The read-only source check runs again inside that lock because GitHub does not guarantee start order.
+The `release-production` queue and each signer's queue keep up to 100 waiting entries without cancelling a running job; GitHub cancels additional entries.
+The read-only source check runs again in each publishing job because GitHub does not guarantee start order.
 Bare reservations never stop an in-flight publisher, but a newer public release stops an obsolete versioned publication.
 Versioned packages compare their release inputs and fragments with their last public GitHub release.
 Bare reservations, drafts and prereleases do not advance that comparison.

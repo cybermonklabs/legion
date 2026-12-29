@@ -117,16 +117,20 @@ esac
 SH
 cat > "$work/gh" <<'SH'
 #!/usr/bin/env bash
+if [ "${8:-}" = --cert-oidc-issuer ]; then
+  set -- "${@:1:7}" "${@:10}"
+fi
 [ "$*" = "attestation verify oci://${REF%:*}@$DIGEST --repo example/project --cert-identity https://github.com/example/project/.github/workflows/worker-image.yaml@refs/heads/main --source-ref refs/heads/main --source-digest $GITHUB_SHA --deny-self-hosted-runners" ] || exit 2
 [ "$STATE" = signed ] || exit 1
 printf called > "$VERIFIED"
 SH
 chmod +x "$work/"{gh,docker}
 run() {
+  local ref=ghcr.io/example/worker:1.2.3
   env PATH="$work:$PATH" GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=example/project \
-    GITHUB_SHA=8888888888888888888888888888888888888888 REF=ghcr.io/example/worker:1.2.3 \
+    GITHUB_SHA=8888888888888888888888888888888888888888 REF="$ref" \
     DIGEST=sha256:4444444444444444444444444444444444444444444444444444444444444444 \
-    STATE="$1" VERIFIED="$work/verified" "$root/release-registry-image.sh" ghcr.io/example/worker:1.2.3 worker-image.yaml "${@:2}"
+    STATE="$1" VERIFIED="$work/verified" "$root/release-registry-image.sh" "$ref" worker-image.yaml "${@:2}"
 }
 status=0
 run missing > "$work/output" 2>"$work/error" || status=$?
