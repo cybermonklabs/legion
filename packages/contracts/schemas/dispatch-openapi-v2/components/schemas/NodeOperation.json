@@ -1,8 +1,59 @@
 {
   "properties": {
     "fields": {
-      "additionalProperties": {
-        "type": "string"
+      "additionalProperties": false,
+      "properties": {
+        "base": {
+          "type": "string"
+        },
+        "branches": {
+          "type": "string"
+        },
+        "ci_check": {
+          "type": "string"
+        },
+        "ci_repo": {
+          "type": "string"
+        },
+        "job": {
+          "type": "string"
+        },
+        "negative_control": {
+          "type": "string"
+        },
+        "procedure": {
+          "type": "string"
+        },
+        "program": {
+          "type": "string"
+        },
+        "removes": {
+          "type": "string"
+        },
+        "run": {
+          "type": "string"
+        },
+        "runner": {
+          "type": "string"
+        },
+        "selector": {
+          "type": "string"
+        },
+        "statement": {
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "surface": {
+          "type": "string"
+        },
+        "time_limit": {
+          "type": "string"
+        },
+        "when": {
+          "type": "string"
+        }
       },
       "type": "object"
     },

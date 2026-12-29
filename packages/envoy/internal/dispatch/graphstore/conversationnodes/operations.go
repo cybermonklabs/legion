@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/swaggest/jsonschema-go"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -679,6 +680,21 @@ func FieldNames() []string {
 		}
 	}
 	return names
+}
+
+// PrepareJSONSchema names, in the API's schema, the fields a check takes: the check block's own
+// declaration (FieldNames), which is what checkFields holds a write to. A client reads there which
+// names it may send, and no other name.
+func (NodeOperation) PrepareJSONSchema(schema *jsonschema.Schema) error {
+	fields := (&jsonschema.Schema{}).WithType(jsonschema.Object.Type())
+	for _, name := range FieldNames() {
+		field := (&jsonschema.Schema{}).WithType(jsonschema.String.Type())
+		fields.WithPropertiesItem(name, field.ToSchemaOrBool())
+	}
+	none := false
+	fields.WithAdditionalProperties(jsonschema.SchemaOrBool{TypeBoolean: &none})
+	schema.Properties["fields"] = fields.ToSchemaOrBool()
+	return nil
 }
 
 func currentValues(ctx context.Context, q store.Queryer, key nodeKey) (map[string]string, error) {
