@@ -133,6 +133,7 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	}
 	admission.UseTaskAdmission(rig.workflowSnapshot, func(string) {})
 	rig.board = &childArchitectBoard{rig: rig, event: 5000, events: map[string][]json.RawMessage{}}
+	client.issueRow, client.statusWritten = rig.board.IssueRow, rig.board.daemonWrite
 	work := &workflowRuntime{pool: pool, records: records, engine: engine, admission: admission, dispatch: rig.board, dispatchProject: "LEGION",
 		projectID: "legion", bootStore: st, outbox: rig.runner, log: quietLogger(), now: time.Now}
 	queue, err := newTaskIssueQueue(work, rig.board, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
@@ -167,8 +168,12 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 //     for a cancelled close and for the removal of the Legion label; neither is modelled.
 //   - It models one of Dispatch's refusals of a status move (refuses), and the rig asks it only
 //     where a test does.
-//   - The daemon's own status writes go to the rig's other Dispatch fake (outboxDispatch), not to the
-//     board, so the board's status of an issue the daemon moved can be older than Dispatch's would be.
+//   - The daemon's own status writes commit on the board (daemonWrite), and the rig delivers no
+//     notification of them, as the daemon takes its own write as applied.
+//   - The board accepts a move at any later revision, where Dispatch numbers each event next.
+//   - The workflow of an issue the rig has no record of takes no blocker from the move that names it.
+//   - A move's child.status event takes its event ID before the move's stop notices; Dispatch writes
+//     the notices first.
 //   - ListChildren reads the rig's records, not the board.
 //   - Each child is bound to its parent's one default task. Dispatch binds a child only through the
 //     parent's selected plan.
@@ -195,6 +200,8 @@ type childArchitectBoardEvent struct {
 		Rank   string   `json:"rank"`
 		Parent *string  `json:"parent"`
 		Labels []string `json:"labels"`
+		By     string   `json:"by"`
+		BySeq  int64    `json:"by_seq"`
 	} `json:"payload"`
 }
 
@@ -453,17 +460,40 @@ func (b *childArchitectBoard) EventsAfter(_ context.Context, key string, after i
 	return page.Events, err
 }
 
-// IssueRow answers the issue as its newest status move shows it, at its last revision.
+// IssueRow answers the issue as its newest status move shows it, or, where the board holds no move of
+// it, as its record shows it, at its last revision in Dispatch.
 func (b *childArchitectBoard) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
-	move, last, err := b.latest(key)
+	move, _, err := b.latest(key)
 	if err != nil {
 		return dispatch.Issue{}, err
 	}
-	if move == nil {
-		return dispatch.Issue{}, fmt.Errorf("the rig's Dispatch holds no status move of %s", key)
+	if move != nil {
+		return dispatch.Issue{Key: key, Project: "LEGION", Status: move.Payload.Status, Title: move.Payload.Title, Rank: move.Payload.Rank,
+			Parent: move.Payload.Parent, Labels: move.Payload.Labels, HandedOver: dispatch.CarriesLegionLabel(move.Payload.Labels),
+			ResolvedRepo: "acme/widgets", LastSeq: b.revision(key)}, nil
 	}
-	return dispatch.Issue{Key: key, Project: "LEGION", Status: move.Payload.Status, Title: move.Payload.Title, Rank: move.Payload.Rank,
-		Parent: move.Payload.Parent, Labels: move.Payload.Labels, HandedOver: dispatch.CarriesLegionLabel(move.Payload.Labels), LastSeq: last}, nil
+	recorded := readIssue(b.rig.t, b.rig.pool, key)
+	if recorded == nil {
+		return dispatch.Issue{}, fmt.Errorf("the rig's Dispatch holds no issue %s", key)
+	}
+	return dispatch.Issue{Key: key, Project: "LEGION", Status: cmp.Or(recorded.DispatchStatus, recorded.Status), Title: recorded.Title,
+		Rank: recorded.Rank, Parent: recorded.Parent, Labels: []string{dispatch.LegionLabel}, HandedOver: true, ResolvedRepo: "acme/widgets",
+		LastSeq: b.revision(key)}, nil
+}
+
+// daemonWrite commits the daemon's own status write of issue as Dispatch commits it: an issue.updated
+// by the daemon's session at the issue's next revision, with the child.status event on its parent's
+// log. It answers the issue as written. The daemon takes its own write as applied, so the rig
+// delivers no notification of it.
+func (b *childArchitectBoard) daemonWrite(issue dispatch.Issue, status string) (dispatch.Issue, error) {
+	b.rig.t.Helper()
+	row, err := b.IssueRow(context.Background(), issue.Key)
+	if err != nil {
+		return dispatch.Issue{}, err
+	}
+	b.commit(intake.DispatchIssue{Key: issue.Key, ResolvedRepo: "acme/widgets", Seq: row.LastSeq + 1, Type: "issue.updated", Status: status,
+		Title: row.Title, Parent: intake.ParentKey(row.Parent), Rank: row.Rank, Labels: row.Labels, ActorSession: "legion-daemon", StatusChanged: true})
+	return b.IssueRow(context.Background(), issue.Key)
 }
 
 // ListChildren answers the children of parent the rig records, at their recorded status.

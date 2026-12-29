@@ -101,13 +101,19 @@ func TestAChildsArchitectsSessionEndsAtTheOwnersBacklogAndItsRerunResumesIt(t *t
 func TestAPersonsStopOfTheParentHoldsAChildItsArchitectParkedUntilTheChildsOwnTodo(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
-	rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
+	// The child's history in Dispatch is longer than its parent's here, so the notice of the root's
+	// stop on the child's log and the root's stop it names are at different revisions.
+	rig.personMoves("release", childAt("todo", 5), doorRootArchitect)
 	rig.drain()
 	rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
 	rig.drain()
 	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
-	rig.dispatch.issue = childAt("backlog", 3)
-	rig.apply("owner-backlog", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog",
+	// Dispatch numbers each move after every event on the issue's log, so each move takes the next
+	// revision the board holds.
+	next := func(key string) int64 { return rig.board.revision(key) + 1 }
+	backlog := next(doorChild)
+	rig.dispatch.issue = childAt("backlog", backlog)
+	rig.apply("owner-backlog", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: backlog, Type: "issue.updated", Status: "backlog",
 		Title: doorChild, Parent: doorRoot, Rank: "V", HandedOver: true, ActorSession: "ses-root-architect", StatusChanged: true, ManagingParentPark: true})
 	rig.drain()
 	parked := readIssue(t, rig.pool, doorChild)
@@ -120,18 +126,16 @@ func TestAPersonsStopOfTheParentHoldsAChildItsArchitectParkedUntilTheChildsOwnTo
 		return intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: status, Title: "root",
 			Rank: "U", HandedOver: true, PersonActor: "a-person", StatusChanged: true}
 	}
-	// Dispatch wrote the child's release and its owner's backlog on the root's log as child.status
-	// events, revisions 2 and 3, so a person's stop and resume of the root are its revisions 4 and 5.
-	rig.apply("person-stops-root", root("backlog", 4))
+	stop := next(doorRoot)
+	rig.apply("person-stops-root", root("backlog", stop))
 	rig.drain()
 	if got := readIssue(t, rig.pool, doorChild); got.StoppedBy != doorRoot || got.Phase != phase.Done || got.Status != "backlog" {
 		t.Fatalf("the child its architect parked, after a person's backlog of %s, = %s/%s stopped by %q; want it held by the stop of %s where it was parked",
 			doorRoot, got.Phase, got.Status, got.StoppedBy, doorRoot)
 	}
-	// Dispatch wrote its notice of the root's stop on the child's own log at the child's revision 4.
-	wantTheChildsHoldAtTheNotice(rig, 4)
+	wantTheChildsHoldAtTheNotice(rig, stop)
 	called := len(rig.rt.Calls())
-	rig.apply("person-resumes-root", root("todo", 5))
+	rig.apply("person-resumes-root", root("todo", next(doorRoot)))
 	rig.drain()
 	if got := readIssue(t, rig.pool, doorRoot); got.StoppedBy != "" {
 		t.Fatalf("premise: %s after its person's todo is stopped by %q, want its own stop ended", doorRoot, got.StoppedBy)
@@ -142,14 +146,12 @@ func TestAPersonsStopOfTheParentHoldsAChildItsArchitectParkedUntilTheChildsOwnTo
 	}
 
 	// Dispatch refuses the architect's rerun of the child while the notice of a person's stop stands
-	// on the child's log, and commits nothing for it.
-	rerun := intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated", Status: "todo", Title: doorChild,
+	// on the child's log, and commits nothing for it, so the test sends nothing.
+	before := rig.board.revision(doorChild)
+	rerun := intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: before + 1, Type: "issue.updated", Status: "todo", Title: doorChild,
 		Parent: doorRoot, Rank: "V", HandedOver: true, ActorSession: "ses-root-architect", StatusChanged: true}
 	if !rig.board.refuses(rerun) {
 		t.Fatal("Dispatch takes the architect's rerun of the child over the notice of a person's stop of its parent, want it refused")
-	}
-	if got := rig.board.lastSeq(doorChild); got != 4 {
-		t.Fatalf("the child's last revision in Dispatch after the refused rerun is %d, want 4, its notice of the root's stop", got)
 	}
 
 	child := func(status string, seq int64) intake.DispatchIssue {
@@ -157,7 +159,7 @@ func TestAPersonsStopOfTheParentHoldsAChildItsArchitectParkedUntilTheChildsOwnTo
 		return intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: status,
 			Title: doorChild, Parent: doorRoot, Rank: "V", HandedOver: true, PersonActor: "a-person", StatusChanged: true}
 	}
-	rig.apply("person-resumes-child", child("todo", 5))
+	rig.apply("person-resumes-child", child("todo", before+1))
 	rig.drain()
 	if got := readIssue(t, rig.pool, doorChild); got.StoppedBy != "" || got.Phase == phase.Done || got.Generation <= parked.Generation {
 		t.Fatalf("the child after its own person's todo = %s at generation %d stopped by %q; want it back in the workflow at a generation past %d with no stop",
