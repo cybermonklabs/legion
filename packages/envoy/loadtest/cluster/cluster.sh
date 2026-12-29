@@ -283,7 +283,7 @@
 #   cluster.sh seed --namespace NS [--embed-sample FILE | --embed-no-record WHY --stub-embed-latency D
 #                   --stub-embed-documents-latency D]
 #       loadgen seed, seed-refs and seed-finish, then the template database dispatch_seed. A
-#       database in the pod follows its log from the seed's start to its end into
+#       database in the pod follows its log from the seed's start to its end into the gzip file
 #       stage-logs/postgres-seed.log, with its span (postgres-seed.json), as copy does. Given the
 #       stub embedder's flags (replay-mix's, below), as tenfold --seed always gives them, it first
 #       starts the stub embedder at those answer times (runner job stub-embed-seed, state.json
@@ -422,9 +422,10 @@
 #       the Job has no Dispatch credential, so replay-mix writes them to the Job's log rather than uploading
 #       them. --resume skips the source's ranking when it is already in /work/copy and runs the
 #       multiply again (which itself resumes). A database in the pod has the Postgres pod's log
-#       followed (kubectl logs -f) from the copy's start to its end into
-#       <run>/stage-logs/postgres-copy.log, so a rotation of the kubelet's log file during a
-#       long copy drops no line; at its end the copy writes its span (from, to, and the log or why
+#       followed (kubectl logs -f) from the copy's start to its end into the gzip file
+#       <run>/stage-logs/postgres-copy.log, and a follow that brings no line while the pod logs on,
+#       as after a rotation of the kubelet's log file, starts again from its last line; at its end
+#       the copy writes its span (from, to, and the log or why
 #       there is none: the follower ended before the end, or postgres-0 restarted, so its log
 #       holds only the new container's lines) into postgres-copy.json, each put into the runner's
 #       /work/stage-logs where its /work has room (as replay-mix's postgres.log); replay-mix links
@@ -1509,7 +1510,6 @@ LOCK_READ_RETRY_SECONDS=2
 RUNNER_STOP_GRACE_SECONDS=120
 RUNNER_RUN_SLACK_SECONDS=2700
 SEED_EMBED_DRAIN_SECONDS=3600
-PG_LOG_FOLLOW_STOP_SECONDS=10
 RUNNER_WORK_SPARE_BYTES=$((1 << 30))
 RUN_LABEL=dispatch-loadtest/run
 ROLE_LABEL=dispatch-loadtest/role
@@ -1645,7 +1645,7 @@ REPLAY_LOG_PIDS=()
 REPLAY_LOG_SEEN=" "
 # The kubelet rotates a busy pod's log every 8 to 15 s and gives a new follow only the newest file,
 # so a follow that missed a rotation has to start again before the next one.
-REPLAY_LOG_SILENT_SECONDS=3 REPLAY_LOG_QUIET_SECONDS=10
+REPLAY_LOG_SILENT_SECONDS=3 REPLAY_LOG_QUIET_SECONDS=10 REPLAY_LOG_STOP_SECONDS=10
 # From the follows of replay_log_follows, each line of the log once and without the kubelet's time. The
 # mark after a follow also ends the line that the follow was cut in, which the next follow gives whole.
 # shellcheck disable=SC2016 # awk's variables
@@ -7333,9 +7333,10 @@ replay_dispatch_pods() {
     jq -r '.items[] | select(.metadata.deletionTimestamp == null) | .metadata.name'
 }
 
-# replay_log_lines POD STARTED NEWEST: POD's log for the life of its container that started at STARTED,
-# or that runs where STARTED is empty. NEWEST names the file that holds the newest line's second, and
-# NEWEST.again gets how often a follow was started again.
+# replay_log_lines POD STARTED NEWEST [CONTAINER ROLE SINCE]: the log of POD's CONTAINER from SINCE on,
+# for the life of the container that started at STARTED, or that runs where STARTED is empty, and until
+# the file NEWEST.stop is there. With no CONTAINER it is a Dispatch pod's whole log. NEWEST names the
+# file that holds the newest line's second, and NEWEST.again gets how often a follow was started again.
 replay_log_lines() {
   : >"$3"
   # Without -W interactive, mawk reads no line of a pipe before its buffer is full.
@@ -7344,9 +7345,11 @@ replay_log_lines() {
 
 # A follow is asked about once it has been silent for ask seconds.
 replay_log_follows() {
-  local pod=$1 started=$2 newest=$3 log=(kubectl -n "$NS" logs "$1" -c envoy-dispatch) follow at=1970-01-01T00:00:00 second running line silent=0 ask=$REPLAY_LOG_SILENT_SECONDS again=0
+  local pod=$1 started=$2 newest=$3 container=${4:-envoy-dispatch} role=${5:-dispatch} since=${6:-} log follow at second running line silent=0 ask=$REPLAY_LOG_SILENT_SECONDS again=0
+  log=(logs "$pod" -c "$container") at=${since:-1970-01-01T00:00:00Z}
+  at=${at%Z}
   set +e
-  "${log[@]}" -f --timestamps 2>&1 &
+  kubectl -n "$NS" "${log[@]}" -f --timestamps ${since:+"--since-time=$since"} 2>&1 &
   follow=$!
   while :; do
     if read -r second <"$newest" && [ "$second" != "$at" ]; then at=$second silent=0 ask=$REPLAY_LOG_SILENT_SECONDS; fi
@@ -7354,35 +7357,43 @@ replay_log_follows() {
       replay_log_follow_end
       silent=$ask
     fi
-    if ((silent < ask)); then
+    if ((silent < ask)) && [ ! -e "$newest.stop" ]; then
       sleep 1
       silent=$((silent + 1))
       continue
     fi
     ask=$((silent + (${#follow} > 0 ? REPLAY_LOG_QUIET_SECONDS : REPLAY_LOG_SILENT_SECONDS)))
-    running=$(kube_for 20 get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json |
-      jq -r --arg p "$pod" '[.items[] | select(.metadata.name == $p) | .status.containerStatuses[]? | select(.name == "envoy-dispatch") | .state.running.startedAt // empty][0] // ""') || continue
+    running=""
+    [ -e "$newest.stop" ] || running=$(kube_for 20 get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=$role" -o json |
+      jq -r --arg p "$pod" --arg c "$container" '[.items[] | select(.metadata.name == $p) | .status.containerStatuses[]? | select(.name == $c) | .state | .running.startedAt // (if .waiting then "waiting" else empty end)][0] // ""') || continue
+    [ "$running" != waiting ] || continue
     started=${started:-$running}
     if [ -z "$running" ] || [ "$running" != "$started" ]; then
       replay_log_follow_end
-      [ -n "$running" ] || "${log[@]}" --since-time="${at}Z" --timestamps 2>/dev/null
+      [ -n "$running" ] || kube_for 60 "${log[@]}" --since-time="${at}Z" --timestamps 2>/dev/null
       printf '\001\n'
       return 0
     fi
-    line=$(kube_for 20 "${log[@]:3}" --tail=1 --timestamps 2>/dev/null)
+    line=$(kube_for 20 "${log[@]}" --tail=1 --timestamps 2>/dev/null)
     [[ $line =~ ^[0-9-]+T[0-9:]{8} ]] || continue
     ! read -r second <"$newest" || at=$second
     [[ ${BASH_REMATCH[0]} > $at ]] || continue
     replay_log_follow_end
     again=$((again + 1)) silent=0 ask=$REPLAY_LOG_SILENT_SECONDS
     printf '%s\n' "$again" >"$newest.again"
-    "${log[@]}" -f --timestamps --since-time="${at}Z" 2>&1 &
+    kubectl -n "$NS" "${log[@]}" -f --timestamps --since-time="${at}Z" 2>&1 &
     follow=$!
   done
 }
 
 replay_log_follow_end() {
+  local tries
   [ -n "$follow" ] || return 0
+  kill -TERM "$follow" 2>/dev/null
+  for ((tries = 0; tries < 10 * REPLAY_LOG_STOP_SECONDS; tries++)); do
+    kill -0 "$follow" 2>/dev/null || break
+    sleep 0.1
+  done
   kill -KILL "$follow" 2>/dev/null
   wait "$follow" 2>/dev/null
   follow=""
@@ -7803,32 +7814,28 @@ pg_log_follow_start() {
   [ "$(state '.database // "incluster"')" = incluster ] || return 0
   mkdir -p -- "${file%/*}"
   restarts=$(pg_restart_count) || restarts=""
-  kubectl -n "$NS" logs -f postgres-0 -c postgres --since-time="$since" >"$file" &
+  rm -f -- "$file".newest*
+  replay_log_lines postgres-0 "" "$file.newest" postgres postgres "$since" | gzip -6 >"$file" &
   PG_LOG_FOLLOW_PIDS[$file]=$!
   PG_LOG_FOLLOW_RESTARTS[$file]=$restarts
   note "following the Postgres pod's log from $since into ${file##*/} until the stage's end"
 }
 
+# pg_log_follower_end FILE: its follow ends, and with it the gzip stream of FILE.
 pg_log_follower_end() {
-  local pid=$1 waited
-  kill -TERM "$pid" 2>/dev/null || true
-  for ((waited = 0; waited < PG_LOG_FOLLOW_STOP_SECONDS; waited++)); do
-    kill -0 "$pid" 2>/dev/null || break
-    sleep 1
-  done
-  kill -KILL "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
+  : >"$1.newest.stop"
+  wait "${PG_LOG_FOLLOW_PIDS[$1]}" 2>/dev/null || true
 }
 
 pg_log_follow_stop() {
-  local file=$1 pid=${PG_LOG_FOLLOW_PIDS[$1]:-} before=${PG_LOG_FOLLOW_RESTARTS[$1]:-} after
+  local file=$1 pid=${PG_LOG_FOLLOW_PIDS[$1]:-} before=${PG_LOG_FOLLOW_RESTARTS[$1]:-} after alive=true
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || alive=false
+  [ -z "$pid" ] || pg_log_follower_end "$file"
   unset 'PG_LOG_FOLLOW_PIDS[$file]' 'PG_LOG_FOLLOW_RESTARTS[$file]'
-  if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
-    [ -z "$pid" ] || wait "$pid" 2>/dev/null || true
+  if ! "$alive"; then
     PG_LOG_WHY="the follower of postgres-0's log ended before the stage's end"
     return 1
   fi
-  pg_log_follower_end "$pid"
   after=$(pg_restart_count) || after=""
   if [ -z "$before" ] || [ -z "$after" ]; then
     PG_LOG_WHY="postgres-0's restartCount was not read at the stage's start or end, so a restart during the stage, whose log would hold only the new container's lines, is not ruled out"
@@ -7843,19 +7850,21 @@ pg_log_follow_stop() {
 pg_log_follow_cancel() {
   local file
   for file in "${!PG_LOG_FOLLOW_PIDS[@]}"; do
-    pg_log_follower_end "${PG_LOG_FOLLOW_PIDS[$file]}"
+    pg_log_follower_end "$file"
   done
   PG_LOG_FOLLOW_PIDS=() PG_LOG_FOLLOW_RESTARTS=()
 }
 
 pg_log_save() {
-  local what=$1 file=$2 dest=$3 base=${2##*/} room size
+  local what=$1 file=$2 dest=$3 base=${2##*/} room size again
   if ! pg_log_follow_stop "$file"; then
-    rm -f -- "$file"
+    rm -f -- "$file" "$file".newest*
     note "$what: $PG_LOG_WHY, so the run saved no $base, and the judge finds its slow statements unmeasured"
     return 1
   fi
-  note "$what: saving the Postgres pod's log, followed from the stage's start, into $base, whose statements of 1 s or more judge-input counts"
+  again=$(cat -- "$file.newest.again" 2>/dev/null) || again=0
+  rm -f -- "$file".newest*
+  note "$what: saving the Postgres pod's log, followed from the stage's start, compressed, into $base, whose statements of 1 s or more judge-input counts; its follow was started again $again times, since the pod logged on and the follow did not"
   size=$(stat -c %s -- "$file")
   if ! room=$(runner_work_room); then
     PG_LOG_WHY="the runner's room under /work was not read, so $base ($size bytes) stayed out of the runner"

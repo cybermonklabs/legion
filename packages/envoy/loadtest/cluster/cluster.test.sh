@@ -644,7 +644,9 @@ case $verb in
           .metadata.resourceVersion = "" |
           if $d == "" then . else
             .items |= map(select(.metadata.labels["dispatch-loadtest/deployment"] == $d and $n != "0"))
-          end' "$file"
+          end
+          | if $dies == "" then . else .items |= map(if .metadata.name == "postgres-0" then del(.status.containerStatuses[].state) else . end) end' \
+          --arg dies "${FAKE_PG_LOG_FOLLOW_DIES:-}" "$file"
         ;;
       # up's wait for the hub's claims (hub_claims_wait): the claim the StatefulSet makes for each
       # pod FAKE_HUB_PVCS names (space-separated; unset, every hub pod; empty, none).
@@ -1651,10 +1653,13 @@ case $verb in
       # how its next follows go, one a line and each used once: "N stall" gives the log's first N lines
       # and the start of the next, then nothing until it is killed; "N cut" gives them and ends. A
       # follow with no such line gives the whole log and ends once the listing holds the pod no more.
-      # With no livelog the log is one line, and a follow ends once it is printed.
-      *" -c envoy-dispatch -f "* | *" -c envoy-dispatch --tail=1 --timestamps "* | *" -c envoy-dispatch --since-time="*)
+      # With no livelog the log is one line, and a follow ends once it is printed. The Postgres pod's
+      # follow then goes on until its TERM, or past it under FAKE_PG_LOG_FOLLOW_KEEPS, and pg-log-follows
+      # holds its start, with its --since-time, and its TERM; under FAKE_PG_LOG_FOLLOW_DIES it ends at
+      # once, as its container has (the pod listing above).
+      *" -c envoy-dispatch -f "* | *" -c envoy-dispatch --tail=1 --timestamps "* | *" -c envoy-dispatch --since-time="* | *" logs postgres-0 -c postgres "*"--timestamps"*)
         pod=$(awk '{ for (i = 1; i < NF; i++) if ($i == "logs") { print $(i + 1); exit } }' <<<"$*")
-        live=$FAKE_DIR/livelog.$pod since="" tail=0 times=false follows=false most=0 how=""
+        live=$FAKE_DIR/livelog.$pod role=dispatch since="" tail=0 times=false follows=false most=0 how=""
         for a in "$@"; do
           case $a in
             -f) follows=true ;;
@@ -1663,6 +1668,23 @@ case $verb in
             --since-time=*) since=${a#*=} ;;
           esac
         done
+        [ "$pod" != postgres-0 ] || role=postgres
+        if [ "$pod" = postgres-0 ] && [ ! -f "$live" ]; then
+          if [ -n "${FAKE_PG_LOG_FOLLOW_DIES:-}" ]; then
+            echo 'error: unexpected EOF' >&2
+            exit 1
+          fi
+          ! "$follows" || printf 'start %s %s\n' "$$" "${*: -1}" >>"$FAKE_DIR/pg-log-follows"
+          echo "${since%Z}.000000000Z 2026-12-20 10:00:00.000 UTC [70] LOG:  duration: 1500.000 ms  statement: commit"
+          "$follows" || exit 0
+          if [ -n "${FAKE_PG_LOG_FOLLOW_KEEPS:-}" ]; then
+            trap 'printf "kept %s %s\n" "$$" "$(job_line)" >>"$FAKE_DIR/pg-log-follows"' TERM
+          else
+            trap 'printf "stop %s %s\n" "$$" "$(job_line)" >>"$FAKE_DIR/pg-log-follows"; exit 143' TERM
+          fi
+          while [ -d "$FAKE_DIR" ]; do read -r -t 1 || :; done <>"$FAKE_DIR/sample-hold"
+          exit 0
+        fi
         if "$follows" && [ -s "$live.follows" ]; then
           read -r most how <"$live.follows"
           sed -i 1d "$live.follows"
@@ -1679,7 +1701,7 @@ case $verb in
           !tail { print line }
           END { if (tail) print line }'
         if ! "$follows" || [ "$how" = cut ] || [ ! -f "$live" ]; then exit 0; fi
-        while [ "$how" = stall ] || grep -qF "\"$pod\"" "$FAKE_DIR/pods.role.dispatch.json"; do
+        while [ "$how" = stall ] || grep -qF "\"$pod\"" "$FAKE_DIR/pods.role.$role.json"; do
           [ -d "$FAKE_DIR" ] || break
           read -r -t 0.1 || :
         done <>"$FAKE_DIR/sample-hold"
@@ -1691,20 +1713,6 @@ case $verb in
         ;;
       *" -c envoy-listener --limit-bytes="*)
         [ ! -f "$FAKE_DIR/listener-copies" ] || echo 'level=INFO msg="ENVOY_GITHUB_CI_COPIES=on: each CI delivery is also published whole on GitHub'"'"'s lane, notifications.github.<owner>.<repo>.ci.<event>.<action>"'
-        ;;
-      *" logs -f postgres-0 -c postgres "*)
-        if [ -n "${FAKE_PG_LOG_FOLLOW_DIES:-}" ]; then
-          echo 'error: unexpected EOF' >&2
-          exit 1
-        fi
-        printf 'start %s %s\n' "$$" "${*: -1}" >>"$FAKE_DIR/pg-log-follows"
-        echo '2026-12-20 10:00:00.000 UTC [70] LOG:  duration: 1500.000 ms  statement: commit'
-        if [ -n "${FAKE_PG_LOG_FOLLOW_KEEPS:-}" ]; then
-          trap 'printf "kept %s %s\n" "$$" "$(job_line)" >>"$FAKE_DIR/pg-log-follows"' TERM
-        else
-          trap 'printf "stop %s %s\n" "$$" "$(job_line)" >>"$FAKE_DIR/pg-log-follows"; exit 143' TERM
-        fi
-        while [ -d "$FAKE_DIR" ]; do read -r -t 1 || :; done <>"$FAKE_DIR/sample-hold"
         ;;
       *" -c envoy-dispatch --previous "*)
         pod=$(awk '{ for (i = 1; i < NF; i++) if ($i == "logs") { print $(i + 1); exit } }' <<<"$*")
@@ -2512,7 +2520,7 @@ write_pods() {
       (pod("dispatch-5d9c"; "dispatch"; [{name: "envoy-dispatch", restartCount: $r,
         lastState: (if $reason == "" then {} else {terminated: {reason: $reason}} end)}, c("pprof")])
         | .metadata.labels += {"dispatch-loadtest/deployment": "dispatch", "dispatch-loadtest/api": "true"}),
-      pod("postgres-0"; "postgres"; [c("postgres")]),
+      pod("postgres-0"; "postgres"; [c("postgres") + {state: {running: {startedAt: "2026-12-20T09:00:00Z"}}}]),
       pod("nats-0"; "nats"; [c("nats"), c("reloader")]),
       pod("nats-1"; "nats"; [c("nats"), c("reloader")]),
       pod("nats-2"; "nats"; [c("nats"), c("reloader")]),
@@ -2836,7 +2844,7 @@ pg_followers_alive() {
   local pid
   while read -r pid; do
     grep -qzxF -- "FAKE_DIR=$fake" "/proc/$pid/environ" 2>/dev/null && return 0
-  done < <(pgrep -f -- ' logs -f postgres-0 -c postgres ')
+  done < <(pgrep -f -- ' logs postgres-0 -c postgres -f ')
   return 1
 }
 
@@ -5201,7 +5209,7 @@ grep -qE 'job-files .*fleet.json' "$fake/kubectl.log" || fail "job-files did not
 grep -qE 'job-files .*effects-faults.json' "$fake/kubectl.log" || fail "job-files did not ship effects-faults.json"
 grep -q -- "-targets dispatch-pods.$ns.svc:8766 " "$fake/runner-starts" || fail "the per-process sampler does not scrape port 8766: $(grep scrape-processes "$fake/runner-starts")"
 [ ! -s "$fake/pod-cpu.log" ] || fail "replay-mix on a database outside the pod ran loadgen pod-cpu: $(cat "$fake/pod-cpu.log")"
-{ [ ! -e "$run_dir/steps/smoke/postgres.log" ] && [ ! -e "$run_dir/steps/smoke/postgres-window.json" ] && [ -z "$(rline 'postgres-0 -c postgres --since-time=')" ]; } ||
+{ [ ! -e "$run_dir/steps/smoke/postgres.log" ] && [ ! -e "$run_dir/steps/smoke/postgres-window.json" ] && [ -z "$(rline 'logs postgres-0 -c postgres ')" ]; } ||
   fail "replay-mix on a database outside the pod read a postgres-0 log into postgres.log, or wrote its span"
 for badhour in 24 29; do
   run_cluster replay-mix --namespace "$ns" "badhour$badhour" --mix "$replay_mix_file" "${embed_args[@]}" \
@@ -5292,7 +5300,7 @@ put=$(rline 'steps/podcpu/db-cpu.json'); jobfiles=$(rline 'job-files')
 grep -qE 'job-files .*db-cpu.json' "$fake/kubectl.log" || fail "job-files does not ship db-cpu.json"
 start=$(grep '^replay-mix-podcpu ' "$fake/runner-starts") || fail "replay-mix on the pod started no loadgen run"
 [[ $start == *"-pg-file /work/secrets/replay-mix-podcpu."* ]] || fail "the replay on the pod reads no -pg-file: $start"
-pglog=$(rline 'logs -f postgres-0 -c postgres --since-time='); run_at=$(rline ' sh replay-mix-podcpu ')
+pglog=$(rline 'logs postgres-0 -c postgres -f --timestamps --since-time='); run_at=$(rline ' sh replay-mix-podcpu ')
 run_rc=$(awk -v b="$base" 'NR > b && index($0, "cat /work/logs/replay-mix-podcpu.rc") { n = NR } END { print n }' "$fake/kubectl.log")
 pgstop=$(rline2 pg-podcpu 'kill -TERM'); follow_stop=$(awk '$1 == "stop" { print $3; exit }' "$fake/pg-log-follows" 2>/dev/null)
 pglogput=$(rline 'steps/podcpu/postgres.log'); spanput=$(rline 'steps/podcpu/postgres-window.json'); judge=$(rline 'loadgen judge-input')
@@ -5303,7 +5311,7 @@ since=$(sed -n "${pglog}s/.*--since-time=\([^ ]*\).*/\1/p" "$fake/kubectl.log")
 since_s=$(date -u -d "$since" +%s 2>/dev/null) || since_s=0
 { [[ $since =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && ((since_s >= started - 1)); } ||
   fail "replay-mix on the pod read postgres-0's log since '$since', not a UTC time the replay took before its run"
-{ grep -qF 'LOG:  duration: 1500.000 ms' "$run_dir/steps/podcpu/postgres.log" &&
+{ [ "$(gzip -dc -- "$run_dir/steps/podcpu/postgres.log")" = '2026-12-20 10:00:00.000 UTC [70] LOG:  duration: 1500.000 ms  statement: commit' ] &&
   cmp -s "$run_dir/steps/podcpu/postgres.log" "$fake/runner/work/steps/podcpu/postgres.log" &&
   jq -e --arg s "$since" '.stage == "window" and .from == $s and .log == "postgres.log"' "$fake/runner/work/steps/podcpu/postgres-window.json" >/dev/null; } ||
   fail "replay-mix on the pod did not keep the followed postgres.log in the step and put the same file, with its window span, into the runner's step directory: $(cat "$fake/runner/work/steps/podcpu/postgres-window.json" 2>&1)"
@@ -5337,13 +5345,15 @@ pass "replay-mix on the copy's Postgres pod writes db-cpu.json from the run's cg
 # its third ends with the pod. dispatch-quiet logs one line and then nothing, and its follow does not
 # end with the pod. dispatch-anew's container ends, and the one that replaces it logs too.
 # dispatch-last's follow is silent before the last line of a pod that is gone when it is asked about.
+# Then the follow of the Postgres pod's log from a time on, which falls silent and is cut as
+# dispatch-busy's is, and which is stopped while the pod runs and its follow has not given the last line.
 followed_logs_check() {
   local dir=$tmp/followed-logs pod tries calls
   mkdir -p "$dir/run/tmp" "$dir/step"
   followed_line() { printf '%sZ time=%sZ level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key} n=%s\n' "$1" "${1%??????}" "$2"; }
   followed_pods() {
     jq -n '{items: [$ARGS.positional[] | split("=") | {metadata: {name: .[0], labels: {"dispatch-loadtest/deployment": "dispatch"}},
-      status: {podIP: "10.1.2.3", containerStatuses: [{name: "envoy-dispatch", state: {running: {startedAt: .[1]}}}]}}]}' --args "$@" >"$fake/pods.role.dispatch.json.new"
+      status: {podIP: "10.1.2.3", containerStatuses: [{name: "envoy-dispatch", state: (if .[1] == "waiting" then {waiting: {}} else {running: {startedAt: .[1]}} end)}]}}]}' --args "$@" >"$fake/pods.role.dispatch.json.new"
     mv -- "$fake/pods.role.dispatch.json.new" "$fake/pods.role.dispatch.json"
   }
   followed_wait() {
@@ -5353,7 +5363,7 @@ followed_logs_check() {
     done
     fail "$1: $(grep -F ' logs ' "$fake/kubectl.log" | tail -n 20)"
   }
-  followed_calls() { [ "$(grep -cE -- "logs $1 -c envoy-dispatch $2" "$fake/kubectl.log")" -ge "$3" ]; }
+  followed_calls() { [ "$(grep -cE -- "logs $1 -c [a-z-]+ $2" "$fake/kubectl.log")" -ge "$3" ]; }
   : >"$fake/kubectl.log"
   followed_line 2026-12-28T10:00:01.000000001 1 >"$fake/livelog.dispatch-busy"
   for ((tries = 2; tries <= 4; tries++)); do followed_line "2026-12-28T10:00:02.00000000$tries" "$tries"; done >>"$fake/livelog.dispatch-busy"
@@ -5361,8 +5371,14 @@ followed_logs_check() {
   printf '3 stall\n8 cut\n' >"$fake/livelog.dispatch-busy.follows"
   for pod in quiet anew last; do followed_line 2026-12-28T10:00:01.000000001 1 >"$fake/livelog.dispatch-$pod"; done
   followed_line 2026-12-28T10:00:01.000000002 2 >>"$fake/livelog.dispatch-last"
-  printf '1 cut\n' >"$fake/livelog.dispatch-anew.follows"
+  printf '1 cut\n' | tee "$fake/livelog.dispatch-late.follows" >"$fake/livelog.dispatch-anew.follows"
+  : >"$fake/livelog.dispatch-late"
   printf '1 stall\n' | tee "$fake/livelog.dispatch-quiet.follows" >"$fake/livelog.dispatch-last.follows"
+  {
+    followed_line 2026-12-28T10:00:00.900000000 0
+    sed '3s/Z time=/Z \ttime=/' "$fake/livelog.dispatch-busy"
+  } >"$fake/livelog.postgres-0"
+  printf '4 stall\n9 cut\n' >"$fake/livelog.postgres-0.follows"
   (
     # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
     source "$cluster"
@@ -5371,29 +5387,44 @@ followed_logs_check() {
     sleep() {
       while read -r -t 0.05 <>"$fake/sample-hold" || [ ! -e "$tmp/followed-logs/ask" ]; do :; done
     }
-    followed_pods dispatch-busy=1 dispatch-quiet=1 dispatch-anew=1 dispatch-last=1
+    followed_pods dispatch-busy=1 dispatch-quiet=1 dispatch-anew=1 dispatch-last=1 dispatch-late=waiting
     replay_logs_follow followed "$dir/step"
-    followed_pods dispatch-busy=1 dispatch-quiet=1 dispatch-anew=2
+    followed_pods dispatch-busy=1 dispatch-quiet=1 dispatch-anew=2 dispatch-late=waiting
     followed_line 2026-12-28T10:00:09.000000001 2 >>"$fake/livelog.dispatch-anew"
     : >"$tmp/followed-logs/ask"
     followed_wait "a follow that brings no line while its pod logs on was not started again from its last line, nor one that was cut" \
       followed_calls dispatch-busy '-f .*--since-time=2026-12-28T10:00:1[0-9]Z' 1
     followed_wait "a quiet pod's log was not asked for its last line" followed_calls dispatch-quiet '--tail=1 --timestamps' 2
+    for tries in 1 2; do followed_line "2026-12-28T10:00:0$tries.000000001" "$tries"; done >"$fake/livelog.dispatch-late"
+    followed_pods dispatch-busy=1 dispatch-quiet=1 dispatch-late=1
+    followed_wait "a pod whose container was not running yet was not followed once it ran" followed_calls dispatch-late -f 2
     followed_pods
     replay_logs_stop followed
+    STATE=$dir/state.json
+    printf '{"database": "incluster"}\n' >"$STATE"
+    write_pods
+    pg_log_follow_start "$dir/step/postgres.log" 2026-12-28T10:00:01Z
+    followed_wait "a follow of the Postgres pod's log that was cut was not started again from its last line" \
+      followed_calls postgres-0 '-f .*--since-time=2026-12-28T10:00:13Z' 1
+    followed_line 2026-12-28T10:00:18.000000000 13 >>"$fake/livelog.postgres-0"
+    pg_log_follow_stop "$dir/step/postgres.log" || fail "the stop of the Postgres pod's log measured nothing: $PG_LOG_WHY"
+    printf 'postgres-0 %s\n' "$(cat "$dir/step/postgres.log.newest.again")"
   ) >"$dir/said" 2>&1 || fail "following the Dispatch pods' logs failed: $(cat "$dir/said")"
-  for pod in busy quiet anew last; do
+  for pod in busy quiet anew last late; do
     gzip -dc -- "$dir/step/final-metrics-dispatch-$pod.log" >"$dir/$pod" || fail "the kept log of dispatch-$pod is no whole gzip stream after the stop"
   done
-  for pod in busy last; do
+  for pod in busy last late; do
     cut -d' ' -f2- "$fake/livelog.dispatch-$pod" | cmp - "$dir/$pod" || fail "the kept log of dispatch-$pod does not hold each line of its pod once: $(cat "$dir/$pod")"
   done
+  gzip -dc -- "$dir/step/postgres.log" >"$dir/postgres" || fail "the kept log of the Postgres pod is no whole gzip stream after the stop"
+  tail -n +2 "$fake/livelog.postgres-0" | cut -d' ' -f2- | cmp - "$dir/postgres" ||
+    fail "the kept log of the Postgres pod does not hold each line since its start once: $(cat "$dir/postgres")"
   for pod in quiet anew; do
     head -n1 "$fake/livelog.dispatch-$pod" | cut -d' ' -f2- | cmp - "$dir/$pod" || fail "the kept log of dispatch-$pod is not its container's one line: $(cat "$dir/$pod")"
     calls=$(grep -c "logs dispatch-$pod -c envoy-dispatch -f" "$fake/kubectl.log")
     [ "$calls" = 1 ] || fail "dispatch-$pod's log was followed $calls times, though its container logged nothing more"
   done
-  grep -qF 'dispatch-busy 2, dispatch-quiet 0, dispatch-anew 0, dispatch-last 0' "$dir/said" || fail "no note says how often each follow was started again: $(cat "$dir/said")"
+  grep -qF 'dispatch-busy 2, dispatch-quiet 0, dispatch-anew 0, dispatch-last 0, dispatch-late 1' "$dir/said" && grep -qE '^postgres-0 [23]$' "$dir/said" || fail "no note says how often each follow was started again: $(cat "$dir/said")"
 }
 
 part_replay_mix_fault_delay() {
@@ -7304,7 +7335,7 @@ seed_span=$run_dir/stage-logs/postgres-seed.json copy_span=$run_dir/stage-logs/p
 seed_to=$(jq -r '.to // empty' "$seed_span" 2>/dev/null) || seed_to=""
 copy_since=$(jq -r '.from // empty' "$copy_span" 2>/dev/null) || copy_since=""
 window_since=$(jq -r '.from // empty' "$window_span" 2>/dev/null) || window_since=""
-mapfile -t follow_at < <(grep -n -F -- 'logs -f postgres-0 -c postgres --since-time=' "$fake/kubectl.log" | cut -d: -f1)
+mapfile -t follow_at < <(grep -n -F -- 'logs postgres-0 -c postgres -f --timestamps --since-time=' "$fake/kubectl.log" | cut -d: -f1)
 follow_since() { [ -z "${follow_at[$1]:-}" ] || sed -n "${follow_at[$1]}s/.* --since-time=\([^ ]*\)$/\1/p" "$fake/kubectl.log"; }
 follow_stop() { awk -v k="$1" '$1 == "start" && ++n == k { p = $2 } $1 == "stop" && $2 == p { print $3; exit }' "$fake/pg-log-follows"; }
 last_rc() { grep -n -F -- "cat /work/logs/$1.rc" "$fake/kubectl.log" | tail -n1 | cut -d: -f1; }
@@ -7321,7 +7352,7 @@ seed_stop=$(follow_stop 1) copy_stop=$(follow_stop 2) window_stop=$(follow_stop 
   ((follow_at[0] < seed_at && seedfin_rc <= seed_stop && seed_stop < mult_at)) &&
   ((follow_at[1] < rankmake_at && rankcopy_rc <= copy_stop && copy_stop < run_at)) &&
   ((follow_at[2] < run_at && replay_rc <= window_stop && window_stop < judge_at)) &&
-  grep -qF 'LOG:  duration: 1500.000 ms' "$run_dir/stage-logs/postgres-seed.log" &&
+  gzip -dc -- "$run_dir/stage-logs/postgres-seed.log" | grep -qF 'LOG:  duration: 1500.000 ms' &&
   cmp -s "$run_dir/stage-logs/postgres-seed.log" "$fake/runner/work/stage-logs/postgres-seed.log" &&
   cmp -s "$run_dir/stage-logs/postgres-copy.log" "$fake/runner/work/stage-logs/postgres-copy.log" &&
   cmp -s "$run_dir/steps/ts/postgres.log" "$fake/runner/work/steps/ts/postgres.log" &&
