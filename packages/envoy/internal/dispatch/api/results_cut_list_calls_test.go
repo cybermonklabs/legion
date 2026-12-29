@@ -226,7 +226,8 @@ func TestAResultsReadOfACutMergedListAsksWhatMainAsks(t *testing.T) {
 // TestRecordingAResultAtACutMergedListAsksWhatMainAsks: a result recorded at the head of the same
 // merged pull request reads its pull requests through (readThroughPullRequests) inside the POST, and
 // asks GitHub by key what main asks: the commit's pull requests and GitHub's list, never the
-// comparison of the pull request's base and head, so the POST takes no longer than at main.
+// comparison of the pull request's base and head, so the POST adds no page of a history to
+// main's calls.
 func TestRecordingAResultAtACutMergedListAsksWhatMainAsks(t *testing.T) {
 	t.Parallel()
 	r := newCutListRig(t)

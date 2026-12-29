@@ -2047,7 +2047,8 @@ const PullRequestHeadBatch = 200
 // readPullRequestHead). Only a reader of GitHub stamps attribution_rule and checked_at — the
 // reconcile's own refresh (RefreshPullRequestHead), MarkPullRequestHeadChecked for a row it could
 // not read at all, the read-through, and an envelope only when its payload was a complete read
-// that said the state. So the refresh stamps a row at AttributionRuleVersion
+// that said the state, or one whose merged pull request's whole history GitHub refused for good.
+// So the refresh stamps a row at AttributionRuleVersion
 // whether or not GitHub's answer attributed it, or let it read every source (but for a commit
 // list GitHub failed to return now, above), and the row comes
 // back only when a later write leaves it unread or a later build raises that constant, which is
@@ -2075,7 +2076,8 @@ const PullRequestHeadBatch = 200
 // against an installation's 5,000 reads an hour.
 // That population is not a current API-call count: each refreshed row costs one pull-request read
 // plus commit pages when no rank above commit trailers names an issue, even when title or body
-// mentions already do (attributeHead), at most 100 commits per page. RejudgedHeadsPerPass bounds
+// mentions already do (attributeHead), at most 100 commits per list page and 250 per comparison
+// page. RejudgedHeadsPerPass bounds
 // rows per pass, not calls per pass. At most one pass runs in each 4.5-minute period of the
 // reconcile's lease; that row bound alone does not reserve API calls for live reads. It applies
 // to the sum of the two selects, so a pass never offers more than limit rows. The rule half
