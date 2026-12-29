@@ -589,7 +589,7 @@ function appendDocumentPanel(targets: RefreshTarget[], event: DispatchEvent): vo
   }
 }
 
-function isAskEvent(event: DispatchEvent): boolean {
+function isAskEvent(event: DispatchEvent) {
   return (
     event.type === "ask.opened" ||
     event.type === "ask.anchor_refreshed" ||
@@ -615,7 +615,7 @@ function movesOpenAsks(event: DispatchEvent): boolean {
   );
 }
 
-function isCommentLikeEvent(event: DispatchEvent): boolean {
+function isCommentLikeEvent(event: DispatchEvent) {
   return (
     event.type === "comment.created" ||
     event.type === "comment.delivery" ||
@@ -690,7 +690,7 @@ function appendWithdrawalConversations(
   );
 }
 
-function isMessageEvent(event: DispatchEvent): boolean {
+function isMessageEvent(event: DispatchEvent) {
   return (
     event.type === "message.created" ||
     event.type === "message.delivery" ||
@@ -848,7 +848,7 @@ function issueWriteTargets(
   if (created || closed || titleOrStatus) {
     targets.push({ exact: true, queryKey: ["agents", "issue-picker"] });
   }
-  if (!created && titleOrStatus) {
+  if (!created && (titleOrStatus || moved("rank"))) {
     targets.push(pinnedRow(key));
   }
   if (!created && (moved("title") || priorityMoved || moved("assignee") || moved("parent"))) {
@@ -919,6 +919,8 @@ function issueWriteTargets(
 
   if (moved("advances") || moved("status") || moved("parent")) {
     targets.push({ queryKey: ["priorities"] }, { queryKey: ["issues", "advances"] });
+  } else if (moved("rank")) {
+    targets.push({ queryKey: ["issues", "advances"] });
   }
 
   if (moved("parent") || moved("blocked_by")) {
@@ -1162,6 +1164,8 @@ function changesSteps(event: DispatchEvent): boolean {
     case "issue.claimed":
     case "issue.closed":
     case "issue.released":
+    case "workflow.report.accepted":
+    case "workflow.task.changed":
       return true;
     case "issue.updated": {
       const changes = issueChanges(event);
@@ -1253,7 +1257,15 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
   return targets;
 }
 
+function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }>): boolean {
+  const changed = event.payload.changed;
+  return changed?.length === 1 && changed[0] === "rank_order";
+}
+
 function ownerTargets(event: DispatchEvent, viewer: string | undefined): RefreshTarget[] {
+  if (event.type === "project.updated" && rankOrderOnly(event)) {
+    return [{ queryKey: projectsKey }];
+  }
   if (event.type === "project.created" || event.type === "project.updated") {
     if (event.project === undefined) {
       throw new Error("project event is missing its project");
@@ -1639,11 +1651,18 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push(referencePanel(issueReference));
     return targets;
   }
-  if (event.type === "child.status" || event.type === "workflow.report.accepted") {
+  if (
+    event.type === "child.status" ||
+    event.type === "workflow.report.accepted" ||
+    event.type === "issue.eligibility_changed" ||
+    event.type === "workflow.task.changed" ||
+    event.type === "workflow.task.github_readiness.changed" ||
+    event.type === "workflow.wait.declared" ||
+    event.type === "workflow.wait.acknowledged"
+  ) {
     return targets;
   }
-  targets.push({ queryKey: ["issue"] }, { queryKey: projectsKey }, ...INBOX_AND_ASK_COUNTS);
-  return targets;
+  return event satisfies never;
 }
 
 function changedReferences(event: DispatchEvent): readonly ChangedReference[] {

@@ -87,8 +87,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		who := actor.Recorded()
-		session, ok := directReader(w, r, actor)
+		session, ok := s.directReader(w, r, actor)
 		if !ok {
 			return
 		}
@@ -102,7 +101,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			if entry.WithinIssue {
 				scope.IssueKey = r.PathValue("key")
 			}
-			if !s.resolvePathValue(w, r, "id", entry.Kind, scope, id, who, viewer, itemNotFound(entry, id)) {
+			if !s.resolvePathValue(w, r, "id", entry.Kind, scope, id, actor, viewer, itemNotFound(entry, id)) {
 				return
 			}
 		}
@@ -114,7 +113,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			}
 			if document != "" {
 				scope := refs.Scope{Document: document}
-				if !s.resolvePathValue(w, r, "block_id", "block", scope, blockID, who, viewer, prefixNotFound{code: entry.BlockNotFound}) {
+				if !s.resolvePathValue(w, r, "block_id", "block", scope, blockID, actor, viewer, prefixNotFound{code: entry.BlockNotFound}) {
 					return
 				}
 			}
@@ -135,11 +134,18 @@ func (s *server) resolvePathValue(
 	name, kind string,
 	scope refs.Scope,
 	prefix string,
-	who model.Actor,
+	caller model.Actor,
 	viewer refs.Viewer,
 	notFound prefixNotFound,
 ) bool {
-	whole, err := s.wholeID(r, kind, scope, prefix, who, viewer)
+	whole, err := s.wholeID(r, kind, scope, prefix, caller.Recorded(), viewer)
+	var ambiguous *refs.ErrPrefixAmbiguous
+	if errors.As(err, &ambiguous) && !viewer.Human && viewer.Session != "" {
+		if err := s.refuseAmbiguousDirectPosts(r.Context(), caller, viewer.Session, ambiguous.Candidates); err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
+	}
 	if err != nil {
 		s.writeIDPrefixError(w, r, err)
 		return false
@@ -157,6 +163,22 @@ func (s *server) resolvePathValue(
 	}
 	r.SetPathValue(name, whole)
 	return true
+}
+
+func (s *server) refuseAmbiguousDirectPosts(ctx context.Context, caller model.Actor, session string, candidates []refs.Candidate) error {
+	for _, candidate := range candidates {
+		if candidate.Kind != "comment" || candidate.IssueKey != "" {
+			continue
+		}
+		direct, _, _, _, err := s.directPostOwner(ctx, candidate.ID)
+		if err != nil {
+			return err
+		}
+		if direct {
+			return s.refuseNamedConversationSession(ctx, caller, session)
+		}
+	}
+	return nil
 }
 
 func (s *server) wholeID(

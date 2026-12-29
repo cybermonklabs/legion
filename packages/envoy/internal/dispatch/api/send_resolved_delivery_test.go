@@ -183,7 +183,7 @@ func TestAPublishForARoleReportsTheSessionTheListenersAnswerNames(t *testing.T) 
 var testDeliveredPost = listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: "8f14e45f-ceea-467a-9c1e-000000000001"}
 
 func testDelivery(target ResolvedMention, route string) preparedDelivery {
-	return preparedDelivery{resolvedDelivery{
+	return preparedDelivery{resolvedDelivery: resolvedDelivery{
 		target: target, route: route, post: testDeliveredPost, body: "body", idempotencyKey: "m1:steer",
 		wanted: contracts.ExpectsReplyOptional, frame: []byte(`{}`),
 	}}

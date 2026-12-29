@@ -97,7 +97,7 @@ func TestAChildReleasedWhileABlockerIsUnfinishedStaysAdmitted(t *testing.T) {
 	if got := phaseOf(t, pool, "LEGION-210"); got != phase.Planning {
 		t.Fatalf("the unblocked child = %s once the line reached it, want planning", got)
 	}
-	assertOutboxKinds(t, pool, []string{"supervise", "dispatch_status", "plan_record", "notice", "supervise"})
+	assertOutboxKinds(t, pool, []string{"supervise", "dispatch_status", "notice", "supervise"})
 }
 
 func TestAHeldChildStartsWhenItsLastBlockerCloses(t *testing.T) {
@@ -123,7 +123,7 @@ func TestAHeldChildStartsWhenItsLastBlockerCloses(t *testing.T) {
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Planning {
 		t.Fatalf("the child = %s once every issue it waited on is done, want planning", got)
 	}
-	assertOutboxKinds(t, pool, []string{"supervise", "dispatch_status", "plan_record", "notice", "supervise"})
+	assertOutboxKinds(t, pool, []string{"supervise", "dispatch_status", "notice", "supervise"})
 	assertPlannerStart(t, pool, "LEGION-209", 4)
 	want := "LEGION-209 starts planning under LEGION-208: it no longer waits on LEGION-300, LEGION-301: " +
 		"each is done or has its required merges on the default branch" + childStartedOwnership
@@ -206,7 +206,7 @@ func TestTheGateOpeningDoesNotStartAHeldChild(t *testing.T) {
 	if got := phaseOf(t, pool, "LEGION-210"); got != phase.Planning {
 		t.Fatalf("the child that waits on nothing = %s once the line reached it, want planning", got)
 	}
-	assertOutboxKinds(t, pool, []string{"design_changes", "role_message", "design_gates_publish", "design_gates_publish", "design_gates_publish", "notice", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
+	assertOutboxKinds(t, pool, []string{"design_changes", "role_message", "design_gates_publish", "design_gates_publish", "design_gates_publish", "notice", "supervise", "dispatch_status", "notice", "supervise"})
 }
 
 func TestAnUnblockedChildWaitsForItsTreesGate(t *testing.T) {

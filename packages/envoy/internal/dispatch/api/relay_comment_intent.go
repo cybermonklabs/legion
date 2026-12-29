@@ -31,6 +31,7 @@ type commentRelay struct {
 	recorded                      model.CommentDelivery
 	renewed                       attemptClaim
 	send                          resolvedDelivery
+	finding                       string
 	firstTry, repeatsMessageFrame bool
 }
 
@@ -162,6 +163,9 @@ func (c *commentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		return resolvedDelivery{}, nil, err
 	}
 	c.comment = comment
+	if c.finding, _, err = loadFindingOrigin(ctx, c.s.deps.Store.Pool, comment, c.intent.Target); err != nil {
+		return resolvedDelivery{}, nil, err
+	}
 	created, err := c.s.commentFrameEvent(ctx, c.s.deps.Store.Pool, comment)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
@@ -260,6 +264,7 @@ func (c *commentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		post: c.post(),
 		body: comment.Body, idempotencyKey: c.intent.DedupeID, urgency: c.read.Urgency,
 		wanted: wanted, frame: frame, connectedOnly: connectedOnly, directSend: directSend,
+		project: created.Project, checked: c.finding != "",
 	}
 	return c.send, nil, nil
 }
@@ -289,25 +294,23 @@ func (c *commentRelay) refuseStale(ctx context.Context, target ResolvedMention) 
 }
 
 func (c *commentRelay) checkFixFinding(ctx context.Context, target ResolvedMention) error {
-	key, _, err := loadFindingOrigin(ctx, c.s.deps.Store.Pool, c.comment, c.intent.Target)
-	if err != nil || key == "" {
-		return err
+	if c.finding == "" {
+		return nil
 	}
-	finding := strings.TrimPrefix(key, taskFixFindingIntentPrefix)
-	fields := strings.Split(finding, ":")
+	fields := strings.Split(strings.TrimPrefix(c.finding, taskFixFindingIntentPrefix), ":")
 	session := c.intent.Addressee
 	if len(fields) != 4 || c.comment.IssueKey == nil || session == "" || target.redirect != nil ||
 		(target.SessionID != nil && *target.SessionID != session) {
 		return errStaleFixFinding
 	}
 	var assigned bool
-	err = pgx.BeginTxFunc(ctx, c.s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, c.s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, *c.comment.IssueKey)
 		if err != nil || !workflow.Open {
 			return err
 		}
 		for _, fix := range workflow.ActiveCIFixTargets(fields[0], fields[1]) {
-			if fix.LatestLaunch().Session == session && taskFixFindingIntentKey(fields[0], fields[1], fix) == key {
+			if fix.LatestLaunch().Session == session && taskFixFindingIntentKey(fields[0], fields[1], fix) == c.finding {
 				assigned = true
 				break
 			}
@@ -337,6 +340,27 @@ func (c *commentRelay) stampFirstTry(ctx context.Context, state relayAttemptStat
 	return stamped, err
 }
 
+func (c *commentRelay) clearFirstTry(ctx context.Context, untried relayAttemptState, written time.Time, fence model.Fence) error {
+	if !c.firstTry {
+		return nil
+	}
+	tx, err := c.s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		update delivery_intents set first_tried_at = $3, comment_relay_first_tried_at = null
+		where id = $1 and state = 'pending' and first_tried_at = $2
+	`, c.intent.ID, written, untried.firstTry(c.intent)); err != nil {
+		return err
+	}
+	if err := fence.Lock(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func (c *commentRelay) createdAt() time.Time { return c.read.CreatedAt }
 
 func (c *commentRelay) answer(ctx context.Context, outcome sendOutcome, state relayAttemptState) (relayAnswer, error) {
@@ -345,6 +369,12 @@ func (c *commentRelay) answer(ctx context.Context, outcome sendOutcome, state re
 	if answer := refusedMentionAnswer(c.target, &c.read, outcome.refused); answer != nil {
 		answered.sessionID, answered.resolveError = answer.SessionID, &answer.ResolveError
 		outcome.failure = answer.ResolveError
+	}
+	if outcome.takenByRoleService() {
+		answered.resolveError = nil
+		if outcome.queued {
+			answered.sessionID = nil
+		}
 	}
 	if outcome.reached != "" {
 		answered.sessionID = &outcome.reached

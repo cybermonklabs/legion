@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -77,6 +78,7 @@ type sendOutcome struct {
 	reached     string
 	roleNotKept bool
 	destination string
+	answer      *rolesend.Answer
 }
 
 func (outcome sendOutcome) observeDelivered(fence model.Fence) {
@@ -100,13 +102,20 @@ type resolvedDelivery struct {
 	frame          []byte
 	connectedOnly  bool
 	directSend     *listenerwire.DirectSend
+	project        string
+	deadline       func() time.Time
+	checked        bool
 }
 
-type preparedDelivery struct{ resolvedDelivery }
+type preparedDelivery struct {
+	resolvedDelivery
+	throughRoleService bool
+}
 
 func (s *server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery) (preparedDelivery, sendOutcome) {
 	target := d.target
-	if target.ResolveError != "" {
+	throughRoleService := s.throughRoleService(d)
+	if target.ResolveError != "" && !throughRoleService {
 		return preparedDelivery{}, sendOutcome{failure: target.ResolveError}
 	}
 	session := ""
@@ -119,10 +128,13 @@ func (s *server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery
 		return preparedDelivery{}, sendOutcome{failure: "could not read the receiving session's audience"}
 	}
 	d.frame = frame
-	return preparedDelivery{d}, sendOutcome{}
+	return preparedDelivery{resolvedDelivery: d, throughRoleService: throughRoleService}, sendOutcome{}
 }
 
 func (s *server) sendResolvedDelivery(ctx context.Context, d preparedDelivery) sendOutcome {
+	if d.throughRoleService {
+		return s.sendToRole(ctx, d)
+	}
 	target := d.target
 	if target.redirect != nil && target.redirect.keepForRole != "" {
 		return s.publishForRole(ctx, d)
@@ -745,7 +757,7 @@ func (s *server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
 	}
 	if !human {
 		var err error
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

@@ -309,18 +309,25 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 	attrsOf := func(held expiredCopy) []any {
 		return []any{"event_id", held.eventID, "role", held.role, "next_attempt", held.attempt + 1}
 	}
+	deps.holdDeadline = hold.Deadline
 	sender := deps.Publisher.WindowUntil(hold.Deadline)
 	handed := newKeptHandovers()
 	sendStandIn := func(keep *sentKeep) {
 		keep.standIn, keep.answer = true, keep.forward.send(ctx, deps, sender, standInEnvelope(keep.item), handed)
 	}
 	var sent []sentKeep
+	turns := map[string]<-chan bool{}
 	for _, held := range claimed {
 		if ctx.Err() != nil {
 			release(held, 0)
 			continue
 		}
-		event, taken, err := eventKeptAgain(ctx, deps, held)
+		resolution, resolveErr := resolveRole(ctx, deps, held.role)
+		holder := ""
+		if deps.RoleSender != nil {
+			holder = resolution.Holder
+		}
+		event, taken, err := eventKeptAgain(ctx, deps, held, holder)
 		switch {
 		case errors.Is(err, errIntentCopyWaits):
 			release(held, mentionPendingDelay)
@@ -338,8 +345,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 			records = append(records, expiryRecord{held: held, outcome: expirySkipped})
 			continue
 		}
-		resolution, err := resolveRole(ctx, deps, held.role)
-		forward := eventRoleForward(event.event.Type, held.role, event.item, roleResolution{resolution: resolution, err: err, at: time.Now()})
+		forward := eventRoleForward(deps, event.event, held.role, event.item, roleResolution{resolution: resolution, err: resolveErr, at: time.Now()})
 		forward.settledKeys, forward.keepAttempt = event.item.MentionDedupeKeys, held.attempt+1
 		switch {
 		case forward.skip != "":
@@ -349,6 +355,10 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 			slog.Info("dispatch outbox: an expired copy waits for its role's holder",
 				"event_id", held.eventID, "role", held.role, "holder", forward.holder, "holder_state", forward.heldState, "error", forward.err)
 			fail(held)
+		case forward.service != nil:
+			keep := sentKeep{held: held, item: event.item, forward: forward}
+			keep.answer, turns[held.role] = forward.keepAgainInTurn(ctx, deps, keep.item, turns[held.role], attrsOf(held))
+			sent = append(sent, keep)
 		default:
 			keep := sentKeep{held: held, item: event.item, forward: forward}
 			var refusal error
@@ -383,7 +393,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 		}
 		switch verdict.outcome {
 		case sendReached:
-			if item.forward.keptFor != "" {
+			if item.forward.keptFor != "" || item.forward.storedByRoleService() {
 				records = append(records, expiryRecord{held: item.held, outcome: expiryKept})
 			} else {
 				records = append(records, expiryRecord{held: item.held, outcome: expiryForwarded})
@@ -394,6 +404,9 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 				continue
 			}
 			cannot = append(cannot, cannotKeep{held: item.held, known: rolesend.Account{Arrival: rolesend.NotDelivered, Why: undeliveredRefused(err)}})
+		case sendEnded:
+			answer, _ := endedForGood(err)
+			cannot = append(cannot, cannotKeep{held: item.held, known: rolesend.TellAnswer("", answer)})
 		case sendReleased:
 			release(item.held, verdict.delay)
 		default:
@@ -408,7 +421,7 @@ type cannotKeep struct {
 	known rolesend.Account
 }
 
-func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy) (event *batchEvent, taken bool, err error) {
+func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy, holder string) (event *batchEvent, taken bool, err error) {
 	read, err := readEvents(ctx, deps.Store.Pool, []int64{held.eventID})
 	if err != nil || len(read) == 0 {
 		return nil, false, err
@@ -427,7 +440,7 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy) (event *ba
 		return nil, false, err
 	}
 	if targets := intentTargetsOf(found.intentsOfEvent(held.eventID)); len(targets) > 0 {
-		taken, event.item.MentionDedupeKeys, err = decideKeptIntentCopy(ctx, deps, payloadString(event.event.Payload, "id"), held.eventID, held.role, targets)
+		taken, event.item.MentionDedupeKeys, err = decideRoleIntentCopy(ctx, deps, payloadString(event.event.Payload, "id"), held.eventID, held.role, holder, targets)
 	}
 	return event, taken, err
 }

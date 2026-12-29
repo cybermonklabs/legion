@@ -228,12 +228,16 @@ func (s *server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) 
 	if person, _ := refs.DirectPostReader(caller); person || !direct {
 		return "", true
 	}
-	session, ok := directReader(w, r, caller)
+	session, ok := s.directReader(w, r, caller)
 	if !ok {
 		return "", false
 	}
 	if session == "" {
 		writeError(w, r, apicode.SessionRequired, "a direct conversation is read as a session in it: name yours in ?session=")
+		return "", false
+	}
+	if err := s.refuseNamedConversationSession(r.Context(), caller, session); err != nil {
+		s.writeHandlerError(w, r, err)
 		return "", false
 	}
 	in, successor, err := s.inDirectConversation(r, owner, head, session)
@@ -267,7 +271,14 @@ func (s *server) admitsStoredTake(w http.ResponseWriter, r *http.Request, stored
 	return false
 }
 
-func directReader(w http.ResponseWriter, r *http.Request, caller model.Actor) (string, bool) {
+func (s *server) refuseNamedConversationSession(ctx context.Context, caller model.Actor, session string) error {
+	if credentialProvesSession(caller) && caller.ID == session {
+		return nil
+	}
+	return s.refuseSessionOfAnotherPerson(ctx, caller.Owner, session)
+}
+
+func (s *server) directReader(w http.ResponseWriter, r *http.Request, caller model.Actor) (string, bool) {
 	person, proven := refs.DirectPostReader(caller)
 	session := requestSession(r)
 	if !person && proven != "" && session != "" && session != proven {
