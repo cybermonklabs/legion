@@ -3255,6 +3255,7 @@
 ["TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson"]	300
 ["TestOnlyAVerdictIsStored"]	300
 ["TestOnlyAnAcceptEncodingThatTakesGzipIsAnsweredWithIt"]	300
+["TestOnlyAnExpiredCredentialRotatesASocket"]	300
 ["TestOnlyIssueRowsInTheInboxAndDismissedCarryApprovalGates"]	300
 ["TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem"]	300
 ["TestOnlyTheDaemonChangesAStoredGateVerdict"]	300
