@@ -20,13 +20,24 @@ import (
 
 func (w *callerWorld) hidesTarget(t *testing.T, mount callerMount, presented *http.Request, call callerCall) bool {
 	t.Helper()
-	hides, _ := w.served.seenTargetOf(mount.route, nil)
-	if mount.socket || hides == nil || access.SeesEveryRow(call.viewer) {
+	if mount.socket || access.SeesEveryRow(call.viewer) {
 		return false
 	}
 	asked := presented.Clone(presented.Context())
 	for name, value := range call.path {
 		asked.SetPathValue(name, value)
+	}
+	if mount.rule().Kind == CallerResultSupersession {
+		read, _ := w.served.sightOf(projectPathResult)
+		found, sees, err := read(asof.WithoutCut(presented.Context()), w.database.Pool, asked, call.viewer)
+		if err != nil {
+			t.Fatalf("read whether %s's caller sees the result its path names: %v", mount.name(), err)
+		}
+		return !found || !sees
+	}
+	hides, _ := w.served.seenTargetOf(mount.route, nil)
+	if hides == nil {
+		return false
 	}
 	hidden, err := hides(asof.WithoutCut(presented.Context()), w.database.Pool, asked, call.viewer)
 	if err != nil {
@@ -187,7 +198,7 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 		return callerExpect(call.dpop && call.actor.Kind == "session" && call.actor.Proven && call.actor.ID != "", true)
 	},
 	CallerResultSupersession: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
-		return callerExpect(call.human || call.dpop && call.proves() != "" && call.actor.Proven, true)
+		return callerExpect(!call.hidden && (call.human || call.dpop && call.proves() != "" && call.actor.Proven), true)
 	},
 	callerWorkflowWaitSession: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		session := call.proves()
@@ -314,7 +325,8 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 	callerIssueCloser: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		project, _, _ := strings.Cut(call.path["key"], "-")
 		credential := call.credential()
-		return callerExpect(credential.IsPerson() || call.provesProjectDaemon(project), true)
+		person := credential.IsPerson() && (call.human || call.proves() != "")
+		return callerExpect(person || call.provesProjectDaemon(project), true)
 	},
 	callerTaskRelease: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		project, _, _ := strings.Cut(call.path["key"], "-")
