@@ -19,6 +19,7 @@ Each host is stopped from outside, by the exact process id:
 
 Each kill is made for a card and for a person's message.
 While the plugin stands still, the host must not have answered for a message without a record.
+An Oh My Pi release that does not confirm its writes can answer before the save, so a green run on it does not show that the answer waits for the record.
 After the restart the message must be settled and have one row, and a copy of each after one more restart must change nothing.
 
 `watchForRow` starts the watcher for any file and process.
