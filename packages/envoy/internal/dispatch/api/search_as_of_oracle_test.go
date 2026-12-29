@@ -213,7 +213,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 		label := c.label()
 		kinds := searchKindsAsked(searchMeaningUnindexedKinds)
 		cutWalksHold(t, database, raw, main, cutWalkSides(t, database, live, kinds), cutWalkSides(t, database, main, kinds), label)
-		headReads, mainReads := cutReadsHold(t, sampler, live, main, label)
+		headReads, mainReads := cutReadsHold(t, sampler, live, main, label, "")
 		if c.every == 0 && !c.few {
 			cutControlReadsMainAsHead(t, sampler, main, mainReads, label)
 			cutControlReadsExtraScan(t, sampler, live, mainReads, label, false)
@@ -458,7 +458,11 @@ func holdCutCase(t *testing.T, database *store.Store, crossing bool, c cutReadsC
 			cutKeepsEventlessIssuePosts(t, arms, eventless, label)
 			cutControlEventlessIssue(t, database, scoped, arms, cut, label)
 		}
-		headReads, mainReads := cutReadsHold(t, sampler, scoped.live, scoped.main, label)
+		amongEquals := ""
+		if crossing {
+			amongEquals = "message"
+		}
+		headReads, mainReads := cutReadsHold(t, sampler, scoped.live, scoped.main, label, amongEquals)
 		if controls {
 			cutKeepsDocumentAsk(t, arms["ask"], documentAsk, label)
 			cutControlReadsMainAsHead(t, sampler, scoped.main, mainReads, label)
@@ -486,7 +490,7 @@ func holdCutCase(t *testing.T, database *store.Store, crossing bool, c cutReadsC
 			if controls && statusFiltered {
 				cutControlReadsVersion(t, sampler, other.live, cut, caseLabel)
 			}
-			headReads, _ := cutReadsHold(t, sampler, other.live, other.main, caseLabel)
+			headReads, _ := cutReadsHold(t, sampler, other.live, other.main, caseLabel, "")
 			if statusFiltered {
 				cutReadsVersionHolds(t, headReads, "issue", caseLabel)
 			}
@@ -1862,13 +1866,18 @@ func holdCutPlannerInputs(t *testing.T, database *store.Store) cutReadsSampler {
 	return cutReadsSampler{database: database, inputsHeld: true}
 }
 
-func cutReadsHold(t *testing.T, sampler cutReadsSampler, live, main explaintest.Statement, label string) (headReads, mainReads map[string]cutReadsArm) {
+const cutReadsOfBothComparisons = 1.3
+
+func cutReadsHold(t *testing.T, sampler cutReadsSampler, live, main explaintest.Statement, label, amongEquals string) (headReads, mainReads map[string]cutReadsArm) {
 	t.Helper()
 	mainReads = sampler.armBlocks(t, main)
 	headReads = sampler.armBlocks(t, live)
 	problems := cutReadsCostProblems(t, headReads, mainReads, label)
 	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
-		if problem, found := problems[kind]; found {
+		arm := searchMeaningArmKinds[kind]
+		// A list that ends among equals is read from search_vectors and then from embeddings.
+		both := kind == amongEquals && headReads[arm].blocks > 0 && headReads[arm].blocks <= cutReadsOfBothComparisons*mainReads[arm].blocks
+		if problem, found := problems[kind]; found && !both {
 			t.Errorf("%s: %s", label, problem)
 		}
 	}
