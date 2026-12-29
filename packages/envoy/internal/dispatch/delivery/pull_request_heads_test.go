@@ -1888,6 +1888,177 @@ func TestSameEventPullWebhookLeavesTheStoredBaseForAConfirmingRead(t *testing.T)
 	}
 }
 
+func TestASynchronizeAfterAMergeKeepsTheMergedHeadAndFormerHeads(t *testing.T) {
+	t.Parallel()
+	const number = 7412
+	rig := newFormerHeadsRig(t, number)
+	pushedAt, mergedAt := formerHeadsAt(10), formerHeadsAt(20)
+	rig.deliver(deliveryRepo, number, opened(formerH0, formerHeadsAt(0)))
+	rig.deliver(deliveryRepo, number, pushed(formerH0, formerH1, pushedAt))
+	stamp := mergedAt.Format(time.RFC3339)
+	body := pullRequestWebhook(rig.issue, "closed", number, formerH1, "main", formerH3, stamp, stamp)
+	rig.deliverPayload(withTestIDs(envelopePayload(t, body), deliveryRepo, number))
+
+	requireMerge := func(step string) {
+		t.Helper()
+		head := readHead(t, rig.ctx, rig.pool, deliveryRepo, number)
+		if head.State != "merged" || head.HeadSHA != formerH1 || head.BaseRef != "main" {
+			t.Fatalf("%s: #%d is %s at %s targeting %s, want merged at %s targeting main",
+				step, number, head.State, head.HeadSHA, head.BaseRef, formerH1)
+		}
+		merge := readMerge(t, rig.ctx, rig.pool, deliveryRepo, number)
+		if merge.mergeCommitSHA != formerH3 || !sameMoment(merge.mergedAt, &mergedAt) {
+			t.Fatalf("%s: #%d merged at %v with commit %s, want %v with %s",
+				step, number, merge.mergedAt, merge.mergeCommitSHA, mergedAt, formerH3)
+		}
+		if got, want := rig.formerHeads(deliveryRepo, number), []string{formerAt(formerH0, pushedAt)}; !slices.Equal(got, want) {
+			t.Fatalf("%s: #%d keeps former heads %v, want %v", step, number, got, want)
+		}
+	}
+	requireMerge("after the merge")
+	rig.deliver(deliveryRepo, number, pushed(formerH1, formerH2, formerHeadsAt(30)))
+	requireMerge("after the synchronize")
+}
+
+func TestOlderLifecycleWebhooksKeepTheRecordedPullRequest(t *testing.T) {
+	t.Parallel()
+	const number = 7413
+	oldAt, recordedAt, readAt := formerHeadsAt(10), formerHeadsAt(30), formerHeadsAt(40)
+	for _, scenario := range []struct {
+		name              string
+		closedBeforeRead  bool
+		recorded, delayed prEvent
+	}{
+		{"older open", false, opened(formerH1, recordedAt), opened(formerH0, oldAt)},
+		{"older synchronize after an open", false, opened(formerH1, recordedAt), pushed(formerH0, formerH2, oldAt)},
+		{"older close after an open", false, opened(formerH1, recordedAt), closedUnmerged(formerH0, oldAt)},
+		{"older close after a reopen", true, reopened(formerH1, recordedAt), closedUnmerged(formerH0, oldAt)},
+		{"older reopen after a close", false, closedUnmerged(formerH1, recordedAt), reopened(formerH0, oldAt)},
+		{"reopen delivered after its read", true, reopened(formerH1, recordedAt), reopened(formerH1, oldAt)},
+		{"older synchronize after a close", false, closedUnmerged(formerH1, recordedAt), pushed(formerH0, formerH2, oldAt)},
+		{"close delivered after its read", false, closedUnmerged(formerH1, recordedAt), closedUnmerged(formerH1, recordedAt)},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			rig := newFormerHeadsRig(t, number)
+			answerPullHeadOrderingRead(t, rig, number, scenario.recorded)
+			rig.deliver(deliveryRepo, number, opened(formerH0, formerHeadsAt(0)))
+			if scenario.closedBeforeRead {
+				rig.deliver(deliveryRepo, number, closedUnmerged(formerH0, formerHeadsAt(5)))
+			}
+			if err := NewAttributor().RefreshPullRequestHead(rig.ctx, rig.pool, rig.fake.newTestClient(), nil, nil, deliveryRepo, number, readAt); err != nil {
+				t.Fatalf("read the current pull request: %v", err)
+			}
+			requireCurrent := func(step string) {
+				t.Helper()
+				var state, head, base string
+				var eventAt, checkedAt *time.Time
+				if err := rig.pool.QueryRow(rig.ctx, `
+					select state, head_sha, base_ref, event_at, checked_at
+					from pull_request_heads where repo = $1 and number = $2`,
+					deliveryRepo, number).Scan(&state, &head, &base, &eventAt, &checkedAt); err != nil {
+					t.Fatalf("%s: read #%d: %v", step, number, err)
+				}
+				if state != scenario.recorded.state || head != formerH1 || base != "main" ||
+					!sameMoment(eventAt, &recordedAt) || !sameMoment(checkedAt, &readAt) {
+					t.Fatalf("%s: #%d is %s at %s targeting %s, event at %v, checked at %v; want %s at %s targeting main, event at %v, checked at %v",
+						step, number, state, head, base, eventAt, checkedAt, scenario.recorded.state, formerH1, recordedAt, readAt)
+				}
+			}
+			requireCurrent("after the GitHub read")
+			rig.deliver(deliveryRepo, number, scenario.delayed)
+			requireCurrent("after the delayed webhook")
+		})
+	}
+}
+
+func TestAClocklessSynchronizeMovesTheHeadAndRequiresARead(t *testing.T) {
+	t.Parallel()
+	const number = 7414
+	at, readAt := formerHeadsAt(10), formerHeadsAt(40)
+	rig := newFormerHeadsRig(t, number)
+	answerPullHeadOrderingRead(t, rig, number, opened(formerH1, at))
+	requireHead := func(step, sha string, checked bool) {
+		t.Helper()
+		got := readHead(t, rig.ctx, rig.pool, deliveryRepo, number)
+		if got.HeadSHA != sha || got.State != "open" || got.BaseRef != "main" || (got.CheckedAt != nil) != checked {
+			t.Fatalf("%s: #%d is %s at %s targeting %s, checked at %v; want open at %s targeting main, checked %v",
+				step, number, got.State, got.HeadSHA, got.BaseRef, got.CheckedAt, sha, checked)
+		}
+	}
+	rig.deliver(deliveryRepo, number, opened(formerH0, at))
+	if err := MarkPullRequestHeadChecked(rig.ctx, rig.pool, deliveryRepo, number, at); err != nil {
+		t.Fatalf("record the first head as checked: %v", err)
+	}
+	requireHead("before the clockless synchronize", formerH0, true)
+	body := rig.webhook(deliveryRepo, number, pushed(formerH0, formerH1, at))
+	delete(body["pull_request"].(map[string]any), "updated_at")
+	rig.deliverPayload(envelopePayload(t, body))
+	requireHead("after the clockless synchronize", formerH1, false)
+	if err := NewAttributor().RefreshPullRequestHead(rig.ctx, rig.pool, rig.fake.newTestClient(), nil, nil, deliveryRepo, number, readAt); err != nil {
+		t.Fatalf("read the current pull request: %v", err)
+	}
+	requireHead("after GitHub confirms the head", formerH1, true)
+}
+
+func answerPullHeadOrderingRead(t *testing.T, rig *formerHeadsRig, number int, event prEvent) {
+	t.Helper()
+	rig.fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", deliveryRepo, number), func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, rig.webhook(deliveryRepo, number, event)["pull_request"])
+	})
+	rig.fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d/commits", deliveryRepo, number), func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{})
+	})
+}
+
+func TestAnOlderSynchronizeKeepsTheNewerPullRequestBase(t *testing.T) {
+	t.Parallel()
+	const number = 7415
+	mainBase, releaseBase := sha("e"), sha("f")
+	rig := newFormerHeadsRig(t, number)
+	deliver := func(event prEvent, base, baseSHA string) {
+		t.Helper()
+		body := rig.webhook(deliveryRepo, number, event)
+		pull := body["pull_request"].(map[string]any)
+		pull["head"].(map[string]any)["ref"] = "legion/" + rig.issue
+		pull["base"] = map[string]any{"ref": base, "sha": baseSHA}
+		rig.deliverPayload(envelopePayload(t, body))
+	}
+	requireBase := func(step string) *time.Time {
+		t.Helper()
+		var state, head, base, baseSHA string
+		var checkedAt *time.Time
+		if err := rig.pool.QueryRow(rig.ctx, `
+			select state, head_sha, base_ref, coalesce(base_sha, ''), checked_at
+			from pull_request_heads where repo = $1 and number = $2`,
+			deliveryRepo, number).Scan(&state, &head, &base, &baseSHA, &checkedAt); err != nil {
+			t.Fatalf("%s: read #%d: %v", step, number, err)
+		}
+		if state != "open" || head != formerH3 || base != "release" || baseSHA != releaseBase || checkedAt == nil {
+			t.Fatalf("%s: #%d is %s at %s targeting %s at %s, checked at %v; want open at %s targeting release at %s, checked",
+				step, number, state, head, base, baseSHA, checkedAt, formerH3, releaseBase)
+		}
+		return checkedAt
+	}
+	deliver(opened(formerH0, formerHeadsAt(0)), "main", mainBase)
+	deliver(pushed(formerH2, formerH3, formerHeadsAt(20)), "release", releaseBase)
+	if err := MarkPullRequestHeadChecked(rig.ctx, rig.pool, deliveryRepo, number, formerHeadsAt(30)); err != nil {
+		t.Fatalf("record the newer base as checked: %v", err)
+	}
+	checkedAt := requireBase("after the newer synchronize")
+	requireFormerHeads := func(want ...string) {
+		t.Helper()
+		if got := rig.formerHeads(deliveryRepo, number); !slices.Equal(got, want) {
+			t.Fatalf("#%d former heads = %v, want %v", number, got, want)
+		}
+	}
+	requireFormerHeads(formerAt(formerH2, formerHeadsAt(20)))
+	deliver(pushed(formerH0, formerH1, formerHeadsAt(10)), "main", mainBase)
+	if got := requireBase("after the older synchronize"); !sameMoment(got, checkedAt) {
+		t.Fatalf("after the older synchronize #%d is checked at %v, want the preexisting %v", number, got, checkedAt)
+	}
+	requireFormerHeads(formerAt(formerH0, formerHeadsAt(10)), formerAt(formerH2, formerHeadsAt(20)))
+}
+
 func TestPreviousReleaseCannotRevalidateAnOldPullBase(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []struct {
