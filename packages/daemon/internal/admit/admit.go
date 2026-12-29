@@ -132,6 +132,7 @@ type taskAdmissionReadKey struct{}
 
 type taskAdmissionRead struct {
 	facts            dispatch.WorkflowAdmission
+	visibleBlockers  []string
 	revision         int64
 	status           string
 	parent           string
@@ -185,7 +186,7 @@ func (a *Admission) ReadTaskAdmission(ctx context.Context, keys []string) contex
 				a.log.Warn("could not read task wait ownership for admission", "issue", key, "error", waitErr)
 			}
 		}
-		positional := snapshot.PositionalPlan()
+		positional, visible := snapshot.PositionalPlan(), snapshot.Admission.BlockedBy
 		if !positional {
 			snapshot.Admission.BlockedBy = nil
 		}
@@ -194,7 +195,7 @@ func (a *Admission) ReadTaskAdmission(ctx context.Context, keys []string) contex
 			snapshot.Plan.ID == workflow.PlanID(key, uint64(snapshot.Plan.Generation)) {
 			entryPlan = snapshot.Plan
 		}
-		readings[key] = taskAdmissionRead{facts: snapshot.Admission, revision: snapshot.Revision, status: snapshot.Status,
+		readings[key] = taskAdmissionRead{facts: snapshot.Admission, visibleBlockers: visible, revision: snapshot.Revision, status: snapshot.Status,
 			parent: parent, boundParent: boundParent, readyTaskWork: readyTaskWork, positionalPlan: positional, entryPlan: entryPlan, err: err,
 			ownsStandingWait: ownsWait, waitKnown: waitKnown,
 			canResumeInSlot: snapshot.Open && snapshot.Labeled && inFlightStatus(snapshot.Status)}
@@ -2293,6 +2294,47 @@ func (a *operation) observePendingRank(ctx context.Context, tx pgx.Tx) error {
 	return a.observeRankFact(ctx, tx, fact)
 }
 
+func (a *operation) keepVisibleBlockers(ctx context.Context, tx pgx.Tx) error {
+	readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
+	if len(readings) == 0 {
+		return nil
+	}
+	kept, err := a.store.VisibleBlockers(ctx, tx, a.project)
+	if err != nil {
+		return err
+	}
+	seen := make(map[string]record.VisibleBlockers, len(kept)+len(readings))
+	maps.Copy(seen, kept)
+	for key, read := range readings {
+		switch {
+		case dispatch.NoRouteAtV2(read.err), read.err == nil && read.positionalPlan:
+			delete(seen, key)
+		case read.err == nil && read.revision >= seen[key].Revision:
+			seen[key] = record.VisibleBlockers{Revision: read.revision, Keys: read.visibleBlockers}
+		}
+	}
+	same := func(a, b record.VisibleBlockers) bool {
+		return a.Revision == b.Revision && slices.Equal(a.Keys, b.Keys)
+	}
+	if maps.EqualFunc(seen, kept, same) {
+		return nil
+	}
+	recorded, err := a.store.IssuesOf(ctx, tx, a.project, slices.Sorted(maps.Keys(seen)))
+	if err != nil {
+		return err
+	}
+	shown := make(map[string]record.VisibleBlockers, len(recorded))
+	for _, issue := range recorded {
+		if !record.OutOfWorkflow(issue.Status) {
+			shown[issue.Key] = seen[issue.Key]
+		}
+	}
+	if maps.EqualFunc(shown, kept, same) {
+		return nil
+	}
+	return a.store.PutVisibleBlockers(ctx, tx, a.project, shown)
+}
+
 func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bool, kind signals.PassKind) (admitted int, released []string, err error) {
 	var moves passMoves
 	defer a.logPassMoves(ctx, &moves)
@@ -2318,6 +2360,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	}
 	checked, _ := ctx.Value(taskGrantChecksKey{}).(map[string]int64)
 	if err := a.observePendingRank(ctx, tx); err != nil {
+		return 0, nil, err
+	}
+	if err := a.keepVisibleBlockers(ctx, tx); err != nil {
 		return 0, nil, err
 	}
 	run := a.beginPass()

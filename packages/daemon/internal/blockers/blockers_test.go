@@ -157,6 +157,51 @@ func TestAStartedIssuePastItsReviewWaitsOnNothing(t *testing.T) {
 	}
 }
 
+func TestShownBlockedNamesDispatchsBlockersOnlyForIssuesItsAnswerHolds(t *testing.T) {
+	const copied, shown = "LEGION-90", "OTHER-7"
+	child := func(key, status string) record.Issue {
+		return record.Issue{Key: key, Tree: "LEGION-1", Phase: phase.Admitted, Status: status}
+	}
+	root := func(key string) record.Issue {
+		return record.Issue{Key: key, Tree: key, Phase: phase.Admitted, Status: "todo"}
+	}
+	seen := record.VisibleBlockers{Revision: 3, Keys: []string{shown}}
+	issues := []record.Issue{
+		root("LEGION-10"), root("LEGION-11"), root("LEGION-12"),
+		child("LEGION-21", "todo"), child("LEGION-22", "in_progress"), child("LEGION-23", "backlog"),
+		root("LEGION-30"), root("LEGION-31"),
+	}
+	rows := map[string]Row{copied: {Status: "todo"}}
+	for _, issue := range issues {
+		rows[issue.Key] = Row{Status: issue.Status, Blockers: []string{copied}}
+	}
+	facts := record.LineFacts{VisibleBlockers: map[string]record.VisibleBlockers{
+		"LEGION-10": seen, "LEGION-11": {Revision: 3},
+		"LEGION-21": seen, "LEGION-22": seen, "LEGION-23": seen,
+		"LEGION-30": seen, "LEGION-31": seen,
+	}}
+	line := []record.LineEntry{
+		{Issue: issues[0], Kind: record.LineQueuedRoot},
+		{Issue: issues[1], Kind: record.LineQueuedRoot},
+		{Issue: issues[2], Kind: record.LineQueuedRoot},
+		{Issue: issues[6], Kind: record.LineAnswered, Holds: true},
+		{Issue: issues[7], Kind: record.LineWaitingOnIssue, Waits: []string{"LEGION-32"}},
+	}
+	slots := []record.Slot{{Issue: "LEGION-22"}, {Issue: "LEGION-30"}}
+	want := []record.BlockedIssue{
+		{Issue: "LEGION-10", BlockedBy: []string{shown}},
+		{Issue: "LEGION-12", BlockedBy: []string{copied}},
+		{Issue: "LEGION-21", BlockedBy: []string{shown}},
+		{Issue: "LEGION-31", BlockedBy: []string{"LEGION-32", shown}},
+	}
+	if got := ShownBlocked(rows, issues, slots, line, facts); !reflect.DeepEqual(got, want) {
+		t.Errorf("ShownBlocked = %+v, want %+v", got, want)
+	}
+	if got, want := Blocked(rows, issues, line, facts), Blocked(rows, issues, line, record.LineFacts{}); !reflect.DeepEqual(got, want) {
+		t.Errorf("the list admission judges by = %+v beside Dispatch's shown blockers, want %+v as without them", got, want)
+	}
+}
+
 func TestBlockedKeepsTheCycleOfAChildBothDecidersName(t *testing.T) {
 	parent := "LEGION-10"
 	rows := Rows([]record.DispatchIssueRow{

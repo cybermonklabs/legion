@@ -2,6 +2,9 @@ package admit
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -9,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -16,6 +20,116 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
+
+func TestTheStateNamesTheBlockersDispatchShowsAndAdmitsByItsAnswerAlone(t *testing.T) {
+	t.Parallel()
+	const named, hidden, free, blocker = "LEGION-900", "LEGION-901", "LEGION-902", "OTHER-7"
+	keys := []string{named, hidden, free}
+	pool := migratedPool(t)
+	summaries := make([]dispatch.IssueSummary, len(keys))
+	for i, key := range keys {
+		seedWaiting(t, pool, key, string(rune('A'+i)))
+		summaries[i] = dispatch.IssueSummary{Key: key, Status: "todo", LastSeq: 3, BlockedBy: []string{blocker}}
+	}
+	seedNoRankRoute(t, pool)
+	admission := quiet(t, 2)
+	type answer struct {
+		revision int64
+		eligible bool
+		shown    []string
+	}
+	var answers map[string]answer
+	var refusal error
+	admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+		read := answers[key]
+		return dispatch.WorkflowSnapshot{Issue: key, Project: testProject, Revision: read.revision, Status: "todo", Open: true, Labeled: true,
+			Admission: dispatch.WorkflowAdmission{Eligible: read.eligible, BlockedBy: read.shown}}, refusal
+	}, func(string) {})
+	waitsOnBlocker := func(key string) []record.BlockedIssue {
+		return []record.BlockedIssue{{Issue: key, BlockedBy: []string{blocker}}}
+	}
+	for _, pass := range []struct {
+		name    string
+		answers map[string]answer
+		refusal error
+		slots   []string
+		waiting []string
+		blocked []record.BlockedIssue
+	}{
+		{
+			name:    "one blocker is shown and one is hidden",
+			answers: map[string]answer{named: {revision: 3, shown: []string{blocker}}, hidden: {revision: 3}, free: {revision: 3, eligible: true}},
+			slots:   []string{free},
+			waiting: []string{named, hidden},
+			blocked: waitsOnBlocker(named),
+		},
+		{
+			name:    "Dispatch does not answer",
+			refusal: &dispatch.Error{Status: http.StatusServiceUnavailable},
+			slots:   []string{free},
+			waiting: []string{named, hidden},
+			blocked: waitsOnBlocker(named),
+		},
+		{
+			name:    "an older answer arrives late",
+			answers: map[string]answer{named: {revision: 2}, hidden: {revision: 2, shown: []string{blocker}}, free: {revision: 2, eligible: true}},
+			slots:   []string{free},
+			waiting: []string{named, hidden},
+			blocked: waitsOnBlocker(named),
+		},
+		{
+			name:    "the shown blocker finished and a hidden one did not",
+			answers: map[string]answer{named: {revision: 3}, hidden: {revision: 3}, free: {revision: 3, eligible: true}},
+			slots:   []string{free},
+			waiting: []string{named, hidden},
+		},
+		{
+			name:    "Dispatch admits an issue beside a blocker it shows",
+			answers: map[string]answer{named: {revision: 4, eligible: true, shown: []string{blocker}}, hidden: {revision: 4}, free: {revision: 4, eligible: true}},
+			slots:   []string{free, named},
+			waiting: []string{hidden},
+		},
+		{
+			name:    "a Dispatch with no workflow route leaves the daemon's own copy to decide",
+			refusal: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"},
+			slots:   []string{free, named},
+			waiting: []string{hidden},
+			blocked: waitsOnBlocker(hidden),
+		},
+	} {
+		answers, refusal = pass.answers, pass.refusal
+		ctx := admission.ReadTaskAdmission(t.Context(), keys)
+		ctx = blockers.WithNativeAdmission(ctx, admission.UsesTypedAdmission)
+		if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := blockers.Reconcile(ctx, tx, record.NewStore(), testProject, summaries); err != nil {
+				return err
+			}
+			_, err := admission.Recover(ctx, tx, nil, 0, intake.DispatchConsumerPosition{})
+			return err
+		}); err != nil {
+			t.Fatalf("%s: %v", pass.name, err)
+		}
+		if got := slottedKeys(t, pool); !slices.Equal(got, pass.slots) {
+			t.Fatalf("%s: slots are held by %v, want %v", pass.name, got, pass.slots)
+		}
+		encoded, err := json.Marshal(servedBlock(t, pool, admission))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var served record.AdmissionBlock
+		if err := json.Unmarshal(encoded, &served); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(served.Waiting, pass.waiting) {
+			t.Fatalf("%s: the state's waiting line is %v, want %v", pass.name, served.Waiting, pass.waiting)
+		}
+		for reader, got := range map[string][]record.BlockedIssue{"the state": served.Blocked, "the controller's notice": blockedNow(t, pool, admission)} {
+			if len(got)+len(pass.blocked) != 0 && !reflect.DeepEqual(got, pass.blocked) {
+				t.Fatalf("%s: %s names %+v as blocked, want %+v", pass.name, reader, got, pass.blocked)
+			}
+		}
+	}
+}
 
 func TestTaskAdmissionOfFirstPhaseDoesNotAdvancePositionalWork(t *testing.T) {
 	t.Parallel()

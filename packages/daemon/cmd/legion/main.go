@@ -270,14 +270,18 @@ func heldAdmissionSummary(held []api.HeldIssue) string {
 }
 
 func admissionRankLine(rank api.AdmissionRankView) string {
-	if rank.ReadAt == nil {
-		if rank.Unread != nil {
-			return "rank: not read yet: " + rank.Unread.Reason
-		}
+	setting := strings.ReplaceAll(string(rank.Setting), "_", " ")
+	var line string
+	switch {
+	case rank.Revision > 0:
+		line = fmt.Sprintf("rank: %s, committed revision %d", setting, rank.Revision)
+	case rank.ReadAt != nil:
+		line = fmt.Sprintf("rank: %s, read %s", setting, rank.ReadAt.UTC().Format(time.RFC3339Nano))
+	case rank.Unread != nil:
+		return "rank: not read yet: " + rank.Unread.Reason
+	default:
 		return "rank: not read yet"
 	}
-	line := fmt.Sprintf("rank: %s, read %s", strings.ReplaceAll(string(rank.Setting), "_", " "),
-		rank.ReadAt.UTC().Format(time.RFC3339Nano))
 	if rank.Unread != nil {
 		line += "; unread: " + rank.Unread.Reason
 	}

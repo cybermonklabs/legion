@@ -21,6 +21,11 @@ func TestTheRankLineKeepsTheLastDecisionBesideItsUnreadReason(t *testing.T) {
 			"rank: priority first, read 2026-12-14T13:00:00Z"},
 		{"a fresh read due", api.AdmissionRankView{Setting: record.PriorityFirst, ReadAt: &readAt, Unread: fenced},
 			"rank: priority first, read 2026-12-14T13:00:00Z; unread: A newer Dispatch rank input changed LEGION-20."},
+		{"a committed order", api.AdmissionRankView{Setting: record.BoardRankAlone, Revision: 7, Order: []string{"LEGION-2", "LEGION-1"}},
+			"rank: board rank alone, committed revision 7"},
+		{"a committed order the daemon cannot use since its start",
+			api.AdmissionRankView{Setting: record.BoardRankAlone, Unread: &record.RankUnread{Reason: record.RankReasonBoot}},
+			"rank: not read yet: " + record.RankReasonBoot},
 		{"never read", api.AdmissionRankView{Unread: &record.RankUnread{Reason: record.RankReasonBoot}},
 			"rank: not read yet: " + record.RankReasonBoot},
 	} {

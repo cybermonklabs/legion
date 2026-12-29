@@ -71,3 +71,34 @@ func (s *Postgres) QueueAdmissionBlock(ctx context.Context, tx pgx.Tx, project s
 	state.queued(ctx)
 	return true, nil
 }
+
+// VisibleBlockers is the unfinished blockers Dispatch showed of one issue in the answer that says
+// whether the issue can take a slot, at that answer's revision. It serves the display alone:
+// Dispatch can refuse an issue for a blocker it does not show, so neither a named blocker nor an
+// empty list says whether the issue can start.
+type VisibleBlockers struct {
+	Revision int64    `json:"revision"`
+	Keys     []string `json:"keys"`
+}
+
+// VisibleBlockers answers, by issue, the blockers PutVisibleBlockers last kept for project.
+func (s *Postgres) VisibleBlockers(ctx context.Context, tx pgx.Tx, project string) (map[string]VisibleBlockers, error) {
+	var seen map[string]VisibleBlockers
+	err := tx.QueryRow(ctx, `select observed from admission_blockers where project = $1`, project).Scan(&seen)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("read the blockers Dispatch showed of the issues of %s: %w", project, err)
+	}
+	return seen, nil
+}
+
+// PutVisibleBlockers replaces the blockers kept for project. The caller holds the admission lock,
+// so no other pass's answers are lost between its read and this write.
+func (s *Postgres) PutVisibleBlockers(ctx context.Context, tx pgx.Tx, project string, seen map[string]VisibleBlockers) error {
+	tag, err := tx.Exec(ctx, `insert into admission_blockers (project, observed) values ($1, $2)
+		on conflict (project) do update set observed = excluded.observed`, project, seen)
+	if err != nil {
+		return fmt.Errorf("keep the blockers Dispatch showed of the issues of %s: %w", project, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
