@@ -31,8 +31,10 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
+import { MarkdownBody } from "../../refs/MarkdownBody";
 import { issueKeyPattern } from "../../refs/page-routes";
 import { ReferenceLink } from "../../refs/ReferenceLink";
+import { WHOLE_TEXT } from "../../refs/task-comments";
 import { Sparkle } from "./DoRow";
 import { approveHeld, approveWords, inReview, isTicked, type Ticks } from "./plan-review";
 import {
@@ -79,6 +81,7 @@ export interface RunModel {
     | { readonly action: RunAction | undefined; readonly own: boolean; readonly text: string }
     | undefined;
   readonly hint: string | undefined;
+  readonly items: readonly string[];
   readonly noteAction: RunAction | undefined;
   readonly lost: boolean;
   readonly note: string | undefined;
@@ -1148,15 +1151,23 @@ export function RunView({
         <PlanList model={model} now plan={plan} />
       )}
       {phase === "question" && model.reply !== undefined ? (
-        <div className="flex min-w-0 items-start gap-2">
+        <div className="flex min-w-0 items-start gap-2" data-plan-answer="">
           <span className="inline-flex h-5 shrink-0 items-center">
             <Sparkle />
           </span>
-          <p
-            className={`min-w-0 whitespace-pre-line break-words text-sm leading-prose ${textPrimaryOnSurface}`}
+          <div
+            className={`min-w-0 flex-1 break-words text-sm leading-prose ${textPrimaryOnSurface}`}
           >
-            {model.reply}
-          </p>
+            <MarkdownBody
+              chips
+              knownIssueKeys={model.items}
+              markdown={model.reply}
+              referenceText={model.items.join(" ")}
+              softBreaks="line"
+              surface="agent-turn-text"
+              taskComments={WHOLE_TEXT}
+            />
+          </div>
         </div>
       ) : null}
       {(phase === "failure" || phase === "result") && model.failure !== undefined ? (

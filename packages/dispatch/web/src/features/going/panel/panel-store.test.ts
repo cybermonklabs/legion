@@ -6,6 +6,8 @@ import {
   closePanel,
   dockPanel,
   keepAtSide,
+  newConversation,
+  panelOpen,
   panelState,
   resetPanel,
   subscribePanel,
@@ -21,7 +23,12 @@ afterEach(() => {
 });
 
 test("the panel starts closed, at the side, with nothing to take over", () => {
-  expect(panelState()).toEqual({ taking: undefined, width: "side" });
+  expect(panelState()).toEqual({
+    generation: 0,
+    open: false,
+    taking: undefined,
+    width: "side",
+  });
 });
 
 test("Open in panel opens the panel on the question the bar was asked", () => {
@@ -51,15 +58,25 @@ test("the close control leaves no conversation to take over", () => {
   askInPanel({ context: CONTEXT, line: "ask", words: "what is open" });
   closePanel();
   expect(panelState().taking).toBeUndefined();
+  expect(panelOpen()).toBe(false);
+});
+
+test("New leaves the conversation and keeps the panel open", () => {
+  askInPanel({ context: CONTEXT, line: "ask", words: "what is open" });
+  const before = panelState().generation;
+  newConversation();
+  expect(panelState().taking).toBeUndefined();
+  expect(panelOpen()).toBe(true);
+  expect(panelState().generation).toBe(before + 1);
 });
 
 test("widening and docking keep the conversation the panel shows", () => {
   askInPanel({ context: CONTEXT, line: "ask", words: "what is open" });
   const taking = panelState().taking;
   widenPanel();
-  expect(panelState()).toEqual({ taking, width: "wide" });
+  expect(panelState()).toMatchObject({ open: true, taking, width: "wide" });
   dockPanel();
-  expect(panelState()).toEqual({ taking, width: "side" });
+  expect(panelState()).toMatchObject({ open: true, taking, width: "side" });
 });
 
 test("the width the person chose outlives one conversation", () => {

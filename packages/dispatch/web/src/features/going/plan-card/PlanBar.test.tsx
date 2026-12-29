@@ -1138,7 +1138,7 @@ test("a question from the bar is said beside the drawn mark, and the box asks fo
     const said = within(runView()).getByText("Which issue do you mean?", {
       selector: "p:not([role])",
     });
-    expect(said.parentElement?.querySelector("svg")).not.toBeNull();
+    expect(said.closest("[data-plan-answer]")?.querySelector("svg")).not.toBeNull();
   } finally {
     bar.restore();
   }
