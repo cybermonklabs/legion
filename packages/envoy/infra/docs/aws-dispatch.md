@@ -27,11 +27,13 @@ an Aurora PostgreSQL 17 Serverless v2 database `<prefix><N>-db` (storage encrypt
 only, an RDS-managed master secret, 7 days of backups, a final snapshot on delete), its IAM roles,
 an agent token and a cookie signing key in secrets of its own, and an SNS alarm topic encrypted
 under a key of its own. The bootstrap task then makes Dispatch's database and login inside the
-server, whichever server it is, and the read role `dispatch_reader`, whose columns Dispatch's
-migrations grant: Dispatch's login is `NOCREATEROLE`, so its migration
-`20261224052013_dispatch_reader_columns` cannot make the role. The bootstrap runs again only when an
+server, whichever server it is, and three roles: the read role `dispatch_reader`, whose columns
+Dispatch's migrations grant, and `dispatch_app` and `dispatch_row_limited`, which a release that
+holds the migration `20261225163000_request_roles` needs to exist. It lets Dispatch's login take `dispatch_app`. Dispatch's login is `NOCREATEROLE`, so
+its migrations `20261224052013_dispatch_reader_columns` and `20261225163000_request_roles` cannot
+make the roles. The bootstrap runs again only when an
 apply changes its task definition, and `image` is a separate input, so apply the component version
-that makes the role before moving `image` to a Dispatch release that holds that migration; a
+that makes the roles before moving `image` to a Dispatch release that holds those migrations; a
 Dispatch that boots first fails each boot with `permission denied to create role`, which its log
 explains. S3 bucket names are unique across the whole partition, so with no
 `namePrefix` each bucket's name ends in `-<account id>-<region>`
@@ -191,7 +193,8 @@ hyphens starting with a letter or digit, or that is repeated, `database` or `htt
 HTTPS egress is `<N>-task-egress-https`), or a peer with no group or port; a database name,
 user or master user that is not a PostgreSQL identifier; a `databaseUser` that is the server's
 master login (`masterUsername`, or `dispatch_admin` on the database the component makes), whose
-password the bootstrap would replace; `secretAdministrators` without `secretDeployers`; an
+password the bootstrap would replace, or a role that Dispatch's migrations use (`dispatch_app`,
+`dispatch_row_limited` or `dispatch_reader`); `secretAdministrators` without `secretDeployers`; an
 `alarmTopicEncryption` other than `key` or `none`, or one beside `alarmTopicArn`; a capacity range
 Aurora does not take; a name too long for a target group or a role, or, with no `namePrefix`, a
 bucket name too long for 63 characters once its `-<account id>-<region>` suffix is added; and every
@@ -208,6 +211,12 @@ role. A new password, which comes with a new version of
 `<N>-database-bootstrap`, which sets the password, and `<N>-roll-on-new-login` then starts a new
 deployment of the service, whose tasks read the secret as they start. That Command does nothing when
 it is first made, so a new or adopted deployment starts no extra rollout.
+
+The administrator bootstrap also creates the `NOLOGIN`, `NOBYPASSRLS` roles `dispatch_app` (`NOINHERIT`) and `dispatch_row_limited` where they are missing, so the service login stays `NOCREATEROLE`.
+It grants `dispatch_app` to `databaseUser` with `SET TRUE, INHERIT FALSE` where that login cannot switch into the role yet.
+A membership that already allows the switch stays as it is.
+It refuses to continue if a pre-existing `dispatch_app` holds or can switch into `SUPERUSER`, `CREATEROLE`, `REPLICATION` or `BYPASSRLS`, rather than altering that role.
+Existing AWS deployments must run this bootstrap update before rolling a server image whose migrations require `dispatch_app`.
 
 The credentials' new version is written before the bootstrap runs, so after a refused change of
 `databaseUser` the secret names a login that does not exist. The tasks that run keep working, but
