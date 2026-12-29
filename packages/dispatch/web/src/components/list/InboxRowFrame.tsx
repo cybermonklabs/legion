@@ -1,4 +1,10 @@
-import { type FocusEvent, type ReactNode, useContext } from "react";
+import {
+  type ComponentProps,
+  createContext,
+  type FocusEvent,
+  type ReactNode,
+  useContext,
+} from "react";
 
 import type { AskUrgency } from "../../api/types";
 import type { PriorityView } from "../../features/issue/issue-priority";
@@ -18,9 +24,12 @@ export function compactInboxRowAge(at: string | undefined, clock: number): strin
   return at === undefined ? undefined : compactAgeWords(at, clock);
 }
 
+export const HostedRowContext = createContext(false);
+
 export function InboxRowShell({
   children,
   group: groupKey,
+  hold,
   id,
   onRelease,
   onSelect,
@@ -29,6 +38,7 @@ export function InboxRowShell({
 }: {
   children: ReactNode;
   group: string;
+  hold?: number | undefined;
   id: string;
   onRelease: (() => void) | undefined;
   onSelect: ((id: string, event?: Event) => void) | undefined;
@@ -46,13 +56,15 @@ export function InboxRowShell({
     // biome-ignore lint/a11y/useKeyWithClickEvents: the keyboard selects a row through the Inbox's own registry (`j`, `k` and the arrows); the click is the pointer's way to that same selection.
     <li
       aria-current={selected ? "true" : undefined}
+      aria-hidden={hold === undefined ? undefined : "true"}
       aria-posinset={slot === undefined ? undefined : slot.index + 1}
       aria-setsize={slot?.count}
       // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-      className={`group rounded-xl ${listFocusRing} ${selected ? surfaceMutedBg : ""}`}
+      className={`group rounded-xl ${listFocusRing} ${selected ? surfaceMutedBg : ""} ${hold === undefined ? "" : "overflow-hidden [overflow-anchor:none]"}`}
       data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
       data-inbox-group={groupKey}
       data-inbox-row={id}
+      data-inbox-row-held={hold === undefined ? undefined : ""}
       data-inbox-section={section}
       data-inbox-selected={selected ? "true" : undefined}
       data-index={slot?.index}
@@ -73,11 +85,16 @@ export function InboxRowShell({
       }
       onPointerLeave={onRelease}
       ref={slot?.measure}
+      style={hold === undefined ? undefined : { height: `${hold}px` }}
       tabIndex={-1}
     >
       {children}
     </li>
   );
+}
+
+function HostedShell({ children }: ComponentProps<typeof InboxRowShell>): ReactNode {
+  return children;
 }
 
 export type ShortRowPart =
@@ -120,8 +137,9 @@ export function ShortRowFrame({
   urgency: AskUrgency | null;
 }): ReactNode {
   const text = children("text");
+  const Shell = useContext(HostedRowContext) ? HostedShell : InboxRowShell;
   return (
-    <InboxRowShell
+    <Shell
       group={groupKey}
       id={id}
       onRelease={onRelease}
@@ -165,6 +183,6 @@ export function ShortRowFrame({
         )}
         {children("after")}
       </div>
-    </InboxRowShell>
+    </Shell>
   );
 }

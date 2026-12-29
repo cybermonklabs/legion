@@ -449,6 +449,41 @@ test("a thread's address opens only a thread of its issue: a reply's address ope
   }
 });
 
+// SLOW(>=2s): it seeds 100 threads, two pages of the list.
+test("after End lands on rows that were never drawn, a thread that arrives at the top leaves the rows on the screen in place", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const ids: string[] = [];
+  for (let index = 1; index <= 100; index += 1) {
+    const written = await createComment(issue.key, {
+      body: `Mirror ${index} caught up after the restart.`,
+    });
+    ids.push(written.id);
+  }
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(threadsAt(issue.key));
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(50);
+    await list(page).getByRole("button", { name: "Show more threads" }).click();
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(100);
+    await list(page).focus();
+    await page.keyboard.press("End");
+    await nextFrames(page);
+    const lastRow = ids[1] ?? "";
+    const lastTop = await rowTop(page, lastRow);
+    await createComment(issue.key, { body: "A new thread after the jump." });
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(101);
+    await nextFrames(page);
+    expect(await rowTop(page, lastRow), "the row on the screen stays in place").toBe(lastTop);
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): it seeds 52 threads, more than one page of the list.
 test("on a phone Back returns to the list's place and to the row that was opened, or to the list when that row is not drawn, and a failed Show more says so beside the button", async ({
   browser,

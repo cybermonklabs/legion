@@ -15,7 +15,11 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { MyReplyRow } from "../../api/types";
-import { compactInboxRowAge } from "../../components/list/InboxRowFrame";
+import {
+  compactInboxRowAge,
+  HostedRowContext,
+  InboxRowShell,
+} from "../../components/list/InboxRowFrame";
 import { QueryError } from "../../components/QueryError";
 import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../../lib/near-cards";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -225,7 +229,7 @@ const REVEAL_ABOVE = 2;
 
 const ROW_GUESS = 56;
 
-const HELD = "data-issue-threads-held";
+const HELD = "data-inbox-row-held";
 
 function onScreen(list: HTMLElement | null, box: DOMRect): boolean {
   const scroller = list?.closest(LIST_SCROLLER)?.getBoundingClientRect();
@@ -317,49 +321,27 @@ const ThreadsListRow = memo(function ThreadsListRow({
     if (!held) heights.set(id, box.height);
     else if (onScreen(list, box)) cards.keep(id);
   }, [held, list]);
-  if (held) {
-    return (
-      <li
-        aria-hidden="true"
-        className={`overflow-hidden text-sm [overflow-anchor:none] ${textMutedOnCanvas}`}
-        data-inbox-row={id}
-        style={{ height: `${heldHeight(heights, id)}px` }}
-        {...{ [HELD]: "" }}
-      >
-        <p className="truncate">{heldText(row)}</p>
-      </li>
-    );
-  }
-  if (row.kind === "handoff") {
-    return (
-      <HandoffShortRow
-        handoff={row.handoff}
+  const content = held ? (
+    <p className={`truncate text-sm ${textMutedOnCanvas}`}>{heldText(row)}</p>
+  ) : row.kind === "handoff" ? (
+    <HandoffShortRow handoff={row.handoff} onSelect={onSelect} phone={phone} selected={selected} />
+  ) : row.kind === "ask" ? (
+    <InAskRowContext value>
+      <AskShortRow
+        age={age}
+        ask={row.ask}
+        group="threads"
         onSelect={onSelect}
+        ordinal={undefined}
         phone={phone}
+        row={row}
+        section={section}
         selected={selected}
+        viewer={viewer}
+        withinIssue={issueKey}
       />
-    );
-  }
-  if (row.kind === "ask") {
-    return (
-      <InAskRowContext value>
-        <AskShortRow
-          age={age}
-          ask={row.ask}
-          group="threads"
-          onSelect={onSelect}
-          ordinal={undefined}
-          phone={phone}
-          row={row}
-          section={section}
-          selected={selected}
-          viewer={viewer}
-          withinIssue={issueKey}
-        />
-      </InAskRowContext>
-    );
-  }
-  return row.kind !== "thread" ? null : (
+    </InAskRowContext>
+  ) : row.kind !== "thread" ? null : (
     <ThreadShortRow
       group="threads"
       onSelect={onSelect}
@@ -372,6 +354,19 @@ const ThreadsListRow = memo(function ThreadsListRow({
       titleOpensRow
       withinIssue={issueKey}
     />
+  );
+  return (
+    <InboxRowShell
+      group="threads"
+      hold={held ? heldHeight(heights, id) : undefined}
+      id={id}
+      onRelease={undefined}
+      onSelect={onSelect}
+      section={section}
+      selected={selected}
+    >
+      <HostedRowContext value>{content}</HostedRowContext>
+    </InboxRowShell>
   );
 });
 

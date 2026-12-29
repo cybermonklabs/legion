@@ -934,7 +934,7 @@ test("rows a refetch pushes past the loaded page stay drawn while the next page 
   }
 });
 
-test("a row far from the screen is held as a line of its subject until it comes near, a row on the screen stays drawn, a row that goes far is held again at its drawn height, and the newest row is always drawn", async () => {
+test("a row far from the screen is held as a line of its subject until it comes near, a row on the screen stays drawn, a row that goes far is held again at its drawn height, the newest row is always drawn, and a row keeps its element while it is held and drawn", async () => {
   const control = installIntersectionObserver();
   const measure = Element.prototype.getBoundingClientRect;
   Element.prototype.getBoundingClientRect = function (this: Element) {
@@ -955,7 +955,7 @@ test("a row far from the screen is held as a line of its subject until it comes 
       </MemoryRouter>
     );
     const held = () =>
-      [...document.querySelectorAll("[data-issue-threads-held]")].map((row) =>
+      [...document.querySelectorAll("[data-inbox-row-held]")].map((row) =>
         row.getAttribute("data-inbox-row")
       );
     const rowOf = (id: string) => {
@@ -974,12 +974,15 @@ test("a row far from the screen is held as a line of its subject until it comes 
       issueThreadRow(ISSUE, { kind: "comment", row: far }).subject
     );
 
+    const heldRow = rowOf("far-25");
     act(() => control.show(rowOf("far-25")));
     await waitFor(() => expect(held()).not.toContain("reply:far-25"));
-    expect(rowOf("far-25").hasAttribute("data-issue-threads-held")).toBe(false);
+    expect(rowOf("far-25").hasAttribute("data-inbox-row-held")).toBe(false);
+    expect(rowOf("far-25"), "the drawn row is the element that was held").toBe(heldRow);
 
     const scroller = document.querySelector("[data-issue-threads-scroller]");
     if (scroller === null) throw new Error("the list has no scroller");
+    const drawnRow = rowOf("far-1");
     act(() => {
       control.away(rowOf("far-0"), 5, scroller);
       control.away(rowOf("far-1"), 5, scroller);
@@ -988,6 +991,7 @@ test("a row far from the screen is held as a line of its subject until it comes 
     await waitFor(() => expect(held()).toContain("reply:far-1"));
     expect(held()).toContain("reply:far-21");
     expect(rowOf("far-1").style.height).toBe("73px");
+    expect(rowOf("far-1"), "the held row is the element that was drawn").toBe(drawnRow);
     expect(held(), "the newest row stays drawn in full").not.toContain("reply:far-0");
   } finally {
     Element.prototype.getBoundingClientRect = measure;
@@ -998,7 +1002,7 @@ test("a row far from the screen is held as a line of its subject until it comes 
 test("a scroll draws the held rows on the screen and two screens above it before it returns and leaves the scroller where the reader put it, a scroll that reached the end keeps the end in view, and Home and End go to the top and the end at once", async () => {
   const control = installIntersectionObserver();
   const measure = Element.prototype.getBoundingClientRect;
-  const tall = (element: Element) => (element.hasAttribute("data-issue-threads-held") ? 40 : 73);
+  const tall = (element: Element) => (element.hasAttribute("data-inbox-row-held") ? 40 : 73);
   const scrollerOf = () => document.querySelector<HTMLElement>("[data-issue-threads-scroller]");
   Element.prototype.getBoundingClientRect = function (this: Element) {
     if (this.hasAttribute("data-issue-threads-scroller")) return new DOMRect(0, 0, 800, 100);
@@ -1023,7 +1027,7 @@ test("a scroll draws the held rows on the screen and two screens above it before
       </MemoryRouter>
     );
     const held = () =>
-      [...document.querySelectorAll("[data-issue-threads-held]")].map((row) =>
+      [...document.querySelectorAll("[data-inbox-row-held]")].map((row) =>
         row.getAttribute("data-inbox-row")
       );
     const ids = (from: number, to: number) =>

@@ -196,7 +196,7 @@ async function watchHeldFrames(page: Page): Promise<void> {
         for (let index = low; index < rows.length; index += 1) {
           const row = rows[index];
           if (row === undefined || row.getBoundingClientRect().top >= scroller.bottom) break;
-          if (row.hasAttribute("data-issue-threads-held")) {
+          if (row.hasAttribute("data-inbox-row-held")) {
             window.__threadsHeldFrames = (window.__threadsHeldFrames ?? 0) + 1;
             break;
           }
@@ -304,9 +304,7 @@ async function threadsHoldTheLargestIssue(
     await page.keyboard.press("End");
     await expect.poll(async () => (await fromEnds(page)).end).toBe(0);
     const end = (await fromEnds(page)).end;
-    const full = await list(page)
-      .locator("[data-inbox-row]:not([data-issue-threads-held])")
-      .count();
+    const full = await list(page).locator("[data-inbox-row]:not([data-inbox-row-held])").count();
     const heldFrames = await page.evaluate(() => window.__threadsHeldFrames ?? -1);
     const movedFrames = await page.evaluate(() => window.__threadsMovedFrames ?? -1);
     const pages = await watch.pages();
