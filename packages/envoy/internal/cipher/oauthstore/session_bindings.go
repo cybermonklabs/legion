@@ -231,18 +231,6 @@ func (s *Store) BindExchangeSession(ctx context.Context, claim ExchangeClaim) (S
 func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTake, error) {
 	session, principal, fixed := claim.Session, claim.Principal, claim.Fixed
 	db, until := s.db(ctx), claim.Expires.Add(SessionRetention)
-	if fixed {
-		var registered string
-		err := db.QueryRow(ctx, `select actor.holder from oauth_actor_bindings actor
-			where actor.session = $1 and actor.ended_at is null and actor.holder is not null and actor.holder <> $2`,
-			session, principal).Scan(&registered)
-		if err == nil {
-			return SessionTake{}, &SessionHeldError{Session: session, Holder: registered, Fixed: true}
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return SessionTake{}, fmt.Errorf("bind session name: read the name's actor binding: %w", err)
-		}
-	}
 	handover, listed := s.sessionHandovers[session]
 	declared := listed && !fixed && handover.To == principal && (handover.Registrar == "" || handover.Registrar == claim.Registrar)
 	from := ""
