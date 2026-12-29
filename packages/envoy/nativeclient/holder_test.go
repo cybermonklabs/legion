@@ -23,6 +23,53 @@ func loneHolder() *holder {
 	}, Role{Project: "ACME", Name: "reviewer"})
 }
 
+func TestNewRightsStopWhatWaitsBeforeTheyAreGiven(t *testing.T) {
+	t.Parallel()
+	h := loneHolder()
+	h.s.roles, h.s.turn = map[Role]*holder{h.role: h}, make(chan struct{}, 1)
+	h.row.flow()
+	h.row.add([]*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
+	h.s.SetRights(Rights{Context: "another"})
+	if _, started, _, _ := h.row.next(); started != nil {
+		t.Errorf("once SetRights has returned the host is given %+v, which was read under the older rights", started.item)
+	}
+}
+
+func TestAPageOfOlderRightsStillEndsItsEpoch(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		answer native.RoleCatchupAnswer
+		ends   bool
+	}{
+		{native.RoleCatchupAnswer{Result: native.RoleCatchupResultSuperseded}, true},
+		{native.RoleCatchupAnswer{Result: native.RoleCatchupResultClaimAgain}, true},
+		{native.RoleCatchupAnswer{Result: native.RoleCatchupResultNotAllowed}, false},
+		{native.RoleCatchupAnswer{Result: native.RoleCatchupResultPage, GapAt: 1000}, false},
+	} {
+		t.Run(run.answer.Result, func(t *testing.T) {
+			t.Parallel()
+			h, now := loneHolder(), time.Now()
+			h.wanted, h.held, h.owes, h.epoch = true, true, true, 7
+			h.link = &link{s: h.s}
+			h.s.changes = 1
+			c := h.newRead(now)
+			c.open, c.went = 1, now
+			h.reading = c
+			raw, err := native.EncodeRoleCatchupAnswer(run.answer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.answered(c, 1, raw, nil)
+			if h.hasLease() == run.ends || h.forbidden {
+				t.Errorf("a page of older rights says %s, and the epoch is usable %t and the role forbidden %t, want it to end %t and never forbidden", run.answer.Result, h.hasLease(), h.forbidden, run.ends)
+			}
+			if n := len(h.row.entries); n != 0 {
+				t.Errorf("a page of older rights brings %d items for the host, want none", n)
+			}
+		})
+	}
+}
+
 func TestAReleaseWaitsForAnAnswerThatIsNotTakenIn(t *testing.T) {
 	t.Parallel()
 	h, now := loneHolder(), time.Now()
