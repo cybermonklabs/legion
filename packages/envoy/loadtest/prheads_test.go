@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -11,8 +12,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
@@ -470,6 +476,72 @@ func TestASeedsCopyGetsItsCloneHeadsBeforeTheReplicaSeed(t *testing.T) {
 	}
 	if again, err := writeSeedCloneHeads(ctx, tx, spans, repos); err != nil || again != 0 {
 		t.Errorf("clone heads on a copy that holds heads: wrote %d (%v), want 0", again, err)
+	}
+}
+
+// Dispatch's merge window reads every open head of the copy from the GitHub fake, and each keeps the
+// issue the copy holds for it, on the clone and on its replica: a head that lost it would leave that
+// issue's checks and the subscribed pull requests.
+func TestAHeadKeepsItsIssueWhenDispatchReadsItFromTheFake(t *testing.T) {
+	t.Parallel()
+	sample, err := githubfake.DefaultSample()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const multiple = 2
+	ctx := t.Context()
+	repos := []string{"acme/widgets", "acme/gears"}
+	database := storetest.Open(t)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	writePRHeadsIssues(t, tx, multiple)
+	if _, err := writeSeedCloneHeads(ctx, tx, []copyProjectSpan{{Project: "PRH", Issues: prHeadsSourceIssues}}, repos); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seedPullRequestHeads(ctx, tx, map[string]int{"PRH": prHeadsSourceIssues}, multiple, sample); err != nil {
+		t.Fatal(err)
+	}
+	if err := placeSeedIssues(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	heads, err := githubfake.ReadHeads(ctx, database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake, err := githubfake.New(githubfake.Options{Repositories: repos, Latency: githubfake.LatencyNone, Heads: heads})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	_, pemText := githubtest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ID: 4242, ClientID: "Iv1.prheads", PEM: pemText}, server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	window := delivery.NewWindowReconcile(database.Pool, client, cievents.StoreReader{Queryer: database.Pool}, repos, slog.New(slog.DiscardHandler)).
+		WithHeads(delivery.NewAttributor(), nil).WithEveryPullRequest(repos)
+	if err := window.Pass(ctx); err != nil {
+		t.Fatalf("the merge window's pass over the fake: %v", err)
+	}
+	var open, read int
+	var lost []string
+	if err := database.Pool.QueryRow(ctx, `select count(*), count(facts_at),
+			coalesce(array_agg(repo || '#' || number || ' ' || title order by repo, number) filter (where issue_key is null), '{}')
+		from pull_request_heads where state = 'open'`).Scan(&open, &read, &lost); err != nil {
+		t.Fatal(err)
+	}
+	if open != 6*multiple || read != open {
+		t.Fatalf("UNKNOWN: the window read %d of the %d open heads; want all %d", read, open, 6*multiple)
+	}
+	if len(lost) > 0 {
+		t.Errorf("%d of %d open heads lost their issue to the fake's answer: %v", len(lost), open, lost)
 	}
 }
 
