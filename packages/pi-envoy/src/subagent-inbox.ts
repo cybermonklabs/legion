@@ -3,7 +3,6 @@ import {
   type HandledIdentity,
   HandledIdentitySchema,
   heldAs,
-  MAY_BE_A_REPEAT,
   namesOf,
   repeats,
   STILL_HELD,
