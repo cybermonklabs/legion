@@ -108,6 +108,34 @@ test("a refused button keeps its label and Tab stop, says why, and a press does 
   expect(press).not.toHaveBeenCalled();
 });
 
+for (const [state, held] of [
+  ["busy", { pending: true }],
+  ["refused", { refused: "Another change is being saved" }],
+] as const) {
+  test(`a press on a ${state} submit button asks for a missing value, and sends nothing`, () => {
+    const sent = mock(() => {});
+    const asked = mock(() => {});
+    render(
+      <form onSubmit={sent}>
+        <input aria-label="Repository" onInvalid={asked} required />
+        <Button {...held} type="submit">
+          Add source
+        </Button>
+        <Button {...held}>Cancel</Button>
+      </form>
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(asked).not.toHaveBeenCalled();
+    const submit = screen.getByRole("button", { name: /^Add source/ });
+    fireEvent.click(submit);
+    expect(asked).toHaveBeenCalledTimes(1);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "acme/infra" } });
+    fireEvent.click(submit);
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(sent).not.toHaveBeenCalled();
+  });
+}
+
 test("a refused button shows its reason on hover in place of its own title, and is described by it once", () => {
   render(
     <Button refused="Checks have not passed" title="Merge into main">
