@@ -586,12 +586,15 @@ func TestARebuildRefusesABrowserHeardWithoutLocalOwnership(t *testing.T) {
 			name = "gone owner"
 		}
 		t.Run(name, func(t *testing.T) {
-			pair := newBusProcessPair(t)
+			pair := newBusProcessPair(t, func(pair processPair) {
+				setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
+				setRoomFaults(t, pair.taskB, roombus.FaultSettings{RereadOff: true})
+			})
 			ctx, room := testwait.Context(t), pair.artifactID
 			if err := pair.taskA.Evict(ctx, room); err != nil {
 				t.Fatalf("close task A's room: %v", err)
 			}
-			if err := pair.taskB.roomFaults.Set(roombus.FaultSettings{DropReceived: []roombus.Kind{roombus.KindQuery}}); err != nil {
+			if err := pair.taskB.roomFaults.Set(roombus.FaultSettings{RereadOff: true, DropReceived: []roombus.Kind{roombus.KindQuery}}); err != nil {
 				t.Fatal(err)
 			}
 			browser := pair.openReader(t, pair.serverB, "bob")
@@ -627,12 +630,16 @@ func TestARebuildRefusesABrowserHeardWithoutLocalOwnership(t *testing.T) {
 
 func TestARebuildRefusesWhenItsOwnerHearsABrowserElsewhere(t *testing.T) {
 	t.Parallel()
-	pair := newBusProcessPair(t)
+	pair := newBusProcessPair(t, func(pair processPair) {
+		setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
+		setRoomFaults(t, pair.taskB, roombus.FaultSettings{RereadOff: true})
+	})
 	ctx, room := testwait.Context(t), pair.artifactID
 	if err := pair.taskA.Evict(ctx, room); err != nil {
 		t.Fatalf("close the owner's room: %v", err)
 	}
 	if err := pair.taskB.roomFaults.Set(roombus.FaultSettings{
+		RereadOff:    true,
 		DropReceived: []roombus.Kind{roombus.KindAwareness},
 		DropLegacy:   []string{documentAwarenessChannel},
 	}); err != nil {
@@ -640,8 +647,9 @@ func TestARebuildRefusesWhenItsOwnerHearsABrowserElsewhere(t *testing.T) {
 	}
 	rooms := newBusRooms(t, pair.busServer.URL(), "process-c")
 	other := newBusServiceOnClock(t, storetest.SecondProcess(t, pair.database), rooms, nil)
+	setRoomFaults(t, other, roombus.FaultSettings{RereadOff: true})
 	runRoomSync(t, newRoomSync(other))
-	if err := other.roomFaults.Set(roombus.FaultSettings{DropReceived: []roombus.Kind{roombus.KindQuery}}); err != nil {
+	if err := other.roomFaults.Set(roombus.FaultSettings{RereadOff: true, DropReceived: []roombus.Kind{roombus.KindQuery}}); err != nil {
 		t.Fatal(err)
 	}
 	browser := pair.openReader(t, newTestServer(t, other), "carol")

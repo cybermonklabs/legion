@@ -137,12 +137,15 @@ func TestAnUploadsRebuildIgnoresDuplicateLegacyListenerConnections(t *testing.T)
 
 func TestAnUploadsRebuildRefusesABrowserHeardWithoutLocalOwnership(t *testing.T) {
 	t.Parallel()
-	pair := newBusProcessPair(t)
+	pair := newBusProcessPair(t, func(pair processPair) {
+		setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
+		setRoomFaults(t, pair.taskB, roombus.FaultSettings{RereadOff: true})
+	})
 	ctx, room := testwait.Context(t), pair.artifactID
 	if err := pair.taskA.Evict(ctx, room); err != nil {
 		t.Fatalf("close task A's room: %v", err)
 	}
-	if err := pair.taskB.roomFaults.Set(roombus.FaultSettings{DropReceived: []roombus.Kind{roombus.KindQuery}}); err != nil {
+	if err := pair.taskB.roomFaults.Set(roombus.FaultSettings{RereadOff: true, DropReceived: []roombus.Kind{roombus.KindQuery}}); err != nil {
 		t.Fatal(err)
 	}
 	browser := pair.openReader(t, pair.serverB, "bob")

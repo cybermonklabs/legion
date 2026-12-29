@@ -125,9 +125,10 @@ func awaitRelayRoom(t *testing.T, service *Service, room string) {
 
 func TestARelayedBatchReachesTheOtherRoomOnce(t *testing.T) {
 	t.Parallel()
-	pair := newBusProcessPair(t)
-	relayAlone(t, pair.taskA, roombus.FaultSettings{})
-	relayAlone(t, pair.taskB, roombus.FaultSettings{})
+	pair := newBusProcessPair(t, func(pair processPair) {
+		relayAlone(t, pair.taskA, roombus.FaultSettings{})
+		relayAlone(t, pair.taskB, roombus.FaultSettings{})
+	})
 	relays := tapRelays(t, pair)
 	pattern, err := envoybus.RoomPattern("*", string(roombus.KindSignal))
 	if err != nil {
@@ -268,9 +269,10 @@ func afterRelaySends(t *testing.T, pair processPair) {
 
 func TestADroppedRelayedBatchIsRepairedByTheNextEdit(t *testing.T) {
 	t.Parallel()
-	pair := newBusProcessPair(t)
-	relayAlone(t, pair.taskA, roombus.FaultSettings{DropSent: []roombus.Kind{roombus.KindRelay}})
-	relayAlone(t, pair.taskB, roombus.FaultSettings{})
+	pair := newBusProcessPair(t, func(pair processPair) {
+		relayAlone(t, pair.taskA, roombus.FaultSettings{DropSent: []roombus.Kind{roombus.KindRelay}})
+		relayAlone(t, pair.taskB, roombus.FaultSettings{})
+	})
 	alice := pair.openReader(t, pair.serverA, "alice")
 	bob := pair.openReader(t, pair.serverB, "bob")
 	awaitRelayRoom(t, pair.taskB, pair.artifactID)
@@ -308,9 +310,10 @@ func TestADroppedRelayedBatchIsRepairedByTheNextEdit(t *testing.T) {
 
 func TestALargeRelayedBatchReachesTheOtherRoomThroughTheStore(t *testing.T) {
 	t.Parallel()
-	pair := newBusProcessPair(t)
-	relayAlone(t, pair.taskA, roombus.FaultSettings{})
-	relayAlone(t, pair.taskB, roombus.FaultSettings{})
+	pair := newBusProcessPair(t, func(pair processPair) {
+		relayAlone(t, pair.taskA, roombus.FaultSettings{})
+		relayAlone(t, pair.taskB, roombus.FaultSettings{})
+	})
 	alice := pair.openReader(t, pair.serverA, "alice")
 	bob := pair.openReader(t, pair.serverB, "bob")
 	awaitRelayRoom(t, pair.taskB, pair.artifactID)
@@ -338,9 +341,10 @@ func TestALargeRelayedBatchReachesTheOtherRoomThroughTheStore(t *testing.T) {
 
 func TestARelayedEditAfterADroppedPruneLoadsTheNewGeneration(t *testing.T) {
 	t.Parallel()
-	pair := newBusProcessPair(t)
-	relayAlone(t, pair.taskA, roombus.FaultSettings{})
-	relayAlone(t, pair.taskB, roombus.FaultSettings{})
+	pair := newBusProcessPair(t, func(pair processPair) {
+		relayAlone(t, pair.taskA, roombus.FaultSettings{})
+		relayAlone(t, pair.taskB, roombus.FaultSettings{})
+	})
 	alice := pair.openReader(t, pair.serverA, "alice")
 	bob := pair.openReader(t, pair.serverB, "bob")
 	awaitRelayRoom(t, pair.taskB, pair.artifactID)
@@ -404,9 +408,10 @@ func TestARelayedEditAfterADroppedPruneLoadsTheNewGeneration(t *testing.T) {
 
 func TestABusyRoomDoesNotBlockRelayedDeliveryToAnotherRoom(t *testing.T) {
 	t.Parallel()
-	pair := newBusProcessPair(t)
-	relayAlone(t, pair.taskA, roombus.FaultSettings{})
-	relayAlone(t, pair.taskB, roombus.FaultSettings{})
+	pair := newBusProcessPair(t, func(pair processPair) {
+		relayAlone(t, pair.taskA, roombus.FaultSettings{})
+		relayAlone(t, pair.taskB, roombus.FaultSettings{})
+	})
 	alice := pair.openReader(t, pair.serverA, "alice")
 	bob := pair.openReader(t, pair.serverB, "bob")
 	awaitRelayRoom(t, pair.taskB, pair.artifactID)
@@ -440,9 +445,10 @@ func TestABusyRoomDoesNotBlockRelayedDeliveryToAnotherRoom(t *testing.T) {
 
 func TestADroppedRelayedDeliveryQueuesACatchUp(t *testing.T) {
 	t.Parallel()
-	pair := newBusProcessPair(t)
-	relayAlone(t, pair.taskA, roombus.FaultSettings{DropSent: []roombus.Kind{roombus.KindRelay}})
-	relayAlone(t, pair.taskB, roombus.FaultSettings{})
+	pair := newBusProcessPair(t, func(pair processPair) {
+		relayAlone(t, pair.taskA, roombus.FaultSettings{DropSent: []roombus.Kind{roombus.KindRelay}})
+		relayAlone(t, pair.taskB, roombus.FaultSettings{})
+	})
 	alice := pair.openReader(t, pair.serverA, "alice")
 	bob := pair.openReader(t, pair.serverB, "bob")
 	awaitRelayRoom(t, pair.taskB, pair.artifactID)
@@ -472,9 +478,10 @@ func TestADroppedRelayOfADocumentWithNoRoomHereQueuesNothing(t *testing.T) {
 
 func TestAGuardedOrLandedUpdateIsRelayedAsItsHeadAlone(t *testing.T) {
 	t.Parallel()
-	pair := newBusProcessPair(t)
-	relayAlone(t, pair.taskA, roombus.FaultSettings{})
-	relayAlone(t, pair.taskB, roombus.FaultSettings{DropReceived: []roombus.Kind{roombus.KindRelay}})
+	pair := newBusProcessPair(t, func(pair processPair) {
+		relayAlone(t, pair.taskA, roombus.FaultSettings{})
+		relayAlone(t, pair.taskB, roombus.FaultSettings{DropReceived: []roombus.Kind{roombus.KindRelay}})
+	})
 	relays := tapRelays(t, pair)
 	writer := newProofHistory(t, 3892, storedUpdatesInOrder(t, pair.database, pair.artifactID)...)
 	update := writer.write("First.\n\nSecond.\n\nThe guarded line.\n")

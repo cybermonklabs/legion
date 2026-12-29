@@ -97,10 +97,11 @@ func (rig *lostSignalRig) runTaskARoomSync(t *testing.T) {
 
 func newLiveSignalRig(t *testing.T) *lostSignalRig {
 	t.Helper()
-	rig := &lostSignalRig{processPair: newBusProcessPair(t)}
-	setRoomFaults(t, rig.taskA, roombus.FaultSettings{
-		RereadOff: true, DropLegacy: legacySignalChannels, DropReceived: []roombus.Kind{roombus.KindRelay},
-	})
+	rig := &lostSignalRig{processPair: newBusProcessPair(t, func(pair processPair) {
+		setRoomFaults(t, pair.taskA, roombus.FaultSettings{
+			RereadOff: true, DropLegacy: legacySignalChannels, DropReceived: []roombus.Kind{roombus.KindRelay},
+		})
+	})}
 	return rig
 }
 

@@ -11,6 +11,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
@@ -42,6 +43,8 @@ func TestAnOwnHistoryReplacementEndsTheResidentSocket(t *testing.T) {
 			if cursor := service.cursorOf(resident); cursor == nil || cursor.heldThrough() != head || cursor.historyGeneration() != generation {
 				t.Fatal("the browser's resident room did not load the original generation and head")
 			}
+			takeQueryOwner(t, service, artifactID)
+			setRoomFaults(t, service, roombus.FaultSettings{RereadOff: true})
 			notes := runCatchUps(t, service)
 			awaitCatchUpLane(t, service)
 			drain(notes.decided)
@@ -109,6 +112,7 @@ func TestAnOwnAppendAtTheResidentGenerationDoesNotCatchUpOrClose(t *testing.T) {
 		t.Fatal("the control room did not load the raised generation")
 	}
 	through := cursor.heldThrough()
+	setRoomFaults(t, service, roombus.FaultSettings{RereadOff: true})
 	notes := runCatchUps(t, service)
 	awaitCatchUpLane(t, service)
 	drain(notes.reads)
@@ -166,6 +170,7 @@ func TestAClosedIssueCommentRetiresTheReplacedGeneration(t *testing.T) {
 			waitForLandedAppends(t, service, artifactID)
 			closeDocumentRoom(t, service, artifactID)
 			closeIssueAgo(t, database, "DOC-1", closeMargin+30*time.Second)
+			setRoomFaults(t, service, roombus.FaultSettings{RereadOff: true})
 			notes := runCatchUps(t, service)
 			alice := connectWithScope(t, server.URL, artifactID, "alice", "readonly", lostEditDocument)
 			waitNote(t, notes.reads, artifactID, "the closed room's initial catch-up to finish")
@@ -307,6 +312,7 @@ func TestAForcedStoreReadAtMatchingGenerationOrColdDoesNotCatchUpOrOpenARoom(t *
 		t.Fatalf("raise the stored generation before opening the room: %v", err)
 	}
 	closeIssueAgo(t, database, "DOC-1", closeMargin+30*time.Second)
+	setRoomFaults(t, service, roombus.FaultSettings{RereadOff: true})
 	notes := runCatchUps(t, service)
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "readonly", lostEditDocument)
 	waitNote(t, notes.reads, artifactID, "the closed room's initial catch-up to finish")
