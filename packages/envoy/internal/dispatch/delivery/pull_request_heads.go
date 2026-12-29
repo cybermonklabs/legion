@@ -3104,6 +3104,9 @@ func mergeLearnedOnBranch(answers HeadAnswers, repoFull, branch, sha string) boo
 }
 
 func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) ([]string, error) {
+	if payload["action"] == "reopened" {
+		return nil, nil
+	}
 	repoFull := payload["repo"]
 	owner, repo, err := refs.SplitGitHubRepo(repoFull)
 	if err != nil {
