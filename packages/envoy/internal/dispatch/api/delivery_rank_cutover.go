@@ -28,7 +28,7 @@ const deliveryRankCutoverAdmitted = `
 
 const deliveryRankCutoverMigration = 20261207062052
 
-var errDeliveryRankCutoverRefused = errors.New("the check of project_rank_orders.rank_order admits no one_board_order, as the rollback script of 20261207062052 leaves it: no delivery rank cutover until the fleet has agreed on another build, the release before's")
+var errDeliveryRankCutoverRefused = errors.New("the check of project_rank_orders.rank_order admits no one_board_order, as the rollback script of 20261207062052 leaves it: no delivery rank cutover until the fleet has agreed on another build")
 
 const deliveryRankCutoverLockWait = "500ms"
 

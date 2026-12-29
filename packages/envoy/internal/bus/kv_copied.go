@@ -47,14 +47,16 @@ func CreateCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamC
 	if !ok {
 		return KeyValue{}, fmt.Errorf("%s is no bucket a listener copies", bucket)
 	}
-	return openKeyValue(ctx, loggerOwning(conn), startHangGuard, clientOwning(conn), conn, js, &config, openOrCreate, nil)
+	owner := clientOwning(conn)
+	return openKeyValue(ctx, owner.log(), owner.ownStartGuard(), owner, conn, js, &config, openOrCreate, nil)
 }
 
 func CreateMissingCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config nats.KeyValueConfig, metadata map[string]string) (KeyValue, error) {
 	if !slices.Contains(CopiedBuckets(), config.Bucket) {
 		return KeyValue{}, fmt.Errorf("%s is no bucket a listener copies", config.Bucket)
 	}
-	return openKeyValue(ctx, loggerOwning(conn), startHangGuard, clientOwning(conn), conn, js, &config, createOnly, metadata)
+	owner := clientOwning(conn)
+	return openKeyValue(ctx, owner.log(), owner.ownStartGuard(), owner, conn, js, &config, createOnly, metadata)
 }
 
 func CopiedBucketStreamConfig(bucket string, replicas int, serverVersion string) (nats.StreamConfig, bool) {

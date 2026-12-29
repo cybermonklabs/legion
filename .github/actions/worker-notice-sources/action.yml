@@ -4,6 +4,10 @@ inputs:
   source-directory:
     description: Checkout containing the selected worker recipe and notice pins.
     required: true
+  save-repository-cache:
+    description: Save the notice cache on a main push when its key is absent.
+    default: 'true'
+    required: false
 outputs:
   build-contexts:
     description: Named BuildKit notice context when the selected recipe consumes one.
@@ -110,7 +114,10 @@ runs:
         tar -xf "${prefix}bin/bazel/images/worker-notice-sources.tar" -C "$RUNNER_TEMP/worker-notice-sources"
         printf 'build-contexts=worker-notice-sources=%s\n' "$RUNNER_TEMP/worker-notice-sources" >> "$GITHUB_OUTPUT"
     - name: Save the worker notice repository cache on main
-      if: steps.recipe.outputs.mode == 'staged' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.notice-cache.outputs.cache-hit != 'true'
+      if: >-
+        steps.recipe.outputs.mode == 'staged' && inputs.save-repository-cache == 'true' &&
+        github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+        steps.notice-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/worker-notice-repository-cache
