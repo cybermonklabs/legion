@@ -14,6 +14,7 @@ use leanplug::graph::Graph;
 use leanplug::plug::{Compiler, Lake, Lean};
 use leanplug::project::Project;
 use leanplug::taken::Taken;
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -131,10 +132,10 @@ fn run(options: Options) -> Result<u8> {
     profile::note("questions_to_the_plug_in", counts.asked as u64);
     profile::note("paths_looked_at", engine.paths_looked_at() as u64);
     let modules = before.map(|before| Modules::of(&engine, &ends, &before));
-    drop(engine);
-    for (unit, end) in &ends {
-        println!("{}", line(unit, end, ""));
-    }
+    // All is written, and the process ends soon: that gives the memory back at once, and not part by part.
+    std::mem::forget(engine);
+    let lines: String = ends.iter().map(|(unit, end)| line(unit, end, "") + "\n").collect();
+    std::io::stdout().write_all(lines.as_bytes()).on("what became of each module")?;
     let is_for_toolchain = |end: &&End| match end {
         End::Ran(Why::Changed { question: Question::Own(kind, _), .. }, _) => kind == "toolchain",
         _ => false,
@@ -152,7 +153,10 @@ fn run(options: Options) -> Result<u8> {
     let is_built = ends.values().all(End::is_good);
     let report = match (modules, answers) {
         (Some(modules), Some(program)) => modules.check(&plugin, &program, &options.cache, options.jobs)?,
-        _ => return Ok(u8::from(!is_built)),
+        _ => {
+            std::mem::forget((plugin, ends));
+            return Ok(u8::from(!is_built));
+        }
     };
     println!("{report}");
     Ok(match (report.has_faults(), is_built, report.is_whole()) {
