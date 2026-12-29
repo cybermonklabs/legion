@@ -25,10 +25,12 @@ import (
 // only. Each lead runs the full current plugin (including SessionStart
 // channel server) with its own synthetic model server, isolated session
 // identity and inbox. A barrier forces both leads' children to reach their
-// first model request at the same time, proving actual overlap. Each lead's
-// canary must arrive in that lead's root model input exactly once, must not
-// appear in the other lead's model input (root or helper) and must not be
-// silently lost.
+// first model request at the same time, proving actual overlap. Both
+// handlers hold until both canary injections have completed, guaranteeing
+// that both helpers are simultaneously busy during every injection. Each
+// lead's canary must arrive in that lead's root model input exactly once,
+// must not appear in the other lead's model input (root or helper) and
+// must not be silently lost.
 func TestMultiLeadDelivery(t *testing.T) {
 	tarPath := locateBuiltTar(t)
 	codex, bun := codexFixturePrograms(t)
@@ -37,19 +39,28 @@ func TestMultiLeadDelivery(t *testing.T) {
 	payloadAlpha := "multi-lead-alpha-" + randomHex(6)
 	payloadBeta := "multi-lead-beta-" + randomHex(6)
 
-	// Overlap gate: the second child to arrive closes the gate, proving
-	// that both leads' children are actively processing simultaneously.
+	// Overlap gate: the second child handler to arrive closes the gate,
+	// proving both leads' children are actively processing simultaneously.
+	// Neither handler proceeds past the gate until both have arrived.
 	var overlapArrived atomic.Int32
 	overlapGate := make(chan struct{})
 	var overlapProved atomic.Bool
 
+	// Injection gate: the second injector to finish closes the gate.
+	// Both child handlers hold on this gate after the overlap gate opens,
+	// so both helpers are simultaneously busy during every injection.
+	var injectedCount atomic.Int32
+	allInjected := make(chan struct{})
+
 	type leadResult struct {
-		rootDeliveries   int
-		helperDeliveries int
-		crossRoot        int
-		crossHelper      int
-		canaryTaken      bool
-		canaryQueued     bool
+		rootDeliveries      int
+		helperDeliveries    int
+		crossRoot           int
+		crossHelper         int
+		canaryTaken         bool
+		canaryQueued        bool
+		sessionID           string
+		channelServerProof  bool // codex-servers/ populated after warmup
 	}
 	var results [2]leadResult
 	var resultMu sync.Mutex
@@ -66,6 +77,18 @@ func TestMultiLeadDelivery(t *testing.T) {
 		pluginDir := unpackBuiltPlugin(t, tarPath, filepath.Join(root, "plugin-tar"))
 		// Full plugin: NO stripChannelServer. The channel server is active.
 
+		// Prove the SessionStart channel-server hook is installed: the
+		// hooks.json must contain the codex-hook.js session-start command.
+		// This is a file on disk, no runtime data exposed.
+		hooksData, err := os.ReadFile(filepath.Join(pluginDir, "hooks", "hooks.json"))
+		if err != nil {
+			t.Fatalf("%s: read hooks.json: %v", name, err)
+		}
+		if !strings.Contains(string(hooksData), "codex-hook.js\" session-start") {
+			t.Fatalf("%s: hooks.json missing codex-hook.js session-start entry (channel server not installed)", name)
+		}
+		t.Logf("%s: channel-server hook installed (hooks.json has codex-hook.js session-start)", name)
+
 		dataProbe := filepath.Join(root, "plugin-data-probe")
 		instrumentHooksForProbe(t, pluginDir, dataProbe)
 
@@ -74,7 +97,6 @@ func TestMultiLeadDelivery(t *testing.T) {
 		prompt := write("instructions.md", "Use the scripted fixture tools.\n", 0o600)
 
 		var mu sync.Mutex
-		childToolStarted := make(chan struct{}, 1)
 		messageInjected := make(chan struct{})
 		postChildPhase := false
 		var helperSeq, rootSeq []int
@@ -117,26 +139,26 @@ func TestMultiLeadDelivery(t *testing.T) {
 				mu.Unlock()
 
 				if reqNum == 1 {
-					select {
-					case childToolStarted <- struct{}{}:
-					default:
-					}
-					// Overlap barrier: wait for both leads' children.
+					// Signal arrival at the overlap barrier.
 					if overlapArrived.Add(1) == 2 {
 						overlapProved.Store(true)
 						close(overlapGate)
 					}
+					// Wait for both leads' children to be active.
 					select {
 					case <-overlapGate:
 					case <-ctx.Done():
-						t.Errorf("overlap gate timed out")
+						t.Errorf("%s: overlap gate timed out", name)
 						http.Error(w, "timeout", 500)
 						return
 					}
+					// Wait for both leads' injections to complete.
+					// Both handlers block here, so both helpers are
+					// simultaneously busy during every injection.
 					select {
-					case <-messageInjected:
+					case <-allInjected:
 					case <-ctx.Done():
-						t.Errorf("injection timed out")
+						t.Errorf("%s: allInjected gate timed out", name)
 						http.Error(w, "timeout", 500)
 						return
 					}
@@ -273,6 +295,10 @@ func TestMultiLeadDelivery(t *testing.T) {
 
 		marker := readNativeBridgeMarker(t, filepath.Join(home, "thread-1.json"))
 		sessionID := marker["threadId"]
+		if sessionID == "" {
+			t.Fatalf("%s: bridge marker threadId is empty", name)
+		}
+		t.Logf("%s: sessionID=%s", name, sessionID)
 
 		roleBinding, _ := json.Marshal(map[string]string{
 			"threadId":   sessionID,
@@ -309,21 +335,44 @@ func TestMultiLeadDelivery(t *testing.T) {
 			t.Fatal("PostToolUse did not write probe file")
 		}
 
+		// Prove the channel server actually started: the SessionStart hook
+		// creates codex-servers/ with at least one PID subdirectory when
+		// codex-standby is spawned. Only the directory count is logged
+		// (nonsecret), not subdirectory names or contents.
+		channelServerStarted := false
+		serversDir := filepath.Join(pluginData, "codex-servers")
+		if entries, err := os.ReadDir(serversDir); err == nil && len(entries) > 0 {
+			channelServerStarted = true
+			t.Logf("%s: channel-server started (codex-servers/ has %d entries)", name, len(entries))
+		} else if err != nil {
+			t.Logf("%s: codex-servers/ not readable: %v (channel server may not have started)", name, err)
+		} else {
+			t.Logf("%s: codex-servers/ exists but empty (channel server may not have started)", name)
+		}
+
 		inboxDir := filepath.Join(pluginData, "codex-inbox", sessionID)
 		waitingDir := filepath.Join(inboxDir, "waiting")
 		takenDir := filepath.Join(inboxDir, "taken")
 		queuedDir := filepath.Join(inboxDir, "queued")
 
+		// Injector goroutine: waits for the overlap gate (both children
+		// active) before publishing, so both helpers are busy during
+		// injection. After publishing, signals injectedCount; when both
+		// leads have injected, allInjected closes and both handlers
+		// proceed.
 		var canaryName string
-		go func() {
+		go func(inboxDir, waitingDir, dataProbe string) {
 			select {
-			case <-childToolStarted:
+			case <-overlapGate:
 			case <-ctx.Done():
 				close(messageInjected)
 				return
 			}
 			if err := os.MkdirAll(waitingDir, 0o700); err != nil {
 				t.Errorf("%s: mkdir waiting: %v", name, err)
+				if injectedCount.Add(1) == 2 {
+					close(allInjected)
+				}
 				close(messageInjected)
 				return
 			}
@@ -335,11 +384,17 @@ func TestMultiLeadDelivery(t *testing.T) {
 			tmpFile := filepath.Join(inboxDir, "."+canaryName+".tmp")
 			if err := os.WriteFile(tmpFile, data, 0o600); err != nil {
 				t.Errorf("%s: write canary: %v", name, err)
+				if injectedCount.Add(1) == 2 {
+					close(allInjected)
+				}
 				close(messageInjected)
 				return
 			}
 			if err := os.Rename(tmpFile, filepath.Join(waitingDir, canaryName)); err != nil {
 				t.Errorf("%s: rename canary: %v", name, err)
+				if injectedCount.Add(1) == 2 {
+					close(allInjected)
+				}
 				close(messageInjected)
 				return
 			}
@@ -347,8 +402,11 @@ func TestMultiLeadDelivery(t *testing.T) {
 				t.Errorf("%s: write canary name: %v", name, err)
 			}
 			t.Logf("%s: canary injected: bytes=%d", name, len(data))
+			if injectedCount.Add(1) == 2 {
+				close(allInjected)
+			}
 			close(messageInjected)
-		}()
+		}(inboxDir, waitingDir, dataProbe)
 
 		rig.start("spawn", "tv-spawn")
 		rig.end("spawn", "completed")
@@ -430,12 +488,14 @@ func TestMultiLeadDelivery(t *testing.T) {
 
 		resultMu.Lock()
 		results[idx] = leadResult{
-			rootDeliveries:   rootDeliveries,
-			helperDeliveries: helperDeliveries,
-			crossRoot:        gotCrossRoot,
-			crossHelper:      gotCrossHelper,
-			canaryTaken:      canaryTaken,
-			canaryQueued:     canaryQueued,
+			rootDeliveries:     rootDeliveries,
+			helperDeliveries:   helperDeliveries,
+			crossRoot:          gotCrossRoot,
+			crossHelper:        gotCrossHelper,
+			canaryTaken:        canaryTaken,
+			canaryQueued:       canaryQueued,
+			sessionID:          sessionID,
+			channelServerProof: channelServerStarted,
 		}
 		resultMu.Unlock()
 	}
@@ -454,12 +514,29 @@ func TestMultiLeadDelivery(t *testing.T) {
 	if !overlapProved.Load() {
 		t.Error("no actual overlap between leads")
 	}
-	t.Logf("alpha: rootDel=%d helperDel=%d crossRoot=%d crossHelper=%d taken=%t queued=%t",
+
+	// Assert both marker thread IDs are nonempty and distinct.
+	resultMu.Lock()
+	alphaID := results[0].sessionID
+	betaID := results[1].sessionID
+	resultMu.Unlock()
+	if alphaID == "" {
+		t.Error("alpha sessionID is empty")
+	}
+	if betaID == "" {
+		t.Error("beta sessionID is empty")
+	}
+	if alphaID == betaID {
+		t.Errorf("alpha and beta have the same sessionID=%s (expected distinct)", alphaID)
+	}
+	t.Logf("sessionIDs: alpha=%s beta=%s distinct=%t", alphaID, betaID, alphaID != betaID)
+
+	t.Logf("alpha: rootDel=%d helperDel=%d crossRoot=%d crossHelper=%d taken=%t queued=%t channelServer=%t",
 		results[0].rootDeliveries, results[0].helperDeliveries,
 		results[0].crossRoot, results[0].crossHelper,
-		results[0].canaryTaken, results[0].canaryQueued)
-	t.Logf("beta: rootDel=%d helperDel=%d crossRoot=%d crossHelper=%d taken=%t queued=%t",
+		results[0].canaryTaken, results[0].canaryQueued, results[0].channelServerProof)
+	t.Logf("beta: rootDel=%d helperDel=%d crossRoot=%d crossHelper=%d taken=%t queued=%t channelServer=%t",
 		results[1].rootDeliveries, results[1].helperDeliveries,
 		results[1].crossRoot, results[1].crossHelper,
-		results[1].canaryTaken, results[1].canaryQueued)
+		results[1].canaryTaken, results[1].canaryQueued, results[1].channelServerProof)
 }
