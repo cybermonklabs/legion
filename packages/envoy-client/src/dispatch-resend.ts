@@ -1,3 +1,4 @@
+import { type RequestCredential } from "./bearer";
 import { dlopen, FFIType } from "bun:ffi";
 import { closeSync, openSync } from "node:fs";
 import { dirname } from "node:path";
@@ -29,7 +30,7 @@ export interface ResendResult {
 
 interface ResendOptions {
   readonly fetchImpl?: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>;
-  readonly credential: string;
+  readonly credential: RequestCredential;
   readonly dispatchUrl: string;
 }
 
@@ -86,11 +87,10 @@ async function fetchReceipt(saved: SavedRequest, options: ResendOptions): Promis
   if (saved.path === undefined) throw new Error("fetchReceipt: saved.path is undefined");
   const url = `${options.dispatchUrl}${reportReceiptPath(saved.path)}`;
   const fetchFn = options.fetchImpl ?? fetch;
+  const headers = await options.credential.headers("GET", url);
   const response = await fetchFn(url, {
     method: "GET",
-    headers: {
-      Authorization: `Bearer ${options.credential}`,
-    },
+    headers,
   });
   const responseBody = await response.text();
   return {
@@ -218,12 +218,13 @@ export async function resendSavedRequest(
     const url = `${options.dispatchUrl}${reportSubmitPath(saved.path)}`;
     const fetchFn = options.fetchImpl ?? fetch;
 
+    const authHeaders = await options.credential.headers(saved.method, url);
     const response = await fetchFn(url, {
       method: saved.method,
       headers: {
         "Content-Type": "application/json",
         "Idempotency-Key": saved.key,
-        Authorization: `Bearer ${options.credential}`,
+        ...authHeaders,
       },
       body: saved.body,
     });

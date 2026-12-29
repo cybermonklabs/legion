@@ -410,11 +410,22 @@ export async function runDispatchCli(
   }
 
   if (isResendCommand(argv)) {
-    return await runResendCommand(argv.slice(1), rawEnv, {
-      stdout: (text) => io.stdout(text),
-      stderr: (text) => io.stderr(text),
-      fetchImpl: io.fetchImpl,
-    });
+    const resolved = await unhostedDispatch(rawEnv, "resend");
+    if ("problem" in resolved) {
+      io.stderr(`${resolved.problem}\n`);
+      return REFUSED;
+    }
+    return await runResendCommand(
+      argv.slice(1),
+      rawEnv,
+      {
+        stdout: (text) => io.stdout(text),
+        stderr: (text) => io.stderr(text),
+        fetchImpl: io.fetchImpl,
+      },
+      resolved.config.credential,
+      resolved.config.url
+    );
   }
 
   if (isAgentCommand(argv)) {
@@ -425,11 +436,21 @@ export async function runDispatchCli(
   }
 
   if (isStartTaskCommand(argv)) {
-    return await runStartTaskCommand(rawEnv, {
-      stdout: (text) => io.stdout(text),
-      stderr: (text) => io.stderr(text),
-      fetchImpl: io.fetchImpl,
-    });
+    const resolved = await unhostedDispatch(rawEnv, "start-task");
+    if ("problem" in resolved) {
+      io.stderr(`${resolved.problem}\n`);
+      return REFUSED;
+    }
+    return await runStartTaskCommand(
+      rawEnv,
+      {
+        stdout: (text) => io.stdout(text),
+        stderr: (text) => io.stderr(text),
+        fetchImpl: io.fetchImpl,
+      },
+      resolved.config.credential,
+      resolved.config.url
+    );
   }
 
   if (isDeclareWaitCommand(argv)) {
@@ -440,11 +461,22 @@ export async function runDispatchCli(
   }
 
   if (isFirstSendCommand(argv)) {
-    return await runFirstSendCommand(argv.slice(1), rawEnv, {
-      stdout: (text) => io.stdout(text),
-      stderr: (text) => io.stderr(text),
-      fetchImpl: io.fetchImpl,
-    });
+    const resolved = await unhostedDispatch(rawEnv, "first-send");
+    if ("problem" in resolved) {
+      io.stderr(`${resolved.problem}\n`);
+      return REFUSED;
+    }
+    return await runFirstSendCommand(
+      argv.slice(1),
+      rawEnv,
+      {
+        stdout: (text) => io.stdout(text),
+        stderr: (text) => io.stderr(text),
+        fetchImpl: io.fetchImpl,
+      },
+      resolved.config.credential,
+      resolved.config.url
+    );
   }
 
   const job = isJobResult(argv);
