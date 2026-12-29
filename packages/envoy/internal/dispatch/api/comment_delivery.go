@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -76,6 +77,7 @@ type sendOutcome struct {
 	reached     string
 	roleNotKept bool
 	destination string
+	answer      *rolesend.Answer
 }
 
 func (outcome sendOutcome) observeDelivered(fence model.Fence) {
@@ -99,15 +101,19 @@ type resolvedDelivery struct {
 	frame          []byte
 	connectedOnly  bool
 	directSend     *listenerwire.DirectSend
+	project        string
+	deadline       func() time.Time
 }
 
 func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) sendOutcome {
 	target := d.target
-	if target.ResolveError != "" {
+	role := routeRole(d.route)
+	throughRoleService := role != "" && s.deps.RoleSender != nil
+	if target.ResolveError != "" && !throughRoleService {
 		return sendOutcome{failure: target.ResolveError}
 	}
 	session := ""
-	if routeRole(d.route) == "" && target.redirect == nil {
+	if role == "" && target.redirect == nil {
 		session = deref(target.SessionID)
 	}
 	frame, err := s.sessionAudienceFrame(ctx, d.frame, session)
@@ -116,6 +122,9 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 		return sendOutcome{failure: "could not read the receiving session's audience"}
 	}
 	d.frame = frame
+	if throughRoleService {
+		return s.sendToRole(ctx, d, role)
+	}
 	if target.redirect != nil && target.redirect.keepForRole != "" {
 		return s.publishForRole(ctx, d)
 	}
@@ -126,7 +135,7 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 		*target.SessionID, target.Delivery, d.body, d.idempotencyKey, d.urgency, d.wanted, d.frame, d.connectedOnly,
 	)
 	if target.redirect == nil {
-		input.Role = routeRole(d.route)
+		input.Role = role
 	}
 	input.DirectSend = d.directSend
 	send, err := s.deps.Envoy.Send(ctx, input)
