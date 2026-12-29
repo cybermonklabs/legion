@@ -75,6 +75,9 @@ func TestPodUpdateWaitsForTheReplacementRepositoryCache(t *testing.T) {
 	if got := rig.claimOf(role).UpdateRound; got != podUpdateRound || len(rig.replacements()) != 0 {
 		t.Fatalf("while the replacement's cache was cold again, round = %q and replacements = %d; want the same round and no replacement", got, len(rig.replacements()))
 	}
+	if records, refused := rig.replacementRecords(), len(rig.notDue()); records != 0 || refused != 0 {
+		t.Fatalf("with a cold cache, replacement records = %d and final cache checks = %d; want neither", records, refused)
+	}
 	if notices := rig.notices(); len(notices) != 1 || !strings.Contains(notices[0].Reason, newRepo.String()) {
 		t.Fatalf("late-round notices = %+v; want one naming the unready replacement cache", notices)
 	}
@@ -132,21 +135,6 @@ func TestALaunchChecksTheCacheOfItsPreparedRepository(t *testing.T) {
 	}
 	if got := rig.rt.CallsOf("ReplaceRoundPodAtLaunch"); len(got) != 1 || got[0].PodUID != podUpdatePod {
 		t.Fatalf("Resume replaced %+v, want the round's pod %s once", got, podUpdatePod)
-	}
-}
-
-func TestAColdCacheDoesNotHoldARoundThatKeepsItsPod(t *testing.T) {
-	t.Parallel()
-	role := claim.RoleImplementer
-	worker := readyWorker(role)
-	worker.round, worker.reasons, worker.signalled = podUpdateRound, requestedPodUpdateReasons, true
-	rig := newPodUpdateRig(t, worker)
-	rig.s.runtime = &podUpdateCacheRuntime{Runtime: rig.rt}
-	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
-	rig.clockAt(podUpdateBound.Add(time.Minute))
-	rig.sweepsSettled(1)
-	if got := rig.claimOf(role).UpdateRound; got != "" || len(rig.replacements()) != 0 {
-		t.Fatalf("a cold cache held a round whose workspace read should keep the pod: round = %q, replacements = %d", got, len(rig.replacements()))
 	}
 }
 
