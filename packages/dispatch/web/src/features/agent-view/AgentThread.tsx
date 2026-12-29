@@ -107,11 +107,10 @@ import { AGENT_EVENT_PART, type AgentEventData, type ToolThreadPart } from "./co
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
 import { FittedTextarea } from "./FittedTextarea";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
-import { readNativeQuestion } from "./native-question";
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
 import { ReasoningBody, ReasoningThread, ReasoningTurn, useColumnWidth } from "./reasoning-body";
 import { settleDraftAttachment } from "./settle-draft-attachment";
-import { type ToolPartProps, ToolSlot } from "./tool-parts";
+import { ToolPart } from "./tool-parts";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { type LineHold, useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
@@ -119,102 +118,6 @@ import { useFrameCoalesced } from "./useFrameCoalesced";
 
 const preClasses = `mt-2 max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 const composerIconButton = `flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
-
-export const TOOL_TEXT_NAMES = {
-  arguments: "Tool call arguments",
-  result: "Tool call result",
-} as const;
-
-const ToolCall = ({
-  toolName,
-  argsText,
-  result,
-  isError,
-  title,
-}: ToolCallMessagePartProps & Pick<ToolThreadPart, "title">): ReactNode => {
-  const [expanded, setExpanded] = useState(false);
-  const previewAsk = useAuiState(
-    (state) =>
-      toolName === "ask" && result === undefined && state.message.status?.type !== "running"
-  );
-  const question = useMemo(
-    () => (previewAsk ? readNativeQuestion(argsText) : undefined),
-    [previewAsk, argsText]
-  );
-  const failed = isError === true;
-  const output = typeof result === "string" ? result : result === undefined ? "" : String(result);
-  return (
-    <div
-      className={`my-1 rounded-lg border px-3 py-1 ${surfaceBg} ${failed ? calloutDangerBorder : borderDefault}`}
-      data-testid="agent-tool-call"
-    >
-      {question === undefined ? null : (
-        <div className="space-y-2 pt-2 pb-1" data-testid="agent-native-question">
-          <p className="text-xs font-semibold">Question from the agent</p>
-          <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{question}</p>
-          <p className={`text-xs ${textSecondaryOnCanvas}`}>
-            Reply in the message box with Delivery mode set to <strong>{MODE_LABELS.steer}</strong>.
-            If this question stays here after your message is sent, the form is still open, and the
-            agent reads your message only once the form is answered or closed where the session
-            runs.
-          </p>
-        </div>
-      )}
-      <button
-        aria-expanded={expanded}
-        className={`flex min-h-8 w-full items-center gap-2 text-left text-xs ${textSecondaryOnCanvas}`}
-        onClick={() => setExpanded((open) => !open)}
-        type="button"
-      >
-        <TruncatedText
-          className={
-            title === undefined ? "min-w-0 font-semibold" : "max-w-1/2 shrink-0 font-semibold"
-          }
-          title={toolName}
-        >
-          {toolName}
-        </TruncatedText>
-        {title === undefined ? null : (
-          <TruncatedText className="min-w-0" title={title}>
-            {title}
-          </TruncatedText>
-        )}
-        {failed ? (
-          <span className={`shrink-0 ${dangerText}`}>failed</span>
-        ) : result === undefined ? (
-          <span className={`shrink-0 ${textMutedOnCanvas}`}>running…</span>
-        ) : (
-          <span className={`shrink-0 ${textMutedOnCanvas}`}>done</span>
-        )}
-        <span className={`ml-auto shrink-0 ${disclosureButtonText}`}>
-          <ChevronIcon expanded={expanded} />
-        </span>
-      </button>
-      {expanded ? (
-        <div className="pb-2">
-          <ScrollingText className={preClasses} name={TOOL_TEXT_NAMES.arguments}>
-            {argsText === "" ? "(no arguments)" : argsText}
-          </ScrollingText>
-          {output === "" ? null : (
-            <ScrollingText
-              className={preClasses}
-              name={TOOL_TEXT_NAMES.result}
-              testId="agent-tool-result"
-            >
-              {output}
-            </ScrollingText>
-          )}
-        </div>
-      ) : null}
-    </div>
-  );
-};
-
-const ToolPart = (props: ToolPartProps): ReactNode => (
-  <ToolSlot part={props}>
-    <ToolCall {...props} />
-  </ToolSlot>
-);
 
 const MarkdownText: TextMessagePartComponent = ({ text }) => {
   const running = useAuiState((state) => state.message.status?.type === "running");

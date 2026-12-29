@@ -26,6 +26,7 @@ import {
 } from "@legion/contracts/agent-stream";
 import {
   type AgentStreamToolCallView,
+  type AgentStreamToolEnd,
   type AgentStreamToolKind,
   type AgentStreamToolResultView,
   type AgentStreamToolStatus,
@@ -426,6 +427,7 @@ export interface ToolFields {
 export type ToolThreadPart = Extract<ThreadPart, { type: "tool-call" }> & {
   readonly title?: string;
   readonly tool?: ToolFields;
+  readonly ended?: AgentStreamToolEnd;
 };
 
 type ToolCallPart = Extract<AgentStreamMessage["parts"][number], { type: "tool-call" }>;
@@ -555,6 +557,7 @@ export function toThreadMessages(
         if (part.type === "reasoning") return [{ text: part.text, type: "reasoning" as const }];
         const result = state.results[part.toolCallId];
         const tool = toolFields(part, result);
+        const ended = tool === undefined ? readAgentStreamToolEnd(result?.status) : undefined;
         const call: ToolThreadPart = {
           argsText: part.argsText,
           isError: result?.isError ?? false,
@@ -564,6 +567,7 @@ export function toThreadMessages(
           type: "tool-call",
           ...(part.title === undefined ? {} : { title: part.title }),
           ...(tool === undefined ? {} : { tool }),
+          ...(ended === undefined ? {} : { ended }),
         };
         return [call];
       }),
