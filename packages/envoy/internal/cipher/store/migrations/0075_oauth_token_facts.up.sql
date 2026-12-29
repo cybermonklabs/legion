@@ -102,7 +102,7 @@ with enrolled (id, session, principal) as (
     case kind when 'pod' then split_part(carry_principal, ' ', 1) else carry_principal end,
     case kind when 'pod' then 'account:' || subject end,
     'person:' || operator,
-    case when starts_with(runtime_id, subject || '@') then 'google:' || subject end,
+    case when strpos(subject, '#') = 0 and starts_with(runtime_id, subject || '@') then 'google:' || subject end,
     case when subject ~ '^[^#]+#' then 'google:' || regexp_replace(split_part(subject, '#', 1), '(.)@[^@]*/[^@]*$', '\1') end)
   from enrollments
 ), known (session, principal) as (

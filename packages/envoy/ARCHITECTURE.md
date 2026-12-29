@@ -609,7 +609,8 @@ The three share one module, which pins their dependency versions, and one image;
 - `sessions_before_token_facts` holds the sessions the broker knew when it began to keep facts, since a token of theirs can be gone without one.
   Its sources are the tables that had a column for a session's name when the migration ran, and the three token tables, whose stored request holds one.
   A pane session names each machine that held the name, where the registrar's row keeps only the first.
-  An enrollment of a release before `carry_principal` names its account by its operator or its subject, and a request by the enrollment that made it.
+  An enrollment of a release before `carry_principal` names its account by its operator, its subject or its runtime id.
+  A request names the account of the enrollment that made it, unless that enrollment names another session: a request can name any session in its body.
   A pod session and an actor's binding name no account, so they only say that the broker knew the session.
   Every trade binds the session it names before it commits, so a session that had a token in the last 90 days is among them, whichever kind of token or grant it got.
   It keeps every principal that a source named for the session: a binding goes 90 days after the session's last token, and it keeps only the last of two paired accounts that held the name.

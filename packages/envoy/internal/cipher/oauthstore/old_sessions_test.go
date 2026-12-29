@@ -88,6 +88,8 @@ func seedSessions(t *testing.T, pool *pgxpool.Pool, wideSession, widePrincipal s
 			subject: strings.TrimPrefix(secondMachine, "google:") + "@example-project/us-west1-a/1234567890#a-key"},
 		strings.TrimPrefix(secondMachine, "google:") + "@example-project/us-west1-a/9876543210": {kind: "session", session: "machine-before-its-key",
 			subject: strings.TrimPrefix(secondMachine, "google:")},
+		strings.TrimPrefix(fleetMachine, "google:") + "#a-key@box": {kind: "session", session: "machine-that-chose-its-runtime",
+			subject: strings.TrimPrefix(fleetMachine, "google:") + "#a-key"},
 		"other-subject": {kind: "session", session: "subject-of-no-provider", subject: "a-subject-with-no-key"},
 		"no-session":    {kind: "pod", carry: accountPrincipal},
 	} {
@@ -160,6 +162,7 @@ func TestTheMigrationMarksEverySessionTheBrokerKnowsWithItsPrincipals(t *testing
 		"enrolled-for-a-person " + accountPrincipal,
 		"instance-without-carry " + secondMachine,
 		"machine-before-its-key " + secondMachine,
+		"machine-that-chose-its-runtime " + fleetMachine,
 		"machine-without-carry " + fleetMachine,
 		"moved " + accountPrincipal,
 		"moved " + otherPrincipal,
