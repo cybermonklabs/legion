@@ -1530,6 +1530,45 @@ run_cmd do
      {"Used": "lists the directory where the files of the modules are"})
 
 
+# `Used` lists a directory that only the compile of `Give` writes to, and that no build tool knows. `Give` writes its
+# entries, waits, and writes the mark `done` last; `Used` waits for that mark and only then lists. The edit gives `Give`
+# one more entry.
+#
+# It was written to show the second decision of a kept unit (`Drive::list_again`), and it cannot, for a reason that holds
+# for every case of this shape: `Used` has to wait for a path that is not there when it begins, or the build from nothing
+# has no one result; a path that was missing while a unit ran leaves its record as one that may miss something, so `Used`
+# is never kept, and a unit that is never kept is never decided a second time. In a build where nothing changed, neither
+# module is kept. The second decision is a rule that only the engine's own tests can show.
+case("lists-a-directory-of-its-own", "made", "compile-time code writes one more entry into a directory that compile-time code of another module lists", """
+== Give
+import Lean.Elab.Command
+open Lean Elab Command
+run_cmd do
+  IO.FS.createDirAll "shared"
+  IO.FS.writeFile "shared/one" "one"
+  IO.sleep 2000
+  IO.FS.writeFile "shared/done" "done"
+def give : Nat := 1
+== Used
+import Lean.Elab.Command
+open Lean Elab Command
+run_cmd do
+  let dir : System.FilePath := "shared"
+  let mut there := false
+  for _ in [0:600] do
+    if there then
+      break
+    there ← (dir / "done").pathExists
+    if !there then
+      IO.sleep 100
+  unless there do
+    throwError "the mark of `Give` never came"
+  let names ← dir.readDir
+  logInfo m!"two: {names.any (fun one => one.fileName == "two")}"
+""", [("Give", '  IO.FS.writeFile "shared/one" "one"\n', '  IO.FS.writeFile "shared/one" "one"\n  IO.FS.writeFile "shared/two" "two"\n')],
+     {"Used": "lists the directory that `Give` writes to"})
+
+
 case("import-by-hand-gone", "deleted", "a module is gone that compile-time code of another one looks for by itself", """
 == Give
 def give : Nat := 1
