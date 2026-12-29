@@ -1,5 +1,5 @@
 name: Native surface proof
-run-name: INFRA-8612 N3 final formatting and focused tests
+run-name: INFRA-8612 N3 package type check
 on:
   push:
     branches: [scratch/INFRA-8612-native-surface-proof]
@@ -16,12 +16,10 @@ jobs:
           ref: "84c0311fbe259618a1d2a30c9a7615ad6a797bc4"
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
-      - name: Check formatted sources
+      - name: Check package types
         shell: bash
         run: |
           set -euo pipefail
           bun install --frozen-lockfile --ignore-scripts
-          bun packages/contracts/scripts/gen-api.ts
-          bunx biome check --diagnostic-level=warn --max-diagnostics=none packages/envoy-client/src/host/transport-path.ts packages/envoy-client/src/host/transport-path.test.ts packages/envoy-client/src/host/transport-path-lifetime.test.ts packages/envoy-client/src/__tests__/dispatch-http.test.ts
-          bun scripts/semantic-line-breaks.ts packages/envoy-client/ARCHITECTURE.md
-          (cd packages/envoy-client && bun test src/host/transport-path.test.ts src/host/transport-path-lifetime.test.ts src/__tests__/dispatch-http.test.ts)
+          cd packages/envoy-client
+          bun run typecheck
