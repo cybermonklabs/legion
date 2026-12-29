@@ -38,6 +38,7 @@ jobs:
         background: true
         run: |
           df -h /
+          df -i / || true
           sudo rm -rf -- \
             /usr/share/dotnet \
             /usr/local/lib/android \
@@ -45,6 +46,7 @@ jobs:
             /usr/local/.ghcup \
             /opt/hostedtoolcache/CodeQL
           df -h /
+          df -i / || true
 
       - name: Check out workflow runner
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
