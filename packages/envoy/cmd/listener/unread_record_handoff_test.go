@@ -17,12 +17,12 @@ import (
 
 func sessionDirectGetDenied(deny ...string) string {
 	bucket := "KV_" + bus.SessionBucket
-	return listenerGrant(append([]string{"$JS.API.DIRECT.GET." + bucket, "$JS.API.DIRECT.GET." + bucket + ".>"}, deny...)...)
+	return listenerGrantConfig(append([]string{"$JS.API.DIRECT.GET." + bucket, "$JS.API.DIRECT.GET." + bucket + ".>"}, deny...)...)
 }
 
 func unreadHandoffRig(t *testing.T, sessionID string, named bool, deny ...string) (*bus.Client, listenerDeliveryHarness, *clocktest.Fake) {
 	t.Helper()
-	server, uri := testnats.StartConfig(t, listenerGrant(), []string{"-js"}, false)
+	server, uri := testnats.StartConfig(t, listenerGrantConfig(), []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	if err != nil {
@@ -139,7 +139,9 @@ func TestAFailedLastDeliveryHandoffLogsErrorAndReportsNoWake(t *testing.T) {
 		t.Parallel()
 		const sessionID = "ses_unread_last_handoff_refused"
 		client, harness, fake := unreadHandoffRig(t, sessionID, true, listenerwire.LegionHandoffSubject("infra", sessionID))
-		run, _ := deliverLastTwo(t, harness, fake, sessionID)
+		harness.config.undecided.begin(0, 0, time.Now().Add(-undecidedDelayMax))
+		run, seq := deliverLastTwo(t, harness, fake, sessionID)
+		awaitDurableState(t, client, run.consumer, 0, seq)
 
 		logs := harness.logs.String()
 		failed := deliveryRecords(t, logs, "listener legion hand-off failed")
@@ -148,8 +150,16 @@ func TestAFailedLastDeliveryHandoffLogsErrorAndReportsNoWake(t *testing.T) {
 			t.Errorf("want one ERROR that the hand-off of %s failed, naming event %s, delivery_status failed and the grant's refusal (%q), got %+v:\n%s",
 				sessionID, run.item.EventID, bus.ErrPublishDenied, failed, logs)
 		}
-		if got := counterValue(t, metricsBody(t, harness), deliveredSeries("failed")); got != 1 {
+		ended := linesIn(logs, lastTryFailedLine, map[string]any{"level": "WARN", "event_id": run.item.EventID, "stream_seq": float64(seq), "delivered": float64(consumerMaxDeliver)})
+		if len(ended) != 1 {
+			t.Errorf("want one WARN %q naming event %s and its 20th delivery, got %v:\n%s", lastTryFailedLine, run.item.EventID, ended, logs)
+		}
+		body := metricsBody(t, harness)
+		if got := counterValue(t, body, deliveredSeries("failed")); got != 1 {
 			t.Errorf("%s = %d, want 1", deliveredSeries("failed"), got)
+		}
+		if got := counterValue(t, body, nakedCounter); got != 1 {
+			t.Errorf("%s = %d, want 1: only the 19th delivery is sent back", nakedCounter, got)
 		}
 		if got := storedWakeCount(t, client); got != 0 {
 			t.Errorf("the stream holds %d wake reports, want none: the failed hand-off is the message's outcome", got)
