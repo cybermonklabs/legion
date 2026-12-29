@@ -23,7 +23,6 @@ const (
 	bodyBound      = 4096
 	senderBound    = 128
 	roleCap        = 128
-	holderCap      = 128
 	sourceEventCap = 128
 	keyCap         = 256
 	sourceKeyCap   = 128
@@ -80,8 +79,8 @@ func keyed(key string) string {
 }
 
 type inputs struct {
-	sender, role, eventID, summary, key, holder, mode, noticeID string
-	naming, postID, issueKey, projectKey, slug, reportTo        string
+	sender, role, eventID, summary, key, mode, noticeID  string
+	naming, postID, issueKey, projectKey, slug, reportTo string
 }
 
 var widestReport = "notifications.legion." + strings.Repeat("p", len("notifications.agent.")+senderBound-len("notifications.legion.")-len(".reports")) + ".reports"
@@ -90,7 +89,7 @@ func inputsOf(naming string, size int) inputs {
 	v := fill("<&\u2028\u0001", size)
 	return inputs{
 		sender: strings.Repeat("s", senderBound), role: v, eventID: v, summary: v, key: v,
-		holder: v, mode: v, noticeID: v, naming: naming,
+		mode: v, noticeID: v, naming: naming,
 		postID: v, issueKey: v, projectKey: v, slug: v, reportTo: widestReport,
 	}
 }
@@ -98,7 +97,7 @@ func inputsOf(naming string, size int) inputs {
 func largestInputs(naming string) inputs {
 	in := inputs{
 		sender: strings.Repeat("s", senderBound), role: ones, eventID: ones, summary: ones, key: ones,
-		holder: ones, mode: ones, noticeID: ones, naming: naming,
+		mode: ones, noticeID: ones, naming: naming,
 		reportTo: widestReport,
 	}
 	if naming == "issue" {
@@ -156,12 +155,12 @@ func letters(in inputs) []built {
 	var out []built
 	n := in.notice(rolenotice.Drop{})
 	for _, reason := range reasons {
-		for _, holder := range []string{"", in.holder} {
+		for _, holder := range []bool{false, true} {
 			for _, forwarded := range []bool{false, true} {
 				for _, unreadable := range []bool{false, true} {
 					for _, mode := range []string{"", in.mode} {
-						name := fmt.Sprintf("listener %s holder=%t forwarded=%t unreadable=%t mode=%t", reason, holder != "", forwarded, unreadable, mode != "")
-						n.Drop = rolenotice.Drop{Reason: reason, Forwarded: forwarded, Unreadable: unreadable, Holder: holder, Mode: mode}
+						name := fmt.Sprintf("listener %s holder=%t forwarded=%t unreadable=%t mode=%t", reason, holder, forwarded, unreadable, mode != "")
+						n.Drop = rolenotice.Drop{Reason: reason, Forwarded: forwarded, Former: forwarded, Unreadable: unreadable, Holder: holder, Mode: mode}
 						letter, msgID := rolenotice.ListenerDeadLetter(n, sequence, in.reportTo)
 						out = append(out, built{name, false, letter, msgID})
 					}
@@ -169,7 +168,7 @@ func letters(in inputs) []built {
 			}
 			n.Drop = rolenotice.Drop{Reason: reason, Holder: holder}
 			letter := rolenotice.ServiceDeadLetter(n, in.noticeID, in.noticeID)
-			out = append(out, built{fmt.Sprintf("service %s holder=%t", reason, holder != ""), true, letter, ""})
+			out = append(out, built{fmt.Sprintf("service %s holder=%t", reason, holder), true, letter, ""})
 		}
 	}
 	return out
@@ -317,9 +316,6 @@ func TestAFieldRendersWholeAtItsCapAndCutPastIt(t *testing.T) {
 				t.Fatalf("the summary %q names no role %q", listener.PayloadSummary, rendered)
 			}
 		}},
-		{"holder", holderCap, func(in *inputs, v string) { in.holder = v }, func(in inputs) rolenotice.Drop {
-			return rolenotice.Drop{Reason: rolenotice.RecipientRefused, Holder: in.holder}
-		}, bothTexts("Session %s, which held the role,")},
 		{"source event id", sourceEventCap, func(in *inputs, v string) { in.eventID = v }, expired, func(t *testing.T, in inputs, n rolenotice.Notice, rendered string) {
 			bothTexts("The event ID of the message is %s.\n")(t, in, n, rendered)
 			if letter := rolenotice.ServiceDeadLetter(n, in.noticeID, in.noticeID); letter.SourceEventID != rendered {
@@ -443,11 +439,11 @@ func TestEveryListenerDropTellsAForwardThatMayHaveReachedAHolder(t *testing.T) {
 	t.Parallel()
 	in := inputs{sender: "ses_sender", role: "INFRA/tester", eventID: "01a26a0e", summary: "the first line", key: "a key"}
 	for _, reason := range []rolenotice.Reason{rolenotice.Expired, rolenotice.DeliveryMode, rolenotice.KeyConflict, rolenotice.TooLarge} {
-		for _, holder := range []string{"", "ses_holder"} {
+		for _, holder := range []bool{false, true} {
 			told, _ := rolenotice.ListenerDeadLetter(in.notice(rolenotice.Drop{Reason: reason, Holder: holder, Forwarded: true}), sequence, "")
 			untold, _ := rolenotice.ListenerDeadLetter(in.notice(rolenotice.Drop{Reason: reason, Holder: holder}), sequence, "")
 			if told.Payload == untold.Payload {
-				t.Errorf("%s with holder %q: a forwarded drop's text is its unforwarded text:\n%s", reason, holder, told.Payload)
+				t.Errorf("%s with holder %t: a forwarded drop's text is its unforwarded text:\n%s", reason, holder, told.Payload)
 			}
 		}
 	}
@@ -463,7 +459,7 @@ func TestALetterShowsTheReasonItWasGiven(t *testing.T) {
 	t.Parallel()
 	const eventID, dedupeKey = "0f3c9e1b7a5d4826913be7c0d2f4a681", "notice.role.5d1e3a7c9b0f2468a7d40c2e91f3b658"
 	in := inputs{sender: "ses_sender", role: "legion-infra-infra-12-architect", eventID: "01a26a0e-7c41-7d2f-9b8e-000000004901", summary: "design-approved on INFRA-12", key: "a key"}
-	for _, holder := range []string{"", "ses_holder"} {
+	for _, holder := range []bool{false, true} {
 		writers := []struct {
 			name    string
 			service bool
@@ -478,7 +474,7 @@ func TestALetterShowsTheReasonItWasGiven(t *testing.T) {
 			}},
 		}
 		for _, w := range writers {
-			name := fmt.Sprintf("%s's letter with holder %q", w.name, holder)
+			name := fmt.Sprintf("%s's letter with holder %t", w.name, holder)
 			expired, refused := w.letter(rolenotice.Expired), w.letter(rolenotice.RecipientRefused)
 			for reason, letter := range map[rolenotice.Reason]contracts.Envelope{rolenotice.Expired: expired, rolenotice.RecipientRefused: refused} {
 				if err := letter.Validate(); err != nil {

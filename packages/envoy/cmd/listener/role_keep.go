@@ -583,6 +583,8 @@ func keepRoleMessage(cfg listenerDeliveryHandlerConfig, role string, item contra
 	return kept, nil
 }
 
+const keptAgainMark = ":after:"
+
 func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, publish keptRolePublish, keep bus.Keep) (keptRoleCopy, error) {
 	item.HolderEpoch = nil
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
@@ -626,7 +628,7 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 			held.repeat = !ownSend || held.item.EventID != item.EventID
 			return held, nil
 		}
-		msgID = first + ":after:" + strconv.FormatUint(ack.Sequence, 10)
+		msgID = first + keptAgainMark + strconv.FormatUint(ack.Sequence, 10)
 	}
 }
 
@@ -1215,7 +1217,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 		age := at.Sub(keptCopyStart(stored))
 		stale := stored.Keep.For == 0 && claim.kind == keptCopyUnclaimed && at.Sub(stored.Time) > keptCopyWindow(stored)+roleKeepStaleAfter
 		report := keptRoleDroppedReport(cfg, role, holder, stored, item, kind, age, stale, untold)
-		return endDrop(report, rolenotice.Drop{Reason: rolenotice.Expired, Holder: holder})
+		return endDrop(report, rolenotice.Drop{Reason: rolenotice.Expired, Holder: holder != ""})
 	}
 	if holder == "" {
 		return keptCopyVerdict{step: keptCopyWait, item: item}
@@ -1226,7 +1228,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 		return keptCopyVerdict{step: keptCopyForward, item: item, at: at}
 	case forwardModeUnadvertised, forwardModeUnreadable:
 		report := keptRoleRefusalReport(cfg, role, holder, item, stored.MsgID, verdict, untold)
-		judged := endDrop(report, rolenotice.Drop{Reason: rolenotice.DeliveryMode, Holder: holder, Mode: verdict.mode, Unreadable: verdict.kind == forwardModeUnreadable})
+		judged := endDrop(report, rolenotice.Drop{Reason: rolenotice.DeliveryMode, Mode: verdict.mode, Unreadable: verdict.kind == forwardModeUnreadable})
 		judged.publishes = true
 		return judged
 	default:
@@ -1345,6 +1347,8 @@ const receiptKeyPrefix = "envoy.receipt."
 
 func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.Envelope, dropped time.Time, drop rolenotice.Drop) (contracts.Envelope, string) {
 	reportTo, _ := daemonReports(item, stored.Keep)
+	_, _, taken := takenFrameOf(stored.MsgID, role)
+	drop.Former = taken || strings.Contains(stored.MsgID, bus.KeptMsgID("", role)+keptAgainMark)
 	return rolenotice.ListenerDeadLetter(rolenotice.Notice{
 		Role:      role,
 		Copy:      item,
