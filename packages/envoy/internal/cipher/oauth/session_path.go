@@ -35,6 +35,10 @@ type PathSettings struct {
 	// Serves is Stored for a listener that is about to serve the login's session on
 	// sessionpath.Legacy: it first stores or renews that path (sessionpath.Store.Serves).
 	Serves func(context.Context, sessionpath.Login) (sessionpath.Standing, error)
+	// Hub is the reader as which the hub's auth service introspects a token. A session whose entry binds
+	// its tokens to other readers alone does not start on sessionpath.Native
+	// (sessionpath.TokenRequest.AwayFromHub).
+	Hub identity.Account
 	// ListDiffers answers the parts in which a token's list of projects differs from the one that the
 	// session's connections on sessionpath.Native hold now (sessionlist.Store.Differs).
 	ListDiffers func(ctx context.Context, session string, list sessionlist.List) ([]string, error)
@@ -58,6 +62,7 @@ func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester,
 	asked := sessionpath.TokenRequest{
 		Session: claims.Session, Holder: sessionpath.HolderOf(claims.Person, claims.Service),
 		Programs: programPaths(form), Replaces: replacedSessions(form), Actor: actor,
+		AwayFromHub: claims.Introspectors != nil && !slices.Contains(claims.Introspectors, introspectorName(p.paths.Hub)),
 	}
 	read, cancel := projectaccess.ReadContext(ctx, pathReadLimit, exchangeReadReserve)
 	told, err := p.paths.Tell(read, asked)
@@ -138,8 +143,11 @@ func (p *Provider) IntrospectStoredPathAs(ctx context.Context, token string, rea
 
 // IntrospectServedPathAs is IntrospectStoredPathAs for a listener that is about to serve the token's
 // session on sessionpath.Legacy. It first stores that path for a session without one, or keeps it
-// from lapsing (PathSettings.Serves). For a token that the hub takes for no session's it stores
-// nothing, and a session without a path is then answered sessionpath.TryAgain too.
+// from lapsing (PathSettings.Serves). It stores no first path for a token that the hub refuses before
+// it asks for the path (ciphertoken.HubRefusal), and nothing for one that the hub takes for no
+// session's. A session without a path is then answered sessionpath.TryAgain too. A token whose entry
+// names this listener and leaves the hub out is judged like any other, although the hub refuses it:
+// the listener alone serves its session, which then keeps its path if the entry names the hub later.
 func (p *Provider) IntrospectServedPathAs(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
 	return p.introspectAs(ctx, token, reader, func(error) {}, servedPath)
 }
@@ -157,14 +165,14 @@ func (p *Provider) withStoredPath(ctx context.Context, answer oauthwire.Introspe
 		return answer
 	}
 	_, notASession := ciphertoken.SessionCaller(answer)
-	read := p.paths.Stored
+	read, login := p.paths.Stored, sessionpath.LoginOf(answer)
 	if asks == servedPath && notASession == nil {
-		read = p.paths.Serves
+		read, login.Refused = p.paths.Serves, ciphertoken.HubRefusal(withValidity(answer, p.validityNow())) != nil
 	}
-	stored, differs := p.storedPath(ctx, answer, read)
+	stored, differs := p.storedPath(ctx, answer, login, read)
 	answer.StoredPath, answer.StoredPathPlace = stored.Path, stored.Place
 	if notASession != nil {
-		if asks == servedPath && stored.Path == sessionpath.StoredNone {
+		if stored.Path == sessionpath.StoredUnknown || asks == servedPath && stored.Path == sessionpath.StoredNone {
 			answer.PathProblem = string(sessionpath.TryAgain)
 		}
 		return answer
@@ -176,14 +184,14 @@ func (p *Provider) withStoredPath(ctx context.Context, answer oauthwire.Introspe
 	return answer
 }
 
-func (p *Provider) storedPath(ctx context.Context, answer oauthwire.Introspection, ask func(context.Context, sessionpath.Login) (sessionpath.Standing, error)) (stored sessionpath.Standing, differs []string) {
+func (p *Provider) storedPath(ctx context.Context, answer oauthwire.Introspection, login sessionpath.Login, ask func(context.Context, sessionpath.Login) (sessionpath.Standing, error)) (stored sessionpath.Standing, differs []string) {
 	unknown := sessionpath.Standing{Path: sessionpath.StoredUnknown, Problem: sessionpath.TryAgain}
 	if ask == nil {
 		return unknown, nil
 	}
 	read, cancel := projectaccess.ReadContext(ctx, pathReadLimit, exchangeReadReserve)
 	defer cancel()
-	stored, err := ask(read, sessionpath.LoginOf(answer))
+	stored, err := ask(read, login)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Error("broker: an introspection could not read its session's mail path", "session", answer.Session, "error", err)
