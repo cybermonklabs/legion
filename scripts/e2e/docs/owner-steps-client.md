@@ -14,10 +14,17 @@ The test loads each build's own daemon client, request schemas and contract numb
 It verifies the API contract each client sends and the route each call reaches.
 
 - The earlier plugin's architect selects a two-task plan in Dispatch. A version Dispatch does not hold is refused.
-- Both plugins read project state and the issue record using the running worker's registered claim, then read both again as the architect after the stop. The earlier plugin's reads without the claim credential get HTTP 403.
-- A worker's authentic grant cannot register or stop a task. The earlier plugin gets instructions for replacing a positional plan and for requesting a child restart. An unknown task cannot stop. These refusals leave the selected plan and the running task's custody intact.
+- Both plugins read project state and the issue record with the worker's registered claim and again as the architect after the stop.
+  Each plugin receives HTTP 403 for both routes when the credential is missing, the secret is invalid, the claim is unknown, or a registered claim is paired with the other session's secret.
+- A worker's grant cannot select a published newer plan version or stop a task.
+  The earlier plugin gets instructions for replacing a positional plan and for requesting a child restart.
+  Stopping an unknown task is refused.
+  Dispatch's workflow snapshot, including the plan, custody, all task slots, attempts and their launches, is identical immediately before and after each refused write.
 - The current plugin's architect stops a running task. Dispatch records a closed release for the same task, attempt and team. The earlier plugin then sends the stopped worker's legacy completion with a grant minted before the stop. The daemon refuses it, and the attempt gets no standing report.
-- The native report route refuses the same launch and binding when the signed daemon forwards the report under another worker's session. It keeps the correct session's late report as history with the same launch, revision and body. The stopped task gains no standing report, and its sibling keeps its accepted report.
+- The native report route refuses the same launch and binding when the signed daemon forwards the report under another worker's session.
+  It keeps the correct session's late report as history with the same launch, revision and body.
+  The stopped task gains no standing report.
+  The completed sibling keeps the same current slot and its original accepted result stands after the stop and both late report paths.
 
 The `dispatch_owner_source` release repository in `MODULE.bazel` pins the first main build containing the runtime floor entry, `20261218082828_one-call-completion`.
 The floor is contract 365, and the pinned plugin speaks contract 371.
