@@ -1077,6 +1077,18 @@ func TestTheAuditRunsInAReadOnlyTransaction(t *testing.T) {
 	}
 }
 
+func TestTheAuditMaySitIdleWhileItsOutputIsRead(t *testing.T) {
+	database := storetest.Open(t)
+	var out bytes.Buffer
+	if err := deliveryaudit.Run(context.Background(), database.Pool.Config().ConnString(),
+		"select current_setting('idle_in_transaction_session_timeout')::interval = interval '5 minutes 15 seconds' as bound;\n", nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "bound\nt\n" {
+		t.Errorf("the runner wrote %q, want its transaction to sit idle for up to 5 minutes 15 seconds", out.String())
+	}
+}
+
 // A statement that fails after Postgres has sent its header and its first row writes nothing of
 // its result to out; the result of the statement before it stays written, as psql's does.
 func TestAStatementThatFailsWritesNothingOfItsResult(t *testing.T) {
