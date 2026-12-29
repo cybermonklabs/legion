@@ -175,7 +175,14 @@ test("each refusal of the route prints Dispatch's words and the next step on its
       409,
       "NODE_CHANGED",
       `node ${check} changed: revision 40 is not its current revision 41`,
-      "send again with --revision",
+      "the node changed: read it again with `dispatch read --issue DSP-1 --view conversation` and name its revision",
+    ],
+    [
+      [...edit.slice(0, 5), "--text", "Count."],
+      409,
+      "NODE_CHANGED",
+      `node ${check}: a person wrote the words this write changes, and the write names no revision`,
+      "the node changed: read it again with `dispatch read --issue DSP-1 --view conversation` and name its revision",
     ],
     [
       ["requirement", "--issue", "DSP-1", "--node", first, "--delete"],
