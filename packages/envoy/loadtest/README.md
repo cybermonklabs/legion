@@ -1524,7 +1524,7 @@ The generator's revision tokens start at `r0`, because the database is at the se
 These examples run both builds on one seed, so neither build may still run one of the ten one-time fills that Dispatch has retired.
 A build runs none of them when `git merge-base --is-ancestor fd07553d <commit>` exits 0.
 An older build needs a seed of its own: name it in `LOADTEST_DISPATCH_COMMIT` or `LOADTEST_DISPATCH_SRC`, run `stack.sh setup` and `stack.sh seed --force`, then its steps.
-On a newer build's seed it would run its fills, and send its older SQL until they end, while a step measures it.
+On the seed of a build that has dropped the fills' tables it cannot start; on a newer seed that still has them it would run its fills, and send its older SQL until they end, while a step measures it.
 `run-step.sh` refuses that pair only where the older build lacks a migration that the seed holds.
 Nothing checks that an older build's fills ended on its own seed: before its steps, run the query under Migrations in `docs/site/src/content/docs/dispatch/running-dispatch.md` on `dispatch_seed`, without the tables that its schema lacks.
 It has to answer `0`, and no wait changes the answer, since `seed` stops Dispatch before it names the database `dispatch_seed`, and each step runs on a copy.
@@ -3136,7 +3136,7 @@ To finish them:
   manual SQL in [Repairing an old dump's default assignee](#repairing-an-old-dumps-default-assignee).
 - Stop that release once the query under Migrations in
   `docs/site/src/content/docs/dispatch/running-dispatch.md` answers 0, and only then start the build
-  under test.
+  under test: a current build drops the fills' tables, and no release can finish a fill after that.
 
 On the local stack, an already restored `dispatch_replay_seed` can be upgraded in place for direct `stack.sh replay-prepare` and `stack.sh reset --replay` use.
 `run-step.sh --replay` always runs `replay-get` first, so it still needs the new dump and manifest described below; finishing the restored database does not change the default manifest.
@@ -5113,7 +5113,8 @@ mode, which the script's header describes in full:
   `ISSUE_LIST_CAPTURE_DIR` records its `changed_after` pages for the client's `testdata/changedafter` fixtures.
 
 - Reproduce the v1 byte comparison on the build route, from the repository root, with `base` and `head` at the source SHAs
-  and `DISPATCH_TEST_DATABASE_URL` at an isolated test database:
+  and `DISPATCH_TEST_DATABASE_URL` at an isolated test database.
+  `base` must be `legion-envoy-v51.5.9` or later, because an earlier release reads tables that `head`'s migrations drop:
 
   ```sh
   b=$(mktemp -d) && h=$(mktemp -d) && e=$(mktemp -d)
@@ -5439,12 +5440,9 @@ Pass `--attribute-spend` to `up` or `all` when the deployment requires attributi
 If an existing run's `state.json` has a session and lacks the billing key field, supply the deployment's existing key in `LOADTEST_BILLING_LABEL_KEY` to each command that renders a manifest for that run.
 This includes `db-size`, `redeploy`, `open-docs`, and `step` or `replay` with `--open-docs`.
 
-#2402's server change serves `/metrics` at `DISPATCH_METRICS_ADDR` (`:6062`, the Service
-`dispatch-metrics`). The copy passes that address as `-metrics` to its `loadgen` commands. On a
-build with that change, each step's `samples.json` and tables carry the per-pool and admission
-series (admitted units in flight, queues, and the request pool's in-use and waiting connections).
-This tree's Dispatch does not serve that endpoint. The harness records each scrape as a failed
-read, so those metric columns stay empty.
+The copy passes `http://dispatch.<namespace>.svc:8766` as `-metrics` to its `loadgen` commands:
+Dispatch serves `/metrics` on its HTTP port, and the manifest sets no `DISPATCH_METRICS_ADDR`,
+which no settings row reads and `envoy-dispatch config check` refuses.
 
 ### Prerequisites
 
