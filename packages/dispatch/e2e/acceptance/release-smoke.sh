@@ -28,7 +28,7 @@ readonly registry_env
 
 usage() {
   cat >&2 <<'USAGE'
-usage: release-smoke.sh <tag> <row>... [--earlier <build directory> [--no-earlier-page]]
+usage: release-smoke.sh <tag> <row>... [--earlier <server directory> [--earlier-page <page directory>] [--no-earlier-page]]
                         [--serve-digest <sha256:…>]
 
   <tag>              a legion-envoy-vX.Y.Z tag of this checkout.
@@ -38,6 +38,8 @@ usage: release-smoke.sh <tag> <row>... [--earlier <build directory> [--no-earlie
                      This checkout must hold both commits and the tag's schema manifest.
                      A row runs only when both earlier-page checks passed and the live schema
                      pair still matches the readings for the two checked processes.
+  --earlier-page     a web-only build directory (web/, COMMIT and blocks.json).
+                     With no separate directory, Dispatch B uses the server release’s own page.
   --no-earlier-page  a negative control: Dispatch B serves Dispatch A's page.
   --serve-digest     a negative control: the stack runs the image of this digest.
 
@@ -75,12 +77,17 @@ verdict() {
     return
   fi
   jq -c --argjson status "$status" '
-    [.. | objects | select(has("specs")) | .specs[] | .tests[] | .status] as $tests
+    [.. | objects | select(has("specs")) | .specs[] | .tests[]] as $cases
+    | ($cases | map(.status)) as $tests
     | ([.. | objects | select(has("message")) | .message | strings
         | gsub("\u001b\\[[0-9;]*m"; "")] | first // "" | .[0:600]) as $error
     | (if $error == "" then "" else ": \($error)" end) as $said
     | ($tests | group_by(.) | map("\(length) \(.[0])") | join(", ")) as $counts
     | if ($tests | length) == 0 then {result: "UNKNOWN", detail: "the run matched no test\($said)"}
+      elif all($cases[]; .status == "expected" or
+        (.status == "unexpected" and any(.results[]?; (.error.message // "") | test("^(Error: )?UNKNOWN:"))))
+        and any($cases[]; .status == "unexpected")
+      then {result: "UNKNOWN", detail: "\($counts)\($said)"}
       elif any($tests[]; . != "expected") then {result: "FAIL", detail: "\($counts)\($said)"}
       elif $status != 0 then {result: "UNKNOWN", detail: "\($counts), and Playwright exited \($status)\($said)"}
       else {result: "PASS", detail: $counts} end' "$report" 2>/dev/null ||
@@ -171,9 +178,10 @@ registered_instance() {
 }
 
 readings() {
-  local port=$1 host=$2 build=$3 log_dir=${4:-} pids answer page
+  local port=$1 host=$2 build=$3 log_dir=${4:-} page_build=${5:-$3} pids answer page
   local pid=UNKNOWN exe=UNKNOWN commit=UNKNOWN entry=UNKNOWN entry_sum=UNKNOWN instance=UNKNOWN
-  local file_exe=UNKNOWN file_commit=UNKNOWN file_entry=UNKNOWN file_entry_sum=UNKNOWN
+  local file_exe=UNKNOWN file_commit=UNKNOWN page_commit=UNKNOWN file_entry=UNKNOWN file_entry_sum=UNKNOWN
+  local selected=${6:-null}
   mapfile -t pids < <(
     printf '%s\0' /proc/[0-9]*/environ | uniq -z |
       xargs -0 grep -lsz -x -e "DISPATCH_PORT=$port" -- 2>/dev/null |
@@ -198,21 +206,26 @@ readings() {
   fi
   file_exe=$(sha256sum <"$build/envoy-dispatch" | cut -d ' ' -f 1)
   [[ ! -f $build/COMMIT ]] || file_commit=$(<"$build/COMMIT")
-  if [[ $(<"$build/web/index.html") =~ $entry_shape ]]; then
+  [[ ! -f $page_build/COMMIT ]] || page_commit=$(<"$page_build/COMMIT")
+  if [[ $(<"$page_build/web/index.html") =~ $entry_shape ]]; then
     file_entry=${BASH_REMATCH[1]}
-    [[ ! -f $build/web$file_entry ]] || file_entry_sum=$(sha256sum <"$build/web$file_entry" | cut -d ' ' -f 1)
+    [[ ! -f $page_build/web$file_entry ]] || file_entry_sum=$(sha256sum <"$page_build/web$file_entry" | cut -d ' ' -f 1)
   fi
   jq -n --arg port "$port" --arg count "${#pids[@]}" --arg pid "$pid" --arg exe "$exe" \
     --arg commit "$commit" --arg entry "$entry" --arg entry_sum "$entry_sum" --arg file_exe "$file_exe" \
     --arg instance "$instance" --arg file_commit "$file_commit" --arg file_entry "$file_entry" \
-    --arg file_entry_sum "$file_entry_sum" '
+    --arg page_commit "$page_commit" --arg file_entry_sum "$file_entry_sum" \
+    --argjson selected "$selected" '
     {served: {pid: $pid, instance: $instance, exe_sha256: $exe, healthz_commit: $commit,
               entry_chunk: $entry, entry_chunk_sha256: $entry_sum},
-     files: {exe_sha256: $file_exe, commit: $file_commit, entry_chunk: $file_entry,
+     files: {exe_sha256: $file_exe, commit: $file_commit, page_commit: $page_commit, entry_chunk: $file_entry,
              entry_chunk_sha256: $file_entry_sum}}
     | def differs(a; b): a == "UNKNOWN" or b == "UNKNOWN" or a != b;
       [if .served.pid == "UNKNOWN"
          then "\($count) processes name DISPATCH_PORT=\($port) and a DISPATCH_WEB_DIST" else empty end,
+       if $selected != null and (.served.exe_sha256 != $selected.server_exe_sha256 or
+          .served.healthz_commit != $selected.server_commit or .files.page_commit != $selected.page_commit)
+         then "Dispatch B does not match the selected server release and page" else empty end,
        if differs(.served.exe_sha256; .files.exe_sha256)
          then "executable SHA-256 \(.served.exe_sha256), the build \(.files.exe_sha256)" else empty end,
        if differs(.served.healthz_commit; .files.commit)
@@ -229,8 +242,8 @@ readings() {
 
 precondition() {
   local work=$1 number=$2 earlier=$3 status said pair pair_read pair_reason tag_commit
-  local earlier_commit tag_instance earlier_instance manifest_sha unbound="" result schema_verdict
-  local check_status check_detail
+  local earlier_commit tag_instance earlier_instance manifest_sha page_build page_commit page_path
+  local page_sha unbound="" result schema_verdict check_status check_detail
   local report=$work/precondition-$number.json
   tag_commit=$(<"$work/tag-commit")
   earlier_commit=$(jq -r .files.commit "$work/b.json")
@@ -239,9 +252,20 @@ precondition() {
   manifest_sha=$(env -i "${child_env[@]}" \
     git -C "$root" show "$earlier_commit:packages/envoy/internal/dispatch/$schema_manifest" |
     sha256sum | cut -d ' ' -f 1) || manifest_sha=""
+  page_build=$(<"$work/earlier-page")
+  page_commit=$(jq -r .files.page_commit "$work/b.json")
+  page_path="" page_sha=""
+  if [[ $page_build != "$earlier" ]]; then
+    page_path=$(<"$work/earlier-page-schema")
+    page_sha=$(env -i "${child_env[@]}" \
+      git -C "$root" show "$page_commit:packages/envoy/internal/dispatch/$schema_manifest" |
+      sha256sum | cut -d ' ' -f 1) || page_sha=""
+  fi
   (cd "$dispatch_dir" &&
     env -i "${stack_env[@]}" \
-      RELEASE_SMOKE_EARLIER_WEB="$earlier/web" RELEASE_SMOKE_EARLIER_DIR="$earlier" \
+      RELEASE_SMOKE_EARLIER_WEB="$page_build/web" RELEASE_SMOKE_EARLIER_DIR="$earlier" \
+      RELEASE_SMOKE_EARLIER_PAGE_MANIFEST="$page_path" \
+      RELEASE_SMOKE_EARLIER_PAGE_MANIFEST_SHA256="$page_sha" \
       RELEASE_SMOKE_TAG_COMMIT="$tag_commit" RELEASE_SMOKE_TAG_INSTANCE="$tag_instance" \
       RELEASE_SMOKE_TAG_MANIFEST="$work/tag-manifest.json" \
       RELEASE_SMOKE_EARLIER_INSTANCE="$earlier_instance" \
@@ -259,11 +283,11 @@ precondition() {
     if [[ ! $manifest_sha =~ ^[0-9a-f]{64}$ || $tag_commit == "$earlier_commit" ||
       $tag_instance == "$earlier_instance" ]] ||
       ! jq -e --arg ac "$tag_commit" --arg bc "$earlier_commit" \
-        --arg ai "$tag_instance" --arg bi "$earlier_instance" '
+        --arg ai "$tag_instance" --arg bi "$earlier_instance" --arg separate "$page_path" '
           ([.live[] | [.commit, .instance]] | sort) == ([[$ac, $ai], [$bc, $bi]] | sort)
-          and (.page as $page | any(.live[];
+          and ($separate != "" or (.page as $page | any(.live[];
             .instance == $bi and .schema_version == $page.version
-            and .schema_creatable == $page.creatable))' <<<"$pair" >/dev/null; then
+            and .schema_creatable == $page.creatable)))' <<<"$pair" >/dev/null; then
       unbound="the schema-pair readings do not match the checked processes or earlier manifest"
     elif [[ $result == PASS ]] && ! named_preconditions_passed "$report"; then
       unbound="the report does not contain one passed test for each required check: $page_check; $schema_check"
@@ -392,15 +416,17 @@ play() {
 }
 
 in_stack() {
-  local work=$1 earlier digest_wanted host number=0 row
+  local work=$1 earlier earlier_page selected digest_wanted host number=0 row
   earlier=$(<"$work/earlier")
+  earlier_page=$(<"$work/earlier-page")
+  selected=$(<"$work/build-b.json")
   digest_wanted=$(<"$work/digest-wanted")
   host=127.0.0.1:${DISPATCH_E2E_PORT:-}
   if [[ -z $earlier ]]; then
     readings "${DISPATCH_E2E_PORT:-}" "$host" "$work/image" >"$work/a.json"
   else
     readings "${DISPATCH_E2E_PORT_A:-}" "$host" "$work/image" "$work/server-logs" >"$work/a.json"
-    readings "${DISPATCH_E2E_PORT_B:-}" "$host" "$earlier" "$work/server-logs" >"$work/b.json"
+    readings "${DISPATCH_E2E_PORT_B:-}" "$host" "$earlier" "$work/server-logs" "$earlier_page" "$selected" >"$work/b.json"
   fi
   jq -e .matches "$work/a.json" >/dev/null && [[ $(<"$work/image/DIGEST") == "$digest_wanted" ]] ||
     return 0
@@ -410,7 +436,7 @@ in_stack() {
     if [[ -n $earlier ]] && ((number > 1)); then
       # A preceding row can stop and restart a process. Do not carry its old registry receipt.
       readings "${DISPATCH_E2E_PORT_A:-}" "$host" "$work/image" "$work/server-logs" >"$work/a.json"
-      readings "${DISPATCH_E2E_PORT_B:-}" "$host" "$earlier" "$work/server-logs" >"$work/b.json"
+      readings "${DISPATCH_E2E_PORT_B:-}" "$host" "$earlier" "$work/server-logs" "$earlier_page" "$selected" >"$work/b.json"
       jq -se 'length == 2 and all(.[]; .matches == true)' "$work/a.json" "$work/b.json" >/dev/null ||
         return 0
     fi
@@ -436,13 +462,18 @@ if [[ ${1:-} == --in-stack ]]; then
   exit 0
 fi
 
-tag="" earlier="" serve_digest="" no_earlier_page=0
+tag="" earlier="" earlier_page="" serve_digest="" no_earlier_page=0
+earlier_page_schema=""
 rows=()
 while (($# > 0)); do
   case $1 in
-    --earlier | --serve-digest)
+    --earlier | --earlier-page | --serve-digest)
       (($# >= 2)) || refuse "$1 takes a value"
-      if [[ $1 == --earlier ]]; then earlier=$2; else serve_digest=$2; fi
+      case $1 in
+        --earlier) earlier=$2 ;;
+        --earlier-page) earlier_page=$2 ;;
+        --serve-digest) serve_digest=$2 ;;
+      esac
       shift 2
       ;;
     --no-earlier-page) no_earlier_page=1 && shift ;;
@@ -462,12 +493,30 @@ for row in "${rows[@]}"; do
 done
 [[ -z $serve_digest || $serve_digest =~ $digest_shape ]] || refuse "--serve-digest $serve_digest is no sha256:<64 hex>"
 ((no_earlier_page == 0)) || [[ -n $earlier ]] || refuse "--no-earlier-page needs --earlier"
+[[ -z $earlier_page || -n $earlier ]] || refuse "--earlier-page needs --earlier"
 if [[ -n $earlier ]]; then
   [[ -d $earlier ]] || refuse "--earlier $earlier is no directory"
   earlier=$(cd "$earlier" && pwd -P)
   [[ -x $earlier/envoy-dispatch && -f $earlier/web/index.html && -f $earlier/COMMIT &&
     $(<"$earlier/COMMIT") =~ ^[0-9a-f]{40}$ ]] ||
     refuse "--earlier $earlier holds no build: an executable envoy-dispatch, web/index.html and a COMMIT"
+  if [[ -n $earlier_page ]]; then
+    [[ -d $earlier_page ]] || refuse "--earlier-page $earlier_page is no directory"
+    earlier_page=$(cd "$earlier_page" && pwd -P)
+    earlier_page_schema=$earlier_page/blocks.json
+    if [[ ! -s $earlier_page_schema ]]; then
+      earlier_page_schema=$earlier_page/src/packages/envoy/internal/dispatch/$schema_manifest
+    fi
+    [[ -s $earlier_page/COMMIT && $(<"$earlier_page/COMMIT") =~ ^[0-9a-f]{40}$ &&
+      -s $earlier_page_schema && -s $earlier_page/web/index.html && ! -e $earlier_page/envoy-dispatch ]] ||
+      refuse "--earlier-page must name a web-only build with COMMIT, a source manifest and web/index.html"
+    floor=$(awk -F= '$1 == "ROLLBACK_FLOOR_COMMIT" { print $2 }' "$root/packages/envoy/scripts/dispatch-build-pins.txt")
+    [[ $floor =~ ^[0-9a-f]{40}$ ]] &&
+      env -i "${child_env[@]}" git -C "$root" merge-base --is-ancestor "$floor" "$(<"$earlier/COMMIT")" ||
+      refuse "Dispatch B's server commit cannot be proved at or above the rollback floor"
+  else
+    earlier_page=$earlier
+  fi
   if [[ ! -f $earlier/$schema_manifest ]]; then
     printf -v repair 'mkdir -p -- %q && git show %s:packages/envoy/internal/dispatch/%s > %q' \
       "$earlier/${schema_manifest%/*}" "$(<"$earlier/COMMIT")" "$schema_manifest" "$earlier/$schema_manifest"
@@ -484,6 +533,17 @@ trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/rows.d"
 printf '%s\0' "${rows[@]}" >"$work/rows"
 printf '%s' "$earlier" >"$work/earlier"
+printf '%s' "$earlier_page" >"$work/earlier-page"
+printf '%s' "$earlier_page_schema" >"$work/earlier-page-schema"
+if [[ -n $earlier ]]; then
+  server_sha=$(sha256sum <"$earlier/envoy-dispatch" | cut -d ' ' -f 1)
+  [[ $server_sha =~ ^[0-9a-f]{64}$ ]] || refuse "cannot read Dispatch B's executable digest"
+  jq -cn --arg server_commit "$(<"$earlier/COMMIT")" --arg server_exe_sha256 "$server_sha" \
+    --arg page_commit "$(<"$earlier_page/COMMIT")" \
+    '{server_commit: $server_commit, server_exe_sha256: $server_exe_sha256, page_commit: $page_commit}' >"$work/build-b.json"
+else
+  printf 'null\n' >"$work/build-b.json"
+fi
 
 rows_commit=$(git -C "$root" rev-parse --verify --quiet HEAD) || rows_commit=UNKNOWN
 if tracked_changes=$(git -C "$root" status --porcelain --untracked-files=no); then
@@ -531,7 +591,9 @@ else
     mkdir -p -- "$work/server-logs" || refuse "cannot make the stack's server log directory"
     stack+=(DISPATCH_E2E_RELEASE_LOG_DIR="$work/server-logs")
     stack+=(DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_EMBEDDER=1 DISPATCH_E2E_BINARY_B="$earlier/envoy-dispatch")
-    ((no_earlier_page)) || stack+=(DISPATCH_E2E_WEB_DIST_B="$earlier/web")
+    if ((!no_earlier_page)); then
+      stack+=(DISPATCH_E2E_WEB_DIST_B="$earlier_page/web")
+    fi
   fi
   # The stack's inputs beside PATH, HOME and TMPDIR: where Playwright finds its browsers, and the
   # database its harness empties and serves (DATABASE_URL, a PostgreSQL this run may truncate, or a
@@ -621,12 +683,14 @@ jq -cn --arg tag "$tag" --arg commit "${commit:-UNKNOWN}" --arg rows_commit "$ro
   --argjson served "$served" --argjson image_files "$image_files" \
   --argjson earlier_commit "$earlier_commit" --argjson earlier_served "$earlier_served" \
   --argjson earlier_files "$earlier_files" --argjson earlier_detail "$earlier_detail" \
+  --argjson build_b "$(<"$work/build-b.json")" \
   --argjson rows "$rows_json" --arg result "$result" \
   '{tag: $tag, commit: $commit, rows_commit: $rows_commit, rows_dirty: $rows_dirty, image: $image,
     digest_wanted: $digest_wanted, digest_wanted_from: $digest_wanted_from,
     version_tag_digest: $version_tag_digest, commit_tag_digest: $commit_tag_digest,
     digest_served: $digest_served, digest_served_detail: $digest_served_detail,
     served: $served, image_files: $image_files, earlier_commit: $earlier_commit,
+    build_b: $build_b,
     earlier_served: $earlier_served, earlier_files: $earlier_files, earlier_detail: $earlier_detail,
     rows: $rows, result: $result}' || {
   printf 'release-smoke: the record could not be written\n' >&2

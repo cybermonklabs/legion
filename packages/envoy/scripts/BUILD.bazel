@@ -9,7 +9,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
-load(":defs.bzl", "dispatch_release_build")
+load(":defs.bzl", "dispatch_release_build", "dispatch_release_web")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
 load(":hooked_binaries.bzl", "hooked_test_binaries")
 load(":lastseqfault.bzl", "lastseqfault_tests")
@@ -855,22 +855,39 @@ filegroup(
         recipe = dispatch_release_recipe("dispatch_%s_release_source" % build),
         source = "@dispatch_%s_release_source//:release" % build,
         tags = ["manual"],
-        visibility = ["//packages/envoy/cmd/dispatch:__pkg__"] + (
-            ["//packages/dispatch:__pkg__"] if build in [
-                "previous",
-                "s1_merge_control",
-                "safe_delete_earlier",
-            ] else []
-        ),
+        visibility = ["//packages/envoy/cmd/dispatch:__pkg__"] + (["//packages/dispatch:__pkg__"] if build == "previous" else []),
     )
     for build, pin in [
         ("base", "BASE_COMMIT"),
         ("previous", "PREVIOUS_RELEASE_COMMIT"),
         ("rollback_floor", "ROLLBACK_FLOOR_COMMIT"),
-        ("s1_merge_control", "S1_MERGE_CONTROL_COMMIT"),
-        ("safe_delete_earlier", "SAFE_DELETE_EARLIER_COMMIT"),
     ]
 ]
+
+[
+    dispatch_release_web(
+        name = "dispatch_safe_delete_%s_web" % page,
+        commit = PINS[pin],
+        recipe = dispatch_release_recipe("dispatch_safe_delete_%s_release_source" % page),
+        source = "@dispatch_safe_delete_%s_release_source//:release" % page,
+        tags = ["manual"],
+        visibility = ["//packages/dispatch:__pkg__"],
+    )
+    for page, pin in [
+        ("earlier", "SAFE_DELETE_EARLIER_COMMIT"),
+        ("f0", "SAFE_DELETE_F0_COMMIT"),
+    ]
+]
+
+dispatch_release_build(
+    name = "dispatch_s1_merge_control_release",
+    commit = PINS["S1_MERGE_CONTROL_COMMIT"],
+    recipe = dispatch_release_recipe("dispatch_s1_merge_control_release_source"),
+    source = "@dispatch_s1_merge_control_release_source//:release",
+    tags = ["manual"],
+    versions_only = True,
+    visibility = ["//packages/dispatch:__pkg__"],
+)
 
 dispatch_release_build(
     name = "issue_create_producer",

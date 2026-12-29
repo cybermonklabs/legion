@@ -8,7 +8,7 @@ import {
   restoredReturningTab,
   unknownEventType,
 } from "./cross-build-delete-flag";
-import { earlierInput, staleEarlierReconnect } from "./cross-build-earlier-page";
+import { capableInput, earlierInput, staleEarlierReconnect } from "./cross-build-earlier-page";
 import { threeTexts } from "./cross-build-three-texts";
 import { rollback, rollbackPages, rollbackS1Merge } from "./cross-build-delete-rollback";
 import { smokeCliDeleteRestore, smokePageDeleteRestore } from "./cross-build-delete-smoke";
@@ -66,6 +66,8 @@ test(
   `safe delete: earlier page keeps its rows: a page of ${builds.b} typing through a delete and a restore gets no 4409 or 4410, keeps each character its document took in a saved row or doc_updates, and doc_updates holds nothing it typed after the delete`,
   earlierInput
 );
+
+test("safe delete: a page of S1 or later keeps its rows", capableInput);
 
 // SLOW(>=2s): a restore settles a stored draft before either editor opens its next socket.
 test(

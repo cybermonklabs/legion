@@ -13,7 +13,13 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 
 import type { BlockSchema } from "../web/src/api/types";
 import type { DispatchProcess } from "./harness-processes";
-import { pageWritable, schemaPairVerdict } from "./schema-admission";
+import {
+  admits,
+  pageWritable,
+  releasePageFrom,
+  requireStageTyping,
+  schemaPairVerdict,
+} from "./schema-admission";
 
 const fixtures = join(import.meta.dir, "fixtures", "schema-admission");
 const v44Dir = join(fixtures, "legion-envoy-v44.1.0");
@@ -118,6 +124,32 @@ beforeAll(() => {
   writeFileSync(tagManifestPath, JSON.stringify(tagManifest));
 });
 
+test("an independent page supplies its own pair even when Dispatch B has a newer manifest", async () => {
+  const bundle = join(scratch, "independent-page");
+  mkdirSync(bundle, { recursive: true });
+  copyFileSync(join(v37Dir, "COMMIT"), join(bundle, "COMMIT"));
+  copyFileSync(join(v37Dir, manifestPath), join(bundle, "blocks.json"));
+  const page = await releasePageFrom(join(bundle, "web"));
+  expect(page).toEqual({ commit: v37.commit, pair: { version: 16, creatable: 16 } });
+  expect(admits(page.pair, [v44])).toBe(false);
+});
+
+test("a page with only a commit has no readable pair", async () => {
+  const bundle = join(scratch, "unreadable-page");
+  mkdirSync(bundle, { recursive: true });
+  copyFileSync(join(v37Dir, "COMMIT"), join(bundle, "COMMIT"));
+  await expect(releasePageFrom(join(bundle, "web"))).rejects.toThrow(
+    `cannot read blocks.json for the page at ${v37.commit}`
+  );
+});
+
+test("a read-only form gives UNKNOWN at a step that must stage typing", () => {
+  expect(() => requireStageTyping("readonly", "staging text B")).toThrow(
+    "UNKNOWN: staging text B needs typing, but the computed form is readonly"
+  );
+  expect(() => requireStageTyping("read-write", "staging text B")).not.toThrow();
+});
+
 test("admits the v44.1.0 page writable beside v45.0.0 from one fleet read", async () => {
   let reads = 0;
   const read = sqlFor(v44, tag);
@@ -140,6 +172,31 @@ test("admits the v37.0.0 page read-only beside v45.0.0", async () => {
     page: { version: 16, creatable: 16 },
     live: [tag, v37],
   });
+});
+
+test("computes admission from a page manifest separate from Dispatch B's server manifest", async () => {
+  const pageManifestPath = join(v37Dir, manifestPath);
+  const pageManifestSha256 = createHash("sha256")
+    .update(readFileSync(pageManifestPath))
+    .digest("hex");
+  const selected = { ...pair, pageManifestPath, pageManifestSha256 };
+  expect(await schemaPairVerdict(sqlFor(tag, v44), selected)).toMatchObject({
+    verdict: "read-only",
+    page: { version: 16, creatable: 16 },
+    live: [tag, v44],
+  });
+  const corrupt = await schemaPairVerdict(sqlFor(tag, v44), {
+    ...selected,
+    pageManifestSha256: pair.earlierManifestSha256,
+  });
+  expect(corrupt.verdict).toBe("UNKNOWN");
+  expect(corrupt.reason).toContain("SHA-256");
+  const wrongServer = await schemaPairVerdict(
+    sqlFor(tag, { ...v44, schema_version: 16, schema_creatable: 16 }),
+    selected
+  );
+  expect(wrongServer.verdict).toBe("UNKNOWN");
+  expect(wrongServer.reason).toContain("earlier server");
 });
 
 test("returns UNKNOWN for the tag's stamped instance and commit with v37 schema numbers", async () => {

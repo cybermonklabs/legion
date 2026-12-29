@@ -1,12 +1,9 @@
-import { readFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { WEB_CAPABILITIES_PARAM, WEB_CAPABILITY_DOCUMENT_DELETE } from "@legion/contracts";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { Y } from "@legion/proof-editor/sync-wire";
-import type { BlockSchema } from "../web/src/api/types";
-import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
 import { baseUrl, createIssue, createIssueArtifact, createProject } from "./api";
 import { installedSchema } from "./block-schema";
 import { measureBrowserLoad } from "./browser-consumption";
@@ -28,13 +25,20 @@ import { proxyRequests, proxySockets } from "./proxy-client";
 import { sql } from "./psql";
 import type { ProxiedRequest, ProxiedSocket } from "./round-robin-proxy";
 import { withStoredDocument } from "./safe-delete";
-import { admits, readLiveFleet } from "./schema-admission";
+import {
+  admits,
+  manifestNumbers,
+  readLiveFleet,
+  readSchemaManifest,
+  releaseCommitAt,
+  releasePageFrom,
+} from "./schema-admission";
 import { settlesWithin } from "./settled";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { type Dist, readDist } from "./two-builds-pair";
 import { signIn } from "./users";
 import { type AuthenticationOutcome } from "./witness/doc-wire";
-import { manifestOf, openRoomProbe, type RoomProbe } from "./witness/room-probe";
+import { openRoomProbe, type RoomProbe } from "./witness/room-probe";
 import { documentText, treeOf } from "./witness/shadow";
 
 export const builds: Record<DispatchProcess, string> = {
@@ -78,10 +82,8 @@ if (binaryB === undefined && webDistOf("b") !== webDistOf("a")) {
   throw new Error(
     `DISPATCH_E2E_WEB_DIST_B names ${webDistOf("b")}, a web dist other than this tree's ` +
       `${webDistOf("a")}, and DISPATCH_E2E_BINARY_B is unset, so Dispatch B would serve that ` +
-      "page from this tree's server. This spec reads the schema of B's page from the manifest " +
-      "beside DISPATCH_E2E_BINARY_B, so it would hold that page to numbers that are not its " +
-      "own. Set DISPATCH_E2E_BINARY_B to that build's " +
-      "envoy-dispatch, whose web/ is the dist B then serves, or unset DISPATCH_E2E_WEB_DIST_B."
+      "page from this tree's server. Set DISPATCH_E2E_BINARY_B to the selected release's " +
+      "envoy-dispatch or unset DISPATCH_E2E_WEB_DIST_B."
   );
 }
 
@@ -134,6 +136,16 @@ export async function measuredLoad<T>(
     test.info(),
     navigate
   );
+}
+
+export function documentTextRequest(page: Page, document: SavedEditDocument) {
+  const path = new RegExp(`^/api/v[12]/artifacts/${document.id}/text$`, "u");
+  return page
+    .waitForRequest(
+      (request) => request.method() === "GET" && path.test(new URL(request.url()).pathname),
+      { timeout: expectTimeout }
+    )
+    .catch(() => undefined);
 }
 
 export function proxiedRequests(): Promise<ProxiedRequest[]> {
@@ -292,43 +304,70 @@ export async function predictDocumentScope(
   liveBuilds: readonly DispatchProcess[] = harnessProcessCount === 1 ? ["a"] : ["a", "b"]
 ) {
   if (!liveBuilds.includes(server)) unknown(`Dispatch ${server} is outside the serving fleet`);
-  const processEnvTagCommit = process.env.RELEASE_SMOKE_TAG_COMMIT;
-  const shippedManifest = (process: DispatchProcess): BlockSchema => {
-    if (process !== "a" || processEnvTagCommit === undefined) return manifestOf(process);
-    const path = schemaBuilds.tagManifestPath;
-    if (path === undefined) unknown("the smoke tag's block schema manifest is missing");
-    return JSON.parse(readFileSync(path, "utf8")) as BlockSchema;
-  };
-  const numbers = (manifest: BlockSchema) => ({
-    version: manifest.version,
-    creatable: schemaCreatable(manifest),
-  });
-  const page = numbers(shippedManifest(pageBuild));
-  const [fleet, ...installed] = await Promise.all([
-    readLiveFleet(sql),
-    ...liveBuilds.map(async (process) => ({
-      process,
-      commit: await readProcessCommit(process),
-      pair: numbers(await installedSchema(process)),
-    })),
-  ]);
-  const registry = fleet.map(({ commit, schema_version, schema_creatable }) =>
-    JSON.stringify([commit, schema_version, schema_creatable])
+  const tagCommit = process.env.RELEASE_SMOKE_TAG_COMMIT;
+  const manifestA =
+    schemaBuilds.tagManifestPath ?? join(envoyDir, "internal/dispatch/pmdoc/schema/blocks.json");
+  const shippedManifest = (process: DispatchProcess) =>
+    readSchemaManifest(
+      process === "b" && buildB !== undefined ? join(buildB, "pmdoc/schema/blocks.json") : manifestA
+    );
+  const commonPage = webDistOf(pageBuild) === webDistOf("a");
+  const pageInput = await (commonPage
+    ? shippedManifest("a").then((manifest) => ({
+        commit: undefined,
+        pair: manifestNumbers(manifest),
+      }))
+    : releasePageFrom(webDistOf(pageBuild))
+  ).catch((error: unknown) =>
+    unknown(`cannot read ${builds[pageBuild]}'s page schema: ${String(error)}`)
   );
-  expect(registry.sort(), "live schema registry agrees with the installed manifests").toEqual(
-    installed
-      .map(({ commit, pair }) => JSON.stringify([commit, pair.version, pair.creatable]))
-      .sort()
-  );
-  for (const { process, commit, pair } of installed) {
-    const shipped = numbers(shippedManifest(process));
-    if (shipped.version !== pair.version || shipped.creatable !== pair.creatable) {
-      unknown(
-        `Dispatch ${process.toUpperCase()} (${commit}) ships schema ${shipped.version}/${shipped.creatable} and serves ${pair.version}/${pair.creatable}`
-      );
-    }
+  const page = pageInput.pair;
+  const installed = await Promise.all(
+    liveBuilds.map(async (process) => {
+      const [commit, shipped, installed] = await Promise.all([
+        readProcessCommit(process),
+        shippedManifest(process),
+        installedSchema(process),
+      ]);
+      const expectedCommit =
+        process === "b" && buildB !== undefined ? releaseCommitAt(buildB) : tagCommit;
+      if (expectedCommit !== undefined && expectedCommit !== commit) {
+        throw new Error(
+          `Dispatch ${process.toUpperCase()} reports ${commit}, expected ${expectedCommit}`
+        );
+      }
+      const pair = manifestNumbers(shipped);
+      const observed = manifestNumbers(installed);
+      if (observed.version !== pair.version || observed.creatable !== pair.creatable) {
+        throw new Error(
+          `Dispatch ${process.toUpperCase()} (${commit}) ships schema ${pair.version}/${pair.creatable} and serves ${observed.version}/${observed.creatable}`
+        );
+      }
+      return { process, commit, pair, shipped };
+    })
+  ).catch((error: unknown) => unknown(`cannot read the serving schema inputs: ${String(error)}`));
+  const expectedRegistry = installed
+    .map(({ commit, pair }) => JSON.stringify([commit, pair.version, pair.creatable]))
+    .sort();
+  let registry: string[] = [];
+  const fleet = await pollReading(async () => {
+    const live = await readLiveFleet(sql).catch((error: unknown) =>
+      unknown(`cannot read the live schema registry: ${String(error)}`)
+    );
+    registry = live
+      .map(({ commit, schema_version, schema_creatable }) =>
+        JSON.stringify([commit, schema_version, schema_creatable])
+      )
+      .sort();
+    return JSON.stringify(registry) === JSON.stringify(expectedRegistry) ? live : undefined;
+  }, expectTimeout);
+  if (fleet === undefined) {
+    unknown(
+      `live schema registry ${registry.join(", ")} differs from manifests ${expectedRegistry.join(", ")}`
+    );
   }
-  const manifest = shippedManifest(server);
+  const manifest = installed.find(({ process }) => process === server)?.shipped;
+  if (manifest === undefined) unknown(`Dispatch ${server} has no serving manifest`);
   const nodes = new Map(manifest.nodes?.map(({ name, since = 1 }) => [name, since]));
   const marks = new Map(manifest.marks?.map(({ name, since = 1 }) => [name, since]));
   function sinceOf(node: DocumentJSON): number {
@@ -359,7 +398,8 @@ export async function predictDocumentScope(
     servingCommit,
     servingInstance,
     page,
-    installed,
+    pageCommit: pageInput.commit ?? installed.find(({ process }) => process === "a")?.commit,
+    installed: installed.map(({ process, commit, pair }) => ({ process, commit, pair })),
     live: fleet,
     documentSince,
   };

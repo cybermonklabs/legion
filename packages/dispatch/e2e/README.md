@@ -680,27 +680,40 @@ The cross-build comparison runs in these targets under `//packages/dispatch`:
 | `e2e_cross_build_previous_release_smoke` | Safe-delete rehearsal through the page and command-line tool |
 | `e2e_cross_build_previous_safe_delete` | Flag settings, deleted on return, count 0, and other callers |
 | `e2e_cross_build_previous_already_open` | An earlier open tab keeps its saved rows through a flag change, delete, restore, and reconnect |
+| `e2e_cross_build_previous_v44_page` | Wire capabilities, scope, and delete close of the v44.1.0 page |
+| `e2e_cross_build_previous_f0_page` | The same readings for the F0 v40.3.0 page |
+| `e2e_cross_build_previous_current_page` | The same readings for the previous release's own page |
+| `e2e_cross_build_previous_s1_or_later_input` | The capable page keeps accepted input and its open socket closes with 4410 |
 | `e2e_cross_build_previous_reload` | Kept writes and the retired tab |
 | `e2e_cross_build_previous_transport` | Both cross-build page and server walks |
 | `e2e_cross_build_previous_store` | A lock held during a write and the cross-process store ordering rows |
 
-The `_safe_delete`, `_already_open`, `_returning_tab`, `_earlier_input`, `_three_texts`, and `_stale_reconnect` phases use `SAFE_DELETE_EARLIER_COMMIT` (v44.1.0).
-The other phases take build B from `//packages/envoy/scripts:dispatch_previous_release`.
-`--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>` overrides `PREVIOUS_RELEASE_COMMIT` alone.
-Each target checks build B's `COMMIT` before starting Playwright.
+Every phase uses `//packages/envoy/scripts:dispatch_previous_release` for build B's server and PostgreSQL archive.
+Use `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>` to override `PREVIOUS_RELEASE_COMMIT` and record that commit in the run.
+The `e2e_cross_build_earlier_page` suite selects the earlier-page phases with v44.1.0 by default.
+Run it again with `--test_env=DISPATCH_E2E_SELECTED_PAGE=f0` for F0 v40.3.0.
+After each `e2e_cross_build_previous_earlier_input` run, run `e2e_cross_build_previous_s1_or_later_input` with the same previous release.
+Both pinned earlier inputs contain `web/`, `COMMIT`, and the page's `blocks.json`.
+The runner checks the server and page commits separately before starting Playwright.
+The manual `_wrong_page_class` control presents the previous release's own page to the earlier-page assertion.
+It must report the observed current capabilities and fail with `UNKNOWN` before the delete.
 
 To supply B yourself outside Bazel:
 
 ```bash
-DISPATCH_E2E_BINARY_B=<dir>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<dir>/web \
-  bun run e2e:multiprocess -- e2e/cross-build.multiprocess.e2e.ts e2e/cross-build-safe-delete.multiprocess.e2e.ts
+DISPATCH_E2E_BINARY_B=<server-dir>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<page-dir>/web \
+  bun run e2e:multiprocess -- e2e/cross-build-safe-delete.multiprocess.e2e.ts \
+    -g 'safe delete: earlier page keeps its rows'
 ```
 
-B then runs that envoy-dispatch and serves that web dist (both paths absolute or from `packages/envoy`).
-That build must be `legion-envoy-v56.2.3` or later, the rollback floor, and `build-dispatch-build.sh` builds no earlier release.
-It serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
-`e2e/cross-build.multiprocess.e2e.ts` and `e2e/cross-build-safe-delete.multiprocess.e2e.ts` split each browser context, its page from one build and its API, sockets and `/auth` from the other.
-It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E_BINARY_B`, since it reads a page of B only from the build beside that binary.
+B runs the supplied `envoy-dispatch` and serves the supplied web distribution.
+Server B must be `legion-envoy-v56.2.3` or later, the current rollback floor.
+For the earlier-page row, build the separate web distribution with `build-dispatch-build.sh --web-only`.
+Its manifest comes from the source archive under the build directory.
+For the capable-page row, use the supported server build's `web/` and `-g 'safe delete: a page of S1 or later keeps its rows'`.
+The harness holds a port for B and checks its health in global setup.
+Both cross-build specs pin the page, assets, API, sockets and `/auth` to the requested listeners.
+The delete and restore rows are in `e2e/cross-build-safe-delete.multiprocess.e2e.ts`.
 The Bazel release comparisons preload the compiled Chromium network shim and load
 the built contracts without transforming them again. Playwright loads while the
 launcher starts a private stack, then checks that stack before the first test.
@@ -728,12 +741,11 @@ the Inbox priority tag or opens the list to load them.
 The `safe delete: rollback` and `safe delete: pages` rows require the commit of the release a revert would restore in `DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE`.
 The Bazel target supplies it; for a direct run, use the selected release build's `COMMIT`.
 
-To run the S1 merge control, select `//packages/dispatch:e2e_cross_build_previous_s1_merge_control` and set `TWO_BUILDS_PREVIOUS` to the S1 release commit.
-The target supplies the executable of S1's merge.
-In a direct run, set `DISPATCH_E2E_VERSIONS_BINARY` to the absolute path of that executable and select only `safe delete: rollback`.
-Before restarting either process, Rollback runs `versions` from the release and the merge against the same migrated database.
+The manual `//packages/dispatch:e2e_cross_build_previous_s1_merge_control` target selects `safe delete: S1 merge rollback control` and uses `TWO_BUILDS_PREVIOUS` for the supported release's commit.
+In a direct run, set `DISPATCH_E2E_VERSIONS_BINARY` to the absolute path of S1's merge executable with its `COMMIT` alongside it and select the same title.
+With both servers stopped, the row runs `versions` from the release and the merge against the same migrated database.
+Only the supported release starts for the later HTTP checks.
 The merge must exit 1, report `NO FILE` for migration `20261221025214` that the release holds, and report no `REFUSED` line.
-An unusable control executable fails the row.
 
 A rollback result needs the per-row outcome of Rollback, Pages, and Unknown type. An exit code of
 zero alone does not establish that a row ran. A skipped or missing required row is not a pass.

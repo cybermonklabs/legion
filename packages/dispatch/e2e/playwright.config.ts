@@ -66,6 +66,7 @@ const webkitPhoneRows = [
 ];
 const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
 const twoBuildsSpecs = /\/two-builds\.multiprocess\.e2e\.ts$/;
+const pageCapabilitySpecs = /\/cross-build-page-capabilities\.multiprocess\.e2e\.ts$/;
 const namesBuildB = binaryB !== undefined || Boolean(process.env.DISPATCH_E2E_WEB_DIST_B);
 const twoProcessWitnessSpecs = /\/concurrent-witness\.multiprocess\.e2e\.ts$/;
 const namesTwoProcessWitness = process.env.DISPATCH_E2E_TWO_PROCESS_WITNESS === "1";
@@ -126,6 +127,7 @@ const multiprocessProjects = [
             signInSpecs,
             verifiedGithubSpecs,
             ...(namesBuildB ? [] : [twoBuildsSpecs]),
+            ...(process.env.DISPATCH_E2E_PAGE_COMPATIBILITY === "1" ? [] : [pageCapabilitySpecs]),
             ...(namesTwoProcessWitness ? [] : [twoProcessWitnessSpecs]),
           ],
     use: { ...devices["Desktop Chrome"] },

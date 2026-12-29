@@ -423,7 +423,6 @@ PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work/tmp" GOPATH="$work/gopath
   DO_NOT_TRACK=1 NO_COLOR=1 \\
   "$build" --commit "$commit" --archive "$release/source.tar" --node-modules "$release/node_modules.tar" "${gotags[@]}" --out "$work/out" >&2
 mkdir -p "$output"
-cp -R "$work/out/." "$output/"
 """
 
 def _dispatch_release_build_impl(ctx):
@@ -433,8 +432,13 @@ def _dispatch_release_build_impl(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
     output = ctx.actions.declare_directory(ctx.label.name)
     zig = [ctx.file._cc, ctx.file._zig, ctx.file._zig_cache] if ctx.attr.cgo_gotags else []
+    copy = (
+        """cp -- "$work/out/envoy-dispatch" "$work/out/COMMIT" "$output/"
+sha256sum <"$work/out/envoy-dispatch" | cut -d ' ' -f 1 >"$output/SHA256"
+""" if ctx.attr.versions_only else 'cp -R "$work/out/." "$output/"\n'
+    )
     ctx.actions.run_shell(
-        command = _RELEASE_COMMAND,
+        command = _RELEASE_COMMAND + copy,
         arguments = [ctx.file._bun.path, sdk.go.path, ctx.file._build_script.path, source.archive.path, source.commit, output.path] +
                     ([",".join(ctx.attr.cgo_gotags)] + [file.path for file in zig] if zig else []),
         inputs = depset(
@@ -456,6 +460,7 @@ dispatch_release_build = rule(
         "commit": attr.string(doc = "Expected commit for the rolling pins, also visible on this target in the unconfigured graph."),
         "recipe": attr.label(),
         "source": attr.label(mandatory = True, providers = [DispatchReleaseSourceInfo], doc = "The pinned release repository's :release target."),
+        "versions_only": attr.bool(doc = "Expose the executable, COMMIT and SHA256 for an envoy-dispatch versions control."),
         "_build_script": attr.label(default = "//packages/envoy/scripts:build-dispatch-build.sh", allow_single_file = True),
         "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
         "_cc": attr.label(default = "//bazel/tools:zig-cc.sh", allow_single_file = True, cfg = "exec"),
@@ -464,7 +469,60 @@ dispatch_release_build = rule(
         "_zig_lib": attr.label(default = "//bazel/tools:zig_lib", cfg = "exec"),
     },
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "build-dispatch-build.sh's directory for one commit, built offline: its server, web app, command bundle, test data and COMMIT.",
+    doc = "build-dispatch-build.sh's offline build for one commit, with only the executable and COMMIT exposed in versions_only mode.",
+)
+
+_RELEASE_WEB_COMMAND = """
+set -euo pipefail
+bun=$(readlink -f "$1")
+gofmt=$(readlink -f "$2")
+build=$PWD/$3
+archive=$PWD/$4
+commit=$5
+output=$PWD/$6
+work=$output.work
+chmod -R u+w -- "$work" 2>/dev/null || true
+rm -rf -- "$work"
+trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
+mkdir -p "$work/bin" "$work/home" "$work/tmp"
+for name in bun bunx node; do ln -s "$bun" "$work/bin/$name"; done
+ln -s "$gofmt" "$work/bin/gofmt"
+""" + UNPACK_RELEASE + """
+PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work/tmp" DO_NOT_TRACK=1 NO_COLOR=1 \\
+  "$build" --web-only --commit "$commit" --archive "$release/source.tar" --node-modules "$release/node_modules.tar" --out "$work/out" >&2
+tar -xOf "$release/source.tar" packages/envoy/internal/dispatch/pmdoc/schema/blocks.json >"$work/out/blocks.json"
+mkdir -p "$output"
+mv -- "$work/out/web" "$work/out/COMMIT" "$work/out/blocks.json" "$output/"
+"""
+
+def _dispatch_release_web_impl(ctx):
+    source = ctx.attr.source[DispatchReleaseSourceInfo]
+    if source.commit != ctx.attr.commit:
+        fail("%s: source pins %s, want %s" % (ctx.label, source.commit, ctx.attr.commit))
+    output = ctx.actions.declare_directory(ctx.label.name)
+    ctx.actions.run_shell(
+        command = _RELEASE_WEB_COMMAND,
+        arguments = [ctx.file._bun.path, ctx.file._gofmt.path, ctx.file._build_script.path, source.archive.path, source.commit, output.path],
+        inputs = depset([ctx.file._bun, ctx.file._gofmt, ctx.file._build_script], transitive = [source.files]),
+        outputs = [output],
+        env = {"PATH": "/usr/bin:/bin"},
+        mnemonic = "DispatchReleaseWeb",
+        resource_set = _release_build_resources,
+        progress_message = "Building the Dispatch web app at %s for %%{label}" % source.commit,
+    )
+    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
+
+dispatch_release_web = rule(
+    implementation = _dispatch_release_web_impl,
+    attrs = {
+        "commit": attr.string(mandatory = True, doc = "Expected commit, also visible on this target in the unconfigured graph."),
+        "recipe": attr.label(),
+        "source": attr.label(mandatory = True, providers = [DispatchReleaseSourceInfo], doc = "The pinned release repository's :release target."),
+        "_build_script": attr.label(default = "//packages/envoy/scripts:build-dispatch-build.sh", allow_single_file = True),
+        "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
+        "_gofmt": attr.label(default = "//bazel/tools:gofmt", allow_single_file = True, cfg = "exec"),
+    },
+    doc = "The pinned Dispatch web app, its source blocks.json and COMMIT, built offline.",
 )
 
 _TREE_COMMAND = """

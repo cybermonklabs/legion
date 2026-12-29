@@ -258,7 +258,7 @@ _RELEASE_SMOKE_ADMISSION = "(schema|precondition|read-only|writable|socket recei
             shell.quote(pattern.replace("$", "$$")),
             spec,
         ],
-        data = _SCHEMA_ADMISSION_V44_FIXTURE + [
+        data = _SCHEMA_ADMISSION_FIXTURES + [
             "e2e/acceptance/release-smoke.sh",
             "e2e/acceptance/release-smoke-check-pair.ts",
             "e2e/acceptance/release-smoke-phases.json",
@@ -1850,10 +1850,6 @@ _CROSS_BUILD_RELEASES = {
         _MULTIPROCESS_RELEASE,
         PINS["PREVIOUS_RELEASE_COMMIT"],
     ),
-    "earlier": (
-        "//packages/envoy/scripts:dispatch_safe_delete_earlier_release",
-        PINS["SAFE_DELETE_EARLIER_COMMIT"],
-    ),
 }
 
 [
@@ -1942,7 +1938,7 @@ _CROSS_BUILD_SPECS = [
     "e2e/cross-build-safe-delete.multiprocess.e2e.ts",
 ]
 
-_CROSS_BUILD_S1_MERGE_ROW = "safe delete: S1 merge rollback control$"
+_CROSS_BUILD_B11_SPEC = "e2e/cross-build-page-capabilities.multiprocess.e2e.ts"
 
 e2e_import_closure(
     name = "e2e_cross_build_closure",
@@ -1953,9 +1949,44 @@ e2e_import_closure(
         for path, modules in _E2E_READERS.items()
         if path != "e2e/shard-weights.json"
     },
-    specs = _CROSS_BUILD_SPECS,
+    specs = _CROSS_BUILD_SPECS + [_CROSS_BUILD_B11_SPEC],
     stack = "real",
 )
+
+_CROSS_BUILD_B11_PHASES = {
+    "_v44_page": (
+        "safe delete: page capability: v44.1.0$",
+        ["v44"],
+    ),
+    "_f0_page": (
+        "safe delete: page capability: F0$",
+        ["f0"],
+    ),
+    "_current_page": ("safe delete: page capability: current$", []),
+    "_wrong_page_class": ("safe delete: page capability: wrong-class control$", []),
+}
+
+_CROSS_BUILD_EARLIER_PAGES = {
+    "v44": (
+        "//packages/envoy/scripts:dispatch_safe_delete_earlier_web",
+        PINS["SAFE_DELETE_EARLIER_COMMIT"],
+    ),
+    "f0": (
+        "//packages/envoy/scripts:dispatch_safe_delete_f0_web",
+        PINS["SAFE_DELETE_F0_COMMIT"],
+    ),
+}
+
+_CROSS_BUILD_EARLIER_PHASES = [
+    "_safe_delete",
+    "_already_open",
+    "_returning_tab",
+    "_earlier_input",
+    "_three_texts",
+    "_stale_reconnect",
+]
+
+_CROSS_BUILD_S1_MERGE_ROW = "safe delete: S1 merge rollback control$"
 
 _CROSS_BUILD_ROLLBACK = "a rollback:|safe delete: (pages|rollback|unknown event type)\\b"
 
@@ -1968,6 +1999,8 @@ _CROSS_BUILD_ALREADY_OPEN = "safe delete: flag and capability: already open:"
 _CROSS_BUILD_RETURNING_TAB = "safe delete: flag and capability: returning tab:"
 
 _CROSS_BUILD_EARLIER_INPUT = "safe delete: earlier page keeps its rows: a page of"
+
+_CROSS_BUILD_CAPABLE_INPUT = "safe delete: a page of S1 or later keeps its rows$"
 
 _CROSS_BUILD_THREE_TEXTS = "safe delete: three texts:"
 
@@ -1992,6 +2025,7 @@ _CROSS_BUILD_MOVED = [
         ("_already_open", _CROSS_BUILD_ALREADY_OPEN),
         ("_returning_tab", _CROSS_BUILD_RETURNING_TAB),
         ("_earlier_input", _CROSS_BUILD_EARLIER_INPUT),
+        ("_s1_or_later_input", _CROSS_BUILD_CAPABLE_INPUT),
         ("_three_texts", _CROSS_BUILD_THREE_TEXTS),
         ("_stale_reconnect", _CROSS_BUILD_STALE_RECONNECT),
         ("_release_smoke", _CROSS_BUILD_RELEASE_SMOKE),
@@ -2009,7 +2043,7 @@ _CROSS_BUILD_PHASES = [
     ),
 ] + [(suffix, "--grep", pattern) for suffix, pattern in _CROSS_BUILD_MOVED] + [
     ("_s1_merge_control", "--grep", _CROSS_BUILD_S1_MERGE_ROW),
-]
+] + [(suffix, "--grep", pattern) for suffix, (pattern, _) in _CROSS_BUILD_B11_PHASES.items()]
 
 _CROSS_BUILD_S1_MERGE_RELEASE = "//packages/envoy/scripts:dispatch_s1_merge_control_release"
 
@@ -2022,16 +2056,18 @@ _CROSS_BUILD_S1_MERGE_RELEASE = "//packages/envoy/scripts:dispatch_s1_merge_cont
             "e2e/cross-build-run.sh",
             filter_flag,
             shell.quote(pattern.replace("$", "$$")),
-        ] + _CROSS_BUILD_SPECS,
+        ] + ([_CROSS_BUILD_B11_SPEC] if observes_page else _CROSS_BUILD_SPECS),
         data = _BUILT_DATA + _REAL_BROWSER_DATA + _RELEASE_BROWSER_DATA + [
-            "e2e/cross-build-run.sh",
-            ":cross-build-%s-pg.sha256" % release,
-            ":cross-build-%s-pg.tar.gz" % release,
-            ":cross_build_%s_pg_key" % release,
-            ":e2e_group_inputs",
-            build,
-            "//packages/contracts:dist",
-        ] + ([":rollback-migration-delta"] if not suffix or s1_merge_control else []) + ([_CROSS_BUILD_S1_MERGE_RELEASE] if s1_merge_control else []),
+                   "e2e/cross-build-run.sh",
+                   ":cross-build-%s-pg.sha256" % release,
+                   ":cross-build-%s-pg.tar.gz" % release,
+                   ":cross_build_%s_pg_key" % release,
+                   ":e2e_group_inputs",
+                   build,
+                   "//packages/contracts:dist",
+               ] + ([":rollback-migration-delta"] if not suffix or s1_merge_control else []) +
+               ([_CROSS_BUILD_S1_MERGE_RELEASE] if s1_merge_control else []) +
+               [_CROSS_BUILD_EARLIER_PAGES[page][0] for page in earlier_pages],
         directory = "packages/dispatch",
         env = _UTF8_LOCALE | _BUILT_RUNFILES | _RELEASE_BROWSER_ENV | {
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_DIGEST": "$(rlocationpath :cross-build-%s-pg.sha256)" % release,
@@ -2043,27 +2079,36 @@ _CROSS_BUILD_S1_MERGE_RELEASE = "//packages/envoy/scripts:dispatch_s1_merge_cont
             "BUN_RUNNER_RUNFILE_ONLY_ROLLBACK_MIGRATION_DELTA": "$(rlocationpath :rollback-migration-delta)",
         } if not suffix or s1_merge_control else {}) | ({
             "BUN_RUNNER_RUNFILE_ONLY_S1_MERGE_CONTROL": "$(rlocationpath %s)" % _CROSS_BUILD_S1_MERGE_RELEASE,
-        } if s1_merge_control else {}),
+        } if s1_merge_control else {}) | ({
+            "DISPATCH_E2E_PAGE_COMPATIBILITY": "1",
+            "DISPATCH_E2E_DEFAULT_PAGE": earlier_pages[0] if earlier_pages else "",
+        } if observes_page else {}) | {
+            "BUN_RUNNER_RUNFILE_ONLY_PAGE_" + page.upper(): "$(rlocationpath %s)" % _CROSS_BUILD_EARLIER_PAGES[page][0]
+            for page in earlier_pages
+        } | {
+            "DISPATCH_E2E_PAGE_" + page.upper() + "_COMMIT": _CROSS_BUILD_EARLIER_PAGES[page][1]
+            for page in earlier_pages
+        },
         overlay = ":e2e_cross_build_closure",
         tags = [
             "cpu:2",
             "release-comparison",
             "x86_64",
-        ] + (["manual"] if s1_merge_control else []),
+        ] + (["manual"] if s1_merge_control or suffix == "_wrong_page_class" else []),
         tools = _HOST_BROWSER_TOOLS + ["tar"],
     )
     for suffix, filter_flag, pattern in _CROSS_BUILD_PHASES
     for s1_merge_control in [suffix == "_s1_merge_control"]
-    for release in ["earlier" if suffix in [
-        "_safe_delete",
-        "_already_open",
-        "_returning_tab",
-        "_earlier_input",
-        "_three_texts",
-        "_stale_reconnect",
-    ] else "previous"]
+    for observes_page in [suffix in _CROSS_BUILD_B11_PHASES]
+    for earlier_pages in [_CROSS_BUILD_B11_PHASES[suffix][1] if observes_page else _CROSS_BUILD_EARLIER_PAGES.keys() if suffix in _CROSS_BUILD_EARLIER_PHASES else []]
+    for release in ["previous"]
     for build, commit in [_CROSS_BUILD_RELEASES[release]]
 ]
+
+test_suite(
+    name = "e2e_cross_build_earlier_page",
+    tests = [":e2e_cross_build_previous" + suffix for suffix in _CROSS_BUILD_EARLIER_PHASES],
+)
 
 bun_script_test(
     name = "e2e_github_bodies",

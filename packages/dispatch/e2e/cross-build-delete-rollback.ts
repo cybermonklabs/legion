@@ -128,6 +128,10 @@ function expectS1MergeVersions(missingInRelease: readonly string[]): void {
   expect(merge, "the versions control uses the S1 merge commit").toBe(
     "723e5a6f5a7f9e100793148c50355ecf8657618c"
   );
+  const sha256 = createHash("sha256").update(readFileSync(binary)).digest("hex");
+  const builtDigest = readFileSync(join(dirname(binary), "SHA256"), "utf8").trim();
+  expect(sha256, "the versions control uses the archived executable").toBe(builtDigest);
+  note("rollback S1 merge executable", JSON.stringify({ merge, sha256 }));
   const versions = runVersions(binary);
   expect(versions.status, "the S1 merge's versions exits 1").toBe(1);
   expect(versions.output, "the S1 merge prints no REFUSED line").not.toMatch(
@@ -138,8 +142,10 @@ function expectS1MergeVersions(missingInRelease: readonly string[]): void {
   expect(alsoAbsent, "the S1 merge names a missing version that the release holds").toContain(
     "20261221025214"
   );
-  const sha256 = createHash("sha256").update(readFileSync(binary)).digest("hex");
-  note("rollback S1 merge control", JSON.stringify({ merge, sha256, missing, alsoAbsent }));
+  note(
+    "rollback S1 merge control",
+    JSON.stringify({ merge, sha256, versionsExit: versions.status, missing, alsoAbsent })
+  );
 }
 
 function rollbackMigrationDelta(previous: string, servedHead: string) {

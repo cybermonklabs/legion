@@ -1,3 +1,4 @@
+import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { Y } from "@legion/proof-editor/sync-wire";
 import { baseUrl } from "./api";
@@ -22,6 +23,7 @@ import { tabEntries } from "./keyed-writes";
 import { documentSockets, isDocumentSocketUrl, pageSockets } from "./proxy-client";
 import type { ProxiedSocket, RefusedUpgradeRecord } from "./round-robin-proxy";
 import { observeStoredText } from "./safe-delete";
+import { releaseCommitAt, requireStageTyping } from "./schema-admission";
 import { type BrowserContext, expect, type Page, test } from "./test";
 import {
   type AuthenticationOutcome,
@@ -33,6 +35,7 @@ import {
 import {
   checkedStoredDocument,
   checkFixtureText,
+  documentTextRequest,
   expectDocumentScope,
   measuredLoad,
   note,
@@ -40,7 +43,6 @@ import {
   paragraphEdit,
   pollReading,
   predictDocumentScope,
-  readProcessCommit,
   savedEditText,
   storedReading,
   unknown,
@@ -74,7 +76,7 @@ export function checkedStoredText(
 }
 
 export function requireEarlierBuild(): void {
-  if (binaryB === undefined) throw new Error("DISPATCH_E2E_BINARY_B is unset");
+  if (binaryB === undefined) unknown("DISPATCH_E2E_BINARY_B is unset");
 }
 
 export async function openCurrentPage(
@@ -170,19 +172,22 @@ export async function openParagraphWriter(
     `three texts ${writer} writer`,
     `the page of text ${textName} gets its expected scope`
   );
-  expect(scope, `the page of text ${textName} writes while build A serves alone`).toBe(
-    "read-write"
-  );
+  requireStageTyping(scope, `staging text ${textName} while build A serves alone`);
   await typeAtEnd(page, text);
   return () => page.close();
 }
 
-export async function requireV44ReplayControl(): Promise<void> {
-  const commit = await readProcessCommit("b").catch((error: unknown) =>
-    unknown(`cannot read the earlier build for the dual-switch control: ${String(error)}`)
-  );
+export function requireV44ReplayControl(): void {
+  let commit: string;
+  try {
+    commit = releaseCommitAt(dirname(webDistOf("b")));
+  } catch (error) {
+    unknown(`cannot read the earlier page for the dual-switch control: ${String(error)}`);
+  }
   if (commit !== v44Commit) {
-    unknown(`the dual-switch control needs legion-envoy-v44.1.0 (${v44Commit}), not ${commit}`);
+    unknown(
+      `the dual-switch control needs the legion-envoy-v44.1.0 page (${v44Commit}), observed ${commit}`
+    );
   }
 }
 
@@ -225,11 +230,16 @@ export async function loadEarlierPage(
     beforeOpen?: (scope: PageScope) => Promise<void>;
   } = {}
 ): Promise<PageScope> {
+  if (!process.env.DISPATCH_E2E_WEB_DIST_B) {
+    unknown("DISPATCH_E2E_WEB_DIST_B is unset; the earlier dist was not selected");
+  }
   const prediction = await predictDocumentScope("b", api, document, liveBuilds);
   await beforeOpen?.(prediction.scope);
   const sockets = watchDocumentSockets(page, document.id);
+  const textRequest = documentTextRequest(page, document);
+  let entry: string;
   try {
-    const entry = entryChunkOf(webDistOf("b"));
+    entry = entryChunkOf(webDistOf("b"));
     const observed = await measuredLoad(page, "b", api, async () => {
       await page.goto(document.path, { waitUntil: "domcontentloaded" });
       return page
@@ -240,15 +250,27 @@ export async function loadEarlierPage(
   } catch (error) {
     unknown(`could not prove build B's served bundle: ${String(error)}`);
   }
-  if (!process.env.DISPATCH_E2E_WEB_DIST_B) {
-    unknown("DISPATCH_E2E_WEB_DIST_B is unset; the earlier dist was not selected");
-  }
+  const request = await textRequest;
+  if (request === undefined) unknown("the earlier page made no document text API request");
+  const capability = await request.headerValue("Dispatch-Web-Capabilities");
+  if (capability !== null) unknown(`the earlier page's document text request named ${capability}`);
+  const socket = await waitForReading(
+    () => sockets[0],
+    "the earlier page opened no document socket"
+  );
+  const socketCapability = socket.url.searchParams.get("web_capabilities");
+  if (socketCapability !== null)
+    unknown(`the earlier page's document socket named ${socketCapability}`);
+  note(
+    "earlier page request",
+    JSON.stringify({ path: new URL(request.url()).pathname, entry, capability, socketCapability })
+  );
   expectEarlierPage(named);
   await expect(documentEditor(page)).toContainText(document.shows);
   await expect(connectedDot(page)).toHaveText(/^connected(?:$| · )/u);
   await expectDocumentScope(
     page,
-    () => authenticationOutcome(sockets[0], document.id),
+    () => authenticationOutcome(socket, document.id),
     prediction,
     phase === undefined ? undefined : { phase, document: document.id, ...prediction.reading },
     scopeAssertion

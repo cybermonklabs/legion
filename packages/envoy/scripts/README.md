@@ -2449,7 +2449,10 @@ Bun exits 0 when an optional package fails to download, so a try of the install 
 installed package lacks an optional one that `bun.lock` gives for the machine.
 The release targets include `//packages/envoy/scripts:dispatch_previous_release`,
 `:dispatch_rollback_floor_release` and `:dispatch_base_release`.
-The safe-delete browser phases build `//packages/envoy/scripts:dispatch_safe_delete_earlier_release` from `SAFE_DELETE_EARLIER_COMMIT`.
+The safe-delete browser phases take the earlier pages from `:dispatch_safe_delete_earlier_web` and `:dispatch_safe_delete_f0_web`.
+Those targets build only the web distribution and carry the page's `COMMIT` and source `blocks.json`.
+The previous-release target supplies the executable and migration inputs for those phases.
+`:dispatch_s1_merge_control_release` supplies the historical executable, `COMMIT` and `SHA256` for the versions control.
 `dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build`
 (`packages/envoy/cmd/dispatch/server_variants.bzl`) links release N+1, this tree's server with shipped
