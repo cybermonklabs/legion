@@ -162,7 +162,7 @@ type specNode struct {
 	} `yaml:"test"`
 }
 
-var faultPhrase = regexp.MustCompile(`(?i)\b(?:planted faults?|faults are)\b:?`)
+var faultPhrase = regexp.MustCompile(`(?i)\b(?:planted faults are|planted faults?|faults are)\b:?`)
 
 func citedFaults(lines []string) []string {
 	var names []string
@@ -217,6 +217,9 @@ func TestCitedFaultsReadsEachFormTheSpecWrites(t *testing.T) {
 		{"The planted faults a-b, c-d and e-f-g, each a change of the model.", []string{"a-b", "c-d", "e-f-g"}},
 		{"The planted faults a-b and c-d, each a change.", []string{"a-b", "c-d"}},
 		{"The faults are a-b, c-d, and e-f.", []string{"a-b", "c-d", "e-f"}},
+		{"The planted faults are go-any-port and go-backslash.", []string{"go-any-port", "go-backslash"}},
+		{"Planted Faults Are: a-b, c-d.", []string{"a-b", "c-d"}},
+		{"The planted faults are each a change of the Go code.", nil},
 		{"The planted fault m-r-after, in which a driver marks may-have-run each call.", []string{"m-r-after"}},
 		{"Each planted fault of this property changes the Go code.", nil},
 		{"A rewrite that forwards the Cipher-Repository header.", nil},
