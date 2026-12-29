@@ -287,6 +287,15 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 // carry at that merge commit, under the locks of the decision's owners, and the delivery stands. An
 // input the merge commit lacks, or a merge commit that changed after the read, leaves the delivery
 // held and records nothing.
+// settleMergedJoinedInputs proves, after the protected merge, the joined inputs that the merged
+// pull request does not hold yet (workflowstore.TaskWorkflow.UnheldJoinedInputs). It reads each
+// input's passed commit against the protected merge commit, the tree that landed, from the review
+// base of that input's launch, with the joined read the gate uses (joinedHeadContains), so it needs
+// no forward-merge read. The pull request's head is not enough: the landed tree can drop a file the
+// head still holds. Only when the merge commit preserves every one of them does it record their
+// carry at that merge commit, under the locks of the decision's owners, and the delivery stands. An
+// input the merge commit lacks, or a merge commit that changed after the read, leaves the delivery
+// held and records nothing.
 func (g *GateReader) settleMergedJoinedInputs(ctx context.Context, prior *workflowstore.TaskWorkflow, pull *workflowstore.TaskPull) error {
 	source := prior.MergeProducer(pull.Repository, pull.Number)
 	proofs := prior.UnheldJoinedInputs(source, pull)
@@ -339,6 +348,7 @@ func (g *GateReader) settleMergedJoinedInputs(ctx context.Context, prior *workfl
 			select e.issue_key, e.receipt_id, e.repository, e.pull_request, e.base_ref, e.merge_commit_sha, e.head_sha
 			from eligible e
 			where (select count(*) from eligible) = cardinality($2::text[])
+			order by e.issue_key, e.repository, e.pull_request, e.base_ref, e.head_sha, e.receipt_id, e.merge_commit_sha
 			on conflict (issue_key, repository, pull_request, base_ref, head_sha, receipt_id, base_sha) do nothing
 			returning receipt_id
 		)
@@ -371,6 +381,9 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
 		return err
 	}
+	// The decision read its snapshot and GitHub outside this transaction. Under the locks of the
+	// issue and of each owner of a deciding report, lockMergeEvidence confirms that the stored rows
+	// still hold all the decision was made from.
 	// The decision read its snapshot and GitHub outside this transaction. Under the locks of the
 	// issue and of each owner of a deciding report, lockMergeEvidence confirms that the stored rows
 	// still hold all the decision was made from.
@@ -413,6 +426,7 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 			select e.issue_key, e.receipt_id, e.repository, e.pull_request, e.base_ref, $5, e.head_sha,
 			       case when e.receipt_id::text = $8 then $9::jsonb end from eligible e
 			where (select count(*) from eligible) = cardinality($2::text[])
+			order by e.issue_key, e.repository, e.pull_request, e.base_ref, e.head_sha, e.receipt_id
 			on conflict (issue_key, repository, pull_request, base_ref, head_sha, receipt_id, base_sha)
 			do update set joined_withdrawn = false,
 			              joined_scopes = coalesce(excluded.joined_scopes, workflow_task_carried_heads.joined_scopes)
