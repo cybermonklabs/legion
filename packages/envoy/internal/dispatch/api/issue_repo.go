@@ -12,6 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// parseIssueRepo accepts any owner/name GitHub could hold (refs.ParseGitHubRepo), mapped to a
+// project or not (migration 20261112004945), so a write stores an issue's own repository with the
+// issue's row.
 func parseIssueRepo(raw json.RawMessage, member string, code apicode.Code) (repo *string, provided bool, err error) {
 	return decodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
 		var value string

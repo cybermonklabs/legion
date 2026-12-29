@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // parseIssuePriority decodes the tri-state `priority` field of an issue write. Absent →
@@ -94,6 +95,11 @@ type outageCreate struct {
 
 // createIssueFrom is the create both versions of POST issues make of the body each has read, with
 // outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
+// A create with blockers can close a wait cycle, and a create with a parent adds a link the depth
+// cap counts (refuseParentTooDeep). Both take the dependency locks (lockIssueDependencyWrite)
+// before the project's owner lock, the number and the rank; a create with neither takes none. The
+// blockers and the parent may each be an issue of another project, whose dependency lock the write
+// takes too.
 func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input createIssueInput, outage *outageCreate) {
 	r, ok := s.withDocumentWriter(w, r)
 	if !ok {
@@ -250,13 +256,22 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 	}
 	// Take the project owner lock before authorizing against its controller row. A
-	// publication or clear takes these locks in the same order.
+	// publication or clear takes these locks in the same order. The read the lock guards reads
+	// the project's visibility again: a scoped caller's first read (projectVisibility, above) was
+	// on the pool before any lock, so a project that turned private since is refused here, with
+	// the same 404 as that read gives, under the owner lock a change of visibility takes
+	// (access.SetVisibility).
 	var number int
 	var artifactID string
+	var private bool
 	if err := store.LockOwnerAndRead(r.Context(), tx, store.ProjectOwner(input.Project), `
-		select next_number, gen_random_uuid()::text from projects where key = $1
-	`, []any{input.Project}, &number, &artifactID); err != nil {
+		select next_number, gen_random_uuid()::text, visibility = 'private' from projects where key = $1
+	`, []any{input.Project}, &number, &artifactID, &private); err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if callerProject != "" && !access.CredentialCovers(access.Credential{Listed: []string{callerProject}}, input.Project, private) {
+		s.writeHandlerError(w, r, pgx.ErrNoRows)
 		return
 	}
 	if outage != nil {
@@ -316,6 +331,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// and run in the write phase after the artifact's insert. An issue created without
 	// a spec gets an empty primary document.
 	key := fmt.Sprintf("%s-%d", input.Project, number)
+	// No other transaction can hold the new issue's owner lock, or the lock of its spec, which the
+	// issue owns, or the room of that spec, whose id the read above made (gen_random_uuid): the
+	// lock-order recorder takes their takes as classes of their own.
+	r = r.WithContext(advisorystore.CreatedRoom(advisorystore.CreatedOwner(r.Context(), store.IssueOwner(key).LockKey()), artifactID))
 	actorJSON, err := encodeJSON(actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -607,6 +626,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 // parent again here, under the locks, as the lock step asked before them
 // (lockIssueDependencyWrite), and this read is the final check. A parent of a private project
 // that the credential does not name answers parentNotFound too, as a parent that does not exist.
+// The create runs it under its dependency locks and before its owner lock.
 func readCreateParent(ctx context.Context, tx pgx.Tx, caller, parent string) (string, *string, error) {
 	var project string
 	var assignee *string

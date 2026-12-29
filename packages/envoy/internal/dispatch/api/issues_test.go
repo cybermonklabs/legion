@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -1425,7 +1426,7 @@ func TestExternalIssueLinkWritersWaitAndReadTheCommittedOwner(t *testing.T) {
 				t.Fatal(err)
 			}
 			testcleanup.Add(t, func() { _ = other.Rollback(context.Background()) })
-			if _, err := other.Exec(t.Context(), `select pg_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`, "acme/widgets#500"); err != nil {
+			if _, err := advisorystore.LockExternalLink("acme/widgets#500").Exec(t.Context(), other); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := other.Exec(t.Context(), `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,

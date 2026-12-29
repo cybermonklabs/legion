@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -353,11 +355,11 @@ func (*heldResultStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _
 func (*heldResultStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func (h *heldResultStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	for _, query := range data.Batch.QueuedQueries {
-		if query.SQL == store.OwnerLockStatement {
-			h.hold(ctx)
-			break
-		}
+	queued := data.Batch.QueuedQueries
+	if n := len(queued); n >= 2 && queued[n-1].SQL == parentKeyRead && slices.ContainsFunc(queued[:n-1], func(q *pgx.QueuedQuery) bool {
+		return strings.Contains(q.SQL, storetest.OwnerLockStatement)
+	}) {
+		h.hold(ctx)
 	}
 	return ctx
 }

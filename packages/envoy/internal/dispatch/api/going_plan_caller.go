@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func (s *server) serializeGoingWrites(ctx context.Context, id string) (pgx.Tx, error) {
@@ -38,7 +39,8 @@ func (s *server) serializeGoingWrites(ctx context.Context, id string) (pgx.Tx, e
 }
 
 func lockGoingWrites(ctx context.Context, tx pgx.Tx, id string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`, id)
+	_, err := advisorystore.LockGoingPlanWrites(id).Exec(ctx, tx)
+	return err
 }
 
 var goingWriteTools, goingWriteRoutes = func() (map[string]bool, map[[2]string]bool) {

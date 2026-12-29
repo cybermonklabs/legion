@@ -160,7 +160,7 @@ func beginSearchItemsWrite(ctx context.Context, t *testing.T, store *Store, stat
 		t.Fatalf("begin the writer: %v", err)
 	}
 	t.Cleanup(func() { _ = writer.Rollback(context.Background()) })
-	if _, err := writer.Exec(ctx, lockSearchItemsQuery); err != nil {
+	if err := lockSearchItems(ctx, writer); err != nil {
 		t.Fatalf("take the writer's search items lock: %v", err)
 	}
 	if _, err := writer.Exec(ctx, statement); err != nil {

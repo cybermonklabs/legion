@@ -14,7 +14,6 @@ with held as (
   select l.pid from pg_locks l
   where l.locktype = 'advisory' and l.objsubid = 1
     and l.database = (select oid from pg_database where datname = current_database())
-    and not (l.classid = $1 and l.objid = $2)
   union
   select a.pid from pg_stat_activity a
   where a.datname = current_database() and a.state is distinct from 'idle' and a.query ilike '%doc\_updates%')
@@ -44,7 +43,7 @@ func (s *roomSampler) loop(ctx context.Context, url string, from, to time.Time, 
 	defer conn.Close(context.Background())
 	s.errors = poll(ctx, from, to, roomSamplerInterval, "room sampler", lg, func(ctx context.Context) error {
 		var r roomSample
-		if err := conn.QueryRow(ctx, roomConnectionsQuery, commitOrderLockClassID, commitOrderLockObjID).Scan(&r.held, &r.shared); err != nil {
+		if err := conn.QueryRow(ctx, roomConnectionsQuery).Scan(&r.held, &r.shared); err != nil {
 			return err
 		}
 		s.samples = append(s.samples, r)

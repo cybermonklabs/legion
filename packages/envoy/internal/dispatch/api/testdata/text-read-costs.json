@@ -1977,11 +1977,11 @@
   },
   "GET /api/v1/search": {
     "cold": {
-      "statements": 38,
-      "round_trips": 34
+      "statements": 44,
+      "round_trips": 40
     },
     "warm": {
-      "statements": 38,
+      "statements": 40,
       "round_trips": 23
     }
   },
@@ -2007,21 +2007,21 @@
   },
   "GET /api/v1/search trees": {
     "cold": {
-      "statements": 38,
-      "round_trips": 34
+      "statements": 44,
+      "round_trips": 40
     },
     "warm": {
-      "statements": 38,
+      "statements": 40,
       "round_trips": 23
     }
   },
   "GET /api/v1/search/results": {
     "cold": {
-      "statements": 38,
-      "round_trips": 34
+      "statements": 44,
+      "round_trips": 40
     },
     "warm": {
-      "statements": 38,
+      "statements": 40,
       "round_trips": 23
     }
   },
@@ -2047,31 +2047,31 @@
   },
   "GET /api/v1/search/results [one kind]": {
     "cold": {
-      "statements": 37,
-      "round_trips": 32
+      "statements": 43,
+      "round_trips": 38
     },
     "warm": {
-      "statements": 37,
+      "statements": 39,
       "round_trips": 22
     }
   },
   "GET /api/v1/search/results [one kind] trees": {
     "cold": {
-      "statements": 37,
-      "round_trips": 32
+      "statements": 43,
+      "round_trips": 38
     },
     "warm": {
-      "statements": 37,
+      "statements": 39,
       "round_trips": 22
     }
   },
   "GET /api/v1/search/results trees": {
     "cold": {
-      "statements": 38,
-      "round_trips": 34
+      "statements": 44,
+      "round_trips": 40
     },
     "warm": {
-      "statements": 38,
+      "statements": 40,
       "round_trips": 23
     }
   },
@@ -3533,41 +3533,41 @@
   },
   "GET /api/v2/search-results": {
     "cold": {
-      "statements": 38,
-      "round_trips": 34
+      "statements": 44,
+      "round_trips": 40
     },
     "warm": {
-      "statements": 38,
+      "statements": 40,
       "round_trips": 23
     }
   },
   "GET /api/v2/search-results [one kind]": {
     "cold": {
-      "statements": 37,
-      "round_trips": 32
+      "statements": 43,
+      "round_trips": 38
     },
     "warm": {
-      "statements": 37,
+      "statements": 39,
       "round_trips": 22
     }
   },
   "GET /api/v2/search-results [one kind] trees": {
     "cold": {
-      "statements": 37,
-      "round_trips": 32
+      "statements": 43,
+      "round_trips": 38
     },
     "warm": {
-      "statements": 37,
+      "statements": 39,
       "round_trips": 22
     }
   },
   "GET /api/v2/search-results trees": {
     "cold": {
-      "statements": 38,
-      "round_trips": 34
+      "statements": 44,
+      "round_trips": 40
     },
     "warm": {
-      "statements": 38,
+      "statements": 40,
       "round_trips": 23
     }
   }

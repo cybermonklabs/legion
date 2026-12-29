@@ -45,8 +45,8 @@ go_library(
         "hold_check.go",
         "issuelist.go",
         "live.go",
-        "lockprobe.go",
         "locksampler.go",
+        "locktimes.go",
         "loopseed.go",
         "loopseed_check.go",
         "loopseed_export.go",
@@ -272,6 +272,8 @@ go_test(
         "hold_check_test.go",
         "issuelist_test.go",
         "lists_test.go",
+        "locktimes_p99_test.go",
+        "locktimes_test.go",
         "loopseed_check_test.go",
         "loopseed_export_test.go",
         "oidcmint_test.go",
@@ -294,10 +296,14 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"] + V2_FORMS_JUDGE + TENTH_CORPUS),
+        anchored([
+            "TestPrepareReplayMetadataUsesTheCommandRoot",
+            "TestTheDurableProbeReadsTheRowsCommitFromPostgres",
+        ] + V2_FORMS_JUDGE + TENTH_CORPUS),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "cluster/manifests/oidc-issuer.yaml",  # keep
+        "common.sh",  # keep
         "job/issue-list-job.yaml",  # keep
         "job/issue-list-run.sh",  # keep
         "open-docs-2026-11-30.json",  # keep
@@ -389,7 +395,10 @@ go_test_part(
     of = "loadtest_test",
     args = [
         "-test.run",
-        anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"]),
+        anchored([
+            "TestPrepareReplayMetadataUsesTheCommandRoot",
+            "TestTheDurableProbeReadsTheRowsCommitFromPostgres",
+        ]),
     ],
     env = {"LOADTEST_PG_TESTS": "required"},
     services = ["postgres_commit_ts"],
