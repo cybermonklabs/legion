@@ -105,6 +105,7 @@ func (startup *startupState) startStoreLoops() {
 			startup.startTextTreeFill()
 		}
 	}
+	startup.startVersionPass()
 	runner.startJob(jobHNSWFreeze, func() {
 		(&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,
 			Every: boot.HNSWFreezeInterval}).Run(ctx, leases.jobs[jobHNSWFreeze])

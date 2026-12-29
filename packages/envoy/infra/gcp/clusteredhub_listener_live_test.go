@@ -33,6 +33,8 @@ const (
 	clusteredHubListenerPodIP = "127.0.0.2"
 
 	clusteredHubListenerLiveMachineID = "clustered-hub-live"
+
+	clusteredHubListenerHandoverDeadline = 135 * time.Second
 )
 
 var liveListenerClient = &http.Client{
@@ -73,7 +75,7 @@ func startLiveListener(t *testing.T, name, binary, natsURL string) (*cmdtest.Pro
 	t.Helper()
 	bustest.ProvisionURL(t, natsURL, 1)
 	return startReservedListener(t, name, binary, func(port int) []string {
-		return liveListenerEnv(t, port, natsURL, true)
+		return append(liveListenerEnv(t, port, natsURL, true), "ENVOY_INSTANCE_ID=listener-"+strconv.Itoa(port))
 	})
 }
 
@@ -111,14 +113,14 @@ func liveListenerHealthz(port int) (int, string, error) {
 	return resp.StatusCode, string(body), err
 }
 
-func awaitListenerStatus(t *testing.T, process *cmdtest.Process, port int, want string) (time.Duration, string, int) {
+func awaitListenerStatus(t *testing.T, process *cmdtest.Process, port int, want ...string) (time.Duration, string, int) {
 	t.Helper()
 	var body string
 	answers := 0
-	waited := within(t, fmt.Sprintf("the listener's /healthz answers %s", want), func() error {
+	waited := within(t, fmt.Sprintf("the listener's /healthz answers with %q", want), func() error {
 		select {
 		case <-process.Exited:
-			t.Fatalf("the listener exited before /healthz answered %s:\n%s", want, process.Output.String())
+			t.Fatalf("the listener exited before /healthz answered with %q:\n%s", want, process.Output.String())
 		default:
 		}
 		status, read, err := liveListenerHealthz(port)
@@ -129,8 +131,10 @@ func awaitListenerStatus(t *testing.T, process *cmdtest.Process, port int, want 
 		if status != http.StatusOK {
 			return fmt.Errorf("/healthz answered %d: %s", status, read)
 		}
-		if !strings.Contains(read, want) {
-			return fmt.Errorf("/healthz answered %s", read)
+		for _, field := range want {
+			if !strings.Contains(read, field) {
+				return fmt.Errorf("/healthz answered %s without %s", read, field)
+			}
 		}
 		body = read
 		return nil
@@ -173,6 +177,18 @@ func liveListenerLogLines(process *cmdtest.Process, text string) int {
 	return lines
 }
 
+// awaitListenerLogLine waits, since a running listener can answer its port before its output reaches
+// the test.
+func awaitListenerLogLine(t *testing.T, process *cmdtest.Process, text string) {
+	t.Helper()
+	within(t, fmt.Sprintf("the listener logs %q", text), func() error {
+		if liveListenerLogLines(process, text) == 0 {
+			return fmt.Errorf("no line of its output holds %q", text)
+		}
+		return nil
+	})
+}
+
 func TestClusteredNatsHubListenerServesItsPodEnvironment(t *testing.T) {
 	t.Parallel()
 	binary := buildLiveListener(t)
@@ -190,11 +206,8 @@ func TestClusteredNatsHubListenerServesItsPodEnvironment(t *testing.T) {
 	require.NotEmpty(t, body, "/healthz answered an empty body")
 	t.Logf("the listener's first /healthz: %d %s", status, strings.TrimSpace(body))
 
-	require.NotZero(t, liveListenerLogLines(process, "listener API auth: disabled"),
-		"the listener logged no line saying /v1 takes no credential:\n%s", process.Output.String())
-	hosts := "listener API hosts: loopback, " + clusteredHubListenerLiveHost
-	require.NotZero(t, liveListenerLogLines(process, hosts),
-		"the listener logged no %q line:\n%s", hosts, process.Output.String())
+	awaitListenerLogLine(t, process, "listener API auth: disabled")
+	awaitListenerLogLine(t, process, "listener API hosts: loopback, "+clusteredHubListenerLiveHost)
 
 	waited, healthy, reads := awaitListenerStatus(t, process, port, `"status":"healthy"`)
 	answers += reads
@@ -275,8 +288,7 @@ func TestClusteredNatsHubListenerRefusesAnInClusterCallWithoutAToken(t *testing.
 		return envFor(port)
 	})
 	listeners++
-	require.NotZero(t, liveListenerLogLines(process, "oidc "+issuer.URL()+" for "+clusteredListenerAccount),
-		"the listener logged no line saying it takes the issuer's tokens of the listed subject alone:\n%s", process.Output.String())
+	awaitListenerLogLine(t, process, "oidc "+issuer.URL()+" for "+clusteredListenerAccount)
 	waited, healthy, reads := awaitListenerStatus(t, process, port, `"status":"healthy"`)
 	answers += reads
 	require.NotZero(t, reads, "no /healthz answer was read while waiting for the listener to hold its durable")
@@ -325,7 +337,7 @@ func TestClusteredNatsHubListenerHandsOverItsDurable(t *testing.T) {
 	answers := 0
 	first, firstPort := startLiveListener(t, "the first listener", binary, natsURL)
 	listeners++
-	waited, healthy, reads := awaitListenerStatus(t, first, firstPort, `"status":"healthy"`)
+	waited, healthy, reads := awaitListenerStatus(t, first, firstPort, `"status":"healthy"`, `"role":"active"`)
 	answers += reads
 	require.NotZero(t, reads, "no /healthz answer was read while waiting for the first listener")
 	t.Logf("the first listener held its durable after %.1fs: %s", waited.Seconds(), strings.TrimSpace(healthy))
@@ -333,37 +345,24 @@ func TestClusteredNatsHubListenerHandsOverItsDurable(t *testing.T) {
 	second, secondPort := startLiveListener(t, "the second listener", binary, natsURL)
 	listeners++
 
-	status, body, err := liveListenerHealthz(secondPort)
-	require.NoError(t, err)
-	answers++
-	require.Equal(t, http.StatusOK, status,
-		"the second listener's /healthz answered %d while the first held the durable: %s\n%s", status, body, second.Output.String())
-	require.Contains(t, body, `"status":"starting"`,
-		"the second listener claimed a status other than \"starting\" while the first held the durable: %s\n%s", body, second.Output.String())
-	select {
-	case <-second.Exited:
-		t.Fatalf("the second listener exited while the first held the durable:\n%s", second.Output.String())
-	default:
-	}
-	t.Logf("the second listener's /healthz while the first holds the durable: %d %s", status, strings.TrimSpace(body))
+	_, body, reads := awaitListenerStatus(t, second, secondPort, `"status":"healthy"`, `"role":"standby"`,
+		`"active_instance":"listener-`+strconv.Itoa(firstPort)+`"`)
+	answers += reads
+	require.NotZero(t, reads, "no /healthz answer was read while waiting for the standby")
+	t.Logf("the second listener's /healthz while the first holds the lease: %s", strings.TrimSpace(body))
 
 	first.Terminate(t)
 	first.WaitExit(t, "SIGTERM")
-	handover, body, reads := awaitListenerStatus(t, second, secondPort, `"status":"healthy"`)
+	handover, body, reads := awaitListenerStatus(t, second, secondPort, `"role":"active"`)
 	answers += reads
 	require.NotZero(t, reads, "no /healthz answer was read while waiting for the hand-over")
 	t.Logf("the hand-over took %.1fs: %s", handover.Seconds(), strings.TrimSpace(body))
-	// The listener itself bounds the hand-over: once cmd/listener/durable.go's durableBindDeadline
-	// has passed with an attempt refused, bindListenerDurable returns errListenerDurableBindExhausted
-	// and the listener shuts its start down (main.go, "subscribe failed after max attempts"), which
-	// shows as the second listener exiting, which awaitListenerStatus fails on. An attempt that
-	// began inside the deadline and bound after it, or a reconnect's re-subscribe that bound
-	// (bindListenerDurable's client.SubOK), is a hand-over the listener takes by design, and
-	// passes. The select below reads the exit once more, for a listener that answered healthy, the
-	// durable bound, and then ended at once.
+	require.Less(t, handover, clusteredHubListenerHandoverDeadline,
+		"the hand-over took %.1fs, at or past the %s this test allows it, at which a pod that took the lease and still cannot receive the durable answers /healthz 503:\n%s",
+		handover.Seconds(), clusteredHubListenerHandoverDeadline, second.Output.String())
 	select {
 	case <-second.Exited:
-		t.Fatalf("the second listener exited just after it reported the durable bound:\n%s", second.Output.String())
+		t.Fatalf("the second listener exited just after it took the hand-over:\n%s", second.Output.String())
 	default:
 	}
 
