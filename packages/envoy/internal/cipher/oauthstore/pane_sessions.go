@@ -161,17 +161,8 @@ func (s *Store) writePaneSession(ctx context.Context, registrant PaneRegistrant,
 		return PaneSessionRegistration{}, &PaneSessionHeldError{Session: session, Holder: holder, Person: owner}
 	}
 	if person == "" {
-		recorded, err := s.db(ctx).Exec(ctx, `update pane_session_registrars set person = $2 where session_name = $1 and person is null`, session, registrant.Person)
-		if err != nil {
+		if _, err := s.db(ctx).Exec(ctx, `update pane_session_registrars set person = $2 where session_name = $1 and person is null`, session, registrant.Person); err != nil {
 			return PaneSessionRegistration{}, fmt.Errorf("record the person the session name belongs to: %w", err)
-		}
-		if recorded.RowsAffected() == 0 {
-			if err := s.db(ctx).QueryRow(ctx, `select coalesce(person, '') from pane_session_registrars where session_name = $1`, session).Scan(&person); err != nil {
-				return PaneSessionRegistration{}, fmt.Errorf("read the person the session name belongs to: %w", err)
-			}
-			if fold.Login(person) != fold.Login(registrant.Person) {
-				return PaneSessionRegistration{}, &PaneSessionHeldError{Session: session, Holder: holder, Person: person}
-			}
 		}
 	}
 	var row PaneSessionRegistration
