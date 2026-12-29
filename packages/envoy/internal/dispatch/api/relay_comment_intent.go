@@ -117,7 +117,7 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	case documentGone:
 		state.refuseReason = undeliverableDocumentGone
 	case deliveredLater:
-		state.refuseReason = mentionSupersededError
+		state.refuseReason = mentionSupersededText(state.firstTry(c.intent) == nil)
 		c.superseded = true
 	}
 	return state, nil

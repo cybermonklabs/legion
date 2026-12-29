@@ -132,24 +132,35 @@ func (rig *postRig) requireTold(t *testing.T, end rolesend.End, want string, sec
 	}
 }
 
-func TestNoCommentTellsOfAnEventWhileALaterReleaseSendsItsMention(t *testing.T) {
+func TestNoCommentTellsOfAnEventWhileALaterReleaseSendsItsPost(t *testing.T) {
 	t.Parallel()
 	const pair = `
 		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id)
 		select 'message', post_id, target, attempt, addressee, reason, delivery, dedupe_id from delivery_intents where post_id = $1`
+	carriedAndRetried := []string{
+		`insert into comments (id, issue_key, author, body) select id, issue_key, author, body from messages where id = $1`,
+		`insert into comment_mentions (comment_id, target, delivery) select id, target, 'steer' from messages where id = $1`,
+		`insert into comment_deliveries (comment_id, target, attempt, delivery, state) select id, target, 2, 'steer', 'pending' from messages where id = $1`,
+		`insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 2, 'steer', '', 'pending')`,
+		`insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id)
+			select 'comment', post_id, target, 2, addressee, reason, delivery, dedupe_id || ':2' from delivery_intents where post_id = $1`,
+	}
+	const comment, message = listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage
 	for _, row := range []struct {
-		name     string
-		arrange  []string
-		comments int
+		name, kind string
+		arrange    []string
+		comments   int
 	}{
-		{"no later release sends the mention", nil, 1},
-		{"a later release sends the mention", []string{pair}, 0},
-		{"the later release's attempt failed", []string{pair, `update comment_deliveries set state = 'failed' where comment_id = $1`}, 1},
+		{"no later release sends the mention", comment, nil, 1},
+		{"a later release sends the mention", comment, []string{pair}, 0},
+		{"the later release's attempt failed", comment, []string{pair, `update comment_deliveries set state = 'failed' where comment_id = $1`}, 1},
+		{"no later release sends the message", message, nil, 1},
+		{"a later release sends the message that it carried", message, carriedAndRetried, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newPostRig(t)
-			post := rig.seed(t, listenerwire.DispatchPostComment)
+			post := rig.seed(t, row.kind)
 			for _, statement := range row.arrange {
 				rig.exec(t, statement, post.ID)
 			}
@@ -159,9 +170,9 @@ func TestNoCommentTellsOfAnEventWhileALaterReleaseSendsItsMention(t *testing.T) 
 			}
 			defer tx.Rollback(t.Context())
 			event, err := rig.server.deps.Events.Append(t.Context(), tx,
-				issueOwner(rig.issue).event("comment.created", model.Actor{Kind: "user", ID: "alice"}, map[string]any{"id": post.ID}))
+				issueOwner(rig.issue).event(row.kind+".created", model.Actor{Kind: "user", ID: "alice"}, map[string]any{"id": post.ID}))
 			if err != nil {
-				t.Fatalf("append the comment's event: %v", err)
+				t.Fatalf("append the event of the %s: %v", row.kind, err)
 			}
 			commit, err := rig.server.queueUndelivered(t.Context(), tx,
 				rolesend.End{Role: servedRole, Known: rolesend.TellExpiry(false), EventID: event.ID})

@@ -45,7 +45,7 @@ func (s *server) queueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 		return untold("the row of what was sent is gone")
 	case errors.Is(err, errLeftToLaterRelease):
 		slog.Info("dispatch: a delivery to a role ended, and no comment tells of it",
-			append(attrs, "why", "a later release still sends the comment to this role, as a mention")...)
+			append(attrs, "why", "a later release still sends the post to this role")...)
 		return nil, nil
 	case err != nil:
 		return nil, fmt.Errorf("read what was undelivered to role %s: %w", end.Role, err)
@@ -96,7 +96,8 @@ func readUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.End) (sent und
 	if err != nil {
 		return undeliveredSend{}, false, err
 	}
-	if dispatchPostKind(event.eventType) == listenerwire.DispatchPostComment && event.postID != "" {
+	kind := dispatchPostKind(event.eventType)
+	if (kind == listenerwire.DispatchPostComment || kind == listenerwire.DispatchPostMessage) && event.postID != "" {
 		var leftToLaterRelease bool
 		if err := tx.QueryRow(ctx, `
 			select exists (

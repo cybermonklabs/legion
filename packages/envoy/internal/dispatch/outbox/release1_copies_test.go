@@ -267,8 +267,8 @@ func laterBaseMessageIntentRow(t *testing.T) {
 			laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
 			post := seedLaterCarriedMessageOwed(t, db)
 			target := "session:" + laterMoved
-			event := seedLaterEdit(t, db, rig, post)
 			laterExec(t, db, "the competing mention's session route", `update issues set route = $2 where key = $1`, relayIssue, "session:"+laterEdited)
+			event := seedLaterEdit(t, db, rig, post)
 			reads := []string{
 				`select 'competing comment attempt', to_jsonb(d)::text from comment_deliveries d
 				 where comment_id = any($1::uuid[]) and target = 'session:s-edited' and attempt = 1`,

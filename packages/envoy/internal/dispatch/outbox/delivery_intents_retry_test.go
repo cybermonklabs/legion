@@ -15,11 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// mentionSupersededText is the cause the base settles an attempt with when a later attempt of the
-// same mention delivered the comment in its place (api's mentionSupersededError, written by
-// supersedeCommentDelivery), which the relay writes for an older mention intent a Retry's intent
-// delivered (plan v9, the outcome table).
-const mentionSupersededText = "not sent: a later attempt of this mention superseded it"
+const mentionSupersededText = "superseded by a later attempt of this mention; it may already have been delivered"
 
 // TestARelayGivesUpAnIntentAfterADay: a mention whose sends fail in the transport is tried again on
 // the outbox's back-off for a day, holding its key meanwhile, and is then given up: first tried
@@ -170,7 +166,7 @@ func TestARetryIsSentAtOnceBesideAPendingAttempt(t *testing.T) {
 			})
 			attempt := commentAttempt(t, rig.database, comment, target, 1)
 			if attempt.state != model.DeliveryStateFailed || attempt.failure == nil || *attempt.failure != mentionSupersededText || attempt.claimedAt != nil {
-				t.Fatalf("attempt 1 reads %s with error %v and claim %v, want failed with %q and no claim, as supersedeCommentDelivery settles it",
+				t.Fatalf("attempt 1 reads %s with error %v and claim %v, want failed with %q and no claim",
 					attempt.state, attempt.failure, attempt.claimedAt, mentionSupersededText)
 			}
 			if receipts := commentReceipts(t, rig.database, comment, target, 1); receipts != 1 {
