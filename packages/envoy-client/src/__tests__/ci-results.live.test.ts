@@ -610,7 +610,7 @@ console.log(JSON.stringify(answers));
         live,
       }).toEqual({ placeholder: true, values: true, live: [] });
 
-      const mark = running().logMark();
+      const mark = await running().logMark();
       const { ran, calls } = await withStep(
         running().jobCommand(resultArgv(running().project, at)),
         env,
@@ -660,11 +660,12 @@ console.log(JSON.stringify(answers));
     }, 180_000);
 
     test("A2: a write around the proxy cannot authenticate", async () => {
+      useRowGuard(120_000);
       const at = "a2".repeat(20);
       const checkRunId = 202;
       const env = running().jobEnv(runAt(at, checkRunId));
 
-      const mark = running().logMark();
+      const mark = await running().logMark();
       const around = await exec(
         running().jobCommand([
           "env",
@@ -779,7 +780,7 @@ console.log(JSON.stringify(answers));
       const checkRunId = 206;
       const env = running().jobEnv(runAt(at, checkRunId));
 
-      const mark = running().logMark();
+      const mark = await running().logMark();
       const { ran, calls } = await withStep(
         running().jobCommand([
           "sh",
@@ -848,7 +849,7 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
       const send = async (
         withPlaceholder: boolean
       ): Promise<{ answer: unknown; access: Record<string, unknown>[] }> => {
-        const mark = running().logMark();
+        const mark = await running().logMark();
         return withStep(
           running().jobCommand([process.execPath, "-e", probe(withPlaceholder)]),
           env,
@@ -861,16 +862,18 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
               running()
                 .linesSince(mark)
                 .access.filter((record) => record.method === "POST" && record.path === resultsPath);
-            const access = withPlaceholder
-              ? await step.until(
-                  "Dispatch's access log to show the job's write",
-                  unforwarded,
-                  () => {
-                    const lines = resultPosts();
-                    return lines.length > 0 && lines;
-                  }
-                )
-              : await observeQuietWindow(resultPosts, (lines) => lines.length > 0, 2_000);
+            if (!withPlaceholder) {
+              await running().accessWritten();
+              return { answer, access: resultPosts() };
+            }
+            const access = await step.until(
+              "Dispatch's access log to show the job's write",
+              unforwarded,
+              () => {
+                const lines = resultPosts();
+                return lines.length > 0 && lines;
+              }
+            );
             return { answer, access };
           }
         );
@@ -934,7 +937,7 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
               `the brokers ended ${endedGrants} grant rows of check run 204, not one`
             );
           }
-          const mark = live.logMark();
+          const mark = await live.logMark();
           writeFileSync(go, "");
           const ran = await step.end("the gated step to end after its gate's release");
           const unrefused = ({ code, stdout, stderr }: Ran): string | false => {
@@ -959,6 +962,7 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
         }
       );
       const said = `${ran.stdout}${ran.stderr}`;
+      await live.accessWritten();
       const access = live.linesSince(mark).access;
       expect({
         first,

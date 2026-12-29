@@ -24216,6 +24216,94 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test("a child's wildcard topic takes neither the body copy nor the readiness invalidation its parent names", async () => {
+    const fixture = transcriptFixture();
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, {})
+    );
+    const host = await subagentProcess(
+      "subagent-five-token-kinds",
+      "ses_parent",
+      fixture.transcript
+    );
+    const child = await host.boot(
+      "ses_child",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+    );
+    try {
+      const repository = "notifications.github.acme.widgets";
+      const tool = async (target: typeof child, topics: string[]) => {
+        const action = target.tools.find((entry) => entry.name === "envoy_subscribe");
+        if (action === undefined) throw new Error("tool not registered: subscribe");
+        const result = await action.execute("", { topics }, undefined, undefined, target.context);
+        expect(result.details.registrationError).toBeUndefined();
+        expect(result.isError).toBeFalsy();
+      };
+      const publish = async (subject: string, label: string, seq: number) => {
+        const relay = natsState.controls.get("notifications.envoy.deliver.ses_parent");
+        if (relay === undefined) throw new Error("parent has no relay");
+        const ack = `_INBOX.${label}.${seq}`;
+        relay.push(
+          JSON.stringify({
+            event_id: label,
+            source: "github",
+            source_event_id: label,
+            topic: subject,
+            dedupe_key: `github.${label}`,
+            issued_at: 1,
+            payload_summary: label,
+            trace_id: `trace-${label}`,
+          }),
+          ack,
+          {
+            [RelayHeader.subject]: subject,
+            [RelayHeader.streamSeq]: String(seq),
+            [RelayHeader.streamID]: TEST_STREAM_ID,
+            [RelayHeader.delivered]: "1",
+            [RelayHeader.storedAt]: new Date().toISOString(),
+          }
+        );
+        const delivery = await until(`${label} handed to parent`, () =>
+          host.parent.deliveries.find(({ content }) => content.includes(label))
+        );
+        const { options: _options, ...record } = delivery;
+        await host.parent.handlers.get("message_end")?.(
+          { message: { role: "custom", ...record } },
+          host.parent.context
+        );
+        await until(`${label} settled`, () =>
+          natsState.published.some(
+            ({ subject: reply, data }) => reply === ack && new TextDecoder().decode(data) === "done"
+          )
+        );
+      };
+      await tool(host.parent, [
+        `${repository}.body`,
+        `${repository}.readiness`,
+        `${repository}.repository`,
+      ]);
+      await tool(child, [`${repository}.*`]);
+
+      await publish(`${repository}.repository`, "ordinary-five-token-shared", 1);
+      expect(child.messages.join("\n")).toContain("ordinary-five-token-shared");
+
+      await publish(`${repository}.body`, "body-copy-parent-only", 2);
+      await publish(`${repository}.readiness`, "readiness-parent-only", 3);
+      expect(host.parent.messages.join("\n")).toContain("body-copy-parent-only");
+      expect(host.parent.messages.join("\n")).toContain("readiness-parent-only");
+      expect(child.messages.join("\n")).not.toContain("body-copy-parent-only");
+      expect(child.messages.join("\n")).not.toContain("readiness-parent-only");
+
+      await tool(child, [`${repository}.body`]);
+      await publish(`${repository}.body`, "body-copy-shared", 4);
+      expect(child.messages.join("\n")).toContain("body-copy-shared");
+    } finally {
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      fixture.remove();
+    }
+  });
+
   test("a rejected child send never NAKs the shared relay or settles ahead of a sibling", async () => {
     const fixture = transcriptFixture();
     recordingRegistrations();
