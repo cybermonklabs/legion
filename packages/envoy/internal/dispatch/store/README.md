@@ -2,8 +2,6 @@
 
 **Name a new migration for the UTC instant it was created.**
 Use `migrations/<UTC timestamp>_<name>.up.sql`, with the timestamp in `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`).
-Every numbered file keeps the number it merged with, and the numbered series closed at `0161_delivery_run_warnings.up.sql`, recorded in `migrationid`.
-`TestMigrationSetTakesNumbersThenTimestamps` uses `migrationid.Check` to require each number through that file once, refuse higher numbered versions, and require a real UTC instant for every timestamp.
 Two open pull requests that take the next number can collide without a Git conflict, whereas timestamps from different seconds sort separately.
 Give each migration's own `.up.sql` a header that describes it, as `0129_document_edit_notices.up.sql` does, rather than adding its description here, so concurrent migration authors do not edit one shared section.
 
@@ -68,7 +66,7 @@ The concurrent mode avoids holding off the table's ordinary writes during a buil
 The runner leaves a concurrent index build without a statement or transaction timeout, because ending it before it commits can leave an INVALID index, and restarting the statement would take a new snapshot cutoff and could wait on a newer set of transactions.
 Only `transaction_timeout` may be absent, because PostgreSQL 16, on which the broker can run, has no such setting.
 PostgreSQL plans no read with an INVALID index, so after a failed build the reads that it serves stay right, but are slower and can time out until it is built again.
-To retry a failed build of a deferred index, which a process with `DISPATCH_MIGRATE_STEP=off` builds once it serves (`deferredIndexVersion`), restart such a process whose roles include `worker`, or run `envoy-dispatch migrate`, and check in `pg_index` that the index is valid, ready and live.
+To retry a failed build of a deferred index, which a process with `DISPATCH_MIGRATE_STEP=off` builds in the background from its start (`deferredIndexVersion`), restart such a process whose roles include `worker`, or run `envoy-dispatch migrate`, and check in `pg_index` that the index is valid, ready and live.
 Use a first line of exactly `-- pgmigrate:non-transactional`, then one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, named, in the shape [`20261102233630`](migrations/20261102233630_embeddings_window_owner.up.sql) uses.
 PostgreSQL builds no index concurrently on a partitioned table, and `graph_tuples` and `graph_nodes` are unpartitioned, so an index on either can use this mode.
 Give such a migration a header that says which read its index serves, and a `.down.sql` that drops the index with `DROP INDEX CONCURRENTLY IF EXISTS`.
