@@ -34,6 +34,7 @@ A command that needs one gets it at run time through `agent-secrets <NAME> -- <c
 ## Layout
 
 - `cmd/`: the programs above and the development, test and operator tools.
+  See the [listener run model](cmd/listener/README.md#run-model-an-active-pod-and-standbys) for how one active pod and its standbys share a machine ID.
 
 - `internal/`: the implementation packages, some of which `infra/` imports.
   Packages the daemon imports, such as `listenerwire`, sit outside `internal/`, most of them at the module's root (`ARCHITECTURE.md`, "Invariants").
@@ -450,6 +451,8 @@ That code does not show these limits, which the deployment sets:
 
 - `/metrics` and `/healthz` answer on the edge's port with no credential, so the edge's public route forwards `/v1/` alone.
   The edge's load balancer health check reads `/readyz`, and the deployment's health-check policy for the edge names that path.
+  The pod readiness probe uses `/healthz` instead, which also checks the active pod's durable consumer, and which first waits for the first full reads of the interest and session copies and, with `ENVOY_CONSUMER_NAMES=fresh`, for an admitted selection.
+  See [listener readiness](cmd/listener/README.md#readiness-healthz).
 
 - Only Google's Application Load Balancer may front the edge port.
   Google's proxy Network Load Balancers send from the same ranges and append no `X-Forwarded-For`, and so would a sidecar in front of the edge port; behind either, a client would write the entry the edge keys on.
@@ -621,7 +624,7 @@ A token sees no private project unless it names it, whatever its project scope.
   While the list cannot be read, a frame of any project the token does not name, and one the readers cannot place, is given back to the consumer unacknowledged and uncounted, and judged again at its redelivery.
   A message stored on the broker's lane or the notice lane reaches its session only under its writer's id, judged by its raw header block as stored and before the private rule, on every listener: the relay and the durable path acknowledge every other undelivered, the takeover pass copies none, and an edge relay socket answers a notice of one done, each counted in `envoy_lane_messages_refused_total{reason, path}`, `reason` one of `lane_header_block`, `lane_direct_get` and `lane_message_id`, and `path` one of `relay`, `durable`, `handover` and `socket_notice` (`internal/bus/lane_rule.go`, `cmd/listener/lane_rule.go`).
   The relay and the durable path read a lane message again by its sequence for that block, and give back one whose read fails to be judged at its redelivery.
-  That failure counts no lane refusal; the durable path counts its NAK as a delivery retry.
+  That failure counts no lane refusal; the durable path counts its NAK as a delivery retry, and on the handler's last try ends the message with a WARN and no wake report.
 
 - **Unknown scope**: a session entry an earlier build wrote naming no project carries no record of its credential, so it may be a broker token's of no project or a service's, and a known-session record an earlier build wrote names no scope at all.
   The rule holds such a session as one of a private project the token does not name while any such project exists: it is hidden from reads, sends to it are answered `404`, and a frame of a private project, or one the readers cannot place, is given back to its consumer until its next registration rewrites the entry; with no such project it is served as every session was before the rule.
