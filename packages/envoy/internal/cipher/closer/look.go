@@ -29,14 +29,21 @@ const (
 	kickWait   = 5 * time.Second
 )
 
+type Connection struct {
+	User   string
+	Labels []string
+}
+
 // Row is one end whose connections have to go. Number and Cause are the caller's own: a Cut brings
 // them back, and the closer reads neither. Label is the ended record as natscallout.NewLabel spells it
 // on a connection. Age is the time since the row was found, read just before the look.
 type Row struct {
 	Number int64
 	Label  string
+	ReadAt time.Time
 	Cause  string
 	Age    time.Duration
+	Holds  func(Connection) bool
 }
 
 // Cut is one connection that the closer had its server end: the server's name and the number that the
@@ -345,13 +352,14 @@ func (c *Closer) forgetKicks() {
 }
 
 type look struct {
-	rows      []Row
-	byLabel   map[string][]int
-	inquiries []Inquiry
-	user      string
-	named     []string
-	asked     []string
-	answered  chan struct{}
+	rows       []Row
+	byLabel    map[string][]int
+	predicates []int
+	inquiries  []Inquiry
+	user       string
+	named      []string
+	asked      []string
+	answered   chan struct{}
 
 	mu      sync.Mutex
 	ended   bool
@@ -374,7 +382,11 @@ func newLook(rows []Row, inquiries []Inquiry, servers []string) *look {
 		}
 	}
 	for i, row := range rows {
-		l.byLabel[row.Label] = append(l.byLabel[row.Label], i)
+		if row.Holds == nil {
+			l.byLabel[row.Label] = append(l.byLabel[row.Label], i)
+		} else {
+			l.predicates = append(l.predicates, i)
+		}
 	}
 	return l
 }
@@ -391,6 +403,13 @@ func (l *look) rowsOf(each connection, age time.Duration, unlabelled bool) []int
 			older(i)
 		}
 		return found
+	}
+	if each.SignedInBy != "" && strings.HasPrefix(each.User, sessionUserPrefix) {
+		for _, i := range l.predicates {
+			if age > l.rows[i].Age && l.rows[i].Holds(Connection{User: each.User, Labels: each.Labels}) {
+				found = append(found, i)
+			}
+		}
 	}
 	for _, label := range each.Labels {
 		for _, i := range l.byLabel[label] {

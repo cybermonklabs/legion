@@ -1,0 +1,14 @@
+# nats-people-unknown-list-is-unconditional-loss: an old loss cuts an unknown-list connection whose labelled person has the project again.
+# package: ./internal/login/people/
+# must fail: TestUnknownListUsesPresentNamedAuthority/regained-named-P
+--- a/packages/envoy/internal/login/people/cuts.go
++++ b/packages/envoy/internal/login/people/cuts.go
+@@ -158,7 +158,7 @@
+ 			}
+ 			if current == nil {
+-				return !slices.ContainsFunc(labels, func(carried string) bool { return named[carried] })
++				return true
+ 			}
+ 			subject := current.Subject
+ 			if !slices.Contains(subject.Granted, project) {
+ 				return false
