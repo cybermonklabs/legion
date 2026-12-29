@@ -314,7 +314,8 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 	callerIssueCloser: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		project, _, _ := strings.Cut(call.path["key"], "-")
 		credential := call.credential()
-		return callerExpect(credential.IsPerson() || call.provesProjectDaemon(project), true)
+		person := credential.IsPerson() && (call.human || call.proves() != "")
+		return callerExpect(person || call.provesProjectDaemon(project), true)
 	},
 	callerTaskRelease: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		project, _, _ := strings.Cut(call.path["key"], "-")
