@@ -48,8 +48,9 @@ var agentIDGuardRE = regexp.MustCompile(
 )
 
 const (
-	rootProbeToken  = "GUARD_ROOT_PROBE_OK"
-	childProbeToken = "GUARD_CHILD_PROBE_OK"
+	rootProbeToken      = "GUARD_ROOT_PROBE_OK"
+	childProbeToken     = "GUARD_CHILD_PROBE_OK"
+	postchildProbeToken = "GUARD_POSTCHILD_PROBE_OK"
 )
 
 func randomHex(n int) string {
@@ -341,7 +342,23 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			rootPostToolReqs++
 			rootPayloadCount += countPayload(body)
 			mu.Unlock()
-			item = fixtureAssistant("done")
+			// A tool call in the postchild turn triggers PostToolUse after the
+			// canary has been injected. Without this, the hook never runs on a
+			// root turn that follows the injection.
+			out := body.output("postchild_probe")
+			if out != "" {
+				if !strings.Contains(out, postchildProbeToken) {
+					t.Errorf("postchild_probe output did not contain the marker token")
+				}
+				item = fixtureAssistant("done")
+			} else {
+				item = codexFixtureCall(body, "postchild_probe", "exec_command", "exec_command",
+					map[string]any{"cmd": "echo " + postchildProbeToken, "workdir": workspace})
+				if item == nil {
+					t.Errorf("postchild phase: no callable tool")
+					item = fixtureAssistant("done")
+				}
+			}
 
 		case strings.Contains(latest, "tv-warmup"):
 			item = fixtureAssistant("ready")
