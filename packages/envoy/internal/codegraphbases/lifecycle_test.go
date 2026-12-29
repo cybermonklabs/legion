@@ -387,6 +387,57 @@ func TestStoreGCDetachesGenerationBeforeRemovingItsFiles(t *testing.T) {
 	lifecycleExists(t, detached, false)
 }
 
+func TestBaseReadLeaseDistinguishesDirectoryFromAbsence(t *testing.T) {
+	t.Run("regular_lease", func(t *testing.T) {
+		base := t.TempDir()
+		path := filepath.Join(base, "lease")
+		lifecycleWrite(t, path, "")
+		lease, err := baseReadLease(t.Context(), base)
+		if err != nil || lease == nil {
+			t.Fatalf("baseReadLease for a regular file = %v, %v", lease, err)
+		}
+		defer lease.Close()
+
+		contender, err := os.OpenFile(path, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer contender.Close()
+		if err := unix.Flock(int(contender.Fd()), unix.LOCK_EX|unix.LOCK_NB); !errors.Is(err, unix.EWOULDBLOCK) {
+			t.Fatalf("exclusive lock against the shared base lease = %v, want contention", err)
+		}
+	})
+
+	t.Run("missing_lease", func(t *testing.T) {
+		base := t.TempDir()
+		lifecycleExists(t, filepath.Join(base, "lease"), false)
+		lease, err := baseReadLease(t.Context(), base)
+		if lease != nil {
+			lease.Close()
+			t.Errorf("baseReadLease returned a file for an absent lease")
+		}
+		if !errors.Is(err, ErrBaseMissing) || errors.Is(err, ErrObjectIntegrity) {
+			t.Errorf("baseReadLease for an absent lease = %v, want ErrBaseMissing", err)
+		}
+	})
+
+	t.Run("directory_lease", func(t *testing.T) {
+		base := t.TempDir()
+		path := filepath.Join(base, "lease")
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		lease, err := baseReadLease(t.Context(), base)
+		if lease != nil {
+			lease.Close()
+			t.Errorf("baseReadLease returned a file for a lease directory")
+		}
+		if !errors.Is(err, ErrObjectIntegrity) || errors.Is(err, ErrBaseMissing) || errors.Is(err, os.ErrNotExist) {
+			t.Errorf("baseReadLease misclassified directory lease %s: %v, want non-absence ErrObjectIntegrity", path, err)
+		}
+	})
+}
+
 func TestInspectUsageCountsOnlyCompleteGenerationDirectories(t *testing.T) {
 	root := t.TempDir()
 	engine, retired := strings.Repeat("a", 64), strings.Repeat("b", 64)
