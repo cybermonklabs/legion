@@ -123,9 +123,9 @@ func (s *Store) SessionHolder(ctx context.Context, session string) (string, erro
 
 // LiveSessionHolding is a session name's live binding as LiveSessionHolder reads it: Holder the
 // principal it names, Pane whether that principal last claimed it through a pane's trade, Fixed
-// whether it is a hold the configuration or an actor binding's registration makes (no expiry),
-// and Registrar and Person the machine and person the name's pane registration records
-// (pane_session_registrars), "" for none.
+// whether it has no expiry, as a hold the configuration or an actor binding makes (its
+// registration, or a reservation pass while the binding is live), and Registrar and Person the
+// machine and person the name's pane registration records (pane_session_registrars), "" for none.
 type LiveSessionHolding struct {
 	Holder, Registrar, Person string
 	Pane, Fixed               bool

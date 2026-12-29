@@ -170,11 +170,12 @@ func (p *Provider) RegisterPaneSession(ctx context.Context, machine, session, jk
 // session as the store's write reads it (oauthstore.PaneSessionHold), is an identity acting for a
 // person other than person (holdingPerson). A holder acting for no person refuses nothing here: no
 // pane's trade takes the name from it (samePersonHolder). But a hold with no expiry, which only the
-// configuration or an actor binding's registration makes, and the hold of a name a live actor
-// binding holds, whatever its expiry, whose holder this broker cannot tell the person of are
-// refused (Person ""): during a rollout of the settings that fix the name, this replica's
-// settings may not name its holder, so it fails closed, also where the pass of a broker from
-// before this rule gave the actor binding's hold an expiry or that expiry has passed.
+// configuration or an actor binding makes (its registration, or a reservation pass while the
+// binding is live), and the hold of a name a live actor binding holds, whatever its expiry, whose
+// holder this broker cannot tell the person of are refused (Person ""): during a rollout of the
+// settings that fix the name, this replica's settings may not name its holder, so it fails closed,
+// also where the pass of a broker from before this rule gave the actor binding's hold an expiry or
+// that expiry has passed.
 func (p *Provider) heldForAnotherPerson(session, person string, held oauthstore.PaneSessionHold) error {
 	acting := p.holdingPerson(held.LiveSessionHolding)
 	switch {

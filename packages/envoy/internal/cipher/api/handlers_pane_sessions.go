@@ -144,9 +144,9 @@ func (s *server) paneMachine(w http.ResponseWriter, r *http.Request) (exchange.C
 // holder (409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR), read only for a session no check before
 // refuses, in the store's write under the name's hold lock, which an actor binding's registration
 // takes too. That 409 also refuses a name held with no expiry, as the configuration or an actor
-// binding's registration holds one, or a name a live actor binding holds whatever its hold's
-// expiry, by an identity whose person this broker cannot tell: a replica that a rollout of the
-// settings fixing the name has not reached fails closed. The list is BROKER_PANE_REGISTRARS
+// binding holds one, or a name a live actor binding holds whatever its hold's expiry, where this
+// broker cannot tell the person it is held for: a replica that a rollout of the settings fixing
+// the name has not reached fails closed. The list is BROKER_PANE_REGISTRARS
 // (oauth.ExchangeConfig.PaneRegistrars), the registration's authority: a machine it does not list
 // is refused, naming the machine, the one 403 a registrar retries, and with the setting unset
 // every registration is. The machine's exchange entry must name a person and give no job list,
@@ -201,7 +201,7 @@ func (s *server) registerPaneSession(w http.ResponseWriter, r *http.Request) {
 		refusal := fmt.Sprintf("the session name %s belongs to another person, and only that person's machines register it", held.Session)
 		switch {
 		case held.Bound && held.Person == "":
-			refusal = fmt.Sprintf("the session name %s is held, with no expiry or for a live actor binding, by an identity whose person this broker cannot tell", held.Session)
+			refusal = fmt.Sprintf("the session name %s is held with no expiry or for a live actor binding, and this broker cannot tell the person it is held for", held.Session)
 		case held.Bound:
 			refusal = fmt.Sprintf("the session name %s is held under its session binding by an identity that this broker resolves to another person than the one this machine's exchange entry names, and that binding refuses no registration once it lapses, unless a live actor binding holds the name", held.Session)
 		case held.Person == "":

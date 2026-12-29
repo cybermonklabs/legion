@@ -1021,8 +1021,9 @@ registration.
 A name held with no expiry, as the broker holds a session an exchange entry fixes, and a name a
 live actor binding holds, as the actor pilot's session while its binding is live, whatever the
 expiry of its hold, are refused that `409` too, and write nothing, when this broker cannot tell
-whom the holder acts for. The WARN line then names that holder as `holder`, with `binding` true
-and an empty `holder_person`. The broker reads who holds the name in the registration's own
+the person the name is held for. The WARN line then names the holder of the name's session binding
+as `holder`, empty where the sweep deleted that binding, with `binding` true and an empty
+`holder_person`. The broker reads who holds the name in the registration's own
 transaction, after a lock of the name that an actor binding's registration also takes, so a
 registration that waits for the binding's registration reads the hold it made.
 

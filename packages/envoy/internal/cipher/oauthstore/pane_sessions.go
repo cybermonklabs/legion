@@ -24,8 +24,9 @@ var ErrPaneSessionHeld = errors.New("another person holds this pane session name
 // were bound to a person whose machine's exchange entry names no person now, which no other
 // machine registers. With Bound set it is instead the refusal of a name whose session binding
 // (oauth_session_bindings) Holder holds (PaneSessionHold), which acts for Person, another person
-// than the machine's, or, with Person "", a hold with no expiry or one a live actor binding holds,
-// of a holder whose person the broker cannot tell (oauth.Provider.RegisterPaneSession).
+// than the machine's, or, with Person "", of a name held with no expiry or for a live actor
+// binding, where the broker cannot tell the person it is held for; Holder is then "" where no
+// binding row of the name is left (oauth.Provider.RegisterPaneSession).
 type PaneSessionHeldError struct {
 	Session, Holder, Person string
 	Bound                   bool
@@ -34,7 +35,7 @@ type PaneSessionHeldError struct {
 func (e *PaneSessionHeldError) Error() string {
 	switch {
 	case e.Bound && e.Person == "":
-		return fmt.Sprintf("the pane session name %s is held by %q with no expiry or for a live actor binding, and this broker cannot tell whom it acts for", e.Session, e.Holder)
+		return fmt.Sprintf("the pane session name %s is held with no expiry or for a live actor binding, and this broker cannot tell the person it is held for (session binding holder %q)", e.Session, e.Holder)
 	case e.Bound:
 		return fmt.Sprintf("%s: %s is held by %s, which acts for %s, under its session binding", ErrPaneSessionHeld, e.Session, e.Holder, e.Person)
 	case e.Person == "":
