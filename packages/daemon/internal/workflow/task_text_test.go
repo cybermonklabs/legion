@@ -1038,8 +1038,8 @@ func TestALaterVersionChangesTheTextOfARunningTaskAlone(t *testing.T) {
 		!reflect.DeepEqual(kept.plan.Steps, before.plan.Steps) || !sameReturnCounts(task.Counts, was.Counts) {
 		t.Fatalf("task a after version 2 = %+v, want it running at %+v on its steps with version 2's text, its counts as they were", task, was.Place)
 	}
-	if !reflect.DeepEqual(kept.issue, before.issue) || kept.outbox != before.outbox+1 {
-		t.Fatalf("version 2 moved %s or queued %d outbox rows, want no move and one row, the plan node", key, kept.outbox-before.outbox)
+	if !reflect.DeepEqual(kept.issue, before.issue) || kept.outbox != before.outbox {
+		t.Fatalf("version 2 moved %s or queued %d outbox rows, want no move and no rows", key, kept.outbox-before.outbox)
 	}
 	if kept := roleEntryOf(t, pool, engine, key, claim.RoleImplementer); kept.Entry.Entry != started.Entry.Entry || kept.Entry.Task != started.Entry.Task {
 		t.Fatalf("the implementer's stored start task after version 2 = entry %d %q, want entry %d as version 1's start wrote it",

@@ -55,6 +55,10 @@ Two kinds of row keep an exact count.
   The carve-out would end only where that behaviour can be seen through an effect that does not itself move with delivery timing.
   There is no such effect today, those two lines included.
 
+- `TestTheListenerAnswersTheRepeatOfAnAnsweredMessage` (`packages/envoy/cmd/listener/relay_answered_test.go`) is of the second kind: its claim is that the listener answers the one repeat of a message with one acknowledgement.
+  It sets the consumer's acknowledgement window to 5 s.
+  The whole test took 5.39 s on a build machine with 8 processors, beside the other tests of its rule, so all that is not the one window took about 0.4 s.
+
 A new row of either kind names its window, and the measurement that sized it, on this page, as the row of the first kind does above.
 A later reader changes the window, the handler or the keeper's period, and this page is what tells the reader which number the count rests on.
 

@@ -1,0 +1,137 @@
+//go:build unix
+
+package natscallout
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natslevel"
+)
+
+// TestLoginLevelRecordIssued holds each grant that the service signs to the newest level's record: a
+// grant that is not exempt from a deny publishes on no subject of it, and one that is exempt does not take
+// it. The held operator's deletes of the retention durables are left out: the record exempts more of them
+// than the grant keeps. A builder that the service signs
+// no grant of is named here, so a new one joins the grants or this list.
+func TestLoginLevelRecordIssued(t *testing.T) {
+	t.Parallel()
+	inventory := natsgrant.LevelExample()
+	builderOf := map[config.NATSServiceKind]string{
+		config.NATSListener: "Listener", config.NATSWebhookListener: "WebhookListener", config.NATSEdgeListener: "Edge",
+		config.NATSDispatch: "Dispatch", config.NATSDaemon: "Daemon", config.NATSProofFrontier: "ProofFrontier",
+		config.NATSOSSVFind: "OSSVFind", config.NATSOSSVFindConsumers: "OSSVFindConsumers", config.NATSTopology: "Topology",
+		config.NATSIntakeReceiver: "IntakeReceiver", config.NATSMeasure: "Measure", config.NATSJSRead: "JSRead",
+		config.NATSStepDown: "StepDown", config.NATSProbe: "HoldProbe", config.NATSConsumerAge: "ConsumerAge",
+		config.NATSConsumerDrill: "ConsumerDrill", config.NATSCaptureRead: "CaptureRead", config.NATSAuditRead: "AuditRead",
+		config.NATSAuditDrill: "AuditDrill", config.NATSAuditDrillControl: "AuditDrillControl",
+		config.NATSBrokerWake: "kind:" + natsgrant.KindBrokerWake, config.NATSConnectionCut: "ConnectionCut",
+	}
+	unissued := []string{
+		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "Host", "ListenerHost",
+		"SessionPattern", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
+	}
+	type grant struct {
+		builder string
+		natsgrant.Permissions
+	}
+	session, err := natsgrant.Session("ses_a")
+	require.NoError(t, err)
+	grants := []grant{
+		{"Session", issued(inventory, Decision{Grant: session})},
+		{"ClickHouse", issued(inventory, Decision{Grant: natsgrant.ClickHouse(), Owner: natsgrant.ClickHouseOwner()})},
+	}
+	layouts, err := stepLayouts()
+	require.NoError(t, err)
+	operator := func(builder, user string, layout natslayout.Layout) {
+		decision, admitted, err := operatorDecision(config.NATSService{Kind: config.NATSOperator, AllProjects: true}, user, layout, natsgrant.OperatorPhaseHeld)
+		require.NoError(t, err)
+		require.True(t, admitted, "%s at %q", user, layout.Step)
+		grants = append(grants, grant{builder, issued(inventory, decision)})
+	}
+	operator("HoldCensus", natscred.HoldCensusUser, natslayout.Layout{})
+	stores := 0
+	for _, layout := range layouts {
+		for _, account := range layout.StoreAccounts() {
+			operator("OperatorHeldIn", natslayout.OperatorUser(account.Name), layout)
+			stores++
+		}
+	}
+	require.Positive(t, stores, "no layout step declares a store account")
+	for _, kind := range hubServiceKinds(t) {
+		phases := []natsgrant.OperatorPhase{""}
+		if kind == config.NATSOperator {
+			phases = operatorPhases
+		}
+		for _, phase := range phases {
+			builder := builderOf[kind]
+			if kind == config.NATSOperator {
+				builder = fmt.Sprintf("Operator(%s)", phase)
+			}
+			admitted := admittedGrantsOf(t, inventory, kind, "EXAMPLE", []natsgrant.OperatorPhase{phase})
+			require.Len(t, admitted, 1, "the grants of %s %s", kind, phase)
+			grants = append(grants, grant{builder, admitted[0]})
+		}
+	}
+	const project = "EXAMPLE"
+	daemon := config.NATSService{Kind: config.NATSDaemon, Account: inCluster(daemonAccount)}
+	held := Deps{DaemonProjects: func(string, string) ([]string, bool) { return []string{project}, true }}
+	heldDaemon := func(builder, connection string) {
+		permissions, err := entryGrant(held, daemon, "", connection)
+		require.NoError(t, err, builder)
+		grants = append(grants, grant{builder, issued(inventory, serviceDecision(daemon, daemon.User(), permissions, natslayout.Layout{}))})
+	}
+	heldDaemon("WithinProjects(Daemon)", "")
+	consumers, err := natsgrant.DaemonConsumers(project)
+	require.NoError(t, err)
+	for _, consumer := range consumers {
+		heldDaemon("DaemonGenerationGrant("+consumer.Name+")", consumer.Name+"/"+strings.Repeat("0", consumernames.FreshSuffixLength))
+	}
+
+	var signed, declared []string
+	for _, grant := range grants {
+		signed = append(signed, grant.builder)
+	}
+	for _, builder := range natsgrant.Builders() {
+		if !slices.Contains(unissued, builder.Name) {
+			declared = append(declared, strings.NewReplacer("FIXTURE", project, "fixture", strings.ToLower(project)).Replace(builder.Name))
+		}
+	}
+	slices.Sort(signed)
+	slices.Sort(declared)
+	require.Equal(t, declared, slices.Compact(signed), "the builders whose grants the service signs")
+
+	denied := make([]map[string]bool, len(grants))
+	for index, grant := range grants {
+		denied[index] = map[string]bool{}
+		for _, subject := range grant.PublishDeny {
+			denied[index][subject] = true
+		}
+	}
+	records := natslevel.Records()
+	for _, deny := range records[len(records)-1].Denies {
+		for index, grant := range grants {
+			if slices.Contains(deny.Exempt, grant.builder) {
+				heldOperator := slices.Contains([]string{"Operator(held)", "OperatorHeldIn"}, grant.builder)
+				if heldOperator && strings.HasPrefix(deny.Subject, "$JS.API.CONSUMER.DELETE.") && strings.Contains(deny.Subject, ".keep-to-max-age-g") {
+					continue
+				}
+				require.False(t, denied[index][deny.Subject], "%s takes the deny of %s, which the level exempts it from: that adds a level", grant.builder, deny.Subject)
+				continue
+			}
+			if !denied[index][deny.Subject] {
+				require.True(t, natsgrant.PassesFamily(grant.Permissions, deny.Subject), "%s publishes on %s, which it is not exempt from: allow %q, deny %q",
+					grant.builder, deny.Subject, grant.Publish, grant.PublishDeny)
+			}
+		}
+	}
+}

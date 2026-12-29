@@ -966,7 +966,8 @@ func TestAListenersWordCountsTheWaitForTheSigningKeys(t *testing.T) {
 			paths := tablePaths{rules: sessionpath.Rules{Offer: sessionpath.Offered}}
 			f := newExchangeFixture(t, paths.configure)
 			paths.store = sessionpath.Store{Pool: f.pool, Schema: f.idOf(t, `select current_schema()`)}
-			token, err := f.provider.MintGrantToken(t.Context(), oauthstore.MintedGrant{ID: uuid.NewString(), Session: session, Subject: person, Principal: person, ExpiresAt: time.Now().Add(time.Hour),
+			expires := time.Now().Add(time.Hour)
+			token, err := f.provider.MintGrantToken(t.Context(), oauthstore.MintedGrant{ID: uuid.NewString(), Session: session, Subject: person, Principal: person, ExpiresAt: expires,
 				Claims: oauthwire.Claims{Session: session, Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}}}, "example-key")
 			if err != nil {
 				t.Fatalf("mint the token: %v", err)
@@ -976,7 +977,7 @@ func TestAListenersWordCountsTheWaitForTheSigningKeys(t *testing.T) {
 				c.Exchange = f.config
 				paths.configure(c)
 				c.IntrospectionNow = func() time.Time {
-					return time.Now().Add(time.Hour - 7*time.Second - row.waits + time.Duration(waited.Load()))
+					return expires.Add(-7*time.Second - row.waits + time.Duration(waited.Load()))
 				}
 			})
 			holder, pid := holdTable(t, f.fixture, "oauth_issuer_keys")

@@ -169,6 +169,10 @@ func (s *Server) awaitHealthy(t *testing.T) {
 	})
 }
 
+// NATSURL is the URL of the NATS server the listener runs on, which admits a client that presents
+// no credential.
+func (s *Server) NATSURL() string { return s.natsURL }
+
 // Publisher publishes to the stream of the NATS server the listener runs on, on a connection of
 // its own, as Dispatch's bus client does.
 func (s *Server) Publisher(t testing.TB) *Publisher {
