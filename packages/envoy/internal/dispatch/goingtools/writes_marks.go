@@ -77,6 +77,8 @@ var markSpecs = []toolspec.DispatchTool{
 			{Name: "check", Kind: toolspec.ToolFieldString, Required: true, Description: "The check the result answers for."},
 			{Name: "carried_from", Kind: toolspec.ToolFieldString, Required: true,
 				Description: "The key of the issue whose result is carried."},
+			{Name: "reason", Kind: toolspec.ToolFieldString, Required: true,
+				Description: "One line saying why the carried result still holds."},
 			{Name: "commit", Kind: toolspec.ToolFieldString, Description: "The commit the carried result was recorded on."},
 		},
 		Example: json.RawMessage(`{"issue":"CORE-12","check":"build","carried_from":"CORE-11"}`),
@@ -168,11 +170,12 @@ var markSpecs = []toolspec.DispatchTool{
 			"and the state it is left in.",
 		Arguments: []toolspec.ToolField{
 			{Name: "message", Kind: toolspec.ToolFieldString, Required: true, Description: "The message delivered."},
-			{Name: "attempt", Kind: toolspec.ToolFieldNumber, Required: true, Description: "The delivery attempt."},
+			{Name: "attempt", Kind: toolspec.ToolFieldString, Required: true,
+				Description: "The delivery attempt, as the thread numbers them."},
 			{Name: "state", Kind: toolspec.ToolFieldEnum, Required: true, Values: []string{"accepted"},
 				Description: "accepted: the agent has taken the message."},
 		},
-		Example: json.RawMessage(`{"message":"1f0c2f44-0d8c-4a6b-8a2f-1f0c2f440d8c","attempt":1,"state":"accepted"}`),
+		Example: json.RawMessage(`{"message":"1f0c2f44-0d8c-4a6b-8a2f-1f0c2f440d8c","attempt":"1","state":"accepted"}`),
 	},
 }
 
