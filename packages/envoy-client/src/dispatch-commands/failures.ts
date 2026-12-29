@@ -235,7 +235,7 @@ export function withAccount(error: unknown, account: string): Error {
   return new Error(told, { cause: error });
 }
 
-function dispatchNotFound(error: unknown): error is DispatchServiceError {
+export function dispatchNotFound(error: unknown): error is DispatchServiceError {
   return (
     !(error instanceof DispatchNoRouteError) &&
     dispatchAnswered(error, 404) &&

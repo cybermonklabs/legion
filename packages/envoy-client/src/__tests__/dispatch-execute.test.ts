@@ -2233,20 +2233,74 @@ describe("executeDispatchTool", () => {
     });
   }
 
-  test("a bare --reply-to to an id no comment has says so and posts nothing", async () => {
-    const dispatch = recordingDispatch(() =>
-      response({ code: "NOT_FOUND", error: "comment not found" }, 404)
+  test("a bare --reply-to to a definition's side question, which no comment read shows, sends the answer", async () => {
+    const dispatch = recordingDispatch((method) =>
+      method === "GET"
+        ? response({ code: "NOT_FOUND", error: "comment not found" }, 404)
+        : response({ id: NAMED_COMMENT, state: "answered", body: "It means a rule." }, 202)
+    );
+
+    const result = await sessionCall(
+      "dispatch_comment",
+      bareReply("It means a rule."),
+      dispatch.fetchImpl
+    );
+
+    expect(dispatch.calls).toMatchObject([
+      { method: "GET", path: `/api/v1/comments/${NAMED_COMMENT}?session=ses_reader` },
+      {
+        method: "POST",
+        path: `/api/v1/comments/${NAMED_COMMENT}/direct-replies?follow_up=true`,
+        body: { body: "It means a rule.", attempt: 1 },
+      },
+    ]);
+    expect(result.details).toEqual({
+      comment: NAMED_COMMENT,
+      reply_to: NAMED_COMMENT,
+      posted: true,
+    });
+    expect(result.text).not.toContain("dispatch read");
+  });
+
+  test("a side question whose wait has ended refuses the answer in Dispatch's words", async () => {
+    const words = "the side question's wait has ended";
+    const dispatch = recordingDispatch((method) =>
+      method === "GET"
+        ? response({ code: "NOT_FOUND", error: "comment not found" }, 404)
+        : response({ code: "DEFINITION_ANSWER_LATE", error: words }, 409)
     );
 
     const failure = await sessionCall(
       "dispatch_comment",
-      bareReply("Me too."),
+      bareReply("It means a rule."),
       dispatch.fetchImpl
     ).catch((error: unknown) => error);
 
-    expect(dispatch.calls.map(({ method }) => method)).toEqual(["GET"]);
-    expect(messageFor(failure)).toContain(`this Dispatch holds no comment ${NAMED_COMMENT}`);
+    expect(failure).toMatchObject({ code: "DEFINITION_ANSWER_LATE", status: 409 });
+    expect(messageFor(failure)).toContain(words);
   });
+
+  for (const [name, session, extra, methods] of [
+    ["an answer", "ses_reader", {}, ["GET", "POST"]],
+    ["an answer that mentions someone", "ses_reader", { mentions: ["role:architect"] }, ["GET"]],
+    ["a call with no session", "", {}, ["GET"]],
+  ] as const) {
+    test(`${name} to an id that no comment and no question has says so`, async () => {
+      const dispatch = recordingDispatch(() =>
+        response({ code: "NOT_FOUND", error: "comment not found" }, 404)
+      );
+
+      const failure = await sessionCall(
+        "dispatch_comment",
+        { ...bareReply("Me too."), ...extra },
+        dispatch.fetchImpl,
+        session
+      ).catch((error: unknown) => error);
+
+      expect(dispatch.calls.map(({ method }) => method)).toEqual([...methods]);
+      expect(messageFor(failure)).toContain(`this Dispatch holds no comment ${NAMED_COMMENT}`);
+    });
+  }
 
   test("dispatch read --comment reads a direct conversation by its root as this session", async () => {
     const dispatch = recordingDispatch(() =>

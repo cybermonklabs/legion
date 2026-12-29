@@ -35,6 +35,7 @@ import {
 import { anchor, readRefOwner, resolveArtifact } from "./document-targets";
 import {
   dispatchAnswered,
+  dispatchNotFound,
   refusalWithCode,
   refuseMissingOfRef,
   refuseMissingPost,
@@ -441,7 +442,7 @@ export async function commentCommand(context: CommandContext): Promise<DispatchT
   const parent = await replyParent(context, named);
   return parent.kind === "owned"
     ? ownedComment(context, parent.owner, parent.document)
-    : directReplyCommand(context, named, parent.attempt);
+    : directReplyCommand(context, named, parent);
 }
 
 function sameButForLineEnds(stored: string, sent: string): boolean {
@@ -504,7 +505,7 @@ async function directPostCommand(
 
 type ReplyParent =
   | { readonly kind: "owned"; readonly owner: Owner; readonly document?: ResolvedArtifact }
-  | { readonly kind: "direct"; readonly attempt: number };
+  | { readonly kind: "direct"; readonly attempt: number; readonly missing?: unknown };
 
 function newestAttemptThatReached(
   deliveries: Comment["deliveries"],
@@ -528,7 +529,9 @@ async function replyParent(context: CommandContext, id: string): Promise<ReplyPa
     ) {
       return { kind: "direct", attempt: 1 };
     }
-    throw refuseMissingPost(error, { kind: "comment", id });
+    const missing = refuseMissingPost(error, { kind: "comment", id });
+    if (hostSession && dispatchNotFound(error)) return { kind: "direct", attempt: 1, missing };
+    throw missing;
   }
   const holder = await ownerOfComment(client, parent);
   switch (holder.kind) {
@@ -595,9 +598,9 @@ function replyResult(
 async function directReplyCommand(
   context: CommandContext,
   id: string,
-  attempt: number
+  { attempt, missing }: Extract<ReplyParent, { kind: "direct" }>
 ): Promise<DispatchToolResult> {
-  const { args, client, actor, input, postWithPictures, hostSession } = context;
+  const { args, client, actor, input, pictures, postWithPictures, hostSession } = context;
   if (!hostSession) {
     throw new Error(`${ANSWERS_FOR_ITS_SESSION}, and this call names no session`);
   }
@@ -605,6 +608,7 @@ async function directReplyCommand(
     ...((optionalStringArray(args, "mentions") ?? []).length > 0 ? ["mentions"] : []),
     ...(optionalString(args, "delivery") === undefined ? [] : ["delivery"]),
   ];
+  if (missing !== undefined && (dropped.length > 0 || pictures.length > 0)) throw missing;
   if (dropped.length > 0) {
     throw new ToolInputError(
       input.tool,
@@ -620,6 +624,7 @@ async function directReplyCommand(
   const reply = await client
     .directReply(id, { body, attempt, actor }, { followUp: true })
     .catch((error: unknown) => {
+      if (missing !== undefined && dispatchAnswered(error, 404)) throw missing;
       throw dispatchAnswered(error, 403) && error.code === "REPLY_FORBIDDEN"
         ? refusalWithCode(
             error,
@@ -633,7 +638,10 @@ async function directReplyCommand(
     to: id,
     body,
     follows: reply.answers == null || reply.answers === id ? undefined : reply.answers,
-    readBack: commentConversationReadBack(reply.reply_to ?? id),
+    readBack:
+      missing === undefined
+        ? commentConversationReadBack(reply.reply_to ?? id)
+        : "The answer is kept with the definition whose question this was, not in a conversation.",
   });
 }
 
