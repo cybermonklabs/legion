@@ -25,7 +25,8 @@ export const title = "Controls";
 
 const ICON_ROWS = [
   ["icons", ICON_NAMES.slice(0, 4)],
-  ["icons-more", ICON_NAMES.slice(4)],
+  ["icons-more", ICON_NAMES.slice(4, 9)],
+  ["icons-solid", ICON_NAMES.slice(9)],
 ] as const;
 
 const LONG_CHOICE =
@@ -134,11 +135,37 @@ export function Page() {
           <Switch label="Live" />
         </div>
       </Section>
+      <Section heading="Row check boxes">
+        <table className="text-sm">
+          <tbody>
+            {["INFRA-1", "INFRA-2"].map((name) => (
+              <tr data-table-row={name} key={name}>
+                <td className="px-2 py-2">
+                  <Checkbox label={`Select ${name}`} labelHidden />
+                </td>
+                <td className="px-2 py-2">
+                  {name}
+                  <br />
+                  Open
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Section>
       <Section heading="Radios">
         <RadioGroup data-row="radios" defaultValue="low" label="Urgency">
           <Radio label="Low" value="low" />
           <Radio label="High" value="high" />
         </RadioGroup>
+      </Section>
+      <Section heading="Radio list">
+        <div className="w-64" data-testid="radio-list">
+          <RadioGroup defaultValue="urgency" label="Sort by" layout="list">
+            <Radio label="Newest first" value="newest" />
+            <Radio detail="3 open" label="Urgency first" value="urgency" />
+          </RadioGroup>
+        </div>
       </Section>
       <Section heading="Long choices">
         <div className="flex flex-col items-start gap-2">
