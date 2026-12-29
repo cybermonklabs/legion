@@ -1,17 +1,18 @@
 package api
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -30,7 +31,7 @@ import (
 // conversation with that session, its root, each reply in it and the session's own answers. Its
 // routes are POST and GET /agents/{session_id}/comments and POST /comments/{id}/direct-replies;
 // every other route that takes a comment's id holds it to the rules of a direct conversation
-// (admitsDirectPostRead, refusedDirectPostWrite).
+// (admitsDirectPostRead, gateDeliveryAnswer, refusedDirectPostWrite).
 
 // directPostInput is the body of POST /agents/{session_id}/comments: a person's post to one
 // session, or their next post in its direct conversation (reply_to), with its delivery mode and the
@@ -250,12 +251,13 @@ func (s *server) queueDirectPost(
 // comment, and the head of its thread. found is false for an id that is no uuid or that no comment
 // holds, which the route answers for itself. A comment's issue and document never move.
 func (s *server) directPostOwner(ctx context.Context, id string) (direct bool, session, head string, found bool, err error) {
-	if _, parseErr := uuid.Parse(id); parseErr != nil {
+	whole, ok := postgresUUID(id)
+	if !ok {
 		return false, "", "", false, nil
 	}
 	err = s.deps.Store.Pool.QueryRow(ctx, `
 		select issue_key is null and artifact_id is null, coalesce(direct_session_id, ''), coalesce(reply_to, id)::text
-		from comments where id = $1`, id).Scan(&direct, &session, &head)
+		from comments where id = $1`, whole).Scan(&direct, &session, &head)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, "", "", false, nil
 	}
@@ -314,51 +316,19 @@ func (s *server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) 
 	return "", true
 }
 
-func (s *server) storedAnswerReader(w http.ResponseWriter, r *http.Request, stored []byte) (session string, admitted bool) {
+func (s *server) admitsStoredTake(w http.ResponseWriter, r *http.Request, stored []byte) bool {
 	caller, _, ok := s.admittedCaller(w, r)
 	if !ok {
-		return "", false
-	}
-	person, session := refs.DirectPostReader(caller)
-	if person || session == "" {
-		return "", true
+		return false
 	}
 	var attempt struct {
 		SessionID string `json:"session_id"`
 	}
-	return session, json.Unmarshal(stored, &attempt) == nil && attempt.SessionID == session
-}
-
-func (s *server) admitsStoredDirectAnswer(w http.ResponseWriter, r *http.Request, stored []byte) bool {
-	session, admitted := s.storedAnswerReader(w, r, stored)
-	if admitted || session == "" {
-		return admitted
-	}
-	direct, owner, head, _, err := s.directPostOwner(r.Context(), r.PathValue("id"))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return false
-	}
-	if !direct {
+	if !credentialProvesSession(caller) || json.Unmarshal(stored, &attempt) == nil && attempt.SessionID == caller.ID {
 		return true
 	}
-	in, _, err := s.inDirectConversation(r, owner, head, session)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return false
-	}
-	if !in {
-		writeError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
-	}
-	return in
-}
-
-func (s *server) admitsStoredTake(w http.ResponseWriter, r *http.Request, stored []byte) bool {
-	session, admitted := s.storedAnswerReader(w, r, stored)
-	if !admitted && session != "" {
-		writeError(w, r, apicode.AcceptForbidden, acceptForbiddenSession)
-	}
-	return admitted
+	writeError(w, r, apicode.AcceptForbidden, acceptForbiddenSession)
+	return false
 }
 
 func directReader(w http.ResponseWriter, r *http.Request, caller model.Actor) (string, bool) {
@@ -437,7 +407,11 @@ func (s *server) confirmedSuccessorOwner(r *http.Request, caller model.Actor, id
 }
 
 func (s *server) replyOutsideOwner(r *http.Request, owner owner, actor model.Actor, id string) error {
-	if actor.Kind != "session" || owner.SessionID != nil {
+	if owner.SessionID != nil {
+		return errReplyOutsideOwner
+	}
+	dropKeyedAnswer(r.Context())
+	if actor.Kind != "session" {
 		return errReplyOutsideOwner
 	}
 	reads, err := s.sessionReadsDirectPost(r, id, actor.ID)
@@ -464,6 +438,10 @@ func (s *server) sessionReadsDirectPost(r *http.Request, id, session string) (bo
 	if in, _, err := s.inDirectConversation(r, owner, head, session); err != nil || !in {
 		return false, err
 	}
+	return s.seesDirectPost(r, id)
+}
+
+func (s *server) seesDirectPost(r *http.Request, id string) (bool, error) {
 	_, viewer, resolved, err := s.requestViewerOf(r)
 	if err != nil || !resolved || access.SeesEveryRow(viewer) {
 		return err == nil, err
@@ -471,6 +449,120 @@ func (s *server) sessionReadsDirectPost(r *http.Request, id, session string) (bo
 	var sees bool
 	err = s.deps.Store.Pool.QueryRow(r.Context(), sightCommentStatement, id, access.VisibilityArgument(viewer)).Scan(&sees)
 	return sees, err
+}
+
+func answersSideQuestion(route apiRoute) bool {
+	return route.Caller.Refusal == apicode.ReplyForbidden
+}
+
+func answersDelivery(route apiRoute) bool {
+	return answersSideQuestion(route) || route.Caller.Refusal == apicode.AcceptForbidden
+}
+
+func (s *server) answeredBySession(ctx context.Context, id string) (bool, error) {
+	direct, _, _, found, err := s.directPostOwner(ctx, id)
+	if err != nil || found {
+		return direct, err
+	}
+	_, asked, err := s.sideQuestionWriter(ctx, id)
+	return asked, err
+}
+
+type deliveryAnswer struct {
+	Actor    *model.Actor    `json:"actor"`
+	Mentions json.RawMessage `json:"mentions"`
+}
+
+func readDeliveryAnswer(r *http.Request) (deliveryAnswer, error) {
+	var answer deliveryAnswer
+	body, err := readJSONBody(r, &answer, maxJSONRequestBytes, errJSONTooLarge)
+	if err != nil {
+		return deliveryAnswer{}, err
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	return answer, nil
+}
+
+func (answer deliveryAnswer) namesMentions() bool {
+	var mentions []json.RawMessage
+	return len(answer.Mentions) > 0 && (json.Unmarshal(answer.Mentions, &mentions) != nil || len(mentions) > 0)
+}
+
+func (s *server) gateDeliveryAnswer(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	if !answersDelivery(route) {
+		return next
+	}
+	answers, outside := answersSideQuestion(route), replyForbiddenSession
+	if !answers {
+		outside = acceptForbiddenSession
+	}
+	notFound, noun := sightNotFound(route.ProjectOf, route.IDs)
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		direct, owner, head, found, err := s.directPostOwner(r.Context(), id)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		var writer string
+		var asked bool
+		if !found && answers {
+			if writer, asked, err = s.sideQuestionWriter(r.Context(), id); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
+		if !direct && !asked {
+			next(w, r)
+			return
+		}
+		if direct {
+			sees, err := s.seesDirectPost(r, id)
+			if err != nil {
+				s.writeAuthenticationError(w, r, err)
+				return
+			}
+			if !sees {
+				writeError(w, r, notFound, noun)
+				return
+			}
+		}
+		answer, err := readDeliveryAnswer(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		actor, ok := s.requireActor(w, r, answer.Actor)
+		if !ok {
+			return
+		}
+		if asked {
+			if actor.ID != writer {
+				writeError(w, r, apicode.ReplyForbidden, notTheSideQuestionsWriter)
+				return
+			}
+			next(w, r)
+			return
+		}
+		in, _, err := s.inDirectConversation(r, owner, head, actor.ID)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if !in {
+			writeError(w, r, route.Caller.Refusal, outside)
+			return
+		}
+		if answers && answer.namesMentions() {
+			if route.ProjectOf == projectPathMessage {
+				r = asMessageRoute(r, true)
+			}
+			writeError(w, r, apicode.MentionInput,
+				"an answer to a direct post goes to its conversation alone and takes no mentions: leave mentions out, or post on an issue to reach another party")
+			return
+		}
+		next(w, r)
+	}
 }
 
 // refusedDirectPostWrite answers a write of a post of a direct conversation through a comment

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -332,6 +333,37 @@ var postWriters = []postWriter{
 			t.Fatalf("the coverage pass: %v", err)
 		}
 	}},
+	{"", "the task notice from check settlement", func(t *testing.T, rig *releaseOneRig) {
+		rig.taskNotice(t, &rig.issue, graphstore.LatestEvent, taskNoticeMessage{
+			session: "s-alpha", body: inventoryBody("An input task lost standing"),
+		})
+	}},
+	{"", "the task notice from a manual finding", func(t *testing.T, rig *releaseOneRig) {
+		source := rig.newestEvent(t)
+		var sequence int64
+		if err := rig.database.Pool.QueryRow(t.Context(), `select seq from events where id = $1`, source).Scan(&sequence); err != nil {
+			t.Fatal(err)
+		}
+		rig.taskNotice(t, &rig.issue, graphstore.LatestEvent, taskNoticeMessage{
+			session: "s-alpha", body: inventoryBody("A CI fix has a manual finding"), sourceID: source, sourceSeq: sequence,
+			dedupeID: "task-ci-finding:capture:receipt:fix:1",
+		})
+	}},
+	{"", "the cancelled task worker's direct notice", func(t *testing.T, rig *releaseOneRig) {
+		rig.taskNotice(t, nil, rig.newestEvent(t), taskNoticeMessage{
+			session: "s-alpha", body: inventoryBody("The worker's task was cancelled"),
+		})
+	}},
+	{"", "the cancelled task pull's architect notice", func(t *testing.T, rig *releaseOneRig) {
+		rig.taskNotice(t, &rig.issue, rig.newestEvent(t), taskNoticeMessage{
+			session: "s-alpha", body: inventoryBody("The cancelled task's pull is still open"),
+		})
+	}},
+	{"", "the historical task test's architect notice", func(t *testing.T, rig *releaseOneRig) {
+		rig.taskNotice(t, &rig.issue, graphstore.LatestEvent, taskNoticeMessage{
+			session: "s-alpha", body: inventoryBody("The historical test's evidence was inconclusive"),
+		})
+	}},
 }
 
 // postRouteSegments are the path segments of a route that reads or writes a post or its
@@ -404,6 +436,15 @@ func requireEveryPostRouteDriven(t *testing.T) {
 			t.Errorf("%s writes a post or its attempts, and postWriters leaves it out", route)
 		}
 	}
+}
+
+func (rig *releaseOneRig) taskNotice(t *testing.T, issue *string, cause int64, notice taskNoticeMessage) {
+	t.Helper()
+	emitted, err := writeTaskNoticeBatch(t.Context(), rig.database, rig.served.deps.Events, issue, cause, []taskNoticeMessage{notice})
+	if err != nil || len(emitted) != 1 {
+		t.Fatalf("write the task notice in the capture: events=%+v err=%v", emitted, err)
+	}
+	rig.served.publish(t.Context(), emitted...)
 }
 
 // mentioning is a comment's body that mentions target.

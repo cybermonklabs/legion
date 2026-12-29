@@ -26,6 +26,8 @@ const deliveryCallbackDescription = "The comment and message delivery callbacks 
 	"Dispatch checks the listener before the callback transaction when the reply names a different session. " +
 	"An unanswered lookup returns 503 ENVOY_UNAVAILABLE. " +
 	"An unauthorized session, including a role holder that is not live, receives 403 REPLY_FORBIDDEN. " +
+	"An answer to a direct post goes to its conversation alone: one that names mentions stores nothing and is 400, " +
+	"MENTION_INPUT at a comment callback and MESSAGE_INPUT at a message callback. " +
 	"A repeated reply returns the first stored reply, marked duplicate. With follow_up=true a callback can instead post under that first reply."
 
 var _ = declareRoute(routeDecl{
@@ -35,14 +37,13 @@ var _ = declareRoute(routeDecl{
 	Sight:   sightPath,
 	Description: "Reply to a comment delivery or report a delivery error. A failed read of the mention is 500. A reply names one block of comment {id} in reply_to_block. " +
 		replyQuoteDescription("reply_to_block", "INVALID_COMMENT") + "\n\n" + deliveryCallbackDescription,
-	Handler:                (*server).replyComment,
-	GoingExempt:            goingWriteNoToolYet,
-	Reread:                 (*server).rereadCommentReply,
-	AuthorizeStoredSuccess: (*server).admitsStoredDirectAnswer,
-	Successor:              successorIs(http.MethodPost, "/comments/{id}/replies"),
-	WriteClass:             scopeProject,
-	Delegation:             delegationCommentReply,
-	ID:                     &idRoute{Kind: "comment", NotFound: apicode.CommentNotFound},
+	Handler:     (*server).replyComment,
+	GoingExempt: goingWriteNoToolYet,
+	Reread:      (*server).rereadCommentReply,
+	Successor:   successorIs(http.MethodPost, "/comments/{id}/replies"),
+	WriteClass:  scopeProject,
+	Delegation:  delegationCommentReply,
+	ID:          &idRoute{Kind: "comment", NotFound: apicode.CommentNotFound},
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: commentWriteResponse{}, Request: commentReplyInput{}, Params: messageReplyQuery{},
 		Also: []routeAnswer{

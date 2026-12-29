@@ -106,9 +106,6 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool(t *testing
 		_, _ = control.Exec(context.Background(), "drop function if exists "+trigger+"()")
 		_ = control.Close(context.Background())
 	})
-	// The logins are held past the connect end halfway from the row's give-up, half the margin past
-	// that end, to the hang guard (hangGuardPastEnd), so they outlast the one and end before the
-	// other and go test's alarm.
 	hold := time.Until(end) + (testwait.Margin()/2+hangGuardPastEnd())/2
 	name := strings.ReplaceAll(adminApplicationName(), "'", "")
 	for _, statement := range []string{

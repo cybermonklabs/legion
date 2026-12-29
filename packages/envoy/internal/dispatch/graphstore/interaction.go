@@ -269,8 +269,8 @@ func RunNextSequenceSQL(run string) string {
 // whose row is gone alike. A moved post is read through its comment alone: the bridge names it on
 // a comment_id row beside the message_id row a build before this one wrote, and carries its
 // delete to the comment. It is the one test of a withdrawn run (api's goingWithdrawal): the stream
-// reads it on every poll (api's goingRunStateOf), and the graph read of the run's own address
-// reads it to answer what the stream answers (refs' interactionFrames). It reads no verdict of a
+// reads it on every poll (api's goingRunStateOf) and again with the run's sources (refs'
+// ShortCardSourcesReadable), and the graph read of the run's own address reads it to answer what the stream answers (refs' interactionFrames). It reads no verdict of a
 // run whose going_requests row is gone (RunRowGoneSQL): the run's going_request_posts rows went
 // with the row. The graph read answers no frame of such a run, and reads this only of a run whose
 // row is there.

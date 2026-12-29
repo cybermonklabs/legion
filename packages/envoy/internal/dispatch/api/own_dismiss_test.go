@@ -328,6 +328,15 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 				}
 				return ownWrite{person: "alice", rootID: id}
 			}},
+		{name: "plan dependency notice", site: "api/plan_dependencies.go#queuePlanTaskNotice queueCommentRow",
+			route:  "PUT /api/v1/issues/{key}/plans/{id} and PUT /api/v2/issues/{key}/plans/{id}",
+			reason: "Dispatch starts a comment thread as a system actor when a selected plan removes a task an issue awaits"},
+		{name: "task workflow notice", site: "api/task_dependent_notices.go#appendTaskNoticeMessages queueCommentRow",
+			route:  "PUT /api/v1/issues/{key}/plans/{id}, PUT /api/v2/issues/{key}/plans/{id}, PUT /api/v2/issues/{key}/runs/{run}/reports, or check-state settlement",
+			reason: "Dispatch starts a comment thread on the issue, addressed to the affected session, as a system actor"},
+		{name: "cancelled worker's notice", site: "api/task_dependent_notices.go#appendTaskNoticeMessages queueCommentRow",
+			route:  "PUT /api/v1/issues/{key}/plans/{id} and PUT /api/v2/issues/{key}/plans/{id}",
+			reason: "Dispatch starts a direct conversation with the session whose task the plan cancelled as a system actor"},
 		{name: "system note", site: systemCommentSite, route: "no HTTP route",
 			reason: "the internal system-message publisher starts a thread as a system actor"},
 		{name: "rewrite's side question", site: ownDirectPostSite,

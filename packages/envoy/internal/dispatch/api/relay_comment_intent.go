@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -85,10 +86,11 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		}, nil
 	}
 
-	var deliveredLater, mentionGone, documentGone, commentDeleted bool
+	var deliveredLater, untried, mentionGone, documentGone, commentDeleted bool
 	var firstOfPair *string
 	if err := tx.QueryRow(ctx, `
 		select `+model.MentionAttemptDeliveredLaterSQL("d")+`,
+		       `+attemptUntriedSQL("d")+`,
 		       `+commentAttemptMentionGone+`,
 		       `+commentAttemptDocumentGone+`,
 		       coalesce((select c.deleted_at is not null from comments c where c.id = d.comment_id), true),
@@ -100,7 +102,7 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		from comment_deliveries d
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
 	`, intent.PostID, intent.Target, intent.Attempt, intent.ID).Scan(
-		&deliveredLater, &mentionGone, &documentGone, &commentDeleted, &c.queuesUnknownSession, &firstOfPair,
+		&deliveredLater, &untried, &mentionGone, &documentGone, &commentDeleted, &c.queuesUnknownSession, &firstOfPair,
 	); err != nil {
 		return relayAttemptState{}, err
 	}
@@ -138,7 +140,7 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	case documentGone:
 		state.refuseReason = undeliverableDocumentGone
 	case deliveredLater:
-		state.refuseReason = mentionSupersededError
+		state.refuseReason = mentionSupersededText(c.comment, untried)
 		c.superseded = true
 	}
 	return state, nil
@@ -180,11 +182,11 @@ func (c *commentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		target, resolveError = c.s.commentMentionResolution(ctx,
 			ResolvedMention{Target: c.intent.Target, Delivery: c.read.Delivery}, resolveFrom, comment.IssueKey)
 	}
-	if delivered, err := c.deliveredLater(ctx); err != nil {
+	if delivered, untried, err := c.deliveredLater(ctx); err != nil {
 		return resolvedDelivery{}, nil, err
 	} else if delivered {
 		c.superseded = true
-		failure := mentionSupersededError
+		failure := mentionSupersededText(comment, untried)
 		return resolvedDelivery{}, &relaySettle{
 			claim: claim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
 			failure: &failure, updateAttempt: true,
@@ -265,16 +267,62 @@ func (c *commentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	return c.send, nil, nil
 }
 
-func (c *commentRelay) deliveredLater(ctx context.Context) (bool, error) {
-	var delivered bool
+func (c *commentRelay) deliveredLater(ctx context.Context) (delivered, untried bool, err error) {
 	if err := c.s.deps.Store.Pool.QueryRow(ctx, `
-		select `+model.MentionAttemptDeliveredLaterSQL("d")+`
+		select `+model.MentionAttemptDeliveredLaterSQL("d")+`, `+attemptUntriedSQL("d")+`
 		from comment_deliveries d
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
-	`, c.intent.PostID, c.intent.Target, c.intent.Attempt).Scan(&delivered); err != nil {
-		return false, fmt.Errorf("read whether a later attempt delivered comment %s: %w", c.intent.PostID, err)
+	`, c.intent.PostID, c.intent.Target, c.intent.Attempt).Scan(&delivered, &untried); err != nil {
+		return false, false, fmt.Errorf("read whether a later attempt delivered comment %s: %w", c.intent.PostID, err)
 	}
-	return delivered, nil
+	return delivered, untried, nil
+}
+
+var errStaleFixFinding = errors.New("the recorded session no longer holds the active CI fix for this finding")
+
+func (c *commentRelay) refuseStale(ctx context.Context, target ResolvedMention) (*relaySettle, error) {
+	err := c.checkFixFinding(ctx, target)
+	if !errors.Is(err, errStaleFixFinding) {
+		return nil, err
+	}
+	return &relaySettle{
+		claim: c.renewed, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
+		failure: new(err.Error()), updateAttempt: true,
+	}, nil
+}
+
+// checkFixFinding refuses the finding of a failed CI run (taskFixFindingIntentPrefix) with errStaleFixFinding
+// once target no longer holds the fix that it is about, and passes every other post.
+func (c *commentRelay) checkFixFinding(ctx context.Context, target ResolvedMention) error {
+	key := c.intent.DedupeID
+	finding, isFinding := strings.CutPrefix(key, taskFixFindingIntentPrefix)
+	if !isFinding {
+		return nil
+	}
+	fields := strings.Split(finding, ":")
+	session := c.intent.Addressee
+	if len(fields) != 4 || c.comment.IssueKey == nil || session == "" || target.redirect != nil ||
+		(target.SessionID != nil && *target.SessionID != session) {
+		return errStaleFixFinding
+	}
+	var assigned bool
+	err := pgx.BeginTxFunc(ctx, c.s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, *c.comment.IssueKey)
+		if err != nil || !workflow.Open {
+			return err
+		}
+		for _, fix := range workflow.ActiveCIFixTargets(fields[0], fields[1]) {
+			if fix.LatestLaunch().Session == session && taskFixFindingIntentKey(fields[0], fields[1], fix) == key {
+				assigned = true
+				break
+			}
+		}
+		return nil
+	})
+	if err == nil && !assigned {
+		return errStaleFixFinding
+	}
+	return err
 }
 
 func (c *commentRelay) undoStopped(ctx context.Context) error {
@@ -320,16 +368,23 @@ func (c *commentRelay) answer(ctx context.Context, outcome sendOutcome, state re
 		}
 		if held {
 			c.renewed = renewed
-			now, err := c.s.relayNow(ctx)
-			if err != nil {
+			switch err := c.checkFixFinding(ctx, ResolvedMention{SessionID: &session}); {
+			case errors.Is(err, errStaleFixFinding):
+				outcome = sendOutcome{failure: err.Error()}
+			case err != nil:
 				return relayAnswer{}, err
-			}
-			if now.Before(state.deadline(c.intent, c.createdAt(), now)) {
-				outcome, answer.cutoff = c.s.queueForUnknownSession(ctx, queuedSend{
-					sessionID: session, delivery: c.target.Delivery, body: c.send.body, urgency: c.send.urgency, frame: c.send.frame,
-				}, c.intent.DedupeID, c.send.wanted, outcome.failure)
-				answered.sessionID, answered.resolveError = &session, nil
-				answer.secondarySend = true
+			default:
+				now, err := c.s.relayNow(ctx)
+				if err != nil {
+					return relayAnswer{}, err
+				}
+				if now.Before(state.deadline(c.intent, c.createdAt(), now)) {
+					outcome, answer.cutoff = c.s.queueForUnknownSession(ctx, queuedSend{
+						sessionID: session, delivery: c.target.Delivery, body: c.send.body, urgency: c.send.urgency, frame: c.send.frame,
+					}, c.intent.DedupeID, c.send.wanted, outcome.failure)
+					answered.sessionID, answered.resolveError = &session, nil
+					answer.secondarySend = true
+				}
 			}
 		}
 		answer.handOn = held

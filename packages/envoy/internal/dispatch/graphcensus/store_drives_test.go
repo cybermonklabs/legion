@@ -548,18 +548,7 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 		},
 		Drive: func(t *testing.T) {
 			t.Helper()
-			bare, password, given, err := pgdsn.WithoutPassword(database.Pool.Config().ConnString())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, selected := os.LookupEnv("PGSERVICE"); given && selected {
-				t.Fatal("a URL password and PGSERVICE cannot be used together")
-			}
-			seed := exec.Command(binary, "--database-url", bare, "--scale", seedScale, "--no-migrate")
-			if given {
-				seed.Env = append(os.Environ(), "PGPASSWORD="+password)
-			}
-			process = cmdtest.Start(t, "dispatch-seed", seed)
+			process = startSeed(t, binary, database, "--scale", seedScale)
 			seedQueuedAt(t, database, process, asks, "asks", "insert into asks")
 		},
 		// The issues' nodes, which the seed writes before their documents, each document's node,
@@ -654,6 +643,22 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 	}, inboxReaderDrive(t)}
 }
 
+func startSeed(t *testing.T, binary string, database *store.Store, arguments ...string) *cmdtest.Process {
+	t.Helper()
+	bare, password, given, err := pgdsn.WithoutPassword(database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, selected := os.LookupEnv("PGSERVICE"); given && selected {
+		t.Fatal("a URL password and PGSERVICE cannot be used together")
+	}
+	seed := exec.Command(binary, append([]string{"--database-url", bare, "--no-migrate"}, arguments...)...)
+	if given {
+		seed.Env = append(os.Environ(), "PGPASSWORD="+password)
+	}
+	return cmdtest.Start(t, "dispatch-seed", seed)
+}
+
 // inboxReaderLogin is the reader whose heavy Inbox inboxReaderDrive's run of the seed writes.
 const inboxReaderLogin = "inbox-reader@example.com"
 
@@ -680,8 +685,7 @@ func inboxReaderDrive(t *testing.T) StoreDrive {
 			t.Helper()
 			binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../../../cmd/dispatch-seed"})
 			comments = holdSeedTable(t, database, "comments")
-			process = cmdtest.Start(t, "dispatch-seed", exec.Command(binary, "--database-url", database.Pool.Config().ConnString(),
-				"--profile", "expert-press", "--scale", seedScale, "--no-migrate", "--inbox-reader", inboxReaderLogin))
+			process = startSeed(t, binary, database, "--profile", "expert-press", "--scale", seedScale, "--inbox-reader", inboxReaderLogin)
 			seedQueuedAt(t, database, process, comments, "comments", "insert into comments")
 		},
 		Drive: func(t *testing.T) {

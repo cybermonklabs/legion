@@ -117,6 +117,27 @@ func (rig *directPostRig) privateProject(t *testing.T, key string) string {
 	return comment
 }
 
+// privateConversations makes the project PRSG private, as privateProject does, with S tied to alice
+// alone and S having acted in the project, and answers the comment privateProject answers: from then
+// on S and alice read S's direct posts, and no other session or person does.
+func (rig *directPostRig) privateConversations(t *testing.T) string {
+	t.Helper()
+	ctx := context.Background()
+	private := rig.privateProject(t, "PRSG")
+	for _, statement := range []string{
+		`insert into session_projects_filled default values`,
+		`insert into session_projects (session_id, project_key) values ('` + directSession + `', 'PRSG')`,
+	} {
+		if _, err := rig.database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("seed the private project's session rows (%s): %v", statement, err)
+		}
+	}
+	if err := access.TieSession(ctx, rig.database.Pool, directSession, brokerTestPerson); err != nil {
+		t.Fatalf("tie S to alice: %v", err)
+	}
+	return private
+}
+
 // sightReader is one caller a read of a direct post is made as.
 type sightReader struct {
 	name string
@@ -601,18 +622,7 @@ func TestTheSessionRuleReadsADirectPostPastTheSightGate(t *testing.T) {
 		}
 	})
 
-	private := rig.privateProject(t, "PRSG")
-	for _, statement := range []string{
-		`insert into session_projects_filled default values`,
-		`insert into session_projects (session_id, project_key) values ('` + directSession + `', 'PRSG')`,
-	} {
-		if _, err := rig.database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("seed the private project's session rows (%s): %v", statement, err)
-		}
-	}
-	if err := access.TieSession(ctx, rig.database.Pool, directSession, brokerTestPerson); err != nil {
-		t.Fatalf("tie S to alice: %v", err)
-	}
+	private := rig.privateConversations(t)
 	var root []byte
 	if err := rig.database.Pool.QueryRow(ctx, `select author from comments where id = $1`, post).Scan(&root); err != nil {
 		t.Fatalf("read the post's author: %v", err)

@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
@@ -77,7 +76,10 @@ func (s *server) resolverOf(of projectPath) (projectResolver, bool) {
 	return nil, false
 }
 
-func projectPathOf(pattern string) projectPath {
+func projectPathOf(stated projectPath, pattern string) projectPath {
+	if stated != projectPathNone {
+		return stated
+	}
 	for _, prefix := range []string{versionPrefix(apiV1), versionPrefix(apiV2)} {
 		if after, versioned := strings.CutPrefix(pattern, prefix); versioned {
 			pattern = after
@@ -99,8 +101,6 @@ func projectPathOf(pattern string) projectPath {
 		return projectPathMessage
 	case addresses(pattern, "/results/{id}"):
 		return projectPathResult
-	case pattern == "/agents/{session_id}/artifacts":
-		return projectPathSession
 	}
 	return projectPathNone
 }
@@ -297,8 +297,8 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			if commentAnswerRoute(route) {
-				bySession, err := s.answeredBySessionRule(r.Context(), r.PathValue("id"))
+			if answersDelivery(route) {
+				bySession, err := s.answeredBySession(r.Context(), r.PathValue("id"))
 				if err != nil {
 					s.writeHandlerError(w, r, err)
 					return
@@ -321,7 +321,7 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 				return
 			}
-			if namesDocumentByID && private && !viewerReads(viewer, belongsTo) {
+			if (route.HidesRow != nil || namesDocumentByID && private) && !viewerReads(viewer, belongsTo) {
 				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 				return
 			}
@@ -331,7 +331,8 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 					s.writeHandlerError(w, r, err)
 					return
 				}
-				if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) {
+				if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) ||
+					route.HidesRow != nil && !viewerReads(viewer, checkProject) {
 					s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 					return
 				}
@@ -356,23 +357,6 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 	default:
 		return handler
 	}
-}
-
-func commentAnswerRoute(route apiRoute) bool {
-	return route.Method == http.MethodPost &&
-		(route.Pattern == "/api/v1/comments/{id}/reply" || route.Pattern == "/api/v2/comments/{id}/replies")
-}
-
-func (s *server) answeredBySessionRule(ctx context.Context, id string) (bool, error) {
-	if _, err := uuid.Parse(id); err != nil {
-		return false, nil
-	}
-	var bySession bool
-	err := s.deps.Store.Pool.QueryRow(ctx, `
-		select exists (select 1 from comments where id = $1::uuid and issue_key is null and artifact_id is null)
-		    or exists (select 1 from definitions where id = $1::uuid)
-	`, id).Scan(&bySession)
-	return bySession, err
 }
 
 // outsideProjectScopeError is the refusal of a write whose target resolves to no project or to

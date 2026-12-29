@@ -7,7 +7,12 @@ import {
   type MessageDeliveryMode,
 } from "@legion/contracts";
 import { commandLine, commandName } from "../dispatch-command";
-import { type AsOfRead, type DispatchClient, writeMayBeStored } from "../dispatch-http";
+import {
+  type AsOfRead,
+  type DispatchClient,
+  DispatchWriteLandedError,
+  writeMayBeStored,
+} from "../dispatch-http";
 import {
   dispatchChildRef,
   dispatchIssueRef,
@@ -449,6 +454,10 @@ function commentConversationReadBack(commentId: string): string {
 }
 
 function answerFailure(error: unknown, readBack: string): unknown {
+  if (error instanceof DispatchWriteLandedError) {
+    error.message = `${error.message} ${readBack}`;
+    return error;
+  }
   return writeMayBeStored(error) ? withAccount(error, `to look first: ${readBack}`) : error;
 }
 

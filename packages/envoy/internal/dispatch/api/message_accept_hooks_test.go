@@ -49,19 +49,19 @@ func TestAcceptRefusesEveryAttemptThatIsNotAPersonsFreshLatestDeliveryToThisSess
 			session: "s1", status: http.StatusNotFound, code: "MESSAGE_NOT_FOUND",
 		},
 		{
-			name: "the session's own reply, which has no attempt to retry",
+			name: "the session's own reply, which a person retried",
 			prepare: func(t *testing.T, handler http.Handler, _ *store.Store, _ model.Message, reply func(string) *httptest.ResponseRecorder) (string, int) {
 				answered := reply("On it.")
 				if answered.Code != http.StatusCreated {
 					t.Fatalf("session's reply: status=%d body=%s", answered.Code, answered.Body.String())
 				}
 				own := decodeBody[model.Message](t, answered)
-				if retry := retryDelivery(t, handler, own.ID, "steer", "alice"); retry.Code != http.StatusNotFound {
-					t.Fatalf("person's retry of the session's reply: status=%d body=%s, want 404", retry.Code, retry.Body.String())
+				if retry := retryDelivery(t, handler, own.ID, "steer", "alice"); retry.Code != http.StatusCreated {
+					t.Fatalf("person's retry of the session's reply: status=%d body=%s", retry.Code, retry.Body.String())
 				}
 				return own.ID, 1
 			},
-			session: "s1", status: http.StatusNotFound, code: "MESSAGE_NOT_FOUND",
+			session: "s1", status: http.StatusConflict, code: "ACCEPT_NOT_WRITTEN_BY_PERSON",
 		},
 		{
 			name: "a person's BTW retry",

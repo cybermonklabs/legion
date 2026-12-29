@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var routePostMessagesIdReplies = declareRow(func(s *server) routeRow {
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/messages/{id}/replies", Caller: callerRule{Kind: callerBearer, Refusal: apicode.ReplyForbidden}, Versions: onlyV2,
 		Sight: sightPath,
@@ -25,7 +25,9 @@ var routePostMessagesIdReplies = declareRow(func(s *server) routeRow {
 			"text as the session's follow-up, threaded under its first reply (201); with follow_up=false (the default), or " +
 			"with text the session already posted there, nothing is posted and the stored message answers 200 marked " +
 			"duplicate. An error on an attempt not yet answered marks it failed and answers 200 the attempt; an error on " +
-			"an answered attempt posts nothing and answers 200 the stored reply marked duplicate. 404 MESSAGE_NOT_FOUND " +
+			"an answered attempt posts nothing and answers 200 the stored reply marked duplicate. An answer to a direct " +
+			"message goes to its conversation alone: one that names mentions is 400 MESSAGE_INPUT and stores nothing. " +
+			"404 MESSAGE_NOT_FOUND " +
 			"for an id no message has, or an attempt of 1 or more it does not have; an attempt below 1 is 403 " +
 			"REPLY_FORBIDDEN. " + replyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
 		Handler:  s.replyMessageV2,
@@ -41,7 +43,7 @@ var routePostMessagesIdReplies = declareRow(func(s *server) routeRow {
 		},
 		Scope:  scopeSession,
 		IDs:    v2MessageIDs(),
-		Reread: (*server).rereadMessageReply, AuthorizeStoredSuccess: s.admitsStoredDirectAnswer,
+		Reread: (*server).rereadMessageReply,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, messageMissingRefusal, replyNotRecipientRefusal, envoyUnreachableRefusal,
 			messageInputRefusal, messageInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal, postDeletedRefusal,

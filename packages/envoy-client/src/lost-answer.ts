@@ -6,7 +6,7 @@ import {
   messageReplyCommand,
 } from "./delivery";
 import { commandLine } from "./dispatch-command";
-import { writeMayBeStored } from "./dispatch-http";
+import { DispatchWriteLandedError, writeMayBeStored } from "./dispatch-http";
 import { fenceFor } from "./human-edit";
 
 interface LostWords {

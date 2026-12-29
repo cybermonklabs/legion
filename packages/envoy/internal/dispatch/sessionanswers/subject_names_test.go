@@ -40,7 +40,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 			}
 			f.send()
 
-			items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, session, f.now.Add(-72*time.Hour), false)
+			items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, session, f.now.Add(-72*time.Hour), false, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -133,7 +133,7 @@ func TestACopyUnderAProjectDispatchDoesNotHoldIsTheWholeNamesAlone(t *testing.T)
 	}
 	f.send()
 	for session, want := range wanted {
-		items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, session, f.now.Add(-72*time.Hour), false)
+		items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, session, f.now.Add(-72*time.Hour), false, false)
 		if err != nil {
 			t.Fatal(err)
 		}

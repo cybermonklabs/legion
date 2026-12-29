@@ -450,10 +450,10 @@ func TestARepeatOfASessionsOwnAnswerOrTakeStoresNothing(t *testing.T) {
 // the same person none of the stored answer's text: session S sends its answer, its error report or
 // its take under an Idempotency-Key, and session T, whose token proves the same person, sends the
 // same request under that key, the body naming S or no one. S gets its own answer again. T gets the
-// refusal of an answer or of a take, with neither text. A route the table keys and no check of the
-// stored answer holds answers T with S's. A Retry stores no such answer: it writes in a project, a
-// direct post has none, and a token that proves a session names one, so S and T are each refused 403
-// PROJECT_SCOPE.
+// refusal it gets with no key - of another session named, or of an answer or a take - with neither
+// text. A route the table keys and no check in front of the key holds answers T with S's. A Retry
+// stores no such answer: it writes in a project, a direct post has none, and a token that proves a
+// session names one, so S and T are each refused 403 PROJECT_SCOPE.
 func TestARepeatUnderThePersonsKeyIsAnsweredToTheConversationAlone(t *testing.T) {
 	t.Parallel()
 	rig := newDirectPostRig(t)
@@ -504,7 +504,7 @@ func TestARepeatUnderThePersonsKeyIsAnsweredToTheConversationAlone(t *testing.T)
 						}
 					}
 					want := refusals[row.rule]
-					if route.SessionOwnsKey && named != "" {
+					if named != "" {
 						want = "ACTOR_SESSION_MISMATCH"
 					}
 					if want != "" {

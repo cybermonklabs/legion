@@ -43,7 +43,7 @@ func TestReleaseOneSettlesAKeptCopysEndTheBaseRecorded(t *testing.T) {
 				values ($1, $2, 'comment', $3, $4)`, queued.envelope, role, post.ID, tc.forward); err != nil {
 				t.Fatalf("record the copy's end as the base's pass does: %v", err)
 			}
-			outbox := holding(t, rig.deps())
+			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 			subscription, unsubscribe := rig.broker.Subscribe()
 			defer unsubscribe()
 
@@ -53,6 +53,9 @@ func TestReleaseOneSettlesAKeptCopysEndTheBaseRecorded(t *testing.T) {
 			want := []keptDeliveryExpiryRow{{envelope: queued.envelope, role: role, kind: listenerwire.DispatchPostComment, post: post.ID, forward: tc.forward}}
 			if got := keptDeliveryExpiryRows(t, rig.database); !slices.Equal(got, want) {
 				t.Fatalf("the records of kept deliveries' ends are %+v, want %+v, kept for the prune", got, want)
+			}
+			if comments := undeliveredRecords(t, rig.database, "T-1"); len(comments) != 1 {
+				t.Fatalf("the pass left the comments %+v, want one", comments)
 			}
 		})
 	}

@@ -298,16 +298,6 @@ type roleRouteCommentReply struct {
 	ReplyTo *string     `json:"reply_to"`
 }
 
-// Dispatch delivers a message and a mention for a route to role R to the session R's claim names
-// when it sends, holder A. A reply to that attempt, and an error callback on it, are accepted
-// from A, and from the session R's claim names at reply time while that session is live: a
-// different session, B, that took R from A answers what A never read. The attempt's first stored
-// reply stays its reply, and a later one is answered as the reply routes answer a second reply
-// today. Any other session, and R's holder while it is not live, is refused 403 REPLY_FORBIDDEN.
-// The rows are those of the check c-dispatch-role-route that the reply routes decide: (1), (3)
-// and (4). Rows (2), (5) and (6) are TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole
-// in cmd/listener, which runs the real listener.
-// If this test fails because it is brittle, delete it.
 func TestAReplyToARoleRouteAttemptComesFromTheRolesHolder(t *testing.T) {
 	t.Parallel()
 	const holderA, holderB, other = "ses_role_a", "ses_role_b", "ses_role_other"
@@ -382,7 +372,9 @@ func TestAReplyToARoleRouteAttemptComesFromTheRolesHolder(t *testing.T) {
 		if stored := decodeBody[roleRouteMessageReply](t, second); stored.ID != firstReply.ID || stored.Author.ID != holderA || stored.Body != "Rebuilt at noon." || !stored.Duplicate {
 			t.Fatalf("the second reply's answer = %+v, want the first reply, A's, as a duplicate", stored)
 		}
-		followUp := rig.replyMessage(t, message, holderB, map[string]any{"body": "Rebuilt again after the restore."}, true)
+		followUpInput := sessionAnswerOf(holderB, "Rebuilt again after the restore.")
+		followUpPath := "/api/v1/messages/" + message.ID + "/reply?follow_up=true"
+		followUp := keyedAnswerTargetRequest(t, rig.handler, followUpPath, followUpInput, "role-follow-up")
 		if followUp.Code != http.StatusCreated {
 			t.Fatalf("the new holder's follow-up: status=%d body=%s, want 201", followUp.Code, followUp.Body.String())
 		}
@@ -390,12 +382,27 @@ func TestAReplyToARoleRouteAttemptComesFromTheRolesHolder(t *testing.T) {
 		if posted.Author.ID != holderB || posted.InReplyTo == nil || *posted.InReplyTo != firstReply.ID {
 			t.Fatalf("the follow-up = %+v, want B's message under the first reply %s", posted, firstReply.ID)
 		}
+		requireStoredAnswerTarget(t, "the new holder's follow-up", decodeBody[model.Message](t, followUp), posted.ID, "role:"+role)
+		requireAnswerTargetInThread(t, rig.handler, "/api/v1/messages/"+posted.ID, posted.ID, "role:"+role)
+		underKey := keyedAnswerTargetRequest(t, rig.handler, followUpPath, followUpInput, "role-follow-up")
+		if underKey.Code != http.StatusCreated || !replayed(underKey) {
+			t.Fatalf("the follow-up repeated under its key: status=%d replayed=%v body=%s", underKey.Code, replayed(underKey), underKey.Body.String())
+		}
+		requireStoredAnswerTarget(t, "the follow-up repeated under its key", decodeBody[model.Message](t, underKey), posted.ID, "role:"+role)
 		resent := rig.replyMessage(t, message, holderB, map[string]any{"body": "Rebuilt again after the restore."}, true)
 		if resent.Code != http.StatusOK || decodeBody[roleRouteMessageReply](t, resent).ID != posted.ID {
 			t.Fatalf("a retry of the posted follow-up: status=%d body=%s, want 200 with the follow-up %s", resent.Code, resent.Body.String(), posted.ID)
 		}
 		if session, _, replyID := rig.messageAttempt(t, message); session != holderA || replyID == nil || *replyID != firstReply.ID {
 			t.Fatalf("the attempt = session %s reply %v, want A's attempt keeping its first reply %s", session, replyID, firstReply.ID)
+		}
+		retried := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+posted.ID+"/deliveries",
+			map[string]any{"delivery": "aside"}, "alice")
+		if retried.Code != http.StatusCreated {
+			t.Fatalf("Retry of the new holder's follow-up: status=%d body=%s", retried.Code, retried.Body.String())
+		}
+		if attempt := settledMessageDelivery(t, rig.database, posted.ID, 1); attempt.State != "sent" || attempt.SessionID != holderB {
+			t.Fatalf("Retry of the follow-up = %+v, want sent to %s", attempt, holderB)
 		}
 
 		secondMention := rig.replyComment(t, comment, holderB, map[string]any{"body": "Not done."})
