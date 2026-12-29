@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -198,6 +199,7 @@ type Deps struct {
 	// (cmd/dispatch: DISPATCH_TEST_DEFINE_BOUND, under the test hooks), so a browser row whose
 	// Define the database holds sees Dispatch end it without sleeping the production bound.
 	DefineBound time.Duration
+	AdviceBound time.Duration
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon
 	// observation waits before the process logs its stall warning, and how often each of that
 	// Horizon's three warnings repeats - the stall warning while the stall stands, the
@@ -3019,7 +3021,7 @@ func readJSONBody(r *http.Request, value any, limit int64, tooLarge *apiError) (
 // since both rows' bodies say TextChecked), the inline one refusing its text's U+0000 as the
 // upload refuses its content's (postMarkdownRoundTrip) and the file one its bytes' as the upload
 // refuses its file part's (documentTextRefusal). Each of the four ignores a U+0000 in a member its
-// body does not declare. A body that checks its own members (validateJSONBody: an issue write's
+// body does not declare. A body that checks its own members (routing.JSONBodyValidator: an issue write's
 // dependency list) checks them once its first JSON value decodes and before bytes after that value
 // are refused, as the decode's own type faults are.
 func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *apiError) ([]byte, error) {
@@ -3034,13 +3036,13 @@ func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 		if errors.As(err, &maxBytes) {
 			return nil, tooLarge
 		}
-		if refusal := dependencyFaultFirst(value, read.Bytes(), err); refusal != nil {
-			return nil, refusal
+		if naming, ok := value.(routing.JSONFaultNamer); ok {
+			err = naming.FirstJSONFault(read.Bytes(), err)
 		}
 		return nil, invalidJSONBody(err)
 	}
-	if checked, ok := value.(interface{ validateJSONBody([]byte) error }); ok {
-		if err := checked.validateJSONBody(read.Bytes()); err != nil {
+	if checked, ok := value.(routing.JSONBodyValidator); ok {
+		if err := checked.ValidateJSONBody(read.Bytes()); err != nil {
 			return nil, err
 		}
 	}
@@ -3063,8 +3065,8 @@ func invalidJSONBody(err error) error {
 
 // WriteJSON writes body as the JSON response with the given status.
 func WriteJSON(w http.ResponseWriter, status int, body any) {
-	if writer, ok := w.(interface{ writeJSON(int, any) }); ok {
-		writer.writeJSON(status, body)
+	if writer, ok := w.(routing.JSONWriter); ok {
+		writer.WriteJSON(status, body)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

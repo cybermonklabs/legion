@@ -25,7 +25,7 @@ type storedReader interface {
 
 type copyReader interface {
 	storedReader
-	StoredMessageAt(ctx context.Context, seq uint64, subjects ...string) (bus.StoredMessage, error)
+	StoredCopyAt(ctx context.Context, seq uint64, subjects ...string) (bus.StoredMessage, error)
 }
 
 type requestSender struct {
@@ -135,7 +135,7 @@ func readCopyAt(ctx context.Context, reader copyReader, subject string, seq uint
 	if onForm {
 		agent = contracts.LegacyAgentSubject(session)
 	}
-	stored, err := reader.StoredMessageAt(bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, session), seq,
+	stored, err := reader.StoredCopyAt(bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, session), seq,
 		agent, native.DispatchAgentPrefix+"*."+session)
 	if err != nil {
 		return bus.StoredMessage{}, fmt.Errorf("read sequence %d of %s: %w", seq, subject, err)
