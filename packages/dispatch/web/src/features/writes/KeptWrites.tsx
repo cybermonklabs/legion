@@ -60,6 +60,7 @@ export function KeptWrites(): ReactNode {
                           : `${row.label} — Not saved`}
                       </span>
                       <Button
+                        data-acts-at-once=""
                         onClick={(event) => {
                           const button = event.currentTarget;
                           const next =

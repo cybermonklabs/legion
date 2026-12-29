@@ -503,7 +503,7 @@ test("stored file versions are not document text, and empty Markdown remains tex
   }
 
   const loading = page.getByText("Loading version…", { exact: true });
-  const unavailable = page.getByText("Could not load this document version.", { exact: true });
+  const unavailable = page.getByText("Could not load version 1 of plan.md.", { exact: true });
   const firstVersion = page.getByRole("region", { name: "Document version 1" });
   const jsonFile = await openPlanVersion(page, jsonIssue.key, jsonPlan, 1);
   expect(jsonFile.status()).toBe(200);

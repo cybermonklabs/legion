@@ -79,6 +79,7 @@ export function IssueClaimControl({
     <div className="contents" ref={claimLeft}>
       <ClaimChip author claim={issue.claim} inRow liveness={issue} />
       <button
+        data-acts-at-once=""
         aria-disabled={releaseClaim.isPending || undefined}
         aria-label={`Release the claim on ${issue.key}`}
         className={`${pageHeaderControl} refused:cursor-not-allowed refused:opacity-50`}

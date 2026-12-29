@@ -11,13 +11,20 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import { askSignInAgain, invalidateWaitingForPaused } from "../../api/query-client";
+import {
+  askAfterSignInNews,
+  askSignInAgain,
+  invalidateWaitingForPaused,
+} from "../../api/query-client";
+import { pressThroughReads } from "../../api/read-bound";
 import type { AuthenticatedUser } from "../../api/types";
 import {
   ACTION_BOUND_MS,
   holdHandOff,
   pressLive,
+  pressOfSave,
   pressOfWrite,
+  pressSaveStarts,
   pressWriteOut,
   type WritePress,
 } from "../../components/focus-place";
@@ -315,9 +322,10 @@ const writesOfPresses = new WeakMap<
 
 export function pressFollowsWrite(
   press: WritePress,
-  mayHaveLanded?: (refusal: Error) => boolean
+  mayHaveLanded?: (refusal: Error) => boolean,
+  quiet = false
 ): (end: WriteEnd) => void {
-  const out = pressWriteOut(press);
+  const out: (landed: boolean) => void = quiet ? pressWriteOut(press) : pressSaveStarts(press);
   let seen: { out: number; mayHaveMade: boolean } | undefined;
   if (press !== null) {
     seen = writesOfPresses.get(press) ?? { mayHaveMade: false, out: 0 };
@@ -331,12 +339,13 @@ export function pressFollowsWrite(
       if ("answer" in end || leftOpen) seen.mayHaveMade = true;
     }
     if (leftOpen) holdHandOff(press);
-    out();
+    out("answer" in end || leftOpen);
   };
 }
 
-function pressAtStart(given: WritePress | undefined): WritePress {
-  return given === undefined ? pressOfWrite() : given;
+function pressAtStart(given: WritePress | undefined, quiet = false): WritePress {
+  if (given !== undefined) return given;
+  return quiet ? pressOfWrite() : pressOfSave();
 }
 
 export function pressStillReaders(press: WritePress): boolean {
@@ -375,6 +384,7 @@ interface Entry {
   stop: AbortController;
   readonly file: File | undefined;
   press: Settlement | undefined;
+  madeUnder: WritePress;
   follows: ((end: WriteEnd) => void) | undefined;
   readonly refreshesUnanswered?: boolean;
   readonly rereads?: QueryKey;
@@ -436,6 +446,7 @@ export class Writes {
   #resumed = false;
   #lapsed = false;
   #login: string | undefined;
+  #firstLogin: string | undefined;
   readonly #signingOut = new Set<string>();
   readonly #signingOutElsewhere = new Map<string, number>();
   #heldMark = 0;
@@ -455,6 +466,8 @@ export class Writes {
   }
 
   readonly rows = (): readonly Write[] => this.#groups.rows();
+
+  readonly pressOf = (id: number): WritePress => this.#entries.get(id)?.madeUnder ?? null;
 
   readonly requestOf = (id: number): WriteRequest | undefined =>
     this.#entries.get(id)?.request ?? undefined;
@@ -507,6 +520,7 @@ export class Writes {
         )
       );
     }
+    if (this.#takesNoWrite()) return Promise.reject(new SendStoppedError());
     const press = Promise.withResolvers<unknown>();
     const login = signedInLogin(this.#client);
     const key = spec.key ?? newSendKey();
@@ -515,6 +529,7 @@ export class Writes {
       this.#signingOut.add(login);
       this.#holdWritesOf(login);
     }
+    const madeUnder = pressAtStart(spec.press, spec.presentation === "quiet");
     const entry: Entry = {
       attempt:
         request === undefined
@@ -524,10 +539,11 @@ export class Writes {
       endsWithSession: spec.endsWithSession ?? false,
       expiry: undefined,
       file: spec.file,
-      follows: pressFollowsWrite(pressAtStart(spec.press), spec.kind.mayHaveLanded),
+      follows: pressFollowsWrite(madeUnder, spec.kind.mayHaveLanded, spec.presentation === "quiet"),
       held: false,
       inline: spec.inline ?? false,
       keeping: undefined,
+      madeUnder,
       out: false,
       outdated: false,
       press,
@@ -620,6 +636,7 @@ export class Writes {
 
   #retryUnder(entry: Entry, key: string, sent: boolean, press: WritePress): void {
     entry.stop = new AbortController();
+    entry.madeUnder = press;
     entry.follows = pressFollowsWrite(press, kinds.get(entry.write.kind)?.mayHaveLanded);
     entry.write = {
       ...baseOf(entry.write),
@@ -702,6 +719,7 @@ export class Writes {
         `${spec.label}: an unsent claim stands for a conflict (UnsentClaimSpec.refusal)`
       );
     }
+    if (this.#takesNoWrite()) return this.#nextId();
     const login = signedInLogin(this.#client);
     const key = newSendKey();
     const entry: Entry = {
@@ -710,6 +728,7 @@ export class Writes {
       expiry: undefined,
       file: undefined,
       follows: undefined,
+      madeUnder: null,
       held: false,
       inline: false,
       keeping: undefined,
@@ -790,11 +809,25 @@ export class Writes {
     this.#update(entry, { ...write, detail: change(write.detail) });
   }
 
+  takenOver(): boolean {
+    const first = this.#firstLogin;
+    if (first === undefined) return false;
+    return [this.#login, signedInLogin(this.#client)].some(
+      (login) => login !== undefined && login !== first
+    );
+  }
+
+  #takesNoWrite(): boolean {
+    if (this.takenOver()) return true;
+    return this.#firstLogin !== undefined && signedInLogin(this.#client) === undefined;
+  }
+
   signedIn(login: string | undefined): void {
     const before = this.#login;
     const changed = login !== before;
     if (changed) this.#signingOut.clear();
     this.#login = login;
+    this.#firstLogin ??= login;
     if (login === undefined) {
       this.#lapsed = true;
       const unsettledUntil = before === undefined ? undefined : this.#unsettledSignOuts.get(before);
@@ -943,6 +976,7 @@ export class Writes {
       expiry: undefined,
       file,
       follows: undefined,
+      madeUnder: null,
       held: false,
       inline: false,
       keeping: undefined,
@@ -1218,6 +1252,7 @@ export class Writes {
     this.#ended(entry, { answer });
     const kind = kinds.get(entry.write.kind);
     const awaited = entry.press !== undefined;
+    const press = entry.write.presentation === "quiet" ? null : entry.madeUnder;
     entry.press?.resolve(answer);
     entry.press = undefined;
     if (kind?.keepsMade === true && answer !== null) {
@@ -1230,15 +1265,21 @@ export class Writes {
     this.#outdate(entry.write);
     const refreshedAll =
       kind?.landed === undefined && (!awaited || (answer === null && !entry.refreshesUnanswered));
-    const readBack =
-      kind?.landed?.(this.#client, entry.write, answer, awaited) ??
-      this.#reread(refreshedAll ? undefined : entry.rereads);
+    const readBack = pressThroughReads(
+      this.#client,
+      press,
+      () =>
+        kind?.landed?.(this.#client, entry.write, answer, awaited) ??
+        this.#reread(refreshedAll ? undefined : entry.rereads)
+    );
     const landed = { answer, kind: "landed", write: entry.write } as const;
     const request = entry.request === null ? {} : { request: entry.request };
     this.#emit(
       readBack === undefined ? { ...landed, ...request } : { ...landed, ...request, readBack }
     );
-    if (refreshedAll) void this.#client.invalidateQueries();
+    if (refreshedAll) {
+      void pressThroughReads(this.#client, press, () => this.#client.invalidateQueries());
+    }
     this.#settleOut(entry, "landed", refreshedAll);
     this.#advance(entry.write.target);
   }
@@ -1259,7 +1300,7 @@ export class Writes {
     ) {
       const login = entry.write.login;
       this.#drop([...this.#entries.values()].filter((other) => other.write.login === login));
-      void askSignInAgain(this.#client);
+      void askAfterSignInNews(this.#client);
       return;
     }
     const inline = typeof entry.inline === "function" ? entry.inline(refusal) : entry.inline;
@@ -1273,8 +1314,14 @@ export class Writes {
     if (stays) this.#update(entry, write);
     else this.#remove(entry);
     if (stays && isConflict(refusal)) this.#supersedeUnsent("all");
-    kinds.get(write.kind)?.undone?.(this.#client, write);
-    const readBack = this.#reread(entry.rereads);
+    const kind = kinds.get(write.kind);
+    const undone = () => {
+      kind?.undone?.(this.#client, write);
+      return this.#reread(entry.rereads);
+    };
+    const readBack = endingLeftOpen({ refusal }, kind?.mayHaveLanded)
+      ? pressThroughReads(this.#client, entry.madeUnder, undone)
+      : undone();
     this.#emit({
       kind: "refused",
       refusal,

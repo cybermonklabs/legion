@@ -265,7 +265,7 @@ test("a disjoint replay fills its gap and retries a failed page at that gap @pho
       v: AGENT_STREAM_PROTOCOL,
     });
     const gap = thread.getByTestId("agent-history-gap");
-    await expect(gap.getByRole("button", { name: "Load missing turns" })).toBeDisabled();
+    await expect(gap.getByRole("button", { name: "Loading missing turns…" })).toBeDisabled();
     await expect.poll(() => requested).toEqual([initial, bridge]);
     await expect(turns).toHaveCount(20);
     await expect(

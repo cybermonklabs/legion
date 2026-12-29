@@ -7,6 +7,7 @@ import { STATE_LINES } from "./page-words";
 
 export interface FailedRead {
   readonly bringsQuestions: boolean;
+  readonly error?: unknown;
   readonly failure: number;
   readonly key: string;
   readonly message: string;
@@ -65,10 +66,11 @@ export function failedLines(
     return [
       {
         ...line,
+        error: answer.error,
         failure: answer.errorUpdateCount,
         placesRows: true,
         retry: answer.refetch,
-        retrying: answer.isFetching,
+        retrying: answer.fetchStatus !== "idle",
         speaks: true,
       },
     ];

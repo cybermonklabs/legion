@@ -1,27 +1,41 @@
 import { spyOn } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render } from "@testing-library/react";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, getConfig, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
+import { endAsAReload } from "./__tests__/draft-matrix-fixture";
 import { installFakeLiveSockets } from "./__tests__/live-socket-harness";
 import { answerIssuePatches } from "./__tests__/send-answers";
+import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
+import { DispatchQueryClient } from "./api/query-client";
 import { AuthGate } from "./app";
+import { loadDocumentTransport } from "./features/doc/connection";
+import { createEditor } from "./features/doc/editor";
+import { DocumentRuntime, type DocumentRuntimeValue } from "./features/doc/runtime";
 import type { UnsentChange } from "./features/shell/sign-in-channel";
+import { resetWriteStorage } from "./features/writes/write-storage";
 import { plainWrite, writesOf } from "./features/writes/write-store";
 
 export function renderApp({
   at = "/",
   confirm = () => true,
+  documents = { createEditor, loadTransport: loadDocumentTransport },
   logout = async () => ({ ok: true as const }),
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  queryClient: firstClient = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false } },
+  }),
+  reloads = true,
   whoAmI,
 }: {
   at?: string;
   confirm?: () => boolean;
+  documents?: DocumentRuntimeValue;
   logout?: () => Promise<{ ok: true }>;
   queryClient?: QueryClient;
+  reloads?: boolean;
   whoAmI: () => Promise<{ event_head: string; kind: "user"; login: string }>;
 }) {
   const sockets = installFakeLiveSockets();
@@ -54,27 +68,70 @@ export function renderApp({
     new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
   );
   const logoutSpy = spyOn(api, "logout").mockImplementation(logout);
-  const view = render(
-    <MemoryRouter initialEntries={[at]}>
-      <QueryClientProvider client={queryClient}>
-        <AuthGate />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
+  let queryClient = firstClient;
+  const draw = () =>
+    render(
+      <MemoryRouter initialEntries={[at]}>
+        <QueryClientProvider client={queryClient}>
+          <DocumentRuntime.Provider value={documents}>
+            <AuthGate />
+          </DocumentRuntime.Provider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+  let view = draw();
+  const end = () => {
+    view.unmount();
+    liveSocketFor(queryClient).close();
+  };
+  const loadAgain = () => {
+    endAsAReload(() => {
+      end();
+      resetWriteStorage();
+    });
+    queryClient = new DispatchQueryClient({ defaultOptions: firstClient.getDefaultOptions() });
+    view = draw();
+    act(() => {
+      window.dispatchEvent(new Event("pageshow"));
+    });
+  };
+  let leavePrompts = 0;
+  const reload = spyOn(window.location, "reload").mockImplementation(() => {
+    const leaving = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(leaving);
+    if (leaving.defaultPrevented) leavePrompts += 1;
+    if (reloads) queueMicrotask(loadAgain);
+  });
   return {
     asked,
+    get leavePrompts() {
+      return leavePrompts;
+    },
     logout: logoutSpy,
-    queryClient,
+    get queryClient() {
+      return queryClient;
+    },
+    reload,
+    sockets: sockets.sockets,
     teardown: () => {
-      view.unmount();
-      liveSocketFor(queryClient).close();
+      end();
       sockets.restore();
       for (const spy of spies) spy.mockRestore();
       logoutSpy.mockRestore();
+      reload.mockRestore();
       window.matchMedia = originalMatchMedia;
       window.confirm = originalConfirm;
     },
   };
+}
+
+export async function pageLoadedAgainFor(login: string): Promise<void> {
+  await getConfig().asyncWrapper(() =>
+    turnsUntil(
+      `the page to load again for ${login}`,
+      () => screen.queryByText(wholeText(`Signed in as ${login}`)) !== null
+    )
+  );
 }
 
 export function aliceWrite(

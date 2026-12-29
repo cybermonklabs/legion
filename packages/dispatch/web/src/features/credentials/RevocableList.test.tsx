@@ -8,11 +8,18 @@ import type { ReactNode } from "react";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
+import {
+  expectNothingActsAtOnce,
+  expectReplaced,
+  noAnswer,
+  refusal as notYours,
+} from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
@@ -34,6 +41,8 @@ interface Section {
   stub: (revoke: (id: string) => Promise<void>) => {
     holdList: () => () => void;
     clearList: () => void;
+    listAgain: () => void;
+    readList: (read: Promise<never>) => void;
     revokeCalls: () => unknown[][];
     restore: () => void;
   };
@@ -76,6 +85,8 @@ const sections: Section[] = [
           list.mockReturnValue(read.promise);
           return () => read.resolve({ grants: [] });
         },
+        listAgain: () => list.mockReturnValue(list.mock.results[0]?.value as never),
+        readList: (read) => list.mockReturnValue(read),
         restore: () => {
           list.mockRestore();
           spy.mockRestore();
@@ -117,6 +128,8 @@ const sections: Section[] = [
           list.mockReturnValue(read.promise);
           return () => read.resolve({ credentials: [] });
         },
+        listAgain: () => list.mockReturnValue(list.mock.results[0]?.value as never),
+        readList: (read) => list.mockReturnValue(read),
         restore: () => {
           list.mockRestore();
           spy.mockRestore();
@@ -153,6 +166,8 @@ const sections: Section[] = [
           list.mockReturnValue(read.promise);
           return () => read.resolve({ signins: [] });
         },
+        listAgain: () => list.mockReturnValue(list.mock.results[0]?.value as never),
+        readList: (read) => list.mockReturnValue(read),
         restore: () => {
           list.mockRestore();
           spy.mockRestore();
@@ -297,6 +312,58 @@ for (const section of sections) {
     }
   });
 
+  test.each([403, 404])(
+    `${section.heading}: Revoke hands the focus to the error's Retry when Dispatch answers the read after it with %i, and Retry to no Revoke of a row once the list answers`,
+    async (status) => {
+      const user = userEvent.setup();
+      const write = Promise.withResolvers<void>();
+      const read = Promise.withResolvers<never>();
+      const stubs = section.stub(() => write.promise);
+      const confirm = spyOn(window, "confirm").mockReturnValue(true);
+      const stopFixup = emulateChromiumFocusFixup();
+      const queryClient = new DispatchQueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      try {
+        render(
+          <QueryClientProvider client={queryClient}>
+            <main>
+              <button type="button">Settings sections</button>
+              {section.section()}
+            </main>
+          </QueryClientProvider>
+        );
+        const pressed = await screen.findByRole("button", { name: "Revoke" });
+        stubs.readList(read.promise);
+        act(() => pressed.focus());
+        await user.keyboard("{Enter}");
+        await waitFor(() => expect(stubs.revokeCalls()).toHaveLength(1));
+        await afterFrameAndTasks();
+        await afterFrameAndTasks();
+        await act(async () => write.resolve());
+        await afterFrameAndTasks();
+        await afterFrameAndTasks();
+        await act(async () => read.reject(new ApiError(status, { error: "not yours" })));
+        const error = await screen.findByText(/^Couldn't load /);
+        await afterFrameAndTasks();
+        expectReplaced(error.textContent ?? "");
+        stubs.listAgain();
+        await act(async () => void queryClient.invalidateQueries());
+        await screen.findByRole("button", { name: "Revoke" });
+        await afterFrameAndTasks();
+        expectNothingActsAtOnce();
+        await user.keyboard(" ");
+        expect(stubs.revokeCalls()).toHaveLength(1);
+      } finally {
+        cleanup();
+        queryClient.clear();
+        stopFixup();
+        confirm.mockRestore();
+        stubs.restore();
+      }
+    }
+  );
+
   test(`${section.heading}: a double press before the button is held sends one revoke`, async () => {
     jest.useFakeTimers();
     const out = Promise.withResolvers<void>();
@@ -361,6 +428,82 @@ for (const section of sections) {
       cleanup();
       queryClient.clear();
       confirm.mockRestore();
+      stubs.restore();
+    }
+  });
+
+  test(`${section.heading}: a refused revoke's line goes with the list once Dispatch refuses it`, async () => {
+    const user = userEvent.setup();
+    const stubs = section.stub(async () => {
+      throw new ApiError(403, { code: "NOT_APPROVER", error: section.refusal });
+    });
+    const confirm = spyOn(window, "confirm").mockReturnValue(true);
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(<QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>);
+      const region = within(await screen.findByRole("region", { name: section.heading }));
+      await user.click(await region.findByRole("button", { name: "Revoke" }));
+      const named = `Couldn't revoke ${section.name} — ${section.refusal}`;
+      expect(await region.findByText(named)).toBeInTheDocument();
+
+      stubs.readList(Promise.reject(notYours()));
+      await act(() => queryClient.invalidateQueries());
+      expect(await region.findByText(/^Couldn't load /)).toBeInTheDocument();
+      expect(region.queryByText(named)).not.toBeInTheDocument();
+    } finally {
+      cleanup();
+      queryClient.clear();
+      confirm.mockRestore();
+      stubs.restore();
+    }
+  });
+
+  test(`${section.heading}: a list that loaded stays, under its line, when a later read gets no answer`, async () => {
+    const stubs = section.stub(async () => undefined);
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(<QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>);
+      const revoke = await screen.findByRole("button", { name: "Revoke" });
+      act(() => revoke.focus());
+
+      stubs.readList(Promise.reject(noAnswer()));
+      await act(() => queryClient.invalidateQueries());
+      await screen.findByText(/^Could not refresh the .+\. Showing what was last loaded\.$/);
+      expect(document.activeElement).toBe(revoke);
+      expect(revoke).not.toHaveAttribute("aria-disabled");
+      expect(screen.queryByText(/^Couldn't load /)).not.toBeInTheDocument();
+    } finally {
+      cleanup();
+      queryClient.clear();
+      stubs.restore();
+    }
+  });
+
+  test(`${section.heading}: a list that never loaded shows its error alone while Retry reads it again`, async () => {
+    const user = userEvent.setup();
+    const stubs = section.stub(async () => undefined);
+    stubs.readList(Promise.reject(noAnswer()));
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <main>{section.section()}</main>
+        </QueryClientProvider>
+      );
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      const answerList = stubs.holdList();
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      await afterFrameAndTasks();
+      expect(retry).toHaveTextContent("Retrying…");
+      expect(screen.getByText(/^Couldn't load /)).toBeInTheDocument();
+      expect(screen.queryByText(/^Loading /)).not.toBeInTheDocument();
+
+      await act(async () => answerList());
+      expect(await screen.findByText(section.empty)).toBeInTheDocument();
+    } finally {
+      cleanup();
+      queryClient.clear();
       stubs.restore();
     }
   });

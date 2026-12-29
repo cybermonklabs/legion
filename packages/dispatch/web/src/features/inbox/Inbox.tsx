@@ -3,6 +3,7 @@ import { Button } from "@legion/design/ui";
 import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type FocusEvent,
+  Fragment,
   memo,
   type ReactNode,
   type RefObject,
@@ -15,6 +16,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
+import { usePageRead } from "../../api/page-error";
 import {
   askThreadQuery,
   inboxQuery,
@@ -32,12 +34,13 @@ import type { FilterChip } from "../../components/filter-chips";
 import {
   armAtRowMarks,
   armHandOff,
+  FOCUS_ENDS_WITH_PRESS,
   firstFocusableIn,
   focusLost,
   focusOwnStop,
   pressMadeIn,
 } from "../../components/focus-place";
-import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
+import { useHeldThroughAnswer } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { ControlRow } from "../../components/list/ControlRow";
 import {
@@ -50,7 +53,10 @@ import { PriorityControl } from "../../components/list/priority";
 import { UrgencyBadge } from "../../components/list/urgency";
 import { askUrgency } from "../../components/list/urgency-words";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
+import { PageError } from "../../components/PageError";
 import { pillClassName } from "../../components/Pill";
+import { RefreshFailed } from "../../components/RefreshFailed";
+import { useReadButton } from "../../components/read-button";
 import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
 import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
 import {
@@ -234,18 +240,12 @@ import {
 } from "./own-send-landing";
 import { PaneDivider } from "./PaneDivider";
 import { PANE_DOCUMENT_LOADING_SELECTOR } from "./PaneDocument";
-import { PANE_READER_MOVE } from "./pane-placement";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
+import { PANE_READER_MOVE } from "./pane-placement";
 import { usePaneSelection } from "./pane-selection";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
-import {
-  type InboxNarrowing,
-  narrowingOf,
-  useRememberedView,
-  withRemembered,
-} from "./remembered-view";
 import { ReadingPane } from "./ReadingPane";
 import { type HeadReviews, HeadReviewsContext } from "./ReadingPaneHead";
 import {
@@ -256,6 +256,12 @@ import {
   useReadingViewLanding,
 } from "./ReadingView";
 import { RowApprovalMark, RowKindIcon } from "./RowMarks";
+import {
+  type InboxNarrowing,
+  narrowingOf,
+  useRememberedView,
+  withRemembered,
+} from "./remembered-view";
 import { RowsLeftContext } from "./rows-left";
 import {
   BulkSnoozingContext,
@@ -299,7 +305,7 @@ import {
   useSearchFocusAcrossLayouts,
 } from "./useInboxLayout";
 import { useInboxSelection } from "./useInboxSelection";
-import { useInboxThreadRows } from "./useInboxThreadRows";
+import { type InboxThreadRows, useInboxThreadRows } from "./useInboxThreadRows";
 import { canListThreadRows } from "./write-scope";
 
 /** One of the **Filter** panel's controls that opens a popover of its own: one of the four
@@ -446,6 +452,26 @@ const NO_ROWS_LEFT: ReadonlySet<string> = new Set();
 
 /** The checkbox a row draws for its mark (`MarkCheckbox`), the one checkbox every row has. */
 const MARK_SELECTOR = 'input[type="checkbox"]';
+
+function DoneShowMore({ read, start }: NonNullable<InboxThreadRows["showMore"]>): ReactNode {
+  const more = useReadButton({
+    reads: [read],
+    start,
+    words: { busy: "Loading…", idle: "Show more" },
+  });
+  return (
+    // biome-ignore lint/plugin/native-control: main's native control; the design Button takes no className, so it cannot draw this control unchanged
+    <button
+      // biome-ignore lint/plugin: main's spacing; the shared design's migration replaces it
+      className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${linkText} ${linkHoverText}`}
+      data-inbox-show-more="done"
+      {...more.props}
+      type="button"
+    >
+      {more.label}
+    </button>
+  );
+}
 
 /** An open question on the Inbox page: its first line, how long it has waited, and the issue or
  *  document it belongs to. On a phone, line one is who asked, and the question's first two lines
@@ -1377,6 +1403,8 @@ function InboxBody({
   // One inbox query, which only this page and its drawer read; the list below is a client-side
   // partition of it, so an answered row leaves every list of it at once.
   const inbox = useQuery(inboxQuery());
+  const inboxRead = usePageRead(inboxQuery().queryKey, inbox);
+  const whoAmIRead = usePageRead(whoAmIQuery().queryKey, whoAmI);
   /** Which of the reader's two lists is showing: their Inbox, or Done - what they have dismissed
    *  out of it and the asks they answered. Reading a thread alone does not dismiss it. */
   const show: InboxShow = filter.show ?? "inbox";
@@ -1535,7 +1563,9 @@ function InboxBody({
     insideColumns !== columns ? null : header.kind === "page" ? (
       columns ? (
         <div
-          className={tightHead ? "col-start-1 row-start-2 mb-2 pr-3" : "col-span-full row-start-1 mb-4"}
+          className={
+            tightHead ? "col-start-1 row-start-2 mb-2 pr-3" : "col-span-full row-start-1 mb-4"
+          }
           data-inbox-head=""
         >
           <h1 className="sr-only">Inbox</h1>
@@ -1550,9 +1580,7 @@ function InboxBody({
       )
     ) : (
       <div className="mb-2 flex flex-nowrap justify-between gap-3" data-inbox-header-line="">
-        <h2
-          className={`flex shrink-0 items-center text-sm font-semibold ${textPrimaryOnSurface}`}
-        >
+        <h2 className={`flex shrink-0 items-center text-sm font-semibold ${textPrimaryOnSurface}`}>
           Inbox
         </h2>
         <SearchBox
@@ -3008,7 +3036,10 @@ function InboxBody({
    *  mounted its card yet, and every thread row, which asks nothing. Outside the column the
    *  keys act on the focused row, as all of them do. */
   const answerHand = () => {
-    if (mode === "cards" && document.activeElement?.matches("[data-ask-option], [data-ask-option-key]")) {
+    if (
+      mode === "cards" &&
+      document.activeElement?.matches("[data-ask-option], [data-ask-option-key]")
+    ) {
       return closestMatching(document.activeElement, "[data-ask-card]");
     }
     if (!keysOnShownRow) return focusedRow();
@@ -3116,7 +3147,8 @@ function InboxBody({
       },
       when: () =>
         mode !== "list" &&
-        (cardHand()?.querySelector("[data-ask-option]") != null || pendingOptionAsk() !== undefined),
+        (cardHand()?.querySelector("[data-ask-option]") != null ||
+          pendingOptionAsk() !== undefined),
     },
     {
       effect: "moves the reader",
@@ -3869,17 +3901,22 @@ function InboxBody({
     paneScroller
   );
 
-  const pending = inbox.isPending || whoAmI.isPending;
-  if (pending || inbox.isError || viewer === undefined || place === undefined) {
+  // The list waits for the asks and the sign-in reads, and says it could not load where a first
+  // read failed or Dispatch refused one, rather than drawing a list without the rows that read
+  // answers for.
+  const pending = inboxRead.kind === "loading" || whoAmI.isPending;
+  if (pending || inboxRead.replaced || viewer === undefined || place === undefined) {
     const message = pending ? (
       <LoadingSkeleton label="Loading your inbox" />
     ) : (
-      <p className={dangerText}>Could not load your inbox.</p>
+      <PageError message="Could not load your inbox." reads={[inboxRead, whoAmIRead]} />
     );
     return (
       <>
         {headerLineOf()}
-        {columns ? frame(message, undefined, null, NO_ROWS_LEFT) : message}
+        <Fragment key="frame">
+          {columns ? frame(message, undefined, null, NO_ROWS_LEFT) : message}
+        </Fragment>
         {!pending && header.kind === "page" ? <InboxWithoutFirstScreenContent /> : null}
       </>
     );
@@ -4498,6 +4535,7 @@ function InboxBody({
           id: "dismiss",
           draw: (close?: () => void) => (
             <button
+              data-acts-at-once=""
               aria-label={`${dismissLabel} selected threads`}
               className={BAR_CONTROL_CLASS}
               data-inbox-bulk-dismiss=""
@@ -4627,10 +4665,7 @@ function InboxBody({
     <ControlRow
       actions={
         tightHead
-          ? [
-              { checked: done, icon: null, label: DONE_WORDS.name, onPress: toggleDone },
-              ...actions,
-            ]
+          ? [{ checked: done, icon: null, label: DONE_WORDS.name, onPress: toggleDone }, ...actions]
           : actions
       }
       chips={chips}
@@ -4673,13 +4708,19 @@ function InboxBody({
           <BarAction
             checked={blockedOnYou}
             filled={blockedOnYou}
-            icon={<span className="text-xs tabular-nums">{inboxSwitch.parts[1].short} {inboxSwitch.parts[1].count}</span>}
+            icon={
+              <span className="text-xs tabular-nums">
+                {inboxSwitch.parts[1].short} {inboxSwitch.parts[1].count}
+              </span>
+            }
             iconOnly
             label={inboxSwitch.parts[1].title ?? inboxSwitch.parts[1].label}
             onPress={() => inboxSwitch.onChange(blockedOnYou ? "all" : "needs-you")}
             size="compact"
           />
-        ) : header.kind === "page" && !tightHead ? doneControl : null
+        ) : header.kind === "page" && !tightHead ? (
+          doneControl
+        ) : null
       }
     </ControlRow>
   );
@@ -4823,6 +4864,7 @@ function InboxBody({
               {loaded === undefined ? null : selectionStatus}
               <section
                 {...pressHandlers}
+                {...FOCUS_ENDS_WITH_PRESS}
                 aria-label="Inbox"
                 className={`focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${
                   mode === "columns"
@@ -4835,16 +4877,24 @@ function InboxBody({
                 }`}
                 onFocus={noteFocus}
                 ref={regionRef}
-                style={columns ? { gridTemplateColumns: columnTemplate(listWidth, subject !== undefined) } : undefined}
+                style={
+                  columns
+                    ? { gridTemplateColumns: columnTemplate(listWidth, subject !== undefined) }
+                    : undefined
+                }
               >
                 {/* The selection bar stays mounted in one place for its focus hand-off. On a phone
                 it takes the usual 44 px slot, in flow above any notices. The wrapper keeps the
                 region's spacing off the fixed bar without adding a layout box. */}
-                {columns ? headerLineOf(loaded === undefined ? undefined : listControls, true) : null}
+                {columns
+                  ? headerLineOf(loaded === undefined ? undefined : listControls, true)
+                  : null}
                 <div
-                  className={columns
-                    ? `col-span-full flex min-w-0 flex-col ${tightHead ? "row-start-1 mb-2 gap-2" : "row-start-2 mb-4 gap-4"}`
-                    : "contents"}
+                  className={
+                    columns
+                      ? `col-span-full flex min-w-0 flex-col ${tightHead ? "row-start-1 mb-2 gap-2" : "row-start-2 mb-4 gap-4"}`
+                      : "contents"
+                  }
                 >
                   <div className="contents">{loaded === undefined ? null : selectionBar}</div>
                   <div hidden={readingView}>
@@ -4936,19 +4986,10 @@ function InboxBody({
 
   // Done's own **Show more**: the next page of whichever of its two reads is behind, read from
   // that read's cursor or offset, rather than rows this page is holding back, held while that
-  // page loads (`heldPress`). It stands under the list, and under the empty line where nothing
+  // page loads (`useReadButton`). It stands under the list, and under the empty line where nothing
   // the reads have loaded is drawn: a match can be on the page behind it.
   const doneShowMore =
-    threads.showMore === undefined ? null : (
-      <button
-        className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${linkText} ${linkHoverText}`}
-        data-inbox-show-more="done"
-        {...heldPress(threads.showingMore, threads.showMore)}
-        type="button"
-      >
-        {threads.showingMore ? "Loading…" : "Show more"}
-      </button>
-    );
+    threads.showMore === undefined ? null : <DoneShowMore {...threads.showMore} />;
 
   if (shown.length === 0 && held.length === 0) {
     const emptyMessage = emptyStateMessage({
@@ -5021,11 +5062,14 @@ function InboxBody({
     return (
       <>
         {headerLineOf(listControls)}
-        {page(
-          <IndependentReadTogether>{empty}</IndependentReadTogether>,
-          emptySubject,
-          credentialElementTiming
-        )}
+        <RefreshFailed className="mb-3" reads={[inboxRead]} what="your inbox" />
+        <Fragment key="frame">
+          {page(
+            <IndependentReadTogether>{empty}</IndependentReadTogether>,
+            emptySubject,
+            credentialElementTiming
+          )}
+        </Fragment>
         {failureOnly && header.kind === "page" ? <InboxWithoutFirstScreenContent /> : null}
       </>
     );
@@ -5198,7 +5242,7 @@ function InboxBody({
             handle={dismissedWindow}
             hidden={mode === "reading" && selectedRow !== undefined}
             nextCursor={threads.nextCursor}
-            onNearEnd={threads.showMore}
+            onNearEnd={threads.showMore?.start}
             renderRow={(row) => renderRow(ALL_GROUP_KEY, row)}
             rowHeight={mode === "cards" ? DISMISSED_CARD_ROW_PX : DISMISSED_SHORT_ROW_PX}
             rows={drawn[0]?.rows ?? []}
@@ -5243,7 +5287,10 @@ function InboxBody({
   return (
     <>
       {headerLineOf(listControls)}
-      {page(<IndependentReadTogether>{list}</IndependentReadTogether>, selectedRow)}
+      <RefreshFailed className="mb-3" reads={[inboxRead]} what="your inbox" />
+      <Fragment key="frame">
+        {page(<IndependentReadTogether>{list}</IndependentReadTogether>, selectedRow)}
+      </Fragment>
     </>
   );
 }

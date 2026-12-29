@@ -34,11 +34,11 @@ export function cardsInPages(data: BoardPages | undefined): IssueSummary[] {
   return [...byKey.values()];
 }
 
-const addressSet = (scope: BoardReadScope): readonly BoardCellAddress[] =>
+export const boardCells = (scope: BoardReadScope): readonly BoardCellAddress[] =>
   scope.lanes ? LANE_CELLS : COLUMN_CELLS;
 
 export function cachedBoardCards(client: QueryClient, scope: BoardReadScope): IssueSummary[] {
-  return addressSet(scope).flatMap((cell) =>
+  return boardCells(scope).flatMap((cell) =>
     cardsInPages(
       client.getQueryData<BoardPages>(boardPageQuery(scope.project, scope.filters, cell).queryKey)
     )
@@ -110,7 +110,7 @@ interface BoardProjection {
 function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
   const { project, filters } = scope;
   const cache = client.getQueryCache();
-  const cells = addressSet(scope).map((cell) => ({
+  const cells = boardCells(scope).map((cell) => ({
     id: boardCellId(cell),
     count: hashKey(boardCountQuery(project, filters, cell).queryKey),
     page: hashKey(boardPageQuery(project, filters, cell).queryKey),
@@ -197,7 +197,7 @@ export function placeInBoardCache(
 ): MoveReceipt {
   const touched: BoardCellAddress[] = [];
   const restores: (() => void)[] = [];
-  const cells = addressSet(scope).map((cell) => ({
+  const cells = boardCells(scope).map((cell) => ({
     cell,
     pagesKey: boardPageQuery(scope.project, scope.filters, cell).queryKey,
     countKey: boardCountQuery(scope.project, scope.filters, cell).queryKey,

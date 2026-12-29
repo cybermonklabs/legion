@@ -1,11 +1,12 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useMemo } from "react";
 
+import type { PageRead } from "../../api/page-error";
 import { issueAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
-import { QueryError } from "../../components/QueryError";
+import { SectionError } from "../../components/SectionError";
 import { useSending } from "../../hooks/useSending";
 import { highlightRing, textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
@@ -40,11 +41,12 @@ export interface MarginComposer {
 
 interface CommentsTabProps {
   actionFailure: CommentActionFailure | undefined;
+  answeredAsksReads: readonly PageRead[];
   answeredAsksPending: boolean;
   arriving: boolean;
   artifactSlug: string;
-  commentsError: boolean;
-  commentsFetching: boolean;
+  commentsFailure: PageRead | undefined;
+  decisionsFailure: PageRead | undefined;
   commentsPending: boolean;
   decisions: readonly DecisionMarginItem[];
   expandedThreadKey: string | undefined;
@@ -62,8 +64,6 @@ interface CommentsTabProps {
   onAction: (id: string, action: MarginItemAction) => void;
   onEdit: SaveCommentEdit;
   onRetryAction: () => void;
-  onRetryAnsweredAsk: (() => void) | undefined;
-  onRetryComments: () => void;
   onSelectCard: (id: string, blockID: string | undefined) => void;
   onToggleThread: (key: string) => void;
   onToggleResolved: () => void;
@@ -224,11 +224,12 @@ export const MarginAskCard = memo(function MarginAskCard({
 
 export function CommentsTab({
   actionFailure,
+  answeredAsksReads,
   answeredAsksPending,
   arriving,
   artifactSlug,
-  commentsError,
-  commentsFetching,
+  commentsFailure,
+  decisionsFailure,
   commentsPending,
   decisions,
   expandedThreadKey,
@@ -246,8 +247,6 @@ export function CommentsTab({
   onAction,
   onEdit,
   onRetryAction,
-  onRetryAnsweredAsk,
-  onRetryComments,
   onSelectCard,
   onToggleResolved,
   onToggleThread,
@@ -259,9 +258,10 @@ export function CommentsTab({
   threads,
   viewerLogin,
 }: CommentsTabProps): ReactNode {
-  const decided = commentsError
-    ? []
-    : historicalAsks.filter((ask) => !needsYou.some((open) => open.id === ask.id));
+  const decided =
+    commentsFailure !== undefined
+      ? []
+      : historicalAsks.filter((ask) => !needsYou.some((open) => open.id === ask.id));
   const askRows: ReactNode[] = [];
   if (needsYou.length > 0) {
     askRows.push(
@@ -298,18 +298,13 @@ export function CommentsTab({
         className="space-y-3"
       >
         {askRows}
-        {onRetryAnsweredAsk === undefined ? null : (
-          <QueryError
-            message="Could not load this document's asks."
-            onRetry={onRetryAnsweredAsk}
-            retrying={answeredAsksPending}
-          />
-        )}
-        {commentsError ? (
-          <QueryError
+        {answeredAsksReads.some(({ error }) => error !== undefined) ? (
+          <SectionError message="Could not load this document's asks." reads={answeredAsksReads} />
+        ) : null}
+        {commentsFailure !== undefined ? (
+          <SectionError
             message="Could not load this document's comments."
-            onRetry={onRetryComments}
-            retrying={commentsFetching}
+            reads={[commentsFailure]}
           />
         ) : (
           <>
@@ -341,7 +336,12 @@ export function CommentsTab({
               viewerLogin={viewerLogin}
             />
             {}
-            {owner.kind === "issue" ? (
+            {decisionsFailure !== undefined ? (
+              <SectionError
+                message="Could not load this issue's decisions."
+                reads={[decisionsFailure]}
+              />
+            ) : owner.kind === "issue" ? (
               <DecisionList
                 blockPlacements={blockPlacements}
                 decisions={decisions}
@@ -357,6 +357,7 @@ export function CommentsTab({
             historicalAsks.length === 0 &&
             needsYou.length === 0 &&
             decisions.length === 0 &&
+            decisionsFailure === undefined &&
             !commentsPending &&
             !answeredAsksPending ? (
               <EmptyState
