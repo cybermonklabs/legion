@@ -6,12 +6,6 @@ import (
 	"github.com/jackc/pgerrcode"
 )
 
-// deployReceiptReaderCensus names each column of the three tables of
-// 20261229064715_deploy_receipts that dispatch_reader cannot read. The tables hold a repository, a
-// program, a deploys row id, an Apply's workflow identifiers, its archive digest, what the write
-// observed about the order and two times: no credential, so the read role reads all of them, and
-// the migration grants each column by name. Take the grant block out of the up file and this
-// census names every column of the three tables.
 const deployReceiptReaderCensus = `select coalesce(string_agg(name, ', ' order by name), '') from (
   select c.relname || '.' || a.attname as name
     from pg_class c join pg_namespace n on n.oid = c.relnamespace
