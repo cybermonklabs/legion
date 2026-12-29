@@ -4283,8 +4283,8 @@ func TestOnlyAReadOfThePlainListReadsThePrioritySide(t *testing.T) {
 	if len(statements) == 0 {
 		t.Fatal("prioritySideDrops sent no statement on a server that had not run it")
 	}
-	for _, statement := range statements {
-		checks[statement.sent] = true
+	for _, sent := range callersStatements(nil, listStatements(statements)) {
+		checks[sent] = true
 	}
 
 	sentChecks := func(target string) []string {

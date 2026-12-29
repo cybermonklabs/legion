@@ -2940,27 +2940,30 @@ func TestAContinuedFirstPageKeepsItsTransactionSettingsInsideItsTransaction(t *t
 			}
 			requireRestored := func(t testing.TB, pid uint32) {
 				t.Helper()
-				idle := pool.AcquireAllIdle(ctx)
-				defer func() {
-					for _, connection := range idle {
-						connection.Release()
+				const connections = 8
+				for range connections {
+					tx, err := beginAsRequest(rig.served)
+					if err != nil {
+						t.Fatalf("begin on a connection of the request's pool: %v", err)
 					}
-				}()
-				for _, connection := range idle {
-					if connection.Conn().PgConn().PID() != pid {
+					defer func() { _ = tx.Rollback(ctx) }()
+					if tx.Conn().PgConn().PID() != pid {
 						continue
 					}
-					if got, err := readSetting(connection.QueryRow); err != nil {
+					if got, err := readSetting(tx.QueryRow); err != nil {
 						t.Errorf("read %s after the page on backend %d: %v", row.name, pid, err)
 					} else if got != row.baseline {
 						t.Errorf("%s=%q after the page on backend %d, want %q: the setting outlived its transaction", row.name, got, pid, row.baseline)
 					}
-					if _, err := connection.Exec(ctx, `select set_config($1, $2, false)`, row.name, row.baseline); err != nil {
+					if _, err := tx.Exec(ctx, `select set_config($1, $2, false)`, row.name, row.baseline); err != nil {
 						t.Errorf("restore the control's session value: %v", err)
+					}
+					if err := tx.Commit(ctx); err != nil {
+						t.Errorf("keep the control's session value restored: %v", err)
 					}
 					return
 				}
-				t.Errorf("backend %d is not idle in the request's pool", pid)
+				t.Errorf("none of %d connections of the request's pool is backend %d, which served the page", connections, pid)
 			}
 			requireRestored(t, serve(t, false))
 			t.Run("a session setting leaks into the next request", func(t *testing.T) {
