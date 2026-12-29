@@ -1119,6 +1119,21 @@ test.each([
   }
 );
 
+test("rule 13: after changed to a whole list without a base the sign-in waits for the save of what is added again", () => {
+  const savedList = { at: { logId: "l1", listSeq: 10n }, topics: ["T"] };
+  let state = saved(
+    answer(newFollows({ changes: [], isNew: false, savedList }), stored(list(11, ["T"])))
+  );
+  state = heartbeat(state, state.listAnswers, knownMail({ log_id: "l2", list_seq: null }));
+  state = wholeList(answer(state, { status: "no_list" }), [follow("t", "T")]);
+  expect(nextList(state, 0)).toMatchObject({ whole: true, base: null, add: ["T"] });
+  state = answer(state, changed(list(3, [], "l2")));
+  expect(state.news.at(-1)?.news.takenOn).toEqual([{ topic: "T", reason: "changed_elsewhere" }]);
+  expect(nextList(state, 0)).toBeUndefined();
+  state = saved(state);
+  expect(nextList(state, 0)).toMatchObject({ start: true, whole: false, base: { list_seq: 3n } });
+});
+
 test("rule 13: a topic that the host has ended since is not told as added again", () => {
   const savedList = { at: { logId: "l1", listSeq: 9_000_000n }, topics: ["T", "U"] };
   let state = answer(
