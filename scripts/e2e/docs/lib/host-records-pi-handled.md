@@ -12,6 +12,8 @@ It lets the busy reply end only once the plugin has looked for each of them, and
 `twoRoutes` requires one event delivered through topic and direct routes to show once in either order, including while handling is pending.
 
 `manyRecords` adds 20,001 synthetic completion records as load to a stopped journal; the oldest and subsequent messages under test are real.
+It hides the event ids, the key and the marks of the oldest card, so that only the record can hold its copy back.
+Then it takes that record out too, and the next copy must show, which proves that nothing else held it back.
 `laterAttempts` ages the message's journal lines and its records by 71 and then 73 hours without moving the process clock.
 `modelWaitsForLine` locks the isolated SQL session row and requires no saved message or provider exposure while progress continues.
 It refuses a release that cannot confirm a saved line, which answers before the save.
