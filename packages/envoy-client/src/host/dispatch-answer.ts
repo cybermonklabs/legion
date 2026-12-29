@@ -40,6 +40,8 @@ interface DispatchAnswerSend {
   readonly tell: (notice: AnswerNotice) => Promise<void> | void;
   readonly log?: ((line: string) => void) | undefined;
   readonly mayBeStored?: boolean | undefined;
+  readonly now?: (() => number) | undefined;
+  readonly pause?: ((ms: number, signal: AbortSignal) => Promise<unknown>) | undefined;
 }
 
 export type DispatchAnswerEnd =
@@ -54,6 +56,8 @@ export async function sendDispatchAnswer({
   tell,
   log,
   mayBeStored,
+  now = Date.now,
+  pause = (ms, signal) => delay(ms, undefined, { signal }),
 }: DispatchAnswerSend): Promise<DispatchAnswerEnd> {
   let wait = FIRST_WAIT_MS;
   let signInLostAt: number | undefined;
@@ -94,14 +98,14 @@ export async function sendDispatchAnswer({
         `Dispatch has not confirmed the answer to ${answer}; it is sent again: ${messageFor(error)}`
       );
       if (signInNotAccepted(error)) {
-        signInLostAt ??= Date.now();
-        if (!waitTold && Date.now() - signInLostAt >= SIGN_IN_NOTICE_MS) {
+        signInLostAt ??= now();
+        if (!waitTold && now() - signInLostAt >= SIGN_IN_NOTICE_MS) {
           waitTold = true;
           void tellWaiting(messageFor(error));
         }
       }
     }
-    await delay(wait, undefined, { signal });
+    await pause(wait, signal);
     wait = Math.min(wait * 2, LONGEST_WAIT_MS);
   }
 }

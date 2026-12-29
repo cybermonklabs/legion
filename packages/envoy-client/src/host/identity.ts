@@ -12,9 +12,11 @@ import type {
   UnconfirmedOutcome,
 } from "./records";
 
-type NamedFields<Value> = Value extends object
-  ? { [Key in keyof Value as string extends Key ? never : Key]: NamedFields<Value[Key]> }
-  : Value;
+type NamedFields<Value> = Value extends readonly unknown[]
+  ? Value
+  : Value extends object
+    ? { [Key in keyof Value as string extends Key ? never : Key]: NamedFields<Value[Key]> }
+    : Value;
 
 export const PersonIdentitySchema = z
   .object({
@@ -34,6 +36,8 @@ export const HandledIdentitySchema = z
     source: z.string().min(1),
     sessionMail: z.boolean().optional(),
     eventId: z.string().min(1).optional(),
+    /** The further events that the same line tells of. */
+    moreEventIds: z.array(z.string().min(1)).optional(),
     sourceEventId: z.string().min(1).optional(),
     dedupeKey: z.string().min(1).optional(),
     publicationDigest: z.string().min(1).optional(),
@@ -84,7 +88,8 @@ export function namesOf(identity: HandledIdentity): readonly Name[] {
   const names: Name[] = [];
   if (identity.publicationDigest !== undefined)
     names.push(name("publication", identity.publicationDigest));
-  if (identity.eventId !== undefined) names.push(name("event", origin, identity.eventId));
+  for (const eventId of [identity.eventId, ...(identity.moreEventIds ?? [])])
+    if (eventId !== undefined) names.push(name("event", origin, eventId));
   const editedAt = person?.edited_at === undefined ? undefined : Date.parse(person.edited_at);
   if (person !== undefined) {
     const { id, target, attempt } = person;
@@ -220,6 +225,10 @@ export type DeliveryDecision<Outcome = RecordedOutcome> =
       readonly forNow?: true;
       readonly command?: CommandPayload;
     };
+
+export const MAY_BE_A_REPEAT =
+  "This may be a repeat: the session ended before it could tell whether you had this message. " +
+  "Check first what was already done about it.";
 
 export function decideDelivery<Outcome = RecordedOutcome>(
   view: RecordView,
