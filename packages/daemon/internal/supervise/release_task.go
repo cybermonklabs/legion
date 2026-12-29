@@ -50,12 +50,13 @@ func (m *Machine) CutStartShort(generation uint64, why string) (string, bool) {
 }
 
 func (m *Machine) endNamesAnotherStart(request RequestEnd) bool {
-	if request.StartAttempt == "" {
-		return false
-	}
 	m.startMu.Lock()
 	defer m.startMu.Unlock()
-	return request.StartAttempt != m.startAttempt || m.cancelStart != nil && m.startGeneration == 0
+	return m.namesAnotherStart(request.StartAttempt)
+}
+
+func (m *Machine) namesAnotherStart(attempt string) bool {
+	return attempt != "" && (attempt != m.startAttempt || m.cancelStart != nil && m.startGeneration == 0)
 }
 
 func (m *Machine) markStartGeneration() {

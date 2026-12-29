@@ -908,7 +908,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		if m.deps.BeforeStartCut != nil {
 			m.deps.BeforeStartCut(ctx, request)
 		}
-		if m.stopStartBefore("an end of the claim's session is waiting for its start", nil, request.StartRow) {
+		if m.stopStartBefore("an end of the claim's session is waiting for its start", nil, request.StartRow, request.StartAttempt) {
 			startCancelled(ctx)
 		}
 	}
@@ -2805,10 +2805,10 @@ func (m *Machine) startable(ctx context.Context) (context.Context, func()) {
 var ErrStartStopped = errors.New("a stop of the claim cut its start short")
 
 func (m *Machine) stopStart(why string, cause error) bool {
-	return m.stopStartBefore(why, cause, 0)
+	return m.stopStartBefore(why, cause, 0, "")
 }
 
-func (m *Machine) stopStartBefore(why string, cause error, row int64) bool {
+func (m *Machine) stopStartBefore(why string, cause error, row int64, attempt string) bool {
 	m.startMu.Lock()
 	defer m.startMu.Unlock()
 	if m.cancelStart == nil {
@@ -2817,6 +2817,10 @@ func (m *Machine) stopStartBefore(why string, cause error, row int64) bool {
 	if row > 0 && row < m.cancelRow {
 		m.log.Info("supervise: this end comes from an outbox row older than the start in flight, so that start goes on", "why", why,
 			"row", row, "startRow", m.cancelRow)
+		return false
+	}
+	if m.namesAnotherStart(attempt) {
+		m.log.Info("supervise: this end names a start other than the one in flight, so that start goes on", "why", why)
 		return false
 	}
 	m.log.Info("supervise: cancelling the start in flight", "why", why)
