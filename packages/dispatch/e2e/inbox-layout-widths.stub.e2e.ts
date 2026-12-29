@@ -510,17 +510,13 @@ const HEADINGS = {
   table: { lines: "tr[data-hand-off-container]", named: "table heading" },
 } as const;
 
-/** The least contrast between the fold triangle and the heading it stands on, by the WCAG ratio
- *  for a drawn shape. */
 const TRIANGLE_CONTRAST = 3;
 
 /** Reads each group heading `where` draws, records the tallest as `<named> <window>`, and holds
- *  it to `HEADING_AT_MOST`. It holds each fold triangle to `TRIANGLE_CONTRAST` on the colour
- *  behind its heading, and records the least as `<named> triangle <window>`, in tenths. Under a
- *  finger (`touch`, the row's own context) it also holds each heading's fold toggle to a press of
- *  `TOUCH_TARGET` both ways - the larger of its box and the square its `::before` draws past the
- *  line, which the shared control lays over itself - and records the least as
- *  `<named> press <window>`. */
+ *  it to `HEADING_AT_MOST`. Under a finger (`touch`, the row's own context) it also holds each
+ *  heading's fold toggle to a press of `TOUCH_TARGET` both ways - the larger of its box and the
+ *  square its `::before` draws past the line, which the shared control lays over itself - and
+ *  records the least as `<named> press <window>`. */
 async function expectCompactHeadings(
   page: Page,
   named: string,
@@ -1153,7 +1149,8 @@ async function auditsAt(page: Page, scene: LayoutItems, width: number): Promise<
   if (width === 1440) {
     const fault = await more.evaluateHandle((button) => {
       const style = document.createElement("style");
-      style.textContent = '[data-inbox-head] button[aria-label="More"] { height: 40px !important; }';
+      style.textContent =
+        '[data-inbox-head] button[aria-label="More"] { height: 40px !important; }';
       button.ownerDocument.head.append(style);
       return style;
     });

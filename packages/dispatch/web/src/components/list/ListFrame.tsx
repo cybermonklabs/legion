@@ -221,19 +221,24 @@ function TableGroupLine({
               tone="inherit"
             >
               {title === null ? null : (
-                <TruncatedText className="min-w-16" title={title}>
+                <TruncatedText className="max-w-max shrink-0 grow basis-16" title={title}>
                   {title}
                 </TruncatedText>
               )}
               {continued ? (
-                <span className={`min-w-0 truncate font-normal ${textMutedOnSurfaceMuted}`}>
+                <span
+                  className={`shrink-0 font-normal whitespace-nowrap ${textMutedOnSurfaceMuted}`}
+                >
                   (continued)
                 </span>
               ) : null}
               {count === undefined ? null : (
-                <span className={`min-w-0 truncate font-normal ${textMutedOnSurfaceMuted}`}>
+                <TruncatedText
+                  className={`min-w-0 font-normal ${textMutedOnSurfaceMuted}`}
+                  title={count}
+                >
                   {count}
-                </span>
+                </TruncatedText>
               )}
             </DisclosureButton>
           </span>

@@ -284,7 +284,9 @@ test("the label controls keep touch-sized targets and the filtered list fits the
     await labelSearch.blur();
     await labelSearch.tap({ position: { x: 12, y: 12 } });
     await expect(labelSearch).toBeFocused();
-    expect(await labelSearch.evaluate(node => (node as HTMLInputElement).selectionStart)).toBeLessThan(4);
+    expect(
+      await labelSearch.evaluate((node) => (node as HTMLInputElement).selectionStart)
+    ).toBeLessThan(4);
     await labelSearch.clear();
     const shots = process.env.DISPATCH_LABEL_SCREENSHOT_DIR;
     if (shots !== undefined) {
@@ -302,7 +304,10 @@ test("the label controls keep touch-sized targets and the filtered list fits the
     await expectFieldRow(page.getByRole("option", { exact: true, name: "docs, 1 issue" }));
     await expectFieldRow(page.getByRole("button", { name: "Clear labels" }));
     await page.getByRole("option", { exact: true, name: "docs, 1 issue" }).tap();
-    await expect(page.getByRole("option", { exact: true, name: "docs, 1 issue" })).toHaveAttribute("aria-selected", "false");
+    await expect(page.getByRole("option", { exact: true, name: "docs, 1 issue" })).toHaveAttribute(
+      "aria-selected",
+      "false"
+    );
     await page.getByRole("option", { exact: true, name: "docs, 1 issue" }).tap();
     await page.getByRole("button", { name: "Clear labels" }).tap();
     await expect(page.getByRole("option", { selected: true })).toHaveCount(0);
@@ -387,7 +392,7 @@ test("twelve thirty-character labels wrap in the header, ten then +2, without wi
 });
 
 // SLOW(>=2s): a project, an issue and twelve long labels are seeded, and the header is read twice.
-test("under a finger at 1280 px the +N label control takes a 44 px press that reaches no chip beside it", async ({
+test("under a finger at 1280 px the +N label control takes a 44 px press that reaches no chip or link beside it", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -439,6 +444,26 @@ test("under a finger at 1280 px the +N label control takes a 44 px press that re
         .map((chip) => (chip.textContent ?? "").trim().slice(0, 12));
     }, press);
     expect(covered, `the "+2" press covers ${covered.join(", ")}`).toEqual([]);
+    const reached = await more.evaluate((control, square) => {
+      const over = (box: DOMRect) =>
+        box.left < square.right &&
+        box.right > square.left &&
+        box.top < square.bottom &&
+        box.bottom > square.top;
+      return [...document.querySelectorAll("a[href], button")]
+        .filter(
+          (node) =>
+            node !== control &&
+            !node.contains(control) &&
+            !control.contains(node) &&
+            over(node.getBoundingClientRect())
+        )
+        .map(
+          (node) =>
+            `${node.tagName.toLowerCase()} "${(node.textContent ?? "").trim().slice(0, 20)}"`
+        );
+    }, press);
+    expect(reached, `the "+2" press reaches ${reached.join(", ")}`).toEqual([]);
     await more.tap();
     await expect(page.getByText(labels[11] ?? "", { exact: true })).toBeVisible();
   } finally {
