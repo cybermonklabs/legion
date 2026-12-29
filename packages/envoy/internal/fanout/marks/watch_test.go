@@ -124,10 +124,11 @@ func TestASliceThatStartsHasBothStoresReadAtOnce(t *testing.T) {
 	t.Parallel()
 	bubble(t, func(r *rig) {
 		r.stores(mailOf("ses_c"), r.encoded(r.none(first, 7)))
+		r.stores(mailOf("ses_of_another_slice"), r.encoded(r.none(first, 7)))
 		news := newNews(markstore.News{IsWhole: true, Next: at(3), Entries: entriesOf("ses_a")}, markstore.News{Next: at(4), Entries: entriesOf("ses_b")})
 		watch := watched(r.T, news, r.slice)
 		require.Zero(r, r.slice.count("answered"), "no slice asks for it")
-		watch.Attach(r.marks, ownsAll)
+		watch.Attach(r.marks, func(session string) bool { return session != "ses_of_another_slice" })
 		require.Equal(r, []string{"ses_a", "ses_b", "ses_c"}, r.looksAt(), "no time has passed")
 	})
 }

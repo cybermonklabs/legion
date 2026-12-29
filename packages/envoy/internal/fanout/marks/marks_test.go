@@ -1292,8 +1292,8 @@ func TestAFormerOwnerOfTheSliceLeavesTheProjectsOfANewerMark(t *testing.T) {
 				newer, err := native.EncodeProjects(native.Projects{ID: second, Projects: []string{"INFRA", "LAB"}})
 				require.NoError(r, err)
 				isWritten := false
-				r.slice.after = func(call string) {
-					if call == "read projects" && !isWritten {
+				r.store.after = func(call string) {
+					if call == "read" && !isWritten {
 						isWritten = true
 						r.store.put(session, r.mark(second))
 						r.stores(projectsOf(session), newer)
