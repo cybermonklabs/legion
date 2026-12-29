@@ -1,0 +1,136 @@
+name: Tester schedules
+run-name: 'Tester schedules of INFRA-8612 · 9778186e29da117dd4eb7c1a499d43fdbf0ed48c'
+
+on:
+  push:
+    branches:
+      - 'scratch/INFRA-8612-tester-d-final-controls'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  relay:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: 'codex-first-refusal', ref: '9a2273d0dd5ac06ed97596c5650131dfddfa438f', host: codex, base: '', version: '', extra: '', cases: 'handled/answer-waits', bridge: '' }
+          - { name: 'codex-later-attempts-by-id', ref: 'a9f467b1321e401bf295646a8d586e165f8255ac', host: codex, base: '', version: '', extra: '', cases: 'handled/later-attempts', bridge: '' }
+          - { name: 'codex-new-session-one-list', ref: 'c644a6091dc766c70d5b99892cf139f303bdf830', host: codex, base: '', version: '', extra: '', cases: 'follows/new-session', bridge: '' }
+          - { name: 'codex-record-before-notice', ref: '41bd962bd470693bb53050638da80224403e18c0', host: codex, base: '', version: '', extra: '', cases: 'handled/answer-not-taken', bridge: '' }
+          - { name: 'codex-records-told-again', ref: '1343a9669b68cb2322e9d02b550b9f70676a603e', host: codex, base: '', version: '', extra: '', cases: 'outage/records-damaged', bridge: '' }
+          - { name: 'codex-records-told-at-once', ref: '56287e29b36504dfdaf8a19154d96854144b5c98', host: codex, base: '', version: '', extra: '', cases: 'outage/records-damaged', bridge: '' }
+          - { name: 'codex-topic-own-rows-not-read', ref: '58a6172e2e324cc1b1b09b37aaf59870cc6eacd3', host: codex, base: '', version: '', extra: '', cases: 'handled/topic-message', bridge: '' }
+          - { name: 'codex-unseen-post-no-adopt', ref: '1a8249f4909ee5137532382f8785933f6e1dac97', host: codex, base: 'a42a01bc43a6fd2a63a8c226335e6c8e3605a841', version: '', extra: '', cases: 'lost-record/unseen-post', bridge: '' }
+          - { name: 'codex-sign-in-untold', ref: 'a281e3b4082194591b33ec6ff13cbd0b1beafa03', host: codex, base: '', version: '', extra: '', cases: 'handled/answer-waits', bridge: '' }
+          - { name: 'codex-kill-rows-not-read', ref: 'cfb8557021ed20db10f3b2f5a7e6fd86fef8df59', host: codex, base: '', version: '', extra: '', cases: 'handled/kill-at-the-row', bridge: '' }
+          - { name: 'codex-answer-first', ref: '47306d990b70279c7743fa42ad485f7ee202b34d', host: codex, base: '', version: '', extra: '', cases: 'handled/after-answer', bridge: '' }
+          - { name: 'control-thread-is-the-session', ref: '1f4af3c8941f76ebe534aba6f927700a0fec40b0', host: codex, base: '', version: '', extra: '', cases: 'handled/pod-restart-and-kills', bridge: '' }
+          - { name: 'control-current-thread-only', ref: 'db242b7106b3d6fd8fdeb67f2259f592ecee677e', host: codex, base: '', version: '', extra: '', cases: 'handled/pod-restart-and-kills', bridge: '' }
+          - { name: 'control-own-rows-not-read', ref: '92ab73242290a5bc462d797c257a06de24d6f767', host: codex, base: '', version: '', extra: '', cases: 'handled/pod-restart-and-kills', bridge: '' }
+          - { name: 'control-new-thread-is-a-new-session', ref: 'd6961cc6ae8dba18209bc89f5f62e91aa2019a83', host: codex, base: '', version: '', extra: '', cases: 'handled/pod-new-thread', bridge: '' }
+          - { name: 'control-older-thread-keeps-the-mail', ref: '995903306d7cc2a2ac7d1e33da9bf93e29319700', host: codex, base: '', version: '', extra: '', cases: 'handled/pod-new-thread', bridge: '' }
+          - { name: 'control-unload-is-not-seen', ref: 'a7deb7425def7a56940c76ba4be5d796253fe3e9', host: codex, base: '', version: '', extra: '', cases: 'handled/pod-thread-unloaded', bridge: '' }
+          - { name: 'control-stops-at-a-deleted-thread', ref: 'dc89416a55cf207255c89e48749deadb71d5473d', host: codex, base: '', version: '', extra: '', cases: 'handled/pod-thread-deleted', bridge: '' }
+          - { name: 'control-archived-is-deleted', ref: '19b2f382cfd93d380822163846c5025ca2729327', host: codex, base: '', version: '', extra: '', cases: 'handled/pod-thread-archived', bridge: '' }
+          - { name: 'control-unreadable-is-deleted', ref: 'e4e28e3d940b4f4fe4eaca7b38287c5a4f2b72fd', host: codex, base: '', version: '', extra: '', cases: 'handled/pod-thread-unreadable', bridge: '' }
+          - { name: 'control-taken-from-loaded', ref: '700e736e45ba5d35fd51abc87ccb0131892af41d', host: codex, base: '', version: '', extra: '', cases: 'handled/pod-new-thread-queued', bridge: '' }
+          - { name: 'control-interrupted-stays', ref: 'e4bd9e22836d7c3472df1c5ad17b5f09a1d8194b', host: codex, base: '', version: '', extra: '', cases: 'handled/pod-new-thread-interrupted', bridge: '' }
+          - { name: 'control-unloaded-stays', ref: 'e41633c73152226221709dbe2ca91f2205fc5dba', host: codex, base: '', version: '', extra: '', cases: 'handled/pod-thread-unloaded-queued', bridge: '' }
+          - { name: 'control-older-end-unmarked', ref: '17e6b00e6f839ba5b910ec4ac26fe9f770f0c14a', host: codex, base: '', version: '', extra: '', cases: 'handled/pod-thread-unloaded-queued', bridge: '' }
+          - { name: 'control-not-asked-own-process', ref: '010cefd36cea3a7f9900afef13d315429938751b', host: codex, base: '', version: '', extra: '', cases: 'handled/pod-thread-unloaded-own-process', bridge: '' }
+          - { name: 'control-not-asked-outside', ref: 'f36fe9bf3a313d1e8ea1a2d6eb01baaa52a886b2', host: codex, base: '', version: '', extra: '', cases: 'handled/new-thread-unloaded', bridge: '' }
+          - { name: 'control-not-asked-outside-interrupted', ref: 'b714c825da97435986b65098b0eb6a453c918254', host: codex, base: '', version: '', extra: '', cases: 'handled/new-thread-interrupted', bridge: '' }
+          - { name: 'control-not-asked-outside-queued', ref: 'd6db1b3fa626ae57c78034145d9acdb67f1740fa', host: codex, base: '', version: '', extra: '', cases: 'handled/new-thread-unloaded-queued', bridge: '' }
+          - { name: 'control-not-asked-outside-shared', ref: 'a75dd450f0abf847fede5dd6cdc8810b6e6b72f4', host: codex, base: '', version: '', extra: '', cases: 'handled/new-thread-unloaded-shared', bridge: '' }
+    env:
+      BASE: ${{ matrix.base }}
+      VERSION: ${{ matrix.version }}
+      EXTRA: ${{ matrix.extra }}
+      CASES: ${{ matrix.cases }}
+      HOST_KIND: ${{ matrix.host }}
+      TESTED_REF: ${{ matrix.ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.ref }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Install missing prerequisites
+        run: |
+          packages=()
+          command -v tmux >/dev/null 2>&1 || packages+=(tmux)
+          command -v socat >/dev/null 2>&1 || packages+=(socat)
+          command -v psql >/dev/null 2>&1 || packages+=(postgresql-client)
+          if [ "${#packages[@]}" -ne 0 ]; then
+            sudo apt-get update >/dev/null
+            sudo apt-get install -y --no-install-recommends "${packages[@]}" >/dev/null
+          fi
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - run: bun install --frozen-lockfile --ignore-scripts >/dev/null
+      - run: bun packages/contracts/scripts/gen-api.ts >/dev/null
+      - name: Build another commit's bridge beside the programs of this one
+        if: matrix.bridge != ''
+        run: |
+          b=$RUNNER_TEMP/bins; mkdir -p "$b"
+          go -C packages/envoy build -o "$b/natsd" ./internal/testnats/cmd/natsd
+          go -C packages/envoy build -o "$b/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+          go -C packages/envoy build -ldflags '-X main.presenceIntervalBuild=2s' -o "$b/envoy-listener" ./cmd/listener
+          go -C packages/envoy build -tags testhooks -o "$b/envoy-dispatch" ./cmd/dispatch
+          go -C packages/envoy build -o "$b/dev-oidc-issuer" ./cmd/dev-oidc-issuer
+          git fetch -q --filter=blob:none origin '${{ matrix.bridge }}'
+          git worktree add --detach "$RUNNER_TEMP/bridge" '${{ matrix.bridge }}' >/dev/null 2>&1
+          test "$(git -C "$RUNNER_TEMP/bridge" rev-parse HEAD)" = '${{ matrix.bridge }}'
+          go -C "$RUNNER_TEMP/bridge/packages/daemon" build -o "$b/legion" ./cmd/legion
+          sha256sum "$b"/*
+      - name: Drive the packed hosts
+        run: |
+          test "$(git rev-parse HEAD)" = "$TESTED_REF"
+          docker run -d --name tester-pg --cpus 2 --memory 2g --shm-size 1g -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=host-records-private \
+            ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 postgres -c max_connections=400 >/dev/null
+          for _ in $(seq 180); do docker exec tester-pg pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 && break; sleep 0.5; done
+          port=$(docker port tester-pg 5432/tcp)
+          export LEGION_TEST_PG_DSN="postgres://postgres:host-records-private@127.0.0.1:${port##*:}/postgres?sslmode=disable"
+          for e in $EXTRA; do export "$e"; done
+          out=$RUNNER_TEMP/tester status=0
+          mkdir -p "$out" "$RUNNER_TEMP/bins"
+          for c in $CASES; do
+            d=$RUNNER_TEMP/evidence/${c//\//-} base=
+            mkdir -p "$RUNNER_TEMP/evidence"
+            base=$BASE
+            HOST_RECORDS_PREBUILT_DIR=$([ -x "$RUNNER_TEMP/bins/legion" ] && echo "$RUNNER_TEMP/bins") \
+              bash scripts/e2e/host-records-relay.sh --host "$HOST_KIND" ${VERSION:+--claude-version "$VERSION"} --case "${c%%/*}" --schedule "${c#*/}" ${base:+--base "$base"} --evidence-dir "$d" > "$out/${c//\//-}.log" 2>&1 || status=1
+            [ -x "$RUNNER_TEMP/bins/legion" ] || cp "$d"/stack/bin/* "$RUNNER_TEMP/bins/" 2>/dev/null || true
+            grep -E '^(PASS|FAIL|REFUSED|LIST) ' "$out/${c//\//-}.log" | cut -c1-3000 || tail -n 40 "$out/${c//\//-}.log"
+            rm -rf -- "$d/stack"
+          done
+          cp -r "$RUNNER_TEMP/evidence" "$out/evidence" || true
+          exit "$status"
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: tester-${{ matrix.name }}
+          path: ${{ runner.temp }}/tester/
+          include-hidden-files: true
+          retention-days: 7
+
