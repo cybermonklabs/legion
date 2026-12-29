@@ -1,12 +1,14 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
-	"maps"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,21 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-var listingStatements = slices.Concat(listingTextsV1.now.statements(), listingTextsV1.routed.statements(), plainV2KeysTexts(), []string{priorityListings.keys}, priorityPageStatements)
-
-var priorityPageStatements = []string{priorityListings.atOffset, priorityListings.after}
-
-var keyedListingCounts = map[string]string{
-	listingTextsV1.now.every.keys:  listingTextsV1.now.every.count,
-	listingTextsV1.now.every.page:  listingTextsV1.now.every.count,
-	listingTextsV1.now.pinned.keys: listingTextsV1.now.pinned.count,
-	listingTextsV1.now.pinned.page: listingTextsV1.now.pinned.count,
-	priorityListings.keys:          priorityListings.count,
-	priorityListings.atOffset:      priorityListings.count,
-	priorityListings.after:         priorityListings.count,
-}
-
-var listingReadStatements = slices.Concat(listingStatements, slices.Collect(maps.Values(keyedListingCounts)), []string{issueFactsQuery, issueRowsQuery})
+var listingStatements = slices.Concat(listingTextsV1.statements(), plainV2KeysTexts(), priorityPageTexts.statements())
 
 func plainV2KeysTexts() []string {
 	var texts []string
@@ -53,12 +41,24 @@ func plainV2CountTexts() []string {
 	return texts
 }
 
-func (texts listingTextPair) statements() []string {
-	return []string{texts.every.keys, texts.every.page, texts.pinned.keys, texts.pinned.page}
+func (texts listingTexts) statements() []string {
+	var all []string
+	for _, shapes := range []listingShapes{texts.walk, texts.resolved} {
+		all = append(all, shapes.unpaged, shapes.pinned, shapes.paged, shapes.pinnedPaged)
+	}
+	return all
+}
+
+func (shapes priorityPageShapes) statements() []string {
+	return []string{shapes.unpaged, shapes.atOffset, shapes.after}
+}
+
+func isPriorityListingText(statement string) bool {
+	return slices.Contains(priorityPageTexts.statements(), statement)
 }
 
 func isPriorityPageText(statement string) bool {
-	return slices.Contains(priorityPageStatements, statement)
+	return statement == priorityPageTexts.atOffset || statement == priorityPageTexts.after
 }
 
 func listingRequest(t *testing.T, handler http.Handler, trace *speedTrace, target string) (*httptest.ResponseRecorder, speedStatement) {
@@ -66,21 +66,7 @@ func listingRequest(t *testing.T, handler http.Handler, trace *speedTrace, targe
 	return requestStatement(t, handler, trace, target, listingStatements)
 }
 
-func listingStatementsSent(t *testing.T, handler http.Handler, trace *speedTrace, target string) (*httptest.ResponseRecorder, []speedStatement) {
-	t.Helper()
-	return statementsSent(t, handler, trace, target, listingReadStatements)
-}
-
 func requestStatement(t *testing.T, handler http.Handler, trace *speedTrace, target string, texts []string) (*httptest.ResponseRecorder, speedStatement) {
-	t.Helper()
-	response, matched := statementsSent(t, handler, trace, target, texts)
-	if len(matched) != 1 {
-		t.Fatalf("%s sent %d of the statements read here, want one", target, len(matched))
-	}
-	return response, matched[0]
-}
-
-func statementsSent(t *testing.T, handler http.Handler, trace *speedTrace, target string, texts []string) (*httptest.ResponseRecorder, []speedStatement) {
 	t.Helper()
 	trace.take()
 	request := httptest.NewRequestWithContext(context.WithValue(context.Background(), countedRead{}, true), http.MethodGet, target, nil)
@@ -91,7 +77,11 @@ func statementsSent(t *testing.T, handler http.Handler, trace *speedTrace, targe
 		t.Fatalf("read %s: status=%d body=%.300s", target, response.Code, response.Body.String())
 	}
 	sent, _ := trace.take()
-	return response, slices.DeleteFunc(sent, func(statement speedStatement) bool { return !slices.Contains(texts, statement.sql) })
+	matched := slices.DeleteFunc(sent, func(statement speedStatement) bool { return !slices.Contains(texts, statement.sql) })
+	if len(matched) != 1 {
+		t.Fatalf("%s sent %d of the statements read here of the %d statements the trace saw, want one", target, len(matched), len(sent))
+	}
+	return response, matched[0]
 }
 
 func newGeneralListingServer(t *testing.T, database *store.Store) (http.Handler, *speedTrace) {
@@ -160,6 +150,7 @@ func (p forcedPlan) read(t *testing.T, target string) *httptest.ResponseRecorder
 
 type forcedPlanReading struct {
 	top             analyzedNode
+	milliseconds    float64
 	serialized      float64
 	plan            string
 	jit, mode       string
@@ -218,22 +209,20 @@ func analysed(t *testing.T, connection *pgxpool.Conn, statement speedStatement, 
 		}
 	}()
 	var raw []byte
-	const afterTheCatalogReads = 2
-	for range afterTheCatalogReads {
-		if err := connection.QueryRow(ctx, "explain (analyze, buffers, serialize, format json) execute forced_plan_statement"+speedLiterals(t, statement.arguments)).Scan(&raw); err != nil {
-			t.Fatalf("explain the statement under %s: %v", reading.mode, err)
-		}
+	if err := connection.QueryRow(ctx, "explain (analyze, buffers, serialize, format json) execute forced_plan_statement"+speedLiterals(t, statement.arguments)).Scan(&raw); err != nil {
+		t.Fatalf("explain the statement under %s: %v", reading.mode, err)
 	}
 	var plans []explainedPlan
 	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
 		t.Fatalf("read the statement's plan under %s: %d plans, %v", reading.mode, len(plans), err)
 	}
-	reading.top, reading.plan = plans[0].Plan, string(raw)
+	reading.top, reading.milliseconds, reading.plan = plans[0].Plan, plans[0].ExecutionTime, string(raw)
 	reading.serialized = plans[0].Serialization.SharedHitBlocks + plans[0].Serialization.SharedReadBlocks
 }
 
 type explainedPlan struct {
 	Plan          analyzedNode `json:"Plan"`
+	ExecutionTime float64      `json:"Execution Time"`
 	Serialization struct {
 		SharedHitBlocks  float64 `json:"Shared Hit Blocks"`
 		SharedReadBlocks float64 `json:"Shared Read Blocks"`
@@ -253,6 +242,16 @@ func plannedRuns(t *testing.T, q interface {
 
 func (r forcedPlanReading) buffers() float64 {
 	return r.top.SharedHitBlocks + r.top.SharedReadBlocks
+}
+
+func (r forcedPlanReading) busiest(n int) string {
+	nodes := r.top.everyNode()
+	slices.SortStableFunc(nodes, func(a, b analyzedNode) int { return cmp.Compare(b.Loops, a.Loops) })
+	named := []string{}
+	for _, node := range nodes[:min(n, len(nodes))] {
+		named = append(named, fmt.Sprintf("%s (%.0f runs)", node.name(), node.Loops))
+	}
+	return strings.Join(named, ", ")
 }
 
 const warmReads = 10

@@ -445,7 +445,7 @@ func issuePlainProjectFilterV2(oneProject bool) string {
 }
 
 var issuePlainFilterArmsV2 = issueListStatusFilter + `
-		  and ` + issueListParentFilterV2 + issueListFilterTermsAfterParent + `
+		  and ` + issueListParentFilterV2 + issueListFilterTermsAfterParentV2 + `
 		  and ` + issueListUpdatedToFilter + `
 		  and ` + issueListAccessFilterV2 + issueBoardFilterArmsV2 + issueMovedTypeGuard
 
@@ -457,7 +457,7 @@ func issuePlainStoredFilterArmsV2(drops bool) string {
 	return issueListStatusFilter + `
 		  and ` + issueListParentFilterV2 + `
 		  and ` + issueListUpdatedFromFilter + `
-		  and ` + issueListLabelFilter + `
+		  and ` + issueListLabelFilterV2 + `
 		  and ` + issueListOpenFilter + `
 		  and ((cardinality($7::smallint[]) = 0 and not $8::boolean) or ` + test + `)
 		  and ` + issueListClosedFilter + `
@@ -870,7 +870,7 @@ func issueFilteredRowFilter(routes bool) string {
 		  and ` + issueListParentFilterV2 + `
 		  and ` + issueListUpdatedFromFilter + `
 		  and ` + issueListUpdatedToFilter + `
-		  and ` + issueListLabelFilter + `
+		  and ` + issueListLabelFilterV2 + `
 		  and ` + issueListOpenFilter + `
 		  and ` + issueListClosedFilter + issueBoardFilterArmsV2 + movedTypeGuard
 }
@@ -1256,6 +1256,14 @@ func scanIssueRouteCandidatesV2(ctx context.Context, q queryer, listQuery string
 	return candidates, rows.Err()
 }
 
+func (s *server) resolveRosterForListing(w http.ResponseWriter, r *http.Request, routeStatus string) (routeRoster, bool) {
+	roster, err := s.readListingRoster(r.Context(), routeStatus)
+	if !s.admitListingRoster(w, r, roster, err, routeStatus) {
+		return routeRoster{}, false
+	}
+	return roster, true
+}
+
 func (s *server) readListingRoster(ctx context.Context, routeStatus string) (routeRoster, error) {
 	if routeStatus != "" && routeStatus != model.RouteUnknown {
 		return s.readRouteRoster(ctx)
@@ -1284,22 +1292,26 @@ func (s *server) admitListingRoster(w http.ResponseWriter, r *http.Request, rost
 	return false
 }
 
-func (s *server) enrichIssueListV2(ctx context.Context, items []issueListItemV2, known *routeRoster) {
+func (s *server) enrichIssueListV2(w http.ResponseWriter, r *http.Request, items []issueListItemV2, known *routeRoster) ([]issueListItemV2, bool) {
 	if !slices.ContainsFunc(items, func(item issueListItemV2) bool {
 		return item.Route != nil || item.Claim != nil && item.Claim.Actor.Kind == "session"
 	}) {
-		return
+		return items, true
 	}
 	var roster routeRoster
 	if known != nil {
 		roster = *known
 	} else {
-		roster = s.routeRosterOrUnknown(ctx)
+		var ok bool
+		if roster, ok = s.resolveRosterForListing(w, r, ""); !ok {
+			return nil, false
+		}
 	}
 	now := s.clock().Now()
 	for i := range items {
 		roster.judge(&items[i].IssueSummary, now)
 	}
+	return items, true
 }
 
 type v2IssueListRead struct {
@@ -1488,7 +1500,10 @@ func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		s.enrichIssueListV2(r.Context(), items, read.known)
+		items, ok := s.enrichIssueListV2(w, r, items, read.known)
+		if !ok {
+			return
+		}
 		s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page), read.steps, read.billingOwner)
 		return
 	}
@@ -1525,11 +1540,9 @@ func (s *server) inReadSnapshot(ctx context.Context, read func(tx pgx.Tx) error)
 
 const plainReadWorkMem = "32MB"
 
-const plainReadSettings = `select set_config('plan_cache_mode', 'force_custom_plan', true), set_config('work_mem', '` + plainReadWorkMem + `', true)`
-
 func (s *server) inPlainReadSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
 	return pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, plainReadSettings); err != nil {
+		if _, err := tx.Exec(ctx, `select set_config('plan_cache_mode', 'force_custom_plan', true), set_config('work_mem', '`+plainReadWorkMem+`', true)`); err != nil {
 			return err
 		}
 		return read(tx)
@@ -1644,7 +1657,10 @@ func (s *server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 			read.listed.judge(&items[i].IssueSummary, now)
 		}
 	} else {
-		s.enrichIssueListV2(ctx, items, nil)
+		var ok bool
+		if items, ok = s.enrichIssueListV2(w, r, items, nil); !ok {
+			return
+		}
 	}
 	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page), read.steps, read.billingOwner)
 }
@@ -1737,7 +1753,10 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		s.enrichIssueListV2(r.Context(), items, read.known)
+		items, ok := s.enrichIssueListV2(w, r, items, read.known)
+		if !ok {
+			return
+		}
 		s.writeIssueListPageV2(w, r, newChangedAfterPageV2(items, read.page, through, complete), false, read.billingOwner)
 		return
 	}

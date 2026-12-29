@@ -274,10 +274,6 @@ func TestTheBacklogMoveReadsTheNewestMoveThroughItsIndex(t *testing.T) {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
 	defer connection.Release()
-	var listed []string
-	if err := corpus.database.Pool.QueryRow(ctx, `select array_agg(key) from issues where project_key = $1`, backlogMoveProject).Scan(&listed); err != nil {
-		t.Fatalf("read the keys of %s: %v", backlogMoveProject, err)
-	}
 
 	statements := []struct {
 		name, sql, part string
@@ -285,7 +281,7 @@ func TestTheBacklogMoveReadsTheNewestMoveThroughItsIndex(t *testing.T) {
 		reads           int
 	}{
 		{"the second fault", priorityReadQuery, priorityBacklogListCTE, []any{corpus.priorities, []string{}}, len(corpus.backlog)},
-		{"a block with ?moved=true", issueRowsQuery, "", []any{listed, true}, corpus.standingInBacklog()},
+		{"the listing with ?moved=true", listingTextsV1.walk.unpaged, "", projectListingArguments(backlogMoveProject, true), corpus.standingInBacklog()},
 	}
 	for statementNumber, statement := range statements {
 		parameters, literals := benchtime.PreparedArguments(t, statement.name, statement.arguments...)
@@ -434,12 +430,24 @@ func backlogMoveAnswers(t *testing.T, database *store.Store, priorities, setup [
 		t.Fatalf("run the priorities read's statement: %v", err)
 	}
 	answer.Count, answer.ByPriority, answer.Backlog = read.parked.resolve(true)
-	keys, err := readIssueKeys(ctx, tx, listingTextsV1.now.every.keys, projectListingArguments(backlogMoveProject, true)...)
+	listed, err := tx.Query(ctx, listingTextsV1.walk.unpaged, projectListingArguments(backlogMoveProject, true)...)
 	if err != nil {
-		t.Fatalf("read the listing's keys: %v", err)
+		t.Fatalf("run the listing: %v", err)
 	}
-	if answer.Listing, err = readIssuesByKey(ctx, tx, keys, true); err != nil {
-		t.Fatalf("read the listing's issues: %v", err)
+	defer listed.Close()
+	for listed.Next() {
+		var row issueSummaryRow
+		if err := listed.Scan(row.targets()...); err != nil {
+			t.Fatalf("read a row of the listing: %v", err)
+		}
+		issue, err := row.resolveWith(nil)
+		if err != nil {
+			t.Fatalf("resolve a row of the listing: %v", err)
+		}
+		answer.Listing = append(answer.Listing, issue)
+	}
+	if err := listed.Err(); err != nil {
+		t.Fatalf("read the listing: %v", err)
 	}
 	return answer
 }

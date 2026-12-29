@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"log/slog"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -15,27 +14,37 @@ func visibleIssueKeyColumn(key, viewerParam string) string {
 	return "case when not " + access.IssueKeyHiddenClause(key, viewerParam) + " then " + key + " end"
 }
 
-func projectIssueSummaries(ctx context.Context, issues []displaymodel.IssueSummary) {
+func projectIssueSummaries(ctx context.Context, q store.Queryer, issues []displaymodel.IssueSummary) error {
 	if !viewerHidesRows(ctx) {
-		return
+		return nil
 	}
-	sees := projectSeen(ctx)
-	hidden := func(key *string) bool {
-		if key == nil {
-			return false
+	var keys []string
+	for i := range issues {
+		issue := &issues[i]
+		if issue.Parent != nil {
+			keys = append(keys, *issue.Parent)
 		}
-		project, _, _ := strings.Cut(*key, "-")
-		return !sees(project)
+		if issue.PriorityFrom != nil {
+			keys = append(keys, *issue.PriorityFrom)
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	hidden, err := hiddenIssueKeys(ctx, q, keys)
+	if err != nil || len(hidden) == 0 {
+		return err
 	}
 	for i := range issues {
 		issue := &issues[i]
-		if hidden(issue.Parent) {
+		if issue.Parent != nil && hidden[*issue.Parent] {
 			issue.Parent = nil
 		}
-		if hidden(issue.PriorityFrom) {
+		if issue.PriorityFrom != nil && hidden[*issue.PriorityFrom] {
 			issue.PriorityFrom = nil
 		}
 	}
+	return nil
 }
 
 func projectWrittenIssue(ctx context.Context, q store.Queryer, issue *model.Issue) {
