@@ -1878,9 +1878,6 @@ func TestStaticHandlerRevalidatesPagesByContent(t *testing.T) {
 	}
 }
 
-// scriptSources is the script-src hash source of each of scripts, an inline script's text as the
-// test wrote it, each after a space as the policy writes them: computed here from the bytes the
-// test wrote, not read back from the server.
 func scriptSources(scripts ...string) string {
 	var sources strings.Builder
 	for _, script := range scripts {
@@ -1897,8 +1894,18 @@ func policyAt(host, scripts string) string {
 		"; object-src 'none'; base-uri 'none'; form-action 'self'; report-uri /api/csp-reports"
 }
 
-// policyDirective is the directive of policy named name, with its sources, or "" where the policy
-// names none.
+func fallbackPolicies(scripts string) []string {
+	return []string{
+		"default-src 'self'; script-src" + scripts + " 'self' 'self'" +
+			"; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'" +
+			"; worker-src 'self' 'self'; object-src 'none'; base-uri 'none'; form-action 'self'" +
+			"; report-uri /api/csp-reports; frame-ancestors 'none'",
+		"script-src" + scripts + " http://*:*/assets/ https://*:*/assets/ http://*:*/push-label.js https://*:*/push-label.js" +
+			"; worker-src http://*:*/assets/ https://*:*/assets/ http://*:*/sw.js https://*:*/sw.js" +
+			"; report-uri /api/csp-reports",
+	}
+}
+
 func policyDirective(policy, name string) string {
 	for directive := range strings.SplitSeq(policy, "; ") {
 		if directive == name || strings.HasPrefix(directive, name+" ") {
@@ -1910,7 +1917,6 @@ func policyDirective(policy, name string) string {
 
 type pageFrame struct{ policy, options string }
 
-// framedByNoSite is the frame protection of every page but an issue's conversation page.
 var framedByNoSite = pageFrame{policy: "frame-ancestors 'none'", options: "DENY"}
 
 func requireFrame(t *testing.T, what string, response *httptest.ResponseRecorder, frame pageFrame) {
@@ -1947,15 +1953,6 @@ func requirePageHeaders(t *testing.T, what, host string, response *httptest.Resp
 	requireFrame(t, what, response, frame)
 }
 
-// Every HTML page the router serves carries the page headers: one enforced policy, whose
-// script-src names the hash of each inline script of that page, read from the page served, and the
-// build's assets at the address the page was asked at, and whose report-uri alone names the report
-// route, with no Reporting-Endpoints; HSTS; nosniff; and frame-ancestors 'none' and
-// X-Frame-Options: DENY, on an issue's conversation page too on a server that names no site that
-// may frame it. Each page route carries them - the root, the page by its file name, a browser route's
-// shell, an issue's conversation page, a second page, a HEAD and a 304 revalidation - and so does
-// the sign-in callback's refusal page, which has no script. Every file the dashboard serves
-// carries nosniff, its 404 included.
 func TestEveryPageAndFileCarriesItsSecurityHeaders(t *testing.T) {
 	t.Parallel()
 	const (
@@ -2022,6 +2019,15 @@ func TestEveryPageAndFileCarriesItsSecurityHeaders(t *testing.T) {
 	}
 	requirePageHeaders(t, "the sign-in refusal page", "dispatch.test", refused, framedByNoSite)
 
+	fallbackRefused := httptest.NewRecorder()
+	writeSignInRefusedPage(fallbackRefused, "dispatch_dev.example", "person@example.com", "/", identity.ErrNotMember)
+	if fallbackRefused.Code != http.StatusForbidden || !strings.HasPrefix(fallbackRefused.Header().Get("Content-Type"), "text/html") {
+		t.Errorf("the fallback-host sign-in refusal page: status %d Content-Type %q, want 403 text/html", fallbackRefused.Code, fallbackRefused.Header().Get("Content-Type"))
+	}
+	if got, want := fallbackRefused.Header().Values("Content-Security-Policy"), fallbackPolicies(""); !slices.Equal(got, want) {
+		t.Errorf("the fallback-host sign-in refusal page's Content-Security-Policy is %q, want separate header values %q", got, want)
+	}
+
 	for path, status := range map[string]int{
 		"/assets/app.js":     http.StatusOK,
 		"/favicon.svg":       http.StatusOK,
@@ -2036,82 +2042,144 @@ func TestEveryPageAndFileCarriesItsSecurityHeaders(t *testing.T) {
 	}
 }
 
-// A source with a path needs a host, so a policy names the address its answer was asked at, any
-// name and port alike, whether or not a setting names it: no host name gets 'self', which would
-// admit an upload as a script. 'self' stands where no policy can name the address: an IP address
-// other than 127.0.0.1, which the CSP standard lets no source match, and a Host header that is no
-// host name, of which no byte reaches the policy.
 func TestAPolicyNamesTheAddressItsPageWasAskedAt(t *testing.T) {
 	t.Parallel()
+	const script = `window.dispatchAddress = "fallback";`
+	const page = "<!doctype html><title>Dispatch</title><script>" + script + "</script>"
 	webDist := t.TempDir()
-	if err := os.WriteFile(filepath.Join(webDist, "index.html"), []byte("<!doctype html><title>Dispatch</title>"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(webDist, "index.html"), []byte(page), 0o600); err != nil {
 		t.Fatalf("write dashboard index: %v", err)
 	}
 	handler, context := newTestRouter(t)
 	context.WebDistDir = webDist
-	served := func(host string) string {
+	served := func(host, validator string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/", nil)
 		request.Host = host
+		if validator != "" {
+			request.Header.Set("If-None-Match", validator)
+		}
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET / at %q: status %d, want 200", host, response.Code)
-		}
-		return response.Header().Get("Content-Security-Policy")
+		return response
 	}
 	for _, host := range []string{
 		"dispatch.example", "dispatch.example:8443", "dispatch", "localhost:8766", "old-name.dispatch.example", "127.0.0.1", "127.0.0.1:8766",
 	} {
-		if got, want := served(host), policyAt(host, "")+"; frame-ancestors 'none'"; got != want {
-			t.Errorf("at %q the policy is %q, want %q", host, got, want)
+		response := served(host, "")
+		if response.Code != http.StatusOK || response.Body.String() != page {
+			t.Fatalf("GET / at %q: status %d body %q, want 200 and %q", host, response.Code, response.Body.String(), page)
 		}
+		requirePageHeaders(t, "GET / at "+strconv.Quote(host), host, response, framedByNoSite, script)
 	}
 	for _, host := range []string{
 		"100.64.0.1", "10.1.2.3:8766", "[::1]:8766", "[fd7a:115c:a1e0::1]", "dispatch_dev.example", "dispatch.example.", "dispatch.example:port",
 		"a.example; script-src *", "a.example,b.example", "*.example", "'unsafe-inline'", "a.example/uploads", "",
 	} {
-		policy := served(host)
-		for name, want := range map[string]string{"script-src": "script-src 'self' 'self'", "worker-src": "worker-src 'self' 'self'"} {
-			if got := policyDirective(policy, name); got != want {
-				t.Errorf("at %q the policy's %s is %q, want %q", host, name, got, want)
+		response := served(host, "")
+		if response.Code != http.StatusOK || response.Body.String() != page {
+			t.Fatalf("GET / at %q: status %d body %q, want 200 and %q", host, response.Code, response.Body.String(), page)
+		}
+		validator := response.Header().Get("ETag")
+		if validator == "" {
+			t.Fatalf("GET / at %q has no ETag for revalidation", host)
+		}
+		revalidated := served(host, validator)
+		if revalidated.Code != http.StatusNotModified || revalidated.Body.Len() != 0 {
+			t.Errorf("GET / revalidated at %q: status %d body %q, want 304 and no body", host, revalidated.Code, revalidated.Body.String())
+		}
+		for _, answer := range []struct {
+			what     string
+			response *httptest.ResponseRecorder
+		}{
+			{"GET /", response},
+			{"GET / revalidated", revalidated},
+		} {
+			if got, want := answer.response.Header().Values("Content-Security-Policy"), fallbackPolicies(scriptSources(script)); !slices.Equal(got, want) {
+				t.Errorf("%s at %q: Content-Security-Policy is %q, want separate header values %q", answer.what, host, got, want)
+			}
+			for _, header := range []struct{ name, want string }{
+				{"Strict-Transport-Security", "max-age=31536000; includeSubDomains"},
+				{"X-Content-Type-Options", "nosniff"},
+				{"X-Frame-Options", "DENY"},
+			} {
+				if got := answer.response.Header().Values(header.name); len(got) != 1 || got[0] != header.want {
+					t.Errorf("%s at %q: %s is %q, want exactly %q", answer.what, host, header.name, got, header.want)
+				}
+			}
+			for _, name := range []string{"Content-Security-Policy-Report-Only", "Reporting-Endpoints"} {
+				if got := answer.response.Header().Values(name); len(got) != 0 {
+					t.Errorf("%s at %q: %s is %q, want none", answer.what, host, name, got)
+				}
 			}
 		}
 	}
 }
 
-// A worker follows the policy of its own script and not that of its page, so every file it can
-// start from carries one: each of the build's assets, one that only the asset store still holds
-// too, lets WebAssembly compile, which colours Go, C++ and Markdown code and which no page's policy
-// allows, and the service worker's file lets it import push-label.js, the one script it loads. No
-// site may frame one either, since the store can still hold a page of an earlier build.
 func TestTheFilesAWorkerStartsFromCarryThePolicy(t *testing.T) {
 	t.Parallel()
+	const (
+		worker     = "self.onmessage = null;\n"
+		compressed = "the compressed worker"
+		retained   = "self.onmessage = () => postMessage('retained');\n"
+		script     = `window.dispatchWorkerPage = true;`
+		page       = "<!doctype html><script>" + script + "</script>"
+	)
 	webDist := t.TempDir()
 	if err := os.Mkdir(filepath.Join(webDist, "assets"), 0o700); err != nil {
 		t.Fatalf("make the assets directory: %v", err)
 	}
-	for _, name := range []string{"assets/app.worker.js", "assets/app.worker.js.br", "sw.js"} {
-		if err := os.WriteFile(filepath.Join(webDist, name), []byte("self.onmessage = null;\n"), 0o600); err != nil {
+	for name, body := range map[string]string{
+		"assets/app.worker.js":    worker,
+		"assets/app.worker.js.br": compressed,
+		"assets/worker.html":      page,
+		"sw.js":                  worker,
+	} {
+		if err := os.WriteFile(filepath.Join(webDist, name), []byte(body), 0o600); err != nil {
 			t.Fatalf("write %s: %v", name, err)
 		}
 	}
 	handler, context := newTestRouter(t)
 	context.WebDistDir = webDist
-	context.AssetStore = &fakeAssetStore{assets: map[string]string{"assets/previous-build.worker.js": "self.onmessage = null;\n"}}
-	const host = "dispatch.example:8443"
-	asset := policyAt(host, " 'wasm-unsafe-eval'") + "; frame-ancestors 'none'"
-	for _, file := range []struct{ path, encoding, policy string }{
-		{"/assets/app.worker.js", "", asset},
-		{"/assets/app.worker.js", "br", asset},
-		{"/assets/previous-build.worker.js", "", asset},
-		{"/sw.js", "", policyAt(host, "") + "; frame-ancestors 'none'"},
+	context.AssetStore = &fakeAssetStore{assets: map[string]string{"assets/previous-build.worker.js": retained}}
+	for _, address := range []struct {
+		host     string
+		fallback bool
+	}{
+		{"dispatch.example:8443", false},
+		{"127.0.0.1:8766", false},
+		{"100.64.0.1", true},
+		{"10.1.2.3:8766", true},
+		{"[::1]:8766", true},
+		{"[fd7a:115c:a1e0::1]", true},
+		{"dispatch_dev.example", true},
+		{"dispatch.example.", true},
+		{"a.example; script-src *", true},
 	} {
-		request := httptest.NewRequest(http.MethodGet, "https://"+host+file.path, nil)
-		request.Header.Set("Accept-Encoding", file.encoding)
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		if got := response.Header().Values("Content-Security-Policy"); response.Code != http.StatusOK || len(got) != 1 || got[0] != file.policy {
-			t.Errorf("GET %s (%q): status %d, Content-Security-Policy %q, want 200 and exactly %q", file.path, file.encoding, response.Code, got, file.policy)
+		for _, file := range []struct{ path, encoding, body, scripts string }{
+			{"/assets/app.worker.js", "", worker, " 'wasm-unsafe-eval'"},
+			{"/assets/app.worker.js", "br", compressed, " 'wasm-unsafe-eval'"},
+			{"/assets/previous-build.worker.js", "", retained, " 'wasm-unsafe-eval'"},
+			{"/sw.js", "", worker, ""},
+			{"/assets/worker.html", "", page, scriptSources(script)},
+		} {
+			request := httptest.NewRequest(http.MethodGet, "https://dispatch.test"+file.path, nil)
+			request.Host = address.host
+			request.Header.Set("Accept-Encoding", file.encoding)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusOK || response.Body.String() != file.body {
+				t.Errorf("GET %s (%q) at %q: status %d body %q, want 200 and %q", file.path, file.encoding, address.host, response.Code, response.Body.String(), file.body)
+			}
+			if got := response.Header().Get("Content-Encoding"); got != file.encoding {
+				t.Errorf("GET %s (%q) at %q: Content-Encoding %q, want %q", file.path, file.encoding, address.host, got, file.encoding)
+			}
+			want := []string{policyAt(address.host, file.scripts) + "; frame-ancestors 'none'"}
+			if address.fallback {
+				want = fallbackPolicies(file.scripts)
+			}
+			if got := response.Header().Values("Content-Security-Policy"); !slices.Equal(got, want) {
+				t.Errorf("GET %s (%q) at %q: Content-Security-Policy %q, want separate header values %q", file.path, file.encoding, address.host, got, want)
+			}
 		}
 	}
 }
