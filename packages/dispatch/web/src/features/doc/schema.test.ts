@@ -87,8 +87,8 @@ test("the compiled manifest creates the image's link and link title from 26, and
   }
   expect(versionsOf(image)).toEqual({ creatable: 1, since: 1 });
   expect(image.attribute_versions).toEqual({
-    link: { creatable_since: version, since: version },
-    linkTitle: { creatable_since: version, since: version },
+    link: { creatable_since: 26, since: 26 },
+    linkTitle: { creatable_since: 26, since: 26 },
   });
   expect(schemaCreatable(compiledBlockSchema)).toBe(version);
   expect(schemaCreatable(withImageAttributes(compiledBlockSchema, undefined))).toBe(25);
