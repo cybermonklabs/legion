@@ -1929,17 +1929,27 @@ function githubCardTargets(event: DispatchEvent, queryClient?: QueryClient): Ref
       }
       const refs = pull_request_refs ?? pull_requests.map((number) => ({ repo, number }));
       const matchPull = pullRequestLinkMatch(refs);
+      const needsChecksRead = new Map<unknown, () => boolean>();
       if (queryClient !== undefined) {
         const links = queryClient
           .getQueryCache()
           .findAll({ queryKey: ["github-link"], predicate: matchPull });
         for (const { queryKey: [, url] } of links) {
-          markGitHubChecksForRevalidation(queryClient, ["github-link-checks", url, head]);
+          const needsRead = markGitHubChecksForRevalidation(queryClient, [
+            "github-link-checks",
+            url,
+            head,
+          ]);
+          needsChecksRead.set(url, needsRead);
         }
       }
       return [
         { queryKey: ["github-link"], match: matchPull },
-        { queryKey: ["github-link-checks"], match: pullRequestLinkMatch(refs, head) },
+        {
+          queryKey: ["github-link-checks"],
+          match: pullRequestLinkMatch(refs, head),
+          when: (_answer, { queryKey: [, url] }) => needsChecksRead.get(url)?.() ?? true,
+        },
       ];
     }
     case "issue.pull_request_attribution_changed":

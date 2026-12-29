@@ -1,8 +1,8 @@
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import {
+  hashKey,
   infiniteQueryOptions,
-  type Query,
   type QueryClient,
   type QueryFunctionContext,
   type QueryKey,
@@ -587,26 +587,54 @@ const GITHUB = {
 } as const;
 
 const GITHUB_REVALIDATION_HEADERS = { "Cache-Control": "no-cache" } as const;
-const pendingGitHubChecks = new WeakMap<Query, symbol>();
+const MAX_PENDING_GITHUB_CHECKS = 1_024;
 
-export function markGitHubChecksForRevalidation(client: QueryClient, queryKey: QueryKey): void {
-  // The pull read can still be in flight, so the checks query may have no observer yet.
-  const query = client.getQueryCache().build(client, { ...GITHUB, queryKey });
-  pendingGitHubChecks.set(query, Symbol());
+interface PendingGitHubChecks {
+  requested: number;
+  answered: number;
+}
+
+const pendingGitHubChecks = new WeakMap<QueryClient, Map<string, PendingGitHubChecks>>();
+
+/** Records the event and tells its batch whether a successful read has answered it. */
+export function markGitHubChecksForRevalidation(
+  client: QueryClient,
+  queryKey: QueryKey
+): () => boolean {
+  let pending = pendingGitHubChecks.get(client);
+  if (pending === undefined) {
+    pending = new Map();
+    pendingGitHubChecks.set(client, pending);
+  }
+  // Keep the mark even if the checks query has no observer and leaves the cache.
+  const key = hashKey(queryKey);
+  const mark = pending.get(key) ?? { requested: 0, answered: 0 };
+  const requested = ++mark.requested;
+  pending.delete(key);
+  pending.set(key, mark);
+  if (pending.size > MAX_PENDING_GITHUB_CHECKS) {
+    const oldest = pending.keys().next();
+    if (!oldest.done) pending.delete(oldest.value);
+  }
+  return () => mark.answered < requested;
 }
 
 export async function withGitHubChecksRevalidation<T>(
   context: QueryFunctionContext,
   read: (headers?: Readonly<Record<string, string>>) => Promise<T>
 ): Promise<T> {
-  const query = context.client.getQueryCache().find({ exact: true, queryKey: context.queryKey });
-  const event = query === undefined ? undefined : pendingGitHubChecks.get(query);
-  if (query === undefined || event === undefined) return read();
+  const pending = pendingGitHubChecks.get(context.client);
+  if (pending === undefined) return read();
+  const key = hashKey(context.queryKey);
+  const mark = pending.get(key);
+  if (mark === undefined) return read();
 
+  const requested = mark.requested;
   const answer = await read(GITHUB_REVALIDATION_HEADERS);
-  // A newer event can arrive while the lists are being read. Leave its mark in place.
-  if (pendingGitHubChecks.get(query) === event && !context.signal.aborted) {
-    pendingGitHubChecks.delete(query);
+  if (!context.signal.aborted) {
+    mark.answered = Math.max(mark.answered, requested);
+    // A newer event can arrive while the lists are being read. Leave its mark in place.
+    if (mark.requested === requested && pending.get(key) === mark) pending.delete(key);
   }
   return answer;
 }
