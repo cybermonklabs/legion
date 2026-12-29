@@ -50,7 +50,7 @@ func (c Consumer) Marks(ctx context.Context) error {
 	if c.Log != nil {
 		c.Log = &marksLogWriter{output: c.Log}
 	}
-	sources, allowInstalled := c.markSources(ctx)
+	sources, allowInstalled, sourceErr := c.markSources(ctx)
 	failures := make([]error, len(engines))
 	var suppliers sync.WaitGroup
 	for i, engine := range engines {
@@ -63,21 +63,24 @@ func (c Consumer) Marks(ctx context.Context) error {
 	// Reserve the refresh deadline for suppliers before reading optional indexes.
 	suppliers.Wait()
 	for _, engine := range engines {
-		if len(c.Buckets) == 0 || ctx.Err() != nil {
+		if sourceErr != nil || len(c.Buckets) == 0 || ctx.Err() != nil {
 			break
 		}
 		if err := c.markEngine(ctx, engine, sources, allowInstalled, optionalMarks); err != nil {
 			failures = append(failures, fmt.Errorf("optional marks for engine %s: %w", engine, err))
 		}
 	}
-	return errors.Join(failures...)
+	return errors.Join(append(failures, sourceErr)...)
 }
 
-func (c Consumer) markSources(ctx context.Context) (Sources, bool) {
-	installed, _ := c.installedSources()
-	image := c.imageSources()
+func (c Consumer) markSources(ctx context.Context) (Sources, bool, error) {
+	installed, _, installedErr := c.installedSources()
+	image, imageErr := c.imageSources()
+	if err := errors.Join(installedErr, imageErr); err != nil {
+		return Sources{}, false, err
+	}
 	if len(c.Buckets) == 0 {
-		return installed, true
+		return installed, true, nil
 	}
 	// Leave time for the supplying indexes when source lists are slow.
 	budget := indexReadTimeout
@@ -88,15 +91,18 @@ func (c Consumer) markSources(ctx context.Context) (Sources, bool) {
 	defer cancel()
 	order, _ := c.bucketOrder(listCtx)
 	fetched, readErr := c.readSources(listCtx, order)
+	if errors.Is(readErr, ErrObjectIntegrity) {
+		return Sources{}, false, readErr
+	}
 	if readErr != nil {
 		c.log("read source identities for marks: %v", readErr)
 	}
 	sources, err := latestSources(installed, image, fetched)
 	if err != nil {
 		c.log("resolve source identities for marks: %v", err)
-		return installed, installed.Sources == nil
+		return installed, installed.Sources == nil, nil
 	}
-	return sources, readErr != nil
+	return sources, readErr != nil, nil
 }
 
 func (c Consumer) markEngine(ctx context.Context, engine string, sources Sources, allowInstalled bool, pass marksPass) error {
@@ -271,7 +277,7 @@ func marksBaseDir(engineDir, repo string) (string, error) {
 			return "", err
 		}
 		if !info.IsDir() {
-			return "", nil
+			return "", fmt.Errorf("%w: withdrawal path %s is not a directory", ErrObjectIntegrity, current)
 		}
 	}
 	return bases, nil

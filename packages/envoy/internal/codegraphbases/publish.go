@@ -318,7 +318,7 @@ func (s Store) publicationDecision(ctx context.Context, bucket, repo string, ind
 			continue
 		}
 		err := s.CheckEntry(ctx, bucket, repo, entry.RepositoryID, index.Engine.Hash, prior)
-		if errors.Is(err, storage.ErrObjectNotExist) || errors.Is(err, ErrObjectIntegrity) {
+		if errors.Is(err, storage.ErrObjectNotExist) && !errors.Is(err, ErrObjectIntegrity) {
 			continue
 		}
 		if err != nil {

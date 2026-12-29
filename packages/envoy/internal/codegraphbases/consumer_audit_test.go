@@ -2,6 +2,7 @@ package codegraphbases
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -187,6 +189,255 @@ func TestFetchRefusesWithdrawalFromAnotherBucket(t *testing.T) {
 	}
 }
 
+func TestFetchDistinguishesDeniedIndexFromAbsentGeneration(t *testing.T) {
+	for _, denied := range []bool{false, true} {
+		t.Run(strconv.FormatBool(denied), func(t *testing.T) {
+			fake, objects := newObjectTestStore(t)
+			fixture := seedObjectTestGeneration(t, fake)
+			putConsumerAuditSources(fake, 1, objectTestRepositoryID)
+			const refusal = "named index read refused"
+			var reached atomic.Bool
+			fake.handleRequest = func(w http.ResponseWriter, req *http.Request) bool {
+				if denied && req.Method == http.MethodGet && req.URL.Query().Get("alt") == "media" &&
+					strings.HasSuffix(req.URL.Path, "/o/"+objectTestIndexName()) {
+					reached.Store(true)
+					storageTestHTTPError(w, http.StatusForbidden, refusal)
+					return true
+				}
+				return false
+			}
+			c := Consumer{Root: t.TempDir(), Objects: objects, Buckets: BucketPair{"fixture": objectTestBucket}}
+			result, err := c.Fetch(t.Context(), objectTestRepo, fixture.engine.Hash, fixture.entry.Generation)
+			if denied {
+				if !reached.Load() {
+					t.Fatal("fixture did not deny the named index read")
+				}
+				if err == nil || errors.Is(err, ErrBaseMissing) || !strings.Contains(err.Error(), refusal) || result != (Prepared{}) {
+					t.Errorf("Fetch reported denied index as absence: %+v, %v", result, err)
+				}
+			} else if !errors.Is(err, ErrBaseMissing) || result != (Prepared{}) {
+				t.Errorf("Fetch with genuinely absent index = %+v, %v, want base-missing", result, err)
+			}
+		})
+	}
+}
+
+func TestFetchRefusesWithdrawalFromMalformedIndexEntry(t *testing.T) {
+	const mirrorBucket = "example-bases-mirror"
+	const malformedTimestamp = "invalid-publication-time"
+	t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
+	for _, tc := range []struct {
+		name                string
+		missingIndex        bool
+		malformedWithdrawal bool
+		danglingTombstone   bool
+	}{
+		{name: "clean index fallback"},
+		{name: "404 index fallback", missingIndex: true},
+		{name: "malformed withdrawn entry", malformedWithdrawal: true},
+		{name: "dangling repository tombstone", danglingTombstone: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			supplier, objects := newObjectTestStore(t)
+			mirror := publicationTimestampBucket(t, supplier, mirrorBucket)
+			putConsumerAuditSources(mirror, 1, objectTestRepositoryID)
+			fixture := seedObjectTestGeneration(t, mirror)
+			prepareFixtureIndex(t, mirror, fixture, fixture.entry)
+			indexName := objectTestIndexName()
+			index := Index{Engine: fixture.engine, Entries: []Entry{}, Withdrawn: []string{}, Retired: []RetiredEntry{}}
+			switch {
+			case tc.malformedWithdrawal:
+				withdrawn := seedObjectTestGeneration(t, supplier).entry
+				withdrawn.Run = "fixture"
+				withdrawn.RunSequence = 1
+				withdrawn.Created = time.Unix(1_700_000_000, 0).UTC()
+				withdrawn.Kind = "full"
+				withdrawn.Withdrawn = true
+				supplier.putJSON(indexName, publicationTimestampIndex{
+					Index:   index,
+					Entries: []publicationTimestampEntry{{Entry: withdrawn, PublishedAt: malformedTimestamp}},
+				})
+			case !tc.missingIndex:
+				supplier.putJSON(indexName, index)
+			}
+
+			c := Consumer{Root: t.TempDir(), Objects: objects, Buckets: BucketPair{"fixture-a": mirrorBucket, "fixture-b": objectTestBucket}}
+			generation := fixture.entry.Generation
+			repoDir := prepareContractRepo(c, fixture.engine.Hash)
+			base := filepath.Join(repoDir, "bases", generation)
+			tombstone := filepath.Join(repoDir, "withdrawn", generation)
+			missingTarget := filepath.Join(filepath.Dir(tombstone), "missing-target")
+			var link os.FileInfo
+			if tc.danglingTombstone {
+				if err := os.MkdirAll(filepath.Dir(tombstone), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(missingTarget, tombstone); err != nil {
+					t.Fatal(err)
+				}
+				var err error
+				link, err = os.Lstat(tombstone)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lifecycleExists(t, missingTarget, false)
+			}
+
+			result, err := c.Fetch(t.Context(), objectTestRepo, fixture.engine.Hash, generation)
+			if !consumerAuditReadMedia(mirror, SourcesObjectName) {
+				t.Error("Fetch did not read the mirror's authorized source list")
+			}
+			if !tc.danglingTombstone && (!consumerAuditReadMedia(mirror, indexName) || !consumerAuditReadMedia(supplier, indexName)) {
+				t.Error("Fetch did not request both regional indexes")
+			}
+			assertPrepareContractNoStaging(t, repoDir)
+			refs := []ObjectRef{fixture.entry.Manifest, fixture.entry.Database}
+			if !tc.malformedWithdrawal && !tc.danglingTombstone {
+				if err != nil || result.Generation != generation || result.DownloadedBytes != fixture.entry.Database.Size {
+					t.Fatalf("Fetch from the readable mirror = %+v, %v", result, err)
+				}
+				for _, ref := range refs {
+					if request := consumerAuditExactMedia(ref); !slices.Contains(mirror.history(), request) {
+						t.Errorf("Fetch did not read the mirror's exact object version: %+v", request)
+					}
+				}
+				if source, err := os.ReadFile(filepath.Join(base, "source-bucket")); err != nil || string(source) != mirrorBucket+"\n" {
+					t.Errorf("installed source bucket = %q, %v, want %q", source, err, mirrorBucket)
+				}
+				return
+			}
+
+			if err == nil || result != (Prepared{}) {
+				t.Errorf("Fetch installed a generation with withdrawal evidence: %+v, %v", result, err)
+			}
+			for _, ref := range refs {
+				if consumerAuditReadMedia(mirror, ref.Object) || consumerAuditReadMedia(supplier, ref.Object) {
+					t.Errorf("Fetch requested generation media for %s", ref.Object)
+				}
+			}
+			if tc.danglingTombstone {
+				if !errors.Is(err, ErrBaseMissing) || !strings.Contains(err.Error(), "withdrawn") {
+					t.Errorf("Fetch with a dangling repository tombstone = %v, want a withdrawal refusal", err)
+				}
+				if after, err := os.Lstat(tombstone); err != nil || !os.SameFile(link, after) {
+					t.Errorf("Fetch replaced the dangling tombstone: %v", err)
+				}
+				if target, err := os.Readlink(tombstone); err != nil || target != missingTarget {
+					t.Errorf("tombstone target = %q, %v, want %q", target, err, missingTarget)
+				}
+				lifecycleExists(t, missingTarget, false)
+				lifecycleExists(t, base, false)
+				return
+			}
+
+			mark, markErr := os.Lstat(tombstone)
+			message := strings.ToLower(fmt.Sprint(err))
+			incomplete := strings.Contains(message, objectTestBucket) && strings.Contains(message, "index") &&
+				(strings.Contains(message, "incomplete") ||
+					(strings.Contains(message, "publishedat") && strings.Contains(message, malformedTimestamp)))
+			if (markErr != nil || !mark.Mode().IsRegular()) && !incomplete {
+				t.Errorf("Fetch reported neither a persisted withdrawal nor an incomplete supplier index: error=%v tombstone=%v (%v)", err, mark, markErr)
+			}
+			lifecycleExists(t, base, false)
+		})
+	}
+}
+
+func consumerAuditExactMedia(ref ObjectRef) storageTestRequest {
+	return storageTestRequest{kind: "media", name: ref.Object, generation: strconv.FormatInt(ref.ObjectGeneration, 10)}
+}
+
+func TestFetchRechecksSupplierWithdrawalAfterDownload(t *testing.T) {
+	supplier, objects := newObjectTestStore(t)
+	fixture := seedObjectTestGeneration(t, supplier)
+	putConsumerAuditSources(supplier, 1, objectTestRepositoryID)
+	prepareFixtureIndex(t, supplier, fixture, fixture.entry)
+	c := Consumer{Root: t.TempDir(), Objects: objects, Buckets: BucketPair{"fixture": objectTestBucket}}
+	engine, generation := fixture.engine.Hash, fixture.entry.Generation
+	repoDir := prepareContractRepo(c, engine)
+	base := filepath.Join(repoDir, "bases", generation)
+	tombstone := filepath.Join(repoDir, "withdrawn", generation)
+
+	started, release := make(chan struct{}), make(chan struct{})
+	signalStarted := sync.OnceFunc(func() { close(started) })
+	releaseDownload := sync.OnceFunc(func() { close(release) })
+	dbRequest := consumerAuditExactMedia(fixture.entry.Database)
+	supplier.handleRequest = func(_ http.ResponseWriter, r *http.Request) bool {
+		query := r.URL.Query()
+		if r.Method != http.MethodGet || r.URL.Path != "/storage/v1/b/"+objectTestBucket+"/o/"+dbRequest.name ||
+			query.Get("alt") != "media" || query.Get("generation") != dbRequest.generation {
+			return false
+		}
+		signalStarted()
+		select {
+		case <-release:
+			return false
+		case <-r.Context().Done():
+			return true
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	var result Prepared
+	var fetchErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		result, fetchErr = c.Fetch(ctx, objectTestRepo, engine, generation)
+	}()
+	defer func() {
+		cancel()
+		releaseDownload()
+		<-done
+	}()
+	select {
+	case <-started:
+	case <-done:
+		t.Fatalf("Fetch returned before requesting the supplier's exact database version: %+v, %v", result, fetchErr)
+	case <-ctx.Done():
+		t.Fatalf("Fetch did not request the supplier's exact database version: %v", ctx.Err())
+	}
+	indexRequest := storageTestRequest{kind: "media", name: objectTestIndexName()}
+	requests := supplier.history()
+	sourceRead := slices.Index(requests, storageTestRequest{kind: "media", name: SourcesObjectName})
+	indexRead := slices.Index(requests, indexRequest)
+	manifestRead := slices.Index(requests, consumerAuditExactMedia(fixture.entry.Manifest))
+	if sourceRead < 0 || indexRead <= sourceRead || manifestRead <= indexRead {
+		t.Fatalf("before the blocked database GET, want source, index and exact manifest reads in order: %v", requests)
+	}
+	lifecycleExists(t, base, false)
+	lifecycleExists(t, tombstone, false)
+	if err := objects.Withdraw(ctx, objectTestBucket, objectTestRepo, objectTestRepositoryID, fixture.engine, generation); err != nil {
+		t.Fatalf("publish withdrawal while the named database GET is blocked: %v", err)
+	}
+	published, _, err := objects.ReadIndex(ctx, objectTestBucket, objectTestRepo, objectTestRepositoryID, engine)
+	if err != nil || !slices.Contains(published.Withdrawn, generation) {
+		t.Fatalf("read back supplier withdrawal for %s: %+v, %v", generation, published, err)
+	}
+	afterPublication := len(supplier.history())
+	releaseDownload()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatalf("Fetch did not finish after releasing the exact database GET: %v", ctx.Err())
+	}
+
+	requests = supplier.history()[afterPublication:]
+	if dbRead := slices.Index(requests, dbRequest); dbRead < 0 {
+		t.Errorf("Fetch did not read the released database version: %v", requests)
+	} else if !slices.Contains(requests[dbRead+1:], indexRequest) {
+		t.Errorf("Fetch did not reread the supplier index after the database GET: %v", requests)
+	}
+	if fetchErr == nil || result != (Prepared{}) || !strings.Contains(fetchErr.Error(), "withdrawn") {
+		t.Errorf("Fetch with supplier withdrawal during download = %+v, %v, want a withdrawal refusal", result, fetchErr)
+	}
+	if mark, err := os.Lstat(tombstone); err != nil || !mark.Mode().IsRegular() {
+		t.Errorf("Fetch did not persist a regular repository tombstone: %v (%v)", mark, err)
+	}
+	lifecycleExists(t, base, false)
+	assertPrepareContractNoStaging(t, repoDir)
+}
+
 func TestFetchKeepsWithdrawalWhenBucketUnavailable(t *testing.T) {
 	const mirrorBucket = "example-bases-mirror"
 	t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
@@ -249,6 +500,122 @@ func TestFetchKeepsWithdrawalWhenBucketUnavailable(t *testing.T) {
 	unavailable.Store(true)
 	assertRefused("with the withdrawing bucket unavailable")
 	lifecycleExists(t, tombstone, true)
+}
+
+func TestFetchKeepsWithdrawalForInstalledBaseWithInvalidDatabaseMode(t *testing.T) {
+	const mirrorBucket = "example-bases-mirror"
+	t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
+	supplier, objects := newObjectTestStore(t)
+	mirror := publicationTimestampBucket(t, supplier, mirrorBucket)
+	fixture := seedObjectTestGeneration(t, supplier)
+	putConsumerAuditSources(supplier, 1, objectTestRepositoryID)
+	putConsumerAuditSources(mirror, 1, objectTestRepositoryID)
+	prepareFixtureIndex(t, supplier, fixture, fixture.entry)
+
+	indexRequest := storageTestRequest{kind: "media", name: objectTestIndexName()}
+	var unavailable atomic.Bool
+	var baseMediaReads atomic.Int32
+	routeToMirror := supplier.handleRequest
+	supplier.handleRequest = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodGet && r.URL.Query().Get("alt") == "media" &&
+			(strings.HasSuffix(r.URL.Path, "/"+fixture.entry.Manifest.Object) ||
+				strings.HasSuffix(r.URL.Path, "/"+fixture.entry.Database.Object)) {
+			baseMediaReads.Add(1)
+		}
+		if routeToMirror(w, r) {
+			return true
+		}
+		if unavailable.Load() {
+			storageTestHTTPError(w, http.StatusForbidden, "supplying bucket unavailable")
+			return true
+		}
+		return false
+	}
+
+	root := t.TempDir()
+	engine, generation := fixture.engine.Hash, fixture.entry.Generation
+	store := filepath.Join(root, engine)
+	repoDir := filepath.Join(store, objectTestRepo)
+	base := filepath.Join(repoDir, "bases", generation)
+	buckets := BucketPair{"fixture-a": objectTestBucket, "fixture-b": mirrorBucket}
+	fetch := func() (Prepared, error) {
+		c := Consumer{Root: root, Objects: objects, Buckets: buckets}
+		return c.Fetch(t.Context(), objectTestRepo, engine, generation)
+	}
+
+	result, err := fetch()
+	if err != nil || result.Generation != generation || result.Store != store || result.DownloadedBytes != fixture.entry.Database.Size {
+		t.Fatalf("initial supplier Fetch = %+v, %v", result, err)
+	}
+	assertPrepareContractBase(t, base, fixture)
+	for _, ref := range []ObjectRef{fixture.entry.Manifest, fixture.entry.Database} {
+		request := storageTestRequest{kind: "media", name: ref.Object, generation: strconv.FormatInt(ref.ObjectGeneration, 10)}
+		if !slices.Contains(supplier.history(), request) {
+			t.Fatalf("initial Fetch did not download the supplier's exact object version: %+v", request)
+		}
+	}
+	if reads := baseMediaReads.Load(); reads != 2 {
+		t.Fatalf("initial Fetch made %d base media requests, want two", reads)
+	}
+
+	mirrorEntry := fixture.entry
+	mirrorEntry.Manifest.ObjectGeneration = mirror.put(mirrorEntry.Manifest.Object, fixture.manifest)
+	mirrorEntry.Database.ObjectGeneration = mirror.put(mirrorEntry.Database.Object, fixture.compressed)
+	if mirrorEntry.Manifest.ObjectGeneration == fixture.entry.Manifest.ObjectGeneration ||
+		mirrorEntry.Database.ObjectGeneration == fixture.entry.Database.ObjectGeneration {
+		t.Fatal("mirror fixture needs distinct object versions for both payloads")
+	}
+	prepareFixtureIndex(t, mirror, fixture, mirrorEntry)
+	unavailable.Store(true)
+	result, err = fetch()
+	if err != nil || result.Generation != generation || result.Store != store || result.DownloadedBytes != 0 {
+		t.Fatalf("stale mirror control before withdrawal = %+v, %v, want reuse of the installed generation", result, err)
+	}
+	unavailable.Store(false)
+
+	db := filepath.Join(base, "codegraph.db")
+	if err := os.Chmod(db, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := objects.UpdateIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, fixture.engine, func(index *Index) (bool, error) {
+		index.Withdrawn = []string{generation}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("publish supplier withdrawal: %v", err)
+	}
+	supplierStart := len(supplier.history())
+	result, err = fetch()
+	if !errors.Is(err, ErrBaseMissing) || result.Generation != "" {
+		t.Errorf("Fetch with supplier withdrawal = %+v, %v, want ErrBaseMissing and no generation", result, err)
+	}
+	if !slices.Contains(supplier.history()[supplierStart:], indexRequest) {
+		t.Error("Fetch did not read the supplying bucket's withdrawal index")
+	}
+	tombstone := filepath.Join(repoDir, "withdrawn", generation)
+	if info, err := os.Lstat(tombstone); err != nil {
+		t.Errorf("Fetch did not persist the repository tombstone: %v", err)
+	} else if !info.Mode().IsRegular() {
+		t.Errorf("repository tombstone is not a regular file: %v", info.Mode())
+	}
+
+	if err := os.Chmod(db, 0400); err != nil {
+		t.Fatal(err)
+	}
+	assertPrepareContractBase(t, base, fixture)
+	unavailable.Store(true)
+	mirrorStart := len(mirror.history())
+	mediaStart := baseMediaReads.Load()
+	result, err = fetch()
+	if !errors.Is(err, ErrBaseMissing) || result.Generation != "" {
+		t.Errorf("Fetch from stale mirror after restoring database mode = %+v, %v, want ErrBaseMissing and no generation", result, err)
+	}
+	if !slices.Contains(mirror.history()[mirrorStart:], indexRequest) {
+		t.Error("Fetch did not read the stale mirror index")
+	}
+	if reads := baseMediaReads.Load() - mediaStart; reads != 0 {
+		t.Errorf("Fetch with the supplier unavailable made %d base media requests, want none", reads)
+	}
+	assertPrepareContractNoStaging(t, repoDir)
 }
 
 func TestFetchVerifiesExistingBaseBytes(t *testing.T) {

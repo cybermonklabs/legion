@@ -332,8 +332,9 @@ func TestPrepareAfterFailedRecoveryReservation(t *testing.T) {
 
 			select {
 			case got := <-ownerDone:
-				if !errors.Is(got.err, ErrBaseMissing) || got.prepared != (Prepared{}) || !strings.Contains(ownerLog.String(), refusal) {
-					t.Fatalf("owner prepare = %+v, %v with log %q, want base missing after %q", got.prepared, got.err, ownerLog.String(), refusal)
+				if got.err == nil || errors.Is(got.err, ErrBaseMissing) || got.prepared != (Prepared{}) ||
+					!strings.Contains(got.err.Error(), refusal) || !strings.Contains(ownerLog.String(), refusal) {
+					t.Fatalf("owner prepare = %+v, %v with log %q, want the database refusal %q", got.prepared, got.err, ownerLog.String(), refusal)
 				}
 			case <-ctx.Done():
 				t.Fatalf("owner prepare did not finish after the database refusal: %v", ctx.Err())
@@ -432,4 +433,54 @@ func TestRecoveryReservationWaitHasDeadlineWithoutCallerDeadline(t *testing.T) {
 			t.Fatalf("owner staging lock after timeout = %v, want it held by the owner", err)
 		}
 	})
+}
+
+func TestRecoveryReservationHandoffHonorsCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		wantResume bool
+		wantErr    error
+	}{
+		{name: "live-foreign-waiter", wantResume: true},
+		{name: "canceled-foreign-waiter", wantErr: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Consumer{Root: t.TempDir()}
+			checkout := t.TempDir()
+			ownerEngine := prepareContractIdentity(1000).index.Hash
+			waiterEngine := prepareContractIdentity(2000).index.Hash
+			entry := Entry{RepositoryID: objectTestRepositoryID, Generation: objectTestGeneration, Raw: Digest{Size: 1}}
+			best := candidate{id: entry.Generation, bucket: objectTestBucket, entry: entry}
+
+			stage, err := reserve(prepareContractRepo(c, ownerEngine), entry, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stage.close()
+			fd, err := tryGenerationLock(filepath.Join(stage.dir, "staging.lock"))
+			if err == nil {
+				unix.Close(fd)
+			}
+			if !errors.Is(err, unix.EWOULDBLOCK) {
+				t.Fatalf("owner staging lock before release = %v, want it held by the owner", err)
+			}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			lock, err := lockRepo(ctx, c.Root, objectTestRepo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Close()
+			if tc.wantErr == context.Canceled {
+				cancel()
+			}
+			lifecycleRelease(t, stage.file)
+			prepared, resume, err := c.tryRemote(ctx, checkout, objectTestRepo, objectTestRepositoryID, waiterEngine, objectTestBucket, best, candidate{}, lock)
+			if prepared != (Prepared{}) || resume != tc.wantResume || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("foreign recovery handoff = %+v, resume=%t, err=%v, want empty prepared, resume=%t, err=%v",
+					prepared, resume, err, tc.wantResume, tc.wantErr)
+			}
+		})
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -196,4 +197,45 @@ func TestRetireIndexPreservesDatabaseWhenStatusPathIsOutsideCheckout(t *testing.
 	}
 	assertLegacyIndex(t, outside, true)
 	assertLegacyIndex(t, index, true)
+}
+
+func TestRetirementPreservesPendingRecordOnReadFailure(t *testing.T) {
+	for _, phase := range []string{"checkout cancellation", "status", "verification", "pending record"} {
+		t.Run(phase, func(t *testing.T) {
+			c, checkout, index, _ := retireFixture(t)
+			pending := retirePendingFile(c, checkout)
+			content := fmt.Sprintf(`{"checkout":%q}`, checkout)
+			if phase == "pending record" {
+				content = "{"
+			}
+			lifecycleWrite(t, pending, content)
+			var err error
+			switch phase {
+			case "checkout cancellation":
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				err = c.RetireIndex(ctx, checkout)
+				if !errors.Is(err, context.Canceled) {
+					t.Errorf("RetireIndex canceled checkout returned %v, want context canceled", err)
+				}
+			case "status":
+				c.CodeGraph = lifecycleCLI(t, "exit 17\n")
+				err = c.RetireIndex(t.Context(), checkout)
+			case "verification":
+				c.CodeGraph = lifecycleCLI(t, `if [ "$#" -ne 2 ]; then exit 17; fi
+printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
+`)
+				err = c.RetireIndex(t.Context(), checkout)
+			case "pending record":
+				err = c.retryPendingRetirements(t.Context())
+			}
+			if err == nil {
+				t.Errorf("retirement hid %s failure", phase)
+			}
+			if got, err := os.ReadFile(pending); err != nil || string(got) != content {
+				t.Errorf("pending retirement after %s = %q, %v, want %q", phase, got, err, content)
+			}
+			assertLegacyIndex(t, index, true)
+		})
+	}
 }

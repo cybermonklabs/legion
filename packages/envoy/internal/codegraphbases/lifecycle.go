@@ -51,8 +51,15 @@ func (c Consumer) register(checkout, repo, engineHash, generation string) error 
 
 func prepareRegistrations(dir, engine string) (map[string]bool, error) {
 	dir = filepath.Join(dir, "overlays")
-	if ok, err := storeDirectory(dir); !ok || err != nil {
+	info, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
 		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%w: prepare registration directory %s is not a directory", ErrObjectIntegrity, dir)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -62,18 +69,23 @@ func prepareRegistrations(dir, engine string) (map[string]bool, error) {
 	cutoff := time.Now().Add(-7 * 24 * time.Hour).UnixMilli()
 	for _, entry := range entries {
 		name := entry.Name()
-		if !entry.Type().IsRegular() || !strings.HasSuffix(name, ".json") {
+		if stem, ok := strings.CutSuffix(name, ".json"); !ok || !ValidEngineHash(stem) {
 			continue
 		}
-		body, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			return nil, err
+		path := filepath.Join(dir, name)
+		if !entry.Type().IsRegular() {
+			return nil, fmt.Errorf("%w: prepare registration %s is not a regular file", ErrObjectIntegrity, path)
 		}
-		var registration checkoutRegistration
-		if decodeStoreRecord(body, &registration) == nil &&
-			registration.Engine == engine && ValidGeneration(registration.Generation) &&
-			filepath.IsAbs(registration.Checkout) && registration.LastCommand >= cutoff &&
-			name == prepareRegistrationName(registration.Checkout, registration.Generation) {
+		registration, err := readJSONFile[checkoutRegistration](path)
+		if err != nil {
+			return nil, fmt.Errorf("read prepare registration %s: %w", path, err)
+		}
+		if registration.Engine != engine || !ValidGeneration(registration.Generation) ||
+			!filepath.IsAbs(registration.Checkout) || registration.LastCommand <= 0 ||
+			name != prepareRegistrationName(registration.Checkout, registration.Generation) {
+			return nil, fmt.Errorf("%w: invalid prepare registration %s", ErrObjectIntegrity, path)
+		}
+		if registration.LastCommand >= cutoff {
 			retained[registration.Generation] = true
 		}
 	}

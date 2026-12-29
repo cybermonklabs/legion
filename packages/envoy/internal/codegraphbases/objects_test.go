@@ -284,22 +284,26 @@ func TestCheckEntryReadsOnlyNamedObjectMetadata(t *testing.T) {
 }
 
 func TestCheckEntryRejectsInvalidRawDatabaseMetadata(t *testing.T) {
-	for _, scenario := range []string{"valid", "zero size", "malformed digest"} {
-		t.Run(scenario, func(t *testing.T) {
+	for _, scenario := range []struct{ name, reason string }{
+		{name: "valid"},
+		{name: "zero size", reason: "invalid size for raw database"},
+		{name: "malformed digest", reason: "invalid SHA-256 for raw database"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
 			fake, store := newObjectTestStore(t)
 			fixture := seedObjectTestGeneration(t, fake)
-			switch scenario {
+			switch scenario.name {
 			case "zero size":
 				fixture.entry.Raw.Size = 0
 			case "malformed digest":
 				fixture.entry.Raw.SHA256 = "invalid"
 			}
 			err := store.CheckEntry(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, fixture.entry)
-			if scenario == "valid" {
+			if scenario.reason == "" {
 				if err != nil || len(fake.history()) != 2 {
 					t.Fatalf("CheckEntry with valid raw database metadata = %v, requests %v", err, fake.history())
 				}
-			} else if !errors.Is(err, ErrObjectIntegrity) || !strings.Contains(err.Error(), "raw database") || len(fake.history()) != 0 {
+			} else if !errors.Is(err, ErrObjectIntegrity) || !strings.Contains(err.Error(), scenario.reason) || len(fake.history()) != 0 {
 				t.Fatalf("CheckEntry did not reject invalid raw database metadata before object requests: %v, requests %v", err, fake.history())
 			}
 		})
@@ -329,6 +333,60 @@ func TestReadIndexAndRunResultUseV1Names(t *testing.T) {
 	if err != nil || result.Job != job || result.PodUID != objectTestPodUID || result.Generation != "0b6f4c1e-2d0a-4f7e-9a51-3c8e7d2b9f10" ||
 		result.Outcome != "" || result.Buckets["us-west1"].Result != "ok" || result.Parent == nil || len(result.Phases) != 1 {
 		t.Fatalf("ReadRunResult: %+v, %v", result, err)
+	}
+}
+
+func TestReadIndexDistinguishesLostResponseFromAbsentObject(t *testing.T) {
+	for _, interrupted := range []bool{false, true} {
+		t.Run(strconv.FormatBool(interrupted), func(t *testing.T) {
+			fake, store := newObjectTestStore(t)
+			body := readObjectGolden(t, "index")
+			const generation = "17"
+			first, retried := make(chan struct{}, 1), make(chan string, 1)
+			if interrupted {
+				fake.handleRequest = func(w http.ResponseWriter, req *http.Request) bool {
+					query := req.URL.Query()
+					if req.Method != http.MethodGet || query.Get("alt") != "media" ||
+						!strings.HasSuffix(req.URL.Path, "/o/"+objectTestIndexName()) {
+						return false
+					}
+					if query.Get("generation") == "" {
+						w.Header().Set("X-Goog-Generation", generation)
+						w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+						_, _ = w.Write(body[:len(body)/2])
+						http.NewResponseController(w).Flush()
+						first <- struct{}{}
+						return true
+					}
+					retried <- query.Get("generation") + ":" + req.Header.Get("Range")
+					storageTestHTTPError(w, http.StatusNotFound, "interrupted index version unavailable")
+					return true
+				}
+			}
+			_, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngineHash)
+			if !interrupted {
+				if !errors.Is(err, storage.ErrObjectNotExist) {
+					t.Errorf("missing index = %v, want object absence", err)
+				}
+				return
+			}
+			select {
+			case <-first:
+			default:
+				t.Fatal("fixture did not serve the initial partial response")
+			}
+			select {
+			case got := <-retried:
+				if !strings.HasPrefix(got, generation+":bytes=") {
+					t.Fatalf("index retry = %q, want a range at version %s", got, generation)
+				}
+			default:
+				t.Fatal("fixture did not see the pinned range retry")
+			}
+			if err == nil || errors.Is(err, storage.ErrObjectNotExist) || !strings.Contains(err.Error(), "interrupted index version unavailable") {
+				t.Errorf("ReadIndex reported a lost response as an absent object: %v", err)
+			}
+		})
 	}
 }
 

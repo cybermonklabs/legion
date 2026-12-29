@@ -144,6 +144,50 @@ func TestMarksAppliesWithdrawalsWithAnInvalidSiblingGeneration(t *testing.T) {
 	}
 }
 
+func TestMarksAppliesWithdrawalFromMalformedEntry(t *testing.T) {
+	const bucket = "fixture-west"
+	const repoKey = "v1/forge.example/team/project/repositories/123456789"
+	const previousRead = 1234
+	root := t.TempDir()
+	identity := prepareContractIdentity(1000)
+	engine := identity.index.Hash
+	repoDir := filepath.Join(root, engine, lifecycleRepo)
+	base := filepath.Join(repoDir, "bases", lifecycleGeneration)
+	marksInstalledBase(t, root, identity, lifecycleRepo, lifecycleGeneration, bucket, objectTestRepositoryID)
+	if _, err := localManifest(base, lifecycleRepo, objectTestRepositoryID, engine, lifecycleGeneration); err != nil {
+		t.Fatalf("installed base is ineligible before reading the withdrawal: %v", err)
+	}
+	lifecycleWrite(t, filepath.Join(root, engine, "marks-read"), fmt.Sprintf(`{%q:{%q:%d}}`, repoKey, bucket, previousRead))
+
+	indexPath := "/storage/v1/b/" + bucket + "/o/" + repoKey + "/engines/" + engine + "/index.json"
+	client := marksFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != indexPath {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Goog-Generation", "42")
+		fmt.Fprintf(w, `{"engine":{"hash":%q,"release":"v1.2.3","settings":{}},"entries":[{"generation":%q,"repositoryId":%d,"runSequence":1,"publishedAt":12,"withdrawn":true}],"withdrawn":[],"retired":[]}`, engine, lifecycleGeneration, objectTestRepositoryID)
+	})
+	var log bytes.Buffer
+	c := Consumer{Root: root, Objects: Store{Client: client}, Log: &log}
+	if err := c.Marks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(log.String(), "skipped malformed entries") {
+		t.Errorf("expected an incomplete index read, got log %q", log.String())
+	}
+	if got := marksClock(t, root, engine)[repoKey][bucket]; got != previousRead {
+		t.Errorf("incomplete index clock = %d, want unchanged %d", got, previousRead)
+	}
+	for _, mark := range []string{filepath.Join(repoDir, "withdrawn", lifecycleGeneration), filepath.Join(base, "withdrawn")} {
+		if _, err := os.Stat(mark); err != nil {
+			t.Errorf("expected withdrawal mark at %s: %v", mark, err)
+		}
+	}
+}
+
 func TestMarksIgnoresLegacyBucketClock(t *testing.T) {
 	root := t.TempDir()
 	identity := prepareContractIdentity(1000)

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -253,6 +254,84 @@ func TestPublishGenerationUsesNewestUsableTargetAndNeverMovesSequenceBackward(t 
 					if req.kind == "upload" {
 						t.Fatalf("publication outcome %q attempted an upload: %+v", want, req)
 					}
+				}
+			}
+		})
+	}
+}
+
+func TestPublishGenerationDistinguishesCorruptFromMissingNewerDatabase(t *testing.T) {
+	for _, scenario := range []struct {
+		name       string
+		missing    bool
+		wantResult string
+		wantErr    error
+	}{
+		{name: "exact database version missing", missing: true, wantResult: "skipped"},
+		{name: "exact database size mismatch", wantResult: "upload", wantErr: ErrObjectIntegrity},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			fake, store := newObjectTestStore(t)
+			ctx := t.Context()
+			engine := objectTestEngine()
+			sealed, incoming := objectTestSealed(t)
+			incoming.RunSequence = 3
+			store.Now = func() time.Time { return incoming.Created }
+
+			publishPrior := func(generation, commit string, sequence int64) Entry {
+				t.Helper()
+				prior := incoming
+				prior.Generation, prior.Commit, prior.RunSequence = generation, commit, sequence
+				prior.Run = fmt.Sprintf("cgb-full-prior-%d", sequence)
+				manifest := readObjectGolden(t, "manifest")
+				manifest = bytes.Replace(manifest, []byte(incoming.Generation), []byte(prior.Generation), 1)
+				manifest = bytes.Replace(manifest, []byte(incoming.Commit), []byte(prior.Commit), 1)
+				dir := t.TempDir()
+				if err := os.WriteFile(filepath.Join(dir, "manifest.json"), manifest, 0400); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "codegraph.db"), []byte("prior database"), 0400); err != nil {
+					t.Fatal(err)
+				}
+				result, published, err := store.PublishGeneration(ctx, objectTestBucket, objectTestRepo, engine, prior, dir)
+				if err != nil || result != "ok" {
+					t.Fatalf("seed run sequence %d: PublishGeneration = %q, %v", sequence, result, err)
+				}
+				return published
+			}
+
+			older := publishPrior(objectTestOtherGeneration, incoming.Commit, 1)
+			newer := publishPrior("00000000-0000-4000-8000-000000000003", objectTestTree, 2)
+			database := newer.Database
+			fake.mu.Lock()
+			versions := fake.objects[database.Object]
+			if scenario.missing {
+				delete(versions, database.ObjectGeneration)
+				delete(fake.live, database.Object)
+			} else {
+				versions[database.ObjectGeneration] = append(versions[database.ObjectGeneration], 0)
+			}
+			fake.mu.Unlock()
+
+			start := len(fake.history())
+			result, written, err := store.PublishGeneration(ctx, objectTestBucket, objectTestRepo, engine, incoming, sealed)
+			if result != scenario.wantResult || !errors.Is(err, scenario.wantErr) || written.Generation != "" {
+				t.Errorf("PublishGeneration = %q, generation %q, error %v; want %q, no generation, error %v", result, written.Generation, err, scenario.wantResult, scenario.wantErr)
+			}
+
+			requests := fake.history()[start:]
+			metadataRequest := func(ref ObjectRef) storageTestRequest {
+				return storageTestRequest{"attrs", ref.Object, strconv.FormatInt(ref.ObjectGeneration, 10)}
+			}
+			if !slices.Contains(requests, metadataRequest(database)) {
+				t.Errorf("publication did not read metadata for the newer database version: %v", requests)
+			}
+			if scenario.missing && !slices.Contains(requests, metadataRequest(older.Database)) {
+				t.Errorf("publication did not check the older database after the HTTP 404: %v", requests)
+			}
+			for _, request := range requests {
+				if request.kind == "upload" {
+					t.Errorf("publication attempted to write %q: %+v", request.name, request)
 				}
 			}
 		})

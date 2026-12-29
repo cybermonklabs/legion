@@ -3,6 +3,7 @@ package codegraphbases
 import (
 	"context"
 	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -94,9 +95,12 @@ func (s Store) readIndex(ctx context.Context, bucket, repo string, repositoryID 
 		var entry indexedEntry
 		if err := decodeStoreRecord(raw, &entry); err != nil {
 			if mode == indexConsumer {
+				if id := canonicalWithdrawal(raw, repositoryID); id != "" {
+					index.Withdrawn = append(index.Withdrawn, id)
+				}
 				continue
 			}
-			return Index{}, 0, false, fmt.Errorf("decode gs://%s/%s entry %d: %w", bucket, name, i, err)
+			return Index{}, 0, false, fmt.Errorf("decode gs://%s/%s %s: %w", bucket, name, indexEntryLabel(raw, i), err)
 		}
 		err := decodeStoreRecord(entry.Generation, &entry.Entry.Generation)
 		if err != nil || !ValidGeneration(entry.Entry.Generation) {
@@ -114,13 +118,16 @@ func (s Store) readIndex(ctx context.Context, bucket, repo string, repositoryID 
 		entry.Entry.Withdrawn = *entry.Withdrawn
 		if err := validateIndexEntry(entry.Entry, repositoryID); err != nil {
 			if mode == indexConsumer {
+				if entry.Entry.Withdrawn && entry.Entry.RepositoryID == repositoryID {
+					index.Withdrawn = append(index.Withdrawn, entry.Entry.Generation)
+				}
 				continue
 			}
 			return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
 		}
 		if mode == indexReporting {
-			if err := validateObjectDigest(entry.Entry.Raw, "raw database"); err != nil {
-				return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
+			if err := validateEntryObjects(repo, repositoryID, engineHash, entry.Entry); err != nil {
+				return Index{}, 0, false, fmt.Errorf("read gs://%s/%s generation %s: %w", bucket, name, entry.Entry.Generation, err)
 			}
 		}
 		index.Entries = append(index.Entries, entry.Entry)
@@ -149,11 +156,14 @@ func (s Store) ReadSources(ctx context.Context, bucket string) (Sources, int64, 
 		return Sources{}, 0, err
 	}
 	if stored.Revision == nil {
-		return Sources{}, 0, fmt.Errorf("read gs://%s/%s: source list requires revision", bucket, SourcesObjectName)
+		return Sources{}, 0, fmt.Errorf("read gs://%s/%s: %w: source list requires revision", bucket, SourcesObjectName, ErrObjectIntegrity)
 	}
 	list := stored.Sources
 	list.Revision = *stored.Revision
-	return list, generation, validateSources(list)
+	if err := validateSources(list); err != nil {
+		return Sources{}, 0, fmt.Errorf("read gs://%s/%s: %w: %w", bucket, SourcesObjectName, ErrObjectIntegrity, err)
+	}
+	return list, generation, nil
 }
 
 // ReadRunResult reads the terminal receipt of the exact pod named by Kubernetes.
@@ -325,6 +335,9 @@ func readStoreJSONVersion[T any](ctx context.Context, s Store, bucket, name stri
 	}
 	body, err := io.ReadAll(io.LimitReader(r, maxObjectJSON+1))
 	if err != nil {
+		if errors.Is(err, storage.ErrObjectNotExist) {
+			return result, 0, fmt.Errorf("%w: interrupted read of gs://%s/%s generation %d: %v", ErrObjectIntegrity, bucket, name, r.Attrs.Generation, err)
+		}
 		return result, 0, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
 	}
 	if len(body) > maxObjectJSON {
@@ -344,17 +357,7 @@ func (s Store) CheckEntry(ctx context.Context, bucket, repo string, repositoryID
 	if !ValidGeneration(entry.Generation) {
 		return fmt.Errorf("%w: invalid generation %q", ErrObjectIntegrity, entry.Generation)
 	}
-	prefix, err := GenerationPrefix(repo, repositoryID, engineHash, entry.Generation)
-	if err != nil {
-		return fmt.Errorf("check base: %w", err)
-	}
-	if err := validateObjectRef(entry.Manifest, prefix+"manifest.json"); err != nil {
-		return err
-	}
-	if err := validateObjectRef(entry.Database, prefix+"codegraph.db.zst"); err != nil {
-		return err
-	}
-	if err := validateObjectDigest(entry.Raw, "raw database"); err != nil {
+	if err := validateEntryObjects(repo, repositoryID, engineHash, entry); err != nil {
 		return err
 	}
 	for _, ref := range []ObjectRef{entry.Manifest, entry.Database} {
@@ -371,6 +374,44 @@ func (s Store) CheckEntry(ctx context.Context, bucket, repo string, repositoryID
 		}
 	}
 	return nil
+}
+
+func validateEntryObjects(repo string, repositoryID int64, engineHash string, entry Entry) error {
+	prefix, err := GenerationPrefix(repo, repositoryID, engineHash, entry.Generation)
+	if err != nil {
+		return fmt.Errorf("check base: %w", err)
+	}
+	if err := validateObjectRef(entry.Manifest, prefix+"manifest.json"); err != nil {
+		return err
+	}
+	if err := validateObjectRef(entry.Database, prefix+"codegraph.db.zst"); err != nil {
+		return err
+	}
+	return validateObjectDigest(entry.Raw, "raw database")
+}
+
+func canonicalWithdrawal(raw jsontext.Value, repositoryID int64) string {
+	var mark struct {
+		RepositoryID int64  `json:"repositoryId"`
+		Generation   string `json:"generation"`
+		Withdrawn    bool   `json:"withdrawn"`
+	}
+	if err := decodeStoreRecord(raw, &mark); err != nil || !mark.Withdrawn ||
+		mark.RepositoryID != repositoryID || !ValidGeneration(mark.Generation) {
+		return ""
+	}
+	return mark.Generation
+}
+
+func indexEntryLabel(raw jsontext.Value, row int) string {
+	var members map[string]jsontext.Value
+	if jsonv2.Unmarshal(raw, &members) == nil {
+		var generation string
+		if jsonv2.Unmarshal(members["generation"], &generation) == nil && ValidGeneration(generation) {
+			return "generation " + generation
+		}
+	}
+	return fmt.Sprintf("entry %d", row)
 }
 
 func (s Store) exactReader(ctx context.Context, bucket string, ref ObjectRef) (*storage.Reader, error) {
@@ -399,8 +440,11 @@ func validateObjectRef(ref ObjectRef, name string) error {
 func (ref ObjectRef) digest() Digest { return Digest{Size: ref.Size, SHA256: ref.SHA256} }
 
 func validateObjectDigest(d Digest, name string) error {
-	if d.Size <= 0 || d.Size == math.MaxInt64 || !ValidEngineHash(d.SHA256) {
-		return fmt.Errorf("%w: invalid SHA-256 or size for %s", ErrObjectIntegrity, name)
+	if d.Size <= 0 || d.Size == math.MaxInt64 {
+		return fmt.Errorf("%w: invalid size for %s", ErrObjectIntegrity, name)
+	}
+	if !ValidEngineHash(d.SHA256) {
+		return fmt.Errorf("%w: invalid SHA-256 for %s", ErrObjectIntegrity, name)
 	}
 	return nil
 }

@@ -404,12 +404,14 @@ func TestReadyFallsBackWithinOneIndex(t *testing.T) {
 func TestReadyRejectsMalformedEntryBesideHealthyBase(t *testing.T) {
 	gateTestRegistration(t)
 	for _, tc := range []struct {
-		name, reason string
+		name, reason, generation string
 	}{
 		{name: "both entries valid"},
 		{name: "wrong repository ID", reason: "repository ID"},
 		{name: "missing publication timestamp", reason: "publishedAt"},
-		{name: "mis-cased withdrawal", reason: "Withdrawn"},
+		{name: "mis-cased withdrawal", reason: "Withdrawn", generation: gateNewer},
+		{name: "zero database object generation", reason: "expected a named version of " + gateObjectName(gateRepo, gateNewer, "codegraph.db.zst"), generation: gateNewer},
+		{name: "database metadata size mismatch", reason: "with 103 bytes, expected 102 bytes", generation: gateNewer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := gateStorageFixture{objects: make(map[gateObjectKey][]byte)}
@@ -424,6 +426,14 @@ func TestReadyRejectsMalformedEntryBesideHealthyBase(t *testing.T) {
 					newer.RepositoryID = gateRepositoryIDs[gateNewRepo]
 				case "missing publication timestamp":
 					newer.PublishedAt = time.Time{}
+				case "zero database object generation":
+					newer.Database.ObjectGeneration = 0
+				case "database metadata size mismatch":
+					ref := newer.Database
+					version := strconv.FormatInt(ref.ObjectGeneration, 10)
+					fixture.setObject(t, gateObjectKey{bucket, ref.Object, version}, map[string]string{
+						"bucket": bucket, "name": ref.Object, "generation": version, "size": "103",
+					})
 				}
 				fixture.index(t, bucket, gateRepo, gateTestIndex(older, newer))
 				if tc.name == "mis-cased withdrawal" {
@@ -447,6 +457,9 @@ func TestReadyRejectsMalformedEntryBesideHealthyBase(t *testing.T) {
 				} else if err == nil || !strings.Contains(err.Error(), tc.reason) {
 					t.Errorf("NewestUsable in %s = %q, %v, want reason %q", bucket, entry.Generation, err, tc.reason)
 				}
+				if tc.generation != "" && (entry.Generation != "" || err == nil || !strings.Contains(err.Error(), "generation "+tc.generation)) {
+					t.Errorf("NewestUsable in %s = %q, %v, want no selection and diagnostic for generation %s", bucket, entry.Generation, err, tc.generation)
+				}
 			}
 			var out bytes.Buffer
 			err := Ready(t.Context(), store, gateBuckets, gateHash, lagClient, &out)
@@ -463,6 +476,9 @@ func TestReadyRejectsMalformedEntryBesideHealthyBase(t *testing.T) {
 					checkGateLine(t, lines, prefix+"ready", "generation="+gateNewer)
 				} else {
 					checkGateLine(t, lines, prefix+"not-ready", tc.reason)
+					if tc.generation != "" {
+						checkGateLine(t, lines, prefix+"not-ready", "generation "+tc.generation)
+					}
 				}
 			}
 		})

@@ -40,9 +40,9 @@ fi`, engine.manifest, engine.index.Hash, objectTestRepo))
 	if got, err := consumer.Prepare(t.Context(), checkout); err != nil || got.Generation != objectTestGeneration {
 		t.Fatalf("prepare with the original source = %+v, %v, want generation %s", got, err, objectTestGeneration)
 	}
-	installed, _ := consumer.installedSources()
-	if installed.Revision != 5 || !slices.Equal(installed.Sources, []Source{source}) {
-		t.Fatalf("prepare installed source list %+v, want revision 5 with source %+v", installed, source)
+	installed, _, err := consumer.installedSources()
+	if err != nil || installed.Revision != 5 || !slices.Equal(installed.Sources, []Source{source}) {
+		t.Fatalf("prepare installed source list %+v, %v, want revision 5 with source %+v", installed, err, source)
 	}
 	sharedFile := filepath.Join(consumer.Root, "shared.json")
 	before, err := os.ReadFile(sharedFile)
@@ -185,6 +185,115 @@ func TestPrepareAdvancesNewestOnEqualPublicationTime(t *testing.T) {
 	}
 }
 
+func TestAdvanceNewestRefusesUnreadableMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		name, leaf, contents string
+		selected             bool
+	}{
+		{name: "canonical tie"},
+		{name: "invalid newest pointer", leaf: "newest", contents: "not-a-generation\n"},
+		{name: "invalid prior manifest", leaf: "manifest.json", contents: "{"},
+		{name: "missing prior manifest", leaf: "manifest.json"},
+		{name: "invalid prior selection", leaf: "selection.json", contents: "{"},
+		{name: "invalid prior source", leaf: "source-bucket", contents: "invalid bucket"},
+		{name: "invalid selected source", leaf: "source-bucket", contents: "invalid bucket", selected: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			consumer := Consumer{Root: t.TempDir()}
+			_, rev := prepareContractCheckout(t)
+			engine := prepareContractIdentity(1000)
+			repoDir := prepareContractRepo(consumer, engine.index.Hash)
+			publishedAt := time.Now().UTC()
+			const prior, selected = objectTestOtherGeneration, objectTestGeneration
+			for _, generation := range []string{prior, selected} {
+				writeNarrowAuditBase(t, repoDir, objectTestBucket, engine, rev, generation, publishedAt)
+			}
+			newest := filepath.Join(repoDir, "newest")
+			priorBytes := prior + "\n"
+			if tc.leaf == "newest" {
+				priorBytes = tc.contents
+			}
+			lifecycleWrite(t, newest, priorBytes)
+			entry, err := readJSONFile[Entry](filepath.Join(repoDir, "bases", selected, "selection.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.leaf != "" && tc.leaf != "newest" {
+				generation := prior
+				if tc.selected {
+					generation = selected
+				}
+				path := filepath.Join(repoDir, "bases", generation, tc.leaf)
+				if tc.contents == "" {
+					if err := os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					lifecycleWrite(t, path, tc.contents)
+				}
+			}
+			err = consumer.advanceNewest(objectTestRepo, objectTestRepositoryID, engine.index.Hash, objectTestBucket, candidate{id: selected, entry: entry})
+			got, readErr := os.ReadFile(newest)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if tc.leaf == "" {
+				if err != nil || string(got) != selected+"\n" {
+					t.Fatalf("canonical tie: newest = %q, %v, want %s", got, err, selected)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.leaf) || string(got) != priorBytes {
+				t.Errorf("advanceNewest treated unreadable %s as absence: newest = %q, %v, want %q and a read failure", tc.leaf, got, err, priorBytes)
+			}
+		})
+	}
+}
+
+func TestLocalCandidatesRefuseUnreadableInstalledRecords(t *testing.T) {
+	for _, leaf := range []string{"", "manifest.json", "selection.json", "source-bucket"} {
+		t.Run(leaf, func(t *testing.T) {
+			consumer := Consumer{Root: t.TempDir()}
+			checkout, rev := prepareContractCheckout(t)
+			engine := prepareContractIdentity(1000)
+			repoDir := prepareContractRepo(consumer, engine.index.Hash)
+			writeNarrowAuditBase(t, repoDir, objectTestBucket, engine, rev, objectTestGeneration, time.Now().UTC())
+			if leaf != "" {
+				lifecycleWrite(t, filepath.Join(repoDir, "bases", objectTestGeneration, leaf), "{")
+			}
+			guess := estimates{checkout: checkout, byCommit: make(map[string]candidate)}
+			got, err := consumer.localCandidates(t.Context(), objectTestRepo, objectTestRepositoryID, engine.index.Hash, objectTestBucket, &guess)
+			if leaf == "" {
+				if err != nil || len(got) != 1 || got[0].id != objectTestGeneration {
+					t.Errorf("readable local base = %+v, %v", got, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), leaf) || len(got) != 0 {
+				t.Errorf("localCandidates treated unreadable %s as absence: %+v, %v", leaf, got, err)
+			}
+		})
+	}
+}
+
+func TestLocalCandidatesHonorRepositoryScopedWithdrawal(t *testing.T) {
+	consumer := Consumer{Root: t.TempDir()}
+	checkout, rev := prepareContractCheckout(t)
+	engine := prepareContractIdentity(1000)
+	repoDir := prepareContractRepo(consumer, engine.index.Hash)
+	writeNarrowAuditBase(t, repoDir, objectTestBucket, engine, rev, objectTestGeneration, time.Now().UTC())
+	candidates := func() ([]candidate, error) {
+		guess := estimates{checkout: checkout, byCommit: make(map[string]candidate)}
+		return consumer.localCandidates(t.Context(), objectTestRepo, objectTestRepositoryID, engine.index.Hash, objectTestBucket, &guess)
+	}
+	otherID := strconv.FormatInt(objectTestRepositoryID+1, 10)
+	lifecycleWrite(t, filepath.Join(repoDir, "withdrawn", "by-repository", otherID, objectTestGeneration), "")
+	if got, err := candidates(); err != nil || len(got) != 1 || got[0].id != objectTestGeneration {
+		t.Fatalf("another identity's withdrawal refused this base: %+v, %v", got, err)
+	}
+	currentID := strconv.FormatInt(objectTestRepositoryID, 10)
+	lifecycleWrite(t, filepath.Join(repoDir, "withdrawn", "by-repository", currentID, objectTestGeneration), "")
+	if got, err := candidates(); err != nil || len(got) != 0 {
+		t.Errorf("localCandidates accepted the repository-scoped withdrawal: %+v, %v", got, err)
+	}
+}
+
 func TestPrepareKeepsNewestWhenRegionBecomesUnknown(t *testing.T) {
 	const regionalBucket = "example-bases-west"
 	const regionalGeneration = objectTestOtherGeneration
@@ -240,8 +349,8 @@ fi`, engine.manifest, engine.index.Hash, objectTestRepo))
 		if err != nil || got.Store != filepath.Join(consumer.Root, engine.index.Hash) || got.DownloadedBytes != 0 {
 			t.Fatalf("%s: Prepare = %+v, %v, want an installed base", phase, got, err)
 		}
-		if sources, _ := consumer.installedSources(); sources.Revision != wantSourceRevision {
-			t.Fatalf("%s: Prepare installed source revision %d, want %d", phase, sources.Revision, wantSourceRevision)
+		if sources, _, err := consumer.installedSources(); err != nil || sources.Revision != wantSourceRevision {
+			t.Fatalf("%s: Prepare installed source revision %d, %v, want %d", phase, sources.Revision, err, wantSourceRevision)
 		}
 		return got
 	}

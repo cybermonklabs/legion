@@ -8,11 +8,11 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"cloud.google.com/go/storage"
 	"golang.org/x/sys/unix"
 )
 
@@ -183,10 +183,15 @@ func inspectUsage(root, repo string) (storeUsage, error) {
 			if lock == nil {
 				continue
 			}
-			raw, err := os.ReadFile(filepath.Join(dir, "raw-size"))
-			if errors.Is(err, fs.ErrNotExist) {
+			rawSizePath := filepath.Join(dir, "raw-size")
+			rawSize, err := storeRegularFile(rawSizePath)
+			if err != nil {
+				return storeUsage{}, err
+			}
+			if rawSize == nil {
 				continue
 			}
+			raw, err := os.ReadFile(rawSizePath)
 			if err != nil {
 				return storeUsage{}, err
 			}
@@ -195,10 +200,12 @@ func inspectUsage(root, repo string) (storeUsage, error) {
 				return storeUsage{}, fmt.Errorf("invalid raw size for staging generation %s", id)
 			}
 			result.add(size)
-			if _, err := os.Stat(filepath.Join(dir, "recovery")); err == nil {
-				result.recovery = &stagingLocation{dir: dir, engine: engine}
-			} else if !errors.Is(err, fs.ErrNotExist) {
+			recovery, err := storeRegularFile(filepath.Join(dir, "recovery"))
+			if err != nil {
 				return storeUsage{}, err
+			}
+			if recovery != nil {
+				result.recovery = &stagingLocation{dir: dir, engine: engine}
 			}
 		}
 	}
@@ -210,8 +217,11 @@ func storeRegularFile(path string) (fs.FileInfo, error) {
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
-	if err != nil || !info.Mode().IsRegular() {
+	if err != nil {
 		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: %s is not a regular file", ErrObjectIntegrity, path)
 	}
 	return info, nil
 }
@@ -302,16 +312,26 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo string, reposito
 	}
 	index, _, err := c.Objects.readCandidateIndex(ctx, best.bucket, repo, repositoryID, engine)
 	if err != nil {
+		if ctx.Err() != nil {
+			return Prepared{}, false, ctx.Err()
+		}
 		return Prepared{}, true, fmt.Errorf("recheck withdrawal for %s from %s: %w", best.id, best.bucket, err)
 	}
 	if err := c.markFromIndex(repo, repositoryID, engine, allWithdrawalSuppliers, index); err != nil {
 		return Prepared{}, false, err
 	}
-	if indexWithdraws(index, best.id) || baseIsWithdrawn(repoDir, best.id) {
+	withdrawn, err := withdrawalStatus(repoDir, best.id, repositoryID)
+	if err != nil {
+		return Prepared{}, false, err
+	}
+	if indexWithdraws(index, best.id) || withdrawn {
 		return Prepared{}, true, fmt.Errorf("%s: %w", best.id, errWithdrawnDuringDownload)
 	}
-	if !slices.ContainsFunc(index.Entries, func(entry Entry) bool { return entry.Generation == best.id }) {
-		return Prepared{}, true, fmt.Errorf("%w: generation %s no longer listed in %s", ErrObjectIntegrity, best.id, best.bucket)
+	if err := confirmDownloadedEntry(index, best.entry, best.bucket); err != nil {
+		return Prepared{}, true, err
+	}
+	if err := ctx.Err(); err != nil {
+		return Prepared{}, false, err
 	}
 	if err := c.register(checkout, repo, engine, best.id); err != nil {
 		return Prepared{}, false, err
@@ -333,10 +353,16 @@ func (c Consumer) waitForStage(ctx context.Context, checkout, repo string, repos
 	_ = lock.Close()
 	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	waitErr := awaitLock(waitCtx, file)
+	if waitErr == nil {
+		waitErr = waitCtx.Err()
+	}
 	cancel()
 	_ = file.Close()
 	if waitErr != nil {
 		return Prepared{}, waitErr
+	}
+	if err := ctx.Err(); err != nil {
+		return Prepared{}, err
 	}
 	if stage.engine != engine {
 		return Prepared{}, nil
@@ -350,14 +376,14 @@ func (c Consumer) waitForStage(ctx context.Context, checkout, repo string, repos
 	base := filepath.Join(c.Root, stage.engine, repo, "bases", id)
 	manifest, err := localManifest(base, repo, repositoryID, engine, id)
 	if err != nil {
-		return Prepared{}, fmt.Errorf("%w: reservation %s did not install a usable base", ErrBaseMissing, id)
+		return Prepared{}, fmt.Errorf("reservation %s did not install a usable base: %w", id, err)
 	}
 	entry, err := readJSONFile[Entry](filepath.Join(base, "selection.json"))
 	if err != nil {
 		return Prepared{}, err
 	}
 	if err := matchManifest(manifest, repo, engine, entry); err != nil {
-		return Prepared{}, fmt.Errorf("%w: reservation %s installed a mismatched selection receipt: %v", ErrBaseMissing, id, err)
+		return Prepared{}, fmt.Errorf("%w: reservation %s installed a mismatched selection receipt: %v", ErrObjectIntegrity, id, err)
 	}
 	return c.finishSelection(ctx, checkout, repo, repositoryID, engine, regionalBucket, candidate{id: id, entry: entry, local: true})
 }
@@ -420,11 +446,19 @@ func (c Consumer) Fetch(ctx context.Context, repo, engine, generation string) (P
 	}
 	defer lock.Close()
 	var failures []error
+	var incomplete []error
 	var candidates []candidate
 	for _, bucket := range order {
-		index, _, err := c.Objects.readCandidateIndex(ctx, bucket, repo, source.RepositoryID, engine)
+		index, complete, err := c.Objects.readCandidateIndex(ctx, bucket, repo, source.RepositoryID, engine)
 		if err != nil {
-			failures = append(failures, err)
+			switch {
+			case ctx.Err() != nil:
+				return Prepared{}, ctx.Err()
+			case errors.Is(err, ErrObjectIntegrity):
+				incomplete = append(incomplete, err)
+			case !errors.Is(err, storage.ErrObjectNotExist):
+				failures = append(failures, err)
+			}
 			continue
 		}
 		if indexWithdraws(index, generation) {
@@ -434,8 +468,12 @@ func (c Consumer) Fetch(ctx context.Context, repo, engine, generation string) (P
 				return Prepared{}, errors.Join(withdrawnErr, err)
 			}
 			defer fetchLock.Close()
-			err = c.markFromIndex(repo, source.RepositoryID, engine, allWithdrawalSuppliers, Index{Withdrawn: []string{generation}})
+			err = markWithdrawal(filepath.Join(c.Root, engine, repo), repo, engine, generation, source.RepositoryID, allWithdrawalSuppliers)
 			return Prepared{}, errors.Join(withdrawnErr, err)
+		}
+		if !complete {
+			incomplete = append(incomplete, fmt.Errorf("%w: incomplete index for %s in %s", ErrObjectIntegrity, repo, bucket))
+			continue
 		}
 		for _, entry := range index.Entries {
 			if entry.Generation != generation {
@@ -445,14 +483,27 @@ func (c Consumer) Fetch(ctx context.Context, repo, engine, generation string) (P
 			break
 		}
 	}
+	if len(incomplete) != 0 {
+		return Prepared{}, fmt.Errorf("fetch generation %s: %w", generation, errors.Join(incomplete...))
+	}
 	for _, item := range candidates {
 		result, err := c.fetchEntry(ctx, item.bucket, repo, source.RepositoryID, engine, item.entry)
 		if err == nil {
 			return result, nil
 		}
+		if ctx.Err() != nil {
+			return Prepared{}, ctx.Err()
+		}
 		failures = append(failures, err)
 	}
-	return Prepared{}, fmt.Errorf("fetch generation %s: %w", generation, errors.Join(append([]error{ErrBaseMissing}, failures...)...))
+	if err := errors.Join(failures...); err != nil {
+		return Prepared{}, fmt.Errorf("fetch generation %s: %w", generation, err)
+	}
+	return Prepared{}, fmt.Errorf("%w: fetch generation %s", ErrBaseMissing, generation)
+}
+
+func repositoryWithdrawalPath(repoDir, generation string, repositoryID int64) string {
+	return filepath.Join(repoDir, "withdrawn", "by-repository", strconv.FormatInt(repositoryID, 10), generation)
 }
 
 func (c Consumer) fetchEntry(ctx context.Context, bucket, repo string, repositoryID int64, engine string, entry Entry) (Prepared, error) {
@@ -463,7 +514,11 @@ func (c Consumer) fetchEntry(ctx context.Context, bucket, repo string, repositor
 		return Prepared{}, err
 	}
 	defer lock.Close()
-	if baseIsWithdrawn(repoDir, entry.Generation) {
+	withdrawn, err := withdrawalStatus(repoDir, entry.Generation, repositoryID)
+	if err != nil {
+		return Prepared{}, err
+	}
+	if withdrawn {
 		return Prepared{}, fmt.Errorf("%w: generation %s is withdrawn", ErrBaseMissing, entry.Generation)
 	}
 	base := filepath.Join(repoDir, "bases", entry.Generation)
@@ -477,6 +532,9 @@ func (c Consumer) fetchEntry(ctx context.Context, bucket, repo string, repositor
 		}
 		defer lease.Close()
 		if err := verifyFetchedBase(ctx, base, repo, repositoryID, engine, entry); err != nil {
+			return Prepared{}, err
+		}
+		if err := ctx.Err(); err != nil {
 			return Prepared{}, err
 		}
 		return Prepared{Generation: entry.Generation, Store: store}, nil
@@ -495,8 +553,35 @@ func (c Consumer) fetchEntry(ctx context.Context, bucket, repo string, repositor
 	if err != nil {
 		return Prepared{}, err
 	}
+	index, complete, err := c.Objects.readCandidateIndex(ctx, bucket, repo, repositoryID, engine)
+	if err != nil {
+		return Prepared{}, fmt.Errorf("recheck generation %s in %s: %w", entry.Generation, bucket, err)
+	}
+	if indexWithdraws(index, entry.Generation) {
+		err := markWithdrawal(repoDir, repo, engine, entry.Generation, repositoryID, allWithdrawalSuppliers)
+		return Prepared{}, errors.Join(fmt.Errorf("%w: generation %s was withdrawn during download from %s", ErrBaseMissing, entry.Generation, bucket), err)
+	}
+	if !complete {
+		return Prepared{}, fmt.Errorf("%w: incomplete index for %s in %s after download", ErrObjectIntegrity, repo, bucket)
+	}
+	if err := confirmDownloadedEntry(index, entry, bucket); err != nil {
+		return Prepared{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return Prepared{}, err
+	}
 	if err := install(repoDir, entry, stage.dir); err != nil {
 		return Prepared{}, err
 	}
 	return Prepared{Generation: entry.Generation, Store: store, DownloadedBytes: count}, nil
+}
+
+func confirmDownloadedEntry(index Index, downloaded Entry, bucket string) error {
+	for _, entry := range index.Entries {
+		if entry.Generation == downloaded.Generation &&
+			entry.Manifest == downloaded.Manifest && entry.Database == downloaded.Database && entry.Raw == downloaded.Raw {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: generation %s no longer has the downloaded object references in %s", ErrObjectIntegrity, downloaded.Generation, bucket)
 }

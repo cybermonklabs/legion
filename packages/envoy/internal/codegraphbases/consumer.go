@@ -136,8 +136,9 @@ type sharedConfig struct {
 }
 
 type imageSources struct {
-	Sources
-	Buckets BucketPair `json:"buckets"`
+	Revision *int64     `json:"revision"`
+	Sources  []Source   `json:"sources"`
+	Buckets  BucketPair `json:"buckets"`
 }
 
 // Sources reads the regional list and optionally writes the shared configuration.
@@ -162,6 +163,9 @@ func (c Consumer) readSources(ctx context.Context, order []string) (Sources, err
 			return sources, nil
 		}
 		failures = append(failures, fmt.Errorf("%s: %w", bucket, err))
+		if errors.Is(err, ErrObjectIntegrity) {
+			break
+		}
 	}
 	return Sources{}, fmt.Errorf("read sources: %w", errors.Join(failures...))
 }
@@ -174,8 +178,12 @@ func (c Consumer) refreshSources(ctx context.Context, engine string, order []str
 	}
 	defer lock.Close()
 	filename := filepath.Join(c.Root, "shared.json")
-	installed, store := c.installedSources()
-	sources, conflict := latestSources(installed, c.imageSources(), fetched)
+	installed, store, installedErr := c.installedSources()
+	image, imageErr := c.imageSources()
+	if installedErr != nil || imageErr != nil || errors.Is(readErr, ErrObjectIntegrity) {
+		return Sources{}, errors.Join(installedErr, imageErr, readErr)
+	}
+	sources, conflict := latestSources(installed, image, fetched)
 	if conflict != nil {
 		return installed, conflict
 	}
@@ -192,25 +200,74 @@ func (c Consumer) refreshSources(ctx context.Context, engine string, order []str
 	return sources, readErr
 }
 
-func (c Consumer) installedSources() (Sources, string) {
-	config, err := readJSONFile[sharedConfig](filepath.Join(c.Root, "shared.json"))
-	list := Sources{Sources: config.Repositories, Revision: config.ListRevision}
-	if err != nil || !maps.Equal(config.Buckets, c.Buckets) || config.Buckets == nil || validateSources(list) != nil {
-		return Sources{}, ""
+func (c Consumer) installedSources() (Sources, string, error) {
+	filename := filepath.Join(c.Root, "shared.json")
+	type installedConfig struct {
+		Store        string     `json:"store"`
+		Repositories []Source   `json:"repositories"`
+		ListRevision *int64     `json:"listRevision"`
+		Buckets      BucketPair `json:"buckets"`
 	}
-	return list, config.Store
+	config, err := readJSONFile[installedConfig](filename)
+	if errors.Is(err, os.ErrNotExist) {
+		return Sources{}, "", nil
+	}
+	if err != nil {
+		return Sources{}, "", fmt.Errorf("read %q: %w", filename, err)
+	}
+	if config.ListRevision == nil {
+		return Sources{}, "", fmt.Errorf("read %q: source list requires listRevision", filename)
+	}
+	list := Sources{Sources: config.Repositories, Revision: *config.ListRevision}
+	if err := validateLocalSources(list, config.Buckets); err != nil {
+		return Sources{}, "", fmt.Errorf("read %q: %w", filename, err)
+	}
+	if !maps.Equal(config.Buckets, c.Buckets) {
+		return Sources{}, "", nil
+	}
+	return list, config.Store, nil
 }
 
-func (c Consumer) imageSources() Sources {
+func (c Consumer) imageSources() (Sources, error) {
 	filename := os.Getenv("CODEGRAPH_BASES_IMAGE_LIST")
 	if filename == "" {
 		filename = "/etc/codegraph-bases/sources.json"
 	}
 	image, err := readJSONFile[imageSources](filename)
-	if err != nil || !maps.Equal(image.Buckets, c.Buckets) || image.Buckets == nil || validateSources(image.Sources) != nil {
-		return Sources{}
+	if errors.Is(err, os.ErrNotExist) {
+		return Sources{}, nil
 	}
-	return image.Sources
+	if err != nil {
+		return Sources{}, fmt.Errorf("read %q: %w", filename, err)
+	}
+	if image.Revision == nil {
+		return Sources{}, fmt.Errorf("read %q: source list requires revision", filename)
+	}
+	list := Sources{Sources: image.Sources, Revision: *image.Revision}
+	if err := validateLocalSources(list, image.Buckets); err != nil {
+		return Sources{}, fmt.Errorf("read %q: %w", filename, err)
+	}
+	if !maps.Equal(image.Buckets, c.Buckets) {
+		return Sources{}, nil
+	}
+	return list, nil
+}
+
+func validateLocalSources(list Sources, buckets BucketPair) error {
+	if err := validateSources(list); err != nil {
+		return err
+	}
+	if len(buckets) == 0 || len(buckets) > 2 {
+		return errors.New("invalid source bucket pair")
+	}
+	seen := make(map[string]bool, len(buckets))
+	for region, bucket := range buckets {
+		if region == "" || strings.ContainsAny(region, "=, /\\\r\n\t") || !bucketPattern.MatchString(bucket) || seen[bucket] {
+			return fmt.Errorf("invalid source bucket pair entry %q=%q", region, bucket)
+		}
+		seen[bucket] = true
+	}
+	return nil
 }
 
 var errSourceConflict = errors.New("conflicting source lists")
@@ -295,6 +352,9 @@ func lockFile(ctx context.Context, name string) (*os.File, error) {
 }
 
 func lockPath(ctx context.Context, name string, mode int, wait bool) (*os.File, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
 		return nil, err
 	}
@@ -305,7 +365,7 @@ func lockPath(ctx context.Context, name string, mode int, wait bool) (*os.File, 
 	if wait {
 		err = awaitLockMode(ctx, file, mode)
 	} else {
-		err = unix.Flock(int(file.Fd()), mode|unix.LOCK_NB)
+		err = tryLockMode(ctx, file, mode)
 	}
 	if err != nil {
 		file.Close()
@@ -330,7 +390,7 @@ func awaitLockMode(ctx context.Context, file *os.File, mode int) error {
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		if err := unix.Flock(int(file.Fd()), mode|unix.LOCK_NB); !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
+		if err := tryLockMode(ctx, file, mode); !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
 			return err
 		}
 		select {
@@ -339,6 +399,23 @@ func awaitLockMode(ctx context.Context, file *os.File, mode int) error {
 		case <-ticker.C:
 		}
 	}
+}
+
+func tryLockMode(ctx context.Context, file *os.File, mode int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	fd := int(file.Fd())
+	err := unix.Flock(fd, mode|unix.LOCK_NB)
+	if canceled := ctx.Err(); canceled != nil {
+		if err == nil {
+			if unlockErr := unix.Flock(fd, unix.LOCK_UN); unlockErr != nil {
+				return errors.Join(canceled, unlockErr)
+			}
+		}
+		return canceled
+	}
+	return err
 }
 
 func lockRepo(ctx context.Context, root, repo string) (*os.File, error) {

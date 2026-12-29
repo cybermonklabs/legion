@@ -17,6 +17,7 @@ const legacyDatabase = "codegraph.db"
 const legacyLock = legacyDatabase + ".flock"
 
 var errLegacyBusy = errors.New("legacy index has an active reader")
+var errRetirementIneligible = errors.New("legacy index retirement skipped")
 
 type pendingIndexDeletion struct {
 	Checkout string `json:"checkout"`
@@ -31,13 +32,29 @@ type retirementStatus struct {
 
 // RetireIndex removes a checkout's legacy index after verifying the shared replacement.
 func (c Consumer) RetireIndex(ctx context.Context, checkout string) error {
-	root, err := checkoutRoot(ctx, checkout)
-	if err != nil {
-		c.log("retire-index %s: %v", checkout, err)
+	root, err := retirementCheckoutRoot(ctx, checkout)
+	if errors.Is(err, errRetirementIneligible) {
+		c.log("retire-index %q: %v", checkout, err)
 		return nil
+	}
+	if err != nil {
+		return err
 	}
 	pending := filepath.Join(c.Root, pendingDeletions, checkoutHash(root)+".json")
 	return c.retireIndex(ctx, root, pending)
+}
+
+func retirementCheckoutRoot(ctx context.Context, checkout string) (string, error) {
+	root, err := checkoutRoot(ctx, checkout)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
+	}
+	if err != nil && checkout != "" {
+		if _, statErr := os.Stat(checkout); errors.Is(statErr, os.ErrNotExist) {
+			return "", fmt.Errorf("%w: checkout does not exist", errRetirementIneligible)
+		}
+	}
+	return root, err
 }
 
 func (c Consumer) retirementStatus(ctx context.Context, checkout string, verify bool) (retirementStatus, error) {
@@ -50,36 +67,52 @@ func (c Consumer) retirementStatus(ctx context.Context, checkout string, verify 
 	cmd.Env = append(cmd.Environ(), "CODEGRAPH_SHARED_CONFIG="+filepath.Join(c.Root, "shared.json"))
 	cmd.Stderr = c.Log
 	body, err := cmd.Output()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return retirementStatus{}, ctxErr
+	}
 	if err != nil {
-		return retirementStatus{}, fmt.Errorf("codegraph status: %w", err)
+		return retirementStatus{}, fmt.Errorf("codegraph %s in %q: %w", strings.Join(args, " "), checkout, err)
 	}
 	var status retirementStatus
 	if err := decodeStoreRecord(body, &status); err != nil {
-		return retirementStatus{}, fmt.Errorf("read codegraph status: %w", err)
+		return retirementStatus{}, fmt.Errorf("read codegraph status in %q: %w", checkout, err)
+	}
+	if strings.TrimSpace(status.IndexPath) == "" {
+		return retirementStatus{}, fmt.Errorf("codegraph status in %q has no index path", checkout)
 	}
 	if !filepath.IsAbs(status.IndexPath) || filepath.Clean(status.IndexPath) != status.IndexPath || filepath.Dir(status.IndexPath) != checkout {
-		return retirementStatus{}, fmt.Errorf("unsupported index path %q", status.IndexPath)
+		return retirementStatus{}, fmt.Errorf("%w: unsupported index path %q", errRetirementIneligible, status.IndexPath)
 	}
 	return status, nil
 }
 
 func (c Consumer) retireIndex(ctx context.Context, checkout, pending string) error {
 	status, err := c.retirementStatus(ctx, checkout, false)
-	if err == nil && status.Mode != "shared" {
-		return c.cancelRetirement(checkout, pending, nil)
+	if errors.Is(err, errRetirementIneligible) {
+		return c.cancelRetirement(ctx, checkout, pending, err)
 	}
 	if err != nil {
-		return c.cancelRetirement(checkout, pending, err)
+		return err
+	}
+	if status.Mode != "shared" {
+		return c.cancelRetirement(ctx, checkout, pending, fmt.Errorf("%w: index mode is %q", errRetirementIneligible, status.Mode))
 	}
 	names := []string{status.IndexPath, filepath.Join(checkout, ".codegraph"), filepath.Join(checkout, ".codegraph-worktree-"+checkoutHash(checkout)[:24])}
 	slices.Sort(names)
 	busy := false
 	for _, path := range slices.Compact(names) {
-		if err := c.retireDirectory(ctx, checkout, path, status); errors.Is(err, errLegacyBusy) {
+		err := c.retireDirectory(ctx, checkout, path, status)
+		switch {
+		case errors.Is(err, errLegacyBusy):
 			busy = true
-		} else if err != nil {
-			return c.cancelRetirement(checkout, pending, err)
+		case errors.Is(err, errRetirementIneligible):
+			return c.cancelRetirement(ctx, checkout, pending, err)
+		case err != nil:
+			return fmt.Errorf("retire-index %q: %w", path, err)
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if busy {
 		return writeJSONFile(pending, pendingIndexDeletion{Checkout: checkout})
@@ -119,8 +152,11 @@ func (c Consumer) retireDirectory(ctx context.Context, checkout, path string, st
 	if err != nil {
 		return err
 	}
-	if verified.IndexPath != status.IndexPath || verified.Mode != "shared" || verified.State != "ready" || verified.ContentCheck != "match" {
-		return fmt.Errorf("shared index status is %q, %q, %q at %q", verified.Mode, verified.State, verified.ContentCheck, verified.IndexPath)
+	if verified.IndexPath != status.IndexPath {
+		return fmt.Errorf("%w: index path changed from %q to %q", errRetirementIneligible, status.IndexPath, verified.IndexPath)
+	}
+	if verified.Mode != "shared" || verified.State != "ready" || verified.ContentCheck != "match" {
+		return fmt.Errorf("%w: shared index at %q has mode %q, state %q, and content check %q", errRetirementIneligible, verified.IndexPath, verified.Mode, verified.State, verified.ContentCheck)
 	}
 	if err := checkOpenIndexEntry(unix.AT_FDCWD, path, dir, unix.S_IFDIR); err != nil {
 		return err
@@ -132,10 +168,13 @@ func (c Consumer) retireDirectory(ctx context.Context, checkout, path string, st
 	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	var freed int64
 	for _, file := range files {
 		if err := unix.Unlinkat(dir, file.name, 0); err != nil {
-			return fmt.Errorf("retire-index %s: remove %s: %w", checkout, file.name, err)
+			return fmt.Errorf("remove %q: %w", file.name, err)
 		}
 		freed += file.size
 	}
@@ -180,14 +219,18 @@ func legacyFiles(dir int) ([]legacyFile, error) {
 	return files, nil
 }
 
-func (c Consumer) cancelRetirement(checkout, pending string, reason error) error {
-	if reason != nil {
-		c.log("retire-index %s: %v", checkout, reason)
+func (c Consumer) cancelRetirement(ctx context.Context, checkout, pending string, reason error) error {
+	c.log("retire-index %q: %v", checkout, reason)
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return removeIfPresent(pending)
 }
 
 func (c Consumer) retryPendingRetirements(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	dir := filepath.Join(c.Root, pendingDeletions)
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -198,6 +241,9 @@ func (c Consumer) retryPendingRetirements(ctx context.Context) error {
 	}
 	var failures []error
 	for _, entry := range entries {
+		if ctx.Err() != nil {
+			break
+		}
 		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
@@ -205,18 +251,30 @@ func (c Consumer) retryPendingRetirements(ctx context.Context) error {
 		record, err := readJSONFile[pendingIndexDeletion](filename)
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
-				failures = append(failures, c.cancelRetirement(filename, filename, err))
+				failures = append(failures, fmt.Errorf("read pending retirement %q: %w", filename, err))
 			}
 			continue
 		}
-		root, err := checkoutRoot(ctx, record.Checkout)
-		if err != nil || root != record.Checkout || entry.Name() != checkoutHash(root)+".json" {
-			failures = append(failures, c.cancelRetirement(filename, filename, fmt.Errorf("checkout %q is unavailable or no longer matches its pending record", record.Checkout)))
+		if !filepath.IsAbs(record.Checkout) || filepath.Clean(record.Checkout) != record.Checkout || entry.Name() != checkoutHash(record.Checkout)+".json" {
+			failures = append(failures, fmt.Errorf("pending retirement %q does not match checkout %q", filename, record.Checkout))
 			continue
 		}
-		if err := c.retireIndex(ctx, root, filename); err != nil {
-			failures = append(failures, err)
+		root, err := retirementCheckoutRoot(ctx, record.Checkout)
+		switch {
+		case errors.Is(err, errRetirementIneligible):
+			err = c.cancelRetirement(ctx, record.Checkout, filename, err)
+		case err == nil && root != record.Checkout:
+			err = fmt.Errorf("checkout %q resolves to %q", record.Checkout, root)
+		case err == nil:
+			err = c.retireIndex(ctx, root, filename)
+		}
+		if err != nil {
+			failures = append(failures, fmt.Errorf("pending retirement %q: %w", filename, err))
 		}
 	}
-	return errors.Join(failures...)
+	err = errors.Join(failures...)
+	if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
+		return errors.Join(err, ctxErr)
+	}
+	return err
 }

@@ -126,6 +126,93 @@ func TestRefreshSourcesRejectsConflictingEqualRevision(t *testing.T) {
 	}
 }
 
+func TestRefreshSourcesRejectsCorruptLocalSourceLists(t *testing.T) {
+	const (
+		sharedName = "shared.json"
+		imageName  = "baked-sources.json"
+		malformed  = "{"
+	)
+	for _, tc := range []struct {
+		name, corruptFile, malformedBody string
+	}{
+		{name: "absent_image_list"},
+		{name: "corrupt_shared_configuration", corruptFile: sharedName, malformedBody: malformed},
+		{name: "corrupt_baked_image_list", corruptFile: imageName, malformedBody: malformed},
+		{name: "missing_shared_revision", corruptFile: sharedName, malformedBody: `{"repositories":[],"buckets":{"test":"example-bases"}}`},
+		{name: "null_baked_revision", corruptFile: imageName, malformedBody: `{"revision":null,"sources":[],"buckets":{"test":"example-bases"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake, objects := newObjectTestStore(t)
+			fake.put(SourcesObjectName, []byte(`{"revision":5,"sources":[{"repo":"github.com/example/widget","repositoryId":123456789,"defaultBranch":"main"}]}`))
+			c := Consumer{Root: t.TempDir(), Objects: objects, Buckets: BucketPair{"test": objectTestBucket}}
+			engine := strings.Repeat("a", 64)
+			shared := filepath.Join(c.Root, sharedName)
+			before := fmt.Sprintf(`{"store":%q,"repositories":[],"listRevision":4,"buckets":{"test":"example-bases"}}`, filepath.Join(c.Root, engine))
+			if tc.corruptFile == sharedName {
+				before = tc.malformedBody
+			}
+			if err := os.WriteFile(shared, []byte(before), 0600); err != nil {
+				t.Fatal(err)
+			}
+			image := filepath.Join(t.TempDir(), imageName)
+			t.Setenv("CODEGRAPH_BASES_IMAGE_LIST", image)
+			if tc.corruptFile == imageName {
+				if err := os.WriteFile(image, []byte(tc.malformedBody), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			got, err := c.refreshSources(t.Context(), engine, []string{objectTestBucket})
+			if tc.corruptFile != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.corruptFile) {
+					t.Errorf("refresh = %+v, %v, want an error naming %s", got, err, tc.corruptFile)
+				}
+				if after, err := os.ReadFile(shared); err != nil || string(after) != before {
+					t.Errorf("refresh changed shared.json to %q: %v, want %q", after, err, before)
+				}
+				return
+			}
+			if err != nil || got.Revision != 5 {
+				t.Fatalf("refresh with absent image list = %+v, %v, want remote revision 5", got, err)
+			}
+			config, err := readJSONFile[sharedConfig](shared)
+			if err != nil || config.ListRevision != 5 || len(config.Repositories) != 1 || config.Repositories[0].RepositoryID != 123456789 {
+				t.Fatalf("installed configuration = %+v, %v, want the remote revision 5 and repository", config, err)
+			}
+		})
+	}
+}
+
+func TestSourcesRefusesMalformedRegionalAuthority(t *testing.T) {
+	for _, tc := range []struct {
+		name, preferred string
+	}{
+		{name: "missing object"},
+		{name: "missing revision", preferred: `{"sources":[]}`},
+		{name: "invalid repository", preferred: `{"revision":9,"sources":[{"repo":"github.com/example/widget","repositoryId":0,"defaultBranch":"main"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const mirrorBucket = "example-bases-mirror"
+			fake, objects := newObjectTestStore(t)
+			mirror := publicationTimestampBucket(t, fake, mirrorBucket)
+			putConsumerAuditSources(mirror, 1, objectTestRepositoryID)
+			if tc.preferred != "" {
+				fake.put(SourcesObjectName, []byte(tc.preferred))
+			}
+			t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
+			c := Consumer{Objects: objects, Buckets: BucketPair{"fixture-a": objectTestBucket, "fixture-b": mirrorBucket}}
+			sources, err := c.Sources(t.Context(), true)
+			if tc.preferred == "" {
+				if err != nil || sources.Revision != 1 || len(sources.Sources) != 1 {
+					t.Errorf("fallback from missing source list = %+v, %v, want mirror revision 1", sources, err)
+				}
+			} else if !errors.Is(err, ErrObjectIntegrity) || len(sources.Sources) != 0 {
+				t.Errorf("Sources treated malformed regional authority as absent: %+v, %v", sources, err)
+			}
+		})
+	}
+}
+
 func TestRefreshSourcesDoesNotCompareOrUseOtherBucketPairs(t *testing.T) {
 	fake, objects := newObjectTestStore(t)
 	root := t.TempDir()
@@ -249,6 +336,53 @@ func TestPrepareInstallsTheVersionNamedByTheIndex(t *testing.T) {
 	}
 }
 
+func TestPrepareDistinguishesRemoteFailureFromAbsentBase(t *testing.T) {
+	for _, phase := range []string{"usable", "missing index", "index read failure", "database read failure"} {
+		t.Run(phase, func(t *testing.T) {
+			fake, objects := newObjectTestStore(t)
+			fixture := seedObjectTestGeneration(t, fake)
+			if phase != "missing index" {
+				prepareFixtureIndex(t, fake, fixture, fixture.entry)
+			}
+			const denial = "fixture read refused"
+			var denials atomic.Int32
+			fake.handleRequest = func(w http.ResponseWriter, req *http.Request) bool {
+				if req.Method != http.MethodGet || req.URL.Query().Get("alt") != "media" {
+					return false
+				}
+				if phase == "index read failure" && strings.HasSuffix(req.URL.Path, "/o/"+objectTestIndexName()) ||
+					phase == "database read failure" && strings.HasSuffix(req.URL.Path, "/o/"+fixture.entry.Database.Object) {
+					denials.Add(1)
+					storageTestHTTPError(w, http.StatusForbidden, denial)
+					return true
+				}
+				return false
+			}
+			checkout := t.TempDir()
+			initConsumerGitFixture(t, checkout)
+			c := Consumer{Root: t.TempDir(), Objects: objects}
+			got, err := c.prepareRepo(t.Context(), checkout, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, []string{objectTestBucket}, objectTestBucket)
+			switch phase {
+			case "usable":
+				if err != nil || got.Generation != fixture.entry.Generation {
+					t.Errorf("Prepare with usable base = %+v, %v", got, err)
+				}
+			case "missing index":
+				if !errors.Is(err, ErrBaseMissing) || got != (Prepared{}) {
+					t.Errorf("Prepare with missing index = %+v, %v, want base-missing", got, err)
+				}
+			default:
+				if denials.Load() == 0 {
+					t.Fatal("fixture did not refuse the requested read")
+				}
+				if err == nil || errors.Is(err, ErrBaseMissing) || !strings.Contains(err.Error(), denial) || got != (Prepared{}) {
+					t.Errorf("Prepare treated %s as base absence: %+v, %v", phase, got, err)
+				}
+			}
+		})
+	}
+}
+
 func TestPrepareRefusesLocalFallbackWithdrawnInTheOtherBucket(t *testing.T) {
 	fake, objects := newObjectTestStore(t)
 	fixture := seedObjectTestGeneration(t, fake)
@@ -281,13 +415,51 @@ func TestPrepareRefusesLocalFallbackWithdrawnInTheOtherBucket(t *testing.T) {
 	checkout := t.TempDir()
 	initConsumerGitFixture(t, checkout)
 	result, err := c.prepareRepo(t.Context(), checkout, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, []string{regionalBucket, objectTestBucket}, regionalBucket)
-	if !errors.Is(err, ErrBaseMissing) {
-		t.Errorf("prepare returned generation %q with %v after reading its withdrawal", result.Generation, err)
+	if err == nil || errors.Is(err, ErrBaseMissing) || !strings.Contains(err.Error(), "regional index became unavailable") || result.Generation != "" {
+		t.Errorf("prepare returned generation %q with %v, want the regional failure and no generation after reading the withdrawal", result.Generation, err)
 	}
 	if got := regionalReads.Load(); got != 2 {
 		t.Errorf("prepare made %d regional reads, want one withdrawal and one refusal", got)
 	}
 	lifecycleExists(t, filepath.Join(repoDir, "withdrawn", fixture.entry.Generation), true)
+}
+
+func TestPrepareRefusesOpaqueWithdrawalDirectory(t *testing.T) {
+	for _, symlinked := range []bool{false, true} {
+		t.Run(fmt.Sprint(symlinked), func(t *testing.T) {
+			const configuredBucket = "example-bases-current"
+			supplier, objects := newObjectTestStore(t)
+			publicationTimestampBucket(t, supplier, configuredBucket)
+			c := Consumer{Root: t.TempDir(), Objects: objects, Buckets: BucketPair{"fixture": configuredBucket}}
+			checkout, rev := prepareContractCheckout(t)
+			engine := prepareContractIdentity(1000)
+			repoDir := prepareContractRepo(c, engine.index.Hash)
+			writeNarrowAuditBase(t, repoDir, objectTestBucket, engine, rev, objectTestGeneration, time.Now().UTC())
+			supplier.putJSON(prepareContractIndexName(engine.index.Hash), Index{
+				Engine: engine.index, Withdrawn: []string{objectTestGeneration},
+			})
+			if symlinked {
+				dir := filepath.Join(repoDir, "bases")
+				if err := os.Rename(dir, dir+".original"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(dir+".original", dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			result, err := c.prepareRepo(t.Context(), checkout, objectTestRepo, objectTestRepositoryID, engine.index.Hash, []string{configuredBucket}, configuredBucket)
+			if symlinked {
+				if err == nil || errors.Is(err, ErrBaseMissing) || !strings.Contains(err.Error(), "bases") || result != (Prepared{}) {
+					t.Errorf("Prepare treated the opaque base directory as absent during withdrawal refresh: %+v, %v", result, err)
+				}
+			} else {
+				if !errors.Is(err, ErrBaseMissing) || result != (Prepared{}) {
+					t.Errorf("Prepare with a recorded supplier withdrawal = %+v, %v", result, err)
+				}
+				lifecycleExists(t, filepath.Join(repoDir, "withdrawn", objectTestGeneration), true)
+			}
+		})
+	}
 }
 
 func TestPrepareDoesNotInstallWhenFinalIndexReadFailsDuringMarks(t *testing.T) {

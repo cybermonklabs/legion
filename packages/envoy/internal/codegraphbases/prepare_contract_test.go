@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -331,6 +332,100 @@ func TestPrepareRanksRealGitCheckouts(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestEstimateUsesManifestOnlyForMissingCommit(t *testing.T) {
+	t.Setenv("LC_ALL", "C")
+	checkout, revision := prepareContractCheckout(t)
+	revision.commit = prepareContractGit(t, checkout,
+		"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+		"commit-tree", revision.tree, "-p", revision.commit, "-m", "estimate candidate")
+	commitSpec := revision.commit + "^{commit}"
+	prepareContractGit(t, checkout, "cat-file", "-e", commitSpec)
+	objectPath := prepareContractGit(t, checkout, "rev-parse", "--path-format=absolute", "--git-path",
+		"objects/"+revision.commit[:2]+"/"+revision.commit[2:])
+	if err := os.Remove(objectPath); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleWrite(t, filepath.Join(checkout, "main.go"), "package changed\n")
+	prepareContractGit(t, checkout, "add", "--", "main.go")
+
+	fake, objects := newObjectTestStore(t)
+	engine := prepareContractIdentity(1000)
+	fixture := seedPrepareContractBase(t, fake, engine, 1, revision, []byte("sealed database fixture"))
+	probe := func(t *testing.T) string {
+		t.Helper()
+		output, err := gitCommand(t.Context(), checkout, "cat-file", "-e", commitSpec).CombinedOutput()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 128 {
+			t.Fatalf("git cat-file -e %s = %v, want exit 128\n%s", commitSpec, err, output)
+		}
+		return strings.TrimSpace(string(output))
+	}
+	measure := func(t *testing.T) (candidate, int, error) {
+		guess := estimates{checkout: checkout, byCommit: make(map[string]candidate)}
+		reads := 0
+		got, err := guess.measure(t.Context(), fixture.entry, func() (Manifest, error) {
+			reads++
+			return objects.ReadManifest(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine.index.Hash, fixture.entry)
+		})
+		return got, reads, err
+	}
+
+	t.Run("missing commit", func(t *testing.T) {
+		if output := probe(t); output != "fatal: Not a valid object name "+commitSpec {
+			t.Fatalf("git cat-file -e %s returned %q, want only the missing-object diagnostic", commitSpec, output)
+		}
+		got, reads, err := measure(t)
+		if err != nil || got.difference != 1 || got.ancestor || reads != 1 {
+			t.Fatalf("measure missing commit = %+v, %v, manifest reads = %d, want one changed blob, no ancestry, and one verified manifest read", got, err, reads)
+		}
+	})
+
+	if err := os.WriteFile(objectPath, []byte("invalid loose Git object\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("corrupt commit", func(t *testing.T) {
+		if output := probe(t); !strings.Contains(output, "fatal: loose object "+revision.commit+" ") || !strings.Contains(output, " is corrupt") {
+			t.Fatalf("git cat-file -e %s returned %q, want a corrupt loose object diagnostic", commitSpec, output)
+		}
+		got, reads, err := measure(t)
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 128 {
+			t.Errorf("measure corrupt commit = %+v, %v, want Git lookup error with exit 128", got, err)
+		}
+		if reads != 0 {
+			t.Errorf("measure corrupt commit made %d manifest reads, want zero", reads)
+		}
+	})
+}
+
+func TestEstimateRefusesEmptyComparisonWithMissingCheckoutIndex(t *testing.T) {
+	checkout, rev := prepareContractCheckout(t)
+	blobs, err := checkoutBlobs(t.Context(), checkout)
+	if err != nil || len(blobs) == 0 {
+		t.Fatalf("control checkout has no readable index entries: %v", err)
+	}
+	entry := Entry{Commit: strings.Repeat("a", len(rev.commit))}
+	estimate := func() (candidate, error) {
+		guess := estimates{checkout: checkout, byCommit: make(map[string]candidate)}
+		return guess.measure(t.Context(), entry, func() (Manifest, error) {
+			return Manifest{Files: []ManifestFile{}}, nil
+		})
+	}
+	if got, err := estimate(); err != nil || got.difference != len(blobs) {
+		t.Fatalf("verified checkout and explicit empty manifest = %+v, %v, want %d differences", got, err, len(blobs))
+	}
+	index := filepath.Join(t.TempDir(), "absent-index")
+	t.Setenv("GIT_INDEX_FILE", index)
+	if body, err := gitCommand(t.Context(), checkout, "ls-files", "--stage", "-z").Output(); err != nil || len(body) != 0 {
+		t.Fatalf("fixture did not make Git enumerate zero entries: %q, %v", body, err)
+	}
+	lifecycleExists(t, index, false)
+	if got, err := estimate(); err == nil || !strings.Contains(err.Error(), "UNKNOWN") ||
+		!strings.Contains(err.Error(), "checkout index") || !strings.Contains(err.Error(), "manifest files") {
+		t.Errorf("missing checkout index and empty manifest reported a comparison: %+v, %v", got, err)
+	}
 }
 
 func TestPrepareExcludesWithdrawnLocalAndRemoteGenerations(t *testing.T) {

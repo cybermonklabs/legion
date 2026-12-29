@@ -173,7 +173,10 @@ func TestPrepareConcurrentRecoveryReusesFirstDownload(t *testing.T) {
 		want     Entry
 	}{{fCheckout, f.entry}, {gCheckout, g.entry}} {
 		guess := estimates{checkout: fixture.checkout, byCommit: make(map[string]candidate)}
-		candidates := consumer.remoteCandidates(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine.index.Hash, 0, index, nil, &guess)
+		candidates, err := consumer.remoteCandidates(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine.index.Hash, 0, index, nil, &guess)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if len(candidates) != 2 || chooseBase(candidates).id != fixture.want.Generation || fixture.want.Raw.Size != 80*mib {
 			t.Fatalf("checkout %s candidates = %+v, want two candidates with preferred 80 MiB generation %s", fixture.checkout, candidates, fixture.want.Generation)
 		}

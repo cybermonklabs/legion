@@ -154,7 +154,7 @@ func (s Store) newestUsable(ctx context.Context, bucket, repo string, repository
 			continue
 		}
 		if err := s.CheckEntry(ctx, bucket, repo, repositoryID, index.Engine.Hash, entry); err != nil {
-			if !errors.Is(err, storage.ErrObjectNotExist) && !errors.Is(err, ErrObjectIntegrity) {
+			if errors.Is(err, ErrObjectIntegrity) || !errors.Is(err, storage.ErrObjectNotExist) {
 				return Entry{}, fmt.Errorf("check generation %s: %w", entry.Generation, err)
 			}
 			unusable = append(unusable, fmt.Errorf("generation %s: %w", entry.Generation, err))

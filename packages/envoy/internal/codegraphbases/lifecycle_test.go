@@ -245,6 +245,57 @@ func TestStoreGCKeepsRetiredBaseUntilPrepareRegistrationExpires(t *testing.T) {
 	})
 }
 
+func TestStoreGCRefusesUnreadablePrepareRegistration(t *testing.T) {
+	for _, state := range []string{"valid", "malformed", "wrong type", "missing timestamp", "symlinked overlays"} {
+		t.Run(state, func(t *testing.T) {
+			c := Consumer{Root: t.TempDir()}
+			current, retired := strings.Repeat("a", 64), strings.Repeat("b", 64)
+			repo := filepath.Join(c.Root, retired, lifecycleRepo)
+			base := filepath.Join(repo, "bases", lifecycleGeneration)
+			db := filepath.Join(base, "codegraph.db")
+			lifecycleWrite(t, db, "prepared database")
+			lifecycleWrite(t, filepath.Join(base, "lease"), "")
+			checkout := t.TempDir()
+			if err := c.register(checkout, lifecycleRepo, retired, lifecycleGeneration); err != nil {
+				t.Fatal(err)
+			}
+			registration := filepath.Join(repo, "overlays", prepareRegistrationName(checkout, lifecycleGeneration))
+			wantPath := filepath.Base(registration)
+			switch state {
+			case "malformed":
+				lifecycleWrite(t, registration, "{")
+			case "wrong type":
+				if err := os.Rename(registration, registration+".original"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(registration+".original", registration); err != nil {
+					t.Fatal(err)
+				}
+			case "missing timestamp":
+				lifecycleWrite(t, registration, fmt.Sprintf(`{"checkout":%q,"generation":%q,"engine":%q}`, checkout, lifecycleGeneration, retired))
+			case "symlinked overlays":
+				dir := filepath.Dir(registration)
+				wantPath = filepath.Base(dir)
+				if err := os.Rename(dir, dir+".original"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(dir+".original", dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := c.GC(t.Context(), current)
+			if state == "valid" {
+				if err != nil {
+					t.Errorf("GC with valid registration: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), wantPath) {
+				t.Errorf("GC accepted unreadable registration %s: %v", state, err)
+			}
+			lifecycleExists(t, db, true)
+		})
+	}
+}
+
 func TestStoreGCResumesInterruptedGenerationDeletion(t *testing.T) {
 	root := t.TempDir()
 	engine, retired := strings.Repeat("a", 64), strings.Repeat("b", 64)
@@ -352,6 +403,50 @@ func TestInspectUsageCountsOnlyCompleteGenerationDirectories(t *testing.T) {
 	}
 	if usage.count != 2 || usage.total != 15 || usage.largest != 10 || usage.recovery != nil {
 		t.Fatalf("usage = %+v, want only the complete base and reservation", usage)
+	}
+}
+
+func TestInspectUsageRefusesMalformedReservationFiles(t *testing.T) {
+	for _, leaf := range []string{
+		"",
+		"bases/" + lifecycleGeneration + "/lease",
+		"bases/" + lifecycleGeneration + "/codegraph.db",
+		"staging/" + lifecycleOtherGeneration + "/staging.lock",
+		"staging/" + lifecycleOtherGeneration + "/raw-size",
+		"staging/" + lifecycleOtherGeneration + "/recovery",
+	} {
+		t.Run(leaf, func(t *testing.T) {
+			root := t.TempDir()
+			repo := filepath.Join(root, strings.Repeat("a", 64), lifecycleRepo)
+			base := filepath.Join("bases", lifecycleGeneration)
+			stage := filepath.Join("staging", lifecycleOtherGeneration)
+			for path, data := range map[string]string{
+				filepath.Join(base, "lease"):         "",
+				filepath.Join(base, "codegraph.db"):  "base bytes",
+				filepath.Join(stage, "staging.lock"): "",
+				filepath.Join(stage, "raw-size"):     "5",
+				filepath.Join(stage, "recovery"):     "",
+			} {
+				lifecycleWrite(t, filepath.Join(repo, path), data)
+			}
+			if leaf != "" {
+				path := filepath.Join(repo, leaf)
+				if err := os.Rename(path, path+".original"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(path+".original", path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			usage, err := inspectUsage(root, lifecycleRepo)
+			if leaf == "" {
+				if err != nil || usage.count != 2 || usage.total != 15 || usage.recovery == nil {
+					t.Fatalf("usage for complete state = %+v, %v", usage, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), filepath.Base(leaf)) {
+				t.Errorf("usage accepted malformed reservation file %s: %+v, %v", leaf, usage, err)
+			}
+		})
 	}
 }
 
