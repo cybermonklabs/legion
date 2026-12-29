@@ -126,22 +126,23 @@ test("a refresh after a full one reads only the experiment members that changed 
   }
 });
 
-test.each(["experiment_keys_generation_id", "waiting_rows_generation_id"])(
-  "a generation without %s makes the next refresh read every member",
-  async (stamp) => {
-    const model = openModel(":memory:");
-    const { sources, asked, whole } = store();
-    try {
-      await model.refresh(sources, c0, signal());
-      model.db.run(`UPDATE generation SET ${stamp} = NULL`);
-      await model.refresh(sources, c1, signal());
-      expect(asked).toEqual(["every member", "every member"]);
-      expect(published(model)).toEqual(await whole({ ...c1, previous: null }));
-    } finally {
-      model.close();
-    }
+test.each([
+  "experiment_keys_generation_id",
+  "experiment_cut_notes_generation_id",
+  "waiting_rows_generation_id",
+])("a generation without %s makes the next refresh read every member", async (stamp) => {
+  const model = openModel(":memory:");
+  const { sources, asked, whole } = store();
+  try {
+    await model.refresh(sources, c0, signal());
+    model.db.run(`UPDATE generation SET ${stamp} = NULL`);
+    await model.refresh(sources, c1, signal());
+    expect(asked).toEqual(["every member", "every member"]);
+    expect(published(model)).toEqual(await whole({ ...c1, previous: null }));
+  } finally {
+    model.close();
   }
-);
+});
 
 test.each([
   [{ legacy: "legacy-host", root: "/trials/old" }, { legacy: null }],

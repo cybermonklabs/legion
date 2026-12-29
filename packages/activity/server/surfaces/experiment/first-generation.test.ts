@@ -269,6 +269,52 @@ test("a first-generation candidate without committed membership gives unknown co
   expect(page.cost).toBeNull();
 });
 
+test("the Experiment list warns about an unverified candidate even when it has an issue link", async () => {
+  const { page, list, members } = await firstGeneration([], {
+    linkedIssueHost: member.host,
+    async *experimentStore(_sql, _params, decode) {
+      yield decode({
+        host: member.host,
+        sessionId: "linked-session",
+        experimentId: "",
+        state: "replaced",
+      });
+    },
+  });
+  expect(members).toEqual([]);
+  expect(list.experiments).toEqual([]);
+  expect(page.receipt.coverage).toContainEqual(
+    expect.objectContaining({
+      state: "unknown",
+      detail: expect.stringMatching(/issue link.*linked-session/),
+    })
+  );
+  expect(list.receipt.coverage).toContainEqual(
+    expect.objectContaining({
+      host: member.host,
+      state: "unknown",
+      detail: expect.stringMatching(/later session rows.*linked-session/),
+    })
+  );
+});
+
+test("a missing transcript span on the Experiment host does not make membership unknown", async () => {
+  const { page, list } = await firstGeneration([member], {
+    transcriptSpans(_cut, _signal, onSessionRow) {
+      onSessionRow?.({ host: member.host, sessionId: member.sessionId, state: "rowless" });
+      return (async function* () {})();
+    },
+  });
+  expect(page.receipt.coverage).toContainEqual(
+    expect.objectContaining({
+      state: "unknown",
+      detail: expect.stringContaining(member.sessionId),
+    })
+  );
+  expect(list.experiments).toEqual([{ id: member.experimentId, sessions: 1, repository: false }]);
+  expect(list.receipt.coverage.map(({ state }) => state)).not.toContain("unknown");
+});
+
 test.each(["dispatch-host", member.host])(
   "the Experiment list has no membership warning for a link-only session on %s",
   async (host) => {

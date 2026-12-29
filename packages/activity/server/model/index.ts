@@ -737,7 +737,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   );
   const experimentKeysReady = db.query<{ ready: number }, [string]>(
     `SELECT id IS NOT NULL AND experiment_keys_generation_id = id AND waiting_rows_generation_id = id
-      AND experiment_definition = ?1 AS ready FROM generation`
+      AND experiment_cut_notes_generation_id = id AND experiment_definition = ?1 AS ready
+      FROM generation`
   );
   const savedExperimentSource = db.query<{ same: number }, [string | null]>(
     `SELECT id IS NOT NULL AND waiting_rows_generation_id = id AND experiment_definition IS ?1 AS same
@@ -753,6 +754,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     membership_claims_generation_id = ?1, issue_events_generation_id = ?1,
     revision_answers_generation_id = ?1, issue_claims_generation_id = ?1,
     experiment_keys_generation_id = ?1, waiting_rows_generation_id = ?1,
+    experiment_cut_notes_generation_id = ?1,
     link_rows_generation_id = ?1,
     replica_proof_generation_id = CASE WHEN ?7 THEN '${replicaProofStampPrefix}' || ?1 END,
     replica_read_generation_id = CASE WHEN ?8 THEN ?1 END,
@@ -843,6 +845,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       WHEN stage_session_rows.state = 'approximate_membership' AND excluded.state = 'approximate'
         THEN 'approximate_both'
       ELSE stage_session_rows.state END`);
+  const noteExperimentCandidate = db.query(
+    "INSERT OR REPLACE INTO stage_experiment_cut_notes VALUES (?, ?, ?)"
+  );
   const sessionRowsByHost = db.query<
     { host: string; state: Parameters<typeof sessionRowsDetail>[0]; sessions: string },
     []
@@ -909,7 +914,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const experimentRereads = `SELECT host, session_id FROM changed_sessions
     UNION SELECT host, session_id FROM held_sessions
     UNION SELECT host, session_id FROM session_cut_notes
-      WHERE state = 'unknown' AND reason NOT GLOB 'linked_*'`;
+      WHERE state = 'unknown' AND reason NOT GLOB 'linked_*'
+    UNION SELECT host, session_id FROM experiment_cut_notes`;
   const rereadExperiments = db.query<SessionKey, []>(
     `SELECT host, session_id AS sessionId FROM (${experimentRereads}) ORDER BY host, sessionId`
   );
@@ -1769,13 +1775,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             experimentCut.sessions?.length === 0
               ? []
               : sources.experiments(experimentCut, signal, ({ host, sessionId, state }) =>
-                  staged.add(() =>
-                    noteSessionRow.run(
-                      host,
-                      sessionId,
-                      state === "approximate" ? "unknown_membership" : state
-                    )
-                  )
+                  staged.add(() => {
+                    const reason = state === "approximate" ? "unknown_membership" : state;
+                    noteExperimentCandidate.run(host, sessionId, reason);
+                    noteSessionRow.run(host, sessionId, reason);
+                  })
                 );
           for await (const row of staged.read(rows)) {
             signal.throwIfAborted();

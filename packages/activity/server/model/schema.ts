@@ -44,6 +44,8 @@ export const tables = {
   markers: tablesAtCore001.markers,
   coverage: tablesAtCore001.coverage,
   experiment_memberships: experimentMembershipColumns,
+  experiment_cut_notes: `host TEXT NOT NULL, session_id TEXT NOT NULL, reason TEXT NOT NULL,
+    PRIMARY KEY (host, session_id)`,
   session_work_coverage: `host TEXT NOT NULL, session_id TEXT NOT NULL, complete_through INTEGER NOT NULL,
     PRIMARY KEY (host, session_id)`,
   membership_claims: membershipClaimColumns,
@@ -84,6 +86,7 @@ export const tableColumns: Record<keyof typeof tables, string> = {
   memberships: "issue_key, host, session_id, title, role, started_at, ended_at, evidence",
   experiment_memberships:
     "experiment_id, host, session_id, title, role, started_at, ended_at, evidence",
+  experiment_cut_notes: "host, session_id, reason",
   activity: "host, session_id, at, count",
   interval_revisions: "host, session_id, revision",
   markers: "issue_key, id, at, kind, label, href, host, session_id",
@@ -393,6 +396,12 @@ const replicaReadCheckpoint: Migration = {
       WITHOUT ROWID, STRICT;`,
 };
 
+const experimentCutNotes: Migration = {
+  id: "core.033",
+  sql: `CREATE TABLE experiment_cut_notes (${tables.experiment_cut_notes}) WITHOUT ROWID, STRICT;
+    ALTER TABLE generation ADD COLUMN experiment_cut_notes_generation_id TEXT;`,
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
@@ -427,6 +436,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     sessionCutNotes,
     replicaProof,
     replicaReadCheckpoint,
+    experimentCutNotes,
     ...migrations,
   ];
   const ids = new Set<string>();

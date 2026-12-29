@@ -395,6 +395,29 @@ test("a partial merge cannot release a prior member whose retained committed met
   }
 });
 
+test("a linked Experiment candidate is read again without a newer session write", async () => {
+  const model = openModel(":memory:");
+  const state = { ...empty(), resetOnly: "linked", linkOnly: "rowless" as const };
+  const fixture = store(state);
+  const keyedReads: SessionKey[][] = [];
+  const data: Sources = {
+    ...fixture,
+    async *experiments(cut, abort, note) {
+      if (cut.sessions) keyedReads.push([...cut.sessions]);
+      yield* fixture.experiments?.(cut, abort, note) ?? [];
+    },
+  };
+  try {
+    await model.refresh(data, c0, signal());
+    expect(rows(model, "linked")).toMatchObject({ memberships: 0, experiments: 0 });
+    await model.refresh(data, c1, signal());
+    expect(keyedReads).toEqual([[{ host, sessionId: "linked" }]]);
+    expect(rows(model, "linked")).toMatchObject({ memberships: 0, experiments: 0 });
+  } finally {
+    model.close();
+  }
+});
+
 test("a first refresh names a member whose committed rows the store replaced as unknown by host, never as zero", async () => {
   const model = openModel(":memory:");
   const state = { ...empty(), hidden: new Set(["plain"]) };

@@ -447,23 +447,30 @@ export function readExperimentList(db: Database, read: SelectionRead): Experimen
     )
     .all({ from: read.from, to: read.to });
   const coverage = read.receipt.coverage.filter(({ source }) => source !== unknownSessionsSource);
-  if (coverage.length !== read.receipt.coverage.length) {
-    const unknown = db
-      .query<
-        { host: string; reason: Parameters<typeof sessionRowsDetail>[0]; sessions: string },
-        [string]
-      >(
-        `SELECT host, reason, json_group_array(session_id ORDER BY session_id) AS sessions
-         FROM session_cut_notes
+  const hasCandidateNotes =
+    db.query("SELECT 1 FROM sqlite_schema WHERE name = 'experiment_cut_notes'").get() !== null &&
+    db.query("SELECT 1 FROM generation WHERE experiment_cut_notes_generation_id = id").get() !==
+      null;
+  if (hasCandidateNotes || coverage.length !== read.receipt.coverage.length) {
+    const notes = hasCandidateNotes
+      ? "SELECT host, reason, session_id FROM experiment_cut_notes"
+      : `SELECT host, reason, session_id FROM session_cut_notes
          WHERE generation_id = ? AND state = 'unknown' AND reason NOT GLOB 'linked_*' AND (
            reason = 'unknown_membership' OR host IN (
              SELECT host FROM coverage
              WHERE source IN ('experiment membership', 'legacy trial membership')
            )
-         )
+         )`;
+    const unknown = db
+      .query<
+        { host: string; reason: Parameters<typeof sessionRowsDetail>[0]; sessions: string },
+        string[]
+      >(
+        `SELECT host, reason, json_group_array(session_id ORDER BY session_id) AS sessions
+         FROM (${notes})
          GROUP BY host, reason ORDER BY host, reason`
       )
-      .all(read.receipt.generation);
+      .all(...(hasCandidateNotes ? [] : [read.receipt.generation]));
     for (const { host, reason, sessions } of unknown)
       coverage.push({
         source: unknownSessionsSource,

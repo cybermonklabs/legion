@@ -75,7 +75,8 @@ A one-off jump of new members is added at the limit less the new members of each
 An inflow that stays at or above the limit would keep the oldest waiting sessions out, because each refresh fills the limit with newer work.
 While that coverage line is there, the Timeline says "Partial coverage", because its totals count no work of a waiting session (`sessionsBeingAddedSource` in `shared/contract.ts`).
 A full refresh reads every experiment member of the window.
-A refresh after a generation whose writer kept its experiment keys and its waiting sessions' rows (`experiment_keys_generation_id` and `waiting_rows_generation_id`), from a source of the same definition (`experiment_definition`: the legacy trial host and root and a hash of the read's SQL, from `experimentSourceDefinition`), reads only the members that the change read names and the held ones.
+A refresh can reuse the last generation's Experiment membership only when that writer kept its experiment keys, unresolved candidates and waiting rows, and the membership source has the same definition.
+That refresh reads the sessions the change read names, the held ones and sessions with unresolved membership or span notes.
 Every other member of that generation, and every waiting session, keeps its row while its stored start and end overlap the window, because a member's row changes only with a new batch.
 That read splits named sessions into parts whose form fields fit the store's limit, and each membership source reads only its own hosts.
 Past `experimentKeyedSessions` (10,240), the refresh reads every member.
@@ -196,6 +197,7 @@ An issue link needs a committed session row at the cut before it can add a membe
 A link without such a row holds the previously published member's values at their original age, or reports the link and missing session row as unknown for its host.
 The writer publishes the session labels with the same generation as its rows.
 Experiment and Timeline show the labels beside affected sessions and report the affected hosts in coverage beside the totals.
+The Experiment chooser reports candidates the Experiment membership read could not verify, including candidates whose session also has an issue link.
 Lack of an issue link does not exclude a session from an experiment.
 A bucket counts sessions with recorded activity, not agents simultaneously at work.
 The source preserves counts per minute and the first and last event times in each minute.
