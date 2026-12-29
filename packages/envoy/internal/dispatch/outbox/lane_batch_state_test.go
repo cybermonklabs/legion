@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -363,6 +364,44 @@ func answeredAfterThePassWokeToTheStop() (context.Context, func(answer func())) 
 		synctest.Wait()
 		answer()
 	}
+}
+
+// Each event of a lane batch is timed from its own created_at to its own answer, and one that a
+// stopped batch did not cover is timed once, when it is sent again and arrives.
+func TestALaneBatchTimesEachEventOnceAlsoWhenItStops(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fake := clocktest.New(time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC))
+		rig := newTimedRig(fake)
+		rig.deps.LaneWindow = 200
+		c := laneStateChain("T-1")
+		for index, send := range c.sends {
+			send.event.item.IssuedAt = fake.Now().Add(-time.Duration(index) * 10 * time.Second).UnixMilli()
+		}
+		observed := func(after string, wantCount, wantSum float64) {
+			t.Helper()
+			synctest.Wait()
+			if count, sum, _ := sendSeries(t, rig.registry, sendOwnerTopic, "1"); count != wantCount || sum != wantSum {
+				t.Fatalf("after %s the topic sends are observed %v times summing %v s, want %v summing %v", after, count, sum, wantCount, wantSum)
+			}
+		}
+		sender := &laneStateSender{batches: make(chan laneStateBatch, 1)}
+		done := runChains(rig.deps, sender, []*chain{c})
+		synctest.Wait()
+		batch := <-sender.batches
+		fake.Advance(time.Second)
+		sender.cover(batch, 1)
+		observed("the first event's answer", 1, 1)
+		fake.Advance(time.Second)
+		batch.answer <- bus.BatchOutcome{Sent: 3, Stored: 1, Err: bus.ErrBatchStopped}
+		observed("the batch's stop", 1, 1)
+		fake.Advance(time.Second)
+		sender.give(sender.singles[0], nil)
+		observed("the second event's own send", 2, 1+13)
+		fake.Advance(time.Second)
+		sender.give(sender.singles[1], nil)
+		observed("the third event's own send", 3, 1+13+24)
+		<-done
+	})
 }
 
 func TestALaneBatchSettlesItsOwnerWithoutWaitingForAnotherOwner(t *testing.T) {

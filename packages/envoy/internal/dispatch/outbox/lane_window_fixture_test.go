@@ -229,6 +229,8 @@ func laneSceneOn(t *testing.T, url string, conn *natsgo.Conn, proxy *testnats.Pr
 	registry := metrics.New()
 	box.deps.Windows = registry.NewCounter("envoy_dispatch_outbox_windows_total", "Lane runs by outcome")
 	box.deps.PublishFailures = registry.NewCounter("envoy_dispatch_outbox_publish_failures_total", "Unreached destinations by reason")
+	box.deps.SendTimes = NewSendTimes(registry)
+	box.deps.EventsPublished = registry.NewCounter(EventsPublishedMetric, "Events published")
 	holdRow(t, box.deps.Store, box.instance)
 	t.Cleanup(publisher.releaseFirst)
 	return &laneScene{url: url, conn: conn, proxy: proxy, client: client, database: database,
@@ -402,6 +404,14 @@ func (s *laneScene) requireWindowCount(t *testing.T, outcome string, want int) {
 	line := fmt.Sprintf("envoy_dispatch_outbox_windows_total{outcome=%q} %d", outcome, want)
 	if !slices.Contains(strings.Split(body, "\n"), line) {
 		t.Fatalf("/metrics lacks %q:\n%s", line, body)
+	}
+}
+
+func (s *laneScene) requireCounted(t *testing.T, sends, events float64) {
+	t.Helper()
+	count, _, _ := sendSeries(t, s.registry, sendOwnerTopic, "1")
+	if published := publishedTotal(t, s.registry); count != sends || published != events {
+		t.Fatalf("/metrics counts %v topic sends that arrived and %v events published, want %v and %v", count, published, sends, events)
 	}
 }
 

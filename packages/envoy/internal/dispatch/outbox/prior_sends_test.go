@@ -596,6 +596,7 @@ func TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing(t *testing.T)
 	}
 	scene.requireCovered(t, 40)
 	scene.requireUnmarked(t, written)
+	scene.requireCounted(t, 40, 0)
 	if end := scene.outbox.readPriorSends(t.Context()); end != "" {
 		t.Fatalf("the second take's read of the events before it ended %q", end)
 	}
@@ -606,6 +607,7 @@ func TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing(t *testing.T)
 	scene.requireSentAlone(t, before, written)
 	scene.assertStored(t, written, "")
 	scene.assertPublishedWithoutAttempts(t, written)
+	scene.requireCounted(t, 80, 20)
 }
 
 func TestATakeByAnotherProcessThatLeavesTheTakesIDEndsTheTurn(t *testing.T) {

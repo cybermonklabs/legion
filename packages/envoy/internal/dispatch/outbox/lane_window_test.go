@@ -140,6 +140,7 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 		}
 		scene.scan(t).await(t)
 		scene.requireCovered(t, 40)
+		scene.requireCounted(t, 40, 20)
 		scene.assertStored(t, written, "")
 		scene.assertPublishedWithoutAttempts(t, written)
 	})
@@ -275,6 +276,7 @@ func TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches(t *testing.T) {
 			scene.assertStored(t, written, "")
 			scene.assertPublishedWithoutAttempts(t, written)
 			scene.requireWindowCount(t, "stopped", 1)
+			scene.requireCounted(t, 40, 20)
 			calls, singles := scene.publisher.snapshot()
 			if len(calls) != row.ofRuns || len(singles) != len(call.items)-call.outcome.Stored {
 				t.Fatalf("the pass made %d batches and %d one-at-a-time sends, want %d and %d: %+v",
