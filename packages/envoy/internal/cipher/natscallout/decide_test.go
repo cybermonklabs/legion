@@ -504,6 +504,21 @@ func TestAConsumerDrillServiceIsAnsweredWithTheDrillGrant(t *testing.T) {
 	require.Equal(t, Decision{Name: "consumer-drill/" + account, Grant: natsgrant.ConsumerDrill(), Expires: expires}, decision)
 }
 
+func TestASessionMoveServiceIsAnsweredWithTheMoveGrant(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const account = "system:serviceaccount:example-ns:example-session-move"
+	services, err := config.ParseNATSServices("session-move/-/*="+account, boot.Settings{})
+	require.NoError(t, err)
+	expires := now.Add(time.Hour)
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"move-token": {account: account, issued: now, expiry: expires},
+	})}
+	decision, err := Decide(t.Context(), deps, services, serviceRequest("move-token"))
+	require.NoError(t, err)
+	require.Equal(t, Decision{Name: "session-move/" + account, Grant: natsgrant.SessionMove(), Expires: expires}, decision)
+}
+
 func TestTheStepDownUserAndTheServiceUserPickTheirOwnEntryOfOneAccount(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
