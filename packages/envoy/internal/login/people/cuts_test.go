@@ -1,0 +1,288 @@
+package people_test
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/accesswire"
+	"github.com/sjawhar/envoy/internal/cipher/ends"
+	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
+	"github.com/sjawhar/envoy/internal/login/people"
+	"github.com/sjawhar/envoy/internal/login/people/rights"
+)
+
+func lossBody(t *testing.T, state accesswire.ProjectState, limited, held []string) []byte {
+	t.Helper()
+	body, err := accesswire.Encode(accesswire.List{Projects: []accesswire.Project{
+		{Key: "P", State: state, Named: []string{"kept@example.com", "named-job"}},
+		{Key: "Q", State: accesswire.Public},
+	}, Limited: limited, OnHold: held})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+func cutLabel(kind, id string) string { return "label:" + kind + ":" + id }
+
+func authorityReader(a applying, reads *int) people.AuthorityReader {
+	return func(ctx context.Context, tx pgx.Tx) (people.Authorities, error) {
+		*reads++
+		held, err := (sessionlist.Store{Schema: a.store.Schema}).ReadHeld(ctx, tx)
+		if err != nil {
+			return people.Authorities{}, err
+		}
+		var out people.Authorities
+		for _, row := range held {
+			person, service := row.List.Identity, ""
+			if len(person) >= 7 && person[:7] == "person:" {
+				person = person[7:]
+			} else {
+				service, person = person[8:], ""
+			}
+			out.Held = append(out.Held, people.Authority{Session: row.Session, ID: row.ID, Subject: rights.Subject{
+				Person: person, Service: service, Scope: row.List.Access, Granted: row.List.Projects,
+				Member: row.List.Member,
+			}})
+		}
+		out.Legacy = []people.Path{{Session: "old-path", ID: "known-legacy"}}
+		return out, nil
+	}
+}
+
+func holdAuthority(t *testing.T, a applying, session, identity string, projects []string, member rights.Member) string {
+	t.Helper()
+	id, differs, err := (sessionlist.Store{Pool: a.store.Pool, Schema: a.store.Schema}).Hold(t.Context(), session,
+		sessionlist.List{Access: rights.ScopeNamed, Identity: identity, Projects: projects, Member: member}, time.Hour)
+	if err != nil || id == "" || differs != nil {
+		t.Fatalf("hold %s: %q, %q, %v", session, id, differs, err)
+	}
+	return id
+}
+
+func TestLossResolutionUsesAdmittedAuthority(t *testing.T) {
+	t.Parallel()
+	a := applyFixture(t, false)
+	apply(t, a, 10, lossBody(t, accesswire.Public, nil, nil))
+	lists := map[string]string{}
+	for _, row := range []struct {
+		session, identity string
+		projects          []string
+		member            rights.Member
+	}{
+		{"lost", "person:lost@example.com", []string{"P", "Q"}, rights.MemberFull},
+		{"q-only", "person:lost@example.com", []string{"Q"}, rights.MemberFull},
+		{"kept", "person:kept@example.com", []string{"P"}, rights.MemberFull},
+		{"job", "service:unnamed-job", []string{"P"}, rights.MemberUnknown},
+		{"named-job", "service:named-job", []string{"P"}, rights.MemberUnknown},
+		{"old-path", "person:lost@example.com", []string{"P"}, rights.MemberFull},
+		{"limited", "person:limited@example.com", []string{"Q"}, rights.MemberFull},
+		{"limited-unknown", "person:limited@example.com", []string{"Q"}, rights.MemberUnknown},
+		{"already-limited", "person:limited@example.com", []string{"Q"}, rights.MemberLimited},
+		{"machine", "person:held@example.com", nil, rights.MemberFull},
+	} {
+		lists[row.session] = holdAuthority(t, a, row.session, row.identity, row.projects, row.member)
+	}
+	for i := range 1000 {
+		session := fmt.Sprintf("many-%04d", i)
+		lists[session] = holdAuthority(t, a, session, "person:lost@example.com", []string{"P"}, rights.MemberFull)
+	}
+	loss := apply(t, a, 11, lossBody(t, accesswire.Private, []string{"limited@example.com"}, []string{"held@example.com"}))
+	open, err := (ends.Store{Pool: a.store.Pool, Schema: a.store.Schema}).Open(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	open = slices.DeleteFunc(open, func(row ends.Row) bool { return !slices.Contains(loss.Cuts, row.Number) })
+	reads := 0
+	resolved, err := a.store.Resolve(t.Context(), open, &people.Access{Keys: a.keys}, authorityReader(a, &reads), cutLabel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reads != 1 {
+		t.Fatalf("resolution read authority %d times, want one snapshot for every session", reads)
+	}
+	byKind := map[string]people.Resolved{}
+	for _, row := range resolved.Rows {
+		byKind[row.Row.Kind] = row
+	}
+	for _, row := range []struct {
+		name, kind, session, list, path string
+		want                            bool
+	}{
+		{"P-lost", people.KindProject, "lost", lists["lost"], "", true},
+		{"Q-kept", people.KindProject, "q-only", lists["q-only"], "", false},
+		{"other-person-P-kept", people.KindProject, "kept", lists["kept"], "", false},
+		{"unnamed-job", people.KindProject, "job", lists["job"], "", true},
+		{"named-job", people.KindProject, "named-job", lists["named-job"], "", false},
+		{"positive-old-path", people.KindProject, "old-path", lists["old-path"], "known-legacy", false},
+		{"unknown-path", people.KindProject, "old-path", lists["old-path"], "unknown-path", true},
+		{"missing-list", people.KindProject, "missing", "", "", true},
+		{"superseded-list", people.KindProject, "q-only", "older-list", "", true},
+		{"unknown-list", people.KindProject, "lost", "unresolved", "", true},
+		{"member-loss", people.KindMember, "limited", lists["limited"], "", true},
+		{"unknown-member-open-loss", people.KindMember, "limited-unknown", lists["limited-unknown"], "", true},
+		{"limited-authority-kept", people.KindMember, "already-limited", lists["already-limited"], "", false},
+		{"other-member-kept", people.KindMember, "kept", lists["kept"], "", false},
+		{"represented-machine-hold", people.KindHold, "machine", lists["machine"], "", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			labels := []string{}
+			if row.list != "" {
+				labels = append(labels, cutLabel("list", row.list))
+			}
+			if row.path != "" {
+				labels = append(labels, cutLabel("path", row.path))
+			}
+			if row.session == "already-limited" {
+				labels = append(labels, cutLabel("member", "limited"))
+			}
+			if row.session == "machine" {
+				labels = append(labels, cutLabel("person", "held@example.com"))
+			}
+			resolved, ok := byKind[row.kind]
+			if !ok || resolved.Holds == nil {
+				t.Fatalf("%s: no semantic matcher for %s", row.name, row.kind)
+			}
+			if got := resolved.Holds("session/"+row.session, labels); got != row.want {
+				t.Fatalf("%s: matched %t, want %t", row.name, got, row.want)
+			}
+		})
+	}
+	project, ok := byKind[people.KindProject]
+	if !ok || project.Holds == nil {
+		t.Fatal("P-lost: no project matcher")
+	}
+	for i := range 1000 {
+		session := fmt.Sprintf("many-%04d", i)
+		if !project.Holds("session/"+session, []string{cutLabel("list", lists[session])}) {
+			t.Fatalf("thousand-sessions: session %d was not matched", i)
+		}
+	}
+}
+
+func TestUnknownListUsesPresentNamedAuthority(t *testing.T) {
+	t.Parallel()
+	a := applyFixture(t, false)
+	body := lossBody(t, accesswire.Public, nil, nil)
+	apply(t, a, 10, body)
+	lostList := accesswire.List{Projects: []accesswire.Project{{Key: "P", State: accesswire.Private}, {Key: "Q", State: accesswire.Public}}}
+	lostBody, err := accesswire.Encode(lostList)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loss := apply(t, a, 11, lostBody)
+	apply(t, a, 12, lossBody(t, accesswire.Private, nil, nil))
+	resolved := resolveCuts(t, a, loss.Cuts)
+	if len(resolved.Rows) != 1 {
+		t.Fatalf("project loss resolved %d rows, want one", len(resolved.Rows))
+	}
+	for _, row := range []struct {
+		name, person string
+		want         bool
+	}{
+		{"regained-named-P", "kept@example.com", false},
+		{"other-person-without-P", "lost@example.com", true},
+		{"no-person-label", "", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			labels := []string{cutLabel("list", "old-id")}
+			if row.person != "" {
+				labels = append(labels, cutLabel("person", row.person))
+			}
+			if got := resolved.Rows[0].Holds("session/old", labels); got != row.want {
+				t.Fatalf("%s: old-id matched %t, want %t", row.name, got, row.want)
+			}
+		})
+	}
+}
+
+func TestEachConnectionCarriesItsOwnMemberKind(t *testing.T) {
+	t.Parallel()
+	a := applyFixture(t, false)
+	apply(t, a, 10, lossBody(t, accesswire.Public, nil, nil))
+	id := holdAuthority(t, a, "session", "person:limited@example.com", []string{"Q"}, rights.MemberFull)
+	lost := apply(t, a, 11, lossBody(t, accesswire.Public, []string{"limited@example.com"}, nil))
+	resolved := resolveCuts(t, a, lost.Cuts)
+	var member people.Resolved
+	for _, row := range resolved.Rows {
+		if row.Row.Kind == people.KindMember {
+			member = row
+		}
+	}
+	if member.Holds == nil {
+		t.Fatal("no membership-loss predicate")
+	}
+	for _, row := range []struct {
+		name   string
+		member rights.Member
+		want   bool
+	}{
+		{"old-full-connection", rights.MemberFull, true},
+		{"renewed-limited-same-session", rights.MemberLimited, false},
+		{"unlabelled-kind-counts-as-full", rights.MemberUnknown, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			labels := []string{cutLabel("person", "limited@example.com"), cutLabel("list", id)}
+			if row.member != rights.MemberUnknown {
+				labels = append(labels, cutLabel("member", string(row.member)))
+			}
+			if got := member.Holds("session/session", labels); got != row.want {
+				t.Fatalf("connection-member-kind: matched %t, want %t", got, row.want)
+			}
+		})
+	}
+	t.Run("kind-overrides-a-limited-held-row", func(t *testing.T) {
+		again, differs, err := (sessionlist.Store{Pool: a.store.Pool, Schema: a.store.Schema}).Hold(t.Context(), "session",
+			sessionlist.List{Access: rights.ScopeNamed, Identity: "person:limited@example.com", Projects: []string{"Q"}, Member: rights.MemberLimited}, time.Hour)
+		if err != nil || differs != nil || again == id {
+			t.Fatalf("renew held membership: %q, %q, %v", again, differs, err)
+		}
+		resolved := resolveCuts(t, a, lost.Cuts)
+		for _, row := range resolved.Rows {
+			if row.Row.Kind == people.KindMember && !row.Holds("session/session", []string{cutLabel("person", "limited@example.com"), cutLabel("list", again), cutLabel("member", "full")}) {
+				t.Fatal("connection-member-kind: the held row hid a full connection")
+			}
+		}
+	})
+}
+
+func TestUnknownListUsesCurrentMemberAndProjectRights(t *testing.T) {
+	t.Parallel()
+	a := applyFixture(t, false)
+	apply(t, a, 10, lossBody(t, accesswire.Public, nil, nil))
+	loss := apply(t, a, 11, lossBody(t, accesswire.Private, nil, nil))
+	apply(t, a, 12, lossBody(t, accesswire.Public, []string{"limited@example.com"}, []string{"held@example.com"}))
+	project := resolveCuts(t, a, loss.Cuts).Rows[0]
+	for _, row := range []struct {
+		name, person string
+		member       rights.Member
+		want         bool
+	}{
+		{"full-keeps-public", "other@example.com", rights.MemberFull, false},
+		{"old-kind-keeps-public", "other@example.com", rights.MemberUnknown, false},
+		{"limited-unnamed-loses-public", "other@example.com", rights.MemberLimited, true},
+		{"limited-named-keeps-public", "kept@example.com", rights.MemberLimited, false},
+		{"current-limit-removes-public", "limited@example.com", rights.MemberFull, true},
+		{"current-hold-removes-public", "held@example.com", rights.MemberFull, true},
+		{"no-person-is-conservative", "", rights.MemberUnknown, true},
+		{"member-without-person-proves-nothing", "", rights.MemberFull, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			labels := []string{cutLabel("list", "missing")}
+			if row.person != "" {
+				labels = append(labels, cutLabel("person", row.person))
+			}
+			if row.member != rights.MemberUnknown {
+				labels = append(labels, cutLabel("member", string(row.member)))
+			}
+			if got := project.Holds("session/unknown", labels); got != row.want {
+				t.Fatalf("unknown-current-right: matched %t, want %t", got, row.want)
+			}
+		})
+	}
+}

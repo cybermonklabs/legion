@@ -1,0 +1,10 @@
+# nats-people-resolution-omits-member: admitted full and unknown membership escape an existing membership loss.
+# package: ./internal/login/people/
+# must fail: TestLossResolutionUsesAdmittedAuthority/member-loss
+--- a/packages/envoy/internal/login/people/cuts.go
++++ b/packages/envoy/internal/login/people/cuts.go
+@@ -171,3 +171,3 @@
+ 	case KindMember:
+-		return r.ofPerson(row.Record, r.limited, func(c connection) bool { return c.list == nil || c.list.subject.Member != rights.MemberLimited })
++		return func(string, []string) bool { return false }
+ 	case KindContact:
