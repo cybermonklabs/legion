@@ -25154,13 +25154,17 @@ describe("envoy OMP extension", () => {
         childRows.push({ type: "custom_message", ...message });
         await child.handlers.get("message_end")?.({ message }, confirmedContext);
         await until("the child journal to be asked", () => saving);
-        expect(
+        const taken = () =>
           natsState.published.filter(
             ({ subject, data }) => subject === original && new TextDecoder().decode(data) === "done"
-          )
-        ).toEqual([]);
+          );
+        expect(taken()).toEqual([]);
         expect(writes).toBe(1);
         saved.resolve();
+        await settle();
+        expect(taken()).toEqual([]);
+        const answer = { role: "assistant", stopReason: "stop", content: [] };
+        await child.handlers.get("message_end")?.({ message: answer }, confirmedContext);
         expect(await settledAs(original)).toBe("done");
         expect(await settledAs(send(13))).toBe("done");
         expect(writes).toBe(1);
@@ -25228,8 +25232,13 @@ describe("envoy OMP extension", () => {
         const bootChild = async () => {
           scout.status = "running";
           scout.session = liveSession("ses_child");
-          const child = await host.boot("ses_child", childFile, (content) => {
+          const child = await host.boot("ses_child", childFile, (content, details) => {
             written.push(content);
+            const line = { role: "custom", customType: "envoy-message", content, details };
+            const answer = { role: "assistant", stopReason: "stop", content: [] };
+            for (const message of [line, answer]) {
+              void child.handlers.get("message_end")?.({ message }, child.context);
+            }
           });
           open.push(child);
           return child;

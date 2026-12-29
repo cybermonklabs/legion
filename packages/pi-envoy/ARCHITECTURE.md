@@ -30,7 +30,7 @@ claude-envoy is the same design for Claude Code.
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the session's store holds the message's line and its append-only host record (`envoy-host-record`).
   The parent session receives a message only through its own relay.
   Through the same relay a task subagent receives the topics that it follows and the messages to its private address, which go to the parent where the subagent cannot take them.
-  For a message to a private address, the parent saves a `hand-over` in its own records before the subagent gets it, and a completion once the subagent has saved it, so the parent can say after a restart that it may be a repeat.
+  For a message to a private address, the parent saves a `hand-over` in its own records before the subagent gets it, and a completion once the subagent has saved it and its model has produced output after it, so the parent can say after a restart that it may be a repeat.
   For a post on a topic that only subagents follow, it saves neither, only the relay position: the post is answered once each of these subagents has saved it, ended or failed to take it.
   If the relay closes while a parent card is prepared or waits for the store, the frame goes back at once, and a later relay of that session shows the card or finds its line.
   A card that Oh My Pi takes back unwritten, at an abort, is handed over again, and one that it drops at a change of session goes back with that session.
@@ -58,6 +58,7 @@ claude-envoy is the same design for Claude Code.
   So a message that such a session took and had not answered when it ended can show again after a restart, as a card.
 
 - While the store does not answer, no new message is shown, and the plugin tells the agent of a message that waits for the records and of a start that cannot open them.
+  A failed start closes its records at once, so the minute until that notice belongs to the session: only an answer of the store or leaving the session ends it.
   That notice waits for an idle host as every notice does, since a running turn would run one more model turn for it.
   A notice with a lasting id, such as that of an answer that Dispatch did not confirm, is saved before the host gets it and counts as shown only once its line is written: Oh My Pi writes the line later, and drops it from its queue when the session is left.
   Oh My Pi gives a journal no id, so the records name the session in that place.
@@ -155,18 +156,30 @@ claude-envoy is the same design for Claude Code.
   A revived child's dedupe starts empty, so the parent writes each direct message a child took into its own host records: the parent drops a copy that they hold before any revive, and a restart does not tell it to the parent.
   Oh My Pi reports each entry of a burst to the child one after another, so a child can close, or be handed a message again, before it has confirmed what it took.
   It then looks in its own session: a message its model has answered was taken, and one that stands there unanswered was not, because Oh My Pi also writes the messages a closing session still queues.
+  So a message to a private address is handled only once its line is saved and the child's model has produced output after it, while a topic post is handled at its save.
+  Output that was aborted or ended in an error does not count, nor does output that ended before the line came, such as the call of a long tool.
+  Until then the parent hands the child no copy, and a child that gets one after its parent changed session refuses it.
   A child's written event or answer is not a durable save: its own session manager must confirm the listed line before the parent completes the message.
   A refused or timed-out child save is retried without submitting the line again.
   Identity, the repeat line and the session's store hold live together in `src/subagent-inbox.ts`, and the worker protocol carries the identity unchanged.
   A saved line without an answer is replayed with `MAY_BE_A_REPEAT` and starts a turn; a saved answer is matched by identity, never stream position.
+  A line that an older release wrote names its message only in its card, so the event id, the sender and the words are read from there.
+  A child gets a message to its private address at most twice, and the lines in its conversation count the copies, because they outlast a restart.
+  After the second stop without an answer the message goes to the parent.
   All messages for that subagent share one hold, which tells that conversation after a minute without a store answer and once again when the store answers.
   When the child ends, one final save is attempted; an unconfirmed line remains mail for the parent, marked as a possible repeat.
   The parent also routes ordinary topics to the main-thread conversations that follow them, and still takes the posts that a role's ended topic is owed.
   Subagent interests are not restored as the parent's on resume, except private addresses, which are held until their subagent comes back or their waiting mail is told.
 
 - While the parent's registration holds a private address, an agent's message for it ends in the subagent's conversation or in its parent's, never in a silent `done` (`src/ended-subagent-mail.ts`).
-  Only a subagent that cannot be woken, or that ended, loses its address: one that is attached and slow to write keeps it, because a worker thread at work writes later than the parent waits.
+  Only a subagent that cannot be woken, or that ended, loses its address: one that is attached and slow to answer keeps it, because the model of a worker thread answers later than the parent waits for the worker's reply, so the end of that wait is neither a stop nor a failure.
+  The error of that wait carries the worker's later reply, because a stop that the worker reports then counts too.
+  A link that closes while a message is still at the worker is such a stop too, because the parent cannot tell whether the child had shown it.
+  A subagent that stopped twice without an answer to one message keeps its address too, and only that message goes to the parent.
   A subagent that is attached again takes its address back at once, with the mail its parent has not been told; only a card already handed to the parent stays the parent's.
+  That includes a message that an earlier worker thread held, because a thread that died sends no reply.
+  Its return counts as the stop that the dead thread could not report, so the message comes back as a possible repeat also where its line was lost.
+  A subagent can end while the parent still waits for its word on a message, and the parent's notice then says that the message may be a repeat.
   The parent's notice carries the full identity of every message it covers, so a restart finds each saved line before making a new group.
   A notice handed over without a confirmed line can show again with the possible-repeat warning.
   The warning is a line beginning `This may be a repeat` on a card or typed Retry, and a `repeat:` field with those words in an ended-subagent notice.

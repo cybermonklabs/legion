@@ -233,6 +233,9 @@ export async function directReply(
   if (!parked) sent.reply([text("I sent the question.")]);
   const delivered = await session.nextTurn("the worker reads the reply", childTurn);
   expect(conversation(delivered.request)).toContain(answer);
+  const handled = async () =>
+    JSON.stringify(await session.journal()).includes("a task subagent took this message");
+  expect(await handled()).toBe(false);
   if (parkedWorker) {
     if (workerSessionId === undefined) {
       throw new Error("the worker's original session id was not recorded");
@@ -250,6 +253,9 @@ export async function directReply(
   } else {
     delivered.reply([text("I received the reply.")]);
   }
+  await session.until("the parent to record that the worker answered the reply", async () =>
+    (await handled()) ? true : undefined
+  );
 
   const parent = await session.nextTurn("the parent sees the task result", parentTurn);
   expect(conversation(parent.request)).not.toContain(answer);

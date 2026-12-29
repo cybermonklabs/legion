@@ -1094,7 +1094,8 @@ notification topic.
   how to read it.
 - **A repeat after a crash:** a crash can make the session show a message again; it is never lost.
   An Oh My Pi session shows a message again where its transcript did not hold it yet, and adds a line that begins `This may be a repeat`.
-  A task subagent also gets a saved message again if it had not answered it, with the same repeat line.
+  A task subagent that stops before its model has answered a message to its own address gets that message once more, with the same line.
+  If it stops again without an answer, its parent gets the message.
   A notice that gives an ended subagent's mail to its parent puts those words in a `repeat:` field instead.
   The line or field also comes with a message that the agent has not had, such as one still waiting when the session stopped, since the session cannot tell the two apart.
   A Claude Code or Codex session shows again a message that it had shown and not yet recorded, and adds no line.

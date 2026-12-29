@@ -504,6 +504,42 @@ describe("a delivery is answered after what it did is saved", () => {
   );
 
   test(
+    "a start whose last failed try was before the minute tells the agent of the outage at the minute, and then of its end",
+    inRow(async () => {
+      const before = new ConfirmedJournal();
+      const earlier = await bootRecordedHost("outage-minute-before", before);
+      await settlement(earlier, earlier.relay(1, sessionMail("earlier")));
+      await earlier.kill();
+
+      const journal = before.reopened();
+      const save = journal.save.bind(journal);
+      let isDown = true;
+      journal.save = () =>
+        isDown ? Promise.reject(new Error("EIO: the session store does not answer")) : save();
+      await onPassClock(async (clock) => {
+        const host = await clock.stepping(
+          "the start",
+          bootRecordedHost("outage-minute", journal),
+          MINUTE / 2,
+          1_000
+        );
+        await clock.steps(15_000, 1_000);
+        await host.beat();
+        expect(host.shown("Envoy inbound")).toEqual([]);
+
+        await clock.steps(MINUTE, 1_000);
+        isDown = false;
+        await host.beat();
+        await clock.steps(1_000, 100);
+        expect(host.shown("Envoy inbound").map(({ content }) => content)).toEqual([
+          expect.stringContaining("Envoy inbound unavailable"),
+          expect.stringContaining("Envoy inbound restored"),
+        ]);
+      });
+    })
+  );
+
+  test(
     "a frame whose row was not saved goes back when its session closes, and shows in that session alone",
     inRow(async () => {
       const left = new ConfirmedJournal();
