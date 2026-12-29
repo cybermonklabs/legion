@@ -130,6 +130,7 @@ go_test(
         "agentanswer_test.go",
         "agentend_test.go",
         "agentimage_test.go",
+        "agentlogin_namespace_test.go",
         "agentlogin_review_test.go",
         "agentlogin_test.go",
         "agentprocess_test.go",
@@ -211,7 +212,7 @@ go_test(
         "workspaceread_admin_test.go",
         "workspaceread_answer_test.go",
         "workspaceread_test.go",
-    ],
+],
     args = [
         "-test.skip",
         anchored(POOL_WSS_TESTS),
