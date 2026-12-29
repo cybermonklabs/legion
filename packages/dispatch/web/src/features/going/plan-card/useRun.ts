@@ -1,0 +1,516 @@
+import { onlineManager, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+
+import { ApiError } from "../../../api/client";
+import { useWrites } from "../../writes/write-store";
+import { type EndWords, endWords, failureWords, reasonCode } from "../run-states";
+import type { RunBusy, RunPhase } from "./PlanCard";
+import {
+  approveHeld,
+  type Choices,
+  changedRows,
+  choicePlan,
+  choicesFit,
+  choicesOn,
+  type NotKept,
+  reviewOf,
+  setTick,
+  type Ticks,
+} from "./plan-review";
+import type { RowEdits } from "./plan-rows";
+import {
+  type ChangePlan,
+  type ChangeRun,
+  followChangeRun,
+  planMovedOn,
+  readChangeRun,
+  reopenDelay,
+  reviewChangePlan,
+  runEnded,
+  runGone,
+  stopChangeRun,
+  type UndoAnswer,
+  unanswered,
+  undoChangeRun,
+} from "./run-api";
+import { keepChoices, keptChoices, subscribeKeptRuns } from "./run-store";
+
+export interface RunLocal {
+  readonly approved: ChangePlan | undefined;
+  readonly busy: RunBusy | undefined;
+  readonly id: string | undefined;
+  readonly note: string | undefined;
+  readonly reply: string | undefined;
+  readonly steps: readonly string[];
+  readonly stuck: StuckWay | undefined;
+  readonly undo: UndoAnswer | undefined;
+}
+
+function freshLocal(id: string | undefined): RunLocal {
+  return {
+    approved: undefined,
+    busy: undefined,
+    id,
+    note: undefined,
+    reply: undefined,
+    steps: [],
+    stuck: undefined,
+    undo: undefined,
+  };
+}
+
+export const PLAN_READ_MS = 600;
+
+const LANDING_READ_MS = 1000;
+
+const NEEDS_SIGN_IN = "RUN_NEEDS_PERSON_CREDENTIAL";
+
+const BOUND_CODES: Readonly<Record<string, true>> = {
+  CALL_BUDGET: true,
+  MODEL_CONTENT_FILTER: true,
+  OUTPUT_TOKEN_BUDGET: true,
+  TIME_BUDGET: true,
+};
+
+const NOTHING_CHANGED: ReadonlySet<number> = new Set();
+
+const NO_TICKS: Ticks = {};
+
+const NO_EDITS: RowEdits = {};
+
+const NOTHING_LOST: readonly NotKept[] = [];
+
+export function errorWords(error: unknown, whenSilent: string): string {
+  if (!(error instanceof ApiError)) return whenSilent;
+  if (error.code === NEEDS_SIGN_IN) return "Changes need your own sign-in in this browser.";
+  const message = error.message.trim();
+  if (message === "") return whenSilent;
+  const sentence = `${message.charAt(0).toUpperCase()}${message.slice(1)}`;
+  return /[.!?]$/u.test(sentence) ? sentence : `${sentence}.`;
+}
+
+export type StuckWay = "leave" | "new";
+
+interface Refusal {
+  readonly signIn: { readonly way: StuckWay; readonly words: string } | undefined;
+  readonly silent: string;
+  readonly unanswered: string;
+}
+
+const APPROVAL: Refusal = {
+  signIn: {
+    way: "new",
+    words:
+      "This plan can no longer be approved with your present sign-in. Start over to plan it again.",
+  },
+  silent: "The approval did not reach Dispatch.",
+  unanswered:
+    "Dispatch did not answer the approval. Approve again: Dispatch makes each change only once.",
+};
+
+const REJECTION: Refusal = {
+  signIn: {
+    way: "leave",
+    words:
+      "This plan can no longer be rejected with your present sign-in. Leave this run and nothing changes.",
+  },
+  silent: "The rejection did not reach Dispatch.",
+  unanswered: "Dispatch did not answer the rejection. Reject again.",
+};
+
+const UNDO: Refusal = {
+  signIn: undefined,
+  silent: "The undo did not reach Dispatch.",
+  unanswered: "Dispatch did not answer the undo.",
+};
+
+function refusalWords(error: unknown, refusal: Refusal): string {
+  return unanswered(error) ? refusal.unanswered : errorWords(error, refusal.silent);
+}
+
+export interface Phase {
+  readonly ended: boolean;
+  readonly failure: EndWords | undefined;
+  readonly own: boolean;
+  readonly phase: RunPhase;
+}
+
+const PERSON_STOP = "STOPPED";
+
+export const STOPPED_BEFORE_CHANGES = "Stopped · nothing was changed";
+
+const HIDDEN_PLAN: EndWords = {
+  action: "new",
+  continueInDeep: false,
+  noModel: false,
+  text: "Dispatch can no longer show this plan: an item in it was deleted, or you can no longer see it.",
+};
+
+export function phaseOf(run: ChangeRun | undefined): Phase {
+  if (run === undefined) return { ended: false, failure: undefined, own: false, phase: "working" };
+  const ended = runEnded(run.state);
+  const plan = run.plan;
+  if (!ended) {
+    if (run.state === "waiting" && plan === undefined) {
+      return { ended, failure: HIDDEN_PLAN, own: false, phase: "failure" };
+    }
+    const phase =
+      plan?.state === "waiting" ? "review" : plan?.state === "approved" ? "landing" : "working";
+    return { ended, failure: undefined, own: false, phase };
+  }
+  const state = run.state;
+  const reason = run.stop_reason ?? "";
+  const code = reasonCode(reason);
+  const made = (plan?.rows ?? []).some((row) => row.state === "done");
+  if (plan?.state === "rejected" || (state === "stopped" && code === "PLAN_REJECTED")) {
+    return { ended, failure: undefined, own: false, phase: made ? "result" : "rejected" };
+  }
+  const own = state === "stopped" && code === PERSON_STOP;
+  const ending =
+    state === "done"
+      ? undefined
+      : state === "failed"
+        ? failureWords(reason)
+        : endWords(
+            BOUND_CODES[code] === true ? "stopped_bound" : "stopped_person",
+            reason,
+            run.level,
+            ""
+          );
+  const failure =
+    own && !made && ending !== undefined ? { ...ending, text: STOPPED_BEFORE_CHANGES } : ending;
+  if (plan !== undefined && (plan.state === "done" || plan.state === "approved" || made)) {
+    return { ended, failure, own, phase: "result" };
+  }
+  if (state === "done") return { ended, failure: undefined, own: false, phase: "question" };
+  return { ended, failure, own, phase: "failure" };
+}
+
+function changedOf(plan: ChangePlan | undefined, approved: ChangePlan | undefined) {
+  if (plan?.state !== "waiting") return NOTHING_CHANGED;
+  const rows = plan.rows ?? [];
+  const moved =
+    approved !== undefined && approved.plan === plan.plan && approved.version !== plan.version
+      ? changedRows(approved, plan)
+      : NOTHING_CHANGED;
+  const returned = rows.some((row) => row.state === "approved")
+    ? rows.filter((row) => row.state === "waiting").map((row) => row.row)
+    : [];
+  return returned.length === 0 ? moved : new Set([...moved, ...returned]);
+}
+
+export interface Run extends Phase {
+  readonly approve: () => void;
+  readonly changed: ReadonlySet<number>;
+  readonly choices: Choices | undefined;
+  readonly edit: (row: number, words: string) => void;
+  readonly edits: RowEdits;
+  readonly endBeforeNext: () => Promise<boolean>;
+  readonly fresh: boolean;
+  readonly gone: boolean;
+  readonly holdRead: () => void;
+  readonly local: RunLocal;
+  readonly lost: boolean;
+  readonly notKept: readonly NotKept[];
+  readonly patch: (change: (current: RunLocal) => Partial<RunLocal>) => void;
+  readonly plan: ChangePlan | undefined;
+  readonly readable: boolean;
+  readonly reject: () => void;
+  readonly reread: () => void;
+  readonly run: ChangeRun | undefined;
+  readonly stop: () => void;
+  readonly ticks: Ticks;
+  readonly toggle: (row: number, tick: boolean) => void;
+  readonly undoRun: () => void;
+}
+
+function subscribeOnline(listener: () => void): () => void {
+  return onlineManager.subscribe(listener);
+}
+
+function isOnline(): boolean {
+  return onlineManager.isOnline();
+}
+
+export interface RunRead {
+  readonly fresh: boolean;
+  readonly gone: boolean;
+  readonly lost: boolean;
+  readonly run: ChangeRun | undefined;
+}
+
+export function useRunRead(id: string | undefined): RunRead {
+  const read = useQuery({
+    enabled: id !== undefined,
+    gcTime: 0,
+    queryFn: ({ signal }) => readChangeRun(id ?? "", signal),
+    queryKey: ["going-run", id ?? ""],
+    refetchInterval: (query) => {
+      const seen = query.state.data;
+      return seen !== undefined && !runEnded(seen.state) && seen.plan?.state === "approved"
+        ? LANDING_READ_MS
+        : false;
+    },
+    retry: (_count, error) => !runGone(error),
+    retryDelay: reopenDelay,
+  });
+  const online = useSyncExternalStore(subscribeOnline, isOnline);
+  const gone = id !== undefined && read.isError && runGone(read.error);
+  return {
+    fresh: read.isFetchedAfterMount,
+    gone,
+    lost: id !== undefined && !gone && (read.failureCount > 0 || !online),
+    run: id === undefined ? undefined : read.data,
+  };
+}
+
+export function useRun(id: string | undefined, login: string | undefined): Run {
+  const queryClient = useQueryClient();
+  const writes = useWrites();
+  const [held, setLocal] = useState<RunLocal>(() => freshLocal(id));
+  let local = held;
+  if (held.id !== id) {
+    local = freshLocal(id);
+    setLocal(local);
+  }
+  const patchOf = (forId: string, change: (current: RunLocal) => Partial<RunLocal>) =>
+    setLocal((current) => (current.id === forId ? { ...current, ...change(current) } : current));
+
+  const { fresh, gone, lost, run } = useRunRead(id);
+
+  useEffect(() => {
+    if (id === undefined) return;
+    const controller = new AbortController();
+    const key = ["going-run", id];
+    const reread = () => void queryClient.invalidateQueries({ exact: true, queryKey: key });
+    const update = (change: (current: RunLocal) => Partial<RunLocal>) =>
+      setLocal((current) => (current.id === id ? { ...current, ...change(current) } : current));
+    void followChangeRun(
+      id,
+      (event) => {
+        switch (event.kind) {
+          case "call":
+            update((current) => ({ steps: [...current.steps, event.label] }));
+            return;
+          case "reply":
+            update(() => ({ reply: event.text }));
+            return;
+          case "end":
+            reread();
+            return;
+          default:
+            reread();
+        }
+      },
+      controller.signal,
+      async () => {
+        try {
+          const answer = await queryClient.fetchQuery({
+            queryFn: () => readChangeRun(id),
+            queryKey: key,
+            retry: (_count, error) => !runGone(error),
+            retryDelay: reopenDelay,
+            staleTime: 0,
+          });
+          return runEnded(answer.state);
+        } catch (error) {
+          return runGone(error);
+        }
+      }
+    ).catch(() => undefined);
+    return () => controller.abort();
+  }, [id, queryClient]);
+
+  const phase = phaseOf(run);
+  const plan = run?.plan;
+  const rows = plan?.rows ?? [];
+  const stored = useSyncExternalStore(subscribeKeptRuns, () => keptChoices(id));
+  const choices = useMemo(() => choicesOn(stored, plan), [stored, plan]);
+  useEffect(() => {
+    if (id !== undefined && choices !== undefined) keepChoices(id, choices);
+  }, [choices, id]);
+  const fits = choices !== undefined && plan !== undefined && choicesFit(choices, plan);
+  const ticks = fits ? choices.ticks : NO_TICKS;
+  const edits = fits ? choices.edits : NO_EDITS;
+  const choose = (change: (now: Choices) => Partial<Choices>) => {
+    if (id === undefined || plan === undefined) return;
+    const now: Choices = fits
+      ? choices
+      : { edits: NO_EDITS, notKept: NOTHING_LOST, on: choicePlan(plan), ticks: NO_TICKS };
+    keepChoices(id, { ...now, ...change(now) });
+  };
+  const reread = () => {
+    if (id !== undefined)
+      void queryClient.invalidateQueries({ exact: true, queryKey: ["going-run", id] });
+  };
+  const planKey =
+    id === undefined || plan?.state !== "waiting"
+      ? undefined
+      : `${id}:${plan.plan}:${plan.version}`;
+  const [readKey, setReadKey] = useState<string | undefined>(undefined);
+  const [readFrom, setReadFrom] = useState(0);
+  useEffect(() => {
+    if (planKey === undefined || readFrom < 0) return;
+    const timer = setTimeout(() => setReadKey(planKey), PLAN_READ_MS);
+    return () => clearTimeout(timer);
+  }, [planKey, readFrom]);
+  const readable = planKey !== undefined && readKey === planKey;
+
+  const failedWith = (forId: string, refusal: Refusal) => (error: unknown) => {
+    patchOf(forId, () => ({ busy: undefined, note: refusalWords(error, refusal) }));
+    reread();
+  };
+
+  const reviewFailed = (forId: string, sent: ChangePlan, refusal: Refusal) => (error: unknown) => {
+    if (!planMovedOn(error)) {
+      failedWith(forId, refusal)(error);
+      return;
+    }
+    const told = (moved: boolean) =>
+      patchOf(forId, () => ({
+        busy: undefined,
+        note: moved ? undefined : (refusal.signIn?.words ?? refusalWords(error, refusal)),
+        stuck: moved ? undefined : (refusal.signIn?.way ?? "leave"),
+      }));
+    queryClient
+      .fetchQuery({
+        queryFn: () => readChangeRun(forId),
+        queryKey: ["going-run", forId],
+        retry: (_count, failure) => !runGone(failure),
+        retryDelay: reopenDelay,
+        staleTime: 0,
+      })
+      .then(
+        (fresh) =>
+          told(
+            fresh.plan?.plan !== sent.plan ||
+              fresh.plan.version !== sent.version ||
+              fresh.plan.state !== "waiting"
+          ),
+        () => told(false)
+      );
+  };
+
+  const approve = () => {
+    if (id === undefined || plan?.state !== "waiting" || local.busy !== undefined) return;
+    if (approveHeld(rows, ticks, edits) !== undefined) return;
+    if (!readable) return;
+    const shownPlan = plan;
+    patchOf(id, () => ({
+      approved: shownPlan,
+      busy: "approve",
+      note: undefined,
+      stuck: undefined,
+    }));
+    reviewChangePlan(writes, id, reviewOf(plan, ticks, edits)).then(
+      (next) => {
+        if (next !== null) {
+          queryClient.setQueryData<ChangeRun>(["going-run", id], (old) =>
+            old === undefined ? old : { ...old, plan: next }
+          );
+        }
+        patchOf(id, () => ({ busy: undefined }));
+        reread();
+      },
+      reviewFailed(id, shownPlan, APPROVAL)
+    );
+  };
+
+  const stop = () => {
+    if (id === undefined || phase.ended || local.busy === "stop") return;
+    patchOf(id, () => ({ busy: "stop", note: undefined }));
+    stopChangeRun(id, login).then(
+      () => {
+        patchOf(id, () => ({ busy: undefined }));
+        reread();
+      },
+      (error: unknown) => {
+        patchOf(id, () => ({
+          busy: undefined,
+          note: errorWords(error, "Dispatch did not answer the stop. Press Stop again."),
+        }));
+        reread();
+      }
+    );
+  };
+
+  const reject = () => {
+    if (id === undefined || plan?.state !== "waiting" || local.busy !== undefined) return;
+    const shownPlan = plan;
+    patchOf(id, () => ({ busy: "reject", note: undefined, stuck: undefined }));
+    reviewChangePlan(writes, id, {
+      decision: "reject",
+      plan: plan.plan,
+      version: plan.version,
+    }).then(
+      () => {
+        patchOf(id, () => ({ busy: undefined }));
+        reread();
+      },
+      reviewFailed(id, shownPlan, REJECTION)
+    );
+  };
+
+  const undoRun = () => {
+    if (id === undefined || local.busy !== undefined) return;
+    patchOf(id, () => ({ busy: "undo", note: undefined }));
+    undoChangeRun(writes, id).then(
+      (answer) => {
+        patchOf(id, () => ({
+          busy: undefined,
+          undo: answer ?? { lines: [], run: id },
+        }));
+        reread();
+      },
+      failedWith(id, UNDO)
+    );
+  };
+
+  const endBeforeNext = (): Promise<boolean> => {
+    if (id === undefined) return Promise.resolve(true);
+    const ending = phase.ended || gone ? Promise.resolve() : stopChangeRun(id, login);
+    patchOf(id, () => ({ busy: "follow", note: undefined }));
+    return ending.then(
+      () => true,
+      (error: unknown) => {
+        patchOf(id, () => ({
+          busy: undefined,
+          note: errorWords(error, "Dispatch could not end the change before the next one."),
+        }));
+        reread();
+        return false;
+      }
+    );
+  };
+
+  return {
+    ...phase,
+    approve,
+    changed: changedOf(plan, local.approved),
+    choices,
+    edit: (at, words) => choose((now) => ({ edits: { ...now.edits, [at]: words } })),
+    edits,
+    endBeforeNext,
+    fresh,
+    gone,
+    holdRead: () => {
+      setReadKey(undefined);
+      setReadFrom((count) => count + 1);
+    },
+    local,
+    lost,
+    notKept: fits ? choices.notKept : NOTHING_LOST,
+    patch: (change) => {
+      if (id !== undefined) patchOf(id, change);
+    },
+    plan,
+    readable,
+    reject,
+    reread,
+    run,
+    stop,
+    ticks,
+    toggle: (at, tick) => choose((now) => ({ ticks: setTick(rows, now.ticks, at, tick) })),
+    undoRun,
+  };
+}

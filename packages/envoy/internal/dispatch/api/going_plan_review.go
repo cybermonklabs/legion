@@ -95,8 +95,10 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 		writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
 		return false
 	}
+	said := []string{plan.Summary}
 	for i := range plan.Rows {
 		row := &plan.Rows[i]
+		said = append(said, row.Reason)
 		before, after := row.Before, row.After
 		err := reader.releaseRow(r.Context(), row)
 		var hidden goingplan.Refusal
@@ -112,12 +114,17 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 			return false
 		}
 	}
-	hidden, err := s.hidesRunWords(r.Context(), reader.writer.actor, id)
+	hides, err := reader.namesHidden(r.Context(), "", said)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
 	}
-	if hidden && !slices.EqualFunc(plan.Rows, planWithoutWords(&plan).Rows, sameRowWords) {
+	lost, err := s.hidesRunWords(r.Context(), reader.writer.actor, id)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	if slices.Contains(hides, true) || lost && !slices.EqualFunc(plan.Rows, planWithoutWords(&plan).Rows, sameRowWords) {
 		writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
 		return false
 	}

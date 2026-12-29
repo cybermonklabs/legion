@@ -107,7 +107,12 @@ import { RailButton } from "./features/shell/RailButton";
 import { focusPageMain } from "./features/shell/roving";
 import { ShortcutHelp } from "./features/shell/ShortcutHelp";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "./features/shell/save-before-reload";
-import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
+import {
+  type ShellNavigation,
+  ShellNavigationContext,
+  type ShellSearch,
+  ShellSearchContext,
+} from "./features/shell/shell-navigation";
 import {
   SIGN_OUT_SETTLE_MS,
   SignInChannel,
@@ -537,23 +542,27 @@ function ShellProviders({
   drawer,
   navigation,
   openHelp,
+  search,
 }: {
   agentWorkspace: AgentWorkspace["navigation"];
   children: ReactNode;
   drawer: MarginDrawer | undefined;
   navigation: ShellNavigation | undefined;
   openHelp: () => void;
+  search: ShellSearch;
 }): ReactNode {
   return (
     <MarginProvider>
       <ReferenceNamesProvider>
         <MarginSlotProvider drawer={drawer} drawsSlot={drawer !== undefined}>
           <ShellNavigationContext.Provider value={navigation}>
-            <ShortcutHelpOpener.Provider value={openHelp}>
-              <AgentWorkspaceNavigation.Provider value={agentWorkspace}>
-                {children}
-              </AgentWorkspaceNavigation.Provider>
-            </ShortcutHelpOpener.Provider>
+            <ShellSearchContext.Provider value={search}>
+              <ShortcutHelpOpener.Provider value={openHelp}>
+                <AgentWorkspaceNavigation.Provider value={agentWorkspace}>
+                  {children}
+                </AgentWorkspaceNavigation.Provider>
+              </ShortcutHelpOpener.Provider>
+            </ShellSearchContext.Provider>
           </ShellNavigationContext.Provider>
         </MarginSlotProvider>
       </ReferenceNamesProvider>
@@ -628,6 +637,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const closeInboxDrawer = useCallback(() => setInboxDrawer("closed"), []);
   useCloseOnNavigation(inboxDrawer === "open", closeInboxDrawer);
   const [barOpen, setBarOpen] = useState(false);
+  const shellSearch = useMemo<ShellSearch>(
+    () => ({ onOpen: () => setBarOpen(true), open: barOpen }),
+    [barOpen]
+  );
   useRecordRecents();
   const [sidebarHidden, setSidebarHidden] = useUserPreference(
     "shell.sidebar",
@@ -972,6 +985,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       drawer={detailsDrawer}
       navigation={shellNavigation}
       openHelp={openHelp}
+      search={shellSearch}
     >
       <div
         className={`${fillsViewport ? "flex h-screen flex-col supports-[height:100dvh]:h-dvh xl:flex-row" : "xl:flex"} ${canvasText}`}
@@ -1051,6 +1065,16 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                   <span aria-hidden="true">▤</span>
                 </button>
               ) : null}
+              {/* biome-ignore lint/plugin: the compact header's own markup, which draws its controls as plain buttons */}
+              <button
+                aria-expanded={barOpen}
+                aria-label="Search and actions"
+                className={`rounded-lg px-3 py-2 text-sm font-medium ${railHoverBg}`}
+                onClick={() => setBarOpen(true)}
+                type="button"
+              >
+                Search
+              </button>
               {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
               <button
                 aria-expanded={navigationOpen}

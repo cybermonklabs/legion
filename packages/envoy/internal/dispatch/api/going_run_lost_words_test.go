@@ -78,6 +78,37 @@ func TestATokenHearsNoRunWithoutSourcesThatNamesAProjectItDoesNotRead(t *testing
 	}
 }
 
+func TestARunWithoutSourcesIsHiddenByWordsThatSayMoreThanTheKeyItsPersonTyped(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	createTestIssue(t, w.alice, commandWitnessProject, "Ferry work")
+	private := w.vaultIssue(t)
+	runs := map[string]bool{
+		"[Vault work](dispatch://" + private + ") is the issue.":       true,
+		"I cannot find " + private + ". Which issue do you mean?":      false,
+		"The names are UTF-8, and nothing else is written about them.": false,
+	}
+	paths := map[string]string{}
+	for reply := range runs {
+		paths[reply] = w.ask(t, goingRunInput{Words: "read " + strings.ToLower(private), Line: "ask"})
+		w.tell(t, paths[reply], replyFrame(t, reply))
+		w.stop(t, paths[reply])
+	}
+	check := func(reader string, lost bool) {
+		t.Helper()
+		for reply, names := range runs {
+			hidden, err := w.server.hidesRunWords(t.Context(), model.Actor{Kind: "user", ID: commandWitnessAlice, Credential: personCredential, Proven: true},
+				strings.TrimPrefix(paths[reply], commandBarRuns+"/"))
+			if err != nil || hidden != (lost && names) {
+				t.Errorf("%s: the run that says %q is hidden: %t (%v), want %t", reader, reply, hidden, err, lost && names)
+			}
+		}
+	}
+	check("control: alice", false)
+	w.leaveVault(t, private)
+	check("alice, who lost VAULT", true)
+}
+
 func TestAPlanWithoutWordsKeepsNamesAndTakesOutTextAtAnyDepth(t *testing.T) {
 	t.Parallel()
 	for name, held := range map[string]string{

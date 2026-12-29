@@ -2,12 +2,16 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -219,6 +223,102 @@ func TestARunOnWhatItsReaderNeverSawShowsItsWords(t *testing.T) {
 			t.Errorf("%q answers a reader who never saw VAULT:\n%s\nwant its own words, which do not say that VAULT is there", words, said)
 		}
 	}
+}
+
+func TestARunThatSaysWhatItReadIsJudgedByThatAndItsEndByTheNamesInIt(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	createTestIssue(t, w.alice, commandWitnessProject, "Ferry work")
+	private := w.vaultIssue(t)
+	token := w.ferryToken(t)
+	const nowhere = "NOWHERE-1"
+	reason := "CALL_FAILED: could not read " + private
+	paths := map[string]string{}
+	var client agentwire.Client
+	for _, run := range []struct{ name, readFrom, named string }{
+		{"names a hidden issue", commandWitnessProject, private},
+		{"names an issue that is not there", commandWitnessProject, nowhere},
+		{"was made from a hidden project", "VAULT", nowhere},
+	} {
+		path := w.ask(t, goingRunInput{Words: "what is the ferry work about", Line: "ask"})
+		id := strings.TrimPrefix(path, commandBarRuns+"/")
+		var lease string
+		if len(paths) == 0 {
+			var call agentwire.CallRequest
+			client, call = e4Lease(t, w.server, id)
+			lease = call.LeaseToken
+		} else {
+			claim, err := client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "e4-plan-store"})
+			if err != nil || claim.Run == nil || claim.Run.ID != id {
+				t.Fatalf("claim the run that %s: %+v, %v", run.name, claim, err)
+			}
+			lease = claim.Run.LeaseToken
+		}
+		seedExec(t, w.db, "save what the run read", `insert into going_run_steps (run_id, step, kind, body, note)
+			values ($1::uuid, 1, 'model', jsonb_build_object('made_from', jsonb_build_object('project', jsonb_build_array($2::text))), 'Read')`, id, run.readFrom)
+		w.tell(t, path, calledFrame(t, "Read "+run.named), replyFrame(t, "The ferry work waits for "+run.named+"."))
+		if err := client.End(t.Context(), agentwire.EndRequest{Run: id, LeaseToken: lease, State: agentwire.StateFailed, Reason: reason}); err != nil {
+			t.Fatalf("end the run that %s: %v", run.name, err)
+		}
+		paths[run.name] = path
+	}
+	check := func(reader string, handler http.Handler, token string, sees bool) {
+		t.Helper()
+		for name, path := range paths {
+			var res *httptest.ResponseRecorder
+			if token == "" {
+				res = dispatchRequest(t, handler, http.MethodGet, path, nil, "")
+			} else {
+				res = agentRequest(t, handler, http.MethodGet, path, nil, token)
+			}
+			requireCommandStatus(t, "read the run", res, http.StatusOK)
+			run, told := decodeBody[goingRunWithPlan](t, res), replayEvents(t, handler, path, token, "")
+			named := nowhere
+			if name == "names a hidden issue" {
+				named = private
+			}
+			reply := "The ferry work waits for " + named + "."
+			events := []string{"call Read " + named, "reply " + reply}
+			if !sees && name == "was made from a hidden project" {
+				reply, events = goingWordsHidden, []string{"replace true", "reply " + goingWordsHidden}
+			}
+			events = append(events, "end failed")
+			if sees {
+				events[len(events)-1] += " " + reason
+			}
+			if run.Reply != reply || (run.StopReason != nil) != sees {
+				t.Errorf("%s reads the run that %s as %s, want the reply %q and the reason told: %t", reader, name, res.Body, reply, sees)
+			}
+			if got := plainEvents(t, told); !slices.Equal(got, events) {
+				t.Errorf("%s replays the run that %s as\n%q\nwant\n%q", reader, name, got, events)
+			}
+		}
+	}
+	check("control: alice", w.alice, "", true)
+	check("a token for "+commandWitnessProject+" alone", w.handler, token, false)
+	w.leaveVault(t, private)
+	check("alice, who lost VAULT,", w.alice, "", false)
+}
+
+func plainEvents(t *testing.T, told []string) []string {
+	t.Helper()
+	plain := make([]string, len(told))
+	for at, event := range told {
+		name, data, _ := strings.Cut(event, " ")
+		var held struct {
+			Label, Text, State, Reason string
+			Blocks                     bool
+		}
+		if err := json.Unmarshal([]byte(data), &held); err != nil {
+			t.Fatalf("read the event %q: %v", event, err)
+		}
+		words := held.Label + held.Text + held.State
+		if held.Blocks {
+			words += "true"
+		}
+		plain[at] = strings.TrimSpace(name + " " + words + " " + held.Reason)
+	}
+	return plain
 }
 
 func TestTheReadOfARunHoldsItsAnswerAndTheQuestionAfterIt(t *testing.T) {

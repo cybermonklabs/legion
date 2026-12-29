@@ -97,11 +97,13 @@ func KeepLanding(ctx context.Context, tx pgx.Tx, run string, landing Landing, st
 	return goingrun.RowFrame(ctx, tx, run, landing.Plan, landing.Row, state, "")
 }
 
-// KeepReversal stores what an Undo did to one change and announces it: the
-// change is reversed when every field went back, and kept otherwise, with the
-// first kept field's words as the reason, which are the server's own words and
-// name no issue. The caller holds the run row lock.
-func KeepReversal(ctx context.Context, tx pgx.Tx, run string, l Landing, line UndoLine) error {
+// KeepReversal stores what an Undo did to one change and announces it. Reason
+// says why the change was kept, and is empty when every field went back. The
+// event is stored for every later reader of the run, so reason must be fixed
+// words that name no issue and no project: a refusal's own words belong in line
+// alone, which each Undo gives out only after it checks its reader. The caller
+// holds the run row lock.
+func KeepReversal(ctx context.Context, tx pgx.Tx, run string, l Landing, line UndoLine, reason string) error {
 	tag, err := tx.Exec(ctx, `update going_plan_landings set reversal = $4
 		where run_id = $1::uuid and plan = $2 and row = $3 and reversal is null`, run, l.Plan, l.Row, line)
 	if err == nil && tag.RowsAffected() != 1 {
@@ -110,12 +112,9 @@ func KeepReversal(ctx context.Context, tx pgx.Tx, run string, l Landing, line Un
 	if err != nil {
 		return err
 	}
-	state, reason := "reversed", ""
-	for _, field := range line.Fields {
-		if !field.OK {
-			state, reason = "kept", field.Message
-			break
-		}
+	state := "reversed"
+	if reason != "" {
+		state = "kept"
 	}
 	return goingrun.RowFrame(ctx, tx, run, l.Plan, l.Row, state, reason)
 }

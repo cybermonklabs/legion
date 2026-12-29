@@ -5,7 +5,7 @@ import { pageHeaderControl } from "../../theme/classes";
 import { linkHoverText, pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
-import { ShellNavigationButton } from "../shell/shell-navigation";
+import { ShellNavigationButton, ShellSearchButton } from "../shell/shell-navigation";
 import { type IssueAction, IssueActionsMenu } from "./IssueActionsMenu";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { authorText, pageChrome } from "./page-structure";
@@ -24,22 +24,27 @@ export function IssueIdentityRow({
 }): ReactNode {
   const details = useMarginDrawer();
   return (
-    <div className="flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+    <div
+      // biome-ignore lint/plugin: main's existing spacing, which this header keeps
+      className="flex min-h-[22px] min-w-0 flex-nowrap items-center gap-x-2.5"
+    >
       <ShellNavigationButton className={pageHeaderControl} />
+      <ShellSearchButton className={pageHeaderControl} />
       <div
-        className={`flex min-w-0 flex-wrap items-center gap-1.5 text-xs leading-[18px] font-medium ${pageQuietText}`}
+        // biome-ignore lint/plugin: main's existing spacing, which this header keeps
+        className={`flex min-w-0 flex-nowrap items-center gap-1.5 overflow-hidden text-xs leading-[18px] font-medium ${pageQuietText}`}
       >
-        <span className="min-w-0 [overflow-wrap:anywhere]" {...authorText}>
+        <span className="hidden min-w-0 truncate md:inline" {...authorText}>
           {project}
         </span>
-        <span aria-hidden="true" className="shrink-0" {...pageChrome}>
+        <span aria-hidden="true" className="hidden shrink-0 md:inline" {...pageChrome}>
           ›
         </span>
         {parent === null ? null : (
           <>
             {}
             <Link
-              className={`min-w-0 underline underline-offset-2 [overflow-wrap:anywhere] ${linkHoverText}`}
+              className={`min-w-0 max-w-24 truncate underline underline-offset-2 ${linkHoverText}`}
               to={buildIssuePath({ key: parent, kind: "issue" })}
               {...authorText}
             >
@@ -65,7 +70,7 @@ export function IssueIdentityRow({
       {details === undefined ? null : (
         <button
           aria-expanded={details.open}
-          className={pageHeaderControl}
+          className={`shrink-0 ${pageHeaderControl}`}
           data-dd-action-name="Issue details"
           data-testid="issue-details-control"
           {...{ [DETAILS_ATTRIBUTE]: "" }}

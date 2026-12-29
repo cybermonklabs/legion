@@ -137,6 +137,21 @@ DISPATCH_E2E_EMBEDDER=fake bun run e2e -- --project=chromium --project=iphone se
 The package script `bun run e2e:embedder` builds `@legion/contracts` and the SPA, and then runs `bun run e2e:embedder:run`.
 `e2e:embedder:run` sets `DISPATCH_E2E_EMBEDDER=fake` and runs the `search-tiers` rows in the `chromium` project.
 
+`DISPATCH_E2E_DECISIONS=fake` starts one listener more, `e2e/fake-decider.ts`, the stand-in for the command bar's decision model. It answers the System One decisions over TLS with a certificate it makes at its start, and `e2e/run-server.sh` points the server's `DISPATCH_DECISION_MODEL_*` settings at it and trusts that certificate through `SSL_CERT_FILE`. A row scripts its answers with `setDecisions` from `e2e/fake-decider-helpers.ts`: the yes-or-no questions it answers yes, and the option of each choice question, by question id, or by a question kind and `*` (`priority:*`) for every question of that kind. The server makes changes only with both models, so `e2e/going-plan-card.e2e.ts`, `e2e/going-plan-turns.e2e.ts`, `e2e/going-plan-kept.e2e.ts` `e2e/going-plan-follow.e2e.ts` and `e2e/going-plan-stop.e2e.ts` need this switch and `DISPATCH_E2E_MODELS=fake`, and are skipped without them:
+
+```bash
+cd packages/dispatch
+DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake bun run e2e -- --project=chromium --project=iphone going-plan-card going-plan-turns going-plan-kept going-plan-follow going-plan-stop
+```
+
+`//packages/dispatch:e2e_going_plan_card` runs the plan card's first turn so in CI, `//packages/dispatch:e2e_going_plan_turns` runs its later turns, `//packages/dispatch:e2e_going_plan_kept` its kept plans, `//packages/dispatch:e2e_going_plan_follow` the follow-up under a long result, and `//packages/dispatch:e2e_going_plan_stop` the stop while the changes land.
+
+`e2e/going-plan-wait.e2e.ts`, `e2e/going-plan-choices.e2e.ts`, `e2e/going-plan-carry.e2e.ts` and `e2e/going-plan-reopen.e2e.ts` hold the later turns a reader of the card asked for: the wait before Approve beginning again for a corrected plan, a correction that proposes another value for an unticked change, an untick through a second correction and through a stop and its Continue, and a follow-up typed on an earlier result the person reopened. Their targets are `e2e_going_plan_wait`, `e2e_going_plan_choices`, `e2e_going_plan_carry` and `e2e_going_plan_reopen`.
+
+`e2e/going-bar-phone.e2e.ts` is what a finger can reach: one tap on the Search of the compact header and of the issue page's own header, a tap 13 px beside a tick, the hit height around a tick's label against the height the box is drawn, and the Close a narrow page draws. Its target is `e2e_going_bar_phone`, and it runs on chromium as well, where the Close must be absent. Its last row reads the outline issue page, `/issues/<KEY>?issue_page=new`, under a six-letter project key: the top of Details and the top of Search are the same, the identity row they sit in is one line, and no point inside Details answers as the Search button. On the page before that row was kept to one line, Details sat 28 px lower.
+
+`e2e/going-stop-id.e2e.ts` is Stop pressed on a correction the server has not named yet: with the browser's network held at a second of latency, the run has no id when the press lands, so the card must stay, Continue must be offered, and the plan the correction was changing must still be there when it is taken up again. Its target is `e2e_going_stop_id`, and it runs on a phone as well, where the same press is a tap. Its second row presses Continue the moment the stopped card offers it, before the stop has answered, and reads that the plan still holds the turn the correction was changing and that nothing says the conversation was dropped.
+
 `CODEX_BROWSER_HOST_FRAMES`, the absolute path of the evidence a run of `packages/claude-envoy/tests/codex-conversation-kinds.test.ts` wrote with `CODEX_KIND_FRAME_EVIDENCE` (`packages/claude-envoy/README.md`, "Codex conversation frames"), runs the row of `e2e/agent-codex-kinds.e2e.ts` on that host's own frames instead of the committed ones.
 The row publishes the evidence's `live` frames one at a time, then answers the reloaded view's replay with its `replay.frames`, each as the host sent it.
 It still expects the rows of the committed `conversation-kinds.frames.json`, the file whose SHA-256 the evidence must carry.

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -159,21 +160,52 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 			return goingRunWithPlan{}, false
 		}
 	}
-	reply, err := goingrun.Replies(ctx, pool, id)
-	if err == nil && (reply != "" || plan != nil) {
-		var hidden bool
-		if hidden, err = s.hidesRunWords(ctx, caller, id); hidden {
-			if reply != "" {
-				reply = goingWordsHidden
-			}
-			plan = planWithoutWords(plan)
-		}
-	}
+	reply, plan, err := s.readableGoingWords(ctx, caller, &run, plan)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return goingRunWithPlan{}, false
 	}
 	return goingRunWithPlan{Run: run, Reply: reply, Plan: plan, Undoable: undoable}, true
+}
+
+func (s *server) readableGoingWords(ctx context.Context, caller model.Actor, run *goingrun.Run, plan *goingplan.Plan) (string, *goingplan.Plan, error) {
+	pool := s.deps.Store.Pool
+	replies, err := goingrun.Replies(ctx, pool, run.ID)
+	if err != nil || len(replies) == 0 && plan == nil && run.StopReason == nil {
+		return "", plan, err
+	}
+	sights, err := s.goingRunSights(ctx, caller, []string{run.ID})
+	if err != nil {
+		return "", nil, err
+	}
+	sight, said := sights[run.ID], slices.Clone(replies)
+	if run.StopReason != nil {
+		said = append(said, *run.StopReason)
+	}
+	reader, err := s.goingPlanReader(ctx, pool, caller)
+	if err != nil {
+		return "", nil, err
+	}
+	hides, err := reader.namesHidden(ctx, run.Words, said)
+	if err != nil {
+		return "", nil, err
+	}
+	if run.StopReason != nil && hides[len(replies)] {
+		run.StopReason = nil
+	}
+	if sight.hidden {
+		plan = planWithoutWords(plan)
+	}
+	if sight.listed && sight.hidden && len(replies) > 0 {
+		return goingWordsHidden, plan, nil
+	}
+	var told []string
+	for at, reply := range replies {
+		if sight.listed || !hides[at] {
+			told = append(told, reply)
+		}
+	}
+	return strings.Join(told, "\n\n"), plan, nil
 }
 
 func planWithoutWords(plan *goingplan.Plan) *goingplan.Plan {

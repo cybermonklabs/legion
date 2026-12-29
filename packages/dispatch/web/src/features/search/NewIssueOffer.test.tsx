@@ -142,8 +142,25 @@ function openBar(settings: { label: string; session: string }, answerCard?: "off
 async function offerFor(user: UserEvent): Promise<HTMLElement> {
   await user.click(screen.getByRole("combobox", { name: "Search" }));
   await user.paste(words);
-  return await waitFor(() => screen.getByText(`Make a new issue from “${words}”`));
+  return await waitFor(() =>
+    screen.getByRole("option", { name: `File as a new issue in CORE: ${words}` })
+  );
 }
+
+test("a question that matched nothing is left to the hits, and Enter files nothing", async () => {
+  const user = userEvent.setup();
+  const bar = openBar({ label: "from-the-bar", session: "sess-1" });
+  try {
+    await user.click(screen.getByRole("combobox", { name: "Search" }));
+    await user.paste("which evals are in this project");
+    await waitFor(() => expect(screen.getByText(/^No results for/u)).toBeTruthy());
+    expect(screen.queryByRole("option", { name: /^File as a new issue/u })).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(bar.createIssue).not.toHaveBeenCalled();
+  } finally {
+    bar.restore();
+  }
+});
 
 test("offers words that matched nothing as a new issue and writes nothing until it is pressed", async () => {
   const user = userEvent.setup();
@@ -156,7 +173,7 @@ test("offers words that matched nothing as a new issue and writes nothing until 
   }
 });
 
-test(`Make a new issue from “${words}” hands the focus on at its press`, async () => {
+test(`File as a new issue in CORE: ${words} hands the focus on at its press`, async () => {
   const user = userEvent.setup();
   const bar = openBar({ label: "from-the-bar", session: "sess-1" });
   const answer = Promise.withResolvers<Issue>();
@@ -165,7 +182,9 @@ test(`Make a new issue from “${words}” hands the focus on at its press`, asy
   try {
     await user.click(await offerFor(user));
     await waitFor(() => expect(bar.createIssue).toHaveBeenCalledTimes(1));
-    expect(screen.queryByRole("option", { name: `Make a new issue from “${words}”` })).toBeNull();
+    expect(
+      screen.queryByRole("option", { name: `File as a new issue in CORE: ${words}` })
+    ).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Search" }));
     await act(async () => answer.resolve(issue("CORE-7")));
     await waitFor(() => expect(bar.createMessage).toHaveBeenCalledTimes(1));
@@ -201,6 +220,29 @@ test("accepting writes the words as the issue's first criterion, labels it, rout
     await waitFor(() =>
       expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-7")
     );
+  } finally {
+    bar.restore();
+  }
+});
+
+test("words of several lines file their first line as the title and the other lines as the spec", async () => {
+  const user = userEvent.setup();
+  const bar = openBar({ label: "", session: "" });
+  const lines = "  Fix the export\nIt drops the header row.\n\nSee CORE-3.  ";
+  try {
+    await user.click(screen.getByRole("combobox", { name: "Search" }));
+    await user.paste(lines);
+    await user.click(
+      await waitFor(() =>
+        screen.getByRole("option", { name: /^File as a new issue in CORE: Fix the export/ })
+      )
+    );
+    await waitFor(() => expect(bar.createIssue).toHaveBeenCalledTimes(1));
+    expect(bar.createIssue.mock.calls[0]?.[0]).toEqual({
+      project: "CORE",
+      spec: "It drops the header row.\n\nSee CORE-3.",
+      title: "Fix the export",
+    });
   } finally {
     bar.restore();
   }
@@ -269,7 +311,9 @@ test("a write refused after the create reports the issue as made and offers to c
     expect(bar.createMessage).not.toHaveBeenCalled();
     expect(screen.getByTestId("current-route").textContent).toBe("/projects/CORE/issues");
 
-    expect(screen.queryByText(`Make a new issue from “${words}”`)).toBeNull();
+    expect(
+      screen.queryByRole("option", { name: `File as a new issue in CORE: ${words}` })
+    ).toBeNull();
     await user.click(screen.getByText("Open CORE-7"));
     await waitFor(() =>
       expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-7")
@@ -293,7 +337,7 @@ test("a create the person stopped says it may have been made, not that it could 
     await stopTheLateWrite(bar.queryClient);
     expect(screen.getByTestId("search-new-issue-said").textContent).toBe(
       stoppedWriteNote("the new issue", "made", {
-        anew: "Pressing Make a new issue again sends it as a new create.",
+        anew: "Pressing File as a new issue again sends it as a new create.",
       })
     );
   } finally {

@@ -239,6 +239,21 @@ case "${DISPATCH_E2E_MODELS:-}" in
   *) printf 'DISPATCH_E2E_MODELS must be fake, real, or unset\n' >&2; exit 2 ;;
 esac
 
+decision_env=()
+if [ "${DISPATCH_E2E_DECISIONS:-}" = "fake" ]; then
+  : "${FAKE_DECIDER_PORT:?FAKE_DECIDER_PORT must name the stand-in decision model (e2e/fake-decider.ts) that DISPATCH_E2E_DECISIONS=fake decides with}"
+  decider_dir="$(bun -e '
+const { fakeDeciderFiles } = await import(process.argv.at(-1));
+console.log(fakeDeciderFiles(Number(process.env.FAKE_DECIDER_PORT)).dir);
+' "$(cd "$(dirname "$0")" && pwd)/harness-decisions.ts")"
+  decision_env=(
+    DISPATCH_DECISION_MODEL=jev-latest
+    DISPATCH_DECISION_MODEL_ENDPOINT="https://127.0.0.1:$FAKE_DECIDER_PORT"
+    DISPATCH_DECISION_MODEL_TOKEN_FILE="$decider_dir/token"
+    SSL_CERT_FILE="$decider_dir/cert.pem"
+  )
+fi
+
 server_variable=DISPATCH_E2E_SERVER_BIN
 server_bin="${DISPATCH_E2E_SERVER_BIN:-}"
 if [ "$identity" = iap ]; then
@@ -387,6 +402,7 @@ exec "${listen[@]}" env \
   "${file_store_env[@]}" \
   "${fake_embedder_env[@]}" \
   "${model_env[@]}" \
+  "${decision_env[@]}" \
   "${signin_env[@]}" \
   "${rum_env[@]}" \
   DISPATCH_AGENT_TOKEN=e2e-token \

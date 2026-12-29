@@ -22,6 +22,30 @@ type Frame struct {
 	Data     []byte
 }
 
+// WordsThroughout says whether the frame holds nothing but what Dispatch said, as a reply or the label of
+// a read does. A plan, row or end frame holds numbers and states beside its words.
+func (f Frame) WordsThroughout() bool {
+	return f.Name != framePlan && f.Name != frameRow && f.Name != frameEnd
+}
+
+// Withheld is what is left of the frame for a reader who may not see something that its words name. A
+// plan, row or end frame keeps its numbers and states and loses its reason. Of a frame that is words
+// throughout nothing is left, and ok is false.
+func (f Frame) Withheld() (left Frame, ok bool, err error) {
+	if f.WordsThroughout() {
+		return Frame{}, false, nil
+	}
+	var held map[string]json.RawMessage
+	if err := json.Unmarshal(f.Data, &held); err != nil {
+		return Frame{}, false, fmt.Errorf("read %s frame %d: %w", f.Name, f.Sequence, err)
+	}
+	delete(held, "reason")
+	if f.Data, err = json.Marshal(held); err != nil {
+		return Frame{}, false, fmt.Errorf("encode %s frame %d: %w", f.Name, f.Sequence, err)
+	}
+	return f, true, nil
+}
+
 // Frames reads the run's state and up to FrameBatch frames after the cursor in one snapshot.
 // A terminal state cannot be observed before the frames of the transaction that ended it.
 func Frames(ctx context.Context, pool *store.Pool, id, login string, after int64) (string, []Frame, error) {

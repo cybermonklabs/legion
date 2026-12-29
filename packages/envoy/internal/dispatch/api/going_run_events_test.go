@@ -137,59 +137,72 @@ func TestARowEventNamesNoIssueThatAReaderOfTheRunMayNotSee(t *testing.T) {
 
 func TestTheReplyInTheReadOfARunNamesNoKeyThatItsReaderMayNotSee(t *testing.T) {
 	t.Parallel()
-	w := newCommandWitness(t)
-	createTestIssue(t, w.alice, commandWitnessProject, "Ferry work")
-	private := w.vaultIssue(t)
-	token := w.ferryToken(t)
-	replies := map[string]string{
-		"an issue":                  "I found nothing to change on " + private + ". What should be different?",
-		"a project":                 "I found no issue in VAULT that fits. Which issues do you mean?",
-		"the issue it was asked of": "I cannot find " + private + ". Which issue do you mean?",
-	}
-	words := map[string]string{"an issue": "change this", "a project": "close the login bugs", "the issue it was asked of": "close " + strings.ToLower(private)}
-	madeFrom := map[string]string{"an issue": `{"made_from":{"project":["VAULT"]}}`, "a project": `{"made_from":{"project":["FERRY","VAULT"]}}`,
-		"the issue it was asked of": `{"made_from":{}}`}
-	paths := map[string]string{}
-	for name, reply := range replies {
-		paths[name] = w.ask(t, goingRunInput{Words: words[name], Line: "do"})
-		data, err := json.Marshal(map[string]string{"text": reply})
-		if err != nil {
-			t.Fatal(err)
-		}
-		seedExec(t, w.db, "give the run its reply", `insert into going_run_events (run_id, sequence, name, data, created_at)
-			select $1::uuid, coalesce(max(sequence), 0) + 1, 'reply', $2::jsonb, now() from going_run_events where run_id = $1::uuid`,
-			strings.TrimPrefix(paths[name], commandBarRuns+"/"), string(data))
-		seedExec(t, w.db, "save what the reply was made from", `insert into going_run_steps (run_id, step, kind, body, note)
-			values ($1::uuid, 1, 'model', $2::jsonb, 'Replied')`, strings.TrimPrefix(paths[name], commandBarRuns+"/"), madeFrom[name])
-	}
-	read := func(name string, res *httptest.ResponseRecorder) string {
-		t.Helper()
-		requireCommandStatus(t, "read the run "+name, res, http.StatusOK)
-		return decodeBody[struct {
-			Reply string `json:"reply"`
-		}](t, res).Reply
-	}
-	for name, reply := range replies {
-		if got := read(name, dispatchRequest(t, w.alice, http.MethodGet, paths[name], nil, "")); got != reply {
-			t.Errorf("control, %s: alice reads the reply %q, want %q", name, got, reply)
-		}
-		want := goingWordsHidden
-		if name == "the issue it was asked of" {
-			want = reply
-		}
-		if got := read(name, agentRequest(t, w.handler, http.MethodGet, paths[name], nil, token)); got != want {
-			t.Errorf("%s: a token for %s alone reads the reply %q, want %q", name, commandWitnessProject, got, want)
-		}
-	}
-	w.leaveVault(t, private)
-	for name, reply := range replies {
-		want := goingWordsHidden
-		if name == "the issue it was asked of" {
-			want = reply
-		}
-		if got := read(name, dispatchRequest(t, w.alice, http.MethodGet, paths[name], nil, "")); got != want {
-			t.Errorf("%s: after alice lost VAULT she reads the reply %q, want %q", name, got, want)
-		}
+	for _, tc := range []struct {
+		name, hidden string
+		madeFrom     map[string]string
+	}{
+		{name: "a run that does not say what it read"},
+		{name: "a run that says what it read", hidden: goingWordsHidden, madeFrom: map[string]string{
+			"an issue": `{"made_from":{"project":["VAULT"]}}`, "a project": `{"made_from":{"project":["FERRY","VAULT"]}}`,
+			"the issue it was asked of": `{"made_from":{}}`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newCommandWitness(t)
+			createTestIssue(t, w.alice, commandWitnessProject, "Ferry work")
+			private := w.vaultIssue(t)
+			token := w.ferryToken(t)
+			replies := map[string]string{
+				"an issue":                  "I found nothing to change on " + private + ". What should be different?",
+				"a project":                 "I found no issue in VAULT that fits. Which issues do you mean?",
+				"the issue it was asked of": "I cannot find " + private + ". Which issue do you mean?",
+			}
+			words := map[string]string{"an issue": "change this", "a project": "close the login bugs", "the issue it was asked of": "close " + strings.ToLower(private)}
+			paths := map[string]string{}
+			for name, reply := range replies {
+				paths[name] = w.ask(t, goingRunInput{Words: words[name], Line: "do"})
+				data, err := json.Marshal(map[string]string{"text": reply})
+				if err != nil {
+					t.Fatal(err)
+				}
+				seedExec(t, w.db, "give the run its reply", `insert into going_run_events (run_id, sequence, name, data, created_at)
+					select $1::uuid, coalesce(max(sequence), 0) + 1, 'reply', $2::jsonb, now() from going_run_events where run_id = $1::uuid`,
+					strings.TrimPrefix(paths[name], commandBarRuns+"/"), string(data))
+				if tc.madeFrom != nil {
+					seedExec(t, w.db, "save what the reply was made from", `insert into going_run_steps (run_id, step, kind, body, note)
+						values ($1::uuid, 1, 'model', $2::jsonb, 'Replied')`, strings.TrimPrefix(paths[name], commandBarRuns+"/"), tc.madeFrom[name])
+				}
+			}
+			read := func(name string, res *httptest.ResponseRecorder) string {
+				t.Helper()
+				requireCommandStatus(t, "read the run "+name, res, http.StatusOK)
+				return decodeBody[struct {
+					Reply string `json:"reply"`
+				}](t, res).Reply
+			}
+			for name, reply := range replies {
+				if got := read(name, dispatchRequest(t, w.alice, http.MethodGet, paths[name], nil, "")); got != reply {
+					t.Errorf("control, %s: alice reads the reply %q, want %q", name, got, reply)
+				}
+				want := tc.hidden
+				if name == "the issue it was asked of" {
+					want = reply
+				}
+				if got := read(name, agentRequest(t, w.handler, http.MethodGet, paths[name], nil, token)); got != want {
+					t.Errorf("%s: a token for %s alone reads the reply %q, want %q", name, commandWitnessProject, got, want)
+				}
+			}
+			w.leaveVault(t, private)
+			for name, reply := range replies {
+				want := tc.hidden
+				if name == "the issue it was asked of" {
+					want = reply
+				}
+				if got := read(name, dispatchRequest(t, w.alice, http.MethodGet, paths[name], nil, "")); got != want {
+					t.Errorf("%s: after alice lost VAULT she reads the reply %q, want %q", name, got, want)
+				}
+			}
+		})
 	}
 }
 
