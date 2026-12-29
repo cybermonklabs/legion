@@ -83,6 +83,10 @@ That holds only for the go command and its tools, in the cache that this plug-in
 A test runs again when a file there changes that its own code, a script or any other program read.
 A test that gives its go command another cache rests on what is there.
 
+`go build` does not see a change of a C header that lies outside the package's own directory.
+It takes the old C from its cache, and so does `go test`; only `go build -a` sees the change.
+A test that builds such a package is kept, as `go test` keeps it.
+
 For a test below which any `go test` was, all of the cache counts.
 The go command can take a result from there, and then nobody sees what the inner test would use.
 Each `go test` looks at the file `testexpire.txt` in the cache before that, and `go clean -testcache` writes it.
