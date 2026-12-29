@@ -95,7 +95,7 @@ func graphRecorded(t *testing.T, database *store.Store, graph string) bool {
 
 func TestThePrewarmStartsOnceTheFillIsDoneWithTheArmsOff(t *testing.T) {
 	t.Parallel()
-	w := buildVectorArmWorld(t, "VFIL", testServerOptions{}, nil)
+	w := buildVectorArmWorld(t, "VFIL", testServerOptions{})
 	graphs(t, w.database)
 	seedExec(t, w.database, "the fill not done", `update meaning_vectors_fill set done = false`)
 	partition := meaningVectorPartitionOf(t, w.database, "VFIL")
