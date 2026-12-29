@@ -76,6 +76,8 @@ type outbox struct {
 	owedMu                  sync.Mutex
 	owed                    map[int64]roleNotice
 	catchUps                *catchUpPacing
+	readiedMu               sync.Mutex
+	readied                 map[int64][]claim.Token
 	supervisor              *supervisor
 	trees                   outboxTrees
 	tokens                  appauth.Tokens
@@ -2172,11 +2174,12 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			return r.parkedWait(estimate, fmt.Sprintf("%s's notice row %d waits behind its catch-up, row %d, which the wake pacing holds",
 				architect, row.ID, earlier))
 		}
-		if now := r.now().UTC(); due.After(now) {
-			return wait.Until(due, fmt.Sprintf("%s's notice row %d waits behind its row %d, due at %s",
-				architect, row.ID, earlier, due.Format(time.RFC3339)))
+		if soon := r.now().UTC().Add(noticeBehindRecheck); due.Before(soon) {
+			return wait.Routine(wait.Until(soon, fmt.Sprintf("%s's notice row %d waits behind its row %d, which is due now",
+				architect, row.ID, earlier)))
 		}
-		return fmt.Errorf("%w: %s's notice row %d waits behind its row %d", errNoticeWaits, architect, row.ID, earlier)
+		return wait.Until(due, fmt.Sprintf("%s's notice row %d waits behind its row %d, due at %s",
+			architect, row.ID, earlier, due.Format(time.RFC3339)))
 	}
 	var withholding *record.Withholding
 	if withheld != nil {
