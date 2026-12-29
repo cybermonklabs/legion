@@ -155,7 +155,7 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 			return true, false
 		}
 		reference := contracts.GitHubCICopyReference(delivery, receipt)
-		if _, err = store.PublishStoredEachWithin(ctx, reference, bus.Stream, copyID, resultOnly); err != nil {
+		if _, err = store.PublishStoredEachWithin(ctx, reference, bus.Stream, copyID, nil); err != nil {
 			failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, reference.Topic})
 			return true, false
 		}
