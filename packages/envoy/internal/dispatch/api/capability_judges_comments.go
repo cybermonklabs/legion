@@ -151,6 +151,13 @@ func (s *server) judgeCommentDelete(ctx context.Context, q queryer, caller ruleC
 		return missingRowAtCall(err, anchorDocumentAtCall())
 	}
 	if comment.Suggestion != nil && comment.Anchor != nil && comment.Suggestion.Accepted == nil {
+		artifact, err := loadArtifactRowByID(ctx, q, comment.Anchor.ArtifactID)
+		if err != nil {
+			return nil, err
+		}
+		if plan, err := judgePlanSuggestionRemoval(ctx, q, caller.writing(writer), artifact); err != nil || plan != nil {
+			return plan, err
+		}
 		return ruleAtCallOf(apicode.InvalidOp,
 			"the pending suggestion is rejected out of the live document, which only the call itself writes"), nil
 	}
@@ -226,15 +233,22 @@ func (s *server) judgeCommentState(ctx context.Context, q queryer, caller ruleCa
 		if sent.State == "rejected" {
 			action = "reject"
 		}
-		if _, err := suggestionActionRefusal(ctx, q, comment, action); err != nil {
+		artifact, err := suggestionActionRefusal(ctx, q, comment, action)
+		if err != nil {
 			return nil, err
 		}
 		switch {
 		case comment.Anchor == nil:
 			return nil, nil
 		case action == "accept":
+			if plan, err := judgePlanDocumentWrite(ctx, q, caller.writing(actor), artifact); err != nil || plan != nil {
+				return plan, err
+			}
 			return ruleAtCallOf(apicode.AnchorOrphaned,
 				"the suggestion's replacement is applied to the live document, which only the call itself writes"), nil
+		}
+		if plan, err := judgePlanSuggestionRemoval(ctx, q, caller.writing(actor), artifact); err != nil || plan != nil {
+			return plan, err
 		}
 		return ruleAtCallOf(apicode.AnchorOrphaned,
 			"the suggestion's mark is taken out of the live document, which only the call itself writes"), nil

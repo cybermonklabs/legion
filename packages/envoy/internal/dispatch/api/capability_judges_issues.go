@@ -83,7 +83,7 @@ func issueWriterOf(caller ruleCaller, supplied *model.Actor) (issueWriter, error
 			return issueWriter{}, err
 		}
 	}
-	return issueWriter{actor: actor.Recorded(), credential: caller.credential, caller: caller.actor, callerProject: caller.project}, nil
+	return caller.writing(actor.Recorded()), nil
 }
 
 func originalReferenceReadable(ctx context.Context, q queryer, caller ruleCaller, of projectPath, path pathValues) error {
@@ -330,6 +330,11 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 			return nil, err
 		}
 	}
+	if authority.managingResume {
+		if err := requireRunnableChild(ctx, q, key); err != nil {
+			return nil, err
+		}
+	}
 	if input.Advances != nil {
 		if err := requireIssueForAdvances(ctx, q, key); err != nil {
 			return nil, err
@@ -535,8 +540,11 @@ func (s *server) judgeIssueCreate(ctx context.Context, q queryer, caller ruleCal
 		return nil, err
 	}
 	create, err := s.readIssueCreate(ctx, q, writer, input, false, nil)
-	if err != nil || create.existing != "" {
+	if err != nil {
 		return nil, err
+	}
+	if create.existing != "" {
+		return nil, externalProjectRefusal(ctx, q, input.External, create.existing, input.Project)
 	}
 	if input.External == "" && !input.Force {
 		return ruleAtCallOf(apicode.PossibleDuplicate,

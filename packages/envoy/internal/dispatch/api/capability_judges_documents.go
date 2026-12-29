@@ -22,7 +22,8 @@ func (s *server) judgeDocumentEdit(ctx context.Context, q queryer, caller ruleCa
 	if err := replaceFieldsRefusal(input.Ops, step.decoded.raw); err != nil {
 		return nil, err
 	}
-	if _, err := issueWriterOf(caller, input.Actor); err != nil {
+	writer, err := issueWriterOf(caller, input.Actor)
+	if err != nil {
 		return nil, err
 	}
 	artifact, err := s.loadDocumentOfStep(ctx, q, step)
@@ -34,6 +35,9 @@ func (s *server) judgeDocumentEdit(ctx context.Context, q queryer, caller ruleCa
 	}
 	if err := openOwnerRefusal(ctx, q, ownerForArtifact(artifact), refusedWhenClosed); err != nil {
 		return nil, err
+	}
+	if plan, err := judgePlanDocumentWrite(ctx, q, writer, artifact); err != nil || plan != nil {
+		return plan, err
 	}
 	if err := tokenlessPreconditionRefusal(input.Precondition); err != nil {
 		return nil, err
