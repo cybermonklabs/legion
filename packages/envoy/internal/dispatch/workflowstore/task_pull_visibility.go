@@ -132,6 +132,13 @@ func (c PullCut) hiddenCommit(commit string, daemon bool) bool {
 	return true
 }
 
+// boundFailure compares the repository too, since another one can hold the same commit.
+func (c PullCut) boundFailure(failure report.TaskCIFailure) bool {
+	return slices.ContainsFunc(c.commits[failure.Head], func(pull PullReference) bool {
+		return c.bound[pull] && strings.EqualFold(pull.Repository, failure.Repository)
+	})
+}
+
 // Dependencies removes each hidden revision as one evidence entry.
 func (c PullCut) Dependencies(inputs []report.TaskDependencyResult) []report.TaskDependencyResult {
 	if len(c.hidden) == 0 {
@@ -226,7 +233,7 @@ func (c PullCut) Workflow(input report.TaskWorkflow, holds func(*report.TaskAtte
 		}
 	}
 	c.retained = make(map[PullReference]bool)
-	inputReports := make(map[string]bool)
+	inputReports, heldAttempts := make(map[string]bool), make(map[string]bool)
 	retain := func(repository string, number int) {
 		ref := PullReference{repository, number}.normalized()
 		if c.bound[ref] {
@@ -245,6 +252,7 @@ func (c PullCut) Workflow(input report.TaskWorkflow, holds func(*report.TaskAtte
 		if holds == nil || !holds(a) {
 			continue
 		}
+		heldAttempts[a.ID] = true
 		retain(a.Definition.Repository, a.Definition.PullRequest)
 		if p := a.PreparedPlacement; p != nil {
 			retain(p.Repository, p.PullRequest)
@@ -343,15 +351,10 @@ func (c PullCut) Workflow(input report.TaskWorkflow, holds func(*report.TaskAtte
 		}
 		return true
 	})
-	input.CIFailures = slices.Clone(input.CIFailures)
-	input.CIFailures = slices.DeleteFunc(input.CIFailures, func(failure report.TaskCIFailure) bool {
-		return c.hiddenCommit(failure.Head, false) && (!own || c.hiddenCommit(failure.Head, true))
+	input.CIFailures = slices.DeleteFunc(slices.Clone(input.CIFailures), func(failure report.TaskCIFailure) bool {
+		repairs := own || heldAttempts[failure.Fix]
+		return c.hiddenCommit(failure.Head, false) && !(repairs && c.boundFailure(failure))
 	})
-	for i := range input.CIFailures {
-		if c.hiddenCommit(input.CIFailures[i].Head, false) {
-			input.CIFailures[i].JobName, input.CIFailures[i].LogURL = nil, nil
-		}
-	}
 	if p := input.OpeningGitHubReference; p != nil && p.Kind != "issue" && c.Hidden(p.Repository, p.Number) && !c.keeps(p.Repository, p.Number, own) {
 		input.OpeningGitHubReference = &report.OpeningGitHubReference{Kind: "pull_request"}
 	}

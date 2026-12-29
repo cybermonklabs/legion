@@ -92,7 +92,18 @@ func TestWorkflowPullCutDaemonKeepsOnlyTaskPulls(t *testing.T) {
 	workflow.Attempts = append(workflow.Attempts, report.TaskAttempt{
 		Definition: report.AttemptPlanTask{Repository: linked.Repository, PullRequest: linked.Number},
 	})
+	failed := report.TaskCIFailure{Source: "source", Fix: "fix", Round: "round", Repository: "Example/Repo", Head: "bound-head",
+		Check: "build", Serial: 3, JobName: new("Linux / build"), LogURL: new("https://example.invalid/job/456")}
+	merelyLinked, elsewhere := failed, failed
+	merelyLinked.Head, elsewhere.Repository = "linked-head", "example/elsewhere"
+	workflow.CIFailures = []report.TaskCIFailure{failed, merelyLinked, elsewhere}
 	answer := cut.Workflow(workflow, func(*report.TaskAttempt) bool { return true })
+	if !reflect.DeepEqual(answer.CIFailures, []report.TaskCIFailure{failed}) {
+		t.Fatalf("daemon's failures = %+v, want only the task pull's, whole", answer.CIFailures)
+	}
+	if denied := cut.WithSourceHidden([]PullReference{bound}, observations).Workflow(workflow, func(*report.TaskAttempt) bool { return true }); len(denied.CIFailures) != 0 {
+		t.Fatalf("daemon got failures of a repository its project may not see: %+v", denied.CIFailures)
+	}
 	if len(answer.PullRequests) != 2 || len(answer.Checks) != 1 {
 		t.Fatalf("daemon pull bounds: %+v", answer)
 	}
@@ -113,8 +124,8 @@ func TestWorkflowPullCutDaemonKeepsOnlyTaskPulls(t *testing.T) {
 	if answer.Attempts[1].Definition.PullRequest != 0 {
 		t.Fatal("daemon got an address for a merely linked pull")
 	}
-	if ordinary := cut.Workflow(workflow, func(*report.TaskAttempt) bool { return false }); len(ordinary.PullRequests) != 0 {
-		t.Fatal("ordinary reader got a hidden pull")
+	if ordinary := cut.Workflow(workflow, func(*report.TaskAttempt) bool { return false }); len(ordinary.PullRequests) != 0 || len(ordinary.CIFailures) != 0 {
+		t.Fatal("ordinary reader got a hidden pull or its failure")
 	}
 }
 
@@ -180,12 +191,16 @@ func TestWorkflowPullCutForeignDaemonIsTaskLocal(t *testing.T) {
 	other.ID, other.Task, other.TaskKey, other.TeamProject = "other", "second", "default/second", "CCC"
 	input := attempt
 	input.ID, input.Task, input.TaskKey, input.TeamProject = "input", "input", "default/input", "CCC"
+	repaired := report.TaskCIFailure{Source: "earlier", Fix: "held", Round: "round", Repository: pull.Repository, Head: "head",
+		Check: "build", Serial: 3, JobName: new("Linux / build"), LogURL: new("https://example.invalid/job/456")}
+	second := repaired
+	second.Fix = "other"
 	workflow := &TaskWorkflow{TaskWorkflow: report.TaskWorkflow{Issue: "AAA-1", Project: "AAA", Open: true,
 		Tasks:                  []report.TaskSlot{{ID: "work", Key: "default/work", Attempt: "held"}},
 		Attempts:               []report.TaskAttempt{attempt, other, input},
 		PullRequests:           []report.TaskPull{{Repository: pull.Repository, Number: pull.Number, Head: "head"}},
 		Checks:                 []report.TaskCheckSet{{Repository: pull.Repository, Head: "head"}},
-		CIFailures:             []report.TaskCIFailure{{Repository: pull.Repository, Head: "head"}},
+		CIFailures:             []report.TaskCIFailure{repaired, second},
 		OpeningGitHubReference: &report.OpeningGitHubReference{Repository: pull.Repository, Number: pull.Number, Kind: "pull_request"}},
 		byTaskKey: map[string]taskSlotState{"default/work": {index: 0}}}
 	holds := func(a *report.TaskAttempt) bool { return workflow.DaemonHoldsAttempt("BBB", a) }
@@ -193,15 +208,18 @@ func TestWorkflowPullCutForeignDaemonIsTaskLocal(t *testing.T) {
 	if len(got.PullRequests) != 1 || !got.PullRequests[0].HiddenFromProject {
 		t.Fatalf("taking daemon lost its marked pull: %+v", got.PullRequests)
 	}
-	held, second, source := got.Attempts[0], got.Attempts[1], got.Attempts[2]
+	if !reflect.DeepEqual(got.CIFailures, []report.TaskCIFailure{repaired}) {
+		t.Fatalf("taking daemon's failures = %+v, want only the one its attempt repairs, whole", got.CIFailures)
+	}
+	held, elsewhere, source := got.Attempts[0], got.Attempts[1], got.Attempts[2]
 	if held.Definition.PullRequest != pull.Number || held.PreparedPlacement == nil || held.Launches[0].Placement == nil ||
 		held.Report.PullRequest == nil || held.Report.Commit != "joined-merge" || source.Report.PullRequest == nil {
 		t.Fatalf("taking daemon lost launch addresses or input report: %+v", got.Attempts)
 	}
-	if second.Definition.PullRequest != 0 || second.PreparedPlacement != nil || second.Launches[0].Placement != nil || second.Report.PullRequest != nil {
-		t.Fatalf("taking daemon got the second task's addresses: %+v", second)
+	if elsewhere.Definition.PullRequest != 0 || elsewhere.PreparedPlacement != nil || elsewhere.Launches[0].Placement != nil || elsewhere.Report.PullRequest != nil {
+		t.Fatalf("taking daemon got the second task's addresses: %+v", elsewhere)
 	}
-	if len(got.Checks) != 0 || len(got.CIFailures) != 0 || got.OpeningGitHubReference == nil ||
+	if len(got.Checks) != 0 || got.OpeningGitHubReference == nil ||
 		*got.OpeningGitHubReference != (report.OpeningGitHubReference{Kind: "pull_request"}) ||
 		held.Step.PullRequest != nil || len(held.ReviewChecks) != 0 || source.Definition.PullRequest != 0 {
 		t.Fatalf("taking daemon got evidence beyond its launch fields: %+v", got)

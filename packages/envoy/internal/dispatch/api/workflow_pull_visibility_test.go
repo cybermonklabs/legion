@@ -204,6 +204,77 @@ func TestWorkflowPullVisibilityForeignDaemonLosesStoppedCustody(t *testing.T) {
 	}
 }
 
+func TestWorkflowPullVisibilityHiddenFailureReachesOnlyTheDaemonsThatRepairIt(t *testing.T) {
+	f := newTaskSettlementFixture(t, joinedTask())
+	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), settlementRepo)
+	taker, team := activeTaskTeam(t, f.routeTour)
+	grant := decodeBody[taskTakeResult](t, wantStatus(t, "outside team takes the join", f.call(t, http.MethodPost,
+		"/tasks/join/take", taker.daemon, outsideTaskTakeBody(taker.issue.Key, team, f.revision(t, "join"), settlementRepo, "joiner")), http.StatusOK))
+	worker := taker.worker(t, "session-hidden-failure-joiner")
+	binding := uuid.NewString()
+	wantStatus(t, "confirm the join", f.call(t, http.MethodPut, "/runs/"+grant.Attempt+"/launches/1"+durableReportBind, taker.daemon, map[string]any{
+		"team_run": team, "session": worker.Token, "binding_id": binding, "agent_key": worker.Token,
+		"repository": settlementRepo, "pull_request": settlementPull, "revision": taskWorkflowHead,
+		"readiness_revision": f.launchRevision(t, grant.Attempt),
+	}), http.StatusOK)
+	f.reportFor(t, grant.Attempt, binding, worker, report.Facts{Summary: "Joined the work", Verdict: "pass", Commit: taskWorkflowHead})
+	seedExec(t, f.database, "bind the pull to the join", `insert into workflow_task_pull_requests
+		(repo, number, issue_key, task_key) values ($1, $2, $3, $4) on conflict do nothing`,
+		settlementRepo, settlementPull, f.issue.Key, taskSlotIn(t, f.workflow(t), "join").Key)
+	const log, job = "https://example.invalid/runs/123/job/456", "Linux / concealed-build"
+	failure := failedBuild()
+	failure.ciResult, failure.ciLogURL, failure.ciJobName = "provider-run-456", log, job
+	f.publishAt(t, taskWorkflowHead, nil, failure)
+	full := f.workflow(t)
+	fix := taskSlotIn(t, full, "join").Attempt
+	if len(full.CIFailures) != 1 || full.CIFailures[0].Fix != fix || fix == grant.Attempt {
+		t.Fatalf("the failure opened no repair under the outside team: %+v", full.CIFailures)
+	}
+	want := full.CIFailures[0]
+	if want.Check != "build" || want.Repository != settlementRepo || want.Head != taskWorkflowHead ||
+		want.JobName == nil || *want.JobName != job || want.LogURL == nil || *want.LogURL != log {
+		t.Fatalf("the stored failure lacks one of the daemon's five fields: %+v", want)
+	}
+	f.served.workflowPullVisibility = func(context.Context, store.Queryer, model.Viewer, []workflowstore.PullReference) (workflowPullSight, error) {
+		return workflowPullSight{Hidden: []workflowstore.PullReference{{Repository: settlementRepo, Number: settlementPull}}}, nil
+	}
+	t.Cleanup(func() { f.served.workflowPullVisibility = nil })
+	uninvolved := outageByItsDaemon(t, f.routeTour, f.project(t), nil).As
+	read := func(t *testing.T, caller tourCaller) (issueWorkflowSnapshot, string) {
+		t.Helper()
+		response := wantStatus(t, "read the workflow with the pull hidden", f.serve(f.requestFor(t, http.MethodGet, "/workflow", caller, nil)), http.StatusOK)
+		body := response.Body.String()
+		return decodeBody[issueWorkflowSnapshot](t, response), body
+	}
+	for _, test := range []struct {
+		name    string
+		caller  tourCaller
+		repairs bool
+	}{
+		{"own daemon", f.daemon, true}, {"daemon that holds the repair", taker.daemon, true},
+		{"its worker", worker, false}, {"own project's session", f.worker(t, "session-hidden-failure-reader"), false},
+		{"person", tourPerson("alice"), false}, {"uninvolved daemon", uninvolved, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			answer, body := read(t, test.caller)
+			if test.repairs {
+				if !reflect.DeepEqual(answer.CIFailures, []report.TaskCIFailure{want}) {
+					t.Fatalf("failures = %+v, want %+v", answer.CIFailures, want)
+				}
+				return
+			}
+			if len(answer.CIFailures) != 0 || strings.Contains(body, log) || strings.Contains(body, job) {
+				t.Fatalf("reader got the hidden pull's failure: %s", body)
+			}
+		})
+	}
+	seedExec(t, f.database, "end the outside team's custody", `update workflow_task_slots set attempt = null
+		where issue_key = $1 and attempt = $2::uuid`, f.issue.Key, fix)
+	if answer, body := read(t, taker.daemon); len(answer.CIFailures) != 0 || strings.Contains(body, log) {
+		t.Fatalf("daemon kept the failure after its team lost the repair: %s", body)
+	}
+}
+
 func TestWorkflowPullVisibilityOpeningPullUsesOnlyOwnDaemonUntilFirstPlan(t *testing.T) {
 	rig := newTaskWorkflowRig(t)
 	const repository = "acme/widgets"
