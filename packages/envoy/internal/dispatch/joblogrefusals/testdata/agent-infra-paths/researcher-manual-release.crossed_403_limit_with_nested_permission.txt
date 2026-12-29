@@ -1,0 +1,70 @@
+﻿2026-12-28T10:00:00.0001013Z ##[group]Run # This job has no checkout: the build job staged the rate refusal library with the manual,
+2026-12-28T10:00:00.0002026Z # This job has no checkout: the build job staged the rate refusal library with the manual,
+2026-12-28T10:00:00.0003039Z # and the download-artifact step above put it under $RUNNER_TEMP/release/tools.
+2026-12-28T10:00:00.0004052Z # The lint cannot read that copy, so the directive names the checkout's file it is made of,
+2026-12-28T10:00:00.0005065Z # which the lint then follows: no check of this step is dropped.
+2026-12-28T10:00:00.0006078Z # shellcheck source=.github/scripts/github-rate-refusal.sh
+2026-12-28T10:00:00.0007091Z . "$RUNNER_TEMP/release/tools/github-rate-refusal.sh"
+2026-12-28T10:00:00.0008104Z tag="researcher-manual-$GITHUB_SHA"
+2026-12-28T10:00:00.0009117Z file="$RUNNER_TEMP/release/researcher-manual.md"
+2026-12-28T10:00:00.0010130Z # release ARGS... runs gh release ARGS...; a failed call prints each of its answers once through ratemark.py
+2026-12-28T10:00:00.0011143Z # (github_rate_report), a refused one as its line and the job token's mark, and fails the job.
+2026-12-28T10:00:00.0012156Z release() {
+2026-12-28T10:00:00.0013169Z   gh release "$@" 2> "$RUNNER_TEMP/gh.err" || { github_rate_report "$RUNNER_TEMP/gh.err" actions-job-token || :; exit 1; }
+2026-12-28T10:00:00.0014182Z   cat -- "$RUNNER_TEMP/gh.err" >&2
+2026-12-28T10:00:00.0015195Z }
+2026-12-28T10:00:00.0016208Z # gh's "release not found" is no release; any other failed read fails the job, as release does.
+2026-12-28T10:00:00.0017221Z if ! draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2> "$RUNNER_TEMP/view.err"); then
+2026-12-28T10:00:00.0018234Z   if [ "$(< "$RUNNER_TEMP/view.err")" != 'release not found' ]; then
+2026-12-28T10:00:00.0019247Z     github_rate_report "$RUNNER_TEMP/view.err" actions-job-token || :
+2026-12-28T10:00:00.0020260Z     exit 1
+2026-12-28T10:00:00.0021273Z   fi
+2026-12-28T10:00:00.0022286Z   draft=missing
+2026-12-28T10:00:00.0023299Z fi
+2026-12-28T10:00:00.0024312Z case $draft in
+2026-12-28T10:00:00.0025325Z   missing)
+2026-12-28T10:00:00.0026338Z     release create "$tag" "$file" --target main --prerelease --latest=false \
+2026-12-28T10:00:00.0027351Z       --title "Researcher manual ${GITHUB_SHA:0:12}" \
+2026-12-28T10:00:00.0028364Z       --notes "$(printf 'Build source: %s\nPages: %s\n' "$GITHUB_SHA" "$PAGE_URL")" ;;
+2026-12-28T10:00:00.0029377Z   true)
+2026-12-28T10:00:00.0030390Z     release upload "$tag" "$file" --clobber
+2026-12-28T10:00:00.0031403Z     release edit "$tag" --draft=false --prerelease --latest=false ;;
+2026-12-28T10:00:00.0032416Z   false)
+2026-12-28T10:00:00.0033429Z     published=$(mktemp -d)
+2026-12-28T10:00:00.0034442Z     release download "$tag" --pattern researcher-manual.md --dir "$published"
+2026-12-28T10:00:00.0035455Z     cmp "$published/researcher-manual.md" "$file" ||
+2026-12-28T10:00:00.0036468Z       { echo "::error::Release $tag holds a different researcher-manual.md"; exit 1; } ;;
+2026-12-28T10:00:00.0037481Z esac
+2026-12-28T10:00:00.0038494Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T10:00:00.0039507Z env:
+2026-12-28T10:00:00.0040520Z   GH_TOKEN: ***
+2026-12-28T10:00:00.0041533Z   GH_REPO: ***
+2026-12-28T10:00:00.0042546Z   PAGE_URL: ***
+2026-12-28T10:00:00.0043559Z ##[endgroup]
+2026-12-28T10:00:00.0044572Z GitHub refused the call: status 403, x-ratelimit-remaining: none, retry-after: none, x-github-request-id: none, none https://api.github.com/repos/theorem-labs/agent-infra/releases/tags/researcher-manual-0123456789abcdef0123456789abcdef01234567: API rate limit exceeded for installation ID 4242. (answer 40053370e708a81f)
+2026-12-28T10:00:00.0045585Z github-rate-refusal class=primary credential=actions-job-token answer=1 words=GitHub refused the call: status 403, x-ratelimit-remaining: none, retry-after: none, x-github-request-id: none, none https://api.github.com/repos/theorem-labs/agent-infra/releases/tags/researcher-manual-0123456789abcdef0123456789abcdef01234567: API rate limit exceeded for installation ID 4242. (answer 40053370e708a81f)
+2026-12-28T10:00:00.0046598Z ##[error]Process completed with exit code 1.
+2026-12-28T10:00:00.0047611Z ##[group]Run marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+2026-12-28T10:00:00.0048624Z marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+2026-12-28T10:00:00.0049637Z if [ -e "$marks" ]; then
+2026-12-28T10:00:00.0050650Z   cat -- "$marks" || state=lost
+2026-12-28T10:00:00.0051663Z   count=$(grep -c '^github-rate-refusal class=' "$marks") || count=0
+2026-12-28T10:00:00.0052676Z fi
+2026-12-28T10:00:00.0053689Z if [ -e "$marks.lost" ]; then
+2026-12-28T10:00:00.0054702Z   state=lost
+2026-12-28T10:00:00.0055715Z   cat -- "$marks.lost" || :
+2026-12-28T10:00:00.0056728Z fi
+2026-12-28T10:00:00.0057741Z if [ -n "${GITHUB_RATE_REFUSAL_MARKS_LOST:-}" ]; then
+2026-12-28T10:00:00.0058754Z   state=lost
+2026-12-28T10:00:00.0059767Z   echo "github-rate-refusal lost=marks answer=$GITHUB_RATE_REFUSAL_MARKS_LOST"
+2026-12-28T10:00:01.0000000Z fi
+2026-12-28T10:00:01.0001013Z { : >> "$marks" && (printf x > "$marks.probe") && ! grep -qszx "github-rate-refusal-lo[s]t $marks" /proc/[0-9]*/cmdline; } 2> /dev/null || { state=lost; echo 'github-rate-refusal lost=marks'; }
+2026-12-28T10:00:01.0002026Z rm -f -- "$marks.probe"
+2026-12-28T10:00:01.0003039Z echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
+2026-12-28T10:00:01.0004052Z shell: /usr/bin/bash -e {0}
+2026-12-28T10:00:01.0005065Z ##[endgroup]
+2026-12-28T10:00:01.0006078Z github-rate-refusal class=primary credential=actions-job-token answer=1 words=GitHub refused the call: status 403, x-ratelimit-remaining: none, retry-after: none, x-github-request-id: none, none https://api.github.com/repos/theorem-labs/agent-infra/releases/tags/researcher-manual-0123456789abcdef0123456789abcdef01234567: API rate limit exceeded for installation ID 4242. (answer 40053370e708a81f)
+2026-12-28T10:00:01.0007091Z ##[group]Run true
+2026-12-28T10:00:01.0008104Z true
+2026-12-28T10:00:01.0009117Z shell: /usr/bin/bash -e {0}
+2026-12-28T10:00:01.0010130Z ##[endgroup]

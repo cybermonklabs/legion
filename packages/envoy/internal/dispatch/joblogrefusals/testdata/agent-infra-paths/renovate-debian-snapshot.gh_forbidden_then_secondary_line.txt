@@ -1,0 +1,92 @@
+﻿2026-12-28T10:00:00.0001013Z ##[group]Run work=$(mktemp -d)
+2026-12-28T10:00:00.0002026Z work=$(mktemp -d)
+2026-12-28T10:00:00.0003039Z trap 'rm -rf -- "$work"' EXIT
+2026-12-28T10:00:00.0004052Z export DOCKER_CONFIG="$work/docker"
+2026-12-28T10:00:00.0005065Z # A read GitHub refused fails this step as any failed read does. github_rate_report prints gh's
+2026-12-28T10:00:00.0006078Z # words for it as ratemark.py reads them: each refused answer as its one line, marked as the job
+2026-12-28T10:00:00.0007091Z # token's; a 403 that is no rate refusal as "HTTP code 403: <its own message>"; any other failure
+2026-12-28T10:00:00.0008104Z # as gh's words. No line shows gh's words of a 403 or a 429 a second time.
+2026-12-28T10:00:00.0009117Z . "$GITHUB_WORKSPACE/.github/scripts/github-rate-refusal.sh"
+2026-12-28T10:00:00.0010130Z gh_read() {
+2026-12-28T10:00:00.0011143Z   if gh "$@" 2> "$work/gh.err"; then
+2026-12-28T10:00:00.0012156Z     cat -- "$work/gh.err" >&2
+2026-12-28T10:00:00.0013169Z     return 0
+2026-12-28T10:00:00.0014182Z   fi
+2026-12-28T10:00:00.0015195Z   github_rate_report "$work/gh.err" actions-job-token || :
+2026-12-28T10:00:00.0016208Z   return 1
+2026-12-28T10:00:00.0017221Z }
+2026-12-28T10:00:00.0018234Z if ! jq -ner 'env.RENOVATE_SECRETS | fromjson | .PIN_REGISTRY_TOKEN | strings | select(length > 0)' |
+2026-12-28T10:00:00.0019247Z   docker login "$REGISTRY" --username oauth2accesstoken --password-stdin; then
+2026-12-28T10:00:00.0020260Z   echo '::error::Could not sign in to read the published worker images'
+2026-12-28T10:00:00.0021273Z   exit 1
+2026-12-28T10:00:00.0022286Z fi
+2026-12-28T10:00:00.0023299Z 
+2026-12-28T10:00:00.0024312Z introduced=$(gh_read api --paginate --slurp \
+2026-12-28T10:00:00.0025325Z   "repos/$GITHUB_REPOSITORY/commits?sha=main&path=legion/apt/debian-snapshot.sources&per_page=100" |
+2026-12-28T10:00:00.0026338Z   jq -er '[.[][]] | last.commit.committer.date | strings')
+2026-12-28T10:00:00.0027351Z pr=$(gh_read api "repos/$GITHUB_REPOSITORY/pulls?state=open&head=theorem-labs:renovate/debian-snapshot" --jq '.[0].html_url // empty')
+2026-12-28T10:00:00.0028364Z images=$(python3 .github/scripts/debian-snapshot-lag.py --images)
+2026-12-28T10:00:00.0029377Z while IFS= read -r image; do
+2026-12-28T10:00:00.0030390Z   ref="$REGISTRY/theorem-agent-infra/legion/$image"
+2026-12-28T10:00:00.0031403Z   if ! docker buildx imagetools inspect --raw "$ref:main" > "$work/manifest"; then
+2026-12-28T10:00:00.0032416Z     echo "::error::Could not resolve $ref:main"
+2026-12-28T10:00:00.0033429Z     exit 1
+2026-12-28T10:00:00.0034442Z   fi
+2026-12-28T10:00:00.0035455Z   if jq -e 'has("manifests")' "$work/manifest" >/dev/null; then
+2026-12-28T10:00:00.0036468Z     digest=$(jq -er '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64")] |
+2026-12-28T10:00:00.0037481Z       if length == 1 then .[0].digest else error("expected one linux/amd64 manifest") end' "$work/manifest")
+2026-12-28T10:00:00.0038494Z   else
+2026-12-28T10:00:00.0039507Z     digest=$(sha256sum "$work/manifest" | cut -d ' ' -f1)
+2026-12-28T10:00:00.0040520Z     digest="sha256:$digest"
+2026-12-28T10:00:00.0041533Z   fi
+2026-12-28T10:00:00.0042546Z   echo "$image:main serves $digest for linux/amd64"
+2026-12-28T10:00:00.0043559Z   config="$work/$image.json"
+2026-12-28T10:00:00.0044572Z   if ! docker buildx imagetools inspect --format '{{json .Image}}' "$ref@$digest" |
+2026-12-28T10:00:00.0045585Z     jq -e 'select(.os == "linux" and .architecture == "amd64")' > "$config"; then
+2026-12-28T10:00:00.0046598Z     echo "::error::Could not read the published config for $ref@$digest"
+2026-12-28T10:00:00.0047611Z     exit 1
+2026-12-28T10:00:00.0048624Z   fi
+2026-12-28T10:00:00.0049637Z done <<< "$images"
+2026-12-28T10:00:00.0050650Z bump=()
+2026-12-28T10:00:00.0051663Z if [[ -n $pr ]]; then
+2026-12-28T10:00:00.0052676Z   bump=(--bump-pr "$pr")
+2026-12-28T10:00:00.0053689Z fi
+2026-12-28T10:00:00.0054702Z python3 .github/scripts/debian-snapshot-lag.py \
+2026-12-28T10:00:00.0055715Z   --introduced "$introduced" --now "$(date -u +%FT%TZ)" "${bump[@]}" "$work"
+2026-12-28T10:00:00.0056728Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T10:00:00.0057741Z env:
+2026-12-28T10:00:00.0058754Z   RENOVATE_REPOSITORIES: ***
+2026-12-28T10:00:00.0059767Z   RENOVATE_LOG_FILE: ***
+2026-12-28T10:00:01.0000000Z   GH_TOKEN: ***
+2026-12-28T10:00:01.0001013Z   REGISTRY: ***
+2026-12-28T10:00:01.0002026Z   RENOVATE_SECRETS: ***
+2026-12-28T10:00:01.0003039Z ##[endgroup]
+2026-12-28T10:00:01.0004052Z Login Succeeded
+2026-12-28T10:00:01.0005065Z jq: error (at <stdin>:1): Cannot iterate over string ("Forbidden")
+2026-12-28T10:00:01.0006078Z GitHub refused the call: status 403, x-ratelimit-remaining: none, retry-after: none, x-github-request-id: none, none none: Forbidden (answer 2398160d1560d03b)
+2026-12-28T10:00:01.0007091Z github-rate-refusal class=secondary credential=actions-job-token answer=1 words=GitHub refused the call: status 403, x-ratelimit-remaining: none, retry-after: none, x-github-request-id: none, none none: Forbidden (answer 2398160d1560d03b)
+2026-12-28T10:00:01.0008104Z ##[error]Process completed with exit code 5.
+2026-12-28T10:00:01.0009117Z ##[group]Run marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+2026-12-28T10:00:01.0010130Z marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+2026-12-28T10:00:01.0011143Z if [ -e "$marks" ]; then
+2026-12-28T10:00:01.0012156Z   cat -- "$marks" || state=lost
+2026-12-28T10:00:01.0013169Z   count=$(grep -c '^github-rate-refusal class=' "$marks") || count=0
+2026-12-28T10:00:01.0014182Z fi
+2026-12-28T10:00:01.0015195Z if [ -e "$marks.lost" ]; then
+2026-12-28T10:00:01.0016208Z   state=lost
+2026-12-28T10:00:01.0017221Z   cat -- "$marks.lost" || :
+2026-12-28T10:00:01.0018234Z fi
+2026-12-28T10:00:01.0019247Z if [ -n "${GITHUB_RATE_REFUSAL_MARKS_LOST:-}" ]; then
+2026-12-28T10:00:01.0020260Z   state=lost
+2026-12-28T10:00:01.0021273Z   echo "github-rate-refusal lost=marks answer=$GITHUB_RATE_REFUSAL_MARKS_LOST"
+2026-12-28T10:00:01.0022286Z fi
+2026-12-28T10:00:01.0023299Z { : >> "$marks" && (printf x > "$marks.probe") && ! grep -qszx "github-rate-refusal-lo[s]t $marks" /proc/[0-9]*/cmdline; } 2> /dev/null || { state=lost; echo 'github-rate-refusal lost=marks'; }
+2026-12-28T10:00:01.0024312Z rm -f -- "$marks.probe"
+2026-12-28T10:00:01.0025325Z echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
+2026-12-28T10:00:01.0026338Z shell: /usr/bin/bash -e {0}
+2026-12-28T10:00:01.0027351Z ##[endgroup]
+2026-12-28T10:00:01.0028364Z github-rate-refusal class=secondary credential=actions-job-token answer=1 words=GitHub refused the call: status 403, x-ratelimit-remaining: none, retry-after: none, x-github-request-id: none, none none: Forbidden (answer 2398160d1560d03b)
+2026-12-28T10:00:01.0029377Z ##[group]Run true
+2026-12-28T10:00:01.0030390Z true
+2026-12-28T10:00:01.0031403Z shell: /usr/bin/bash -e {0}
+2026-12-28T10:00:01.0032416Z ##[endgroup]
