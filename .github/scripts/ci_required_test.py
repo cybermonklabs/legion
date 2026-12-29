@@ -665,7 +665,8 @@ sh_test rule //pkg/new:moved
         jobs = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']
         self.assertEqual({'ci', 'prepare-packages', 'package-part'}, set(jobs))
         prepare, worker, ci = (jobs[name] for name in ('prepare-packages', 'package-part', 'ci'))
-        self.assertEqual("github.event_name == 'pull_request' && !github.event.pull_request.draft && !inputs.selection",
+        self.assertEqual("github.event_name == 'pull_request' && !github.event.pull_request.draft && "
+                         "(!inputs.selection || inputs.selection == 'required')",
                          prepare['if'])
         tested, merge, helpers, plan = prepare['steps']
         self.assertEqual('source', tested['with']['path'])
