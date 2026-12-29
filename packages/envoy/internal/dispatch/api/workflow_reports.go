@@ -176,36 +176,39 @@ func (s *server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request,
 func (s *server) commitRunReport(write runReportWrite, daemonOnly bool, run func(*runReportWrite) (any, error)) (any, []model.Event, error) {
 	r, writer, target := write.request, write.writer, write.runReportTarget
 	ctx := r.Context()
-	tx, err := s.begin(ctx)
+	var teamIssue string
+	tx, err := s.beginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		write.project, write.open = "", false
+		teamIssue = ""
+		if err := refuseMissingIssue(ctx, tx, target.issue); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				err = errorf(apicode.IssueNotFound, "issue not found")
+			}
+			return err
+		}
+		teamProject, issue, err := taskRunAuthority(ctx, tx, target.issue, target.run)
+		if err != nil {
+			return err
+		}
+		teamIssue = issue
+		if daemonOnly && teamProject != "" && !writer.provesProjectDaemon(teamProject) {
+			return errReportDaemon
+		}
+		if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
+			return err
+		}
+		err = store.LockOwnersAndRead(ctx, tx, taskTakeOwners(target.issue, teamIssue),
+			`select project_key, closed_at is null from issues where key = $1`, []any{target.issue}, &write.project, &write.open)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errorf(apicode.IssueNotFound, "issue not found")
+		}
+		return err
+	})
 	if err != nil {
 		return nil, nil, err
 	}
 	defer tx.Rollback(ctx)
-	if err := refuseMissingIssue(ctx, tx, target.issue); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			err = errorf(apicode.IssueNotFound, "issue not found")
-		}
-		return nil, nil, err
-	}
 	write.tx = tx
-	teamProject, teamIssue, err := taskRunAuthority(ctx, tx, target.issue, target.run)
-	if err != nil {
-		return nil, nil, err
-	}
-	if daemonOnly && teamProject != "" && !writer.provesProjectDaemon(teamProject) {
-		return nil, nil, errReportDaemon
-	}
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-		return nil, nil, err
-	}
-	err = store.LockOwnersAndRead(ctx, tx, taskTakeOwners(target.issue, teamIssue),
-		`select project_key, closed_at is null from issues where key = $1`, []any{target.issue}, &write.project, &write.open)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = errorf(apicode.IssueNotFound, "issue not found")
-	}
-	if err != nil {
-		return nil, nil, err
-	}
 	write.teamProject, write.teamIssue, err = taskRunAuthority(ctx, tx, target.issue, target.run)
 	if err == nil {
 		err = taskSourceScope(ctx, tx, writer, target.issue)
