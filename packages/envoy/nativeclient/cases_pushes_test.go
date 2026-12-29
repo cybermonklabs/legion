@@ -1695,7 +1695,7 @@ func TestCase_P4_AWaitOfMoreThanADay(t *testing.T) {
 			r.start(t)
 			after(23*time.Hour + 59*time.Minute)
 			wantTexts(t, r, reviewer)
-			after(6*time.Hour + 2*time.Minute)
+			after(2 * time.Minute)
 			wantTexts(t, r, reviewer, "one")
 		})
 	}

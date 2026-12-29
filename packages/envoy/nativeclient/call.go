@@ -288,7 +288,7 @@ func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 			return
 		}
 		c.tries, c.paused = 0, true
-		c.at = now.Add(max(h.s.times.PauseLeast, h.s.spread(v.wait)))
+		c.at = now.Add(max(h.s.times.PauseLeast, namedWait(v.wait, h.s.spread)))
 		h.pause(c, c.at, now)
 		return
 	}
