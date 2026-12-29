@@ -226,7 +226,7 @@ func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 		if err := testwait.Receive(t, "the FIFO's one writer to finish", writeErr); err != nil {
 			t.Fatalf("write the seed to the FIFO: %v", err)
 		}
-		for _, name := range []string{"dispatch", "dispatch-agent-stream", "dispatch-ci-intake", "dispatch-ci-record-watch", "dispatch-legion-intake"} {
+		for _, name := range []string{"dispatch", "dispatch-outbox", "dispatch-agent-stream", "dispatch-ci-intake", "dispatch-ci-record-watch", "dispatch-legion-intake"} {
 			process.awaitLoggedLine(t, logLine("envoy nats connected", "name", name))
 		}
 		process.awaitLoggedLine(t, logLine("dispatch: listening"))
@@ -267,7 +267,7 @@ func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 			SkipProvision: true,
 			Env:           environment,
 		})
-		for _, name := range []string{"dispatch", "dispatch-agent-stream", "dispatch-intake", "dispatch-job-intake", "dispatch-ci-intake", "dispatch-legion-intake", "dispatch-private-projects"} {
+		for _, name := range []string{"dispatch", "dispatch-outbox", "dispatch-agent-stream", "dispatch-intake", "dispatch-job-intake", "dispatch-ci-intake", "dispatch-legion-intake", "dispatch-private-projects"} {
 			process.awaitLoggedLine(t, logLine("envoy nats connected", "name", name))
 		}
 		process.waitHealthy(t)

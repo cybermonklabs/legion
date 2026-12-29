@@ -329,10 +329,11 @@ An `envoyImage` whose `envoy-dispatch` predates the setting ignores it.
 
 `conversationFrameOrigins`, unset by default, lists the sites that may frame an issue's conversation page (`/issues/<key>/conversation`), such as a dashboard that shows that page in a panel.
 It renders `DISPATCH_CONVERSATION_FRAME_ORIGINS` on the app's container, the entries comma-joined in the order given with one trailing slash trimmed, in every mode that runs the app, right after `DISPATCH_TRUSTED_PROXY_RANGES`, or after the last of Dispatch's address settings where no range renders.
-That page then answers `Content-Security-Policy: frame-ancestors` with these origins alone and no `X-Frame-Options`, and every other page answers `frame-ancestors 'none'` and `X-Frame-Options: DENY` whatever the input holds (the `DISPATCH_CONVERSATION_FRAME_ORIGINS` row of `packages/envoy/cmd/dispatch/settings_server.go`).
+That page's `Content-Security-Policy` then holds `frame-ancestors` with these origins alone, and it sends no `X-Frame-Options`, and every other page answers `frame-ancestors 'none'` and `X-Frame-Options: DENY` whatever the input holds (the `DISPATCH_CONVERSATION_FRAME_ORIGINS` row of `packages/envoy/cmd/dispatch/settings_server.go`).
 Each entry is an `https` origin written as a browser writes it, on a host of none of Dispatch's own addresses (the canonical address, the front door's name, `servedOrigins` and `formerOrigins`, compared by name at any port), as Dispatch refuses to start on any other.
 Each refusal names `conversationFrameOrigins` and the entry's index, and `clusterOnly` refuses the input.
-Unset, it renders nothing, and the conversation page carries no frame protection, as before the input existed.
+Unset, it renders nothing, and the conversation page refuses every frame, as every other page does.
+An `envoyImage` whose `envoy-dispatch` predates the enforced policy leaves that page open to every frame then.
 An `envoyImage` whose `envoy-dispatch` predates the setting ignores it, and sends no frame protection on any page.
 
 `loadBalancerSourceRanges` and `networkEndpointGroupName`, unset by default, describe the entrance that serves `publicOrigin` without the tailnet group, and each needs `publicOrigin`.
@@ -573,9 +574,22 @@ runs two by default, since with one pod every node drain,
 upgrade or scale-down that moves it takes Dispatch off the tailnet until its replacement is ready.
 Raise `replicas` above 1 only on an envoy image that meets "Running more than one process" in
 `docs/site/src/content/docs/dispatch/server/processes.md` (below). Raise `listenerReplicas` above 1 only on an envoy
-image whose listener holds a delivery lease: there a standby pod is ready and serves `/v1` and the
-webhooks while only the lease holder delivers, a stopping holder hands the lease over in about a
-second, and a killed holder's lease is taken over in about six.
+image whose listener does all of this:
+
+- It holds a delivery lease. A standby pod is then ready and serves `/v1` and the webhooks while
+  only the lease holder delivers, a stopping holder hands the lease over in about a second, and a
+  killed holder's lease is taken over in about six.
+- Its session relays and its consumer deletes end with the pod's delivery term
+  (cybermonklabs/legion#6206).
+- Its relay restart keeps the session's consumer (cybermonklabs/legion#14818), and a restart that
+  still deletes the consumer stores the session's floor first.
+- After a take-over from a lost node, an idle session gets its next message in time and in order: the
+  lost pod's pull request takes none (`packages/envoy/cmd/listener/README.md`, "Hard stop"). No build
+  does this yet.
+
+This repository's listener does the first alone, so keep one replica per machine id. A pod that
+stops while it restarts a relay can leave that session without messages until its next registration
+(`packages/envoy/cmd/listener/README.md`, "Two builds of the listener").
 
 `preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 by default, are the app pod's pre-stop wait and its termination grace period (The pods).
 A load balancer that takes longer than 5 seconds to stop sending requests to a stopping pod needs a longer wait, and a grace period raised with it.
@@ -1178,6 +1192,32 @@ key secret path and Azure IDs can come from other resources. Use a new `azureEmb
 when changing the embedding model, because the vectors identify the deployment, not the model
 ([Search](../../../../docs/site/src/content/docs/dispatch/server/search.md)).
 
+Three more inputs of the Azure embedder's group run a second deployment and a keep-warm.
+Each is unset by default, and each needs `azureEmbedEndpoint`.
+`azureEmbedHedgeDeployment` renders `DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT`: a second deployment
+of the same model and version on the same endpoint, such as `eval-embed-v-4-0`, to which each
+query embedding sends its second call with the same credential. Unset, both calls go to the
+deployment `DISPATCH_AZURE_EMBED_DEPLOYMENT` names. The answer is compared as that deployment's
+vectors whichever deployment answered, and the embedding queue never calls the second one.
+`azureEmbedKeepWarmInterval` (plain) renders `DISPATCH_EMBED_KEEP_WARM_INTERVAL`, as written: a Go
+duration of at least `1s`, such as `45s`, after which the endpoint's host, with no call from the
+process for that long, gets one short query embedding, or `0` for no keep-warm. The component
+refuses, naming the input, a value Dispatch would refuse at boot (no Go duration, negative, or
+above 0 and below `1s`), one with whitespace at either end, and an empty one.
+The component's floor of `1s` (`dispatchKeepWarmIntervalMin`) is a copy of Dispatch's own (`keepWarmIntervalMin` in `packages/envoy/cmd/dispatch/embedder.go`) that no test compares with it, so a change of one changes both.
+`azureEmbedKeepWarmDeployment` renders `DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT`, the one deployment
+the keep-warm calls: the deployment `DISPATCH_AZURE_EMBED_DEPLOYMENT` names (`embed-v-4-0` when
+`azureEmbedDeployment` is unset), which is also what unset means, or
+`azureEmbedHedgeDeployment`'s. Dispatch refuses at boot a value that names neither, and checks but
+does not use one while the interval is unset or `0`; the component does not check it, since both
+deployments may be unknown until they resolve. The two deployments are Pulumi inputs and may be
+another resource's outputs. Each of the three renders on the app's `envoy-dispatch` container only
+when set, so with all three unset the keep-warm is off, both calls of a query embedding go to one
+deployment, and the app's pod renders as it did before the three existed. Turning the keep-warm or
+the second deployment on or off is one change of the inputs a stack gives the component, which
+rolls the app's pods as any change of their environment does, and a stack's program passes the
+component only the inputs it reads.
+
 For a Dispatch image that supports the older answerer, set one form: Azure's `azureChatEndpoint`,
 `azureChatDeployment` and `azureChatTokensPerMinute` with the keyless sign-in (and optional
 `azureChatApiVersion` and `azureChatScope`), or `chatEndpoint`, `chatModel` and `chatTokenSecret`
@@ -1279,9 +1319,10 @@ a `mergeGroupCancels` entry (named by its index) that is blank, that is not `<ow
 a `mergeGroupCancels` without the cancel App, a cancel App set in part (each missing input named, a blank value counting as unset), a `cancelAppId` that Dispatch does not read as a decimal number from 1 to 9223372036854775807 (a signed 64-bit integer), a `cancelAppPrivateKeySecretName` that is not a DNS subdomain, a `cancelAppPrivateKeySecretKey` that is no Secret's key,
 and an `agentSecretsUrl` that is not an absolute http(s) URL with no path; and,
 of the Azure embedder's group, any `azureEmbed` input without `azureEmbedEndpoint`, an endpoint
-without `azureEmbedTokensPerMinute` or with one below 1, both credential forms or neither,
-`azureTenantId` or `azureClientId` without the other, an `azureFederationAudience` without them or
-empty, and any of the three without `azureEmbedEndpoint` or `azureChatEndpoint`.
+without `azureEmbedTokensPerMinute` or with one below 1, both credential forms or neither, an
+`azureEmbedKeepWarmInterval` that is empty, no Go duration as written, negative, or above 0 and
+below `1s`, `azureTenantId` or `azureClientId` without the other, an `azureFederationAudience`
+without them or empty, and any of the three without `azureEmbedEndpoint` or `azureChatEndpoint`.
 
 With the tailnet group otherwise complete, the component refuses these before registering
 anything:
@@ -1308,8 +1349,9 @@ unset: tailnetDnsName, tags, tailscaleImage, frontDoorToolsImage)`.
 
 Once each Pulumi input resolves, before any child takes it, it refuses a seed in
 `tailnetAuthKey`, `signInClientSecret`, `natsSeedSecret`, `databaseWaitsFor`, `databasePassword`,
-`azureEmbedEndpoint`, `azureEmbedDeployment`, `azureEmbedKeySecret`, `azureTenantId`,
-`azureClientId` and `existingDatabaseInstance`; a blank or
+`azureEmbedEndpoint`, `azureEmbedDeployment`, `azureEmbedHedgeDeployment`,
+`azureEmbedKeepWarmDeployment`, `azureEmbedKeySecret`, `azureTenantId`, `azureClientId` and
+`existingDatabaseInstance`; a blank or
 whitespace-only `tailnetAuthKey`, `signInClientSecret` or `databasePassword`, none of which can work
 blank (the front door cannot join the tailnet, Dispatch refuses a blank sign-in secret at boot, and
 no login takes a blank password) — each a

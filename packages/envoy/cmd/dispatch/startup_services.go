@@ -113,6 +113,7 @@ func (startup *startupState) configureRuntime() {
 		}
 		embedder = client
 	}
+	hedge, keepWarm := newQueryHedge(boot.Embedder, embedder), newKeepWarmTarget(boot.Embedder, embedder)
 
 	pacer := modelpace.New(modelpace.Config{Quotas: boot.Writing.DeploymentQuotas})
 	answerer, err := newAnswerer(boot.Writing.CommandBarModel, pacer)
@@ -150,6 +151,7 @@ func (startup *startupState) configureRuntime() {
 		Docs:           documentService,
 		SpecForm:       &specForm,
 		Embedder:       embedder,
+		HedgeEmbedder:  hedge,
 		Events:         broker,
 		App:            appCfg,
 		GitHubRate:     gitHubCalls,
@@ -160,6 +162,9 @@ func (startup *startupState) configureRuntime() {
 		RewriteDefine:  rewriteDefine,
 		AnswersLatency: answersLatency,
 		GitHubFacts:    githubfacts.Store{DB: database.Pool},
+	}
+	if keepWarm != nil {
+		built.EmbedKeepWarmInterval, built.EmbedKeepWarmIdentity = boot.Embedder.KeepWarmInterval, keepWarm.Identity()
 	}
 	built.GitHubConditional = gitHubConditional
 	if err := testHookModels(&built, boot.Writing, pacer); err != nil {
@@ -214,6 +219,7 @@ func (startup *startupState) configureRuntime() {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
 	}
 	startup.embedder = embedder
+	startup.keepWarm = keepWarm
 	startup.gitHubCalls = gitHubCalls
 	startup.githubRatePublications = newGitHubRatePublications(met)
 	startup.gitHubConditional = gitHubConditional

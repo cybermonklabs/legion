@@ -73,6 +73,7 @@ type bootConfig struct {
 	NATSDisabled                  bool
 	NATSCredential                natscred.Credential
 	NATSReplicas                  int
+	MachineID                     string
 	BlockIndexTestWake            bool
 	SettleDelay                   time.Duration
 	SettlementResumePeriod        time.Duration
@@ -158,6 +159,7 @@ type bootConfig struct {
 	PprofAddr                 string
 	MaxLiveRooms              int
 	MaxDocConnections         int
+	OutboxLaneWindow          int
 	DevSignIn                 bool
 	DevSignInSharedKey        string
 	WebDist                   string
