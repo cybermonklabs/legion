@@ -82,6 +82,9 @@ func (s *server) rereadStoredAnswers(ctx context.Context, perAccount int) {
 	if len(picks) == 0 {
 		return
 	}
+	for _, pick := range picks {
+		_ = delivery.MarkCommitPullReread(ctx, s.deps.Store.Pool, pick.Repo, pick.SHA)
+	}
 	reader := newComparisonReader(s, noCommitNamed, false, map[string]repositoryAnswer{})
 	for _, pick := range picks {
 		if ctx.Err() != nil {
