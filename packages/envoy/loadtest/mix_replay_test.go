@@ -470,6 +470,50 @@ func TestMixOnlyRunsAtItsOwnEntrysPeak(t *testing.T) {
 	}
 }
 
+// TestTheTenfoldMultipleOffersTheFloorAtAnySessionMultiple: the answers polls follow the rate multiple as
+// every other route does, so at the multiple that the plan names the hour offers the floor in all, and a
+// tenth below it the hour does not, whatever number of sessions the polls are spread over.
+func TestTheTenfoldMultipleOffersTheFloorAtAnySessionMultiple(t *testing.T) {
+	t.Parallel()
+	hourly := func(perSecond, atPeak float64) mixHours {
+		var h mixHours
+		for i := range h {
+			h[i] = perSecond * 3600
+		}
+		h[22] = atPeak * 3600
+		return h
+	}
+	reads := readRoute(http.MethodGet, "/api/v1/issues/{key}", 86400*100, spreadOf("key", []string{"FIXT-1"}))
+	reads.RequestsPerHour = hourly(100, 240.7)
+	polls := readRoute(http.MethodGet, "/api/v1/agents/{session_id}/answers", 86400*40)
+	polls.RequestsPerHour = hourly(40, 46)
+	doc := mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion, Routes: []mixRoute{reads, polls}}
+	doc.Sessions.Day = mixSessionStat{Peak: 2289, AnswersPollsPerSecond: 40}
+	for h := range doc.Sessions.Hours {
+		doc.Sessions.Hours[h] = mixSessionStat{Peak: 2289, AnswersPollsPerSecond: polls.RequestsPerHour[h] / 3600}
+	}
+	rec := copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "FIXT", Issues: 10}}}
+	offers := func(rate, sessions float64) *mixSetup {
+		s, err := planMixSetup(mixReplayOptions{rate: rate, sessions: sessions, hour: mixHourPeak, rngSeed: 1}, doc, "", rec, "", dryMixPools(16))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	for _, sessions := range []float64{1, 10, 11.7} {
+		named := offers(1, sessions).tenfold
+		if named.Hour != 22 {
+			t.Fatalf("at %g times the sessions the plan names hour %d, want its busiest, 22", sessions, named.Hour)
+		}
+		if got := offers(named.RateMultiple, sessions).totalPerSecond(); got < tenfoldPeakOfferedRPS {
+			t.Errorf("at %g times the sessions the plan names the multiple %g, at which the hour offers %.1f requests a second, under %d", sessions, named.RateMultiple, got, tenfoldPeakOfferedRPS)
+		}
+		if got := offers(named.RateMultiple-0.1, sessions).totalPerSecond(); got >= tenfoldPeakOfferedRPS {
+			t.Errorf("at %g times the sessions the plan names the multiple %g, and a tenth less still offers %.1f requests a second", sessions, named.RateMultiple, got)
+		}
+	}
+}
+
 // TestADumpsUploadsAndForcedCreatesAreReadOverItsShiftedDay: a copy of a dump moves every
 // timestamp forward by its time shift, so the uploads and the creates of the mix's day sit in that
 // day moved by the shift. The upload sizes and the share of forced creates are read over the moved
