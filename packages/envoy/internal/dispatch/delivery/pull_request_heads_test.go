@@ -224,7 +224,7 @@ func TestALinkChangeLeavesThePullRequestsRowUnreadForOneRead(t *testing.T) {
 		mustEncode(t, w, payload)
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, []any{})
+		mustEncode(t, w, []any{map[string]any{"sha": head, "commit": map[string]any{"message": "the work"}}})
 	})
 
 	now := time.Now()
@@ -1076,7 +1076,7 @@ func TestAReadThroughKeepsAnAttributionOnlyTheCommitMessagesName(t *testing.T) {
 		mustEncode(t, w, []any{pull(31), pull(32)})
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/31/commits", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "HEAD-6: tidy the walk"}}})
+		mustEncode(t, w, []any{map[string]any{"sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "commit": map[string]any{"message": "HEAD-6: tidy the walk"}}})
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/32/commits", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)

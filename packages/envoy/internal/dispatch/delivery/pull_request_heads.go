@@ -243,25 +243,32 @@ func markHeadNotStored(err error) error {
 // them at (storeCommitKeys) and the version of its pull request's state (commitKeysVersion):
 // wholeHistoryKeysVersion for a merged pull request's, whose messages are its whole history, and
 // attributiontext.Version for any other's, where it applies and the row stands at that head and
-// base. The messages are that head's: a merged pull request's own list, a list whose commits all
-// came from the first page and whose last commit is the head, or else GitHub's comparison of the
-// base and the head (commitHead.proves, CommitMessageReads.readAt). A later envelope of that head,
-// base and state is attributed from them and reads no commit list (storedCommitKeys). The keys name
-// the head they were read at, so a write that moves the head leaves them standing, and they answer
-// no other head.
+// base. The messages are that head's: a merged pull request's own list, read for that merged head
+// and base and, under 250 commits, ending at the head (CommitMessageReads.readMerged), a list whose
+// commits all came from the first page and whose last commit is the head, or else GitHub's
+// comparison of the base and the head (commitHead.proves, CommitMessageReads.readAt). A later
+// envelope of that head, base and state is attributed from them and reads no commit list
+// (storedCommitKeys). The keys name the head they were read at, so a write that moves the head
+// leaves them standing, and they answer no other head.
 //
 // A merged pull request is credited from its whole history. GitHub lists 250 of a pull request's
 // commits at most, so a merged list of 250 commits or more may be cut (mergedListMayBeCut). Such a list files
 // no keys and decides no kept read. The write takes the keys stored under wholeHistoryKeysVersion at
 // its head and base branch where they exist: only a merged pull request's write or whole read files
 // keys under that version, and a merged pull request's head and base no longer move, so those keys
-// are its whole history's. Where no head row holds such keys, it takes the keys a delivery step's
-// whole read stored on the pull request's delivery row at the same head, base and version
-// (storedCommitKeys, markWholeKeys). Otherwise a write that holds no results read's memo
-// (CommitMessageReads) reads its whole history once (readHeadHistory) and files its keys, and any
-// other write, the read-through of a recorded result among them (ReadThroughCommitPulls), credits
-// from the list, files no keys and stores the digest of no inputs, so no later event keeps that
-// credit. A complete write of a merged head that files keys, whose messages are therefore its whole
+// are its whole history's. A merged write files them only from a read that shows the pull request
+// merged at that head and base in the row's own repository: a list a results read's memo holds
+// from a read made while the pull request stood open or at another head, a list under 250 commits
+// that does not end at the head, or an answer for the pull request that is not its merge into that
+// base (readHeadHistory), files nothing and leaves the row unread; a parent's pull request keyed
+// under the fork (ReadCommitPulls) is credited from the parent's commits but takes and files no
+// such keys, which would answer the fork's own pull request of the number. Where no head row holds
+// such keys, it takes the keys a delivery step's whole read stored on the pull request's delivery
+// row at the same head, base and version (storedCommitKeys, markWholeKeys). Otherwise an envelope's
+// write, and a refresh that holds no results read's memo (CommitMessageReads), reads its whole
+// history once (readHeadHistory) and files its keys, and any other write, a results read's and the
+// read-through of a recorded result (ReadThroughCommitPulls), credits from the list, files no keys
+// and stores the digest of no inputs, so no later event keeps that credit. A complete write of a merged head that files keys, whose messages are therefore its whole
 // history (creditsWholeHistory), replaces such a credit, one with the digest of no inputs and no keys
 // under wholeHistoryKeysVersion at its head and base, whatever the two event times: where the
 // event-time guard refuses the write, it writes the row's issue and source alone
@@ -2387,11 +2394,12 @@ type headAttributionResult struct {
 	inputsDigest         string
 	kept                 *keptRead
 	historyCut           bool
+	historyElsewhere     bool
 	commitReadErr        error
 }
 
 func (r *headAttributionResult) keyMessages() []string {
-	if r.historyCut {
+	if r.historyCut || r.historyElsewhere {
 		return nil
 	}
 	return r.messages
@@ -2521,14 +2529,15 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 	readToken := func() (string, error) { return token(readCtx) }
 	var listed githubapp.CommitList
 	var readErr error
+	elsewhere := read.at.merged && !strings.EqualFold(pullRepo, read.keysRepo)
 	if read.at.merged {
-		listed, readErr = messages.read(readCtx, waits, client, readToken, owner, repo, number)
+		listed, readErr = messages.readMerged(readCtx, waits, client, readToken, owner, repo, number, read.at)
 	} else {
 		listed.Messages, readErr = messages.readAt(readCtx, waits, client, readToken, owner, repo, number, read.at)
 	}
 	messagesRead, cut := listed.Messages, false
 	if readErr == nil && read.at.merged && mergedListMayBeCut(len(messagesRead)) {
-		if read.stored == nil {
+		if read.stored == nil && !elsewhere {
 			keys, err := storedCommitKeys(ctx, pool, read.keysRepo, number, read.at.sha, read.at.base, true)
 			if err != nil {
 				return headAttributionResult{source: string(sourceNone)}, err
@@ -2562,6 +2571,7 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 	}
 	attributed.messages = messagesRead
 	attributed.historyCut = cut
+	attributed.historyElsewhere = elsewhere
 	return attributed, err
 }
 
@@ -2955,7 +2965,7 @@ func (a *Attributor) readPullRequestHead(
 	}
 	var closeCommitReadErr error
 	if forClose && attributed.ownHead && attributed.named && attributed.rank == rankSingleTitle {
-		_, closeCommitReadErr = messages.read(ctx, waits, client, func() (string, error) { return token, nil }, owner, repo, number)
+		_, _, closeCommitReadErr = messages.read(ctx, waits, client, func() (string, error) { return token, nil }, owner, repo, number, payloadCommitHead(payload))
 		if limited, ok := githubapp.AsRateLimit(closeCommitReadErr); ok {
 			return headRead{}, false, limited
 		}
@@ -3141,8 +3151,10 @@ type CommitPulls struct {
 // parent's own `pull_request` events keep its row, under the parent and attributed against it,
 // and the read-through keys the answer under repoFull as before, but pages the pull request's
 // commits from the parent with the parent's installation token (readThroughRowKey): the fork's pull
-// request of the same number is another one. Each such answer costs one installation lookup
-// (installedForEvents), which nothing caches. A rate limit on that lookup, on the parent's token, or
+// request of the same number is another one, so where the parent's pull request is merged its row
+// takes no whole-history keys stored under repoFull and files none (attributeHead). Each such
+// answer costs one installation lookup (installedForEvents), which nothing caches. A rate limit on
+// that lookup, on the parent's token, or
 // on the read of repoFull's parent, answers the rows attributed before it with the limit, as a
 // failed attribution does. Other lookup errors leave that pull request unstored and make the
 // discovery incomplete, while the read goes on. A pull request of that shape whose base is any

@@ -1,0 +1,310 @@
+package delivery
+
+import (
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/githubtest"
+)
+
+const (
+	takenBase  = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"
+	mergedBase = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
+)
+
+func serveCommitList(t *testing.T, fake *fakeGitHub, repo string, number int, listed func(read int32) []historyCommit) *atomic.Int32 {
+	t.Helper()
+	var reads atomic.Int32
+	fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d/commits", repo, number), func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("per_page") == "1" {
+			mustEncode(t, w, commitsJSON(listed(reads.Load())[:1]))
+			return
+		}
+		page := requestedPage(r)
+		if page == 1 {
+			reads.Add(1)
+		}
+		commits := listed(reads.Load())
+		from := min((page-1)*100, len(commits))
+		to := min(from+100, len(commits))
+		if to < len(commits) {
+			githubtest.LinkNextPage(w, r, page+1)
+		}
+		mustEncode(t, w, commitsJSON(commits[from:to]))
+	})
+	return &reads
+}
+
+func serveComparisons(t *testing.T, fake *fakeGitHub, repo string, comparisons map[string][]historyCommit) {
+	t.Helper()
+	fake.handle(fmt.Sprintf("GET /repos/%s/compare/{basehead}", repo), func(w http.ResponseWriter, r *http.Request) {
+		compared, served := comparisons[r.PathValue("basehead")]
+		if !served {
+			refuseRequest(t, w, "the comparison asked %s, which no answer here is of", r.PathValue("basehead"))
+			return
+		}
+		size, err := strconv.Atoi(r.URL.Query().Get("per_page"))
+		if err != nil {
+			refuseRequest(t, w, "the comparison asked per_page=%q", r.URL.Query().Get("per_page"))
+			return
+		}
+		page := requestedPage(r)
+		from := min((page-1)*size, len(compared))
+		to := min(from+size, len(compared))
+		mustEncode(t, w, map[string]any{"status": "ahead", "total_commits": len(compared), "commits": commitsJSON(compared[from:to])})
+	})
+}
+
+// TestAResultsMemoFilesNoWholeKeysFromAnEarlierOpenRead: two discoveries of #N in one results read
+// share its memo. The first finds #N open at its older head, and GitHub lists its commits after a
+// push of one more commit, the head #N then merges at once its base has taken its first commit,
+// which names bystander. The second finds #N merged at that head, and the memo answers it with the
+// list the first read: a list that ends at the merged head but was read while #N stood open, so it
+// still holds the commit the base took. The merged write files no keys from it and leaves the row
+// incomplete and unread, for a later read to decide.
+func TestAResultsMemoFilesNoWholeKeysFromAnEarlierOpenRead(t *testing.T) {
+	t.Parallel()
+	const number = 8620
+	pool, ctx := deliveryTestPool(t)
+	issues := seedFirstSourceIssues(t, ctx, pool)
+	commits := historyOfLength(number, 4, func(i int) string {
+		switch i {
+		case 0:
+			return "Land an early step\n\nDispatch: " + issues.bystander
+		case 3:
+			return "Do the last step\n\nDispatch: " + issues.own
+		}
+		return fmt.Sprintf("step %d", i+1)
+	})
+	seen := &servedHistory{repo: gadgetsRepo, number: number, base: takenBase, title: "feat: a few steps", history: commits[:3]}
+	merged := &servedHistory{repo: gadgetsRepo, number: number, merged: true, base: mergedBase, title: seen.title, history: commits[1:]}
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/gadgets/commits/{sha}/pulls", func(w http.ResponseWriter, r *http.Request) {
+		switch r.PathValue("sha") {
+		case seen.headSHA():
+			mustEncode(t, w, []any{seen.pullJSON(true)})
+		case merged.headSHA():
+			mustEncode(t, w, []any{merged.pullJSON(true)})
+		default:
+			refuseRequest(t, w, "the read asked the pull requests of %s", r.PathValue("sha"))
+		}
+	})
+	lists := serveCommitList(t, fake, gadgetsRepo, number, func(read int32) []historyCommit {
+		if read <= 1 {
+			return commits
+		}
+		return merged.history
+	})
+	serveComparisons(t, fake, gadgetsRepo, map[string][]historyCommit{"main..." + seen.headSHA(): seen.history})
+	client := fake.newTestClient()
+
+	memo, attributor := &CommitMessageReads{}, NewAttributor()
+	var second PullRequestHead
+	for _, sha := range []string{seen.headSHA(), merged.headSHA()} {
+		pulls, err := attributor.ReadCommitPulls(ctx, pool, client, memo, gadgetsRepo, sha, time.Now())
+		if err != nil || len(pulls.Heads) != 1 {
+			t.Fatalf("the results read of %s answered %+v, %v; want #%d", sha, pulls.Heads, err, number)
+		}
+		if _, err := StoreCommitPulls(ctx, pool, events.NewBroker(), pulls); err != nil {
+			t.Fatalf("store the results read of %s: %v", sha, err)
+		}
+		second = pulls.Heads[0]
+	}
+	if reads := lists.Load(); reads != 1 {
+		t.Errorf("the results read listed #%d's commits %d times, want once: the memo answers the second discovery", number, reads)
+	}
+	if second.State != "merged" || second.AttributionComplete {
+		t.Errorf("the second discovery answers #%d %s, complete %t; want merged and incomplete: its list was read while #%d stood open",
+			number, second.State, second.AttributionComplete, number)
+	}
+	if keys := historyKeysOf(t, ctx, pool, gadgetsRepo, number); keys.head != nil && *keys.head == merged.headSHA() {
+		t.Errorf("#%d's stored keys are %v, at its merged head from the list read while it stood open; want none there", number, keys)
+	}
+	if head := headReadOf(t, ctx, pool, gadgetsRepo, number); head.complete || head.read {
+		t.Errorf("#%d's merged head row is complete %t and read %t; want incomplete and unread, for a later read to decide", number, head.complete, head.read)
+	}
+}
+
+// TestAnAnswerThatIsNotTheMergeFilesNoWholeKeys: #N's merge, 300 commits, reaches the intake while
+// GitHub still answers the pull request open at its head and at the base commit it had before its
+// base took its first commit, which names bystander. The head write's read of the pull request is
+// no merge, so it compares nothing from that base and files no keys, and the head row stays unread.
+// When the merge is handled again GitHub answers the merge, and the delivery step files the keys of
+// the comparison of the merged base and the head, which names own alone.
+func TestAnAnswerThatIsNotTheMergeFilesNoWholeKeys(t *testing.T) {
+	t.Parallel()
+	const number = 8621
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	issues := seedFirstSourceIssues(t, ctx, pool)
+	history := historyOfLength(number, 300, func(i int) string {
+		switch i {
+		case 0:
+			return "Land an early step\n\nDispatch: " + issues.bystander
+		case 279:
+			return "Do a late step\n\nDispatch: " + issues.own
+		}
+		return fmt.Sprintf("step %d", i+1)
+	})
+	snapshot := &servedHistory{repo: gadgetsRepo, number: number, base: takenBase, title: "feat: a long history", history: history}
+	merge := &servedHistory{repo: gadgetsRepo, number: number, merged: true, base: mergedBase, title: snapshot.title, history: history[1:]}
+	fake := newFakeGitHub(t)
+	noRuns(t, fake)
+	var pulls atomic.Int32
+	fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", gadgetsRepo, number), func(w http.ResponseWriter, _ *http.Request) {
+		if pulls.Add(1) == 1 {
+			mustEncode(t, w, snapshot.pullJSON(false))
+			return
+		}
+		mustEncode(t, w, merge.pullJSON(false))
+	})
+	serveCommitList(t, fake, gadgetsRepo, number, func(int32) []historyCommit { return merge.listed() })
+	serveComparisons(t, fake, gadgetsRepo, map[string][]historyCommit{
+		takenBase + "..." + merge.headSHA():  snapshot.history,
+		mergedBase + "..." + merge.headSHA(): merge.history,
+	})
+	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
+
+	_, _ = intake.handlePullRequestEnvelope(withDeliveryID(ctx, "merge"), &settings, merge.envelope(t, "closed"))
+	if pulls.Load() == 0 {
+		t.Fatalf("the merge of #%d read no answer for the pull request", number)
+	}
+	if keys := historyKeysOf(t, ctx, pool, gadgetsRepo, number); slices.Contains(keys.trailers, issues.bystander) {
+		t.Errorf("#%d's stored keys are %v, from the comparison of the base it had while it stood open; want no %s", number, keys, issues.bystander)
+	}
+	if head := headReadOf(t, ctx, pool, gadgetsRepo, number); head.read {
+		t.Errorf("#%d's head row is read after an answer that is no merge, credited to %q; want it unread", number, head.issue)
+	}
+
+	if wrote, err := intake.handlePullRequestEnvelope(withDeliveryID(ctx, "merge"), &settings, merge.envelope(t, "closed")); err != nil || !wrote {
+		t.Fatalf("handle #%d's merge again: stored a delivery row %t, %v; want true, nil", number, wrote, err)
+	}
+	if keys := historyKeysOf(t, ctx, pool, gadgetsRepo, number); !keys.filedAt(merge.headSHA(), []string{issues.own}) {
+		t.Errorf("#%d's stored keys are %v after GitHub answered the merge; want the merged history's [%s] at its head and main", number, keys, issues.own)
+	}
+}
+
+// TestAParentsMergedPullRequestFilesNoWholeKeysUnderTheFork: a result's commit in the fork is the
+// head of the parent's #N, merged, and the App is installed on the parent, so the read-through
+// keys the row under the fork and reads the commits of the parent's #N, whose last is the head.
+// The fork's own #N has the same key, and its merge at the same head and base would take keys
+// filed there, so the read files none of the parent's commits' keys under the fork. It still
+// credits the row by the parent's commit trailer.
+func TestAParentsMergedPullRequestFilesNoWholeKeysUnderTheFork(t *testing.T) {
+	t.Parallel()
+	const number = 22418
+	const head = "2241822418224182241822418224182241822418"
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 13)
+	fake := newFakeGitHub(t)
+	serveForkOf(t, fake, forkRepo, parentRepo)
+	pull := parentPullJSON(number, "Fix the popup", "popup-fix", head, "closed")
+	pull["merged"], pull["merged_at"], pull["merge_commit_sha"] = true, "2026-12-10T05:13:17Z", "2241822418224182241822418224182241800000"
+	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{pull})
+	})
+	var parentReads atomic.Int32
+	fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d/commits", parentRepo, number), func(w http.ResponseWriter, _ *http.Request) {
+		parentReads.Add(1)
+		mustEncode(t, w, []any{
+			map[string]any{"sha": "1111111111111111111111111111111111111111", "commit": map[string]any{"message": "Draw the popup\n\nDispatch: " + issue}},
+			map[string]any{"sha": head, "commit": map[string]any{"message": "Tidy the popup"}},
+		})
+	})
+
+	written, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, fake.newTestClient(), events.NewBroker(), forkRepo, head, time.Now())
+	if err != nil || written != 1 {
+		t.Fatalf("the read-through wrote %d rows, %v; want 1 and no error", written, err)
+	}
+	if reads := parentReads.Load(); reads != 1 {
+		t.Fatalf("the parent's commits of #%d were read %d times, want once", number, reads)
+	}
+	row, stored := readParentRow(t, ctx, pool, forkRepo, number)
+	if !stored || row.state != "merged" || creditedTo(row.issueKey) != issue || !row.complete {
+		t.Fatalf("(%s, %d) is %s, credited to %q, complete %t (stored %t); want merged, %s by its commit trailer, complete",
+			forkRepo, number, row.state, creditedTo(row.issueKey), row.complete, stored, issue)
+	}
+	if keys := historyKeysOf(t, ctx, pool, forkRepo, number); keys.head != nil {
+		t.Errorf("(%s, %d) holds the keys %v, read from the parent's #%d; want none under the fork", forkRepo, number, keys, number)
+	}
+}
+
+// TestAShortMergedListThatDoesNotEndAtTheHeadFilesNoWholeKeys: GitHub lists #N, merged with three
+// commits, as two commits on one page with no page after it, and the last of them is not its head;
+// the first names bystander. The intake's head write files no keys from that list and leaves the
+// head row unread, crediting nobody from it.
+func TestAShortMergedListThatDoesNotEndAtTheHeadFilesNoWholeKeys(t *testing.T) {
+	t.Parallel()
+	const number = 8623
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	issues := seedFirstSourceIssues(t, ctx, pool)
+	history := historyOfLength(number, 3, func(i int) string { return fmt.Sprintf("step %d", i+1) })
+	h := &servedHistory{repo: gadgetsRepo, number: number, merged: true, base: wholeHistoryBase, title: "feat: a few steps", history: history,
+		list: []historyCommit{{sha: fmt.Sprintf("%08x%032x", number, 99), message: "Land a step of another head\n\nDispatch: " + issues.bystander}, history[0]}}
+	fake := newFakeGitHub(t)
+	noRuns(t, fake)
+	calls := serveHistory(t, fake, h)
+	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
+
+	_, _ = intake.handlePullRequestEnvelope(withDeliveryID(ctx, "merge"), &settings, h.envelope(t, "closed"))
+	if calls.list.Load() == 0 {
+		t.Fatalf("the merge of #%d listed none of its commits (%s)", number, calls)
+	}
+	if keys := historyKeysOf(t, ctx, pool, gadgetsRepo, number); keys.head != nil {
+		t.Errorf("#%d's stored keys are %v, from a list that does not end at its head; want none", number, keys)
+	}
+	if head := headReadOf(t, ctx, pool, gadgetsRepo, number); head.issue == issues.bystander || head.read {
+		t.Errorf("#%d's head row is credited to %q, read %t; want nobody from that list, and unread", number, head.issue, head.read)
+	}
+}
+
+// TestTheBackfillFilesNoWholeKeysFromAnOpenAnswer: #N's head row stands merged at its head and
+// main, and its delivery row was never read. The backfill's read of the pull request finds it open
+// at that head, an answer GitHub gave before it saw the merge, with three commits whose first names
+// bystander. The backfill reads them as the row's inputs, but files no whole-history keys from an
+// answer that is no merge.
+func TestTheBackfillFilesNoWholeKeysFromAnOpenAnswer(t *testing.T) {
+	t.Parallel()
+	const number = 8624
+	pool, ctx := deliveryTestPool(t)
+	issues := seedFirstSourceIssues(t, ctx, pool)
+	h := &servedHistory{repo: gadgetsRepo, number: number, base: wholeHistoryBase, title: "feat: a few steps",
+		history: historyOfLength(number, 3, func(i int) string {
+			if i == 0 {
+				return "Land an early step\n\nDispatch: " + issues.bystander
+			}
+			return fmt.Sprintf("step %d", i+1)
+		})}
+	fake := newFakeGitHub(t)
+	calls := serveHistory(t, fake, h)
+	at, read := firstSourceMerged, time.Now().Add(-time.Hour)
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		Repo: gadgetsRepo, Number: number, HeadSHA: h.headSHA(), HeadRef: "topic", BaseRef: "main", State: "merged",
+		AttributionSource: string(sourceNone), AttributionComplete: true, Title: h.title, URL: h.url(),
+		EventAt: &at, CheckedAt: &read, MergedAt: &at, MergeCommitSHA: fmt.Sprintf("%040x", number),
+	}); err != nil {
+		t.Fatalf("store #%d's head row: %v", number, err)
+	}
+	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+		Repo: gadgetsRepo, Number: number, Title: h.title, URL: h.url(), Author: "octocat", CreatedAt: &at, MergedAt: &at,
+	}); err != nil {
+		t.Fatalf("store #%d's delivery row: %v", number, err)
+	}
+
+	if err := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).reconcileAttributionInputs(ctx); err != nil {
+		t.Fatalf("read the attribution inputs: %v", err)
+	}
+	if calls.pull.Load() != 1 || calls.list.Load() == 0 {
+		t.Fatalf("the backfill made %s; want its read of #%d and its list", calls, number)
+	}
+	if keys := historyKeysOf(t, ctx, pool, gadgetsRepo, number); keys.head != nil {
+		t.Errorf("#%d's stored keys are %v, filed from an answer that says it is open; want none", number, keys)
+	}
+}
