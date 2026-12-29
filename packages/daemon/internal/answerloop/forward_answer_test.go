@@ -171,7 +171,7 @@ func TestAForwardHasTheOutcomeOfTheTable(t *testing.T) {
 				if !tc.newKey {
 					sends = 0
 				}
-				want = append(want, record.AfterRefusals(answerDedupePrefix+r.only().ID, sends))
+				want = append(want, record.AfterRefusals(record.AnswerKeyPrefix+r.only().ID, sends))
 			}
 			if keys := r.service.keys(); held == 0 || !slices.Equal(keys, want) {
 				t.Fatalf("the question went out under %v, want %v", keys, want)
@@ -340,7 +340,7 @@ func TestAForwardHasTheOutcomeOfTheTable(t *testing.T) {
 			if toService {
 				fromService = r.service.keys()
 			}
-			want := []string{answerDedupePrefix + r.only().ID}
+			want := []string{record.AnswerKeyPrefix + r.only().ID}
 			if !slices.Equal(onListener, want) || !slices.Equal(fromService, want) || !r.only().ForwardDelivered {
 				t.Fatalf("to the role service %t: the listener got %v and the role service %v, delivered %t; want %v once on each side and the question delivered",
 					toService, onListener, fromService, r.only().ForwardDelivered, want)
