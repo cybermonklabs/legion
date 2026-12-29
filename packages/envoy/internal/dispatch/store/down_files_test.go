@@ -234,11 +234,17 @@ type downModeCounts struct {
 	topLevelLocks int
 }
 
-func readDownModes(migrations []pgmigrate.Migration) *downModes {
+// readDownModes parses every down file of migrations in a goroutine of its own, which stops before
+// the next file once ctx is done.
+func readDownModes(ctx context.Context, migrations []pgmigrate.Migration) *downModes {
 	pass := &downModes{done: make(chan struct{}), byName: map[string]downRunMode{}, counts: downModeCounts{modes: map[downRunMode]int{}}}
 	go func() {
 		defer close(pass.done)
 		for _, migration := range migrations {
+			if err := ctx.Err(); err != nil {
+				pass.err = fmt.Errorf("the parse of every down file stopped before %s: %w", migration.Name, err)
+				return
+			}
 			if migration.DownName == "" {
 				continue
 			}
@@ -288,13 +294,15 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load the set the down files belong to: %v", err)
 	}
-	parse := readDownModes(migrations)
+	// The parse stops once t.Context() is done, just before the cleanups run, and the cleanup
+	// joins it, so it does not run on past the test when the test ends before the wait below.
+	parse := readDownModes(t.Context(), migrations)
 	joined := false
 	t.Cleanup(func() {
 		if joined {
 			return
 		}
-		if _, err := parse.wait(t); err != nil {
+		if _, err := parse.wait(t); err != nil && !errors.Is(err, context.Canceled) {
 			t.Error(err)
 		}
 	})
@@ -311,8 +319,8 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 		}
 		ladder.template(t, admin, predecessor)
 	}
-	joined = true
 	counts, err := parse.wait(t)
+	joined = true
 	if err != nil {
 		t.Fatal(err)
 	}

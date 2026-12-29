@@ -9,8 +9,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const (
@@ -537,41 +535,14 @@ func TestTheRunnerGrantsTheReadRoleTheVersionTable(t *testing.T) {
 	}
 }
 
+// applyTheFilesThrough applies every shipped file through version to st's empty database, one at
+// a time in version order and at its text in this build, the files the baseline covers included:
+// a database the pre-baseline set partly migrated still runs those files, not the baseline. Each
+// file runs as the down-file ladder runs it (applyForTemplate), without the runner's per-step lock,
+// pin and recheck, which are not what the test's first check is about.
 func applyTheFilesThrough(t *testing.T, st *Store, version int) {
 	t.Helper()
-	ctx := t.Context()
-	migrations := shippedMigrations(t)
-	run := st.locking.ForRun()
-	recorded, err := st.prepareVersionTableWith(ctx, run, migrations)
-	if err != nil {
-		t.Fatalf("prepare the version table: %v", err)
-	}
-	plan := pgmigrate.PlanRun(migrations, recorded, pgmigrate.Through(version))
-	if plan.Baseline == nil {
-		t.Fatalf("the runner's plan through %d on an empty database starts from no baseline", version)
-	}
-	rewritten, covered, err := st.executeBaselineWith(ctx, run, migrations, *plan.Baseline)
-	if err != nil {
-		t.Fatalf("apply %s: %v", plan.Baseline.Name, err)
-	}
-	if len(covered) == 0 {
-		t.Fatalf("%s recorded no version", plan.Baseline.Name)
-	}
-	if err := st.vacuumRewritten(ctx, run, *plan.Baseline, rewritten); err != nil {
-		t.Fatalf("vacuum the tables %s rewrote: %v", plan.Baseline.Name, err)
-	}
-	if recorded, err = st.prepareVersionTableWith(ctx, run, migrations); err != nil {
-		t.Fatalf("read the versions %s recorded: %v", plan.Baseline.Name, err)
-	}
-	plan = pgmigrate.PlanRun(migrations, recorded, pgmigrate.Through(version))
-	if plan.Baseline != nil {
-		t.Fatalf("after the baseline recorded %d versions, the runner's plan starts from %s again", len(covered), plan.Baseline.Name)
-	}
-	for _, migration := range plan.Steps {
-		if err := st.applyMigration(ctx, migrations, migration); err != nil {
-			t.Fatalf("apply %s: %v", migration.Name, err)
-		}
-	}
+	applyAboveWith(t, st, shippedMigrations(t), 0, version, applyForTemplate)
 }
 
 func TestABootWithTheVersionTableGrantedWritesNoCatalogRow(t *testing.T) {
