@@ -17,7 +17,7 @@ printf 'test\nbun test --preload ./cli.ts\n' > "$runfiles/script"
 cat > "$pkg/configured.ts" <<'EOF'
 import { beforeAll, setDefaultTimeout } from 'bun:test';
 (globalThis as any).configured = true;
-setDefaultTimeout(6000);
+if (process.env.BUN_REGISTRATION_TEST_PRELOAD_OVERRIDES === '1') setDefaultTimeout(6000);
 beforeAll(() => { throw new Error('configured hook ran'); }, 8000);
 EOF
 cat > "$pkg/cli.ts" <<'EOF'
@@ -25,7 +25,9 @@ import { afterAll, jest } from 'bun:test';
 import { readFileSync } from 'node:fs';
 if (!(globalThis as any).configured) throw new Error('configured preload order');
 (globalThis as any).cli = true;
-jest.setTimeout(readFileSync('/proc/self/cmdline', 'utf8').split('\0').includes('--test-worker') ? 17000 : 7000);
+if (process.env.BUN_REGISTRATION_TEST_PRELOAD_OVERRIDES === '1') {
+  jest.setTimeout(readFileSync('/proc/self/cmdline', 'utf8').split('\0').includes('--test-worker') ? 17000 : 7000);
+}
 afterAll(() => { throw new Error('CLI hook ran'); });
 EOF
 cat > "$pkg/shared.ts" <<'EOF'
@@ -150,19 +152,28 @@ run() (
   export TEST_UNDECLARED_OUTPUTS_DIR=$TEST_TMPDIR/outputs XML_OUTPUT_FILE=$TEST_TMPDIR/junit.xml
   mkdir -p "$TEST_UNDECLARED_OUTPUTS_DIR"
   shift
-  bash "$runner" bun - "${BUN_REGISTRATION_TEST_DIRECTORY:-pkg}" --junit --case-cap-checker check script _main/bazel/bun/case-caps.ts \
-    -- bun run test --timeout=31000 "$@"
+  local script=script
+  local -a command=(bun run test --timeout=31000 "$@")
+  if [ "${BUN_REGISTRATION_TEST_DIRECT:-}" = 1 ]; then
+    script=-
+    command=(bun test "$@")
+  fi
+  bash "$runner" bun - "${BUN_REGISTRATION_TEST_DIRECTORY:-pkg}" --junit --case-cap-checker check "$script" _main/bazel/bun/case-caps.ts \
+    -- "${command[@]}"
 )
 reject() {
-  local arm=$1 reason=$2
+  local arm=$1 reason=$2 status=0
   shift 2
-  if run "$arm" "$@" > "$scratch/$arm.log" 2>&1; then
-    echo "registration capture accepted $arm" >&2
+  run "$arm" "$@" > "$scratch/$arm.log" 2>&1 || status=$?
+  if [ "$status" -ne 2 ]; then
+    cat "$scratch/$arm.log" >&2
+    echo "registration capture for $arm exited $status, expected 2" >&2
     exit 1
   fi
   grep -F 'UNKNOWN' "$scratch/$arm.log"
   grep -F "$reason" "$scratch/$arm.log"
   test ! -e "$scratch/$arm/outputs/registrations.json"
+  test ! -e "$scratch/$arm/outputs/discovery.json"
 }
 
 dom_capture() {
@@ -208,6 +219,141 @@ assert.deepEqual(rows.map((row) => [row.name, row.default, row.timeout]),
 '
 )
 
+native_timeout_arm() (
+  local arm=$1 expected_status=$2 expected_rows=$3 expected_worker=$4 expected_preloads=$5 status=0
+  shift 5
+  cd "$pkg/timeout-matrix"
+  env -u LEGION_BUN_REGISTRATIONS -u LEGION_BUN_REGISTRATION_DISCOVERY -u BUN_OPTIONS -u NODE_OPTIONS -u XML_OUTPUT_FILE \
+    HOME="$scratch/native-home" NO_COLOR=1 \
+    "$runfiles/bun" test --no-env-file --reporter=junit "--reporter-outfile=$scratch/$arm.xml" "$@" \
+    > "$scratch/$arm.log" 2>&1 || status=$?
+  if [ "$status" -ne "$expected_status" ]; then
+    cat "$scratch/$arm.log" >&2
+    echo "ordinary Bun for $arm exited $status, expected $expected_status" >&2
+    exit 1
+  fi
+  NATIVE_ARM="$scratch/$arm" NATIVE_ROWS="$expected_rows" NATIVE_WORKER="$expected_worker" NATIVE_PRELOADS="$expected_preloads" \
+    "$runfiles/bun" --no-env-file -e '
+import assert from "node:assert/strict";
+const { NATIVE_ARM, NATIVE_ROWS, NATIVE_WORKER, NATIVE_PRELOADS } = process.env;
+const expected = JSON.parse(NATIVE_ROWS);
+const xml = await Bun.file(`${NATIVE_ARM}.xml`).text();
+const cases = [...xml.matchAll(/<testcase\b[^>]*\bname="([^"]+)"[^>]*?(?:\/>|>([\s\S]*?)<\/testcase>)/g)];
+const outcomes = cases.map(([, name, children]) => {
+  const result = children?.trim() ?? "";
+  assert.ok(!result || /^<failure type="TimeoutError" message="test timed out"\s*\/>$/.test(result), `${name}: ${result}`);
+  return [name, result ? "timeout" : "pass"];
+});
+assert.deepEqual(outcomes.sort(), expected, NATIVE_ARM);
+const log = await Bun.file(`${NATIVE_ARM}.log`).text();
+const workers = [...log.matchAll(/^NATIVE_WORKER (first|second) (\d+) (true|false)$/gm)];
+assert.deepEqual(workers.map(([, name, , worker]) => [name, worker]).sort(),
+  expected.map(([name]) => [name, NATIVE_WORKER]), NATIVE_ARM);
+const processIds = new Set(workers.map(([, , pid]) => pid));
+if (NATIVE_WORKER === "false") assert.equal(processIds.size, 1, NATIVE_ARM);
+const preloads = [...log.matchAll(/^NATIVE_PRELOAD (\d+) (\d+)$/gm)];
+assert.equal(preloads.length, Number(NATIVE_PRELOADS), NATIVE_ARM);
+assert.ok(preloads.every(([, pid, count]) => processIds.has(pid) && count === "1"), NATIVE_ARM);
+console.log(`${NATIVE_ARM.split("/").at(-1)} ${JSON.stringify(outcomes)} worker=${NATIVE_WORKER} processes=${processIds.size} preloads=${preloads.length}`);
+'
+)
+
+timeout_precedence_matrix() (
+  export BUN_REGISTRATION_TEST_DIRECT=1 BUN_REGISTRATION_TEST_DIRECTORY=pkg/timeout-matrix
+  local width
+  local -a entries=(./first.test.ts ./second.test.ts)
+  mkdir -p "$pkg/timeout-matrix" "$scratch/native-home"
+  cat > "$pkg/timeout-matrix/first.test.ts" <<'EOF'
+import { readFileSync } from "node:fs";
+import { basename } from "node:path";
+import { test } from "bun:test";
+const name = basename(Bun.main, ".test.ts");
+const worker = readFileSync("/proc/self/cmdline", "utf8").split("\0").includes("--test-worker");
+console.error(`NATIVE_WORKER ${name} ${process.pid} ${worker}`);
+test(name, () => Bun.sleep(180));
+EOF
+  cp "$pkg/timeout-matrix/first.test.ts" "$pkg/timeout-matrix/second.test.ts"
+  cat > "$pkg/timeout-matrix/preload.ts" <<'EOF'
+import { setDefaultTimeout } from "bun:test";
+setDefaultTimeout(60);
+globalThis.nativePreloadCount = (globalThis.nativePreloadCount ?? 0) + 1;
+console.error(`NATIVE_PRELOAD ${process.pid} ${globalThis.nativePreloadCount}`);
+EOF
+  local both_pass='[["first","pass"],["second","pass"]]'
+  local both_timeout='[["first","timeout"],["second","timeout"]]'
+  printf '[test]\ntimeout = 60\n' > "$pkg/timeout-matrix/bunfig.toml"
+  native_timeout_arm bunfig-timeout 0 "$both_pass" false 0 "${entries[@]}"
+  native_timeout_arm cli-over-config 0 "$both_pass" false 0 --timeout=450 "${entries[@]}"
+  : > "$pkg/timeout-matrix/bunfig.toml"
+  native_timeout_arm cli-timeout 1 "$both_timeout" false 0 --timeout=60 "${entries[@]}"
+  printf '[test]\npreload = ["./preload.ts"]\n' > "$pkg/timeout-matrix/bunfig.toml"
+  native_timeout_arm serial-preload 1 '[["first","timeout"],["second","pass"]]' false 1 "${entries[@]}"
+  reject serial-preload 'plain serial Bun resets the preload default between files' "${entries[@]}"
+
+  native_timeout_arm parallel-preload 1 "$both_timeout" true 2 --parallel=2 "${entries[@]}"
+  native_timeout_arm bare-parallel 1 "$both_timeout" true 2 --parallel "${entries[@]}"
+  native_timeout_arm width-one 1 "$both_timeout" false 2 --parallel=1 "${entries[@]}"
+  native_timeout_arm single-parallel 1 '[["first","timeout"]]' false 1 --parallel=2 "${entries[0]}"
+  for width in 1 2; do
+    native_timeout_arm "separate-$width" 1 "$both_timeout" true 2 --parallel "$width" "${entries[@]}"
+    reject "separate-$width" 'separated numeric --parallel operand' --parallel "$width" "${entries[@]}"
+    LEGION_BUN_REGISTRATION_DISCOVERY=1 reject "discover-separate-$width" \
+      'separated numeric --parallel operand' --parallel "$width" "${entries[@]}"
+  done
+  reject no-isolate 'multiple selected entries with --no-isolate' --parallel=2 --no-isolate "${entries[@]}"
+  LEGION_BUN_REGISTRATION_DISCOVERY=1 reject discover-no-isolate \
+    'multiple selected entries with --no-isolate' --parallel=2 --no-isolate "${entries[@]}"
+  run matrix-parallel --parallel=2 "${entries[@]}"
+  run matrix-bare --parallel "${entries[@]}"
+  run matrix-one --parallel=1 "${entries[@]}"
+  run matrix-single --parallel=2 "${entries[0]}"
+)
+
+ordered_default_events() (
+  export BUN_REGISTRATION_TEST_DIRECT=1 BUN_REGISTRATION_TEST_DIRECTORY=pkg/ordered-defaults
+  mkdir -p "$pkg/ordered-defaults"
+  printf '[test]\npreload = ["./preload.ts"]\n' > "$pkg/ordered-defaults/bunfig.toml"
+  cat > "$pkg/ordered-defaults/preload.ts" <<'EOF'
+import { beforeAll, setDefaultTimeout } from "bun:test";
+beforeAll(() => { throw new Error("early hook body ran"); });
+setDefaultTimeout(300_000);
+EOF
+  cat > "$pkg/ordered-defaults/first.test.ts" <<'EOF'
+import { setDefaultTimeout, test } from "bun:test";
+test.each(["one", "two"])("body %s", () => { throw new Error("table body ran"); });
+setDefaultTimeout(8_000);
+test("late body", () => { throw new Error("late body ran"); });
+EOF
+  cat > "$pkg/ordered-defaults/second.test.ts" <<'EOF'
+import { test } from "bun:test";
+test("another body", () => { throw new Error("other body ran"); });
+EOF
+  cat > "$pkg/ordered-defaults/invalid.test.ts" <<'EOF'
+import { setDefaultTimeout, test } from "bun:test";
+try { setDefaultTimeout(0); } catch (error) { console.error(String(error)); }
+test("invalid setter was caught", () => {});
+EOF
+  run ordered-defaults --parallel=2 ./first.test.ts ./second.test.ts
+  reject invalid-setter 'unsupported native default timeout setter value' ./invalid.test.ts
+)
+
+inert_discovery() (
+  local before='printf "%s\n" "throw new Error(\"candidate ran during discovery\")" > pkg/inert/created.test.ts'
+  mkdir -p "$pkg/inert"
+  printf '[test]\npreload = ["./configured.ts"]\n' > "$pkg/inert/bunfig.toml"
+  printf '%s\n' 'throw new Error("preload ran during discovery")' > "$pkg/inert/configured.ts"
+  cp "$pkg/inert/configured.ts" "$pkg/inert/cli.ts"
+  export LEGION_BUN_REGISTRATION_DISCOVERY=1 BUN_REGISTRATION_TEST_DIRECT=1 BUN_RUNNER_BEFORE="$before"
+  BUN_REGISTRATION_TEST_DIRECTORY=pkg/inert run inert-discovery \
+    --preload ./cli.ts --test-name-pattern $' space\tand\nnewline ' -t '' ./created.test.ts
+  BUN_REGISTRATION_TEST_DIRECTORY=. run root-discovery ./pkg/inert/created.test.ts
+  for arm in inert-discovery root-discovery; do
+    test ! -e "$scratch/$arm/outputs/registrations.json"
+    test ! -e "$scratch/$arm/junit.xml"
+    test -f "$scratch/$arm/outputs/discovery.json"
+  done
+)
+
 if [ "${1:-}" = --native-defaults ]; then
   native_defaults
   exit
@@ -247,6 +393,7 @@ BUN_REGISTRATION_TEST_DIRECTORY=pkg/selection run mixed-bare ./explicit.test.ts 
 BUN_REGISTRATION_TEST_DIRECTORY=pkg/selection BUN_RUNNER_BEFORE="$selector_aliases" run symlink-file ./symlink.test.ts
 BUN_REGISTRATION_TEST_DIRECTORY=pkg/selection BUN_RUNNER_BEFORE="$selector_aliases" run symlink-dir ./symlink-dir
 for arm in parallel repeat; do
+  BUN_REGISTRATION_TEST_PRELOAD_OVERRIDES=1 \
   run "$arm" --parallel=2 --test-name-pattern '^nothing matches$' \
     ./a.test.ts ./b.test.cjs > "$scratch/$arm.log" 2>&1 || {
       cat "$scratch/$arm.log" >&2
@@ -254,23 +401,31 @@ for arm in parallel repeat; do
     }
 done
 cmp "$scratch/parallel/outputs/registrations.json" "$scratch/repeat/outputs/registrations.json"
-run parallel-empty --parallel=2 ./a.test.ts ./b.test.cjs ./empty.test.ts
+BUN_REGISTRATION_TEST_PRELOAD_OVERRIDES=1 run parallel-empty --parallel=2 ./a.test.ts ./b.test.cjs ./empty.test.ts
 run serial ./a.test.ts ./b.test.cjs ./empty.test.ts
+BUN_REGISTRATION_TEST_PRELOAD_OVERRIDES=1 reject serial-overrides \
+  'plain serial Bun resets the preload default between files' ./a.test.ts ./b.test.cjs ./empty.test.ts
 run imported ./import-a.test.ts ./import-b.test.ts
-run one-parallel-entry --parallel=2 ./b.test.cjs
-run one-worker --parallel=1 ./a.test.ts ./b.test.cjs
+BUN_REGISTRATION_TEST_PRELOAD_OVERRIDES=1 run one-parallel-entry --parallel=2 ./b.test.cjs
+BUN_REGISTRATION_TEST_PRELOAD_OVERRIDES=1 run one-worker --parallel=1 ./a.test.ts ./b.test.cjs
 run empty ./empty.test.ts
 implicit_global_capture
 native_defaults
+timeout_precedence_matrix
+ordered_default_events
+inert_discovery
 
 REGISTRATION_HARNESS_SCRATCH="$scratch" "$runfiles/bun" --no-env-file -e '
 import assert from "node:assert/strict";
 const load = async (arm) => Bun.file(`${process.env.REGISTRATION_HARNESS_SCRATCH}/${arm}/outputs/registrations.json`).json();
 const a = await load("parallel");
-assert.deepEqual(Object.keys(a), ["format", "target", "bun", "entries", "scopes", "rows"]);
-assert.equal(a.format, 1);
+assert.deepEqual(Object.keys(a), ["format", "target", "bun", "directory", "arguments", "entries", "scopes", "rows", "defaults"]);
+assert.equal(a.format, 2);
 assert.equal(a.target, "//pkg:recorder");
 assert.equal(a.bun, Bun.version);
+assert.equal(a.directory, "pkg");
+assert.deepEqual(a.arguments, ["--preload", "./cli.ts", "--timeout=31000", "--parallel=2",
+  "--test-name-pattern", "^nothing matches$", "./a.test.ts", "./b.test.cjs"]);
 assert.deepEqual(a.entries, ["pkg/a.test.ts", "pkg/b.test.cjs"]);
 const isCandidate = (row) => !row.preload;
 const rows = a.rows.filter(isCandidate);
@@ -319,7 +474,14 @@ assert.deepEqual(find("body").site.slice(0, 2), ["pkg/a.test.ts", 6]);
 assert.deepEqual(find("body").suite[0].site.slice(0, 2), ["pkg/a.test.ts", 4]);
 const serial = await load("serial");
 assert.deepEqual(serial.rows.filter((row) => row.name === "from shared module").map((row) => row.entry), ["pkg/a.test.ts", "pkg/b.test.cjs"]);
-for (const arm of ["serial", "one-parallel-entry", "one-worker"]) {
+assert.deepEqual(serial.defaults.map(({entry, worker, setters}) => [entry, worker, setters.length]), [
+  ["pkg/a.test.ts", false, 1], ["pkg/b.test.cjs", false, 0], ["pkg/empty.test.ts", false, 0],
+]);
+assert.deepEqual(serial.rows.filter((row) => row.preload && row.entry === "pkg/b.test.cjs")
+  .map((row) => [row.name, row.operand, row.default, row.timeout]),
+  [["beforeAll", 8000, 31000, 8000], ["afterAll", null, 31000, 31000]]);
+assert.equal(serial.rows.find((row) => row.name === "CJS").default, 31000);
+for (const arm of ["one-parallel-entry", "one-worker"]) {
   assert.equal((await load(arm)).rows.find((row) => row.name === "CJS").default, 7000);
 }
 const empty = await load("empty");
@@ -356,6 +518,46 @@ assert.deepEqual(imported.rows.filter(isCandidate).map((row) => [row.entry, row.
   ["pkg/import-a.test.ts", "importer"],
   ["pkg/import-b.test.ts", "imported entry body"],
 ]);
+
+for (const [arm, worker, expected] of [
+  ["matrix-parallel", true, ["first", "second"]], ["matrix-bare", true, ["first", "second"]],
+  ["matrix-one", false, ["first", "second"]], ["matrix-single", false, ["first"]],
+]) {
+  const capture = await load(arm);
+  assert.deepEqual(capture.entries, expected.map((name) => `pkg/timeout-matrix/${name}.test.ts`));
+  assert.deepEqual(capture.defaults, capture.entries.map((entry) => ({
+    entry, worker, setters: [{site: ["pkg/timeout-matrix/preload.ts", 2, 1], preload: true, timeout: 60, position: 0}],
+  })), arm);
+  assert.deepEqual(capture.rows.map(({ name, default: fallback, timeout, preload }) => [name, fallback, timeout, preload]),
+    expected.map((name) => [name, 60, 60, false]), arm);
+}
+
+const ordered = await load("ordered-defaults");
+const firstEntry = "pkg/ordered-defaults/first.test.ts";
+const secondEntry = "pkg/ordered-defaults/second.test.ts";
+const preloadSetter = { site: ["pkg/ordered-defaults/preload.ts", 3, 1], preload: true, timeout: 300000, position: 1 };
+assert.deepEqual(ordered.defaults, [
+  { entry: firstEntry, worker: true, setters: [preloadSetter, {site: [firstEntry, 3, 1], preload: false, timeout: 8000, position: 3}] },
+  { entry: secondEntry, worker: true, setters: [preloadSetter] },
+]);
+assert.deepEqual(ordered.rows.map(({ entry, name, default: fallback, timeout, preload }) => [entry, name, fallback, timeout, preload]), [
+  [firstEntry, "beforeAll", 5000, 5000, true],
+  [firstEntry, "body one", 300000, 300000, false],
+  [firstEntry, "body two", 300000, 300000, false],
+  [firstEntry, "late body", 8000, 8000, false],
+  [secondEntry, "beforeAll", 5000, 5000, true],
+  [secondEntry, "another body", 300000, 300000, false],
+]);
+
+for (const [arm, directory, args] of [
+  ["inert-discovery", "pkg/inert", ["--preload", "./cli.ts", "--test-name-pattern", " space\tand\nnewline ", "-t", "", "./created.test.ts"]],
+  ["root-discovery", "", ["./pkg/inert/created.test.ts"]],
+]) {
+  const found = await Bun.file(`${process.env.REGISTRATION_HARNESS_SCRATCH}/${arm}/outputs/discovery.json`).json();
+  assert.deepEqual(Object.keys(found), ["format", "target", "bun", "directory", "arguments", "entries"]);
+  assert.deepEqual(found, { format: 1, target: "//pkg:recorder", bun: Bun.version, directory, arguments: args,
+    entries: ["pkg/inert/created.test.ts"] });
+}
 '
 
 reject early 'completion' ./exit.test.ts

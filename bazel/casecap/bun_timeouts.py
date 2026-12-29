@@ -25,7 +25,12 @@ BLACKHOLE = "bash e2e/__tests__/with-blackhole-network.sh "
 SOURCE = re.compile(r"\.[cm]?[jt]sx?$")
 CHECKER = Path(__file__).resolve().parent
 FLAGS = frozenset(("--retry", "--rerun-each", "--reporter", "--reporter-outfile", "--dots", "--test-worker", "--config", "-c", "--cwd", "--"))
-VALUE_FLAGS = frozenset(("--timeout", "--preload", "-t", "--test-name-pattern", "--path-ignore-patterns", "--timings", "--parallel", "--parallel-delay", "--max-concurrency", "--shard", "--seed"))
+VALUE_FLAGS = frozenset((
+    "--timeout", "--preload", "-r", "--require", "-t", "--test-name-pattern", "--path-ignore-patterns",
+    "--timings", "--parallel-delay", "--max-concurrency", "--shard", "--seed", "--env-file", "--loader",
+    "--define", "--conditions", "--coverage-dir", "--coverage-reporter", "--concurrent-test-glob",
+    "--tsconfig-override",
+))
 _CHECK_PATH = "bazel/casecap/bun_timeouts.py"
 _RECEIPT_DRIVER = "bazel/casecap/capture_bun_registrations.py"
 _RECORDER_PATHS = ("bazel/bun/registration-mode.sh", "bazel/bun/registrations.ts")
@@ -99,7 +104,7 @@ def track_words(words):
             value = next(args, "")
         if flag == "--path-ignore-patterns":
             excludes.append(value)
-        elif flag == "--preload":
+        elif flag in ("--preload", "-r", "--require"):
             preloads.append(value)
         elif not word.startswith("-"):
             includes.append(word.lstrip("./"))
@@ -212,7 +217,8 @@ def workspace_exports(files):
 
 def preload_paths(directory, words, files, exports):
     config = str(PurePosixPath(directory) / "bunfig.toml")
-    declared = tomllib.loads(files.get(config, "")).get("test", {}).get("preload", [])
+    settings = tomllib.loads(files.get(config, ""))
+    declared = settings.get("test", {}).get("preload", settings.get("preload", []))
     if isinstance(declared, str):
         declared = [declared]
     if not isinstance(declared, list) or any(not isinstance(name, str) for name in declared):
@@ -229,7 +235,11 @@ def preload_paths(directory, words, files, exports):
 def inherited_default(words, limit, preloads, ids, scanned, problems, *, historical=False, base_preload_ids=None):
     # In serial mode Bun resets setDefaultTimeout between files, so do not assume
     # all registrations share that preload's limit. Parallel workers load it anew.
-    if not any(word == "--parallel" or word.startswith("--parallel=") for word in words):
+    try:
+        width = worker_count(words)
+    except ValueError:
+        return limit
+    if not width:
         return limit
     for path in preloads:
         source = ids.get(path)
@@ -243,7 +253,8 @@ def inherited_default(words, limit, preloads, ids, scanned, problems, *, histori
                 problems.append(
                     f"{path}:{call['line']}: Bun preload timeout must be a positive integer literal, got {call['raw']}"
                 )
-            elif value is not None and call.get("preloadMode") in ("always", "parallel"):
+            elif value is not None and (call.get("preloadMode") == "always"
+                                        or (width > 1 and call.get("preloadMode") == "parallel")):
                 limit = value
     return limit
 
@@ -492,7 +503,9 @@ def source_evidence(ids, scanned):
             hooks[address] = declaration, declarations[declaration]
             if address in placements and milliseconds(call["literal"]):
                 family, bound = placements[address]
-                grants[address] = family, bound, call["literal"]
+                scope = call.get("scopeSite")
+                if scope is not None or len(family[2]) == 1:
+                    grants[address] = family, bound, call["literal"], (path, *scope) if scope else None
     return anchors, grants, hooks
 
 
@@ -509,23 +522,162 @@ def action_sources(graph, target):
     return {label[2:].replace(":", "/", 1).lstrip("/") for label in graph.sources(graph.deps([target]))}
 
 
-def runtime_findings(receipts, effective_commands, previous_graph, before_ids, after_ids, scanned):
+def worker_count(words):
+    width = 0
+    arguments = iter(enumerate(words))
+    for index, argument in arguments:
+        flag, equals, value = argument.partition("=")
+        if flag == "--parallel":
+            if width or (equals and not re.fullmatch(r"[1-9][0-9]{0,8}", value)):
+                raise ValueError("unsupported Bun parallel width")
+            if not equals and index + 1 < len(words) and words[index + 1].isdigit():
+                raise ValueError("separated numeric --parallel operand is unsupported")
+            width = int(value) if equals else 2
+        elif flag in VALUE_FLAGS and not equals:
+            next(arguments, None)
+    return width
+
+
+def committed_setters(path, preload, worker, ids, scanned):
+    for call in scanned.get(ids.get(path), {}).get("calls", ()):
+        if call["kind"] != "default":
+            continue
+        mode = call.get("preloadMode")
+        if mode == "parallel" and not worker:
+            continue
+        bound = call["resolved"]
+        if mode not in {"always", "parallel"} or not milliseconds(bound):
+            raise ValueError(f"{path}:{call['line']}: unsupported dynamic Bun default")
+        yield (path, call["line"], call["column"]), preload, bound
+
+
+def position_before(row, setter, files_by_phase, calls):
+    site, preload, _ = setter
+    # A helper's declaration can be elsewhere. Its caller in a launch file
+    # determines whether it ran before a top-level setter in that file.
+    origin = None
+    for point in (row["site"], row["caller"]):
+        if point is None or not any(point[0] in paths for paths in files_by_phase.values()):
+            continue
+        call = calls.get(tuple(point))
+        if call and call["registrationContext"] is not None:
+            continue
+        origin = point
+        break
+    if origin is None:
+        raise ValueError(f"{row['entry']}: cannot establish registration order against the Bun default setter at "
+                         f"{site[0]}:{site[1]}")
+    origin_is_preload = origin[0] in files_by_phase[True]
+    if row["preload"] != origin_is_preload:
+        raise ValueError(f"{row['entry']}: recorded registration differs from its committed preload phase")
+    if origin_is_preload != preload:
+        return origin_is_preload
+    order = files_by_phase[preload]
+    if origin[0] != site[0]:
+        return order[origin[0]] < order[site[0]]
+    return tuple(origin[1:]) < site[1:]
+
+
+def action_defaults(receipt, command, preloads, ids, scanned):
+    directory, words = command
+    if ("" if directory == "." else directory, list(words)) != (receipt["directory"], receipt["arguments"]):
+        raise ValueError("discovered Bun command differs from the committed rule graph")
+    initial = command_timeout(words, enforce=False)
+    width = worker_count(words)
+    multiple = len(receipt["entries"]) > 1
+    if multiple and "--no-isolate" in words:
+        raise ValueError("shared worker state after --no-isolate is unsupported")
+    worker = multiple and width > 1
+    preload_events = [event for path in preloads for event in committed_setters(path, True, worker, ids, scanned)]
+    if multiple and not width and preload_events:
+        raise ValueError("serial Bun resets the preload default between entries")
+    rows_by_entry = defaultdict(list)
+    for row in receipt["rows"]:
+        rows_by_entry[row["entry"]].append(row)
+    schedules, phases = {}, {}
+    for record in receipt["defaults"]:
+        entry = record["entry"]
+        if record["worker"] != worker:
+            raise ValueError(f"{entry}: observed Bun worker mode differs from the command and selection")
+        if entry in preloads:
+            raise ValueError(f"{entry}: selected Bun entry also runs as a preload")
+        expected = preload_events + list(committed_setters(entry, False, worker, ids, scanned))
+        actual = [(tuple(item["site"]), item["preload"], item["timeout"]) for item in record["setters"]]
+        if actual != expected:
+            raise ValueError(f"{entry}: Bun default setters differ from the committed source and preload order")
+        schedules[entry] = expected
+        if expected:
+            paths = (*preloads, entry)
+            calls = {
+                (path, call["line"], call["column"]): call
+                for path in paths for call in scanned.get(ids.get(path), {}).get("calls", ())
+            }
+            files_by_phase = {True: {path: index for index, path in enumerate(preloads)}, False: {entry: 0}}
+        for index, row in enumerate(rows_by_entry[entry]):
+            seen = 0
+            for event, item in zip(expected, record["setters"], strict=True):
+                precedes = not position_before(row, event, files_by_phase, calls)
+                if precedes != (item["position"] <= index):
+                    raise ValueError(f"{entry}: recorded registration has a different phase or order from its "
+                                     "committed Bun default setter")
+                seen += precedes
+            limit = expected[seen - 1][2] if seen else initial
+            if row["default"] != limit:
+                raise ValueError(f"{entry}: recorded Bun default {row['default']} ms differs from {limit} ms "
+                                 "at the registration")
+            phases[id(row)] = sum(event[1] == row["preload"] for event in expected[:seen])
+    return initial, preload_events, schedules, phases
+
+
+def phase_limits(prior, current, head):
+    initial, preloads, before_schedules, _ = prior or current
+    _, _, head_schedules, head_phases = current
+    limits = {}
+    for row in head["rows"]:
+        preload = row["preload"]
+        old = before_schedules.get(row["entry"], preloads)
+        new = head_schedules[row["entry"]]
+        start = initial if preload or not preloads else preloads[-1][2]
+        before = [event for event in old if event[1] == preload]
+        after = [event for event in new if event[1] == preload]
+        if [event[0][0] for event in before] == [event[0][0] for event in after]:
+            seen = head_phases[id(row)]
+            limits[id(row)] = before[seen - 1][2] if seen else start
+        else:
+            # A newly added or removed transition has no prior positional
+            # match. Only bounds that hold in every plausible phase can apply.
+            limits[id(row)] = min([start, *(event[2] for event in before)])
+    return limits
+
+
+def runtime_findings(receipts, commands, before_sources, after_sources, scanned):
+    before_ids, old_launches = before_sources
+    after_ids, new_launches = after_sources
     base, head = receipts
-    for target, receipt in base.items():
-        for path in sorted(set(receipt["entries"]) - action_sources(previous_graph, target)):
-            yield f"UNKNOWN: {target} recorded undeclared base Bun test entry {path}"
     before_anchors, before_grants, before_hooks = source_evidence(before_ids, scanned)
     head_anchors, head_grants, head_hooks = source_evidence(after_ids, scanned)
-    for target, _, _, _, _, before, after, members in effective_commands:
-        if target not in head:
+    prior = {}
+    for target, receipt in base.items():
+        command, preloads = old_launches[target]
+        try:
+            prior[target] = action_defaults(receipt, command, preloads, before_ids, scanned)
+        except ValueError as error:
+            yield f"UNKNOWN: base {target}: {error}"
+    for target, receipt in head.items():
+        if target in base and target not in prior:
             continue
-        for path in head[target]["entries"]:
-            if path not in members:
-                yield f"UNKNOWN: {target} recorded undeclared Bun test entry {path}"
-        yield from compare_target(
-            base.get(target), head[target], before, after, before_anchors, head_anchors,
-            before_grants, head_grants, before_hooks=before_hooks, head_hooks=head_hooks,
-        )
+        command, preloads = new_launches[target]
+        try:
+            current = action_defaults(receipt, command, preloads, after_ids, scanned)
+            limits = phase_limits(prior.get(target), current, receipt)
+            before, after = commands[target]
+            yield from compare_target(
+                base.get(target), receipt, before, after, before_anchors, head_anchors,
+                before_grants, head_grants, before_hooks=before_hooks, head_hooks=head_hooks,
+                fallback_limits=limits,
+            )
+        except ValueError as error:
+            yield str(error) if str(error).startswith("UNKNOWN:") else f"UNKNOWN: head {target}: {error}"
 
 
 def receipt_packages():
@@ -848,8 +1000,13 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
             if os.environ.get("GITHUB_ACTIONS") == "true":
                 raise ValueError("trusted change base is missing")
             base = "HEAD"
-        head_files, old_files = tracked_files(), tracked_files(base)
-        changed = set(subprocess.check_output(["git", "diff", "--name-only", "--no-renames", "-z", base, "--"], text=True).split("\0"))
+        receipt_root = os.environ.get("LEGION_BUN_RECEIPTS")
+        head_files = tracked_files("HEAD") if receipt_root is not None else tracked_files()
+        old_files = tracked_files(base)
+        revisions = (base, "HEAD") if receipt_root is not None else (base,)
+        changed = set(subprocess.check_output(
+            ["git", "diff", "--name-only", "--no-renames", "-z", *revisions, "--"], text=True,
+        ).split("\0"))
         introduced = has_trusted_base and _CHECK_PATH in old_files
         scope = registration_scope(changed, introduced=introduced)
         manifests = {"package.json", "test-case-exceptions.tsv", "bunfig.toml"}
@@ -865,7 +1022,12 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
         )
         if str(EXCEPTIONS) not in old_files:
             relevant.update(_TABLE_HEAD_FILES)
-        head = head_texts(relevant & head_files, preloaded, rejected)
+        def candidate_files(paths):
+            if receipt_root is not None:
+                return git_files("HEAD", paths, problems)
+            return head_texts(paths, preloaded, rejected)
+
+        head = candidate_files(relevant & head_files)
         old = {path: text for path, text in head.items() if path in old_files and path not in changed}
         old.update(git_files(base, (changed | (old_files - head_files)) & relevant & old_files, problems))
         # The base is read to compare, not to judge: a manifest of it this check cannot read is a
@@ -878,7 +1040,6 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
                 raise ValueError("no commands for Bun case-cap actions")
             return
         old_commands = {}
-        receipt_root = os.environ.get("LEGION_BUN_RECEIPTS")
         receipts = None
         commands_changed = False
         new_targets = set()
@@ -918,6 +1079,17 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
             new_preloads = preload_paths(directory, words, head, head_exports)
             preload_sources.update(old_preloads + new_preloads)
             file_commands.append((target, directory, words, before_dir, before_words, before, after, members, old_preloads, new_preloads))
+        if receipts is not None:
+            old_launches = {
+                target: (old_commands[target], preload_paths(*old_commands[target], old, old_exports))
+                for target in receipts[0]
+            }
+            new_launches = {
+                target: ((directory, words), preloads)
+                for target, directory, words, _, _, _, _, _, _, preloads in file_commands
+                if target in receipts[1]
+            }
+            preload_sources.update(path for _, paths in old_launches.values() for path in paths)
         if scope is not None and (commands_changed or changed & preload_sources):
             scope = None  # Other sources can inherit the changed command default.
             preload_sources.update(source_candidates())
@@ -925,7 +1097,7 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
         if positions is not None:
             extra = positions[0].keys() | positions[1].keys() | {key[0] for key in _FIXTURE_HOOK_BOUNDS}
             additional.update(extra - relevant)
-        head.update(shaped_manifests(head_texts(additional & head_files, preloaded, rejected), problems, ""))
+        head.update(shaped_manifests(candidate_files(additional & head_files), problems, ""))
         old.update({path: head[path] for path in additional & head.keys() & old_files - changed})
         old.update(shaped_manifests(
             git_files(base, (changed | (old_files - head_files)) & additional & old_files, problems),
@@ -935,11 +1107,16 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
             for key in current.keys() | previous.keys():
                 after, before = current.get(key, DEFAULT_MS), previous.get(key, DEFAULT_MS)
                 if after > MAX_MS or (key in previous and after > before):
-                    problems.append(f"{key}: Bun default rose from {before} to {after} ms or exceeds {MAX_MS} ms")
+                    description = "configured Bun timeout" if read is config_values else "Bun default"
+                    problems.append(f"{key}: {description} rose from {before} to {after} ms or exceeds {MAX_MS} ms")
         inputs, before_ids, after_ids = syntax_inputs(old_files, old, head, positions=positions)
         if not inputs and scope is None:
             raise ValueError("no Bun registration source files found")
         scanned = parse_sources(inputs, timeout_compiler()) if inputs else {}
+        if receipts is not None:
+            command_limits = {target: (before, after) for target, _, _, _, _, before, after, *_ in file_commands}
+            problems.extend(runtime_findings(receipts, command_limits, (before_ids, old_launches),
+                                             (after_ids, new_launches), scanned))
         caps = read_caps(head.get(str(EXCEPTIONS), ""), current_commands)
         by_file = defaultdict(list)
         if introduced:
@@ -1000,7 +1177,6 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
                 if case in lost:
                     problems.append(f"{target} bun {json.dumps(case, ensure_ascii=False)}: stale row: remove it")
         if receipts is not None:
-            problems.extend(runtime_findings(receipts, effective, previous_graph, before_ids, after_ids, scanned))
             print(f"Bun registrations: compared {len(receipts[0])} base and {len(receipts[1])} head receipts")
             if packages is not None:
                 print(f"Bun registrations: runtime capture scoped to {len(packages)} touched packages")

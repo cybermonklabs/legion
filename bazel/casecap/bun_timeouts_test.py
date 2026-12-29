@@ -1,6 +1,7 @@
 """Small controls for the Bun syntax and comparison checks; no test bodies are run."""
 
 import contextlib
+from copy import deepcopy
 import hashlib
 import io
 import json
@@ -14,6 +15,7 @@ from uuid import uuid4
 
 from bazel_patterns import RuleGraph
 from casecap.bun_timeouts import (
+    action_defaults,
     apply_bootstrap_bounds,
     check,
     command_timeout,
@@ -23,13 +25,14 @@ from casecap.bun_timeouts import (
     inherited_default,
     literal_rows,
     parse_sources,
+    phase_limits,
     preload_paths,
     registration_scope,
     source_evidence,
     stale_source_rows,
     syntax_inputs,
 )
-from casecap.registrations import compare_target, source_positions
+from casecap.registrations import compare_target, source_positions, valid_receipt
 
 
 _PROCESS_PATH = "packages/activity/server/process-row.ts"
@@ -849,12 +852,15 @@ class BunTimeoutTest(TestCase):
         target = f"//{package}:bun_test_replay"
         entry = "scripts/skill-scenarios/replay-writes.test.ts"
         path = f"{package}/{entry}"
+        second = "scripts/skill-scenarios/second.test.ts"
+        second_path = f"{package}/{second}"
+        arguments = ["--parallel=4", entry, second]
         preload = f"{package}/test-timeout-preload.ts"
         graph = RuleGraph([json.dumps({"type": "RULE", "rule": {
-            "name": target, "ruleClass": "sh_test", "ruleInput": [f"//{package}:{entry}"],
+            "name": target, "ruleClass": "sh_test", "ruleInput": [f"//{package}:{name}" for name in (entry, second)],
             "attribute": [{"name": "args", "stringListValue": [
                 "$(rlocationpath @bun//:bun)", "members", package, "--junit", "--",
-                "bun", "test", "--parallel=4", entry,
+                "bun", "test", *arguments,
             ]}],
         }})])
         original = 'import {test} from "bun:test";\ntest("existing replay", () => {});\n'
@@ -872,6 +878,7 @@ class BunTimeoutTest(TestCase):
                 'const GUARD_MS = 300_000;\nif (isParallelWorker()) setDefaultTimeout(GUARD_MS);\n'
             ),
             path: original,
+            second_path: 'import {test} from "bun:test";\ntest("second replay", () => {});\n',
             **recorder,
         }
         recorder_digest = hashlib.sha256(b"\0".join(text.encode() for text in recorder.values())).hexdigest()
@@ -896,12 +903,25 @@ class BunTimeoutTest(TestCase):
                  "timeout": timeout, "preload": False}
                 for line, name, operand, timeout in rows
             ]
-            content = json.dumps({"format": 1, "target": target, "bun": "1.4.4",
-                                  "entries": [path], "scopes": [], "rows": records}).encode()
+            records.append({**records[0], "entry": second_path, "name": "second replay", "site": [second_path, 2, 1]})
+            launch = {"target": target, "bun": "1.4.4", "directory": package, "arguments": arguments,
+                      "entries": [path, second_path]}
+            defaults = [{"entry": name, "worker": True,
+                         "setters": [{"site": [preload, 4, 25], "preload": True, "timeout": 300_000, "position": 0}]}
+                        for name in launch["entries"]]
+            content = json.dumps({**launch, "format": 2, "scopes": [], "rows": records, "defaults": defaults}).encode()
             (bundle / relative).write_bytes(content)
-            return {"snapshot": revision(f"{ref}^{{tree}}"), "side": side, "invocation": str(uuid4()),
-                    "recorder_digest": recorder_digest,
-                    "targets": {target: {"file": relative, "digest": hashlib.sha256(content).hexdigest()}}}
+            tree = revision(f"{ref}^{{tree}}")
+            discovery = json.dumps({**launch, "format": 1}).encode()
+            selected = f"{side}/{label_digest}.discovery.json"
+            (bundle / selected).write_bytes(discovery)
+            invocation = str(uuid4())
+            discovery_binding = {"file": selected, "digest": hashlib.sha256(discovery).hexdigest(),
+                                 "side": side, "snapshot": tree, "invocation": invocation}
+            return {"snapshot": tree, "side": side, "invocation": str(uuid4()),
+                    "discovery_invocation": invocation, "recorder_digest": recorder_digest,
+                    "targets": {target: {"file": relative, "digest": hashlib.sha256(content).hexdigest(),
+                                         "discovery": discovery_binding}}}
 
         with TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory, contextlib.chdir(directory):
             bundle = Path(directory, "receipts")
@@ -927,7 +947,7 @@ class BunTimeoutTest(TestCase):
                     Path(path).write_text(original + f'test("new replay", () => {{}}{argument});\n')
                     commit()
                     after = bind("head", "HEAD", [existing, (3, "new replay", operand, timeout)])
-                    (bundle / "manifest.json").write_text(json.dumps({"format": 1, "base": before, "head": after}))
+                    (bundle / "manifest.json").write_text(json.dumps({"format": 2, "base": before, "head": after}))
                     problems = []
                     output = io.StringIO()
                     with mock.patch.dict(os.environ, {
@@ -938,6 +958,83 @@ class BunTimeoutTest(TestCase):
                         check(graph, base, graph, problems)
                     self.assertIn("compared 1 base and 1 head receipts", output.getvalue(), problems)
                     self.assertEqual(problems, expected)
+
+    def test_default_changes_bind_source_phase_and_new_rows_use_its_prior_limit(self):
+        entries = ["pkg/first.test.ts", "pkg/second.test.ts"]
+        preload = "pkg/prepare.ts"
+        target = "//pkg:test"
+        arguments = ["--parallel=2", "./first.test.ts", "./second.test.ts"]
+        sources = {entry: 'import {test} from "bun:test";\ntest("current", () => {});\n'
+                   for entry in entries}
+        sources[preload] = dedent("""\
+            import { beforeAll, afterEach, setDefaultTimeout } from "bun:test";
+            beforeAll(() => {}, 5000);
+            setDefaultTimeout(300000);
+            """)
+        after = dict(sources)
+        after[preload] = sources[preload].replace("setDefaultTimeout(", "afterEach(() => {}, 20000);\nsetDefaultTimeout(")
+        after[entries[0]] += 'test("new inherited", () => {});\n'
+
+        def registration(entry, kind, name, site, preload_row, default, operand=None):
+            return {"entry": entry, "kind": kind, "name": name, "site": site, "caller": None, "suite": [],
+                    "occurrence": 1, "preload": preload_row, "default": default, "operand": operand,
+                    "timeout": default if operand is None else operand}
+
+        def observe(head):
+            rows, defaults = [], []
+            for entry in entries:
+                rows.append(registration(entry, "hook", "beforeAll", [preload, 2, 1], True, 5000, 5000))
+                if head:
+                    rows.append(registration(entry, "hook", "afterEach", [preload, 3, 1], True, 5000, 20000))
+                rows.append(registration(entry, "row", "current", [entry, 2, 1], False, 300000))
+                if head and entry == entries[0]:
+                    rows.append(registration(entry, "row", "new inherited", [entry, 3, 1], False, 300000))
+                defaults.append({"entry": entry, "worker": True, "setters": [{
+                    "site": [preload, 4 if head else 3, 1], "preload": True, "timeout": 300000,
+                    "position": 2 if head else 1,
+                }]})
+            return {"format": 2, "target": target, "bun": "1.4.4", "directory": "pkg", "arguments": arguments,
+                    "entries": entries, "scopes": [], "rows": rows, "defaults": defaults}
+
+        before, head = observe(False), observe(True)
+        inputs, before_ids, after_ids = syntax_inputs(sources.keys(), sources, after)
+        scanned = self.parse(inputs)
+
+        def timeline(receipt, ids):
+            self.assertTrue(valid_receipt(receipt, target))
+            return action_defaults(receipt, ("pkg", arguments), [preload], ids, scanned)
+
+        prior = timeline(before, before_ids)
+        current = timeline(head, after_ids)
+        limits = phase_limits(prior, current, head)
+        findings = compare_target(before, head, 300000, 300000, {}, {}, fallback_limits=limits)
+        self.assertEqual(findings, [f"{preload}:3: Bun hook afterEach in {target}: timeout rose from 5000 to 20000 ms"])
+        for side, receipt, ids in (("base", before, before_ids), ("head", head, after_ids)):
+            for change in ("omit", "insert", "site", "phase", "value", "position", "forged row default"):
+                with self.subTest(side=side, change=change):
+                    forged = deepcopy(receipt)
+                    events = forged["defaults"][0]["setters"]
+                    if change == "omit":
+                        events.clear()
+                    elif change == "insert":
+                        events.append({**events[0], "site": [preload, 1, 1], "timeout": 42000})
+                    elif change == "site":
+                        events[0]["site"] = [preload, 1, 1]
+                    elif change == "phase":
+                        events[0]["preload"] = False
+                    elif change == "value":
+                        events[0]["timeout"] = 42000
+                    elif change == "position":
+                        events[0]["position"] = 0
+                    else:
+                        forged["rows"][0]["default"] = 42000
+                    if change in {"omit", "insert", "value"}:
+                        new_default = events[-1]["timeout"] if events else 5000
+                        for row in forged["rows"]:
+                            if row["entry"] == entries[0] and not row["preload"]:
+                                row["default"] = row["timeout"] = new_default
+                    with self.assertRaisesRegex(ValueError, "Bun default|different phase or order"):
+                        timeline(forged, ids)
 
     def test_only_static_census_rejects_stale_rows(self):
         path = "web/sample.test.ts"

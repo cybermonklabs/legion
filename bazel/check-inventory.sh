@@ -217,6 +217,7 @@ else
     --graphs-only --prepare-rules --base-rules "$graph_for_base" --head-rules "$graph_for_head" \
     --base-repo-contents-cache "$scratch/base-repo-contents" || unknown 'could not prepare both full rule graphs'
   printf 'test inventory: prepared both full rule graphs in %s s\n' "$((SECONDS - graph_started))"
+  printf '%s\n' 'Bun runtime registration comparison did not run. The inventory used source rules alone.'
 fi
 git worktree add --quiet --detach "$head_tree" "$head" || unknown 'could not check out the candidate'
 own_trees+=("$head_tree")

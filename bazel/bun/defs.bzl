@@ -226,7 +226,13 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
     if not checkout and "tar" not in tools and (junit or store_in_copy or overlay or git_index or [key for key in env if key.startswith(_RUNFILE_ONLY)]):
         tools = tools + ["tar"]
     if junit:
-        for key in ["LEGION_CASE_CAPS", "LEGION_CASE_CAP_TARGET", "LEGION_BUN_REGISTRATIONS", "LEGION_BUN_REGISTRATIONS_UNSANDBOXED"]:
+        for key in [
+            "LEGION_CASE_CAPS",
+            "LEGION_CASE_CAP_TARGET",
+            "LEGION_BUN_REGISTRATIONS",
+            "LEGION_BUN_REGISTRATION_DISCOVERY",
+            "LEGION_BUN_REGISTRATIONS_UNSANDBOXED",
+        ]:
             if key in env:
                 fail("%s: %s is reserved by bun_test" % (name, key))
         env["LEGION_CASE_CAPS"] = "$(rlocationpath %s)" % case_caps if case_caps else "default"

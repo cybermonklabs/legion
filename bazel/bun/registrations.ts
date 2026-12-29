@@ -21,13 +21,16 @@ type Row = {
 type Registration = (...args: unknown[]) => unknown;
 type RawScope = Origin & { parent: number | null; title: string | null; marker: string | null; order: number };
 type RawRow = Omit<Row, "suite" | "occurrence"> & { scope: number | null; table: { marker: string; count: number } | null };
-type ProcessReceipt = { entry: string; worker: boolean; scopes: RawScope[]; rows: RawRow[] };
+type Setter = { site: Location; preload: boolean; timeout: number; position: number };
+type EntryDefaults = { entry: string; worker: boolean; setters: Setter[] };
+type ProcessReceipt = EntryDefaults & { scopes: RawScope[]; rows: RawRow[] };
 type Selection = { defaultTimeout: number };
 type Marker = { name: string; file: string; suites: string[] };
 
 const directory = process.env.LEGION_BUN_REGISTRATION_DIR!;
 const workspace = process.env.LEGION_BUN_REGISTRATION_ROOT!;
 const cwd = process.env.LEGION_BUN_REGISTRATION_CWD!;
+const actionDirectory = relative(workspace, cwd);
 const maxU32 = 0xffffffff;
 const bunDefault = 5000;
 const completionTimeoutMs = 30_000;
@@ -56,7 +59,7 @@ function selection(): Selection {
   return JSON.parse(readFileSync(join(directory, "selection.json"), "utf8")) as Selection;
 }
 
-function prepare(args: string[]): void {
+function actionConfig() {
   const pathname = join(cwd, "bunfig.toml");
   const config = existsSync(pathname) ? Bun.TOML.parse(readFileSync(pathname, "utf8")) : {};
   const test = (config.test ??= {}) as {
@@ -64,20 +67,21 @@ function prepare(args: string[]): void {
     root?: string;
     pathIgnorePatterns?: string[] | string;
   };
-  const configuredPreloads = test.preload ?? config.preload;
-  const preloads = typeof configuredPreloads === "string" ? [configuredPreloads] : (configuredPreloads ?? []);
-  if (!Array.isArray(preloads) || preloads.some((path) => typeof path !== "string")) {
-    fail("invalid [test].preload in the action's bunfig.toml");
-  }
-  const inherited = process.env.LEGION_BUN_REGISTRATION_TIMEOUT;
-  const defaultTimeout = inherited ? Number(inherited) : bunDefault;
-  if (!Number.isInteger(defaultTimeout) || defaultTimeout < 1 || defaultTimeout > maxU32) {
-    fail("invalid command Bun timeout");
-  }
+  return { pathname, config, test };
+}
 
+function actionMetadata(entries: string[]) {
+  const target = process.env.LEGION_CASE_CAP_TARGET;
+  if (!target) fail("missing Bazel Bun action label");
+  const args = readFileSync(join(directory, "arguments"), "utf8").split("\0").slice(0, -1);
+  return { target, bun: Bun.version, directory: actionDirectory, arguments: args, entries };
+}
+
+function prepare(args: string[]): void {
+  if (actionDirectory === ".." || actionDirectory.startsWith("../")) fail("Bun action directory leaves the copied workspace");
+  const { config, test } = actionConfig();
   const discovery = join(directory, "discovery");
-  const discoveryCwd = join(discovery, relative(workspace, cwd));
-  mkdirSync(discoveryCwd, { recursive: true });
+  mkdirSync(join(discovery, actionDirectory), { recursive: true });
   const stub = `require("node:fs").appendFileSync(process.env.LEGION_BUN_REGISTRATION_DISCOVERY_LOG, JSON.stringify(Bun.main) + "\\n");\n`;
   const ancestors = new Set<string>();
   const scanned = new Set<string>();
@@ -143,9 +147,23 @@ function prepare(args: string[]): void {
     discoveryTest.root = isAbsolute(test.root) ? join(discovery, relative(workspace, test.root)) : test.root;
   }
   if (test.pathIgnorePatterns !== undefined) discoveryTest.pathIgnorePatterns = test.pathIgnorePatterns;
-  delete test.pathIgnorePatterns;
   const discoveryConfig = config.loader ? { loader: config.loader, test: discoveryTest } : { test: discoveryTest };
   writeFileSync(join(directory, "discovery.toml"), Bun.TOML.stringify(discoveryConfig), { flag: "wx" });
+}
+
+function prepareCapture(): void {
+  const { pathname, config, test } = actionConfig();
+  const configuredPreloads = test.preload ?? config.preload;
+  const preloads = typeof configuredPreloads === "string" ? [configuredPreloads] : (configuredPreloads ?? []);
+  if (!Array.isArray(preloads) || preloads.some((path) => typeof path !== "string")) {
+    fail("invalid [test].preload in the action's bunfig.toml");
+  }
+  const inherited = process.env.LEGION_BUN_REGISTRATION_TIMEOUT;
+  const defaultTimeout = inherited ? Number(inherited) : bunDefault;
+  if (!Number.isInteger(defaultTimeout) || defaultTimeout < 1 || defaultTimeout > maxU32) {
+    fail("invalid command Bun timeout");
+  }
+  delete test.pathIgnorePatterns;
   writeFileSync(join(directory, "selection.json"), stringify({ defaultTimeout }), { flag: "wx" });
   writeFileSync(
     join(directory, "entry-ready.ts"),
@@ -167,7 +185,7 @@ function selectedCount(stderr: string): number {
   return count;
 }
 
-function selectEntries(): void {
+function selectEntries(discoveryOnly: boolean, noIsolate: boolean): void {
   const count = selectedCount(readFileSync(join(directory, "discovery.stderr"), "utf8"));
   const mirror = join(directory, "discovery");
   const log = join(directory, "discovery-loads.jsonl");
@@ -184,8 +202,13 @@ function selectEntries(): void {
   if (count !== entries.length || count !== new Set(entries).size) {
     fail(`Bun reported ${count} selected files but loaded ${entries.length} discovery stubs`);
   }
+  if (noIsolate && entries.length > 1) fail("multiple selected entries with --no-isolate are unsupported");
   entries.sort((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)));
-  writeFileSync(join(directory, "entries"), entries.map((entry) => `${entry}\0`).join(""), { flag: "wx" });
+  if (discoveryOnly) {
+    writeFileSync(join(directory, "discovery.json"), `${stringify({ format: 1, ...actionMetadata(entries) })}\n`, { flag: "wx" });
+  } else {
+    writeFileSync(join(directory, "entries"), entries.map((entry) => `${entry}\0`).join(""), { flag: "wx" });
+  }
 }
 
 function argumentsFor(args: unknown[]): { label: unknown; callbackAt: number; options: unknown } {
@@ -253,12 +276,14 @@ function installRecorder(): void {
   const markerNoop = () => {};
   const scopes: RawScope[] = [];
   const rows: RawRow[] = [];
+  const setters: Setter[] = [];
   const contexts = new AsyncLocalStorage<number>();
   const nativeMarkerContext = AsyncLocalStorage.snapshot();
   let markerScope: number | null = null;
   let ready = false;
   let suiteOrder = 0;
   let currentDefault = state.defaultTimeout;
+  let position = 0;
   let completed = false;
   let invalid = false;
   let markerIndex = 0;
@@ -287,8 +312,14 @@ function installRecorder(): void {
 
   function setDefaultTimeout(timeout: number): void {
     enter();
+    if (!Number.isInteger(timeout) || timeout < 1 || timeout > 0x7fffffff) {
+      reject("unsupported native default timeout setter value");
+    }
+    const { site } = origin();
+    if (!site || site[1] < 1 || site[2] < 1) return reject("native default timeout setter has no repository site");
     nativeDefault(timeout);
-    currentDefault = Math.max(0, timeout | 0);
+    setters.push({ site, preload: !ready, timeout, position });
+    currentDefault = timeout;
   }
 
   function nextMarker(): string {
@@ -311,6 +342,7 @@ function installRecorder(): void {
       scope: currentScope(),
       table,
     });
+    position += table?.count ?? 1;
   }
 
   function wrapped(nativeCall: Registration, isDescribe: boolean, table?: unknown[], optional = false): Registration {
@@ -407,7 +439,7 @@ function installRecorder(): void {
     if (invalid || completed || !ready) reject("missing or invalid completion after native preloads");
     enter();
     completed = true;
-    const receipt: ProcessReceipt = { entry: expected, worker, scopes, rows };
+    const receipt: ProcessReceipt = { entry: expected, worker, scopes, rows, setters };
     writeFileSync(receiptPath, stringify(receipt), { flag: "wx" });
   }, completionTimeoutMs);
 }
@@ -485,11 +517,12 @@ function nativeMarkers(processDirectory: string): Marker[] {
   return markers;
 }
 
-function finish(): void {
+function finish(plainSerial: boolean): void {
   const entries = readFileSync(join(directory, "entries"), "utf8").split("\0").slice(0, -1);
   const carrier = Boolean(process.env.LEGION_BUN_REGISTRATION_CARRIER);
   const rows: Row[] = [];
   const census: { entry: string; suite: Scope[] }[] = [];
+  const defaults: EntryDefaults[] = [];
   if (!entries.length) fail("native discovery returned no entries");
   for (const [index, entry] of entries.entries()) {
     const processDirectory = join(directory, `entry-${index}`);
@@ -505,21 +538,25 @@ function finish(): void {
     if (processes.some((process) => process.entry !== entry || process.worker !== carrier)) {
       fail(`native process used a different entry or worker mode for ${entry}`);
     }
-    if (carrier && (processes[1].scopes.length || processes[1].rows.some((row) => !row.preload))) {
+    if (carrier && (processes[1].scopes.length || processes[1].rows.some((row) => !row.preload)
+      || processes[1].setters.some((setter) => !setter.preload))) {
       fail(`trusted worker carrier registered a candidate scope or row for ${entry}`);
     }
     if (selectedCount(readFileSync(join(processDirectory, "stderr"), "utf8")) !== roles.length) {
       fail(`native capture selected a different number of files for ${entry}`);
     }
-    const output = normalizeProcess(processes[0], nativeMarkers(processDirectory));
+    const candidate = processes[0];
+    if (plainSerial && entries.length > 1 && candidate.setters.some((setter) => setter.preload)) {
+      fail(`plain serial Bun resets the preload default between files; recording ${entry} in a fresh process changes it`);
+    }
+    defaults.push({ entry, worker: candidate.worker, setters: candidate.setters });
+    const output = normalizeProcess(candidate, nativeMarkers(processDirectory));
     rows.push(...output.rows);
     census.push(...output.scopes.map((suite) => ({ entry, suite })));
   }
-  const target = process.env.LEGION_CASE_CAP_TARGET;
-  if (!target) fail("missing Bazel Bun action label");
   writeFileSync(
     join(directory, "registrations.json"),
-    `${stringify({ format: 1, target, bun: Bun.version, entries, scopes: census, rows })}\n`,
+    `${stringify({ format: 2, ...actionMetadata(entries), scopes: census, rows, defaults })}\n`,
     { flag: "wx" },
   );
 }
@@ -625,8 +662,9 @@ function xmlTitle(title: string): string {
 if (import.meta.main) {
   try {
     if (process.argv[2] === "prepare") prepare(process.argv.slice(3));
-    else if (process.argv[2] === "select") selectEntries();
-    else if (process.argv[2] === "finish") finish();
+    else if (process.argv[2] === "select") selectEntries(process.argv[3] === "discovery", process.argv[4] === "true");
+    else if (process.argv[2] === "prepare-capture") prepareCapture();
+    else if (process.argv[2] === "finish") finish(process.argv[3] === "serial");
     else fail("invalid recorder operation");
   } catch (error) {
     const message = String(error);

@@ -365,6 +365,10 @@ function scan(file, text, positions = []) {
     const raw = spreadRaw ?? operand?.getText(source) ?? null;
     const literal = spreadRaw === undefined ? literalOf(operand) : null;
     const resolved = spreadRaw === undefined ? resolvedOf(operand) : null;
+    const scopeCall = kind === "hook" && scopes.length ? directScope?.parent?.parent : null;
+    const scopePosition = scopeCall && ts.isCallExpression(scopeCall)
+      ? source.getLineAndCharacterOfPosition(scopeCall.getStart(source))
+      : null;
     calls.push({
       kind,
       table,
@@ -375,6 +379,7 @@ function scan(file, text, positions = []) {
       id: [file, ...scopes, label],
       registrationContext: context.length ? JSON.stringify(context) : null,
       suitePlacement: JSON.stringify(placement),
+      scopeSite: scopePosition ? [scopePosition.line + 1, scopePosition.character + 1] : null,
       directStatement: ts.isExpressionStatement(node.parent) && node.parent.parent === directScope,
       hookCallback: kind === "hook" && title && !ts.isSpreadElement(title)
         ? syntax(ts.skipParentheses(title))

@@ -7,6 +7,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from unittest import TestCase, main
+from unittest.mock import patch
 
 from bazel_patterns import RuleGraph
 from casecap import capture_bun_registrations as capture
@@ -21,7 +22,7 @@ WORKFLOW_ENV = {
 }
 
 
-def bun_rule(label, entry="entry.test.ts"):
+def bun_rule(label, entry="entry.test.ts", *, env=None):
     package = label[2:].partition(":")[0]
     return json.dumps({"type": "RULE", "rule": {
         "name": label,
@@ -34,6 +35,7 @@ def bun_rule(label, entry="entry.test.ts"):
             ]},
             {"name": "env", "stringDictValue": [
                 {"key": "LEGION_CASE_CAP_TARGET", "value": label},
+                *({"key": key, "value": value} for key, value in (env or {}).items()),
             ]},
         ],
     }}) + "\n"
@@ -41,6 +43,46 @@ def bun_rule(label, entry="entry.test.ts"):
 
 def write_json(path, data):
     path.write_text(json.dumps(data) + "\n", encoding="utf-8")
+
+
+def discovery_data(target):
+    return {
+        "format": 1, "target": target, "bun": "1.4.4", "directory": "pkg",
+        "arguments": ["./entry.test.ts"], "entries": ["pkg/entry.test.ts"],
+    }
+
+
+def receipt_data(discovery, operand):
+    entry, = discovery["entries"]
+    return {
+        **discovery, "format": 2, "scopes": [],
+        "defaults": [{"entry": entry, "worker": False, "setters": []}],
+        "rows": [{"entry": entry, "kind": "row", "name": "fixture", "suite": [], "occurrence": 1,
+                  "site": [entry, 2, 1], "caller": None, "operand": operand,
+                  "default": 5000, "timeout": 5000, "preload": False}],
+    }
+
+
+def write_build_events(path, invocation, tree, outputs, *, result_fields=None):
+    events = [{"id": {"started": {}}, "started": {
+        "uuid": invocation, "command": "test", "workspaceDirectory": str(tree),
+    }}]
+    for label, output in outputs.items():
+        target = {"label": label, "configuration": {"id": "k8"}}
+        result = {**target, "run": 1, "shard": 1, "attempt": 1}
+        events.extend([
+            {"id": {"targetCompleted": target}, "completed": {"success": True},
+             "children": [{"testResult": result}, {"testSummary": target}]},
+            {"id": {"testResult": result}, "testResult": {
+                "status": "PASSED", "testActionOutput": [output], **(result_fields or {}),
+            }},
+            {"id": {"testSummary": target}, "testSummary": {"overallStatus": "PASSED"}},
+        ])
+    events.append({
+        "id": {"buildFinished": {}}, "finished": {"exitCode": {"name": "SUCCESS"}},
+        "lastMessage": True,
+    })
+    path.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
 
 
 class CaptureBunRegistrationsTest(TestCase):
@@ -122,35 +164,42 @@ class CaptureBunRegistrationsTest(TestCase):
         base, head = self.snapshots(protocol_on_base=protocol_on_base)
         artifact = self.root / "artifact"
         artifact.mkdir()
-        entry = "pkg/entry.test.ts"
         recorder = sha256(b"\0".join((self.root / name).read_bytes() for name in capture.RECORDER)).hexdigest()
-        manifest = {"format": 1}
-        for side, revision, target, invocation, operand in (
-            ("base", base, "//pkg:fixture_test", "7ae15c60-af45-453e-a27e-4d9015b34a90", None),
-            ("head", head, "//pkg:renamed_test", "ca07399e-14c7-4902-8507-46826562c5c5", 5000),
+        manifest = {"format": 2}
+        for side, revision, target, invocation, discovery_invocation, operand in (
+            ("base", base, "//pkg:fixture_test", "7ae15c60-af45-453e-a27e-4d9015b34a90",
+             "ea05d67d-a324-4a27-9880-d10ce8b3392a", None),
+            ("head", head, "//pkg:renamed_test", "ca07399e-14c7-4902-8507-46826562c5c5",
+             "bf58d50f-531a-4d67-b715-2799f7944010", 5000),
         ):
             graph = artifact / f"{side}.rules"
             graph.write_text(bun_rule(target) + bun_rule("//other:fixture_test"), encoding="utf-8")
             tree = self.attest_graph(graph, revision)
-            relative = f"{side}/{sha256(target.encode()).hexdigest()}.json"
-            receipt = artifact / relative
+            stem = f"{side}/{sha256(target.encode()).hexdigest()}"
+            receipt = artifact / f"{stem}.json"
+            discovery = artifact / f"{stem}.discovery.json"
             receipt.parent.mkdir()
-            write_json(receipt, {
-                "format": 1, "target": target, "bun": "1.4.4", "entries": [entry], "scopes": [],
-                "rows": [{"entry": entry, "kind": "row", "name": "fixture", "suite": [], "occurrence": 1,
-                          "site": [entry, 2, 1], "caller": None, "operand": operand,
-                          "default": 5000, "timeout": 5000, "preload": False}],
-            })
+            payload = discovery_data(target)
+            write_json(discovery, payload)
+            write_json(receipt, receipt_data(payload, operand))
             manifest[side] = {
-                "snapshot": tree, "side": side, "invocation": invocation, "recorder_digest": recorder,
-                "targets": {target: {"file": relative, "digest": sha256(receipt.read_bytes()).hexdigest()}},
+                "snapshot": tree, "side": side, "invocation": invocation,
+                "discovery_invocation": discovery_invocation, "recorder_digest": recorder,
+                "targets": {target: {
+                    "file": f"{stem}.json", "digest": sha256(receipt.read_bytes()).hexdigest(),
+                    "discovery": {
+                        "file": f"{stem}.discovery.json", "digest": sha256(discovery.read_bytes()).hexdigest(),
+                        "side": side, "snapshot": tree, "invocation": discovery_invocation,
+                    },
+                }},
             }
         write_json(artifact / "packages.json", ["pkg"])
         write_json(artifact / "manifest.json", manifest)
         write_json(artifact / "workflow.json", {
-            "format": 1, "run": {"repository": "example/fixture", "id": "123456", "attempt": "1"},
+            "format": 2, "run": {"repository": "example/fixture", "id": "123456", "attempt": "1"},
             "recorder": base if protocol_on_base else head,
             "invocations": {side: manifest[side]["invocation"] for side in ("base", "head")},
+            "discovery_invocations": {side: manifest[side]["discovery_invocation"] for side in ("base", "head")},
             "hashes": {
                 name: sha256((artifact / name).read_bytes()).hexdigest()
                 for name in ("base.snapshot", "head.snapshot", "manifest.json", "packages.json")
@@ -215,6 +264,11 @@ class CaptureBunRegistrationsTest(TestCase):
 
     def test_workflow_artifact_verifies_both_nonempty_action_sets_without_bazel(self):
         base, head, artifact = self.workflow_artifact()
+        workflow = artifact / "workflow.json"
+        expected = json.loads(workflow.read_bytes())
+        manifest = json.loads((artifact / "manifest.json").read_bytes())
+        capture.write_workflow_binding(artifact, expected["run"], expected["recorder"], manifest)
+        self.assertEqual(json.loads(workflow.read_bytes()), expected)
         started = self.root / "bazel-started"
         bazel = self.fake_bazel('touch "$FAKE_BAZEL_STARTED"\nexit 2\n')
         env = {**self.driver_env(bazel), **WORKFLOW_ENV, "FAKE_BAZEL_STARTED": str(started)}
@@ -313,10 +367,54 @@ class CaptureBunRegistrationsTest(TestCase):
     def test_workflow_artifact_refuses_an_invocation_other_than_the_receipt_invocation(self):
         base, head, artifact = self.workflow_artifact()
         workflow = artifact / "workflow.json"
-        binding = json.loads(workflow.read_bytes())
-        binding["invocations"]["head"] = "1d016d06-055d-4e6d-a731-260dad069327"
-        write_json(workflow, binding)
-        self.assert_artifact_refused("invocations do not match its receipts", base, head, artifact)
+        for field in ("invocations", "discovery_invocations"):
+            with self.subTest(field=field):
+                binding = json.loads(workflow.read_bytes())
+                old_id = binding[field]["head"]
+                binding[field]["head"] = "1d016d06-055d-4e6d-a731-260dad069327"
+                write_json(workflow, binding)
+                self.assert_artifact_refused("invocations do not match its receipts", base, head, artifact)
+                binding[field]["head"] = old_id
+                write_json(workflow, binding)
+
+    def test_workflow_artifact_refuses_discovery_bound_to_another_side_tree_or_invocation(self):
+        base, head, artifact = self.workflow_artifact()
+        manifest_path = artifact / "manifest.json"
+        original = manifest_path.read_bytes()
+        for field, value in (
+            ("side", "base"),
+            ("snapshot", self.git("rev-parse", f"{base}^{{tree}}")),
+            ("invocation", "ea05d67d-a324-4a27-9880-d10ce8b3392a"),
+        ):
+            with self.subTest(field=field):
+                manifest = json.loads(original)
+                record = manifest["head"]["targets"]["//pkg:renamed_test"]["discovery"]
+                record[field] = value
+                write_json(manifest_path, manifest)
+                self.refresh_workflow_hash(artifact, "manifest.json")
+                self.assert_artifact_refused("head Bun discovery", base, head, artifact)
+
+    def test_workflow_artifact_refuses_modified_discovery_bytes(self):
+        base, head, artifact = self.workflow_artifact()
+        manifest = json.loads((artifact / "manifest.json").read_bytes())
+        record = manifest["head"]["targets"]["//pkg:renamed_test"]["discovery"]
+        with (artifact / record["file"]).open("a", encoding="utf-8") as stream:
+            stream.write("\n")
+        self.assert_artifact_refused("head Bun discovery", base, head, artifact)
+
+    def test_workflow_artifact_refuses_a_different_discovery_command_with_matching_digests(self):
+        base, head, artifact = self.workflow_artifact()
+        manifest_path = artifact / "manifest.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        record = manifest["head"]["targets"]["//pkg:renamed_test"]["discovery"]
+        path = artifact / record["file"]
+        data = json.loads(path.read_bytes())
+        data["arguments"].extend(["--timeout", "5000"])
+        write_json(path, data)
+        record["digest"] = sha256(path.read_bytes()).hexdigest()
+        write_json(manifest_path, manifest)
+        self.refresh_workflow_hash(artifact, "manifest.json")
+        self.assert_artifact_refused("head Bun discovery", base, head, artifact)
 
     def test_workflow_artifact_refuses_a_different_package_scope(self):
         base, head, artifact = self.workflow_artifact()
@@ -333,6 +431,165 @@ class CaptureBunRegistrationsTest(TestCase):
         self.refresh_workflow_hash(artifact, "head.snapshot")
         self.assert_artifact_refused("head Bun registration receipt targets differ (missing //pkg:extra_test)",
                                      base, head, artifact)
+
+    def test_public_targets_refuses_an_action_overriding_capture_mode(self):
+        label = "//pkg:fixture_test"
+        for flag in ("LEGION_BUN_REGISTRATION_DISCOVERY", "LEGION_BUN_REGISTRATIONS"):
+            with self.subTest(flag=flag):
+                graph = RuleGraph([bun_rule(label, env={flag: "0"})])
+                with self.assertRaisesRegex(capture.CaptureError, "overrides the Bun registration capture mode"):
+                    capture.public_targets(graph, None, None)
+
+    def test_capture_runs_and_binds_discovery_before_recording_the_same_actions(self):
+        self.copy_fixture(*capture.BRIDGE_REGIONS, *capture.RECORDER, capture.TRUSTED_TIMEOUT)
+        trusted = self.commit()
+        recorder = tuple(capture.read_blob(self.root, trusted, name) for name in capture.RECORDER)
+        self.write(capture.RECORDER[0], 'printf "candidate recorder\\n"\n')
+        candidate = self.commit()
+        snapshot = self.git("rev-parse", f"{candidate}^{{tree}}")
+        bundle = self.root / "bundle"
+        bundle.mkdir()
+        output_base = self.root / "output-base"
+        labels = ["//pkg:fixture_test", "//pkg:second_test"]
+        modes = []
+        invocations = []
+
+        def fake_run(argv, *, cwd):
+            self.assertEqual(cwd, self.root)
+            self.assertEqual((cwd / capture.RECORDER[0]).read_bytes(), recorder[0])
+            self.assertEqual(argv[-len(labels):], labels)
+            self.assertIn("--test_env=LEGION_BUN_REGISTRATIONS=1", argv)
+            self.assertIn("--nocache_test_results", argv)
+            mode = "--test_env=LEGION_BUN_REGISTRATION_DISCOVERY=1" in argv
+            self.assertIn(f"--test_env=LEGION_BUN_REGISTRATION_DISCOVERY={int(mode)}", argv)
+            modes.append(mode)
+            invocation = next(arg.partition("=")[2] for arg in argv if arg.startswith("--invocation_id="))
+            invocations.append(invocation)
+            event_file = Path(next(arg.partition("=")[2] for arg in argv if arg.startswith("--build_event_json_file=")))
+            self.assertEqual(event_file, cwd / ("head.discovery.bep.json" if mode else "head.bep.json"))
+            outputs = {}
+            for label in labels:
+                name = label.partition(":")[2]
+                name_in_bep = "test.outputs/discovery.json" if mode else "test.outputs/registrations.json"
+                path = output_base / "execroot/_main/bazel-out/k8/testlogs/pkg" / name / name_in_bep
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if not mode:
+                    write_json(path.with_name("discovery.json"), {"unexpected": "changed by recording"})
+                data = discovery_data(label)
+                write_json(path, data if mode else receipt_data(data, 5000))
+                outputs[label] = {"uri": path.as_uri(), "name": name_in_bep}
+            write_build_events(event_file, invocation, cwd, outputs)
+
+        with patch.object(capture, "run_bazel", side_effect=fake_run):
+            side = capture.capture_side(
+                self.root, self.root, bundle, "head", candidate, trusted, recorder, labels,
+                self.root, output_base, ("bazel",), legacy=False,
+            )
+        self.assertEqual(modes, [True, False])
+        discovery_invocation, invocation = invocations
+        self.assertNotEqual(discovery_invocation, invocation)
+        self.assertEqual(side["discovery_invocation"], discovery_invocation)
+        self.assertEqual(side["invocation"], invocation)
+        self.assertEqual(side["snapshot"], snapshot)
+        self.assertEqual(set(side["targets"]), set(labels))
+        for label in labels:
+            stem = f"head/{sha256(label.encode()).hexdigest()}"
+            record = side["targets"][label]
+            self.assertEqual(record["file"], f"{stem}.json")
+            self.assertEqual(record["digest"], sha256((bundle / record["file"]).read_bytes()).hexdigest())
+            expected = discovery_data(label)
+            self.assertEqual(json.loads((bundle / record["file"]).read_bytes()), receipt_data(expected, 5000))
+            path = bundle / f"{stem}.discovery.json"
+            self.assertEqual(json.loads(path.read_bytes()), expected)
+            self.assertEqual(record["discovery"], {
+                "file": f"{stem}.discovery.json", "digest": sha256(path.read_bytes()).hexdigest(),
+                "side": "head", "snapshot": snapshot, "invocation": discovery_invocation,
+            })
+
+    def test_capture_leaves_both_invocations_null_for_empty_scope(self):
+        self.write("pkg/BUILD.bazel", "")
+        commit = self.commit()
+        bundle = self.root / "bundle"
+        bundle.mkdir()
+        result = capture.capture_side(
+            self.root, self.root, bundle, "head", commit, commit, (), [],
+            self.root, self.root / "no-output-base", (), legacy=False,
+        )
+        self.assertIsNone(result["invocation"])
+        self.assertIsNone(result["discovery_invocation"])
+        self.assertEqual(result["targets"], {})
+
+    def test_discovery_build_events_require_the_invocation_and_exact_fresh_output(self):
+        target = "//pkg:fixture_test"
+        invocation = "bf58d50f-531a-4d67-b715-2799f7944010"
+        path = self.root / "test.bep"
+        registration = {"name": "test.outputs/registrations.json"}
+        write_build_events(path, invocation, self.root, {target: registration})
+        self.assertEqual(list(capture.events_for(path, invocation, self.root, {target})), [(target, registration)])
+        output = {"name": "test.outputs/discovery.json"}
+        for event_invocation, event_output, fields, expected in (
+            (invocation, output, {}, None),
+            ("ea05d67d-a324-4a27-9880-d10ce8b3392a", output, {}, "completed capture invocation"),
+            (invocation, {"name": "test.outputs/registrations.json"}, {}, "exactly one test.outputs/discovery.json"),
+            (invocation, output, {"cachedLocally": True}, "did not record a fresh test result"),
+            (invocation, output, {"executionInfo": {"cachedRemotely": True}}, "did not record a fresh test result"),
+        ):
+            with self.subTest(invocation=event_invocation, output=event_output, fields=fields):
+                write_build_events(path, event_invocation, self.root, {target: event_output}, result_fields=fields)
+                read = capture.events_for(path, invocation, self.root, {target}, "test.outputs/discovery.json")
+                if expected is None:
+                    self.assertEqual(list(read), [(target, output)])
+                else:
+                    with self.assertRaisesRegex(capture.CaptureError, expected):
+                        list(read)
+
+    def test_local_receipt_binds_the_discovery_uri_and_digest(self):
+        target = "//pkg:fixture_test"
+        tree = self.root / "execroot/_main/bazel-out/k8/testlogs/pkg/fixture_test/test.outputs"
+        tree.mkdir(parents=True)
+        discovery = tree / "discovery.json"
+        receipt = tree / "registrations.json"
+        for path in (discovery, receipt):
+            path.write_bytes(b"test data")
+        declared_digest = sha256(discovery.read_bytes()).hexdigest()
+        self.assertEqual(capture.local_receipt({"uri": receipt.as_uri()}, self.root, target), b"test data")
+        for uri, digest, expected in (
+            (discovery.as_uri(), declared_digest, None),
+            (receipt.as_uri(), declared_digest, "outside its own test outputs"),
+            (discovery.as_uri(), "0" * 64, "bytes disagree with the Bazel output declaration"),
+        ):
+            with self.subTest(uri=uri, digest=digest):
+                output = {"uri": uri, "digest": digest}
+                if expected is None:
+                    self.assertEqual(capture.local_receipt(output, self.root, target, "test.outputs/discovery.json"),
+                                     b"test data")
+                else:
+                    with self.assertRaisesRegex(capture.CaptureError, expected):
+                        capture.local_receipt(output, self.root, target, "test.outputs/discovery.json")
+
+    def test_discovery_requires_its_own_exact_envelope_and_normalized_selection(self):
+        target = "//pkg:fixture_test"
+        valid = discovery_data(target)
+        self.assertEqual(capture.check_discovery(json.dumps(valid), target), valid)
+        root = {**valid, "directory": "", "arguments": []}
+        self.assertEqual(capture.check_discovery(json.dumps(root), target), root)
+        for changes in (
+            {"format": True}, {"target": "//pkg:other_test"}, {"bun": "1.3.0"},
+            {"directory": "pkg/../pkg"}, {"arguments": "not a vector"}, {"arguments": [None]},
+            {"entries": []}, {"entries": ["z.test.ts", "a.test.ts"]},
+            {"entries": ["./entry.test.ts"]}, {"invocation": "untrusted value"},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(capture.CaptureError):
+                capture.check_discovery(json.dumps({**valid, **changes}), target)
+
+    def test_registration_receipt_requires_v2_and_the_discovered_command(self):
+        target = "//pkg:fixture_test"
+        discovery = discovery_data(target)
+        valid = receipt_data(discovery, 5000)
+        capture.check_receipt(json.dumps(valid), target, discovery)
+        for changes in ({"format": 1}, {"defaults": None}, {"directory": ""}, {"arguments": []}):
+            with self.subTest(changes=changes), self.assertRaises(capture.CaptureError):
+                capture.check_receipt(json.dumps({**valid, **changes}), target, discovery)
 
     def test_check_output_base_requires_the_requested_canonical_path(self):
         actual = self.root / "output-base-other"

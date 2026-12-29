@@ -69,15 +69,57 @@ def valid_row(row, entries):
             and row["timeout"] == (operand if operand is not None else default))
 
 
+def valid_command(record):
+    arguments = record["arguments"]
+    return ((record["directory"] == "" or repo_path(record["directory"]))
+            and isinstance(arguments, list)
+            and all(isinstance(word, str) and "\0" not in word for word in arguments))
+
+
+def valid_entries(entries):
+    return (isinstance(entries, list) and bool(entries) and all(map(repo_path, entries))
+            and entries == sorted(set(entries)))
+
+
+def valid_defaults(defaults, entries, row_counts):
+    if not isinstance(defaults, list) or len(defaults) != len(entries):
+        return False
+    for entry, record in zip(entries, defaults, strict=True):
+        if (not isinstance(record, dict) or record.keys() != {"entry", "worker", "setters"}
+                or record["entry"] != entry or type(record["worker"]) is not bool
+                or not isinstance(record["setters"], list)):
+            return False
+        position = 0
+        for event in record["setters"]:
+            if (not isinstance(event, dict) or event.keys() != {"site", "preload", "timeout", "position"}
+                    or not location(event["site"]) or not milliseconds(event["timeout"])
+                    or type(event["preload"]) is not bool or type(event["position"]) is not int
+                    or not position <= event["position"] <= row_counts[entry]):
+                return False
+            position = event["position"]
+    return True
+
+
+def valid_discovery(discovery, target):
+    return (isinstance(discovery, dict)
+            and discovery.keys() == {"format", "target", "bun", "directory", "arguments", "entries"}
+            and type(discovery["format"]) is int and discovery["format"] == 1
+            and discovery["target"] == target and discovery["bun"] == BUN_VERSION
+            and valid_command(discovery) and valid_entries(discovery["entries"]))
+
+
 def valid_receipt(receipt, target):
-    if (not isinstance(receipt, dict)
-            or receipt.keys() != {"format", "target", "bun", "entries", "scopes", "rows"}
-            or type(receipt["format"]) is not int or receipt["format"] != 1
-            or receipt["target"] != target or receipt["bun"] != BUN_VERSION):
+    if (not isinstance(receipt, dict) or type(receipt.get("format")) is not int
+            or receipt["format"] not in (1, 2)
+            or receipt.get("target") != target or receipt.get("bun") != BUN_VERSION):
+        return False
+    fields = {"format", "target", "bun", "entries", "scopes", "rows"}
+    if receipt["format"] == 2:
+        fields |= {"directory", "arguments", "defaults"}
+    if receipt.keys() != fields or (receipt["format"] == 2 and not valid_command(receipt)):
         return False
     entries, recorded_scopes, rows = receipt["entries"], receipt["scopes"], receipt["rows"]
-    if (not isinstance(entries, list) or not entries or not all(map(repo_path, entries))
-            or entries != sorted(set(entries)) or not isinstance(recorded_scopes, list) or not isinstance(rows, list)):
+    if not valid_entries(entries) or not isinstance(recorded_scopes, list) or not isinstance(rows, list):
         return False
     selected = set(entries)
     ancestry = {}
@@ -113,7 +155,7 @@ def valid_receipt(receipt, target):
         occurrences[identity] += 1
         if row["occurrence"] != occurrences[identity]:
             return False
-    return True
+    return receipt["format"] == 1 or valid_defaults(receipt["defaults"], entries, Counter(row["entry"] for row in rows))
 
 
 def read_bundle(root, head_side, before_tree, head_tree, before_targets, head_targets, *,
@@ -123,7 +165,7 @@ def read_bundle(root, head_side, before_tree, head_tree, before_targets, head_ta
         manifest = json_object((root / "manifest.json").read_bytes())
     except (OSError, ValueError) as error:
         raise ValueError("UNKNOWN: invalid Bun registration receipt manifest") from error
-    if (type(manifest.get("format")) is not int or manifest["format"] != 1
+    if (type(manifest.get("format")) is not int or manifest["format"] != 2
             or manifest.keys() != {"format", "base", "head"} or head_side not in ("base", "head")):
         raise ValueError("UNKNOWN: incompatible Bun registration receipt protocol")
     before_targets, head_targets = set(before_targets), set(head_targets)
@@ -132,21 +174,38 @@ def read_bundle(root, head_side, before_tree, head_tree, before_targets, head_ta
     if head_side == "base" and (before_tree != head_tree or before_targets != head_targets):
         raise ValueError("UNKNOWN: base-only Bun registration replay requires identical trees and targets")
 
+    invocations = set()
+
+    def read_file(record, relative):
+        if not isinstance(record, dict):
+            raise ValueError("invalid evidence record")
+        path = root / relative
+        if record.get("file") != relative or path.resolve() != root.resolve() / relative:
+            raise ValueError("evidence file path differs")
+        blob = path.read_bytes()
+        if hashlib.sha256(blob).hexdigest() != record.get("digest"):
+            raise ValueError("evidence file digest differs")
+        return json_object(blob)
+
     def read_side(side, tree, expected):
         binding = manifest.get(side)
-        if (not isinstance(binding, dict) or binding.get("snapshot") != tree
-                or binding.get("side") != side):
+        if (not isinstance(binding, dict)
+                or binding.keys() != {"snapshot", "side", "invocation", "discovery_invocation", "recorder_digest", "targets"}
+                or binding["snapshot"] != tree or binding["side"] != side):
             raise ValueError(f"UNKNOWN: invalid {side} Bun registration receipt binding")
         if binding.get("recorder_digest") != recorder_digest:
             raise ValueError(f"UNKNOWN: {side} Bun registration receipt does not identify the trusted recorder")
         invocation = binding.get("invocation")
-        if invocation is None and allow_empty and not expected and binding.get("targets") == {}:
-            return None, {}
-        try:
-            if not isinstance(invocation, str) or str(UUID(invocation, version=4)) != invocation:
-                raise ValueError("invalid invocation UUID")
-        except ValueError as error:
-            raise ValueError(f"UNKNOWN: invalid {side} Bun registration invocation") from error
+        discovery_invocation = binding.get("discovery_invocation")
+        if invocation is None and discovery_invocation is None and allow_empty and not expected and binding.get("targets") == {}:
+            return {}
+        for kind, identity in (("registration", invocation), ("discovery", discovery_invocation)):
+            try:
+                if not isinstance(identity, str) or str(UUID(identity, version=4)) != identity or identity in invocations:
+                    raise ValueError("invalid or repeated invocation UUID")
+            except ValueError as error:
+                raise ValueError(f"UNKNOWN: invalid {side} Bun {kind} invocation") from error
+            invocations.add(identity)
         targets = binding.get("targets")
         if not isinstance(targets, dict) or targets.keys() != expected:
             missing = sorted(expected - targets.keys()) if isinstance(targets, dict) else sorted(expected)
@@ -155,30 +214,38 @@ def read_bundle(root, head_side, before_tree, head_tree, before_targets, head_ta
         receipts = {}
         for label, record in sorted(targets.items()):
             token = hashlib.sha256(label.encode()).hexdigest()
-            relative = f"{side}/{token}.json"
             try:
-                path = root / relative
-                if (not isinstance(record, dict) or record.get("file") != relative
-                        or path.resolve() != root.resolve() / relative):
-                    raise ValueError("registration receipt path differs")
-                blob = path.read_bytes()
-                if hashlib.sha256(blob).hexdigest() != record.get("digest"):
-                    raise ValueError("registration receipt digest differs")
-                receipt = json_object(blob)
-                if not valid_receipt(receipt, label):
+                receipt = read_file(record, f"{side}/{token}.json")
+                if not valid_receipt(receipt, label) or receipt["format"] != 2:
                     raise ValueError("invalid registration receipt contents")
-                receipts[label] = receipt
             except (OSError, ValueError) as error:
                 raise ValueError(f"UNKNOWN: invalid {side} Bun registration receipt for {label}") from error
-        return invocation, receipts
+            try:
+                discovery_binding = record["discovery"]
+                if (discovery_binding["side"], discovery_binding["snapshot"], discovery_binding["invocation"]) != (
+                    side, tree, discovery_invocation
+                ):
+                    raise ValueError("discovery names a different side, tree or invocation")
+                discovery = read_file(discovery_binding, f"{side}/{token}.discovery.json")
+                if not valid_discovery(discovery, label):
+                    raise ValueError("invalid discovery contents")
+                if any(discovery[key] != receipt[key] for key in ("directory", "arguments")):
+                    raise ValueError("the resolved discovery and registration commands differ")
+            except (KeyError, TypeError, OSError, ValueError) as error:
+                raise ValueError(f"UNKNOWN: invalid {side} Bun discovery for {label}: {error}") from error
+            recorded = set(receipt["entries"])
+            selected = set(discovery["entries"])
+            if recorded != selected:
+                differences = [f"omitted selected Bun test entry {path}" for path in sorted(selected - recorded)]
+                differences.extend(f"recorded undeclared Bun test entry {path}" for path in sorted(recorded - selected))
+                raise ValueError(f"UNKNOWN: {side} {label}: " + "; ".join(differences))
+            receipts[label] = receipt
+        return receipts
 
-    prior, base_receipts = read_side("base", before_tree, before_targets)
+    base_receipts = read_side("base", before_tree, before_targets)
     if head_side == "base":
         return base_receipts, base_receipts
-    current, head_receipts = read_side(head_side, head_tree, head_targets)
-    if prior is not None and prior == current:
-        raise ValueError("UNKNOWN: Bun registration receipts have incompatible provenance")
-    return base_receipts, head_receipts
+    return base_receipts, read_side("head", head_tree, head_targets)
 
 
 def scope_path(row):
@@ -289,11 +356,20 @@ def align_scopes(row, before, after):
 
 
 def hook_grant(row, grants):
-    if row["kind"] == "hook":
-        grant = grants.get(source_site(row))
-        if grant is not None and row["operand"] == grant[2]:
-            return grant
-    return None
+    if row["kind"] != "hook" or row["preload"]:
+        return None
+    grant = grants.get(source_site(row))
+    if grant is None:
+        return None
+    family, _, operand, parent = grant
+    if row["operand"] != operand or row["name"] != family[2][-1]:
+        return None
+    suite = row["suite"]
+    if tuple(scope["title"] for scope in suite) != family[2][:-1]:
+        return None
+    if parent is None:
+        return grant if not suite and row["entry"] == family[0] else None
+    return grant if len(suite) == 1 and source_site(suite[0]) == parent else None
 
 
 def evidence_key(row, hooks):
@@ -373,6 +449,12 @@ def source_positions(base_receipts, head_receipts):
         for positions, receipt in zip(sides, receipts, strict=True):
             if receipt is None:
                 continue
+            for entry in receipt["entries"]:
+                positions.setdefault(entry, set())
+            for evidence in receipt.get("defaults", ()):
+                for setter in evidence["setters"]:
+                    path, line, column = setter["site"]
+                    positions[path].add((line, column))
             for descriptor in receipt["scopes"]:
                 if any((descriptor["entry"], scope["title"]) in repeated for scope in descriptor["suite"]):
                     add_positions(positions, descriptor["suite"])
@@ -405,7 +487,8 @@ def reserve_budget(index, candidates, owners):
 
 
 def compare_target(prior, head, prior_default, head_default, before_anchors, head_anchors,
-                   before_grants=None, head_grants=None, *, before_hooks=None, head_hooks=None):
+                   before_grants=None, head_grants=None, *, before_hooks=None, head_hooks=None,
+                   fallback_limits=None):
     """Compare one public Bazel action, applying each prior registration at most once."""
     before_grants, head_grants = before_grants or {}, head_grants or {}
     before_hooks, head_hooks = before_hooks or {}, head_hooks or {}
@@ -415,11 +498,20 @@ def compare_target(prior, head, prior_default, head_default, before_anchors, hea
         raise ValueError(f"UNKNOWN: invalid Bun registration receipt for {target}")
     old_rows = prior["rows"] if prior is not None else ()
     new_rows = head["rows"]
-    before, after = Scopes(prior, before_anchors), Scopes(head, head_anchors)
-    default = prior_default if prior is not None else head_default
     populated = {row["entry"] for row in new_rows if not row["preload"]}
     problems = [f"{entry}: Bun selected an entry with no registrations in {target}"
                 for entry in sorted(set(head["entries"]) - populated)]
+    if prior is not None:
+        base_populated = {row["entry"] for row in old_rows if not row["preload"]}
+        if not base_populated:
+            return [*problems, f"UNKNOWN: zero base candidate registrations for {target}"]
+        missing = (set(prior["entries"]) & set(head["entries"])) - base_populated
+        if missing:
+            return [*problems, f"UNKNOWN: missing base registrations for {target}: {', '.join(sorted(missing))}"]
+    before, after = Scopes(prior, before_anchors), Scopes(head, head_anchors)
+    if fallback_limits is None:
+        default = prior_default if prior is not None else head_default
+        fallback_limits = dict.fromkeys(map(id, new_rows), default)
     previous = defaultdict(list)
     prior_granted = {}
     for row in old_rows:
@@ -427,7 +519,7 @@ def compare_target(prior, head, prior_default, head_default, before_anchors, hea
         if grant is None:
             previous[registration_key(row, scope_path(row), before_hooks)].append(row)
         else:
-            family, maximum, _ = grant
+            family, maximum, _, _ = grant
             prior_granted[family] = min(prior_granted.get(family, maximum), ceiling(row))
     groups = defaultdict(list)
     process_moves = defaultdict(list)
@@ -435,7 +527,7 @@ def compare_target(prior, head, prior_default, head_default, before_anchors, hea
     for row in new_rows:
         grant = hook_grant(row, head_grants)
         if grant is not None:
-            family, maximum, _ = grant
+            family, maximum, _, _ = grant
             limit = min(maximum, prior_granted.get(family, maximum))
             if ceiling(row) > limit:
                 problems.append(finding(row, target, limit))
@@ -449,12 +541,12 @@ def compare_target(prior, head, prior_default, head_default, before_anchors, hea
             donors = [old for siblings in matching for old in siblings]
             possible = [ceiling(old) for old in donors]
             if may_be_new or any(not siblings for siblings in matching):
-                possible.append(default)
+                possible.append(fallback_limits[id(row)])
             limit = min(possible)
             if ceiling(row) > limit:
                 problems.append(finding(row, target, limit, ambiguous=True))
                 continue
-            if ceiling(row) > default:
+            if ceiling(row) > fallback_limits[id(row)]:
                 ambiguous_rows.append((row, [id(old) for old in donors]))
             continue
         if path is None:
@@ -471,12 +563,13 @@ def compare_target(prior, head, prior_default, head_default, before_anchors, hea
         surplus = len(moves) + len(groups.get(root, ())) - len(previous[root])
         for row, donors in sorted(moves, key=lambda move: ceiling(move[0]), reverse=True):
             requested = ceiling(row)
+            row_default = fallback_limits[id(row)]
             available = [donor for donor in donors if id(donor) not in consumed]
             donor = next((old for old in available if ceiling(old) >= requested), available[-1] if available else None)
-            limit = ceiling(donor) if donor is not None else default
-            if donor is None or (surplus > 0 and requested <= default < limit):
+            limit = ceiling(donor) if donor is not None else row_default
+            if donor is None or (surplus > 0 and requested <= row_default < limit):
                 surplus -= 1
-                limit = default
+                limit = row_default
             else:
                 consumed.add(id(donor))
             if requested > limit:
@@ -484,7 +577,26 @@ def compare_target(prior, head, prior_default, head_default, before_anchors, hea
 
     for key, records in groups.items():
         budgets = [(ceiling(row), id(row)) for row in previous.get(key, ()) if id(row) not in consumed]
-        budgets.extend([(default, None)] * (len(records) - len(budgets)))
+        surplus = len(records) - len(budgets)
+        row_defaults = {fallback_limits[id(row)] for row in records}
+        if surplus > 0 and len(row_defaults) > 1:
+            slots = tuple(range(-surplus, 0))
+            limits = {donor: limit for limit, donor in budgets}
+            candidates = [
+                (row, [donor for limit, donor in budgets if ceiling(row) <= limit]
+                 + (list(slots) if ceiling(row) <= fallback_limits[id(row)] else []))
+                for row in sorted(records, key=ceiling, reverse=True)
+            ]
+            owners = {}
+            missed = [row for index, (row, _) in enumerate(candidates) if not reserve_budget(index, candidates, owners)]
+            consumed.update(owners.keys() & limits.keys())
+            for row in missed:
+                remaining = [limit for donor, limit in limits.items() if donor not in owners]
+                if any(slot not in owners for slot in slots):
+                    remaining.append(fallback_limits[id(row)])
+                problems.append(finding(row, target, max(remaining, default=fallback_limits[id(row)])))
+            continue
+        budgets.extend([(min(row_defaults), None)] * surplus)
         ordered = sorted(records, key=ceiling, reverse=True)
         for row, (limit, donor) in zip(ordered, sorted(budgets, key=lambda budget: budget[0], reverse=True)):
             if donor is not None:
@@ -497,5 +609,5 @@ def compare_target(prior, head, prior_default, head_default, before_anchors, hea
     owners = {}
     for index, (row, _) in enumerate(candidates):
         if not reserve_budget(index, candidates, owners):
-            problems.append(finding(row, target, default, ambiguous=True))
+            problems.append(finding(row, target, fallback_limits[id(row)], ambiguous=True))
     return sorted(set(problems))

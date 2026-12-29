@@ -25,6 +25,9 @@ WORKFLOW_FILES = ("base.snapshot", "head.snapshot", "manifest.json", "packages.j
 GRAPH_QUERY = "//..."
 BUN_VERSION = "1.4.4"
 OUTPUT = "test.outputs/registrations.json"
+DISCOVERY_OUTPUT = "test.outputs/discovery.json"
+DISCOVERY_ENV = "LEGION_BUN_REGISTRATION_DISCOVERY"
+EVIDENCE_FIELDS = {"format", "target", "bun", "directory", "arguments", "entries"}
 RECORDER = ("bazel/bun/registration-mode.sh", "bazel/bun/registrations.ts")
 TRUSTED_TIMEOUT = "bazel/bun/case-timeout.sh"
 GLOBAL_LAUNCH_INPUTS = {"MODULE.bazel", "MODULE.bazel.lock", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel", ".bazelrc", ".bazelversion"}
@@ -224,6 +227,8 @@ def public_targets(graph, only, packages):
                 options = args[start:args.index("--", start)]
         if env.get(PUBLIC_LABEL) != label or "--junit" not in options or RUNNER not in graph.deps((label,)):
             raise CaptureError(f"{label} does not have a complete public JUnit Bun action")
+        if DISCOVERY_ENV in env or "LEGION_BUN_REGISTRATIONS" in env:
+            raise CaptureError(f"{label} overrides the Bun registration capture mode")
         if not label.startswith("//") or not all(label[2:].partition(":")[1:]):
             raise CaptureError(f"invalid public JUnit Bun label {label!r}")
         if ("--checkout" in options or tags & {"no-sandbox", "local"}
@@ -262,7 +267,7 @@ def decode_json(data):
     return json.loads(data, object_pairs_hook=unique_fields, parse_constant=invalid_constant)
 
 
-def events_for(path, invocation, tree, targets):
+def events_for(path, invocation, tree, targets, output_name=OUTPUT):
     starts, finishes, completions, results, summaries = [], [], {}, {}, {}
     last = False
     with path.open(encoding="utf-8") as stream:
@@ -313,16 +318,18 @@ def events_for(path, invocation, tree, targets):
         if (completed.get("completed", {}).get("success") is not True or detail.get("status") != "PASSED"
                 or summary.get("testSummary", {}).get("overallStatus") != "PASSED"):
             raise CaptureError(f"{label} did not record a successful test result")
-        outputs = [item for item in detail.get("testActionOutput", ()) if item.get("name") == OUTPUT]
+        if detail.get("cachedLocally") or detail.get("executionInfo", {}).get("cachedRemotely"):
+            raise CaptureError(f"{label} did not record a fresh test result")
+        outputs = [item for item in detail.get("testActionOutput", ()) if item.get("name") == output_name]
         if len(outputs) != 1:
-            raise CaptureError(f"{label} did not declare exactly one {OUTPUT} in this invocation")
+            raise CaptureError(f"{label} did not declare exactly one {output_name} in this invocation")
         yield label, outputs[0]
 
 
-def local_receipt(output, output_base, label):
+def local_receipt(output, output_base, label, output_name=OUTPUT):
     uri = urlsplit(output.get("uri", ""))
     package, _, name = label[2:].partition(":")
-    rel_output = Path("testlogs", package, name, OUTPUT)
+    rel_output = Path("testlogs", package, name, output_name)
     root = output_base / "execroot/_main/bazel-out"
     path = Path(unquote(uri.path, errors="strict"))
     if uri.scheme != "file" or uri.netloc or uri.query or uri.fragment or not path.is_relative_to(root):
@@ -338,20 +345,46 @@ def local_receipt(output, output_base, label):
     return data
 
 
-def check_receipt(data, label):
-    receipt = decode_json(data)
-    if (receipt.keys() != {"format", "target", "bun", "entries", "scopes", "rows"}
-            or type(receipt["format"]) is not int or receipt["format"] != 1
-            or not isinstance(receipt["scopes"], list)
-            or receipt["target"] != label or receipt["bun"] != BUN_VERSION):
-        raise CaptureError(f"{label} receipt names the wrong format, target or Bun version")
-    entries = receipt["entries"]
-    if (not isinstance(entries, list) or not entries or any(
-            not isinstance(entry, str) or not entry or entry == "." or "\0" in entry or "\\" in entry
-            or PurePosixPath(entry).is_absolute() or ".." in PurePosixPath(entry).parts
-            or str(PurePosixPath(entry)) != entry for entry in entries
-    ) or len(set(entries)) != len(entries) or not isinstance(receipt["rows"], list)):
+def repo_path(value):
+    return (isinstance(value, str) and value not in {"", "."}
+            and all(char not in value for char in ("\0", "\n", "\r", "\\"))
+            and not PurePosixPath(value).is_absolute() and ".." not in PurePosixPath(value).parts
+            and str(PurePosixPath(value)) == value)
+
+
+def evidence_envelope(data, label, kind, version, fields):
+    result = decode_json(data)
+    if (not isinstance(result, dict) or result.keys() != fields
+            or type(result["format"]) is not int or result["format"] != version
+            or result["target"] != label or result["bun"] != BUN_VERSION):
+        raise CaptureError(f"{label} {kind} names the wrong format, target or Bun version")
+    directory, arguments = result["directory"], result["arguments"]
+    if ((directory != "" and not repo_path(directory)) or not isinstance(arguments, list)
+            or any(not isinstance(arg, str) or "\0" in arg for arg in arguments)):
+        raise CaptureError(f"{label} {kind} has an invalid Bun directory or argument vector")
+    return result
+
+
+def valid_entries(entries):
+    return (isinstance(entries, list) and bool(entries) and all(map(repo_path, entries))
+            and entries == sorted(set(entries)))
+
+
+def check_discovery(data, label):
+    discovery = evidence_envelope(data, label, "discovery", 1, EVIDENCE_FIELDS)
+    if not valid_entries(discovery["entries"]):
+        raise CaptureError(f"{label} discovery has no valid observed entries")
+    return discovery
+
+
+def check_receipt(data, label, discovery=None):
+    receipt = evidence_envelope(data, label, "receipt", 2, EVIDENCE_FIELDS | {"scopes", "rows", "defaults"})
+    if not isinstance(receipt["scopes"], list) or not isinstance(receipt["defaults"], list):
+        raise CaptureError(f"{label} receipt has invalid scopes or defaults")
+    if not valid_entries(receipt["entries"]) or not isinstance(receipt["rows"], list):
         raise CaptureError(f"{label} receipt has no valid observed entries or rows")
+    if discovery is not None and any(receipt[key] != discovery[key] for key in ("directory", "arguments")):
+        raise CaptureError(f"{label} receipt and discovery have different Bun commands")
 
 
 @contextmanager
@@ -433,31 +466,52 @@ def check_output_base(startup, tree, expected):
         raise CaptureError(f"Bazel used {actual} instead of the capture output base {expected}")
 
 
+def capture_invocation(startup, tree, labels, event_file, *, discovery):
+    invocation = str(uuid4())
+    output_name = DISCOVERY_OUTPUT if discovery else OUTPUT
+    run_bazel([
+        *startup, "test", "--config=ci",
+        "--remote_cache=", "--remote_executor=", "--remote_download_outputs=all", "--nocache_test_results",
+        "--strategy=TestRunner=linux-sandbox", "--test_env=LEGION_BUN_REGISTRATIONS=1",
+        f"--test_env={DISCOVERY_ENV}={int(discovery)}",
+        "--zip_undeclared_test_outputs=false", f"--invocation_id={invocation}",
+        f"--build_event_json_file={event_file}", *labels,
+    ], cwd=tree)
+    return invocation, events_for(event_file, invocation, tree, set(labels), output_name)
+
+
 def capture_side(root, work, bundle, side, commit, trusted, recorder, labels, tree, output_base, startup, *, legacy):
-    event_file = work / f"{side}.bep.json"
     (bundle / side).mkdir()
+    snapshot = git_id(root, commit, "tree")
     files = {}
-    invocation = None
+    invocation = discovery_invocation = None
     if labels:
-        invocation = str(uuid4())
         install_recorder(root, tree, trusted, recorder, side, legacy=legacy)
-        run_bazel([
-            *startup, "test", "--config=ci",
-            "--remote_cache=", "--remote_executor=", "--remote_download_outputs=all",
-            "--strategy=TestRunner=linux-sandbox", "--test_env=LEGION_BUN_REGISTRATIONS=1",
-            "--zip_undeclared_test_outputs=false", f"--invocation_id={invocation}",
-            f"--build_event_json_file={event_file}", *labels,
-        ], cwd=tree)
-        for label, output in events_for(event_file, invocation, tree, set(labels)):
+        discovery_invocation, outputs = capture_invocation(
+            startup, tree, labels, work / f"{side}.discovery.bep.json", discovery=True,
+        )
+        discoveries = {}
+        for label, output in outputs:
+            data = local_receipt(output, output_base, label, DISCOVERY_OUTPUT)
+            discoveries[label] = check_discovery(data, label)
+            relative = f"{side}/{sha256(label.encode()).hexdigest()}.discovery.json"
+            (bundle / relative).write_bytes(data)
+            files[label] = {"discovery": {
+                "file": relative, "digest": sha256(data).hexdigest(), "side": side,
+                "snapshot": snapshot, "invocation": discovery_invocation,
+            }}
+        invocation, outputs = capture_invocation(startup, tree, labels, work / f"{side}.bep.json", discovery=False)
+        for label, output in outputs:
             data = local_receipt(output, output_base, label)
-            check_receipt(data, label)
+            check_receipt(data, label, discoveries[label])
             relative = f"{side}/{sha256(label.encode()).hexdigest()}.json"
             (bundle / relative).write_bytes(data)
-            files[label] = {"file": relative, "digest": sha256(data).hexdigest()}
+            files[label].update(file=relative, digest=sha256(data).hexdigest())
     return {
-        "snapshot": git_id(root, commit, "tree"),
+        "snapshot": snapshot,
         "side": side,
         "invocation": invocation,
+        "discovery_invocation": discovery_invocation,
         "recorder_digest": sha256(b"\0".join(recorder)).hexdigest(),
         "targets": files,
     }
@@ -531,10 +585,17 @@ def file_hashes(bundle):
     return {name: sha256(artifact_file(bundle, name).read_bytes()).hexdigest() for name in WORKFLOW_FILES}
 
 
+def workflow_invocations(manifest):
+    return {
+        "invocations": {side: manifest[side].get("invocation") for side in ("base", "head")},
+        "discovery_invocations": {side: manifest[side].get("discovery_invocation") for side in ("base", "head")},
+    }
+
+
 def write_workflow_binding(bundle, identity, trusted, manifest):
     binding = {
-        "format": 1, "run": identity, "recorder": trusted,
-        "invocations": {side: manifest[side]["invocation"] for side in ("base", "head")},
+        "format": 2, "run": identity, "recorder": trusted,
+        **workflow_invocations(manifest),
         "hashes": file_hashes(bundle),
     }
     (bundle / "workflow.json").write_text(json.dumps(binding, sort_keys=True) + "\n", encoding="utf-8")
@@ -554,8 +615,9 @@ def verify_workflow_artifact(args):
     if not bundle.is_dir():
         raise CaptureError("the required workflow capture artifact is missing")
     binding = decode_json(artifact_file(bundle, "workflow.json").read_bytes())
-    if (not isinstance(binding, dict) or binding.keys() != {"format", "run", "recorder", "invocations", "hashes"}
-            or type(binding["format"]) is not int or binding["format"] != 1):
+    if (not isinstance(binding, dict)
+            or binding.keys() != {"format", "run", "recorder", "invocations", "discovery_invocations", "hashes"}
+            or type(binding["format"]) is not int or binding["format"] != 2):
         raise CaptureError("the workflow capture artifact has an invalid format")
     if binding.get("run") != workflow_identity():
         raise CaptureError("the capture artifact belongs to a different workflow run or attempt")
@@ -564,7 +626,7 @@ def verify_workflow_artifact(args):
         raise CaptureError("the workflow artifact does not identify the trusted recorder commit")
     manifest = decode_json(artifact_file(bundle, "manifest.json").read_bytes())
     if (not isinstance(manifest, dict) or any(not isinstance(manifest.get(side), dict) for side in ("base", "head"))
-            or binding["invocations"] != {side: manifest[side].get("invocation") for side in ("base", "head")}):
+            or any(binding[key] != value for key, value in workflow_invocations(manifest).items())):
         raise CaptureError("the workflow artifact's invocations do not match its receipts")
     hashes = binding.get("hashes")
     actual_hashes = file_hashes(bundle)
@@ -615,7 +677,7 @@ def capture(args):
         tree = work / "tree"
         packages = None
         graphs = []
-        manifest = {"format": 1}
+        manifest = {"format": 2}
         with (disposable_tree(root, tree, base),
               lease_output_base(work / "bazel", args.output_base) as (output_base, lease),
               bazel_server(tree, output_base, lease) as command):

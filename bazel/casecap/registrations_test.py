@@ -6,6 +6,7 @@ from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from uuid import uuid4
 
 from casecap.registrations import PROCESS_ROW, compare_target, read_bundle, source_positions
 
@@ -47,24 +48,42 @@ def receipt(rows, *, scopes=None):
     return {"format": 1, "target": TARGET, "bun": "1.4.4", "entries": [ENTRY], "scopes": scopes, "rows": numbered}
 
 
+def captured(rows, entries=(ENTRY,)):
+    return {**receipt(rows), "format": 2, "directory": "pkg", "arguments": [],
+            "entries": list(entries), "defaults": [{"entry": entry, "worker": False, "setters": []}
+                                                   for entry in entries]}
+
+
+def write_evidence(root, relative, data):
+    blob = json.dumps(data).encode()
+    path = root / relative
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(blob)
+    return {"file": relative, "digest": hashlib.sha256(blob).hexdigest()}
+
+
+def snapshot(root, side, capture, entries, recorder):
+    token = hashlib.sha256(TARGET.encode()).hexdigest()
+    invocation = str(uuid4())
+    discovery = write_evidence(root, f"{side}/{token}.discovery.json", {
+        "format": 1, "target": TARGET, "bun": "1.4.4", "directory": "pkg", "arguments": [],
+        "entries": list(entries),
+    })
+    discovery.update(side=side, snapshot=side, invocation=invocation)
+    recording = write_evidence(root, f"{side}/{token}.json", capture)
+    return {"snapshot": side, "side": side, "invocation": str(uuid4()), "discovery_invocation": invocation,
+            "recorder_digest": recorder, "targets": {TARGET: {**recording, "discovery": discovery}}}
+
+
 class RegistrationBundleTest(TestCase):
     def test_a_consistent_but_untrusted_recorder_digest_refuses(self):
         expected_recorder = hashlib.sha256(b"trusted recorder").hexdigest()
         substitute = hashlib.sha256(b"different recorder").hexdigest()
         with TemporaryDirectory() as scratch:
             root = Path(scratch)
-            manifest = {"format": 1}
-            for side, invocation in (("base", "7ae15c60-af45-453e-a27e-4d9015b34a90"),
-                                     ("head", "ca07399e-14c7-4902-8507-46826562c5c5")):
-                target_digest = hashlib.sha256(TARGET.encode()).hexdigest()
-                name = f"{side}/{target_digest}.json"
-                path = root / name
-                path.parent.mkdir()
-                content = json.dumps(receipt([row(5000)])).encode()
-                path.write_bytes(content)
-                manifest[side] = {"snapshot": side, "side": side, "invocation": invocation,
-                                  "recorder_digest": substitute,
-                                  "targets": {TARGET: {"file": name, "digest": hashlib.sha256(content).hexdigest()}}}
+            complete = captured([row(5000)])
+            manifest = {"format": 2, **{side: snapshot(root, side, complete, [ENTRY], substitute)
+                                      for side in ("base", "head")}}
             binding = root / "manifest.json"
             binding.write_text(json.dumps(manifest))
             args = (root, "head", "base", "head", [TARGET], [TARGET])
@@ -74,8 +93,7 @@ class RegistrationBundleTest(TestCase):
                 manifest[side]["recorder_digest"] = expected_recorder
             binding.write_text(json.dumps(manifest))
             self.assertEqual(read_bundle(*args, recorder_digest=expected_recorder),
-                             ({TARGET: receipt([row(5000)])}, {TARGET: receipt([row(5000)])}))
-            complete = receipt([row(5000)])
+                             ({TARGET: complete}, {TARGET: complete}))
             malformed = {"missing scopes": {key: value for key, value in complete.items() if key != "scopes"}}
             for field in ("entry", "suite", "occurrence"):
                 record = {key: value for key, value in complete["rows"][0].items() if key != field}
@@ -89,6 +107,53 @@ class RegistrationBundleTest(TestCase):
                     binding.write_text(json.dumps(manifest))
                     with self.assertRaisesRegex(ValueError, "UNKNOWN.*receipt"):
                         read_bundle(*args, recorder_digest=expected_recorder)
+
+    def test_discovery_must_match_each_receipt_in_both_directions(self):
+        removed = "pkg/removed.test.ts"
+        selected = [ENTRY, removed]
+        both = captured([row(5000), {**row(5000), "entry": removed}], selected)
+        single = captured([row(5000)])
+        recorder = hashlib.sha256(b"trusted recorder").hexdigest()
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            args = (root, "head", "base", "head", [TARGET], [TARGET])
+            for mutation, captures, lists in (
+                ("clean", (both, both), (selected, selected)),
+                ("base omitted selected", (single, both), (selected, selected)),
+                ("head omitted selected", (both, single), (selected, selected)),
+                ("base recorded undeclared", (both, single), ([ENTRY], [ENTRY])),
+                ("head recorded undeclared", (single, both), ([ENTRY], [ENTRY])),
+            ):
+                with self.subTest(mutation=mutation):
+                    manifest = {"format": 2, **{
+                        side: snapshot(root, side, capture, entries, recorder)
+                        for side, capture, entries in zip(("base", "head"), captures, lists, strict=True)
+                    }}
+                    (root / "manifest.json").write_text(json.dumps(manifest))
+                    if mutation == "clean":
+                        self.assertEqual(read_bundle(*args, recorder_digest=recorder), ({TARGET: both}, {TARGET: both}))
+                    else:
+                        detail = mutation.split(" ", 1)
+                        with self.assertRaisesRegex(ValueError, f"UNKNOWN: {detail[0]}.*{detail[1]}.*removed"):
+                            read_bundle(*args, recorder_digest=recorder)
+
+    def test_matching_entry_lists_do_not_excuse_discovery_identity(self):
+        recorder = hashlib.sha256(b"trusted recorder").hexdigest()
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            capture = captured([row(5000)])
+            manifest = {"format": 2, **{side: snapshot(root, side, capture, [ENTRY], recorder)
+                                      for side in ("base", "head")}}
+            discovery = manifest["head"]["targets"][TARGET]["discovery"]
+            args = (root, "head", "base", "head", [TARGET], [TARGET])
+            for field in ("side", "snapshot", "invocation"):
+                with self.subTest(field=field):
+                    correct = discovery[field]
+                    discovery[field] = manifest["base"]["targets"][TARGET]["discovery"][field]
+                    (root / "manifest.json").write_text(json.dumps(manifest))
+                    with self.assertRaisesRegex(ValueError, "UNKNOWN: invalid head Bun discovery"):
+                        read_bundle(*args, recorder_digest=recorder)
+                    discovery[field] = correct
 
 
 class RegistrationComparisonTest(TestCase):
@@ -106,6 +171,14 @@ class RegistrationComparisonTest(TestCase):
             f"{ENTRY}:30: Bun case new case in {TARGET}: timeout rose from 5000 to 30000 ms",
         ])
         self.assertEqual(compare_target(before, after, 30000, 30000, {}, {}), [])
+
+    def test_a_matched_base_entry_requires_non_preload_registrations(self):
+        head = receipt([row(5000)])
+        for old_rows in ([], [{**row(5000), "preload": True}]):
+            with self.subTest(old_rows=old_rows):
+                self.assertEqual(compare_target(receipt(old_rows), head, 5000, 5000, {}, {}), [
+                    f"UNKNOWN: zero base candidate registrations for {TARGET}",
+                ])
 
     def compare_process_move(self, retained_limit, inline_limit, moved_limit, *, root_limit=None,
                              another_retained_limit=None, default=5000):

@@ -214,6 +214,8 @@ check "the candidate query uses the shared contents cache" "$(is "$(awk -F '\t' 
 check "the base query uses a contents cache in scratch" "$(scratch_cache "$(awk -F '\t' '$2 == "base" { print $3 }' "$QUERY_LOG")")"
 check "a finding that names Bazel is the same finding in both trees" "$(is "$status" 0)"
 check "the candidate checker accepts the committed source despite the dirty checkout" "$(is "$status" 0)"
+check "a source-only run reports the absent native evidence once" \
+  "$(is "$(grep -c '^Bun runtime registration comparison did not run\.' <<< "$output" || true)" 1)"
 check "the dirty checkout itself was left intact" "$(is "$(<"$root/bazel/query-input.py")" '# dirty')"
 check "the base tree's contents cache is deleted" "$(is "$(ls -A "$TMPDIR")" "")"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
@@ -279,6 +281,8 @@ output=$(env -u GITHUB_ACTIONS -u LEGION_TARGET_BAZEL BAZEL="$work/bazel" LEGION
 check "the consumer verifies the producer's artifact" "$(contains "$output" 'verified the workflow capture artifact')"
 check "the consumer does not re-query the graphs" "$(is "$(<"$QUERY_LOG")" '')"
 check "the verified artifact replays successfully" "$(is "$status" 0)"
+check "artifact replay does not report source-only coverage" \
+  "$(is "$(grep -c '^Bun runtime registration comparison did not run\.' <<< "$output" || true)" 0)"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
 echo "case: workflow mode refuses stale evidence"
