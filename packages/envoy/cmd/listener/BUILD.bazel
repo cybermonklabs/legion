@@ -888,6 +888,7 @@ go_test(
         "narrowing_pending_test.go",
         "nats_user_test_helpers_test.go",
         "new_durable_replay_test.go",
+        "no_negative_ttl_test.go",
         "no_session_consumer_grant_test.go",
         "not_sent_answer_test.go",
         "notice_delivery_replay_test.go",
@@ -924,6 +925,7 @@ go_test(
         "production_terms_rows_test.go",
         "production_terms_test.go",
         "profile_server_test.go",
+        "project_agent_subject_test.go",
         "prompt_reconnect_test.go",
         "proxy_port_test.go",
         "publish_in_process_reconnect_test.go",
@@ -1220,6 +1222,7 @@ go_test(
         "webhook_auth_test.go",
         "webhook_frozen_bus_test.go",
         "write_routes_frozen_bus_test.go",
+        "wrong_last_sequence_zero_test.go",
     ],
     args = [
         "-test.skip",

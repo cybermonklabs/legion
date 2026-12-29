@@ -172,6 +172,7 @@ type laterHead struct {
 func newLaterHead(t *testing.T) *laterHead {
 	t.Helper()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Evaluator.FactWait = -1
 	x := &laterHead{t: t, h: h, work: h.Work(), main: h.Origin.SHA("main"), forwardMerges: watchForwardMerges(t, h)}
 	x.base = h.Commit(x.main, "main edits s5", map[string]string{"s.txt": body("s", map[int]string{5: "s5 base"})})
 	h.PushMain(x.main, x.base)
