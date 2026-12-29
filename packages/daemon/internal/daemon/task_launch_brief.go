@@ -40,9 +40,6 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	definition := taskLaunchDefinition(snapshot, attempt)
 	var text strings.Builder
 	fmt.Fprintf(&text, "Work on task %s of %s as %s.", launch.Task, launch.Issue, definition.Role)
-	for _, link := range attempt.PriorMergeURLs {
-		fmt.Fprintf(&text, "\n\n[Earlier protected merge](%s)", link)
-	}
 	if p.Revision != "" {
 		fmt.Fprintf(&text, "\n\nUse %s at revision %s.", p.Repository, p.Revision)
 	}
