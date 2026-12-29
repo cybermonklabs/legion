@@ -36,6 +36,12 @@ function declarations(
 }
 
 const ROOT = /^(:root|:root,:host)$/;
+const PALETTE_SCOPE = ["[data-palette=page]", "[data-palette=page]>:not([data-palette=page])"];
+
+function setsThePalette(path: readonly string[]): boolean {
+  const [rule = "", ...inner] = path.map((prelude) => prelude.replace(/[\s"]/g, ""));
+  return inner.length === 0 && PALETTE_SCOPE.includes(rule);
+}
 
 function readsAsTheme(path: readonly string[]): boolean {
   const [outer, ...inner] = path.map((prelude) => prelude.replace(/\s/g, ""));
@@ -54,11 +60,12 @@ function strayColours(css: string, path: readonly string[] = []): string[] {
       (rest, nested) => rest.replace(`{${nested.body}}`, ";"),
       body
     );
-    const own = readsAsTheme(at)
-      ? []
-      : ruleDeclarations(direct)
-          .filter(({ property }) => property.startsWith("--color-"))
-          .map(({ property }) => `${property}: declared in ${at.join(" > ")}, outside the theme`);
+    const own =
+      readsAsTheme(at) || setsThePalette(at)
+        ? []
+        : ruleDeclarations(direct)
+            .filter(({ property }) => property.startsWith("--color-"))
+            .map(({ property }) => `${property}: declared in ${at.join(" > ")}, outside the theme`);
     return [...own, ...strayColours(body, at)];
   });
 }

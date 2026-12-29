@@ -48,6 +48,10 @@ WEB_READS = WEB_WIDE_READS | {
     "web/src/precompressed-assets.test.ts": [],
     "web/src/precompressed-assets.ts": [],
     "web/src/theme/built-css-tokens.test.ts": ["web/src/theme/fixtures/"],
+    "web/src/theme/page-palette.test.ts": _STYLES + [
+        "../design/src/theme.css",
+        "../design/src/ui/",
+    ],
     "web/src/theme/read-app-styles.ts": ["../design/src/theme.css", "web/src/styles.css"],
     "web/src/theme/theme-colours.test.ts": _STYLES + [
         "web/src/features/issue-page/IssueActionsMenu.tsx",
@@ -62,8 +66,9 @@ WEB_READS = WEB_WIDE_READS | {
 # Broad tests supply the scan roots themselves. The design checks' shared path-taking utilities
 # get paths from their callers (the only Dispatch caller that walks the tree is the raw-colour
 # test). The test-fixture modules below read only the host or temporary paths made for the test,
-# the typography test reads only the installed tailwindcss package's stylesheets, and the
-# app-styles reader finds the design theme through the design package's exports.
+# the palette test lists the design package's controls, the typography test reads only the
+# installed tailwindcss package's stylesheets, and the app-styles reader finds the design theme
+# through the design package's exports.
 WEB_DYNAMIC_READERS = sorted(WEB_WIDE_READS.keys()) + [
     "../design/checks/classes-in-build-css.ts",
     "../design/checks/design-rules.ts",
@@ -74,6 +79,7 @@ WEB_DYNAMIC_READERS = sorted(WEB_WIDE_READS.keys()) + [
     "web/src/features/push/browser-push.ts",
     "web/src/precompressed-assets.test.ts",
     "web/src/precompressed-assets.ts",
+    "web/src/theme/page-palette.test.ts",
     "web/src/theme/read-app-styles.ts",
     "web/src/theme/typography.test.ts",
 ]
