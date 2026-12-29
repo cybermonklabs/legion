@@ -92,7 +92,7 @@ type inbox struct {
 	handingIn uint64
 	restUntil time.Time
 	gapHeard  bool
-	saved     []native.SessionMailGap
+	saved     []native.SessionGapID
 	refusals  map[string]*boxRefusal
 
 	calls         uint64
@@ -103,8 +103,8 @@ type inbox struct {
 	receipt       boxCall
 	sentHandled   *native.SessionHandled
 	toldHandled   *native.SessionHandled
-	sentGaps      []native.SessionMailGap
-	confirmedGaps []native.SessionMailGap
+	sentGaps      []native.SessionGapID
+	confirmedGaps []native.SessionGapID
 	receipts      uint64
 	hostNumber    uint64
 }
@@ -113,7 +113,7 @@ func newInbox(session string, limits boxLimits) *inbox {
 	return &inbox{mailbox: newMailbox(session), limits: limits, refusals: map[string]*boxRefusal{}}
 }
 
-func gapKey(g native.SessionMailGap) string { return fmt.Sprintf("gap %+v", g) }
+func gapKey(id string) string { return "gap " + id }
 
 func callID(number uint64) string { return fmt.Sprintf("%032x", number) }
 
@@ -395,7 +395,7 @@ func (b *inbox) said(key string, given uint64, word boxWord, reason native.Sessi
 	b.remove(at)
 	switch {
 	case i.gap != nil:
-		b.saved = append(b.saved, i.gap.SessionMailGap)
+		b.saved = append(b.saved, native.SessionGapID{Session: i.gap.Session, GapID: i.gap.GapID})
 	case i.reason != nil:
 		b.refuse(i, *i.reason, now)
 	case word == boxNever:
@@ -475,13 +475,13 @@ func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionM
 	}
 	b.read = boxCall{at: now}
 	if i := b.handing; i != nil && (slices.ContainsFunc(a.Result.Copies, func(c native.SessionMailCopy) bool { return c.MessageID == i.key }) ||
-		slices.ContainsFunc(a.Result.Gaps, func(g native.SessionMailPageGap) bool { return gapKey(g.SessionMailGap) == i.key })) {
+		slices.ContainsFunc(a.Result.Gaps, func(g native.SessionMailPageGap) bool { return gapKey(g.GapID) == i.key })) {
 		b.handingIn = b.run
 	}
 	for _, g := range a.Result.Gaps {
-		name := g.SessionMailGap
-		if !b.holds(gapKey(name)) && !slices.Contains(b.saved, name) && !slices.Contains(b.confirmedGaps, name) {
-			b.items = append(b.items, &boxItem{key: gapKey(name), gap: &g})
+		isGap := func(told native.SessionGapID) bool { return told.GapID == g.GapID }
+		if !b.holds(gapKey(g.GapID)) && !slices.ContainsFunc(b.saved, isGap) && !slices.ContainsFunc(b.confirmedGaps, isGap) {
+			b.items = append(b.items, &boxItem{key: gapKey(g.GapID), gap: &g})
 		}
 	}
 	for _, c := range fresh {
@@ -521,7 +521,7 @@ func (b *inbox) receipted(number uint64, a *native.SessionCallAnswer[native.Sess
 		b.receipts++
 		b.toldHandled = b.sentHandled
 		b.confirmedGaps = append(b.confirmedGaps, b.sentGaps...)
-		b.saved = slices.DeleteFunc(b.saved, func(g native.SessionMailGap) bool { return slices.Contains(b.sentGaps, g) })
+		b.saved = slices.DeleteFunc(b.saved, func(g native.SessionGapID) bool { return slices.Contains(b.sentGaps, g) })
 		if place, reads := a.Result.Places[b.session]; reads {
 			b.confirmed(place, b.read.number != 0)
 		}

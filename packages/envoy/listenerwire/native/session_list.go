@@ -9,19 +9,22 @@ import (
 	"strconv"
 )
 
-// SessionListBase is a list in the log of all messages.
+// SessionListBase is a list's log identity, first-writing number and 32-lowercase-hex id, saved with the list
+// and its gap. A base from before recovery can still count if the log kept that list.
 type SessionListBase struct {
 	LogID   string
 	ListSeq uint64
+	Write   string
 }
 
 // SessionListRequest says what a session follows, or, with End, ends its list for good.
 //
-// Base is the list on which the change rests, or nil for none. Add and Remove are the topics whose change was
-// never answered. With Whole, which stands only beside Start, Add is the host's whole list, and Base is nil or the
-// list that the host remembers. Start is true for a program's first list, which has the Presence of the session.
-// Saved are the topics of an earlier answer that the host has saved now. NewSession is true from a program that
-// starts the session for the first time, on an empty conversation and with no earlier start in its record, whoever
+// Base is the list on which the change rests, kept after no_list and an own end, or nil for none. Add and Remove
+// are topics whose change was never answered. With Whole, only beside Start after no_list, Add is the list saved
+// under Base, unless no_list's CameBy differs from the saved list's: then it is what the agent follows now.
+// Unanswered changes follow it. Start is a program's first list, with its Presence. Saved names topics saved now.
+// NewSession is true from a program that starts the session for the first time, on an empty conversation
+// and with no earlier start in its record, whoever
 // made the session's id. Replaces are the sessions that this one replaced, the newest first and at most
 // SessionListMaxReplaces. It stands beside Start, and without it where the session names one again after
 // SessionReplacedStatusTryAgain. It is nil where the request has none, and an empty one is not the same: only a
@@ -29,6 +32,10 @@ type SessionListBase struct {
 // its two paths, as its sign-in named it, and 0 if it never moved. It is nil where the sign-in named none, and
 // stands only beside Start. So does PathChangeSaved, the newest one of an answer that the host has saved, sent
 // back as it came, and empty where there is none.
+// After changed to Whole, or to Start while the host still records that whole-list request, the library adds
+// what it alone has if Base was nil, in another log or higher in the same log. After any other call only a
+// higher Base in the same log leads to that. A Base over 1,000,000 above the service's highest known number
+// counts as nil, and an answer below such a Base is taken on nil too.
 //
 // End is the id of the session's last sign-in, and a request with it has nothing else.
 //
@@ -56,10 +63,11 @@ type SessionTopicGap struct {
 	What  []string
 }
 
-// SessionList is the list in force. ListID is new at each sign-in. TakenOff has, by the reason, the topics that
-// the service took off the list and that the host has not saved yet. LeftOut is how many replaced sessions the
-// list no longer counts, and LeftOutSince when the newest of them was replaced, in milliseconds. Both are 0 where
-// there is none.
+// SessionList is the list in force. Write is new for each list taken, but survives renewal, a rewrite after
+// loss and a handover; ListSeq can change while it stays. ListID is new at each sign-in. TakenOff names topics
+// taken off that the host has not saved. LeftOut counts replaced sessions no longer counted. Where nonzero,
+// LeftOutSince is when the newest of them was replaced, in milliseconds. CameBy is the move that began this stay
+// on the path, 0 if the session never moved. Only lists with equal CameBy are compared for topics taken on and off.
 type SessionList struct {
 	SessionListBase
 	ListID       string
@@ -68,10 +76,13 @@ type SessionList struct {
 	TakenOff     map[string][]string
 	LeftOut      uint64
 	LeftOutSince uint64
+	CameBy       uint64
 }
 
-// SessionListLacks are the projects whose mail was not copied for a time and that the caller may see, as far as they
-// have names. Others is true where more is missing than those.
+// SessionListLacks names missing mail of projects the caller may see, including lists between Base and this
+// one. Others names missing mail beyond those projects too. The whole value is absent when nothing was left
+// out and before the first list after a move. The host saves both with the list and tells its agent once,
+// from its newest saved time for those rights or its first connection on this path.
 type SessionListLacks struct {
 	Projects []string
 	Others   bool
@@ -109,11 +120,19 @@ type SessionReplaced struct {
 // Added are topics that the path before had and the request did not name. Replaced has a word on each session of the
 // request's Replaces, and is nil where the request had none. PathChangeSaved says to the service alone which move the
 // answer covers: the host saves it with the answer, and nobody else reads it. It is empty where there is none.
+//
+// Gap belongs only to stored and changed, where the base list was found lost or the stored whole list ends
+// a request to restore it. The host saves it with the list and Base, and tells its agent once per list
+// taken with that gap, even if a page already showed it. CameBy of no_list is the move of the next list,
+// 0 if the session never moved. If different from the saved list's, the whole list comes from what the
+// agent follows now, not that saved list.
 type SessionListResult struct {
 	Status          string
 	List            *SessionList
 	ContextID       string
 	Lacks           *SessionListLacks
+	CameBy          uint64
+	Gap             *SessionMailPageGap
 	Added           []string
 	Refused         []SessionTopicRefusal
 	Later           *SessionTopicsLater
@@ -135,16 +154,38 @@ func (r *recordReader) texts(key string) []string {
 	return texts
 }
 
+func (r *recordReader) words(key string) []string {
+	words := r.texts(key)
+	for i, word := range words {
+		if !sessionWordPattern.MatchString(word) {
+			r.fail("%s %d is not %s", key, i, sessionWordForm)
+		}
+	}
+	return words
+}
+
+func (r *recordReader) takenOff() map[string][]string {
+	topics := r.object("taken_off", r.fields["taken_off"])
+	takenOff := make(map[string][]string, len(topics.fields))
+	for _, reason := range slices.Sorted(maps.Keys(topics.fields)) {
+		if !sessionWordPattern.MatchString(reason) {
+			topics.fail("a reason is not %s", sessionWordForm)
+		}
+		takenOff[reason] = topics.texts(reason)
+	}
+	return takenOff
+}
+
 func (o *markObject) texts(name string, values []string) *markObject {
 	return o.raw(name, markList(values, func(value string) []byte { return appendJSONString(nil, value) }))
 }
 
 func (r *recordReader) listBase() SessionListBase {
-	return SessionListBase{LogID: r.storeID("log_id"), ListSeq: r.integerWithin("list_seq", 1, JSONSequenceMax)}
+	return SessionListBase{LogID: r.storeID("log_id"), ListSeq: r.integerWithin("list_seq", 1, JSONSequenceMax), Write: r.hexID("write")}
 }
 
 func (o *markObject) listBase(b SessionListBase) *markObject {
-	return o.text("log_id", b.LogID).number("list_seq", b.ListSeq)
+	return o.text("log_id", b.LogID).number("list_seq", b.ListSeq).text("write", b.Write)
 }
 
 // DecodeSessionListRequest reads a change or the end of a session's list.
@@ -252,14 +293,10 @@ func EncodeSessionListRequest(c SessionListRequest) ([]byte, error) {
 }
 
 func (r *recordReader) sessionList() *SessionList {
-	l := &SessionList{SessionListBase: r.listBase(), ListID: r.storeID("list_id"), Topics: r.texts("topics"), TakenOff: map[string][]string{}}
+	l := &SessionList{SessionListBase: r.listBase(), ListID: r.storeID("list_id"), Topics: r.texts("topics"), TakenOff: r.takenOff()}
 	for i, value := range r.array("leaves_out") {
 		gap := r.object("leaves_out "+strconv.Itoa(i), value)
-		l.LeavesOut = append(l.LeavesOut, SessionTopicGap{Topic: gap.anyText("topic"), What: gap.texts("what")})
-	}
-	takenOff := r.object("taken_off", r.fields["taken_off"])
-	for _, reason := range slices.Sorted(maps.Keys(takenOff.fields)) {
-		l.TakenOff[reason] = takenOff.texts(reason)
+		l.LeavesOut = append(l.LeavesOut, SessionTopicGap{Topic: gap.anyText("topic"), What: gap.words("what")})
 	}
 	if r.has("left_out") {
 		l.LeftOut = r.integer("left_out", JSONSequenceMax)
@@ -267,7 +304,15 @@ func (r *recordReader) sessionList() *SessionList {
 	if l.LeftOut != 0 {
 		l.LeftOutSince = r.integerWithin("left_out_since", 1, JSONSequenceMax)
 	}
+	l.CameBy = r.cameBy()
 	return l
+}
+
+func (r *recordReader) cameBy() uint64 {
+	if !r.has("came_by") {
+		return 0
+	}
+	return r.integerWithin("came_by", 1, JSONSequenceMax)
 }
 
 func (r *recordReader) lacks() *SessionListLacks {
@@ -275,11 +320,21 @@ func (r *recordReader) lacks() *SessionListLacks {
 		return nil
 	}
 	left := r.object("lacks", r.fields["lacks"])
-	lacks := &SessionListLacks{Projects: left.texts("projects"), Others: left.boolean("others")}
-	if len(lacks.Projects) == 0 && !lacks.Others {
+	return (&SessionListLacks{Projects: left.texts("projects"), Others: left.boolean("others")}).orNil()
+}
+
+func (l *SessionListLacks) orNil() *SessionListLacks {
+	if l == nil || len(l.Projects) == 0 && !l.Others {
 		return nil
 	}
-	return lacks
+	return l
+}
+
+func (l *SessionTopicsLater) orNil() *SessionTopicsLater {
+	if l == nil || len(l.Topics) == 0 {
+		return nil
+	}
+	return l
 }
 
 func (r *recordReader) anyText(key string) string {
@@ -297,6 +352,9 @@ func (l SessionList) object() *markObject {
 	if l.LeftOut != 0 {
 		o.number("left_out", l.LeftOut).number("left_out_since", l.LeftOutSince)
 	}
+	if l.CameBy != 0 {
+		o.number("came_by", l.CameBy)
+	}
 	return o
 }
 
@@ -306,12 +364,16 @@ func (r *recordReader) listResult() SessionListResult {
 		return result
 	}
 	if result.Status == SessionListStatusNoList {
-		result.Lacks = r.lacks()
+		result.Lacks, result.CameBy = r.lacks(), r.cameBy()
 		return result
 	}
 	result.List = r.object("list", r.fields["list"]).sessionList()
 	if result.Status == SessionListStatusChanged {
 		result.ContextID, result.Lacks = r.matching("context_id", ValidContextID, "a context id"), r.lacks()
+		if r.has("gap") {
+			gap := r.object("gap", r.fields["gap"]).sessionPageGap()
+			result.Gap = &gap
+		}
 		return result
 	}
 	result.Added = r.texts("added")
@@ -327,12 +389,16 @@ func (r *recordReader) listResult() SessionListResult {
 	}
 	if r.has("later") {
 		later := r.object("later", r.fields["later"])
-		result.Later = &SessionTopicsLater{Topics: later.texts("topics"), RetryAfterMs: later.integerWithin("retry_after_ms", 1, JSONSequenceMax)}
+		result.Later = (&SessionTopicsLater{Topics: later.texts("topics"), RetryAfterMs: later.integerWithin("retry_after_ms", 1, JSONSequenceMax)}).orNil()
 	}
 	if r.has("replaced") {
 		result.Replaced = mailboxesOf(r, "replaced", func(replaced *recordReader, session string) SessionReplaced {
 			return replaced.object(session, replaced.fields[session]).sessionReplaced()
 		})
+	}
+	if r.has("gap") {
+		gap := r.object("gap", r.fields["gap"]).sessionPageGap()
+		result.Gap = &gap
 	}
 	result.PathChangeSaved = r.pathChangeSaved()
 	return result
@@ -368,8 +434,14 @@ func (s SessionListResult) object() *markObject {
 	if s.Status == SessionListStatusChanged {
 		o.text("context_id", s.ContextID)
 	}
-	if s.Lacks != nil {
-		o.object("lacks", newMarkObject().texts("projects", s.Lacks.Projects).boolean("others", s.Lacks.Others))
+	if lacks := s.Lacks.orNil(); lacks != nil {
+		o.object("lacks", newMarkObject().texts("projects", lacks.Projects).boolean("others", lacks.Others))
+	}
+	if s.CameBy != 0 {
+		o.number("came_by", s.CameBy)
+	}
+	if s.Status == SessionListStatusChanged && s.Gap != nil {
+		o.object("gap", s.Gap.object())
 	}
 	if s.Status != SessionListStatusStored {
 		return o
@@ -381,11 +453,14 @@ func (s SessionListResult) object() *markObject {
 		}
 		return refusal.bytes()
 	}))
-	if s.Later != nil {
-		o.object("later", newMarkObject().texts("topics", s.Later.Topics).number("retry_after_ms", s.Later.RetryAfterMs))
+	if later := s.Later.orNil(); later != nil {
+		o.object("later", newMarkObject().texts("topics", later.Topics).number("retry_after_ms", later.RetryAfterMs))
 	}
 	if s.Replaced != nil {
 		o.object("replaced", mapObject(s.Replaced, func(o *markObject, session string, r SessionReplaced) { o.object(session, r.object()) }))
+	}
+	if s.Gap != nil {
+		o.object("gap", s.Gap.object())
 	}
 	if s.PathChangeSaved != "" {
 		o.text("path_change_saved", s.PathChangeSaved)
@@ -403,9 +478,14 @@ func DecodeSessionListAnswer(raw []byte) (SessionCallAnswer[SessionListResult], 
 func EncodeSessionListAnswer(a SessionCallAnswer[SessionListResult]) ([]byte, error) {
 	if s := a.Result; s != nil {
 		stored, changed, none := s.Status == SessionListStatusStored, s.Status == SessionListStatusChanged, s.Status == SessionListStatusNoList
-		if s.List != nil && !stored && !changed || s.ContextID != "" && !changed || s.Lacks != nil && !changed && !none ||
+		if s.List != nil && !stored && !changed || s.ContextID != "" && !changed || s.Lacks != nil && !changed && !none || s.CameBy != 0 && !none || s.Gap != nil && !stored && !changed ||
 			!stored && (len(s.Added)+len(s.Refused) != 0 || s.Later != nil || s.Replaced != nil || s.PathChangeSaved != "") {
 			return nil, fmt.Errorf("native: the result %q of a list has a field of another one", s.Status)
+		}
+		if s.Gap != nil {
+			if err := s.Gap.check(); err != nil {
+				return nil, err
+			}
 		}
 		for _, r := range s.Replaced {
 			switch {

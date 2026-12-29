@@ -29,7 +29,7 @@ type airCall struct {
 	reach  uint64
 	ofID   string
 	place  uint64
-	gaps   []native.SessionMailGap
+	gaps   []native.SessionGapID
 	store  string
 	conn   int
 }
@@ -40,7 +40,7 @@ type mailWorld struct {
 
 	stored  []storedCopy
 	place   uint64
-	gaps    []native.SessionMailGap
+	gaps    []native.SessionMailPageGap
 	losses  uint64
 	air     []liveCopy
 	mail    *airCall
@@ -243,7 +243,7 @@ func (w *mailWorld) checksReceipt(r *native.SessionReceiptRequest) {
 		}
 	}
 	for _, g := range r.Gaps {
-		if !w.saved[gapKey(g)] {
+		if !w.saved[gapKey(g.GapID)] {
 			w.fails("a receipt names a gap that the host has not saved")
 		}
 	}
@@ -369,7 +369,7 @@ func (w *mailWorld) happens(event string) (happened bool) {
 		w.place = 0
 		w.air = nil
 		w.losses++
-		w.gaps = []native.SessionMailGap{{Kind: "lost", Session: me, MailboxID: w.store, Since: w.losses}}
+		w.gaps = []native.SessionMailPageGap{{GapID: callID(w.losses), Kind: "lost", Session: me, MailboxID: w.store, Since: w.losses}}
 		w.hears(w.heartbeat())
 	case "the log is restored":
 		if w.log == logTwo {
@@ -533,7 +533,7 @@ func (w *mailWorld) happens(event string) (happened bool) {
 			return false
 		}
 		w.losses++
-		w.gaps = append(w.gaps, native.SessionMailGap{Kind: native.SessionMailGapKindLost, Session: me, MailboxID: w.store, Since: w.losses})
+		w.gaps = append(w.gaps, native.SessionMailPageGap{GapID: callID(w.losses), Kind: native.SessionMailGapKindLost, Session: me, MailboxID: w.store, Since: w.losses})
 		w.beats()
 	case "a heartbeat":
 		w.beats()
@@ -587,7 +587,9 @@ func (w *mailWorld) takesReceipt() {
 			w.answeredAt[w.id(c.seq)] = max(w.answeredAt[w.id(c.seq)], c.seq)
 		}
 	}
-	w.gaps = slices.DeleteFunc(w.gaps, func(g native.SessionMailGap) bool { return slices.Contains(w.receipt.gaps, g) })
+	w.gaps = slices.DeleteFunc(w.gaps, func(g native.SessionMailPageGap) bool {
+		return slices.Contains(w.receipt.gaps, native.SessionGapID{Session: g.Session, GapID: g.GapID})
+	})
 }
 
 func (w *mailWorld) answersReceipt() {
@@ -862,7 +864,7 @@ func TestInbox_LV5_ALiveCopyWaitsForThePage(t *testing.T) {
 
 func TestInbox_GP_AGapThatIsWithTheHostIsNotReadAgain(t *testing.T) {
 	t.Parallel()
-	gap := native.SessionMailGap{Kind: native.SessionMailGapKindLost, Session: me, MailboxID: storeOne, Since: 1}
+	gap := native.SessionMailPageGap{GapID: callID(1), Kind: native.SessionMailGapKindLost, Session: me, MailboxID: storeOne, Since: 1}
 	for _, known := range []bool{true, false} {
 		b := newInbox(me, searchLimits())
 		b.connect(boxStart)

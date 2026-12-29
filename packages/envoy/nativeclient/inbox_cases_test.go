@@ -341,14 +341,14 @@ func TestInbox_LV11_AGapEntryComesFromThePage(t *testing.T) {
 	w.b.live(liveCopy{seenCopy: seenCopy{spotOf(41), nameOf(41)}, store: storeOne, before: 40, list: listNumber{logOne, 1}, isGap: true}, copyOf(41), w.now)
 	w.pump()
 	w.live(41, 42)
-	g := native.SessionMailGap{Kind: "lost", Session: me, MailboxID: storeOne, LastLost: 41, Since: 1}
+	g := native.SessionMailPageGap{GapID: callID(1), Kind: "lost", Session: me, MailboxID: storeOne, LastLost: 41, Since: 1}
 	p := pageOf(42, 42)
 	p.Gaps = pageGaps(g)
 	w.page(p)
-	w.saysKey(gapKey(g), boxHandled)
+	w.saysKey(gapKey(g.GapID), boxHandled)
 	w.says(42, boxHandled)
 	w.confirms()
-	if !slices.Equal(w.heard, []string{gapKey(g), "copy 42"}) || w.receipt.Places[me].Seq != 42 {
+	if !slices.Equal(w.heard, []string{gapKey(g.GapID), "copy 42"}) || w.receipt.Places[me].Seq != 42 {
 		t.Fatalf("host %q, receipt %+v", w.heard, w.receipt)
 	}
 }
@@ -612,7 +612,7 @@ func TestInbox_RD9_AGapDoesNotEndExpiredHostCalls(t *testing.T) {
 				w.b.beats(boxBeat{store: storeOne, gaps: true}, w.now)
 				w.pump()
 			}
-			g := native.SessionMailGap{Kind: "lost", Session: me, MailboxID: storeOne, LastLost: 7, Since: 1}
+			g := native.SessionMailPageGap{GapID: callID(1), Kind: "lost", Session: me, MailboxID: storeOne, LastLost: 7, Since: 1}
 			p := pageOf(43)
 			p.Gaps = pageGaps(g)
 			w.page(p)
@@ -627,22 +627,19 @@ func TestInbox_RD9_AGapDoesNotEndExpiredHostCalls(t *testing.T) {
 				}
 				w.confirms()
 			}
-			if len(w.heard) != 4 || w.heard[3] != gapKey(g) {
-				t.Fatalf("the host heard %q, want the original calls 5, 6 and 7 followed by gap %q", w.heard, gapKey(g))
+			if len(w.heard) != 4 || w.heard[3] != gapKey(g.GapID) {
+				t.Fatalf("the host heard %q, want the original calls 5, 6 and 7 followed by gap %q", w.heard, gapKey(g.GapID))
 			}
 		})
 	}
 }
 
-func pageGaps(names ...native.SessionMailGap) (gaps []native.SessionMailPageGap) {
-	for _, name := range names {
-		gaps = append(gaps, native.SessionMailPageGap{SessionMailGap: name})
-	}
-	return gaps
+func pageGaps(gaps ...native.SessionMailPageGap) []native.SessionMailPageGap {
+	return slices.Clone(gaps)
 }
 
-func caseGap(since uint64) native.SessionMailGap {
-	return native.SessionMailGap{Kind: "lost", Session: me, MailboxID: storeOne, Since: since}
+func caseGap(since uint64) native.SessionMailPageGap {
+	return native.SessionMailPageGap{GapID: callID(since), Kind: "lost", Session: me, MailboxID: storeOne, Since: since}
 }
 
 func TestInbox_GP1_AHeartbeatReadsOneUnnumberedGap(t *testing.T) {
@@ -670,7 +667,7 @@ func TestInbox_GP1_AHeartbeatReadsOneUnnumberedGap(t *testing.T) {
 			if len(w.calls) != reads {
 				t.Fatal("a gap with the host starts another read", w.calls)
 			}
-			w.saysKey(gapKey(g), boxHandled)
+			w.saysKey(gapKey(g.GapID), boxHandled)
 			if len(w.receipt.Gaps) != 1 {
 				t.Fatalf("the receipt is %+v, want the one gap the host saved", w.receipt)
 			}
@@ -682,9 +679,9 @@ func TestInbox_GP1_AHeartbeatReadsOneUnnumberedGap(t *testing.T) {
 					t.Fatal("old heartbeat rereads confirmed gap")
 				}
 			}
-			want := []string{gapKey(g)}
+			want := []string{gapKey(g.GapID)}
 			if run == "live first" {
-				want = []string{"copy 41", gapKey(g)}
+				want = []string{"copy 41", gapKey(g.GapID)}
 			}
 			w.hears(strings.Join(want, "; "))
 		})
@@ -701,17 +698,17 @@ func TestInbox_GP2_AGapIsRetriedBeforeItsPageCopies(t *testing.T) {
 	w.page(p)
 	w.says(1, boxHandled)
 	for _, word := range []boxWord{boxNotNow, boxNever} {
-		w.saysKey(gapKey(g), word)
+		w.saysKey(gapKey(g.GapID), word)
 		w.after(4999 * time.Millisecond)
 		if len(w.heard) != 17 && len(w.heard) != 18 {
 			t.Fatalf("the host heard %q, want 16 original copies and only the gap attempts before the retry deadline", w.heard)
 		}
 		w.after(time.Millisecond)
-		if w.heard[len(w.heard)-1] != gapKey(g) {
-			t.Fatalf("the host heard %q, want gap %q as the latest call after five seconds", w.heard, gapKey(g))
+		if w.heard[len(w.heard)-1] != gapKey(g.GapID) {
+			t.Fatalf("the host heard %q, want gap %q as the latest call after five seconds", w.heard, gapKey(g.GapID))
 		}
 	}
-	w.saysKey(gapKey(g), boxHandled)
+	w.saysKey(gapKey(g.GapID), boxHandled)
 	if w.heard[len(w.heard)-1] != "copy 17" {
 		t.Fatalf("the host heard %q, want copy 17 immediately after the gap is saved", w.heard)
 	}
@@ -734,10 +731,10 @@ func TestInbox_GP3_TwoUnnumberedLossesHaveSeparateNames(t *testing.T) {
 			w.pump()
 		}
 		w.page(p)
-		w.saysKey(gapKey(g), boxHandled)
+		w.saysKey(gapKey(g.GapID), boxHandled)
 		w.confirms()
 	}
-	w.hears(gapKey(caseGap(1)) + "; " + gapKey(caseGap(3600001)))
+	w.hears(gapKey(caseGap(1).GapID) + "; " + gapKey(caseGap(3600001).GapID))
 }
 
 func TestInbox_GP4_AnUnsavedGapSurvivesAProgramCrash(t *testing.T) {
@@ -759,10 +756,10 @@ func TestInbox_GP4_AnUnsavedGapSurvivesAProgramCrash(t *testing.T) {
 			}
 			w = newInboxCase(t, 16)
 			w.page(p)
-			if w.heard[0] != gapKey(g) {
-				t.Fatalf("the host heard %q after restarting, want gap %q first", w.heard, gapKey(g))
+			if w.heard[0] != gapKey(g.GapID) {
+				t.Fatalf("the host heard %q after restarting, want gap %q first", w.heard, gapKey(g.GapID))
 			}
-			w.saysKey(gapKey(g), boxHandled)
+			w.saysKey(gapKey(g.GapID), boxHandled)
 			if w.receipt != nil && len(w.receipt.Gaps) == 0 {
 				w.confirms()
 			}
@@ -782,17 +779,17 @@ func TestInbox_GP5_AGapIsTheSameWhetherItsStartIsKnownOrNot(t *testing.T) {
 			p.Gaps = pageGaps(g)
 			p.Gaps[0].OpenStart = true
 			w.page(p)
-			if at := slices.IndexFunc(w.b.items, func(i *boxItem) bool { return i.key == gapKey(g) }); at < 0 || !w.b.items[at].gap.OpenStart {
+			if at := slices.IndexFunc(w.b.items, func(i *boxItem) bool { return i.key == gapKey(g.GapID) }); at < 0 || !w.b.items[at].gap.OpenStart {
 				t.Fatalf("the host's calls are %+v, want the gap with its open start", w.b.items)
 			}
 			if saved {
-				w.saysKey(gapKey(g), boxHandled)
+				w.saysKey(gapKey(g.GapID), boxHandled)
 			}
 			w.reconnect()
 			p.Gaps = pageGaps(g)
 			w.page(p)
-			w.hears(gapKey(g))
-			if saved && (w.receipt == nil || !slices.Equal(w.receipt.Gaps, []native.SessionMailGap{g})) {
+			w.hears(gapKey(g.GapID))
+			if saved && (w.receipt == nil || !slices.Equal(w.receipt.Gaps, []native.SessionGapID{{Session: g.Session, GapID: g.GapID}})) {
 				t.Fatalf("the receipt is %+v, want one naming the gap %+v", w.receipt, g)
 			}
 		})
@@ -809,7 +806,7 @@ func TestInbox_GP5_AJoinedGapIsNotTheOneTheHostSaved(t *testing.T) {
 			w.page(p)
 			joined := caseGap(1)
 			joined.LastLost = 9
-			w.saysKey(gapKey(g), boxHandled)
+			w.saysKey(gapKey(g.GapID), boxHandled)
 			if breaks {
 				w.reconnect()
 				p.Gaps = pageGaps(joined)
@@ -821,12 +818,12 @@ func TestInbox_GP5_AJoinedGapIsNotTheOneTheHostSaved(t *testing.T) {
 				p.Gaps = pageGaps(joined)
 				w.page(p)
 			}
-			w.hears(gapKey(g) + "; " + gapKey(joined))
-			w.saysKey(gapKey(joined), boxHandled)
-			if w.receipt != nil && !slices.Contains(w.receipt.Gaps, joined) {
+			w.hears(gapKey(g.GapID) + "; " + gapKey(joined.GapID))
+			w.saysKey(gapKey(joined.GapID), boxHandled)
+			if w.receipt != nil && !slices.Contains(w.receipt.Gaps, native.SessionGapID{Session: joined.Session, GapID: joined.GapID}) {
 				w.confirms()
 			}
-			if w.receipt == nil || !slices.Contains(w.receipt.Gaps, joined) {
+			if w.receipt == nil || !slices.Contains(w.receipt.Gaps, native.SessionGapID{Session: joined.Session, GapID: joined.GapID}) {
 				t.Fatalf("the receipt is %+v, want one naming the saved joined gap %+v", w.receipt, joined)
 			}
 		})
@@ -840,9 +837,9 @@ func TestInbox_GP6_AnUnknownGapKeepsItsIdentity(t *testing.T) {
 	p := pageOf(2, 1, 2)
 	p.Gaps = pageGaps(g)
 	w.page(p)
-	w.saysKey(gapKey(g), boxHandled)
-	w.hears(gapKey(g) + "; copy 1; copy 2")
-	if w.receipt == nil || !slices.Equal(w.receipt.Gaps, []native.SessionMailGap{g}) {
+	w.saysKey(gapKey(g.GapID), boxHandled)
+	w.hears(gapKey(g.GapID) + "; copy 1; copy 2")
+	if w.receipt == nil || !slices.Equal(w.receipt.Gaps, []native.SessionGapID{{Session: g.Session, GapID: g.GapID}}) {
 		t.Fatalf("the receipt is %+v, want the unchanged unknown gap %+v", w.receipt, g)
 	}
 }
@@ -1282,7 +1279,7 @@ func TestInbox_GP1_AGapHeardDuringTheReadThatBringsItIsReadOnce(t *testing.T) {
 	p := pageOf(0)
 	p.Gaps = pageGaps(caseGap(1))
 	w.page(p)
-	w.sees("mail after=map[] reach=0", gapKey(caseGap(1)))
+	w.sees("mail after=map[] reach=0", gapKey(caseGap(1).GapID))
 }
 
 func TestInbox_LO1_AnOpenCopyTakesItsNewNumber(t *testing.T) {
@@ -1747,36 +1744,36 @@ func TestInbox_GP4_AnOlderPageCannotBringAConfirmedGap(t *testing.T) {
 	p := pageOf(0)
 	p.Gaps = pageGaps(g)
 	w.page(p)
-	w.saysKey(gapKey(g), boxHandled)
+	w.saysKey(gapKey(g.GapID), boxHandled)
 	w.b.hears(1)
 	w.pump()
 	w.confirms()
 	p = pageOf(1, 1)
 	p.Gaps = pageGaps(g)
 	w.page(p)
-	w.hears(gapKey(g) + "; copy 1")
+	w.hears(gapKey(g.GapID) + "; copy 1")
 	w.reconnect()
 	p.Gaps = pageGaps(caseGap(2))
 	w.page(p)
-	if w.heard[len(w.heard)-1] != gapKey(caseGap(2)) {
-		t.Fatalf("the host heard %q, want the new gap %q as its latest call after reconnecting", w.heard, gapKey(caseGap(2)))
+	if w.heard[len(w.heard)-1] != gapKey(caseGap(2).GapID) {
+		t.Fatalf("the host heard %q, want the new gap %q as its latest call after reconnecting", w.heard, gapKey(caseGap(2).GapID))
 	}
 }
 
 func TestInbox_GP6_KnownGapsKeepTheirSessionAndMailboxNumbers(t *testing.T) {
-	for _, g := range []native.SessionMailGap{
-		{Kind: "lost", Session: "ses_b", MailboxID: storeOne, LastLost: 7, Since: 1},
-		{Kind: "went_to", Session: "ses_b", MailboxID: storeOne, Since: 2, To: "ses_c"},
-		{Kind: "went_back", Session: "ses_b", MailboxID: storeOne, Since: 3},
+	for _, g := range []native.SessionMailPageGap{
+		{GapID: callID(1), Kind: "lost", Session: "ses_b", MailboxID: storeOne, LastLost: 7, Since: 1},
+		{GapID: callID(2), Kind: "went_to", Session: "ses_b", MailboxID: storeOne, Since: 2, To: "ses_c"},
+		{GapID: callID(3), Kind: "went_back", Session: "ses_b", MailboxID: storeOne, Since: 3},
 	} {
 		t.Run(g.Kind, func(t *testing.T) {
 			w := newInboxCase(t, 16)
 			p := pageOf(0)
 			p.Gaps = pageGaps(g)
 			w.page(p)
-			w.saysKey(gapKey(g), boxHandled)
-			w.hears(gapKey(g))
-			if w.receipt == nil || !slices.Equal(w.receipt.Gaps, []native.SessionMailGap{g}) {
+			w.saysKey(gapKey(g.GapID), boxHandled)
+			w.hears(gapKey(g.GapID))
+			if w.receipt == nil || !slices.Equal(w.receipt.Gaps, []native.SessionGapID{{Session: g.Session, GapID: g.GapID}}) {
 				t.Fatalf("the receipt is %+v, want the unchanged session and mailbox numbers of gap %+v", w.receipt, g)
 			}
 		})
@@ -2144,13 +2141,13 @@ func TestInbox_GP4_ASavedGapIsNotGivenAgainBeforeItsReceiptAnswers(t *testing.T)
 	p := pageOf(0)
 	p.Gaps = pageGaps(g)
 	w.page(p)
-	w.saysKey(gapKey(g), boxHandled)
+	w.saysKey(gapKey(g.GapID), boxHandled)
 	w.b.hears(1)
 	w.pump()
 	p = pageOf(1, 1)
 	p.Gaps = pageGaps(g)
 	w.page(p)
-	w.hears(gapKey(g) + "; copy 1")
+	w.hears(gapKey(g.GapID) + "; copy 1")
 }
 
 func TestInbox_LO1_AnyCallThatNamesAnotherMailboxStartsAFreshRead(t *testing.T) {
@@ -2296,7 +2293,7 @@ func TestInbox_GP4_TheNextReadReleasesTheConfirmedGapNames(t *testing.T) {
 			p := pageOf(0)
 			p.Gaps = pageGaps(g)
 			w.page(p)
-			w.saysKey(gapKey(g), boxHandled)
+			w.saysKey(gapKey(g.GapID), boxHandled)
 			w.confirms()
 			if reconnect {
 				w.reconnect()
