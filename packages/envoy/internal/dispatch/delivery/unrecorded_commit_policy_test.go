@@ -14,7 +14,8 @@ import (
 )
 
 // A stored head can be without its item: the release before stored it and the key fill has not come to it, or a build that
-// registers no writer stored it and its mark is not settled.
+// registers no writer stored it and its mark is not settled. A commit that no pull request has
+// is unread as well, with the item too, since a hidden pull request can have it.
 func TestACheckOfAStoredCommitIsUnreadUntilItsItemIsMade(t *testing.T) {
 	t.Parallel()
 	const headOf, formerOf, throughOf, unknown = "a head", "a former head", "a head that is read through it", "a commit of no pull request"
@@ -32,12 +33,25 @@ func TestACheckOfAStoredCommitIsUnreadUntilItsItemIsMade(t *testing.T) {
 			t.Logf("the settlement of both pull requests took %s", time.Since(began))
 		}},
 	} {
-		for _, asks := range []bool{true, false} {
-			t.Run(item.name+map[bool]string{true: "", false: ", where a stamp does not ask"}[asks], func(t *testing.T) {
+		for _, counted := range []bool{false, true} {
+			t.Run(item.name+map[bool]string{false: "", true: ", where every word counts as read"}[counted], func(t *testing.T) {
 				t.Parallel()
 				rig := newItemProtectionRig(t)
-				if !asks {
-					readUnrecordedCommits(t, rig.ctx, rig.pool, "ci_check_runs")
+				countAsRead := func() {
+					t.Helper()
+					if !counted {
+						return
+					}
+					// A stamp would mark the words as unread again.
+					if err := pgx.BeginFunc(rig.ctx, rig.pool, func(tx pgx.Tx) error {
+						if _, err := tx.Exec(rig.ctx, `set local session_replication_role = replica`); err != nil {
+							return err
+						}
+						_, err := tx.Exec(rig.ctx, `update ci_check_runs set words_unread = false`)
+						return err
+					}); err != nil {
+						t.Fatalf("let every word count as read: %v", err)
+					}
 				}
 				claimMarkExec(t, rig.pool, `insert into pull_request_heads
 					(repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, attribution_complete, title, read_via)
@@ -66,15 +80,21 @@ func TestACheckOfAStoredCommitIsUnreadUntilItsItemIsMade(t *testing.T) {
 					}
 				}
 				requireReads("without an item, every project seen", rig.everyone, headOf, formerOf, throughOf, unknown)
-				if asks {
-					requireReads("without an item, HIDE not seen", rig.outsider, unknown)
-				} else {
+				countAsRead()
+				if counted {
 					requireReads("without an item, HIDE not seen", rig.outsider, headOf, formerOf, throughOf, unknown)
+				} else {
+					requireReads("without an item, HIDE not seen", rig.outsider)
 				}
 
 				item.make(t, rig)
 				requireReads("with the item, every project seen", rig.everyone, headOf, formerOf, throughOf, unknown)
-				requireReads("with the item, HIDE not seen", rig.outsider, unknown)
+				countAsRead()
+				if counted {
+					requireReads("with the item, HIDE not seen", rig.outsider, unknown)
+				} else {
+					requireReads("with the item, HIDE not seen", rig.outsider)
+				}
 				var hidden []string
 				if err := rig.pool.QueryRow(rig.ctx, `select array_agg(head_sha order by check_run_id) from ci_check_runs where target_project_keys @> '{HIDE}'`).Scan(&hidden); err != nil {
 					t.Fatal(err)
