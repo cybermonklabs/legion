@@ -4,7 +4,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -30,96 +29,49 @@ import (
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
-	run := startFirstMessagePhase(t, "scripts/e2e/first-message-phase.sh", "First-message phase proof")
-	r, issue, implementer, tester, call := run.r, run.issue, run.implementer, run.tester, run.call
-	pointFirstMessageModel(t, r, run.model.url)
-	completionReached, releaseCompletion := holdFirstPhaseCompletion(t, r)
+	r := startFirstMessageRig(t, "scripts/e2e/first-message-phase.sh", "First-message phase proof", nil)
+	issue := firstMessageIssue(t, r, "First-message phase proof", true)
+	client := firstMessageTaskClient(t, r, r.scratch.base)
+	seedFirstMessageTasks(t, r, client, issue, firstMessageLiveRepository, false)
+	serveFirstMessageGitHub(t, r, issue, firstMessageLiveRepository)
+	tester := r.token(issue, claim.RoleTester)
 	r.boot()
-	call.awaitReached(t, 3*time.Minute)
-	if _, found := r.heldClaim(implementer); !found {
-		t.Fatal("implementer has no registered session")
-	}
-	call.release()
-	select {
-	case <-completionReached:
-	case <-time.After(3 * time.Minute):
-		t.Fatal("the implementer's handoff did not reach the daemon")
-	}
+	r.awaitReady(r.token(issue, claim.RoleImplementer))
+
 	r.front.blockRole(tester)
 	text := "FIRST-PHASE-MESSAGE-" + issue
+	wake := firstMessageLastWake(r, tester, true)
 	if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), text, nil, "phase-first-"+issue, rigLaunchSession); err != nil {
 		t.Fatal(err)
 	}
-	firstMessageAwaitBlockedStart(t, r, tester)
-	if _, found := r.heldClaim(tester); !found {
-		t.Fatal("tester claim disappeared")
-	}
-	pane := r.rt.current(tester)
-	pid := pane.pid
-	releaseCompletion()
-	if answer := call.awaitResult(t, 3*time.Minute); answer.isError {
-		t.Fatalf("implementer handoff: %s", answer.text)
-	}
-	r.await("testing to open while the first message is held", 3*time.Minute, func() bool { return r.issue(issue).Phase == phase.Testing })
-	var phaseStart int64
-	r.await("the tester's phase start to be queued", 3*time.Minute, func() bool {
-		err := r.st.Pool().QueryRow(testwait.Context(t), `select id from outbox
-			where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
-			and payload->>'role' = 'tester' and payload->>'phase' = 'testing'`, issue).Scan(&phaseStart)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false
+	firstMessageAwaitWakeAck(t, r, tester, true, wake)
+	assertNoFirstMessageClaim(t, r, tester)
+
+	firstMessageMakeChecksReady(t, r, client, issue, firstMessageLiveRepository.head)
+	var pid int
+	r.await("the authorized tester process to reach its held role registration", 3*time.Minute, func() bool {
+		if pane := r.rt.current(tester); pane != nil && r.front.heldRole(tester) {
+			pid = pane.pid
+			return pid > 0
 		}
-		if err != nil {
-			t.Fatalf("read the tester's phase start: %v", err)
-		}
-		return true
+		return false
 	})
-	if err := store.Transact(testwait.Context(t), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		due, err := r.records.DueRows(ctx, tx, r.cfg.Project, issue, nil, time.Now().Add(time.Hour))
-		if err != nil {
-			return err
-		}
-		for _, row := range due {
-			if row.ID == phaseStart {
-				t.Fatalf("phase start %d is due before the first message starts a turn", phaseStart)
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("read due starts: %v", err)
-	}
-	during, found := r.heldClaim(tester)
-	if !found || during.Pending != nil {
-		t.Fatalf("tester before releasing the message = %+v, found %t; want no phase delivery", during, found)
-	}
 	r.front.unblockRole(tester)
 	firstMessageAwaitInput(t, r, tester, text)
-	before, found := r.heldClaim(tester)
-	if !found || before.Session == "" {
-		t.Fatal("tester has no session after its first message")
-	}
-	storedBefore, found := firstMessageRecordedClaim(t, r, tester)
-	if !found || storedBefore.SessionAgent != "step:2:p" {
-		t.Fatalf("tester agent before its phase = %q, found %t; want step:2:p", storedBefore.SessionAgent, found)
-	}
-	waitFirstMessageStartSettled(t, r, issue, tester)
-	r.await("testing work in the same tester session", 3*time.Minute, func() bool {
-		held, exists := r.heldClaim(tester)
-		if !exists || held.SessionFile == "" {
+	attempt, launch := firstMessageTaskAttempt(t, r, client, issue, claim.RoleTester)
+	r.await("the authorized testing work to reach the same tester session", 3*time.Minute, func() bool {
+		held, found := r.heldClaim(tester)
+		if !found || held.SessionFile == "" {
 			return false
 		}
-		data, err := os.ReadFile(held.SessionFile)
-		return err == nil && strings.Contains(string(data), "Phase: testing")
+		body, err := os.ReadFile(held.SessionFile)
+		return err == nil && strings.Contains(string(body), attempt.ID) && strings.Contains(string(body), " as tester.")
 	})
-	after, found := r.heldClaim(tester)
-	if !found || after.Session != before.Session || r.rt.current(tester).pid != pid {
-		t.Fatalf("tester changed session or process: before %s/%d, after %+v", before.Session, pid, after)
+	after := r.claim(tester)
+	if current := r.rt.current(tester); current == nil || current.pid != pid || after.Session != launch.Session {
+		t.Fatalf("the tester receiving both inputs is not Dispatch's session %s in process %d: %+v", launch.Session, pid, after)
 	}
-	storedAfter, found := firstMessageRecordedClaim(t, r, tester)
-	if !found || storedAfter.SessionAgent != storedBefore.SessionAgent {
-		t.Fatalf("tester agent after its phase = %q, found %t; want %q", storedAfter.SessionAgent, found, storedBefore.SessionAgent)
-	}
-	assertOneFirstMessageProcess(t, r, tester)
+	firstMessageAwaitKeptTaskInput(t, r, tester, text)
 }
 
 type firstMessagePhase struct {

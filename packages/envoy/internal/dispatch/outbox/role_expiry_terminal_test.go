@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func owedExpiry(t *testing.T, database *store.Store, eventID int64, role string, attempt int, sequence uint64, next *time.Duration) {
@@ -63,7 +63,7 @@ func TestAnEventWhoseKeepsAreAllRefusedEndsOnce(t *testing.T) {
 	owedExpiry(t, rig.database, one.ID, role, 1, 999993, nil)
 	owedExpiry(t, rig.database, one.ID, role, 2, lane[1].Sequence, new(time.Hour))
 
-	refusing := failingKeeps{Client: rig.client, role: role, err: bus.ErrRefused}
+	refusing := failingKeeps{Client: rig.client, role: role, err: envoybustest.ErrRefused}
 	holding(t, rig.withIssueMessages(t, rig.publisherOn(refusing))).passKeptExpiries(ctx, unfenced{})
 
 	if comments := undeliveredCount(t, rig.database, both.ID); comments != 1 {
@@ -87,29 +87,29 @@ func TestAnEventWhoseKeepsAreAllRefusedEndsOnce(t *testing.T) {
 }
 
 type refusingCopies struct {
-	*bus.Client
+	*envoybustest.Client
 	key string
 }
 
-func (p refusingCopies) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p refusingCopies) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return refusingCopiesWindow{Sender: p.Client.WindowUntil(deadline), key: p.key}
 }
 
 type refusingCopiesWindow struct {
-	bus.Sender
+	envoybustest.Sender
 	key string
 }
 
 func (w refusingCopiesWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
 	if strings.Contains(item.DedupeKey, w.key) {
-		return answered(bus.ErrRefused)
+		return answered(envoybustest.ErrRefused)
 	}
 	return w.Sender.PublishStoredAsync(subject, item, msgID)
 }
 
-func (w refusingCopiesWindow) Request(subject string, item contracts.Envelope, opts bus.RequestOptions) <-chan error {
+func (w refusingCopiesWindow) Request(subject string, item contracts.Envelope, opts envoybustest.RequestOptions) <-chan error {
 	if strings.Contains(item.DedupeKey, w.key) {
-		return answered(bus.ErrRefused)
+		return answered(envoybustest.ErrRefused)
 	}
 	return w.Sender.Request(subject, item, opts)
 }
@@ -130,7 +130,7 @@ func TestARefusedCopyDoesNotEndAnEventItsSiblingDelivers(t *testing.T) {
 			const holder = "ses_expiry_sibling_holder"
 			recv := rig.receiver(t, holder)
 			if held {
-				rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+				rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 			}
 			const refusedKey = "agent.takeover.00112233445566778899aabbccddeeff"
 			owedExpiry(t, rig.database, event.ID, role, 1, 999994, nil)
@@ -206,7 +206,7 @@ func TestALostKeepsCopyEndsNothingOnceTheRoleIsOwedTheEventNoMore(t *testing.T) 
 			if mentioning != "" {
 				seedDelivery(t, rig.database, mentioning, "role:"+role, holder, "sent")
 			} else {
-				rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+				rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 			}
 			if _, err := rig.database.Pool.Exec(ctx, `
 				update outbox_role_copy_expiries set next_attempt_at = now() where event_id = $1 and role = $2 and settled_at is null
@@ -242,13 +242,13 @@ func TestATakeoversCopyIsRecordedThoughTheFormerHolderHadTheEvent(t *testing.T) 
 	outbox := holding(t, rig.deps())
 	event := expiredOnce(t, rig, outbox, role)
 	recv := rig.receiver(t, holder)
-	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	outbox.passKeptExpiries(ctx, unfenced{})
 	handedNow(t, recv, "the expired copy with the role claimed")
 
 	taken := envelopeOf(t, keptLane(t, rig.client, role)[0])
 	taken.DedupeKey = "agent.takeover.fedcba9876543210fedcba9876543210"
-	if err := rig.client.PublishStoredAs(ctx, bus.KeptRoleSubject(role), taken, "takeover-after-forward"); err != nil {
+	if err := rig.client.PublishStoredAs(ctx, envoybustest.KeptRoleSubject(role), taken, "takeover-after-forward"); err != nil {
 		t.Fatalf("store the takeover's copy: %v", err)
 	}
 	expire(t, rig.client, role, keptLane(t, rig.client, role)[1])
@@ -264,7 +264,7 @@ func TestAFullExpiryPassRunsAgainBeforeTheOutboxWaits(t *testing.T) {
 	const role, holder = "expiry-full-pass", "ses_expiry_full_pass"
 	// The holder wrote the events itself, so the pass settles each expiry and sends nothing.
 	written := routedEvents(t, rig.database, rig.broker, "T-1", role, model.Actor{Kind: "session", ID: holder}, batchSize+1)
-	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	for index, event := range written {
 		owedExpiry(t, rig.database, event.ID, role, 1, uint64(900_000+index), nil)
 	}

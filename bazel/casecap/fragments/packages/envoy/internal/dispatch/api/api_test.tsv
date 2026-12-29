@@ -1211,7 +1211,6 @@
 ["TestASearchAnswersBeforeItsRecordIsStored"]	300
 ["TestASearchAnswersWhenItsRecordCannotBeStored"]	300
 ["TestASearchAtACutAnswersAParagraphWhosePhraseNoItemHeldWithNothing"]	300
-["TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable"]	300
 ["TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff"]	300
 ["TestASearchAtACutKeepsItsSplitOnAServerThatHedges"]	300
 ["TestASearchAtACutNamesItsKeyAndShape"]	300
@@ -1404,7 +1403,6 @@
 ["TestASubscriptionAfterAVerdictChangeIsSentThatVerdict"]	300
 ["TestASubscriptionKnowsWhichScopesItsCallerHolds"]	300
 ["TestASubscriptionPastTheCapIsRefused"]	300
-["TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval"]	300
 ["TestASubscriptionsContextEndsWhenItsSocketEnds"]	300
 ["TestASuccessorsReplyIsHeldToThePrincipalTheListenerNamesIt"]	300
 ["TestASuggestionCommittedAfterALaterStartedEventIsStillJudged"]	300
@@ -1937,7 +1935,6 @@
 ["TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate"]	300
 ["TestAnUnresponsiveHolderOfARoleMayNotReplyToWhatWasKeptForIt"]	300
 ["TestAnUnstartedChildIsCountedOnTheNearestCardAndNeverLosesItsOwn"]	300
-["TestAnUnsubscribeQueuedBehindAnotherTakesItsPendingRequest"]	300
 ["TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused"]	300
 ["TestAnUntouchedRetiredDocumentIsRemovedWhole"]	300
 ["TestAnUploadBesideABucketlessProcessKeepsItsBytesInTheRow"]	300
@@ -2256,7 +2253,6 @@
 ["TestCommentHistoryListsEachReplacedBodyNewestFirst"]	300
 ["TestCommentMentionExpectsReplyFollowsTheComment"]	300
 ["TestCommentMentionReadProjectionIncludesReplyChain"]	300
-["TestCommentMentionThatLandedThenMissedTheReceiptIsNotDeliveredTwiceOnRetry"]	300
 ["TestCommentMentionsArrayStillServed"]	300
 ["TestCommentOnMovedApprovalAskReportsItsDerivedWaitingOn"]	300
 ["TestCommentPartySetRefusals"]	300
@@ -2393,7 +2389,6 @@
 ["TestDefaultBranchResultStaysOnTheTrunkForAnIssueMergedElsewhere"]	300
 ["TestDelegationAllowedOperations"]	300
 ["TestDelegationAttributionConsumers"]	300
-["TestDelegationForbiddenOperations"]	300
 ["TestDelegationPolicyHoldsRowReadsToComputations"]	300
 ["TestDelegationPolicyInventory"]	300
 ["TestDelegationReplayIsolation"]	300
@@ -3293,10 +3288,6 @@
 ["TestPatchIssueRankSerializesConcurrentMovesIntoSameGap"]	300
 ["TestPatchIssueReassignsClearsAndLeavesAssigneeAlone"]	300
 ["TestPatchMovingStatusAndAssigneeNamesBothMovesLogins"]	300
-["TestPendingMentionRetryKeepsItsOriginalDeliveryMode"]	300
-["TestPendingMentionRetryRechecksCapabilityAgainstCurrentRegistration"]	300
-["TestPendingRoleMentionRetryKeepsTheCreateTimeHolder"]	300
-["TestPendingUnresolvedMentionRetryKeepsTheOriginalError"]	300
 ["TestPerKindMeaningWalksKeepExactSortReach"]	300
 ["TestPerUserAgentStateRejectsMalformedAndFutureCutoffs"]	300
 ["TestPerUserAgentStateRoundTripsAndIsIsolated"]	300
@@ -3742,9 +3733,7 @@
 ["TestStatusWriteDoesNotDeadlockWithBoardMoveBetweenTheIssueAndItsParent"]	300
 ["TestStatusWriteRefusesAParentThatMovesAtEveryAttempt"]	300
 ["TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked"]	300
-["TestStrandedAttemptRetriedDuringAListenerOutageKeepsThePinAndAcceptsTheReply"]	300
 ["TestStrandedMessageAttemptIsResumedRatherThanDeliveredTwice"]	300
-["TestStrandedRoleAttemptRetriedDuringAnOutageKeepsThePinAndTheFirstReply"]	300
 ["TestSuccessorDirectReplyNamesThePersonWhoseInboxReceivesIt"]	300
 ["TestSuggestionAcceptAppliesLiveDocument"]	300
 ["TestSuggestionAcceptChecksClosureBeforeApplyingReplacement"]	300
@@ -4056,7 +4045,6 @@
 ["TestTheListIsTheSameWhicheverBuildMadeTheMoves"]	300
 ["TestTheListedClosedIssueHoldsAnOpenAsk"]	300
 ["TestTheListingAnswersTheFaultLists"]	300
-["TestTheListingAtACutAnswersWhatMainsGroupedJoinAnswered"]	300
 ["TestTheListsLeaveOutADeletedDocument"]	300
 ["TestTheListsPriorityFilterMatchesTheResolvedPriority"]	300
 ["TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle"]	300
@@ -4451,12 +4439,7 @@
 ["TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolders"]	300
 ["TestUnlinkChildrenMakesEachARoot"]	300
 ["TestUnroutedIssueHasNoRouteStatusAndCostsNoListenerCall"]	300
-["TestUnsubscribeAfterResubscriptionAppendsAnotherCompletion"]	300
 ["TestUnsubscribeArtifactSessionRejectsIssueLinkedArtifacts"]	300
-["TestUnsubscribeCommitsItsAuditEventBeforeAListenerFailureAndRetriesIdempotently"]	300
-["TestUnsubscribeIssueSessionRemovesTopicsAppendsEventAndNotifiesTheSession"]	300
-["TestUnsubscribeIssueSessionReportsNotFoundForAnUnknownSession"]	300
-["TestUnsubscribeIssueSessionReportsNotFoundWhenNotSubscribed"]	300
 ["TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers"]	300
 ["TestUnsubscribeOnV2ReadsAnEmptyChunkedBodyOnce"]	300
 ["TestUnsubscribeRefusesABroadWildcardSubscriptionAndLeavesItIntact"]	300

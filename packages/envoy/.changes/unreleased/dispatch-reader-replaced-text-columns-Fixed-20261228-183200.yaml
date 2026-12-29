@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The read role `dispatch_reader` can read `server_processes.keyword_spec_vectors` and
+  `server_processes.excerpts_owed_by_document` where a database still holds them, so `select *`
+  from `server_processes` works for it there. Only a database that ran an earlier text of the
+  migration `20261202072449` or `20261205112557` has those columns.
+time: 2026-12-28T18:32:00Z
+custom:
+  Issue: dispatch-reader-replaced-text-columns

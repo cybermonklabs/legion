@@ -14,8 +14,8 @@ import (
 
 // TestAHandOverEndsAFormsMessageItCannotCopyAndStopsAtAnyOther holds a hand-over pass that meets a
 // role message and a direct message too large to copy, each with one that fits behind it. Stored on
-// the predecessor's Dispatch form, both end in a WARN line, a count and a dead letter that says the
-// predecessor may have received the message, and the two behind them are copied with the form as their
+// the predecessor's Dispatch form, both end in a WARN line, a count and a dead letter that says that a
+// session may have received the message, and the two behind them are copied with the form as their
 // origin. Stored on its three-token agent subject, the first stops the pass.
 func TestAHandOverEndsAFormsMessageItCannotCopyAndStopsAtAnyOther(t *testing.T) {
 	t.Parallel()
@@ -105,10 +105,14 @@ func TestAHandOverEndsAFormsMessageItCannotCopyAndStopsAtAnyOther(t *testing.T) 
 			for _, letter := range sentTo(t, harness.client, sender) {
 				path := tooLargeOn[letter.SourceEventID]
 				told[path]++
-				if mayHaveIt, dropped := saidOfTheMessage(letter); mayHaveIt != "Session "+previous || dropped {
-					t.Errorf("the dead letter of the message that the %s ends says %q and %q, want that session %s may have received it, and not that Envoy dropped it", path, letter.PayloadSummary, letter.Payload, previous)
+				want := letterText{hides: []string{previous, successor}, role: true, received: true}
+				if path == originCopyHandover {
+					want = letterText{hides: []string{successor}, received: true}
+					if !strings.Contains(letter.Payload, "Session "+previous+", or a session that replaced it, may have received the message.") {
+						t.Errorf("the dead letter of the direct message does not say that %s, which the sender addressed, or its successor may have it:\n%s", previous, letter.Payload)
+					}
 				}
-				requireOriginLetterKey(t, letter, sentOn[path])
+				requireOriginLetter(t, letter, sentOn[path], want)
 			}
 			if told[originCopyTakeover] != int(want) || told[originCopyHandover] != int(want) || len(told) != 2*int(want) {
 				t.Errorf("the sender has the dead letters %v, want %v for each of the two messages too large to copy", told, want)
@@ -117,21 +121,6 @@ func TestAHandOverEndsAFormsMessageItCannotCopyAndStopsAtAnyOther(t *testing.T) 
 				t.Errorf("the pass answered %v, want an error only where it stops", passErr)
 			}
 		})
-	}
-}
-
-func saidOfTheMessage(letter contracts.Envelope) (mayHaveIt string, dropped bool) {
-	said := letter.PayloadSummary + "\n" + letter.Payload
-	if before, _, found := strings.Cut(said, " may have received the message"); found {
-		mayHaveIt = before[strings.LastIndexByte(before, '\n')+1:]
-	}
-	return mayHaveIt, strings.Contains(said, "dropped")
-}
-
-func requireOriginLetterKey(t *testing.T, letter contracts.Envelope, sentTo string) {
-	t.Helper()
-	if want := deadLetterKeyPrefix + "origin." + keyedEventID(sentTo+"\x00"+letter.SourceEventID); letter.DedupeKey != want {
-		t.Errorf("the dead letter of %s, sent to %s, has the key %q, want %q, which its words do not change: a listener of another build sends the same letter under it", letter.SourceEventID, sentTo, letter.DedupeKey, want)
 	}
 }
 
@@ -291,7 +280,7 @@ func requireOriginCopiesEnded(t *testing.T, harness listenerDeliveryHarness, lev
 // TestTheRelayEndsAFormsRoleMessageItCannotCopy holds the relay of a session that no longer holds a
 // role over a role message on that session's form whose copy to the kept lane does not fit: the relay
 // acknowledges it, logs and counts its end, and sends the session its next message. Its dead letter
-// says that the session may have received the message, at this first delivery too: the delivery count
+// says that a session may have received the message, at this first delivery too: the delivery count
 // starts at 1 again when the session registers again, so it cannot show that the session received nothing.
 func TestTheRelayEndsAFormsRoleMessageItCannotCopy(t *testing.T) {
 	t.Parallel()
@@ -322,8 +311,5 @@ func TestTheRelayEndsAFormsRoleMessageItCannotCopy(t *testing.T) {
 	if len(letters) != 1 || letters[0].SourceEventID != item.EventID {
 		t.Fatalf("the sender has the dead letters %+v, want one of %s", letters, item.EventID)
 	}
-	if mayHaveIt, dropped := saidOfTheMessage(letters[0]); mayHaveIt != "Session "+reader || dropped {
-		t.Errorf("the dead letter says %q and %q, want that session %s may have received the message, and not that Envoy dropped it", letters[0].PayloadSummary, letters[0].Payload, reader)
-	}
-	requireOriginLetterKey(t, letters[0], "role "+role)
+	requireOriginLetter(t, letters[0], "role "+role, letterText{hides: []string{reader, holder}, role: true, received: true})
 }

@@ -263,6 +263,32 @@ func TestEachErrorOfARoleRequestHasOneKind(t *testing.T) {
 	}
 }
 
+func TestServerRefusalReadsTheServersWordsAlone(t *testing.T) {
+	t.Parallel()
+	const words = "the server's words"
+	past, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	denied := deniedPublishError(heldRoleEndpoint, errors.New(words))
+	unconfirmed := fmt.Errorf("bus: %w: another error of the connection", ErrPublishUnconfirmed)
+	for _, row := range []struct {
+		what string
+		err  error
+		want string
+	}{
+		{"a refused send", denied, words},
+		{"a refused reply subscription", &repliesRefused{errors.New(words)}, words},
+		{"the deadline beside a refused send", roleRequestError(past, heldRoleEndpoint, past.Err(), &denied), words},
+		{"the deadline beside an unconfirmed publish", roleRequestError(past, heldRoleEndpoint, past.Err(), &unconfirmed), ""},
+		{"the deadline alone", roleRequestError(past, heldRoleEndpoint, past.Err(), nil), ""},
+		{"a loss", closedUnsent(), ""},
+	} {
+		got, refused := ServerRefusal(fmt.Errorf("request: %w", row.err))
+		if got != row.want || refused != (row.want != "") {
+			t.Errorf("%s holds the refusal %q, %t; want %q", row.what, got, refused, row.want)
+		}
+	}
+}
+
 func TestARoleSendIsAloneOnlyOnceEveryEarlierVerdictIsRead(t *testing.T) {
 	t.Parallel()
 	var sends roleSends

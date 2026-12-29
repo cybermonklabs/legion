@@ -49,7 +49,7 @@ func TestTheSuiteFactsEqualTheListenersRecordForTheSameDeliveries(t *testing.T) 
 	const number, suiteID, runID = "42", int64(7100), int64(9100)
 	sha := strings.Repeat("e", 40)
 	owner, repo, _ := strings.Cut(testRepo, "/")
-	if err := listener.Record(ctx, contracts.CIObservation{
+	if _, err := listener.Record(ctx, contracts.CIObservation{
 		Owner: owner, Repo: repo, Number: number, SHA: sha, AppID: contracts.GithubActionsAppID, CheckName: "build",
 		CheckRunID: 71001, SuiteID: strconv.FormatInt(suiteID, 10), URL: "https://example.invalid/runs/71001",
 		Status: "completed", Conclusion: "success", ObservedAt: stamp(50).Format(time.RFC3339),
@@ -86,7 +86,7 @@ func TestTheSuiteFactsEqualTheListenersRecordForTheSameDeliveries(t *testing.T) 
 		if len(observations) != 1 {
 			t.Fatalf("the delivery maps to %d listener observations, want 1", len(observations))
 		}
-		if err := listener.RecordSuiteEvent(ctx, observations[0]); err != nil {
+		if _, err := listener.RecordSuiteEvent(ctx, observations[0]); err != nil {
 			t.Fatalf("fold the delivery into the listener's record: %v", err)
 		}
 	}

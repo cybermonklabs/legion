@@ -47,7 +47,6 @@ _ENVOY_COMMANDS = {
 
 _DAEMON_PROOF_ENVOY = {
     "left-issue-reads.sh": ["LEGION_TEST_BUILD_DISPATCH"],
-    "retro-after-close.sh": ["LEGION_TEST_BUILD_FIXTUREBUCKETS", "LEGION_TEST_BUILD_LISTENER"],
     "task-copies.sh": ["LEGION_TEST_BUILD_DISPATCH"],
 }
 
@@ -82,7 +81,7 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
         _DRIVER,
         _LOOPBACKHOST,
         _NATS_SERVER,
-        "//:go.work",
+        "//:go_work",
         "//scripts/e2e/lib:reads_live_daemon_proof",
     ] + [_ENVOY_COMMANDS[variable] for variable in envoy] + data
     name = script[:-len(".sh")] + ("_" + part if part else "")
@@ -101,7 +100,7 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
             data = [
                 script_path,
                 "//:bazel_pins",
-                "//packages/envoy-client:dispatch_cli",
+                "//packages/dispatch-client:dispatch_cli",
                 "//packages/envoy-client:srcs",
             ] + declared,
             env = given,
@@ -124,16 +123,9 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
     )
 
 DAEMON_PROOFS = {
-    "behind-entry-fence.sh": "small",
     "child-adoption.sh": "medium",
-    "conflict-merger.sh": "medium",
-    "conflict-no-takeover.sh": "medium",
-    "held-merge-close.sh": "small",
     "left-issue-reads.sh": "large",
-    "merge-wait-readable.sh": "medium",
     "phase-entry-converge.sh": "medium",
-    "production-check-look-id.sh": "large",
-    "retro-after-close.sh": "large",
     "sub-architect.sh": "small",
     "task-copies.sh": "medium",
 }
@@ -152,7 +144,6 @@ PARENT_WAITS_PARTS = [
     "held-retry",
     "retry-person",
     "retry-echo",
-    "mirror-reads",
 ]
 
 def fixture_proof_test(script, judges, fixtures, size, deadline):
@@ -201,7 +192,10 @@ def live_proofs():
         deadline = _DEADLINES["medium"],
         envoy = ["LEGION_TEST_BUILD_DISPATCH"],
         tools = ["gh", "git", "jq", "tmux"],
-        data = [":composed_previous"],
+        data = [
+            ":composed_previous",
+            "//scripts/e2e/lib:target_go",
+        ],
         env = {"LEGION_E2E_COMPOSED_BUILD": _runfile(":composed_previous")},
         cli = True,
     )

@@ -40,7 +40,7 @@ func unreadHandoffRig(t *testing.T, sessionID string, named bool, deny ...string
 	if named {
 		putLegionAgent(t, agents, legionAgentEntry(sessionID, "INFRA-204", "implementer"))
 	}
-	stateAnswering(t, agents, true)
+	stateAnswering(t, agents, "infra", true)
 	harness.config.handoff = &legionHandoff{
 		client: harness.config.client, registry: harness.config.registry, sessions: harness.config.sessions,
 		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs),

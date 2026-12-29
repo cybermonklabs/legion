@@ -27,6 +27,7 @@ const (
 	issueFactAdvance
 	issueFactAdvanceRevision
 	issueFactRankRevision
+	issueFactCancelledClose
 	issueFactOwner
 	issueFactOwnerComponent
 	issueFactProjectRepo
@@ -35,7 +36,7 @@ const (
 
 type issueFactRead struct {
 	places, first, second, optional, id, number, holds, also string
-	from                                                     string
+	order, from                                              string
 	repeats                                                  bool
 }
 
@@ -50,7 +51,7 @@ var issueFactReads = [issueFactCount]issueFactRead{
 		from: `listed k join artifacts a on a.is_primary and a.issue_key = k.key`,
 	},
 	issueFactBlocker: {
-		places: `k.place order by k.place, l.target_key`, first: `l.target_key order by k.place, l.target_key`,
+		places: `k.place`, first: `l.target_key`, order: ` order by k.place, l.target_key`,
 		from: `listed k join issue_links l on l.kind = 'blocked_by' and l.issue_key = k.key`,
 	},
 	issueFactOpenAsk: {
@@ -74,13 +75,19 @@ var issueFactReads = [issueFactCount]issueFactRead{
 		places: `k.place`, number: `r.revision`,
 		from: `listed k join delivery_rank_issue_revisions r on r.issue_key = k.key`,
 	},
+	issueFactCancelledClose: {
+		places: `k.place`, number: `c.seq`,
+		from: `listed k join events c on c.issue_key = k.key and c.type = 'issue.closed' and c.payload #>> '{close,disposition}' = 'cancelled'
+			where not exists (
+				select from events later where later.issue_key = c.issue_key and later.type = 'issue.closed' and later.seq > c.seq
+			)`,
+	},
 	issueFactOwner: {
 		first: `ic.issue_key`, second: `ic.mode`, optional: `ic.reason`,
 		from: `issue_components ic where ic.issue_key in (select component_owner from listed)`,
 	},
 	issueFactOwnerComponent: {
-		first: `m.issue_key order by m.issue_key collate "C", m.component_id`, second: `m.component_id order by m.issue_key collate "C", m.component_id`,
-		holds: `x.id is not null order by m.issue_key collate "C", m.component_id`,
+		first: `m.issue_key`, second: `m.component_id`, holds: `x.id is not null`, order: ` order by m.issue_key collate "C", m.component_id`,
 		from: `issue_component_members m ` + issueComponentsModelJoin + `
 			where m.issue_key in (select component_owner from listed)`,
 	},
@@ -111,7 +118,7 @@ var issueFactsQuery = func() string {
 				query += `, null::` + column.kind + `[]`
 				continue
 			}
-			query += `, array_agg(` + column.value + `)`
+			query += `, array_agg(` + column.value + read.order + `)`
 		}
 		query += `
 	from ` + read.from
@@ -312,6 +319,12 @@ func (run *issueRun) fill(place int, project string, row *issueSummaryRow) {
 		rankRevision = ranks.number[at]
 	}
 	row.issue.RankRevision = &rankRevision
+	if row.issue.Status == "done" {
+		closes := &facts[issueFactCancelledClose]
+		for _, at := range closes.at(place) {
+			row.issue.CancelledCloseSeq = closes.number[at]
+		}
+	}
 }
 
 var issueRowsQuery = `select i.key, i.project_key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
