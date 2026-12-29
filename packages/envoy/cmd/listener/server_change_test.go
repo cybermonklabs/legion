@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -108,6 +109,8 @@ type serverChangeSoak struct {
 	calls       sync.WaitGroup
 
 	registration []byte
+
+	consumerMissingBeforeRegistration bool
 
 	mu               sync.Mutex
 	messages         []*soakMessage
@@ -214,11 +217,11 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 	for kind := range kindCount {
 		senders.Go(func() { s.sendEvery(kind, stopSending) })
 	}
-	s.quietSending(t)
+	settledThrough := s.quietSending(t, 0)
 	moves := 2 * serverChangeDisruptionsOfEachKind
 	for move := range moves {
 		s.disrupt(t, move%2 == 0, move == moves/2)
-		s.quietSending(t)
+		settledThrough = s.quietSending(t, settledThrough)
 	}
 	close(stopSending)
 	senders.Wait()
@@ -397,31 +400,28 @@ func (s *serverChangeSoak) onReconnect(at time.Time, server string) {
 	}
 }
 
-func (s *serverChangeSoak) awaitReceived(t *testing.T, from time.Time) {
+func (s *serverChangeSoak) awaitReceived(t *testing.T, from time.Time, first, end int) {
 	t.Helper()
 	settled := time.After(time.Until(from.Add(serverChangeSettle)))
 	for {
-		missing := s.notReceived(from)
+		missing := s.notReceived(first, end)
 		if missing == 0 {
 			return
 		}
 		select {
 		case <-settled:
-			t.Logf("the quiet window ended after %s with %d messages sent before it not received", serverChangeSettle, missing)
+			t.Logf("the quiet window ended after %s with %d messages from the preceding interval not received", serverChangeSettle, missing)
 			return
 		case <-time.After(serverChangeRetryDelay):
 		}
 	}
 }
 
-func (s *serverChangeSoak) notReceived(sentBefore time.Time) int {
+func (s *serverChangeSoak) notReceived(first, end int) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	missing := 0
-	for _, message := range s.messages {
-		if !message.sentAt.Before(sentBefore) {
-			continue
-		}
+	for _, message := range s.messages[first:end] {
 		select {
 		case <-message.done:
 			if message.failure != "" {
@@ -442,6 +442,11 @@ func (s *serverChangeSoak) notReceived(sentBefore time.Time) int {
 
 func (s *serverChangeSoak) awaitConsumerDrained(t *testing.T) {
 	t.Helper()
+	if s.consumerMissingBeforeRegistration {
+		// The test already reported the missing consumer. The delivery assertion
+		// uses the normal tail even if registration made another consumer.
+		return
+	}
 	consumer, ok := bus.SessionConsumerName(serverChangeSession)
 	if !ok {
 		t.Fatalf("no session consumer name for %s", serverChangeSession)
@@ -451,6 +456,9 @@ func (s *serverChangeSoak) awaitConsumerDrained(t *testing.T) {
 		info, err := s.js.ConsumerInfo(bus.Stream, consumer)
 		switch {
 		case err == nil && consumerDrained(info):
+			return
+		case errors.Is(err, natsgo.ErrConsumerNotFound):
+			t.Errorf("the stand-in's consumer %s was missing while waiting for it to drain: %v", consumer, err)
 			return
 		case time.Now().After(deadline):
 			t.Logf("the stand-in's consumer still held messages %s after the last send: %+v, %v",
@@ -478,6 +486,11 @@ func (s *serverChangeSoak) awaitUnacknowledged(t *testing.T, dropped time.Time) 
 			return "none stored since the drop", false
 		}
 		info, err := s.js.ConsumerInfo(bus.Stream, consumer, natsgo.MaxWait(serverChangeConsumerRead))
+		if errors.Is(err, natsgo.ErrConsumerNotFound) {
+			t.Errorf("the stand-in's consumer %s was missing before re-registration: %v", consumer, err)
+			s.consumerMissingBeforeRegistration = true
+			return err.Error(), true
+		}
 		if err != nil {
 			return err.Error(), false
 		}
@@ -599,14 +612,16 @@ func (s *serverChangeSoak) call(port int, method, path string, body any, timeout
 	return response.StatusCode, answer, nil
 }
 
-func (s *serverChangeSoak) quietSending(t *testing.T) {
+func (s *serverChangeSoak) quietSending(t *testing.T, settledThrough int) int {
 	t.Helper()
 	s.mu.Lock()
 	outagesBefore := len(s.outages)
-	s.mu.Unlock()
+	end := len(s.messages)
 	from := time.Now()
+	s.mu.Unlock()
 	time.Sleep(serverChangeQuiet)
-	s.awaitReceived(t, from)
+	// Wait once for the preceding sends. The final assertion still checks all sends.
+	s.awaitReceived(t, from, settledThrough, end)
 	to := time.Now()
 	s.mu.Lock()
 	moved := len(s.outages) != outagesBefore
@@ -629,6 +644,7 @@ func (s *serverChangeSoak) quietSending(t *testing.T) {
 			t.Fatalf("the %s message %d of a quiet window was still unanswered past envoy-client's two attempts", serverChangeKinds[message.kind].name, message.number)
 		}
 	}
+	return end
 }
 
 func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) {
