@@ -484,9 +484,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The parser version binds a body's carried inputs to the rules that read them; a reader accepts no inputs from another version.
 
 - Dispatch credits a merged pull request from its whole history, on its head row and on its delivery row.
-  GitHub lists 250 of a pull request's commits at most, so a list that may be cut decides no stored commit keys and no kept read.
-  Delivery's steps and the head writes that hold no results read's memo read the comparison of the base and the head once, then take the commit keys stored at that head and base, under a version that no parser version equals.
+  GitHub lists 250 of a pull request's commits at most, so a merged pull request's list of 250 may be cut and decides no stored commit keys and no kept read.
+  The intake's head write, the reconcile's refresh, backfill and partial completion, and a merge's completion read the comparison of the base and the head once and file its commit keys under a version that no parser version equals.
+  Those keys then decide the pull request at its merged head and base branch: only a merged pull request's read files keys under that version, and its head and base no longer move.
+  A delivery step that read the whole history writes the head row's issue as well, and creates a merged head row that is missing; under the head row's lock, a credit from a cut list never replaces keys that a whole read stored.
   A results read, and the read-through of a recorded result, asks GitHub nothing more than the list.
+  A pull request that has not merged is credited from the commits its writes read, and its keys are filed and taken under the parser's version.
+  An intake event or a reconcile pass reads a history at most once while its head and base stay the same, a failed or refused read included, apart from three cases where no row can carry what the first read found: a head row that is not read beside a partial delivery row, a head row that is not read beside a delivery row whose inputs no read stored, and an owed merge replayed with no delivery row.
+  A history that GitHub refuses for good, past 10,000 commits or with a count that does not match, leaves its rows incomplete, stamps the head row and stops the backfill asking; a page that fails leaves them unread for the next pass.
+  A redelivered merge whose effect a handling already stored reads nothing from GitHub, because the effect's claim commits only with its delivery row.
 
 - The order of Dispatch's subjects is held by depguard: `checks/subject-order/depguard.yml` names, for each subject, the subjects whose packages it may not import, and refuses every subject to each other folder of `internal/dispatch`, a new one too, but the folders that it excepts because they still import one.
   Each subject's rule comes with the pull request that makes its imports hold, so the file holds only rules that pass.

@@ -250,7 +250,7 @@ func markHeadNotStored(err error) error {
 // no other head.
 //
 // A merged pull request is credited from its whole history. GitHub lists 250 of a pull request's
-// commits at most, so a merged list of 250 commits or more may be cut (mayBeCut). Such a list files
+// commits at most, so a merged list of 250 commits or more may be cut (mergedListMayBeCut). Such a list files
 // no keys and decides no kept read. The write takes the keys stored under wholeHistoryKeysVersion at
 // its head and base branch where they exist: only a merged pull request's write or whole read files
 // keys under that version, and a merged pull request's head and base no longer move, so those keys
@@ -2322,7 +2322,7 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 		listed.Messages, readErr = messages.readAt(readCtx, waits, client, readToken, owner, repo, number, read.at)
 	}
 	messagesRead, cut := listed.Messages, false
-	if readErr == nil && read.at.merged && mayBeCut(read.at, len(messagesRead)) {
+	if readErr == nil && read.at.merged && mergedListMayBeCut(len(messagesRead)) {
 		if read.stored == nil {
 			keys, err := storedCommitKeys(ctx, pool, read.keysRepo, number, read.at.sha, read.at.base, true)
 			if err != nil {
@@ -2352,7 +2352,7 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 	}
 	facts.CommitMessages = messagesRead
 	attributed, err = a.headAttribution(ctx, logger, pool, facts, headRepo)
-	if err != nil && read.whole && read.at.merged && mayBeCut(read.at, len(listed.Messages)) {
+	if err != nil && read.whole && read.at.merged && mergedListMayBeCut(len(listed.Messages)) {
 		noteHistoryReadFailed(ctx, pullRepo, number, err)
 	}
 	attributed.messages = messagesRead

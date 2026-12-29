@@ -27,8 +27,6 @@ const (
 	maxHistoryCommits        = 10_000
 )
 
-const listedCommitsBound = maxCommitPages * githubapp.CommitsPerPage
-
 const wholeHistoryKeysVersion = -attributiontext.Version
 
 var errHistoryTooLong = githubapp.PageLimitError((maxHistoryCommits + comparePageSize - 1) / comparePageSize)
@@ -120,11 +118,8 @@ func logHistoryRead(logger *slog.Logger, repoFull string, number, listPages, his
 		"history_calls", historyCalls, "whole", err == nil, "error", err)
 }
 
-func mayBeCut(at commitHead, listed int) bool {
-	if at.merged {
-		return listed >= pullRequestCommitListCap
-	}
-	return listed >= listedCommitsBound
+func mergedListMayBeCut(listed int) bool {
+	return listed >= pullRequestCommitListCap
 }
 
 func readPullRequestHistory(ctx context.Context, waits pageClock, logger *slog.Logger, client *githubapp.Client, token func() (string, error), owner, repo string, number int, pull pullHistory, reserve func(pagesLeft int) error) (messages []string, calls int, err error) {

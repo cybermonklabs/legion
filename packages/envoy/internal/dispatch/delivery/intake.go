@@ -892,8 +892,9 @@ var errCommitsOfNoHead = errors.New("the commit list names no head to file it un
 // intake files them.
 //
 // A list proves a head's commits, not all of them: GitHub lists 250 of a pull request's commits at
-// most, and readAt's comparison stops at its page bound, so such a list may be cut (mayBeCut), and
-// attributeHead credits a merged pull request from its whole history instead.
+// most, so a merged pull request's list of 250 may be cut (mergedListMayBeCut), and attributeHead
+// credits such a pull request from its whole history instead. A pull request that has not merged
+// is credited from the commits its write reads, a comparison cut at readAt's page bound included.
 func (at commitHead) proves(list githubapp.CommitList) bool {
 	return at.merged || at.sha != "" && (at.baseRead || at.baseEvent) &&
 		list.FirstPageOnly && list.Last == at.sha
