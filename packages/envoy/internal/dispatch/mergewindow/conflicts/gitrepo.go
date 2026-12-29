@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 var maintainEvery int64 = 32768
@@ -105,17 +107,6 @@ func (r *repository) objectFormat() string {
 		return *format
 	}
 	return "sha1"
-}
-
-func objectFormatOf(sha string) string {
-	switch {
-	case !shaRule.MatchString(sha):
-		return ""
-	case len(sha) == 64:
-		return "sha256"
-	default:
-		return "sha1"
-	}
 }
 
 type gitRunner struct {
@@ -376,7 +367,7 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 	}
 	named := ""
 	for _, sha := range shas {
-		if named = objectFormatOf(sha); named != "" {
+		if named = commitid.FormatName(sha); named != "" {
 			break
 		}
 	}
@@ -1093,7 +1084,7 @@ func (r *repository) forwardMergeOnly(ctx context.Context, via remote, base stri
 				return false, fmt.Errorf("merge the parents of %s again: %w", commit[0], err)
 			}
 			tree := strings.TrimSpace(string(out))
-			if !shaRule.MatchString(tree) {
+			if !commitid.Valid(tree) {
 				return false, fmt.Errorf("git merge-tree returned no tree for the parents of %s", commit[0])
 			}
 			return tree != commit[1], nil
@@ -1191,7 +1182,7 @@ func (r *repository) writeRollUp(ctx context.Context, g gitRunner, trashes strin
 		return nil, err
 	}
 	hash := strings.TrimSpace(string(out))
-	if !shaRule.MatchString(hash) {
+	if !commitid.Valid(hash) {
 		return nil, fmt.Errorf("git pack-objects named no pack it wrote: %q", hash)
 	}
 	name := "pack-" + hash

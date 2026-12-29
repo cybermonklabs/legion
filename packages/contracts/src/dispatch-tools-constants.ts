@@ -159,4 +159,8 @@ export const COMMIT_ID_PATTERN = new RegExp(
   `^(?:${COMMIT_ID_FORMATS.map(({ hexLength }) => `[0-9a-f]{${hexLength}}`).join("|")})$`
 );
 
-export const COMMIT_ID_RULE_WORDS = `${COMMIT_ID_FORMATS[0].hexLength} lowercase hex characters, or ${COMMIT_ID_FORMATS[1].hexLength} for a SHA-256 repository`;
+export const COMMIT_ID_RULE_WORDS = COMMIT_ID_FORMATS.map(({ name, hexLength }, index) =>
+  index === 0
+    ? `${hexLength} lowercase hex characters`
+    : `${hexLength} for a ${name.replace(/^sha/, "SHA-")} repository`
+).join(", or ");

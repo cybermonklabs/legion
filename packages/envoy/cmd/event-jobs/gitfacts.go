@@ -1059,8 +1059,7 @@ func (c *lineCounts) classify(path, text string) {
 }
 
 func remoteLacks(err error) bool {
-	return strings.Contains(err.Error(), "not our ref") || strings.Contains(err.Error(), "unadvertised object") ||
-		strings.Contains(err.Error(), "couldn't find remote ref")
+	return strings.Contains(err.Error(), "not our ref") || strings.Contains(err.Error(), "unadvertised object")
 }
 
 const (
@@ -1074,7 +1073,11 @@ type fixCount struct {
 }
 
 func (j *gitFactsJob) fixLines(ctx context.Context, read *repoRead, from, to string) (fixCount, bool, error) {
+	format := commitid.FormatName(read.tip)
 	for _, sha := range []string{from, to} {
+		if stored := commitid.FormatName(sha); format != "" && stored != "" && stored != format {
+			return fixCount{}, false, nil
+		}
 		if _, err := j.gitOutput(ctx, read.dir, "cat-file", "-e", sha+"^{commit}"); err == nil {
 			continue
 		}

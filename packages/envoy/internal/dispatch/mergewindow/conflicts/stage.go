@@ -331,7 +331,7 @@ func (g *gitRunner) remoteStagingRefs(ctx context.Context, names []string) (map[
 	refs := make(map[string]string)
 	for line := range strings.Lines(string(out)) {
 		sha, ref, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
-		if !ok || !shaRule.MatchString(sha) {
+		if !ok || !commitid.Valid(sha) {
 			return nil, fmt.Errorf("git ls-remote returned an unread staging ref")
 		}
 		for _, name := range names {

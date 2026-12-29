@@ -194,6 +194,9 @@ func TestDiskPressureRefusesAStagingDeleteBeforeGit(t *testing.T) {
 	if status != http.StatusServiceUnavailable || !strings.Contains(text, "git disk pressure") {
 		t.Fatalf("a delete under disk pressure: %d %s, want 503 naming git disk pressure", status, text)
 	}
+	if stats, _ := conflicts.Stats(h, "o/r"); len(stats.Git) != 0 {
+		t.Fatalf("the refused delete ran git commands: %+v", stats.Git)
+	}
 	if entries, err := os.ReadDir(gitDir); err != nil || len(entries) != 0 {
 		t.Fatalf("the refused delete wrote git state: %v (%v)", entries, err)
 	}

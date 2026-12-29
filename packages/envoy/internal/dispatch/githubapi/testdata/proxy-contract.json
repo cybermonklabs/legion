@@ -1,6 +1,6 @@
 {
   "prefix": "/api/github/rest/",
-  "readable": "^repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:(?<reference>pulls|issues)/[0-9]+|commits/(?<checks>(?:[0-9a-fA-F]{7,40}|[0-9a-fA-F]{7,64}))/check-runs|(?<runs>actions/runs))$",
+  "readable": "^repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:(?<reference>pulls|issues)/[0-9]+|commits/(?<checks>[0-9a-fA-F]{7,64})/check-runs|(?<runs>actions/runs))$",
   "referenceGroup": "reference",
   "checkRunsGroup": "checks",
   "checkRunsQuery": "^(per_page|page)=[0-9]+$",

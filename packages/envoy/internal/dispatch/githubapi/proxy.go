@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -34,11 +34,7 @@ const (
 	SourceGitHub = "github"
 )
 
-var eitherCaseCommitID = strings.NewReplacer("^", "", "$", "", "a-f", "a-fA-F").Replace(contracts.CommitIDPattern)
-
-var abbreviatedCommitID = regexp.MustCompile(`\{([0-9]+)\}`).ReplaceAllString(eitherCaseCommitID, `{7,$1}`)
-
-var readable = regexp.MustCompile(`^repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:(?<reference>pulls|issues)/[0-9]+|commits/(?<checks>` + abbreviatedCommitID + `)/check-runs|(?<runs>actions/runs))$`)
+var readable = regexp.MustCompile(`^repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:(?<reference>pulls|issues)/[0-9]+|commits/(?<checks>` + commitid.AbbreviatedPattern(7) + `)/check-runs|(?<runs>actions/runs))$`)
 
 var (
 	referenceGroup = readable.SubexpIndex("reference")
@@ -48,7 +44,7 @@ var (
 
 var pageQuery = regexp.MustCompile(`^(per_page|page)=[0-9]+$`)
 
-var workflowRunsQuery = regexp.MustCompile(`^(head_sha)=` + eitherCaseCommitID + `$|^(per_page|page)=[0-9]+$`)
+var workflowRunsQuery = regexp.MustCompile(`^(head_sha)=` + commitid.EitherCasePattern() + `$|^(per_page|page)=[0-9]+$`)
 
 const workflowRunsCommit = "head_sha"
 

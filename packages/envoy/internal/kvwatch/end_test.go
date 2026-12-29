@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -11,6 +12,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -217,6 +220,39 @@ func TestADeleteConsumerAnsweredErrDisconnectedDuringEndIsAWarning(t *testing.T)
 	if len(got) != 1 || !strings.Contains(got[0], "WARN") || !strings.Contains(got[0], natsgo.ErrDisconnected.Error()) {
 		t.Fatalf("End logged %v, want one WARN naming ErrDisconnected", got)
 	}
+}
+
+// A watcher's stop deletes its consumer with a CONSUMER.DELETE (nats.go's Stop), so an answer of
+// that delete that carries a server's error code, such as that of a consumer the server removed
+// already, writes that answer's line where the stop returns it (subscription.stop).
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestAStopsDeleteAnsweredWithACodeWritesItsLine(t *testing.T) {
+	uri := testnats.URL(t)
+	_, kv := bucket(t, uri)
+	held := failingStopKV{heldWatchKV: holdWatch(kv), stopErr: natsgo.ErrConsumerNotFound}
+	logger, _ := jsonLogger(t)
+	lines := eventlinetest.Install(t, eventline.Listener, "replica-a", time.Hour)
+	w := kvwatch.New("test cache", held.handle(), newSeen(), kvwatch.WithLogger(logger))
+	w.Start()
+	armedWatch(t, held.heldWatchKV, "the watch to arm its watcher")
+	close(held.release)
+	eventually(t, "the first read to follow", w.Following)
+	w.End(context.Background())
+	if got, want := deleteLines(t, lines, "subscription.stop"), []float64{10014}; !slices.Equal(got, want) {
+		t.Fatalf("End's stop of the watcher wrote CONSUMER.DELETE lines with the codes %v, want %v", got, want)
+	}
+}
+
+func deleteLines(t *testing.T, lines *eventlinetest.Lines, caller string) []float64 {
+	t.Helper()
+	var codes []float64
+	for _, line := range lines.Entries(t) {
+		if line["event"] == "envoy.jetstream_api_error" && line["family"] == "CONSUMER.DELETE" && line["caller"] == caller {
+			codes = append(codes, line["code"].(float64))
+		}
+	}
+	return codes
 }
 
 func endsWaiting(ids []uint64) int {

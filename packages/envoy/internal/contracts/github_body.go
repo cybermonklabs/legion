@@ -1,7 +1,5 @@
 package contracts
 
-import "strings"
-
 const GithubBodyHeadroom = 8 << 10
 
 func GithubBodyMarker(item Envelope, input GithubEnvelopeInput, bodyBytes int, reason string) Envelope {
@@ -27,7 +25,7 @@ func githubBodyObject(event string, body map[string]any) EnvelopeGithubBodyOmitt
 		return EnvelopeGithubBodyOmitted{ObjectID: nestedNumberString(body, "review", "id"), Number: githubNumber(event, body), HeadSha: nestedString(body, "review", "commit_id")}
 	case "push":
 		after := stringValue(body["after"])
-		if receiptHead.MatchString(after) && strings.Trim(after, "0") == "" {
+		if ZeroCommitID(after) {
 			after = ""
 		}
 		return EnvelopeGithubBodyOmitted{

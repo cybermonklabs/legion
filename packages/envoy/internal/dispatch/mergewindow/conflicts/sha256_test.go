@@ -3,16 +3,7 @@ package conflicts
 import (
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/contracts"
 )
-
-func TestTheWorkersCommitRuleIsTheSharedOne(t *testing.T) {
-	t.Parallel()
-	if shaRule.String() != contracts.CommitIDPattern {
-		t.Fatalf("the worker's commit rule is %q, want contracts.CommitIDPattern, %q", shaRule.String(), contracts.CommitIDPattern)
-	}
-}
 
 func TestTheWorkerTakesACommitOfEitherObjectForm(t *testing.T) {
 	t.Parallel()
@@ -28,9 +19,6 @@ func TestTheWorkerTakesACommitOfEitherObjectForm(t *testing.T) {
 		}
 		if format == "" && (err == nil || !strings.Contains(err.Error(), "base")) {
 			t.Errorf("parseCommit(%q) = %q, %v; want a refusal naming base", sha, got, err)
-		}
-		if objectFormatOf(sha) != format {
-			t.Errorf("objectFormatOf(%q) = %q, want %q", sha, objectFormatOf(sha), format)
 		}
 	}
 }
