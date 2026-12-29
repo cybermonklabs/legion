@@ -1,0 +1,167 @@
+// Package sessionlog is the harness log: a Postgres database of the harness's own, where each
+// session is an ordered sequence of events. Postgres keeps the order, refuses a fenced write whose
+// lease epoch is not the live one, and wakes listeners with NOTIFY agentsession on every commit
+// that adds an event.
+package sessionlog
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+)
+
+// Log is the harness log. Create, AppendInput, AppendResult and Write commit their events in one
+// transaction each, under the session row's lock, which assigns the session's next seqs.
+type Log interface {
+	Create(ctx context.Context, creator event.Actor, s SessionSpec) (uuid.UUID, error)
+	Children(ctx context.Context, parent uuid.UUID) ([]uuid.UUID, error)
+	AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts AppendOpts) (seq int64, dup bool, err error)
+	AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error)
+	Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error)
+	WriteChunks(ctx context.Context, sid uuid.UUID, epoch int64, callID string, from int, chunks [][]byte) error
+	Acquire(ctx context.Context, sid uuid.UUID, owner string) (epoch int64, err error)
+	Renew(ctx context.Context, sid uuid.UUID, epoch int64) error
+	Release(ctx context.Context, sid uuid.UUID, epoch int64) error
+	Permit(ctx context.Context, sid uuid.UUID, actor event.Actor, action access.Action) error
+	Load(ctx context.Context, sid uuid.UUID) (Snapshot, error)
+	Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error)
+	Chunks(ctx context.Context, sid uuid.UUID, callID string, from, to int) ([]byte, error)
+	Wake(ctx context.Context) (<-chan Notice, error)
+	Follow(ctx context.Context) (<-chan Notice, error)
+	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)
+	AgentDefinition(ctx context.Context, digest string) (name string, body []byte, err error)
+	RecordAgentDefinition(ctx context.Context, sid uuid.UUID, epoch int64, origin, digest string) error
+	RegisterExecutor(ctx context.Context, e Executor) (uuid.UUID, error)
+	ResolveExecutor(ctx context.Context, id string) (Executor, error)
+	ExecutorIncarnations(ctx context.Context, ids []string) (map[string]uuid.UUID, error)
+	RemoveExecutor(ctx context.Context, id string) error
+}
+
+// AppendOpts are AppendInput's conditions, judged under the session row's lock. IfIdle refuses the
+// input with ErrBusy while a turn is open or a wake input waits for a turn; IfBusy refuses it with
+// ErrIdle otherwise. WakeWhenAllOf makes an input wake the session only when every listed delivery
+// id, its own counting as present, is already in the session; otherwise it is kept quiet.
+type AppendOpts struct {
+	IfIdle        bool
+	IfBusy        bool
+	WakeWhenAllOf []string
+	ValidateInput func() error
+}
+
+// SessionSpec is what a session is created with. Root is the session itself for a root session
+// (uuid.Nil asks Create to use the new id, or the parent's root for a child). Detached children are
+// not cancelled when their parent closes. Key names a session uniquely among its parent's children,
+// or among roots of the same owner. After the creation checks pass, Create with a key already
+// taken there returns that session instead of creating another.
+type SessionSpec struct {
+	Parent      *uuid.UUID
+	Root        uuid.UUID
+	Key         string
+	Detached    bool
+	Agent       string
+	AgentDigest string
+	AgentOrigin string
+	Workspace   *event.WorkspaceRef
+	Depth       int
+	Tools       []string
+	Env         map[string]string
+}
+
+// Executor is an executor's record: where it serves, and the bearer token it accepts. Only the
+// driver's role may read the token.
+type Executor struct {
+	ID          string
+	URL         string
+	Token       string
+	Incarnation uuid.UUID
+}
+
+// State is a session's state on its head row.
+type State string
+
+const (
+	StateOpen  State = "open"
+	StateEnded State = "ended"
+)
+
+// Head is a session's row: its spec, its lease and what its log holds. ExpiresAt is zero when no
+// lease was ever taken. PendingInputs are the wake inputs no turn has taken, OpenCalls the calls
+// that can still start or are waiting for a result, CompactPending a request that no checkpoint or
+// compaction_failed has answered, and ClosePending a close request.
+type Head struct {
+	ID                uuid.UUID
+	Spec              SessionSpec
+	DefinitionOrigin  string
+	DefinitionDigest  string
+	Owner             event.Actor
+	Ancestors         []uuid.UUID
+	LeaseOwner        string
+	Epoch             int64
+	ExpiresAt         time.Time
+	HeadSeq           int64
+	CheckpointSeq     int64
+	State             State
+	OpenTurn          int
+	PendingInputs     []int64
+	OpenCalls         []string
+	ChildEndPublished bool
+	CompactPending    bool
+	ClosePending      bool
+	CreatedAt         time.Time
+}
+
+// Snapshot is what a driver resumes a session from. Checkpoint is the newest checkpoint event, nil
+// for none, and Tail every event after the seq it covers (after seq 0 without one), the checkpoint
+// itself included. Inputs and Calls are the unfinished inputs and the unfinished calls' planned
+// and started events at or before that seq, which the tail does not hold. BytesRead is the size of
+// the bodies and raw bytes the load read.
+type Snapshot struct {
+	Head       Head
+	Checkpoint *event.Event
+	Tail       []event.Event
+	Inputs     []event.Event
+	Calls      []event.Event
+	BytesRead  int64
+	Rows       int64
+	MinSeq     int64
+}
+
+var (
+	// ErrFenced is a fenced write, renewal or release whose epoch is not the session's live lease.
+	ErrFenced = errors.New("sessionlog: the lease epoch is not the session's live lease")
+	// ErrHeld is an Acquire while another owner's lease is live.
+	ErrHeld = errors.New("sessionlog: another lease on the session is live")
+	// ErrBusy is an AppendInput with IfIdle while a turn is open or a wake input waits for one.
+	ErrBusy = errors.New("sessionlog: the session is busy")
+	// ErrIdle is an AppendInput with IfBusy while no turn is open and no wake input waits for one.
+	ErrIdle = errors.New("sessionlog: the session is idle")
+	// ErrSchemaOld is CheckSchema's answer for a database that has not applied every migration the
+	// binary embeds: run `legion-harness migrate` first.
+	ErrSchemaOld = errors.New("sessionlog: the database's schema is older than this binary's")
+	// ErrEnded is an AppendInput to a session that has ended. A repeated delivery id is still
+	// answered with its first entry.
+	ErrEnded = errors.New("sessionlog: the session has ended")
+	// ErrNoSession is a call that names a session the log does not hold.
+	ErrNoSession = errors.New("sessionlog: no such session")
+	// ErrNoDefinition is an AgentDefinition of a digest the log does not hold.
+	ErrNoDefinition = errors.New("sessionlog: no such agent definition")
+	// ErrNoExecutor is a ResolveExecutor of an id the log does not hold.
+	ErrNoExecutor = errors.New("sessionlog: no such executor")
+	// ErrResultExists is a tool_started for a call that already has a result.
+	ErrResultExists = errors.New("sessionlog: the call already has a result")
+	// ErrNotPlanned refuses a start, result or output for a call the session never planned.
+	ErrNotPlanned = errors.New("sessionlog: the call was never planned")
+	// ErrStarted is a second tool_started for one call.
+	ErrStarted = errors.New("sessionlog: the call was already started")
+	// ErrCancelled is a tool_started for a call whose turn already has a cancel_applied.
+	ErrCancelled     = errors.New("sessionlog: the call's turn was cancelled")
+	ErrForbidden     = errors.New("sessionlog: the actor may not take this action on the session")
+	ErrDeliveryTaken = errors.New("sessionlog: another actor already used this delivery id in the session")
+	// ErrWriter refuses an invalid actor or an event that does not belong to the caller's write method.
+	ErrWriter = errors.New("sessionlog: the call does not take this event")
+)

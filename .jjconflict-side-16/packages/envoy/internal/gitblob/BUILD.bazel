@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "gitblob",
+    srcs = ["gitblob.go"],
+    importpath = "github.com/sjawhar/envoy/internal/gitblob",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "gitblob_test",
+    size = "small",
+    srcs = ["gitblob_test.go"],
+    embed = [":gitblob"],
+)

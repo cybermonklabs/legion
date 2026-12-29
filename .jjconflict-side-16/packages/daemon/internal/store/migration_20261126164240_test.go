@@ -1,0 +1,230 @@
+package store
+
+import (
+	"context"
+	"reflect"
+	"testing"
+	"time"
+)
+
+const runRetrosVersion = 20261126164240
+
+const runRetrosRelease = "the release that runs no retro after an issue's close"
+
+type runRetroSeed struct {
+	t     *testing.T
+	store *Store
+}
+
+func (s runRetroSeed) exec(statement string, args ...any) {
+	s.t.Helper()
+	if _, err := s.store.Pool().Exec(s.t.Context(), statement, args...); err != nil {
+		s.t.Fatalf("%s: %v", statement, err)
+	}
+}
+
+func (s runRetroSeed) issue(key, tree, parent, phase, heldFrom, holdReason string, generation int, takenBack bool) {
+	s.t.Helper()
+	s.exec(`insert into issues (key, tree, project, title, parent, phase, held_from, hold_reason, generation, status, rank,
+			taken_back, moved_at, last_dispatch_seq)
+		values ($1, $2, 'LEGION', $1, nullif($3, ''), $4, nullif($5, ''), nullif($6, ''), $7, 'in_progress', 'A', $8, $9, 1)`,
+		key, tree, parent, phase, heldFrom, holdReason, generation, takenBack, runRetroMoved)
+}
+
+func (s runRetroSeed) stepStart(key, kind string, place, generation int, at time.Time) {
+	s.t.Helper()
+	s.exec(`insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record)
+		values ($1, 'default', $2, $3, 1, 'agent of ' || $1, $4::timestamptz, 'ended',
+		jsonb_build_object('task', 'default', 'kind', $2::text, 'step', $3::int, 'generation', $5::int, 'agent', 'agent of ' || $1))`,
+		key, kind, place, at, generation)
+}
+
+func (s runRetroSeed) merger(key, stepTask string, entry int, raisedAt *time.Time) {
+	s.t.Helper()
+	s.exec(`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry, step_task, entry_raised_at)
+		values ($1, 'merger', '', '', 0, '', $2, $3, $4)`, key, entry, stepTask, raisedAt)
+}
+
+var runRetroMoved = time.Date(2026, 11, 25, 8, 0, 0, 0, time.UTC)
+
+func seedRunRetroIssues(t *testing.T, store *Store) {
+	t.Helper()
+	seed := runRetroSeed{t: t, store: store}
+	first := time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC)
+	retro := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
+
+	seed.issue("LEGION-5001", "LEGION-5001", "", "admitted", "", "", 2, true)
+	seed.stepStart("LEGION-5001", "step", 1, 1, first)
+	seed.issue("LEGION-5002", "LEGION-5002", "", "admitted", "", "", 1, true)
+
+	seed.issue("LEGION-5010", "LEGION-5010", "", "admitted", "", "", 1, false)
+	seed.issue("LEGION-5011", "LEGION-5010", "LEGION-5010", "implementing", "", "", 1, false)
+	seed.stepStart("LEGION-5011", "step", 2, 1, first)
+	seed.issue("LEGION-5012", "LEGION-5010", "LEGION-5011", "planning", "", "", 1, false)
+	seed.issue("LEGION-5013", "LEGION-5010", "LEGION-5010", "admitted", "", "", 1, false)
+
+	seed.issue("LEGION-5040", "LEGION-5040", "", "admitted", "", "", 1, false)
+	seed.issue("LEGION-5041", "LEGION-5040", "LEGION-5040", "done", "", "", 1, false)
+	seed.stepStart("LEGION-5041", "step", 1, 1, first)
+
+	seed.issue("LEGION-5020", "LEGION-5020", "", "implementing", "", "", 1, false)
+	seed.issue("LEGION-5021", "LEGION-5020", "LEGION-5020", "done", "", "", 3, false)
+	seed.stepStart("LEGION-5021", "step", 1, 3, first)
+	seed.stepStart("LEGION-5021", "retro", 0, 3, retro)
+	seed.issue("LEGION-5022", "LEGION-5020", "LEGION-5020", "implementing", "", "", 2, false)
+	seed.stepStart("LEGION-5022", "retro", 0, 1, first)
+	seed.stepStart("LEGION-5022", "step", 1, 2, retro)
+
+	seed.issue("LEGION-5030", "LEGION-5030", "", "retro", "", "", 1, false)
+	seed.issue("LEGION-5031", "LEGION-5031", "", "merging", "", "", 1, false)
+	seed.issue("LEGION-5032", "LEGION-5032", "", "held", "retro", "children", 1, false)
+	seed.issue("LEGION-5033", "LEGION-5033", "", "held", "retro", "escalated", 1, false)
+	seed.issue("LEGION-5034", "LEGION-5034", "", "held", "merging", "", 1, false)
+	seed.issue("LEGION-5037", "LEGION-5037", "", "held", "implementing", "escalated", 1, false)
+
+	seed.issue("LEGION-5035", "LEGION-5035", "", "implementing", "", "", 2, false)
+	seed.merger("LEGION-5035", "default", 1, &retro)
+	seed.issue("LEGION-5036", "LEGION-5036", "", "implementing", "", "", 2, false)
+	seed.merger("LEGION-5036", "", 3, &first)
+
+	seed.issue("LEGION-5050", "LEGION-5050", "", "implementing", "", "", 1, false)
+	seed.issue("LEGION-5051", "LEGION-5050", "LEGION-5050", "admitted", "", "", 2, false)
+	seed.stepStart("LEGION-5051", "step", 1, 1, first)
+	seed.stepStart("LEGION-5051", "retro", 0, 1, retro)
+	seed.issue("LEGION-5052", "LEGION-5050", "LEGION-5050", "admitted", "", "", 2, false)
+	seed.stepStart("LEGION-5052", "step", 1, 1, first)
+}
+
+func TestTheRunRetroMigrationFillsTheCurrentRuns(t *testing.T) {
+	t.Parallel()
+	store := emptyStore(t)
+	migrateThrough(t, store, runRetrosVersion-1)
+	seedRunRetroIssues(t, store)
+
+	migrateThrough(t, store, runRetrosVersion)
+
+	rowOf := func(t *testing.T, issue string) string {
+		t.Helper()
+		var row string
+		if err := store.Pool().QueryRow(t.Context(), `select coalesce((select row(generation, tree, retro_started_at is not null)::text
+			from run_retros where issue = $1), 'none')`, issue).Scan(&row); err != nil {
+			t.Fatalf("read the run retro of %s: %v", issue, err)
+		}
+		return row
+	}
+	for _, tc := range []struct{ name, issue, want string }{
+		{"a root re-admitted with TakenBack set and no step start in this run has its newest started run, its first", "LEGION-5001", "(1,LEGION-5001,f)"},
+		{"a root with TakenBack set and no step start at all did not start", "LEGION-5002", "none"},
+		{"a parent held at admitted above a child that started is started", "LEGION-5010", "(1,LEGION-5010,f)"},
+		{"the child that started is started", "LEGION-5011", "(1,LEGION-5010,f)"},
+		{"a grandchild in a phase that carries a run is started", "LEGION-5012", "(1,LEGION-5010,f)"},
+		{"a sibling that never started did not start with its parent", "LEGION-5013", "none"},
+		{"a parent above a closed child that started is started", "LEGION-5040", "(1,LEGION-5040,f)"},
+		{"a closed child with a step start in this run is started", "LEGION-5041", "(1,LEGION-5040,f)"},
+		{"a root in a phase of its own is started with no retro", "LEGION-5020", "(1,LEGION-5020,f)"},
+		{"a run with a retro step start, of any result, has its retro", "LEGION-5021", "(3,LEGION-5020,t)"},
+		{"a retro step start of an earlier run is no retro of this one", "LEGION-5022", "(2,LEGION-5020,f)"},
+		{"an issue in retro had its retro", "LEGION-5030", "(1,LEGION-5030,t)"},
+		{"an issue in merging had its retro", "LEGION-5031", "(1,LEGION-5031,t)"},
+		{"an issue held in place of its retro for its children had none", "LEGION-5032", "(1,LEGION-5032,f)"},
+		{"an issue held from retro for another reason had its retro", "LEGION-5033", "(1,LEGION-5033,t)"},
+		{"an issue held from merging had its retro", "LEGION-5034", "(1,LEGION-5034,t)"},
+		{"an issue held from implementing had none", "LEGION-5037", "(1,LEGION-5037,f)"},
+		{"a merger entered in this run says the retro passed", "LEGION-5035", "(2,LEGION-5035,t)"},
+		{"a merger row of an earlier run, its task cleared, says nothing of this one", "LEGION-5036", "(2,LEGION-5036,f)"},
+		{"a child set back to todo, not started again, has its first run, which had its retro", "LEGION-5051", "(1,LEGION-5050,t)"},
+		{"a child set back to todo, not started again, has its first run, which had no retro", "LEGION-5052", "(1,LEGION-5050,f)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := rowOf(t, tc.issue); got != tc.want {
+				t.Fatalf("run_retros of %s (generation, tree, retro started) = %s, want %s", tc.issue, got, tc.want)
+			}
+		})
+	}
+
+	t.Run("the retro's start is the retro step's own moment", func(t *testing.T) {
+		const query = `select to_char(retro_started_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') from run_retros where issue = 'LEGION-5021'`
+		if got, want := rowsAsText(t, store, query), []string{"2026-11-24T12:00:00Z"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("the retro of LEGION-5021 started at %v, want %v", got, want)
+		}
+	})
+	t.Run("each issue has one row, its current run's or its newest started run's, and no retro after a close is open", func(t *testing.T) {
+		const opened = `select count(*)::text from run_retros r
+			where r.opened_at is not null or r.bound_at is not null or r.agent <> '' or r.entry <> 0
+			or r.ended_at is not null or r.outcome <> '' or r.ended_by <> ''`
+		if got, want := rowsAsText(t, store, opened), []string{"0"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("rows with a retro after a close = %v, want none", got)
+		}
+		const older = `select coalesce(string_agg(r.issue || ':' || r.generation, ',' order by r.issue), '') from run_retros r
+			join issues i on i.key = r.issue where r.generation <> i.generation`
+		if got, want := rowsAsText(t, store, older), []string{"LEGION-5001:1,LEGION-5051:1,LEGION-5052:1"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("rows of a run other than the current one = %v, want %v: the issues whose current run has not started", got, want)
+		}
+		if got, want := rowsAsText(t, store, `select count(*)::text from run_retros`), []string{"20"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("run_retros holds %v rows, want %v: one for each of the 20 issues a run of which started", got, want)
+		}
+		if got, want := rowsAsText(t, store, `select count(*)::text from (select issue from run_retros group by issue having count(*) > 1) twice`), []string{"0"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("issues with more than one run_retros row = %v, want none", got)
+		}
+	})
+}
+
+func TestTheRunRetroMigrationsWayBackRemovesWhatTheReleaseBeforeCannotRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := emptyStore(t)
+	migrateThrough(t, store, runRetrosVersion-1)
+	seed := runRetroSeed{t: t, store: store}
+	seed.issue("LEGION-5101", "LEGION-5101", "", "implementing", "", "", 1, false)
+	seed.stepStart("LEGION-5101", "step", 2, 1, time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC))
+	migrateThrough(t, store, runRetrosVersion)
+
+	seed.exec(`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_retro_run)
+		values ('legion-LEGION-5101-implementer', 'LEGION', 'LEGION-5101', 'LEGION-5101', 'implementer', 1, '', '', 'idle', 0, 0, 0, 0, 3)`)
+	seed.exec(`insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, confirmed_at, retro_run)
+		values ('legion-LEGION-5101-implementer', 'delivery-1', 'the retro', now(), now(), 3)`)
+	queue := func(kind, payload string) {
+		t.Helper()
+		seed.exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ($1, 'LEGION-5101', $2::jsonb, 0, now(), '')`, kind, payload)
+	}
+	queue("retro_bound", `{"generation": 1}`)
+	queue("supervise", `{"op": "start", "tree": "LEGION-5101", "role": "implementer", "generation": 1, "retroRun": 1, "task": "the retro"}`)
+	queue("supervise", `{"op": "start", "tree": "LEGION-5101", "role": "architect", "generation": 1, "retroWake": true, "wakeKind": "role_message"}`)
+	queue("supervise", `{"op": "start", "tree": "LEGION-5101", "role": "implementer", "generation": 1, "checkLook": 1}`)
+	queue("supervise", `{"op": "start", "tree": "LEGION-5101", "role": "implementer", "generation": 1, "task": "a phase"}`)
+	queue("supervise", `{"op": "suspend", "tree": "LEGION-5101", "role": "implementer", "generation": 1}`)
+	queue("retro_bound", `{"generation": 2}`)
+	queue("linger_close", `{"generation": 1, "retrosEnded": "2026-11-26T10:00:00Z"}`)
+	queue("linger_close", `{"generation": 1}`)
+
+	seed.exec(wayBackOf(t, runRetrosVersion, runRetrosRelease))
+
+	const gone = `select (select count(*) from information_schema.tables where table_name = 'run_retros')::text
+		|| ' ' || (select count(*) from information_schema.columns where table_name = 'claims' and column_name = 'serving_retro_run')::text
+		|| ' ' || (select count(*) from information_schema.columns where table_name = 'pending_task_deliveries' and column_name = 'retro_run')::text
+		|| ' ' || (select count(*) from schema_version where version = 20261126164240)::text`
+	if got, want := rowsAsText(t, store, gone), []string{"0 0 0 0"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("after the way back the table, the claim's column, the delivery's column and the version row (counts) = %v, want none of them", got)
+	}
+	const queued = `select kind || ' ' || payload::text from outbox order by id`
+	if got, want := rowsAsText(t, store, queued), []string{
+		`supervise {"op": "start", "role": "implementer", "tree": "LEGION-5101", "checkLook": 1, "generation": 1}`,
+		`supervise {"op": "start", "role": "implementer", "task": "a phase", "tree": "LEGION-5101", "generation": 1}`,
+		`supervise {"op": "suspend", "role": "implementer", "tree": "LEGION-5101", "generation": 1}`,
+		`linger_close {"generation": 1}`,
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the queued rows after the way back = %q, want %q: each retro_bound row, each start that carries retroRun or retroWake and each linger_close row that carries retrosEnded deleted, every other row kept", got, want)
+	}
+	if got, want := rowsAsText(t, store, `select count(*)::text from claims where token = 'legion-LEGION-5101-implementer'`), []string{"1"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("claims of the retro's agent after the way back = %v, want the claim kept: the columns went, the row did not", got)
+	}
+
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("roll forward after the way back: %v", err)
+	}
+	if got, want := rowsAsText(t, store, `select row(issue, generation, retro_started_at is not null)::text from run_retros order by issue`), []string{"(LEGION-5101,1,f)"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("run_retros after the roll-forward = %v, want %v: the file applied again, filled from the issues as they stand", got, want)
+	}
+}
