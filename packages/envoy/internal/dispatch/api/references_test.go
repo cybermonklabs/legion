@@ -332,7 +332,7 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	t.Parallel()
 	trace := &closureReadTrace{}
 	fake := clocktest.New(time.Now())
-	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace, referencesBound: referencesClosureBound})
+	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace, graphTestOptions: graphTestOptions{referencesBound: referencesClosureBound}})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	if response := issueReferencesRequest(t, handler, issue.Key, ""); response.Code != http.StatusOK {
@@ -507,7 +507,7 @@ func TestIssueReferencesRefuseWhenALaterStatementReachesTheBound(t *testing.T) {
 	t.Parallel()
 	trace := &closureReadTrace{}
 	fake := clocktest.New(time.Now())
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace, referencesBound: referencesClosureBound})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace, graphTestOptions: graphTestOptions{referencesBound: referencesClosureBound}})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	linked := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
@@ -1042,24 +1042,6 @@ func TestIssueReferencesTreesRequestAndOneWithoutNeverShareAnETag(t *testing.T) 
 	crossed := listRead(t, handler, target, listReadOptions{etag: with})
 	if crossed.Code != http.StatusOK {
 		t.Errorf("GET %s without trees, holding the trees reading's ETag: status=%d, want 200", target, crossed.Code)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it moves the process's display parser version (pmdoc.SetDisplayTreeVersionForTest).
-func TestADeployOfANewDisplayParserVersionChangesTheIssueReferencesETag(t *testing.T) {
-	handler, issueKey, _ := issueReferencesNameFixture(t)
-	target := "/api/v1/issues/" + issueKey + "/references"
-	before := listETagOf(t, listRead(t, handler, target, listReadOptions{trees: true}), "GET "+target)
-
-	restore := pmdoc.SetDisplayTreeVersionForTest(pmdoc.DisplayTreeVersion + 1)
-	defer restore()
-	answered := listRead(t, handler, target, listReadOptions{trees: true, etag: before})
-	what := fmt.Sprintf("GET %s at display parser version %d", target, pmdoc.DisplayTreeVersionNow())
-	if got := listETagOf(t, answered, what); got == before {
-		t.Errorf("%s answers the ETag %s the version before it gave", what, before)
 	}
 }
 

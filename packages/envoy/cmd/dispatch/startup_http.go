@@ -7,13 +7,16 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"os/signal"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -28,14 +31,24 @@ import (
 	"github.com/sjawhar/envoy/listenfd"
 )
 
+func (state *startupState) startAccessLines() func() {
+	lines := accesslog.NewLines(os.Stderr, state.met, accessLineCap, accessByteCap)
+	state.accessLines = lines
+	restore := accesslog.SetOutput(lines)
+	return func() {
+		lines.Close(accessDrainBound)
+		restore()
+	}
+}
+
 func (state *startupState) listenWhileStarting() {
 	if !state.boot.MigrateStep {
 		return
 	}
-	listener, err := listenDispatch(state.boot)
+	listener, err := state.listen()
 	if err != nil {
 		slog.Error("dispatch: listen", "addr", state.boot.ListenAddr, "error", err)
-		os.Exit(1)
+		state.exit(1)
 	}
 	state.listener = listener
 	state.gate = newReadinessGate(state.met.Handler())
@@ -44,7 +57,7 @@ func (state *startupState) listenWhileStarting() {
 	if state.boot.TestHooksEnabled {
 		state.server.Handler = accesslog.RecordRequestStart(state.server.Handler)
 	}
-	state.serveErr = startServing(state.cancel, state.server, listener)
+	state.serveErr = startServing(state.ctx, state.cancel, state.server, listener)
 }
 
 func (state *startupState) stopEarlyHTTP() {
@@ -62,11 +75,12 @@ func (state *startupState) exitBoot() {
 	if state.registration != nil {
 		deregisterAfterDrain(state.registration)()
 	}
+	state.accessLines.Close(accessDrainBound)
 	if state.boot.MigrateStep && state.signals.Err() != nil {
 		slog.Info("dispatch: stopped before opening application routes")
-		os.Exit(0)
+		state.exit(0)
 	}
-	os.Exit(1)
+	state.exit(1)
 }
 
 func (state *startupState) registerBeforeLoops() bool {
@@ -117,12 +131,11 @@ func (state *startupState) prepareServer() {
 	announcer := startup.New(startup.Deps{
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
 		MembershipWake: state.wakes.announcerMembership, AnnouncedWake: state.wakes.announcerAnnounced,
-		Lists:                    startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
-		Agreed:                   api.DeliveryRankCutover(api.Deps{Store: database, Events: state.broker}, buildCommit),
-		TestCutoverHoldDirectory: boot.TestCutoverHoldDirectory,
+		Lists:  startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
+		Agreed: api.DeliveryRankCutover(api.Deps{Store: database, Events: state.broker}, buildCommit),
 	})
 
-	routesHandler, background := routes.New(appCtx, boot.Roles)
+	routesHandler, background := routes.New(appCtx, app.MountAPI, boot.Roles)
 	if boot.Roles.Has(dispatchroles.API) {
 		if err := background.PrepareOpenAPI(); err != nil {
 			slog.Error("dispatch: prepare the /api/v2 OpenAPI document", "error", err)
@@ -179,6 +192,7 @@ func (state *startupState) prepareServer() {
 		waitCounts()
 		waitShares()
 		waitCancel()
+		state.waitMergeReads()
 		waitPush()
 		state.stopGitHubRate()
 		state.exitBoot()
@@ -230,7 +244,7 @@ func (state *startupState) serve() {
 			state.server.Handler = accesslog.RecordRequestStart(state.server.Handler)
 		}
 		var err error
-		if state.listener, err = listenDispatch(boot); err != nil {
+		if state.listener, err = state.listen(); err != nil {
 			slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)
 			exitAfterIntakes()
 		}
@@ -241,6 +255,7 @@ func (state *startupState) serve() {
 				waitCounts()
 				waitShares()
 				waitCancel()
+				state.waitMergeReads()
 				state.waitPush()
 				slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
 				return
@@ -261,6 +276,7 @@ func (state *startupState) serve() {
 	if !boot.MigrateStep {
 		state.startAnnouncer()
 	}
+	state.awaitPrivateProjects()
 	if boot.MigrateStep {
 		state.observer.Mount(mountedMethods())
 		if !state.gate.openAfterRegistration(ctx, handler) {
@@ -296,20 +312,21 @@ func (state *startupState) serve() {
 		waitCounts()
 		waitShares()
 		waitCancel()
+		state.waitMergeReads()
 		state.waitPush()
 		waitForJob(deferredIndexesDone)
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	if !boot.MigrateStep {
-		state.serveErr = startServing(cancel, state.server, state.listener)
+		state.serveErr = startServing(ctx, cancel, state.server, state.listener)
 	}
 	exitDeadline, err := serveUntilStopped(ctx, cancel, state.server, state.serveErr, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe))
+		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe), state.accessLines)
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
 		state.stopGitHubRate()
-		os.Exit(1)
+		state.exit(1)
 	}
 }
 
@@ -337,6 +354,19 @@ func listenDispatch(boot bootConfig) (net.Listener, error) {
 		return listenfd.Adopt(*boot.ListenSocket)
 	}
 	return net.Listen("tcp", boot.ListenAddr)
+}
+
+func (state *startupState) listen() (net.Listener, error) {
+	listener, err := listenDispatch(state.boot)
+	if err == nil && state.serveFailure {
+		received := make(chan os.Signal, 1)
+		signal.Notify(received, syscall.SIGUSR2)
+		go func() {
+			<-received
+			_ = listener.Close()
+		}()
+	}
+	return listener, err
 }
 
 const announcerStartLine = "dispatch: starting the build announcer"

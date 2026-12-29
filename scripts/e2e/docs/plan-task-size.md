@@ -15,6 +15,7 @@ The project uses `config.Project{}`, with no experiment override.
 - `LEGION_E2E_SIZE_V16_BINARY`: the absolute path of Dispatch built at `6cece6d2631cdcae657df24b08c873a9acc6e08d`, the version-16 build of the release before, which creates `size` and stores it as its total minutes followed by one `m` (`size="90m"`).
 
 - `LEGION_E2E_SIZE_READER_BINARY`: the absolute path of Dispatch built with schema 18, before the raise that creates `size`.
+  The driver starts it again on the database that the writer build migrated, so build it from the source of `legion-envoy-v51.5.9` or later: every earlier release reads tables that later migrations drop.
 
 - `LEGION_E2E_SIZE_WRITER_BINARY`: the absolute path of Dispatch built with schema 19, the first version that creates `size`.
 

@@ -25,6 +25,7 @@ export const AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS = 60_000;
 export const AGENT_STREAM_LIMITS = {
   partChars: 16_000,
   toolChars: 8_000,
+  toolTitleChars: 200,
   modelChars: 200,
   historyMessages: 200,
   historyBytes: 512 * 1024,
@@ -78,6 +79,7 @@ export type AgentStreamPart =
       readonly toolCallId: string;
       readonly toolName: string;
       readonly argsText: string;
+      readonly title?: string;
     };
 
 export const AGENT_STREAM_EVENT_ID_PREFIX = "e:";
@@ -157,6 +159,28 @@ export function readAgentStreamDeliveredMessage(
   return heading === agentStreamDeliveredHeading(sender) ? { body, notes, sender } : undefined;
 }
 
+export interface AgentStreamBackgroundJob {
+  readonly jobId?: string;
+  readonly toolName?: string;
+  readonly status?: "completed" | "failed" | "cancelled";
+  readonly durationMs?: number;
+}
+
+export function readAgentStreamBackgroundJob(value: unknown): AgentStreamBackgroundJob | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { durationMs, jobId, status, toolName } = value as Record<string, unknown>;
+  const job = {
+    ...(typeof jobId === "string" && jobId.trim() !== "" && { jobId }),
+    ...(typeof toolName === "string" && toolName.trim() !== "" && { toolName }),
+    ...((status === "completed" || status === "failed" || status === "cancelled") &&
+      ({ status } as const)),
+    ...(typeof durationMs === "number" &&
+      Number.isFinite(durationMs) &&
+      durationMs >= 0 && { durationMs }),
+  };
+  return Object.keys(job).length === 0 ? undefined : job;
+}
+
 export interface AgentStreamMessage {
   readonly id: string;
   readonly role: "user" | "assistant";
@@ -166,6 +190,8 @@ export interface AgentStreamMessage {
   readonly streaming: boolean;
   readonly dispatchMessageId?: string;
   readonly sender?: string;
+  readonly backgroundJobs?: readonly AgentStreamBackgroundJob[];
+  readonly backgroundJobsTruncated?: true;
   readonly model?: string;
 }
 
@@ -237,6 +263,65 @@ export type AgentStreamTurnFrame = {
     | { readonly stoppable: false; readonly reason: string }
   );
 
+export const AGENT_STREAM_WORK_LIMITS = {
+  planEntries: 100,
+  subagents: 64,
+  textChars: 500,
+} as const;
+
+export const AGENT_STREAM_PLAN_STATUSES = [
+  "pending",
+  "in_progress",
+  "blocked",
+  "completed",
+  "abandoned",
+] as const;
+export type AgentStreamPlanStatus = (typeof AGENT_STREAM_PLAN_STATUSES)[number];
+
+export interface AgentStreamPlanEntry {
+  readonly content: string;
+  readonly status: AgentStreamPlanStatus;
+  readonly phase?: string;
+  readonly blocker?: string;
+}
+
+export interface AgentStreamPlanFrame {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly kind: "plan";
+  readonly seq: number;
+  readonly entries: readonly AgentStreamPlanEntry[];
+  readonly omitted?: number;
+}
+
+export const AGENT_STREAM_SUBAGENT_STATES = [
+  "pending",
+  "running",
+  "completed",
+  "failed",
+  "incomplete",
+] as const;
+export type AgentStreamSubagentState = (typeof AGENT_STREAM_SUBAGENT_STATES)[number];
+
+export interface AgentStreamSubagent {
+  readonly id: string;
+  readonly title: string;
+  readonly state: AgentStreamSubagentState;
+  readonly agent?: string;
+  readonly activity?: string;
+  readonly startedAt?: number;
+  readonly endedAt?: number;
+  readonly toolCount?: number;
+  readonly transcriptCursor?: string;
+}
+
+export interface AgentStreamSubagentsFrame {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly kind: "subagents";
+  readonly seq: number;
+  readonly subagents: readonly AgentStreamSubagent[];
+  readonly omitted?: number;
+}
+
 export type AgentStreamFrame =
   | {
       readonly v: typeof AGENT_STREAM_PROTOCOL;
@@ -264,6 +349,8 @@ export type AgentStreamFrame =
     }
   | AgentStreamConversationFrame
   | AgentStreamTurnFrame
+  | AgentStreamPlanFrame
+  | AgentStreamSubagentsFrame
   | AgentStreamSettings
   | {
       readonly v: typeof AGENT_STREAM_PROTOCOL;
@@ -306,17 +393,19 @@ export interface AgentStreamHistoryRequest {
 
 const historyCursorEncoder = new TextEncoder();
 
+export function isAgentStreamHistoryCursor(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= AGENT_STREAM_HISTORY_CURSOR_BYTES &&
+    historyCursorEncoder.encode(value).length <= AGENT_STREAM_HISTORY_CURSOR_BYTES
+  );
+}
+
 export function parseAgentStreamHistoryRequest(value: unknown): AgentStreamHistoryRequest | null {
   if (!isWireObject(value)) return null;
   const { v, type, before } = value;
-  if (
-    v !== AGENT_STREAM_PROTOCOL ||
-    type !== "history" ||
-    typeof before !== "string" ||
-    before.length === 0 ||
-    before.length > AGENT_STREAM_HISTORY_CURSOR_BYTES ||
-    historyCursorEncoder.encode(before).length > AGENT_STREAM_HISTORY_CURSOR_BYTES
-  ) {
+  if (v !== AGENT_STREAM_PROTOCOL || type !== "history" || !isAgentStreamHistoryCursor(before)) {
     return null;
   }
   return { v, type, before };
@@ -447,6 +536,79 @@ export function capAgentStreamText(text: string, limit: number): string {
   const code = text.codePointAt(limit - 1);
   const end = code !== undefined && code > 0xffff ? limit - 1 : limit;
   return text.slice(0, end) + AGENT_STREAM_TRUNCATION_SUFFIX;
+}
+
+function isWorkText(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= AGENT_STREAM_WORK_LIMITS.textChars + AGENT_STREAM_TRUNCATION_SUFFIX.length
+  );
+}
+
+function isWorkCount(value: unknown): boolean {
+  return Number.isSafeInteger(value) && (value as number) >= 0;
+}
+
+function isWorkFrame(value: unknown, kind: "plan" | "subagents"): value is Record<string, unknown> {
+  return (
+    isWireObject(value) &&
+    value["v"] === AGENT_STREAM_PROTOCOL &&
+    value["kind"] === kind &&
+    Number.isSafeInteger(value["seq"]) &&
+    (value["omitted"] === undefined || isWorkCount(value["omitted"]))
+  );
+}
+
+function isPlanEntry(value: unknown): value is AgentStreamPlanEntry {
+  if (!isWireObject(value)) return false;
+  const { content, status, phase, blocker } = value;
+  return (
+    isWorkText(content) &&
+    AGENT_STREAM_PLAN_STATUSES.some((known) => known === status) &&
+    (phase === undefined || isWorkText(phase)) &&
+    (blocker === undefined || isWorkText(blocker))
+  );
+}
+
+export function isAgentStreamPlanFrame(value: unknown): value is AgentStreamPlanFrame {
+  if (!isWorkFrame(value, "plan")) return false;
+  const entries = value["entries"];
+  return (
+    Array.isArray(entries) &&
+    entries.length <= AGENT_STREAM_WORK_LIMITS.planEntries &&
+    entries.every(isPlanEntry)
+  );
+}
+
+function isSubagent(value: unknown): value is AgentStreamSubagent {
+  if (!isWireObject(value)) return false;
+  const { id, title, state, agent, activity, startedAt, endedAt, toolCount, transcriptCursor } =
+    value;
+  return (
+    isWorkText(id) &&
+    isWorkText(title) &&
+    AGENT_STREAM_SUBAGENT_STATES.some((known) => known === state) &&
+    (agent === undefined || isWorkText(agent)) &&
+    (activity === undefined || isWorkText(activity)) &&
+    (startedAt === undefined || Number.isFinite(startedAt)) &&
+    (endedAt === undefined || Number.isFinite(endedAt)) &&
+    (toolCount === undefined || isWorkCount(toolCount)) &&
+    (transcriptCursor === undefined || isAgentStreamHistoryCursor(transcriptCursor))
+  );
+}
+
+export function isAgentStreamSubagentsFrame(value: unknown): value is AgentStreamSubagentsFrame {
+  if (!isWorkFrame(value, "subagents")) return false;
+  const subagents = value["subagents"];
+  return (
+    Array.isArray(subagents) &&
+    subagents.length <= AGENT_STREAM_WORK_LIMITS.subagents &&
+    subagents.every(isSubagent)
+  );
+}
+
+export function agentStreamSubagentEnded({ state }: Pick<AgentStreamSubagent, "state">): boolean {
+  return state !== "pending" && state !== "running";
 }
 
 export function dispatchEventBody(body: string): { readonly body: string; readonly cut: boolean } {

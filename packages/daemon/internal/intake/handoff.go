@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -148,7 +149,7 @@ func OpenHandoffs(ctx context.Context, js jetstream.JetStream, pool store.TxPool
 		FilterSubject: listenerwire.LegionHandoffSubject(token, ">"),
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		AckWait:       spec.AckWait,
-	}, false)
+	})
 	if err != nil {
 		names.close()
 		return nil, fmt.Errorf("open the hand-off durable consumer: %w", err)
@@ -242,5 +243,5 @@ func handoffOn(subject, token string, data []byte) (Handoff, error) {
 }
 
 func handoffConsumerName(token string) string {
-	return "legion-go-" + token + "-answers"
+	return consumernames.DaemonHandoffName(token)
 }
