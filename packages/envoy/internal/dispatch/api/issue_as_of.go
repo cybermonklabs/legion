@@ -42,6 +42,11 @@ func refuseThreadPageAtCut(w http.ResponseWriter, r *http.Request) bool {
 func (s *server) issueAtTheCut(ctx context.Context, read *issueDetail, trees bool) error {
 	leaveOut(ctx, "/design_gates", "/"+model.ReferencedByCountKey)
 	leaveOut(ctx, "/pull_request")
+	leaveOut(ctx, "/plan_needs", "/plan_needed_by")
+	child := elementsOf("/children")
+	for index := range read.Children {
+		leaveOut(ctx, child(index)+"/plan_needs")
+	}
 	leaveOutRouteReach(ctx, read.Route, "")
 	if issueClaimSession(read.Claim) != "" {
 		leaveOut(ctx, "/holder_state", "/last_seen", "/takeable_at")

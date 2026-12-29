@@ -239,8 +239,11 @@ func newEditServer(t *testing.T, database *store.Store, tracer pgx.QueryTracer) 
 	t.Helper()
 	quiet := slog.New(slog.DiscardHandler)
 	handler, deps, _, stop := newStoppableTestServer(t, testServerOptions{
-		store: database, tracer: tracer, settle: time.Hour, documentSocket: true, leavesOwedSettlements: true,
-		logger: quiet, documentLogger: quiet, graphExcerptLogs: quiet,
+		store: database, tracer: tracer, settle: time.Hour, logger: quiet,
+		docsTestOptions: docsTestOptions{
+			documentSocket: true, leavesOwedSettlements: true, documentLogger: quiet,
+		},
+		graphTestOptions: graphTestOptions{graphExcerptLogs: quiet},
 	})
 	testcleanup.Add(t, stop)
 	return &editServer{handler: handler, database: database, documents: deps.Docs.(*docs.Service), stop: stop}
