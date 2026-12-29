@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -145,6 +146,7 @@ type AppContextOptions struct {
 	BrokerTokens                 *ciphertoken.Verifier
 	AgentStream                  agentstream.Source
 	AgentPublisher               api.AgentPublisher
+	RoleSender                   rolesend.Sender
 	Lifetime                     context.Context
 	MergeWindowRepos             []string
 	MergeWindowQueueCaps         mergewindow.QueueCaps
@@ -286,6 +288,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		BrokerTokens:                 opts.BrokerTokens,
 		AgentStream:                  opts.AgentStream,
 		AgentPublisher:               opts.AgentPublisher,
+		RoleSender:                   opts.RoleSender,
 		AgentSecretsURL:              opts.AgentSecretsURL,
 		AgentSecretsTokenFile:        opts.AgentSecretsTokenFile,
 		IssueCreateScope:             opts.IssueCreateScope,
