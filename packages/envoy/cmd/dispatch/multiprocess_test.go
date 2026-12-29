@@ -2518,8 +2518,8 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
-		if hold.found {
-			t.Fatalf("the stopped process left its hold of %s in place: %s", durable, hold)
+		if hold.live {
+			t.Fatalf("the stopped process left its hold of %s live: %s", durable, hold)
 		}
 	}
 	standby.signal(t, syscall.SIGCONT)
@@ -2676,7 +2676,7 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 		if binding.err != nil {
 			t.Fatal(binding.err)
 		}
-		if !binding.bound() || binding.String() != bindings[durable].String() {
+		if !binding.bound() || !binding.sameBinderAs(bindings[durable]) {
 			t.Errorf("%s was %s once the take-over had settled and is %s now the frozen process has resumed, %v after it did: a process that resumed holding nothing takes no durable over.\n%s",
 				durable, bindings[durable], binding, time.Since(resumedAt).Round(time.Millisecond), pair.buffers())
 		}
@@ -2933,7 +2933,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 		if err != nil {
 			return err.Error(), false
 		}
-		if !hold.found || !hold.live || hold.holder != binding.hold.holder || hold.token != binding.subject {
+		if !hold.found || !hold.live || hold.holder != binding.hold.holder || !hold.recordsSubject(binding.subject) {
 			t.Fatalf("%s's hold is %s %v into %s's NATS outage, want the same holder and deliver subject %s:\n%s",
 				durable, hold, time.Since(cutAt).Round(time.Millisecond), pair.name(holder), binding.subject, pair.buffers())
 		}
@@ -3080,7 +3080,11 @@ type durableBinding struct {
 
 func (b durableBinding) bound() bool {
 	return b.err == nil && b.exists && b.pushBound && len(b.subscribers) == 1 &&
-		b.hold.found && b.hold.live && b.hold.token == b.subject
+		b.hold.found && b.hold.live && b.hold.recordsSubject(b.subject)
+}
+
+func (b durableBinding) sameBinderAs(other durableBinding) bool {
+	return b.subject == other.subject && b.hold.holder == other.hold.holder && slices.Equal(b.subscribers, other.subscribers)
 }
 
 func (b durableBinding) String() string {
@@ -3116,29 +3120,70 @@ func requireOneBinderThroughout(t *testing.T, pair *dispatchPair, js natsgo.JetS
 ) {
 	t.Helper()
 	requireOneHoldPerDurable(t, pair)
-	reading := testwait.Context(t)
+	publishEnvelope(t, js, "github", contracts.GithubJobSubject("acme", "deploy", "500", "completed"), "one-binder-job",
+		`{"kind":"job","repo":"acme/deploy","run_id":"500","job_id":"9001","name":"production","status":"completed","conclusion":"success"}`)
+	reading := testwait.ReadingContext(t)
 	started := time.Now()
-	for time.Since(started) < oneBinderWindow {
+	last := testwait.Until(t, fmt.Sprintf("%v to pass and the saved start of each of %v to advance under one binder", oneBinderWindow, deliveryDurables), func() (withOutput[map[string]durableBinding], bool) {
 		time.Sleep(oneBinderSampleEvery)
+		bindings, advanced := map[string]durableBinding{}, true
 		for _, durable := range deliveryDurables {
 			holder := holders[durable]
 			binding := readDurableBinding(reading, pair, js, durable)
 			if binding.err != nil {
 				t.Fatal(binding.err)
 			}
-			if !binding.bound() || binding.String() != first[durable].String() {
-				t.Errorf("%s was %s and is %s %v later, within the window %s holds it: nothing takes a durable over from the process holding its hold.\n%s",
+			if !binding.bound() || !binding.sameBinderAs(first[durable]) {
+				t.Fatalf("%s was %s and is %s %v later, within the window %s holds it: nothing takes a durable over from the process holding its hold.\n%s",
 					durable, first[durable], binding, time.Since(started).Round(time.Millisecond), pair.name(holder), pair.buffers())
-				return
 			}
 			standby := pair.other(holder)
 			if bound := deliveryOutcomeFor(standby, durable).bound; len(bound) > 0 {
-				t.Errorf("%s bound %s %v after %s was already delivering from it under the durable's hold:\n%s\n%s",
+				t.Fatalf("%s bound %s %v after %s was already delivering from it under the durable's hold:\n%s\n%s",
 					pair.name(standby), durable, time.Since(started).Round(time.Millisecond), pair.name(holder),
 					strings.Join(bound, "\n"), pair.buffers())
-				return
 			}
+			bindings[durable] = binding
+			advanced = advanced && binding.hold.savedStart() > first[durable].hold.savedStart()
 		}
+		return readWith(bindings, lazyText(pair.buffers)), advanced && time.Since(started) >= oneBinderWindow
+	}).read
+	for _, durable := range deliveryDurables {
+		t.Logf("%s's saved start went from %d to %d under one binder: %s", durable,
+			first[durable].hold.savedStart(), last[durable].hold.savedStart(), last[durable])
+	}
+}
+
+func TestAnAdvancedSavedStartKeepsTheBinderButANewSubjectHolderOrSubscriberDoesNot(t *testing.T) {
+	t.Parallel()
+	first := durableBinding{
+		exists: true, subject: "_INBOX.held", pushBound: true, subscribers: []string{"dispatch (cid 7, sid 2)"},
+		hold: durableHold{found: true, holder: "first", token: "_INBOX.held start=10", live: true},
+	}
+	for _, row := range []struct {
+		name   string
+		change func(*durableBinding)
+		same   bool
+	}{
+		{name: "the same binder", change: func(*durableBinding) {}, same: true},
+		{name: "another subject", change: func(b *durableBinding) {
+			b.subject, b.hold.token = "_INBOX.other", "_INBOX.other start=20"
+		}},
+		{name: "another holder", change: func(b *durableBinding) { b.hold.holder = "second" }},
+		{name: "another subscriber", change: func(b *durableBinding) { b.subscribers = []string{"dispatch (cid 8, sid 2)"} }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			binding := first
+			binding.hold.token = "_INBOX.held start=20"
+			row.change(&binding)
+			if !binding.bound() {
+				t.Fatalf("%s is not bound, so bound and not the comparison would refuse it", binding)
+			}
+			if same := binding.sameBinderAs(first); same != row.same {
+				t.Errorf("%s after %s: the same binder %t, want %t", binding, first, same, row.same)
+			}
+		})
 	}
 }
 
@@ -3216,6 +3261,17 @@ func natsSubscribers(ctx context.Context, server *testnats.Server, subject strin
 		}
 	}
 	return subscribers, nil
+}
+
+func (h durableHold) recordsSubject(subject string) bool {
+	recorded, _, _ := strings.Cut(h.token, " start=")
+	return recorded == subject
+}
+
+func (h durableHold) savedStart() uint64 {
+	_, start, _ := strings.Cut(h.token, " start=")
+	sequence, _ := strconv.ParseUint(start, 10, 64)
+	return sequence
 }
 
 func readDurableHold(ctx context.Context, database *store.Store, durable string) (durableHold, error) {

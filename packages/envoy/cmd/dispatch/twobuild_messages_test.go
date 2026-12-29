@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/oplimit"
@@ -412,6 +413,7 @@ func waitForIntakeHoldRenewal(t *testing.T, pool *store.Pool, ttl time.Duration,
 	if err != nil {
 		return fmt.Errorf("read the events intake's hold before its renewal: %w", err)
 	}
+	subject, _, _ := strings.Cut(token, " start=")
 	reading := testwait.ReadingContext(t)
 	var observationErr error
 	var lastBindingCheck time.Time
@@ -438,13 +440,58 @@ func waitForIntakeHoldRenewal(t *testing.T, pool *store.Pool, ttl time.Duration,
 		if err != nil {
 			return fmt.Sprintf("read the events intake's hold during its renewal: %v%s", err, bindingRead), false
 		}
-		if nowHolder != holder || nowToken != token {
+		nowSubject, _, _ := strings.Cut(nowToken, " start=")
+		if nowHolder != holder || nowSubject != subject {
 			observationErr = fmt.Errorf("the events intake's hold changed from holder %s token %q to holder %s token %q before its renewal", holder, token, nowHolder, nowToken)
 			return "", true
 		}
 		return fmt.Sprintf("the hold expires at %s%s", expiresAt.Format(time.RFC3339Nano), bindingRead), !expiresAt.Before(renewedPast)
 	})
 	return observationErr
+}
+
+func TestIntakeHoldRenewalAllowsPositionChangesButRejectsANewHolderOrSubject(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name          string
+		token         string
+		changeHolder  bool
+		wantRejection bool
+	}{
+		{name: "the same subject with an advanced position", token: "_INBOX.held start=20"},
+		{name: "another subject", token: "_INBOX.other start=20", wantRejection: true},
+		{name: "another holder", token: "_INBOX.held start=20", changeHolder: true, wantRejection: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			const holdName = "delivery-intake-" + bus.DispatchDeliveryDurable
+			var expiry time.Time
+			if err := database.Pool.QueryRow(testwait.Context(t), `
+				insert into duty_holds (name, holder, token, expires_at)
+				values ($1, gen_random_uuid(), '_INBOX.held start=10', now() + interval '1 second')
+				returning expires_at`, holdName).Scan(&expiry); err != nil {
+				t.Fatalf("seed the intake hold: %v", err)
+			}
+			var once sync.Once
+			observe := func(ctx context.Context) (bool, error) {
+				once.Do(func() {
+					if _, err := database.Pool.Exec(ctx, `
+						update duty_holds set token = $2,
+							holder = case when $3 then gen_random_uuid() else holder end,
+							expires_at = $4 where name = $1`,
+						holdName, row.token, row.changeHolder, expiry.Add(2*time.Second)); err != nil {
+						t.Fatalf("renew the observed intake hold: %v", err)
+					}
+				})
+				return false, nil
+			}
+			err := waitForIntakeHoldRenewal(t, database.Pool, time.Second, observe)
+			if (err != nil) != row.wantRejection {
+				t.Fatalf("the renewal observer answered %v, want rejection %t", err, row.wantRejection)
+			}
+		})
+	}
 }
 
 func twoBuildsBuffers(builds *twoBuilds) func() string {
