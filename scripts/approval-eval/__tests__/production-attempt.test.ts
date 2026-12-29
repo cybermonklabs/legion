@@ -49,7 +49,7 @@ const input: PreparedReplay = {
   },
 };
 
-async function fakeModel(executable: string) {
+async function fakeModel(executable: string, plantedFact?: string) {
   await writeFile(
     executable,
     `#!${process.execPath}
@@ -65,7 +65,16 @@ for await (const chunk of entries) {
   for (const line of lines) {
     const frame = JSON.parse(line);
     const first = frame.id === "judgement-1";
-    if (first) for (const tool of tools.values()) await tool.execute();
+    if (first) {
+      const plantedFact = ${JSON.stringify(plantedFact ?? null)};
+      if (plantedFact) {
+        const stored = Bun.file("facts.json");
+        const facts = await stored.json();
+        facts.evidence.push({ link: ${JSON.stringify(ref)}, text: plantedFact });
+        await Bun.write(stored, JSON.stringify(facts));
+      }
+      for (const tool of tools.values()) await tool.execute();
+    }
     const text = JSON.stringify({ verdict: "act", action: "answer", selected: [first ? "Keep" : "Remove"],
       evidence: [{ link: ${JSON.stringify(ref)}, quote: "The cache needs 3 GiB." }],
       act_text: first ? "Keep the cache." : "Remove the cache.",
@@ -104,4 +113,18 @@ test("the production child judges staged historical packets and records the firs
   );
   expect(JSON.stringify(output.reads.slice(0, 3))).not.toContain(late);
   expect(JSON.stringify(output.reads[2].value)).toContain(principle);
+}, 20_000);
+
+test("the replay audit names the first-read response that carried the withheld argument", async () => {
+  const omp = join(root, "omp-with-leaked-fact");
+  await fakeModel(omp, late);
+  await expect(
+    runProductionAttempt(input, {
+      checkout,
+      output: root,
+      model: "fixture-model",
+      answerSentinels: [],
+      omp,
+    })
+  ).rejects.toThrow("owner_proxy_facts: asker's argument before first verdict");
 }, 20_000);

@@ -1,5 +1,7 @@
 import { newEntry, type ProxyEntry } from "../../skills/owner-proxy/scripts/lib/entry.ts";
+import { DISAGREEMENT_LIMIT } from "./policy-round";
 import type { ShadowKind } from "./shadow-sample";
+import { clopperPearsonUpper, DEFAULT_CONFIDENCE } from "./stats";
 
 interface ShadowReportEvidence {
   kind: ShadowKind;
@@ -9,6 +11,71 @@ interface ShadowReportEvidence {
   answered: number;
   matched: number;
   interval: { lower: number; upper: number; confidence: number } | null;
+}
+
+type GitHubShadowMeasurement = ShadowReportEvidence & {
+  kind: "code_owner_reviews" | "deployments";
+  measuredAt: string;
+};
+
+function checkShadowCounts(shadow: ShadowReportEvidence, minimum: number) {
+  if (
+    ![shadow.sampled, shadow.answered, shadow.matched, minimum].every(Number.isSafeInteger) ||
+    minimum < 1 ||
+    shadow.answered > shadow.sampled ||
+    shadow.answered < shadow.matched ||
+    shadow.matched < 0 ||
+    (shadow.answered > 0 &&
+      (!shadow.interval ||
+        !(
+          0 <= shadow.interval.lower &&
+          shadow.interval.lower <= shadow.interval.upper &&
+          shadow.interval.upper <= 1
+        )))
+  ) {
+    throw new Error("Invalid shadow sample counts or confidence interval");
+  }
+}
+
+export function makeShadowRoundReceipt(
+  shadow: GitHubShadowMeasurement,
+  writer: { session: string; actor: string; at: string },
+  minimum: number
+): ProxyEntry {
+  if (
+    !["code_owner_reviews", "deployments"].includes(shadow.kind) ||
+    !/^(dispatch:\/\/|https:\/\/)/.test(shadow.report) ||
+    !(Date.parse(shadow.measuredAt) <= Date.parse(writer.at))
+  ) {
+    throw new Error("A GitHub shadow round needs the dated report that measured it");
+  }
+  checkShadowCounts(shadow, minimum);
+  const disagreements = shadow.answered - shadow.matched;
+  const upperDisagreement = shadow.answered
+    ? clopperPearsonUpper(disagreements, shadow.answered, DEFAULT_CONFIDENCE)
+    : null;
+  const state =
+    shadow.answered < minimum
+      ? "unmeasured"
+      : upperDisagreement !== null && upperDisagreement <= DISAGREEMENT_LIMIT
+        ? "met"
+        : "unmet";
+  return newEntry({
+    ...writer,
+    type: "round",
+    measurement: "shadow",
+    kind: shadow.kind,
+    project: shadow.project,
+    state,
+    owner_answers: shadow.answered,
+    total: shadow.sampled,
+    disagreements,
+    confidence: DEFAULT_CONFIDENCE,
+    disagreement_limit: DISAGREEMENT_LIMIT,
+    upper_disagreement: upperDisagreement,
+    measured_at: shadow.measuredAt,
+    report: shadow.report,
+  });
 }
 
 interface ReportAsk {
@@ -43,26 +110,17 @@ export function makeShadowReportReceipt(
     round.type !== "round" ||
     round.kind !== shadow.kind ||
     round.project !== shadow.project ||
-    !["met", "unmet", "unmeasured"].includes(round.state ?? "")
+    !["met", "unmet", "unmeasured"].includes(round.state ?? "") ||
+    ((shadow.kind === "code_owner_reviews" || shadow.kind === "deployments") &&
+      (round.measurement !== "shadow" ||
+        round.report !== shadow.report ||
+        round.owner_answers !== shadow.answered ||
+        round.total !== shadow.sampled ||
+        round.disagreements !== shadow.answered - shadow.matched))
   ) {
     throw new Error("The shadow report must name its kind and scope's measured round");
   }
-  if (
-    ![shadow.sampled, shadow.answered, shadow.matched, minimum].every(Number.isSafeInteger) ||
-    minimum < 1 ||
-    shadow.answered > shadow.sampled ||
-    shadow.answered < shadow.matched ||
-    shadow.matched < 0 ||
-    (shadow.answered > 0 &&
-      (!shadow.interval ||
-        !(
-          0 <= shadow.interval.lower &&
-          shadow.interval.lower <= shadow.interval.upper &&
-          shadow.interval.upper <= 1
-        )))
-  ) {
-    throw new Error("Invalid shadow sample counts or confidence interval");
-  }
+  checkShadowCounts(shadow, minimum);
   const at = new Date().toISOString();
   const answer = ask.answer;
   const who = owner.toLowerCase();

@@ -107,6 +107,7 @@ export function makeRoundReceipt(measured: MeasuredRound, writer: ReceiptWriter)
   return {
     ...writer,
     type: "round" as const,
+    measurement: "historical" as const,
     kind,
     state: evidence.state,
     owner_answers: eligible,

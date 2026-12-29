@@ -52,6 +52,7 @@ test("the ledger receipt binds the scope and tracks eligible owner answers", () 
   expect(makeRoundReceipt(measured, writer)).not.toHaveProperty("project");
   expect(makeRoundReceipt(measured, { ...writer, project: "EXAMPLE" })).toMatchObject({
     type: "round",
+    measurement: "historical",
     kind: "approvals",
     project: "EXAMPLE",
     owner_answers: 2,
