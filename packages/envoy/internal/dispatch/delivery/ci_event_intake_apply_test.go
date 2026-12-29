@@ -401,6 +401,18 @@ func TestAMessageALockConflictEndsPastItsFifthDeliveryIsHandedBackUntilItApplies
 // times its pause (the row is not applied once the clock has moved on by one pause; fails).
 func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourOld(t *testing.T) {
 	t.Parallel()
+	for _, variant := range []struct {
+		name            string
+		hold, fetchWait bool
+	}{{"unplanted", false, true}, {"planted", true, true}, {"planted_no_fetch_wait", true, false}} {
+		t.Run(variant.name, func(t *testing.T) {
+			t.Parallel()
+			lockConflictParkedForTheReplayer(t, variant.hold, variant.fetchWait)
+		})
+	}
+}
+
+func lockConflictParkedForTheReplayer(t *testing.T, hold, fetchWait bool) {
 	const parkAge = time.Hour
 	var conflicting atomic.Bool
 	conflicting.Store(true)
@@ -418,6 +430,7 @@ func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourO
 		_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected 40P01' using errcode = '40P01'; end $$`)
 		return err
 	}), ciRigOptions{})
+	r.tuning.plantHoldFailedReplay.Store(hold)
 	r.rowsTable()
 	appliesAt := func(offset time.Duration) int {
 		mu.Lock()
@@ -487,7 +500,9 @@ func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourO
 	})
 	conflicting.Store(false)
 	// A replay that failed while the conflict lasted tries again no sooner than its pause.
-	r.awaitFetches(1)
+	if fetchWait {
+		r.awaitFetches(1) // P3 fetch wait
+	}
 	r.tuning.offset.Add(int64(ciReplayRetryPause))
 	testwait.Until(t, "the replayer to apply message 7's lock_conflict row", func() (ciParked, bool) {
 		row, ok := r.parked(epoch, 7)

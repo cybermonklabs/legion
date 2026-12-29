@@ -536,6 +536,17 @@ func (c *CIIntake) replayBatch(ctx context.Context) {
 		if ctx.Err() == nil {
 			c.replayAfter = c.tuning.now().Add(c.tuning.replayRetryPause)
 			c.tuning.log.Error("dispatch ci intake: replay parked rows", "error", err, "next_try_after", c.replayAfter)
+			if c.tuning.plantHoldFailedReplay.Load() {
+				// Plant P3: the failed replay returns, and the fetch that ran it ends, only once the
+				// test has moved the clock (or the intake stops).
+				held := c.tuning.offset.Load()
+				for c.tuning.offset.Load() == held && ctx.Err() == nil {
+					select {
+					case <-ctx.Done():
+					case <-time.After(10 * time.Millisecond):
+					}
+				}
+			}
 		}
 		return
 	}

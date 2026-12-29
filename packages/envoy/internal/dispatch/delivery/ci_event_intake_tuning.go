@@ -33,6 +33,7 @@ type ciIntakeTuning struct {
 	beforeFetchRecord                           atomic.Pointer[func() error]
 	afterFetch                                  atomic.Pointer[func(ctx context.Context, n int, err error)]
 	fetched                                     atomic.Pointer[func(n int)]
+	plantHoldFailedReplay                       atomic.Bool
 	watched                                     atomic.Pointer[func()]
 	beforePublish                               atomic.Pointer[func() error]
 	beforeCreate                                atomic.Pointer[func() error]
