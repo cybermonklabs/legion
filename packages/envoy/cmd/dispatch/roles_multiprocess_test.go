@@ -2156,6 +2156,10 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobGitHubRateReading, check: (*workerAloneRig).checkRateReading},
 	{job: jobHorizonObserver, check: (*workerAloneRig).checkHorizonObserver, unitTests: []string{"TestHorizonLagRisesWhileAnOlderWriterHoldsAndClears"}},
 	{job: jobDeliveryReconcile, seed: (*workerAloneRig).seedDeliverySettings, check: (*workerAloneRig).checkDeliveryReconcile},
+	{job: jobUnreadWords, unitTests: []string{
+		"TestTheReaderOfUnreadWordsStartsWithWhatIsUnread",
+		"TestANewHeadsWordsAreReadAfterItsEventIsStored",
+	}},
 	{job: jobDeployFanOut, seed: (*workerAloneRig).seedDeployFanOut, check: workerAloneSQL(`select
 		(select count(*) from events where type = 'deploy.recorded' and issue_key = 'ACME-9'
 			and payload->>'repo' = 'acme/fan-out' and payload->>'program' = 'worker-alone') = 1

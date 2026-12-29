@@ -59,7 +59,7 @@ type PullRequestHead struct {
 	readInputs               *string
 	keep                     *keptRead
 	itemEvidence             *itemHeadEvidence
-	itemWordsRefused         bool
+	itemRefusal              itemRefusal
 }
 
 type headAttributionCheck struct {
@@ -788,6 +788,9 @@ func writeHeadAttributionAndLinkRead(
 			}
 		}
 		batch.Queue("unpark the linked read", unparkLinkedRead, head.Repo, head.Number)
+		if !head.readsWords() && head.itemRefusal == "" {
+			batch.Queue("wake the reader of unread words", `select pg_notify($1, '')`, UnreadWordsChannel)
+		}
 		return nil
 	}); err != nil {
 		return nil, err
@@ -2226,7 +2229,7 @@ type headAttributionResult struct {
 	complete             bool
 	commitReadRefused    bool
 	commitReadUnanswered bool
-	wordsRefused         bool
+	refusal              itemRefusal
 	inputsDigest         string
 	kept                 *keptRead
 }
@@ -2357,7 +2360,7 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 		githubreads.NoteFailuref(ctx, "attribute the head of %s PR #%d without its commit messages: %w", pullRepo, number, readErr)
 		attributed.refuseCommitRead()
 		attributed.commitReadUnanswered = !commitReadRefusedForGood(readErr)
-		attributed.wordsRefused = observedItemReadRefused(readErr)
+		attributed.refusal = itemRefusalOf(readErr)
 		return attributed, nil
 	}
 	facts.CommitMessages = messagesRead
@@ -2385,7 +2388,7 @@ func headRow(repoFull, readVia string, payload pullRequestPayload, attributed he
 		ReadVia: readVia,
 		EventAt: payload.UpdatedAt, CheckedAt: checkedAt, MergeCommitSHA: mergeCommitOf(payload),
 		MergedAt: payload.MergedAt, commitKeys: readCommitKeys(payloadCommitHead(payload), attributed.messages),
-		readInputs: readInputsOf(attributed, checkedAt, true), itemWordsRefused: attributed.wordsRefused,
+		readInputs: readInputsOf(attributed, checkedAt, true), itemRefusal: attributed.refusal,
 	}
 }
 
@@ -2661,8 +2664,8 @@ func (a *Attributor) freshPullRequestHead(
 	if refusal == nil {
 		refusal = err
 	}
-	if refusal != nil && observedItemReadRefused(refusal) {
-		if refuseErr := refuseObservedItemRead(ctx, pool, PullRequestKey{Repo: repoFull, Number: number}, now); refuseErr != nil {
+	if refused := itemRefusalOf(refusal); refused != "" {
+		if refuseErr := refuseObservedItemRead(ctx, pool, PullRequestKey{Repo: repoFull, Number: number}, refused, now); refuseErr != nil {
 			return headRefresh{refusal: read.refusal}, errors.Join(err, refuseErr)
 		}
 	}
@@ -3154,7 +3157,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		windowClaimKey: claim, windowClaimRead: claimRead, windowClaimInRepo: headInOwnRepository(repoFull, headRepo),
 		commitKeys: readCommitKeys(at, attributed.messages),
 		readInputs: readInputsOf(attributed, checkedAt, at.baseRead), keep: attributed.kept,
-		itemEvidence: evidence, itemWordsRefused: attributed.wordsRefused,
+		itemEvidence: evidence, itemRefusal: attributed.refusal,
 	})
 }
 
