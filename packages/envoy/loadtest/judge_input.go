@@ -1094,6 +1094,7 @@ func runIdentity(step string, meta metaFile, sum summary, ws, we time.Time) repo
 		run.CopyRecordSHA256 = sum.Mix.CopySHA256
 		run.Schedule = sum.Mix.Schedule
 		run.TopUp = sum.Mix.TopUp
+		run.Search = sum.Mix.Search
 		run.Multiples = reportMultiples{
 			Corpus:  sum.Mix.CorpusMultiple,
 			Rate:    sum.Mix.RateMultiple,
