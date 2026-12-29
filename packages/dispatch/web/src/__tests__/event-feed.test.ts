@@ -921,6 +921,18 @@ const rules: Record<string, Rule> = {
     refreshes: ["agentConversation", "conversationMessages", "message", "rootMessage"],
     spares: ["otherIssueMessage", "inbox", "pinned", "replies", "userState"],
   },
+  "a write receipt refreshes the session's conversation and the message's reads": {
+    event: event("message.written", {
+      message_id: "message-2",
+      session_id: "planner",
+      target: "session:planner",
+      attempt: 2,
+      write_receipt: "written",
+      write_receipt_at: "2026-09-30T00:00:03Z",
+    }),
+    refreshes: ["agentConversation", "conversationMessages", "message", "rootMessage"],
+    spares: ["otherIssueMessage", "inbox", "pinned", "replies", "userState"],
+  },
   "a message in a thread the viewer has no row in leaves the viewer's Replies alone": {
     event: event("message.created", { id: "message-2", thread_logins: ["bob"] }),
     refreshes: ["message"],
