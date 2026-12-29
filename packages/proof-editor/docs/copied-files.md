@@ -359,6 +359,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     The editor interprets the gesture and the host chooses the destination.
     `src/lib.css` omits the fork's hover action card styles.
 
+97. `src/lib.ts` installs `breakBeforeTheLastKeymap` from `./break-before-the-last`, legion's own, right after the commonmark preset.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

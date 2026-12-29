@@ -79,6 +79,7 @@ import {
   creatableDomParser,
   type HostBlockRenderer,
 } from "./block-schema";
+import { breakBeforeTheLastKeymap } from "./break-before-the-last";
 import { caretAfterTypingPlugin } from "./caret-after-typing";
 import { caretBeforeEnterPlugin } from "./caret-before-enter";
 import { caretOnFocusPlugin } from "./caret-on-focus";
@@ -550,6 +551,7 @@ async function theConstruction(
     .config(nord)
     .use(linkSchema)
     .use(commonmarkPreset)
+    .use(breakBeforeTheLastKeymap)
     .use(opts.nativeLinkPath === undefined ? [] : nativeDispatchLinkSchema(opts.nativeLinkPath))
     .use(clipboardPastePlugin)
     .use(gfmPreset)
