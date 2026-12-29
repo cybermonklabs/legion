@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A document write takes a link reference definition that no link uses and whose label holds an
+  address, such as `[https://a.example]: https://b.example`, and keeps its line as text. The write
+  was refused, since the stored line read as a definition again.
+time: 2026-12-29T03:15:00Z
+custom:
+  Issue: INFRA-7437

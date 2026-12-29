@@ -255,3 +255,30 @@ test("an address typed before a blank or a line break links to the typed address
     await context.close();
   }
 });
+
+// SLOW(>=2s): two lines typed into a live document, read back from the server and after a reload.
+test("a line that reads as a link's definition with an address in its label stays as typed", async ({
+  browser,
+}) => {
+  const lines = ["[https://a.test]: https://b.test", "[see https://x.test/1]: /u"];
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: "First.\n", title: "Definitions" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await openSpec(page, issue.key, "First.");
+    for (const line of lines) await typeAtEnd(page, line);
+    const paragraphs = documentEditor(page).locator("p");
+    await expect(paragraphs).toHaveText(["First.", ...lines]);
+    await expect
+      .poll(async () => (await getIssueArtifactText(issue.key, "spec")).markdown)
+      .toBe(`First.\n\n${lines.map((line) => `\\${line}`).join("\n\n")}\n`);
+
+    await page.reload();
+    await expect(paragraphs).toHaveText(["First.", ...lines]);
+    const { markdown } = await getIssueArtifactText(issue.key, "spec");
+    expect((await markdownRoundTrip({ markdown })).markdown).toBe(markdown);
+  } finally {
+    await context.close();
+  }
+});

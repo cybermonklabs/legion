@@ -460,6 +460,9 @@ func (r *renderer) endLine(continues bool) {
 	written := r.b.Bytes()
 	lineFrom := markdownLineStart(written, candidate.at)
 	line := string(written[lineFrom:])
+	if candidate.char == '[' && !taskCheckboxText(line, candidate.at-lineFrom) && !strings.Contains(line, "]:") {
+		return
+	}
 	width := utf8.RuneLen(candidate.char)
 	escape := escaped(candidate.char)
 	refused := candidate.paragraph && candidate.char == ':' && r.refusedByTheBrowserReading(written, lineFrom, candidate)
