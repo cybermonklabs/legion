@@ -179,6 +179,14 @@ postgres_server(
 
 postgres_server(
     name = "server_large",
+    args = [
+        "-c",
+        "shared_preload_libraries=pg_stat_statements,pg_textsearch",
+        "-c",
+        "pg_stat_statements.track=all",
+        "-c",
+        "pg_stat_statements.max=10000",
+    ],
     shm_mib = 2048,
     visibility = ["//visibility:public"],
 )

@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	memwriteatomic "sync/atomic"
+	memwritetime "time"
 	"strings"
 	"sync"
 	"testing"
@@ -68,7 +70,7 @@ func (s *processSlots) take(t testing.TB) (release func()) {
 	own := line[0]
 	own.held++
 	s.mu.Unlock()
-	if err := s.poolSlot(t, running); err != nil {
+	if err := memwriteTimed(t, "slot take", func() error { return s.poolSlot(t, running) }); err != nil {
 		s.mu.Lock()
 		own.held--
 		s.mu.Unlock()
@@ -124,7 +126,7 @@ func (s *processSlots) reserve(t testing.TB, n int) {
 		t.Fatalf("%s reserves process slots while it, or a test above it, holds %d: reserve them before the "+
 			"first Dispatch start", name, holding)
 	}
-	if err := s.pool.take(t, n); err != nil {
+	if err := memwriteTimed(t, "slot reserve", func() error { return s.pool.take(t, n) }); err != nil {
 		if n > testlimits.MaxProcessesAtOnce {
 			t.Fatalf("%s cannot reserve %d process slots: %v. These %d are more than "+
 				"testlimits.MaxProcessesAtOnce, %d. Every CI lane's Postgres is sized from that "+
@@ -201,4 +203,16 @@ func (p *slotPool) give(n int) {
 		close(p.queue[0].ready)
 		p.queue = p.queue[1:]
 	}
+}
+
+var memwriteSlotWaitNanos memwriteatomic.Int64
+
+func memwriteTimed(t testing.TB, what string, take func() error) error {
+	start := memwritetime.Now()
+	err := take()
+	if waited := memwritetime.Since(start); waited > 50*memwritetime.Millisecond {
+		memwriteSlotWaitNanos.Add(int64(waited))
+		t.Logf("MEMWRITE wait %s %.3fs", what, waited.Seconds())
+	}
+	return err
 }

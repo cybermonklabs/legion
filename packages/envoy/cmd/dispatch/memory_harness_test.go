@@ -4,6 +4,12 @@ package main
 
 import (
 	"bufio"
+	memwriteurl "net/url"
+	memwritefilepath "path/filepath"
+	memwritepprof "runtime/pprof"
+	memwriteatomic "sync/atomic"
+
+	memwritepgx "github.com/jackc/pgx/v5"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -214,6 +220,10 @@ func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
 	}
 	command.Env = append(command.Env, h.env...)
 	command.Env = append(command.Env, env...)
+	memwriteProfilePath := memwriteServerProfile(t)
+	if memwriteProfilePath != "" {
+		command.Env = append(command.Env, "MEMWRITE_CPUPROFILE="+memwriteProfilePath)
+	}
 	held.Pass(command, "DISPATCH_LISTEN_FD")
 	releaseConnections, budget := requireConnectionCeiling(t, databaseURL, "")
 	requireProductionPools(t, budget, "a memory row measures one Dispatch process's resident memory against a "+
@@ -225,6 +235,9 @@ func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
 		releaseSlot()
 	})
 	pid := command.Process.Pid
+	if memwriteProfilePath != "" {
+		memwriteProfiles.Store(pid, memwriteProfilePath)
+	}
 	waitCtx := t.Context()
 	if deadline, bounded := testwait.GiveUpAt(t); bounded {
 		var cancel context.CancelFunc
@@ -551,6 +564,7 @@ func (p *memoryServer) tryEnd(t *testing.T, kill bool) error {
 		how, signalName, signal = "kill", "SIGKILL", syscall.SIGKILL
 	}
 	served, cpuSec, busyShare := p.endReadings()
+	memwriteStopProfile(p.pid, p.command.Process)
 	signalAt := time.Now()
 	_ = p.command.Process.Signal(signal)
 	if _, err := testwait.ReceiveInHelper(p.testName, "the Dispatch server to exit on "+signalName, p.exited); err != nil {
@@ -1222,4 +1236,273 @@ func (p *memoryServer) tryText(artifactID string) (string, error) {
 		return "", fmt.Errorf("read the document's text: status %d body %.300s", answer.status, answer.body)
 	}
 	return text.Markdown, nil
+}
+
+const memwriteProfiledCase = "TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"
+
+var (
+	memwriteProfiles    sync.Map
+	memwriteServerCount memwriteatomic.Int64
+	memwritePostmaster  memwriteatomic.Int64
+)
+
+func init() {
+	if os.Getenv(memoryTestServeEnv) != "1" {
+		return
+	}
+	path := os.Getenv("MEMWRITE_CPUPROFILE")
+	if path == "" {
+		return
+	}
+	file, err := os.Create(path)
+	if err != nil {
+		return
+	}
+	if err := memwritepprof.StartCPUProfile(file); err != nil {
+		_ = file.Close()
+		return
+	}
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGUSR2)
+	go func() {
+		<-stop
+		memwritepprof.StopCPUProfile()
+		_ = file.Close()
+		_ = os.WriteFile(path+".done", nil, 0o644)
+	}()
+}
+
+func memwriteOutputs() string {
+	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if dir == "" {
+		return ""
+	}
+	dir = memwritefilepath.Join(dir, "memwrite-prof")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return ""
+	}
+	return dir
+}
+
+func memwriteServerProfile(t *testing.T) string {
+	if !strings.HasPrefix(t.Name(), memwriteProfiledCase+"/") {
+		return ""
+	}
+	dir := memwriteOutputs()
+	if dir == "" {
+		return ""
+	}
+	name := strings.NewReplacer("/", "__", " ", "_", "'", "", "(", "", ")", "").Replace(t.Name())
+	return memwritefilepath.Join(dir, fmt.Sprintf("server-%02d-%s.prof", memwriteServerCount.Add(1), name))
+}
+
+func memwriteStopProfile(pid int, process *os.Process) {
+	value, ok := memwriteProfiles.LoadAndDelete(pid)
+	if !ok || process == nil {
+		return
+	}
+	path := value.(string)
+	if process.Signal(syscall.SIGUSR2) != nil {
+		return
+	}
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(path + ".done"); err == nil {
+			return
+		}
+	}
+}
+
+func memwritePostmasterPid() int {
+	if pid := memwritePostmaster.Load(); pid != 0 {
+		return int(pid)
+	}
+	parsed, err := memwriteurl.Parse(os.Getenv("DISPATCH_TEST_DATABASE_URL"))
+	if err != nil || parsed.Port() == "" {
+		return 0
+	}
+	port := parsed.Port()
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return 0
+	}
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		raw, err := os.ReadFile("/proc/" + entry.Name() + "/cmdline")
+		if err != nil {
+			continue
+		}
+		args := strings.Split(strings.TrimRight(string(raw), "\x00"), "\x00")
+		if len(args) == 0 || !strings.HasSuffix(args[0], "postgres") {
+			continue
+		}
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == "-p" && args[i+1] == port {
+				memwritePostmaster.Store(int64(pid))
+				return pid
+			}
+		}
+	}
+	return 0
+}
+
+type memwriteSplit struct {
+	at                           time.Time
+	host                         hostCPUTicks
+	self, reaped, live, postgres float64
+	livePids, postgresPids       int
+}
+
+func memwriteSeconds(v syscall.Timeval) float64 { return float64(v.Sec) + float64(v.Usec)/1e6 }
+
+func memwriteTicks(fields [][]byte) float64 {
+	var sum float64
+	for i := 11; i <= 14 && i < len(fields); i++ {
+		if v, err := strconv.ParseFloat(string(fields[i]), 64); err == nil {
+			sum += v
+		}
+	}
+	return sum / 100
+}
+
+func memwriteSplitNow() memwriteSplit {
+	s := memwriteSplit{at: time.Now(), host: readHostCPUTicks()}
+	var self, children syscall.Rusage
+	if syscall.Getrusage(syscall.RUSAGE_SELF, &self) == nil {
+		s.self = memwriteSeconds(self.Utime) + memwriteSeconds(self.Stime)
+	}
+	if syscall.Getrusage(syscall.RUSAGE_CHILDREN, &children) == nil {
+		s.reaped = memwriteSeconds(children.Utime) + memwriteSeconds(children.Stime)
+	}
+	me := strconv.Itoa(os.Getpid())
+	postmaster := memwritePostmasterPid()
+	pm := strconv.Itoa(postmaster)
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return s
+	}
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		fields, err := procStatFields(pid)
+		if err != nil || len(fields) < 15 {
+			continue
+		}
+		switch {
+		case string(fields[1]) == me:
+			s.live += memwriteTicks(fields)
+			s.livePids++
+		case postmaster != 0 && (pid == postmaster || string(fields[1]) == pm):
+			s.postgres += memwriteTicks(fields)
+			s.postgresPids++
+		}
+	}
+	return s
+}
+
+func memwriteDelta(a, b memwriteSplit) string {
+	busy := float64((b.host.total-b.host.idle)-(a.host.total-a.host.idle)) / 100
+	idle := float64(b.host.idle-a.host.idle) / 100
+	self := b.self - a.self
+	servers := (b.reaped + b.live) - (a.reaped + a.live)
+	postgres := b.postgres - a.postgres
+	return fmt.Sprintf("wall=%.2fs host_busy=%.2fs host_idle=%.2fs test_process=%.2fs servers=%.2fs postgres=%.2fs rest_of_host=%.2fs live_children=%d postgres_procs=%d slot_wait_total=%.2fs",
+		b.at.Sub(a.at).Seconds(), busy, idle, self, servers, postgres, busy-self-servers-postgres, b.livePids, b.postgresPids,
+		float64(memwriteSlotWaitNanos.Load())/1e9)
+}
+
+func memwriteLaps(t *testing.T) func(string) {
+	var mu sync.Mutex
+	start := memwriteSplitNow()
+	last := start
+	return func(name string) {
+		mu.Lock()
+		defer mu.Unlock()
+		now := memwriteSplitNow()
+		t.Logf("MEMWRITE phase %q at %.2fs: %s", name, now.at.Sub(start.at).Seconds(), memwriteDelta(last, now))
+		last = now
+	}
+}
+
+func memwriteProfileCase(t *testing.T) {
+	start := memwriteSplitNow()
+	dir := memwriteOutputs()
+	var profile *os.File
+	if dir != "" {
+		if file, err := os.Create(memwritefilepath.Join(dir, "test-process.prof")); err == nil {
+			if memwritepprof.StartCPUProfile(file) == nil {
+				profile = file
+			} else {
+				_ = file.Close()
+			}
+		}
+	}
+	memwritePgStat(t, "", true)
+	t.Logf("MEMWRITE postmaster pid=%d test pid=%d outputs=%q", memwritePostmasterPid(), os.Getpid(), dir)
+	t.Cleanup(func() {
+		if profile != nil {
+			memwritepprof.StopCPUProfile()
+			_ = profile.Close()
+		}
+		t.Logf("MEMWRITE case split: %s", memwriteDelta(start, memwriteSplitNow()))
+		memwritePgStat(t, dir, false)
+	})
+}
+
+func memwritePgStat(t *testing.T, dir string, reset bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	conn, err := memwritepgx.Connect(ctx, os.Getenv("DISPATCH_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Logf("MEMWRITE pg_stat_statements: connect: %v", err)
+		return
+	}
+	defer conn.Close(context.Background())
+	if _, err := conn.Exec(ctx, "create extension if not exists pg_stat_statements"); err != nil {
+		t.Logf("MEMWRITE pg_stat_statements: create extension: %v", err)
+		return
+	}
+	if reset {
+		if _, err := conn.Exec(ctx, "select pg_stat_statements_reset()"); err != nil {
+			t.Logf("MEMWRITE pg_stat_statements: reset: %v", err)
+		}
+		return
+	}
+	rows, err := conn.Query(ctx, `select calls, total_exec_time, rows, toplevel, regexp_replace(left(query, 400), '\s+', ' ', 'g')
+		from pg_stat_statements order by total_exec_time desc limit 120`)
+	if err != nil {
+		t.Logf("MEMWRITE pg_stat_statements: read: %v", err)
+		return
+	}
+	var lines []string
+	for rows.Next() {
+		var calls, count int64
+		var total float64
+		var toplevel bool
+		var query string
+		if err := rows.Scan(&calls, &total, &count, &toplevel, &query); err != nil {
+			t.Logf("MEMWRITE pg_stat_statements: scan: %v", err)
+			break
+		}
+		lines = append(lines, fmt.Sprintf("%d\t%.1f\t%d\t%t\t%s", calls, total, count, toplevel, query))
+	}
+	rows.Close()
+	var topTotal float64
+	var topCalls int64
+	if err := conn.QueryRow(ctx, "select coalesce(sum(total_exec_time), 0)::float8, coalesce(sum(calls), 0)::int8 from pg_stat_statements where toplevel").Scan(&topTotal, &topCalls); err != nil {
+		t.Logf("MEMWRITE pg_stat_statements: sum: %v", err)
+	}
+	t.Logf("MEMWRITE pg_stat_statements: top-level statements: %d calls, %.1f ms of execution in all", topCalls, topTotal)
+	for i, line := range lines {
+		if i < 30 {
+			t.Logf("MEMWRITE pg %s", line)
+		}
+	}
+	if dir != "" {
+		_ = os.WriteFile(memwritefilepath.Join(dir, "pg_stat_statements.tsv"), []byte("calls\ttotal_ms\trows\ttoplevel\tquery\n"+strings.Join(lines, "\n")+"\n"), 0o644)
+	}
 }

@@ -1144,6 +1144,9 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 		parts = append(parts, table[name])
 	}
 	mine := shapesOfThisPart(t, "Test", names, parts)
+	if part == fullMarginHeaviest {
+		memwriteProfileCase(t)
+	}
 	if own := table[part].shapes; len(own) != len(mine) || slices.ContainsFunc(own, func(shape string) bool { return !mine[shape] }) {
 		t.Fatalf("%s runs the full-margin part %q, whose shapes %q are another test's", t.Name(), part, own)
 	}
@@ -1167,6 +1170,7 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 	for _, build := range selected {
 		t.Run(build.name, func(t *testing.T) {
 			t.Parallel()
+			lap := memwriteLaps(t)
 			if part == fullMarginDelimiters {
 				requireLiveUploadSettles(t)
 			}
@@ -1174,12 +1178,15 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			lap("heaviest admitted")
 			if units != build.units {
 				t.Logf("the heaviest %s the limit admits: its count %d is stale, the search found %d; update the count in memory_shapes_test.go", build.name, build.units, units)
 			}
 			shape := admittedShape{name: build.name, markdown: markdown}
 			stored := fullMarginStoredCopy(t, shape, documentIndexSlot)
+			lap("stored copy")
 			noMarginDB, artifactID := stored.open(t)
+			lap("stored open")
 			if documentIndexSlot == nil {
 				dispatchSlots.reserve(t, 2)
 			}
@@ -1195,6 +1202,7 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 				},
 			}
 			group.start(noMargin)
+			lap("no-margin start")
 
 			run := memorySnapshotRunKey(t)
 			margin := memorySnapshot(t, "margin "+shape.name+" "+run, &stored.built, func(t *testing.T, h *memoryHarness) int {
@@ -1232,7 +1240,9 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 				return taken
 			})
 			textDB, taken := margin.open(t)
+			lap("margin snapshot")
 			group.waitFor(noMargin)
+			lap("no-margin wait")
 			if documentIndexSlot != nil {
 				dispatchSlots.reserve(t, 2)
 			}
@@ -1246,11 +1256,13 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 				},
 			}
 			coldReadSchedule(t, group, name, shape.name+" "+run, &margin.built, textDB, artifactID, false, fullMargin)
+			lap("cold read schedule")
 
 			alone, full := noMargin.peak, fullMargin.peak
 			recordColdLiveEdit(t, shape.name+" with no margin", noMarginAnswer, alone)
 			t.Logf("%s: %d suggestions of %d bytes taken before the margin's bound", shape.name, taken, len(replacement))
 			recordColdLiveEdit(t, name, fullMarginAnswer, full)
+			lap("records")
 			if full-alone > marginEditAllowance {
 				t.Errorf("%s: a cold one-word edit held %d MiB of live heap above idle, %d MiB more than with no margin, want at most %d MiB more", name, full>>20, (full-alone)>>20, marginEditAllowance>>20)
 			}
