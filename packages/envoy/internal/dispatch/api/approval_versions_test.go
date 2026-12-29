@@ -17,7 +17,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -955,13 +955,13 @@ func eventDeliveries(t *testing.T, database *store.Store, eventType, id string) 
 	return deliveries
 }
 
-type acceptingPublisher struct{}
+type acceptingPublisher struct{ envoybustest.NoBatches }
 
 func (acceptingPublisher) Connected() bool { return true }
 
 func (acceptingPublisher) ConnectionChanged() <-chan struct{} { return nil }
 
-func (p acceptingPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
+func (p acceptingPublisher) WindowUntil(func() time.Time) envoybustest.Sender { return p }
 
 func (acceptingPublisher) PublishAsync(contracts.Envelope) <-chan error {
 	accepted := make(chan error, 1)
@@ -969,7 +969,7 @@ func (acceptingPublisher) PublishAsync(contracts.Envelope) <-chan error {
 	return accepted
 }
 
-func (acceptingPublisher) Request(string, contracts.Envelope, bus.RequestOptions) <-chan error {
+func (acceptingPublisher) Request(string, contracts.Envelope, envoybustest.RequestOptions) <-chan error {
 	accepted := make(chan error, 1)
 	accepted <- nil
 	return accepted
