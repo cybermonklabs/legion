@@ -14,11 +14,11 @@
 // With --compressible-prefix, only the payloads before the newest checkpoint use repeated
 // bytes. The logical size and the checkpoint format are unchanged.
 //
-// It writes the log's events through the log's own writes, under a lease it takes, with the
-// core's Step deciding each write from the events before it, so the core state of each checkpoint
-// is the one a driver would have saved. Unlike a driver's, its checkpoints carry no window head
-// and the session opens with no open checkpoint, so a driver that resumes it builds its requests'
-// head from the agent definition as it is then.
+// It creates the session and takes its lease through the log, then copies the historical events
+// and output chunks in bounded batches within one transaction with a lease-fenced head update.
+// The core's Step decides the event order and each checkpoint's state. Unlike a driver's, its
+// checkpoints carry no window head and the session opens with no open checkpoint, so a driver
+// that resumes it builds its requests' head from the agent definition as it is then.
 package main
 
 import (
@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
@@ -96,7 +97,8 @@ func run(ctx context.Context, o options) (uuid.UUID, error) {
 	if err != nil {
 		return uuid.Nil, err
 	}
-	log, err := sessionlog.Open(ctx, strings.TrimSpace(string(raw)), sessionlog.Config{Lease: time.Hour})
+	dsn := strings.TrimSpace(string(raw))
+	log, err := sessionlog.Open(ctx, dsn, sessionlog.Config{Lease: time.Hour})
 	if err != nil {
 		return uuid.Nil, err
 	}
@@ -112,7 +114,27 @@ func run(ctx context.Context, o options) (uuid.UUID, error) {
 	if err != nil {
 		return uuid.Nil, err
 	}
-	w := &writer{ctx: ctx, log: log, sid: sid, owner: owner, epoch: epoch, rng: rand.New(rand.NewPCG(o.seed, o.seed^0x9e3779b97f4a7c15))}
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	defer conn.Close(ctx)
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	defer tx.Rollback(ctx)
+	var head int64
+	err = tx.QueryRow(ctx, `select head_seq from sessions
+		where id=$1 and lease_epoch=$2 and lease_expires_at > clock_timestamp()
+		for no key update`, sid, epoch).Scan(&head)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("lock fixture head: %w", err)
+	}
+	if head != 0 {
+		return uuid.Nil, fmt.Errorf("fixture starts at seq %d, not an empty log", head)
+	}
+	w := &writer{ctx: ctx, tx: tx, sid: sid, owner: owner, epoch: epoch, rng: rand.New(rand.NewPCG(o.seed, o.seed^0x9e3779b97f4a7c15))}
 	w.fillPools()
 	if o.compressiblePrefix {
 		for _, pool := range [][]byte{w.text, w.raw} {
@@ -140,10 +162,16 @@ func run(ctx context.Context, o options) (uuid.UUID, error) {
 		}
 	}
 	if o.compressiblePrefix {
+		if err := w.flush(); err != nil {
+			return uuid.Nil, err
+		}
 		w.rng = rand.New(rand.NewPCG(o.seed, o.seed^0x9e3779b97f4a7c15))
 		w.fillPools()
 	}
 	if err := w.turn(); err != nil {
+		return uuid.Nil, err
+	}
+	if err := w.finish(); err != nil {
 		return uuid.Nil, err
 	}
 	if err := log.Release(ctx, sid, epoch); err != nil {
@@ -162,22 +190,28 @@ const (
 	resultEdge  = 16 << 10
 	closingText = 16 << 10
 	poolSize    = 1 << 20
+	batchSize   = 1 << 20
 )
 
 var summary = "Summary of the session so far: the work read each part of the build log in turn, " +
 	"ran its checks, and recorded what each part showed. " + strings.Repeat("The parts read so far agree with the plan. ", 90)
 
 type writer struct {
-	ctx   context.Context
-	log   sessionlog.Log
-	sid   uuid.UUID
-	owner event.Actor
-	epoch int64
-	rng   *rand.Rand
-	state core.State
-	bytes int64
-	text  []byte
-	raw   []byte
+	ctx           context.Context
+	tx            pgx.Tx
+	sid           uuid.UUID
+	owner         event.Actor
+	epoch         int64
+	rng           *rand.Rand
+	state         core.State
+	bytes         int64
+	text          []byte
+	raw           []byte
+	seq           int64
+	checkpointSeq int64
+	events        [][]any
+	chunks        [][]any
+	batchBytes    int
 }
 
 func (w *writer) fillPools() {
@@ -220,15 +254,98 @@ func (w *writer) count(evs []event.Event) {
 }
 
 func (w *writer) write(evs ...event.Event) ([]int64, error) {
-	for i := range evs {
-		evs[i].Epoch = w.epoch
-	}
-	seqs, err := w.log.Write(w.ctx, w.sid, w.epoch, evs...)
-	if err != nil {
-		return nil, err
+	seqs := make([]int64, len(evs))
+	for i, ev := range evs {
+		size := len(ev.Body) + len(ev.Raw) + len(w.owner.Kind) + len(w.owner.ID) + 257
+		if w.batchBytes+size > batchSize {
+			if err := w.flush(); err != nil {
+				return nil, err
+			}
+		}
+		if ev.Kind == event.KindOutputChunk {
+			chunk, err := event.Decode[event.OutputChunk](ev.Body)
+			if err != nil {
+				return nil, err
+			}
+			w.chunks = append(w.chunks, []any{w.sid, chunk.CallID, chunk.N, ev.Raw})
+		} else {
+			epoch := w.epoch
+			var actor, via any
+			if ev.Kind == event.KindInput {
+				epoch = 0
+				actor = w.owner.String()
+				if w.owner.Via != "" {
+					via = w.owner.Via
+				}
+			}
+			w.seq++
+			seqs[i] = w.seq
+			w.events = append(w.events, []any{w.sid, w.seq, string(ev.Kind), string(ev.Author), epoch, ev.Body, ev.Raw, actor, via})
+			if ev.Kind == event.KindCheckpoint {
+				w.checkpointSeq = w.seq
+			}
+		}
+		w.batchBytes += size
 	}
 	w.count(evs)
 	return seqs, nil
+}
+
+func (w *writer) flush() error {
+	if len(w.events) > 0 {
+		n, err := w.tx.CopyFrom(w.ctx, pgx.Identifier{"events"},
+			[]string{"session_id", "seq", "kind", "author", "epoch", "body", "raw", "actor", "actor_via"}, pgx.CopyFromRows(w.events))
+		if err != nil {
+			return fmt.Errorf("copy fixture events: %w", err)
+		}
+		if n != int64(len(w.events)) {
+			return fmt.Errorf("copied %d of %d fixture events", n, len(w.events))
+		}
+		clear(w.events)
+		w.events = w.events[:0]
+	}
+	if len(w.chunks) > 0 {
+		n, err := w.tx.CopyFrom(w.ctx, pgx.Identifier{"output_chunks"},
+			[]string{"session_id", "call_id", "n", "bytes"}, pgx.CopyFromRows(w.chunks))
+		if err != nil {
+			return fmt.Errorf("copy fixture output chunks: %w", err)
+		}
+		if n != int64(len(w.chunks)) {
+			return fmt.Errorf("copied %d of %d fixture output chunks", n, len(w.chunks))
+		}
+		clear(w.chunks)
+		w.chunks = w.chunks[:0]
+	}
+	w.batchBytes = 0
+	return nil
+}
+
+func (w *writer) finish() error {
+	if w.state.Seq != w.seq || w.state.Phase != core.Idle || w.state.Session != core.SessionOpen ||
+		len(w.state.Started)+len(w.state.Taken)+len(w.state.Joined)+len(w.state.Waiting) != 0 || w.state.Compacting {
+		return errors.New("fixture did not finish idle with no pending input or compaction")
+	}
+	for _, call := range w.state.Calls {
+		if call.Status != core.Done {
+			return fmt.Errorf("fixture finished with open call %s", call.ID)
+		}
+	}
+	if err := w.flush(); err != nil {
+		return err
+	}
+	res, err := w.tx.Exec(w.ctx, `update sessions set head_seq=$3, checkpoint_seq=$4
+		where id=$1 and lease_epoch=$2 and lease_expires_at > clock_timestamp() and head_seq=0`,
+		w.sid, w.epoch, w.seq, w.checkpointSeq)
+	if err != nil {
+		return fmt.Errorf("save fixture head: %w", err)
+	}
+	if res.RowsAffected() != 1 {
+		return fmt.Errorf("save fixture head: %w", sessionlog.ErrFenced)
+	}
+	if err := w.tx.Commit(w.ctx); err != nil {
+		return fmt.Errorf("commit fixture: %w", err)
+	}
+	return nil
 }
 
 func newEvent(kind event.Kind, author event.Author, body any) event.Event {
@@ -245,12 +362,11 @@ func (w *writer) turn() error {
 		DeliveryID: fmt.Sprintf("historyfixture-%d", n), Source: event.SourceACP, Wake: true,
 		Items: []event.Item{event.Text(event.RoleUser, fmt.Sprintf("Read part %d of the build log and say what it shows.", n))},
 	})
-	inSeq, _, err := w.log.AppendInput(w.ctx, w.sid, w.owner, in, sessionlog.AppendOpts{})
+	inSeqs, err := w.write(in)
 	if err != nil {
 		return err
 	}
-	w.count([]event.Event{in})
-	start, err := effect[core.StartTurn](w.feed(core.Input{Seq: inSeq, Wake: true}), "an input")
+	start, err := effect[core.StartTurn](w.feed(core.Input{Seq: inSeqs[0], Wake: true}), "an input")
 	if err != nil {
 		return err
 	}
@@ -296,7 +412,6 @@ func (w *writer) turn() error {
 	for i := 0; i*chunkSize < len(output); i++ {
 		chunk := newEvent(event.KindOutputChunk, event.AuthorExecutor, event.OutputChunk{CallID: callID, N: i})
 		chunk.Raw = output[i*chunkSize : min((i+1)*chunkSize, len(output))]
-		chunk.Epoch = w.epoch
 		results = append(results, chunk)
 	}
 	exit := 0
@@ -305,13 +420,11 @@ func (w *writer) turn() error {
 		CallID: callID, Status: event.StatusOK, Result: event.TextResult(shown, false),
 		OutputRef: &event.OutputRef{From: 0, To: len(results)}, ExitCode: &exit,
 	})
-	result.Epoch = w.epoch
 	results = append(results, result)
-	resultSeqs, err := w.log.AppendResult(w.ctx, w.sid, results...)
+	resultSeqs, err := w.write(results...)
 	if err != nil {
 		return err
 	}
-	w.count(results)
 	next, err := effect[core.CallModel](w.feed(core.ToolResult{Seq: resultSeqs[len(resultSeqs)-1], Call: plan.Call, Status: core.ResultOK}), "the call's result")
 	if err != nil {
 		return err
