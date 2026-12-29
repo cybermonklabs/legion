@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -94,5 +95,40 @@ func TestAStartOfTodaysWayRecordsNoAgentRun(t *testing.T) {
 	_ = d.start(ctx, workerToken, session, command)
 	if len(runs.runs) != 0 {
 		t.Fatalf("a start of today's way recorded the runs %+v", runs.runs)
+	}
+}
+
+func TestAnUnsupportedAgentProgramIsRefusedBeforeTaskConfirmation(t *testing.T) {
+	t.Parallel()
+	for _, agent := range []bool{true, false} {
+		name := "the new way refuses before confirming"
+		if !agent {
+			name = "the old way still confirms"
+		}
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t, nil)
+			spec := agentOrderSpec(t)
+			if !agent {
+				spec.AgentProgram = ""
+			}
+			g.launcher(spec.Claim)
+			var confirmed bool
+			refused := errors.New("the task confirmation refused")
+			spec.PrepareTaskPodStart = func(context.Context, runtime.Locator) error {
+				confirmed = true
+				return refused
+			}
+			_, err := g.r.Spawn(g.ctx, spec)
+			if agent {
+				if confirmed || err == nil || !strings.Contains(err.Error(), shimwire.AgentProgramClaudeCode) {
+					t.Fatalf("unsupported program: confirmed %t, error %v; want refusal before confirmation", confirmed, err)
+				}
+			} else if !confirmed || !errors.Is(err, refused) {
+				t.Fatalf("legacy start: confirmed %t, error %v; want the confirmation refusal", confirmed, err)
+			}
+			if commands := commandsOf(g.sent(spec.Claim)); commands != "" {
+				t.Fatalf("a refused start sent commands %q", commands)
+			}
+		})
 	}
 }

@@ -877,7 +877,7 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	return command
 }
 
-func (d *launchers) recordAgentRun(ctx context.Context, token claim.Token, session *launcherSession, command shimwire.LauncherStart) error {
+func (d *launchers) checkAgentRun(token claim.Token, session *launcherSession, command shimwire.LauncherStart) error {
 	if command.Agent == nil {
 		return nil
 	}
@@ -887,6 +887,16 @@ func (d *launchers) recordAgentRun(ctx context.Context, token claim.Token, sessi
 	}
 	if d.agentRuns == nil {
 		return fmt.Errorf("launcher %s start: this daemon records no run of a %s program", token, command.Agent.Program)
+	}
+	return nil
+}
+
+func (d *launchers) recordAgentRun(ctx context.Context, token claim.Token, session *launcherSession, command shimwire.LauncherStart) error {
+	if err := d.checkAgentRun(token, session, command); err != nil {
+		return err
+	}
+	if command.Agent == nil {
+		return nil
 	}
 	if err := d.agentRuns.Ordered(ctx, token, session.podUID, command.Generation, command.Agent.Conversation); err != nil {
 		return fmt.Errorf("record the agent run of %s in pod %s before its start: %w", token, session.podUID, err)

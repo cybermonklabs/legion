@@ -654,6 +654,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err := l.checkStartFrame(command); err != nil {
 		return fail("measure its start frame", err)
 	}
+	if err := r.launchers.checkAgentRun(spec.Claim, session, command); err != nil {
+		return fail("check the launcher's agent program", err)
+	}
 	if err := r.launchers.recordKeptPod(starting, session); err != nil {
 		return fail("record its pod with its kept volume", err)
 	}
