@@ -1,0 +1,124 @@
+import type { Mode, ProxyConfig } from "../lib/config.ts";
+import type { ProxyEntry } from "../lib/entry.ts";
+
+export type JsonValue =
+  | null
+  | boolean
+  | number
+  | string
+  | JsonValue[]
+  | { [key: string]: JsonValue };
+
+export interface SourceScope {
+  config: ProxyConfig;
+  projects?: readonly string[];
+  excludeProjects?: readonly string[];
+}
+
+export function sourceScopeForMode(
+  config: ProxyConfig,
+  mode: (project?: string) => Mode
+): SourceScope {
+  const projects = Object.keys(config.projects);
+  return mode() === "off"
+    ? { config, projects: projects.filter((project) => mode(project) !== "off") }
+    : { config, excludeProjects: projects.filter((project) => mode(project) === "off") };
+}
+
+export interface SourceItem {
+  item: string;
+  project: string;
+  revision: JsonValue;
+  arrived: string;
+  keys?: readonly string[];
+  ownerWait?: boolean;
+}
+
+export type SourceResult =
+  | { ok: true; count: number; items: SourceItem[]; emptyConfirmed?: true; [key: string]: unknown }
+  | { ok: false; error: string; [key: string]: unknown };
+
+export interface EventIndexRow {
+  id: number;
+  type: string;
+  kind?: string;
+  project?: string;
+}
+
+export interface SourceEvent {
+  id: number;
+  at: string;
+  item: SourceItem;
+  state: "waiting" | "closed" | "agent";
+  ownerAnswer?: unknown;
+  previousAnswer?: unknown;
+  answer?: {
+    at: string;
+    receipt: string;
+    outcome: "approved" | "changes_requested" | "answered" | "rejected";
+  };
+}
+
+export interface GitHubReviewDelivery {
+  repository: string;
+  number: number;
+  at: string;
+  action: string;
+}
+
+export interface Source {
+  kind: string;
+  readWaiting(scope: SourceScope): Promise<SourceResult>;
+  readFull(scope: SourceScope): Promise<SourceResult>;
+  fromEvents?(event: EventIndexRow, scope: SourceScope): Promise<SourceEvent | null>;
+  readGitHubEvent?(scope: SourceScope, delivery: GitHubReviewDelivery): Promise<SourceItem | null>;
+  scopeWork?(scope: SourceScope): (item: string, project: string) => Promise<boolean>;
+}
+
+export type WorkReason = "new" | "changed" | "resume" | "intent" | "overdue" | "teach" | "review";
+
+export interface WorkItem {
+  kind: string;
+  item: string;
+  entry_id: string;
+  reason: WorkReason;
+  revision: JsonValue;
+  arrived: string;
+  free_at: string | null;
+  project: string;
+  mode: Mode;
+  slot?: number;
+  judge_session?: string;
+  packetDir?: string;
+}
+
+export interface KindRegistration {
+  kind: string;
+  source: Omit<Source, "kind">;
+  judge(work: WorkItem, config: ProxyConfig): Promise<{ session: string; pid: number }>;
+  act?(entry: ProxyEntry, config: ProxyConfig): Promise<unknown>;
+  reportSection?(entries: readonly ProxyEntry[], config: ProxyConfig): string | Promise<string>;
+  verdictDueMs?: number | ((config: ProxyConfig) => number);
+  cap?: number;
+}
+
+const sources = new Map<string, Source>();
+const kinds = new Map<string, KindRegistration>();
+
+export function registerSource(source: Source): void {
+  if (sources.has(source.kind)) throw new Error(`Source already registered for ${source.kind}`);
+  sources.set(source.kind, source);
+}
+
+export function registerKind(kind: KindRegistration): void {
+  registerSource({ ...kind.source, kind: kind.kind });
+  kinds.set(kind.kind, kind);
+}
+
+export function registeredSources(): readonly Source[] {
+  return [...sources.values()];
+}
+
+export function registeredKind(kind: string): KindRegistration | undefined {
+  return kinds.get(kind);
+}

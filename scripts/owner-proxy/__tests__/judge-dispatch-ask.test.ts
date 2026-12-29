@@ -44,6 +44,7 @@ test("binds a project-document ask to the artifact ID or slug within its project
             ...ask,
             issue_key: null,
             artifact_id: artifact,
+            anchor: { version: 1 },
             question: "Publish these notes?",
           },
         };
@@ -54,10 +55,10 @@ test("binds a project-document ask to the artifact ID or slug within its project
           issue_key: null,
           slug,
           name: "notes.md",
-          versions: [{ number: 2 }],
+          versions: [{ number: 1 }, { number: 2 }],
         };
-      case `${artifactPath}/versions/2`:
-        return { number: 2, markdown: "A fact from the document." };
+      case `${artifactPath}/versions/1`:
+        return { number: 1, markdown: "A fact from the anchored document." };
       case `${artifactPath}/comments`:
         return [];
       default:
@@ -72,15 +73,23 @@ test("binds a project-document ask to the artifact ID or slug within its project
     subject: "Publish these notes?",
     evidence: [
       {
-        link: `dispatch://${project}/artifact/${artifact}@v2`,
-        text: "A fact from the document.",
+        link: `dispatch://${project}/artifact/${artifact}`,
+        text: JSON.stringify({ name: "notes.md", project, slug }),
+      },
+      {
+        link: `dispatch://${project}/artifact/${artifact}@v1`,
+        text: "A fact from the anchored document.",
       },
     ],
     options: [],
     multiple: false,
   });
   const slugRef = `dispatch://${project}/artifact/${slug}/ask/${askId}`;
-  expect(await describeDispatchItem(slugRef, get)).toMatchObject({ project, item: slugRef });
+  expect(await describeDispatchItem(slugRef, get)).toMatchObject({
+    project,
+    artifact,
+    item: slugRef,
+  });
   for (const [owner, document] of [
     ["OTHER", artifact],
     [project, "wrong-document"],

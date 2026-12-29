@@ -23,6 +23,7 @@ type StatusBody struct {
 type routeShape struct {
 	Status             int
 	Response           any
+	Views              map[string]any
 	Headers            map[string]string
 	Nullable           bool
 	Also               []routeAnswer
@@ -131,6 +132,7 @@ type eventListQuery struct {
 type eventLogQuery struct {
 	After int    `query:"after"`
 	Limit int    `query:"limit"`
+	View  string `query:"view" enum:"ids"`
 	AsOf  string `query:"as_of"`
 }
 
@@ -175,9 +177,15 @@ type postHistoryQuery struct {
 }
 
 type inboxQuery struct {
-	Project  string `query:"project"`
-	Assignee string `query:"assignee"`
-	AsOf     string `query:"as_of"`
+	Project               []string `query:"project"`
+	Assignee              string   `query:"assignee"`
+	AsOf                  string   `query:"as_of"`
+	ExcludeProject        []string `query:"exclude_project"`
+	Kind                  string   `query:"kind" enum:"approval,ask"`
+	WaitingOn             string   `query:"waiting_on" enum:"human,agent"`
+	ExcludeQuestionPrefix string   `query:"exclude_question_prefix"`
+	View                  string   `query:"view" enum:"keys"`
+	ConfirmEmpty          bool     `query:"confirm_empty"`
 }
 
 type myAnswersQuery struct {

@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { GRAPH_ASK_PREFIX, graphAskLine, graphAskPath } from "../graph/ask-marker.ts";
+import {
+  GRAPH_ASK_PREFIX,
+  graphAskLine,
+  graphAskPath,
+} from "../../../skills/owner-proxy/scripts/lib/ask-marker.ts";
 import {
   type GraphEntry,
   GraphEntryError,

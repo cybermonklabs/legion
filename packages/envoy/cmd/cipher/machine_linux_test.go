@@ -251,6 +251,11 @@ type grantSession struct {
 
 func startGrantSession(t *testing.T, binary, sock, url string) *grantSession {
 	t.Helper()
+	return startNamedGrantSession(t, binary, sock, url, "")
+}
+
+func startNamedGrantSession(t *testing.T, binary, sock, url, session string) *grantSession {
+	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -260,7 +265,11 @@ func startGrantSession(t *testing.T, binary, sock, url string) *grantSession {
 	if err := os.WriteFile(results, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(binary, "register", "--exec", "--wait", "5", "--", self, "-test.run", "^TestGrantSessionHelper$")
+	args := []string{"register", "--exec", "--wait", "5"}
+	if session != "" {
+		args = append(args, "--session-id", session)
+	}
+	cmd := exec.Command(binary, append(args, "--", self, "-test.run", "^TestGrantSessionHelper$")...)
 	cmd.Env = append(append(os.Environ(), hostIsolation(t)...),
 		"AGENT_SECRETS_GRANT_HELPER=1",
 		"AGENT_SECRETS_GRANT_BINARY="+binary,
@@ -387,5 +396,58 @@ func TestGrantRevokeInsideASessionRefusesAnotherEnrollmentsGrant(t *testing.T) {
 	}
 	if stdout, _, exit := grantOutside("list"); exit != 0 || !strings.Contains(stdout, grantID) {
 		t.Fatalf("grant list after the refused revoke: exit %d, stdout %q; want %s still live", exit, stdout, grantID)
+	}
+}
+
+func TestJudgeReleasesItsOwnScopedBrokerGrant(t *testing.T) {
+	t.Parallel()
+	rig := ciphertest.NewRig(t)
+	binary := buildAgentSecrets(t)
+	h := serveLoginHelper(t, rig.URL, rig.Operator, 5*time.Second, nil)
+	if _, exit, stderr := machineLoginAround(t, rig, binary, h, "approve", nil); exit != 0 {
+		t.Fatalf("the fixture machine login exited %d: %s", exit, stderr)
+	}
+	parent := startNamedGrantSession(t, binary, h.sock, rig.URL, "parent-fixture")
+	judge := startNamedGrantSession(t, binary, h.sock, rig.URL, "judge-fixture")
+	asked := parent.run("request", "TEST_SECRET", "--reason", "parent fixture only", "--ttl", "2m", "--json")
+	var parentRequest RequestResult
+	if err := json.Unmarshal([]byte(asked.Stdout), &parentRequest); asked.Code != exitPending || err != nil || parentRequest.RecordID == nil {
+		t.Fatalf("parent fixture request exited %d: %s", asked.Code, asked.Stderr)
+	}
+	rig.Decide(t, *parentRequest.RecordID, true)
+
+	blocked := judge.run("TEST_SECRET", "--reason", "judge fixture control", "--ttl", "2m", "--wait", "0s", "--", "sh", "-c", "printf inherited")
+	if blocked.Code != exitPending || blocked.Stdout != "" || strings.Contains(blocked.Stderr, parentRequest.RequestID) {
+		t.Fatalf("judge asking for the parent's secret exited %d with stdout %q, want its own pending decision and no child", blocked.Code, blocked.Stdout)
+	}
+
+	asked = judge.run("request", "TEST_AUTO_SECRET", "--reason", "judge fixture grant", "--ttl", "2m", "--json")
+	var judgeRequest RequestResult
+	if err := json.Unmarshal([]byte(asked.Stdout), &judgeRequest); asked.Code != 0 || err != nil || judgeRequest.GrantID == nil ||
+		judgeRequest.LifetimeSeconds == nil || *judgeRequest.LifetimeSeconds != 120 {
+		t.Fatalf("judge fixture grant exited %d, want its own two-minute grant: %s", asked.Code, asked.Stderr)
+	}
+
+	const probe = `test -n "$TEST_AUTO_SECRET" && test -z "${TEST_SECRET:-}" && printf judge`
+	released := judge.run("TEST_AUTO_SECRET", "--reason", "judge fixture use", "--ttl", "2m", "--wait", "0s", "--", "sh", "-c", probe)
+	if released.Code != 0 || released.Stdout != "judge" {
+		t.Fatalf("judge fixture child exited %d, want only the judge's authorized secret: %s", released.Code, released.Stderr)
+	}
+
+	var session, grantReason, callReason string
+	var names, command []byte
+	err := rig.Store.Pool.QueryRow(testwait.Context(t), `
+		select e.session_id, a.detail->'names', a.detail->'command', a.detail->>'reason', a.detail->>'call_reason'
+		from audit a join enrollments e on e.id = a.enrollment_id
+		where a.kind = 'grant.used' and a.grant_id = $1 and a.request_id = $2`,
+		*judgeRequest.GrantID, judgeRequest.RequestID).Scan(&session, &names, &command, &grantReason, &callReason)
+	if err != nil {
+		t.Fatalf("read judge fixture grant audit: %v", err)
+	}
+	var releasedNames, releasedCommand []string
+	if session != "judge-fixture" || json.Unmarshal(names, &releasedNames) != nil || json.Unmarshal(command, &releasedCommand) != nil ||
+		!slices.Equal(releasedNames, []string{"TEST_AUTO_SECRET"}) || !slices.Equal(releasedCommand, []string{"sh", "-c", probe}) ||
+		grantReason != "judge fixture grant" || callReason != "judge fixture use" {
+		t.Fatalf("judge fixture audit: session %q names %q command %q grant reason %q call reason %q", session, names, command, grantReason, callReason)
 	}
 }

@@ -1,0 +1,54 @@
+import { captureCommand } from "../../lib/commands.ts";
+import { credentialFor, type ProxyConfig } from "../../lib/config.ts";
+
+export type DispatchRead = (config: ProxyConfig, path: string) => Promise<unknown>;
+
+const REQUEST_TIMEOUT_MS = 60_000;
+
+export const readAsDispatchOwner: DispatchRead = async (config, path) => {
+  const secret = credentialFor(config, "dispatch", "read");
+  if (!secret) throw new Error("The proxy config has no Dispatch read credential");
+  const url = process.env.DISPATCH_URL?.trim();
+  if (!url) throw new Error("DISPATCH_URL is required for owner proxy reads");
+
+  const result = await captureCommand(
+    [
+      "agent-secrets",
+      `${secret}=DISPATCH_TOKEN`,
+      "--reason",
+      "Read the owner proxy's Dispatch sources.",
+      "--ttl",
+      `${config.credentials.grant_ttl / 1000}s`,
+      "--wait",
+      "0s",
+      "--",
+      "dispatch",
+      "api",
+      "--expect-owner",
+      config.owner.email,
+      "--path",
+      path,
+    ],
+    { timeoutMs: REQUEST_TIMEOUT_MS, env: { ...process.env, DISPATCH_URL: url } }
+  );
+  if (result.timedOut) throw new Error("Dispatch owner read timed out");
+  if (result.code !== 0) {
+    const detail = result.stdout.trim();
+    if (
+      path.startsWith("/api/v2/events/") &&
+      result.code === 1 &&
+      detail === "NOT_FOUND: event not found" &&
+      /^dispatch: status: 404\r?$/m.test(result.stderr)
+    ) {
+      return undefined;
+    }
+    throw new Error(
+      `Dispatch owner read failed (exit ${result.code}): ${detail || result.stderr.trim()}`
+    );
+  }
+  try {
+    return JSON.parse(result.stdout) as unknown;
+  } catch {
+    throw new Error("Dispatch owner read did not return JSON");
+  }
+};

@@ -32,7 +32,11 @@ const (
 	maxEventReplay = 1000
 )
 
-const eventColumns = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload`
+const eventProject = `coalesce(e.project_key, i.project_key, ar.project_key)`
+
+const eventHeaderColumns = `select e.id, e.issue_key, e.artifact_id::text, coalesce(` + eventProject + `, ''), e.seq, e.type, e.actor, e.notify, e.created_at`
+
+const eventColumns = eventHeaderColumns + `, e.payload`
 
 const eventFrom = `
 	from events e
@@ -170,6 +174,11 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
+	view := query.Get("view")
+	if view != "" && view != "ids" {
+		writeError(w, r, apicode.InvalidQuery, "view must be ids")
+		return
+	}
 	after, err := parseNonNegativeInt(query.Get("after"), "after")
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -192,6 +201,15 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		through = min(through, newest)
+	}
+	if view == "ids" {
+		ids, err := s.readEventIDs(r, who, after, through, limit)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		WriteJSON(w, http.StatusOK, ids)
+		return
 	}
 	events, err := s.readEventsAfterID(r.Context(), who, after, through, limit)
 	if err != nil {

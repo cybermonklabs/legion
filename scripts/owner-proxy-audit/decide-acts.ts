@@ -1,7 +1,7 @@
-import { graphAskPath } from "../owner-proxy/graph/ask-marker.ts";
-import type { GraphAct, GraphEntry } from "../owner-proxy/graph/entry.ts";
+import { graphAskPath } from "../../skills/owner-proxy/scripts/lib/ask-marker.ts";
 import { type DispatchGet, listOk } from "../../skills/owner-proxy/scripts/lib/commands.ts";
 import { stringField } from "../../skills/owner-proxy/scripts/lib/json.ts";
+import type { GraphAct, GraphEntry } from "../owner-proxy/graph/entry.ts";
 import { attempt, type Findings } from "./findings.ts";
 import { inside } from "./window.ts";
 

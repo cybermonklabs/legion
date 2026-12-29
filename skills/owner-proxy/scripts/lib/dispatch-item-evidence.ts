@@ -1,0 +1,72 @@
+import { dispatchItemRoot } from "./dispatch-ask.ts";
+import { field, stringField } from "./json.ts";
+import type { DispatchItem, JudgeFacts } from "./judge-packet.ts";
+
+type Read = (path: string, cut?: string) => Promise<unknown>;
+
+async function readDocument(
+  document: DispatchItem["documents"][number],
+  owner: string,
+  cut: string | undefined,
+  read: Read
+) {
+  const path = `/api/v1/artifacts/${document.artifact_id}/versions/${document.version}`;
+  const value = await read(path, cut);
+  const text = field(value, "markdown");
+  if (field(value, "number") !== document.version || typeof text !== "string" || !text.trim()) {
+    throw new Error(`Cannot read ${document.name} at version ${document.version}`);
+  }
+  const link = `dispatch://${owner}/artifact/${document.artifact_id}@v${document.version}`;
+  return { link, text: text.replace(/^(:{3,})(?:ask|decision)\b[^\n]*\n[\s\S]*?^\1\s*$/gm, "") };
+}
+
+export async function readDispatchEvidence(
+  work: DispatchItem,
+  owner: string,
+  read: Read,
+  evidence: JudgeFacts["evidence"],
+  ask: Record<string, unknown>,
+  comments?: unknown[]
+): Promise<void> {
+  const root = dispatchItemRoot(work);
+  const parent = await read(root.path, work.evidence_at);
+  const fields = Object.fromEntries(
+    (work.issue
+      ? ["title", "status", "parent", "labels", "primary_artifact_id", "resolved_repo"]
+      : ["name", "project", "slug", "ref_key"]
+    ).map((key) => [key, field(parent, key)])
+  );
+  evidence.push({ link: root.link, text: JSON.stringify(fields) });
+  const documents = [...work.documents];
+  if (!work.issue && work.artifact && documents.length === 0) {
+    if (field(parent, "id") !== work.artifact || field(parent, "project") !== work.project) {
+      throw new Error("Dispatch returned a different project document");
+    }
+    const versions = field(parent, "versions");
+    const anchor = field(field(ask, "anchor"), "version");
+    const latest = Array.isArray(versions)
+      ? Math.max(
+          0,
+          ...versions
+            .map((value) => field(value, "number"))
+            .filter((n): n is number => typeof n === "number")
+        )
+      : 0;
+    const version = typeof anchor === "number" ? anchor : latest;
+    if (!Number.isSafeInteger(version) || version < 1)
+      throw new Error("The project document has no readable version");
+    documents.push({ artifact_id: work.artifact, name: stringField(parent, "name"), version });
+  }
+  for (const document of documents) {
+    evidence.push(await readDocument(document, work.issue ?? work.project, work.evidence_at, read));
+  }
+  const result = comments ?? (await read(`${root.path}/comments`, work.evidence_at));
+  if (!Array.isArray(result)) throw new Error("Dispatch did not return comments");
+  for (const comment of result) {
+    if (field(comment, "ask_id") === work.id) continue;
+    if (stringField(field(comment, "author"), "id").toLowerCase() !== owner.toLowerCase()) continue;
+    const text = stringField(comment, "body");
+    const id = stringField(comment, "id");
+    if (id && text) evidence.push({ link: `${root.link}/comment/${id}`, text });
+  }
+}

@@ -18,6 +18,8 @@ Judge one item using the owner's instructions, principles and recorded decisions
 | `code_owner_reviews` | A GitHub pull request that requests review from the owner or a configured team |
 | `deployments` | A GitHub Actions run with a deployment gate that requires the owner's review |
 
+For a parent wake or an owner start, stop or status message, use `skill://owner-proxy/references/wake.md`.
+
 1. **Read the config and records.** Use `skill://owner-proxy/references/config.md` for scope and mode. An item in `off` gets no source read. In `shadow`, record the verdict. In `decide`, an eligible `act` verdict can proceed to a write. The parent records a pull request it opened as `owner_wait`, without a judge or verdict, even if `always_ask` names it. It records a final `hold` for an exact `always_ask` key without a judge. Leave other judgments to the item judge. On resuming, reread this skill, the config, principles and open records before your next act.
 
 2. **Read the facts and the hold list.** Read the facts packet and `skill://owner-proxy/references/never-decide.md`. Check which pieces the packet withholds. Read every requested document at its listed version and inspect the named code. For a pull request, read the whole diff for holds, then assess the owner's files and the linked Dispatch decision. For a deployment, examine the run, its preview and the reviewed change it deploys. Use tool reads that exclude the pieces listed in `skill://owner-proxy/references/acts.md`.

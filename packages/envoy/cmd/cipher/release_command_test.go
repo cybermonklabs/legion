@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -192,6 +194,22 @@ func TestExecSendsItsCommandWithTheRelease(t *testing.T) {
 				t.Fatalf("release bodies = %q, want one release carrying %q", bodies, row.body)
 			}
 		})
+	}
+}
+
+func TestDirectDispatchGrantDoesNotRunWithoutReleaseAudit(t *testing.T) {
+	t.Parallel()
+	binary := buildAgentSecrets(t)
+	broker := newCommandBroker(t, knowsCommand)
+	dispatch := filepath.Join(t.TempDir(), "dispatch")
+	if err := os.WriteFile(dispatch, []byte("#!/bin/sh\nprintf ran\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code := runAgentSecrets(t, binary, broker.srv.URL, newKeyDir(t),
+		[]string{"DISPATCH_URL=https://dispatch.example"}, "APP=DISPATCH_TOKEN",
+		"--reason", "verify the fixture's Dispatch identity", "--wait", "0s", "--", dispatch, "whoami")
+	if code != exitUsageError || stdout != "" || !strings.Contains(stderr, "did not accept the release audit") {
+		t.Fatalf("direct Dispatch release exited %d, stdout %q, stderr %q; want refusal before the child starts", code, stdout, stderr)
 	}
 }
 

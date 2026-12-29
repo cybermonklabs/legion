@@ -1,7 +1,8 @@
 import { parseArgs } from "node:util";
 import { effectiveMode, loadConfig, type ProxyConfig } from "./config.ts";
+import { dispatchAskTarget } from "./dispatch-ask.ts";
 import { field } from "./json.ts";
-import { describeDispatchItem, dispatchAskTarget } from "./judge-packet.ts";
+import { describeDispatchItem } from "./judge-packet.ts";
 import { resumeJudge, startJudge } from "./judge-runtime.ts";
 import { matchesWork, readWork } from "./judge-work.ts";
 import { openLedger } from "./ledger.ts";
@@ -10,6 +11,11 @@ export { resumeJudge, startJudge } from "./judge-runtime.ts";
 
 interface JudgeCommandDependencies<WorkItem> {
   preparePackets?: (work: WorkItem, config: ProxyConfig) => Promise<string>;
+  registeredJudge?: (
+    kind: string
+  ) =>
+    | ((work: WorkItem, config: ProxyConfig) => Promise<{ session: string; pid: number }>)
+    | undefined;
 }
 
 export async function judgeCommand<WorkItem>(
@@ -34,6 +40,9 @@ export async function judgeCommand<WorkItem>(
   const config = loadConfig(configPath);
   if (values["work-json"] === "-") {
     const raw: unknown = JSON.parse(await Bun.stdin.text());
+    const kind = field(raw, "kind");
+    const registeredJudge = typeof kind === "string" ? deps.registeredJudge?.(kind) : undefined;
+    if (registeredJudge) return await registeredJudge(raw as WorkItem, config);
     const work = readWork(raw);
     const prepare = () =>
       deps.preparePackets?.(raw as WorkItem, config) ?? Promise.resolve(undefined);

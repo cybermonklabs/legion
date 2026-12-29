@@ -1,5 +1,6 @@
 import type { Kind } from "./config.ts";
 import { type DispatchAskTarget, dispatchAskTarget, dispatchGet, readAsk } from "./dispatch-ask.ts";
+import { readDispatchEvidence } from "./dispatch-item-evidence.ts";
 import { field, stringField } from "./json.ts";
 
 export { dispatchAskTarget, dispatchGet } from "./dispatch-ask.ts";
@@ -48,23 +49,25 @@ function listedDocuments(approval: unknown): DispatchItem["documents"] {
   });
 }
 
-export async function describeDispatchItem(item: string, get = dispatchGet): Promise<DispatchItem> {
-  const target = dispatchAskTarget(item);
-  const { ask } = await readAsk(target, get);
+export async function readDispatchItem(
+  ref: string,
+  read = dispatchGet
+): Promise<{ item: DispatchItem; ask: Record<string, unknown> }> {
+  const target = dispatchAskTarget(ref);
+  const { ask, document } = await readAsk(target, read);
   const arrived = stringField(ask, "created_at");
   if (Number.isNaN(Date.parse(arrived))) throw new Error("The arrival time is unreadable");
   const edited = typeof ask.edited_at === "string" ? ask.edited_at : null;
   const evidence_at = ask.state === "answered" ? (edited ?? arrived) : undefined;
+  const shared = {
+    ...target,
+    ...(document ? { artifact: stringField(document, "id") } : {}),
+    item: ref,
+    arrived,
+    evidence_at,
+  };
   if (ask.kind === "question") {
-    return {
-      ...target,
-      item,
-      kind: "questions",
-      arrived,
-      revision: edited,
-      documents: [],
-      evidence_at,
-    };
+    return { item: { ...shared, kind: "questions", revision: edited, documents: [] }, ask };
   }
   if (ask.kind !== "approval")
     throw new Error("Dispatch did not return a question or approval request");
@@ -72,9 +75,16 @@ export async function describeDispatchItem(item: string, get = dispatchGet): Pro
   const revision = {
     documents: documents
       .map(({ artifact_id, version }) => ({ artifact_id, version }))
-      .sort((a, b) => a.artifact_id.localeCompare(b.artifact_id)),
+      .sort((left, right) => left.artifact_id.localeCompare(right.artifact_id)),
   };
-  return { ...target, item, kind: "approvals", arrived, revision, documents, evidence_at };
+  return { item: { ...shared, kind: "approvals", revision, documents }, ask };
+}
+
+export async function describeDispatchItem(
+  item: string,
+  read = dispatchGet
+): Promise<DispatchItem> {
+  return (await readDispatchItem(item, read)).item;
 }
 
 function statement(question: string): { subject: string; argument: string } {
@@ -93,74 +103,23 @@ function readOptions(ask: Record<string, unknown>): { label: string; description
     : [];
 }
 
-async function readDocument(
-  document: DispatchItem["documents"][number],
-  scope: string,
-  cut: string | undefined,
-  get: typeof dispatchGet
-) {
-  const path = `/api/v1/artifacts/${document.artifact_id}/versions/${document.version}`;
-  const value = await get(path, cut);
-  const text = field(value, "markdown");
-  if (field(value, "number") !== document.version || typeof text !== "string" || !text.trim()) {
-    throw new Error(`Cannot read ${document.name} at version ${document.version}`);
-  }
-  const link = `dispatch://${scope}/artifact/${document.artifact_id}@v${document.version}`;
-  return { link, text: text.replace(/^(:{3,})(?:ask|decision)\b[^\n]*\n[\s\S]*?^\1\s*$/gm, "") };
-}
-
 export async function dispatchFacts(
   work: DispatchItem,
   owner: string,
-  get = dispatchGet
+  input?:
+    | typeof dispatchGet
+    | { read?: typeof dispatchGet; ask?: Record<string, unknown>; comments?: unknown[] }
 ): Promise<JudgeFacts> {
-  const { ask, document } = await readAsk(work, get, work.evidence_at);
+  const options = typeof input === "function" ? { read: input } : input;
+  const read = options?.read ?? dispatchGet;
+  const ask = options?.ask ?? (await readAsk(work, read, work.evidence_at)).ask;
   const subject =
     work.kind === "approvals"
       ? `Should every document in the approval request be approved? ${work.documents.map((doc) => doc.name).join(", ")}`
       : statement(stringField(ask, "question")).subject;
   const evidence: JudgeFacts["evidence"] = [];
   try {
-    const scope = work.issue ?? work.project;
-    const link = `dispatch://${scope}${document ? `/artifact/${stringField(document, "slug")}` : ""}`;
-    const path = document
-      ? `/api/v1/artifacts/${stringField(document, "id")}`
-      : `/api/v1/issues/${work.issue}`;
-    const documents = [...work.documents];
-    if (document && work.kind === "questions") {
-      const versions = field(document, "versions");
-      const anchor = field(field(ask, "anchor"), "version");
-      const current = Array.isArray(versions)
-        ? Math.max(0, ...versions.map((version) => Number(field(version, "number")) || 0))
-        : 0;
-      const version = typeof anchor === "number" ? anchor : current;
-      if (!Number.isSafeInteger(version) || version < 1)
-        throw new Error("Cannot read the version of the question's project document");
-      documents.push({
-        artifact_id: stringField(document, "id"),
-        name: stringField(document, "name"),
-        version,
-      });
-    } else if (!document) {
-      const issue = await get(path, work.evidence_at);
-      const keys = ["title", "status", "parent", "labels", "primary_artifact_id", "resolved_repo"];
-      const fields = Object.fromEntries(keys.map((key) => [key, field(issue, key)]));
-      evidence.push({ link, text: JSON.stringify(fields) });
-    }
-    for (const item of documents) {
-      evidence.push(await readDocument(item, scope, work.evidence_at, get));
-    }
-    const result = await get(`${path}/comments`, work.evidence_at);
-    if (Array.isArray(result)) {
-      for (const comment of result) {
-        if (field(comment, "ask_id") === work.id) continue;
-        if (stringField(field(comment, "author"), "id").toLowerCase() !== owner.toLowerCase())
-          continue;
-        const text = stringField(comment, "body");
-        const id = stringField(comment, "id");
-        if (id && text) evidence.push({ link: `${link}/comment/${id}`, text });
-      }
-    }
+    await readDispatchEvidence(work, owner, read, evidence, ask, options?.comments);
     return {
       subject,
       evidence,

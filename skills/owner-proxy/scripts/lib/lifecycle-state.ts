@@ -1,0 +1,140 @@
+import type { JsonValue } from "../kinds/registry.ts";
+import type { ProxyEntry } from "./entry.ts";
+import { stableRevision } from "./wake-state.ts";
+
+export interface LifecycleFields {
+  type: string;
+  kind: string;
+  [field: string]: unknown;
+}
+
+interface StopLedger {
+  read(): Promise<readonly ProxyEntry[]>;
+  append(fields: LifecycleFields, ifLatest?: string): Promise<ProxyEntry | null>;
+}
+
+export function lifecycleState<T extends { type: string; kind: string }>(records: readonly T[]) {
+  let start: T | undefined;
+  let stop: T | undefined;
+  let active = false;
+  for (const entry of records) {
+    if (entry.kind !== "proxy") continue;
+    if (entry.type === "start") {
+      start = entry;
+      active = true;
+    } else if (entry.type === "stop") {
+      stop = entry;
+      active = false;
+    }
+  }
+  return { active, start, stop };
+}
+
+export function stopAction(entry?: {
+  type: string;
+  state?: string;
+}): "stop" | "cancel" | "read_back" {
+  switch (entry?.type) {
+    case "intent":
+      return "cancel";
+    case "sending":
+    case "sent":
+      return "read_back";
+    case "follow_claim":
+      return entry.state === "sending" ? "read_back" : "stop";
+    default:
+      return "stop";
+  }
+}
+
+const ITEM_PHASES = [
+  "found",
+  "judging",
+  "verdict",
+  "retry",
+  "owner_wait",
+  "intent",
+  "sending",
+  "sent",
+  "confirmed",
+  "unknown",
+  "cancelled",
+  "stale_caught",
+  "next_due",
+  "followed",
+  "owner_answer",
+  "handled",
+  "follow_claim",
+];
+
+function revisionKey(entry: ProxyEntry): string {
+  return JSON.stringify([
+    entry.kind,
+    entry.item,
+    entry.revision === undefined ? null : stableRevision(entry.revision as JsonValue),
+  ]);
+}
+
+export function itemPhases(records: readonly ProxyEntry[]) {
+  const revisions = new Map<string, { entry: ProxyEntry; judge?: string }>();
+  for (const entry of records) {
+    if (!entry.item || !ITEM_PHASES.includes(entry.type)) continue;
+    if (entry.type === "handled" && entry.state !== "closed") continue;
+    const key = revisionKey(entry);
+    const prior = revisions.get(key);
+    const judge = typeof entry.judge_session === "string" ? entry.judge_session : prior?.judge;
+    revisions.set(key, { entry, judge });
+  }
+  return [...revisions.values()];
+}
+
+export function stopWork(records: readonly ProxyEntry[]) {
+  return itemPhases(records)
+    .filter(({ entry }) => entry.type === "judging" || stopAction(entry) !== "stop")
+    .map(({ entry, judge }) => ({
+      kind: entry.kind,
+      item: entry.item,
+      ...(entry.revision === undefined ? {} : { revision: entry.revision }),
+      phase: entry.type,
+      ...(judge === undefined ? {} : { judge_session: judge }),
+      ...(entry.type === "follow_claim" && { worker_session: entry.session }),
+      action: stopAction(entry),
+      entry_id: entry.id,
+    }));
+}
+
+export async function stopLifecycle(store: StopLedger, reason: string) {
+  const before = await store.read();
+  const state = lifecycleState(before);
+  const stop =
+    !state.active && state.stop
+      ? state.stop
+      : await store.append({
+          type: "stop",
+          kind: "proxy",
+          state: "stopped",
+          reason,
+          work: stopWork(before),
+        });
+  if (!stop) throw new Error("The stop record was not written");
+  for (const { entry, judge } of itemPhases(await store.read())) {
+    if (stopAction(entry) !== "cancel") continue;
+    await store.append(
+      {
+        kind: entry.kind,
+        type: "cancelled",
+        state: "cancelled",
+        item: entry.item,
+        project: entry.project,
+        revision: entry.revision,
+        mode: entry.mode,
+        intent_id: entry.id,
+        judge_session: judge,
+        stop_id: stop.id,
+        reason,
+      },
+      entry.id
+    );
+  }
+  return stopWork(await store.read());
+}

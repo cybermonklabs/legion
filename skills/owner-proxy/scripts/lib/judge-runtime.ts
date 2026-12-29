@@ -3,9 +3,9 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { effectiveMode, loadConfig, type ProxyConfig } from "./config.ts";
+import { dispatchAskTarget } from "./dispatch-ask.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { prepareJudgePacket } from "./judge-files.ts";
-import { dispatchAskTarget } from "./judge-packet.ts";
 import { type JudgeJob, judgeFields, matchesWork, readWork, stopIsCurrent } from "./judge-work.ts";
 import { LedgerConflictError, openLedger } from "./ledger.ts";
 
@@ -21,8 +21,8 @@ export function judgeDirectory(session: string): string {
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(session)) {
     throw new Error("A judge session must be a UUID");
   }
-  const state = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
-  return join(state, "legion", "owner-proxy", "judges", session);
+  const root = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
+  return join(root, "legion", "owner-proxy", "judges", session);
 }
 
 async function storeJob(job: JudgeJob): Promise<void> {
@@ -66,9 +66,11 @@ export async function startJudge(
   preparePackets?: PreparePackets
 ): Promise<RunningJudge> {
   const work = readWork(input);
-  if (work.kind === "approvals" || work.kind === "questions") {
-    if (work.project !== dispatchAskTarget(work.item).project)
-      throw new Error("The work project does not match the ask reference");
+  if (
+    (work.kind === "approvals" || work.kind === "questions") &&
+    work.project !== dispatchAskTarget(work.item).project
+  ) {
+    throw new Error("The work project does not match the ask reference");
   }
   const ledger = openLedger(config.ledger);
   const records = await ledger.readDays();

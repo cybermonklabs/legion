@@ -220,6 +220,9 @@ func openAPIRequestBodyTypes(routes []apiRoute) (map[reflect.Type]bool, []reflec
 			}
 		}
 		reach(shape.Response, response, nil)
+		for _, projection := range shape.Views {
+			reach(projection, response, nil)
+		}
 		for _, advice := range slices.Concat([]any{shape.Advice}, shape.OtherAdvice) {
 			reach(advice, response, nil)
 		}
@@ -552,6 +555,9 @@ func openAPIDeclarersOf(routes []apiRoute) map[reflect.Type]bool {
 				openAPIReach(reflect.TypeOf(value), reached, nil)
 			}
 		}
+		for _, value := range shape.Views {
+			openAPIReach(reflect.TypeOf(value), reached, nil)
+		}
 		for _, answer := range slices.Concat(shape.Also, route.richRefusals(shape)) {
 			for _, carried := range slices.Concat([]any{answer.Body, answer.Advice}, answer.OtherAdvice) {
 				if carried != nil {
@@ -663,7 +669,19 @@ func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operat
 	operation.WithID(OperationID(route.Method, route.Pattern))
 	operation.WithDescription(route.Description)
 	facts := routeFactsOf(route, hook)
-	operation.WithMapOfAnything(Extensions(mountedPolicy(route), facts))
+	extensions := Extensions(mountedPolicy(route), facts)
+	if len(shape.Views) > 0 {
+		views := make(map[string]any, len(shape.Views))
+		for _, view := range slices.Sorted(maps.Keys(shape.Views)) {
+			schema, err := e.schema(shape.Views[view])
+			if err != nil {
+				return nil, fmt.Errorf("%s view %s: %w", name, view, err)
+			}
+			views[view] = schema
+		}
+		extensions["x-response-views"] = views
+	}
+	operation.WithMapOfAnything(extensions)
 
 	parameters, err := e.parameters(route, shape)
 	if err != nil {

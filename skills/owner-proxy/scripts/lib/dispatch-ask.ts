@@ -25,6 +25,18 @@ export function dispatchAskTarget(ref: string): DispatchAskTarget {
   };
 }
 
+export function dispatchItemRoot(item: Pick<DispatchAskTarget, "issue" | "project" | "artifact">): {
+  link: string;
+  path: string;
+} {
+  return item.issue
+    ? { link: `dispatch://${item.issue}`, path: `/api/v1/issues/${item.issue}` }
+    : {
+        link: `dispatch://${item.project}/artifact/${item.artifact}`,
+        path: `/api/v1/artifacts/${item.artifact}`,
+      };
+}
+
 export async function dispatchGet(path: string, cut?: string): Promise<unknown> {
   const suffix = cut ? `${path.includes("?") ? "&" : "?"}as_of=${encodeURIComponent(cut)}` : "";
   const response = await captureCommand(["dispatch", "api", "--path", `${path}${suffix}`], {

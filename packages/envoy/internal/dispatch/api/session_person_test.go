@@ -627,6 +627,28 @@ func (p sessionPersonRig) checkEventFeeds(t *testing.T, readers []sessionPersonF
 			written.check(t, reader.name+" on "+route, reader.sees, read, events)
 		}
 	}
+	var message, reply, marker int64
+	if err := p.rig.database.Pool.QueryRow(t.Context(), `
+		select (select id from events where type = 'message.created' and payload->>'id' = $1),
+		       (select id from events where type = 'message.answered' and payload->>'id' = $2),
+		       (select id from events where type = 'issue.created' and issue_key = $3)
+	`, written.message, written.replyID, written.marker).Scan(&message, &reply, &marker); err != nil {
+		t.Fatalf("read the fixture's direct conversation and marker event IDs: %v", err)
+	}
+	path := fmt.Sprintf("/api/v1/events/log?after=%d&view=ids", after)
+	for _, reader := range readers {
+		rows := awaitHorizonRead(t, p.rig.database, reader.name+" on "+path, func() []eventIDRead {
+			response := wantStatus(t, reader.name+" reads "+path, p.rig.serve(reader.request(t, http.MethodGet, path)), http.StatusOK)
+			return decodeBody[[]eventIDRead](t, response)
+		}, func(rows []eventIDRead) bool {
+			return slices.ContainsFunc(rows, func(row eventIDRead) bool { return row.ID == marker })
+		}, func(rows []eventIDRead) string { return fmt.Sprintf("%d event IDs", len(rows)) })
+		for _, id := range []int64{message, reply} {
+			if sees := slices.ContainsFunc(rows, func(row eventIDRead) bool { return row.ID == id }); sees != reader.sees {
+				t.Errorf("%s sees direct conversation event ID %d = %t, want %t", reader.name, id, sees, reader.sees)
+			}
+		}
+	}
 }
 
 // sessionPersonFeedReader is one caller of checkEventFeeds: request builds a request under its

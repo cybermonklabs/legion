@@ -1190,12 +1190,13 @@ export const DISPATCH_API_METHODS = ["POST", "PUT", "PATCH", "DELETE"] as const;
 export type DispatchApiMethod = (typeof DISPATCH_API_METHODS)[number];
 
 const API_PATH_RULE =
-  'path begins /api/v1 or is /api/v2/session-moves with method POST. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, { or }, and no segment before the query is . or ..';
+  'path begins /api/v1, is /api/v2/session-moves with method POST, or names the GET route /auth/whoami, /api/v2/events/<id> or /api/v2/asks/<uuid>/my-answers. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, { or }, and no segment before the query is . or ..';
 
 const API_BODY_RULE =
   "body goes only with method: a call that names no method is a GET, which sends no body.";
+const API_OWNER_RULE = "expect_owner goes only with a GET.";
 
-const API_CALL_RULE = `${API_PATH_RULE}; ${API_BODY_RULE}`;
+const API_CALL_RULE = `${API_PATH_RULE}; ${API_BODY_RULE} ${API_OWNER_RULE}`;
 
 function apiPathProblem(value: unknown): string | undefined {
   const { path, method } = value as { readonly path?: unknown; readonly method?: unknown };
@@ -1204,13 +1205,18 @@ function apiPathProblem(value: unknown): string | undefined {
   if (isSessionMoveAPIPath(path)) {
     return method === "POST" ? undefined : `path ${named} requires method POST.`;
   }
-  if (!API_ROUTE_PATTERN.test(path)) {
+  const route = path.split("?", 1)[0] ?? "";
+  const readOnly =
+    path === "/auth/whoami" ||
+    /^\/api\/v2\/events\/[1-9]\d*$/.test(route) ||
+    /^\/api\/v2\/asks\/[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}\/my-answers$/.test(route);
+  if (readOnly && method !== undefined) return `path ${named} requires a GET.`;
+  if (!readOnly && !API_ROUTE_PATTERN.test(path)) {
     return `path ${named} is no route under /api/v1: give the route alone, beginning /api/v1, with no scheme or host (dispatch api --path /api/v1 lists every route).`;
   }
   if (!/^[!-~]*$/.test(path) || /[\\#]/.test(path)) {
     return `path ${named} holds a space, a backslash, a # or a character outside printable ASCII: percent-encode it.`;
   }
-  const route = path.split("?", 1)[0] ?? "";
   if (API_ROUTE_REWRITTEN.test(route)) {
     return `path ${named} holds before its query a character a URL parser rewrites in a path (", <, >, ^, \`, { or }): percent-encode it.`;
   }
@@ -1223,7 +1229,12 @@ function apiPathProblem(value: unknown): string | undefined {
 function apiCallProblem(value: unknown): string | undefined {
   const pathProblem = apiPathProblem(value);
   if (pathProblem !== undefined) return pathProblem;
-  const { method, body } = value as { readonly method?: unknown; readonly body?: unknown };
+  const { method, body, expect_owner } = value as {
+    readonly method?: unknown;
+    readonly body?: unknown;
+    readonly expect_owner?: unknown;
+  };
+  if (expect_owner !== undefined && method !== undefined) return API_OWNER_RULE;
   return body !== undefined && method === undefined ? API_BODY_RULE : undefined;
 }
 
@@ -3470,11 +3481,15 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
   {
     name: "dispatch_api",
     order: 5900,
-    example: { path: "/api/v1/issues/DSP-1/events?limit=200" },
+    example: {
+      path: "/api/v1/issues/DSP-1/events?limit=200",
+      expect_owner: "owner@example.org",
+    },
     description:
       "Call a Dispatch HTTP API route under /api/v1 with this session's credential. " +
       "List the routes with `dispatch api --path /api/v1`. " +
-      "The only exception is POST /api/v2/session-moves, which reserves a session move. Use no query for that route. " +
+      "Also reads /auth/whoami, /api/v2/events/<id>, and /api/v2/asks/<uuid>/my-answers. " +
+      "POST /api/v2/session-moves reserves a session move and takes no query. " +
       "For writes with a named command, use that command. " +
       "For an issue comment POST with an Idempotency-Key, use dispatch proxy. " +
       "This command sends no Idempotency-Key and follows no redirects. " +
@@ -3499,11 +3514,15 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       path: z
         .string({ min: 1 })
         .describe(
-          'Use a route under /api/v1 and put the query after ?. For /api/v2/session-moves, use POST and no query. Omit the scheme and host. Use no . or .. segments. Before ?, percent-encode ", <, >, ^, `, { and }.'
+          'Use a route under /api/v1 or one of the listed /api/v2 or /auth/whoami routes. Put the query after ?. For /api/v2/session-moves, use POST and no query. Omit the scheme and host. Use no . or .. segments. Before ?, percent-encode ", <, >, ^, `, { and }.'
         ),
       method: z
         .enum(DISPATCH_API_METHODS)
         .describe("Omit for GET. Use POST, PUT, PATCH or DELETE for a write.")
+        .optional(),
+      expect_owner: z
+        .string({ min: 1 })
+        .describe("For a GET, first check that /auth/whoami names this person's login.")
         .optional(),
       body: z
         .string()

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
+import { graphAskLine } from "../../../skills/owner-proxy/scripts/lib/ask-marker.ts";
 import { type JudgeReading, readJudgeAnswer } from "../graph/answer.ts";
-import { graphAskLine } from "../graph/ask-marker.ts";
 import {
   type GraphAct,
   type GraphEntry,

@@ -1,0 +1,26 @@
+{
+  "properties": {
+    "id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "kind": {
+      "enum": [
+        "approval",
+        "question"
+      ],
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "type"
+  ],
+  "type": "object"
+}
