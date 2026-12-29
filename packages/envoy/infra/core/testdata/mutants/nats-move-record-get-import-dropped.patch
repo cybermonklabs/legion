@@ -1,0 +1,15 @@
+# nats-move-record-get-import-dropped: at the containment cut CLIENTS imports the info of the records of moves and no stored-message get of them, so a listener reads no record there.
+# package: ./infra/core/
+# must fail: TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone/containment/listener-reads
+# must fail: TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone/containment/dispatch-reads
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -275,7 +275,7 @@
+ 		for _, read := range natsgrant.DispatchControlReads() {
+ 			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
+ 		}
+-		for _, read := range natsgrant.TransferReads() {
++		for _, read := range natsgrant.TransferReads()[:1] {
+ 			b.service(holder(kvStream+native.TransfersBucket), ClientsAccount, read, Response{})
+ 		}
+ 	}

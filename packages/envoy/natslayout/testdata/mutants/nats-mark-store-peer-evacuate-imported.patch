@@ -3,9 +3,9 @@
 # must fail: TestTheMarkStoreHasNoOrdinaryCLIENTSImportsAtContainment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -251,6 +251,7 @@
- 		for _, read := range natsgrant.DispatchControlReads() {
- 			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
+@@ -278,6 +278,7 @@
+ 		for _, read := range natsgrant.TransferReads() {
+ 			b.service(holder(kvStream+native.TransfersBucket), ClientsAccount, read, Response{})
  		}
 +		b.service(holder(kvStream+native.MarksBucket), ClientsAccount, jsAPI+"CONSUMER.PEER.EVACUATE.*.*", readResponse)
  	}
