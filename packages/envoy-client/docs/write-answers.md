@@ -73,8 +73,9 @@ From Bun 1.3.9 to 1.4.2, which have no such option and send a request straight t
 When `no_proxy`, or else `NO_PROXY`, holds anything there, a review that finds Dispatch unreachable says that this Bun may have sent it around Cipher's proxy, names the variable and its value, and names neither the proxy's route nor the broker as the cause (`unreachableThroughProxy`).
 The client still sends that review: it cannot tell whether the value covers Dispatch's host as Bun reads it.
 Before Bun 1.3.9, it names the proxy as a string, the one form Bun before 1.3.4 reads, and Bun sends the review through it whatever either variable holds.
-The proxy can refuse the write itself, and then the write reached no service and stored nothing.
-Every write reads the proxy's own answers by one rule (`proxyOwnAnswer`, `proxyEvent`), whichever names the proxy: before any byte of the write left the proxy, an outage (`outage`: a 408, a 429 or a 5xx) is asked again, and every other status ends the write at once.
+The proxy can refuse a copy of the write before forwarding it.
+For a keyed write, an outage reported before forwarding (408, 429 or 5xx) triggers another attempt under the same key.
+Other statuses end the write on that attempt.
 
 A tunnel that the proxy refuses at the `CONNECT` reaches the client as Bun's `ERR_PROXY_TUNNEL`, whose message carries the proxy's status line, with the answer's headers and no body.
 The write loop reads it as an `AirlockTunnelRefusedError`, with code `AIRLOCK_TUNNEL_REFUSED`, the `status`, the `reason` phrase, and the proxy's `Cipher-Proxy-Code` as `proxyCode`.
@@ -91,13 +92,15 @@ The unsettled error's message names the refusal as `the airlock proxy refused th
 An answer that the proxy gives itself inside an open connection, before any byte of the request left it, carries `Cipher-Proxy-Forwarded: false` and a `Cipher-Proxy-Code`.
 It is an `AirlockRefusedError`, with the status, that code, or `HTTP_<status>` where it names none, and the proxy's words as `body`, quoted through the client's bounded excerpt, as every answer that the proxy gives itself is: one line, cut at the excerpt's length, read from the body's first 64 KiB, each piece of a token the client presented redacted.
 A word of the proxy's that the placeholder spells, such as "placeholder", is redacted with it.
-An outage of it, such as a grant that the proxy could not read at that moment (`503 GRANT_UNREADABLE`) or a dial to Dispatch that failed (`502 UPSTREAM_UNREACHABLE`), is asked again under the key first: nothing reached Dispatch, and the write is keyed.
-Every other status of it ends the write at once.
+For a keyed write, an outage such as `503 GRANT_UNREADABLE` or `502 UPSTREAM_UNREACHABLE` triggers another attempt under the same key.
+Other statuses end the write on that attempt.
 
 Neither error is a `DispatchServiceError`, and `writeOutcomeUnknown` is false for both.
 Where an earlier attempt of the same write may have reached Dispatch, the write ends as a `DispatchWriteUnsettledError`, as for any answer that proves nothing of that attempt.
 For a PUT or a DELETE, the proxy's own answer proves nothing of an earlier copy, even with `Cipher-Proxy-Forwarded: false`: Bun may have sent such a copy through a tunnel that then reset, and the proxy may have forwarded it (`sentAgainByBun`).
-So a keyed PUT or DELETE reads that answer as an `AirlockOutcomeUnknownError` and asks again under its key, and an unkeyed one ends as a `DispatchWriteUnsettledError`.
+A non-outage response ends a keyed PUT or DELETE on that attempt as a `DispatchWriteUnsettledError` with `AirlockOutcomeUnknownError` as its last error.
+An outage still triggers another attempt under the same key.
+An unkeyed PUT or DELETE ends as `DispatchWriteUnsettledError`.
 
 An answer that the proxy gives itself after the request may have reached Dispatch carries `Cipher-Proxy-Forwarded: unknown` and a `Cipher-Proxy-Code`: the proxy's connection to Dispatch broke after the write was sent (`502 UPSTREAM_UNREACHABLE`), or the write's grant ended while Dispatch held the call (`407 GRANT_NOT_LIVE`).
 The write loop reads it as an answer after the write went out (`proxy-unsettled`, `AirlockOutcomeUnknownError`, with the status, the code and the redacted words): the write may have landed, so it asks again under its key, and ends as a `DispatchWriteUnsettledError` when no answer settles it.
@@ -186,16 +189,20 @@ These answers settle it:
 
 - A 2xx that is Dispatch's answer, as for any write.
 
-- Dispatch's refusal with status 400, 401, 403, 405, 413, 415 or 422 (`SAME_FOR_EVERY_COPY`).
-  Each judges the request as sent: its form, its credential, the caller's right to it, its method, its size, its content type or its values.
+- Dispatch's refusal with status 400, 405, 413, 415 or 422 (`SAME_FOR_EVERY_COPY`).
+  These statuses judge the request's form, method, size, content type or values.
 
 - Dispatch's refusal with one of these codes, at the status shown (`SAME_CODE_FOR_EVERY_COPY`).
   `SOURCE_ACCESS` (409): the GitHub App cannot read the source's repository or its branch.
-  `PROJECT_NOT_FOUND` (404): the caller sees no such project, and no setting write deletes one.
   `ASK_THREAD` (409): the comment is in an ask's thread, which following it does not change.
   `NOT_AN_ISSUE_MESSAGE` (409): the message is in a conversation with no issue, which a delete does not change.
   `ARTIFACT_NOT_UNTOUCHED` (409): the document holds, or is named by, what a removal never adds.
-  `COMMENT_NOT_FOUND` and `MESSAGE_NOT_FOUND` (404): the `/api/v2` routes give them for a post with no row, or one the caller does not see, and no request of the client that can get them removes the row or changes who sees it.
+  `COMMENT_NOT_FOUND` and `MESSAGE_NOT_FOUND` (404) are the post lookup refusals for a missing row or a row the caller cannot see.
+  A comment or message write that can return either code keeps the row and its visibility.
+  A delete marks the row as deleted, so the next copy finds the row and can get `POST_DELETED`.
+
+- Dispatch's `404 PROJECT_NOT_FOUND` on a project settings route in `PROJECT_SETTING_ROUTE`.
+  Those routes use `sightProjectSettings` to check project visibility before writing, and their writes neither remove the project nor change who can see it.
 
 - Dispatch's `404 NOT_FOUND` to a `DELETE` of `/api/v1/comments/{id}` or `/api/v1/messages/{id}`.
   Those routes give it for a post with no row, or one the caller does not see.
@@ -205,6 +212,8 @@ These answers settle it:
 - A no-route answer (`isNoRoute`), which a server without the route gives to every copy.
 
 Every other answer leaves the write unsettled.
+A 401 or 403 leaves the write unsettled because the first copy may have used the authentication proof, revoked the credential, or changed the caller's access.
+A project access change can remove the caller's visibility, so `404 PROJECT_NOT_FOUND` on that route leaves the write unsettled too.
 That holds for a 404, a 409, a 410 or a 412 with any other code, since an earlier copy's change can cause each.
 A `404 ARTIFACT_NOT_FOUND` or `404 NOT_FOUND` to an artifact's removal is one: a removal leaves no row, so the second copy of a removal that landed finds none.
 It holds for a 429 too, the end of the waits after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL` among them, and for every 5xx, `503 CHECK_STATES_UNSETTLED` and `503 TRANSACTION_TIMEOUT` among them.
@@ -217,8 +226,7 @@ A code that the list does not name leaves the write unsettled.
 A keyed `PUT` or `DELETE` reads its answers by the write table, with one change (`#sendWrite`).
 Every answer that the table does not settle on leaves the write in "may have landed", whatever state the table names, but for a no-route answer.
 So such a write ends as a `DispatchWriteUnsettledError` unless a later attempt under its key gets an answer that the table settles on.
-The airlock proxy's own answer to a `PUT` or a `DELETE` proves nothing of an earlier copy, even with `Cipher-Proxy-Forwarded: false`.
-A keyed one reads it as an `AirlockOutcomeUnknownError`, and an unkeyed one ends as a `DispatchWriteUnsettledError`.
+See the proxy responses above for when a keyed PUT or DELETE retries and when it ends with an uncertain outcome.
 
 A `POST` or a `PATCH` is never sent again by Bun, so none of this applies to it.
 The reservation of a session move, a `POST` to `/api/v2/session-moves`, is sent once, and its answer's body is never read.

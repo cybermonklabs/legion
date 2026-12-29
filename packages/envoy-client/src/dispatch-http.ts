@@ -334,17 +334,21 @@ function proxyEvent(status: number, left: boolean): WriteEvent {
   return outage(status) ? "proxy-failed" : "proxy-refused";
 }
 
-const SAME_FOR_EVERY_COPY: ReadonlySet<number> = new Set([400, 401, 403, 405, 413, 415, 422]);
+const SAME_FOR_EVERY_COPY: ReadonlySet<number> = new Set([400, 405, 413, 415, 422]);
 
 const SAME_CODE_FOR_EVERY_COPY: Readonly<Partial<Record<string, number>>> = {
   SOURCE_ACCESS: 409,
-  PROJECT_NOT_FOUND: 404,
   ASK_THREAD: 409,
   NOT_AN_ISSUE_MESSAGE: 409,
   ARTIFACT_NOT_UNTOUCHED: 409,
   COMMENT_NOT_FOUND: 404,
   MESSAGE_NOT_FOUND: 404,
 };
+
+// Dispatch's project setting writes (sightProjectSettings). None changes who sees the project,
+// as its access writes can.
+const PROJECT_SETTING_ROUTE =
+  /\/api\/(?:v1\/projects\/[^/]+\/(?:default-assignee|default-repository|gated-steps|proven-sessions|spec-sources\/[^/]+\/[^/]+)|v[12]\/projects\/[^/]+\/(?:controller|legion\/daemon|architecture-sources\/[^/]+\/[^/]+))$/;
 
 const POST_DELETE_ROUTE = /\/api\/v1\/(?:comments|messages)\/[^/]+$/;
 
@@ -361,6 +365,9 @@ function sameForEveryCopy(
     (SAME_FOR_EVERY_COPY.has(refusal.status) ||
       (Object.hasOwn(SAME_CODE_FOR_EVERY_COPY, refusal.code) &&
         SAME_CODE_FOR_EVERY_COPY[refusal.code] === refusal.status) ||
+      (refusal.code === "PROJECT_NOT_FOUND" &&
+        refusal.status === 404 &&
+        PROJECT_SETTING_ROUTE.test(new URL(url).pathname)) ||
       (method === "DELETE" &&
         refusal.code === "NOT_FOUND" &&
         refusal.status === 404 &&

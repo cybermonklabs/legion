@@ -1525,9 +1525,11 @@ transaction stopped before its commit, which wrote nothing (`storedNothing`), ea
 answer too, since Bun may have sent an earlier copy of it that reached Dispatch: only a 2xx of
 Dispatch's or a refusal that Dispatch gives every copy of the request alike settles it
 (`sameForEveryCopy`; [`docs/write-answers.md`](docs/write-answers.md), "An answer to a copy Bun
-sent again"). So each of those four 503s, a 404, 409, 410 or 412 whose code that list does not
-name, a 429 (the last one after the waits above among them), a gateway's page and the airlock
-proxy's own answer leave it unsettled. The unsettled write's message says to check whether it took
+sent again"). A 401 or 403 leaves the outcome uncertain because the earlier copy can affect
+authentication or access. A 404 `PROJECT_NOT_FOUND` settles the write only on the listed project
+settings routes. Each of those four 503s, any other 404, 409, 410 or 412 outside the listed
+exceptions, a 429, a gateway's page and the airlock proxy's own answer leave it unsettled.
+The unsettled write's message says to check whether it took
 effect before retrying it, with no words of a key; for a PUT or a DELETE, it also says that Bun may
 have sent an earlier copy on a kept-alive connection that then closed, and it does not say what one
 of the two 503s of a transaction's bound means (`boundEnding`), since those words speak of one copy

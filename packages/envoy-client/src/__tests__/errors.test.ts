@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import { createHash, createPublicKey, generateKeyPairSync, verify } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { requestLine } from "../../test/request-line";
 import { bearerCredential } from "../bearer";
+import { brokerCredential } from "../broker-credential";
 import {
   DispatchClient,
   DispatchGatewayError,
@@ -293,7 +299,7 @@ describe("an answer to the copy Bun sent again after its kept-alive connection c
     }
   );
 
-  test("Dispatch's 403 to a delete is its refusal, since every copy of the request gets it alike", async () => {
+  test("Dispatch's 403 to a delete may follow an earlier copy's effect, so it leaves the delete unsettled", async () => {
     const { read, error } = await afterResend(
       rawAnswer(
         "403 Forbidden",
@@ -302,11 +308,24 @@ describe("an answer to the copy Bun sent again after its kept-alive connection c
       )
     );
     expect(read).toEqual(["GET /write HTTP/1.1", DELETE, DELETE]);
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect((error as DispatchWriteUnsettledError).last).toMatchObject({
+      code: "NOT_AUTHOR",
+      status: 403,
+    });
+    expect(writeOutcomeUnknown(error)).toBe(true);
+  });
+
+  test("Dispatch's 400 to a delete judges the request as sent, so it is the delete's refusal", async () => {
+    const { read, error } = await afterResend(
+      refusalAnswer("400 Bad Request", "ACTOR_KIND", "bearer callers require actor.kind session")
+    );
+    expect(read).toEqual(["GET /write HTTP/1.1", DELETE, DELETE]);
     expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
     expect(error).toBeInstanceOf(DispatchServiceError);
     expect([(error as DispatchServiceError).code, (error as DispatchServiceError).status]).toEqual([
-      "NOT_AUTHOR",
-      403,
+      "ACTOR_KIND",
+      400,
     ]);
     expect(writeOutcomeUnknown(error)).toBe(false);
   });
@@ -420,6 +439,22 @@ describe("an answer to the copy Bun sent again after its kept-alive connection c
     expect(writeOutcomeUnknown(error)).toBe(false);
   });
 
+  test("a no-route answer to an ask follow, which no route rule names, is its refusal", async () => {
+    const follow = "PUT /api/v1/asks/ask-1/followers/session-1 HTTP/1.1";
+    const { read, error } = await afterResend(
+      refusalAnswer(
+        "404 Not Found",
+        "NOT_FOUND",
+        "no route for PUT /api/v1/asks/ask-1/followers/session-1"
+      ),
+      (client) => client.followAsk("ask-1", "session-1", actor)
+    );
+    expect(read).toEqual(["GET /write HTTP/1.1", follow, follow]);
+    expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(isNoRoute(error)).toBe(true);
+    expect(writeOutcomeUnknown(error)).toBe(false);
+  });
+
   test("the proxy's own 407 to a keyed PUT leaves it unsettled, never that the proxy sent nothing on", async () => {
     const server = keptAliveThen({
       answer: rawAnswer(
@@ -449,7 +484,313 @@ describe("an answer to the copy Bun sent again after its kept-alive connection c
       server.stop();
     }
   });
+
+  test("an unfollow whose first copy took effect is unsettled when Dispatch refuses the copy Bun sent again 401 BROKER_TOKEN_PROOF_INVALID, since both copies carry one single-use DPoP proof", async () => {
+    const directory = makeDirectory();
+    const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    writeFileSync(
+      join(directory, "key.pem"),
+      privateKey.export({ type: "pkcs8", format: "pem" }).toString()
+    );
+    const accessToken = fixtureSecret("brk");
+    writeFileSync(
+      join(directory, "token"),
+      JSON.stringify({
+        access_token: accessToken,
+        token_type: "DPoP",
+        expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+        session: "session-1",
+      })
+    );
+    const bound = publicKey.export({ format: "jwk" });
+    const followers = new Set(["session-1"]);
+    const spent = new Set<string>();
+    const checks: string[] = [];
+    const server = firstAnswerLost((request) => {
+      const proof = provenProof(request, server.origin, accessToken, bound);
+      if (proof === undefined || spent.has(proof)) {
+        checks.push(proof === undefined ? "unproven" : "spent");
+        return refusalAnswer(
+          "401 Unauthorized",
+          "BROKER_TOKEN_PROOF_INVALID",
+          "the DPoP proof did not verify"
+        );
+      }
+      spent.add(proof);
+      checks.push("proven");
+      followers.delete("session-1");
+      return rawAnswer("204 No Content", {}, "");
+    });
+    try {
+      expect(await (await fetch(`${server.origin}/warm`)).text()).toBe("ok");
+      const client = new DispatchClient(
+        server.origin,
+        brokerCredential(
+          {
+            AGENT_SECRETS_MACHINE_IDENTITY: "token-file",
+            AGENT_SECRETS_KEY_DIR: directory,
+            AGENT_SECRETS_SESSION: "session-1",
+            CIPHER_TOKEN_FILE: join(directory, "token"),
+          },
+          "session-1"
+        )
+      );
+      const error = await client.unfollowAsk("ask-1", "session-1", actor).then(
+        () => undefined,
+        (caught: unknown) => caught
+      );
+      const unfollow = "DELETE /api/v1/asks/ask-1/followers/session-1 HTTP/1.1";
+      expect(wire(server.copies)).toEqual([
+        [1, unfollow, "HTTP/1.1 204 No Content", false],
+        [2, unfollow, "HTTP/1.1 401 Unauthorized", true],
+      ]);
+      expect(server.copies[1]?.headers.dpop).toBe(server.copies[0]?.headers.dpop);
+      expect(checks).toEqual(["proven", "spent"]);
+      expect([...followers]).toEqual([]);
+      expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+      expect((error as DispatchWriteUnsettledError).last).toMatchObject({
+        code: "BROKER_TOKEN_PROOF_INVALID",
+        status: 401,
+      });
+      expect(writeOutcomeUnknown(error)).toBe(true);
+    } finally {
+      server.stop();
+    }
+  });
+
+  test("a token's revoke of itself whose first copy took effect is unsettled when Dispatch refuses the copy Bun sent again 401 TOKEN_REVOKED", async () => {
+    const id = "3f0c6d1e-8a4b-4c2d-9e7f-1a2b3c4d5e6f";
+    const presented = fixtureSecret("dsp");
+    const held = { id, revoked: false };
+    const checks: string[] = [];
+    const server = firstAnswerLost((request) => {
+      if (request.headers.authorization !== `Bearer ${presented}`) {
+        checks.push("unknown");
+        return refusalAnswer("401 Unauthorized", "NO_IDENTITY", "unauthorized");
+      }
+      if (held.revoked) {
+        checks.push("revoked");
+        return refusalAnswer("401 Unauthorized", "TOKEN_REVOKED", "agent token has been revoked");
+      }
+      checks.push("live");
+      if (request.line !== `DELETE /api/v1/me/agent-tokens/${held.id} HTTP/1.1`) {
+        return refusalAnswer("404 Not Found", "NOT_FOUND", "not found");
+      }
+      held.revoked = true;
+      return rawAnswer("204 No Content", {}, "");
+    });
+    try {
+      expect(await (await fetch(`${server.origin}/warm`)).text()).toBe("ok");
+      const client = new DispatchClient(server.origin, bearerCredential(presented));
+      const error = await client.sendRoute("DELETE", `/api/v1/me/agent-tokens/${id}`).then(
+        () => undefined,
+        (caught: unknown) => caught
+      );
+      const revoke = `DELETE /api/v1/me/agent-tokens/${id} HTTP/1.1`;
+      expect(wire(server.copies)).toEqual([
+        [1, revoke, "HTTP/1.1 204 No Content", false],
+        [2, revoke, "HTTP/1.1 401 Unauthorized", true],
+      ]);
+      expect(checks).toEqual(["live", "revoked"]);
+      expect(held.revoked).toBe(true);
+      expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+      expect((error as DispatchWriteUnsettledError).last).toMatchObject({
+        code: "TOKEN_REVOKED",
+        status: 401,
+      });
+      expect(writeOutcomeUnknown(error)).toBe(true);
+    } finally {
+      server.stop();
+    }
+  });
+
+  test.each([
+    ["public", "403 Forbidden", "PROJECT_OWNER_REQUIRED", "not the owner"],
+    ["private", "404 Not Found", "PROJECT_NOT_FOUND", "unseen"],
+  ] as const)(
+    "an ownership move of a %s project whose first copy took effect is unsettled when Dispatch refuses the copy Bun sent again %s %s",
+    async (visibility, status, code, check) => {
+      const presented = fixtureSecret("dsp");
+      const project = { owner: "alice@example.com", visibility };
+      const checks: string[] = [];
+      const server = firstAnswerLost((request) => {
+        const caller =
+          request.headers.authorization === `Bearer ${presented}` ? "alice@example.com" : "";
+        if (project.owner !== caller && project.visibility !== "public") {
+          checks.push("unseen");
+          return refusalAnswer("404 Not Found", "PROJECT_NOT_FOUND", "project not found");
+        }
+        if (project.owner !== caller) {
+          checks.push("not the owner");
+          return refusalAnswer(
+            "403 Forbidden",
+            "PROJECT_OWNER_REQUIRED",
+            "only the project's owner or an administrator of this Dispatch changes who may see it"
+          );
+        }
+        checks.push("the owner");
+        const moved: unknown = JSON.parse(request.body);
+        if (
+          typeof moved !== "object" ||
+          moved === null ||
+          !("owner" in moved) ||
+          typeof moved.owner !== "string"
+        ) {
+          return refusalAnswer(
+            "400 Bad Request",
+            "PROJECT_ACCESS_INPUT",
+            "name the owner, the visibility, or both"
+          );
+        }
+        project.owner = moved.owner;
+        return rawAnswer("200 OK", { "Content-Type": "application/json" }, JSON.stringify(project));
+      });
+      try {
+        expect(await (await fetch(`${server.origin}/warm`)).text()).toBe("ok");
+        const client = new DispatchClient(server.origin, bearerCredential(presented));
+        const error = await client
+          .sendRoute(
+            "PUT",
+            "/api/v2/projects/CORE/access",
+            JSON.stringify({ owner: "bob@example.com" })
+          )
+          .then(
+            () => undefined,
+            (caught: unknown) => caught
+          );
+        const move = "PUT /api/v2/projects/CORE/access HTTP/1.1";
+        expect(wire(server.copies)).toEqual([
+          [1, move, "HTTP/1.1 200 OK", false],
+          [2, move, `HTTP/1.1 ${status}`, true],
+        ]);
+        expect(checks).toEqual(["the owner", check]);
+        expect(project.owner).toBe("bob@example.com");
+        expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+        expect((error as DispatchWriteUnsettledError).last).toMatchObject({
+          code,
+          status: Number(status.slice(0, 3)),
+        });
+        expect(writeOutcomeUnknown(error)).toBe(true);
+      } finally {
+        server.stop();
+      }
+    }
+  );
 });
+
+const makeDirectory = temporaryDirectories("resent-write-answers");
+
+function wire(copies: readonly Copy[]): readonly (string | number | boolean)[][] {
+  return copies.map(({ socket, line, answered, delivered }) => [socket, line, answered, delivered]);
+}
+
+interface HeardRequest {
+  readonly line: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: string;
+}
+
+interface Copy extends HeardRequest {
+  readonly socket: number;
+  readonly answered: string;
+  readonly delivered: boolean;
+}
+
+function wholeRequest(bytes: Buffer): HeardRequest | undefined {
+  const end = bytes.indexOf("\r\n\r\n");
+  if (end < 0) return undefined;
+  const [line = "", ...fields] = bytes.subarray(0, end).toString("latin1").split("\r\n");
+  const headers: Record<string, string> = {};
+  for (const field of fields) {
+    const colon = field.indexOf(":");
+    headers[field.slice(0, colon).trim().toLowerCase()] = field.slice(colon + 1).trim();
+  }
+  const length = Number(headers["content-length"] ?? "0");
+  if (bytes.length < end + 4 + length) return undefined;
+  return { line, headers, body: bytes.subarray(end + 4, end + 4 + length).toString("utf8") };
+}
+
+function firstAnswerLost(serve: (request: HeardRequest) => string): {
+  readonly origin: string;
+  readonly copies: Copy[];
+  stop(): void;
+} {
+  const restore = captureEnvironment(["no_proxy", "NO_PROXY"]);
+  process.env.no_proxy = "*";
+  const copies: Copy[] = [];
+  let opened = 0;
+  let warmed = false;
+  const listener = Bun.listen<{ readonly socket: number; pending: Buffer }>({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: {
+      open(socket) {
+        opened += 1;
+        socket.data = { socket: opened, pending: Buffer.alloc(0) };
+      },
+      data(socket, chunk) {
+        socket.data.pending = Buffer.concat([socket.data.pending, chunk]);
+        const request = wholeRequest(socket.data.pending);
+        if (request === undefined) return;
+        socket.data.pending = Buffer.alloc(0);
+        if (!warmed) {
+          warmed = true;
+          socket.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+          return;
+        }
+        const answer = serve(request);
+        const delivered = socket.data.socket !== 1 || copies.length > 0;
+        copies.push({
+          ...request,
+          socket: socket.data.socket,
+          answered: answer.split("\r\n")[0] ?? "",
+          delivered,
+        });
+        if (delivered) socket.write(answer);
+        else socket.end();
+      },
+    },
+  });
+  return {
+    origin: `http://127.0.0.1:${listener.port}`,
+    copies,
+    stop: () => {
+      listener.stop(true);
+      restore();
+    },
+  };
+}
+
+function provenProof(
+  request: HeardRequest,
+  origin: string,
+  accessToken: string,
+  bound: JsonWebKey
+): string | undefined {
+  if (request.headers.authorization !== `DPoP ${accessToken}`) return undefined;
+  const [head = "", body = "", signature = ""] = (request.headers.dpop ?? "").split(".");
+  const header = JSON.parse(Buffer.from(head, "base64url").toString("utf8")) as {
+    readonly jwk: JsonWebKey;
+  };
+  const claims = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as Readonly<
+    Record<string, string>
+  >;
+  const [method, target] = request.line.split(" ");
+  const signed = verify(
+    "sha256",
+    Buffer.from(`${head}.${body}`),
+    { key: createPublicKey({ key: header.jwk, format: "jwk" }), dsaEncoding: "ieee-p1363" },
+    Buffer.from(signature, "base64url")
+  );
+  const proven =
+    signed &&
+    header.jwk.x === bound.x &&
+    header.jwk.y === bound.y &&
+    claims.htm === method &&
+    claims.htu === `${origin}${target}` &&
+    claims.ath === createHash("sha256").update(accessToken).digest("base64url");
+  return proven ? `${claims.jti} ${claims.htu}` : undefined;
+}
 
 function rawAnswer(
   status: string,
