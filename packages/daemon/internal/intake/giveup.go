@@ -287,7 +287,7 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 	spec := r.spec
 	delivered := metadata.NumDelivered
 	lastError := outcome.err.Error()
-	failing := r.intakeMessage(message, metadata, decoded.Source, decoded.EventID)
+	failing := r.intakeMessage(message, metadata, decoded.Source, "")
 	var givenUp, givingUp bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		failure, err := record.NewStore().NoteFailure(ctx, tx, failing, int(delivered), lastError, now)
