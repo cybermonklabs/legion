@@ -907,11 +907,9 @@ esac
         reached = {item["name"]: item["bytes"] for item in record["evidence_files"]}
         self.assertIn("request.json", reached)
         self.assertEqual(reached["bep.json"], len('{"id": {"started": {}}}\n'))
-        # The clock, not a literal: the record must name a time this run reached.
         self.assertRegex(record["recorded_at"], r"^20[0-9]{2}-[01][0-9]-[0-3][0-9]T[0-9:]{8}Z$")
 
     def test_cancelled_job_with_no_validated_request_still_records_a_reason(self):
-        # The 123 jobs of 2026-12-27/29 that left nothing stopped before `prepare` wrote request.json.
         record = self.stopped(None)
         self.assertEqual(record["reason"], "cancelled")
         self.assertEqual(record["labels"], [LABEL])
