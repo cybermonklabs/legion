@@ -13,12 +13,12 @@ use incremental::message::{
 };
 use incremental::plugin::{Event, Plugin, Program};
 use incremental::store::{Maker, Record, Withdrawal};
-use incremental::world::{Moment, Since, World};
+use incremental::world::{Moment, Since, World, digest};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::channel;
@@ -1869,6 +1869,28 @@ fn two_units_that_make_the_same_file_or_one_in_the_other() {
             assert!(matches!(&ends["b"], End::Failed(_, why) if why.contains("an output of a too")), "{ends:?}");
         }
     }
+}
+
+/// The file of them is as large as the project, so a run that read none leaves it alone.
+#[test]
+fn the_digests_of_files_are_written_where_a_run_read_one() {
+    let scratch = Scratch::new();
+    let write = |text: &str| {
+        scratch.write("in", text);
+        // A digest is kept only of a file that did not change just now.
+        std::thread::sleep(Duration::from_millis(60));
+    };
+    write("1");
+    let run = |name: &str| done(name, vec![Asked::Alone(file("in"))]);
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    let written = || fs::metadata(scratch.store_dir().join("stamps")).unwrap().ino();
+    let before = written();
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
+    assert_eq!(written(), before);
+    write("2");
+    assert!(ran_for(&scratch.drive(&mut plugin)["u"], &file("in")));
+    assert_eq!(scratch.store().stamps().unwrap()[&scratch.path("in")].1, digest(b"2"));
 }
 
 #[test]
