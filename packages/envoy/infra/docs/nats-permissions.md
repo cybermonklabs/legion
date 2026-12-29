@@ -366,7 +366,7 @@ subject of the Legion task bucket `legion_tasks`.
 The topology service keeps the stream's info, create and update calls because its table declares
 the store (see [Topology](topology.md)).
 
-The topology provisioner creates `envoy_private_projects`, which holds one key per private Dispatch project and the completion marker `synced`.
+The topology provisioner creates `envoy_private_projects`, which holds one key per Dispatch project that is private or turns private, and the completion marker `synced`.
 Dispatch binds it and writes keys; its auth-service grant (`natsgrant.PrivateProjectsWrite`) contains the five listener reads and `$KV.envoy_private_projects.>` for puts and deletes, but no stream create or update.
 The topology service receives the stream's info, create and update calls from the table.
 The auth service grants listeners and webhook listeners the five reads (`natsgrant.PrivateProjectsRead`); an edge listener receives neither grant.
