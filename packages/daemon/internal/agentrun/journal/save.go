@@ -102,19 +102,16 @@ func lock(path string, flock func(fd, how int) error) (*os.File, error) {
 }
 
 func (j *Journal) load(dir string, flock func(fd, how int) error) error {
-	err := os.Mkdir(dir, 0o700)
-	made := err == nil
-	if err != nil && !errors.Is(err, fs.ErrExist) {
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return err
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return err
 	}
-	if made {
-		if err := j.syncDirectory(filepath.Dir(dir)); err != nil {
-			return err
-		}
+	if err := j.syncDirectory(filepath.Dir(dir)); err != nil {
+		return err
 	}
+	var err error
 	if j.lock, err = lock(filepath.Join(dir, lockName), flock); err != nil {
 		return err
 	}
