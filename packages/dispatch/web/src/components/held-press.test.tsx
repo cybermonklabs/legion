@@ -242,6 +242,7 @@ function GrowingList({
     | "before older rows"
     | "before rows and a button"
     | "before a document"
+    | "before choices"
     | "under a heading";
   redraws: boolean;
 }): ReactNode {
@@ -277,7 +278,11 @@ function GrowingList({
           <ul>
             {names.map((name) => (
               <li key={landed && redraws ? `${name} redrawn` : name}>
-                <button type="button">{name}</button>
+                {control === "before choices" ? (
+                  <select aria-label={name} />
+                ) : (
+                  <button type="button">{name}</button>
+                )}
               </li>
             ))}
           </ul>
@@ -315,7 +320,8 @@ async function landingOf(
     await afterFrameAndTasks();
     expect(more).not.toBeInTheDocument();
     const focused = document.activeElement;
-    return focused === screen.getByRole("main") ? "the main content" : (focused?.textContent ?? "");
+    if (focused === screen.getByRole("main")) return "the main content";
+    return focused?.getAttribute("aria-label") ?? focused?.textContent ?? "";
   } finally {
     disarm();
     view.unmount();
@@ -330,6 +336,7 @@ test.each([
   ["the first rows of its own card arriving", "One", "article", "before the rows", false],
   ["the first rows arriving under a heading", "One", "section", "under a heading", false],
   ["the first rows and a button arriving", "One", "section", "before rows and a button", false],
+  ["the first rows arriving with a select alone", "Filter", "section", "before choices", false],
   ["every row drawn again", "Four", "section", "after the rows", true],
   ["a document with rows of its own arriving", "Four", "section", "before a document", false],
 ] as const)(

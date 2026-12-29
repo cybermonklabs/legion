@@ -1687,11 +1687,15 @@ function walkFrom(
 ): HTMLElement[] {
   const index = placeLeft(lost, within, controls);
   const byRows = placesByNewRows(controls, index, lost, within);
-  if (byRows === null) {
+  const places = byRows.filter(
+    (control) => !takesText(control) && !(control instanceof HTMLSelectElement)
+  );
+  if (places.length === 0) {
     const atPlace = atPlaceOf(rowsIn(lost.spots), within);
-    return placesFrom(controls, index, atPlace).filter((control) => !takesText(control));
+    return placesFrom(controls, index, atPlace).filter(
+      (control) => !takesText(control) && !byRows.includes(control)
+    );
   }
-  const places = byRows.filter((control) => !takesText(control));
   const clips = new Map<Element, boolean>();
   return [...places.filter((control) => inSightWhole(control, clips)), ...places];
 }
@@ -1709,11 +1713,11 @@ function placesByNewRows(
   index: number,
   { drawn, spots, stood }: LostPlace,
   within: Element
-): HTMLElement[] | null {
+): HTMLElement[] {
   const own = rowsIn(spots);
   const listDrawnAgain = stood.at(-1)?.isConnected === false;
   const rowDrawnAgain = own[0]?.isConnected === false;
-  if (listDrawnAgain || rowDrawnAgain) return null;
+  if (listDrawnAgain || rowDrawnAgain) return [];
   const before = new Set(drawn);
   const arrived = (control: Element | undefined): control is Element =>
     control !== undefined &&
@@ -1729,14 +1733,14 @@ function placesByNewRows(
   let start = end;
   while (inNewRow(start - 1)) start -= 1;
   const moreThanRows = newOutsideRows(start - 1);
-  if (moreThanRows) return null;
+  if (moreThanRows) return [];
   if (start === end) {
     start = index;
     end = index;
     while (inNewRow(end)) end += 1;
   }
   const first = controls[start];
-  if (first === undefined || start === end) return null;
+  if (first === undefined || start === end) return [];
   const list = spots.find(({ parent }) => parent.isConnected && parent.contains(first))?.parent;
   const old = (control: HTMLElement) =>
     before.has(control) && inRowWithin(control, list instanceof Element ? list : within);
