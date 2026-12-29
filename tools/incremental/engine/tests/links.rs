@@ -12,6 +12,7 @@ use common::*;
 use incremental::drive::{End, drive};
 use incremental::message::{Asked, Question, Ran};
 use serde_json::json;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -246,19 +247,24 @@ fn two_outputs_that_are_links_to_one_file_are_two_outputs() {
     }
 }
 
-/// `s` points the link `now` at another output, which `n` then makes anew. `u` reads by the link, and ran before `n`.
+/// `s` points the link `now` at another output, which `n` makes anew later, as it waits for `p` and `q`. `u` reads by the
+/// link, and nobody said that it needs `n`. It waits for it from the moment on in which the link leads there, and runs once.
 #[test]
 fn a_unit_has_what_a_link_leads_to_that_a_unit_of_the_run_pointed_elsewhere() {
     let scratch = Scratch::new();
     fs::create_dir(scratch.path("out")).unwrap();
     symlink("out/m", scratch.path("now")).unwrap();
+    let runs_of_u = Cell::new(0);
     let run = |name: &str| {
         let (from, to) = match name {
             "s" => ("which", "s.out"),
             "u" => ("now", "u.out"),
             "m" => ("in/m", "out/m"),
-            _ => ("in/n", "out/n"),
+            "p" => ("in/n", "p.out"),
+            "q" => ("p.out", "q.out"),
+            _ => ("q.out", "out/n"),
         };
+        runs_of_u.set(runs_of_u.get() + usize::from(name == "u"));
         let text = scratch.read(from);
         if name == "s" {
             fs::remove_file(scratch.path("now")).unwrap();
@@ -267,7 +273,7 @@ fn a_unit_has_what_a_link_leads_to_that_a_unit_of_the_run_pointed_elsewhere() {
         scratch.write(to, &text);
         with_path(done(name, vec![Asked::Alone(file(from))]), "out", to)
     };
-    let units = vec![unit("m"), unit("s"), needs("u", &["s"]), unit("n")];
+    let units = vec![unit("m"), unit("s"), needs("u", &["s"]), unit("p"), needs("q", &["p"]), needs("n", &["q"])];
     let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
     let mut drive_again = || {
         sleep(Duration::from_millis(60));
@@ -280,8 +286,9 @@ fn a_unit_has_what_a_link_leads_to_that_a_unit_of_the_run_pointed_elsewhere() {
     assert_eq!(scratch.read("u.out"), "m1");
     scratch.write("which", "n");
     scratch.write("in/n", "n2");
+    runs_of_u.set(0);
     let ends = drive_again();
-    assert_eq!(scratch.read("u.out"), "n2", "{ends:?}");
+    assert_eq!((scratch.read("u.out").as_str(), runs_of_u.get()), ("n2", 1), "{ends:?}");
 }
 
 /// Runs until one ends well and leaves nothing to do, and gives why it does not come to that.
