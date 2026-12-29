@@ -173,7 +173,7 @@ const meaningVectorArmsHeader = "Dispatch-Meaning-Vector-Arms"
 // Only fillNotDone chooses the statements over embeddings: its graphs hold every
 // project's vectors, so rows the reader may not read could change what they find.
 func (s *server) meaningVectorArmsFill(ctx context.Context, q store.Queryer, asked bool) fillState {
-	if s.deps.MeaningVectors == nil || !s.deps.MeaningVectorArms && !asked {
+	if !s.deps.MeaningVectorArms && !asked {
 		return fillNotDone
 	}
 	return s.meaningVectorsFillOn(ctx, q)
