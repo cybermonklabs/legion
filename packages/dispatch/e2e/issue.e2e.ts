@@ -1461,6 +1461,54 @@ test("Enter in the title's editor, and a click outside it, close it and leave th
   }
 });
 
+test("a long title keeps its lines and its place while it is edited @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const title =
+    "A title long enough to take several lines of the header on a phone and two at a desk, so that a box of one line would hide its end from the person who edits it";
+  const issue = await createIssue({ project: "CORE", title });
+
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const header = page.getByTestId("issue-header");
+    const heading = header.getByRole("heading", { level: 1, name: title });
+    const editor = header.getByRole("textbox", { name: "Issue title" });
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ height: 900, width });
+      await page.goto(`/issues/${issue.key}`);
+      await expect(heading).toBeVisible();
+      const read = await heading.boundingBox();
+      expect(read?.height, `the title takes one line at ${width} px`).toBeGreaterThan(50);
+
+      await header.getByRole("button", { name: "Edit title" }).click();
+      await expect(editor).toBeFocused();
+      expect(await editor.boundingBox(), `the title moves at ${width} px`).toEqual(read);
+      expect(
+        await editor.evaluate((box: HTMLTextAreaElement) => ({
+          caret: box.selectionStart,
+          hidden: box.scrollHeight - box.clientHeight,
+        }))
+      ).toEqual({ caret: title.length, hidden: 0 });
+      await editor.click({ position: { x: 2, y: 2 } });
+      await expect(editor).toBeFocused();
+      const edge = await editor.evaluate((box: HTMLTextAreaElement) => {
+        const frame = box.parentElement?.parentElement;
+        if (!frame) throw new Error("the title's text area has no frame");
+        const drawn = getComputedStyle(frame).borderTopColor;
+        frame.style.borderColor = "var(--color-focus)";
+        return { drawn, focus: getComputedStyle(frame).borderTopColor };
+      });
+      expect(edge.drawn, "the frame under the mouse does not show the focus").toBe(edge.focus);
+      await page.keyboard.press("Escape");
+      await expect(heading).toBeVisible();
+    }
+  } finally {
+    await context.close();
+  }
+});
+
 test("issue header reassigns through the Assignee picker; a personal token's issues go to its owner", async ({
   browser,
 }, testInfo) => {
