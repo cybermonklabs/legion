@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/docs/stored_head.go
++++ b/packages/envoy/internal/dispatch/docs/stored_head.go
+@@ -25,7 +25,7 @@
+ 		return readRoomQueryMembers(ctx, conn, artifactID, true)
+ 	}()
+ 	if err != nil {
+-		return err
++		return editLoadError(err)
+ 	}
+ 	_, _, _, err = s.roomQueries.askRead(ctx, read, artifactID, roomQueryFlush)
+ 	return err

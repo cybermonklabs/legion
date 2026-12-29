@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/dispatch/docs/lostedit.go
++++ b/packages/envoy/internal/dispatch/docs/lostedit.go
+@@ -119,8 +119,9 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	_, err = checkEditPrecondition(tree, *precondition)
+-	return adviseRemovedPreconditionBlock(newBatchTree(tree), ops, err)
++	_ = tree
++	_ = ops
++	return nil
+ }
+ 
+ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveWrite, actor *model.Actor) error {

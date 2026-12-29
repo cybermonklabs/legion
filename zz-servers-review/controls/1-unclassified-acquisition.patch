@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/docs/stored_head.go
++++ b/packages/envoy/internal/dispatch/docs/stored_head.go
+@@ -18,7 +18,7 @@
+ 	}
+ 	conn, err := rooms.Acquire(ctx)
+ 	if err != nil {
+-		return editLoadError(err)
++		return err
+ 	}
+ 	read, err := func() (roomMembersRead, error) {
+ 		defer conn.Release()

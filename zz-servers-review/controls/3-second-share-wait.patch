@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/docs/lostedit.go
++++ b/packages/envoy/internal/dispatch/docs/lostedit.go
+@@ -138,7 +138,7 @@
+ 		}
+ 	}
+ 	answers := write.shared
+-	if !write.sharedBeforeGuard {
++	if true {
+ 		answers, _, err = s.roomQueries.ask(ctx, s.queryFrom(ctx), room, roomQueryShare)
+ 		if err != nil {
+ 			return err
