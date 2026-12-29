@@ -31,7 +31,7 @@ type questionWork struct{ *changeWork }
 
 var _ question.Run = questionWork{}
 
-func (w *changeWork) answer(ctx context.Context, login string) (string, error) {
+func (w *changeWork) answerQuestion(ctx context.Context, login string) (string, error) {
 	page, err := goingrun.ReadContext(ctx, w.a.s.deps.Store.Pool, w.run.ID, login)
 	if err != nil {
 		return "", err
