@@ -62,6 +62,13 @@ func TestAListenersConnectionIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 			}
 			return dialled{lane.client.Connected, func() { lane.stopWatch(); lane.client.Close() }}, nil
 		}},
+		{"the delivery lease", shared, func(hub *testnatscallout.EndingLogins, cfg config.Service, _ *edgeGrant, _ *natsStart) (dialled, error) {
+			conn, err := dialLease(t.Context(), cfg.NATSURLs, "pod-a", hub.Environment, bus.WithReconnectWait(time.Hour))
+			if err != nil {
+				return dialled{}, err
+			}
+			return dialled{conn.IsConnected, conn.Close}, nil
+		}},
 		{"an edge's client", edgeOnly, func(_ *testnatscallout.EndingLogins, cfg config.Service, edge *edgeGrant, start *natsStart) (dialled, error) {
 			return ofClient(connectListenerBus(cfg, edge, listenerTryInstance, start))
 		}},
