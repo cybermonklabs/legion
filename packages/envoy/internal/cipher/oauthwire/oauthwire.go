@@ -95,6 +95,12 @@ const (
 	// the value FormPathStored.
 	FormPath       = "envoy_path"
 	FormPathStored = "stored"
+	// FormServes is, beside FormPath with FormPathStored, a listener's word that it is about to serve
+	// the token's session on the path that it names. FormServesLegacy is the one value: a session
+	// without a path then gets legacy where the hub would store that for the token, and a stored legacy
+	// does not lapse.
+	FormServes       = "envoy_serves"
+	FormServesLegacy = "legacy"
 )
 
 const (
