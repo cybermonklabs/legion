@@ -10,7 +10,7 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   When it is off it logs one line at start: `dispatch: merge-state reads off: they need NATS and the GitHub App private key`.
   A pass while NATS is not connected reads nothing and logs `merge state pass skipped: the bucket is not bound` at INFO; a pass that finds no bucket logs `merge state pass could not list the records` at WARN with the open's error.
 
-- The records live in the dedicated JetStream KV bucket `envoy_merge_state`, which the listener creates (`mergestate.Open`) and which has no bucket-wide expiry, unlike the CI bucket's seven days.
+- The records live in the dedicated JetStream KV bucket `envoy_merge_state`, which the listener creates (`mergestate.Open`), or the topology Job where the listener runs with `ENVOY_STREAMS_OPERATOR_MADE=1`, and which has no bucket-wide expiry, unlike the CI bucket's seven days.
   A record keeps each `(head, session)` identity the listener sent across restarts, closes and reopens, so a session is not told twice of one head.
   Dispatch opens the bucket once for each NATS connection, at the first pass that finds it (`mergestate.Bound`), and writes records through it, but creates no bucket and deletes no record.
 
@@ -21,7 +21,9 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
 - One Dispatch process reads at a time (`mergestate.Reader.Run`), so neither more processes nor more pushes raise the reads past the limit below.
   That process has the hold `merge-state-reader`, a row of `duty_holds` that runs out after 45 seconds unless it is renewed.
   Each other process whose roles include `worker` tries to take it every 10 seconds.
-  A process gives the hold up when it stops, and also when its reads fail 10 times in a row: it then leaves the hold to the others for a minute.
+  A process gives the hold up when it stops, and also when it cannot read: after 10 failures in a row, or 4 minutes after a query or a lookup failed if GitHub has answered no query since.
+  It then leaves the hold to the others for a minute.
+  A short loss of NATS is one failure and does not start the 4 minutes.
   A new holder sends its first query after 10 seconds, because the last holder's final query can still owe a rest that long.
   The log has `merge state hold taken`, and `merge state hold ended` with the `reason`.
 
@@ -35,6 +37,7 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
 - Two queries of one installation start at least 4 seconds apart (`mergestate.QuerySpacing`), and after each query the installation rests at least as long as that query took GitHub.
   So an installation gets at most 901 queries in any hour, and at most 35 seconds of query time in any 60, however many pull requests have a subscriber and however often their bases move.
   When more reads are owed than fit, the pull request that was asked longest ago comes first, after those whose merge state GitHub is still computing.
+  Those that are still computing lose this place once a pull request whose last query failed has been due for 30 seconds, so that it gets its turn too, unless the installation's last query failed.
   The limit holds only while every running Dispatch takes the hold.
 
 - An `UNKNOWN` answer, which means that GitHub is still computing, is read again 4, 8, 16 and then each 30 seconds later (`mergestate.SettleWait`, `mergestate.LadderWait`).
@@ -46,21 +49,26 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
 - A read that fails is tried again too, for as long as the lease runs:
 
   - A pull request that GitHub leaves out of its answer waits 30 seconds.
+    An answer with no pull request at all is a failed query, unless GitHub says of each that it does not exist.
     One in a repository where the App is not installed, or is suspended, waits 10 minutes (`mergestate.UnresolvedWait`).
 
   - When a whole query fails, each of its pull requests is next asked in a query of at most half the size, so one that fails every query is soon asked alone.
     It then waits 30 seconds, 1, 2, 4 and then each time 8 minutes, and joins full queries again once GitHub answers it.
+    Only the process that reads remembers this wait, so a process that takes the hold asks for the pull request again at once.
     After three failed queries in a row the installation gets queries of one pull request, until GitHub answers one.
+
+  - When the lookup of a repository's installation fails, its pull requests wait 30 seconds, which also ends with the hold.
 
   - A rate limit stops the queries of its installation until it ends, and lengthens no pull request's own wait.
 
   - When NATS is lost before an answer is written, the claims run out after 30 seconds and their pull requests are asked again.
 
 - A subscription topic does not name a repository exactly: `site.io` and `site_io` are both `site_io` in a NATS subject.
-  For each topic that owes a discovery, the reader lists the App's installations and each matching installation's repositories from GitHub (`githubapp.Client.ReadInstallations`, `githubapp.Client.ReadInstallationRepositoriesByID`), once for all of a pass's discoveries, past the client's ten-minute caches and leaving them as they were.
+  The process that has the hold resolves the topics every 5 seconds beside its queries (`mergestate.Reader.ResolveTopics`), so a slow list holds back no pull request.
+  For each topic that owes a discovery, the reader lists the App's installations and each matching installation's repositories from GitHub (`githubapp.Client.ReadInstallations`, `githubapp.Client.ReadInstallationRepositoriesByID`), once for all the discoveries of one round, past the client's ten-minute caches and leaving them as they were.
   It records every installed repository whose owner and name, spelled as a subject spells them, match the topic's without regard to letter case, and owes each of them a read unless its record already holds a confirmed conflict.
   A failed list records nothing and is tried again 30 seconds later (`mergestate.LadderWait`).
-  A topic no repository matches records nothing and is tried again 10 minutes later (`mergestate.UnresolvedWait`), or at the next pass after a new session subscribes to it.
+  A topic no repository matches records nothing and is tried again 10 minutes later (`mergestate.UnresolvedWait`), or in the next round after a new session subscribes to it.
 
 - A session subscribes to the logical topic `notifications.github.<owner>.<repo>.pr.<n>.merge_state`, which `pr.<n>.>` covers, but the listener publishes nothing on it.
   It puts one `merge_state` envelope in each subscribed session's existing inbox (`notifications.agent.<session>`), once for each head and session.
@@ -80,5 +88,4 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   A grant that lacks only the purge delays the retirement of closed records and loses no sent identity.
   Notices need both the listener's store and this reader.
 
-- Dispatch can be rolled back alone: an older Dispatch runs no reader, so the owed reads and the notices they decide wait in the bucket until a reader runs again.
-  A listener can be rolled back too, but keep the bucket and its permissions while any upgraded listener remains, and never delete the bucket: a new one forgets every sent identity, and a later upgrade would tell each session again of a head it was told of.
+- A listener can be rolled back, but keep the bucket and its permissions while any upgraded listener remains, and never delete the bucket: a new one forgets every sent identity, and a later upgrade would tell each session again of a head it was told of.
