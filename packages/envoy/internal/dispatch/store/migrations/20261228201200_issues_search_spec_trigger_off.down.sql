@@ -11,7 +11,9 @@
 -- every issue is built.
 --
 -- A writer that holds an issue's row while it waits to write a version closes a cycle with this file.
--- lock_timeout is below deadlock_timeout, so this file gives up first and changes nothing: run it again.
+-- As a rule lock_timeout ends this file's wait first, and the file changes nothing: run it again. A
+-- wait has one deadlock check, deadlock_timeout (1 s) after it began. If the writer's falls inside this
+-- file's half second, PostgreSQL ends the writer's statement (40P01) and this file goes on.
 set local lock_timeout = '500ms';
 
 lock table artifact_versions in share row exclusive mode;

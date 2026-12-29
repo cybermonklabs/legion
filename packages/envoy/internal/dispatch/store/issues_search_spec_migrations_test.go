@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -151,6 +153,7 @@ func TestTheSpecTriggersDownFileBuildsTheWordsWrittenWhileItWasOff(t *testing.T)
 	seedCoreWithADefaultAssignee(t, store)
 	unedited := seedIssueWithSpec(t, ctx, store, 1, "Sailing directions", "The lee shore of Gallura.\n")
 	edited := seedIssueWithSpec(t, ctx, store, 2, "Tide tables for the equinox", "Nothing of note.\n")
+	straddled := seedIssueWithSpec(t, ctx, store, 3, "Pilot book", "The roads of Porto Torres.\n")
 	execFixture(t, ctx, store, "date the versions before the migration",
 		`update artifact_versions set created_at = now() - interval '2 hours'`)
 	function := func() (definition string) {
@@ -161,7 +164,13 @@ func TestTheSpecTriggersDownFileBuildsTheWordsWrittenWhileItWasOff(t *testing.T)
 		return definition
 	}
 	working := function()
+	writer, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin a write before the migration: %v", err)
+	}
+	defer func() { _ = writer.Rollback(ctx) }()
 	migrateThrough(t, store, issuesSearchSpecTriggerOff)
+	off := function()
 
 	writeSpecVersion(t, ctx, store, edited, 2, "The rhumb lines of the Tyrrhenian portolan cross at Capo Testa.")
 	if matchesIssue(t, ctx, store, edited, "Tyrrhenian") {
@@ -176,6 +185,13 @@ func TestTheSpecTriggersDownFileBuildsTheWordsWrittenWhileItWasOff(t *testing.T)
 	}
 	uneditedRow := rowOf(unedited)
 
+	if _, err := writer.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown, authors)
+		select a.id, 2, 'Anchorage off the Tavolara light.', '[]' from artifacts a where a.issue_key = $1 and a.is_primary
+	`, straddled); err != nil {
+		t.Fatalf("write a version in the transaction that began before the migration: %v", err)
+	}
+
 	name := fmt.Sprintf("%d_issues_search_spec_trigger_off.down.sql", issuesSearchSpecTriggerOff)
 	text, err := migrationFiles.ReadFile("migrations/" + name)
 	if err != nil {
@@ -186,15 +202,30 @@ func TestTheSpecTriggersDownFileBuildsTheWordsWrittenWhileItWasOff(t *testing.T)
 		t.Fatalf("connect to run %s: %v", name, err)
 	}
 	defer func() { _ = conn.Close(ctx) }()
+	if err := runDownFile(ctx, conn, name, string(text)); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		t.Fatalf("%s beside an open write of a version answered %v, want it to give up its wait for the table", name, err)
+	}
+	if left := function(); left != off {
+		t.Errorf("%s gave up and left the trigger's function as\n%s\nwant it unchanged:\n%s", name, left, off)
+	}
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatalf("commit the write that began before the migration: %v", err)
+	}
 	if err := runDownFile(ctx, conn, name, string(text)); err != nil {
 		t.Fatalf("run %s: %v", name, err)
 	}
 
+	if slices.Contains(recordedVersions(t, store), issuesSearchSpecTriggerOff) {
+		t.Errorf("%s left the migration recorded, so the next release would not apply it again", name)
+	}
 	if restored := function(); restored != working {
 		t.Errorf("the down file left the trigger's function as\n%s\nwant the one the migration replaced:\n%s", restored, working)
 	}
 	if !matchesIssue(t, ctx, store, edited, "Tyrrhenian") {
 		t.Error("the down file did not build the words of the version written while the trigger was off")
+	}
+	if !matchesIssue(t, ctx, store, straddled, "Tavolara") {
+		t.Error("the down file did not build the words of the version whose transaction began before the migration")
 	}
 	if row := rowOf(unedited); row != uneditedRow {
 		t.Errorf("the down file wrote an issue with no version since the migration: its row was %s and is %s", uneditedRow, row)
