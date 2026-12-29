@@ -176,7 +176,8 @@ async function issueEventsService({
   demoLabel = demoEvent.label,
   includeFormerProject = withdrawProject === "FORMER",
   includeFormerPull = true,
-  selectionQuery = issueEventsSelection,
+  selectionQuery,
+  includeDispatch = false,
   onRows,
   beforeReplay,
 }: {
@@ -187,6 +188,7 @@ async function issueEventsService({
   includeFormerProject?: boolean;
   includeFormerPull?: boolean;
   selectionQuery?: string;
+  includeDispatch?: boolean;
   onRows?: (rows: EventEvidence[]) => Promise<void>;
   beforeReplay?: () => Promise<void>;
 } = {}) {
@@ -232,12 +234,14 @@ async function issueEventsService({
   let demoIssueVisible = true;
   let openOrigin: EventsProject = "OPEN";
   let openEventVisible = true;
+  let openRelatedVisible = false;
   let pauseIssues: (() => Promise<void>) | undefined;
   const data = {
     async *issues() {
       await pauseIssues?.();
       for (const { project, issueKey } of [
         ...(demoIssueVisible ? [{ project: demoProject, issueKey: "DEMO-1" }] : []),
+        ...(openRelatedVisible ? [{ project: "OPEN", issueKey: "OPEN-2" }] : []),
         ...witnesses,
       ])
         yield { key: issueKey, project, title: issueKey, status: null, ancestors: [] };
@@ -250,7 +254,17 @@ async function issueEventsService({
     async *memberships() {},
     async *activity() {},
     async *intervals() {},
-    async *markers() {},
+    async *markers() {
+      if (includeDispatch)
+        yield {
+          issueKey: "DEMO-1",
+          id: "dispatch-note",
+          at: time - 500,
+          kind: "comment",
+          label: "Dispatch fixture",
+          href: null,
+        };
+    },
     async coverage() {
       return [];
     },
@@ -309,21 +323,36 @@ async function issueEventsService({
   } satisfies Sources;
   await model.refresh(data, cut, signal);
 
+  const jobSelections = new Map<string, string>();
+  const selectionFor = (question: string) =>
+    selectionQuery ??
+    (question === openEventsQuestion
+      ? issueEventsSelection.replace("root=DEMO-1&related=", "root=")
+      : question === demoEventsQuestion || question === demoEventCountQuestion
+        ? issueEventsSelection.replace("&related=OPEN-1", "")
+        : issueEventsSelection);
+
   function replay(id: string, route: AnswerRoute = "status", question = demoEventsQuestion) {
     if (route === "status") return handle(request(`/status?id=${id}`, alice));
     if (route === "cancel") return handle(request(`/cancel?id=${id}`, alice, {}));
     return handle(
-      request(`?${selectionQuery}`, alice, { question, mode: "exploratory", previous: id })
+      request(`?${jobSelections.get(id) ?? selectionFor(question)}`, alice, {
+        question,
+        mode: "exploratory",
+        previous: id,
+      })
     );
   }
 
   async function start(question: string, options: Pick<AskInput, "mode" | "previous"> = {}) {
     const previousChild = children.at(-1);
+    const url = (options.previous && jobSelections.get(options.previous)) || selectionFor(question);
     const response = await handle(
-      request(`?${selectionQuery}`, alice, { question, mode: "exploratory", ...options })
+      request(`?${url}`, alice, { question, mode: "exploratory", ...options })
     );
     expect(response.status).toBe(200);
     const { id } = askJobSchema.parse(await response.json());
+    jobSelections.set(id, url);
     const child = children.at(-1);
     if (!child || child === previousChild) throw new Error("Ask did not start a child.");
     return { id, exited: child.exited };
@@ -390,6 +419,9 @@ async function issueEventsService({
     start,
     withdraw,
     refuseReceipt,
+    setOpenRelatedVisible(visible: boolean) {
+      openRelatedVisible = visible;
+    },
     omitDemoIssue() {
       demoIssueVisible = false;
     },
@@ -1413,6 +1445,105 @@ test("withdrawal scope covers a saved answer that copied zero events", async () 
     const processes = fixture.children.length;
     for (const route of answerRoutes)
       await expectUnknownEvents(await fixture.replay(saved.id, route, mixedEventCountQuestion));
+    expect(fixture.children).toHaveLength(processes);
+  } finally {
+    fixture.model.close();
+  }
+});
+
+test("Ask withholds a mixed zero count when its named related issue enters an active hold", async () => {
+  const fixture = await issueEventsService({
+    selectionQuery: issueEventsSelection.replace("related=OPEN-1", "related=OPEN-2"),
+  });
+  try {
+    fixture.omitDemoEvent();
+    fixture.omitOpenEvent();
+    await fixture.publish();
+    const related = fixture.model.db.query("SELECT project FROM issues WHERE issue_key = 'OPEN-2'");
+    expect(related.get()).toBeNull();
+    const saved = await fixture.completed(demoEventCountQuestion);
+    expectEventAnswer(saved, [{ n: 0 }], "Recorded events: 0.");
+    fixture.setOpenRelatedVisible(true);
+    await fixture.publish(true, ["OPEN"]);
+    expect(related.get()).toEqual({ project: "OPEN" });
+    const processes = fixture.children.length;
+    for (const route of answerRoutes)
+      await expectUnknownEvents(await fixture.replay(saved.id, route, demoEventCountQuestion));
+    expect(fixture.children).toHaveLength(processes);
+
+    fixture.setOpenRelatedVisible(false);
+    await fixture.publish(true, ["OPEN"]);
+    expect(related.get()).toBeNull();
+    expect(
+      fixture.model.db
+        .query(
+          `SELECT 1 FROM issue_timeline_withdrawal_scope a
+       JOIN issue_timeline_project_holds h USING (project, withdrawal)
+       WHERE a.issue_key = 'OPEN-2' AND a.mark_id = '' AND h.active = 1`
+        )
+        .get()
+    ).not.toBeNull();
+    for (const route of answerRoutes)
+      await expectUnknownEvents(await fixture.replay(saved.id, route, demoEventCountQuestion));
+    expect(fixture.children).toHaveLength(processes);
+    const fresh = await fixture.completed(mixedEventCountQuestion);
+    expect(fresh).toMatchObject({ status: "failed", error: { code: "source_unavailable" } });
+    expect(fresh).not.toHaveProperty("answer");
+  } finally {
+    fixture.model.close();
+  }
+});
+
+test("Ask withholds the deterministic Dispatch event read and replay under a hold", async () => {
+  const fixture = await issueEventsService({ includeDispatch: true });
+  const investigation = "Investigate DEMO-1.";
+  const evidence = "Show the evidence.";
+  try {
+    const prior = await fixture.completed(investigation, { mode: "scoped" });
+    const saved = await fixture.completed(evidence, { mode: "scoped", previous: prior.id });
+    expect(saved).toMatchObject({ status: "complete", answer: { kind: "verified" } });
+    if (saved.status !== "complete") throw new Error("The fixture needs a Dispatch answer.");
+    expect(
+      saved.answer.queries.find(({ source }) => source === "Activity snapshot: Dispatch events")
+    ).toMatchObject({ rows: [{ id: "dispatch-note", label: "Dispatch fixture", total: 1 }] });
+
+    await fixture.withdraw();
+    expect(
+      fixture.model.db.query("SELECT id FROM markers WHERE id = 'dispatch-note'").get()
+    ).toEqual({ id: "dispatch-note" });
+    const processes = fixture.children.length;
+    for (const route of answerRoutes)
+      await expectUnknownEvents(await fixture.replay(saved.id, route, evidence));
+    expect(fixture.children).toHaveLength(processes);
+    const fresh = await fixture.completed(investigation, { mode: "scoped" });
+    expect(fresh).toMatchObject({ status: "failed", error: { code: "source_unavailable" } });
+    expect(fresh).not.toHaveProperty("answer");
+  } finally {
+    fixture.model.close();
+  }
+});
+
+test("Ask can replay Dispatch events while an origin of unread Pull events is held", async () => {
+  const fixture = await issueEventsService({ includeDispatch: true, withdrawProject: "FORMER" });
+  try {
+    const saved = await fixture.completed("Investigate DEMO-1.", { mode: "scoped" });
+    expect(saved.status).toBe("complete");
+    if (saved.status !== "complete") throw new Error("The fixture needs a Dispatch answer.");
+    expect(
+      saved.answer.queries.find(({ source }) => source === "Activity snapshot: Dispatch events")
+    ).toMatchObject({ rows: [{ id: "dispatch-note" }] });
+    await fixture.withdraw();
+    expect(
+      fixture.model.db
+        .query(
+          `SELECT 1 FROM issue_timeline_withdrawal_scope a
+         JOIN issue_timeline_project_holds h USING (project, withdrawal)
+         WHERE a.issue_key = 'DEMO-1' AND a.mark_id = ? AND h.active = 1`
+        )
+        .get(formerEvent.id)
+    ).not.toBeNull();
+    const processes = fixture.children.length;
+    expect(await readAskJob(await fixture.replay(saved.id))).toEqual(saved);
     expect(fixture.children).toHaveLength(processes);
   } finally {
     fixture.model.close();

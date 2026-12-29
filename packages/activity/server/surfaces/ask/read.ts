@@ -4,26 +4,34 @@ import type { TimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
 import type { ReadModel } from "../../model";
 import {
+  captureNamedIssueScope,
   captureWholeIssueScope,
   type IssueTimelineReplayProof,
   issueTimelineProjects,
   issueTimelineReplayVisibility,
+  issueTimelineVisibility,
   type WholeIssueScope,
 } from "../../model/issue-timeline";
-import { captureIssueEvents } from "./replay";
+import { captureIssueEvents, type IssueEvent } from "./replay";
 
 export type Value = string | number | null;
+export type IssueScope = {
+  cte: string;
+  namedIssueKeys: string[];
+  whole: WholeIssueScope | null;
+};
 export type ReadStatement = {
   name: string;
   sql: string;
   params: Record<string, Value>;
   limit: number;
+  issueEvents?: { scope: IssueScope; sql: string; markerIdPattern: string };
 };
 export type ExploreTable = {
   name: string;
   sql: string;
   params: Record<string, Value>;
-  issueScope?: { cte: string; project?: string; whole: WholeIssueScope | null };
+  issueScope?: IssueScope;
 };
 export type IssueEventsProof = IssueTimelineReplayProof & {
   projects: string[];
@@ -74,12 +82,12 @@ type Rows = { rows: Record<string, unknown>[]; truncated: boolean };
 export type ReadResult = {
   generation: string;
   results: Record<string, Rows>;
+  /** The query scope, evidence identities and withdrawal metadata read in one snapshot. */
+  issueEventsProof?: IssueEventsProof;
   explore?: Rows & {
     columns: string[];
     counts: Record<string, number>;
     sessionCoverage?: SessionCoverage;
-    /** The query scope, evidence identities and withdrawal metadata read in one snapshot. */
-    issueEventsProof?: IssueEventsProof;
   };
 };
 
@@ -377,32 +385,41 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
     if (current?.id !== request.generation)
       throw new ReaderError("stale_generation", "A newer snapshot replaced the one being read.");
     let issueEventsProof: IssueEventsProof | undefined;
-    const issueEvents = explore?.tables.find(({ name }) => name === "issue_events");
-    if (issueEvents) {
-      const scope = issueEvents.issueScope;
+    const copiedEvents = explore?.tables.find(({ name }) => name === "issue_events");
+    const directEvents = request.statements.find(({ issueEvents }) => issueEvents);
+    const eventSource = copiedEvents ?? directEvents;
+    const scope = copiedEvents?.issueScope ?? directEvents?.issueEvents?.scope;
+    if (eventSource) {
       const wholeScope = captureWholeIssueScope(model.db, scope?.whole);
-      const projects = issueTimelineProjects(
-        model.db,
-        scope?.cte ?? "WITH selected AS (SELECT issue_key FROM issues)",
-        scope ? issueEvents.params : {},
-        scope?.project
-      );
-      const { held, revision, witnesses, withdrawalSequence } = issueTimelineReplayVisibility(
-        model.db,
-        projects,
-        undefined,
-        wholeScope
-      );
-      if (held) throw new HttpError(503, "source_unavailable", issueEventsUnavailable);
+      const namedScope = captureNamedIssueScope(model.db, scope?.namedIssueKeys ?? []);
+      const cte = scope?.cte ?? "WITH selected AS (SELECT issue_key FROM issues)";
+      const params = scope ? eventSource.params : {};
+      const project = scope?.whole?.kind === "project" ? scope.whole.project : undefined;
+      const authorize = (projects: string[]) => {
+        const result = issueTimelineReplayVisibility(model.db, projects, undefined, {
+          wholeScope,
+          namedScope,
+        });
+        if (result.held) throw new HttpError(503, "source_unavailable", issueEventsUnavailable);
+        return result;
+      };
+      // A hold established without marker origins must refuse before the origin lookup.
+      if (issueTimelineVisibility(model.db).held)
+        authorize(issueTimelineProjects(model.db, cte, params, project, false));
+      const projects = issueTimelineProjects(model.db, cte, params, project, {
+        idPattern: directEvents?.issueEvents?.markerIdPattern,
+      });
+      const { revision, witnesses, withdrawalSequence } = authorize(projects);
       issueEventsProof = {
         projects,
         wholeScope,
+        namedScope,
         issueKeys: scope
           ? model.db
               .query<{ issue_key: string }, [Record<string, Value>]>(
                 `${scope.cte} SELECT DISTINCT issue_key FROM selected`
               )
-              .all(issueEvents.params)
+              .all(eventSource.params)
               .map(({ issue_key }) => issue_key)
           : [],
         revision,
@@ -443,9 +460,24 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
     for (const table of built)
       counts[table.name] = build(memory, table.name, table.columns, table.read(model.db));
     memory.run("COMMIT");
-    if (issueEventsProof && issueEvents?.issueScope)
-      issueEventsProof.events = captureIssueEvents(memory);
-    if (!explore) return { generation: request.generation, results };
+    if (issueEventsProof) {
+      if (directEvents?.issueEvents)
+        issueEventsProof.events = captureIssueEvents(
+          model.db
+            .query<IssueEvent, [Record<string, Value>]>(directEvents.issueEvents.sql)
+            .iterate(directEvents.params)
+        );
+      else if (copiedEvents?.issueScope)
+        issueEventsProof.events = captureIssueEvents(
+          memory.query<IssueEvent, []>("SELECT * FROM issue_events").iterate()
+        );
+    }
+    const base = {
+      generation: request.generation,
+      results,
+      ...(issueEventsProof && { issueEventsProof }),
+    };
+    if (!explore) return base;
     memory.run("PRAGMA query_only = ON");
     const tables = [...explore.rows, ...built];
     let answer: Rows & { columns: string[] };
@@ -464,12 +496,10 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
     }
     const sessionCoverage = readSessionCoverage(model, memory, explore, tables, needsIssue);
     return {
-      generation: request.generation,
-      results,
+      ...base,
       explore: {
         ...answer,
         counts,
-        ...(issueEventsProof && { issueEventsProof }),
         ...(sessionCoverage && { sessionCoverage }),
       },
     };

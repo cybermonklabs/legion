@@ -378,14 +378,18 @@ Ask runs each question as a job.
 For a valid question it starts one Ask `surfaceProcess` and returns the job immediately.
 The child checks project, issue and session names against the snapshot before any model call, then plans, reads and answers.
 Each of its read model reads uses one generation in one transaction, and a newer generation restarts that read once.
-When an Ask query reads issue events, the child saves the selected issue keys and projects, including a named project or an unrestricted all-projects selection with no matches.
-In the same transaction it records the identities and field digest of the copied events, project witnesses and the withdrawal position.
+When Ask reads issue events or verified Dispatch events, the child saves the keys and projects named by the request alongside the resolved issue and project dependencies.
+An absent named key remains in the scope used for holds. An all-projects request remains unbounded unless the server parsed a deterministic issue focus.
+In that same transaction, the child checks for holds before reading event payloads, then records the identities and field digest of the events, project witnesses and the withdrawal position.
+The Dispatch proof covers every event included in the count, including rows beyond the display limit.
 The answer byte limit applies only to the result.
 At withdrawal, the writer records the affected issue keys and exact committed origin identities in the same transaction as the project hold.
 Publication also records issue keys and committed origin identities that become covered by a hold that is still active.
 Each project and identity keeps its latest record, including after restoration.
 The writer advances the sequence in the same transaction as these records and retains them so the sequence can only advance.
 Ask checks holds for the query's projects, the selected issues' current projects and withdrawals that covered the saved scope or copied events after the original read.
+When a named key has no current issue row, Ask checks the latest issue-only archive entries for the same active receipt, including entries recorded before the read.
+That lookup does not change the evidence witnesses or force revalidation when no hold matches.
 A fresh all-projects answer can use a certified publication that already excluded a held project.
 Replay also checks withdrawals that first applied after the read, including a hold on a project with no matched rows.
 A held project returns 503 `source_unavailable`.

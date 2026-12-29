@@ -100,10 +100,29 @@ export function captureWholeIssueScope(
   return { kind: "all", excludedWithdrawals };
 }
 
+type NamedIssueScope = { issueKeys: string[]; projects: string[] };
+
+export function captureNamedIssueScope(
+  db: Database,
+  issueKeys: readonly string[]
+): NamedIssueScope {
+  const projects = issueKeys.length
+    ? db
+        .query<{ project: string }, [string]>(
+          `SELECT DISTINCT i.project FROM json_each(?) k JOIN issues i ON i.issue_key = k.value
+           ORDER BY i.project`
+        )
+        .all(JSON.stringify(issueKeys))
+        .map(({ project }) => project)
+    : [];
+  return { issueKeys: [...issueKeys], projects };
+}
+
 export type IssueTimelineReplayProof = {
   revision: string;
   withdrawalSequence: number;
   wholeScope: SavedWholeIssueScope | null;
+  namedScope: NamedIssueScope;
   issueKeys: string[];
   witnesses: VisibleProject[] | null;
   events: { keys: [issueKey: string, id: string][]; digest: string } | null;
@@ -129,13 +148,42 @@ function sameWitnesses(saved: VisibleProject[] | null, current: VisibleProject[]
   );
 }
 
+/** Named scope can establish a hold without changing the evidence needed for restoration. */
+function namedIssueScopeHeld(db: Database, named: NamedIssueScope | undefined) {
+  if (!named?.issueKeys.length || !hasModelObject(db, "issue_timeline_project_holds")) return false;
+  return (
+    db
+      .query(
+        `WITH current AS (
+           SELECT k.value AS issue_key, i.project
+           FROM json_each(?1) k LEFT JOIN issues i ON i.issue_key = k.value
+         )
+         SELECT 1 FROM issue_timeline_project_holds h
+         WHERE h.active = 1 AND (
+           h.project IN (SELECT value FROM json_each(?2) UNION ALL SELECT project FROM current)
+           OR EXISTS (
+             SELECT 1 FROM current c
+             CROSS JOIN issue_timeline_withdrawal_scope s USING (issue_key)
+             WHERE c.project IS NULL AND s.mark_id = '' AND s.project = h.project
+               AND s.withdrawal = h.withdrawal AND s.sequence = (
+                 SELECT max(sequence) FROM issue_timeline_withdrawal_scope
+                 WHERE issue_key = c.issue_key AND mark_id = ''
+               )
+           )
+         ) LIMIT 1`
+      )
+      .get(JSON.stringify(named.issueKeys), JSON.stringify(named.projects)) !== null
+  );
+}
+
 /** Checks committed project authorization before replaying an Ask answer. */
 export function issueTimelineReplayVisibility(
   db: Database,
   projects: readonly string[],
   saved?: IssueTimelineReplayProof,
-  wholeScope = saved?.wholeScope ?? null
+  initial?: Pick<IssueTimelineReplayProof, "wholeScope" | "namedScope">
 ): IssueTimelineReplayVisibility {
+  const { wholeScope, namedScope } = saved ?? initial ?? {};
   const recorded = new Set(projects);
   if (wholeScope?.kind === "project") recorded.add(wholeScope.project);
   const current = saved?.issueKeys.length
@@ -184,7 +232,7 @@ export function issueTimelineReplayVisibility(
     saved !== undefined &&
     (saved.revision !== revision || missingIssue || addedProjects.length > 0);
   const visibility = {
-    held: scoped.held || scope?.held === 1,
+    held: scoped.held || scope?.held === 1 || namedIssueScopeHeld(db, namedScope),
     revision,
     generation,
     withdrawalSequence,
@@ -212,19 +260,28 @@ export function issueTimelineProjects(
   db: Database,
   cte: string,
   bindings: Record<string, string | number | null>,
-  project?: string
+  project?: string,
+  origins: false | { idPattern?: string } = {}
 ): string[] {
-  const markerProjects = hasModelObject(db, "issue_timeline_marker_projects")
-    ? `UNION SELECT p.project FROM issue_timeline_marker_projects p JOIN selected USING (issue_key)
-       ${bindings.from !== undefined && bindings.to !== undefined ? "WHERE p.at >= $from AND p.at < $to" : ""}`
-    : "";
+  const markerIdPattern = origins === false ? undefined : origins.idPattern;
+  const filters = [
+    bindings.from !== undefined && bindings.to !== undefined ? "p.at >= $from AND p.at < $to" : "",
+    markerIdPattern === undefined ? "" : "p.id LIKE $markerIdPattern",
+  ].filter(Boolean);
+  const markerProjects =
+    origins !== false && hasModelObject(db, "issue_timeline_marker_projects")
+      ? `UNION SELECT p.project FROM issue_timeline_marker_projects p JOIN selected USING (issue_key)
+       ${filters.length ? `WHERE ${filters.join(" AND ")}` : ""}`
+      : "";
   const projects = db
     .query<{ project: string }, [typeof bindings]>(
       `${cte}
        SELECT DISTINCT i.project FROM issues i JOIN selected USING (issue_key)
        ${markerProjects}`
     )
-    .all(bindings)
+    .all(
+      markerProjects && markerIdPattern !== undefined ? { ...bindings, markerIdPattern } : bindings
+    )
     .map(({ project }) => project);
   return project ? [...projects, project] : projects;
 }

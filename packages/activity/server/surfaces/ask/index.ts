@@ -262,8 +262,9 @@ export function mainRoutes(deps: MainRouteDependencies) {
     const proof = job.issueEventsProof;
     if (!proof) return job;
     const visibility = visibilityOf(proof);
+    if (proof.events === null) throw replayUnknown();
     if (!visibility.needsRevalidation) return job;
-    if (proof.events === null || !visibility.witnessesMatch) throw replayUnknown();
+    if (!visibility.witnessesMatch) throw replayUnknown();
     let check = job.replayCheck;
     if (
       !check ||

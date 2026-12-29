@@ -16,6 +16,7 @@ import type {
   CoverageSession,
   ExploreRows,
   ExploreTable,
+  IssueScope,
   ReadResult,
   ReadStatement,
   TimeCoverage,
@@ -174,6 +175,16 @@ selected AS (
   };
 }
 
+function issueScopeOf(read: SelectionRead, cte: string, focus: readonly string[]): IssueScope {
+  const { scope } = read.receipt;
+  const roots = scope.kind === "roots" ? scope.roots : [];
+  return {
+    cte,
+    namedIssueKeys: [...new Set([...roots, ...focus])],
+    whole: scope.kind === "project" || (scope.kind === "all" && !focus.length) ? scope : null,
+  };
+}
+
 export type Statements = Record<
   "count" | "keys" | "issues" | "sessions" | "dispatch",
   ReadStatement
@@ -188,6 +199,9 @@ export function statements(
 ): Statements {
   const { cte, params: bound } = selected(read, focus);
   const params = { ...bound, sessions: JSON.stringify(sessions), sessionHost };
+  const dispatchIdPattern = "dispatch-%";
+  const dispatchRows = `FROM markers k JOIN selected USING (issue_key)
+WHERE k.at >= $from AND k.at < $to AND k.id LIKE '${dispatchIdPattern}'`;
   const statement = (name: string, sql: string, limit: number): ReadStatement => ({
     name,
     sql: `${cte}\n${sql}`,
@@ -227,14 +241,21 @@ ORDER BY EXISTS (
       );
       return sessionStatement;
     },
-    dispatch: statement(
-      "dispatch",
-      `SELECT k.issue_key AS issueKey, k.id, k.at, k.kind, k.label, k.href, count(*) OVER () AS total
-FROM markers k JOIN selected USING (issue_key)
-WHERE k.at >= $from AND k.at < $to AND k.id LIKE 'dispatch-%'
+    dispatch: {
+      ...statement(
+        "dispatch",
+        `SELECT k.issue_key AS issueKey, k.id, k.at, k.kind, k.label, k.href, count(*) OVER () AS total
+${dispatchRows}
 ORDER BY (instr(substr(k.href, 12), '/') > 0) DESC, k.at DESC, k.issue_key, k.id`,
-      shown
-    ),
+        shown
+      ),
+      issueEvents: {
+        scope: issueScopeOf(read, cte, focus),
+        markerIdPattern: dispatchIdPattern,
+        sql: `${cte}\nSELECT k.issue_key, k.id, ${isoTime("k.at")} AS at, k.kind, k.label, k.href, k.host, k.session_id
+${dispatchRows}`,
+      },
+    },
   };
 }
 
@@ -772,11 +793,7 @@ WHERE a.at >= $from AND a.at < $to AND a.at >= p.from_at AND a.at < p.to_at`
       sql: `${cte}\nSELECT k.issue_key, k.id, ${isoTime("k.at")} AS at, k.kind, k.label, k.href, k.host, k.session_id
 FROM ${issueTimelineMarkerTable(db)} k JOIN selected USING (issue_key) WHERE k.at >= $from AND k.at < $to`,
       params,
-      issueScope: {
-        cte,
-        whole: focus.length === 0 && scope.kind !== "roots" ? scope : null,
-        ...(scope.kind === "project" && { project: scope.project }),
-      },
+      issueScope: issueScopeOf(read, cte, focus),
     },
   ];
   return { tables, unavailable };

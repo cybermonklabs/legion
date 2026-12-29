@@ -909,14 +909,15 @@ test("a saved project hold preserves exact marker origins through a withdrawal s
               sql: "SELECT id FROM issue_events ORDER BY id",
               limit: 2,
             },
-          }).explore
+          })
       );
-      expect(saved?.rows).toEqual([{ id: "pull-old-opened" }, { id: "stage-history" }]);
-      const proof = saved?.issueEventsProof;
+      expect(saved.explore?.rows).toEqual([{ id: "pull-old-opened" }, { id: "stage-history" }]);
+      const proof = saved.issueEventsProof;
       if (!proof) throw new Error("The original Ask read did not capture its event proof");
       expect(proof).toMatchObject({
         projects: ["DEMO"],
         issueKeys: ["DEMO-1"],
+        namedScope: { issueKeys: ["DEMO-1"], projects: ["DEMO"] },
         witnesses: [{ project: "DEMO", issueKey: "DEMO-1" }],
         withdrawalSequence: 0,
       });

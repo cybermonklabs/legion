@@ -7,7 +7,7 @@ import {
 } from "../../model/issue-timeline";
 import type { IssueEventsProof } from "./read";
 
-type IssueEvent = {
+export type IssueEvent = {
   issue_key: string;
   id: string;
   at: string;
@@ -25,11 +25,11 @@ function hashEvent(hash: Hash, event: IssueEvent) {
 
 /** Record only the identities and digest of the complete copied relation. */
 export function captureIssueEvents(
-  memory: Database
+  rows: Iterable<IssueEvent>
 ): NonNullable<IssueTimelineReplayProof["events"]> {
   const hash = createHash("sha256");
   const keys: [issueKey: string, id: string][] = [];
-  for (const event of memory.query<IssueEvent, []>("SELECT * FROM issue_events").iterate()) {
+  for (const event of rows) {
     keys.push([event.issue_key, event.id]);
     hashEvent(hash, event);
   }
@@ -59,8 +59,9 @@ type ReplayState = "held" | "confirmed" | "unverified";
 
 export function hasIssueEventsScope(saved: IssueEventsProof): boolean {
   return (
-    saved.events !== null &&
-    (saved.wholeScope !== null || saved.issueKeys.length > 0 || saved.projects.length > 0)
+    saved.wholeScope !== null ||
+    (saved.namedScope.issueKeys.length > 0 &&
+      (saved.issueKeys.length > 0 || saved.projects.length > 0))
   );
 }
 
@@ -72,9 +73,10 @@ export function checkReplayEvidence(db: Database, saved: IssueEventsProof) {
     let state: ReplayState = "unverified";
     if (visibility.held) state = "held";
     else if (
+      saved.events !== null &&
       hasIssueEventsScope(saved) &&
       (!visibility.needsRevalidation ||
-        (visibility.witnessesMatch && saved.events && confirmsIssueEvents(db, saved.events)))
+        (visibility.witnessesMatch && confirmsIssueEvents(db, saved.events)))
     )
       state = "confirmed";
     return { generation, revision, state };

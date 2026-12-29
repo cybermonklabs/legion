@@ -61,6 +61,10 @@ const issueEventsProofSchema = z.strictObject({
       z.strictObject({ kind: z.literal("project"), project: projectKeySchema }),
     ])
     .nullable(),
+  namedScope: z.strictObject({
+    issueKeys: z.array(issueKeySchema),
+    projects: z.array(z.string()),
+  }),
   issueKeys: z.array(issueKeySchema),
   witnesses: z
     .array(z.strictObject({ project: projectKeySchema, issueKey: issueKeySchema }))
