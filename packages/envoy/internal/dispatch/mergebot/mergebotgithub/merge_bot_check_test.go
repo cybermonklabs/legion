@@ -13,10 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-const mergeBotCheckRuns = `{"total_count":3,"check_runs":[` +
-	`{"id":7,"name":"merge-bot","head_sha":%[1]q,"conclusion":"failure","app":{"id":42}},` +
-	`{"id":9,"name":"merge-bot","head_sha":%[1]q,"conclusion":"success","app":{"id":42}},` +
-	`{"id":11,"name":"merge-bot","head_sha":%[1]q,"conclusion":"failure","app":{"id":99}}]}`
+const mergeBotCheckRuns = `{"total_count":4,"check_runs":[` +
+	`{"id":7,"name":"merge-bot","head_sha":%[1]q,"external_id":"merge-bot-merge-3","status":"completed","conclusion":"failure","app":{"id":42}},` +
+	`{"id":8,"name":"merge-bot","head_sha":%[1]q,"external_id":"merge-bot-merge-2","status":"completed","conclusion":"failure","app":{"id":42}},` +
+	`{"id":9,"name":"merge-bot","head_sha":%[1]q,"external_id":"merge-bot-merge-3","status":"completed","conclusion":"success","app":{"id":42}},` +
+	`{"id":11,"name":"merge-bot","head_sha":%[1]q,"external_id":"merge-bot-merge-3","status":"completed","conclusion":"failure","app":{"id":99}}]}`
 
 func mergeBotCheckClient(t *testing.T, app int64) *githubapp.Client {
 	t.Helper()
@@ -78,4 +79,15 @@ func TestMergeBotCheckReadsTheWriterAppsRuns(t *testing.T) {
 			}
 		})
 	}
+	t.Run("recovers_only_a_matching_failure", func(t *testing.T) {
+		reads := mergebotgithub.New(mergeBotCheckClient(t, 99)).WithWriterApp(42, "legion-implementer")
+		post := githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, ExternalID: "merge-bot-merge-3", Conclusion: "failure"}
+		if got, err := reads.CheckRunForPost(t.Context(), repo, post); err != nil || got != 7 {
+			t.Fatalf("the writer's failure run = %d, %v; want run 7", got, err)
+		}
+		post.ExternalID = "merge-bot-merge-4"
+		if got, err := reads.CheckRunForPost(t.Context(), repo, post); err != nil || got != 0 {
+			t.Fatalf("run for an unseen attempt = %d, %v; want none", got, err)
+		}
+	})
 }
