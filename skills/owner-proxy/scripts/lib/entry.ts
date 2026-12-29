@@ -71,6 +71,7 @@ const proxyTypes = [
   "shadow_report",
   "handled",
   "event_wait",
+  "source_read",
   "cover_cutoff",
   "daily_report",
   "daily_review",

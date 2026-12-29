@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
@@ -152,10 +152,8 @@ for (const [loss, kind, project] of [
       }
       if (project) {
         const coldWake = await invoke("wake", "before-start");
-        expect(coldWake.work).toMatchObject([
-          { item: `dispatch://EXAMPLE-1/ask/${ask}`, mode: "shadow" },
-        ]);
-        expect(readFileSync(commands, "utf8")).not.toMatch(/^request WRITER\b/m);
+        expect(coldWake).toMatchObject({ wake: null, sources: {}, work: [] });
+        expect(existsSync(commands)).toBe(false);
       }
       expect((await invoke("start", "start")).grants).toMatchObject([
         { secret: "READER", permission: "read" },

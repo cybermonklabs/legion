@@ -4,6 +4,8 @@ import { lastOf, type WakeScope, type WakeState } from "./wake-state.ts";
 
 export const DISPATCH_KINDS = ["approvals", "questions"] as const;
 const EVENT_MAX_AGE_MS = 15 * 60_000;
+const EVENT_REPLAY_BUDGET_MS = 90_000;
+const EVENT_REPLAY_TIMEOUT = "Dispatch event replay reached its time limit";
 
 function routedKind(row: EventIndexRow): string | undefined {
   switch (row.kind) {
@@ -23,15 +25,40 @@ function checkedId(id: unknown): number {
   return id;
 }
 
+async function readBeforeDeadline<T>(deadline: number, read: () => T | Promise<T>): Promise<T> {
+  const remaining = Math.ceil(deadline - performance.now());
+  if (remaining <= 0) throw new Error(EVENT_REPLAY_TIMEOUT);
+  const timeout = Promise.withResolvers<never>();
+  const timer = setTimeout(() => timeout.reject(new Error(EVENT_REPLAY_TIMEOUT)), remaining);
+  try {
+    return await Promise.race([read(), timeout.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function* eventPages(
   state: WakeState,
   dispatch: NonNullable<WakeState["runtime"]["dispatch"]>,
-  initial: number
+  initial: number,
+  deadline: number,
+  markGap: () => void
 ) {
   let after = initial;
-  for (;;) {
-    const page = await dispatch.events(after);
-    for (const row of page) yield row;
+  while (performance.now() < deadline) {
+    const page = await readBeforeDeadline(deadline, () => dispatch.events(after));
+    let previous = after;
+    for (const { id } of page) {
+      if (id > previous + 1) {
+        markGap();
+        break;
+      }
+      previous = Math.max(previous, id);
+    }
+    for (const row of page) {
+      if (performance.now() >= deadline) return;
+      yield row;
+    }
     if (dispatch.pageSize === undefined || page.length < dispatch.pageSize) return;
     const tail = checkedId(page.at(-1)?.id);
     if (tail <= after) throw new Error("Dispatch's event page did not advance its cursor");
@@ -53,17 +80,20 @@ export async function replayEvents(
       scopes.set(scope.kind, scope);
   }
   if (scopes.size === 0) return { cursor, gap: false };
+  const deadline = performance.now() + EVENT_REPLAY_BUDGET_MS;
   let gap = false;
   let observing: EventIndexRow | undefined;
   try {
     if (cursor === null) {
-      cursor = checkedId(await dispatch.head());
+      cursor = checkedId(await readBeforeDeadline(deadline, () => dispatch.head()));
       await state.append({ kind: "proxy", type: "cursor", cursor });
     }
-    for await (const row of eventPages(state, dispatch, cursor)) {
+    const events = eventPages(state, dispatch, cursor, deadline, () => {
+      gap = true;
+    });
+    for await (const row of events) {
       const id = checkedId(row.id);
       if (id <= cursor) continue;
-      if (id !== cursor + 1) gap = true;
       observing = row;
       const kind = routedKind(row);
       const scope = kind && scopes.get(kind);
@@ -72,7 +102,7 @@ export async function replayEvents(
         !state.handledEvents.has(id) &&
         (!row.project || scope.mode(row.project) !== "off")
       ) {
-        const event = await scope.fromEvent?.(row);
+        const event = await readBeforeDeadline(deadline, () => scope.fromEvent?.(row));
         const mode = event && scope.mode(event.item.project);
         if (event && mode && mode !== "off") {
           if (event.id !== id) throw new Error(`Dispatch returned event ${event.id} for ${id}`);

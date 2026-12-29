@@ -27,7 +27,7 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
   const start = lastOf(state.records, "start");
   const stop = lastOf(state.records, "stop");
   const stopped = stop !== undefined && (start === undefined || stop.at >= start.at);
-  if (stopped || runtime.sources.length === 0) {
+  if (!start || stopped || runtime.sources.length === 0) {
     const last = lastOf(state.records, "cursor")?.cursor;
     return {
       wake: null,

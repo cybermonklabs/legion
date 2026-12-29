@@ -1,11 +1,16 @@
 import { captureCommand } from "../../lib/commands.ts";
 import { credentialFor, type ProxyConfig } from "../../lib/config.ts";
 
-export type DispatchRead = (config: ProxyConfig, path: string) => Promise<unknown>;
+export type DispatchRead = (config: ProxyConfig, path: string, asOf?: string) => Promise<unknown>;
 
 const REQUEST_TIMEOUT_MS = 60_000;
 
-export const readAsDispatchOwner: DispatchRead = async (config, path) => {
+function cutKey(value: string): string {
+  const subsecond = /[.,](\d+)(?:Z|[+-]\d\d:\d\d)$/.exec(value)?.[1] ?? "";
+  return `${Date.parse(value)}:${subsecond.padEnd(6, "0").slice(3, 6)}`;
+}
+
+export const readAsDispatchOwner: DispatchRead = async (config, path, asOf) => {
   const secret = credentialFor(config, "dispatch", "read");
   if (!secret) throw new Error("The proxy config has no Dispatch read credential");
   const url = process.env.DISPATCH_URL?.trim();
@@ -45,6 +50,10 @@ export const readAsDispatchOwner: DispatchRead = async (config, path) => {
     throw new Error(
       `Dispatch owner read failed (exit ${result.code}): ${detail || result.stderr.trim()}`
     );
+  }
+  if (asOf) {
+    const cut = /^Left out at (\S+): /m.exec(result.stderr)?.[1];
+    if (!cut || !Number.isFinite(Date.parse(cut)) || cutKey(cut) !== cutKey(asOf)) return undefined;
   }
   try {
     return JSON.parse(result.stdout) as unknown;
