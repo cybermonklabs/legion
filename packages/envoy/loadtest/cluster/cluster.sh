@@ -1140,27 +1140,20 @@
 #       runs down and that delete (or, with --keep-instance, names the clone and its delete
 #       command). The measured replay's warm-up at the ten-times rate is --warmup, which shape
 #       refuses under 30 minutes.
-#       On a clone whose data cache is on (instance.json's dataCacheEnabled) it lasts until the
-#       cache settled, for at most 2 hours: the Job has no Google identity and reads no Cloud
-#       Monitoring series, so the campaign in the issue pod reads the cache's size
-#       (cloudsql.googleapis.com/database/data_cache/bytes_used), which moves in steps of 15 GiB.
-#       Once no step has come for 15,000 minutes over the size in GiB (27 minutes at 600 GB), which
-#       is a growth of under 1% in 10 minutes, the campaign touches /work/steps/shape/warmup-done in
-#       the runner pod, the one pod of the Job <run's prefix>runner (kubectl -n NS get pod -l
-#       job-name=<run's prefix>runner; state.json's runner_pod, and a line of the run names it).
-#       For a run without a campaign, read the size by minute and touch the file then by hand:
-#       kubectl -n NS exec <pod> -c runner -- touch /work/steps/shape/warmup-done. The measured
-#       replay's loadgen run and its neighbour load take -warmup 7200s -warmup-min <--warmup>
-#       -warmup-end-file that file, and end their warm-up at it, once --warmup has passed, or at 2
-#       hours. shape.json's warmup gives whether the cache is on, that file (null without the
-#       cache), the warm-up's least and most seconds, and the measured replay's own record of it
-#       (summary.json's warmup: its start, its end and what ended it).
+#       Every shape's measured warm-up ends at the first minute after its minimum whose last
+#       10 minutes' mean disk reads are under 5% of its highest minute since load began, and whose
+#       mean CPU is within 5 percentage points of the preceding 10 minutes.
+#       The campaign reads both Cloud Monitoring series and touches /work/steps/shape/warmup-done.
+#       A minute without a reading waits; it is never zero.
+#       Replay and neighbour drive use that same file, -warmup 7200s and -warmup-min <--warmup>.
+#       At 2 hours their warm-up ends in any case and its record says not settled.
+#       shape.json's warmup keeps the file, minimum, maximum and the replay's own end.
 #       What follows the window follows the one loadgen run opened, as its meta.json gives it once
 #       written: a timed arm of the measured replay at or past --warmup waits for the window and
 #       fires that far past --warmup into it, and pg-statements and the neighbour load stop when the
-#       run ends its window. --webhook-rates, which sends for a planned time, is refused with
-#       --data-cache. The hub's claims hold that warm-up where the SHAPE flags give --data-cache; a
-#       clone with the cache on that no --data-cache turned on stops the run before its replay. Before the
+#       run ends its window. --webhook-rates is refused because its planned duration cannot follow
+#       a warm-up ended by a file. The hub's claims hold the 2-hour bound on every shape.
+#       Before the
 #       measured replay's warm-up and each headroom step's, once Dispatch serves, the Dispatch pods'
 #       log lines holding --prewarm-log-pattern (default 'meaning vector', which the prewarm's lines
 #       of each build hold, its pass's and its session reads'), each after "<pod>: ", stream into
@@ -9062,6 +9055,7 @@ replay_mix_run() {
     ${REPLAY_SESSION_FLAGS[@]+"${REPLAY_SESSION_FLAGS[@]}"} \
     -rate-multiple "$rate" -session-multiple "$sess" ${OPT[registered-session-multiple]:+-registered-session-multiple "${OPT[registered-session-multiple]}"} -duration "$duration" ${window_end[@]+"${window_end[@]}"} -warmup "$warmup" ${warmup_end[@]+"${warmup_end[@]}"} -grace 20s \
     -rng-seed 1 -build-commit "$(state .dispatch_commit)" -step-parts "$step_parts" \
+    -harness-image-ref "${LOADTEST_IMAGE_REF:-}" -harness-commit "${LOADTEST_CLUSTER_COMMIT:-}" \
     ${probe_args[@]+"${probe_args[@]}"} "${ENDPOINTS[@]}"
   [ -z "${OPT[webhook-rates]:-}" ] ||
     replay_webhooks_start "$name" "webhooks-$name" "/work/steps/$name/$WEBHOOKS_FILE" "$hour" "$((warmup_s + full_minute_s + $(duration_seconds "$duration")))s" -rate-multiple "$rate"
@@ -9520,6 +9514,7 @@ cmd_run_job() {
                 {name: "LOADTEST_CLUSTER_IN_CLUSTER", value: "1"},
                 {name: "LEGION_ISSUE", value: $issue},
                 {name: "LOADTEST_IMAGE", value: $image},
+                {name: "LOADTEST_IMAGE_REF", value: $image},
                 {name: "LOADTEST_JOB_DEADLINE_SECONDS", value: ($deadline | tostring)},
                 {name: "POD_UID", valueFrom: {fieldRef: {fieldPath: "metadata.uid"}}}
               ] + (if $own == "" then [] else [{name: "LOADTEST_RUN_NAME", value: $name}] end)

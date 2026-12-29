@@ -2637,3 +2637,95 @@ func TestTheJudgePostsTheLogsBytesAndItsCheckpoints(t *testing.T) {
 		ungatedUnmeasured(t, judgeDiagnostics(judgeInput{}), id, "holds no writes of the window")
 	}
 }
+
+func TestDiskWritesNeedBothReadingsInEveryStoredRunMinute(t *testing.T) {
+	var original cloudsqlIOFile
+	b, err := os.ReadFile("testdata/run-minutes/io.json")
+	if err != nil || json.Unmarshal(b, &original) != nil {
+		t.Fatalf("read stored disk minutes: %v", err)
+	}
+	limits := diskLimits{WriteIOPS: 60000, WriteMiBps: 600}
+	for _, part := range []string{"complete", "operations", "bytes", "duplicate"} {
+		t.Run(part, func(t *testing.T) {
+			f := original
+			f.WriteOps.Points = slices.Clone(f.WriteOps.Points)
+			f.WriteBytes.Points = slices.Clone(f.WriteBytes.Points)
+			missing := f.WriteOps.Points[7].At.Format(time.RFC3339)
+			switch part {
+			case "operations":
+				f.WriteOps.Points = slices.Delete(f.WriteOps.Points, 7, 8)
+			case "bytes":
+				f.WriteBytes.Points = slices.Delete(f.WriteBytes.Points, 7, 8)
+			case "duplicate":
+				f.WriteOps.Points[7] = f.WriteOps.Points[6]
+			}
+			m := writeLimitVoidMeasure(&f, limits)
+			if part == "complete" {
+				if m.State != measurePass {
+					t.Fatalf("15 of 15 stored minutes: %+v", m)
+				}
+			} else if m.State != measureUnmeasured || !strings.Contains(m.Reason, missing) {
+				t.Fatalf("missing %s at %s: %+v, want unmeasured naming the minute", part, missing, m)
+			}
+		})
+	}
+}
+
+func TestCloudSQLCPUChecksMinuteIdentityNotSampleCount(t *testing.T) {
+	start := time.Date(2026, 12, 29, 10, 19, 46, 284880077, time.UTC)
+	cpu := cloudsqlCPUFile{Source: cloudsqlCPUSource, WindowStart: start, WindowEnd: start.Add(15 * time.Minute),
+		Samples: 15, UtilizationP95: 0.5, UtilizationMax: 0.5}
+	for i := 1; i <= 15; i++ {
+		cpu.Points = append(cpu.Points, cloudsqlCPUPoint{At: start.Add(time.Duration(i) * time.Minute).Truncate(time.Second), Utilization: 0.5})
+	}
+	if m := cpuMeasures(&cpu, cloudsqlCPUFileName, 15)[0]; m.State != measurePass {
+		t.Fatalf("complete minutes: %+v", m)
+	}
+	cpu.Points[7] = cpu.Points[6]
+	for _, m := range cpuMeasures(&cpu, cloudsqlCPUFileName, 15) {
+		if m.State != measureUnmeasured || !strings.Contains(m.Reason, "2026-12-29T10:27:46Z") {
+			t.Errorf("duplicate replaces a missing minute: %+v", m)
+		}
+	}
+}
+
+func TestSearchRequestLinesNeedNinetyNinePointFivePercentOfDriverSearches(t *testing.T) {
+	for _, lines := range []int64{200, 199, 198} {
+		in := judgeInput{RequestLines: []requestLineCount{{Method: "GET", Route: "/api/v1/search", Requests: 200, Lines: lines}}}
+		m := measureByID(t, runJudgeMeasures(in), "void.search.GET /api/v1/search.request_lines")
+		want := measurePass
+		if lines == 198 {
+			want = measureFail
+		}
+		if m.State != want || m.Value == nil || *m.Value != float64(lines)/200 || m.Basis == nil || m.Basis.Total != 200 {
+			t.Errorf("%d lines: %+v, want %s and its share of the 200 sent searches", lines, m, want)
+		}
+	}
+}
+
+func TestMissingServerMetricsVoidEvenWhenAnotherLimitFails(t *testing.T) {
+	start := winStart
+	for _, seconds := range []int{10, 15} {
+		dir := judgeInputFixture(t)
+		rec := judgeProcessRecord{Pod: "dispatch-a", Address: "10.0.0.1", StartTime: start.Add(-time.Hour)}
+		for s := -5; s <= 30*60+5; s += 5 {
+			if s > 5 && s < 5+seconds {
+				continue
+			}
+			rec.Scrapes = append(rec.Scrapes, processScrape{At: start.Add(time.Duration(s) * time.Second), Series: map[string]float64{"requests_count": float64(s + 10)}})
+		}
+		if err := writeIndentedJSON(filepath.Join(dir, judgeProcessesFile), rec); err != nil {
+			t.Fatal(err)
+		}
+		j := readAssembledInput(t, dir)
+		in := judgeInput{Window: j.Window, Void: j.Void, CPU: &cloudsqlCPUFile{Samples: 60, UtilizationMax: 0.99}, CPUFile: podCPUFileName}
+		m := measureByID(t, runJudgeMeasures(in), "void.server_metrics")
+		want := measurePass
+		if seconds == 15 {
+			want = measureFail
+		}
+		if m.State != want || (want == measureFail && (!strings.Contains(m.Reason, "dispatch-a") || !strings.Contains(m.Reason, "2026-12-01T12:00:05Z"))) {
+			t.Errorf("%d-second gap: %+v, want %s naming server and time", seconds, m, want)
+		}
+	}
+}
