@@ -489,6 +489,9 @@ for (const { login, shape } of HEADER_SHAPES) {
       await page.goto(`/issues/${issue.key}/conversation?conversation=tree`);
       const row = rowOf(page, `comment/${posts[0]}`);
       await expect(row).toBeVisible();
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+      await page.waitForTimeout(300);
       const state = page.getByTestId("issue-state");
       const heights = () =>
         page.evaluate(() =>
