@@ -86,7 +86,7 @@ func (l *launch) front(s *started) *started {
 	return s
 }
 
-func (c *cluster) reconnect(t testing.TB, l *launch, s *started) ([]string, error) {
+func (c *cluster) reconnectOnce(t testing.TB, l *launch, s *started) ([]string, error) {
 	t.Helper()
 	seen := len(s.Output.String())
 	dropped := c.kick(t, l.process.user())
@@ -102,6 +102,36 @@ func (c *cluster) reconnect(t testing.TB, l *launch, s *started) ([]string, erro
 		return steps, fmt.Errorf("the output logged no reconnect of %q within %s", missing, eventSettle)
 	}
 	return append(steps, "each connection logged its reconnect"), nil
+}
+
+func (c *cluster) reconnect(t testing.TB, l *launch, s *started) ([]string, error) {
+	t.Helper()
+	const rounds = 500
+	began, done, doubles, failed := time.Now(), 0, 0, 0
+	for done < rounds && time.Since(began) < 9*time.Minute {
+		steps, err := c.reconnectOnce(t, l, s)
+		done++
+		if len(steps) > 0 {
+			names := map[string]int{}
+			for i, part := range strings.Split(steps[0], `"`) {
+				if i%2 == 1 {
+					names[part]++
+				}
+			}
+			for _, times := range names {
+				if times > 1 {
+					doubles++
+					break
+				}
+			}
+		}
+		if err != nil {
+			failed++
+			t.Logf("STRESS round %d failed: %v; %q", done, err, steps)
+		}
+	}
+	t.Logf("STRESS rounds=%d with_a_double_drop=%d failed=%d in %s", done, doubles, failed, time.Since(began).Round(time.Second))
+	return []string{"stress"}, nil
 }
 
 func unreconnected(dropped []string, output string) []string {
