@@ -91,10 +91,11 @@ export function ImagePreview({ alt, src }: { alt: string; src: string }): ReactN
       ) : null}
       {error ? (
         <div
-          className={`flex items-center justify-center p-4 ${surfaceMutedBg}`}
+          className={`flex flex-col items-center justify-center gap-1 p-4 ${surfaceMutedBg}`}
           data-slot="image-preview-error"
         >
           <ImageMark crossed />
+          <span className={`text-xs ${textMutedOnCanvas}`}>Could not load the image.</span>
         </div>
       ) : (
         <img
