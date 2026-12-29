@@ -5,32 +5,32 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 
-import { titleSeparator } from "../configurations";
+import type { ListedRow } from "../configurations";
 import { median, type ShardWeights } from "../shard-split";
+import { listedRows } from "./listed-rows";
 
-const cacheFormat = 2;
+const cacheFormat = 3;
 
 const usage =
   "usage: bun e2e/tools/shard-weights.ts --main <count> [--run <id>]... [--cache <dir>]\n" +
   "  --main   how many of Main cache's newest runs on main whose Bazel results hold a browser\n" +
   "           shard's report to read\n" +
   "  --run    the id of a run whose Bazel results to read as well, repeatable: one on a pull\n" +
-  "           request's branch, so the rows it adds are placed by their measured time\n" +
-  "           before main's runs hold them; a run on another branch is read only when named\n" +
-  "  --cache  a directory that keeps what each artifact's reports and record say, as\n" +
+  "           request's branch, run from that branch, so the rows it adds are placed by their\n" +
+  "           measured time before main's runs hold them; a run on another branch is read only\n" +
+  "           when named\n" +
+  "  --cache  a directory that keeps what each artifact's browser shard reports say, as\n" +
   `           <artifact id>.v${cacheFormat}.json, between runs\n` +
-  "A project's file that no report read holds keeps its rows from the table this one replaces,\n" +
-  "and so does a row a report holds with no time, one Playwright skipped, stopped or did not run.\n" +
-  "A row no report holds goes only when a run holds its file whose record says Bazel judged\n" +
-  "every browser shard target it ran and each left Playwright's own report; otherwise it keeps\n" +
-  "its earlier time too.";
+  "The table holds the rows `playwright test --list` lists in this checkout. A listed row takes\n" +
+  "the median of the times the reports read give it; one they give no time keeps its time from\n" +
+  "the table this one replaces, and has no row if that table has none. A row the list does not\n" +
+  "hold leaves the table. Reports give times only: a missing, failed, cut-off or older report\n" +
+  "adds no row and removes none.";
 
 const ciArtifact = "bazel-bep";
 const mainCacheArtifact = "bazel-bep-web";
 const shardReport =
   /^(?:test-reports|failed-tests)\/packages\/dispatch\/(e2e_(?:full|layout)_shard_\d+)\/test\.xml$/;
-const shardLabel = /^\/\/packages\/dispatch:(e2e_(?:full|layout)_shard_\d+)$/;
-const record = "ci-failed-targets.json";
 
 const entities: Readonly<Record<string, string>> = {
   amp: "&",
@@ -51,6 +51,10 @@ function attributes(tag: string): Map<string, string> {
   return found;
 }
 
+function rowKey(project: string, file: string, title: string): string {
+  return JSON.stringify([project, file, title]);
+}
+
 export function junitRows(xml: string): Map<string, number | null> {
   const rows = new Map<string, number | null>();
   let project: string | undefined;
@@ -67,102 +71,73 @@ export function junitRows(xml: string): Map<string, number | null> {
     if (project === undefined || name === undefined || file === undefined) continue;
     const prefix = `[${project}] `;
     const title = name.startsWith(prefix) ? name.slice(prefix.length) : name;
-    rows.set(JSON.stringify([project, file, title]), time === undefined ? null : Number(time));
+    const seconds = Number(time);
+    rows.set(
+      rowKey(project, file, title),
+      time !== undefined && Number.isFinite(seconds) && seconds >= 0 ? seconds : null
+    );
   }
   return rows;
-}
-
-type Labels = readonly { readonly label?: unknown }[] | undefined;
-
-type FailedTargets = {
-  readonly version?: unknown;
-  readonly command?: unknown;
-  readonly termination?: unknown;
-  readonly event_file?: unknown;
-  readonly test_summaries?: Labels;
-  readonly unjudged_targets?: Labels;
-};
-
-function incomplete(
-  text: string | undefined,
-  playwright: ReadonlyMap<string, boolean>
-): string | null {
-  if (text === undefined) return `the artifact holds no ${record}`;
-  let found: FailedTargets;
-  try {
-    found = JSON.parse(text) as FailedTargets;
-  } catch {
-    return `${record} is not JSON`;
-  }
-  if (found.version !== 1 || found.command !== "test") {
-    return `${record} is not a version 1 record of a bazel test command`;
-  }
-  if (found.termination !== "exited") return `bazel test ended ${String(found.termination)}`;
-  if (found.event_file !== "complete") return `its event file is ${String(found.event_file)}`;
-  const targets = (labels: Labels) =>
-    new Set(
-      (labels ?? []).flatMap(({ label }) => {
-        const target = typeof label === "string" ? shardLabel.exec(label)?.[1] : undefined;
-        return target === undefined ? [] : [target];
-      })
-    );
-  const unjudged = targets(found.unjudged_targets);
-  if (unjudged.size > 0) return `${unjudged.size} browser shard targets have no verdict`;
-  const judged = [...targets(found.test_summaries)];
-  if (judged.length === 0) return "it judged no browser shard target";
-  const without = judged.filter((target) => playwright.get(target) !== true).sort();
-  if (without.length > 0) return `${without.join(", ")} left no Playwright report`;
-  return null;
 }
 
 type Report = {
   readonly run: number;
   readonly commit: string;
   readonly rows: Map<string, number | null>;
-  readonly whole: ReadonlySet<string>;
+};
+
+type Weighed = {
+  readonly weights: ShardWeights;
+  readonly timed: number;
+  readonly kept: number;
+  readonly untimed: number;
+  readonly dropped: number;
+  readonly unlisted: number;
 };
 
 export function weightsOf(
   previous: ShardWeights,
+  listed: ReadonlySet<string>,
   reports: readonly Report[],
   read: string,
   command: string
-): ShardWeights {
-  const byRow = new Map<string, number[]>();
+): Weighed {
+  const times = new Map<string, number[]>();
+  const unlisted = new Set<string>();
   for (const report of reports) {
     for (const [row, seconds] of report.rows) {
-      const times = byRow.get(row) ?? [];
-      byRow.set(row, times);
-      if (seconds !== null) times.push(seconds);
+      if (seconds === null) continue;
+      if (!listed.has(row)) {
+        unlisted.add(row);
+        continue;
+      }
+      const measured = times.get(row) ?? [];
+      times.set(row, measured);
+      measured.push(seconds);
     }
   }
-  const settled = new Set(reports.flatMap(({ whole }) => [...whole]));
-  let carried = false;
+  let timed = 0;
+  let kept = 0;
   const medians = new Map<string, Map<string, Map<string, number>>>();
-  const rowsOf = (project: string, file: string) => {
+  for (const row of listed) {
+    const [project, file, title] = JSON.parse(row) as [string, string, string];
+    const measured = times.get(row);
+    const seconds =
+      measured === undefined ? previous.rows[project]?.[file]?.[title] : median(measured);
+    if (seconds === undefined) continue;
+    if (measured === undefined) kept += 1;
+    else timed += 1;
     const files = medians.get(project) ?? new Map<string, Map<string, number>>();
     medians.set(project, files);
     const ofFile = files.get(file) ?? new Map<string, number>();
     files.set(file, ofFile);
-    return ofFile;
-  };
-  for (const [row, times] of byRow) {
-    const [project = "", file = "", ...titles] = JSON.parse(row) as string[];
-    const title = titles.join(titleSeparator);
-    const ofFile = rowsOf(project, file);
-    const seconds = times.length > 0 ? median(times) : previous.rows[project]?.[file]?.[title];
-    if (seconds === undefined) continue;
-    if (times.length === 0) carried = true;
     ofFile.set(title, seconds);
   }
+  let dropped = 0;
   for (const [project, fileRows] of Object.entries(previous.rows)) {
     for (const [file, titles] of Object.entries(fileRows)) {
-      if (settled.has(JSON.stringify([project, file]))) continue;
-      const ofFile = rowsOf(project, file);
-      for (const [title, seconds] of Object.entries(titles)) {
-        if (ofFile.has(title)) continue;
-        ofFile.set(title, seconds);
-        carried = true;
+      for (const title of Object.keys(titles)) {
+        if (!listed.has(rowKey(project, file, title))) dropped += 1;
       }
     }
   }
@@ -173,12 +148,11 @@ export function weightsOf(
   const files: Record<string, Record<string, number>> = {};
   const rows: Record<string, Record<string, Record<string, number>>> = {};
   for (const [project, fileRows] of sortedEntries(medians)) {
-    const kept = sortedEntries(fileRows).filter(([, ofFile]) => ofFile.size > 0);
-    if (kept.length === 0) continue;
-    projects[project] = hundredths(median(kept.flatMap(([, ofFile]) => [...ofFile.values()])));
+    const ofProject = sortedEntries(fileRows);
+    projects[project] = hundredths(median(ofProject.flatMap(([, ofFile]) => [...ofFile.values()])));
     const perFile: Record<string, number> = {};
     const perRow: Record<string, Record<string, number>> = {};
-    for (const [file, ofFile] of kept) {
+    for (const [file, ofFile] of ofProject) {
       const seconds = [...ofFile.values()];
       perFile[file] = hundredths(seconds.reduce((sum, s) => sum + s, 0) / seconds.length);
       perRow[file] = Object.fromEntries(
@@ -189,10 +163,19 @@ export function weightsOf(
     rows[project] = perRow;
   }
   const runs = reports.map(({ commit, run }) => ({ commit, run }));
-  if (carried) {
-    runs.push(...previous.source.runs.filter(({ run }) => !runs.some((kept) => kept.run === run)));
+  if (kept > 0) {
+    runs.push(
+      ...previous.source.runs.filter(({ run }) => !runs.some((ofRun) => ofRun.run === run))
+    );
   }
-  return { files, projects, rows, source: { command, read, runs } };
+  return {
+    dropped,
+    kept,
+    timed,
+    unlisted: unlisted.size,
+    untimed: listed.size - timed - kept,
+    weights: { files, projects, rows, source: { command, read, runs } },
+  };
 }
 
 class Stop extends Error {
@@ -208,11 +191,13 @@ export type GhResult = Pick<SpawnSyncReturns<Buffer>, "status" | "stderr" | "std
 
 export type Reach = {
   readonly gh: (args: readonly string[]) => GhResult;
+  readonly list: () => Promise<readonly ListedRow[]>;
   readonly table: URL | string;
 };
 
 const hostReach: Reach = {
   gh: (args) => spawnSync("gh", args, { maxBuffer: 1 << 30 }),
+  list: listedRows,
   table: new URL("../shard-weights.json", import.meta.url),
 };
 
@@ -292,7 +277,7 @@ function namedArtifact(run: number, reach: Reach): RunArtifact {
 
 type ShardRows = { readonly digest: string; readonly rows: [string, number | null][] };
 
-type ArtifactRows = { readonly incomplete: string | null; readonly shards: ShardRows[] };
+type ArtifactRows = { readonly cut: string[]; readonly shards: ShardRows[] };
 
 function unzip(args: readonly string[]): string {
   const result = spawnSync("unzip", args, { maxBuffer: 1 << 30 });
@@ -308,26 +293,22 @@ function artifactRowsOf({ id }: RunArtifact, cache: string, reach: Reach): Artif
     const zip = join(cache, `${id}.zip`);
     try {
       writeFileSync(zip, gh(reach, ["api", `repos/{owner}/{repo}/actions/artifacts/${id}/zip`]));
-      const names = unzip(["-Z1", zip]).split("\n");
-      const playwright = new Map<string, boolean>();
-      const shards = names.flatMap((name) => {
-        const target = shardReport.exec(name)?.[1];
-        if (target === undefined) return [];
-        const xml = unzip(["-p", zip, name]);
-        const tags = xml.replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, "");
-        playwright.set(
-          target,
-          playwright.get(target) === true || /<testsuite\s[^>]*\bhostname="/.test(tags)
-        );
-        return [
-          { digest: createHash("sha256").update(xml).digest("hex"), rows: [...junitRows(xml)] },
-        ];
-      });
-      const verdict = incomplete(
-        names.includes(record) ? unzip(["-p", zip, record]) : undefined,
-        playwright
-      );
-      writeFileSync(file, `${JSON.stringify({ incomplete: verdict, shards })}\n`);
+      const cut: string[] = [];
+      const shards = unzip(["-Z1", zip])
+        .split("\n")
+        .flatMap((name) => {
+          const target = shardReport.exec(name)?.[1];
+          if (target === undefined) return [];
+          const xml = unzip(["-p", zip, name]);
+          if (!/<\/testsuites>\s*$/.test(xml)) {
+            cut.push(name);
+            return [];
+          }
+          return [
+            { digest: createHash("sha256").update(xml).digest("hex"), rows: [...junitRows(xml)] },
+          ];
+        });
+      writeFileSync(file, `${JSON.stringify({ cut, shards })}\n`);
     } finally {
       rmSync(zip, { force: true });
     }
@@ -339,9 +320,10 @@ function reportOf(
   artifact: RunArtifact,
   cache: string,
   reach: Reach,
-  read: Set<string>
+  read: Set<string>,
+  listed: ReadonlySet<string>
 ): Report | undefined {
-  const { incomplete: why, shards } = artifactRowsOf(artifact, cache, reach);
+  const { cut, shards } = artifactRowsOf(artifact, cache, reach);
   const fresh = shards.filter(({ digest }) => !read.has(digest));
   if (fresh.length === 0) return undefined;
   const rows = new Map<string, number | null>();
@@ -349,23 +331,14 @@ function reportOf(
     read.add(digest);
     for (const [row, seconds] of shardRows) rows.set(row, seconds);
   }
-  const whole = new Set<string>();
-  if (why === null) {
-    for (const { rows: shardRows } of shards) {
-      for (const [row] of shardRows) {
-        const [project, file] = JSON.parse(row) as string[];
-        whole.add(JSON.stringify([project, file]));
-      }
-    }
-  }
+  const timed = [...rows].filter(([, seconds]) => seconds !== null);
+  const unlisted = timed.filter(([row]) => !listed.has(row)).length;
   console.error(
-    `run ${artifact.run} at ${artifact.commit.slice(0, 10)}: ${rows.size} rows from ` +
-      `${fresh.length} shard reports; ` +
-      (why === null
-        ? "every browser shard target it judged left Playwright's report"
-        : `${why}, so a row it does not hold keeps its earlier time`)
+    `run ${artifact.run} at ${artifact.commit.slice(0, 10)}: ${timed.length} timed rows from ` +
+      `${fresh.length} shard reports, ${unlisted} of them not listed in this checkout` +
+      (cut.length === 0 ? "" : `; not read, as each ends before </testsuites>: ${cut.join(", ")}`)
   );
-  return { commit: artifact.commit, rows, run: artifact.run, whole };
+  return { commit: artifact.commit, rows, run: artifact.run };
 }
 
 function parseArguments(args: readonly string[]): {
@@ -394,7 +367,10 @@ function parseArguments(args: readonly string[]): {
   }
 }
 
-export function shardWeights(args: readonly string[], reach: Reach = hostReach): number {
+export async function shardWeights(
+  args: readonly string[],
+  reach: Reach = hostReach
+): Promise<number> {
   let made: string | undefined;
   try {
     const { cache: named, count, runs } = parseArguments(args);
@@ -407,12 +383,27 @@ export function shardWeights(args: readonly string[], reach: Reach = hostReach):
       mkdirSync(cache, { recursive: true });
     }
     const previous = JSON.parse(readFileSync(reach.table, "utf8")) as ShardWeights;
+    let listed: ReadonlySet<string>;
+    try {
+      listed = new Set(
+        (await reach.list()).map(({ project, file, title }) => rowKey(project, file, title))
+      );
+    } catch (error) {
+      throw new Stop(
+        "this checkout's tests could not be listed, so the table is left as it is; the specs " +
+          `import @legion/contracts, which \`bun run build:contracts\` builds:\n${String(error)}`,
+        1
+      );
+    }
+    if (listed.size === 0) {
+      throw new Stop("playwright test --list lists no test in this checkout", 1);
+    }
     const read = new Set<string>();
     const reports: Report[] = [];
     const candidates = mainArtifacts(reach);
     for (const artifact of candidates) {
       if (reports.length === count) break;
-      const report = reportOf(artifact, cache, reach, read);
+      const report = reportOf(artifact, cache, reach, read, listed);
       if (report) reports.push(report);
     }
     if (reports.length < count) {
@@ -424,7 +415,7 @@ export function shardWeights(args: readonly string[], reach: Reach = hostReach):
     }
     for (const run of runs) {
       if (reports.some((report) => report.run === run)) continue;
-      const report = reportOf(namedArtifact(run, reach), cache, reach, read);
+      const report = reportOf(namedArtifact(run, reach), cache, reach, read, listed);
       if (report === undefined) {
         throw new Stop(
           `run ${run}'s Bazel results hold no browser shard's report, or only reports another ` +
@@ -434,30 +425,25 @@ export function shardWeights(args: readonly string[], reach: Reach = hostReach):
       }
       reports.push(report);
     }
-    const weights = weightsOf(
+    const { dropped, kept, timed, unlisted, untimed, weights } = weightsOf(
       previous,
+      listed,
       reports,
       new Date().toISOString(),
       `bun e2e/tools/shard-weights.ts --main ${count}${runs.map((run) => ` --run ${run}`).join("")}`
     );
     const out = reach.table;
     writeFileSync(out, `${JSON.stringify(weights, null, 2)}\n`);
-    const measured = new Set<string>();
-    for (const report of reports) {
-      for (const [row, seconds] of report.rows) {
-        if (seconds === null) continue;
-        const [project, file] = JSON.parse(row) as string[];
-        measured.add(JSON.stringify([project, file]));
-      }
-    }
     const files = Object.values(weights.files).reduce(
       (sum, perFile) => sum + Object.keys(perFile).length,
       0
     );
     console.error(
       `wrote ${out instanceof URL ? out.pathname : out}: ` +
-        `${Object.keys(weights.projects).length} projects, ${files} files, ` +
-        `${measured.size} of them measured by the runs read and the rest kept from the table`
+        `${Object.keys(weights.projects).length} projects, ${files} files, ${timed + kept} rows: ` +
+        `${timed} timed by the runs read, ${kept} kept from the table this one replaces; ` +
+        `${dropped} rows of that table left as this checkout does not list them; ` +
+        `${untimed} listed rows have no time; ${unlisted} rows the runs time are not listed here`
     );
     return 0;
   } catch (error) {
@@ -469,4 +455,4 @@ export function shardWeights(args: readonly string[], reach: Reach = hostReach):
   }
 }
 
-if (import.meta.main) process.exit(shardWeights(process.argv.slice(2)));
+if (import.meta.main) process.exit(await shardWeights(process.argv.slice(2)));
