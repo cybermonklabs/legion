@@ -1,10 +1,14 @@
-export function cipherTokenResponse(accessToken: string, seconds: number, credentialId?: string) {
+export function cipherTokenResponse(
+  accessToken: string,
+  seconds: number,
+  extra: Readonly<Record<string, string>> = {}
+) {
   return Response.json({
     access_token: accessToken,
     expires_in: seconds,
     issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
     token_type: "DPoP",
-    ...(credentialId === undefined ? {} : { credential_id: credentialId }),
+    ...extra,
   });
 }
 
