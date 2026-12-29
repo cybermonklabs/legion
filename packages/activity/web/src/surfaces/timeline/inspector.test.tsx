@@ -1,5 +1,7 @@
 import { expect, mock, spyOn, test } from "bun:test";
+import { until } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { BoundFunctions, queries } from "@testing-library/react";
 import type { Coverage, Receipt, Selection } from "../../../../shared/contract";
 import type { SessionSkills, SkillRead } from "../../../../shared/skills";
 import type { IssueRow, RoleRow, SessionRow } from "../../../../shared/timeline";
@@ -93,6 +95,16 @@ function renderInspector(
     </QueryClientProvider>
   );
   return within(document.body);
+}
+
+async function openInspectorPanel(page: BoundFunctions<typeof queries>, name: string) {
+  const tab = page.getByRole("tab", { name });
+  fireEvent.click(tab);
+  expect(tab.getAttribute("aria-selected")).toBe("true");
+  const panel = await until(`the ${name} tab panel is labelled`, () =>
+    page.queryByRole("tabpanel", { name })
+  );
+  return within(panel);
 }
 
 // Fails if the inspector asks with the generation-cut receipt window, or sends the question itself.
@@ -725,7 +737,7 @@ test.each(
   ])
 )(
   "Skills uses selected-host response coverage when $name (comparison read: $read)",
-  ({ coverage, label, detail, withheldThrough, read }) => {
+  async ({ coverage, label, detail, withheldThrough, read }) => {
     const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
     const params = {
       issue: issue.key,
@@ -760,10 +772,7 @@ test.each(
       () => undefined,
       client
     );
-    const tab = page.getByRole("tab", { name: "Skills" });
-    fireEvent.click(tab);
-    expect(tab.getAttribute("aria-selected")).toBe("true");
-    const panel = within(page.getByRole("tabpanel", { name: "Skills" }));
+    const panel = await openInspectorPanel(page, "Skills");
     const status = panel.queryByRole("status", { name: "Skill read coverage" });
     const complete = coverage.includes(completeTranscript);
     expect(panel.getAllByText("unread-fixture-offer").length).toBeGreaterThan(0);
@@ -782,7 +791,7 @@ test.each(
   }
 );
 
-test("Skills shows inventory and subagent replacement while confirmed evidence stays visible", () => {
+test("Skills shows inventory and subagent replacement while confirmed evidence stays visible", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   const params = {
     issue: issue.key,
@@ -843,8 +852,7 @@ test("Skills shows inventory and subagent replacement while confirmed evidence s
     () => undefined,
     client
   );
-  fireEvent.click(page.getByRole("tab", { name: "Skills" }));
-  const panel = within(page.getByRole("tabpanel", { name: "Skills" }));
+  const panel = await openInspectorPanel(page, "Skills");
   expect(panel.getByText(inventoryDetail, { exact: false })).toBeDefined();
   expect(panel.getByText(childDetail, { exact: false })).toBeDefined();
   expect(panel.getByText("skill://comparison-guide")).toBeDefined();
@@ -857,7 +865,7 @@ test.each([
   { name: "a confirmed visit alongside one lost to replacement", hasSession: true, replaced: true },
   { name: "only a replaced visit", hasSession: false, replaced: true },
   { name: "a measured empty list", hasSession: false, replaced: false },
-])("Workflow skills renders $name", ({ hasSession, replaced }) => {
+])("Workflow skills renders $name", async ({ hasSession, replaced }) => {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   const params = { issue: issue.key, generation: receipt.generation };
   const detail =
@@ -877,10 +885,7 @@ test.each([
     truncated: false,
   });
   const page = renderInspector({ kind: "group", group: issueTarget }, () => undefined, client);
-  const tab = page.getByRole("tab", { name: "Workflow skills" });
-  fireEvent.click(tab);
-  expect(tab.getAttribute("aria-selected")).toBe("true");
-  const panel = within(page.getByRole("tabpanel", { name: "Workflow skills" }));
+  const panel = await openInspectorPanel(page, "Workflow skills");
   expect(panel.queryByRole("button", { name: /confirmed-visit/ }) !== null).toBe(hasSession);
   expect(panel.queryByText(detail, { exact: false }) !== null).toBe(replaced);
   expect(panel.queryByText(/no additional sessions/i) !== null).toBe(!hasSession && !replaced);
