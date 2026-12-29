@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -110,7 +109,7 @@ func branchNamesHiddenIssue(ctx context.Context, q store.Queryer, branch string,
 	return named, nil
 }
 
-// QueueObservedPullRequest records an observed pull request so reconciliation can read its words.
+// QueueObservedPullRequest records an observed pull request so that RunUnreadWords reads its words.
 // It never overwrites an existing record, and never records an issue as permanently not a PR.
 // It gives up where another write about the pull request is open, since a read asks for it (giveUpOnLock).
 // q may be a pool or a transaction with no pull-request row locks unless it already holds P.
@@ -134,8 +133,8 @@ func QueueObservedPullRequest(ctx context.Context, q windowDB, repository string
 		return err
 	}
 	_, err = tx.Exec(ctx, `
-		insert into pull_request_items (repo, number, item_claims_unread, item_words_unread)
-		values ($1, $2, true, true)
+		insert into pull_request_items (repo, number, item_claims_unread, item_words_unread, item_claims_retry_after)
+		values ($1, $2, true, true, now())
 		on conflict (repo, number) do nothing`, owner+"/"+name, number)
 	if err != nil {
 		return fmt.Errorf("queue observed pull request %s/%s#%d: %w", owner, name, number, err)
@@ -144,29 +143,6 @@ func QueueObservedPullRequest(ctx context.Context, q windowDB, repository string
 		return err
 	}
 	return tx.Commit(ctx)
-}
-
-// ListObservedUnreadPullRequests returns up to limit observed pull requests whose words are still
-// to be read: never read whole, or read whole at another head than the present one. One that waits
-// for a retry comes after every other. Without everyWord it returns only those that no head row
-// is stored of, since any other head is read by its events and the pass over the stale heads.
-func ListObservedUnreadPullRequests(ctx context.Context, pool *store.Pool, limit int, now time.Time, everyWord bool) ([]PullRequestKey, error) {
-	if limit <= 0 {
-		return nil, nil
-	}
-	rows, err := pool.Query(ctx, `
-		select i.repo, i.number
-		from pull_request_items i
-		where (i.item_claims_unread or i.own_words_owed_head is not null or $3 and i.item_words_unread)
-			and ($3 or not exists (select from pull_request_heads h
-				where regexp_replace(lower(h.repo), '\.git$', '') = i.repo and h.number = i.number))
-			and (i.item_claims_retry_after is null or i.item_claims_retry_after <= $2)
-		order by i.item_claims_retry_after nulls first, i.repo collate "C", i.number
-		limit $1`, limit, now, everyWord)
-	if err != nil {
-		return nil, fmt.Errorf("list observed unread pull requests: %w", err)
-	}
-	return pgx.CollectRows(rows, pgx.RowToStructByPos[PullRequestKey])
 }
 
 const itemRepositoryNames = `repository_identities as materialized (` + store.RepositoryIdentitiesSQL + `

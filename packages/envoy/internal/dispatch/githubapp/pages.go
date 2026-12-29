@@ -557,7 +557,8 @@ func (l *CommitList) add(commits []listedCommit) {
 }
 
 // PullRequestCommits reads the commits GitHub lists for pull request number, the commits of its
-// current head, at most maxPages pages of 100.
+// current head, at most maxPages pages of 100. GitHub lists the newest 250 alone, so the list of a
+// longer pull request ends with its head and lacks its oldest commits; CompareCommits gives them all.
 func (c *Client) PullRequestCommits(ctx context.Context, owner, repo string, number, maxPages int, limit int64, token func() (string, error), retry PageRetry) (CommitList, error) {
 	return c.readCommits(ctx, RepoPath(owner, repo)+fmt.Sprintf("/pulls/%d/commits", number), fmt.Sprintf("PR #%d", number), maxPages, limit, token, retry,
 		func(body []byte) ([]listedCommit, error) {

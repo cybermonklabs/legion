@@ -37,6 +37,7 @@ var dispatchGitHubCallers = []string{
 	string(githubreads.WebhookRedelivery),
 	cireconcile.VerifyCaller,
 	delivery.ParentPullRequestsCaller,
+	delivery.UnreadWordsCaller,
 	delivery.IntakeCaller,
 	mergewindow.GitHubCaller,
 	mergebot.GitHubCaller,

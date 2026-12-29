@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Dispatch now reads the title, branch, body and commits of each new or pushed pull request from GitHub, also where attribution needs fewer. Nothing answers from them yet, and no answer changes.
+  The new worker job `unread pull request words` does it after the webhook's event is stored, so GitHub's answer delays no event. It counts as `unread_words` in the GitHub request metrics.
+  It asks GitHub 2 more times for a head with up to 100 commits, 5 times with up to 200, and 9 times at most. An account with less than a quarter of its hourly requests left is left alone until the reset.
+  Where GitHub refuses, Dispatch stores why, and tries again after 15 minutes, then ever later, up to once a day.
+  A pull request that was stored before is not read until its next event.
+time: 2026-12-29T02:00:00Z
+custom:
+  Issue: INFRA-10020

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -34,50 +33,33 @@ type itemOwnInputs struct {
 	Inputs  AttributionInputs `json:"inputs"`
 }
 
-func (r *Reconcile) reconcileObservedItemClaims(ctx context.Context, now time.Time) error {
-	unread, err := ListObservedUnreadPullRequests(ctx, r.pool, attributionBackfillRows, now, r.readsEveryWord)
-	if err != nil {
-		return err
-	}
-	read := r.storeObservedPullRequest
-	if r.readsEveryWord {
-		read = r.readObservedItemClaims
-	}
-	budget := newCallBudget(attributionBackfillCalls)
-	return boundedFanOut(ctx, reconcilePartialConcurrency, unread, func(ctx context.Context, pull PullRequestKey) error {
-		if err := read(ctx, pull, now, budget); err != nil {
-			if limited, ok := githubapp.AsRateLimit(err); ok {
-				return limited
-			}
-			r.logger().Warn("dispatch delivery: read observed pull request words", "repo", pull.Repo, "number", pull.Number, "error", err)
-			githubreads.NoteFailuref(ctx, "read the words of observed %s#%d: %w", pull.Repo, pull.Number, err)
-			put := deferObservedItemRead
-			if observedItemReadRefused(err) {
-				put = refuseObservedItemRead
-			}
-			if deferErr := put(ctx, r.pool, pull, now); deferErr != nil {
-				r.logger().Warn("dispatch delivery: defer unread pull request read", "repo", pull.Repo, "number", pull.Number, "error", deferErr)
-			}
-		}
-		return nil
-	})
-}
+var (
+	errCommitListCutOff = errors.New("GitHub lists fewer commits than the pull request has")
+	errHeadOvertookRead = errors.New("the stored head overtook the read of its words")
+)
 
-func (r *Reconcile) storeObservedPullRequest(ctx context.Context, pull PullRequestKey, now time.Time, budget *callBudget) error {
-	if !budget.reserve(maxAttributionCalls) {
-		return nil
-	}
-	defer budget.settle(maxAttributionCalls, maxAttributionCalls)
-	_, err := r.attributor.refreshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, pull.Repo, pull.Number, now, false)
-	return err
-}
+type itemRefusal string
 
-var errCommitListCutOff = errors.New("the commit list ends before its head")
+const (
+	itemRefused       itemRefusal = "refused"
+	itemNotFound      itemRefusal = "not_found"
+	itemNotInstalled  itemRefusal = "not_installed"
+	itemCommitsCutOff itemRefusal = "commits_cut_off"
+)
 
-func observedItemReadRefused(err error) bool {
+func itemRefusalOf(err error) itemRefusal {
 	var pages githubapp.PageLimitError
-	return commitReadRefusedForGood(err) || errors.Is(err, githubapp.ErrNoAppKey) || errors.Is(err, githubapp.ErrInstallationSuspended) ||
-		errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, errCommitListCutOff) || errors.As(err, &pages)
+	switch {
+	case errors.Is(err, githubapp.ErrNoAppKey), errors.Is(err, githubapp.ErrNoInstallation), errors.Is(err, githubapp.ErrInstallationSuspended):
+		return itemNotInstalled
+	case errors.Is(err, ErrPullRequestNotFound):
+		return itemNotFound
+	case errors.Is(err, errCommitListCutOff), errors.As(err, &pages):
+		return itemCommitsCutOff
+	case commitReadRefusedForGood(err):
+		return itemRefused
+	}
+	return ""
 }
 
 const deferItemRead = `
@@ -91,7 +73,7 @@ func deferObservedItemRead(ctx context.Context, pool *store.Pool, pull PullReque
 	return err
 }
 
-func refuseObservedItemRead(ctx context.Context, pool *store.Pool, pull PullRequestKey, now time.Time) error {
+func refuseObservedItemRead(ctx context.Context, pool *store.Pool, pull PullRequestKey, refusal itemRefusal, now time.Time) error {
 	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
 	if err != nil {
 		return err
@@ -101,17 +83,18 @@ func refuseObservedItemRead(ctx context.Context, pool *store.Pool, pull PullRequ
 		if err := lockHeadLinkReadOf(ctx, tx, pull.Repo, pull.Number); err != nil {
 			return err
 		}
-		return refuseItemWords(ctx, tx, refs.RepoKey(pull.Repo), pull.Number, now)
+		return refuseItemWords(ctx, tx, refs.RepoKey(pull.Repo), pull.Number, refusal, now)
 	}); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
 }
 
-func refuseItemWords(ctx context.Context, tx pgx.Tx, item string, number int, now time.Time) error {
+func refuseItemWords(ctx context.Context, tx pgx.Tx, item string, number int, refusal itemRefusal, now time.Time) error {
 	tag, err := tx.Exec(ctx, `
-		update pull_request_items set item_claims_gone_since = coalesce(item_claims_gone_since, $3::timestamptz)
-		where repo = $1 and number = $2 and (item_claims_unread or item_words_unread or own_words_owed_head is not null)`, item, number, now)
+		update pull_request_items
+		set item_claims_gone_since = coalesce(item_claims_gone_since, $3::timestamptz), item_refused_at = $3::timestamptz, item_refusal = $4
+		where repo = $1 and number = $2 and (item_claims_unread or item_words_unread or own_words_owed_head is not null)`, item, number, now, string(refusal))
 	if err != nil || tag.RowsAffected() == 0 {
 		return err
 	}
@@ -124,13 +107,19 @@ func refuseItemWords(ctx context.Context, tx pgx.Tx, item string, number int, no
 
 const refreshItemClaims = `select refresh_pull_request_item_claims($1, $2)`
 
+func (head PullRequestHead) readsWords() bool {
+	return head.itemEvidence != nil && head.itemEvidence.commitsRead
+}
+
 func storeReadWords(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
-	item, evidence := refs.RepoKey(head.Repo), head.itemEvidence
-	read := evidence != nil && evidence.commitsRead
-	if head.itemWordsRefused || read && head.State == "merged" && evidence.messages >= pullRequestCommitsLimit {
-		return refuseItemWords(ctx, tx, item, head.Number, time.Now())
+	item, evidence, refusal := refs.RepoKey(head.Repo), head.itemEvidence, head.itemRefusal
+	if refusal == "" && head.readsWords() && head.State == "merged" && evidence.messages >= pullRequestCommitsLimit {
+		refusal = itemCommitsCutOff
 	}
-	if !read || !strings.EqualFold(evidence.check.facts.Repo, head.Repo) {
+	if refusal != "" {
+		return refuseItemWords(ctx, tx, item, head.Number, refusal, time.Now())
+	}
+	if !head.readsWords() || !strings.EqualFold(evidence.check.facts.Repo, head.Repo) {
 		return nil
 	}
 	stored, err := storeItemWords(ctx, tx, head.Repo, head.Number, evidence.ownInputs(itemAnswerOf(head, false).head))
@@ -149,7 +138,7 @@ func storeItemWords(ctx context.Context, tx pgx.Tx, repo string, number int, wor
 	tag, err := tx.Exec(ctx, `
 		update pull_request_items i
 		set own_inputs = $4::jsonb || jsonb_build_object('read_inputs_digest', h.read_inputs_digest),
-			own_words_owed_head = null, item_claims_gone_since = null, item_claims_retry_after = null
+			own_words_owed_head = null, item_claims_gone_since = null, item_claims_retry_after = null, item_refused_at = null, item_refusal = null
 		from pull_request_heads h
 		where i.repo = $1 and i.number = $3 and h.repo = $2 and h.number = $3
 			and h.head_sha = $5 and h.base_ref = $6 and h.head_ref = $7 and h.title = $8 and h.event_at is not distinct from $9::timestamptz`,
@@ -199,14 +188,15 @@ func (r *Reconcile) readObservedItemClaims(ctx context.Context, pull PullRequest
 	if err != nil {
 		return err
 	}
-	if !payloadCommitHead(payload).proves(list) {
+	at := payloadCommitHead(payload)
+	if !at.proves(list) || len(list.Messages) < payload.Commits {
 		list, err = r.github.CompareCommits(ctx, owner, name, payload.Base.Ref, payload.Head.SHA, maxCommitPages, commitPageLimit, tokenSource, pageRetry(r.clock))
 		used += list.Pages
 		if err != nil {
 			return err
 		}
 	}
-	if len(list.Messages) >= pullRequestCommitsLimit && list.Last != payload.Head.SHA {
+	if at.merged && len(list.Messages) < payload.Commits {
 		return fmt.Errorf("read the commits of %s#%d: %w", pull.Repo, pull.Number, errCommitListCutOff)
 	}
 	facts := payloadFacts(pull.Repo, payload)
@@ -247,7 +237,7 @@ func (r *Reconcile) readObservedItemClaims(ctx context.Context, pull PullRequest
 			return err
 		}
 		if overtaken {
-			return fmt.Errorf("the head of %s#%d overtook its input read", pull.Repo, pull.Number)
+			return fmt.Errorf("%w: %s#%d", errHeadOvertookRead, pull.Repo, pull.Number)
 		}
 		if _, err := tx.Exec(ctx, `
 			update pull_request_items set own_claims_unread = false, own_words_unread = false
@@ -270,7 +260,7 @@ func (r *Reconcile) readObservedItemClaims(ctx context.Context, pull PullRequest
 			return err
 		}
 		if !stored {
-			return fmt.Errorf("the head of %s#%d overtook its input read", pull.Repo, pull.Number)
+			return fmt.Errorf("%w: %s#%d", errHeadOvertookRead, pull.Repo, pull.Number)
 		}
 		_, err = tx.Exec(ctx, refreshItemClaims, item, pull.Number)
 		return err

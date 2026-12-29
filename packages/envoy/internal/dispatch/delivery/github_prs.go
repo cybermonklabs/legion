@@ -60,6 +60,7 @@ type pullRequestPayload struct {
 	UpdatedAt      *time.Time    `json:"updated_at"`
 	MergedAt       *time.Time    `json:"merged_at"`
 	MergeCommitSHA *string       `json:"merge_commit_sha"`
+	Commits        int           `json:"commits"`
 	Additions      int           `json:"additions"`
 	Deletions      int           `json:"deletions"`
 	ChangedFiles   int           `json:"changed_files"`
