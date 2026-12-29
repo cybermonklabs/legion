@@ -101,7 +101,7 @@ func judgeCopyFetches(ctx context.Context, tx pgx.Tx, epoch int64, floor uint64,
 		held[i] = int64(seq)
 	}
 	rows, err := tx.Query(ctx, `with passed as (
-			delete from ci_copy_fetches f where (f.stream_epoch <> $1 or f.stream_seq <= $2)
+			delete from ci_copy_fetches f where (f.stream_epoch <> $1 or $2::bigint >= 0)
 				and not (f.stream_epoch = $1 and f.stream_seq = any($3::bigint[]))
 			returning f.stream_epoch, f.stream_seq, f.delivery_guid, f.kind, f.published_at
 		)
