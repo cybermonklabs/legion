@@ -133,21 +133,25 @@ func TestBrokerGitHubWindowConfigCheckNamesEachIndependentRefusal(t *testing.T) 
 			name:     "merge bot on",
 			settings: map[string]string{"DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=print", "DISPATCH_MERGE_BOT_GROUP_SIZES": comparisonTestRepo + "=4"},
 			want:     "DISPATCH_MERGE_BOT_MODES: invalid\n" + contents + ": invalid\n",
+			first:    "DISPATCH_MERGE_BOT_MODES",
 		},
 		{
 			name:     "CI gate on",
 			settings: map[string]string{"DISPATCH_MERGE_WINDOW_CI_GATE": comparisonTestRepo},
 			want:     "DISPATCH_MERGE_WINDOW_CI_GATE: invalid\n" + contents + ": invalid\n",
+			first:    "DISPATCH_MERGE_WINDOW_CI_GATE",
 		},
 		{
 			name:     "window outside the reader's repository",
 			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "example/other"},
 			want:     contents + ": invalid\nDISPATCH_MERGE_WINDOW_REPOS: invalid\n",
+			first:    "DISPATCH_MERGE_WINDOW_REPOS",
 		},
 		{
 			name:     "reader's repository and service refused",
 			settings: map[string]string{"DISPATCH_GITHUB_READ_REPOSITORY": "not-a-repository", "DISPATCH_GITHUB_READ_BROKER_SERVICE": "bad/service"},
 			want:     "DISPATCH_GITHUB_READ_BROKER_SERVICE: invalid\nDISPATCH_GITHUB_READ_REPOSITORY: invalid\n" + contents + ": invalid\n",
+			first:    "DISPATCH_GITHUB_READ_REPOSITORY",
 		},
 		{
 			name:     "missing broker beside equal Contents",
@@ -177,31 +181,59 @@ func TestBrokerGitHubWindowConfigCheckNamesEachIndependentRefusal(t *testing.T) 
 			name:     "malformed merge bot mode with distinct Contents",
 			settings: map[string]string{"DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=bogus", contents: distinctProfile},
 			want:     "DISPATCH_MERGE_BOT_MODES: invalid\n",
+			first:    "DISPATCH_MERGE_BOT_MODES",
 		},
 		{
 			name:     "malformed CI gate with distinct Contents",
 			settings: map[string]string{"DISPATCH_MERGE_WINDOW_CI_GATE": "widgets", contents: distinctProfile},
 			want:     "DISPATCH_MERGE_WINDOW_CI_GATE: invalid\n",
+			first:    "DISPATCH_MERGE_WINDOW_CI_GATE",
 		},
 		{
 			name:     "refused window with distinct Contents",
 			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "widgets", contents: distinctProfile},
 			want:     "DISPATCH_MERGE_WINDOW_REPOS: invalid\n",
+			first:    "DISPATCH_MERGE_WINDOW_REPOS",
 		},
 		{
 			name:     "refused window and service with distinct Contents",
 			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "widgets", "DISPATCH_GITHUB_READ_BROKER_SERVICE": "bad/service", contents: distinctProfile},
 			want:     "DISPATCH_GITHUB_READ_BROKER_SERVICE: invalid\nDISPATCH_MERGE_WINDOW_REPOS: invalid\n",
+			first:    "DISPATCH_MERGE_WINDOW_REPOS",
 		},
 		{
 			name:     "refused window with equal Contents",
 			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "widgets"},
 			want:     contents + ": invalid\nDISPATCH_MERGE_WINDOW_REPOS: invalid\n",
+			first:    "DISPATCH_MERGE_WINDOW_REPOS",
 		},
 		{
 			name:     "refused window with empty Contents",
 			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "widgets", contents: ""},
 			want:     "DISPATCH_MERGE_WINDOW_REPOS: invalid\n",
+			first:    "DISPATCH_MERGE_WINDOW_REPOS",
+		},
+		{
+			name:     "scope-refused window with empty Contents",
+			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "example/other", contents: ""},
+			want:     "DISPATCH_MERGE_WINDOW_REPOS: invalid\n",
+			first:    "DISPATCH_MERGE_WINDOW_REPOS",
+		},
+		{
+			name:     "scope-refused window with distinct Contents",
+			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "example/other", contents: distinctProfile},
+			want:     "DISPATCH_MERGE_WINDOW_REPOS: invalid\n",
+			first:    "DISPATCH_MERGE_WINDOW_REPOS",
+		},
+		{
+			name:     "scope repaired by removing window with empty Contents",
+			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "", contents: ""},
+		},
+		{
+			name:     "scope repaired by allowing window with empty Contents",
+			settings: map[string]string{contents: ""},
+			want:     contents + ": required\n",
+			first:    contents,
 		},
 		{
 			name:     "absent window with distinct Contents",
@@ -226,14 +258,14 @@ func TestBrokerGitHubWindowConfigCheckNamesEachIndependentRefusal(t *testing.T) 
 			}
 			maps.Copy(settings, row.settings)
 			code, out, errOut := runReleaseCommand(t, settings, "config", "check")
-			boot, _, _ := collectConfig(bootEnvironment(settings), nil)
+			boot, _, found := collectConfig(bootEnvironment(settings), nil)
 			_, served := resolveBootConfig(bootEnvironment(settings))
 			if row.want == "" {
 				if code != 0 || out != "config check: OK\n" || errOut != "" {
 					t.Errorf("config check: exit %d, stdout %q, stderr %q; want exit 0 and only the OK line", code, out, errOut)
 				}
-				if boot.ResultsGitHubTokenSource == nil || boot.MergeWindowContentsTokens == nil || served != nil {
-					t.Errorf("reader configured = %v, Contents reader configured = %v, serving boot error = %v; want both readers and a boot",
+				if boot.ResultsGitHubTokenSource == nil || (boot.MergeWindowContentsTokens != nil) != (settings[contents] != "") || served != nil {
+					t.Errorf("reader configured = %v, Contents reader configured = %v, serving boot error = %v; want the requested readers and a boot",
 						boot.ResultsGitHubTokenSource != nil, boot.MergeWindowContentsTokens != nil, served)
 				}
 				return
@@ -244,17 +276,18 @@ func TestBrokerGitHubWindowConfigCheckNamesEachIndependentRefusal(t *testing.T) 
 			if boot.ResultsGitHubTokenSource != nil || boot.MergeWindowContentsTokens != nil {
 				t.Error("config collection configured a broker-backed reader from refused settings")
 			}
-			if row.first != "" {
-				if served == nil || !strings.Contains(served.Error(), row.first) {
-					t.Fatalf("serving boot refused with %v; want its first refusal to name %s", served, row.first)
+			if row.first == "" {
+				t.Fatal("the refusal row names no expected first setting")
+			}
+			var first error
+			for _, problem := range found {
+				if problem.Name == row.first {
+					first = problem.err
+					break
 				}
-			} else {
-				alone := maps.Clone(settings)
-				alone[contents] = distinctProfile
-				_, first := resolveBootConfig(bootEnvironment(alone))
-				if served == nil || first == nil || served.Error() != first.Error() {
-					t.Fatalf("serving boot refused with %v; want the refusal it gives with a distinct Contents profile, %v", served, first)
-				}
+			}
+			if served == nil || first == nil || served.Error() != first.Error() {
+				t.Fatalf("serving boot refused with %v; want the first refusal for %s, %v", served, row.first, first)
 			}
 			for _, private := range []string{comparisonTestProfile, distinctProfile, tokenFile, malformedTokenFile, "pod-hostname", "example.invalid", strings.TrimPrefix(peer.URL, "http://")} {
 				if strings.Contains(out+errOut+served.Error(), private) {
@@ -309,11 +342,24 @@ func TestGitHubComparisonReaderConfigCheckRefusesMixedCredentialModes(t *testing
 	for _, row := range []struct {
 		name, appID, wantProblem string
 		app, reader              bool
+		settings                 map[string]string
 	}{
 		{name: "App only", app: true},
 		{name: "reader only", reader: true},
 		{name: "both modes", app: true, reader: true, wantProblem: "DISPATCH_GITHUB_READ_BROKER_PROFILE: conflict\n"},
 		{name: "App refused before repair", app: true, reader: true, appID: "invalid-app-id", wantProblem: "DISPATCH_APP_ID: invalid\n"},
+		{name: "both modes beside malformed merge bot mode", app: true, reader: true,
+			settings:    map[string]string{"DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=bogus"},
+			wantProblem: "DISPATCH_GITHUB_READ_BROKER_PROFILE: conflict\nDISPATCH_MERGE_BOT_MODES: invalid\n"},
+		{name: "both modes beside malformed CI gate", app: true, reader: true,
+			settings:    map[string]string{"DISPATCH_MERGE_WINDOW_CI_GATE": "widgets"},
+			wantProblem: "DISPATCH_GITHUB_READ_BROKER_PROFILE: conflict\nDISPATCH_MERGE_WINDOW_CI_GATE: invalid\n"},
+		{name: "reader only beside malformed mode", reader: true,
+			settings:    map[string]string{"DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=bogus"},
+			wantProblem: "DISPATCH_MERGE_BOT_MODES: invalid\n"},
+		{name: "App refused beside malformed mode", app: true, reader: true, appID: "invalid-app-id",
+			settings:    map[string]string{"DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=bogus"},
+			wantProblem: "DISPATCH_APP_ID: invalid\nDISPATCH_MERGE_BOT_MODES: invalid\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			settings := map[string]string{"DISPATCH_GITHUB_API_BASE": upstream.URL, "XDG_CONFIG_HOME": home}
@@ -328,7 +374,11 @@ func TestGitHubComparisonReaderConfigCheckRefusesMixedCredentialModes(t *testing
 				settings["DISPATCH_GITHUB_READ_BROKER_SERVICE"] = comparisonTestService
 				settings["DISPATCH_AGENT_SECRETS_URL"] = upstream.URL
 				settings["DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"] = tokenFile
+				settings["DISPATCH_MERGE_WINDOW_REPOS"] = comparisonTestRepo
+				settings["DISPATCH_MERGE_WINDOW_WORKER_URL"] = upstream.URL
+				settings["DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE"] = "EXAMPLE_GITHUB_CONTENTS"
 			}
+			maps.Copy(settings, row.settings)
 			boot, _, problems := collectConfig(bootEnvironment(settings), nil)
 			var out, errOut bytes.Buffer
 			accepted := printConfigCheck(problems, &out, &errOut)
@@ -339,8 +389,11 @@ func TestGitHubComparisonReaderConfigCheckRefusesMixedCredentialModes(t *testing
 				if (boot.ResultsGitHubTokenSource != nil) != row.reader {
 					t.Error("configuration did not select the expected comparison reader")
 				}
-			} else if accepted || len(problems) != 1 || out.Len() != 0 || errOut.String() != row.wantProblem {
-				t.Errorf("config check: accepted=%v, problems=%d, want one refusal naming %q", accepted, len(problems), row.wantProblem)
+			} else if accepted || out.Len() != 0 || errOut.String() != row.wantProblem {
+				t.Errorf("config check: accepted=%v, problems=%d, stderr=%q, want the refusals %q", accepted, len(problems), &errOut, row.wantProblem)
+			}
+			if row.settings != nil && (boot.ResultsGitHubTokenSource != nil || boot.MergeWindowContentsTokens != nil) {
+				t.Error("refused settings installed a broker-backed reader")
 			}
 		})
 	}

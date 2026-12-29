@@ -246,8 +246,8 @@ func collectAppCredentials(boot bootConfig, env settingValues, problems *setting
 					problems.add(name, "conflict", devSignInAppFence(boot, app, source))
 				}
 			}
-			if originalLoad {
-				problems.add(gitHubReadProfileSetting, "conflict", api.RefuseMixedGitHubCredentials(app, boot.ResultsGitHubTokenSource))
+			if originalLoad && app != nil && app.PEM != "" && strings.TrimSpace(env.get(gitHubReadProfileSetting)) != "" {
+				problems.add(gitHubReadProfileSetting, "conflict", errors.New("DISPATCH_GITHUB_READ_BROKER_PROFILE cannot be used with a GitHub App private key"))
 			}
 			return
 		}

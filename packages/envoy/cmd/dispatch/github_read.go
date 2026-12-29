@@ -58,20 +58,14 @@ func collectResultsGitHub(env settingValues, boot *bootConfig, problems *setting
 		if len(boot.MergeWindowCIGate) > 0 {
 			problems.invalid("DISPATCH_MERGE_WINDOW_CI_GATE", errors.New("the merge window's GitHub labels need a writer; leave DISPATCH_MERGE_WINDOW_CI_GATE unset with the read-only broker reader"))
 		}
-		switch {
-		case contentsProfile == "":
-			problems.add(mergeWindowContentsProfileSetting, "required", fmt.Errorf("%s must name a separate Contents-read profile for the broker-backed merge window", mergeWindowContentsProfileSetting))
-		case contentsProfile == profile:
-			problems.invalid(mergeWindowContentsProfileSetting, fmt.Errorf("%s must differ from %s", mergeWindowContentsProfileSetting, gitHubReadProfileSetting))
-		}
 	}
-	if len(boot.MergeWindowRepos) == 0 && contentsProfile != "" {
-		switch {
-		case !problems.has("DISPATCH_MERGE_WINDOW_REPOS"):
-			problems.invalid(mergeWindowContentsProfileSetting, fmt.Errorf("%s requires a configured merge window", mergeWindowContentsProfileSetting))
-		case contentsProfile == profile:
-			problems.invalid(mergeWindowContentsProfileSetting, fmt.Errorf("%s must differ from %s", mergeWindowContentsProfileSetting, gitHubReadProfileSetting))
-		}
+	switch {
+	case !problems.has("DISPATCH_MERGE_WINDOW_REPOS") && len(boot.MergeWindowRepos) == 0 && contentsProfile != "":
+		problems.invalid(mergeWindowContentsProfileSetting, fmt.Errorf("%s requires a configured merge window", mergeWindowContentsProfileSetting))
+	case contentsProfile != "" && contentsProfile == profile:
+		problems.invalid(mergeWindowContentsProfileSetting, fmt.Errorf("%s must differ from %s", mergeWindowContentsProfileSetting, gitHubReadProfileSetting))
+	case !problems.has("DISPATCH_MERGE_WINDOW_REPOS") && len(boot.MergeWindowRepos) > 0 && contentsProfile == "":
+		problems.add(mergeWindowContentsProfileSetting, "required", fmt.Errorf("%s must name a separate Contents-read profile for the broker-backed merge window", mergeWindowContentsProfileSetting))
 	}
 	if problems.stop() {
 		return
@@ -95,16 +89,16 @@ func collectResultsGitHub(env settingValues, boot *bootConfig, problems *setting
 	}
 
 	identity := cipherclient.ProjectedToken{Path: boot.AgentSecretsTokenFile, Setting: cipher.TokenFileSetting}
-	if !problems.firstOnly && identity.Path != "" && !problems.has(cipher.TokenFileSetting) {
-		if _, _, err := identity.ReadPodIdentity(context.Background()); err != nil {
-			problems.invalid(cipher.TokenFileSetting, fmt.Errorf("configure the broker-backed GitHub comparison reader: %w", err))
-		}
-	}
 	if problems.has(
 		gitHubReadProfileSetting, gitHubReadRepositorySetting, gitHubReadServiceSetting, mergeWindowContentsProfileSetting,
 		"DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_MERGE_BOT_MODES", "DISPATCH_MERGE_WINDOW_CI_GATE",
 		brokerURLSetting, cipher.TokenFileSetting, githubAPIBaseSetting,
 	) {
+		if identity.Path != "" && !problems.has(cipher.TokenFileSetting) {
+			if _, _, err := identity.ReadPodIdentity(context.Background()); err != nil {
+				problems.invalid(cipher.TokenFileSetting, fmt.Errorf("configure the broker-backed GitHub comparison reader: %w", err))
+			}
+		}
 		return
 	}
 
