@@ -216,6 +216,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	checkNearestCutClock(t, live.SQL, main.SQL, cutWalkRawCountsSQL)
 	raw := cutWalkRawCounts(t, database, cut, live)
 	cutReadsEachCase(t, database, filled, func(t *testing.T, database *store.Store, c cutReadsCase) {
+		checkNearestCutCase(t, database, c)
 		sampler := cutReadsSampler{database: database}
 		label := c.label()
 		kinds := searchKindsAsked(searchMeaningUnindexedKinds)
@@ -229,13 +230,42 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	})
 }
 
-var nearestReadClock = regexp.MustCompile(`(?i)\b(?:(?:now|clock_timestamp|statement_timestamp|transaction_timestamp)\s*\(|current_(?:timestamp|date)|localtimestamp\b)`)
+func checkNearestCutCase(t *testing.T, database *store.Store, c cutReadsCase) {
+	t.Helper()
+	var visibilityRows, changed, wantChanged int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select (select count(*) from public.graph_nodes where source_event = -7),
+		       count(*) filter (where body like '% (then)'),
+		       count(*) filter (where hashtext(id) % nullif($1, 0) = 0)
+		  from public.search_text_versions`, c.every).Scan(&visibilityRows, &changed, &wantChanged); err != nil {
+		t.Fatalf("%s: read the nearest corpus case counts: %v", c.label(), err)
+	}
+	if (visibilityRows > 0) != c.few {
+		t.Fatalf("%s: found %d graph_nodes rows with source_event = -7, want such rows present=%t", c.label(), visibilityRows, c.few)
+	}
+	if c.every > 0 && wantChanged == 0 {
+		t.Fatalf("%s: found %d changed search_text_versions rows and no rows eligible for the requested changes", c.label(), changed)
+	}
+	if changed != wantChanged {
+		t.Fatalf("%s: found %d changed search_text_versions rows, want %d", c.label(), changed, wantChanged)
+	}
+}
+
+var nearestReadClock = regexp.MustCompile(`(?i)\b(?:(?:now|clock_timestamp|statement_timestamp|transaction_timestamp|timeofday)\s*\(|(?:current_timestamp|current_date|localtimestamp)\b)|'now'\s*::\s*timestamptz\b`)
+
+func TestNearestCutClock(t *testing.T) {
+	t.Parallel()
+	checkNearestCutClock(t, "select known_at, current_timestamp_at, timeofday_label, 'snow'::text")
+}
 
 func checkNearestCutClock(t *testing.T, statements ...string) {
 	t.Helper()
-	for _, clock := range []string{"now()", "CURRENT_TIMESTAMP", "clock_timestamp()"} {
+	for _, clock := range []string{
+		"now()", "clock_timestamp()", "statement_timestamp()", "transaction_timestamp()",
+		"CURRENT_TIMESTAMP", "CURRENT_DATE", "LOCALTIMESTAMP", "'now'::timestamptz", "timeofday()",
+	} {
 		if !nearestReadClock.MatchString("embedded_at <= " + clock) {
-			t.Fatalf("the clock check missed a wall-clock filter on a restored row: %s", clock)
+			t.Errorf("the clock check missed a wall-clock filter on a restored row: %s", clock)
 		}
 	}
 	for _, statement := range statements {
