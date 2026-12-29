@@ -257,6 +257,7 @@ type sideBySideRecording struct {
 	logged   sidebyside.ChangeCursor
 	namer    sidebyside.Namer
 	search   sidebyside.SearchOrder
+	tags     *sideBySideQuestionMaps
 	t        *testing.T
 	mount    string
 	step     string
@@ -304,6 +305,7 @@ func (w *callerWorld) recordSideBySide(t *testing.T, building sideBySideWorld, d
 			Unset: sideBySideUnset(w.served.deps),
 		},
 		lines: json.NewEncoder(written),
+		tags:  captureSideBySideQuestionMaps(w.served),
 	}
 	rec.settle = func(t *testing.T) { sideBySideSettle(t, w.served, w.database) }
 	writeSideBySide(t, filepath.Join(dir, sidebyside.WorldFile), rec.world)
@@ -340,6 +342,7 @@ func (w *callerWorld) recordSideBySide(t *testing.T, building sideBySideWorld, d
 	testcleanup.Add(t, listener.Close)
 	w.listener = listener
 	for name, signIn := range w.signIns {
+		rec.tags.watch(signIn.served)
 		signIn.handler = rec.handler(signIn.handler, name)
 	}
 	return rec
@@ -471,6 +474,13 @@ func (rec *sideBySideRecording) handler(next http.Handler, server string) http.H
 				t.Errorf("%s %s: %v", r.Method, r.URL, err)
 			}
 			request.Answer = &sidebyside.Answer{Status: tee.status, Header: w.Header().Clone(), Body: answered}
+			if rec.tags != nil {
+				aad, err := rec.tags.answer(w.Header())
+				if err != nil {
+					t.Errorf("%s as %s: %v", rec.mount, rec.caller, err)
+				}
+				request.Answer.QuestionMapAAD = aad
+			}
 			if rec.own {
 				rec.answered = *request.Answer
 			}

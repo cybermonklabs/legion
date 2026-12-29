@@ -381,7 +381,7 @@ func (b *both) cloneWorld(ctx context.Context, world sidebyside.World) error {
 // serve starts each side's server on its clone, waits for both to boot and settle, adds the change
 // log to each clone and compares the two clones whole, as their boots left them.
 func (b *both) serve(ctx context.Context, opts worldOptions, world sidebyside.World, log *runLog) error {
-	b.cmp.tagKey, b.cmp.gitHubTokenKey = world.TagKey, world.GitHubTokenKey
+	b.cmp.gitHubTokenKey = world.GitHubTokenKey
 	var started [2]time.Time
 	for which, root := range [2]string{opts.base, opts.head} {
 		name := side(which).String()
@@ -412,7 +412,7 @@ func (b *both) serve(ctx context.Context, opts worldOptions, world sidebyside.Wo
 		if ready.Form != sidebyside.Form {
 			return fmt.Errorf("the %s's ready file is of form %d, and this run reads form %d", side(which), ready.Form, sidebyside.Form)
 		}
-		s.servers, s.control = ready.Servers, ready.Control
+		s.servers, s.control, s.tagKey = ready.Servers, ready.Control, ready.TagKey
 		if err := s.settle(ctx, client); err != nil {
 			return fmt.Errorf("the %s's boot: %w", side(which), err)
 		}

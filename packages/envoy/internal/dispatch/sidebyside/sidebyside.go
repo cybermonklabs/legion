@@ -29,7 +29,7 @@ import (
 )
 
 // Form is the version of the files. A binary refuses a file of another form.
-const Form = 8
+const Form = 9
 
 // The flags and tests of package api's test binary.
 const (
@@ -276,6 +276,8 @@ type Answer struct {
 	Status int         `json:"status"`
 	Header http.Header `json:"header,omitempty"`
 	Body   []byte      `json:"body,omitempty"`
+	// QuestionMapAAD is the associated data the producer bound a question-map ETag to.
+	QuestionMapAAD []byte `json:"question_map_aad,omitempty"`
 }
 
 // PlainBody answers what a body holds: a compressed one's text, since two sides that answer alike but
@@ -381,10 +383,13 @@ type Serve struct {
 // Ready is the serve mode's ready file.
 type Ready struct {
 	Form int `json:"form"`
-	// Control is the control server's URL: POST /settle, POST /state with a State, GET /published.
+	// Control is the control server's URL: POST /settle, POST /state with a State, GET /published,
+	// POST /question-map-tag.
 	Control string `json:"control"`
 	// Servers holds the URL of each of the world's servers, by Request.Server.
 	Servers map[string]string `json:"servers"`
+	// TagKey is the key this side's servers seal a question map's ETag with.
+	TagKey []byte `json:"tag_key,omitempty"`
 }
 
 // Published is the control server's answer to GET /published: each envelope the world's server

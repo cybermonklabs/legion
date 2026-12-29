@@ -1,12 +1,21 @@
 package main
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // sealedToken seals a GitHub token as the server does: under a random nonce, bound to the token's kind
@@ -69,4 +78,188 @@ func TestASealedTokenIsOpenedAndTheTokenItHoldsCompared(t *testing.T) {
 		namedOnly(t, run.rows(0, shapes, stored(seal(baseMint)), stored(seal(headMint))))
 		namedOnly(t, run.rows(0, shapes, stored(seal(baseMint)), stored(seal(another))), column)
 	})
+}
+
+func fixtureQuestionMapKey() []byte {
+	return auth.SingleSigningKey("signing-key").Derive("dispatch question-map etag v1")[0]
+}
+
+func withTagControl(t *testing.T, s *sideServers, lookup func(tag string) ([]byte, bool)) {
+	t.Helper()
+	upstream := s.control
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/question-map-tag" {
+			body, _ := io.ReadAll(r.Body)
+			aad, ok := lookup(string(body))
+			if !ok {
+				http.Error(w, "the question-map ETag has no captured producer context", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(sidebyside.QuestionMapTagContext{AAD: aad})
+			return
+		}
+		req, err := http.NewRequestWithContext(r.Context(), r.Method, upstream+r.URL.RequestURI(), r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer res.Body.Close()
+		w.WriteHeader(res.StatusCode)
+		_, _ = io.Copy(w, res.Body)
+	}))
+	testcleanup.Add(t, proxy.Close)
+	s.control = proxy.URL
+}
+
+func runQuestionMapPair(t *testing.T, left, right *stub, requests []sidebyside.Request) (*runLog, error) {
+	t.Helper()
+	ctx := t.Context()
+	sides := [2]*sideServers{left.sideServers, right.sideServers}
+	sides[head].which = head
+	shapes, err := tableShapes(ctx, sides[base].pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := newRunLog(nil)
+	log.Requests = requests
+	r := &runner{cmp: newComparer(), client: newClient(), sides: sides, shapes: shapes, log: log}
+	return log, r.sendAll(ctx, requests)
+}
+
+func serveQuestionMapAnswer(s *stub, tag string) {
+	s.mux.HandleFunc("GET /api/v1/references/questions", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("ETag", tag)
+		_, _ = w.Write([]byte(`{"questions":[]}`))
+	})
+}
+
+func TestAQuestionMapsTagOpensThroughTheRunnerAndComparesWhatItHolds(t *testing.T) {
+	t.Parallel()
+	key := fixtureQuestionMapKey()
+	const document = "b719d43c-110a-4abc-87b2-602d56cde614"
+	aad := []byte("trees=true\nparser=1\nbuild=\"\"\nroute=\"/api/v1/references/questions\"\nkind=\"artifact\"\nid=\"" + document + "\"\ncred=\"user:alice\"\n")
+	newRequest := func() []sidebyside.Request {
+		return []sidebyside.Request{{
+			Mount: "GET /api/v1/references/questions", Caller: "cookie",
+			Method: http.MethodGet, Target: "/api/v1/references/questions",
+			Answer: &sidebyside.Answer{Status: http.StatusOK},
+		}}
+	}
+
+	t.Run("one state sealed twice", func(t *testing.T) {
+		t.Parallel()
+		left, right := newStub(t, ""), newStub(t, "")
+		leftTag := sealedMap(t, key, aad, `{"d":"`+document+`","dr":4}`)
+		rightTag := sealedMap(t, key, aad, `{"d":"`+document+`","dr":4}`)
+		left.tagKey, right.tagKey = key, key
+		serveQuestionMapAnswer(left, leftTag)
+		serveQuestionMapAnswer(right, rightTag)
+		withTagControl(t, left.sideServers, func(tag string) ([]byte, bool) { return aad, tag == leftTag })
+		withTagControl(t, right.sideServers, func(tag string) ([]byte, bool) { return aad, tag == rightTag })
+		log, err := runQuestionMapPair(t, left, right, newRequest())
+		if err != nil {
+			t.Fatal(err)
+		}
+		noneFound(t, log)
+	})
+
+	t.Run("two different states", func(t *testing.T) {
+		t.Parallel()
+		left, right := newStub(t, ""), newStub(t, "")
+		leftTag := sealedMap(t, key, aad, `{"d":"`+document+`","dr":4}`)
+		rightTag := sealedMap(t, key, aad, `{"d":"`+document+`","dr":5}`)
+		left.tagKey, right.tagKey = key, key
+		serveQuestionMapAnswer(left, leftTag)
+		serveQuestionMapAnswer(right, rightTag)
+		withTagControl(t, left.sideServers, func(tag string) ([]byte, bool) { return aad, tag == leftTag })
+		withTagControl(t, right.sideServers, func(tag string) ([]byte, bool) { return aad, tag == rightTag })
+		log, err := runQuestionMapPair(t, left, right, newRequest())
+		if err != nil {
+			t.Fatal(err)
+		}
+		namedOnly(t, log.Differences, "header Etag")
+	})
+}
+
+func TestAQuestionMapsTagThatCannotOpenEndsTheRunNonZero(t *testing.T) {
+	t.Parallel()
+	key := fixtureQuestionMapKey()
+	const (
+		document = "b719d43c-110a-4abc-87b2-602d56cde614"
+		mount    = "GET /api/v1/references/questions"
+		caller   = "cookie"
+	)
+	aad := []byte("trees=true\nparser=1\nbuild=\"\"\nroute=\"/api/v1/references/questions\"\nkind=\"artifact\"\nid=\"" + document + "\"\ncred=\"user:alice\"\n")
+	validHeadTag := sealedMap(t, key, aad, `{"d":"`+document+`","dr":4}`)
+	held, err := base64.RawURLEncoding.DecodeString(strings.TrimSuffix(strings.TrimPrefix(validHeadTag, `"qm3.`), `"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	held[len(held)-1] ^= 1
+	alteredTag := `"qm3.` + base64.RawURLEncoding.EncodeToString(held) + `"`
+
+	secrets := []string{
+		string(key),
+		base64.RawURLEncoding.EncodeToString(key),
+		hex.EncodeToString(key),
+		string(aad),
+		base64.RawURLEncoding.EncodeToString(aad),
+		"cred=",
+		document,
+	}
+
+	for _, tc := range []struct {
+		name    string
+		headTag string
+		headKey []byte
+		headAAD []byte
+		hasAAD  bool
+	}{
+		{"altered tag", alteredTag, key, aad, true},
+		{"another associated data", validHeadTag, key, append(bytes.Clone(aad), 'x'), true},
+		{"another key", validHeadTag, bytes.Repeat([]byte{'x'}, 32), aad, true},
+		{"missing key", validHeadTag, nil, aad, true},
+		{"no captured associated data", validHeadTag, key, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			left, right := newStub(t, ""), newStub(t, "")
+			leftTag := sealedMap(t, key, aad, `{"d":"`+document+`","dr":4}`)
+			left.tagKey, right.tagKey = key, tc.headKey
+			serveQuestionMapAnswer(left, leftTag)
+			serveQuestionMapAnswer(right, tc.headTag)
+			withTagControl(t, left.sideServers, func(tag string) ([]byte, bool) { return aad, tag == leftTag })
+			withTagControl(t, right.sideServers, func(tag string) ([]byte, bool) { return tc.headAAD, tc.hasAAD && tag == tc.headTag })
+			_, err := runQuestionMapPair(t, left, right, []sidebyside.Request{{
+				Mount: mount, Caller: caller,
+				Method: http.MethodGet, Target: "/api/v1/references/questions",
+				Answer: &sidebyside.Answer{Status: http.StatusOK},
+			}})
+			if err == nil {
+				t.Fatal("want a run error when a question-map ETag cannot open")
+			}
+			var stdout, stderr bytes.Buffer
+			if exit := conclude(t.TempDir(), report{}, err, &stdout, &stderr); exit != 2 {
+				t.Fatalf("exit %d, want 2", exit)
+			}
+			text := stderr.String()
+			for _, secret := range secrets {
+				if strings.Contains(text, secret) {
+					t.Fatal("stderr leaked key, associated data or plaintext")
+				}
+			}
+			for _, want := range []string{mount, caller, "head"} {
+				if !strings.Contains(text, want) {
+					t.Errorf("stderr %q does not name %q", text, want)
+				}
+			}
+		})
+	}
 }

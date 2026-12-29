@@ -179,7 +179,7 @@ func TestATokensPrefixAndHashMatchOnlyWhereTheTokenItselfDoes(t *testing.T) {
 		"table agent_tokens column prefix", "table agent_tokens column token_hash")
 }
 
-func sealedMap(t *testing.T, key []byte, credential, state string) string {
+func sealedMap(t *testing.T, key, aad []byte, state string) string {
 	t.Helper()
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -189,27 +189,39 @@ func sealedMap(t *testing.T, key []byte, credential, state string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return `"qm3.` + base64.RawURLEncoding.EncodeToString(aead.Seal(nil, nil, []byte(state), []byte(credential))) + `"`
+	return `"qm3.` + base64.RawURLEncoding.EncodeToString(aead.Seal(nil, nil, []byte(state), aad)) + `"`
 }
 
 // The question map's ETag seals what the answer was read at under a random nonce, so it differs on
-// every answer. The run opens it with the worlds' key and compares what it holds.
+// every answer. The comparer compares the authenticated state the runner opened, and never treats
+// an unopened sealed tag as equal.
 func TestAQuestionMapsTagIsOpenedAndWhatItHoldsCompared(t *testing.T) {
 	t.Parallel()
-	key := []byte(strings.Repeat("k", 32))
+	key := fixtureQuestionMapKey()
+	aad := []byte("trees=true\nkind=\"artifact\"\n")
 	const document = "b719d43c-110a-4abc-87b2-602d56cde614"
 	tagged := func(state string) answer {
 		answered := jsonAnswer(200, `{"questions":[]}`)
-		answered.Header.Set("ETag", sealedMap(t, key, "alice", state))
+		tag := sealedMap(t, key, aad, state)
+		plain, err := sidebyside.OpenQuestionMapTag(key, aad, tag)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opened, err := decodeJSON(plain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answered.Header.Set("ETag", tag)
+		answered.questionMap = opened
 		return answered
 	}
 	run := onePlainRequest()
-	run.tagKey = key
 	namedOnly(t, run.answers(0, tagged(`{"d":"`+document+`","dr":4}`), tagged(`{"d":"`+document+`","dr":4}`)))
 	namedOnly(t, run.answers(0, tagged(`{"d":"`+document+`","dr":4}`), tagged(`{"d":"`+document+`","dr":5}`)), "header Etag")
-	unsealed := tagged(`{"d":"` + document + `","dr":4}`)
-	unsealed.Header.Set("ETag", `"qm3.AAAA"`)
-	namedOnly(t, run.answers(0, tagged(`{"d":"`+document+`","dr":4}`), unsealed), "header Etag")
+	unopened := jsonAnswer(200, `{"questions":[]}`)
+	unopened.Header.Set("ETag", `"qm3.AAAA"`)
+	namedOnly(t, run.answers(0, tagged(`{"d":"`+document+`","dr":4}`), unopened), "header Etag")
+	namedOnly(t, run.answers(0, unopened, unopened), "header Etag")
 }
 
 // An event feed's ETag digests its issue's created_at, which the page need not show: two pages of

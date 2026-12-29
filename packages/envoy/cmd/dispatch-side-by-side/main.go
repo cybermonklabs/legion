@@ -40,6 +40,10 @@
 // head build one server, as where a head changes tests alone, the report and the last line say that
 // both sides are the same code: such a run judges no change.
 //
+// A question-map ETag is compared by its authenticated JSON state. Each side records its fixture key
+// and captures the associated data at its producer. A missing key, missing capture or failed
+// authentication ends the run with exit 2, naming the request, caller and side.
+//
 // How often, and in which order, one transaction writes a row is no difference where at its end every
 // row, the events with their order and the answer are the same. The report lists each such row.
 //
@@ -126,6 +130,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	found, err := sideBySide(ctx, opts, stdout)
+	return conclude(opts.out, found, err, stdout, stderr)
+}
+
+func conclude(out string, found report, err error, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintln(stderr, "dispatch-side-by-side:", err)
 		return 2
@@ -135,7 +143,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if exit == 2 {
 		told = stderr
 	}
-	fmt.Fprintf(told, "dispatch-side-by-side: %s; %s\n", why, filepath.Join(opts.out, "report.md"))
+	fmt.Fprintf(told, "dispatch-side-by-side: %s; %s\n", why, filepath.Join(out, "report.md"))
 	return exit
 }
 

@@ -2,10 +2,7 @@ package main
 
 import (
 	"bytes"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -42,6 +39,8 @@ type answer struct {
 	Body   []byte
 	// asked is the span from the send of the request to the end of its answer.
 	asked window
+
+	questionMap any
 }
 
 // difference is one place where the two servers disagree, charged to the request at index Request
@@ -85,7 +84,7 @@ var leftOutHeaders = map[string]string{
 // they are compared as the body's own bytes are, so equal where the bodies' bytes are equal.
 var derivedHeaders = map[string]string{
 	"Etag": "a digest of the body's bytes: where the bodies differ only by matched ids and times, it is matched as an id. A question " +
-		"map's (qm3.) is sealed under a random nonce: it is opened, and what it holds compared as a body's members are",
+		"map's (qm3.) is sealed under a random nonce: it is authenticated with the side's key and captured associated data, and what it holds compared as a body's members are",
 	"Content-Length": "the size of the body's bytes: where the bodies differ only by matched ids and times, the body's comparison covers it",
 }
 
@@ -127,8 +126,6 @@ type comparer struct {
 	// and counted how many rows each let pass.
 	accepted      []acceptance
 	here, counted []int
-	// tagKey is the key the world's servers seal a question map's ETag with.
-	tagKey []byte
 	// gitHubTokenKey is the key they seal a person's GitHub tokens with.
 	gitHubTokenKey []byte
 	// readAt is, for each side, the span that holds the moment the answer being compared counts its ages
@@ -518,7 +515,7 @@ func (c *comparer) heads(at int, left, right answer) []difference {
 			}
 		case name == "Etag":
 			// A 304 has no body, so its tag digests bytes that the answer does not show.
-			if !c.sameTag(lt, rt, sameBytes && len(left.Body) > 0) {
+			if !c.sameTag(lt, rt, left.questionMap, right.questionMap, sameBytes && len(left.Body) > 0) {
 				differ("header "+name, lt, rt)
 			}
 		default:
@@ -549,46 +546,19 @@ func (c *comparer) answers(at int, left, right answer) []difference {
 }
 
 // sameTag holds two ETags to be the same: equal where the bodies' bytes are, unless the route's tag
-// digests more than they show, and otherwise matched as ids; a question map's is opened first.
-func (c *comparer) sameTag(left, right string, sameBytes bool) bool {
-	l, lsealed := c.openTag(left)
-	r, rsealed := c.openTag(right)
+// digests more than they show, and otherwise matched as ids; a question map's is compared by the
+// state authenticated when the answer arrived.
+func (c *comparer) sameTag(left, right string, leftState, rightState any, sameBytes bool) bool {
+	if sidebyside.IsQuestionMapTag(left) || sidebyside.IsQuestionMapTag(right) {
+		return leftState != nil && rightState != nil && c.sameAny(leftState, rightState)
+	}
 	switch {
-	case lsealed && rsealed:
-		return c.sameAny(l, r)
-	case lsealed || rsealed:
-		return false
 	case left == right:
 		return true
 	case sameBytes && tagsPastTheBody[c.route] == "":
 		return false
 	}
 	return c.match(left, right)
-}
-
-const sealedTag = `"qm3.`
-
-// openTag answers what a question map's ETag holds: AES-GCM under a random nonce, which leads the
-// sealed bytes. It reads the state without checking the seal, whose associated data names the
-// caller's credential, which the run does not know: a tag it opens wrongly holds no JSON.
-func (c *comparer) openTag(tag string) (any, bool) {
-	const nonce, seal = 12, 16
-	encoded, named := strings.CutPrefix(tag, sealedTag)
-	if !named {
-		return nil, false
-	}
-	sealed, err := base64.RawURLEncoding.DecodeString(strings.TrimSuffix(encoded, `"`))
-	if err != nil || len(sealed) < nonce+seal {
-		return nil, false
-	}
-	block, err := aes.NewCipher(c.tagKey)
-	if err != nil {
-		return nil, false
-	}
-	state := make([]byte, len(sealed)-nonce-seal)
-	cipher.NewCTR(block, append(slices.Clone(sealed[:nonce]), 0, 0, 0, 2)).XORKeyStream(state, sealed[nonce:len(sealed)-seal])
-	held, err := decodeJSON(state)
-	return held, err == nil
 }
 
 // published compares what each side published on the bus while it served request at: the outbox

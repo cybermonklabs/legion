@@ -40,6 +40,7 @@ type sideServers struct {
 	// the row or a line named it.
 	serials map[string]map[string]string
 	search  sidebyside.SearchOrder
+	tagKey  []byte
 }
 
 func newSide(which side) *sideServers {
@@ -393,7 +394,14 @@ func (s *sideServers) send(ctx context.Context, client *http.Client, request sid
 		header.Set("DPoP", proof)
 	}
 	if request.Socket {
-		return dialSocket(ctx, address, request, header)
+		got, err := dialSocket(ctx, address, request, header)
+		if err != nil {
+			return answer{}, err
+		}
+		if err := s.openQuestionMapTag(ctx, client, &got); err != nil {
+			return answer{}, err
+		}
+		return got, nil
 	}
 	sent := time.Now()
 	sending, err := http.NewRequestWithContext(ctx, request.Method, address+request.Target, bytes.NewReader(request.Pad.Of(request.Body)))
@@ -420,7 +428,39 @@ func (s *sideServers) send(ctx context.Context, client *http.Client, request sid
 	if body, err = sidebyside.PlainBody(response.Header, body); err != nil {
 		return answer{}, err
 	}
-	return answer{Status: response.StatusCode, Header: response.Header, Body: body, asked: window{start: sent, end: time.Now()}}, nil
+	got := answer{Status: response.StatusCode, Header: response.Header, Body: body, asked: window{start: sent, end: time.Now()}}
+	if err := s.openQuestionMapTag(ctx, client, &got); err != nil {
+		return answer{}, err
+	}
+	return got, nil
+}
+
+func (s *sideServers) openQuestionMapTag(ctx context.Context, client *http.Client, got *answer) error {
+	tags := got.Header.Values("ETag")
+	if !slices.ContainsFunc(tags, sidebyside.IsQuestionMapTag) {
+		return nil
+	}
+	if len(tags) != 1 {
+		return errors.New("the question-map answer has more than one ETag")
+	}
+	raw, err := s.call(ctx, client, http.MethodPost, "/question-map-tag", []byte(tags[0]))
+	if err != nil {
+		return fmt.Errorf("read the question-map ETag's captured context: %w", err)
+	}
+	var captured sidebyside.QuestionMapTagContext
+	if err := json.Unmarshal(raw, &captured); err != nil {
+		return errors.New("the question-map ETag's captured context is malformed")
+	}
+	plain, err := sidebyside.OpenQuestionMapTag(s.tagKey, captured.AAD, tags[0])
+	if err != nil {
+		return err
+	}
+	state, err := decodeJSON(plain)
+	if err != nil {
+		return errors.New("the question-map ETag's state is malformed")
+	}
+	got.questionMap = state
+	return nil
 }
 
 func dialSocket(ctx context.Context, address string, request sidebyside.Request, header http.Header) (answer, error) {

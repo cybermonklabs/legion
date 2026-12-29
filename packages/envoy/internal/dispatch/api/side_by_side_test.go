@@ -197,6 +197,7 @@ type sideBySideServed struct {
 	resumed  []string
 	urls     map[string]string
 	ids      *sidebyside.LineIDs
+	tags     *sideBySideQuestionMaps
 }
 
 // TestSideBySideServe serves, with -side-by-side-serve, the world its file names: it migrates the
@@ -205,8 +206,9 @@ type sideBySideServed struct {
 // broker of its own, with the two sign-in servers forCaller gives the going-run review routes, and an
 // outbox relay beside it whose publisher it reads. Each request reaches the server from the address
 // the recorder's did (brokerTestAddress). A control server settles the world (sideBySideSettle), sets
-// what a drive set outside a request and the database (worldParts.set) and answers what the world
-// published since the last read, until standard input closes.
+// what a drive set outside a request and the database (worldParts.set), answers what the world
+// published since the last read, and returns captured question-map ETag associated data on
+// POST /question-map-tag, until standard input closes.
 //
 //nolint:paralleltest // it reads a flag, and runs alone in the side-by-side run's process
 func TestSideBySideServe(t *testing.T) {
@@ -248,6 +250,10 @@ func TestSideBySideServe(t *testing.T) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		if r.Method == http.MethodPost && r.URL.Path == "/question-map-tag" {
+			world.tags.serve(w, string(body))
+			return
+		}
 		work := job{call: r.Method + " " + r.URL.Path, body: body, done: make(chan answer, 1)}
 		select {
 		case jobs <- work:
@@ -267,7 +273,8 @@ func TestSideBySideServe(t *testing.T) {
 		}
 	}))
 	testcleanup.Add(t, control.Close)
-	writeSideBySide(t, serve.Ready, sidebyside.Ready{Form: sidebyside.Form, Control: control.URL, Servers: world.urls})
+	writeSideBySide(t, serve.Ready, sidebyside.Ready{Form: sidebyside.Form, Control: control.URL, Servers: world.urls,
+		TagKey: sideBySideQuestionMapKey(world.served.deps.QuestionMapETagKeys)})
 	stdin := make(chan struct{})
 	go func() {
 		_, _ = io.Copy(io.Discard, os.Stdin)
@@ -349,6 +356,7 @@ func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.Wor
 	options.agentPublisher = world.agents
 	world.stream = options.agentStream.(*agentstream.Memory)
 	handler, served, deps, registered := newRegisteredTestServer(t, options)
+	world.tags = captureSideBySideQuestionMaps(registered)
 	if setting.hooks {
 		callerHookedDocuments(t, registered, &deps, served)
 	}
@@ -369,6 +377,7 @@ func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.Wor
 		signedDeps.Identity = signIn
 		mux := http.NewServeMux()
 		signedServer := register(mux, registered.lifetime, signedDeps)
+		world.tags.watch(signedServer)
 		testcleanup.Add(t, func() { waitBackgroundOf(t, signedServer) })
 		world.urls[name] = sideBySideListen(t, mux)
 	}
