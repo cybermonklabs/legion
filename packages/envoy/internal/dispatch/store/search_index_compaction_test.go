@@ -287,9 +287,9 @@ func TestAStepThatALimitEndsSaysWhetherItLostItsJoin(t *testing.T) {
 // may write an event that carries that time, and so does one that has the name of a step without the
 // lease of the steps, or the lease without the name.
 //
-// Negative controls: a query that does not leave the step out answers the step's start, and the
-// first cut is refused; a query that asks for the name alone, or for the lease alone, answers the
-// cut after the transaction that has it.
+// Negative controls: a query that does not leave the step out ends the reach at the step's start; a
+// query that asks for the name alone, or for the lease alone, answers a reach after the start of the
+// transaction that has it.
 func TestAStepDoesNotHoldBackASearchAtAPastTime(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -314,8 +314,8 @@ func TestAStepDoesNotHoldBackASearchAtAPastTime(t *testing.T) {
 	s.beforeSearchIndexStepCommit = func(_ context.Context, tx pgx.Tx) error {
 		reached = true
 		start, cut := justAfter(tx)
-		if _, err := s.TextVersionsAt(ctx, cut); err != nil {
-			t.Errorf("a cut after the step began at %s: %v", start, err)
+		if reach, ok, err := s.TextVersionsReach(ctx); err != nil || !ok || reach.Before(cut) {
+			t.Errorf("beside the step, which began at %s, the reach is %s (%v, %v), want a time after that start", start, reach, ok, err)
 		}
 		for _, privilege := range []string{"INSERT", "UPDATE"} {
 			var oldest *time.Time
@@ -350,10 +350,9 @@ func TestAStepDoesNotHoldBackASearchAtAPastTime(t *testing.T) {
 		if other.lease && !takeStepLease(t, writer) {
 			t.Fatalf("%s did not get the free lease", other.what)
 		}
-		start, cut := justAfter(writer)
-		var refusal *TextVersionsNotReachedError
-		if _, err := s.TextVersionsAt(ctx, cut); !errors.As(err, &refusal) || refusal.Reach.After(start) {
-			t.Errorf("a cut after %s began at %s answered %v, want a refusal that reaches no further than that start", other.what, start, err)
+		start, _ := justAfter(writer)
+		if reach, ok, err := s.TextVersionsReach(ctx); err != nil || !ok || reach.After(start) {
+			t.Errorf("beside %s, which began at %s, the reach is %s (%v, %v), want a time no later than that start", other.what, start, reach, ok, err)
 		}
 		if err := writer.Rollback(ctx); err != nil {
 			t.Fatal(err)
