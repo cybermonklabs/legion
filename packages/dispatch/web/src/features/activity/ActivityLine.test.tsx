@@ -712,3 +712,48 @@ test.each([
     }
   }
 });
+
+test.each([
+  {
+    name: "a hidden controller that comes, for an outsider",
+    session: "",
+    previous_session: null,
+    activity: "registered a controller",
+    description: "Controller registered",
+  },
+  {
+    name: "a hidden controller that goes, for an outsider",
+    session: null,
+    previous_session: "",
+    activity: "cleared the controller",
+    description: "Controller cleared",
+  },
+  {
+    name: "a controller that comes, for a member",
+    session: "session-private",
+    previous_session: null,
+    activity: "registered a controller",
+    description: "Controller registered",
+  },
+  {
+    name: "a controller that goes, for a member",
+    session: null,
+    previous_session: "session-private",
+    activity: "cleared the controller",
+    description: "Controller cleared",
+  },
+])("$name reads true in both event views", (change) => {
+  const event: DispatchEvent = {
+    ...base,
+    id: 15,
+    seq: 15,
+    type: "project.controller_changed",
+    payload: {
+      session: change.session,
+      previous_session: change.previous_session,
+      written_at: base.created_at,
+    },
+  };
+  expect(activityDescription(event)).toBe(change.activity);
+  expect(eventDescription(event)).toBe(change.description);
+});

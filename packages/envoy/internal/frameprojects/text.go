@@ -40,15 +40,10 @@ type Text struct {
 
 	// Event is the event of a message whose source is Dispatch, and Delivery how it is delivered to
 	// one session. Both are nil for every other message.
-	Event    map[string]json.RawMessage
-	Delivery json.RawMessage
-	// Owner is the project of the event. Second is that of the other issue that the event names
-	// (contracts.DispatchSecondIssueField), where it is another project: such an event is of both.
+	Event         map[string]json.RawMessage
+	Delivery      json.RawMessage
 	Owner, Second string
-	// Undelivered is the projects that a role.undelivered says its own event has
-	// (contracts.UndeliveredProjectsField), and nil where it does not say them. EventProjects leaves
-	// them out: who may not see one of them may still see the project of the notice.
-	Undelivered []string
+	Undelivered   []string
 	// EventErr says why a Dispatch message has no Owner.
 	EventErr error
 }

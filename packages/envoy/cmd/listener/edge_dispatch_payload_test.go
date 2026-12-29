@@ -687,23 +687,37 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 		{"the edge's rule", func(scope copyScope) frameVerdict { return edgeFrameVerdict(nil, projects, scope) }},
 		{"the rule for private projects", func(scope copyScope) frameVerdict {
 			return privateFrameVerdict(sessionScope{known: true, projects: []string{"INFRA"}},
-				func() ([]string, bool) { return projects, true }, func() bool { return false }, scope)
+				func() ([]string, bool) { return projects, true }, scope)
 		}},
 	} {
 		for _, row := range []struct {
 			name, origin string
 			change       change
 			want         frameVerdict
+			recipient    string
 		}{
-			{"a post to the session", own, nil, framePasses()},
-			{"a post to another session", own, toOther, unread},
-			{"a post handed over from the session it names", contracts.LegacyAgentSubject(other), toOther, framePasses()},
-			{"a post handed over from a third session", contracts.LegacyAgentSubject("ses_third"), toOther, unread},
+			{"a post to the session", own, nil, framePasses(), payloadSession},
+			{"a post to another session", own, toOther, unread, ""},
+			{"a post handed over from the session it names", contracts.LegacyAgentSubject(other), toOther, framePasses(), ""},
+			{"a post handed over from a third session", contracts.LegacyAgentSubject("ses_third"), toOther, unread, ""},
 		} {
 			t.Run(rule.name+": "+row.name, func(t *testing.T) {
-				if verdict := rule.verdict(copyScopeOf(payloadSession, own, row.origin, post(row.change))); verdict != row.want {
-					t.Errorf("verdict = {action %d, reason %q}, want {action %d, reason %q}",
+				data := post(row.change)
+				verdict := rule.verdict(copyScopeOf(payloadSession, own, row.origin, data))
+				if verdict.action != row.want.action || verdict.reason != row.want.reason {
+					t.Fatalf("verdict = {action %d, reason %q}, want {action %d, reason %q}",
 						verdict.action, verdict.reason, row.want.action, row.want.reason)
+				}
+				if verdict.action != framePass {
+					return
+				}
+				shown := decodedPayload(t, verdict.data(data))
+				stored := decodedPayload(t, data)
+				if row.recipient == "" {
+					stored["deliveries"].([]any)[0].(map[string]any)["session_id"] = nil
+				}
+				if !reflect.DeepEqual(shown, stored) {
+					t.Errorf("the session gets %v, want %v", shown, stored)
 				}
 			})
 		}
@@ -743,6 +757,16 @@ func TestADirectMessagesKeysAreTheOnesDispatchWrites(t *testing.T) {
 			}
 		}
 	}
+}
+
+func decodedPayload(t *testing.T, data []byte) map[string]any {
+	t.Helper()
+	text := frameprojects.Read(data)
+	var payload map[string]any
+	if err := json.Unmarshal(text.Event["payload"], &payload); err != nil {
+		t.Fatal(err)
+	}
+	return payload
 }
 
 func jsonKeysOf(of reflect.Type) []string {
