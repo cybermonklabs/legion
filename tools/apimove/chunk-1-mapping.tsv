@@ -2372,7 +2372,6 @@ github.com/sjawhar/envoy/internal/dispatch/api	bridge_documents_testhooks.go	Ser
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_documents_testhooks.go	ServerStoreEventDisplayTreesForTest	github.com/sjawhar/envoy/internal/dispatch/api		ServerStoreEventDisplayTreesForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_documents_testhooks.go	ServerVerificationDocumentOfReadForTest	github.com/sjawhar/envoy/internal/dispatch/api		ServerVerificationDocumentOfReadForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_documents_testhooks.go	ShapedCommentShapeForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		ShapedCommentShapeForTest	var
-github.com/sjawhar/envoy/internal/dispatch/api	bridge_documents_testhooks.go	StoredMarkdownForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		StoredMarkdownForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_documents_testhooks.go	SuccessorForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		SuccessorForTest	type
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_documents_testhooks.go	SuggestionOutcomePassForTest	github.com/sjawhar/envoy/internal/dispatch/api		SuggestionOutcomePassForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_documents_testhooks.go	SuggestionScheduleSettleForTest	github.com/sjawhar/envoy/internal/dispatch/api		SuggestionScheduleSettleForTest	func
@@ -5019,6 +5018,7 @@ github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	Stored
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	StoredEndFieldsForTest.Kind	github.com/sjawhar/envoy/internal/dispatch/api/core	StoredEndFieldsForTest	Kind	field
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	StoredEndIdForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		StoredEndIdForTest	func
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	StoredEndKindForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		StoredEndKindForTest	func
+github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	StoredMarkdownForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		StoredMarkdownForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	StringPointersEqualForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		StringPointersEqualForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	SuccessorIsForTest	github.com/sjawhar/envoy/internal/dispatch/api/core		SuccessorIsForTest	var
 github.com/sjawhar/envoy/internal/dispatch/api	bridge_shared_testhooks.go	SuggestionOutcomePageForTest	github.com/sjawhar/envoy/internal/dispatch/api		SuggestionOutcomePageForTest	const
@@ -18790,6 +18790,7 @@ github.com/sjawhar/envoy/internal/dispatch/api	server_routes_state.go	serverRout
 github.com/sjawhar/envoy/internal/dispatch/api	server_routes_state.go	serverRouteState.routeIndex	github.com/sjawhar/envoy/internal/dispatch/api/core	ServerRouteState	RouteIndex	field
 github.com/sjawhar/envoy/internal/dispatch/api	server_routes_state.go	serverRouteState.routeIndexV2	github.com/sjawhar/envoy/internal/dispatch/api/core	ServerRouteState	RouteIndexV2	field
 github.com/sjawhar/envoy/internal/dispatch/api	server_routes_state.go	serverRouteState.openAPI	github.com/sjawhar/envoy/internal/dispatch/api	server	openAPI	private_field
+github.com/sjawhar/envoy/internal/dispatch/api	server_routes_state.go	serverRouteState.openAPIV2Handler	github.com/sjawhar/envoy/internal/dispatch/api/core	ServerRouteState	OpenAPIV2Handler	field
 github.com/sjawhar/envoy/internal/dispatch/api	server_routes_state.go	serverRouteState.referenceReads	github.com/sjawhar/envoy/internal/dispatch/api/core	ServerRouteState	ReferenceReads	field
 github.com/sjawhar/envoy/internal/dispatch/api	server_routes_state.go	serverRouteState.routeRegistries	github.com/sjawhar/envoy/internal/dispatch/api/core	ServerRouteState	RouteRegistries	field
 github.com/sjawhar/envoy/internal/dispatch/api	server_search_state.go	serverSearchState	github.com/sjawhar/envoy/internal/dispatch/api/core		ServerSearchState	type

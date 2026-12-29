@@ -247,6 +247,7 @@ func (rw *rewriter) fragment(d *decl) (renderedDecl, error) {
 		}
 	}
 	piece.readCallbacks()
+	piece.rewriteRefusalSiteNames()
 	var literals []*ast.CompositeLit
 	ast.Inspect(d.node, func(node ast.Node) bool {
 		if piece.err != nil {
@@ -461,6 +462,9 @@ func (f *fragmentRewrite) selection(sel *ast.SelectorExpr) bool {
 				f.err = fmt.Errorf("%s would import api to call %s", f.pkg, obj.Name())
 				return false
 			}
+			if f.refuseUpperStateAdapter(owner) {
+				return false
+			}
 			f.edit(sel.X.Pos(), sel.X.Pos(), "(&"+f.wrapperType(dest)+"{Server: ")
 			end := "})"
 			if f.hasWrapper(sel.X, f.pkg) {
@@ -505,6 +509,9 @@ func (f *fragmentRewrite) wrapperType(pkg string) string {
 func (f *fragmentRewrite) methodExpression(expr *ast.SelectorExpr, method *types.Func, pkg, name string) bool {
 	if pkg == "api" && f.pkg != "api" {
 		f.err = fmt.Errorf("%s would import api to bind %s", f.pkg, method.Name())
+		return false
+	}
+	if f.refuseUpperStateAdapter(f.p.declOf(method)) {
 		return false
 	}
 	typeName := "server"

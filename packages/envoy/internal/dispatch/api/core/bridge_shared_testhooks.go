@@ -1417,6 +1417,8 @@ func StoredEndIdForTest(v *StoredEnd) string { return v.Id }
 
 func StoredEndKindForTest(v *StoredEnd) string { return v.Kind }
 
+var StoredMarkdownForTest = storedMarkdown
+
 var StringPointersEqualForTest = StringPointersEqual
 
 var SuccessorIsForTest = SuccessorIs

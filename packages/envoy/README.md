@@ -103,9 +103,8 @@ Take the program from the row's `primary` tarball and check its sha256 against t
 `checks/subject-order/depguard.yml` holds the order of Dispatch's subjects, the wire families' imports, lib's, and the independent evaluation's, which golangci-lint's depguard checks over every tree of Dispatch's code, generated files included.
 CI runs it as `//packages/envoy/checks/subject-order:subject_order_test`, and over the files that build under `testhooks` as `subject_order_testhooks_test`, with golangci-lint at the version `.github/ci-tools.yaml` pins.
 
-`internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
-run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the
-repository root).
+The API tests live in `internal/dispatch/api/tests/<subject>`, with one test program per subject.
+Use the package and timeout described in `docs/testing/gos-package-deadline.md` at the repository root when running an API test directly.
 
 Run the module's tests with `-tags testhooks`:
 a run without the tag leaves out the tests in files constrained by `testhooks`, and still prints `ok`.

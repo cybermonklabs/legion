@@ -32,6 +32,7 @@ go_test(
         "node_version_missing_test.go",
         "node_visibility_test.go",
         "reference_excerpts_test.go",
+        "reference_links_test.go",
         "reference_reads_test.go",
         "reference_targets_citation_test.go",
         "reference_targets_finding_test.go",

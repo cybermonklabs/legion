@@ -624,6 +624,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.TestHooks = startTestHookFanout(s, lifetime)
 	}
+	s.OpenAPIV2Handler = s.getOpenAPIV2
 	routes := s.routes()
 	s.ResultsRefusal = resultsOnlyRefusal(routes)
 	s.DeploysRefusal = deploysOnlyRefusal(routes)

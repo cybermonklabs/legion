@@ -37,13 +37,19 @@ func (rw *rewriter) rewriteExternal(root string, out fileChanges) error {
 			targets[name] = externalTarget{pkg: dst, name: final}
 		}
 	}
-	if len(targets) == 0 {
-		return nil
-	}
 	const suffix = "/internal/dispatch/api"
 	moduleDir := filepath.Join(root, "..", "..", "..")
 	if !strings.HasSuffix(rw.p.path, suffix) || filepath.Join(moduleDir, filepath.FromSlash(suffix[1:])) != root {
+		if len(targets) == 0 {
+			return nil
+		}
 		return fmt.Errorf("find external importers of %s: expected an internal/dispatch/api directory, got %s", rw.p.path, root)
+	}
+	if err := rw.rewriteRuntimeSourceEdits(root, moduleDir, out); err != nil {
+		return err
+	}
+	if len(targets) == 0 {
+		return nil
 	}
 	packageNames := map[[2]string]map[string]bool{}
 	return filepath.WalkDir(moduleDir, func(filename string, entry fs.DirEntry, err error) error {

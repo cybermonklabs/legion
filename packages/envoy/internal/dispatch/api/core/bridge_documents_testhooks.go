@@ -135,8 +135,6 @@ var SearchPresentTextsForTest = searchPresentTexts
 
 var ShapedCommentShapeForTest = (*ShapedComment).Shape
 
-var StoredMarkdownForTest = storedMarkdown
-
 type SuccessorForTest = Successor
 
 type SuggestionSourceForTest = suggestionSource

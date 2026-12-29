@@ -10,6 +10,7 @@ go_library(
         "diagnostic_names.go",
         "external.go",
         "external_fixtures.go",
+        "external_source_edits.go",
         "interface_names.go",
         "literal.go",
         "load.go",
@@ -35,7 +36,10 @@ go_binary(
 go_test(
     name = "apimove_test",
     srcs = [
+        "external_source_edits_test.go",
         "move_test.go",
+        "refusal_names_test.go",
+        "server_state_test.go",
         "wire_fields_test.go",
     ],
     embed = [":apimove_lib"],

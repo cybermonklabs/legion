@@ -107,7 +107,7 @@ TMPDIR=/path/to/scratch scripts/e2e/daemon-go-job.sh --ref HEAD \
 Repeat `--step` to run steps in order in one pod.
 Each Go step is `<working directory>:<comma-separated packages>:<comma-separated top-level test names>`; a script step is `script:scripts/e2e/<name>.sh` ([Script steps](#script-steps)).
 A named step is one argument, which Linux caps at 128 KiB, so a longer explicit list must be split across steps.
-To run a whole package, use a quoted step such as `--step 'packages/envoy:./internal/dispatch/api:*'`.
+To run a whole package, use a quoted step such as `--step 'packages/envoy:./internal/dispatch/api/tests/issues:*'`.
 This form names one package, not a package pattern.
 The Job reads the inventory of tests, fuzz seeds and examples that `go test -list` reports on the tested checkout.
 It does not run benchmarks.

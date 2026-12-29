@@ -31,6 +31,7 @@ go_library(
         "as_of_token.go",
         "as_of_undated_writes.go",
         "ask_asked_of.go",
+        "ask_block_drop.go",
         "ask_block_edit_settlement.go",
         "ask_blocks.go",
         "ask_decline.go",

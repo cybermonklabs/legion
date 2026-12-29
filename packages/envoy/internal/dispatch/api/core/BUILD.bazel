@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # keep
 exports_files(
@@ -511,5 +511,15 @@ go_library(
         "@org_golang_x_text//language",
         "@org_golang_x_text//message",
         "@org_golang_x_text//unicode/norm",
+    ],
+)
+
+go_test(
+    name = "core_test",
+    srcs = ["refusal_site_test.go"],
+    embed = [":core"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/logtest",
     ],
 )

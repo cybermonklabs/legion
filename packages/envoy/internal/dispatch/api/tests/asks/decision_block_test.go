@@ -439,8 +439,9 @@ func TestADocumentWriteStillTakesADecisionBlockTheBodyRoutesRefuse(t *testing.T)
 		http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 		map[string]any{"body": content}, "alice"), decisionRefusal(2, "ask"))
 
+	html := slices.IndexFunc(decisionRefusedParse, func(row struct{ name, body string }) bool { return row.name == "a block of HTML" })
 	refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/DOCASK/artifacts",
-		map[string]any{"name": "refused.md", "content": decisionRefusedParse[0].body}, "alice")
+		map[string]any{"name": "refused.md", "content": decisionRefusedParse[html].body}, "alice")
 	body := apitest.DecodeBody[apitest.ApiErrorBody](t, refused)
 	if refused.Code != http.StatusBadRequest || body.Code == "DECISION_BLOCK_IN_BODY" {
 		t.Fatalf("the document write answered %d %s %q, want the markdown's own refusal",

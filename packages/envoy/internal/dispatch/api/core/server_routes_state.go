@@ -9,6 +9,7 @@ type ServerRouteState struct {
 	RouteIndex     []RouteIndexEntry   `json:"-" dispatch:"private"`
 	RouteIndexV2   []RouteIndexV2Entry `json:"-" dispatch:"private"`
 
-	ReferenceReads  *http.ServeMux  `json:"-" dispatch:"private"`
-	RouteRegistries RouteRegistries `json:"-" dispatch:"private"`
+	OpenAPIV2Handler http.HandlerFunc `json:"-" dispatch:"private"`
+	ReferenceReads   *http.ServeMux   `json:"-" dispatch:"private"`
+	RouteRegistries  RouteRegistries  `json:"-" dispatch:"private"`
 }

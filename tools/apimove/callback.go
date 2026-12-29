@@ -171,7 +171,8 @@ func (f *fragmentRewrite) adaptArguments(call *ast.CallExpr) {
 	if !f.movingServer() {
 		return
 	}
-	dest := f.dest[f.ownerOf(call.Fun)]
+	callee := f.ownerOf(call.Fun)
+	dest := f.dest[callee]
 	if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok {
 		if f.coreCallees[f.p.info.Uses[id]] {
 			dest = "core"
@@ -189,6 +190,9 @@ func (f *fragmentRewrite) adaptArguments(call *ast.CallExpr) {
 		if f.hasWrapper(arg, f.pkg) && dest != "api" {
 			f.edit(arg.End(), arg.End(), ".Server")
 		} else if f.pkg == "api" && dest == "api" && !f.hasWrapper(arg, "api") {
+			if f.refuseUpperStateAdapter(callee) {
+				return
+			}
 			f.edit(arg.Pos(), arg.Pos(), "(&server{Server: ")
 			f.edit(arg.End(), arg.End(), "})")
 		}
@@ -196,6 +200,9 @@ func (f *fragmentRewrite) adaptArguments(call *ast.CallExpr) {
 }
 
 func (f *fragmentRewrite) forwardCoreCallback(id *ast.Ident, obj *types.Func) {
+	if f.refuseUpperStateAdapter(f.p.declOf(obj)) {
+		return
+	}
 	core := qualified(f.qualify("core"), "Server")
 	text := f.forwardingClosure(obj.Signature(), 1, core, func(recv string, args []string) string {
 		return f.renamed(obj) + "(" + strings.Join(append([]string{"&server{Server: " + recv + "}"}, args...), ", ") + ")"

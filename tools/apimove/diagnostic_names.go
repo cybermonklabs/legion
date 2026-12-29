@@ -3,7 +3,9 @@ package main
 import (
 	"errors"
 	"fmt"
+	"go/ast"
 	"go/format"
+	"go/token"
 	"go/types"
 	"os"
 	"path/filepath"
@@ -75,4 +77,59 @@ func (rw *rewriter) rewriteIssueDependencyLabelNames(root string, out fileChange
 	}
 	out[path] = updated
 	return nil
+}
+
+func (f *fragmentRewrite) rewriteRefusalSiteNames() {
+	if f.pkg != "core" || f.d.recv != "" || f.d.name() != "refusalSite" {
+		return
+	}
+	ast.Inspect(f.d.node, func(node ast.Node) bool {
+		stmt, ok := node.(*ast.SwitchStmt)
+		if !ok {
+			return true
+		}
+		tag, ok := stmt.Tag.(*ast.SliceExpr)
+		if !ok {
+			return true
+		}
+		field, ok := tag.X.(*ast.SelectorExpr)
+		if !ok || field.Sel.Name != "Function" {
+			return true
+		}
+		for _, item := range stmt.Body.List {
+			for _, expr := range item.(*ast.CaseClause).List {
+				lit, ok := expr.(*ast.BasicLit)
+				if !ok || lit.Kind != token.STRING {
+					continue
+				}
+				name, err := strconv.Unquote(lit.Value)
+				if err != nil {
+					continue
+				}
+				writer := f.refusalWriter(name)
+				if writer == nil {
+					continue
+				}
+				if renamed := f.renamed(writer); renamed != name {
+					f.edit(lit.Pos(), lit.End(), strconv.Quote(renamed))
+				}
+			}
+		}
+		return true
+	})
+}
+
+func (f *fragmentRewrite) refusalWriter(name string) *types.Func {
+	scope := f.p.types.Scope()
+	if name != "writeHandlerError" {
+		writer, _ := scope.Lookup(name).(*types.Func)
+		return writer
+	}
+	server, ok := scope.Lookup("server").(*types.TypeName)
+	if !ok {
+		return nil
+	}
+	method, _, _ := types.LookupFieldOrMethod(server.Type(), true, f.p.types, name)
+	writer, _ := method.(*types.Func)
+	return writer
 }

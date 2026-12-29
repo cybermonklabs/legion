@@ -78,7 +78,7 @@ Then:
   The image build's toolchain step sets it as the DSN's login, so a script without the grant fails the build.
 
 - The DSN's role, `legion_test`, is granted `USAGE` on schema `pg_toast` in `template1`, which storetest's databases are made from, so that it may name a TOAST table in them.
-  Dispatch's read-count tests (`explainSearchSamples` in `packages/envoy/internal/dispatch/api/search_as_of_reads_test.go`) read each TOAST table before their counted runs, so their transaction holds a lock on each TOAST table and its index to its end.
+  Dispatch's read-count tests (`explainSearchSamples` in `packages/envoy/internal/dispatch/api/tests/search/search_as_of_reads_test.go`) read each TOAST table before their counted runs, so their transaction holds a lock on each TOAST table and its index to its end.
   They lock each catalog that the login may read in the same way, and `pg_statistic` and `pg_authid` through their views.
   For a superuser's login, as in CI, neither a detoast nor a catalog read in a counted run then takes a fresh lock, which would let a reset of the backend's catalog caches land in that run.
   `legion_test` may not read `pg_statistic`'s TOAST table, so in the pod a reset can still reach a counted run.

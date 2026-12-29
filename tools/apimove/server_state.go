@@ -56,3 +56,33 @@ func (state *upperServerState) check(p *pkg, dest map[*decl]string) error {
 	}
 	return nil
 }
+
+func (f *fragmentRewrite) refuseUpperStateAdapter(d *decl) bool {
+	if f.upper == nil || d == nil || f.dest[d] != "api" {
+		return false
+	}
+	seen := map[*decl]bool{}
+	var readsState func(*decl) bool
+	readsState = func(candidate *decl) bool {
+		if seen[candidate] {
+			return false
+		}
+		seen[candidate] = true
+		for node := range ast.Preorder(candidate.node) {
+			if id, ok := node.(*ast.Ident); ok && origin(f.p.info.Uses[id]) == f.upper.object {
+				return true
+			}
+		}
+		for used := range candidate.uses {
+			if _, callable := used.node.(*ast.FuncDecl); callable && readsState(used) {
+				return true
+			}
+		}
+		return false
+	}
+	if !readsState(d) {
+		return false
+	}
+	f.err = fmt.Errorf("%s: adapting %s would discard upper server state %s", moveLocation(f.d), d.name(), f.upper.object.Name())
+	return true
+}
