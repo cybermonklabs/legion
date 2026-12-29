@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
@@ -130,6 +131,7 @@ type startupState struct {
 	waitPush         func()
 	waitShares       func()
 	waitCancel       func()
+	waitMergeReads   func()
 	stopGitHubRate   func()
 	exitAfterIntakes func()
 	announcer        *startup.Announcer

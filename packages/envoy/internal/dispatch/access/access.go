@@ -3,12 +3,12 @@
 // and groups, the groups, and each person's member kind.
 //
 // The rule. A person P with member kind M sees project p when p's owner is P, when p's access
-// list names P, when M is full and a group p's list names has P as a member whose people row is
-// a full member's, or when p is public and M is full. A browser sees what its person sees. An
-// agent credential sees what its person sees and its list covers (CredentialCovers): a full
-// member's list decides only which private projects it sees, so it sees each public project its
-// person sees and the private ones it lists; a restricted member's list narrows what its person
-// sees to the projects it lists, and with no list it sees the public part of what its person sees.
+// list names P, when a group p's list names has P as a member, or when p is public and M is full.
+// A browser sees what its person sees. An agent credential sees what its person sees and its list
+// covers (CredentialCovers): a full member's list decides only which private projects it sees,
+// so it sees each public project its person sees and the private ones it lists. A restricted
+// member's list narrows what its person sees to the projects it lists, and with no list it sees
+// the public part of what its person sees.
 // A credential with no person sees the public projects and the private projects it lists. A viewer
 // is open when it is not a restricted member: it reads every row that belongs to no project, as
 // every caller did before.
@@ -67,7 +67,8 @@ const visibleProjectsMarker = Marker + "VisibleProjectsSQL */ "
 // caller was answered no list (R9), and a personal token's list is new with private projects.
 //
 // It names projects by its schema, public.projects, so a statement bound at a cut still reads
-// present projects. Resolve's other access tables have no shadows.
+// present projects. Resolve's other access tables have no shadows. Keep the statement in a
+// variable so the keyed-write analyzer can inspect the SQL that Resolve sends.
 var VisibleProjectsSQL = visibleProjectsMarker + `
 		select resolved.*
 		from (values ($1::text, $2::boolean, $3::boolean, $4::text[]))

@@ -54,11 +54,11 @@ def _workspace_packages_repository_impl(ctx):
         # parent's changed listing stops the check before Bazel asks for the deleted child. The line
         # numbers are Bazel 8.9.0's, and this guard depends on how that Bazel batches its checks:
         # after changing .bazelversion and the bazel row of .github/ci-tools.yaml, run
-        # bazel/go/workspace-packages-deletion-check.sh. Remove these watches on Bazel 9.3.0 or
+        # bazel/go/deletion-check.sh. Remove these watches on Bazel 9.3.0 or
         # later, and measure this rule's server-start cost then: 9.3.0 checks each directory listing
         # in a batch of its own.
         if depth:
-            ctx.watch(level_breaks.get_child("legion-workspace-packages-level-%d" % depth))
+            ctx.watch(level_breaks.get_child("legion-workspace-packages-level-%d" % depth))  # keep: bazelbuild/bazel#30883. Remove once .bazelversion is 9.3.0 or later and both copies without watches in bazel/go/deletion-check.sh survive.
         below = []
         for path, relative, module, embed_scope in level:
             entries = path.readdir(watch = "yes")
@@ -78,6 +78,7 @@ def _workspace_packages_repository_impl(ctx):
                 if child in ignored or name in ignored_basenames:
                     continue
                 if entry.is_dir and entry == entry.realpath:
+                    ctx.watch(entry)  # keep: a directory's type, which its parent's listing does not record (bazelbuild/bazel#30883). Remove once .bazelversion is 9.3.0 or later and both copies without watches in bazel/go/deletion-check.sh survive.
                     below.append((entry, child, module, embed_scope))
                 elif embed_scope:
                     gazelle_paths.append(child)
@@ -86,6 +87,7 @@ def _workspace_packages_repository_impl(ctx):
         fail("could not enumerate the main repository's Bazel packages")
     ctx.file("BUILD.bazel", "")
     ctx.file("packages.bzl", "PACKAGES = " + repr(sorted(packages.items())) + "\n")
+    ctx.file("packages.json", json.encode(sorted(packages)) + "\n")
     ctx.file("gazelle_paths.bzl", "GAZELLE_PATHS = " + repr(sorted(gazelle_paths)) + "\n")
 
 workspace_packages_repository = repository_rule(implementation = _workspace_packages_repository_impl)

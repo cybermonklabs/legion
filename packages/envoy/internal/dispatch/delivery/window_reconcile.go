@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
 package delivery
 
 import (
@@ -1065,17 +1066,18 @@ type windowGitHubPull struct {
 	ReadinessBase  *struct {
 		Target windowReadinessOID `json:"target"`
 	} `json:"baseRef"`
-	ReadinessHead       json.RawMessage            `json:"readinessHead"`
-	ReadinessMerge      *windowReadinessMerge      `json:"potentialMergeCommit"`
-	Reviews             windowReviews              `json:"latestOpinionatedReviews"`
-	Stack               *windowStack               `json:"stack"`
-	StackUnread         bool                       `json:"-"`
-	ReviewsUnread       bool                       `json:"-"`
-	ApprovalCheck       *windowApprovalCheckAnswer `json:"approvalCheck"`
-	ApprovalCheckUnread bool                       `json:"-"`
-	Causes              map[string]string          `json:"-"`
-	Refused             string                     `json:"-"`
-	Labels              *windowLabels              `json:"labels"`
+	ReadinessBaseOID    string                         `json:"baseRefOid"`
+	ReadinessHead       json.RawMessage                `json:"readinessHead"`
+	ReadinessMerge      windowReadinessMergeProjection `json:"potentialMergeCommit"`
+	Reviews             windowReviews                  `json:"latestOpinionatedReviews"`
+	Stack               *windowStack                   `json:"stack"`
+	StackUnread         bool                           `json:"-"`
+	ReviewsUnread       bool                           `json:"-"`
+	ApprovalCheck       *windowApprovalCheckAnswer     `json:"approvalCheck"`
+	ApprovalCheckUnread bool                           `json:"-"`
+	Causes              map[string]string              `json:"-"`
+	Refused             string                         `json:"-"`
+	Labels              *windowLabels                  `json:"labels"`
 }
 
 func (p windowGitHubPull) approved() bool {
@@ -1865,12 +1867,6 @@ func (r *WindowReconcile) answerLinkRead(ctx context.Context, read windowLinkRea
 	return err
 }
 
-type fencedWindowDB struct{ *store.Pool }
-
-func (db fencedWindowDB) Begin(ctx context.Context) (pgx.Tx, error) {
-	return duty.BeginFenced(ctx, db.Pool, pgx.TxOptions{})
-}
-
 func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, number int, head string, cost *windowPassCost) error {
 	event := true
 	if r.legacyCI != nil {
@@ -1892,7 +1888,7 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 			return nil, 0, nil, err
 		})
 		if err == nil && known {
-			_, err = recordLegacyWindowObservation(ctx, fencedWindowDB{r.pool}, repo.full, number, head, cistore.SummaryOf(state), func(tx pgx.Tx) error {
+			_, err = recordLegacyWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state), func(tx pgx.Tx) error {
 				return clearChecksReasons(ctx, tx, repo, number, true)
 			})
 			return err

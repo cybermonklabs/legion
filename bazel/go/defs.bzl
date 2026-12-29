@@ -14,6 +14,8 @@ of its own below it, and what those packages' Go targets read besides (`go_tree_
 The checksum check uses `go_import_tree`: Go sources including tests, and every `go.mod`.
 Unlike `go_tree`, it includes nested modules so their `go.mod` files still mark module boundaries.
 
+The sleep list test reads `//:go_sleeps_tree`, the `go_sleeps.txt` files beside BUILD files.
+
 Every package calls all_files() (bazel/go/all_files.bzl), through these rules or in its BUILD
 file. A consumer that reads a directory tree declares workspace_sources() at that tree's root; it
 joins the package filegroups directly without a target on each intermediate package.
@@ -50,6 +52,8 @@ resolved, and fails when the largest process of the inner's tree passes the cap,
 test passed (race_memory_attributes). With services, the servers are svcinit's children, outside
 that tree. The cap is per target, as tools are: a part takes none from its base.
 
+go_analysis_test runs the tests of one analyzer package.
+
 Each public go_test runs its `<name>_inner` through wrapper.sh. The inner is an
 executable, not a Bazel test target.
 Bazel applies a test's args, env, env_inherit, size, timeout,
@@ -68,17 +72,20 @@ of its own (each wrapper names the inner in its args).
   Go's alarm starts inside (*M).Run, so later by
   what a TestMain does before it; every TestMain runs its tests through testwait.Run
   (packages/envoy/testwait/run.go), which first shortens the alarm to the budget's end
-  (LEGION_DEADLINE_END). So the alarm, which prints every goroutine's stack, comes about 5 s
-  before deadline.sh's TERM, and a wait of testwait gives up 30 s before the alarm. The TERM reaches every process of the run: the inner
+  (LEGION_DEADLINE_END), and a check holds every TestMain of the repository to that. So the alarm,
+  which prints every goroutine's stack, comes about 5 s before deadline.sh's TERM, and a wait of
+  testwait gives up 30 s before the alarm. The TERM reaches every process of the run: the inner
   ignores it (rules_go does when TEST_TIMEOUT is set) while the processes the test started stop,
   and a service runner kills its inner on it. KILL ends the run 30 s after the TERM.
-- tagged (go_test) or go_tagged_test's tag: the inner is compiled with gotags = [tag], and the
+- tagged (go_test) or go_tagged_test's tag: the inner is compiled with gotags = [tag] (and
+  the package's envoy_test_tags, _module_gotags), and the
   public test runs only the tag's tests: //tools/tagged-tests names them from the
   package's test files when the test runs, so nothing writes them into a BUILD file.
 - check: an executable the public test runs once the inner has passed, over the inner's output.
 wrapper.sh runs every public Go test's cases and checks its target-local caps.
 """
 
+load("@bazel_skylib//lib:shell.bzl", "shell")
 load(
     "@rules_go//go:def.bzl",
     _go_test = "go_test",
@@ -97,8 +104,9 @@ load(
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "external_job_env_inherit", "service_data")
 load("//bazel/go:test_pipeline.bzl", "public_tests", _go_case_cap = "go_case_cap")
 load("//bazel/go:vet.bzl", "vet_twin")
-load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "docker_images_check", "test_tags", "without_docker")
+load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "docker_images_check", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "merge_data", "with_tools_test")
+load("//packages/envoy:test_tags.bzl", "envoy_test_tags")
 
 _SERVICES = SERVICES
 
@@ -252,6 +260,12 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
         shards = shards,
     )
 
+def go_analysis_test(name, tools = [], **kwargs):
+    """Use the declared Go SDK for analyzer tests with fixture packages."""
+    if native.glob(["testdata/**"], allow_empty = True) and "go" not in tools:
+        tools = tools + ["go"]
+    go_test(name = name, tools = tools, **kwargs)
+
 _PUBLIC_ATTRS = ["env", "env_inherit", "size", "timeout", "shard_count", "flaky", "local", "visibility"]
 _SHARED_ATTRS = ["env", "visibility"]
 
@@ -269,6 +283,26 @@ def _test_service_env(name, tags, services, images, cacheable, env, env_inherit,
     if external and "PATH" not in env and "PATH" not in env_inherit:
         env_inherit = list(env_inherit) + ["PATH"]
     return env, env_inherit
+
+CONFIGURED_TAGS = ["basebuild", "e2e", "memory", "multiprocess", "natslive", "serverchange", "smoke", "twobuild"]
+
+def _module_gotags(gotags):
+    """The gotags of a Go test declared in this package: gotags, with the package's envoy_test_tags
+    added. rules_go builds a target that sets gotags with those tags in place of the configured ones,
+    so a test with no tags of its own takes the added tags beside the tag of the configuration it is
+    built in (--config=e2e and the others of .bazelrc), through a select() on //bazel/go:tags_<tag>;
+    a target that sets its own tags keeps only those and the added ones. A select() comes back as it
+    is: a part inherits its go_test's, which holds the added tags, and one written by hand takes none."""
+    if type(gotags) == "select":
+        return gotags
+    added = [tag for tag in envoy_test_tags(native.package_name()) if tag not in gotags]
+    if not added:
+        return gotags
+    if gotags:
+        return gotags + added
+    configured = {"//bazel/go:tags_" + tag: [tag] + added for tag in CONFIGURED_TAGS}
+    configured["//conditions:default"] = added
+    return select(configured)
 
 _GO_WRAPPER = "//bazel/go:wrapper.sh"
 
@@ -306,6 +340,12 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
     )
     attrs["env"] = env
     attrs["env_inherit"] = env_inherit
+    gotags = attrs.get("gotags", [])
+    if tagged:
+        gotags = [tagged] + [tag for tag in gotags if tag != tagged]
+    gotags = _module_gotags(gotags)
+    if type(gotags) == "select" or gotags:
+        attrs["gotags"] = gotags
     if services:
         data = service_data(services, data)
     public = {}
@@ -316,7 +356,6 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
                 attrs.pop(attr)
     public["env"] = dict(public.get("env") or {}, GO_TEST_RUN_FROM_BAZEL = "1")
     if tagged:
-        attrs["gotags"] = [tagged] + [tag for tag in attrs.get("gotags", []) if tag != tagged]
         package_files = native.package_relative_label(":test_files")
         if not any([native.package_relative_label(label) == package_files for label in data]):
             data = merge_data(data, native.glob(["*_test.go"], exclude = [".*_test.go"], allow_empty = True))
@@ -547,11 +586,12 @@ def _shared_part(name, of, public, build, args, data, deadline, check, tools, ca
 
 def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, shards = None, package_test_files = True, case_caps = None, shared_inner = False, **attrs):
     """The tests of the build tag `tag` of the package of the go_test `of`, written before it in
-    this package: a wrapper whose inner is `of` compiled with gotags = [tag], and whose public test
-    runs only the tests in the package's files constrained by `//go:build <tag>` alone, which
-    //tools/tagged-tests names when the test runs (it refuses a constraint that names
-    the tag in another shape, and a package with no such test). For a package each of whose test
-    files carries the tag, give go_test `tagged` instead, which keeps the plain label.
+    this package: a wrapper whose inner is `of` compiled with gotags = [tag] (and the package's
+    envoy_test_tags, _module_gotags), and whose public test runs only the tests in the package's
+    files constrained by the tag, which //tools/tagged-tests names when the test runs (it refuses a
+    constraint that names the tag in a shape it does not take, and a package with no such test). For
+    a package each of whose test files carries the tag, give go_test `tagged` instead, which keeps
+    the plain label.
 
     It takes, unless it gives its own, `of`'s sources, dependencies, embedded library, data and
     the attributes a go_test_part inherits (env, env_inherit, x_defs, gc_goopts, size, timeout,
@@ -627,9 +667,135 @@ def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, 
         data = data,
         x_defs = dict(build.get("x_defs", {}), **x_defs),
         gc_goopts = build.get("gc_goopts", []),
-        gotags = [tag],
+        gotags = _module_gotags([tag]),
         target_compatible_with = build.get("target_compatible_with", []),
         tags = [] if standalone else ["ci-inner"],
         testonly = True,
         visibility = visibility,
+    )
+
+def _vet_each_tag_set(goos, goarch, tool):
+    """The lines that end a vet's bash script, run in the module whose root is this package: a go
+    vet of the module, with the vet tool at `tool` run through go-vet-tool.sh, for each tag set
+    go_build_tags.py prints for goos and goarch, each set printed before its vet. goos, goarch and
+    tool are shell text, tool inside double quotes. Every set is vetted before the script fails, so
+    one run's log holds the findings of each."""
+    root = "../" * (native.package_name().count("/") + 1)
+    return [
+        "sets=$$(python3 %sbazel/go/go_build_tags.py . %s %s)" % (root, goos, goarch),
+        "status=0",
+        "while IFS= read -r flag; do",
+        "  echo \"Vetting for %s/%s with $$flag\"" % (goos, goarch),
+        "  GOOS=%s GOARCH=%s GO_VET_TOOL=\"%s\" go vet -vettool=%sbazel/go/go-vet-tool.sh \"$$flag\" ./... || status=1" % (goos, goarch, tool, root),
+        "done <<< \"$$sets\"",
+        "exit \"$$status\"",
+    ]
+
+def go_vet_darwin(name, data = [], tags = [], deadline = None):
+    """The darwin vet of the Go module whose root is this package.
+
+    One GOOS=darwin GOARCH=arm64 go vet for each tag set go_build_tags.py reads
+    off the module's own build constraints, run in the checkout by the host go (step_test), so its
+    data are what that go reads: the module's tree, go_build_tags.py, go-vet-tool.sh, //:go_work
+    (the root go.work and the module files it binds, which choose the toolchain and each module's
+    version) and the trees of the other modules this one imports through go.work. Each vet runs
+    cmd/vet through go-vet-tool.sh, which keeps the tag set out of the key go vet
+    caches each package's vet under, so a package that two sets build alike is vetted once (that
+    script says why). The loop is _vet_each_tag_set's.
+
+    Its build cache is the directory LEGION_DARWIN_VET_GOCACHE names, which it inherits, where that
+    is set, and else the GOCACHE the unit passes (.bazelrc's --test_env=GOCACHE). A step of
+    ci.yaml's test-x86_64 sets it in a leg whose part holds //packages/envoy:go_vet_darwin, after
+    restoring there ci-caches.yaml's go-envoy-darwin-vet entry, so that vet reads the darwin objects
+    its fill compiled, and no other test's leg downloads them. The other modules' vets run in
+    test-arm64 legs, which set no such directory: the infra module's reads its darwin objects from
+    go-envoy-infra, in the leg's GOCACHE.
+
+    Args:
+      name: the target's name.
+      data: the trees of the other modules the module imports.
+      tags: tags beside no-sandbox and requires-network (exclusive-if-local, where a unit runs it alone).
+      deadline: the hard outer deadline of the vet, in seconds (step_test).
+    """
+    directory = native.package_name()
+    step_test(
+        name = name,
+        timeout = "long",
+        deadline = deadline,
+        command = [
+            "bash",
+            "-eo",
+            "pipefail",
+            "-c",
+            "\n".join([
+                "if [ -n \"$${LEGION_DARWIN_VET_GOCACHE:-}\" ]; then export GOCACHE=\"$$LEGION_DARWIN_VET_GOCACHE\"; fi",
+            ] + _vet_each_tag_set("darwin", "arm64", "$$(go env GOTOOLDIR)/vet")),
+        ],
+        data = [
+            ":tree",
+            "//bazel/go:go-vet-tool.sh",
+            "//bazel/go:go_build_tags.py",
+            "//:go_work",
+        ] + data,
+        directory = directory,
+        env_inherit = ["LEGION_DARWIN_VET_GOCACHE"],
+        tags = tags + [
+            "no-sandbox",
+            "requires-network",
+        ],
+    )
+
+def go_code_rules_vet(name, command, tags = []):
+    """The code-rule vet of the Go module whose root is this package.
+
+    The test builds the module's cmd/code-rules, the multichecker of every analyzer of
+    internal/lint, prints its analyzers (`code-rules help`), and runs GOOS=linux
+    go vet -vettool=<it> <flag> ./... in the module for each flag go_build_tags.py
+    prints for linux and the machine's GOARCH, in _vet_each_tag_set's loop. A finding is a line
+    `<file>:<line>:<column>: <analyzer>: <detail>` and fails go vet, so the test.
+
+    It runs `command`, bazel/sh/checkout.sh in the tree of its declared files (source_tree), with
+    the declared go and module proxy (bazel/tools/defs.bzl), in the sandbox, as go_vet_linux runs,
+    so Bazel reuses a result until a file of the module, go_build_tags.py or go-vet-tool.sh
+    changes. The go tool gives go a GOCACHE under the test's own TEST_TMPDIR, so the vet starts
+    from an empty build cache, as it must: a vet result's cache key holds only the files the build
+    compiles, and some analyzers also read the files it leaves out (pass.IgnoredFiles; each says so
+    in its doc), so a cache an earlier tree warmed would reuse a package's result after a change to
+    one of those. The sets share that one cache, and code-rules runs through
+    go-vet-tool.sh, which keeps the multichecker's -tags flag out of each package's
+    vet key (that script says why), so a package two sets build alike is compiled and vetted once.
+    The vet's cgo compiles (pg_query_go, which cmd/code-rules and the module link) use the runner's
+    C compiler, as go_vet_linux's do.
+
+    Args:
+      name: the test's name.
+      command: an sh_binary of bazel/sh/checkout.sh whose data are the module's tree, //:go_work
+        and //:bazel_pins.
+      tags: the test's tags.
+    """
+    directory = native.package_name()
+    with_tools_test(
+        name = name,
+        timeout = "long",
+        args = ["--in", directory, "--"] + [shell.quote(word) for word in [
+            "bash",
+            "-c",
+            "\n".join([
+                "set -euo pipefail",
+                "tool=$$TEST_TMPDIR/code-rules",
+                "go build -o \"$$tool\" ./cmd/code-rules",
+                "\"$$tool\" help",
+                "arch=$$(go env GOARCH)",
+            ] + _vet_each_tag_set("linux", "$$arch", "$$tool")),
+        ]],
+        data = [
+            "//bazel/go:go-vet-tool.sh",
+            "//bazel/go:go_build_tags.py",
+        ],
+        tags = tags,
+        test = command,
+        tools = [
+            "go",
+            "source_tree",
+        ],
     )

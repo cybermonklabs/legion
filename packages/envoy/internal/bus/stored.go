@@ -178,7 +178,9 @@ func (c *Client) storedEndOnce(ctx context.Context, subject string) (storedEnd, 
 // StoredSubjects is each subject under filter that the stream holds a message on, and the stream's
 // last sequence, from one STREAM.INFO. The server reads that sequence before it lists the subjects,
 // so a subject the answer leaves out held no message at or below it. More subjects than one answer
-// lists, or an answer that is not the stream leader's, is an error, never a shorter list.
+// lists, or an answer that is not the stream leader's, is an error, never a shorter list. A client
+// can publish on a literal * or >, so a listed subject can be a wildcard to a read: a caller that
+// reads by the names leaves out each one that ConcreteSubject refuses.
 func (c *Client) StoredSubjects(ctx context.Context, filter string) ([]string, uint64, error) {
 	info, err := c.filteredStreamInfo(ctx, filter, 0)
 	if err != nil {
