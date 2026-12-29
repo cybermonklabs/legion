@@ -140,7 +140,7 @@ func taskSourceRepository(workflow *workflowstore.TaskWorkflow, task workflowsto
 func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask, input workflowstore.TaskTake, tookNativePlan *bool, requireArchitectSession bool) (workflowstore.TaskAuthority, error) {
 	var authority workflowstore.TaskAuthority
 	if input.TeamIssue == "" || input.TeamIssue == workflow.Issue {
-		if !writer.provesProjectDaemon(workflow.Project) || slices.Contains(model.IssueStatusesParked, workflow.Status) || input.Capability != nil {
+		if !writer.provesProjectDaemon(workflow.Project) || input.Capability != nil {
 			return authority, errReportDaemon
 		}
 		if task.TaskKey() == workflowstore.PlanningTaskKey {
