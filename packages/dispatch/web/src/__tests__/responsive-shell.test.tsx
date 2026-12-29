@@ -522,7 +522,7 @@ test.each([
   }
 });
 
-test("Open next agent to the side keeps the focus and says why when the window becomes too narrow for two panes", async () => {
+test("Open next agent to the side keeps the focus and says why when, on a wide window, the room for the panes becomes too narrow for two", async () => {
   api.getMyAgentState = async () => ({});
   api.listAgentMessages = async () => [];
   window.sessionStorage.setItem(

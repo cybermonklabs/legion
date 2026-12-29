@@ -103,3 +103,44 @@ test.each([
     }
   }
 );
+
+function TwoWaiting({ discarded }: { discarded: (id: number) => void }): ReactNode {
+  const [rows, setRows] = useState<readonly BroadcastSendRow[]>([QUEUED, { ...QUEUED, id: 2 }]);
+  return (
+    <main>
+      <BroadcastSends
+        onDiscard={(row) => {
+          discarded(row.id);
+          setRows((held) => held.filter(({ id }) => id !== row.id));
+        }}
+        onRestore={() => {}}
+        onRetry={() => {}}
+        onStop={() => {}}
+        restoreRefusal={null}
+        rows={rows}
+      />
+    </main>
+  );
+}
+
+test("Enter held on Discard discards one of two broadcasts that wait", async () => {
+  const user = userEvent.setup({ delay: 20 });
+  const discarded = mock((_id: number) => {});
+  const view = renderWithQueries(
+    <MemoryRouter>
+      <TwoWaiting discarded={discarded} />
+    </MemoryRouter>
+  );
+  try {
+    const [, last] = screen.getAllByRole("button", { name: "Discard" });
+    if (last === undefined) throw new Error("there is no second Discard");
+    act(() => last.focus());
+    await user.keyboard("{Enter>5/}");
+    await afterFrameAndTasks();
+    expect(discarded.mock.calls).toEqual([[2]]);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Discard" }));
+  } finally {
+    disarm();
+    view.unmount();
+  }
+});
