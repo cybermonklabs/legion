@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/agent_tokens.go
++++ b/packages/envoy/internal/dispatch/api/agent_tokens.go
+@@ -312,7 +312,7 @@
+ 	if slices.Contains(scopes, model.ScopeRead) &&
+ 		(slices.Contains(scopes, model.ScopeApprove) || slices.Contains(scopes, model.ScopeP0) ||
+-			slices.Contains(scopes, model.ScopeSettings) || slices.Contains(scopes, model.ScopeIssueCreate)) {
++			slices.Contains(scopes, model.ScopeSettings)) {
+ 		writeError(w, r, apicode.TokenScopesInput, fmt.Sprintf(
+ 			"a token holding %s holds it alone or beside %s, never beside %s, %s, %s or %s: those scopes permit writes",
+ 			model.ScopeRead, model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeSettings, model.ScopeIssueCreate))
+ 		return nil, false
