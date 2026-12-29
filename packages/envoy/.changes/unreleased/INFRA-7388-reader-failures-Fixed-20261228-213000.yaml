@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The merge-state reader keeps its reads when something else fails. A Dispatch process that GitHub no longer answers leaves the reads to another one within 6 minutes, also when only one pull request is due. A set that GitHub refuses pull request by pull request is halved. Slow lists of repositories no longer hold back the queries. A repository that moves to another installation is asked at that installation's own pace. A stop during a lookup ends the pass at once, and a pull request whose query failed gets its turn before newer ones that GitHub is still computing.
+time: 2026-12-28T21:30:00Z
+custom:
+  Issue: INFRA-7388

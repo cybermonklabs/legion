@@ -564,6 +564,11 @@ class JudgeTest(unittest.TestCase):
         self.assertIn("Failed queries, held-out: 1", out)
         self.assertNotIn(self.held_id, out)
 
+    def test_score_counts_a_timed_out_rerank_as_a_fallback(self):
+        timed_out = answer("A001", ITEM, requests=[request() | {"rerank_fallback": "timed_out"}])
+        out, _ = self.score("--no-judge", line=timed_out)
+        self.assertIn("trial: degraded 0, rerank_fallback 1, failed 0\n", out)
+
     def test_family_refusal_precedes_gateway_calls_or_writes(self):
         for model, message in (("anthropic/claude-sonnet", "shares the anthropic family"),
                                ("openai/gpt-4", "second judge .* shares the openai family"),
