@@ -25,7 +25,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"sent; answers 201 the reply with ask_waiting_on, and appends comment.answered. An attempt already answered " +
 			"posts nothing and answers 200 the stored reply. An error marks the attempt failed and answers 200 the " +
 			"attempt. 404 COMMENT_NOT_FOUND for an id no comment has, or an attempt the mention does not have. " +
-			replyQuoteDescription("reply_to_block", "INVALID_COMMENT"),
+			commentQuoteDescription(),
 		Handler:  s.replyCommentV2,
 		Resource: "replies", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyJSON, Type: commentReplyInput{}},
