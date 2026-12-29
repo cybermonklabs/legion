@@ -605,6 +605,7 @@ On AWS, the administrator bootstrap creates `dispatch_app` and `dispatch_row_lim
 Apply the component version that makes these roles before moving `image` to a Dispatch release that needs them.
 The bootstrap refuses a pre-existing `dispatch_app` that holds, or can switch into, `SUPERUSER`, `CREATEROLE`, `REPLICATION` or `BYPASSRLS`, rather than altering that role.
 It grants `dispatch_app` with `SET TRUE, INHERIT FALSE` where the login cannot switch into it yet; a membership that already allows the switch stays as it is.
+The AWS component refuses `dispatch_app`, `dispatch_row_limited` and `dispatch_reader` as `databaseUser` too.
 
 ### Replicas and graceful shutdown
 
