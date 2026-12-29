@@ -122,8 +122,8 @@ type recreateAfterCopyPublisher struct {
 	recreate func()
 }
 
-func (p recreateAfterCopyPublisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, key string, observed func(string, bool, bool, int)) (uint64, error) {
-	seq, err := p.Client.PublishStoredEachWithin(ctx, item, stream, key, observed)
+func (p recreateAfterCopyPublisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream string, msgID func(string) string, observed func(string, bool, bool, int)) (uint64, error) {
+	seq, err := p.Client.PublishStoredEachWithin(ctx, item, stream, msgID, observed)
 	if err == nil && stream == "ENVOY_CI_COPIES" {
 		p.recreate()
 	}
@@ -985,7 +985,7 @@ func (p *copyFailingPublisher) PublishEachWithin(ctx context.Context, item contr
 	return p.mockPublisher.PublishEachWithin(ctx, item, published)
 }
 
-func (p *copyFailingPublisher) PublishStoredEachWithin(context.Context, contracts.Envelope, string, string, func(string, bool, bool, int)) (uint64, error) {
+func (p *copyFailingPublisher) PublishStoredEachWithin(context.Context, contracts.Envelope, string, func(string) string, func(string, bool, bool, int)) (uint64, error) {
 	return 0, p.copyErr
 }
 

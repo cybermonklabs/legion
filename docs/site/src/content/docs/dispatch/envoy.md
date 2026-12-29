@@ -100,6 +100,10 @@ A session follows a single notification stream: its listener resolves the stored
 If the body or marker has expired, the session can still receive the receipt for up to 72 hours.
 The copy's `source_event_id` is GitHub's delivery GUID and its deduplication key is
 `github-ci.<GUID>`. A normalized envelope of the same delivery uses `github.<GUID>`.
+The copy's `Nats-Msg-Id` on `ENVOY_CI_COPIES` is 22 characters: the first 128 bits of an
+HMAC-SHA256 under the webhook secret over the copy's deduplication key and subject, in base64url.
+A redelivery within the stream's duplicate window therefore stores no second copy. Only the holder
+of the secret can make the id.
 
 The GitHub push payload's optional `forced` field carries the strings `"true"` or `"false"`,
 from GitHub's Boolean flag.

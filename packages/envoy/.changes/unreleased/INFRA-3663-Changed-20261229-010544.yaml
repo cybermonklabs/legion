@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The webhook listener stores each CI copy on `ENVOY_CI_COPIES` under a `Nats-Msg-Id` of 22
+  characters: the first 128 bits of the HMAC-SHA256 under the webhook secret over the copy's key
+  and subject, in base64url. The id was `ci-webhook.`, 64 hex digits, a colon and the subject. The
+  stream keeps each id for its duplicate window, so the shorter id cuts the memory the hub needs
+  for that window. A redelivery still stores no second copy within the window. The reference and
+  the receipt on `ENVOY_NOTIFICATIONS` keep their id, and the receipt on `ENVOY_CI_RECEIPTS` still
+  has none. During a rolling deploy, one delivery can be stored twice, once under each form;
+  Dispatch applies a delivery once by its GUID, so the second copy adds nothing.
+time: 2026-12-29T01:05:44Z
+custom:
+    Issue: INFRA-3663

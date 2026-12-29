@@ -44,11 +44,11 @@ func (p *steppedStoredPublisher) step(stream string) error {
 	return nil
 }
 
-func (p *steppedStoredPublisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, key string, observed func(string, bool, bool, int)) (uint64, error) {
+func (p *steppedStoredPublisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream string, msgID func(string) string, observed func(string, bool, bool, int)) (uint64, error) {
 	if err := p.step(stream); err != nil {
 		return 0, err
 	}
-	seq, err := p.Client.PublishStoredEachWithin(ctx, item, stream, key, observed)
+	seq, err := p.Client.PublishStoredEachWithin(ctx, item, stream, msgID, observed)
 	if err == nil {
 		p.stored = append(p.stored, stream)
 	}
