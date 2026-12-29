@@ -36,16 +36,22 @@ func TestNoTransactionTakesAKeptApprovalBeforeADecision(t *testing.T) {
 		d.Kept = encoded
 		return d
 	}
-	catchUp := func(ctx context.Context, tx pgx.Tx, trees []string, err error) error {
+	catchUp := func(ctx context.Context, tx pgx.Tx, trees []string) error {
+		for _, owed := range trees {
+			if _, _, err := record.NewStore().UnclaimedKept(ctx, tx, owed); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	catchUpBoth := func(ctx context.Context, tx pgx.Tx, trees []string, err error) error {
 		if err == nil && len(trees) != 2 {
 			err = fmt.Errorf("the release names %q, want two trees", trees)
 		}
-		for _, owed := range trees {
-			if err == nil {
-				_, _, err = record.NewStore().UnclaimedKept(ctx, tx, owed)
-			}
+		if err != nil {
+			return err
 		}
-		return err
+		return catchUp(ctx, tx, trees)
 	}
 	leaves := func(r *keptRig) write {
 		r.issue(other, other)
@@ -58,14 +64,13 @@ func TestNoTransactionTakesAKeptApprovalBeforeADecision(t *testing.T) {
 		r.issue(child, other)
 		return func(ctx context.Context, tx pgx.Tx) error { return tellKeptDecisions(ctx, tx, architect.Token, d.ID) }
 	}
-	unread := func(r *keptRig, issue, ref string) write {
+	unread := func(r *keptRig, issue, ref string, trees ...string) write {
 		return func(ctx context.Context, tx pgx.Tx) error {
 			records := record.NewStore()
 			if err := records.ReleaseNoticeClaims(ctx, tx, tree, 999, record.KeptDecisions{Decisions: []record.DecisionMark{{Issue: issue, Ref: ref, At: r.at}}}); err != nil {
 				return err
 			}
-			_, _, err := records.UnclaimedKept(ctx, tx, tree)
-			return err
+			return catchUp(ctx, tx, append([]string{tree}, trees...))
 		}
 	}
 	for name, arrange := range map[string]func(*keptRig) (first, second write){
@@ -101,7 +106,7 @@ func TestNoTransactionTakesAKeptApprovalBeforeADecision(t *testing.T) {
 			r.keep(other, moved, row)
 			return func(ctx context.Context, tx pgx.Tx) error {
 				trees, err := record.NewStore().ReleaseKeptClaims(ctx, tx, row)
-				return catchUp(ctx, tx, trees, err)
+				return catchUpBoth(ctx, tx, trees, err)
 			}, confirm
 		},
 		"a task that held decisions of two trees it left, then the confirmation of a start": func(r *keptRig) (first, second write) {
@@ -114,8 +119,25 @@ func TestNoTransactionTakesAKeptApprovalBeforeADecision(t *testing.T) {
 			return func(ctx context.Context, tx pgx.Tx) error {
 				trees, err := record.NewStore().ReleaseHeldDecisions(ctx, tx, holder.Token, "outbox:3",
 					[]record.DecisionMark{{Issue: tree, Ref: named, At: r.at}, {Issue: other, Ref: moved, At: r.at}})
-				return catchUp(ctx, tx, trees, err)
+				return catchUpBoth(ctx, tx, trees, err)
 			}, confirm
+		},
+		"a message that ended after it was told, over two trees, then the confirmation of a start": func(r *keptRig) (first, second write) {
+			confirm := leaves(r)
+			return unread(r, child, held, other), confirm
+		},
+		"an admission that keeps the approval, then the confirmation of a start": func(r *keptRig) (first, second write) {
+			r.keep(tree, held, 0)
+			architect, d := r.architect(tree), delivery(r, "outbox:1", tree, held)
+			if _, err := r.store.PutClaimAndDelivery(r.ctx, architect, d); err != nil {
+				r.t.Fatalf("queue the start's task: %v", err)
+			}
+			return func(ctx context.Context, tx pgx.Tx) error {
+				if err := record.NewStore().KeepReadmittedApproval(ctx, tx, tree, approval); err != nil {
+					return err
+				}
+				return catchUp(ctx, tx, []string{tree})
+			}, func(ctx context.Context, tx pgx.Tx) error { return tellKeptDecisions(ctx, tx, architect.Token, d.ID) }
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
