@@ -588,7 +588,7 @@ async function openBrokenSettings(
 }
 
 // SLOW(>=2s): Every read of Settings fails with its retries, then the network goes and comes back.
-test("the last Retry of Settings hands its focus on when the sections above it fill first and the browser moves the scroll", async ({
+test("the last Retry of Settings hands its focus to its section when the sections above it fill first and the browser moves the scroll", async ({
   page,
 }) => {
   const daemon = (path: string) => path.endsWith("/legion/daemon");
@@ -606,13 +606,10 @@ test("the last Retry of Settings hands its focus on when the sections above it f
   await expect(errors).toHaveCount(1);
   reads.answer();
   await expect(retry).toHaveCount(0);
-  await expect
-    .poll(
-      () =>
-        page.evaluate(() => document.activeElement?.matches("a[href], button, input, textarea")),
-      { message: "the focus is on a control, not on BODY or the page's main area" }
-    )
-    .toBe(true);
+  await expectFocus(page.getByRole("region", { name: "Legion" }), {
+    message: "the section of the last error has the focus",
+    timeout: 5000,
+  });
 });
 
 for (const [how, scroll] of [
@@ -780,10 +777,9 @@ for (const { by, scrolls, status } of [
       await expect.poll(onBody, { message: "the page body has the focus" }).toBe(false);
       return;
     }
-    await expectFocus(page.getByRole("main"), {
-      message: "the main area has the focus",
-      timeout: 5000,
-    });
+    const part = page.getByRole("region", { name: "Delivery timeline" });
+    await expectFocus(part, { message: "the form's own section has the focus", timeout: 5000 });
+    await expect(part).toHaveCSS("outline-style", "none");
     expect(await topOfWhatIsRead(), "what the reader reads stays where it is").toBe(before);
     await page.evaluate(() => {
       const note = () => document.body.setAttribute("data-e2e-clicked", "");
@@ -791,6 +787,8 @@ for (const { by, scrolls, status } of [
     });
     await page.keyboard.press("Space");
     await expect(page.locator("body[data-e2e-clicked]")).toHaveCount(0);
+    await page.keyboard.press("Tab");
+    await expect(page.getByLabel("Deploy repository")).toBeFocused();
   });
 }
 
@@ -800,12 +798,8 @@ test("the Retry of the delivery settings gives its focus to no button of another
 }) => {
   await page.setViewportSize({ height: 500, width: WINDOW_WIDTH });
   const above = Promise.withResolvers<void>();
-  const deleted: string[] = [];
   let saved = false;
   let down = true;
-  page.on("request", (request) => {
-    if (request.method() === "DELETE") deleted.push(request.url());
-  });
   await page.route(
     ({ pathname }) => pathname.startsWith("/api/v1/") && !SETTINGS_FRAME.test(pathname),
     async (route) => {
@@ -813,17 +807,6 @@ test("the Retry of the delivery settings gives its focus to no button of another
       return route.fallback();
     }
   );
-  await page.route("**/api/v1/me/github-account", async (route) => {
-    await above.promise;
-    return route.fulfill({
-      json: {
-        connection_generation: "1",
-        github_login: "octocat",
-        github_user_id: "42",
-        state: "connected",
-      },
-    });
-  });
   await page.route("**/api/v1/settings/delivery", async (route) => {
     const reads = route.request().method() === "GET";
     if (reads && saved && down) {
@@ -839,22 +822,18 @@ test("the Retry of the delivery settings gives its focus to no button of another
   const retry = error.getByRole("button", { exact: true, name: "Retry" });
   await expectFocus(retry, { message: "Retry has the focus", timeout: 5000 });
   above.resolve();
-  await expect(page.getByRole("button", { name: "Disconnect GitHub" })).toBeAttached();
+  await expect(page.getByRole("button", { name: "New token" })).toBeAttached();
   await expect(retry).toBeFocused();
 
   down = false;
   await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
   await expect(error).toHaveCount(0);
-  const inPlace = () =>
-    page.evaluate(() => {
-      const part = document.getElementById("delivery-timeline-heading")?.closest("section");
-      const { activeElement } = document;
-      return activeElement?.matches("main") || part?.contains(activeElement);
-    });
-  await expect.poll(inPlace, { message: "the focus is in the section or on the page" }).toBe(true);
+  const part = page.getByRole("region", { name: "Delivery timeline" });
+  await expectFocus(part, { message: "the form's own section has the focus", timeout: 5000 });
   await page.keyboard.press("Space");
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  expect(deleted).toEqual([]);
+  await page.keyboard.press("Tab");
+  await expect(page.getByLabel("Deploy repository")).toBeFocused();
 });
 
 // SLOW(>=2s): Open the issue page, save, scroll through a long spec, and wait for the refused read.

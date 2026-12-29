@@ -2,6 +2,7 @@ import { type ReactNode, type RefCallback, useCallback, useLayoutEffect, useRef 
 
 import type { PageRead, ReadState } from "../api/page-error";
 import {
+  errorGoes,
   giveFocusBack,
   oweFocusOfReplaced,
   takeFocusOfReplaced,
@@ -35,6 +36,7 @@ export function useErrorControl(
       takeFocusOfReplaced(control, goes.current);
       return () => {
         drawn.current = null;
+        errorGoes(control);
         giveFocusBack(control, () => !standsNow.current());
       };
     },

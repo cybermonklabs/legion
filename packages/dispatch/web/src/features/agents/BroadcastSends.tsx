@@ -189,6 +189,7 @@ export function BroadcastSends({
               ) : null}
               {row.status === "queued" ? (
                 <button
+                  data-acts-at-once=""
                   className={secondaryButtonCompact}
                   onClick={() => onDiscard(row)}
                   type="button"
@@ -206,6 +207,7 @@ export function BroadcastSends({
                     Retry
                   </button>
                   <Button
+                    data-acts-at-once=""
                     onClick={(event) => {
                       armHeldClick(event);
                       onRestore(row);
@@ -221,6 +223,7 @@ export function BroadcastSends({
                   </Button>
                   {row.error instanceof SendStoppedError ? (
                     <button
+                      data-acts-at-once=""
                       className={secondaryButtonCompact}
                       onClick={() => onDiscard(row)}
                       type="button"

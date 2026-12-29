@@ -7,7 +7,13 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { focusedName, pressHeld } from "../../__tests__/held-press";
-import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
+import {
+  expectKept,
+  expectNothingActsAtOnce,
+  expectReplaced,
+  noAnswer,
+  refusal,
+} from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, pickFromLabelled, textBoxes } from "../../__tests__/list-picks";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
@@ -319,7 +325,7 @@ const PRESSES_READ_AFTER: readonly (readonly [string, number, ReachPress])[] = [
 ];
 
 test.each(PRESSES_READ_AFTER)(
-  "%s hands the focus to the error's Retry when Dispatch answers the read after it with %i",
+  "%s hands the focus to the error's Retry when Dispatch answers the read after it with %i, and Retry to no Remove of a row once the list answers",
   async (_press, status, reach) => {
     const user = userEvent.setup();
     const server = legionServer([setting, { ...setting, project: "CORE" }]);
@@ -349,6 +355,14 @@ test.each(PRESSES_READ_AFTER)(
     await screen.findByText("Couldn't load the Legion daemons.");
     await afterFrameAndTasks();
     expectReplaced("Couldn't load the Legion daemons.");
+    const sent = writes.put.mock.calls.length + writes.remove.mock.calls.length;
+    getLegionDaemon.mockImplementation(server.get);
+    await act(async () => void client.invalidateQueries());
+    await waitFor(() => expect(screen.queryByText("Couldn't load the Legion daemons.")).toBeNull());
+    await afterFrameAndTasks();
+    expectNothingActsAtOnce();
+    await user.keyboard(" ");
+    expect(writes.put.mock.calls.length + writes.remove.mock.calls.length).toBe(sent);
   }
 );
 

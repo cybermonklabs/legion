@@ -18,7 +18,7 @@ import {
 } from "../../__tests__/draft-matrix-fixture";
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
-import { noAnswer } from "../../__tests__/kept-page";
+import { expectNothingActsAtOnce, noAnswer } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import { documentSurfaceHandlers } from "../../__tests__/proof-document";
@@ -4398,7 +4398,7 @@ async function openPinnedComments(user: UserEvent, pinned: readonly string[]) {
 const PINNED_ERROR = "Could not load the pinned items.";
 
 test.each(["the comment's own read is refused too", "another pinned read has no answer"] as const)(
-  "the Retry of the pinned comments gives the focus back to a card of the tab once they answer, also while %s",
+  "the Retry of the pinned comments gives the focus back to a button of the margin that sends nothing once they answer, also while %s",
   async (beside) => {
     const page = await openPinnedComments(userEvent.setup(), [`comment:${comment.id}`, "event:7"]);
     try {
@@ -4413,9 +4413,9 @@ test.each(["the comment's own read is refused too", "another pinned read has no 
 
       await page.answerComments();
       expect(screen.queryByText(PINNED_ERROR)).toBeNull();
-      expect(screen.getAllByRole("button", { name: "Unpin" })).toContain(
-        document.activeElement as HTMLElement
-      );
+      expect(screen.getAllByRole("button", { name: "Unpin" }).length).toBeGreaterThan(0);
+      expectNothingActsAtOnce();
+      expect(document.activeElement?.closest("aside")).not.toBeNull();
     } finally {
       page.restore();
     }

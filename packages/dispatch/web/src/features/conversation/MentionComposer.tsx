@@ -232,7 +232,12 @@ export function DiscardDraftPrompt({
       role="alert"
     >
       <span>Discard draft?</span>
-      <button className="font-semibold underline" onClick={onDiscard} type="button">
+      <button
+        data-acts-at-once=""
+        className="font-semibold underline"
+        onClick={onDiscard}
+        type="button"
+      >
         Discard
       </button>
       <button className="underline" onClick={onKeep} type="button">

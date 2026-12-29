@@ -401,6 +401,7 @@ function ItemControls({
     >
       <p className="flex flex-wrap items-center gap-2" data-focused-controls="">
         <button
+          data-acts-at-once=""
           aria-pressed={pinned}
           className={control}
           onClick={() =>
@@ -417,6 +418,7 @@ function ItemControls({
         </button>
         {!isClosed && head && comment !== undefined ? (
           <button
+            data-acts-at-once=""
             aria-busy={pending || undefined}
             className={control}
             onClick={() =>
@@ -433,6 +435,7 @@ function ItemControls({
           <>
             {anchored ? (
               <button
+                data-acts-at-once=""
                 aria-busy={pending || undefined}
                 className={control}
                 onClick={() => actions.mutateItem({ id: item.id, kind: "accept" })}
@@ -443,6 +446,7 @@ function ItemControls({
               </button>
             ) : null}
             <button
+              data-acts-at-once=""
               aria-busy={pending || undefined}
               className={control}
               onClick={() => actions.mutateItem({ id: item.id, kind: "reject" })}
@@ -505,6 +509,7 @@ function ItemControls({
                 </span>
                 {isSafeRetry(delivery) ? (
                   <button
+                    data-acts-at-once=""
                     aria-busy={retry.isPending || undefined}
                     className={control}
                     onClick={() => {

@@ -345,6 +345,7 @@ function DeletedCommentEdit({ commentId }: { commentId: string }): ReactNode {
           Copy my edit
         </Button>
         <Button
+          data-acts-at-once=""
           onClick={() => {
             if (refused !== undefined) store.discard(mutationKey);
             else unsent.forgetAway(name, { anchor: undefined, replyTo: null });

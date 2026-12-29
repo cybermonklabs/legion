@@ -806,7 +806,9 @@ export function IssuesTable({
               >
                 <p>{interruptedDescription}</p>
                 <div className="flex gap-2">
-                  <Button onClick={finish}>Finish</Button>
+                  <Button data-acts-at-once="" onClick={finish}>
+                    Finish
+                  </Button>
                   <Button onClick={dismiss}>Dismiss</Button>
                 </div>
               </section>

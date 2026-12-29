@@ -215,6 +215,7 @@ export function DueDateControl({
             />
             {dueDate === null ? null : (
               <button
+                data-acts-at-once=""
                 aria-label={`Clear the due date of ${issueKey}`}
                 className={`${layout.clear} items-center justify-center rounded-sm text-base outline-none focus-visible:ring-2 disabled:opacity-50 ${page === null ? textSecondaryHoverToPrimary : ON_PAGE.clear} ${focusVisibleRing}`}
                 disabled={disabled}

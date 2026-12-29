@@ -3,7 +3,7 @@ import type { ReactNode, Ref } from "react";
 import { AGENT_LIST_REFILLING, isAgentListRefilling } from "../api/client";
 import { useLastError } from "../api/page-error";
 import { dangerText, textSecondaryOnSurface } from "../theme/shell-classes";
-import { errorRetryGoes } from "./focus-place";
+import { errorGoes } from "./focus-place";
 import { useRefusal } from "./RefusableButton";
 import { attach, type ButtonRead, ownRead, useReadButton } from "./read-button";
 
@@ -49,8 +49,8 @@ export function QueryError({
       if (control === null) return undefined;
       const detach = attach(retryRef, control);
       return () => {
+        if (reads !== undefined) errorGoes(control);
         detach();
-        errorRetryGoes(control);
       };
     },
     start: () => onRetry?.(),

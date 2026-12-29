@@ -69,6 +69,7 @@ export function ChangedMeanwhile({
           <span className="block whitespace-pre-wrap border-l-2 pl-2">{mine[0]}</span>
           <span className="flex flex-wrap items-center gap-3 xl:any-pointer-coarse:gap-y-6">
             <Button
+              data-acts-at-once=""
               onClick={(event) => {
                 armHeldClick(event);
                 onUse(mine[0]);
@@ -77,6 +78,7 @@ export function ChangedMeanwhile({
               Use my text
             </Button>
             <Button
+              data-acts-at-once=""
               onClick={(event) => {
                 armHeldClick(event);
                 onKeepTheirs();
@@ -97,6 +99,7 @@ export function ChangedMeanwhile({
               <span className="block whitespace-pre-wrap border-l-2 pl-2">{text}</span>
               <span className="flex items-center xl:any-pointer-coarse:min-h-11">
                 <Button
+                  data-acts-at-once=""
                   onClick={(event) => {
                     armHeldClick(event);
                     onUse(text);
@@ -109,6 +112,7 @@ export function ChangedMeanwhile({
           ))}
           <span className="flex items-center xl:any-pointer-coarse:min-h-11">
             <Button
+              data-acts-at-once=""
               onClick={(event) => {
                 armHeldClick(event);
                 onKeepTheirs();

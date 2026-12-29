@@ -219,3 +219,28 @@ test.each([
     }
   }
 );
+
+test("Retry of the GitHub account pressed twice hands the focus to its section, and the second Enter disconnects nothing", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const disconnect = spyOn(api, "disconnectGitHubAccount").mockResolvedValue(unlinked);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const page = renderSection(Promise.resolve(connected), client);
+  page.getGitHubAccount.mockReset().mockRejectedValueOnce(noAnswer()).mockResolvedValue(connected);
+  try {
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await screen.findByRole("button", { name: "Disconnect GitHub" });
+    await afterFrameAndTasks();
+    expect(screen.getByRole("region", { name: "GitHub account" })).toHaveFocus();
+    await user.keyboard("{Enter} ");
+    expect(disconnect).not.toHaveBeenCalled();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Disconnect GitHub" })).toHaveFocus();
+  } finally {
+    page.done();
+    stopFocusFixup();
+    disconnect.mockRestore();
+  }
+});

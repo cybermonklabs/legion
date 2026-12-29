@@ -7,7 +7,12 @@ import { MemoryRouter } from "react-router-dom";
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { focusedName } from "../../__tests__/held-press";
-import { expectKept, expectReplaced, noAnswer } from "../../__tests__/kept-page";
+import {
+  expectKept,
+  expectNothingActsAtOnce,
+  expectReplaced,
+  noAnswer,
+} from "../../__tests__/kept-page";
 import { ApiError, api } from "../../api/client";
 import type { ProjectAccess } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -210,6 +215,14 @@ async function pressBeforeRefusal(
     );
     await afterFrameAndTasks();
     expectLanding();
+    if (document.activeElement?.textContent !== "Retry") return;
+    getProjectAccess.mockResolvedValue(publicAccess);
+    await act(async () => void queryClient.invalidateQueries());
+    await screen.findByRole("switch", { name: "Private project" });
+    await afterFrameAndTasks();
+    expectNothingActsAtOnce();
+    await user.keyboard(" ");
+    expect(writes.reduce((sent, { mock }) => sent + mock.calls.length, 0)).toBe(1);
   } finally {
     cleanup();
     queryClient.clear();
@@ -230,7 +243,7 @@ test.each(
       ] as const
   )
 )(
-  "%s hands the focus to the error's Retry when Dispatch answers the read after it with %i, its write %s",
+  "%s hands the focus to the error's Retry when Dispatch answers the read after it with %i, its write %s, and Retry to no switch and no row once the page answers",
   (name, status, answer) =>
     pressBeforeRefusal(name, answer, new ApiError(status, { error: "not yours" }), () =>
       expectReplaced("not yours")

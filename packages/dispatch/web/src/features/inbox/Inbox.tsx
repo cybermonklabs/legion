@@ -4436,6 +4436,7 @@ function InboxBody({
           id: "dismiss",
           draw: (close?: () => void) => (
             <button
+              data-acts-at-once=""
               aria-label={`${dismissLabel} selected threads`}
               className={BAR_CONTROL_CLASS}
               data-inbox-bulk-dismiss=""

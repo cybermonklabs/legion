@@ -310,6 +310,10 @@ a {
     border-color 150ms ease;
 }
 
+[data-focus-stop] {
+  outline: none;
+}
+
 [data-issue-row]:is(:focus-visible, :has(:focus-visible)) > td:first-child {
   background-image: linear-gradient(var(--color-focus), var(--color-focus));
   background-size: 3px 100%;
@@ -737,21 +741,20 @@ html[data-issue-page-drawn] {
   padding-block: 0;
 }
 
-[data-inbox-head] :is(
-  [data-control="segmented-control"] button,
-  [data-control="panel-trigger"],
-  [data-control="display-menu"],
-  [data-control="more-menu"],
-  [data-control="bar-action"]
-),
+[data-inbox-head]
+  :is(
+    [data-control="segmented-control"] button,
+    [data-control="panel-trigger"],
+    [data-control="display-menu"],
+    [data-control="more-menu"],
+    [data-control="bar-action"]
+  ),
 [data-inbox-phone-bar] [data-control="bar-action"] {
   gap: 4px;
 }
 
-[data-inbox-head] :is(
-  [data-control="segmented-control"] button .rounded-full,
-  [data-row-search] span:has(> kbd)
-) {
+[data-inbox-head]
+  :is([data-control="segmented-control"] button .rounded-full, [data-row-search] span:has(> kbd)) {
   padding-inline: 4px;
 }
 

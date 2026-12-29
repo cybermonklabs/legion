@@ -187,8 +187,8 @@ async function errorAfterSave() {
 type AfterSave = Awaited<ReturnType<typeof errorAfterSave>>;
 
 const BEFORE_THE_ANSWER: Record<string, readonly [string, (page: AfterSave) => Promise<void>]> = {
-  "does nothing": ["Save", async () => undefined],
-  "presses the Retry that the read holds": ["Save", ({ user }) => user.keyboard("{Enter}")],
+  "does nothing": ["Pin", async () => undefined],
+  "presses the Retry that the read holds": ["Pin", ({ user }) => user.keyboard("{Enter}")],
   "tabs away": ["Pin", ({ user }) => user.tab({ shift: true })],
   "presses beside every control": [
     "the body",
@@ -291,7 +291,7 @@ test("Retry that gets no answer keeps the press for the read that the page start
     await act(async () => void client.refetchQueries({ queryKey: KEY }));
     await tick(300, 100);
     expect(retry.isConnected).toBe(false);
-    expect(focused()).toBe("Save");
+    expect(focused()).toBe("Pin");
   } finally {
     disarm();
     view.unmount();

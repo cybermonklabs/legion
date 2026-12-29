@@ -471,6 +471,7 @@ function RepositoryBox({
               />
               {repo === null ? null : (
                 <button
+                  data-acts-at-once=""
                   aria-describedby={page === null ? undefined : clearDescriptionId}
                   aria-label={`Clear the repository of ${issueKey}`}
                   className={`${layout.clear} items-center justify-center rounded-sm text-base outline-none focus-visible:ring-2 disabled:opacity-50 ${page === null ? textSecondaryHoverToPrimary : ON_PAGE.clear} ${focusVisibleRing}`}

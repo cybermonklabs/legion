@@ -174,6 +174,7 @@ export function useReadButton({
         setPresses((count) => count + 1);
         start();
       }),
+      "data-acts-at-once": undefined,
       ref,
     },
   };

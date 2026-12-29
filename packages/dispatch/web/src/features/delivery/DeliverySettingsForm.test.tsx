@@ -96,6 +96,10 @@ function renderStored(first: DeliverySettings) {
   };
 }
 
+function formSection(): HTMLElement | null {
+  return screen.getByRole("heading", { name: "Delivery timeline" }).closest("section");
+}
+
 function field(label: string): HTMLInputElement | HTMLTextAreaElement {
   return screen.getByLabelText(label) as HTMLInputElement | HTMLTextAreaElement;
 }
@@ -1294,7 +1298,7 @@ test.each(
     )
   )
 )(
-  "an error of the form out of sight gives the focus to no button, so the space bar presses none, and scrolls nothing: %s",
+  "an error of the form out of sight gives the focus to no button that sends, and scrolls nothing: %s",
   async (_order, beside, { fails, scrolls }) => {
     const user = userEvent.setup();
     const stopFocusFixup = emulateChromiumFocusFixup();
@@ -1322,7 +1326,6 @@ test.each(
       Object.defineProperty(window, "scrollY", { configurable: true, value: 900, writable: true });
       act(() => void document.dispatchEvent(new Event("scroll")));
     };
-    const click = jest.fn();
     try {
       const client = renderForm({ inMain: true, outside: true });
       await screen.findByDisplayValue("acme/widgets");
@@ -1353,13 +1356,17 @@ test.each(
       await act(async () => next.resolve(saved));
       await waitFor(() => expect(retry).not.toBeInTheDocument());
       await afterFrameAndTasks();
-      expect(document.activeElement?.tagName).toBe(scrolls === "after a press" ? "BODY" : "MAIN");
+      const outside = screen.getByRole("button", { name: "Outside" });
+      if (scrolls === "after a press") expect(document.body).toHaveFocus();
+      else if (byThePage && beside) expect(outside).toHaveFocus();
+      else expect(formSection()).toHaveFocus();
       expect(scrolled).toBe(false);
-      document.addEventListener("click", click, true);
-      await user.keyboard(" ");
-      expect(click).not.toHaveBeenCalled();
+      await user.keyboard("{Enter} ");
+      expect(putDeliverySettings).toHaveBeenCalledTimes(1);
+      if (document.activeElement !== formSection()) return;
+      await user.tab();
+      expect(field("Deploy repository")).toHaveFocus();
     } finally {
-      document.removeEventListener("click", click, true);
       stopWatching();
       boxOf.mockRestore();
       if (ownScrollY === undefined) Reflect.deleteProperty(window, "scrollY");
@@ -1373,24 +1380,25 @@ test.each(
 );
 
 const BACK_IN_THE_FORM = {
-  "a 503, with Save in the window": { failure: "503", pressed: false, saveTop: 600 },
-  "a 403, with Save in the window": { failure: "403", pressed: false, saveTop: 600 },
-  "a 503, with Save below the window": { failure: "503", pressed: false, saveTop: 5_000 },
-  "a 503 and a press on Retry, with Save in the window": {
+  "a 503": { failure: "503", outsideTop: 100, pressed: false },
+  "a 403": { failure: "403", outsideTop: 100, pressed: false },
+  "a 503 and a press on Retry": { failure: "503", outsideTop: 100, pressed: true },
+  "a 403 and a press on Retry": { failure: "403", outsideTop: 100, pressed: true },
+  "a 503, with no other button in the window": {
     failure: "503",
-    pressed: true,
-    saveTop: 600,
+    outsideTop: -900,
+    pressed: false,
   },
-  "a 503 and a press on Retry, with Save below the window": {
+  "a 503 and a press on Retry, with no other button in the window": {
     failure: "503",
+    outsideTop: -900,
     pressed: true,
-    saveTop: 5_000,
   },
 } as const;
 
 test.each(Object.entries(BACK_IN_THE_FORM))(
-  "an error of the form in sight gives the focus to the form's Save in the window, else to the page's main area, and never to a nearer button of another section: %s",
-  async (_order, { failure, pressed, saveTop }) => {
+  "an error of the form in sight gives the focus not to the form's Save, which sends, but to the nearest button that sends nothing, else to the form's own section: %s",
+  async (_order, { failure, outsideTop, pressed }) => {
     const user = userEvent.setup();
     const stopFocusFixup = emulateChromiumFocusFixup();
     const saved = { ...record, updated_at: "2026-10-10T00:00:00Z" };
@@ -1401,9 +1409,9 @@ test.each(Object.entries(BACK_IN_THE_FORM))(
       .mockReturnValue(next.promise);
     const putDeliverySettings = spyOn(api, "putDeliverySettings").mockResolvedValue(saved);
     const tops: Record<string, number> = {
-      Outside: 100,
+      Outside: outsideTop,
       Retry: 200,
-      "Save delivery settings": saveTop,
+      "Save delivery settings": 600,
     };
     const boxOf = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
       this: Element
@@ -1412,7 +1420,6 @@ test.each(Object.entries(BACK_IN_THE_FORM))(
         ? new DOMRect(0, tops[this.textContent ?? ""] ?? 200, 100, 40)
         : new DOMRect(0, 0, window.innerWidth, window.innerHeight);
     });
-    const click = jest.fn();
     try {
       const client = renderForm({ inMain: true, outside: true });
       await screen.findByDisplayValue("acme/widgets");
@@ -1421,22 +1428,23 @@ test.each(Object.entries(BACK_IN_THE_FORM))(
       const retry = await screen.findByRole("button", { name: "Retry" });
       await waitFor(() => expect(retry).toHaveFocus());
       if (pressed) await user.keyboard("{Enter}");
-      else await act(async () => void client.invalidateQueries({ queryKey: ["delivery-settings"] }));
+      else
+        await act(async () => void client.invalidateQueries({ queryKey: ["delivery-settings"] }));
       await waitFor(() => expect(retry).toHaveTextContent("Retrying…"));
       await act(async () => next.resolve(saved));
       await waitFor(() => expect(retry).not.toBeInTheDocument());
       await afterFrameAndTasks();
-      if (saveTop === 600) {
-        expect(screen.getByRole("button", { name: "Save delivery settings" })).toHaveFocus();
-        return;
-      }
-      expect(screen.getByRole("main")).toHaveFocus();
-      document.addEventListener("click", click, true);
+      const outside = screen.getByRole("button", { name: "Outside" });
+      expect(outsideTop < 0 ? formSection() : outside).toHaveFocus();
       await user.keyboard("{Enter} ");
-      expect(click).not.toHaveBeenCalled();
       expect(putDeliverySettings).toHaveBeenCalledTimes(1);
+      if (outsideTop > 0) return;
+      expect(formSection()).toHaveAttribute("data-focus-stop");
+      await user.tab();
+      expect(field("Deploy repository")).toHaveFocus();
+      expect(formSection()).not.toHaveAttribute("tabindex");
+      expect(formSection()).not.toHaveAttribute("data-focus-stop");
     } finally {
-      document.removeEventListener("click", click, true);
       boxOf.mockRestore();
       cleanup();
       stopFocusFixup();

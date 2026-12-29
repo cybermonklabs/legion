@@ -8,7 +8,12 @@ import type { ReactNode } from "react";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
-import { expectReplaced, noAnswer, refusal as notYours } from "../../__tests__/kept-page";
+import {
+  expectNothingActsAtOnce,
+  expectReplaced,
+  noAnswer,
+  refusal as notYours,
+} from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
@@ -36,6 +41,7 @@ interface Section {
   stub: (revoke: (id: string) => Promise<void>) => {
     holdList: () => () => void;
     clearList: () => void;
+    listAgain: () => void;
     readList: (read: Promise<never>) => void;
     revokeCalls: () => unknown[][];
     restore: () => void;
@@ -79,6 +85,7 @@ const sections: Section[] = [
           list.mockReturnValue(read.promise);
           return () => read.resolve({ grants: [] });
         },
+        listAgain: () => list.mockReturnValue(list.mock.results[0]?.value),
         readList: (read) => list.mockReturnValue(read),
         restore: () => {
           list.mockRestore();
@@ -121,6 +128,7 @@ const sections: Section[] = [
           list.mockReturnValue(read.promise);
           return () => read.resolve({ credentials: [] });
         },
+        listAgain: () => list.mockReturnValue(list.mock.results[0]?.value),
         readList: (read) => list.mockReturnValue(read),
         restore: () => {
           list.mockRestore();
@@ -158,6 +166,7 @@ const sections: Section[] = [
           list.mockReturnValue(read.promise);
           return () => read.resolve({ signins: [] });
         },
+        listAgain: () => list.mockReturnValue(list.mock.results[0]?.value),
         readList: (read) => list.mockReturnValue(read),
         restore: () => {
           list.mockRestore();
@@ -304,7 +313,7 @@ for (const section of sections) {
   });
 
   test.each([403, 404])(
-    `${section.heading}: Revoke hands the focus to the error's Retry when Dispatch answers the read after it with %i`,
+    `${section.heading}: Revoke hands the focus to the error's Retry when Dispatch answers the read after it with %i, and Retry to no Revoke of a row once the list answers`,
     async (status) => {
       const user = userEvent.setup();
       const write = Promise.withResolvers<void>();
@@ -338,6 +347,13 @@ for (const section of sections) {
         const error = await screen.findByText(/^Couldn't load /);
         await afterFrameAndTasks();
         expectReplaced(error.textContent ?? "");
+        stubs.listAgain();
+        await act(async () => void queryClient.invalidateQueries());
+        await screen.findByRole("button", { name: "Revoke" });
+        await afterFrameAndTasks();
+        expectNothingActsAtOnce();
+        await user.keyboard(" ");
+        expect(stubs.revokeCalls()).toHaveLength(1);
       } finally {
         cleanup();
         queryClient.clear();
