@@ -60,6 +60,7 @@ func TestRankAcrossProjects(t *testing.T) {
 	run("a create that meets an issue of its rank made after each of its tries began", testCrossRankCreateAfterEveryTry)
 	run("children of one parent with no room after it, made at once", testCrossRankChildrenAtOnce)
 	run("a renumbering move waits for the renumber key without a queued request", testCrossRankRenumberWaits)
+	run("a move where no rank fits renumbers two ranks of two projects", testCrossRankNoRoom)
 }
 
 func testCrossRankConcurrentGap(t *testing.T) {
@@ -299,6 +300,24 @@ func testCrossRankEarlierProcess(t *testing.T) {
 			testCrossRankEarlierProcessRegistered(t, registered)
 		})
 	}
+	t.Run("a live process of this rank lock order", testCrossRankProcessOfThisOrder)
+}
+
+func testCrossRankProcessOfThisOrder(t *testing.T) {
+	r := newCrossRankRig(t, nil)
+	a, b, moved := r.issue("AA", "M", 1), r.issue("BB", "M", 2), r.issue("PP", "z", 3)
+	var peer string
+	if err := r.db.Pool.QueryRow(context.Background(), `insert into server_processes
+		(instance, commit, dashboard_build, signing_keys, owner_lock_protocol, heartbeat_at)
+		values (gen_random_uuid(), 'this-build', '', '{}', $1, now() + interval '1 hour') returning instance::text`, store.OwnerLockProtocol).Scan(&peer); err != nil {
+		t.Fatal(err)
+	}
+	seedExec(t, r.db, "the peer's rank lock order", `insert into server_process_rank_lock_order (instance, rank_lock_order) values ($1::uuid, $2)`,
+		peer, processes.RankLockOrder)
+	before := r.snapshot()
+	r.move(moved, a, b)
+	r.between(moved, a, b, true)
+	r.keepsOthers(before, moved)
 }
 
 func testCrossRankEarlierProcessRegistered(t *testing.T, registered bool) {
@@ -612,6 +631,23 @@ func testCrossRankRenumberWaitsFor(t *testing.T, release bool) {
 	}
 	requireCrossRank(t, "move", move, http.StatusOK)
 	r.between(moved, a, b, true)
+}
+
+func testCrossRankNoRoom(t *testing.T) {
+	r := newCrossRankRig(t, nil)
+	a, b, moved := r.issue("AA", "x1", 1), r.issue("BB", "x10", 2), r.issue("PP", "z", 3)
+	above := r.issue("CC", "x100", 4)
+	r.issue("DD", "y", 5)
+	before := r.snapshot()
+	r.move(moved, a, b)
+	r.between(moved, a, b, true)
+	r.keepsOthers(before, moved)
+	r.events(before, moved)
+	for _, card := range r.snapshot().cards {
+		if (card.Key == b && card.Rank == "x10") || (card.Key == above && card.Rank == "x100") {
+			t.Fatalf("%s kept its rank %s; the move needed the room of both ranks above %s", card.Key, card.Rank, a)
+		}
+	}
 }
 
 func crossRankTries(trace *crossRankTrace) int {

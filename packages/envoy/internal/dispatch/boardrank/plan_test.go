@@ -119,6 +119,27 @@ func TestAllocateAnswersErrPlanChangedWhenTheRunChanged(t *testing.T) {
 	}
 }
 
+// A run that keeps its issues but moves to another rank while the move waits for its locks is a
+// changed plan: the keys the plan made stand below the run's old rank.
+func TestAllocateAnswersErrPlanChangedWhenTheRunMovedWhole(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	seedBoard(t, database, [3]any{"AA-1", "M", 1}, [3]any{"BB-1", "M", 2}, [3]any{"PP-1", "z", 5})
+	after, before := "AA-1", "BB-1"
+	plan, err := PlanMove(ctx, database.Pool, everyProject, "PP-1", &after, &before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update issues set rank = 'N' where rank = 'M'`); err != nil {
+		t.Fatal(err)
+	}
+	tx := begin(t, database)
+	if _, err := Allocate(ctx, tx, everyProject, plan); !errors.Is(err, ErrPlanChanged) {
+		t.Fatalf("Allocate after the run of AA-1 and BB-1 moved from M to N: %v, want ErrPlanChanged", err)
+	}
+}
+
 func TestALoneNeighbourLocksTheIssueOnItsOtherSide(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

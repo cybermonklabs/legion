@@ -49,6 +49,9 @@ func RankAt(ctx context.Context, tx pgx.Tx, id, before, after string) (string, e
 	if err != nil {
 		return "", err
 	}
+	if !rank.Fits(previous, next) {
+		return "", fmt.Errorf("%w: no order fits between %q and %q", ErrRankNeighbor, previous, next)
+	}
 	return rank.Between(previous, next), nil
 }
 

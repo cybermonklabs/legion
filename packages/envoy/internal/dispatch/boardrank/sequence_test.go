@@ -114,6 +114,8 @@ func TestRequestSequencesNeverPanicAndKeepTheOrderTheyName(t *testing.T) {
 		t.Fatal("no move gave the issues of a run new ranks; the boards leave no place where too few keys fit")
 	case counts.shared == 0:
 		t.Fatal("no create took the rank it goes after; the boards leave no parent with no key above it")
+	case counts.refusedValid > 0:
+		t.Fatalf("%d valid requests were refused", counts.refusedValid)
 	case counts.refusals*3 > counts.requests:
 		t.Fatalf("%d of %d requests were refused; a refusal must not be the common case", counts.refusals, counts.requests)
 	}

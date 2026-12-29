@@ -276,6 +276,24 @@ func TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem(t *tes
 	}
 }
 
+func TestAMoveBetweenTwoOrdersWithNoOrderBetweenThemIsRefused(t *testing.T) {
+	ctx := context.Background()
+	pool := storetest.Open(t).Pool
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	for id, key := range map[string]string{"low": "U", "high": "U0", "mover": "V"} {
+		writeOnce(t, pool, func(tx pgx.Tx) error {
+			return Create(ctx, tx, id, Attributes{Title: id, Rank: key}, alice, at)
+		})
+	}
+	if err := tryWrite(pool, func(tx pgx.Tx) error {
+		_, err := Move(ctx, tx, "mover", "high", "low", bob, at.Add(time.Minute))
+		return err
+	}); !errors.Is(err, ErrRankNeighbor) {
+		t.Fatalf("a move between the orders U and U0 answered %v, want %v", err, ErrRankNeighbor)
+	}
+	assertListed(t, pool, []string{"low", "high", "mover"})
+}
+
 func TestEveryPriorityAppendedTakesADistinctKeyAndTheListingFollowsIt(t *testing.T) {
 	ctx := context.Background()
 	pool := storetest.Open(t).Pool
