@@ -1,0 +1,14 @@
+# nats-verify-hub-link-alias-unseen: a step may give a mirror's call its name by an import's alias.
+# package: ./natslayout/verify/
+# must fail: TestNoDeclarationHoldsTheHubLink/a_call_under_another_name
+--- a/packages/envoy/natslayout/verify/hub_link.go
++++ b/packages/envoy/natslayout/verify/hub_link.go
+@@ -27,7 +27,7 @@
+ 			refuse(a.Name, "")
+ 		}
+ 		for _, i := range a.ServiceImports {
+-			check(a.Name, i.Subject, i.Alias)
++			check(a.Name, i.Subject)
+ 		}
+ 		for _, i := range a.StreamImports {
+ 			check(a.Name, i.Subject, i.LocalSubject())
