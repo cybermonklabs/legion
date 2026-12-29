@@ -902,3 +902,29 @@ fn is_false(value: &bool) -> bool {
 fn is_zero(value: &usize) -> bool {
     *value == 0
 }
+
+#[cfg(test)]
+mod tests {
+    /// The author of a plug-in learns the forms of questions from the README alone.
+    #[test]
+    fn the_readme_names_each_form_of_a_question() {
+        let (source, readme) = (include_str!("message.rs"), include_str!("../README.md"));
+        let forms = source.split_once("pub enum Question {").and_then(|(_, rest)| rest.split_once("\n}")).unwrap().0;
+        let names: Vec<String> = forms
+            .lines()
+            .filter_map(|line| {
+                line.trim().split_once('(').filter(|(name, _)| name.bytes().all(|b| b.is_ascii_alphabetic()))
+            })
+            .map(|(name, _)| {
+                let words = name.char_indices().map(|(at, letter)| match letter {
+                    'A'..='Z' if at > 0 => format!("_{}", letter.to_ascii_lowercase()),
+                    _ => letter.to_ascii_lowercase().to_string(),
+                });
+                words.collect()
+            })
+            .collect();
+        assert!(names.len() >= 22 && names.contains(&"dir_without".to_owned()), "{names:?}");
+        let lacks: Vec<_> = names.iter().filter(|name| !readme.contains(&format!("`{{\"{name}\": "))).collect();
+        assert!(lacks.is_empty(), "the README does not name {lacks:?}");
+    }
+}
