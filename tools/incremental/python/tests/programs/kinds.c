@@ -1,6 +1,7 @@
 // Programs of the kinds that the library can't hear, built from this one file:
 //   -DOWN_CALL       kinds cat <path>: opens by an instruction syscall of its own, past the C library
 //   -static          kinds cat <path> | kinds run <program> [<word>...]: without the C library beside it
+//   -fsanitize=address  kinds cat <path>: a program whose sanitizer's library has to come before any other
 //   -DLIBRARY        a library whose machine code opens by its own instruction (own_open)
 //   -DPLAIN_LIBRARY  a library whose own_open opens by the C library
 //   -DUSES_LIBRARY   kinds linked <path> | kinds loaded <library> <path>: calls own_open of that library
