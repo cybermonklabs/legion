@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var handoffPhasePattern = regexp.MustCompile(contracts.HandoffPhasePattern)
@@ -212,7 +213,7 @@ func (s *server) writeHandoff(w http.ResponseWriter, r *http.Request, missing, q
 		return
 	}
 	read.HandoffSummary = summary
-	shapeBuilt(wantsDisplayTrees(r), read.shape)
+	texttrees.ShapeBuilt(texttrees.Wanted(r), read.shape)
 	WriteJSON(w, http.StatusOK, read)
 }
 

@@ -306,7 +306,7 @@ func (state *startupState) serve() {
 	}
 	var repairWorkers sync.WaitGroup
 	startBootRepairs(ctx, &repairWorkers, runner, leases.jobs[jobBootRepairs], &bootRepairDeps{
-		Deps: appCtx.APIDeps(), documents: documentService, people: state.people, canRevoke: signIn != nil,
+		Deps: appCtx.APIDeps(), people: state.people, canRevoke: signIn != nil,
 		issueLeases: leases.jobs[jobIssueAskRepair], retry: boot.BootRepairRetry, leaseInterval: boot.LeaseInterval,
 		repairParentStatuses: boot.MigrateStep,
 	})

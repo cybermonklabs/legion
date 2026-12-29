@@ -18,7 +18,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. Answers 200 " +
 			"the follower; following an ask the session already follows answers the same and writes " +
 			"nothing. 404 ASK_NOT_FOUND, once the follower rule admits the caller.",
-		Handler:  s.followAskV2,
+		Handler: func(w http.ResponseWriter, r *http.Request) {
+			s.askRoutes().FollowV2(w, r, v2Body[actorInput](r).Actor)
+		},
 		Resource: "followers", Kind: kindItem, Key: "{session_id}",
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
 		Shape: routeShape{Status: http.StatusOK, Response: model.AskFollower{}},

@@ -8,6 +8,7 @@ depends_on:
   dispatch-duty: build
   dispatch-events: build
   dispatch-lib: build
+  dispatch-model: build
   dispatch-store: build
   dispatch-versions: build
   dispatch-web: runtime
@@ -25,6 +26,9 @@ paths:
   - packages/envoy/internal/dispatch/platform/routing
   - packages/envoy/internal/dispatch/platform/absent
   - packages/envoy/internal/dispatch/platform/writequeue
+  - packages/envoy/internal/dispatch/platform/apiform
+  - packages/envoy/internal/dispatch/platform/threadpage
+  - packages/envoy/internal/dispatch/platform/ownhistory
   - packages/envoy/internal/dispatch/horizontest
   - packages/envoy/internal/dispatch/testlimits
   - packages/envoy/internal/dispatch/safedeletehooks

@@ -5,6 +5,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRoute(routeDecl{
@@ -29,11 +31,11 @@ var _ = declareRoute(routeDecl{
 		"followers. Other sessions that received the decline see declined_an_ask without dispatch_words. " +
 		"A token the secrets broker minted for a person's pod acts for its person but does not decline for " +
 		"them: it is 403 PERSON_POD_TOKEN and writes nothing.",
-	Handler:     (*server).declineAsk,
+	Handler:     askRoute((*askroutes.Routes).Decline),
 	GoingExempt: goingWriteNoToolYet,
 	Successor:   successorIs(http.MethodPut, "/asks/{id}/state"),
 	WriteClass:  scopeProject,
 	ID:          &idRoute{Kind: "ask", NotFound: apicode.NotFound},
 	HidesRow:    missingRowV1,
-	Shape:       routeShape{Status: http.StatusOK, Response: shapedAsk{}, Request: declineAskInput{}},
+	Shape:       routeShape{Status: http.StatusOK, Response: displaymodel.ShapedAsk{}, Request: askroutes.DeclineAskInput{}},
 })

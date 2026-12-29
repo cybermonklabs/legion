@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -130,17 +131,17 @@ func TestFindNodeUnderIssueDecodesTheStoreAddress(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			node, err := FindNodeUnderIssue(ctx, pool, test.who, test.key, test.id)
-			var refused *apiError
+			var refused *apicode.Refused
 			if !errors.As(err, &refused) {
 				t.Fatalf("FindNodeUnderIssue(%q, %q) = %s %s, %v; want a 404", test.key, test.id, node.Kind, node.ID, err)
 			}
-			var want *apiError
+			var want *apicode.Refused
 			if !errors.As(nodeNotFound(test.key, test.id), &want) {
-				t.Fatalf("nodeNotFound(%q, %q) is no apiError", test.key, test.id)
+				t.Fatalf("nodeNotFound(%q, %q) is no apicode.Refused", test.key, test.id)
 			}
-			if refused.code.V1Status() != http.StatusNotFound || refused.code.V1Name() != "NOT_FOUND" || refused.message != want.message {
+			if refused.Code.V1Status() != http.StatusNotFound || refused.Code.V1Name() != "NOT_FOUND" || refused.Message != want.Message {
 				t.Fatalf("FindNodeUnderIssue(%q, %q) refused %d %s %q, want nodeNotFound's 404 NOT_FOUND %q",
-					test.key, test.id, refused.code.V1Status(), refused.code.V1Name(), refused.message, want.message)
+					test.key, test.id, refused.Code.V1Status(), refused.Code.V1Name(), refused.Message, want.Message)
 			}
 		})
 	}
