@@ -368,12 +368,33 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 
 const documentStorePool = "dispatch-rooms"
 
+// What a read's round trips are measured with that only the testhooks build has
+// (read_round_trips_hooks_test.go).
+var (
+	newStatementArguments = func(t testing.TB) statementArguments {
+		t.Helper()
+		t.Skip("reading a statement's arguments needs the testhooks build (storetest.LargeArguments)")
+		return nil
+	}
+	forgetDisplayTrees = func(t testing.TB) {
+		t.Helper()
+		t.Skip("emptying the display-tree cache needs the testhooks build (pmdoc.ForgetDisplayTreesForTest)")
+	}
+	largeArgumentBytes int
+)
+
+type statementArguments interface {
+	pgx.QueryTracer
+	Begin(measured string)
+	Largest(measured string) int
+}
+
 type readWireRig struct {
 	handler        http.Handler
 	database       *store.Store
 	pool           *store.Pool
 	sent           *storetest.SentStatements
-	arguments      *storetest.LargeArguments
+	arguments      statementArguments
 	prepared       *preparedTexts
 	application    string
 	login          string
@@ -414,7 +435,7 @@ type sentRead struct {
 
 func newReadWireRig(t *testing.T, database *store.Store, maxConns int32, options testServerOptions) readWireRig {
 	t.Helper()
-	sent, arguments := new(storetest.SentStatements), storetest.NewLargeArguments()
+	sent, arguments := new(storetest.SentStatements), newStatementArguments(t)
 	recorded := storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(maxConns), func(config *pgxpool.Config) {
 		config.MinConns, config.MinIdleConns = 0, 0
 		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, arguments)
@@ -813,8 +834,8 @@ func runRoundTripRead(t *testing.T, rig readWireRig, table *strings.Builder, row
 			if when == "present" && len(read.unprepared) != 0 {
 				t.Errorf("read %s ran texts that its connection had not prepared: %q", pass, read.unprepared)
 			}
-			if row.sendsLargeArguments(n) && m.largestArgumentBytes <= store.LargeArgumentBytesForTest {
-				t.Errorf("read %s passed at most %d bytes of arguments to one statement, want more than %d", pass, m.largestArgumentBytes, store.LargeArgumentBytesForTest)
+			if row.sendsLargeArguments(n) && m.largestArgumentBytes <= largeArgumentBytes {
+				t.Errorf("read %s passed at most %d bytes of arguments to one statement, want more than %d", pass, m.largestArgumentBytes, largeArgumentBytes)
 			}
 			if rig.readsDocuments {
 				if pass == "1.1" && m.documents == 0 {

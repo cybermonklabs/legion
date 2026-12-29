@@ -65,7 +65,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		t.Fatalf("apiRoute fields neither compared nor excluded by name: %s", strings.Join(undecided, ", "))
 	}
 
-	served := &server{deps: Deps{TestHooksEnabled: true}}
+	served := &server{deps: everyRouteDeps()}
 	walked := 0
 	hold := func(mounted apiRoute, policy Policy, query any, body requestBody, response any) {
 		walked++

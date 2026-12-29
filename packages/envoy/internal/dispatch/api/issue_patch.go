@@ -31,8 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-const IssuePatchApplicationName = "dispatch-issue-patch"
-
 const issueUpdatedNow = "greatest(updated_at, clock_timestamp())"
 
 type updateIssueInput struct {
@@ -505,10 +503,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
 		return issueWriteResult{}, err
 	}
-	if s.deps.TestHooksEnabled {
-		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, IssuePatchApplicationName); err != nil {
-			return issueWriteResult{}, fmt.Errorf("name the transaction: %w", err)
-		}
+	if err := s.nameIssueWrite(ctx, tx); err != nil {
+		return issueWriteResult{}, err
 	}
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()

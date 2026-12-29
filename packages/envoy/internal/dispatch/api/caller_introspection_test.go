@@ -139,8 +139,8 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		check(introspectionDocument, operation("/api/v2/openapi").RefusalCodes, true)
 		wantDeployRefusal(introspectionDocument, operation("/api/v2/openapi").RefusalCodes)
 		for _, route := range future {
-			check(route.Method+" "+route.Pattern, RefusalCodes(mountedPolicy(route), routeFactsOf(route, false)), false)
-			wantDeployRefusal(route.Method+" "+route.Pattern, RefusalCodes(mountedPolicy(route), routeFactsOf(route, false)))
+			check(route.Method+" "+route.Pattern, RefusalCodes(mountedPolicy(route), routeFactsOf(route)), false)
+			wantDeployRefusal(route.Method+" "+route.Pattern, RefusalCodes(mountedPolicy(route), routeFactsOf(route)))
 		}
 		me := operation("/api/v2/me")
 		for _, code := range limited[:2] {

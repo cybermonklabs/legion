@@ -26,6 +26,7 @@ import (
 const testSettingsTaken = true
 
 type bootTestSettings struct {
+	BlockIndexTestWake       bool
 	ExtraLeaseCaller         string
 	MigrateTestRetryBudget   time.Duration
 	DeliveryShortHolds       bool
@@ -35,6 +36,7 @@ type bootTestSettings struct {
 	OIDCGiveUp               clock.Deadline
 	CreateStaged             bool
 	DeliveryCommit           string
+	GoingFrozenSearch        *api.GoingFrozenSearch
 }
 
 var testSettingRows = []setting{

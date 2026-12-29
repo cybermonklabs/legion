@@ -48,7 +48,7 @@ type routeTour struct {
 	served                      *server
 	routes                      map[string]apiRoute
 	listener                    *fakeListener
-	agentStream                 *agentstream.Memory
+	agentStream                 agentstream.Source
 	github                      *tourGitHub
 	secrets                     *tourSecretsBroker
 	brokerTokens                *ciphertokentest.StubBroker
@@ -98,7 +98,10 @@ func (tour *routeTour) expectedTie(token string) string {
 	return answer.Session + " " + answer.Person
 }
 
-var routeTourTestHooks bool
+var (
+	routeTourTestHooks   bool
+	routeTourAgentStream = func() agentstream.Source { return nil }
+)
 
 const tourAccessAccount = "system:serviceaccount:agent-secrets:broker"
 
@@ -129,13 +132,12 @@ func newRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *routeTour {
 		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: `{"body":"Which way does the tour go?","options":[],"multiple":false}`}},
 		modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"tour","meaning":"The way the tour goes.","links":[]}]}`}},
 	)
-	agentStream := agentstream.NewMemory()
+	agentStream := routeTourAgentStream()
 	statements := &statementCounter{}
 	var tracer pgx.QueryTracer = statements
 	if queryTracer != nil {
 		tracer = multitracer.New(statements, queryTracer)
 	}
-	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	principals := &onePrincipalIdentity{login: tourPrincipalLogin, principal: tourPrincipal}
 	serviceTokens := newServiceTokenIssuer(t)
 	requests := newRouteRequests()

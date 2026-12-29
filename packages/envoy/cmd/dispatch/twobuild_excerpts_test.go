@@ -194,7 +194,7 @@ func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, 
 
 func wakeTwoBuildBlockIndex(t *testing.T, database *store.Store) {
 	t.Helper()
-	if _, err := database.Pool.Exec(testwait.Context(t), `select pg_notify($1, '')`, blockIndexTestWakeChannel); err != nil {
+	if _, err := database.Pool.Exec(testwait.Context(t), `select pg_notify('dispatch_test_block_index', '')`); err != nil {
 		t.Fatalf("wake the block-index pass: %v", err)
 	}
 }
