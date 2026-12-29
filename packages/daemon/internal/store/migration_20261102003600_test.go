@@ -3,8 +3,6 @@ package store
 import (
 	"context"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 func TestEveryQueuedStatusRowCarriesItsKindAfter20261102003600(t *testing.T) {
@@ -14,27 +12,27 @@ func TestEveryQueuedStatusRowCarriesItsKindAfter20261102003600(t *testing.T) {
 	migrateThrough(t, store, 20261029121200)
 	rows := []struct {
 		name, issue, payload string
-		want                 record.StatusRowKind
+		want                 string
 	}{
-		{name: "a person's handover", issue: "LEGION-208", want: record.PersonHandoverStatusRow,
+		{name: "a person's handover", issue: "LEGION-208", want: "person-handover",
 			payload: `{"status":"todo","observedStatus":"triage","personHandover":true}`},
-		{name: "a re-assert", issue: "LEGION-209", want: record.ReassertStatusRow,
+		{name: "a re-assert", issue: "LEGION-209", want: "reassert",
 			payload: `{"status":"in_progress","observedStatus":"done","reassert":true}`},
-		{name: "a hand-over", issue: "LEGION-210", want: record.HandOverStatusRow,
+		{name: "a hand-over", issue: "LEGION-210", want: "hand-over",
 			payload: `{"status":"todo","observedStatus":"in_progress","handOver":true,"handOverTree":"LEGION-200","handOverLinger":3}`},
-		{name: "an unmarked write", issue: "LEGION-211", want: record.OrdinaryStatusRow,
+		{name: "an unmarked write", issue: "LEGION-211", want: "ordinary",
 			payload: `{"status":"testing","observedStatus":"in_progress"}`},
-		{name: "an unmarked re-assert, as the release before this one queued one", issue: "LEGION-212", want: record.ReassertStatusRow,
+		{name: "an unmarked re-assert, as the release before this one queued one", issue: "LEGION-212", want: "reassert",
 			payload: `{"status":"retro","observedStatus":"done"}`},
-		{name: "an unmarked park a session wrote over, observed at backlog", issue: "LEGION-213", want: record.ReassertStatusRow,
+		{name: "an unmarked park a session wrote over, observed at backlog", issue: "LEGION-213", want: "reassert",
 			payload: `{"status":"in_progress","observedStatus":"backlog"}`},
 		{name: "a person's handover of a parked root, which the re-assert arm would also match", issue: "LEGION-215",
-			want:    record.PersonHandoverStatusRow,
+			want:    "person-handover",
 			payload: `{"status":"todo","observedStatus":"backlog","personHandover":true}`},
-		{name: "an unmarked close, as a merge queued one", issue: "LEGION-214", want: record.CloseStatusRow,
+		{name: "an unmarked close, as a merge queued one", issue: "LEGION-214", want: "close",
 			payload: `{"status":"done","observedStatus":"in_progress","reason":"merged"}`},
 		{name: "a write that matches the re-assert arm and the close arm", issue: "LEGION-216",
-			want:    record.ReassertStatusRow,
+			want:    "reassert",
 			payload: `{"status":"done","observedStatus":"done"}`},
 	}
 	for _, row := range rows {
@@ -44,25 +42,15 @@ func TestEveryQueuedStatusRowCarriesItsKindAfter20261102003600(t *testing.T) {
 		}
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateThrough(t, store, 20261102003600)
 
 	for _, row := range rows {
-		var payload []byte
-		if err := store.Pool().QueryRow(ctx, "select payload from outbox where issue = $1", row.issue).Scan(&payload); err != nil {
+		var kind string
+		if err := store.Pool().QueryRow(ctx, "select coalesce(payload->>'kind', '') from outbox where issue = $1", row.issue).Scan(&kind); err != nil {
 			t.Fatalf("read %s after the migration: %v", row.name, err)
 		}
-		decoded, err := record.DecodeOutboxPayload(record.OutboxRow{Kind: record.OutboxKindDispatchStatus, Issue: row.issue, Payload: payload})
-		if err != nil {
-			t.Fatalf("%s does not decode after the migration (%s): %v", row.name, payload, err)
-		}
-		write, ok := decoded.(record.StatusWrite)
-		if !ok {
-			t.Fatalf("%s decoded as %T, want a status write", row.name, decoded)
-		}
-		if write.Kind != row.want {
-			t.Fatalf("%s carries kind %q after the migration, want %q", row.name, write.Kind, row.want)
+		if kind != row.want {
+			t.Fatalf("%s carries kind %q after the migration, want %q", row.name, kind, row.want)
 		}
 	}
 	var tree string

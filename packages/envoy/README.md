@@ -38,7 +38,7 @@ A command that needs one gets it at run time through `agent-secrets <NAME> -- <c
 - `internal/`: the implementation packages, some of which `infra/` imports.
   Packages the daemon imports, such as `listenerwire`, sit outside `internal/`, most of them at the module's root (`ARCHITECTURE.md`, "Invariants").
 
-- `internal/contracts`, `listenerwire` and `internal/dispatch/pmdoc`: their `*generated.go` files, which `packages/contracts/scripts/gen-go.ts` writes.
+- `internal/contracts`, `listenerwire`, `internal/dispatch/pmdoc` and `internal/dispatch/webcaps`: their `*generated.go` files, which `packages/contracts/scripts/gen-go.ts` writes.
 
 - `infra/`: the Pulumi components and the `envoy-infra` command, a Go module of its own with its own guide.
 
@@ -269,7 +269,8 @@ The run that measures it also measures again each earlier measured pull request 
 The job also fetches a body marked truncated when it needs it.
 When GitHub answers that a rate limit holds a read back (a 403 or 429 with `Retry-After`, or with `X-RateLimit-Reset` where `X-RateLimit-Remaining` is 0 or the answer's `documentation_url` names a secondary rate limit), the job waits as long as the answer says, at most an hour at a time, and reads again.
 It sends one read again at most 3 times, and in one run it waits at most 6 hours in all for such answers, apart from the reserve's waits below; a read still held back at either cap fails with an error that names the cap.
-The job follows a redirect only to the origin of `GITHUB_API_URL`; it sends no request to any other origin, so the token goes nowhere else.
+Its GitHub API client follows a redirect only to the origin of `GITHUB_API_URL` and sends no request to any other origin.
+Its Git sends the same token to `CODE_SURVIVAL_GIT_BASE`, by default `https://github.com`.
 The deployment installs the job's views and result tables before the first run.
 The job checks the columns it uses at startup.
 A run's result is its rows of `events.code_removals`, then of `events.code_line_versions`, then its `events.code_tips` row, all of one stamp; the tip row is written last and marks the run committed.
@@ -567,15 +568,24 @@ A token sees no private project unless it names it, whatever its project scope.
 
 - **Reads**: the rule hides a session that is a private project's alone, every project its registering token listed being a private project the reader's token does not name.
   A live session is judged by its entry; a stopped one by one registration's scope, its gone entry's where that entry was written after its known-session record last was or the two agree, and otherwise by both, the session being hidden where either hides it.
-  `GET /v1/sessions`, `GET /v1/interests/` and `GET /v1/sessions/{session_id}/successors` leave such a session out; a hidden session is answered with no successors before its chain is read.
+  `GET /v1/sessions`, `GET /v1/interests/` and `GET /v1/sessions/{session_id}/successors` leave such a session out; a hidden session is answered with no successors before its chain is read, and so, on an edge listener, is a session of a project that it does not serve or whose known-session record names no project.
   A successor read that fails keeps the answer the failure maps to - `400` or `413` for a session id the bus refuses, the bus-unavailable `503` otherwise; where the failure is of a successor's own records and the read is held to a scope (the edge, or a broker token the private rule may hide a session from), its text names only the session asked about, and the listener logs the cause; a service credential's read names the cause as it is.
   `GET /v1/registry/{session_id}`, in either view and with `include=stopped`, answers it word for word as a session no listener has heard of, and `GET /v1/interests/{session_id}` as a session the registry holds no row for.
+  So is a session that neither an entry nor a known-session record places, while the rule may hide anything from the caller: its `404` tells no `last_seen`.
   `GET /v1/legion/agents/sessions/{session_id}`, `GET /v1/legion/agents/roles/{role_token}` and `GET /v1/legion/agents?issue={key}` leave out each agent whose issue, or else whose role token's claim, works for such a project, answering a single agent as one the registry does not hold, and name no answering flag of such a role.
+  The issue and role routes decide this from the issue or the role token that the request names, before they read an agent, and answer a hidden one as one with no agent.
+  The session route decides it from the session's own entry, and lists the other agents of its role only for a caller it shows the agent to; an entry that does not decode names no project and is hidden while the rule may hide anything.
   Every other session's row, entry and interest record shows no role and no topic of a private project the reader's token does not name, before a `subject` narrows the topics.
+  Each of these reads that takes a session's id, and the send, goes on past a hidden session as past a missing one: it makes the same reads, so a store that does not answer gives both the same error.
+  Where the listener's own copy holds a registration of the session or its deletion, the copy decides after such a read, since a replica of the bucket can answer from before a move.
+  Hidden by the session's own record or by its Legion agent registry entry means hidden, with three exceptions: the agent routes judge the entry alone, a live session is judged by its registration alone, and the lookup of a stopped session, the registration view, the successors, the interests and a send to a task subagent judge the session's own record alone.
+  An error about a session that the listener found itself, from a role, a list or a handover, does not name it, and the listener logs which it was.
 
 - **Sends**: `POST /v1/messages/send` answers a target the rule hides, live or stopped, as a session no listener has heard of, `404`, before anything is stored, handed off or woken.
+  The refusal costs the sender's limit what the same send to such a session costs: one message, and nothing where the target is a task subagent's address.
   A stopped Legion agent no session store knows is held to the project its Legion agent registry entry says it works for, its issue's or its role token's; a registry lookup of an agent the rule hides answers no `handoff`.
   While the rule may hide anything, a target whose Legion agent registry entry cannot be read - the registry not open, or its read failing or refused by the listener's NATS grant - is the `503` with `Retry-After: 1` before any hand-off, store or wake, whatever the read's failure, which the listener logs; a service credential's send keeps answering as without the entry.
+  The send reads the target's own entry and no other agent's, and judges the caller before it reads whether the agent's project answers; an entry that does not decode is hidden as for a read.
 
 - **Frames**: the relay acknowledges undelivered each frame of a private project to a session whose registration entry says a broker token registered it that does not name the project, counted in `envoy_private_frames_withheld_total{reason="private_project_not_named"}`, so a topic stored before the project became private, a wildcard among them, and a role claimed then, stop at once (`cmd/listener/private_frames.go`).
   The relay reads the session registry's replicated entry, which every registration and every role claim that lands writes, and which a registration refused for a private project's topic narrows, so the replica that relays a session's consumer holds it whichever replica took its registration; an entry that names projects is a broker token's whatever build wrote it.
@@ -613,7 +623,7 @@ A token sees no private project unless it names it, whatever its project scope.
 A public project, a role or a topic of no project, a GitHub topic and the token's own projects are served; a decision about a project the token does not name needs a list the listener may act on.
 The shared bearer, an identity token and open loopback present no broker token, are service credentials, and are not held.
 
-The topology provisioner creates `envoy_private_projects` (`bus.PrivateProjectsBucket`), and Dispatch keeps one key per private project in it beside the completion marker `synced` (`bus.PrivateProjectsSyncedKey`), which it writes after its other writes land.
+The topology provisioner creates `envoy_private_projects` (`bus.PrivateProjectsBucket`), and Dispatch keeps one key in it for each project that is private or turns private, beside the completion marker `synced` (`bus.PrivateProjectsSyncedKey`), which it writes after its other writes land.
 The listener reads the bucket once before `/v1` serves and then every 2 seconds, and lists its keys again only when the stream moved.
 Before its first synced listing, a listener treats a missing or unsynced bucket as absent: it reads no project as private, reports `envoy_private_projects_absent 1` and logs `listener finds no synced list of private projects` at WARN once on each change into that state.
 Before Dispatch writes a complete list there is no list to enforce, so exposure equals what the listener allowed before.
@@ -623,17 +633,46 @@ A refused read is unknown even before the first synced listing, since the refusa
 A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) does not read the bucket and reads no project as private; a refused reader asks again a minute later or on a new connection.
 Other failed reads keep the last list for 30 seconds, but not a reading that found the bucket missing or unsynced before the first synced listing: a failed read after such a reading leaves no list at once.
 Without a list it may act on, a request for a project the broker token does not name gets `503 private_projects_unknown` with `Retry-After: 1`, and a frame that needs the list is given back to its consumer; an act for the token's own project or no project and every service credential's request are served.
+A session or a Legion agent that the listener does not find gets the same `503` on `GET /v1/registry/{session_id}`, `GET /v1/legion/agents/sessions/{session_id}`, `GET /v1/sessions/{session_id}/successors`, `GET /v1/interests/{session_id}` and `POST /v1/messages/send`, a task subagent's address included, since a `404` or an empty list would say that no other project has it.
 While it holds no usable list, the listener reports `envoy_private_projects_unknown 1` and logs `listener holds no list of private projects it may act on` at WARN every 30 seconds.
 No alert rule in this repository reads either private-projects gauge; a deployment that scrapes listeners should alert on `envoy_private_projects_unknown == 1` for longer than a few scrapes, and may watch `envoy_private_projects_absent` to see when a hub starts enforcing.
 A list route answers that `503` when a row it holds needs the list, rather than a list short of a row, and the bus-unavailable `503` when a row needs a known-session record the store did not answer for.
 Each decision of a request reads the list as it stands then, so a list that changes or expires while a request runs holds the rest of it.
 The provisioner, auth service, Dispatch and the listeners may roll out in any order, and enforcement starts at the first synced listing: `deploy/README.md` (Private projects rollout) gives the states and checks.
 
-Each Dispatch process writes the bucket at its start, at each event commit and every 5 seconds (`internal/dispatch/privateprojects`), and two processes that write at once converge (`envoybus.PrivateProjects.Sync`); each pass that changed the bucket, or found it lacking the marker, puts the marker last.
-A write reads the private projects before it reads the bucket's stream, and writes nothing only where neither moved since its last list.
-Otherwise it lists the bucket, reads the private projects again, and lists again where a write overtook that read; it puts each private key the list lacks and deletes each listed key that is not private, a delete fenced on the revision it listed.
-A write that deleted a key reads the private projects a third time, lists the bucket again after that read, and puts each key of that read the new list lacks, a key another write deleted since its first list among them.
-So a project private at a write's last read of the private projects holds its key once that write, and every write that deleted the key before that read, has ended; a write whose last read came before the project turned private may delete its key, and the next write whose last read comes after it - at the next event commit, or within 5 seconds - puts it back.
+Each Dispatch process compares the bucket with its database at its start, at each event commit and every 5 seconds (`internal/dispatch/privateprojects`).
+A key's value is the revision and the state of the switch it stands for, a row of `project_privacy_preparations`, and the switch, not the project's visibility, decides about the key:
+
+- A project whose newest switch is `preparing` or `committed` holds a key at that switch's revision.
+
+- A key leaves the bucket only when its project's newest switch is `cancelled`, which `access.SetVisibility` writes when a person makes the project public.
+
+- A revision stands for one switch: no row changes its state, and where the clock is not ahead of a project's newest row, the next revision is that row's plus a random step, so a restored database does not give a revision that it gave out before to another switch.
+  A key whose row is missing therefore names a switch that the database lost.
+
+- Where no switch explains the key or the project, the database went back to an older backup or was changed by an SQL statement alone, and private wins.
+  Dispatch makes the project private in its database again, or makes it again where the database does not have it, and logs `dispatch: restored a private project in the database` at WARN with the project's key.
+  A project that a statement alone made private gets a switch on record and no such line.
+  A project that Dispatch makes again has its key as its name and is owned by the first administrator in `DISPATCH_ADMINS` who is a full member and has signed in.
+  With no such administrator the key stays, and each process logs once, at WARN, that the project is missing and no administrator can own it.
+
+- A key whose value names no switch, such as `private`, stands for a switch to private at the microsecond at which NATS stored it.
+  So an operator can add a project to the bucket by hand: a pass takes the key up once, and what a person decides after that counts.
+
+A pass reads the bucket's keys before it reads the database, and writes or deletes each key only over what it read, so two processes that write at once converge and a slow one undoes no newer key and puts back no deleted one (`envoybus.PrivateProjects.Sync`).
+It repairs a project only as the database stands under the project's lock, so two processes make one repair, and one that works from an old reading does not reverse a person who has made the project public since.
+The exception is a pass that still works on a key that it read earlier and whose row is missing, such as one that an operator has written over since: it makes the project private once more, with the line, and the person's next choice counts.
+It first repairs each project that no other transaction holds, so one that is held keeps no other open.
+A pass takes the bucket as compared where neither the bucket nor the database's answer moved since a pass that listed the bucket less than 3 seconds before and had nothing to write (`bus.PrivateProjectsListedFor`).
+Any other pass lists the bucket in full, so what NATS loses is written again, also where the stream reads as if nothing had moved.
+It touches no key that cannot be a project's.
+A key that the server refuses to write, as a full bucket does, keeps no other key from being written or deleted.
+A write that the grant refuses, or that gets no answer, ends the pass's writes, and its repairs still run.
+The writes of a pass have 2 seconds together, so the repairs that follow them start in time.
+The marker goes last, and not before each private project has its key.
+
+A Dispatch that starts waits at most 5 seconds for its first comparison, with its repairs stored, before it serves a request.
+If NATS does not answer in that time, or refuses the bucket, or has none, Dispatch serves what its database says and logs `dispatch: serving without having compared the list of private projects with the database` at WARN.
 
 ## Local end-to-end
 

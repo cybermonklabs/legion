@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -16,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
@@ -102,6 +105,161 @@ func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
 	if outside.Code != http.StatusOK || !strings.Contains(outside.Body.String(), `"issue.created"`) {
 		t.Errorf("latest activity in the projected page: got %d %s, want the parent's creation",
 			outside.Code, outside.Body)
+	}
+}
+
+func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
+	t.Parallel()
+	published := &recordingOutboxPublisher{}
+	rig := newPrivateProjectRig(t, testServerOptions{outboxPublisher: published, relay: true})
+	parent := rig.issue(t, brokerTestProject, "Parent issue", nil)
+	nextParent := rig.issue(t, brokerTestProject, "Another parent issue", nil)
+	child := rig.issue(t, privateTestProject, "Child issue", map[string]any{"parent": parent})
+	rig.makePrivate(t)
+
+	type childEvent struct {
+		ID       int64  `json:"id"`
+		Type     string `json:"type"`
+		IssueKey string `json:"issue_key"`
+		Project  string `json:"project"`
+		Payload  struct {
+			ChildKey string `json:"child_key"`
+			To       string `json:"to"`
+		} `json:"payload"`
+	}
+	handedAfter := func(t *testing.T, head int64) map[string][]contracts.Envelope {
+		t.Helper()
+		published.mu.Lock()
+		defer published.mu.Unlock()
+		handed := map[string][]contracts.Envelope{}
+		for _, item := range published.items {
+			var event childEvent
+			if err := json.Unmarshal([]byte(item.Payload), &event); err != nil {
+				t.Fatalf("decode the envelope handed on %s: %v", item.Topic, err)
+			}
+			if event.ID > head && strings.HasPrefix(event.Type, "child.") {
+				handed[item.Topic] = append(handed[item.Topic], item)
+			}
+		}
+		return handed
+	}
+	for _, row := range []struct {
+		name   string
+		write  map[string]any
+		status string
+		want   map[string]string
+	}{
+		{"status", map[string]any{"status": "in_progress"}, "in_progress", map[string]string{parent: "child.status"}},
+		{"unlink", map[string]any{"parent": nil}, "", map[string]string{parent: "child.removed"}},
+		{"link", map[string]any{"parent": parent}, "", map[string]string{parent: "child.added"}},
+		{"move", map[string]any{"parent": nextParent}, "", map[string]string{parent: "child.removed", nextParent: "child.added"}},
+		{"close", map[string]any{"status": "done"}, "done", map[string]string{nextParent: "child.status"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			head := eventHead(t, rig.database)
+			requireTaken(t, row.name, rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child, row.write), http.StatusOK)
+			awaitEventsPublished(t, rig.database, head)
+			handed := handedAfter(t, head)
+			var want []string
+			for issue, kind := range row.want {
+				want = append(want, contracts.LegacyDispatchIssueSubject(issue, kind), contracts.DispatchIssueSubject(brokerTestProject, issue, kind))
+			}
+			slices.Sort(want)
+			if got := slices.Sorted(maps.Keys(handed)); !slices.Equal(got, want) {
+				t.Fatalf("the outbox handed child events of the write on %v, want them on %v alone", got, want)
+			}
+			for issue, kind := range row.want {
+				subjects := []string{contracts.LegacyDispatchIssueSubject(issue, kind), contracts.DispatchIssueSubject(brokerTestProject, issue, kind)}
+				eventID := ""
+				for _, subject := range subjects {
+					if len(handed[subject]) != 1 {
+						t.Fatalf("the outbox handed %d copies of %s's %s on %s, want one", len(handed[subject]), issue, kind, subject)
+					}
+					item := handed[subject][0]
+					var event childEvent
+					if err := json.Unmarshal([]byte(item.Payload), &event); err != nil {
+						t.Fatalf("decode the envelope handed on %s: %v", subject, err)
+					}
+					if eventID == "" {
+						eventID = item.EventID
+					}
+					if item.EventID != fmt.Sprintf("dispatch-%d", event.ID) || item.EventID != eventID || item.DedupeKey != item.EventID || item.Source != "dispatch" ||
+						event.Type != kind || event.IssueKey != issue || event.Project != brokerTestProject || event.Payload.ChildKey != child || event.Payload.To != row.status {
+						t.Errorf("the copy on %s is event %s (dedupe key %s, source %s) carrying %s; want the one event of %s's %s from dispatch, project %s, naming the child %s with status %q",
+							subject, item.EventID, item.DedupeKey, item.Source, item.Payload, issue, kind, brokerTestProject, child, row.status)
+					}
+				}
+			}
+		})
+	}
+}
+
+func awaitEventsPublished(t *testing.T, database *store.Store, head int64) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the outbox to record every event after %d as published (the count still unpublished)", head), func() (int64, bool) {
+		unpublished := countRows(t, database, `select count(*) from events where id > $1 and published_at is null`, head)
+		return unpublished, unpublished == 0
+	})
+}
+
+func TestAnIssueSubscriptionConcealsPrivateRelationships(t *testing.T) {
+	t.Parallel()
+	published := &recordingOutboxPublisher{}
+	rig := newPrivateProjectRig(t, testServerOptions{outboxPublisher: published, relay: true})
+	parent := rig.issue(t, privateTestProject, "Private parent", nil)
+	blocker := rig.issue(t, privateTestProject, "Private dependency", nil)
+	cited := rig.issue(t, privateTestProject, "Private citation", nil)
+	public := rig.issue(t, brokerTestProject, "Public dependency and citation", nil)
+	rig.makePrivate(t)
+	head := eventHead(t, rig.database)
+	issue := rig.issue(t, brokerTestProject, "Visible issue with relationships", map[string]any{
+		"parent": parent, "blocked_by": []string{blocker, public},
+		"spec": fmt.Sprintf("See %s and %s.\n", cited, public),
+	})
+	subjects := []string{contracts.LegacyDispatchIssueSubject(issue, "issue.created"), contracts.DispatchIssueSubject(brokerTestProject, issue, "issue.created")}
+	awaitEventsPublished(t, rig.database, head)
+	handed := map[string]contracts.Envelope{}
+	published.mu.Lock()
+	for _, item := range published.items {
+		if _, seen := handed[item.Topic]; !seen {
+			handed[item.Topic] = item
+		}
+	}
+	published.mu.Unlock()
+	for _, subject := range subjects {
+		item, sent := handed[subject]
+		if !sent || item.Source != "dispatch" {
+			t.Fatalf("the outbox handed %+v on %s, want the visible issue's event from dispatch", item, subject)
+		}
+		raw := item.Payload
+		var event struct {
+			Type    string                  `json:"type"`
+			Payload model.IssueEventPayload `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(raw), &event); err != nil {
+			t.Fatalf("decode issue event: %v", err)
+		}
+		data := event.Payload
+		if event.Type != "issue.created" || data.Key != issue {
+			t.Fatalf("the copy on %s carries %s, want %s's issue.created", subject, raw, issue)
+		}
+		for _, row := range []struct {
+			field string
+			found bool
+		}{
+			{"parent", data.Parent != nil && *data.Parent == parent},
+			{"ancestors", slices.Contains(data.Ancestors, parent)},
+			{"blocked_by", slices.Contains(data.BlockedBy, blocker)},
+			{"needs", slices.Contains(data.Needs, blocker)},
+			{"references_changed", namesReference(data.ReferencesChanged, "issue", cited)},
+		} {
+			if !row.found {
+				t.Errorf("%s on %s contains a private issue: %t, want true", row.field, subject, row.found)
+			}
+		}
+		if !slices.Contains(data.BlockedBy, public) || !slices.Contains(data.Needs, public) || !namesReference(data.ReferencesChanged, "issue", public) {
+			t.Errorf("public relationships missing: %s", raw)
+		}
 	}
 }
 

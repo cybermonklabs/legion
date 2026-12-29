@@ -23,23 +23,28 @@ func (t Text) Cut(sees func(project string) bool, seesUnknownReplySource func() 
 		return nil, t.EventErr
 	}
 	kind := roleframe.JSONText(t.Event["type"])
+	owner := roleframe.JSONText(t.Event["project"])
 	projection := contracts.ProjectableDispatchEvent(kind)
-	if !projection.Needed() {
+	actorHidden, err := workflowActorHidden(t.Event, kind, owner, sees)
+	if err != nil {
+		return nil, err
+	}
+	if !actorHidden && !projection.NeedsPayload() {
 		return t.Data, nil
 	}
 	payload, err := roleframe.JSONObject(t.Event["payload"])
 	if err != nil {
 		return nil, err
 	}
-	if payload == nil {
-		return t.Data, nil
-	}
 	originalBody := payload["body"]
-	projected, err := projection.Apply(t.Event["payload"], payload, sees, seesUnknownReplySource)
-	if err != nil {
-		return nil, ErrDispatchProjectUnread
+	var projected json.RawMessage
+	if projection.NeedsPayload() && payload != nil {
+		projected, err = projection.Apply(t.Event["payload"], payload, owner, sees, seesUnknownReplySource)
+		if err != nil {
+			return nil, ErrDispatchProjectUnread
+		}
 	}
-	if projected == nil {
+	if projected == nil && !actorHidden {
 		return t.Data, nil
 	}
 	document := roleframe.TrimBOM(t.Data)
@@ -60,7 +65,12 @@ func (t Text) Cut(sees func(project string) bool, seesUnknownReplySource func() 
 		storedEvent = targeted["event"]
 	}
 	shown := maps.Clone(t.Event)
-	shown["payload"] = projected
+	if projected != nil {
+		shown["payload"] = projected
+	}
+	if actorHidden {
+		shown["actor"] = json.RawMessage(`{"kind":"system","id":"` + contracts.DispatchHiddenWorkflowActorID + `"}`)
+	}
 	event, err := contracts.EncodeInStoredOrder(storedEvent, shown)
 	if err == nil && t.Delivery != nil {
 		event, err = contracts.EncodeInStoredOrder(stored, map[string]json.RawMessage{"event": event, "delivery": t.Delivery})
@@ -69,6 +79,9 @@ func (t Text) Cut(sees func(project string) bool, seesUnknownReplySource func() 
 		return nil, ErrDispatchProjectUnread
 	}
 	envelope["payload"], _ = json.Marshal(string(event))
+	if actorHidden {
+		delete(envelope, "source_session")
+	}
 	if body := payload["body"]; !bytes.Equal(body, originalBody) {
 		owner := roleframe.JSONText(t.Event["issue_key"])
 		if slug := roleframe.JSONText(payload["artifact_slug"]); slug != "" {
@@ -82,4 +95,23 @@ func (t Text) Cut(sees func(project string) bool, seesUnknownReplySource func() 
 		return nil, ErrDispatchProjectUnread
 	}
 	return cut, nil
+}
+
+func workflowActorHidden(event map[string]json.RawMessage, kind, owner string, sees func(project string) bool) (bool, error) {
+	if !contracts.DispatchWorkflowActorScoped(kind) {
+		return false, nil
+	}
+	fields, err := roleframe.JSONObject(event["actor"])
+	if err != nil {
+		return false, err
+	}
+	act, err := roleframe.JSONObject(fields["act"])
+	if err != nil {
+		return false, err
+	}
+	actor := contracts.DispatchWorkflowActor{
+		Kind: roleframe.JSONText(fields["kind"]), ID: roleframe.JSONText(fields["id"]),
+		Project: roleframe.JSONText(fields["project"]), ActingSession: roleframe.JSONText(act["session"]),
+	}
+	return actor.HiddenFrom(owner, sees), nil
 }
