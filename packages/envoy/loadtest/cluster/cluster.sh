@@ -3003,7 +3003,7 @@ exec_apart() {
 exec_said() {
   [ -n "$at" ] || return 0
   exec_look read "$at" out 2>/dev/null || true
-  exec_look read "$at" err 2>/dev/null >&2 || true
+  exec_look read "$at" err >&2 2>/dev/null || true
 }
 
 postgres_exec() { copy_exec postgres-0 postgres "the Postgres pod postgres-0" "$@"; }
