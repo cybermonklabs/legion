@@ -752,6 +752,7 @@ export async function runReportCommand(
     return REFUSED;
   }
 
+  let saved = false;
   try {
     const identity = await queryAgentIdentity(socket);
     if (
@@ -836,50 +837,80 @@ export async function runReportCommand(
     }
 
     saveRequest(identity.saved, fields);
+    saved = true;
 
     const resolved = await resolveWorkerCredential(env, identity.session, "report");
     if ("reason" in resolved) {
-      io.stderr(`dispatch report: ${resolved.reason}; report saved and will be sent by the daemon\n`);
+      io.stderr(
+        `dispatch report: ${resolved.reason}; report saved and will be sent by the daemon\n`,
+      );
       io.stdout(`${JSON.stringify({ key, saved: true, sent: false })}\n`);
       return OK;
     }
 
-    // One PUT, no retry, no GET.
+    const credential = resolved.config.credential;
+    const secrets = new Set<string>();
+    function redact(text: string): string {
+      for (const s of secrets) {
+        text = text.replaceAll(s, "[REDACTED]");
+      }
+      return text;
+    }
+    function savedNotSent(detail: string): number {
+      io.stderr(`dispatch report: ${redact(detail)}; report is saved and will be sent by the daemon\n`);
+      io.stdout(`${JSON.stringify({ key, saved: true, sent: false })}\n`);
+      return OK;
+    }
+    function savedAndSent(detail: string): number {
+      io.stderr(`dispatch report: ${redact(detail)}; report is saved and will be sent by the daemon\n`);
+      io.stdout(`${JSON.stringify({ key, saved: true, sent: true })}\n`);
+      return OK;
+    }
+
     const fetchFn = io.fetchImpl ?? fetch;
     const url = `${resolved.config.url}${path}`;
+
+    let credHeaders: Readonly<Record<string, string>>;
+    try {
+      credHeaders = await credential.headers("PUT", url);
+    } catch (error) {
+      return savedNotSent(
+        `credential failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    const currentSecret = credential.secret();
+    if (currentSecret !== "") secrets.add(currentSecret);
+
     let response: Response;
     try {
       response = await fetchFn(url, {
         method: "PUT",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${resolved.config.credential.token}`,
           [IDEMPOTENCY_KEY_HEADER]: key,
+          ...credHeaders,
         },
         body,
+        redirect: "manual",
       });
     } catch {
-      // Connection error: not final.
-      io.stderr("dispatch report: send failed; report is saved and will be sent by the daemon\n");
-      io.stdout(`${JSON.stringify({ key, saved: true, sent: false })}\n`);
-      return OK;
+      return savedNotSent("send failed");
     }
 
-    const responseBody = await response.text();
+    let responseBody: string;
+    try {
+      responseBody = await response.text();
+    } catch {
+      return savedAndSent("response interrupted");
+    }
+
     const responseKey = response.headers.get(IDEMPOTENCY_KEY_HEADER);
     const replayed = response.headers.get(IDEMPOTENCY_REPLAYED_HEADER) === "?1";
 
-    // An answer without the response header Idempotency-Key with the key of the request
-    // is not final (can come from a proxy).
     if (responseKey !== key) {
-      io.stderr(
-        "dispatch report: response did not echo the request key; report is saved and will be sent by the daemon\n"
-      );
-      io.stdout(`${JSON.stringify({ key, saved: true, sent: true })}\n`);
-      return OK;
+      return savedAndSent("response did not echo the request key");
     }
 
-    // Parse the response code from the body, if present.
     let responseCode: string | undefined;
     try {
       const parsed: unknown = JSON.parse(responseBody);
@@ -889,25 +920,18 @@ export async function runReportCommand(
       }
     } catch {}
 
-    // 200 historical: not final for the command.
     if (response.status === 200 && isHistoricalStatus(responseBody)) {
       io.stderr(
-        "dispatch report: Dispatch kept the report but it does not count toward the task because the launch is over; the daemon will file it under the present launch\n"
+        "dispatch report: Dispatch kept the report but it does not count toward the task because the launch is over\n",
       );
       io.stdout(`${JSON.stringify({ key, saved: true, sent: true })}\n`);
       return OK;
     }
 
-    // 409 KEY_COMMITTED: not final for the command.
     if (response.status === 409 && responseCode === "KEY_COMMITTED") {
-      io.stderr(
-        "dispatch report: key committed but answer not available; report is saved and will be sent by the daemon\n"
-      );
-      io.stdout(`${JSON.stringify({ key, saved: true, sent: true })}\n`);
-      return OK;
+      return savedAndSent("key committed but answer not available");
     }
 
-    // Replayed 2xx ANSWER_NOT_KEPT: not final for the command.
     let parsedResponseBody: unknown;
     try {
       parsedResponseBody = JSON.parse(responseBody);
@@ -915,40 +939,46 @@ export async function runReportCommand(
       parsedResponseBody = undefined;
     }
     if (answerNotKept(response.status, replayed, parsedResponseBody)) {
-      io.stderr(
-        "dispatch report: answer not kept; report is saved and will be sent by the daemon\n"
-      );
-      io.stdout(`${JSON.stringify({ key, saved: true, sent: true })}\n`);
-      return OK;
+      return savedAndSent("answer not kept");
     }
 
-    // 401: not final.
     if (response.status === 401) {
-      io.stderr(
-        "dispatch report: credential refused; report is saved and will be sent by the daemon\n"
-      );
-      io.stdout(`${JSON.stringify({ key, saved: true, sent: true })}\n`);
-      return OK;
+      return savedAndSent("credential refused");
     }
 
-    // retriesUnderKey: not final (outage or KEY_IN_FLIGHT).
     if (retriesUnderKey(response.status, responseCode)) {
-      io.stderr(
-        "dispatch report: temporary failure; report is saved and will be sent by the daemon\n"
-      );
-      io.stdout(`${JSON.stringify({ key, saved: true, sent: true })}\n`);
-      return OK;
+      return savedAndSent("temporary failure");
     }
 
     // Final answer: save the answer file.
-    const answer = { status: response.status, body: responseBody, at: new Date().toISOString() };
+    const answer = {
+      status: response.status,
+      body: responseBody,
+      at: new Date().toISOString(),
+    };
     saveAnswer(identity.saved, key, answer);
 
+    if (response.status >= 200 && response.status < 300) {
+      io.stdout(
+        `${JSON.stringify({ key, saved: true, sent: true, status: response.status })}\n`,
+      );
+      return OK;
+    }
+
+    // Permanent refusal: show the reason safely.
+    io.stderr(`dispatch report: refused (${response.status}): ${redact(responseBody)}\n`);
     io.stdout(
-      `${JSON.stringify({ key, saved: true, sent: true, status: response.status })}\n`
+      `${JSON.stringify({ key, saved: true, sent: true, status: response.status })}\n`,
     );
-    return response.status >= 200 && response.status < 300 ? OK : REFUSED;
+    return REFUSED;
   } catch (error) {
+    if (saved) {
+      io.stderr(
+        "dispatch report: unexpected error after save; report is saved and will be sent by the daemon\n",
+      );
+      io.stdout(`${JSON.stringify({ saved: true, sent: false })}\n`);
+      return OK;
+    }
     io.stderr(`dispatch report: ${error instanceof Error ? error.message : String(error)}\n`);
     return REFUSED;
   } finally {
