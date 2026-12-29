@@ -528,10 +528,10 @@ func (write *runReportWrite) currentRun(startOrdinal int64) (workflowstore.Repor
 }
 
 func (s *server) putRunLaunch(w http.ResponseWriter, r *http.Request) {
-	s.mutateRunReportPrepared(w, r, true, s.prepareRunLaunch, bindReportLaunch)
+	s.mutateRunReportPrepared(w, r, true, s.prepareRunLaunch, s.bindReportLaunch)
 }
 
-func bindReportLaunch(write *runReportWrite) (any, error) {
+func (s *server) bindReportLaunch(write *runReportWrite) (any, error) {
 	r := write.request
 	input := v2Body[report.Binding](r)
 	id, err := runReportUUID("binding_id", input.BindingID)
@@ -543,7 +543,7 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 		return nil, err
 	}
 	if input.TeamRun != "" {
-		return bindTaskLaunch(write, input, number, id)
+		return s.bindTaskLaunch(write, input, number, id)
 	}
 	if !write.writer.provesProjectDaemon(write.project) {
 		return nil, errReportDaemon

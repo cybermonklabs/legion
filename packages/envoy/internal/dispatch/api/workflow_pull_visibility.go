@@ -229,6 +229,21 @@ func (s *server) cutTaskWriteAnswer(ctx context.Context, q store.Queryer, writer
 	return cutWorkflowWriteAnswer(cut, answer, holds(workflow.Attempt(attempt))), nil
 }
 
+// hidesLaunchPull decides before the launch is stored. Its caller refuses as it does for a pull request
+// that the workflow does not hold: a difference would tell the daemon that the hidden one exists.
+func (s *server) hidesLaunchPull(ctx context.Context, q store.Queryer, writer issueWriter, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, placement *report.Placement) (bool, error) {
+	reader, _ := viewerFrom(ctx)
+	cut, _, err := s.workflowPullCut(ctx, q, reader, func() (*workflowstore.TaskWorkflow, error) { return workflow, nil })
+	if err != nil || cut.Empty() {
+		return false, err
+	}
+	cut, holds, err := workflowDaemonReader(ctx, q, writer, workflow, cut)
+	if err != nil {
+		return false, err
+	}
+	return cut.Placement(placement, holds(attempt)) == nil, nil
+}
+
 func (s *server) planAnswer(ctx context.Context, q store.Queryer, record model.PlanRecord) (model.PlanRecord, error) {
 	answer, err := s.cutTaskWriteAnswer(ctx, q, issueWriter{}, record.Issue, "", record)
 	if err != nil {

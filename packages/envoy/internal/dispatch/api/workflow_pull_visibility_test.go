@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -100,7 +101,7 @@ func TestWorkflowPullVisibilityNoHiddenPullIsByteIdentical(t *testing.T) {
 	}
 	s := &server{}
 	record := model.PlanRecord{Issue: "AAA-1", Tasks: []model.PlanTask{{Repository: "example/repo", PullRequest: 1}}}
-	got, err := s.planAnswer(t.Context(), nil, nil, record)
+	got, err := s.planAnswer(t.Context(), nil, record)
 	if err != nil || !reflect.DeepEqual(got, record) {
 		t.Fatalf("public plan answer read its caller or database: %+v, %v", got, err)
 	}
@@ -247,6 +248,38 @@ func TestWorkflowPullVisibilityOnlyTheLaunchConfirmationKeepsTheDaemonsPull(t *t
 	retired := decodeBody[report.Retirement](t, wantStatus(t, "retire the reported launch", f.call(t, http.MethodDelete, launch+"?cancel=true", f.daemon, nil), http.StatusOK))
 	if retired.Receipt == nil || retired.Receipt.Summary != "Own words" || retired.Receipt.PullRequest != nil || retired.Receipt.Commit != "" {
 		t.Fatalf("the retirement answered the daemon with %+v, want the report without the hidden pull", retired.Receipt)
+	}
+}
+
+func TestWorkflowPullVisibilityALaunchOnAHiddenPullIsRefusedAsOnAnUnknownOne(t *testing.T) {
+	const unknown = 999999
+	for _, workspace := range []string{"issue", "worktree"} {
+		t.Run(workspace, func(t *testing.T) {
+			f := newTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer", "merges": true, "workspace": workspace})
+			f.served.workflowPullVisibility = func(context.Context, store.Queryer, model.Viewer, []workflowstore.PullReference) (workflowPullSight, error) {
+				return workflowPullSight{Hidden: []workflowstore.PullReference{{Repository: settlementRepo, Number: settlementPull}}}, nil
+			}
+			t.Cleanup(func() { f.served.workflowPullVisibility = nil })
+			attempt := f.take(t, "work", f.team)
+			worker := f.worker(t, "session-refused-launch")
+			confirm := func(number int, revision string) *httptest.ResponseRecorder {
+				return f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, f.daemon, map[string]any{
+					"team_run": f.team, "session": worker.Token, "binding_id": uuid.NewString(), "agent_key": worker.Token,
+					"repository": settlementRepo, "pull_request": number, "revision": revision, "readiness_revision": f.launchRevision(t, attempt)})
+			}
+			for _, revision := range []string{taskWorkflowHead, strings.Repeat("9", 40), ""} {
+				hidden, absent := confirm(settlementPull, revision), confirm(unknown, revision)
+				if hidden.Code != http.StatusConflict || hidden.Code != absent.Code || hidden.Body.String() != absent.Body.String() {
+					t.Errorf("revision %q: the hidden pull answers %d %s, the unknown one %d %s", revision, hidden.Code, hidden.Body, absent.Code, absent.Body)
+				}
+			}
+			var stored int
+			if err := f.database.Pool.QueryRow(t.Context(), `select count(*) from workflow_run_launches where issue_key = $1 and run_id = $2::uuid`, f.issue.Key, attempt).Scan(&stored); err != nil || stored != 0 {
+				t.Fatalf("the refused confirmations stored %d launches: %v", stored, err)
+			}
+			f.served.workflowPullVisibility = nil
+			wantStatus(t, "the same launch once the pull is visible", confirm(settlementPull, taskWorkflowHead), http.StatusOK)
+		})
 	}
 }
 
