@@ -243,6 +243,7 @@ func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []by
 	if err != nil {
 		return f.unanswered(ctx, err, "this process's test-hook listener did not take its lock")
 	}
+	store.AttemptFrom(ctx).RecordDurable("a test hook was sent to the other processes")
 	if err := pgx.BeginFunc(ctx, f.server.deps.Store.Pool, func(tx pgx.Tx) error {
 		for _, part := range parts {
 			if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, testHooksChannel, part); err != nil {

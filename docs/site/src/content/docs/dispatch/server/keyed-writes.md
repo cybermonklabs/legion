@@ -33,6 +33,8 @@ When two writes meet in Postgres and it ends one of them, Dispatch runs that one
 It does so only while the write has stored nothing, has started no work that goes on without it and has sent no part of its answer.
 Where the third run meets another write too, or the caller has left, or the time for the request has ended, the answer is `503 WRITE_CONFLICT` with `Retry-After: 1`: nothing was stored, and the same request can be sent again under the same key.
 A write that had already stored a part answers as its route does, such as a status change with the changes it made, and a repeat under the same key goes on from there.
+The reversal of a command (`PUT /api/v2/going-runs/{id}/reversal`) reverses one row at a time and also answers `503 WRITE_CONFLICT` when a later row meets another write: the rows before it stay reversed, and the same request finishes the rest.
+The dashboard and the `dispatch` command send a keyed write that got this answer again under the same key: the dashboard after its backoff, the command after its own pause or `Retry-After`, whichever is longer (`retriesUnderKey`).
 
 A document that is no longer a project's owns no receipt, so the settle of an owed delivery attempt on it fails and logs an ERROR line: the attempt stays pending, and is never sent, until an operator deletes its rows or restores its document in time (`model.DeliveryIntent.RetryDeadline` for an attempt with a delivery intent).
 

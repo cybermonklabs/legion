@@ -183,6 +183,10 @@ func (s *server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, pgx.ErrNoRows):
 		writeGoingRunNotFound(w, r)
 	case err != nil:
+		var refusal *apiError
+		if errors.As(err, &refusal) && refusal.code == apicode.WriteConflict {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		s.writeHandlerError(w, r, err)
 	default:
 		WriteJSON(w, http.StatusOK, undone)
@@ -357,6 +361,10 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			answer := s.serveGoingWrite(ctx, goingBarCaller(person, true, id), call, mutation)
 			code := goingAnswerCode(answer)
 			switch {
+			case code == apicode.WriteConflict.Name():
+				conflict := errorf(apicode.WriteConflict, "another write met the reversal of row %d in the database: send the same request again to finish it", l.Row)
+				conflict.retryAfter = 1
+				refused = conflict
 			case answer.Status < http.StatusBadRequest || httpoutage.Is(answer.Status) || answer.Cut:
 				refused = fmt.Errorf("the write route failed to reverse row %d (HTTP %d)", l.Row, answer.Status)
 			case code == apicode.KeyInFlight.Name():

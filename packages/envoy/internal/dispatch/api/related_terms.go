@@ -481,6 +481,7 @@ func (s *server) pickRelatedTerms(
 	if items != nil {
 		picked.Items = *items
 	} else if probe {
+		store.AttemptFrom(ctx).RecordDurable("a refresh of the search term statistics started")
 		s.ensureSearchTermStats(project)
 	}
 
