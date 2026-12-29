@@ -1,7 +1,9 @@
 package codegraphbases
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -115,7 +118,7 @@ func TestPrepareWaitsForRecoveryAcrossEngines(t *testing.T) {
 			startPrepare := func(checkout, engine string) <-chan outcome {
 				finished := make(chan outcome, 1)
 				prepares.Go(func() {
-					prepared, err := c.prepareRepo(ctx, checkout, objectTestRepo, objectTestRepositoryID, engine, []string{objectTestBucket})
+					prepared, err := c.prepareRepo(ctx, checkout, objectTestRepo, objectTestRepositoryID, engine, []string{objectTestBucket}, objectTestBucket)
 					finished <- outcome{prepared, err}
 				})
 				return finished
@@ -203,4 +206,230 @@ func TestPrepareWaitsForRecoveryAcrossEngines(t *testing.T) {
 			assertPrepareContractNoStaging(t, waiterRepo)
 		})
 	}
+}
+
+func TestPrepareAfterFailedRecoveryReservation(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("checking the staging lock handoff requires Linux procfs")
+	}
+	for _, tc := range []struct {
+		name          string
+		foreignEngine bool
+	}{
+		{"same-engine-base-missing", false},
+		{"foreign-engine-resumes-selection", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake, objects := newObjectTestStore(t)
+			ownerCheckout, ownerRevision := prepareContractCheckout(t)
+			waiterCheckout, waiterRevision := prepareContractCheckout(t)
+			ownerEngine := prepareContractIdentity(1000)
+			waiterEngine := ownerEngine
+			if tc.foreignEngine {
+				waiterEngine = prepareContractIdentity(2000)
+			}
+			owner := seedPrepareContractBase(t, fake, ownerEngine, 3, ownerRevision, []byte("owner database"))
+			waiter := seedPrepareContractBase(t, fake, waiterEngine, 4, waiterRevision, []byte("waiter database"))
+			c := prepareContractConsumer(t, objects)
+			ownerRepo := prepareContractRepo(c, owner.engine.Hash)
+			waiterRepo := prepareContractRepo(c, waiter.engine.Hash)
+			index := Index{Engine: owner.engine, Entries: []Entry{owner.entry}}
+			for _, sequence := range []int64{1, 2} {
+				held := seedPrepareContractBase(t, fake, ownerEngine, sequence, ownerRevision, []byte("occupied base slot"))
+				installSparseCapacityBase(t, ownerRepo, held)
+				lifecycleFlock(t, filepath.Join(ownerRepo, "bases", held.entry.Generation, "lease"), unix.LOCK_SH)
+				index.Withdrawn = append(index.Withdrawn, held.entry.Generation)
+			}
+			fake.putJSON(prepareContractIndexName(owner.engine.Hash), index)
+
+			const refusal = "owner recovery database refused"
+			ownerTransfer, releaseOwner := make(chan struct{}), make(chan struct{})
+			waiterReadIndex := make(chan struct{})
+			waiterIndexName := prepareContractIndexName(waiter.engine.Hash)
+			var readIndexOnce sync.Once
+			var ownerGETs atomic.Int32
+			fake.handleRequest = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Method != http.MethodGet || r.URL.Query().Get("alt") != "media" {
+					return false
+				}
+				if strings.HasSuffix(r.URL.Path, "/o/"+owner.entry.Database.Object) {
+					if ownerGETs.Add(1) == 1 {
+						close(ownerTransfer)
+					}
+					select {
+					case <-releaseOwner:
+						storageTestHTTPError(w, http.StatusForbidden, refusal)
+					case <-r.Context().Done():
+					}
+					return true
+				}
+				if strings.HasSuffix(r.URL.Path, "/o/"+waiterIndexName) {
+					select {
+					case <-ownerTransfer:
+						readIndexOnce.Do(func() { close(waiterReadIndex) })
+					default:
+					}
+				}
+				return false
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			var prepares sync.WaitGroup
+			defer func() {
+				cancel()
+				prepares.Wait()
+			}()
+			type outcome struct {
+				prepared Prepared
+				err      error
+			}
+			startPrepare := func(consumer Consumer, checkout, engine string) <-chan outcome {
+				done := make(chan outcome, 1)
+				prepares.Go(func() {
+					prepared, err := consumer.prepareRepo(ctx, checkout, objectTestRepo, objectTestRepositoryID, engine, []string{objectTestBucket}, objectTestBucket)
+					done <- outcome{prepared, err}
+				})
+				return done
+			}
+			var ownerLog bytes.Buffer
+			ownerConsumer := c
+			ownerConsumer.Log = &ownerLog
+			ownerDone := startPrepare(ownerConsumer, ownerCheckout, owner.engine.Hash)
+			select {
+			case <-ownerTransfer:
+			case got := <-ownerDone:
+				t.Fatalf("owner prepare exited before its database GET: %+v, %v", got.prepared, got.err)
+			case <-ctx.Done():
+				t.Fatalf("owner prepare did not start its database GET: %v", ctx.Err())
+			}
+			stage := filepath.Join(ownerRepo, "staging", owner.entry.Generation)
+			lifecycleExists(t, filepath.Join(stage, "recovery"), true)
+			ownerBase := filepath.Join(ownerRepo, "bases", owner.entry.Generation)
+			lifecycleExists(t, ownerBase, false)
+
+			waiterIndex := Index{Engine: waiter.engine, Entries: []Entry{waiter.entry}}
+			if !tc.foreignEngine {
+				waiterIndex.Withdrawn = index.Withdrawn
+			}
+			fake.putJSON(waiterIndexName, waiterIndex)
+			beforeWaiter := len(fake.history())
+			waiterDone := startPrepare(c, waiterCheckout, waiter.engine.Hash)
+			select {
+			case <-waiterReadIndex:
+			case got := <-waiterDone:
+				t.Fatalf("waiting prepare exited before reading its index: %+v, %v", got.prepared, got.err)
+			case <-ctx.Done():
+				t.Fatalf("waiting prepare did not read its index: %v", ctx.Err())
+			}
+			fetchLock, err := lockRepo(ctx, c.Root, objectTestRepo)
+			if err != nil {
+				t.Fatalf("waiting prepare did not release fetch.lock: %v", err)
+			}
+			assertPrepareContractStageWaiter(t, fetchLock, filepath.Join(stage, "staging.lock"))
+			assertCapacityDownloads(t, fake.history()[beforeWaiter:])
+			lifecycleExists(t, filepath.Join(waiterRepo, "staging", waiter.entry.Generation), false)
+			close(releaseOwner)
+
+			select {
+			case got := <-ownerDone:
+				if !errors.Is(got.err, ErrBaseMissing) || got.prepared != (Prepared{}) || !strings.Contains(ownerLog.String(), refusal) {
+					t.Fatalf("owner prepare = %+v, %v with log %q, want base missing after %q", got.prepared, got.err, ownerLog.String(), refusal)
+				}
+			case <-ctx.Done():
+				t.Fatalf("owner prepare did not finish after the database refusal: %v", ctx.Err())
+			}
+			if got := ownerGETs.Load(); got != 1 {
+				t.Fatalf("owner database GETs = %d, want 1", got)
+			}
+			lifecycleExists(t, ownerBase, false)
+
+			var got outcome
+			select {
+			case got = <-waiterDone:
+			case <-ctx.Done():
+				t.Fatalf("waiting prepare did not finish after the database refusal: %v", ctx.Err())
+			}
+			waiterBase := filepath.Join(waiterRepo, "bases", waiter.entry.Generation)
+			if tc.foreignEngine {
+				want := Prepared{
+					Generation:      waiter.entry.Generation,
+					Store:           filepath.Join(c.Root, waiter.engine.Hash),
+					DownloadedBytes: waiter.entry.Database.Size,
+				}
+				if got.err != nil || got.prepared != want {
+					t.Fatalf("foreign-engine prepare after failed recovery %s = %+v, %v, want %+v", owner.entry.Generation, got.prepared, got.err, want)
+				}
+				assertCapacityDownloads(t, fake.history()[beforeWaiter:], waiter.entry)
+				assertPrepareContractBase(t, waiterBase, waiter)
+				assertPrepareContractRegistration(t, waiterRepo, waiterCheckout, waiter)
+				assertPrepareContractNoStaging(t, waiterRepo)
+			} else {
+				if !errors.Is(got.err, ErrBaseMissing) || got.prepared != (Prepared{}) {
+					t.Fatalf("same-engine prepare after failed recovery %s = %+v, %v, want base missing", owner.entry.Generation, got.prepared, got.err)
+				}
+				assertCapacityDownloads(t, fake.history()[beforeWaiter:])
+				lifecycleExists(t, waiterBase, false)
+			}
+			assertPrepareContractNoStaging(t, ownerRepo)
+		})
+	}
+}
+
+func TestRecoveryReservationWaitHasDeadlineWithoutCallerDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const waitLimit = 2 * time.Minute
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		c := Consumer{Root: t.TempDir()}
+		checkout := t.TempDir()
+		engine := prepareContractIdentity(1000).index.Hash
+		entry := Entry{RepositoryID: objectTestRepositoryID, Generation: objectTestGeneration, Raw: Digest{Size: 1}}
+		stage, err := reserve(prepareContractRepo(c, engine), entry, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stage.close()
+		lock, err := lockRepo(ctx, c.Root, objectTestRepo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Close()
+
+		type outcome struct {
+			prepared Prepared
+			resume   bool
+			err      error
+		}
+		done := make(chan outcome, 1)
+		started := time.Now()
+		watchdog := time.AfterFunc(waitLimit+2*time.Second, cancel)
+		defer watchdog.Stop()
+		go func() {
+			best := candidate{id: entry.Generation, bucket: objectTestBucket, entry: entry}
+			prepared, resume, err := c.tryRemote(ctx, checkout, objectTestRepo, objectTestRepositoryID, engine, objectTestBucket, best, candidate{}, lock)
+			done <- outcome{prepared, resume, err}
+		}()
+		synctest.Wait()
+		select {
+		case got := <-done:
+			t.Fatalf("prepare returned before waiting for the held staging lock: %+v", got)
+		default:
+		}
+		got := <-done
+		elapsed := time.Since(started)
+		if !errors.Is(got.err, context.DeadlineExceeded) || elapsed < waitLimit || elapsed > waitLimit+time.Second || ctx.Err() != nil {
+			t.Fatalf("recovery wait returned %v after %s (caller context: %v), want deadline exceeded at %s while caller remains active", got.err, elapsed, ctx.Err(), waitLimit)
+		}
+		if got.resume || got.prepared != (Prepared{}) {
+			t.Fatalf("recovery timeout returned %+v, resume=%t, want no selection or retry", got.prepared, got.resume)
+		}
+		fd, err := tryGenerationLock(filepath.Join(stage.dir, "staging.lock"))
+		if err == nil {
+			unix.Close(fd)
+		}
+		if !errors.Is(err, unix.EWOULDBLOCK) {
+			t.Fatalf("owner staging lock after timeout = %v, want it held by the owner", err)
+		}
+	})
 }

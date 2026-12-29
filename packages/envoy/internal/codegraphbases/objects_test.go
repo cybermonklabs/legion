@@ -283,6 +283,29 @@ func TestCheckEntryReadsOnlyNamedObjectMetadata(t *testing.T) {
 	}
 }
 
+func TestCheckEntryRejectsInvalidRawDatabaseMetadata(t *testing.T) {
+	for _, scenario := range []string{"valid", "zero size", "malformed digest"} {
+		t.Run(scenario, func(t *testing.T) {
+			fake, store := newObjectTestStore(t)
+			fixture := seedObjectTestGeneration(t, fake)
+			switch scenario {
+			case "zero size":
+				fixture.entry.Raw.Size = 0
+			case "malformed digest":
+				fixture.entry.Raw.SHA256 = "invalid"
+			}
+			err := store.CheckEntry(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, fixture.entry)
+			if scenario == "valid" {
+				if err != nil || len(fake.history()) != 2 {
+					t.Fatalf("CheckEntry with valid raw database metadata = %v, requests %v", err, fake.history())
+				}
+			} else if !errors.Is(err, ErrObjectIntegrity) || !strings.Contains(err.Error(), "raw database") || len(fake.history()) != 0 {
+				t.Fatalf("CheckEntry did not reject invalid raw database metadata before object requests: %v, requests %v", err, fake.history())
+			}
+		})
+	}
+}
+
 func TestReadIndexAndRunResultUseV1Names(t *testing.T) {
 	fake, store := newObjectTestStore(t)
 	var wantIndex Index

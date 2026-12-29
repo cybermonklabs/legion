@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -330,10 +331,15 @@ func (c Consumer) waitForStage(ctx context.Context, checkout, repo string, repos
 		return Prepared{}, err
 	}
 	_ = lock.Close()
-	waitErr := awaitLock(ctx, file)
+	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	waitErr := awaitLock(waitCtx, file)
+	cancel()
 	_ = file.Close()
 	if waitErr != nil {
 		return Prepared{}, waitErr
+	}
+	if stage.engine != engine {
+		return Prepared{}, nil
 	}
 	fetchLock, err := lockRepo(ctx, c.Root, repo)
 	if err != nil {
@@ -342,12 +348,6 @@ func (c Consumer) waitForStage(ctx context.Context, checkout, repo string, repos
 	defer fetchLock.Close()
 	id := filepath.Base(stage.dir)
 	base := filepath.Join(c.Root, stage.engine, repo, "bases", id)
-	if stage.engine != engine {
-		if _, err := installedManifest(base, repo, stage.engine, id); err != nil {
-			return Prepared{}, fmt.Errorf("%w: reservation %s did not install a usable base", ErrBaseMissing, id)
-		}
-		return Prepared{}, nil
-	}
 	manifest, err := localManifest(base, repo, repositoryID, engine, id)
 	if err != nil {
 		return Prepared{}, fmt.Errorf("%w: reservation %s did not install a usable base", ErrBaseMissing, id)
@@ -405,7 +405,7 @@ func (c Consumer) Fetch(ctx context.Context, repo, engine, generation string) (P
 	if !ValidRepo(repo) || !ValidEngineHash(engine) || !ValidGeneration(generation) {
 		return Prepared{}, errors.New("fetch requires a normalized repo, 64-hex engine and UUID generation")
 	}
-	order := c.bucketOrder(ctx)
+	order, _ := c.bucketOrder(ctx)
 	sources, err := c.readSources(ctx, order)
 	if err != nil {
 		return Prepared{}, err
@@ -428,7 +428,14 @@ func (c Consumer) Fetch(ctx context.Context, repo, engine, generation string) (P
 			continue
 		}
 		if indexWithdraws(index, generation) {
-			return Prepared{}, fmt.Errorf("%w: generation %s is withdrawn in %s", ErrBaseMissing, generation, bucket)
+			withdrawnErr := fmt.Errorf("%w: generation %s is withdrawn in %s", ErrBaseMissing, generation, bucket)
+			fetchLock, err := lockRepo(ctx, c.Root, repo)
+			if err != nil {
+				return Prepared{}, errors.Join(withdrawnErr, err)
+			}
+			defer fetchLock.Close()
+			err = c.markFromIndex(repo, source.RepositoryID, engine, allWithdrawalSuppliers, Index{Withdrawn: []string{generation}})
+			return Prepared{}, errors.Join(withdrawnErr, err)
 		}
 		for _, entry := range index.Entries {
 			if entry.Generation != generation {

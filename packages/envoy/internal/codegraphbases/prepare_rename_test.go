@@ -424,7 +424,7 @@ func prepareContractStopChild(t *testing.T, data []byte) {
 		Root: request.Root, Objects: Store{Client: client}, CodeGraph: request.CodeGraph,
 		Buckets: BucketPair{"example": objectTestBucket},
 	}
-	result, err := c.prepareRepo(t.Context(), request.Checkout, objectTestRepo, objectTestRepositoryID, request.Engine, []string{objectTestBucket})
+	result, err := c.prepareRepo(t.Context(), request.Checkout, objectTestRepo, objectTestRepositoryID, request.Engine, []string{objectTestBucket}, objectTestBucket)
 	if err != nil || !reached {
 		t.Fatalf("prepare returned %+v, %v without completing the requested rename stop", result, err)
 	}

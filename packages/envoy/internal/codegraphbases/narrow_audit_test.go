@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -168,7 +169,7 @@ func TestPrepareAdvancesNewestOnEqualPublicationTime(t *testing.T) {
 			publishedAt := time.Now().UTC()
 			prepareAndCheckNewest := func(want string) {
 				t.Helper()
-				got, err := consumer.prepareRepo(t.Context(), checkout, objectTestRepo, objectTestRepositoryID, engine.index.Hash, order)
+				got, err := consumer.prepareRepo(t.Context(), checkout, objectTestRepo, objectTestRepositoryID, engine.index.Hash, order, order[0])
 				if err != nil || got.Generation != want || got.DownloadedBytes != 0 {
 					t.Fatalf("prepare = %+v, %v, want installed generation %s", got, err, want)
 				}
@@ -181,6 +182,86 @@ func TestPrepareAdvancesNewestOnEqualPublicationTime(t *testing.T) {
 			writeNarrowAuditBase(t, repoDir, objectTestBucket, engine, rev, tc.winner, publishedAt)
 			prepareAndCheckNewest(tc.winner)
 		})
+	}
+}
+
+func TestPrepareKeepsNewestWhenRegionBecomesUnknown(t *testing.T) {
+	const regionalBucket = "example-bases-west"
+	const regionalGeneration = objectTestOtherGeneration
+	const fallbackGeneration = objectTestGeneration
+
+	var zoneUnavailable atomic.Bool
+	var zoneReads atomic.Int32
+	metadataServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/computeMetadata/v1/instance/zone" {
+			t.Errorf("unexpected metadata request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		zoneReads.Add(1)
+		w.Header().Set("Metadata-Flavor", "Google")
+		if zoneUnavailable.Load() {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, "projects/123456789/zones/us-west1-b")
+	}))
+	t.Cleanup(metadataServer.Close)
+	t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(metadataServer.URL, "http://"))
+
+	fallback, store := newObjectTestStore(t)
+	regional := publicationTimestampBucket(t, fallback, regionalBucket)
+	putConsumerAuditSources(regional, 1, objectTestRepositoryID)
+	putConsumerAuditSources(fallback, 2, objectTestRepositoryID)
+	checkout, rev := prepareContractCheckout(t)
+	prepareContractGit(t, checkout, "remote", "add", "origin", "https://"+objectTestRepo+".git")
+	engine := prepareContractIdentity(1000)
+	consumer := prepareContractConsumer(t, store)
+	consumer.Buckets = BucketPair{"us-central1": objectTestBucket, "us-west1": regionalBucket}
+	consumer.CodeGraph = lifecycleCLI(t, fmt.Sprintf(`if [ "$*" = "base engine-id" ]; then
+	printf '%%s\n' '{"engine":%s,"hash":%q}'
+else
+	test "$*" = "base gc --repo %s"
+fi`, engine.manifest, engine.index.Hash, objectTestRepo))
+	t.Setenv("CODEGRAPH_BASES_IMAGE_LIST", filepath.Join(consumer.Root, "absent-image-list.json"))
+
+	repoDir := prepareContractRepo(consumer, engine.index.Hash)
+	publishedAt := time.Now().UTC()
+	writeNarrowAuditBase(t, repoDir, regionalBucket, engine, rev, regionalGeneration, publishedAt)
+	writeNarrowAuditBase(t, repoDir, objectTestBucket, engine, rev, fallbackGeneration, publishedAt)
+
+	prepare := func(phase string, wantSourceRevision int64) Prepared {
+		t.Helper()
+		before := zoneReads.Load()
+		got, err := consumer.Prepare(t.Context(), checkout)
+		if zoneReads.Load() == before {
+			t.Fatalf("%s: Prepare did not fetch fresh zone metadata", phase)
+		}
+		if err != nil || got.Store != filepath.Join(consumer.Root, engine.index.Hash) || got.DownloadedBytes != 0 {
+			t.Fatalf("%s: Prepare = %+v, %v, want an installed base", phase, got, err)
+		}
+		if sources, _ := consumer.installedSources(); sources.Revision != wantSourceRevision {
+			t.Fatalf("%s: Prepare installed source revision %d, want %d", phase, sources.Revision, wantSourceRevision)
+		}
+		return got
+	}
+
+	if got := prepare("resolved region", 1); got.Generation != regionalGeneration {
+		t.Fatalf("resolved region: Prepare selected %q, want regional generation %q", got.Generation, regionalGeneration)
+	}
+	newestPath := filepath.Join(repoDir, "newest")
+	before, err := os.ReadFile(newestPath)
+	if err != nil || string(before) != regionalGeneration+"\n" {
+		t.Fatalf("resolved region: newest = %q, %v, want %q", before, err, regionalGeneration+"\n")
+	}
+
+	zoneUnavailable.Store(true)
+	got := prepare("unknown region", 2)
+	if got.Generation != regionalGeneration && got.Generation != fallbackGeneration {
+		t.Fatalf("unknown region: Prepare selected %q, want one of the two installed generations", got.Generation)
+	}
+	if after, err := os.ReadFile(newestPath); err != nil || !bytes.Equal(after, before) {
+		t.Fatalf("unknown region: Prepare selected %q and changed newest from %q to %q: %v", got.Generation, before, after, err)
 	}
 }
 

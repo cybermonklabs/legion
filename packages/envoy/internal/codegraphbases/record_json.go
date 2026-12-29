@@ -19,9 +19,76 @@ type storeRecordField struct {
 	typeOf reflect.Type
 }
 
+type engineDescriptorNames struct {
+	CLI                  string                   `json:"cli"`
+	Extraction           int                      `json:"extraction"`
+	Schema               int                      `json:"schema"`
+	Search               int                      `json:"search"`
+	ResolutionInputs     int                      `json:"resolutionInputs"`
+	Overlay              int                      `json:"overlay"`
+	AmbiguousNameCeiling int                      `json:"ambiguousNameCeiling"`
+	ParseTimeoutMS       int                      `json:"parseTimeoutMs"`
+	ValueReferences      bool                     `json:"valueReferences"`
+	Settings             engineDescriptorSettings `json:"settings"`
+}
+
+type engineDescriptorSettings struct {
+	ParseTimeoutMS int  `json:"CODEGRAPH_PARSE_TIMEOUT_MS"`
+	ValueRefs      bool `json:"CODEGRAPH_VALUE_REFS"`
+}
+
+type engineIdentityNames struct {
+	EngineID
+	Engine engineDescriptorNames `json:"engine"`
+}
+
+type resolverOperationNames struct {
+	Op          string   `json:"op"`
+	Path        string   `json:"path"`
+	Profile     string   `json:"profile"`
+	MaxBytes    int64    `json:"maxBytes"`
+	Entries     string   `json:"entries"`
+	Skip        []string `json:"skip"`
+	Dot         bool     `json:"dot"`
+	Name        string   `json:"name"`
+	PackageName string   `json:"packageName"`
+}
+
+type resolverInputNames struct {
+	Kind   string                 `json:"kind"`
+	Input  string                 `json:"input"`
+	Detail string                 `json:"detail"`
+	Answer string                 `json:"answer"`
+	Op     resolverOperationNames `json:"op"`
+	Digest string                 `json:"digest"`
+}
+
+type manifestNames struct {
+	Manifest
+	Engine                  engineDescriptorNames `json:"engine"`
+	ResolutionInputs        []resolverInputNames  `json:"resolutionInputs"`
+	Files                   []manifestFileNames   `json:"files"`
+	ExtractionInputs        json.RawMessage       `json:"extractionInputs"`
+	ExtractionContextDigest string                `json:"extractionContextDigest"`
+}
+
+type manifestFileNames struct {
+	ManifestFile
+	Size        int64  `json:"size"`
+	ContentHash string `json:"contentHash"`
+	Language    string `json:"language"`
+}
+
 func decodeStoreRecord[T any](data []byte, out *T) error {
 	decoder := jsontext.NewDecoder(bytes.NewReader(data))
-	if err := checkStoreRecordNames(decoder, reflect.TypeFor[T]()); err != nil {
+	recordType := reflect.TypeFor[T]()
+	switch recordType {
+	case reflect.TypeFor[EngineID]():
+		recordType = reflect.TypeFor[engineIdentityNames]()
+	case reflect.TypeFor[Manifest]():
+		recordType = reflect.TypeFor[manifestNames]()
+	}
+	if err := checkStoreRecordNames(decoder, recordType); err != nil {
 		return fmt.Errorf("%w: %w", ErrObjectIntegrity, err)
 	}
 	return jsonv2.Unmarshal(data, out)
@@ -67,6 +134,12 @@ func checkStoreObjectNames(decoder *jsontext.Decoder, typeOf reflect.Type) error
 	} else {
 		elem = typeOf.Elem()
 	}
+	checkUnknownNames := true
+	switch typeOf {
+	case reflect.TypeFor[engineDescriptorNames](), reflect.TypeFor[engineDescriptorSettings](),
+		reflect.TypeFor[resolverInputNames](), reflect.TypeFor[resolverOperationNames]():
+		checkUnknownNames = false
+	}
 	seen := make(map[string]string, len(fields))
 	for decoder.PeekKind() != '}' {
 		key, err := decoder.ReadToken()
@@ -75,12 +148,15 @@ func checkStoreObjectNames(decoder *jsontext.Decoder, typeOf reflect.Type) error
 		}
 		name := key.String()
 		folded := foldStoreRecordName(name)
-		if earlier, ok := seen[folded]; ok {
-			return fmt.Errorf("ambiguous JSON members %q and %q at %s", earlier, name, decoder.StackPointer())
+		field, known := fields[folded]
+		if known || checkUnknownNames {
+			if earlier, ok := seen[folded]; ok {
+				return fmt.Errorf("ambiguous JSON members %q and %q at %s", earlier, name, decoder.StackPointer())
+			}
+			seen[folded] = name
 		}
-		seen[folded] = name
 		child := elem
-		if field, ok := fields[folded]; ok {
+		if known {
 			if name != field.name {
 				return fmt.Errorf("JSON member %q must be spelled %q at %s", name, field.name, decoder.StackPointer())
 			}

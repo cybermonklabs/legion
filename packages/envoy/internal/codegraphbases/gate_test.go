@@ -438,6 +438,16 @@ func TestReadyRejectsMalformedEntryBesideHealthyBase(t *testing.T) {
 				}
 			}
 			store, lagClient := gateTestClients(t, fixture, true, time.Now().Add(-2*time.Hour))
+			for _, bucket := range gateBuckets {
+				entry, err := store.NewestUsable(t.Context(), bucket, gateRepo, gateRepositoryIDs[gateRepo], gateHash)
+				if tc.reason == "" {
+					if err != nil || entry.Generation != gateNewer {
+						t.Errorf("NewestUsable in %s = %q, %v, want %q", bucket, entry.Generation, err, gateNewer)
+					}
+				} else if err == nil || !strings.Contains(err.Error(), tc.reason) {
+					t.Errorf("NewestUsable in %s = %q, %v, want reason %q", bucket, entry.Generation, err, tc.reason)
+				}
+			}
 			var out bytes.Buffer
 			err := Ready(t.Context(), store, gateBuckets, gateHash, lagClient, &out)
 			if (err != nil) != (tc.reason != "") {

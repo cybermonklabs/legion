@@ -118,6 +118,11 @@ func (s Store) readIndex(ctx context.Context, bucket, repo string, repositoryID 
 			}
 			return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
 		}
+		if mode == indexReporting {
+			if err := validateObjectDigest(entry.Entry.Raw, "raw database"); err != nil {
+				return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
+			}
+		}
 		index.Entries = append(index.Entries, entry.Entry)
 	}
 	if err := validateIndexRetirements(index.Retired); err != nil {
@@ -347,6 +352,9 @@ func (s Store) CheckEntry(ctx context.Context, bucket, repo string, repositoryID
 		return err
 	}
 	if err := validateObjectRef(entry.Database, prefix+"codegraph.db.zst"); err != nil {
+		return err
+	}
+	if err := validateObjectDigest(entry.Raw, "raw database"); err != nil {
 		return err
 	}
 	for _, ref := range []ObjectRef{entry.Manifest, entry.Database} {

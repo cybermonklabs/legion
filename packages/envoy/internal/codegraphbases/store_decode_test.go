@@ -19,11 +19,16 @@ func TestStoreReadersRejectCaseAliases(t *testing.T) {
 	const listRun = "2bd1f467-0f52-4bfb-8368-443829cd10d5"
 	index := string(readObjectGolden(t, "index"))
 	manifest := string(readObjectGolden(t, "manifest"))
+	manifestWithInput := func(input string) string {
+		return strings.Replace(manifest, `"resolutionInputs": [`, `"resolutionInputs": [`+input+`,`, 1)
+	}
+	manifestWithExtractionContext := strings.Replace(manifest, `"extractionInputs":`, fmt.Sprintf(`"extractionContextDigest":%q,"extractionInputs":`, decodeAuditEngine), 1)
 	receipt := string(readObjectGolden(t, "run-result"))
 	listReceipt := string(readObjectGolden(t, "list-run-result"))
+	listReceiptWithPhase := strings.Replace(listReceipt, `"phases": []`, `"phases": [{"step":"publish","start":"2027-01-05T10:00:00Z","end":"2027-01-05T10:00:01Z"}]`, 1)
 	sources := `{"revision":8,"sources":[{"repositoryId":123456789,"repo":"github.com/example/widget","defaultBranch":"main"}]}`
 	registration := fmt.Sprintf(`{"hash":%q,"release":"v1.0.0","settings_digest":%q,"buckets":{"west":"example-west","east":"example-east"},"state":"active","test":false}`, decodeAuditEngine, decodeAuditEngine)
-	engine := fmt.Sprintf(`{"engine":{"cli":"1.0.0"},"hash":%q}`, decodeAuditEngine)
+	engine := fmt.Sprintf(`{"engine":{"cli":"1.0.0","extension":null,"Extension":{"key":1},"settings":{"CODEGRAPH_PARSE_TIMEOUT_MS":1000,"extension":true,"Extension":false}},"hash":%q}`, decodeAuditEngine)
 	status := `{"indexPath":"CHECKOUT/.codegraph","mode":"shared","state":"ready","contentCheck":"match","unreadable":[]}`
 	marks := `{"v1/github.com/example/widget/repositories/123456789":{"example-west":123}}`
 
@@ -70,10 +75,14 @@ func TestStoreReadersRejectCaseAliases(t *testing.T) {
 		{"engine registration", registration, `"state":"active"`, `"state":"retired","State":"active"`, auditReadEngineRegistration},
 		{"runtime engine identity", engine, `"engine"`, `"Engine":{},"engine"`, auditReadEngineID},
 		{"image engine identity", engine, `"engine"`, `"Engine":{},"engine"`, auditReadImageEngineID},
+		{"runtime engine descriptor", engine, `"cli"`, `"Cli":"bad","cli"`, auditReadEngineID},
+		{"image engine descriptor", engine, `"cli"`, `"Cli":"bad","cli"`, auditReadImageEngineID},
+		{"engine descriptor settings", engine, `"CODEGRAPH_PARSE_TIMEOUT_MS"`, `"codegraph_parse_timeout_ms"`, auditReadEngineID},
 		{"retirement status", status, `"state":"ready"`, `"state":"disabled","State":"ready"`, auditReadRetirementStatus},
 		{"index envelope", index, `"entries"`, `"Entries":[],"entries"`, readIndex},
 		{"index engine metadata", index, `"release"`, `"Release":"wrong","release"`, readIndex},
 		{"index entry", index, `"runSequence"`, `"RunSequence":-1,"runSequence"`, readIndex},
+		{"index entry withdrawal", index, `"withdrawn": false`, `"Withdrawn":true,"withdrawn": false`, readIndex},
 		{"index object reference", index, `"objectGeneration"`, `"ObjectGeneration":-1,"objectGeneration"`, readIndex},
 		{"index digest", index, `"raw": {"size"`, `"raw": {"Size":0,"size"`, readIndex},
 		{"index retirement record", index, `"leftAt"`, `"LeftAt":null,"leftAt"`, readIndex},
@@ -84,8 +93,23 @@ func TestStoreReadersRejectCaseAliases(t *testing.T) {
 		{"receipt bucket result", receipt, `"result"`, `"Result":"wrong","result"`, readReceipt},
 		{"receipt phase", receipt, `"step"`, `"Step":"wrong","step"`, readReceipt},
 		{"list run receipt", listReceipt, `"listRevision"`, `"ListRevision":0,"listRevision"`, readListReceipt},
+		{"list receipt bucket result", listReceipt, `"result"`, `"Result":"wrong","result"`, readListReceipt},
+		{"list receipt phase", listReceiptWithPhase, `"step"`, `"Step":"wrong","step"`, readListReceipt},
 		{"sealed manifest", manifest, `"repositoryId"`, `"RepositoryId":0,"repositoryId"`, auditReadSealedManifest},
+		{"manifest engine descriptor", manifest, `"cli"`, `"CLI":"bad","cli"`, auditReadSealedManifest},
+		{"manifest extraction inputs", manifest, `"extractionInputs"`, `"ExtractionInputs"`, auditReadSealedManifest},
+		{"manifest extraction context digest", manifestWithExtractionContext, `"extractionContextDigest"`, `"ExtractionContextDigest"`, auditReadSealedManifest},
+		{"manifest resolver input v2", manifest, `"detail"`, `"Detail":"bad","detail"`, auditReadSealedManifest},
+		{"manifest operation witness", manifest, `"digest"`, `"Digest":"bad","digest"`, auditReadSealedManifest},
+		{"manifest resolver operation", manifest, `"profile"`, `"Profile":"bad","profile"`, auditReadSealedManifest},
+		{"manifest readText operation", manifestWithInput(`{"op":{"op":"readText","path":"foo","profile":"resolver","maxBytes":4096},"digest":"fixture"}`), `"maxBytes"`, `"MaxBytes"`, auditReadSealedManifest},
+		{"manifest kind operation", manifestWithInput(`{"op":{"op":"kind","path":"foo","profile":"resolver"},"digest":"fixture"}`), `"path":"foo"`, `"Path":"foo"`, auditReadSealedManifest},
+		{"manifest list operation", manifestWithInput(`{"op":{"op":"list","path":".","profile":"resolver","entries":"file","skip":["ignored"],"dot":false},"digest":"fixture"}`), `"entries"`, `"Entries"`, auditReadSealedManifest},
+		{"manifest package-location operation", manifestWithInput(`{"op":{"op":"derived","name":"package-location","path":".","profile":"resolver","packageName":"@fixture/tool","extension":"CaseSensitive","Extension":"other"},"digest":"fixture","extension":0,"Extension":1}`), `"packageName"`, `"PackageName"`, auditReadSealedManifest},
 		{"manifest file record", manifest, `"files": [{"path"`, `"files": [{"Path":"wrong","path"`, auditReadSealedManifest},
+		{"manifest file size", manifest, `"size"`, `"Size"`, auditReadSealedManifest},
+		{"manifest file content hash", manifest, `"contentHash"`, `"ContentHash"`, auditReadSealedManifest},
+		{"manifest file language", manifest, `"language"`, `"Language"`, auditReadSealedManifest},
 		{"local manifest", manifest, `"repositoryId"`, `"RepositoryId":0,"repositoryId"`, auditReadJSONFile[Manifest]},
 		{"shared config", `{"store":"bases","repositories":[],"listRevision":8,"buckets":{}}`, `"listRevision"`, `"ListRevision":0,"listRevision"`, auditReadJSONFile[sharedConfig]},
 		{"baked source list", `{"revision":8,"sources":[],"buckets":{}}`, `"revision"`, `"Revision":0,"revision"`, auditReadJSONFile[imageSources]},
@@ -103,7 +127,7 @@ func TestStoreReadersRejectCaseAliases(t *testing.T) {
 				t.Fatal("canonical fixture did not contain the field being changed")
 			}
 			if err := tc.read(t, strings.Replace(tc.canonical, tc.member, tc.alias, 1)); err == nil {
-				t.Error("reader accepted a differently-cased duplicate field")
+				t.Error("reader accepted a noncanonical field name")
 			}
 		})
 	}

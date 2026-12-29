@@ -63,7 +63,7 @@ func TestPrepareCapacityContract(t *testing.T) {
 	assertCapacityStore(t, repoDir, map[string]int64{a.entry.Generation: 100 * mib, b.entry.Generation: 100 * mib}, 200*mib)
 
 	start := len(fake.history())
-	result, err := consumer.prepareRepo(t.Context(), checkout, objectTestRepo, objectTestRepositoryID, engine.index.Hash, []string{objectTestBucket})
+	result, err := consumer.prepareRepo(t.Context(), checkout, objectTestRepo, objectTestRepositoryID, engine.index.Hash, []string{objectTestBucket}, objectTestBucket)
 	if err != nil || (result.Generation != a.entry.Generation && result.Generation != b.entry.Generation) ||
 		result.Store != filepath.Join(consumer.Root, engine.index.Hash) || result.DownloadedBytes != 0 {
 		t.Fatalf("prepare with 200 MiB held = %+v, %v, want A or B with zero downloaded bytes", result, err)
@@ -192,7 +192,7 @@ func TestPrepareConcurrentRecoveryReusesFirstDownload(t *testing.T) {
 	startPrepare := func(checkout string) <-chan outcome {
 		finished := make(chan outcome, 1)
 		prepares.Go(func() {
-			result, err := consumer.prepareRepo(ctx, checkout, objectTestRepo, objectTestRepositoryID, engine.index.Hash, []string{objectTestBucket})
+			result, err := consumer.prepareRepo(ctx, checkout, objectTestRepo, objectTestRepositoryID, engine.index.Hash, []string{objectTestBucket}, objectTestBucket)
 			finished <- outcome{result, err}
 		})
 		return finished

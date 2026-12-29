@@ -76,7 +76,7 @@ func TestPrepareBreaksEqualEstimatesByPublishedAt(t *testing.T) {
 			if tc.separateBuckets {
 				consumer.Buckets["other"] = laterBucket
 			}
-			result, err := consumer.prepareRepo(t.Context(), checkout, objectTestRepo, objectTestRepositoryID, engine.index.Hash, order)
+			result, err := consumer.prepareRepo(t.Context(), checkout, objectTestRepo, objectTestRepositoryID, engine.index.Hash, order, order[0])
 			if err != nil {
 				t.Fatalf("prepare: %v", err)
 			}

@@ -86,7 +86,8 @@ func (c Consumer) markSources(ctx context.Context) (Sources, bool) {
 	}
 	listCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	fetched, readErr := c.readSources(listCtx, c.bucketOrder(listCtx))
+	order, _ := c.bucketOrder(listCtx)
+	fetched, readErr := c.readSources(listCtx, order)
 	if readErr != nil {
 		c.log("read source identities for marks: %v", readErr)
 	}

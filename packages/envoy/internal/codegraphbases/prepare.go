@@ -343,7 +343,7 @@ func (c Consumer) Prepare(ctx context.Context, checkout string) (result Prepared
 		return Prepared{}, err
 	}
 	defer lock.Close()
-	order := c.bucketOrder(ctx)
+	order, preferred := c.bucketOrder(ctx)
 	sources, err := c.refreshSources(ctx, identity.Hash, order)
 	if err != nil {
 		if errors.Is(err, errSourceConflict) {
@@ -369,7 +369,7 @@ func (c Consumer) Prepare(ctx context.Context, checkout string) (result Prepared
 	if !listed {
 		return Prepared{}, fmt.Errorf("%w: %s", ErrUnlisted, repo)
 	}
-	result, err = c.prepareRepo(ctx, checkout, repo, source.RepositoryID, identity.Hash, order)
+	result, err = c.prepareRepo(ctx, checkout, repo, source.RepositoryID, identity.Hash, order, preferred)
 	marker := filepath.Join(c.Root, identity.Hash, repo, "disk-low", checkoutHash(checkout))
 	switch {
 	case errors.Is(err, ErrDiskLow):
@@ -384,7 +384,7 @@ func (c Consumer) Prepare(ctx context.Context, checkout string) (result Prepared
 	return result, err
 }
 
-func (c Consumer) prepareRepo(ctx context.Context, checkout, repo string, repositoryID int64, engine string, order []string) (Prepared, error) {
+func (c Consumer) prepareRepo(ctx context.Context, checkout, repo string, repositoryID int64, engine string, order []string, regionalBucket string) (Prepared, error) {
 	guess := estimates{checkout: checkout, byCommit: make(map[string]candidate)}
 	lock, err := lockRepo(ctx, c.Root, repo)
 	if err != nil {
@@ -410,10 +410,6 @@ func (c Consumer) prepareRepo(ctx context.Context, checkout, repo string, reposi
 		}
 		indices[bucket] = index
 		addIndexWithdrawals(withdrawn, index)
-	}
-	regionalBucket := ""
-	if len(order) > 0 {
-		regionalBucket = order[0]
 	}
 	var remote []candidate
 	for _, bucket := range order {
@@ -575,6 +571,9 @@ func (c Consumer) advanceNewest(repo string, repositoryID int64, engine, regiona
 			if freshness == 0 {
 				priorBucket, _ := readSourceBucket(filepath.Join(base, "source-bucket"))
 				selectedBucket, _ := readSourceBucket(filepath.Join(dir, "bases", selected.id, "source-bucket"))
+				if regionalBucket == "" && priorBucket != "" && selectedBucket != "" && priorBucket != selectedBucket {
+					return nil
+				}
 				priorRank := bucketPriority(priorBucket, regionalBucket)
 				selectedRank := bucketPriority(selectedBucket, regionalBucket)
 				if selectedRank > priorRank || (selectedRank == priorRank && selected.id >= prior) {

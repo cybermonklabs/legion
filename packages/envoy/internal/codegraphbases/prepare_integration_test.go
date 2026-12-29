@@ -226,7 +226,7 @@ func TestPrepareInstallsTheVersionNamedByTheIndex(t *testing.T) {
 	checkout := t.TempDir()
 	initConsumerGitFixture(t, checkout)
 	c := Consumer{Root: t.TempDir(), Objects: objects}
-	result, err := c.prepareRepo(t.Context(), checkout, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, []string{objectTestBucket})
+	result, err := c.prepareRepo(t.Context(), checkout, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, []string{objectTestBucket}, objectTestBucket)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +280,7 @@ func TestPrepareRefusesLocalFallbackWithdrawnInTheOtherBucket(t *testing.T) {
 	}
 	checkout := t.TempDir()
 	initConsumerGitFixture(t, checkout)
-	result, err := c.prepareRepo(t.Context(), checkout, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, []string{regionalBucket, objectTestBucket})
+	result, err := c.prepareRepo(t.Context(), checkout, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, []string{regionalBucket, objectTestBucket}, regionalBucket)
 	if !errors.Is(err, ErrBaseMissing) {
 		t.Errorf("prepare returned generation %q with %v after reading its withdrawal", result.Generation, err)
 	}
@@ -454,7 +454,7 @@ func TestPrepareReportsDiskLowBeforeStartingTheDownload(t *testing.T) {
 	checkout := t.TempDir()
 	initConsumerGitFixture(t, checkout)
 	c := Consumer{Root: t.TempDir(), Objects: objects}
-	_, err := c.prepareRepo(t.Context(), checkout, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, []string{objectTestBucket})
+	_, err := c.prepareRepo(t.Context(), checkout, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, []string{objectTestBucket}, objectTestBucket)
 	if !errors.Is(err, ErrDiskLow) {
 		t.Fatalf("prepare returned %v, want disk-low", err)
 	}

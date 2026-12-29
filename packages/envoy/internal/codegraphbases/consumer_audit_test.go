@@ -10,8 +10,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const consumerAuditRepoKey = "v1/github.com/example/widget/repositories/123456789"
@@ -185,6 +187,70 @@ func TestFetchRefusesWithdrawalFromAnotherBucket(t *testing.T) {
 	}
 }
 
+func TestFetchKeepsWithdrawalWhenBucketUnavailable(t *testing.T) {
+	const mirrorBucket = "example-bases-mirror"
+	t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
+	withdrawing, objects := newObjectTestStore(t)
+	mirror := publicationTimestampBucket(t, withdrawing, mirrorBucket)
+	putConsumerAuditSources(withdrawing, 1, objectTestRepositoryID)
+	putConsumerAuditSources(mirror, 1, objectTestRepositoryID)
+	fixture := seedObjectTestGeneration(t, mirror)
+	prepareFixtureIndex(t, mirror, fixture, fixture.entry)
+	indexName := objectTestIndexName()
+	generation := fixture.entry.Generation
+	withdrawing.putJSON(indexName, Index{Engine: fixture.engine, Withdrawn: []string{generation}})
+
+	var unavailable atomic.Bool
+	var databaseReads atomic.Int32
+	routeToMirror := withdrawing.handleRequest
+	withdrawing.handleRequest = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodGet && r.URL.Query().Get("alt") == "media" && strings.HasSuffix(r.URL.Path, "/codegraph.db.zst") {
+			databaseReads.Add(1)
+		}
+		if routeToMirror(w, r) {
+			return true
+		}
+		if unavailable.Load() {
+			storageTestHTTPError(w, http.StatusForbidden, "withdrawing bucket unavailable")
+			return true
+		}
+		return false
+	}
+
+	root := t.TempDir()
+	buckets := BucketPair{"fixture-a": objectTestBucket, "fixture-b": mirrorBucket}
+	repoDir := filepath.Join(root, fixture.engine.Hash, objectTestRepo)
+	base := filepath.Join(repoDir, "bases", generation)
+	tombstone := filepath.Join(repoDir, "withdrawn", generation)
+	assertRefused := func(phase string) {
+		t.Helper()
+		c := Consumer{Root: root, Objects: objects, Buckets: buckets}
+		result, err := c.Fetch(t.Context(), objectTestRepo, fixture.engine.Hash, generation)
+		if !errors.Is(err, ErrBaseMissing) || result.Generation != "" {
+			t.Errorf("Fetch %s = %+v, %v, want ErrBaseMissing and no generation", phase, result, err)
+		}
+		if reads := databaseReads.Load(); reads != 0 {
+			t.Errorf("Fetch %s made %d database media requests, want none", phase, reads)
+		}
+		lifecycleExists(t, base, false)
+		assertPrepareContractNoStaging(t, repoDir)
+	}
+
+	assertRefused("with the withdrawal available")
+	if !consumerAuditReadMedia(withdrawing, indexName) {
+		t.Fatal("first Fetch did not read the withdrawing bucket's index")
+	}
+	if info, err := os.Lstat(tombstone); err != nil {
+		t.Errorf("first Fetch did not persist the repository tombstone: %v", err)
+	} else if !info.Mode().IsRegular() {
+		t.Errorf("repository tombstone is not a regular file: %v", info.Mode())
+	}
+
+	unavailable.Store(true)
+	assertRefused("with the withdrawing bucket unavailable")
+	lifecycleExists(t, tombstone, true)
+}
+
 func TestFetchVerifiesExistingBaseBytes(t *testing.T) {
 	for _, leaf := range []string{"codegraph.db", "manifest.json"} {
 		t.Run(leaf, func(t *testing.T) {
@@ -320,6 +386,58 @@ func TestPrepareFallsBackPastNewerZeroRawSize(t *testing.T) {
 			assertPrepareContractBase(t, filepath.Join(repoDir, "bases", want.entry.Generation), want)
 			assertPrepareContractRegistration(t, repoDir, checkout, want)
 			assertPrepareContractNoStaging(t, repoDir)
+		})
+	}
+}
+
+func TestReadyRejectsZeroRawSize(t *testing.T) {
+	gateTestRegistration(t)
+	for _, tc := range []struct {
+		name               string
+		withOlder, zeroRaw bool
+	}{
+		{name: "both entries valid", withOlder: true},
+		{name: "only zero raw size", zeroRaw: true},
+		{name: "zero raw size beside older valid base", withOlder: true, zeroRaw: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := gateStorageFixture{objects: make(map[gateObjectKey][]byte)}
+			for _, bucket := range gateBuckets {
+				fixture.sources(t, bucket, 1, gateRepo)
+				newer := fixture.entry(t, bucket, gateRepo, gateNewer, gateHead, 2)
+				if tc.zeroRaw {
+					newer.Raw.Size = 0
+				}
+				entries := []Entry{newer}
+				if tc.withOlder {
+					older := fixture.entry(t, bucket, gateRepo, gateGeneration, gateHead, 1)
+					older.Created = newer.Created.Add(-time.Second)
+					older.PublishedAt = newer.PublishedAt.Add(-time.Second)
+					entries = []Entry{older, newer}
+				}
+				fixture.index(t, bucket, gateRepo, gateTestIndex(entries...))
+			}
+
+			store, lagClient := gateTestClients(t, fixture, true, time.Now().Add(-2*time.Hour))
+			var out bytes.Buffer
+			err := Ready(t.Context(), store, gateBuckets, gateHash, lagClient, &out)
+			if tc.zeroRaw && err == nil {
+				t.Errorf("Ready accepted a zero-size raw database:\n%s", &out)
+			} else if !tc.zeroRaw && err != nil {
+				t.Fatalf("Ready with valid entries: %v\n%s", err, &out)
+			}
+			lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+			if len(lines) != len(gateBuckets) {
+				t.Fatalf("Ready returned %d lines for %d buckets:\n%s", len(lines), len(gateBuckets), &out)
+			}
+			for _, region := range gateBuckets.Regions() {
+				prefix := "repo=" + gateRepo + " bucket=" + gateBuckets[region] + " status="
+				if tc.zeroRaw {
+					checkGateLine(t, lines, prefix+"not-ready", "raw database")
+				} else {
+					checkGateLine(t, lines, prefix+"ready", "generation="+gateNewer)
+				}
+			}
 		})
 	}
 }

@@ -101,34 +101,31 @@ func (c Consumer) Engine(ctx context.Context) (EngineID, error) {
 	return identity, nil
 }
 
-func (c Consumer) bucketOrder(ctx context.Context) []string {
+func (c Consumer) bucketOrder(ctx context.Context) (order []string, preferred string) {
 	if len(c.Buckets) <= 1 {
 		for _, bucket := range c.Buckets {
-			return []string{bucket}
+			return []string{bucket}, bucket
 		}
-		return nil
+		return nil, ""
 	}
-	var order []string
 	zoneCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	zone, _ := metadata.ZoneWithContext(zoneCtx)
-	region, _, _ := strings.Cut(zone, "/")
-	if region != zone {
-		region = filepath.Base(zone)
+	if zone, err := metadata.ZoneWithContext(zoneCtx); err == nil {
+		region := filepath.Base(zone)
+		if split := strings.LastIndexByte(region, '-'); split >= 0 {
+			region = region[:split]
+			preferred = c.Buckets[region]
+		}
 	}
-	if split := strings.LastIndexByte(region, '-'); split >= 0 {
-		region = region[:split]
-	}
-	primary := c.Buckets[region]
-	if primary != "" {
-		order = append(order, primary)
+	if preferred != "" {
+		order = append(order, preferred)
 	}
 	for _, key := range c.Buckets.Regions() {
-		if bucket := c.Buckets[key]; bucket != primary {
+		if bucket := c.Buckets[key]; bucket != preferred {
 			order = append(order, bucket)
 		}
 	}
-	return order
+	return order, preferred
 }
 
 type sharedConfig struct {
@@ -145,7 +142,7 @@ type imageSources struct {
 
 // Sources reads the regional list and optionally writes the shared configuration.
 func (c Consumer) Sources(ctx context.Context, printOnly bool) (Sources, error) {
-	order := c.bucketOrder(ctx)
+	order, _ := c.bucketOrder(ctx)
 	if printOnly {
 		sources, err := c.readSources(ctx, order)
 		return sources, err
