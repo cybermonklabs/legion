@@ -32,7 +32,9 @@ import (
 // connection gets no label. While Label answers no label but how the last read of the key ended, only
 // the operator is admitted: a connection without its labels could not be found and ended.
 // NativeGrant is the grant of a session on sessionpath.Native and Lists stores its list of projects
-// (sessionlist.Store.Hold); without either such a session is refused.
+// (sessionlist.Store.Hold); without either such a session is refused. Ended says whether the operator has
+// ended the pod of a service's token, or its account's tokens from issued and before (ends.Store.IsEnded);
+// without it no service is asked about.
 type Deps struct {
 	Introspect       func(ctx context.Context, token string) (oauthwire.Introspection, error)
 	ServiceToken     func(ctx context.Context, raw string) (identity.Caller, error)
@@ -41,6 +43,7 @@ type Deps struct {
 	NativeGrant      func(session string) (natsgrant.Permissions, error)
 	Lists            func(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (id string, differs []string, err error)
 	Label            func() (label func(kind, id string) string, unread ReadResult)
+	Ended            func(ctx context.Context, pod, account string, issued time.Time) (bool, error)
 	Now              func() time.Time
 	Clock            clock.Clock
 	Log              *slog.Logger
@@ -147,6 +150,7 @@ const (
 	labelPathTryAgain      = "path_try_again"
 	labelPathAnotherList   = "path_another_list"
 	labelLoginDatabase     = "login_database_unread"
+	labelServiceEnded      = "service_ended"
 )
 
 func credentialKind(req Request) string {
@@ -314,7 +318,9 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // service with its kind's grant, held to its projects (scopeGrant), once its platform token
 // verifies and lives no longer than a token login may (an hour, beside the proof clock skew) and
 // its account is listed in services in an entry for the CONNECT user it sent (NATSService.User) that
-// names the token's issuer (decideService). The operator entry's grant is the writer hold's phase's
+// names the token's issuer (decideService), unless its pod or its account has ended (Deps.Ended). While
+// that cannot be read every service is refused but the operator's; the connection-cut login is never asked
+// about, since an unread end would then keep ended connections. The operator entry's grant is the writer hold's phase's
 // (decideOperator), and every other client it would admit is refused while the hold row cannot be read
 // (outsideTheHold), but for the connection-cut login, which is refused while that row reads held and
 // admitted while it cannot be read (decideConnectionCut); each reads the row once, after the
@@ -560,6 +566,10 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if entry.Kind == config.NATSConnectionCut {
 		return decideConnectionCut(ctx, deps, *entry, caller)
 	}
+	ended, unread := serviceEnded(ctx, deps, caller)
+	if ended {
+		return Decision{}, refuse(labelServiceEnded, "service ended: the operator has ended this pod, or the tokens of this account up to this one")
+	}
 	records := []record{{"service", caller.Account.Address}, {"pod", caller.Pod}}
 	if entry.Kind == config.NATSOperator {
 		decision, err := decideOperator(ctx, deps, *entry, req.User, layout, caller.Expiry)
@@ -573,12 +583,29 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if err != nil {
 		return Decision{}, err
 	}
+	if unread != nil {
+		return Decision{}, refuse(labelLoginDatabase, "whether the operator has ended this pod or this account cannot be read").because(unread)
+	}
 	decision, err := decideServiceEntry(ctx, deps, *entry, req, layout, caller)
 	if err != nil {
 		return Decision{}, err
 	}
 	decision.Owner, decision.Families, decision.Labels = ownerOf(*entry), familiesOf(entry.Kind), labels
 	return decision, nil
+}
+
+const endLimit = 200 * time.Millisecond
+
+func serviceEnded(ctx context.Context, deps Deps, caller identity.Caller) (ended bool, unread error) {
+	if deps.Ended == nil {
+		return false, nil
+	}
+	ctx, cancel := deps.clock().WithTimeout(ctx, endLimit)
+	defer cancel()
+	reading := deps.Metrics.Reading(ctx, ReadEnd)
+	ended, err := deps.Ended(ctx, caller.Pod, caller.Account.Address, caller.IssuedAt)
+	reading(ReadOK, err)
+	return ended && err == nil, err
 }
 
 const connectionCutHeldReason = "connection_cut_held: the login that ends connections is refused while the NATS writer hold is held"

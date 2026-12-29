@@ -80,13 +80,20 @@ func newPathStandWithDeployedTimes(t *testing.T) *pathStand {
 
 func newPathStandOn(t *testing.T, databaseURL string, build cmdtest.Command, observers ...testnats.StaticUser) *pathStand {
 	t.Helper()
+	keys := testnats.NewCalloutKeys(t)
+	server, hub := testnats.StartWithCalloutServer(t, keys, observers...)
+	s := newPathStandAt(t, databaseURL, build, keys, hub)
+	s.server = server
+	return s
+}
+
+func newPathStandAt(t *testing.T, databaseURL string, build cmdtest.Command, keys testnats.CalloutKeys, hub string) *pathStand {
+	t.Helper()
 	cluster, github := oidctest.New(t), oidctest.New(t)
 	key := cluster.PublishKey(t, "cluster-key")
 	github.PublishKey(t, "github-key")
-	keys := testnats.NewCalloutKeys(t)
-	server, hub := testnats.StartWithCalloutServer(t, keys, observers...)
 	s := &pathStand{
-		server: server, hub: hub, databaseURL: databaseURL, keys: keys, cluster: cluster, key: key,
+		hub: hub, databaseURL: databaseURL, keys: keys, cluster: cluster, key: key,
 		binary: cmdtest.BuildCommand(t, build),
 	}
 	s.env = append(append(exchangeEnv(t, s.databaseURL, cluster, github, longAccessSeconds), calloutSeedEnv(t, keys)...),
@@ -275,12 +282,14 @@ func (p pathSession) tokenFor(t *testing.T, broker *brokerProcess, form url.Valu
 	return token, path, problem
 }
 
-func (p pathSession) signIn(token string) (*nats.Conn, error) {
+func (p pathSession) signIn(token string) (*nats.Conn, error) { return p.signInAt(p.hub, token) }
+
+func (p pathSession) signInAt(hub, token string) (*nats.Conn, error) {
 	sign := func(nonce []byte) ([]byte, error) {
 		proof, err := cipherclient.ConnectionProof(p.proof, token, string(nonce))
 		return []byte(proof), err
 	}
-	return nats.Connect(p.hub, nats.UserJWT(func() (string, error) { return "-", nil }, sign), nats.Token(token),
+	return nats.Connect(hub, nats.UserJWT(func() (string, error) { return "-", nil }, sign), nats.Token(token),
 		nats.Timeout(10*time.Second), nats.NoReconnect())
 }
 
@@ -291,10 +300,14 @@ type signedIn struct {
 }
 
 func (p pathSession) signInMeanwhile(token string) <-chan signedIn {
+	return p.signInMeanwhileAt(p.hub, token)
+}
+
+func (p pathSession) signInMeanwhileAt(hub, token string) <-chan signedIn {
 	in := make(chan signedIn, 1)
 	go func() {
 		began := time.Now()
-		conn, err := p.signIn(token)
+		conn, err := p.signInAt(hub, token)
 		in <- signedIn{conn, err, time.Since(began)}
 	}()
 	return in
