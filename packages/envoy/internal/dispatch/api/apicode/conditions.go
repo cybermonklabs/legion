@@ -110,12 +110,14 @@ var (
 	HistoryUnavailable    = Condition{"agent history relay unavailable"}
 )
 
+// The conditions of an issue's tree.
 var (
 	TreeQueryInvalid        = Condition{"invalid issue tree query or continuation"}
 	TreeBranchMissing       = Condition{"no visible issue tree branch of that identity"}
 	TreeNodeTooLargeForPage = Condition{"first issue tree node exceeds the page bounds"}
 )
 
+// The conditions of a project's pod view.
 var (
 	PodViewNotConfigured = Condition{"pod view project configured without pod locations"}
 	PodSeriesUnreadable  = Condition{"pods' series unreadable in Cloud Monitoring"}
@@ -1059,6 +1061,9 @@ var (
 	// RecoveryOfALaterBuild is a repeat of a keyed message write or broadcast whose recovery point
 	// names a post a later build wrote with no message side.
 	RecoveryOfALaterBuild = Condition{"recovery point of a later build"}
+	// PostOfALaterBuild is a session's take or answer of a direct post that a later build wrote as
+	// a comment with no issue and no document, which this build holds as no message.
+	PostOfALaterBuild = Condition{"direct post of a later build"}
 )
 
 // The conditions of who may see a project and who changes that: a project's access record, the
