@@ -54,6 +54,7 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 			return err
 		}
 	}
+	receiptWritten := false
 	for _, receipt := range next.Receipts {
 		if slices.Contains(was.Receipts, receipt) {
 			continue
@@ -62,6 +63,7 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 			receipt.Entry); err != nil {
 			return err
 		}
+		receiptWritten = true
 	}
 	for _, pr := range next.Linked {
 		if i := slices.IndexFunc(was.Linked, func(before workflow.PullRequest) bool {
@@ -98,10 +100,10 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 	if standing != "" {
 		return c.flow.PutTaskStanding(ctx, tx, *issue, standing, taskFinished)
 	}
-	if !completed {
+	if !completed && !receiptWritten {
 		return nil
 	}
-	return c.flow.WriteIssue(ctx, tx, *issue)
+	return c.store.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold})
 }
 
 func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []line, was, next []workflow.Row) error {
@@ -193,10 +195,15 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		waitEnded := false
 		if task.At != before.At || task.State != before.State || starts {
 			var err error
+			takingMerge := l.taskPlace(task.At).Kind == record.PlaceMerge &&
+				(task.State == workflow.TaskDone || task.State == workflow.TaskVerifying) &&
+				before.State != workflow.TaskDone && before.State != workflow.TaskVerifying
 			switch {
 			case before.Wait == workflow.WaitJoin && task.At == 0 && task.State == workflow.TaskRunning:
 				err = c.store.ParkLegacyJoin(ctx, tx, l.task.ID)
 				waitEnded = true
+			case task.State == workflow.TaskVerifying && before.State == workflow.TaskDone:
+			case takingMerge && deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
 			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying) && task.At != before.At &&
 				(task.Wait == "" || task.Wait == workflow.WaitAgent) && task.JoinAttempt == before.JoinAttempt &&
 				deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
@@ -211,10 +218,10 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 			switch {
 			case task.State == workflow.TaskAwaitingChildren:
 				awaiting = true
-			case standing == "" && !deferredMove(ctx, task.ID):
+			case standing == "" && !deferredMove(ctx, task.ID) && !(task.State == workflow.TaskVerifying && before.State == workflow.TaskDone):
 				standing = task.ID
 			}
-			if passedSteps(task.State) && !passedSteps(before.State) {
+			if passedSteps(task.State) && !passedSteps(before.State) && !deferredMove(ctx, task.ID) {
 				finished = true
 				role := ""
 				if before.At >= 1 && before.At <= int64(len(before.Line)) {
@@ -223,6 +230,11 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				if err := queueReady(ctx, issue.Key, task.ID, claim.Role(role)); err != nil {
 					return "", false, err
 				}
+			}
+		}
+		if completedPlanSteps(l, task) && !completedPlanSteps(l, before) && !passedSteps(task.State) && task.State != workflow.TaskVerifying {
+			if err := queueReady(ctx, issue.Key, task.ID, l.role(before.At)); err != nil {
+				return "", false, err
 			}
 		}
 		if task.Pass != before.Pass {
@@ -273,6 +285,10 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 
 func passedSteps(state workflow.TaskState) bool {
 	return state == workflow.TaskPassed || state == workflow.TaskDone
+}
+
+func completedPlanSteps(l line, t workflow.Task) bool {
+	return workflow.WaitsAtMergeGate(t) || l.taskPlace(t.At).Kind == record.PlaceRetro || l.taskPlace(t.At).Kind == record.PlaceMerge
 }
 
 func (c Core) saveWait(ctx context.Context, tx pgx.Tx, issue record.Issue, task workflow.Task, at time.Time) error {

@@ -41,21 +41,29 @@ mkdir -p "$out"
 cp -R "$work/tree/." "$out/"
 """
 
-def apply_control(ctx, patch, files):
+def apply_control(ctx, patch, files, source_repo = ""):
     if not files:
         fail("%s: no source files to patch" % ctx.label)
     control = patch.basename.removesuffix(".patch")
     patched = {}
+    source_paths = {}
     args = ctx.actions.args()
     args.add(control)
     args.add(patch)
     for f in files:
-        if f.short_path.startswith("../"):
-            fail("%s: %s is a file of another repository, which no control patch applies to" % (ctx.label, f.short_path))
-        patched[f] = ctx.actions.declare_file("%s.patched/%s" % (ctx.label.name, f.short_path))
+        path = f.short_path
+        if source_repo:
+            prefix = "../" + source_repo + "/"
+            if not path.startswith(prefix):
+                fail("%s: %s is outside historical source repository %s" % (ctx.label, path, source_repo))
+            path = path.removeprefix(prefix)
+        elif path.startswith("../"):
+            fail("%s: %s is a file of another repository, which no control patch applies to" % (ctx.label, path))
+        patched[f] = ctx.actions.declare_file("%s.patched/%s" % (ctx.label.name, path))
+        source_paths[f] = path
 
-    args.add(patched[files[0]].path.removesuffix(files[0].short_path))
-    args.add_all(["%s=%s" % (f.path, f.short_path) for f in patched])
+    args.add(patched[files[0]].path.removesuffix(source_paths[files[0]]))
+    args.add_all(["%s=%s" % (f.path, source_paths[f]) for f in patched])
     ctx.actions.run_shell(
         command = _APPLY,
         arguments = [args],

@@ -1,0 +1,13 @@
+kind: Removed
+body: >-
+  `GET /legion/v1/state` and `GET /legion/v1/issues/{key}/record` carry no `pullRequest`,
+  `pullRequests`, `mergeWait`, `closeWait` or `submittedReviews` on an issue, and no `pullRequest`
+  or `mergeWait` on a task, since the daemon records none of them from GitHub; a caller below the
+  daemon API entry `20261225164057_state-pull-request-fields-removed` is served the keys where an
+  issue holds them, and the daemon holds them for no issue. The production check keys (`check`,
+  `productionChecks`) are the daemon's own and stay. `settings.blocker_merge_ends_wait` is served
+  as the stand-in `true` below entry `20261225153747_blocker-merge-reads-removed` and is gone
+  above it.
+time: 2026-12-25T23:07:23Z
+custom:
+    Issue: INFRA-3570
