@@ -572,6 +572,7 @@ func TestBazelSplitSummaries(t *testing.T) {
 		unknown                       bool
 	}{
 		{"matching", build, test, false},
+		{"missing build summary", "", test, true},
 		{"test outcome contradicts its event stream", build, strings.Replace(test, failedTest, `{"label":"//pkg:x_test","configuration":"k8","status":"PASSED"},{"label":"//pkg:other_test","configuration":"k8","status":"FAILED"}`, 1), true},
 		{"failed-target record names a different test", build, strings.Replace(test, `"failed_targets":[{"label":"//pkg:x_test"`, `"failed_targets":[{"label":"//pkg:other_test"`, 1), true},
 		{"different test configuration", build, strings.Replace(test, `"configuration":"k8"`, `"configuration":"arm64"`, 1), true},
@@ -597,10 +598,14 @@ func TestBazelSplitSummaries(t *testing.T) {
 				{"build.json", []byte(stagedBEP(success))},
 				{"oom-kills.json", []byte(`{"vmstat":{"before":4,"after":4}}`)},
 			}
+			if tc.buildRecord == "" {
+				files = append(files[:1], files[2:]...)
+			}
 			for range 2 {
 				archive := stagingZip(t, "bep.json", []byte(stream), files...)
 				cause := oneJobBEPFailures(t, archive).StagingCause(nil, nil)
-				if (cause.Unknown != "") != tc.unknown || len(cause.Targets) != 1 || cause.Targets[0].Label != "//pkg:x_test" {
+				if (cause.Unknown != "") != tc.unknown || len(cause.Targets) != 1 ||
+					cause.Targets[0].Label != "//pkg:x_test" || cause.Targets[0].Status != "FAILED" {
 					t.Fatalf("want the failed test, unknown=%v, got %+v", tc.unknown, cause)
 				}
 				files[0], files[1] = files[1], files[0]
