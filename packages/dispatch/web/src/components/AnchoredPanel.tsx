@@ -51,6 +51,7 @@ export function AnchoredPanel({
   overflowAnchor,
   returnFocusRef,
   role,
+  staysPut = false,
 }: {
   align?: "left" | "right";
   anchorRef: RefObject<HTMLElement | null>;
@@ -64,6 +65,7 @@ export function AnchoredPanel({
   overflowAnchor?: CSSProperties["overflowAnchor"];
   returnFocusRef?: RefObject<HTMLElement | null>;
   role?: "dialog" | "menu";
+  staysPut?: boolean;
 }): ReactNode {
   const panelRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<Placement>({ left: 0, top: 0 });
@@ -76,6 +78,7 @@ export function AnchoredPanel({
   const [inner] = useState(() => new Set<HTMLElement>());
   const classMax = useRef(Number.POSITIVE_INFINITY);
   const scrolled = useRef(false);
+  const placedBy = useRef<DOMRect | null>(null);
   const placeNow = useRef(() => {});
   const enclosing = useContext(EnclosingPanel);
   const { zIndex } = usePopupLayer();
@@ -105,17 +108,19 @@ export function AnchoredPanel({
   useLayoutEffect(() => {
     const place = () => {
       const anchor = anchorRef.current;
-      const box = anchor?.getBoundingClientRect();
+      const drawnAt = anchor?.getBoundingClientRect();
       if (anchor === null || anchor === undefined || !anchor.isConnected) {
         dismiss.current("gone");
         return;
       }
-      if (box === undefined) return;
+      if (drawnAt === undefined) return;
       const drawn = panelRef.current?.getBoundingClientRect();
-      if (box.width === 0 && box.height === 0 && drawn !== undefined && drawn.height > 0) {
+      if (drawnAt.width === 0 && drawnAt.height === 0 && drawn !== undefined && drawn.height > 0) {
         dismiss.current("gone");
         return;
       }
+      const box = (staysPut ? placedBy.current : null) ?? drawnAt;
+      placedBy.current = box;
       const panel = panelRef.current;
       const width = Math.min(panel?.offsetWidth || PANEL_WIDTH, window.innerWidth - 16);
       const left = Math.max(
@@ -152,6 +157,7 @@ export function AnchoredPanel({
         if (short !== 0) {
           moveAnchor(anchor, short);
           const moved = anchor.getBoundingClientRect();
+          placedBy.current = moved;
           ({ short, spot: next } = placed(moved, least));
           if (short !== 0) next = placed(moved, Number.NEGATIVE_INFINITY).spot;
         }
@@ -164,6 +170,10 @@ export function AnchoredPanel({
           : next
       );
     };
+    const placeAnew = () => {
+      placedBy.current = null;
+      place();
+    };
     const placeOnScroll = (event: Event) => {
       const target = event.target;
       if (target instanceof Node) {
@@ -171,14 +181,14 @@ export function AnchoredPanel({
         for (const held of inner) if (held.contains(target)) return;
       }
       scrolled.current = true;
-      place();
+      placeAnew();
     };
     placeNow.current = place;
     place();
-    window.addEventListener("resize", place);
+    window.addEventListener("resize", placeAnew);
     window.addEventListener("scroll", placeOnScroll, true);
     return () => {
-      window.removeEventListener("resize", place);
+      window.removeEventListener("resize", placeAnew);
       window.removeEventListener("scroll", placeOnScroll, true);
     };
   });

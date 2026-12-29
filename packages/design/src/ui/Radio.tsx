@@ -88,7 +88,7 @@ export function Radio<Value = string>({
       <BaseRadio.Root<Value>
         {...props}
         {...palette}
-        className="inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-border-choice bg-bg text-primary data-[checked]:border-primary"
+        className="relative inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-border-choice bg-bg text-primary data-[checked]:border-primary"
         data-design-focus=""
         id={controlId}
         nativeButton
