@@ -650,6 +650,7 @@ export type StartTaskAnswer =
       readonly attempt: string;
       readonly launch: number;
       readonly binding_id: string;
+      readonly earlier_report?: string;
     }
   | { readonly state: "wait"; readonly reason: string }
   | { readonly state: "none" };
@@ -662,6 +663,7 @@ export function requestStartTask(socket: LauncherSocket): Promise<StartTaskAnswe
       const s = line.state as string;
       if (s === "may-start") {
         const parsed = LauncherMayStartSchema.parse(line);
+        const rawReport = (line as Record<string, unknown>).earlier_report;
         return {
           state: "may-start",
           issue: parsed.issue,
@@ -669,6 +671,7 @@ export function requestStartTask(socket: LauncherSocket): Promise<StartTaskAnswe
           attempt: parsed.attempt,
           launch: parsed.launch,
           binding_id: parsed.binding_id,
+          ...(typeof rawReport === "string" ? { earlier_report: rawReport } : {}),
         };
       }
       if (s === "wait") {

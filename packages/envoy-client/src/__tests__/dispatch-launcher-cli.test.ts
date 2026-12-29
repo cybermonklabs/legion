@@ -1280,6 +1280,169 @@ describe("start-task reads task text after may-start", () => {
     expect(code).toBe(1);
     expect(stderr.join("").length).toBeGreaterThan(0);
   });
+
+  test("earlier_report from may-start: notice prepended to task text on 200", async () => {
+    const dir = tempDir();
+    const reportPath = "/saved/earlier-report.json";
+    const { socketPath } = mockLauncherSocket(dir, (kind) => {
+      if (kind === "start-task") {
+        return {
+          id: "",
+          state: "may-start",
+          issue: "INFRA-200",
+          task: "dispatch-identity",
+          attempt: "attempt-abc",
+          launch: 1,
+          binding_id: "bind-xyz",
+          earlier_report: reportPath,
+        };
+      }
+      return { id: "", state: "ok", ...IDENTITY, saved: dir };
+    });
+
+    const { io, stdout } = collectIo();
+    io.fetchImpl = async () =>
+      new Response(
+        JSON.stringify({ text: "do the task", read_at: "2026-12-29T10:00:00Z" }),
+        { status: 200 },
+      );
+
+    const code = await runStartTaskCommand(
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io,
+    );
+
+    expect(code).toBe(0);
+    const output = stdout.join("");
+    expect(output).toContain("An earlier start of this work saved a report that came too late to count.");
+    expect(output).toContain(reportPath);
+    expect(output).toContain("dispatch report");
+    expect(output).toContain("do the task");
+    // Notice comes before task text
+    const noticeIdx = output.indexOf("earlier start");
+    const taskIdx = output.indexOf("do the task");
+    expect(noticeIdx).toBeLessThan(taskIdx);
+  });
+
+  test("no earlier_report: task text output unchanged", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir, (kind) => {
+      if (kind === "start-task") {
+        return {
+          id: "",
+          state: "may-start",
+          issue: "INFRA-200",
+          task: "dispatch-identity",
+          attempt: "attempt-abc",
+          launch: 1,
+          binding_id: "bind-xyz",
+        };
+      }
+      return { id: "", state: "ok", ...IDENTITY, saved: dir };
+    });
+
+    const { io, stdout } = collectIo();
+    io.fetchImpl = async () =>
+      new Response(
+        JSON.stringify({ text: "do the task", read_at: "2026-12-29T10:00:00Z" }),
+        { status: 200 },
+      );
+
+    const code = await runStartTaskCommand(
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io,
+    );
+
+    expect(code).toBe(0);
+    const output = stdout.join("");
+    expect(output).toBe("do the task");
+    expect(output).not.toContain("earlier start");
+  });
+
+  test("non-string earlier_report is ignored", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir, (kind) => {
+      if (kind === "start-task") {
+        return {
+          id: "",
+          state: "may-start",
+          issue: "INFRA-200",
+          task: "dispatch-identity",
+          attempt: "attempt-abc",
+          launch: 1,
+          binding_id: "bind-xyz",
+          earlier_report: 42,
+        };
+      }
+      return { id: "", state: "ok", ...IDENTITY, saved: dir };
+    });
+
+    const { io, stdout } = collectIo();
+    io.fetchImpl = async () =>
+      new Response(
+        JSON.stringify({ text: "do the task", read_at: "2026-12-29T10:00:00Z" }),
+        { status: 200 },
+      );
+
+    const code = await runStartTaskCommand(
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io,
+    );
+
+    expect(code).toBe(0);
+    const output = stdout.join("");
+    expect(output).toBe("do the task");
+    expect(output).not.toContain("earlier start");
+  });
+
+  test("earlier_report not shown on failed task read", async () => {
+    const dir = tempDir();
+    const reportPath = "/saved/earlier-report.json";
+    const { socketPath } = mockLauncherSocket(dir, (kind) => {
+      if (kind === "start-task") {
+        return {
+          id: "",
+          state: "may-start",
+          issue: "INFRA-200",
+          task: "dispatch-identity",
+          attempt: "attempt-abc",
+          launch: 1,
+          binding_id: "bind-xyz",
+          earlier_report: reportPath,
+        };
+      }
+      return { id: "", state: "ok", ...IDENTITY, saved: dir };
+    });
+
+    const { io, stdout, stderr } = collectIo();
+    io.fetchImpl = async () => new Response("not found", { status: 404 });
+
+    const code = await runStartTaskCommand(
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io,
+    );
+
+    expect(code).not.toBe(0);
+    const combined = stdout.join("") + stderr.join("");
+    expect(combined).not.toContain("earlier start");
+    expect(combined).not.toContain(reportPath);
+  });
 });
 
 describe("startTask typed public API", () => {
@@ -1609,6 +1772,117 @@ describe("startTask typed public API", () => {
     expect(result.state).toBe("saved");
     if (result.state !== "saved") throw new Error("narrowing");
     expect(result.text).toBe(secretToken);
+  });
+
+  test("saved: earlierReport passed through from may-start answer", async () => {
+    const dir = tempDir();
+    const reportPath = "/saved/earlier-report.json";
+    const { socketPath } = mockLauncherSocket(dir, (kind) => {
+      if (kind === "start-task") {
+        return {
+          id: "",
+          state: "may-start",
+          issue: "INFRA-200",
+          task: "dispatch-identity",
+          attempt: "attempt-abc",
+          launch: 1,
+          binding_id: "bind-xyz",
+          earlier_report: reportPath,
+        };
+      }
+      return { id: "", state: "ok", ...IDENTITY, saved: dir };
+    });
+
+    const fetchImpl = async () =>
+      new Response(JSON.stringify({ text: "do the work", read_at: "2026-12-29T10:00:00Z" }), {
+        status: 200,
+      });
+
+    const result = await startTask(
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      { fetchImpl },
+    );
+
+    expect(result.state).toBe("saved");
+    if (result.state !== "saved") throw new Error("narrowing");
+    expect(result.earlierReport).toBe(reportPath);
+  });
+
+  test("saved: earlierReport is undefined when not in may-start", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir, (kind) => {
+      if (kind === "start-task") {
+        return {
+          id: "",
+          state: "may-start",
+          issue: "INFRA-200",
+          task: "dispatch-identity",
+          attempt: "attempt-abc",
+          launch: 1,
+          binding_id: "bind-xyz",
+        };
+      }
+      return { id: "", state: "ok", ...IDENTITY, saved: dir };
+    });
+
+    const fetchImpl = async () =>
+      new Response(JSON.stringify({ text: "do the work", read_at: "2026-12-29T10:00:00Z" }), {
+        status: 200,
+      });
+
+    const result = await startTask(
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      { fetchImpl },
+    );
+
+    expect(result.state).toBe("saved");
+    if (result.state !== "saved") throw new Error("narrowing");
+    expect(result.earlierReport).toBeUndefined();
+  });
+
+  test("saved: non-string earlier_report is not passed through", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir, (kind) => {
+      if (kind === "start-task") {
+        return {
+          id: "",
+          state: "may-start",
+          issue: "INFRA-200",
+          task: "dispatch-identity",
+          attempt: "attempt-abc",
+          launch: 1,
+          binding_id: "bind-xyz",
+          earlier_report: 42,
+        };
+      }
+      return { id: "", state: "ok", ...IDENTITY, saved: dir };
+    });
+
+    const fetchImpl = async () =>
+      new Response(JSON.stringify({ text: "do the work", read_at: "2026-12-29T10:00:00Z" }), {
+        status: 200,
+      });
+
+    const result = await startTask(
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      { fetchImpl },
+    );
+
+    expect(result.state).toBe("saved");
+    if (result.state !== "saved") throw new Error("narrowing");
+    expect(result.earlierReport).toBeUndefined();
   });
 });
 

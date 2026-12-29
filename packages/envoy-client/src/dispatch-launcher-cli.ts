@@ -262,6 +262,7 @@ interface StartTaskIdentity {
   readonly attempt: string;
   readonly launch: number;
   readonly bindingId: string;
+  readonly earlierReport?: string;
 }
 
 export type StartTaskResult =
@@ -307,6 +308,9 @@ export async function startTask(
           attempt: answer.attempt,
           launch: answer.launch,
           bindingId: answer.binding_id,
+          ...(answer.earlier_report !== undefined
+            ? { earlierReport: answer.earlier_report }
+            : {}),
         };
 
         const agentIdentity = await queryAgentIdentity(socket);
@@ -444,9 +448,22 @@ export async function runStartTaskCommand(
 ): Promise<number> {
   const result = await startTask(env, { fetchImpl: io.fetchImpl });
   switch (result.state) {
-    case "saved":
-      io.stdout(result.text);
+    case "saved": {
+      let text = result.text;
+      if (result.earlierReport !== undefined) {
+        const notice = [
+          "An earlier start of this work saved a report that came too late to count.",
+          `It is in the file \`${result.earlierReport}\`.`,
+          "Do not do the work again.",
+          "Check whether that report is still true.",
+          "If it is, send it as your own with `dispatch report`.",
+          "If it is not, do only what is missing, and report that.",
+        ].join(" ");
+        text = `${notice}\n\n${text}`;
+      }
+      io.stdout(text);
       return OK;
+    }
     case "legacy":
       io.stdout(TASK_TEXT_OLD_WAY_MESSAGE);
       return OK;
