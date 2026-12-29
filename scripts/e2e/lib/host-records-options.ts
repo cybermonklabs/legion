@@ -70,6 +70,7 @@ const schedules: readonly Schedule[] = [
   { case: "outage", name: "line-stops-nothing-by-bridge", placement: ["local"] },
   { case: "upgrade", name: "legacy-takeover", placement: ["local"], base: true },
   { case: "upgrade", name: "return-and-back", placement: ["local"], base: true },
+  { case: "upgrade", name: "return-on-the-database", placement: ["local"], base: true },
   { case: "upgrade", name: "cut-command", placement: ["local", "pod"], base: true },
   { case: "upgrade", name: "pasted-card", placement: ["local"], base: true },
   {
@@ -91,6 +92,7 @@ const schedules: readonly Schedule[] = [
   { case: "follows", name: "new-session", placement: ["local", "pod"] },
   { case: "follows", name: "role-message", placement: ["local"] },
   { case: "origin", name: "session-dispatch-collision", placement: ["local"] },
+  { case: "upgrade", name: "older-bridge", placement: ["local"], base: true },
   { case: "stop", name: "stop-not-known-retry", placement: ["local"] },
   { case: "stop", name: "released-plugin-stop", placement: ["local"], base: true },
   { case: "stop", name: "stop-unechoed", placement: ["local"] },
@@ -114,6 +116,7 @@ const relayCases = [
   "follows",
   "origin",
   "stop",
+  "gap",
   "expiry",
   "receipt-time",
   "event-restore",

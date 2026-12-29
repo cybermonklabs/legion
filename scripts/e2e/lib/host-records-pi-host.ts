@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import {
   appendFileSync,
   existsSync,
@@ -32,7 +32,7 @@ import {
   writeJsonlFile,
 } from "./host-records-runtime";
 
-export type PiRig = Rig & { omp: string; natives: string; ompPin: string; confirms: boolean };
+export type PiRig = Rig & { omp: string; natives: string; ompPin: string };
 export type PiStart = {
   storage?: "file" | "sql";
   environment?: Readonly<Record<string, string>>;
@@ -66,8 +66,8 @@ export class PiHost extends Host {
   }
   launch(resume: boolean, plugin = this.rig.plugin): Json {
     const pod = this.placement === "pod";
-    const { omp, natives, ompPin, confirms } = this.rig;
-    const pin = this.image !== undefined ? undefined : confirms ? ompPin : ompPin.split("-")[0];
+    const { omp, natives, ompPin } = this.rig;
+    const pin = this.image === undefined ? ompPin.split("-")[0] : undefined;
     return {
       session: this.id,
       run: this.run,
@@ -195,8 +195,38 @@ export class PiHost extends Host {
     assert((await this.request("/nats", { online })).ok);
   }
   async holdDatabase(): Promise<() => Promise<void>> {
-    assert.equal(this.storage, "sql");
     const path = (await this.sqlTranscriptPath()).replaceAll("'", "''");
+    return this.lock(`from public.omp_session_files where path='${path}' for update`);
+  }
+  /** Holds each save that brings a piece with all of `parts` into a session's journal; `isHeld` tells whether one waits. */
+  async holdSave(
+    parts: readonly string[]
+  ): Promise<{ isHeld: () => Promise<boolean>; release: () => Promise<void> }> {
+    const key = randomInt(1, 2 ** 31);
+    const name = `public.host_records_hold_${key}`;
+    const release = await this.lock(`from pg_advisory_lock(${key})`);
+    const holds = parts
+      .map((part) => `position('${part.replaceAll("'", "''")}' in new.content) > 0`)
+      .join(" and ");
+    await this.sql(
+      `create function ${name}() returns trigger language plpgsql as $$ begin if ${holds} then perform pg_advisory_xact_lock(${key}); end if; return new; end $$; create trigger host_records_hold_${key} before insert on public.omp_session_files_parts for each row execute function ${name}()`
+    );
+    return {
+      isHeld: async () => {
+        const [row] = await this.sql(
+          `select json_build_object('waiting', count(*)) from pg_locks where locktype='advisory' and objid=${key} and not granted`
+        );
+        return row?.waiting > 0;
+      },
+      release: async () => {
+        await release();
+        await this.sql(`drop function ${name}() cascade`);
+      },
+    };
+  }
+  /** Runs `select … ` with the clause in a transaction that stays open until the returned function ends it. */
+  private async lock(clause: string): Promise<() => Promise<void>> {
+    assert.equal(this.storage, "sql");
     const url = new URL(readFileSync(this.rig.databaseFile, "utf8").trim());
     const lock = new Process(
       ["psql", "-XAtq", "-v", "ON_ERROR_STOP=1"],
@@ -209,15 +239,11 @@ export class PiHost extends Host {
         PGDATABASE: url.pathname.slice(1),
       })
     );
-    lock.child.stdin.write(
-      `begin; select json_build_object('held', true) from public.omp_session_files where path='${path}' for update;\n`
-    );
-    await until("PostgreSQL to hold the session's row", () =>
-      lock.rows.find((row) => row.held === true)
-    );
+    lock.child.stdin.write(`begin; select json_build_object('held', true) ${clause};\n`);
+    await until("PostgreSQL to give the lock", () => lock.rows.find((row) => row.held === true));
     return async () => {
       lock.child.stdin.end("rollback;\n");
-      assert.equal(await lock.exited, 0, "The row lock did not end cleanly");
+      assert.equal(await lock.exited, 0, "The lock did not end cleanly");
     };
   }
   appendStopped(additions: readonly { customType: string; data: Json }[]): void {
