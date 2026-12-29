@@ -272,16 +272,18 @@ func runtimePushCI(t *testing.T) {
 	for _, tc := range []struct {
 		name, failure, conclusion string
 		verdict                   mergebot.StagingVerdict
+		completedReadAgo          time.Duration
 	}{
-		{"success", "", "success", mergebot.StagingPassed},
-		{"failure", "two", "failure", mergebot.StagingSplits},
+		{"success", "", "success", mergebot.StagingPassed, 0},
+		{"failure", "two", "failure", mergebot.StagingSplits, 0},
+		{"completed-read-20m-old", "", "success", mergebot.StagingPassed, 20 * time.Minute},
 	} {
 		if !runtimeSelect(t, "push-ci", tc.name) {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "push-" + tc.name, Failure: tc.failure})
+			h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "push-" + tc.name, Failure: tc.failure, CompletedReadAgo: tc.completedReadAgo})
 			s := h.awaitStaging("push staging to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
 			h.assert("push-ci-verdict", "c-staging-runtime", []string{"wrong-staging-run-verdict"}, s.Verdict == tc.verdict, s.Verdict)
 			h.assert("pushed-staging-ref", "c-staging-runtime", nil, h.origin.Git(t, h.bare, "rev-parse", "refs/heads/"+s.Pushes[0].Ref) == s.SHA, s.Pushes)

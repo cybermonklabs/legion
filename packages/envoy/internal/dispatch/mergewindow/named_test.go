@@ -31,14 +31,13 @@ func requireNamed(t *testing.T, v mergewindow.PullRequestVerdict) {
 func TestAVerdictHoldsThePullRequestsThatItsLineNames(t *testing.T) {
 	t.Parallel()
 	held := window(pull(1, issueAt("ACME", 35)), pull(2, issueAt("ACME", 29)))
-	noApproval := func(p *mergewindow.PullRequest) { p.Approvals = nil }
 	conflict := conflictEdges(headOf(1), headOf(2))
 	unreadRank := mergewindow.DeliveryRank{Unread: "the Dispatch issue of #11517"}
 	const numbered = "Compatibility with PR #42"
-	requiring := func(approval mergewindow.ApprovalCheck, change func(*mergewindow.PullRequest)) mergewindow.Evaluation {
-		s := window(pull(1, issueAt("ACME", 35), change))
-		s.RequiredChecks, s.ApprovalCheck = append(s.RequiredChecks, numbered), approval
-		return evaluate(s)
+	requiring := func(change func(*mergewindow.PullRequest)) mergewindow.Evaluation {
+		return evaluate(window(pull(1, issueAt("ACME", 35), func(p *mergewindow.PullRequest) {
+			p.GitHubReadiness.Rules.Required = append(p.GitHubReadiness.Rules.Required, numbered)
+		}, change)))
 	}
 	numberedPath := answer(held, conflict...)
 	for key, a := range numberedPath {
@@ -54,10 +53,6 @@ func TestAVerdictHoldsThePullRequestsThatItsLineNames(t *testing.T) {
 			onBase[key] = a
 		}
 	}
-	strict := window(pull(1, issueAt("ACME", 35), func(p *mergewindow.PullRequest) {
-		p.PassedChecks, p.SuccessfulChecks = append(p.PassedChecks, numbered), []string{"ci-ok"}
-	}))
-	strict.RequiredChecks, strict.BotHeadChecks = append(strict.RequiredChecks, numbered), true
 	for _, tc := range []struct {
 		name       string
 		evaluation mergewindow.Evaluation
@@ -69,24 +64,20 @@ func TestAVerdictHoldsThePullRequestsThatItsLineNames(t *testing.T) {
 		{"a conflict with a pull request of higher rank", evaluate(held, conflict...), 1, mergewindow.Held, nil, "#2 merges first"},
 		{"a conflict in a path that holds a number", mergewindow.Evaluate(held, numberedPath), 1, mergewindow.Held, nil, "in `docs/pr-#42.md`. #2 merges first"},
 		{"a conflict with the default branch", mergewindow.Evaluate(held, onBase), 1, mergewindow.ConflictsWithBase, nil, "conflicts with main: GitHub holds it"},
-		{"a failed required check whose name holds a number", requiring(mergewindow.ApprovalCheck{}, func(p *mergewindow.PullRequest) { p.FailedChecks = []string{numbered} }),
-			1, mergewindow.Free, nil, "not ready: the required check " + numbered + " failed at h1)"},
-		{"a required check with no success whose name holds a number", evaluate(strict),
-			1, mergewindow.Free, nil, "not ready: the required check " + numbered + " has no successful run at h1)"},
-		{"an approval check whose name holds a number", requiring(mergewindow.ApprovalCheck{Name: numbered, AppID: 7}, func(p *mergewindow.PullRequest) {
-			p.ApprovalCheck = &mergewindow.ApprovalCheckRun{Head: p.Head, AppID: 7, ID: 1, Conclusion: "success"}
-		}), 1, mergewindow.Free, nil, "; approval check " + numbered + " passed at h1)"},
+		{"a failed required check whose name holds a number", requiring(func(p *mergewindow.PullRequest) {
+			p.GitHubReadiness.HeadChecks.Contexts = append(p.GitHubReadiness.HeadChecks.Contexts,
+				mergewindow.GitHubCheckEvidence{Name: numbered, App: 99, Run: 2, State: "COMPLETED", Conclusion: "FAILURE"})
+		}), 1, mergewindow.Free, nil, "not ready: the required check " + numbered + " has no passing run)"},
+		{"a required check with no run whose name holds a number", requiring(func(*mergewindow.PullRequest) {}),
+			1, mergewindow.Free, nil, "not ready: the required check " + numbered + " has no passing result)"},
 		{"a base branch whose name holds a number", evaluate(window(
 			pull(30, issueAt("ACME", 35), layerOf(7, "main"), func(p *mergewindow.PullRequest) { p.HeadRef = "fix-#42" }),
-			pull(31, issueAt("ACME", 40), layerOf(7, "fix-#42"), func(p *mergewindow.PullRequest) { p.Mergeable = mergewindow.MergeableConflicting }))),
-			31, mergewindow.Free, nil, "not ready: GitHub answers that #31 at h31 conflicts with fix-#42)"},
-		{"an owned path that holds a number", evaluate(window(pull(1, issueAt("ACME", 35), func(p *mergewindow.PullRequest) {
-			p.CodeOwners = []mergewindow.CodeOwnerSet{{Path: "docs/pr-#42.md", Owners: []string{"@bob"}, Members: []string{"bob"}}}
-		}))), 1, mergewindow.Free, nil, "not ready: no approval by an owner of docs/pr-#42.md (@bob) stands at h1)"},
-		{"a request for changes", evaluate(window(pull(1, issueAt("ACME", 35), changesRequested))), 1, mergewindow.Free, []int{}, "not ready: changes requested by bob stand at h1)"},
+			pull(31, issueAt("ACME", 40), layerOf(7, "fix-#42"), answeredConflicting))),
+			31, mergewindow.Free, nil, "not ready: GitHub answers that #31 conflicts with fix-#42)"},
+		{"a request for changes", evaluate(window(pull(1, issueAt("ACME", 35), changesRequested))), 1, mergewindow.Free, []int{}, "not ready: GitHub reports changes requested)"},
 		{"no conflict", evaluate(held), 1, mergewindow.Free, []int{}, "no ready pull request of higher delivery rank conflicts with it."},
 		{"a queue place given to another", evaluate(capped(3, inQueue(1, 2), append(queuedPulls(1, 2), pull(5, issueAt("ACME", 10)), pull(6, issueAt("ACME", 45)))...)),
-			6, mergewindow.WaitsForCap, []int{1, 2, 5}, "#6 (ACME-45 at board rank 0045; approved at h6) waits for the queue cap: the queue holds 2 entries and its cap is 3, " +
+			6, mergewindow.WaitsForCap, []int{1, 2, 5}, "#6 (ACME-45 at board rank 0045; GitHub approved) waits for the queue cap: the queue holds 2 entries and its cap is 3, " +
 				"with 0 places taken first and 1 place given to heads above it in this pass. Its head needs 1 place, and no pull request waits above it."},
 		{"another that waits above it", evaluate(capped(3, inQueue(1, 2), append(queuedPulls(1, 2), pull(5, issueAt("ACME", 10)), pull(6, issueAt("ACME", 45)), pull(7, issueAt("ACME", 50)))...)),
 			7, mergewindow.WaitsForCap, []int{1, 2, 5, 6}, "1 pull request waits above it"},
@@ -96,7 +87,7 @@ func TestAVerdictHoldsThePullRequestsThatItsLineNames(t *testing.T) {
 		{"a queue entry that GitHub gives no pull request", evaluate(capped(3, append(inQueue(1, 2), mergewindow.QueueEntry{Head: "h99"}), append(queuedPulls(1, 2), pull(10, issueAt("ACME", 10)))...)),
 			10, mergewindow.WaitsForCap, nil, "the queue holds 3 entries"},
 		{"a layer below it", evaluate(capped(3, inQueue(1, 2), append(queuedPulls(1, 2),
-			pull(30, issueAt("ACME", 35), layerOf(7, "main"), noApproval), pull(31, issueAt("ACME", 15), layerOf(7, "b30")))...)),
+			pull(30, issueAt("ACME", 35), layerOf(7, "main"), reviewRequired), pull(31, issueAt("ACME", 15), layerOf(7, "b30")))...)),
 			31, mergewindow.WaitsForLayer, []int{30}, "waits for #30, a layer below it"},
 		{"a queued one whose rank was not read", evaluate(window(pull(1, unreadRank, queued))),
 			1, mergewindow.Queued, nil, "the Dispatch issue of #11517 not read; queued) is in the merge queue and lands."},
