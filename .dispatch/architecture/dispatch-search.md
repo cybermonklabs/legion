@@ -20,5 +20,6 @@ paths:
   - packages/envoy/internal/dispatch/api/core/deps_search.go
   - packages/envoy/internal/dispatch/api/server_search_state.go
   - packages/envoy/internal/dispatch/api/core/server_search_state.go
-  - packages/envoy/internal/dispatch/api/testserver_search_test.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver_search.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_search.go
 ---

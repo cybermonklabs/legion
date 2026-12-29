@@ -17,5 +17,6 @@ paths:
   - packages/envoy/internal/dispatch/api/core/deps_documents.go
   - packages/envoy/internal/dispatch/api/server_documents_state.go
   - packages/envoy/internal/dispatch/api/core/server_documents_state.go
-  - packages/envoy/internal/dispatch/api/testserver_documents_test.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver_documents.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_documents.go
 ---
