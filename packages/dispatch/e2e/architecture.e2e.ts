@@ -11,7 +11,7 @@ import {
   putArchitectureSource,
   syncArchitectureSource,
 } from "./api";
-import { expectFieldRow } from "./design-audits";
+import { designFindings, expectFieldRow } from "./design-audits";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { openIssueDetails } from "./issue-details";
@@ -332,8 +332,8 @@ test("a components write that settles after a live update took away the control 
   }
 });
 
-// SLOW(>=2s): two sources imported before the page draws, then a refresh of each, one after the other
-test("on a touch screen 1440 px wide, a tap inside one source's Refresh touch area refreshes that source, not the one on the next line", async ({
+// SLOW(>=2s): two sources imported before the page draws, one of them twice, then a refresh of each, one after the other
+test("on a touch screen 1440 px wide, a tap inside one source's Refresh touch area refreshes that source, not the one on the next line, and no tap on a total lands on the chip under it", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -349,6 +349,17 @@ test("on a touch screen 1440 px wide, a tap inside one source's Refresh touch ar
     await putArchitectureSource("CORE", { branch: "main", repo });
     expect((await syncArchitectureSource("CORE", repo)).last_error).toBeNull();
   }
+  const moved = await createIssue({ project: "CORE", title: "Move the services" });
+  await patchIssue(moved.key, { components: { ids: ["infra"], mode: "explicit" } });
+  await seedFakeGithub({
+    "acme/infra": {
+      contents: "read",
+      files: { "edge.md": "---\ntitle: Edge\n---\nWhere the traffic enters.\n" },
+      installation_id: 102,
+    },
+    "legion/arch": { contents: "read", files: model, installation_id: 101 },
+  });
+  expect((await syncArchitectureSource("CORE", "acme/infra")).last_error).toBeNull();
   const context = await asUser(browser, "alice", {
     hasTouch: true,
     viewport: { height: 900, width: 1440 },
@@ -389,6 +400,25 @@ test("on a touch screen 1440 px wide, a tap inside one source's Refresh touch ar
       );
       await request.response();
     }
+
+    const totals = page.getByTestId("architecture-scope");
+    const chip = totals.getByRole("button", { name: "1 issue points at retired components" });
+    await totals.evaluate((line) => {
+      line.style.width = "480px";
+    });
+    const underLink = await chip.evaluate((node) => {
+      const own = node.getBoundingClientRect();
+      return [...(node.parentElement?.querySelectorAll("button") ?? [])].some((link) => {
+        const above = link.getBoundingClientRect();
+        return above.bottom <= own.top && above.left < own.right && above.right > own.left;
+      });
+    });
+    expect(underLink, "the chip stands under a total").toBe(true);
+    const presses = await designFindings(page, '[data-testid="architecture-scope"]', "presses");
+    expect(
+      presses.filter((line) => !line.endsWith("px square miss it")),
+      "the totals are lower than the press square, but each keeps its own box"
+    ).toEqual([]);
   } finally {
     await context.close();
   }
