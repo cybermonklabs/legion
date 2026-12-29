@@ -229,8 +229,8 @@ func TestPlanAndApprovalAnswerTheFirstClaimsFailedReadBeforeALaterRefusal(t *tes
 			t.Parallel()
 			listener := newClaimQuestionListener(t)
 			w := newHeaderCommandWitnessWithOptions(t, testServerOptions{envoyURL: listener.url})
-			first := createTestIssue(t, w.alice, commandWitnessProject, "The first row's listener read fails")
 			document := seedCommandDocument(t, w)
+			first := createProjectIssue(t, w.alice, commandWitnessProject, "The first row's listener read fails", "")
 			args := document.directEdit()
 			args["artifact"] = document.artifact
 			edit := agentwire.PlanChange{Tool: commandDocumentEditTool, Arguments: commandJSON(t, args)}
