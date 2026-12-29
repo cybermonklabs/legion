@@ -258,8 +258,10 @@ function costGap(
 }
 
 function callsReadReason(costed: Exclude<CostedHours, { state: "costed" }>): string {
-  if (costed.state === "partial")
-    return `Tool time and model cost are read only in part, from ${time(costed.from)} to ${time(costed.through)}, so they are not shown for this window.`;
+  if (costed.state === "partial") {
+    const bound = (at: number) => (at % 60_000 === 0 ? time(at) : iso(at));
+    return `Tool time and model cost are read only in part, from ${bound(costed.from)} to ${bound(costed.through)}, so they are not shown for this window.`;
+  }
   if (costed.needsTimes)
     return "The saved calls read has only whole-hour totals. It needs a refresh to give tool time and model cost for this window.";
   return costed.hosts.length > 0

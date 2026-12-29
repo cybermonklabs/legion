@@ -161,6 +161,9 @@ describe("whether the window's tool time and model cost are read", () => {
       from: "2026-12-26T00:00:00.000Z",
       through: "2026-12-26T00:20:00.123Z",
     });
+    expect(partial.tools.state === "partial" && partial.tools.reason).toContain(
+      "2026-12-26T00:20:00.123Z"
+    );
     expect(covered.tools.state).toBe("costed");
     expect(partial.sources.calls).toMatchObject({
       observedAt: "2026-12-26T01:00:00.000Z",
