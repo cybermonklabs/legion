@@ -88,7 +88,7 @@ func TestARelatedCheckOpensItsMeaningSnapshotsWithBeginMeaningScan(t *testing.T)
 	testwait.Returns(t, "the check's read workers", served.readWorkers.Wait)
 	unknown := fmt.Sprintf("the check answered %d %s", response.Code, response.Body.String())
 	want := trace.methodOpening(t, "beginMeaningScan", served.beginMeaningScan)
-	meaning := relatedMeaningStatementFor("RBEGIN")
+	meaning := relatedMeaningScopedStatement
 	for _, read := range []struct {
 		name string
 		sqls []string
