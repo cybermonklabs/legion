@@ -334,7 +334,7 @@ func rowsV2(shown []asks.Shown, marked bool) []displaymodel.AskV2 {
 		row := &rows[index]
 		row.Ask, row.LastReply, row.ScopeArtifactID = read.Ask, read.LastReply, textOf(read.ScopeDocument)
 		if issue := read.Issue; issue != nil {
-			row.Issue = &displaymodel.InboxIssue{Key: issue.Key, Title: issue.Title, Assignee: issue.Assignee}
+			row.Issue = &displaymodel.InboxIssue{Key: issue.Key, Title: issue.Title, Status: issue.Status, Assignee: issue.Assignee}
 			row.Priority = issue.Priority
 		}
 		if read.Document != nil {

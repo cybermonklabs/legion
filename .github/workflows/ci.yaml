@@ -296,6 +296,7 @@ jobs:
           printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
 
       - name: Check test inventory against the comparison base
+        id: inventory
         timeout-minutes: 6
         run: |
           set -euo pipefail
@@ -348,6 +349,10 @@ jobs:
           )
 
       - name: Select affected targets with bazel-diff
+        id: affected
+        if: >-
+          success() || (!cancelled() && github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' && steps.inventory.outcome == 'failure')
         run: |
           set -euo pipefail
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then

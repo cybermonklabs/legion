@@ -118,7 +118,7 @@ type Shown struct {
 // alone reads.
 type OnIssue struct {
 	Key, Title                 string
-	Assignee                   *string
+	Status, Assignee           *string
 	Priority, ResolvedPriority *int
 	PriorityFrom               *string
 }
@@ -625,7 +625,7 @@ func ScanShown(row pgx.Row, extra ...any) (Shown, error) {
 	var issue OnIssue
 	ask, err := scanPlaced(row, append([]any{
 		&replyAuthor, &repliedAt, &turn, &person, &nodeAnswer,
-		&title, &issue.Assignee, &issue.Priority, &project, &slug, &name,
+		&title, &issue.Status, &issue.Assignee, &issue.Priority, &project, &slug, &name,
 		&issue.ResolvedPriority, &issue.PriorityFrom, &shown.SnoozedUntil,
 	}, extra...)...)
 	if err != nil {

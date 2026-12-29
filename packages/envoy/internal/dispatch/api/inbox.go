@@ -156,7 +156,7 @@ func inboxAskOf(read asks.Shown) inboxAsk {
 		ask.SnoozedUntil = new(apiform.Timestamp(*read.SnoozedUntil))
 	}
 	if issue := read.Issue; issue != nil {
-		ask.Issue = &displaymodel.InboxIssue{Key: issue.Key, Title: issue.Title, Assignee: issue.Assignee}
+		ask.Issue = &displaymodel.InboxIssue{Key: issue.Key, Title: issue.Title, Status: issue.Status, Assignee: issue.Assignee}
 		ask.Priority, ask.ResolvedPriority, ask.PriorityFrom = issue.Priority, issue.ResolvedPriority, issue.PriorityFrom
 	}
 	if read.Document != nil {

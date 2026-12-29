@@ -83,10 +83,11 @@ const (
 	// Type is what a list shows the ask as: 'decision', 'approval' or 'question'.
 	Type Column = "type"
 
-	// IssueTitle, IssueAssignee and IssuePriority are of the issue that the ask stands on, and the
+	// IssueTitle, IssueStatus, IssueAssignee and IssuePriority are of the issue that the ask stands on, and the
 	// priority is the issue's own. DocumentProject, DocumentSlug and DocumentName are of the document
 	// that it stands on.
 	IssueTitle      Column = "issue_title"
+	IssueStatus     Column = "issue_status"
 	IssueAssignee   Column = "issue_assignee"
 	IssuePriority   Column = "issue_priority"
 	DocumentProject Column = "document_project"
@@ -126,7 +127,7 @@ var Placed = append(slices.Clone(Bare),
 // Whole are the columns of an ask with all that asks.ScanShown reads of it, in its order.
 var Whole = append(slices.Clone(Placed),
 	LastReplyAuthor, LastReplyAt, Turn, Person, NodeAnswer,
-	IssueTitle, IssueAssignee, IssuePriority, DocumentProject, DocumentSlug, DocumentName,
+	IssueTitle, IssueStatus, IssueAssignee, IssuePriority, DocumentProject, DocumentSlug, DocumentName,
 )
 
 // BareOf lists Bare from the select aliased ask, and WholeOf lists Whole.
@@ -192,7 +193,7 @@ const (
 var lookups = [...]string{
 	issue: `
 		left join lateral (
-			select i.key, i.title, i.assignee, i.priority, i.project_key, i.closed_at from issues i
+			select i.key, i.title, i.status, i.assignee, i.priority, i.project_key, i.closed_at from issues i
 			where i.key = a.issue_key limit 1
 		) i on true`,
 	document: `
@@ -272,6 +273,7 @@ var definitions = map[Column]definition{
 	Type: {sql: `case when a.block_id is not null and a.block_artifact_id is not null then 'decision'
 			when a.kind = 'approval' then 'approval' else 'question' end`},
 	IssueTitle:      {sql: `i.title`, reads: []lookup{issue}},
+	IssueStatus:     {sql: `i.status::text`, reads: []lookup{issue}},
 	IssueAssignee:   {sql: `i.assignee`, reads: []lookup{issue}},
 	IssuePriority:   {sql: `i.priority`, reads: []lookup{issue}},
 	DocumentProject: {sql: `oa.project_key`, reads: []lookup{document}},
