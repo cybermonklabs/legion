@@ -1,5 +1,14 @@
 """replay.py count|time <replay.json> <out.jsonl> <name=port> ...: production's table of past-time searches, on database S."""
 import concurrent.futures, collections, hashlib, json, math, os, re, sys, urllib.parse as u, urllib.request as r
+if sys.argv[1] == 'oracle':  # oracle <time.jsonl> <time.jsonl of the exact build>: every answer of the timed servers against the one of main made exact
+    exact, shas, rc = {}, collections.defaultdict(lambda: collections.defaultdict(set)), 0
+    for one in map(json.loads, open(sys.argv[3])): exact.setdefault(one['n'], set()).add((str(one['status']), one['sha']))
+    for one in map(json.loads, open(sys.argv[2])): shas[one['server']][one['n']].add((str(one['status']), one['sha']))
+    if not exact or any(len(v) != 1 or min(v)[0] != '200' for v in exact.values()): print('PROVES NOTHING: the oracle did not answer every row in one way', [n for n, v in exact.items() if len(v) != 1 or min(v)[0] != '200'][:20]); rc = 1
+    for name, held in shas.items():
+        unlike = [n for n in exact if held.get(n) != exact[n]]; print(f"ORACLE {name}: {len(exact) - len(unlike)} of {len(exact)} rows answer as main made exact, byte for byte, in every pass; others: {unlike}")
+        if unlike and name != 'main': print(f'PROVES NOTHING: {name} answers otherwise than the oracle in {len(unlike)} rows, row {unlike[0]} first'); rc = 1
+    sys.exit(rc)
 if sys.argv[1] == 'steps':  # steps <replay.json> <time.jsonl> <records.tsv> <out.jsonl>: the record's steps of each row's searches
     rows = {r['n']: r for r in json.load(open(sys.argv[2]))}; held = {}
     for line in open(sys.argv[4]):
@@ -96,10 +105,6 @@ for turn in range(turns + 1):
             found = re.search(r'"search_id":"([^"]*)"', body)
             out.write(json.dumps(dict(server=name, turn=turn, n=row['n'], ms=ms, status=status, sha=sha, total=total(body), search=found and found.group(1), degraded='"degraded"' in body)) + '\n')
     out.flush(); print(f'TURN {turn} done'); report(turn == turns)
-if any('exact' in held for held in shas.values()):
-    for name in [n for n, _ in servers if n not in ('main', 'exact')]:
-        unlike = [n for n, held in shas.items() if held.get(name) != held.get('exact')]; print(f"ORACLE {name}: {len(shas) - len(unlike)} of {len(shas)} rows answer as main made exact, byte for byte; others: {unlike[:30]}")
-        if unlike: print(f'PROVES NOTHING {name} answers otherwise than the oracle in {len(unlike)} rows')
 differ = [n for n, held in shas.items() if len(set(held.values())) > 1]
 print(f"SAME {len(shas) - len(differ)} of {len(shas)} rows answer the same on {', '.join(n for n, _ in servers)}; others: {differ[:30]}")
 for n in differ:
@@ -110,7 +115,6 @@ for n in differ:
         new, gone = [h for h in now if h not in was], [h for h in was if h not in now]
         print(f"DIFFER row {n} {name} against {first}: {len(new)} new hits {[h for h in new][:6]}, {len(gone)} gone {gone[:6]}, pages of {len(was)} and {len(now)}{', the same hits in another order' if not new and not gone else ''}")
 print('BAD', {str(k): v for k, v in bad.items()} or 'no failed and no degraded search')
-servers = [s for s in servers if s[0] != 'exact']  # the oracle answers, and is neither explained nor counted
 if os.environ.get('EXPLAIN'):
     by = lambda some, share: sorted(some, key=lambda r: r['matching'])[max(0, math.ceil(len(some) * share) - 1)]
     of = lambda project: [r for r in rows if r['mode'] == 'meaning' and r['project'] == project and r['kinds'] == 'all']

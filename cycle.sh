@@ -76,8 +76,9 @@ decided() { local side=$1 port=$2 name=$3; shift 3; twice $side $port "$@" || re
     grep -q 'FAIL.*\(p95\|p99\|failed\|degraded\)' <(python3 $L/verdict.py search $O/$T-rows.json $O/$T-count.jsonl $side 8:$O/$name-at8.jsonl) && { lane 5 $name-at5 3 $side=$(ports $port); judge $side $name-at5 8:$O/$name-at8.jsonl 5:$O/$name-at5.jsonl; }; fi; down; true; }
 plans() { local d f; for d in $O/explain-*; do f=$O/plans-${d##*/explain-}.tar; [ -d $d ] && [ ! -e $f ] && [ -n "$(ls $d)" ] && tar cf $f -C $d . && emit $f; done; true; }
 do_eight() { { [ -z "$P" ] || decided par 18202 $T-par; } && decided rank 18203 $T; }
-do_one() { local two=; [ -z "$P" ] || { two=par=$(ports 18202); twice par 18202 || return 1; }; mkdir -p $O/explain-$T; twice base 18201 && twice rank 18203 && serve exact exact 18204 $R || return 1
-  FEWER=main:1,exact:0 EXPLAIN=$O/explain-$T BLOCKS=1 lane 1 $T-at1 ${PASSES:-3} main=$(ports 18201) $two rank=$(ports 18203) exact=18204; down
+do_one() { local two=; [ -z "$P" ] || { two=par=$(ports 18202); twice par 18202 || return 1; }; mkdir -p $O/explain-$T; twice base 18201 && twice rank 18203 || return 1
+  FEWER=main:1 EXPLAIN=$O/explain-$T BLOCKS=1 lane 1 $T-at1 ${PASSES:-3} main=$(ports 18201) $two rank=$(ports 18203); down
+  serve exact exact 18204 $R || return 1; lane 4 $T-exact 1 exact=18204; down; again $T-oracle oracle $O/$T-at1.jsonl $O/$T-exact.jsonl
   q z_kept_$N -c "copy (select id, coalesce(shape, ''), coalesce(total_us, 0), coalesce(embed_us, 0), steps from public.search_records) to stdout" > $O/$T-records.tsv
   plans
   python3 $L/replay.py steps $RP $O/$T-at1.jsonl $O/$T-records.tsv $O/$T-steps.jsonl 2>&1 | say $T-steps; }
