@@ -15,7 +15,8 @@ After each change every program builds once more. A program is right when
 - and it has all that one gives, and ends well where that one does, or says why not. Where that is the case's `says`, it is a
   project of which `leanplug` does not build all, and that is listed by itself.
 
-A case can also name modules that must compile in each build, since nobody can tell whether what they read is the same.
+A case can also name modules that must compile in each build, since nobody can tell whether what they read is the same, and
+modules that must be kept after a change. Access rights do not bind root, so the cases about them show nothing when it runs this.
 """
 
 import argparse
@@ -97,6 +98,23 @@ def setting(name, value):
     return lambda one: one.set.__setitem__(name, value)
 
 
+def mode(path, bits):
+    return lambda one: (one.tree / path).chmod(bits)
+
+
+def elsewhere(*steps):
+    """Goes on in a copy of the checkout, which has the same store, and does these steps in the checkout that it had."""
+
+    def step(one):
+        copy = one.dir / "elsewhere"
+        shutil.copytree(one.tree, copy, symlinks=True, ignore=shutil.ignore_patterns(".lake"))
+        for each in steps:
+            each(one)
+        one.tree = copy
+
+    return step
+
+
 def nothing(one):
     pass
 
@@ -157,8 +175,9 @@ def wait_for(one, module, before, seconds=60):
     raise RuntimeError(f"{module} did not begin to compile")
 
 
-def during(module, *steps, kill=False):
-    """Builds, and does these steps, or kills the program, while this module compiles. Then what a compile left is gone too."""
+def during(module, *steps, kill=False, after=0):
+    """Builds, and does these steps, or kills the program, while this module compiles, so many seconds later. Then what a compile
+    left is gone too."""
 
     def step(one):
         if one.name == "nothing":
@@ -169,6 +188,7 @@ def during(module, *steps, kill=False):
         running = begin(one)
         try:
             wait_for(one, module, before)
+            time.sleep(after)
             if kill:
                 running.send_signal(signal.SIGKILL)
             for each in steps:
@@ -192,8 +212,8 @@ BODIES = {".c", ".ilean", "messages"}
 @dataclasses.dataclass
 class Case:
     """`changes` are pairs of what is done and how; `says` is why `leanplug` does not build all of it, `never` what compiles each
-    time, and `packages` are the directories of others whose modules are compared too. After the changes `unrecorded` Lake writes no
-    records, so there only `BODIES` are compared."""
+    time, `kept` what must not compile after a change, by its name, and `packages` are the directories of others whose modules are
+    compared too. After the changes `unrecorded` Lake writes no records, so there only `BODIES` are compared."""
 
     what: str
     files: dict
@@ -202,6 +222,7 @@ class Case:
     first: list = dataclasses.field(default_factory=list)
     says: str | None = None
     never: tuple = ()
+    kept: dict = dataclasses.field(default_factory=dict)
     lake: bool = True
     packages: tuple = ()
     unrecorded: tuple = ()
@@ -243,6 +264,21 @@ LOAD = """try
 """.format
 EARLIER = 'let path : Lean.SearchPath := ["first", "second"]\n  Lean.searchPathRef.modify (path ++ ·)\n  '
 LAKEFILE = 'import Lake\nopen Lake DSL\n\npackage garden where\n  version := v!"0.1.0"\n\n@[default_target]\nlean_lib Garden\n'
+# what a module gets when it tries this, also where that is an error
+TRY = 'match ← ({}).toBaseIO with\n  | .ok _ => Lean.logInfo "well"\n  | .error e => Lean.logInfo m!"{{toString e}}"\n'.format
+OPEN = 'discard <| IO.FS.Handle.mk "{}" .{}\n'.format
+LATER = "\nrun_cmd IO.sleep 12000\n"
+THREE = ("Garden.A", "Garden.B", "Garden.Look")
+LOOKED = {"nothing changes": THREE}
+
+
+def look_meanwhile(what, act, step, **more):
+    """A case in which this happens after a module looked at something, and before its compile ends."""
+    text = WITH + act + LATER
+    again = lambda one: (write("Garden/Look.lean", text + "-- again\n")(one), during("Garden.Look", step, after=4)(one))
+    return Case(what, files(**{"Garden/Look.lean": text}) | {"seeds/bean": "", "notes.txt": "one\n"}, [("it happens", again)], lake=False, **more)
+
+
 two_changes = lambda path, first, second: [(f"{path} is another one", write(path, second)), ("and as it was", write(path, first))]
 
 CASES = {
@@ -289,6 +325,67 @@ CASES = {
             ("and no longer", also(write("lakefile.toml", TOOLED + LIB), remove("Tools/More.lean"), write("Garden/A.lean", SHARES))),
         ],
         packages=("tools",),
+    ),
+    "rights-of-a-file": Case(
+        "a module opens a file to read and to write",
+        files(**look(OPEN("notes.txt", "readWrite"))) | {"notes.txt": "one\n"},
+        [("nothing changes", nothing), ("nobody may write it", mode("notes.txt", 0o444)), ("and its owner may", mode("notes.txt", 0o644))],
+        kept=LOOKED,
+    ),
+    "rights-of-a-directory": Case(
+        "a module opens a directory",
+        files(**look(OPEN("seeds", "read"))) | {"seeds/bean": ""},
+        [("nothing changes", nothing), ("nobody may read it", mode("seeds", 0o111)), ("and its owner may", mode("seeds", 0o755))],
+        kept=LOOKED,
+    ),
+    "read-only": Case(
+        "a module reads a file that nobody may write",
+        files(**look(SAY('← IO.FS.readFile "notes.txt"'))) | {"notes.txt": "one\n"},
+        [("nothing changes", nothing), ("its owner may write it", mode("notes.txt", 0o644)), ("it has another text", write("notes.txt", "two\n"))],
+        first=[mode("notes.txt", 0o444)],
+        kept=LOOKED,
+    ),
+    "which-error": Case(
+        "modules look for what is not there, and say which error they get",
+        files(
+            **{
+                "Garden/Read.lean": WITH + TRY('IO.FS.readFile "item/child"'),
+                "Garden/Kind.lean": WITH + TRY('System.FilePath.existsKind "item/child"'),
+                "Garden/List.lean": WITH + TRY('System.FilePath.readDir "item/child"'),
+            }
+        ),
+        [
+            ("nothing changes", nothing),
+            ("a file is where the directory was missing", write("item", "one\n")),
+            ("nothing changes there", nothing),
+            ("that file goes, and an empty directory comes", also(remove("item"), write("item/other", ""))),
+            ("nobody may search the directory", mode("item", 0o600)),
+            ("and its owner may", mode("item", 0o755)),
+        ],
+        kept=dict.fromkeys(("nothing changes", "nothing changes there"), ("Garden.Read", "Garden.Kind", "Garden.List")),
+    ),
+    "error-of-a-load": Case(
+        "compile-time code loads a library below a directory that is missing, and a file comes where the directory was",
+        files(**{"Garden/Look.lean": WITH + TRY('Lean.loadDynlib "item/libx.so"')}),
+        [
+            ("nothing changes", nothing),
+            ("a file is where the directory was missing", write("item", "one\n")),
+            ("nothing changes there", nothing),
+            ("that file goes", remove("item")),
+        ],
+        kept=dict.fromkeys(("nothing changes", "nothing changes there"), THREE),
+    ),
+    "another-checkout": Case(
+        "a module finds a whole path in a file, and reads there, and then the project is in another directory",
+        files(
+            **{
+                "Garden/Look.lean": WITH + SAY('← IO.FS.readFile (← IO.FS.readFile "address").trimAscii.toString'),
+                "Garden/Bits.lean": "import Std.Tactic.BVDecide\n\ntheorem Garden.bits (x y : BitVec 8) : x + y = y + x := by bv_decide\n",
+            }
+        )
+        | {"address": "{tree}/value\n", "value": "one\n"},
+        [("nothing changes", nothing), ("the project is elsewhere, and what was read changes", elsewhere(write("value", "two\n")))],
+        kept={"nothing changes": (*THREE, "Garden.Bits"), "the project is elsewhere, and what was read changes": ("Garden.A", "Garden.B", "Garden.Bits")},
     ),
     "directory": Case(
         "a module counts the files of a directory",
@@ -579,6 +676,23 @@ CASES = {
         [("it changes", lambda one: (write("notes.txt", "two\n")(one), during("Garden.Look", write("notes.txt", "three\n"))(one)))],
         lake=False,
     ),
+    "shut-meanwhile": look_meanwhile("nobody may read a directory any more, after a module opened it", OPEN("seeds", "read"), mode("seeds", 0o111)),
+    "rights-meanwhile": look_meanwhile(
+        "nobody may write a file any more, after a module opened it to read and to write, and its text stays as it was",
+        OPEN("notes.txt", "readWrite"),
+        mode("notes.txt", 0o444),
+    ),
+    "error-meanwhile": look_meanwhile(
+        "a file comes where a directory was missing, after a module looked below it",
+        TRY('IO.FS.readFile "item/child"'),
+        write("item", "one\n"),
+    ),
+    "opened-meanwhile": look_meanwhile(
+        "a directory may be searched, after a module looked for something in it",
+        TRY('IO.FS.readFile "seeds/pea"'),
+        mode("seeds", 0o755),
+        first=[mode("seeds", 0o600)],
+    ),
 }
 
 
@@ -622,14 +736,22 @@ class World:
         self.programs, self.nothing = lane.programs, lane.nothing
 
     def begin(self, one: Program, case):
+        # of the case before: another checkout, and directories that may not be read, which nothing could remove
+        one.tree = one.dir / "tree"
+        if one.tree.exists():
+            subprocess.run(["chmod", "-R", "u+rwX", one.tree], check=True)
+        shutil.rmtree(one.dir / "elsewhere", ignore_errors=True)
         one.clear()
         outside = one.tree.parent / "outside"
         shutil.rmtree(outside, ignore_errors=True)
         toolchain = str(one.builds.toolchain)
         # up from its `lib/lean` to the root, and down to the project
         up = "/".join([".."] * (toolchain.count("/") + 2)) + str(one.tree)
+        places = {"{toolchain}": toolchain, "{up}": up, "{tree}": str(one.tree)}
         for path, text in case.files.items():
-            write(path, text.replace("{toolchain}", toolchain).replace("{up}", up) if isinstance(text, str) else text)(one)
+            for name, place in places.items():
+                text = text.replace(name, place) if isinstance(text, str) else text
+            write(path, text)(one)
         for path, text in case.outside.items():
             write(f"../outside/{path}", text)(one)
         for step in case.first:
@@ -666,13 +788,14 @@ class World:
                 try:
                     if count:
                         case.changes[count - 1][1](program)
-                    rows.append((name, program.name, what, *self.judge(case, self.build(program, case), right, bool(count), BODIES if what in case.unrecorded else None)))
+                    only = BODIES if what in case.unrecorded else None
+                    rows.append((name, program.name, what, *self.judge(case, self.build(program, case), right, bool(count), only, case.kept.get(what, ()))))
                 except RuntimeError as why:
                     rows.append((name, program.name, what, "NOT JUDGED", str(why), {}))
             program.set = usual
         return rows
 
-    def judge(self, case, ours, right, is_later, only):
+    def judge(self, case, ours, right, is_later, only, keeps):
         """What a build came to, a reason, and what ran."""
         gives, says = right.given(), f": {complaint(ours.said)}"
         if ours.exit < 0:
@@ -692,6 +815,8 @@ class World:
             return "WRONG", f"{ {module: (parts, 'compiled' if module in ours.ran else 'KEPT') for module, parts in wrong.items()} }", ours.ran
         if is_later and (kept := [module for module in case.never if module not in ours.ran]) and ours.has is not None:
             return "WRONG", f"kept, and nobody can tell what they read: {kept}", ours.ran
+        if ours.has is not None and (again := sorted(set(keeps) & ours.ran.keys())):
+            return "MORE", f"it compiled what it had to keep: {again}", ours.ran
         if has != gives or bool(ours.exit) != bool(right.exit):
             if told and has <= gives:
                 return "not built", case.says, ours.ran
@@ -755,10 +880,10 @@ def main():
         mine = [row for row in rows if row[1] == program]
         of = lambda came, mine=mine: [(name, what) for name, _, what, one, _, _ in mine if one == came]
         print(
-            f"{program}: {len(mine)} builds, equal {len(of('equal'))}, fails as from nothing {len(of('fails too'))}, WRONG {of('WRONG')}, not judged {of('NOT JUDGED')}, has less {of('LESS')}, not built, as it says {of('not built')}"
+            f"{program}: {len(mine)} builds, equal {len(of('equal'))}, fails as from nothing {len(of('fails too'))}, WRONG {of('WRONG')}, compiled too much {of('MORE')}, not judged {of('NOT JUDGED')}, has less {of('LESS')}, not built, as it says {of('not built')}"
             + ("; a control" if program in controls else "")
         )
-        good &= bool(of("WRONG")) if program in controls else not (of("WRONG") or of("NOT JUDGED") or of("LESS")) and bool(mine)
+        good &= bool(of("WRONG")) if program in controls else not (of("WRONG") or of("MORE") or of("NOT JUDGED") or of("LESS")) and bool(mine)
     return 0 if good else 1
 
 

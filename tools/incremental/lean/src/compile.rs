@@ -7,9 +7,10 @@
 
 use crate::dec::Dec;
 use crate::graph::{Edge, Graph, Node};
+use crate::opens::{self, Began};
 use crate::project::{Lib, Module, Project, hex, sha256};
 use incremental::message::{Answer, Asked, Output, Question};
-use incremental::place::Below;
+use incremental::place::{Below, ROOT};
 use incremental::{Error, Result};
 use serde_json::Value;
 use std::borrow::Cow;
@@ -120,6 +121,7 @@ pub fn compile(project: &Project, graph: &Graph, node: usize, is_full: bool) -> 
         args.extend(["-c".to_owned(), staged(&files.part("c")).display().to_string()]);
     }
     args.extend(["--setup".to_owned(), setup_file.display().to_string(), "--json".to_owned()]);
+    let began = Began::now(&project.root, &stamps)?;
     let ran = run(project, lib, &args, source.clone())?;
     let log = Log::of(&ran, &module.source_name);
     if let Some(errors) = log.failed() {
@@ -131,7 +133,7 @@ pub fn compile(project: &Project, graph: &Graph, node: usize, is_full: bool) -> 
     }
     let handed = LazyCell::new(|| setup.paths().collect::<HashSet<String>>());
     let is_handed = |path: &str| handed.contains(path);
-    let (asked, unread) = reads_of(project, &reads, is_handed, &stage.dir, &setup_file);
+    let (asked, unread) = reads_of(project, &reads, is_handed, &stage.dir, &setup_file, &began);
     missing.extend(unread);
     let keys = std::fs::read(staged(&files.qkeys)).ok();
     match &keys {
@@ -1293,6 +1295,7 @@ fn reads_of(
     is_handed: impl Fn(&str) -> bool,
     stage: &Path,
     setup_file: &Path,
+    began: &Began,
 ) -> (Vec<Asked>, Vec<String>) {
     let bad = |why: &str| (Vec::new(), vec![why.to_owned()]);
     let Some(record) = std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok())
@@ -1316,6 +1319,7 @@ fn reads_of(
     let mut used: Vec<Asked> = Vec::new();
     let mut seen: HashSet<(u8, String)> = HashSet::new();
     let mut missing = Vec::new();
+    let mut knows_place = false;
     for row in &rows {
         let [path, op, phases, state, dev, ino, _, read] = row.as_slice() else {
             return bad("its list of read files is damaged");
@@ -1371,6 +1375,31 @@ fn reads_of(
                 (_, name) => Asked::Alone(Question::Dir(name)),
             });
         }
+        // The import header and the loader look where this program says. The module's own code can have a path from anywhere.
+        let did = row[1].as_str();
+        if phases == "h" {
+            continue;
+        }
+        let name = project.name(Path::new(path)).display().to_string();
+        // The record has each path whole. So nobody knows whether this one was given from the root, or whole, and then a
+        // compile elsewhere reads here too.
+        knows_place |= !Path::new(&name).is_absolute();
+        let is_absent = state == "absent";
+        // That it is there, its bytes and the names in a directory are in the other answer, and so is that nothing is at a
+        // path; which error it was there is in none, whichever way the compile looked, the loader's `dlopen` among them.
+        if !is_absent && !["open", "digest", "mmap"].contains(&did) {
+            continue;
+        }
+        let answer = opens::answer(&project.root.join(&name));
+        if is_absent && !began.is_missing_as_before(&name) {
+            missing.push(format!("nobody can tell why {path} was missing while it compiled"));
+        }
+        if seen.insert((3, name.clone())) {
+            used.push(Asked::Got(Question::Own(opens::OPENS.to_owned(), name), answer));
+        }
+    }
+    if knows_place {
+        used.push(Asked::Alone(Question::Place(ROOT.to_owned())));
     }
     (used, missing)
 }

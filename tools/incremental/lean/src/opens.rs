@@ -1,0 +1,172 @@
+//! How a path can be opened. A compile that looks at a path by itself gets that beside the content: whether it may read and
+//! write what is there, and which error it is where nothing is. No question of the engine says it.
+
+use incremental::message::{Answer, Question};
+use incremental::world::{Moment, Since, World};
+use incremental::{On, Result};
+use std::ffi::CString;
+use std::fs::Metadata;
+use std::io;
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::MetadataExt as _;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The kind of the plug-in's question. The path is what it asks of, from the root or whole.
+pub const OPENS: &str = "opens";
+
+/// Whether this user can read and write what is at `path` now, each with the number of the error where not. A directory on the
+/// way that is none, or that this user may not search, gives its own error. A path that leads through a file is `no directory`,
+/// the word that the engine and the recorder say for it, and not its number.
+pub fn answer(path: &Path) -> Answer {
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else { return Answer::Unknown };
+    let can = |mode| {
+        // SAFETY: the path ends with a zero byte and lives until the call ends, which only reads it.
+        match unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), mode, libc::AT_EACCESS) } {
+            0 => "yes".to_owned(),
+            _ => match io::Error::last_os_error().raw_os_error().unwrap_or_default() {
+                libc::ENOTDIR => "no directory".to_owned(),
+                number => format!("error {number}"),
+            },
+        }
+    };
+    Answer::Found(format!("to read: {}, to write: {}", can(libc::R_OK), can(libc::W_OK)))
+}
+
+/// When a compile began, to see what changed since then. Its record does not say which error it got, nor which rights it
+/// found.
+pub struct Began {
+    world: World,
+    moment: Moment,
+    time: SystemTime,
+}
+
+impl Began {
+    /// Now, by the time of `written`, a file that was written right before.
+    pub fn now(root: &Path, written: &Path) -> Result<Self> {
+        let time = written.metadata().and_then(|there| there.modified()).on(written.display())?;
+        Ok(Self { world: World::new(root), moment: Moment::now(time), time })
+    }
+
+    fn changed(&self, there: &Metadata) -> bool {
+        let since = self.time.duration_since(UNIX_EPOCH).unwrap_or_default();
+        (there.ctime(), there.ctime_nsec()) >= (since.as_secs().cast_signed(), i64::from(since.subsec_nanos()))
+    }
+
+    /// Whether nothing was at `name` for the same reason all the time, as far as the times of all that is on the way show it.
+    /// Of a path that is there the engine asks this itself: a record whose file or directory changed while the unit ran is
+    /// incomplete (`{"file":"x"} changed while it ran`), so what a compile opened cannot be recorded with rights that came
+    /// after it.
+    pub fn is_missing_as_before(&self, name: &str) -> bool {
+        if self.world.since(&Question::File(name.to_owned()), self.moment, false) != Since::Same {
+            return false;
+        }
+        // The engine lets a directory pass that got another entry, and its rights can have changed before that. Those above
+        // the project let the compile itself pass, and only root changes those that are root's.
+        let there = self.world.place(name).ancestors().find_map(|path| path.canonicalize().ok());
+        let mut way =
+            there.iter().flat_map(|there| there.ancestors()).filter(|dir| !self.world.root().starts_with(dir));
+        way.all(|dir| dir.metadata().is_ok_and(|there| there.uid() == 0 || !self.changed(&there)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("leanplug-opens-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(dir.join("deep/deeper")).unwrap();
+            fs::write(dir.join("file"), "1").unwrap();
+            Self(dir.canonicalize().unwrap())
+        }
+
+        fn says(&self, path: &str) -> String {
+            let Answer::Found(text) = answer(&self.0.join(path)) else { panic!("{path} has no answer") };
+            text
+        }
+
+        fn mode(&self, path: &str, mode: u32) {
+            fs::set_permissions(self.0.join(path), Permissions::from_mode(mode)).unwrap();
+        }
+
+        /// The moment that is now, some time after all that was done before.
+        fn began(&self) -> Began {
+            let written = self.0.join("written");
+            std::thread::sleep(Duration::from_millis(30));
+            fs::write(&written, "").unwrap();
+            let began = Began::now(&self.0, &written).unwrap();
+            std::thread::sleep(Duration::from_millis(30));
+            began
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            self.mode("deep", 0o755);
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Whether rights bind whoever runs this test: they do not bind root.
+    fn is_bound(dir: &Dir) -> bool {
+        dir.mode("file", 0);
+        let is_bound = fs::read(dir.0.join("file")).is_err();
+        dir.mode("file", 0o644);
+        is_bound
+    }
+
+    #[test]
+    fn each_error_and_each_right_is_another_answer() {
+        let dir = Dir::new("answers");
+        assert_eq!(dir.says("file"), "to read: yes, to write: yes");
+        assert_eq!(dir.says("none/x"), "to read: error 2, to write: error 2");
+        assert_eq!(dir.says("file/x"), "to read: no directory, to write: no directory");
+        if is_bound(&dir) {
+            dir.mode("file", 0o444);
+            assert_eq!(dir.says("file"), "to read: yes, to write: error 13");
+            dir.mode("deep", 0o600);
+            assert_eq!(dir.says("deep/none"), "to read: error 13, to write: error 13");
+        }
+    }
+
+    #[test]
+    fn a_path_that_was_missing_all_the_time_is_the_same() {
+        let dir = Dir::new("since");
+        let began = dir.began();
+        assert!(began.is_missing_as_before("deep/none") && began.is_missing_as_before("file/none"));
+        dir.mode("deep", 0o700);
+        assert!(!began.is_missing_as_before("deep/none"));
+        dir.mode("file", 0o600);
+        assert!(!began.is_missing_as_before("file/none"));
+    }
+
+    #[test]
+    fn a_new_entry_hides_no_change_of_rights_on_the_way() {
+        let dir = Dir::new("hidden");
+        let began = dir.began();
+        assert!(began.is_missing_as_before("deep/deeper/none"));
+        dir.mode("deep", 0o700);
+        std::thread::sleep(Duration::from_millis(30));
+        fs::write(dir.0.join("deep/new"), "").unwrap();
+        assert!(!began.is_missing_as_before("deep/deeper/none"));
+    }
+
+    #[test]
+    fn a_file_that_came_where_a_directory_was_missing_is_seen() {
+        let dir = Dir::new("came");
+        let began = dir.began();
+        assert_eq!(dir.says("late/x"), "to read: error 2, to write: error 2");
+        fs::write(dir.0.join("late"), "").unwrap();
+        assert_eq!(dir.says("late/x"), "to read: no directory, to write: no directory");
+        assert!(!began.is_missing_as_before("late/x"));
+    }
+}

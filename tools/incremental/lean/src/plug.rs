@@ -17,6 +17,7 @@ use crate::heads::{Below, Heads, record_of};
 use crate::keys::{self, wrong};
 use crate::lists::{self, RECORD};
 use crate::native::{self, Input, Load, Step};
+use crate::opens;
 use crate::project::{Lib, Project, sha256};
 use crate::rule::{self, Uses};
 use incremental::message::{
@@ -33,7 +34,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 /// Goes up with each change of what a key means, of what a module's compile gets, or of what is recorded of it.
-const VERSION: &str = "2";
+const VERSION: &str = "4";
 
 /// How a module compiles: by the compiler, or in a test by taking the files that another build made ([`crate::taken`]).
 pub trait Compiler: Send + Sync {
@@ -609,6 +610,9 @@ impl Lake {
             Question::Own(kind, _) if kind == "toolchain" => Given::Answer(shared.toolchain()),
             Question::Own(kind, name) if kind == "inputs" => {
                 answer(shared.node(name).and_then(|node| shared.inputs(node)))
+            }
+            Question::Own(kind, path) if kind == opens::OPENS => {
+                Given::Answer(opens::answer(&shared.project.root.join(path)))
             }
             _ => Given::Answer(Answer::Unknown),
         }
