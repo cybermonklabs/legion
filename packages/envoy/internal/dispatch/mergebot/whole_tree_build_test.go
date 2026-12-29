@@ -29,6 +29,8 @@ func testWholeTreeBuildBase(t *testing.T) {
 		badPart     bool
 		github      bool
 		otherCommit bool
+		otherBase   bool
+		notParent   bool
 		disagree    bool
 		mainPassed  bool
 		lands       bool
@@ -99,6 +101,9 @@ func testWholeTreeBuildBase(t *testing.T) {
 		{name: "base_github_run_not_used", github: true},
 		{name: "base_failed_part_unreadable_not_used", via: viaMain, baseOutcome: "failed", badPart: true},
 		{name: "base_other_commit_not_used", via: viaMain, baseOutcome: "failed", otherCommit: true},
+		{name: "base_predecessor_other_commit_not_used", via: viaPredecessor, baseOutcome: "failed", otherCommit: true},
+		{name: "base_main_other_base_not_used", via: viaMain, baseOutcome: "failed", otherBase: true},
+		{name: "base_main_not_parent_not_used", baseOutcome: "failed", notParent: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := markdownWholeTreeRig(t, 1)
@@ -118,11 +123,13 @@ func testWholeTreeBuildBase(t *testing.T) {
 				base.BazelOptions = append(base.BazelOptions, "--test_filter=other")
 			}
 			var baseRun mergebot.BuildRunRef
-			predecessor := map[string]mergebot.BuildRunRef{}
+			var predecessor mergebot.BuildPredecessor
 			mainRuns := map[string][]mergebot.BuildRunRef{}
 			switch {
 			case tc.name == "main_full_run_used":
 				baseRun = recordTesterBuildBase(t, r, base)
+			case tc.notParent:
+				baseRun = recordTesterBuildBaseOn(t, r, base, "not-the-parent")
 			case tc.github:
 				const githubRun = 701
 				r.recordBaseStagingRun(t, githubRun)
@@ -135,6 +142,14 @@ func testWholeTreeBuildBase(t *testing.T) {
 				}
 				baseID := recordWholeTreeBuildBase(t, r, sha, baseJob)
 				baseRun = mergebot.BuildRunRef{Staging: baseID, Push: 1}
+				if tc.via == viaMain {
+					intentBase := "earlier-main"
+					if tc.otherBase {
+						intentBase = "another-parent"
+					}
+					appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: baseID, Push: 1, Kind: mergebot.BuildMainIntent,
+						MainCommit: sha, MainBase: intentBase, MainTree: "base-tree"})
+				}
 				parts := []mergebot.BuildFailedPart{{Job: baseJob, File: base}}
 				if tc.badPart {
 					parts = append(parts, mergebot.BuildFailedPart{Job: "mbb-ahead-1-test-p3", DecodeError: "unreadable failed-target file"})
@@ -153,10 +168,12 @@ func testWholeTreeBuildBase(t *testing.T) {
 				case viaMain:
 					mainRuns[staging.BaseSHA] = []mergebot.BuildRunRef{{Staging: baseID, Push: 1}}
 				case viaPredecessor:
-					predecessor[sha] = mergebot.BuildRunRef{Staging: baseID, Push: 1}
+					predecessor = mergebot.BuildPredecessor{Run: baseRun, Commit: sha}
 				}
 				if tc.disagree || tc.mainPassed {
 					otherID := recordWholeTreeBuildBase(t, r, sha, baseJob)
+					appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: otherID, Push: 1, Kind: mergebot.BuildMainIntent,
+						MainCommit: sha, MainBase: "earlier-main", MainTree: "base-tree"})
 					otherResult := mergebot.BuildEvent{Staging: otherID, Push: 1, Kind: mergebot.BuildResult, Result: "passed",
 						MainCommit: sha, MainBase: "earlier-main", MainTree: "base-tree"}
 					if !tc.mainPassed {
@@ -172,14 +189,14 @@ func testWholeTreeBuildBase(t *testing.T) {
 			tester.MainRunsAt = func(_ context.Context, _, sha string) ([]mergebot.BuildRunRef, error) {
 				return mainRuns[sha], nil
 			}
-			if tc.name == "main_full_run_used" {
+			if tc.name == "main_full_run_used" || tc.notParent {
 				tester.MainRunsAt = r.s.MainBuildRunsAt
 			}
-			tester.PredecessorRunAt = func(_ context.Context, s mergebot.Staging) (mergebot.BuildRunRef, error) {
+			tester.PredecessorRunAt = func(_ context.Context, s mergebot.Staging) (mergebot.BuildPredecessor, error) {
 				if s.Repo != stagingRepo || s.ID != staging.ID {
 					t.Errorf("the predecessor seam was asked about staging %s of %q; want %s of %q", s.ID, s.Repo, staging.ID, stagingRepo)
 				}
-				return predecessor[s.BaseSHA], nil
+				return predecessor, nil
 			}
 			appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: staging.ID, Push: 1, Kind: mergebot.BuildResult, Result: "failed",
 				TargetReportsDigest: "c4f4cf9ca930cc49fa45fc6b5f3f0c0a65f12ba4d91ece0eaa762287b80126a2",

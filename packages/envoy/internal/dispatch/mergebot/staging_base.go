@@ -5,6 +5,13 @@ import (
 	"slices"
 )
 
+// BuildPredecessor is the build run of the staging just ahead of a group, with the commit
+// that staging tested.
+type BuildPredecessor struct {
+	Run    BuildRunRef
+	Commit string
+}
+
 func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile {
 	if s.BaseSHA == "" {
 		return nil
@@ -24,7 +31,7 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile 
 		}
 		event := events[i]
 		if event.Repo != s.Repo || event.Staging != ref.Staging || event.Push != ref.Push ||
-			(main && (event.MainCommit != s.BaseSHA || event.MainBase == "" || event.MainTree == "")) ||
+			(main && !mainRunAt(events[:i], event, s.BaseSHA)) ||
 			(!main && event.MainCommit != "") {
 			return BuildRead{}, false, nil
 		}
@@ -37,18 +44,23 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile 
 	var files []BaseFile
 	predecessorState := BuildPending
 	if t.PredecessorRunAt != nil {
-		ref, err := t.PredecessorRunAt(ctx, s)
+		predecessor, err := t.PredecessorRunAt(ctx, s)
 		if err != nil {
 			t.log().Warn("cannot read the group's predecessor at the base", "repo", s.Repo, "base", s.BaseSHA, "staging", s.ID, "error", err)
 			return nil
 		}
-		run, accepted, err := read(ref, false)
+		if predecessor.Run.valid() && predecessor.Commit != s.BaseSHA {
+			t.log().Warn("the group's predecessor tested another commit than the base", "repo", s.Repo, "base", s.BaseSHA,
+				"staging", s.ID, "predecessor", predecessor.Run.Staging, "commit", predecessor.Commit)
+			predecessor = BuildPredecessor{}
+		}
+		run, accepted, err := read(predecessor.Run, false)
 		if err != nil {
 			return nil
 		}
 		if accepted {
 			predecessorState = run.State
-			files = buildBaseFilesOf(ref, run)
+			files = buildBaseFilesOf(predecessor.Run, run)
 		}
 	}
 	if t.MainRunsAt == nil {
@@ -78,6 +90,15 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile 
 		return nil
 	}
 	return append(files, buildBaseFilesOf(accepted, result)...)
+}
+
+func mainRunAt(before []BuildEvent, result BuildEvent, commit string) bool {
+	i := slices.IndexFunc(before, func(e BuildEvent) bool { return e.Kind == BuildMainIntent })
+	if i < 0 || result.MainCommit != commit || result.MainBase == "" || result.MainTree == "" || result.MainBase == result.MainCommit {
+		return false
+	}
+	intent := before[i]
+	return intent.MainCommit == result.MainCommit && intent.MainBase == result.MainBase && intent.MainTree == result.MainTree
 }
 
 func buildBaseFilesOf(ref BuildRunRef, run BuildRead) []BaseFile {

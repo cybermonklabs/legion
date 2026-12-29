@@ -14,6 +14,7 @@ import (
 
 const (
 	gazelleLabel   = "//:gazelle_test"
+	biomeLabel     = "//.github/scripts:check_biome_tree"
 	textcheckLabel = "//packages/daemon/internal/textcheck:textcheck_test"
 )
 
@@ -150,6 +151,7 @@ func getRecordedLeg(t *testing.T, w legWorkspace, options ...string) recordedLeg
 func TestFailedTargetsRecordsFailureRecordsAndWholeTreePaths(t *testing.T) {
 	t.Parallel()
 	gazelle := recordFixture(t, "gazelle")
+	biome := recordFixture(t, "biome")
 	textcheck := recordFixture(t, "textcheck")
 	for _, tc := range []struct {
 		name  string
@@ -176,6 +178,50 @@ func TestFailedTargetsRecordsFailureRecordsAndWholeTreePaths(t *testing.T) {
 			if !slices.Equal(newTarget.NamedPaths, []string{"packages/new/BUILD.bazel"}) ||
 				!slices.Equal(newTarget.Records, []string{"packages/new/BUILD.bazel\n@@ -0,0 +1 @@\n+new rule"}) {
 				t.Fatalf("new BUILD file lost its path or record: %+v", newTarget)
+			}
+		}},
+		{"biome_records", recordedLegInput{label: biomeLabel, class: "sh_test", log: biome, marked: true}, func(t *testing.T, _ recordedLeg, target recordedTarget) {
+			if len(target.Records) != 586 || len(target.NamedPaths) != 70 || !slices.Contains(target.NamedPaths, "knip.jsonc") ||
+				!slices.Contains(target.NamedPaths, "scripts/e2e/lib/start-settings.test.ts") {
+				t.Fatalf("got %d records and %d paths %q, want 586 diagnostics of 70 files", len(target.Records), len(target.NamedPaths), target.NamedPaths)
+			}
+			var headers []string
+			for line := range strings.Lines(biome) {
+				line = strings.TrimSuffix(line, "\n")
+				if head := strings.TrimRight(line, "━ "); strings.HasSuffix(line, "━") && strings.Contains(head, " ") && !strings.HasPrefix(head, " ") {
+					headers = append(headers, head+"\n")
+				}
+			}
+			assertRecordHeaders(t, target.Records, headers)
+			named := make(map[string]bool)
+			for _, record := range target.Records {
+				file, _, _ := strings.Cut(record, " ")
+				file, _, _ = strings.Cut(file, ":")
+				named[file] = true
+				if strings.Contains(record, "━") || strings.Contains(record, "Checked 8743 files") || strings.HasSuffix(record, "\n") {
+					t.Fatalf("record keeps Biome's frame: %q", record)
+				}
+			}
+			for _, path := range target.NamedPaths {
+				if !named[path] {
+					t.Fatalf("named path %q has no diagnostic", path)
+				}
+			}
+			if len(named) != len(target.NamedPaths) {
+				t.Fatalf("diagnostics name %d files, paths %d", len(named), len(target.NamedPaths))
+			}
+			const first = "packages/cipher-client/src/__tests__/renewal-cycle.test.ts:152:17 lint/complexity/useLiteralKeys  FIXABLE\n\n" +
+				"  i The computed expression can be simplified without the use of a string literal.\n"
+			if !strings.HasPrefix(target.Records[0], first) || !strings.HasSuffix(target.Records[0], "    154 154 │     };") {
+				t.Fatalf("first diagnostic %q", target.Records[0])
+			}
+			for name, log := range map[string]string{
+				"a diagnostic left out": strings.Replace(biome, "Found 207 infos.", "Found 208 infos.", 1),
+				"a tool error":          strings.Replace(biome, biomeLabel+":\n", biomeLabel+":\ninternal error\n", 1),
+			} {
+				if got := writeRecordedLeg(t, recordedLegInput{label: biomeLabel, class: "sh_test", log: log, marked: true}).Targets[biomeLabel]; len(got.Records)+len(got.NamedPaths) != 0 {
+					t.Errorf("%s gave %d records and paths %q", name, len(got.Records), got.NamedPaths)
+				}
 			}
 		}},
 		{"go_test_records", recordedLegInput{label: textcheckLabel, class: "sh_test", log: textcheck}, func(t *testing.T, _ recordedLeg, target recordedTarget) {

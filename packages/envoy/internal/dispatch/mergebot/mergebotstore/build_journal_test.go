@@ -858,8 +858,12 @@ func TestPredecessorBuildRunAtRequiresRecordedAhead(t *testing.T) {
 	}
 	check := func(staging mergebot.Staging, want mergebot.BuildRunRef) {
 		t.Helper()
-		if got, err := s.PredecessorBuildRunAt(ctx, staging); err != nil || got != want {
-			t.Fatalf("PredecessorBuildRunAt(%s %s) = %+v, %v; want %+v", staging.ID, staging.BaseSHA, got, err, want)
+		wantPredecessor := mergebot.BuildPredecessor{}
+		if want != (mergebot.BuildRunRef{}) {
+			wantPredecessor = mergebot.BuildPredecessor{Run: want, Commit: base}
+		}
+		if got, err := s.PredecessorBuildRunAt(ctx, staging); err != nil || got != wantPredecessor {
+			t.Fatalf("PredecessorBuildRunAt(%s %s) = %+v, %v; want %+v", staging.ID, staging.BaseSHA, got, err, wantPredecessor)
 		}
 	}
 	insert(follower, "follower-sha")
