@@ -313,8 +313,8 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
       typeof msg === "object" &&
       msg !== null &&
       "id" in msg &&
-      typeof (msg as Record<string, unknown>).id === "number"
-        ? ((msg as Record<string, unknown>).id as number)
+      typeof (msg as Record<string, unknown>)["id"] === "number"
+        ? ((msg as Record<string, unknown>)["id"] as number)
         : undefined;
 
     if (isBindRequest(msg)) {
