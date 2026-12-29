@@ -1,0 +1,15 @@
+//bazel/go:vet_suite_test
+//bazel/go:vet_tag_matrix_test
+//packages/daemon:go_vet_darwin
+//packages/daemon:go_vet_darwin_tag_sets
+//packages/daemon:go_vet_e2e
+//packages/envoy/infra:go_vet_darwin
+//packages/envoy/infra:go_vet_darwin_tag_sets
+//packages/envoy/infra:go_vet_live
+//packages/envoy:code_rules_vet_tag_sets
+//packages/envoy:go_vet_cipher_no_github
+//packages/envoy:go_vet_cipher_no_google
+//packages/envoy:go_vet_cipher_no_kubernetes
+//packages/envoy:go_vet_darwin
+//packages/envoy:go_vet_darwin_tag_sets
+//packages/envoy:go_vet_moto_cipher

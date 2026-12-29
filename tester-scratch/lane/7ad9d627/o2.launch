@@ -1,0 +1,76 @@
+legion-remote-test: no .github/ci-images.yaml at 7ad9d627620d104fe33b18e49a57b57569d634e7: using us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2 without PostgreSQL or NATS sidecars
+legion-remote-test: --bazel: bazelisk and Bazel 8.9.0, the rows bazelisk and bazel of .github/ci-tools.yaml at 7ad9d627620d104fe33b18e49a57b57569d634e7, each held to its sha256
+legion-remote-test: job builds/legion-rt-fl8t5: bazel at 7ad9d627620d on build-nosandbox-spot (native), test container 16 CPU 60075Mi; run 20261229T020500Z-7ad9d627620d-c608
+legion-remote-test: following the log into /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/7ad9d627/logs/o2.log
+legion-remote-test: the manager theorem-multikueue placed the Job on the worker dispatch
+legion-remote-test: waiting: pod lookup unavailable on dispatch
+legion-remote-test: attempt 1: pod legion-rt-fl8t5-fxt7k on node gk3-dispatch-nap-yao6ci6z-a4e0a168-kfhk runs the test
+legion-remote-test: job ended: SuccessCriteriaMet:CompletionsReached Complete:CompletionsReached 
+---- the last 60 lines of /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/7ad9d627/logs/o2.log ----
+2026/12/29 02:12:27 INFO dispatch: dropped a retired index index=public.user_threads_unread took=1.354296ms
+2026/12/29 02:12:27 INFO dispatch: dropping a retired index concurrently index=public.user_threads_dismissed as="retired index"
+2026/12/29 02:12:27 INFO dispatch: dropped a retired index index=public.user_threads_dismissed took=1.029644ms
+PostgreSQL snapshot: glibc 2.41; collation c|en_US.utf8|2.41
+buildtemplate: built dispatch_shared_v1_3689d06b3b215a94_a942b37ccfaf for the Bazel snapshot
+waiting for server to shut down.... done
+server stopped
+Write-ahead log reset
+[2,748 / 2,753] GoCompilePkg packages/envoy/internal/dispatch/api/api.a; 13s remote-cache, processwrapper-sandbox
+[2,748 / 2,753] GoCompilePkg packages/envoy/internal/dispatch/api/api.a; 24s remote-cache, processwrapper-sandbox
+[2,749 / 2,753] [Prepa] GoCompilePkg packages/envoy/internal/dispatch/outbox/outbox_alone_test_inner.internal.a
+[2,749 / 2,753] GoCompilePkg packages/envoy/internal/dispatch/outbox/outbox_alone_test_inner.internal.a; 0s remote-cache, processwrapper-sandbox
+[2,750 / 2,753] [Prepa] GoCompilePkgExternal packages/envoy/internal/dispatch/outbox/outbox_alone_test_inner_test.external.a
+[2,752 / 2,753] [Sched] GoLink packages/envoy/internal/dispatch/outbox/outbox_alone_test_inner_/outbox_alone_test_inner; Downloading packages/envoy/internal/dispatch/docs/docs.a, 7.6 MiB / 24.5 MiB
+[2,752 / 2,753] [Sched] GoLink packages/envoy/internal/dispatch/outbox/outbox_alone_test_inner_/outbox_alone_test_inner; Downloading external/gazelle++go_deps+com_github_envoyproxy_go_control_plane_envoy/config/core/v3/core.a, 4.4 MiB / 10.6 MiB
+[2,752 / 2,753] [Sched] GoLink packages/envoy/internal/dispatch/outbox/outbox_alone_test_inner_/outbox_alone_test_inner; Downloading external/gazelle++go_deps+com_github_nats_io_nats_server_v2/server/server.a, 32.9 MiB / 50.3 MiB
+[2,752 / 2,753] GoLink packages/envoy/internal/dispatch/outbox/outbox_alone_test_inner_/outbox_alone_test_inner; 0s remote-cache, processwrapper-sandbox
+[2,752 / 2,753] GoLink packages/envoy/internal/dispatch/outbox/outbox_alone_test_inner_/outbox_alone_test_inner; 6s remote-cache, processwrapper-sandbox
+INFO: Found 1 target...
+Target //packages/envoy/internal/dispatch/outbox:outbox_alone_test up-to-date:
+  /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/execroot/_main/bazel-out/k8-fastbuild/bin/packages/envoy/internal/dispatch/outbox/outbox_alone_test
+[2,753 / 2,753] no actions running
+INFO: Elapsed time: 202.302s, Critical Path: 88.77s
+INFO: 2753 processes: 2511 remote cache hit, 172 internal, 70 processwrapper-sandbox.
+INFO: Build completed successfully, 2753 total actions
+WARNING: option '--jobs' was expanded to from both option '--config=ci' (source command line options) and option '--config=ci' (source command line options)
+INFO: Invocation ID: 3c9ccb32-bb1e-4fe4-b09d-b61a0b3c96cb
+Computing main repo mapping: 
+WARNING: option '--jobs' was expanded to from both option '--config=ci' (source command line options) and option '--config=ci' (source command line options)
+Loading: 
+Loading: 0 packages loaded
+WARNING: Build options --run_under and --test_env have changed, discarding analysis cache (this can be expensive, see https://bazel.build/advanced/performance/iteration-speed).
+Analyzing: target //packages/envoy/internal/dispatch/outbox:outbox_alone_test (0 packages loaded, 0 targets configured)
+Analyzing: target //packages/envoy/internal/dispatch/outbox:outbox_alone_test (0 packages loaded, 0 targets configured)
+
+Analyzing: target //packages/envoy/internal/dispatch/outbox:outbox_alone_test (0 packages loaded, 31005 targets configured)
+
+INFO: Analyzed target //packages/envoy/internal/dispatch/outbox:outbox_alone_test (0 packages loaded, 31005 targets configured).
+[1,605 / 2,756] checking cached actions
+[2,756 / 2,757] Testing //packages/envoy/internal/dispatch/outbox:outbox_alone_test; 0s processwrapper-sandbox
+[2,756 / 2,757] 1 / 1 tests; Testing //packages/envoy/internal/dispatch/outbox:outbox_alone_test; 15s processwrapper-sandbox
+INFO: Found 1 test target...
+Target //packages/envoy/internal/dispatch/outbox:outbox_alone_test up-to-date:
+  /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/execroot/_main/bazel-out/k8-fastbuild/bin/packages/envoy/internal/dispatch/outbox/outbox_alone_test
+INFO: Elapsed time: 20.053s, Critical Path: 17.05s
+INFO: 8 processes: 2751 action cache hit, 2 remote cache hit, 5 internal, 1 processwrapper-sandbox.
+INFO: Build completed successfully, 8 total actions
+INFO: 
+//packages/envoy/internal/dispatch/outbox:outbox_alone_test              PASSED in 15.7s
+
+Executed 1 out of 1 test: 1 test passes.
+There were tests whose specified size is too big. Use the --test_verbose_timeout_warnings command line option to see which ones these are.
+INFO: Build Event Protocol files produced successfully.
+legion-remote-test: 02:13:40Z +393s the test command exited 0
+legion-remote-test: 02:13:40Z +393s --bazel: stored gs://theorem-build-io/out/legion/20261229T020500Z-7ad9d627620d-c608/artifacts.tar.gz, 20575 bytes, sha256 b62eb5847a9f7c256fa329308d33eaf15b5b3b10cc546a1b656cc90f3c791838
+legion-remote-test: usage: 301 s, mean 1.93 cores, busiest minute 4.29 cores, memory peak 6.40 GiB (the test container cgroup), anon 3.18 GiB, file 8.91 GiB at the memory peak, test disk peak 0.15 GiB of its 12Gi claim, sandboxes peak 0.01 GiB of their 2Gi of memory
+legion-remote-test: 02:13:42Z +395s disk: /work/src 2.4G, /work/gopath 4.0K, /work/gocache 52M, /work/tmp 4.0K, /work/home 44M, /work/cache 5.5G, 
+legion-remote-test: 02:13:42Z +395s go cache: no used or new entries remain; nothing stored
+legion-remote-test: 02:13:42Z +395s pod legion-rt-fl8t5-fxt7k ends with LEGION_REMOTE_TEST_EXIT=0
+LEGION_REMOTE_TEST_EXIT=0
+----
+legion-remote-test: full log: /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/7ad9d627/logs/o2.log (copied from gs://theorem-build-io/out/legion/20261229T020500Z-7ad9d627620d-c608/pod.log)
+legion-remote-test: exit 0: the Job ended Complete on the manager theorem-multikueue, so the test command passed
+legion-remote-test: run record {"runner":{"script_sha256":"f917367d10905e7f248b204afa1353691974544dfe98c6feb8d4b0e65cb42fe8","agent_infra_commit":"unknown"},"test_run":{"commit":"7ad9d627620d104fe33b18e49a57b57569d634e7","base_sha":"9228d65c4e6862449de336d9791ea8e99aef43f7","base_rule":"merge-base","labels":["//packages/envoy/internal/dispatch/outbox:outbox_alone_test"],"flags":["--config=ci","--nocache_test_results","--build_metadata=COMMIT_SHA=7ad9d627620d104fe33b18e49a57b57569d634e7","--build_event_json_file=/work/out/ordinary/bep.json","--nobuild_event_json_file_path_conversion"],"exit":0,"label":"//packages/envoy/internal/dispatch/outbox:outbox_alone_test","evidence":{"object":"gs://theorem-build-io/out/legion/20261229T020500Z-7ad9d627620d-c608/artifacts.tar.gz","sha256":"b62eb5847a9f7c256fa329308d33eaf15b5b3b10cc546a1b656cc90f3c791838"},"job":{"name":"legion-rt-fl8t5","namespace":"builds"}}}
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20261229T020500Z-7ad9d627620d-c608/run-record.json generation 1798510712499373 size 880 sha256 dfeeec8537fd104a8501441ed635c466d7912173c06eb2758a7bf845b3329b03
+legion-remote-test: deleted job builds/legion-rt-fl8t5 on the manager theorem-multikueue
+exit 0 at 02:18:52

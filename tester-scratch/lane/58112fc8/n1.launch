@@ -1,0 +1,73 @@
+legion-remote-test: no .github/ci-images.yaml at 58112fc880d3b92e0a547b4c040da0331a9e4b4f: using us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2 without PostgreSQL or NATS sidecars
+legion-remote-test: --bazel: bazelisk and Bazel 8.9.0, the rows bazelisk and bazel of .github/ci-tools.yaml at 58112fc880d3b92e0a547b4c040da0331a9e4b4f, each held to its sha256
+legion-remote-test: job builds/legion-rt-cv2fh: bazel at 58112fc880d3 on build-nosandbox-spot (native), test container 16 CPU 68267Mi; run 20261229T023330Z-58112fc880d3-a39b
+legion-remote-test: following the log into /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/58112fc8/logs/n1.log
+legion-remote-test: the manager theorem-multikueue placed the Job on the worker dispatch
+legion-remote-test: waiting: pod lookup unavailable on dispatch
+legion-remote-test: attempt 1: pod legion-rt-cv2fh-qnjvv on node gk3-dispatch-nap-8bnpbn4c-e131a0c4-zchm runs the test
+legion-remote-test: waiting: pod legion-rt-cv2fh-qnjvv on dispatch Running terminated Completed
+legion-remote-test: job ended: SuccessCriteriaMet:CompletionsReached Complete:CompletionsReached 
+---- the last 60 lines of /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/58112fc8/logs/n1.log ----
+Write-ahead log reset
+[4,159 / 4,176] GoCompilePkg packages/envoy/loadtest/loadtest_dispatch_db_test_inner.internal.a; 0s remote-cache, processwrapper-sandbox ... (3 actions, 2 running)
+[4,162 / 4,176] GoCompilePkg packages/envoy/loadtest/loadtest_dispatch_db_test_inner.internal.a; 2s remote-cache, processwrapper-sandbox ... (5 actions running)
+[4,163 / 4,176] GoCompilePkg packages/envoy/loadtest/loadtest_dispatch_db_test_inner.internal.a; 3s remote-cache, processwrapper-sandbox ... (5 actions, 4 running)
+[4,165 / 4,176] GoCompilePkg packages/envoy/loadtest/loadtest_dispatch_db_test_inner.internal.a; 4s remote-cache, processwrapper-sandbox ... (5 actions, 2 running)
+[4,168 / 4,176] GoCompilePkg packages/envoy/cmd/dispatch/priorities_requests_test_inner.internal.a; 4s remote-cache, processwrapper-sandbox ... (5 actions, 4 running)
+[4,168 / 4,176] GoCompilePkg packages/envoy/cmd/dispatch/priorities_requests_test_inner.internal.a; 5s remote-cache, processwrapper-sandbox ... (5 actions running)
+[4,169 / 4,176] GoLink packages/envoy/cmd/dispatch/dispatch_test_plain_/dispatch; 3s remote-cache, processwrapper-sandbox ... (5 actions, 4 running)
+[4,171 / 4,176] GoLink packages/envoy/cmd/dispatch/dispatch_test_plain_/dispatch; 4s remote-cache, processwrapper-sandbox ... (5 actions running)
+[4,172 / 4,176] GoLink packages/envoy/cmd/dispatch/dispatch_test_plain_/dispatch; 7s remote-cache, processwrapper-sandbox ... (4 actions running)
+[4,175 / 4,176] GoLink packages/envoy/cmd/dispatch/priorities_requests_test_inner_/priorities_requests_test_inner; 4s remote-cache, processwrapper-sandbox
+INFO: Found 8 targets...
+INFO: Elapsed time: 115.869s, Critical Path: 51.32s
+INFO: 4176 processes: 3763 remote cache hit, 238 internal, 175 processwrapper-sandbox.
+INFO: Build completed successfully, 4176 total actions
+WARNING: option '--jobs' was expanded to from both option '--config=ci' (source command line options) and option '--config=ci' (source command line options)
+INFO: Invocation ID: b8b10acf-6f6d-4746-a59e-1b278667f83c
+Computing main repo mapping: 
+WARNING: option '--jobs' was expanded to from both option '--config=ci' (source command line options) and option '--config=ci' (source command line options)
+Loading: 
+Loading: 0 packages loaded
+WARNING: Build options --run_under and --test_env have changed, discarding analysis cache (this can be expensive, see https://bazel.build/advanced/performance/iteration-speed).
+Analyzing: 8 targets (0 packages loaded, 0 targets configured)
+Analyzing: 8 targets (0 packages loaded, 0 targets configured)
+
+Analyzing: 8 targets (0 packages loaded, 35199 targets configured)
+[368 / 1,024] Compiling bazel/sh/test-path-refuse.c; 0s remote-cache
+INFO: Analyzed 8 targets (0 packages loaded, 35199 targets configured).
+[4,174 / 4,184] 1 / 8 tests; Testing //packages/envoy/listenerservertest:listenerservertest_test; 0s processwrapper-sandbox ... (5 actions, 4 running)
+[4,183 / 4,187] 4 / 8 tests; Testing //packages/envoy/loadtest:loadtest_dispatch_db_test; 1s processwrapper-sandbox ... (4 actions running)
+[4,184 / 4,187] 5 / 8 tests; Testing //packages/envoy/loadtest:loadtest_dispatch_db_test; 3s processwrapper-sandbox ... (3 actions running)
+[4,184 / 4,187] 6 / 8 tests; Testing //packages/envoy/loadtest:loadtest_dispatch_db_test; 5s processwrapper-sandbox ... (3 actions running)
+[4,185 / 4,187] 6 / 8 tests; Testing //packages/envoy/loadtest:loadtest_dispatch_db_test; 6s processwrapper-sandbox ... (2 actions running)
+[4,185 / 4,187] 7 / 8 tests; Testing //packages/envoy/loadtest:loadtest_dispatch_db_test; 9s processwrapper-sandbox ... (2 actions running)
+[4,186 / 4,187] 7 / 8 tests; Testing //scripts/e2e/lib:bun_test_module_reader_overlays; 9s processwrapper-sandbox
+[4,186 / 4,187] 8 / 8 tests; Testing //scripts/e2e/lib:bun_test_module_reader_overlays; 11s processwrapper-sandbox
+INFO: Found 8 test targets...
+INFO: Elapsed time: 15.112s, Critical Path: 13.62s
+INFO: 36 processes: 4155 action cache hit, 2 remote cache hit, 24 internal, 10 processwrapper-sandbox.
+INFO: Build completed successfully, 36 total actions
+INFO: 
+//packages/envoy/cmd/dispatch:priorities_requests_test                   PASSED in 1.5s
+//packages/envoy/listenerservertest:envoy_gofmt_test                     PASSED in 0.2s
+//packages/envoy/listenerservertest:listenerservertest_test              PASSED in 0.8s
+//packages/envoy/loadtest:loadtest_dispatch_db_test                      PASSED in 9.0s
+//scripts/e2e/lib:bun_test_broker_client_census                          PASSED in 3.8s
+//scripts/e2e/lib:bun_test_live_rig_grants_fold                          PASSED in 0.7s
+//scripts/e2e/lib:bun_test_module_reader_overlays                        PASSED in 10.9s
+//scripts/e2e/lib:nats_server_test                                       PASSED in 0.6s
+
+Executed 8 out of 8 tests: 8 tests pass.
+INFO: Build Event Protocol files produced successfully.
+legion-remote-test: 02:37:46Z +207s the test command exited 0
+legion-remote-test: 02:37:46Z +207s --bazel: stored gs://theorem-build-io/out/legion/20261229T023330Z-58112fc880d3-a39b/artifacts.tar.gz, 47435 bytes, sha256 713e1702d6e6360c93711de5719d9b668604340b88ef0d23929423ff4a3044f8
+legion-remote-test: usage: 166 s, mean 4.83 cores, busiest minute 8.35 cores, memory peak 14.05 GiB (the test container cgroup), anon 4.68 GiB, file 18.07 GiB at the memory peak, test disk peak 0.49 GiB of its 12Gi claim, sandboxes peak 0.62 GiB of their 8Gi of memory
+legion-remote-test: 02:37:48Z +209s disk: /work/src 2.4G, /work/gopath 4.0K, /work/gocache 52M, /work/tmp 4.0K, /work/home 44M, /work/cache 14G, 
+legion-remote-test: 02:37:48Z +209s go cache: no used or new entries remain; nothing stored
+legion-remote-test: 02:38:01Z +222s Bazel downloads: stored gs://theorem-build-io/out/legion/bazel-cache/v1-amd64-2bb29226b7462040.tar.gz (345160389 bytes)
+legion-remote-test: 02:38:01Z +222s pod legion-rt-cv2fh-qnjvv ends with LEGION_REMOTE_TEST_EXIT=0
+LEGION_REMOTE_TEST_EXIT=0
+----
+legion-remote-test: full log: /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/58112fc8/logs/n1.log (copied from gs://theorem-build-io/out/legion/20261229T023330Z-58112fc880d3-a39b/pod.log)
+legion-remote-test: exit 0: the Job ended Complete on the manager theorem-multikueue, so the test command passed

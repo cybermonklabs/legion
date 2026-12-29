@@ -22,7 +22,7 @@ def place(x,roots,group):
     for tag,ns in sorted(by.items()):
         if tag and not re.fullmatch(r'\w+',tag): bad.append((x['label'],'tag '+tag,ns)); continue
         e=dict(x,label=x['label'] if len(by)==1 else x['label']+('-'+tag if tag else ''),roots=sorted(ns),args=(['-tags',tag] if tag else [])+a); new[group].append(e)
-order=next(x for x in old['outbox'] if x['label']=='pos-outbox-order'); place(order,order['roots'],'outbox')
+dd='packages/envoy/internal/dispatch/outbox'; cache[dd]=tests(dd); new['outbox'].append(dict(label='whole-outbox',pkg='internal/dispatch/outbox',roots=sorted(n for n,(b,f) in cache[dd].items() if not b),args=['-timeout','1800s'])); order=next(x for x in old['outbox'] if x['label']=='pos-outbox-order'); place(order,order['roots'],'outbox')
 d='packages/envoy/internal/dispatch/duty'; cache[d]=tests(d); duty=next(x for x in old['outbox'] if x['label']=='pos-duty'); place(duty,sorted(set(duty['roots'])|{n for n,(b,f) in cache[d].items() if not b}),'outbox')
 d='packages/envoy/internal/dispatch/outbox'; base=next(x for x in old['main'] if x['label']=='base-outbox'); rest=sorted(n for n,(b,f) in cache[d].items() if n not in set(order['roots']) and b in('','testhooks')); other=[(n,b) for n,(b,f) in cache[d].items() if b not in('','testhooks')]
 place(base,rest,'main'); gone=sorted(set(base['roots'])-set(rest)); 
@@ -36,7 +36,16 @@ import io,shutil,tarfile
 for f in('order45.py','mem-remote.sh'): shutil.copy(f'{W}/p2/{f}',f'{J}/{f}')
 print(subprocess.run([sys.executable,W+'/remut.py',H,f'{W}/mut-{S}'],capture_output=True,text=True).stdout[:1500]); X=f'{W}/mut-{S}'
 os.makedirs(f'{X}/counts/internal/dispatch/outbox',exist_ok=True); shutil.copy(W+'/p2/zz_tester_counts_test.go',f'{X}/counts/internal/dispatch/outbox/'); json.dump({'files':['internal/dispatch/outbox/zz_tester_counts_test.go']},open(f'{X}/counts/files.json','w'))
-cs=json.load(open(X+'/plan-ctl.json')); counts=dict(label='counts',pkg='internal/dispatch/outbox',roots=['TestZZAWindowCountsEachEventOnceAsOneAtATimeDoes','TestZZAStoppedWindowCountsEachEventOnce'],args=['-race','-timeout','900s'],laid='counts')
+cs=json.load(open(X+'/plan-ctl.json')); 
+Z=open(W+'/p2/zz_tester_counts_test.go').read(); O2='internal/dispatch/outbox/'; src=lambda f:g('show',f'{H}:packages/envoy/{O2}{f}')
+for k,f,old,neu in(('m1','lane_batch.go','send.answer, send.batched, send.published = sends.Answers[i], true, sendOwnerTopic','send.answer, send.batched = sends.Answers[i], true'),('m2','batch.go','if err == nil && send.published != ""','if send.published != ""'),('m3','publisher.go','deps.EventsPublished.Add(closed)','deps.EventsPublished.Add(max(closed, int64(len(outcomes))))')):
+    t=src(f); assert t.count(old)==1,(k,t.count(old)); os.makedirs(f'{X}/{k}/{O2}',exist_ok=True); open(f'{X}/{k}/{O2}{f}','w').write(t.replace(old,neu)); open(f'{X}/{k}/{O2}zz_tester_counts_test.go','w').write(Z); json.dump({'files':[O2+f,O2+'zz_tester_counts_test.go']},open(f'{X}/{k}/files.json','w'))
+    cs.append(dict(label=k,mutant=k,pkg='internal/dispatch/outbox',roots=['TestZZAWindowCountsEachEventOnceAsOneAtATimeDoes','TestZZAStoppedWindowCountsEachEventOnce'],args=['-timeout','600s']))
+for k,f,old,neu,root in(('p1','plan_chains.go','hold.named[recordedKeyLane(key)] = struct{}{}','hold.named[destinationKey(key)] = struct{}{}','TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOwe'),('p2','batch.go','send.answer, send.published = publishCopy(sender, routed),','send.answer, send.published = sender.PublishAsync(routed),','TestAStoredCopyKeepsTheOldFormsIdAndOrder')):
+    t=src(f)
+    if t.count(old)!=1: print('NO #10623 LINE',k,f,t.count(old)); continue
+    os.makedirs(f'{X}/{k}/{O2}',exist_ok=True); open(f'{X}/{k}/{O2}{f}','w').write(t.replace(old,neu)); json.dump({'files':[O2+f]},open(f'{X}/{k}/files.json','w')); cs.append(dict(label=k,mutant=k,pkg='internal/dispatch/outbox',roots=[root],args=['-timeout','600s']))
+counts=dict(label='counts',pkg='internal/dispatch/outbox',roots=['TestZZAWindowCountsEachEventOnceAsOneAtATimeDoes','TestZZAStoppedWindowCountsEachEventOnce'],args=['-race','-timeout','900s'],laid='counts')
 for i in(1,2,3): new[f'ctl{i}']=[]; json.dump(dict(head=H,tree=T,positive=[counts] if i==1 else [],controls=cs[i-1::3]),open(f'{J}/plan-ctl{i}.json','w'),indent=1)
 with tarfile.open(J+'/mut45.tar.gz','w:gz') as t:
     for k in sorted(os.listdir(X)):

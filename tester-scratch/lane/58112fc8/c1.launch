@@ -1,0 +1,77 @@
+legion-remote-test: no .github/ci-images.yaml at 58112fc880d3b92e0a547b4c040da0331a9e4b4f: using us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2 without PostgreSQL or NATS sidecars
+legion-remote-test: --bazel: bazelisk and Bazel 8.9.0, the rows bazelisk and bazel of .github/ci-tools.yaml at 58112fc880d3b92e0a547b4c040da0331a9e4b4f, each held to its sha256
+legion-remote-test: job builds/legion-rt-svpdr: bazel at 58112fc880d3 on build-nosandbox-spot (native), test container 16 CPU 68267Mi; run 20261229T022249Z-58112fc880d3-94a0
+legion-remote-test: following the log into /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/58112fc8/logs/c1.log
+legion-remote-test: the manager theorem-multikueue placed the Job on the worker dispatch
+legion-remote-test: waiting: pod lookup unavailable on dispatch
+legion-remote-test: attempt 1: pod legion-rt-svpdr-9j8r5 on node gk3-dispatch-nap-1iuc5t2j-35978f83-m8sd runs the test
+legion-remote-test: waiting: pod legion-rt-svpdr-9j8r5 on dispatch Succeeded terminated Completed
+legion-remote-test: job ended: SuccessCriteriaMet:CompletionsReached Complete:CompletionsReached 
+---- the last 60 lines of /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/58112fc8/logs/c1.log ----
+INFO: Build completed successfully, 192 total actions
+INFO: 
+//packages/envoy/cmd/dispatch:control_issue_create_receiver_unknown_off  PASSED in 0.2s
+//packages/envoy/cmd/dispatch:deploys_test                               PASSED in 3.1s
+//packages/envoy/cmd/dispatch:dispatch_basebuild_test                    PASSED in 7.8s
+//packages/envoy/cmd/dispatch:dispatch_bm25_indexes_test                 PASSED in 7.8s
+//packages/envoy/cmd/dispatch:dispatch_builtin_boot_test                 PASSED in 7.1s
+//packages/envoy/cmd/dispatch:dispatch_checkout_builds_test              PASSED in 6.4s
+//packages/envoy/cmd/dispatch:dispatch_ci_repair_wiring_test             PASSED in 1.7s
+//packages/envoy/cmd/dispatch:dispatch_full_margin_memory_breaks_footnotes_test PASSED in 9.5s
+//packages/envoy/cmd/dispatch:dispatch_full_margin_memory_delimiters_test PASSED in 15.9s
+//packages/envoy/cmd/dispatch:dispatch_full_margin_memory_other_test     PASSED in 17.3s
+//packages/envoy/cmd/dispatch:dispatch_full_margin_memory_other_test_shard_2 PASSED in 21.8s
+//packages/envoy/cmd/dispatch:dispatch_full_margin_memory_tables_links_test PASSED in 14.4s
+//packages/envoy/cmd/dispatch:dispatch_migrate_prerequisites_test        PASSED in 10.1s
+//packages/envoy/cmd/dispatch:dispatch_missing_stream_line_test          PASSED in 0.4s
+//packages/envoy/cmd/dispatch:dispatch_openapi_document_test             PASSED in 4.6s
+//packages/envoy/cmd/dispatch:dispatch_previous_schema_test              PASSED in 9.2s
+//packages/envoy/cmd/dispatch:dispatch_ranker_move_test                  PASSED in 11.8s
+//packages/envoy/cmd/dispatch:dispatch_ranker_states_test                PASSED in 8.8s
+//packages/envoy/cmd/dispatch:dispatch_test_shards_test                  PASSED in 1.7s
+//packages/envoy/cmd/dispatch:envoy_gofmt_test                           PASSED in 1.0s
+//packages/envoy/cmd/dispatch:event_store_boot_test                      PASSED in 25.9s
+//packages/envoy/cmd/dispatch:event_store_late_repository_test           PASSED in 13.0s
+//packages/envoy/cmd/dispatch:event_store_reader_filter_test             PASSED in 9.0s
+//packages/envoy/cmd/dispatch:github_counts_test                         PASSED in 5.6s
+//packages/envoy/cmd/dispatch:openapi_check                              PASSED in 1.0s
+//packages/envoy/cmd/dispatch:results_ci_test                            PASSED in 5.4s
+//packages/envoy/cmd/dispatch:results_rules_ambiguous_event_test         PASSED in 19.5s
+//packages/envoy/cmd/dispatch:results_rules_ambiguous_test               PASSED in 17.2s
+//packages/envoy/cmd/dispatch:results_rules_attempts_event_test          PASSED in 15.7s
+//packages/envoy/cmd/dispatch:results_rules_attempts_test                PASSED in 14.6s
+//packages/envoy/cmd/dispatch:results_rules_branch_back_test             PASSED in 3.6s
+//packages/envoy/cmd/dispatch:results_rules_captured_heads_event_test    PASSED in 11.1s
+//packages/envoy/cmd/dispatch:results_rules_captured_heads_test          PASSED in 16.2s
+//packages/envoy/cmd/dispatch:results_rules_ci_app_event_test            PASSED in 9.6s
+//packages/envoy/cmd/dispatch:results_rules_ci_app_test                  PASSED in 9.9s
+//packages/envoy/cmd/dispatch:results_rules_control_test                 PASSED in 5.1s
+//packages/envoy/cmd/dispatch:results_rules_cost_event_test              PASSED in 6.9s
+//packages/envoy/cmd/dispatch:results_rules_cost_test                    PASSED in 9.4s
+//packages/envoy/cmd/dispatch:results_rules_import_event_test            PASSED in 9.3s
+//packages/envoy/cmd/dispatch:results_rules_import_test                  PASSED in 8.7s
+//packages/envoy/cmd/dispatch:results_rules_renamed_job_event_test       PASSED in 11.1s
+//packages/envoy/cmd/dispatch:results_rules_renamed_job_test             PASSED in 7.7s
+//packages/envoy/cmd/dispatch:results_rules_repository_test              PASSED in 3.7s
+//packages/envoy/cmd/dispatch:results_rules_unrecorded_suite_test        PASSED in 9.6s
+//packages/envoy/cmd/dispatch:results_rules_whole_read_test              PASSED in 19.2s
+//packages/envoy/cmd/dispatch:served_addresses_test                      PASSED in 6.9s
+//packages/envoy/cmd/dispatch:trusted_proxy_test                         PASSED in 4.3s
+
+Executed 47 out of 47 tests: 47 tests pass.
+INFO: Build Event Protocol files produced successfully.
+legion-remote-test: 02:32:45Z +440s the test command exited 0
+legion-remote-test: 02:32:46Z +441s --bazel: stored gs://theorem-build-io/out/legion/20261229T022249Z-58112fc880d3-94a0/artifacts.tar.gz, 334270 bytes, sha256 02e06dc867bc64de80c6f964af89c70558755a18ec7ce1f15321a28d9e4c2222
+legion-remote-test: usage: 387 s, mean 6.24 cores, busiest minute 15.09 cores, memory peak 25.26 GiB (the test container cgroup), anon 7.92 GiB, file 25.18 GiB at the memory peak, test disk peak 0.37 GiB of its 12Gi claim, sandboxes peak 0.11 GiB of their 8Gi of memory
+legion-remote-test: 02:32:48Z +443s disk: /work/src 2.4G, /work/gopath 4.0K, /work/gocache 52M, /work/tmp 4.0K, /work/home 44M, /work/cache 21G, 
+legion-remote-test: 02:32:48Z +443s go cache: no used or new entries remain; nothing stored
+legion-remote-test: 02:33:09Z +464s Bazel downloads: stored gs://theorem-build-io/out/legion/bazel-cache/v1-amd64-595dcd9c8ba8362f.tar.gz (667990753 bytes)
+legion-remote-test: 02:33:10Z +465s pod legion-rt-svpdr-9j8r5 ends with LEGION_REMOTE_TEST_EXIT=0
+LEGION_REMOTE_TEST_EXIT=0
+----
+legion-remote-test: full log: /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/58112fc8/logs/c1.log (copied from gs://theorem-build-io/out/legion/20261229T022249Z-58112fc880d3-94a0/pod.log)
+legion-remote-test: exit 0: the Job ended Complete on the manager theorem-multikueue, so the test command passed
+legion-remote-test: run record {"runner":{"script_sha256":"f917367d10905e7f248b204afa1353691974544dfe98c6feb8d4b0e65cb42fe8","agent_infra_commit":"unknown"},"test_run":{"commit":"58112fc880d3b92e0a547b4c040da0331a9e4b4f","base_sha":"bae5c4a79f2e0439b23851c124117e1dc7690ad8","base_rule":"merge-base","labels":["//packages/envoy/cmd/dispatch:control_issue_create_receiver_unknown_off","//packages/envoy/cmd/dispatch:deploys_test","//packages/envoy/cmd/dispatch:dispatch_basebuild_test","//packages/envoy/cmd/dispatch:dispatch_bm25_indexes_test","//packages/envoy/cmd/dispatch:dispatch_builtin_boot_test","//packages/envoy/cmd/dispatch:dispatch_checkout_builds_test","//packages/envoy/cmd/dispatch:dispatch_ci_repair_wiring_test","//packages/envoy/cmd/dispatch:dispatch_full_margin_memory_breaks_footnotes_test","//packages/envoy/cmd/dispatch:dispatch_full_margin_memory_delimiters_test","//packages/envoy/cmd/dispatch:dispatch_full_margin_memory_other_test","//packages/envoy/cmd/dispatch:dispatch_full_margin_memory_other_test_shard_2","//packages/envoy/cmd/dispatch:dispatch_full_margin_memory_tables_links_test","//packages/envoy/cmd/dispatch:dispatch_migrate_prerequisites_test","//packages/envoy/cmd/dispatch:dispatch_missing_stream_line_test","//packages/envoy/cmd/dispatch:dispatch_openapi_document_test","//packages/envoy/cmd/dispatch:dispatch_previous_schema_test","//packages/envoy/cmd/dispatch:dispatch_ranker_move_test","//packages/envoy/cmd/dispatch:dispatch_ranker_states_test","//packages/envoy/cmd/dispatch:dispatch_test_shards_test","//packages/envoy/cmd/dispatch:envoy_gofmt_test","//packages/envoy/cmd/dispatch:event_store_boot_test","//packages/envoy/cmd/dispatch:event_store_late_repository_test","//packages/envoy/cmd/dispatch:event_store_reader_filter_test","//packages/envoy/cmd/dispatch:github_counts_test","//packages/envoy/cmd/dispatch:openapi_check","//packages/envoy/cmd/dispatch:results_ci_test","//packages/envoy/cmd/dispatch:results_rules_ambiguous_event_test","//packages/envoy/cmd/dispatch:results_rules_ambiguous_test","//packages/envoy/cmd/dispatch:results_rules_attempts_event_test","//packages/envoy/cmd/dispatch:results_rules_attempts_test","//packages/envoy/cmd/dispatch:results_rules_branch_back_test","//packages/envoy/cmd/dispatch:results_rules_captured_heads_event_test","//packages/envoy/cmd/dispatch:results_rules_captured_heads_test","//packages/envoy/cmd/dispatch:results_rules_ci_app_event_test","//packages/envoy/cmd/dispatch:results_rules_ci_app_test","//packages/envoy/cmd/dispatch:results_rules_control_test","//packages/envoy/cmd/dispatch:results_rules_cost_event_test","//packages/envoy/cmd/dispatch:results_rules_cost_test","//packages/envoy/cmd/dispatch:results_rules_import_event_test","//packages/envoy/cmd/dispatch:results_rules_import_test","//packages/envoy/cmd/dispatch:results_rules_renamed_job_event_test","//packages/envoy/cmd/dispatch:results_rules_renamed_job_test","//packages/envoy/cmd/dispatch:results_rules_repository_test","//packages/envoy/cmd/dispatch:results_rules_unrecorded_suite_test","//packages/envoy/cmd/dispatch:results_rules_whole_read_test","//packages/envoy/cmd/dispatch:served_addresses_test","//packages/envoy/cmd/dispatch:trusted_proxy_test"],"flags":["--config=ci","--nocache_test_results","--build_metadata=COMMIT_SHA=58112fc880d3b92e0a547b4c040da0331a9e4b4f","--build_event_json_file=/work/out/ordinary/bep.json","--nobuild_event_json_file_path_conversion"],"exit":0,"evidence":{"object":"gs://theorem-build-io/out/legion/20261229T022249Z-58112fc880d3-94a0/artifacts.tar.gz","sha256":"02e06dc867bc64de80c6f964af89c70558755a18ec7ce1f15321a28d9e4c2222"},"job":{"name":"legion-rt-svpdr","namespace":"builds"}}}
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20261229T022249Z-58112fc880d3-94a0/run-record.json generation 1798511622475337 size 3668 sha256 3cecb479ac8f59c4006e992fe24f82a035ec80a3a29027f0c59dec62f54c6f14
+legion-remote-test: deleted job builds/legion-rt-svpdr on the manager theorem-multikueue
+exit 0 at 02:33:46

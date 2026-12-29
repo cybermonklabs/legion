@@ -1,0 +1,10 @@
+//packages/envoy/internal/bus/bustest:envoy_gofmt_test
+//packages/envoy/internal/bus/kvrecords:envoy_gofmt_test
+//packages/envoy/internal/bus/kvrecords:kvrecords_test
+//packages/envoy/internal/bus/legacycap:envoy_gofmt_test
+//packages/envoy/internal/bus/legacycap:legacycap_test
+//packages/envoy/internal/bus/signedrecord:envoy_gofmt_test
+//packages/envoy/internal/bus/signedrecord:signedrecord_test
+//packages/envoy/natsgrant:envoy_gofmt_test
+//packages/envoy/natsgrant:natsgrant_natslive_test
+//packages/envoy/natsgrant:natsgrant_test

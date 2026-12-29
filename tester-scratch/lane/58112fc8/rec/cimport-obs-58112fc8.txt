@@ -1,0 +1,4 @@
+For the head 58112fc880d3b92e0a547b4c040da0331a9e4b4f of cybermonklabs/legion#15475 (tree d6de86d2), against Verification v52 and spec v39, 2026-12-29. It is 129c3d98 merged with main bae5c4a7, with one block of packages/envoy/scripts/lib/callout-stack.sh joined by hand. 129c3d98 is 7ad9d627 merged with main 1047b86a, with one import line that main's own API test message_queue_publish_test.go lacked. 7ad9d627 is fc300791 merged with main 9228d65c, with one import block of internal/dispatch/outbox/publisher_test.go joined by hand.
+
+AT THIS HEAD: bazel test --config=ci of //packages/envoy/internal/orbitimports:orbitimports_test in a full checkout, unedited: PASSED (TestOnlyTheBusImportsOrbit, uncached).
+gs://theorem-build-io/out/legion/20261229T022234Z-58112fc880d3-afc2/artifacts.tar.gz, sha256 0eca2ad1426f1825147ad6b77464ea2d77f7621faf6b1d13bf986efff9a4e4bd.

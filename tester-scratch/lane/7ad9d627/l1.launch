@@ -1,0 +1,77 @@
+legion-remote-test: no .github/ci-images.yaml at 7ad9d627620d104fe33b18e49a57b57569d634e7: using us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2 without PostgreSQL or NATS sidecars
+legion-remote-test: --bazel: bazelisk and Bazel 8.9.0, the rows bazelisk and bazel of .github/ci-tools.yaml at 7ad9d627620d104fe33b18e49a57b57569d634e7, each held to its sha256
+legion-remote-test: job builds/legion-rt-mt2qs: bazel at 7ad9d627620d on build-nosandbox-spot (native), test container 8 CPU 43350Mi; run 20261229T021815Z-7ad9d627620d-1640
+legion-remote-test: following the log into /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/7ad9d627/logs/l1.log
+legion-remote-test: the manager theorem-multikueue placed the Job on the worker dispatch
+legion-remote-test: waiting: pod lookup unavailable on dispatch
+legion-remote-test: attempt 1: pod legion-rt-mt2qs-cj5g2 on node gk3-dispatch-nap-1iuc5t2j-35978f83-dbwn runs the test
+legion-remote-test: waiting: pod legion-rt-mt2qs-cj5g2 on dispatch Running terminated Completed
+legion-remote-test: job ended: SuccessCriteriaMet:CompletionsReached Complete:CompletionsReached 
+---- the last 60 lines of /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/7ad9d627/logs/l1.log ----
+Analyzing: 10 targets (464 packages loaded, 21229 targets configured)
+
+Analyzing: 10 targets (487 packages loaded, 21357 targets configured)
+[42 / 130] GoTestGenTest packages/envoy/internal/bus/signedrecord/signedrecord_test_inner_/testmain.go; 0s remote-cache ... (3 actions, 0 running)
+INFO: Analyzed 10 targets (518 packages loaded, 21513 targets configured).
+[213 / 1,036] GoCompilePkg external/gazelle++go_deps+com_github_nats_io_nats_server_v2/logger/logger.a; 0s remote-cache ... (64 actions, 0 running)
+[500 / 1,036] GoCompilePkg external/gazelle++go_deps+io_opentelemetry_go_otel/semconv/v1.43.0/httpconv/httpconv.a; 0s remote-cache ... (10 actions, 0 running)
+[642 / 1,036] GoCompilePkg packages/envoy/internal/bus/bus.a; 0s remote-cache ... (64 actions, 0 running)
+[794 / 1,036] [Sched] GoCompilePkg packages/envoy/internal/intake/delivery/delivery.a; Downloading external/rules_go+/stdlib_/pkg/linux_amd64/crypto/tls.a, 3.9 MiB / 4.7 MiB ... (50 actions, 0 running)
+[906 / 1,036] Running nogo on @@gazelle++go_deps+com_github_synadia_io_orbit_go_natsext//:natsext; 0s remote-cache ... (20 actions, 3 running)
+[973 / 1,036] GoCompilePkg packages/envoy/internal/bus/kvrecords/kvrecords_test_inner.internal.a; 0s remote-cache, processwrapper-sandbox ... (10 actions, 2 running)
+[987 / 1,036] GoLink packages/envoy/internal/bus/legacycap/legacycap_test_inner_/legacycap_test_inner; 1s remote-cache ... (10 actions, 3 running)
+[1,015 / 1,036] GoCompilePkgExternal packages/envoy/natsgrant/natsgrant_natslive_test_inner_test.external.a; 0s remote-cache, processwrapper-sandbox ... (9 actions, 4 running)
+[1,027 / 1,036] [Sched] GoLink packages/envoy/internal/bus/kvrecords/kvrecords_test_inner_/kvrecords_test_inner; Downloading external/gazelle++go_deps+com_github_nats_io_nats_server_v2/server/server.a, 34.2 MiB / 50.3 MiB ... (5 actions, 2 running)
+[1,033 / 1,036] GoLink packages/envoy/internal/bus/kvrecords/kvrecords_test_inner_/kvrecords_test_inner; 1s remote-cache, processwrapper-sandbox ... (3 actions, 2 running)
+[1,033 / 1,036] GoLink packages/envoy/internal/bus/kvrecords/kvrecords_test_inner_/kvrecords_test_inner; 2s remote-cache, processwrapper-sandbox ... (3 actions running)
+INFO: Found 10 targets...
+INFO: Elapsed time: 95.861s, Critical Path: 19.45s
+INFO: 1036 processes: 881 remote cache hit, 124 internal, 31 processwrapper-sandbox.
+INFO: Build completed successfully, 1036 total actions
+WARNING: option '--jobs' was expanded to from both option '--config=ci' (source command line options) and option '--config=ci' (source command line options)
+INFO: Invocation ID: 163d17cf-48e3-48d8-8c00-41c033e0efa5
+Computing main repo mapping: 
+WARNING: option '--jobs' was expanded to from both option '--config=ci' (source command line options) and option '--config=ci' (source command line options)
+Loading: 
+Loading: 0 packages loaded
+WARNING: Build options --run_under and --test_env have changed, discarding analysis cache (this can be expensive, see https://bazel.build/advanced/performance/iteration-speed).
+Analyzing: 10 targets (0 packages loaded, 0 targets configured)
+Analyzing: 10 targets (0 packages loaded, 0 targets configured)
+
+INFO: Analyzed 10 targets (2 packages loaded, 21338 targets configured).
+[414 / 1,039] [Prepa] Writing repo mapping manifest for //packages/envoy/internal/bus/legacycap:legacycap_test ... (8 actions, 2 running)
+[1,043 / 1,049] 5 / 10 tests; Testing //packages/envoy/natsgrant:envoy_gofmt_test; 0s remote-cache, processwrapper-sandbox ... (6 actions running)
+[1,047 / 1,049] 9 / 10 tests; Testing //packages/envoy/natsgrant:natsgrant_test; 1s processwrapper-sandbox ... (2 actions running)
+INFO: Found 10 test targets...
+INFO: Elapsed time: 4.658s, Critical Path: 2.76s
+INFO: 44 processes: 1007 action cache hit, 2 remote cache hit, 27 internal, 15 processwrapper-sandbox.
+INFO: Build completed successfully, 44 total actions
+INFO: 
+//packages/envoy/internal/bus/bustest:envoy_gofmt_test                   PASSED in 0.2s
+//packages/envoy/internal/bus/kvrecords:envoy_gofmt_test                 PASSED in 0.2s
+//packages/envoy/internal/bus/kvrecords:kvrecords_test                   PASSED in 1.3s
+//packages/envoy/internal/bus/legacycap:envoy_gofmt_test                 PASSED in 0.2s
+//packages/envoy/internal/bus/legacycap:legacycap_test                   PASSED in 0.3s
+//packages/envoy/internal/bus/signedrecord:envoy_gofmt_test              PASSED in 0.2s
+//packages/envoy/internal/bus/signedrecord:signedrecord_test             PASSED in 0.1s
+//packages/envoy/natsgrant:envoy_gofmt_test                              PASSED in 0.2s
+//packages/envoy/natsgrant:natsgrant_natslive_test                       PASSED in 0.7s
+//packages/envoy/natsgrant:natsgrant_test                                PASSED in 2.1s
+
+Executed 10 out of 10 tests: 10 tests pass.
+INFO: Build Event Protocol files produced successfully.
+legion-remote-test: 02:23:07Z +179s the test command exited 0
+legion-remote-test: 02:23:07Z +179s --bazel: stored gs://theorem-build-io/out/legion/20261229T021815Z-7ad9d627620d-1640/artifacts.tar.gz, 54090 bytes, sha256 adbcd5269b367a6b6565d765efa171e1536a06db0a836324a1ff7575805ead83
+legion-remote-test: usage: 122 s, mean 2.36 cores, busiest minute 3.40 cores, memory peak 3.85 GiB (the test container cgroup), anon 1.73 GiB, file 6.18 GiB at the memory peak, test disk peak 0.07 GiB of its 12Gi claim, sandboxes peak 0.00 GiB of their 4Gi of memory
+legion-remote-test: 02:23:08Z +180s disk: /work/src 2.4G, /work/gopath 4.0K, /work/gocache 52M, /work/tmp 4.0K, /work/home 44M, /work/cache 2.7G, 
+legion-remote-test: 02:23:08Z +180s go cache: no used or new entries remain; nothing stored
+legion-remote-test: 02:23:16Z +188s Bazel downloads: stored gs://theorem-build-io/out/legion/bazel-cache/v1-amd64-0dff3f6a9c168aa8.tar.gz (178570334 bytes)
+legion-remote-test: 02:23:16Z +188s pod legion-rt-mt2qs-cj5g2 ends with LEGION_REMOTE_TEST_EXIT=0
+LEGION_REMOTE_TEST_EXIT=0
+----
+legion-remote-test: full log: /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/7ad9d627/logs/l1.log (copied from gs://theorem-build-io/out/legion/20261229T021815Z-7ad9d627620d-1640/pod.log)
+legion-remote-test: exit 0: the Job ended Complete on the manager theorem-multikueue, so the test command passed
+legion-remote-test: run record {"runner":{"script_sha256":"f917367d10905e7f248b204afa1353691974544dfe98c6feb8d4b0e65cb42fe8","agent_infra_commit":"unknown"},"test_run":{"commit":"7ad9d627620d104fe33b18e49a57b57569d634e7","base_sha":"9228d65c4e6862449de336d9791ea8e99aef43f7","base_rule":"merge-base","labels":["//packages/envoy/internal/bus/bustest:envoy_gofmt_test","//packages/envoy/internal/bus/kvrecords:envoy_gofmt_test","//packages/envoy/internal/bus/kvrecords:kvrecords_test","//packages/envoy/internal/bus/legacycap:envoy_gofmt_test","//packages/envoy/internal/bus/legacycap:legacycap_test","//packages/envoy/internal/bus/signedrecord:envoy_gofmt_test","//packages/envoy/internal/bus/signedrecord:signedrecord_test","//packages/envoy/natsgrant:envoy_gofmt_test","//packages/envoy/natsgrant:natsgrant_natslive_test","//packages/envoy/natsgrant:natsgrant_test"],"flags":["--config=ci","--nocache_test_results","--build_metadata=COMMIT_SHA=7ad9d627620d104fe33b18e49a57b57569d634e7","--build_event_json_file=/work/out/ordinary/bep.json","--nobuild_event_json_file_path_conversion"],"exit":0,"evidence":{"object":"gs://theorem-build-io/out/legion/20261229T021815Z-7ad9d627620d-1640/artifacts.tar.gz","sha256":"adbcd5269b367a6b6565d765efa171e1536a06db0a836324a1ff7575805ead83"},"job":{"name":"legion-rt-mt2qs","namespace":"builds"}}}
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20261229T021815Z-7ad9d627620d-1640/run-record.json generation 1798511173864602 size 1305 sha256 fa8f85d4b9185fee5df8cf37ccf4e9f413c3f967bac0fa07c02f55a99003d52e
+legion-remote-test: deleted job builds/legion-rt-mt2qs on the manager theorem-multikueue
+exit 0 at 02:26:16

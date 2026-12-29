@@ -1,0 +1,8 @@
+//packages/envoy/cmd/dispatch:priorities_requests_test
+//packages/envoy/listenerservertest:envoy_gofmt_test
+//packages/envoy/listenerservertest:listenerservertest_test
+//packages/envoy/loadtest:loadtest_dispatch_db_test
+//scripts/e2e/lib:bun_test_broker_client_census
+//scripts/e2e/lib:bun_test_live_rig_grants_fold
+//scripts/e2e/lib:bun_test_module_reader_overlays
+//scripts/e2e/lib:nats_server_test
