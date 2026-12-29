@@ -31,22 +31,42 @@ func TestAMemberTheWindowHoldsLeavesItsStagingAndItsLanding(t *testing.T) {
 			fact    string
 			landing string
 			named   []int
+			ownCI   *OwnCI
+			strict  bool
 		}{
-			{"held", held, "", string(LeftOutHeld), "is not ready: held", []int{}},
-			{"absent", nil, "", "no merge window admission at this head", "has no current window admission", []int{}},
-			{"failed its own ci", nil, CICheck, "check_not_passed: ci", "is not ready: check_not_passed: ci", []int{}},
-			{"failed a required check whose name holds a number", nil, numbered, "check_not_passed: " + numbered, "is not ready: check_not_passed: " + numbered, nil},
+			{"held", held, "", string(LeftOutHeld), "is not ready: held", []int{}, nil, false},
+			{"absent", nil, "", "no merge window admission at this head", "has no current window admission", []int{}, nil, false},
+			{"failed a required ci check", nil, CICheck, "check_not_passed: ci", "is not ready: check_not_passed: ci", nil, nil, false},
+			{"failed a required ci-ok check", nil, CIOKCheck, "ci_ok_not_passed", "is not ready: ci_ok_not_passed", nil, nil, false},
+			{"failed a required check whose name holds a number", nil, numbered, "check_not_passed: " + numbered, "is not ready: check_not_passed: " + numbered, nil, nil, false},
+			{"required ci has no strict success", nil, CICheck, "check_not_passed: ci", "is not ready: check_not_passed: ci", nil, nil, true},
+			{"required ci-ok has no strict success", nil, CIOKCheck, "ci_ok_not_passed", "is not ready: ci_ok_not_passed", nil, nil, true},
+			{"a required check whose name holds a number has no strict success", nil, numbered, "check_not_passed: " + numbered, "is not ready: check_not_passed: " + numbered, nil, nil, true},
+			{"failed its own ci", nil, "", "check_not_passed: ci", "is not ready: check_not_passed: ci", []int{}, &OwnCI{State: OwnCINotPassed}, false},
 		} {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 				b := &Bot{Modes: Modes{repo: mode}, Stagings: windowInputOnly{}}
+				if tc.ownCI != nil {
+					b.OwnCI = func(context.Context, string, int, string, string) OwnCI {
+						return *tc.ownCI
+					}
+				}
 				snapshot := mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: "base", PullRequests: []mergewindow.PullRequest{
 					{Number: 1, Head: "head-1", FactsHead: "head-1", ChecksHead: "head-1", BaseRef: "main"}}}
 				evaluation := mergewindow.Evaluation{Judgement: 1, PassAt: time.Now(), InputFingerprint: "input", Heads: tc.heads}
-				if tc.failed != "" {
+				if tc.failed != "" || tc.ownCI != nil {
 					pr := &snapshot.PullRequests[0]
-					pr.Rank.Known, pr.Approvals = true, []mergewindow.Approval{{Reviewer: "alice", Commit: "head-1"}}
-					snapshot.RequiredChecks, pr.FailedChecks = []string{tc.failed}, []string{tc.failed}
+					pr.Rank.Known, pr.Mergeable = true, mergewindow.MergeableYes
+					pr.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: "head-1"}}
+					if tc.failed != "" {
+						snapshot.RequiredChecks = []string{tc.failed}
+						if tc.strict {
+							pr.PassedChecks = []string{tc.failed}
+						} else {
+							pr.FailedChecks = []string{tc.failed}
+						}
+					}
 					evaluation.Admissions = []mergewindow.Admission{{Number: 1, Head: "head-1", Kind: mergewindow.Free}}
 				}
 				StagingEvaluationForTest(b, repo, snapshot, evaluation)
