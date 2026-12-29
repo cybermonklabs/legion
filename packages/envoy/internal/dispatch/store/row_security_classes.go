@@ -202,6 +202,9 @@ type RowSecurityParent struct {
 // that turns into an update. PostgreSQL stamps the new row before it finds the stored one, so the stamp takes the keys
 // of the stored row (storedKeysSQL).
 //
+// JudgedTriggers names each trigger, not one of the row security, that runs before an update of the keys alone, with the
+// reason why it changes no other column. A propagation compares the rows that such a trigger saw.
+//
 // GenericPlanStamp sets plan_cache_mode = force_generic_plan on the stamp only where a measurement requires it. It also
 // gives the stamp of a link its short way (hasPlainStamp).
 //
@@ -273,6 +276,7 @@ type RowSecurityTable struct {
 	ConversationFileLock            bool
 	LeavesUnfilled                  bool
 	Upserted                        []string
+	JudgedTriggers                  map[string]string
 	GenericPlanStamp                bool
 	OneArtifactSearch               bool
 	PlainWhen                       string
@@ -700,7 +704,7 @@ var RowSecurityClasses = RowSecurityList{
 	"event_write_ids":              {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true},
 	"file_text":                    {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}},
 	"handoffs":                     {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, KeyOrder: []string{"id"}, LockOrder: 800},
-	"issue_component_members":      {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}},
+	"issue_component_members":      {Class: RowSecurityProject, Placed: projectsOwn},
 	"issue_components":             {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true},
 	"issue_external_links":         {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, Surface: "content"},
 	"issue_facts":                  {Class: RowSecurityLink, Placed: issuesProject, Targets: from{lateOf(issueOf("issue_key")), rowOf("issues", "p.key = nullif(t.root_key, '')")}, EachTarget: true, Surface: "content"},
@@ -770,10 +774,10 @@ var RowSecurityClasses = RowSecurityList{
 	"comment_block_texts":            {Class: RowSecurityProject, Parents: from{commentOf("comment_id")}, Unkeyed: true},
 	"comment_blocks":                 {Class: RowSecurityProject, Parents: from{commentOf("comment_id")}, Unkeyed: true},
 	"comment_fallback_copies":        {Class: RowSecurityProject, Parents: from{lateOf(commentOf("comment_id"))}, Unkeyed: true},
-	"comment_list_marks":             {Class: RowSecurityProject, Parents: from{issueOf("issue_key"), documentOf("artifact_id")}, Unkeyed: true},
+	"comment_list_marks":             {Class: RowSecurityProject, Parents: from{issueOf("issue_key"), documentOf("artifact_id")}, JudgedTriggers: map[string]string{"comment_list_marks_guard": "it returns the row as it is, or refuses the update"}, Unkeyed: true},
 	"comment_mentions":               {Class: RowSecurityProject, Parents: from{commentOf("comment_id")}, Unkeyed: true},
 	"comment_thread_follows":         {Class: RowSecurityProject, Parents: from{commentOf("comment_id")}, Unkeyed: true},
-	"comment_watermarks":             {Class: RowSecurityProject, Parents: from{issueOf("issue_key"), documentOf("artifact_id")}, Unkeyed: true},
+	"comment_watermarks":             {Class: RowSecurityProject, Parents: from{issueOf("issue_key"), documentOf("artifact_id")}, JudgedTriggers: map[string]string{"comment_watermarks_guard": "it returns the row as it is, or refuses the update"}, Unkeyed: true},
 	"commit_holds":                   {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
 	"commit_pull_reads":              {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
 	"decision_keeps":                 {Class: RowSecurityOwned, Unfound: heldByForeignKey, Parents: from{projectDocumentOf("artifact_id")}, Owner: `'person:' || t.kept_by`, Writer: true, Unkeyed: true},

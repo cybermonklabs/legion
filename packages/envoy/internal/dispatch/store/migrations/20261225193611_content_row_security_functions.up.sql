@@ -126,6 +126,7 @@ declare
   k record;
   recorded_writer record;
   replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+  awaited boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
@@ -151,6 +152,7 @@ end if;
 t := new;
 if tg_op = 'INSERT' or replacing or was_unfilled or new.writer_project_known is null then
   select * into recorded_writer from public.dispatch_writer_keys((t.actor)::jsonb, t.writer_project, t.writer_person, coalesce(t.writer_recorded, false), (case t.actor ->> 'kind' when 'session' then coalesce('session:' || nullif(t.actor ->> 'id', ''), 'person:' || nullif(t.actor ->> 'owner', ''), 'session:' || (t.actor ->> 'id')) when 'user' then 'person:' || (t.actor ->> 'id') else 'deployment' end)::text, (null::text)::text, t.writer_origin);
+  awaited := recorded_writer.awaited;
 end if;
 if tg_op = 'INSERT' or replacing or new.writer_project_known is null then
   new.writer_project := recorded_writer.writer_project;
@@ -185,15 +187,13 @@ new.owner := k.key_owner;
 new.parties := k.key_parties;
 new.writer_decides := k.key_writer_decides;
 new.writer_origin := k.key_writer_origin;
-if new.project_key is null and current_setting('dispatch.key_fill', true) is distinct from 'artifact_reviews' then
-  if exists (select from unnest(array[case when (t.actor)::jsonb ->> 'kind' = 'session' then (t.actor)::jsonb ->> 'id' else (t.actor)::jsonb -> 'act' ->> 'session' end, case when (case t.actor ->> 'kind' when 'session' then coalesce('session:' || nullif(t.actor ->> 'id', ''), 'person:' || nullif(t.actor ->> 'owner', ''), 'session:' || (t.actor ->> 'id')) when 'user' then 'person:' || (t.actor ->> 'id') else 'deployment' end)::text like 'session:%' then substring((case t.actor ->> 'kind' when 'session' then coalesce('session:' || nullif(t.actor ->> 'id', ''), 'person:' || nullif(t.actor ->> 'owner', ''), 'session:' || (t.actor ->> 'id')) when 'user' then 'person:' || (t.actor ->> 'id') else 'deployment' end)::text from 9) end]) named(id) where named.id <> '' and not exists (select from public.agent_sessions held where held.id = named.id and held.project_key is not null)) then
-    if not exists (select from public.key_fills fill where fill.table_name = 'artifact_reviews' and fill.started_at is not null) then
-      new.project_key := null;
-      new.writer_decides := null;
-      new.owner := null;
-      new.parties := null;
-      if (case when (case t.actor ->> 'kind' when 'session' then coalesce('session:' || nullif(t.actor ->> 'id', ''), 'person:' || nullif(t.actor ->> 'owner', ''), 'session:' || (t.actor ->> 'id')) when 'user' then 'person:' || (t.actor ->> 'id') else 'deployment' end)::text like 'session:%' then substring((case t.actor ->> 'kind' when 'session' then coalesce('session:' || nullif(t.actor ->> 'id', ''), 'person:' || nullif(t.actor ->> 'owner', ''), 'session:' || (t.actor ->> 'id')) when 'user' then 'person:' || (t.actor ->> 'id') else 'deployment' end)::text from 9) end) <> '' then new.writer_origin := 'conversation'; end if;
-    end if;
+if awaited and (new.project_key is null or new.writer_decides) and current_setting('dispatch.key_fill', true) is distinct from 'artifact_reviews' then
+  if not exists (select from public.key_fills fill where fill.table_name = 'artifact_reviews' and fill.started_at is not null) then
+    new.project_key := null;
+    new.writer_decides := null;
+    new.owner := null;
+    new.parties := null;
+    if (case t.actor ->> 'kind' when 'session' then coalesce('session:' || nullif(t.actor ->> 'id', ''), 'person:' || nullif(t.actor ->> 'owner', ''), 'session:' || (t.actor ->> 'id')) when 'user' then 'person:' || (t.actor ->> 'id') else 'deployment' end)::text like 'session:_%' then new.writer_origin := 'conversation'; end if;
   end if;
 end if;
 return new;
@@ -273,6 +273,7 @@ declare
   k record;
   recorded_writer record;
   replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+  awaited boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
@@ -300,6 +301,7 @@ end if;
 t := new;
 if tg_op = 'INSERT' or replacing or was_unfilled or new.writer_project_known is null then
   select * into recorded_writer from public.dispatch_writer_keys((t.authors -> -1)::jsonb, t.writer_project, t.writer_person, coalesce(t.writer_recorded, false), (source_scalar_0)::text, (null::text)::text, t.writer_origin);
+  awaited := recorded_writer.awaited;
 end if;
 if tg_op = 'INSERT' or replacing or new.writer_project_known is null then
   new.writer_project := recorded_writer.writer_project;
@@ -334,15 +336,13 @@ new.owner := k.key_owner;
 new.parties := k.key_parties;
 new.writer_decides := k.key_writer_decides;
 new.writer_origin := k.key_writer_origin;
-if new.project_key is null and current_setting('dispatch.key_fill', true) is distinct from 'artifact_versions' then
-  if exists (select from unnest(array[case when (t.authors -> -1)::jsonb ->> 'kind' = 'session' then (t.authors -> -1)::jsonb ->> 'id' else (t.authors -> -1)::jsonb -> 'act' ->> 'session' end, case when (source_scalar_0)::text like 'session:%' then substring((source_scalar_0)::text from 9) end]) named(id) where named.id <> '' and not exists (select from public.agent_sessions held where held.id = named.id and held.project_key is not null)) then
-    if not exists (select from public.key_fills fill where fill.table_name = 'artifact_versions' and fill.started_at is not null) then
-      new.project_key := null;
-      new.writer_decides := null;
-      new.owner := null;
-      new.parties := null;
-      if (case when (source_scalar_0)::text like 'session:%' then substring((source_scalar_0)::text from 9) end) <> '' then new.writer_origin := 'conversation'; end if;
-    end if;
+if awaited and (new.project_key is null or new.writer_decides) and current_setting('dispatch.key_fill', true) is distinct from 'artifact_versions' then
+  if not exists (select from public.key_fills fill where fill.table_name = 'artifact_versions' and fill.started_at is not null) then
+    new.project_key := null;
+    new.writer_decides := null;
+    new.owner := null;
+    new.parties := null;
+    if (source_scalar_0)::text like 'session:_%' then new.writer_origin := 'conversation'; end if;
   end if;
 end if;
 return new;
@@ -356,6 +356,7 @@ declare
   k record;
   recorded_writer record;
   replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+  awaited boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
@@ -383,6 +384,7 @@ end if;
 t := new;
 if tg_op = 'INSERT' or replacing or was_unfilled or new.writer_project_known is null then
   select * into recorded_writer from public.dispatch_writer_keys((t.created_by)::jsonb, t.writer_project, t.writer_person, coalesce(t.writer_recorded, false), ('session:' || t.session_id)::text, (null::text)::text, t.writer_origin);
+  awaited := recorded_writer.awaited;
 end if;
 if tg_op = 'INSERT' or replacing or new.writer_project_known is null then
   new.writer_project := recorded_writer.writer_project;
@@ -422,15 +424,13 @@ new.owner := k.key_owner;
 new.parties := k.key_parties;
 new.writer_decides := k.key_writer_decides;
 new.writer_origin := k.key_writer_origin;
-if new.subject_project is null and current_setting('dispatch.key_fill', true) is distinct from 'artifacts' then
-  if exists (select from unnest(array[case when (t.created_by)::jsonb ->> 'kind' = 'session' then (t.created_by)::jsonb ->> 'id' else (t.created_by)::jsonb -> 'act' ->> 'session' end, case when ('session:' || t.session_id)::text like 'session:%' then substring(('session:' || t.session_id)::text from 9) end]) named(id) where named.id <> '' and not exists (select from public.agent_sessions held where held.id = named.id and held.project_key is not null)) then
-    if not exists (select from public.key_fills fill where fill.table_name = 'artifacts' and fill.started_at is not null) then
-      new.subject_project := null;
-      new.writer_decides := null;
-      new.owner := null;
-      new.parties := null;
-      if (case when ('session:' || t.session_id)::text like 'session:%' then substring(('session:' || t.session_id)::text from 9) end) <> '' then new.writer_origin := 'conversation'; end if;
-    end if;
+if awaited and (new.subject_project is null or new.writer_decides) and current_setting('dispatch.key_fill', true) is distinct from 'artifacts' then
+  if not exists (select from public.key_fills fill where fill.table_name = 'artifacts' and fill.started_at is not null) then
+    new.subject_project := null;
+    new.writer_decides := null;
+    new.owner := null;
+    new.parties := null;
+    if ('session:' || t.session_id)::text like 'session:_%' then new.writer_origin := 'conversation'; end if;
   end if;
 end if;
 return new;
@@ -640,6 +640,7 @@ declare
   k record;
   recorded_writer record;
   replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+  awaited boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_exists boolean := false;
@@ -670,6 +671,7 @@ end if;
 t := new;
 if tg_op = 'INSERT' or replacing or was_unfilled or new.writer_project_known is null then
   select * into recorded_writer from public.dispatch_writer_keys((t.author)::jsonb, t.writer_project, t.writer_person, coalesce(t.writer_recorded, false), (case t.author ->> 'kind' when 'session' then coalesce('session:' || nullif(t.author ->> 'id', ''), 'person:' || nullif(t.author ->> 'owner', ''), 'session:' || (t.author ->> 'id')) when 'user' then 'person:' || (t.author ->> 'id') else 'deployment' end)::text, (null::text)::text, t.writer_origin);
+  awaited := recorded_writer.awaited;
 end if;
 if tg_op = 'INSERT' or replacing or new.writer_project_known is null then
   new.writer_project := recorded_writer.writer_project;
@@ -734,15 +736,13 @@ new.target_owner_required := k.key_target_owner_required;
 new.target_parties := k.key_target_parties;
 new.writer_decides := k.key_writer_decides;
 new.writer_origin := k.key_writer_origin;
-if new.project_key is null and current_setting('dispatch.key_fill', true) is distinct from 'broadcasts' then
-  if exists (select from unnest(array[case when (t.author)::jsonb ->> 'kind' = 'session' then (t.author)::jsonb ->> 'id' else (t.author)::jsonb -> 'act' ->> 'session' end, case when (case t.author ->> 'kind' when 'session' then coalesce('session:' || nullif(t.author ->> 'id', ''), 'person:' || nullif(t.author ->> 'owner', ''), 'session:' || (t.author ->> 'id')) when 'user' then 'person:' || (t.author ->> 'id') else 'deployment' end)::text like 'session:%' then substring((case t.author ->> 'kind' when 'session' then coalesce('session:' || nullif(t.author ->> 'id', ''), 'person:' || nullif(t.author ->> 'owner', ''), 'session:' || (t.author ->> 'id')) when 'user' then 'person:' || (t.author ->> 'id') else 'deployment' end)::text from 9) end]) named(id) where named.id <> '' and not exists (select from public.agent_sessions held where held.id = named.id and held.project_key is not null)) then
-    if not exists (select from public.key_fills fill where fill.table_name = 'broadcasts' and fill.started_at is not null) then
-      new.project_key := null;
-      new.writer_decides := null;
-      new.owner := null;
-      new.parties := null;
-      if (case when (case t.author ->> 'kind' when 'session' then coalesce('session:' || nullif(t.author ->> 'id', ''), 'person:' || nullif(t.author ->> 'owner', ''), 'session:' || (t.author ->> 'id')) when 'user' then 'person:' || (t.author ->> 'id') else 'deployment' end)::text like 'session:%' then substring((case t.author ->> 'kind' when 'session' then coalesce('session:' || nullif(t.author ->> 'id', ''), 'person:' || nullif(t.author ->> 'owner', ''), 'session:' || (t.author ->> 'id')) when 'user' then 'person:' || (t.author ->> 'id') else 'deployment' end)::text from 9) end) <> '' then new.writer_origin := 'conversation'; end if;
-    end if;
+if awaited and (new.project_key is null or new.writer_decides) and current_setting('dispatch.key_fill', true) is distinct from 'broadcasts' then
+  if not exists (select from public.key_fills fill where fill.table_name = 'broadcasts' and fill.started_at is not null) then
+    new.project_key := null;
+    new.writer_decides := null;
+    new.owner := null;
+    new.parties := null;
+    if (case t.author ->> 'kind' when 'session' then coalesce('session:' || nullif(t.author ->> 'id', ''), 'person:' || nullif(t.author ->> 'owner', ''), 'session:' || (t.author ->> 'id')) when 'user' then 'person:' || (t.author ->> 'id') else 'deployment' end)::text like 'session:_%' then new.writer_origin := 'conversation'; end if;
   end if;
 end if;
 return new;
@@ -1161,6 +1161,7 @@ declare
   k record;
   recorded_writer record;
   replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+  awaited boolean := false; error_project text;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_exists boolean := false;
@@ -1195,7 +1196,10 @@ if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (cop
 end if;
 t := new;
 if new.error is not null and (was_unfilled or (tg_op = 'INSERT' or new.error is distinct from old.error or new.error_author is distinct from old.error_author)) then
-  new.copied_project_keys := coalesce((select array_agg(distinct project order by project) from unnest(new.copied_project_keys || array[coalesce((select p.key from public.projects p where p.key = coalesce(case when (tg_op = 'INSERT' or new.error is distinct from old.error or new.error_author is distinct from old.error_author) then public.dispatch_viewer_project() end, new.error_author ->> 'project')), (select held.project_key from public.agent_sessions held where held.id = case when new.error_author ->> 'kind' = 'session' then new.error_author ->> 'id' end and held.placed_by_broker), '')]) project where project is distinct from ''), '{}');
+  select coalesce(credential.project, case when held.placed_by_broker then held.project_key end), coalesce(credential.project is null and named.id <> '' and held.project_key is null, false)
+  into error_project, awaited from (select (select p.key from public.projects p where p.key = coalesce(case when (tg_op = 'INSERT' or new.error is distinct from old.error or new.error_author is distinct from old.error_author) then public.dispatch_viewer_project() end, new.error_author ->> 'project')) as project) credential
+  cross join (select case when new.error_author ->> 'kind' = 'session' then new.error_author ->> 'id' end as id) named left join public.agent_sessions held on held.id = named.id;
+  new.copied_project_keys := coalesce((select array_agg(distinct project order by project) from unnest(new.copied_project_keys || array[coalesce(error_project, '')]) project where project <> ''), '{}');
   t := new;
 end if;
 if tg_op = 'INSERT' or was_unfilled or replacing then
@@ -1221,11 +1225,9 @@ new.project_key := k.key_project_key;
 new.target_project_keys := k.key_target_project_keys;
 new.target_owner_required := k.key_target_owner_required;
 new.target_parties := k.key_target_parties;
-if new.error is not null and (was_unfilled or (tg_op = 'INSERT' or new.error is distinct from old.error or new.error_author is distinct from old.error_author)) and (select p.key from public.projects p where p.key = coalesce(case when (tg_op = 'INSERT' or new.error is distinct from old.error or new.error_author is distinct from old.error_author) then public.dispatch_viewer_project() end, new.error_author ->> 'project')) is null and current_setting('dispatch.key_fill', true) is distinct from 'comment_deliveries' then
-  if exists (select from unnest(array[case when new.error_author ->> 'kind' = 'session' then new.error_author ->> 'id' end]) named(id) where named.id <> '' and not exists (select from public.agent_sessions held where held.id = named.id and held.project_key is not null)) then
-    if not exists (select from public.key_fills fill where fill.table_name = 'comment_deliveries' and fill.started_at is not null) then
-      new.target_project_keys := null;
-    end if;
+if awaited and current_setting('dispatch.key_fill', true) is distinct from 'comment_deliveries' then
+  if not exists (select from public.key_fills fill where fill.table_name = 'comment_deliveries' and fill.started_at is not null) then
+    new.target_project_keys := null;
   end if;
 end if;
 return new;
@@ -1449,6 +1451,7 @@ declare
   k record;
   recorded_writer record;
   replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+  awaited boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
@@ -1474,6 +1477,7 @@ end if;
 t := new;
 if tg_op = 'INSERT' or replacing or was_unfilled or new.writer_project_known is null then
   select * into recorded_writer from public.dispatch_writer_keys((jsonb_build_object('kind', 'user', 'id', t.kept_by))::jsonb, t.writer_project, t.writer_person, coalesce(t.writer_recorded, false), ('person:' || t.kept_by)::text, (null::text)::text, t.writer_origin);
+  awaited := recorded_writer.awaited;
 end if;
 if tg_op = 'INSERT' or replacing or new.writer_project_known is null then
   new.writer_project := recorded_writer.writer_project;
@@ -1508,15 +1512,13 @@ new.owner := k.key_owner;
 new.parties := k.key_parties;
 new.writer_decides := k.key_writer_decides;
 new.writer_origin := k.key_writer_origin;
-if new.project_key is null and current_setting('dispatch.key_fill', true) is distinct from 'decision_keeps' then
-  if exists (select from unnest(array[case when (jsonb_build_object('kind', 'user', 'id', t.kept_by))::jsonb ->> 'kind' = 'session' then (jsonb_build_object('kind', 'user', 'id', t.kept_by))::jsonb ->> 'id' else (jsonb_build_object('kind', 'user', 'id', t.kept_by))::jsonb -> 'act' ->> 'session' end, case when ('person:' || t.kept_by)::text like 'session:%' then substring(('person:' || t.kept_by)::text from 9) end]) named(id) where named.id <> '' and not exists (select from public.agent_sessions held where held.id = named.id and held.project_key is not null)) then
-    if not exists (select from public.key_fills fill where fill.table_name = 'decision_keeps' and fill.started_at is not null) then
-      new.project_key := null;
-      new.writer_decides := null;
-      new.owner := null;
-      new.parties := null;
-      if (case when ('person:' || t.kept_by)::text like 'session:%' then substring(('person:' || t.kept_by)::text from 9) end) <> '' then new.writer_origin := 'conversation'; end if;
-    end if;
+if awaited and (new.project_key is null or new.writer_decides) and current_setting('dispatch.key_fill', true) is distinct from 'decision_keeps' then
+  if not exists (select from public.key_fills fill where fill.table_name = 'decision_keeps' and fill.started_at is not null) then
+    new.project_key := null;
+    new.writer_decides := null;
+    new.owner := null;
+    new.parties := null;
+    if ('person:' || t.kept_by)::text like 'session:_%' then new.writer_origin := 'conversation'; end if;
   end if;
 end if;
 return new;
@@ -1530,6 +1532,7 @@ declare
   k record;
   recorded_writer record;
   replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+  awaited boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_1_present boolean := false; source_fact_1_project text; source_fact_1_owner text; source_fact_1_parties text[];
@@ -1557,6 +1560,7 @@ end if;
 t := new;
 if tg_op = 'INSERT' or replacing or was_unfilled or new.writer_project_known is null then
   select * into recorded_writer from public.dispatch_writer_keys((jsonb_build_object('kind', 'user', 'id', t.person))::jsonb, t.writer_project, t.writer_person, coalesce(t.writer_recorded, false), ('person:' || t.person)::text, (null::text)::text, t.writer_origin);
+  awaited := recorded_writer.awaited;
 end if;
 if tg_op = 'INSERT' or replacing or new.writer_project_known is null then
   new.writer_project := recorded_writer.writer_project;
@@ -1599,15 +1603,13 @@ new.owner := k.key_owner;
 new.parties := k.key_parties;
 new.writer_decides := k.key_writer_decides;
 new.writer_origin := k.key_writer_origin;
-if new.subject_project is null and current_setting('dispatch.key_fill', true) is distinct from 'definitions' then
-  if exists (select from unnest(array[case when (jsonb_build_object('kind', 'user', 'id', t.person))::jsonb ->> 'kind' = 'session' then (jsonb_build_object('kind', 'user', 'id', t.person))::jsonb ->> 'id' else (jsonb_build_object('kind', 'user', 'id', t.person))::jsonb -> 'act' ->> 'session' end, case when ('person:' || t.person)::text like 'session:%' then substring(('person:' || t.person)::text from 9) end]) named(id) where named.id <> '' and not exists (select from public.agent_sessions held where held.id = named.id and held.project_key is not null)) then
-    if not exists (select from public.key_fills fill where fill.table_name = 'definitions' and fill.started_at is not null) then
-      new.subject_project := null;
-      new.writer_decides := null;
-      new.owner := null;
-      new.parties := null;
-      if (case when ('person:' || t.person)::text like 'session:%' then substring(('person:' || t.person)::text from 9) end) <> '' then new.writer_origin := 'conversation'; end if;
-    end if;
+if awaited and (new.subject_project is null or new.writer_decides) and current_setting('dispatch.key_fill', true) is distinct from 'definitions' then
+  if not exists (select from public.key_fills fill where fill.table_name = 'definitions' and fill.started_at is not null) then
+    new.subject_project := null;
+    new.writer_decides := null;
+    new.owner := null;
+    new.parties := null;
+    if ('person:' || t.person)::text like 'session:_%' then new.writer_origin := 'conversation'; end if;
   end if;
 end if;
 return new;
@@ -2724,54 +2726,58 @@ declare
   k record;
   recorded_writer record;
   replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+  awaited boolean := false;
 source_scan boolean;
 marked_every_project boolean := false;
 source_0_present boolean := false;
-source_fact_7_exists boolean := false;
-source_fact_22_present boolean := false; source_fact_22_project text; source_fact_22_owner text; source_fact_22_parties text[];
-source_1_present boolean := false;
-source_fact_5_exists boolean := false;
-source_fact_20_present boolean := false; source_fact_20_project text; source_fact_20_owner text; source_fact_20_parties text[];
-source_2_present boolean := false;
-source_fact_6_exists boolean := false;
-source_fact_21_present boolean := false; source_fact_21_project text; source_fact_21_owner text; source_fact_21_parties text[];
-source_3_present boolean := false;
-source_fact_8_exists boolean := false;
-source_fact_23_present boolean := false; source_fact_23_project text; source_fact_23_owner text; source_fact_23_parties text[];
-source_4_present boolean := false;
-source_fact_12_exists boolean := false;
-source_fact_27_values text[] := '{}'::text[];
-source_5_present boolean := false;
-source_fact_0_values text[] := '{}'::text[];
-source_fact_1_exists boolean := false;
-source_fact_15_exists boolean := false;
-source_fact_16_required boolean := false; source_fact_16_parties text[] := '{}'::text[];
-source_6_present boolean := false;
-source_fact_10_exists boolean := false;
-source_fact_25_present boolean := false; source_fact_25_project text; source_fact_25_owner text; source_fact_25_parties text[];
-source_7_present boolean := false;
 source_fact_9_exists boolean := false;
 source_fact_24_present boolean := false; source_fact_24_project text; source_fact_24_owner text; source_fact_24_parties text[];
-source_8_present boolean := false;
-source_fact_2_exists boolean := false;
-source_fact_17_present boolean := false; source_fact_17_project text; source_fact_17_owner text; source_fact_17_parties text[];
-source_9_present boolean := false;
+source_1_present boolean := false;
+source_fact_7_exists boolean := false;
+source_fact_22_present boolean := false; source_fact_22_project text; source_fact_22_owner text; source_fact_22_parties text[];
+source_2_present boolean := false;
+source_fact_8_exists boolean := false;
+source_fact_23_present boolean := false; source_fact_23_project text; source_fact_23_owner text; source_fact_23_parties text[];
+source_3_present boolean := false;
+source_fact_10_exists boolean := false;
+source_fact_25_present boolean := false; source_fact_25_project text; source_fact_25_owner text; source_fact_25_parties text[];
+source_4_present boolean := false;
+source_fact_1_values text[] := '{}'::text[];
 source_fact_3_exists boolean := false;
-source_fact_18_present boolean := false; source_fact_18_project text; source_fact_18_owner text; source_fact_18_parties text[];
-source_10_present boolean := false;
-source_fact_4_exists boolean := false;
-source_fact_11_exists boolean := false;
-source_fact_19_present boolean := false; source_fact_19_project text; source_fact_19_owner text; source_fact_19_parties text[];
-source_fact_26_values text[] := '{}'::text[];
-source_fact_30_required boolean := false; source_fact_30_parties text[] := '{}'::text[];
-source_11_present boolean := false;
-source_fact_13_exists boolean := false;
-source_fact_28_values text[] := '{}'::text[];
-source_fact_31_required boolean := false; source_fact_31_parties text[] := '{}'::text[];
-source_12_present boolean := false;
+source_5_present boolean := false;
 source_fact_14_exists boolean := false;
 source_fact_29_values text[] := '{}'::text[];
+source_6_present boolean := false;
+source_fact_0_values text[] := '{}'::text[];
+source_fact_2_exists boolean := false;
+source_fact_17_exists boolean := false;
+source_fact_18_required boolean := false; source_fact_18_parties text[] := '{}'::text[];
+source_7_present boolean := false;
+source_fact_12_exists boolean := false;
+source_fact_27_present boolean := false; source_fact_27_project text; source_fact_27_owner text; source_fact_27_parties text[];
+source_8_present boolean := false;
+source_fact_11_exists boolean := false;
+source_fact_26_present boolean := false; source_fact_26_project text; source_fact_26_owner text; source_fact_26_parties text[];
+source_9_present boolean := false;
+source_fact_4_exists boolean := false;
+source_fact_19_present boolean := false; source_fact_19_project text; source_fact_19_owner text; source_fact_19_parties text[];
+source_10_present boolean := false;
+source_fact_5_exists boolean := false;
+source_fact_20_present boolean := false; source_fact_20_project text; source_fact_20_owner text; source_fact_20_parties text[];
+source_11_present boolean := false;
+source_fact_6_exists boolean := false;
+source_fact_13_exists boolean := false;
+source_fact_21_present boolean := false; source_fact_21_project text; source_fact_21_owner text; source_fact_21_parties text[];
+source_fact_28_values text[] := '{}'::text[];
 source_fact_32_required boolean := false; source_fact_32_parties text[] := '{}'::text[];
+source_12_present boolean := false;
+source_fact_15_exists boolean := false;
+source_fact_30_values text[] := '{}'::text[];
+source_fact_33_required boolean := false; source_fact_33_parties text[] := '{}'::text[];
+source_13_present boolean := false;
+source_fact_16_exists boolean := false;
+source_fact_31_values text[] := '{}'::text[];
+source_fact_34_required boolean := false; source_fact_34_parties text[] := '{}'::text[];
 
 begin
 if tg_op = 'UPDATE' then replacing := (new.actor is distinct from old.actor or new.payload is distinct from old.payload or new.type is distinct from old.type or new.issue_key is distinct from old.issue_key or new.artifact_id is distinct from old.artifact_id or new.project_key is distinct from old.project_key or new.writer_origin is distinct from old.writer_origin or new.writer_person is distinct from old.writer_person or new.writer_project is distinct from old.writer_project or new.writer_recorded is distinct from old.writer_recorded); copy_replacing := false; was_unfilled := (old.subject_project is null and old.owner is null) or old.target_project_keys is null or old.subject_project = '!'; end if;
@@ -2804,6 +2810,7 @@ end if;
 t := new;
 if tg_op = 'INSERT' or replacing or was_unfilled or new.writer_project_known is null then
   select * into recorded_writer from public.dispatch_writer_keys((t.actor)::jsonb, t.writer_project, t.writer_person, coalesce(t.writer_recorded, false), (case t.actor ->> 'kind' when 'session' then coalesce('session:' || nullif(t.actor ->> 'id', ''), 'person:' || nullif(t.actor ->> 'owner', ''), 'session:' || (t.actor ->> 'id')) when 'user' then 'person:' || (t.actor ->> 'id') else 'deployment' end)::text, (null::text)::text, t.writer_origin);
+  awaited := recorded_writer.awaited;
 end if;
 if tg_op = 'INSERT' or replacing or new.writer_project_known is null then
   new.writer_project := recorded_writer.writer_project;
@@ -2813,27 +2820,32 @@ end if;
 t := new;
 if tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or (('!' = any(new.target_project_keys) or '*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null)) then
 if (t.project_key) is not null then
-  with source_rows as materialized (select p.key from public.projects p where (p.key = t.project_key) order by p.key) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where p.key is null), coalesce(source_home_22.present, false), source_home_22.project, source_home_22.owner, source_home_22.parties into source_0_present, source_fact_7_exists, source_fact_22_present, source_fact_22_project, source_fact_22_owner, source_fact_22_parties from (values (0)) one left join lateral (select true as present, (p.key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_22 on true;
+  with source_rows as materialized (select p.key from public.projects p where (p.key = t.project_key) order by p.key) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where p.key is null), coalesce(source_home_24.present, false), source_home_24.project, source_home_24.owner, source_home_24.parties into source_0_present, source_fact_9_exists, source_fact_24_present, source_fact_24_project, source_fact_24_owner, source_fact_24_parties from (values (0)) one left join lateral (select true as present, (p.key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_24 on true;
 end if;
 end if;
 if tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or (('!' = any(new.target_project_keys) or '*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null)) then
 if (t.type in ('child.added', 'child.status', 'child.removed')) and (t.payload ->> 'child_key') is not null then
-  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.payload ->> 'child_key') order by p.key) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where p.project_key is null), coalesce(source_home_20.present, false), source_home_20.project, source_home_20.owner, source_home_20.parties into source_1_present, source_fact_5_exists, source_fact_20_present, source_fact_20_project, source_fact_20_owner, source_fact_20_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_20 on true;
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.payload ->> 'child_key') order by p.key) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where p.project_key is null), coalesce(source_home_22.present, false), source_home_22.project, source_home_22.owner, source_home_22.parties into source_1_present, source_fact_7_exists, source_fact_22_present, source_fact_22_project, source_fact_22_owner, source_fact_22_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_22 on true;
 end if;
 end if;
 if tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or (('!' = any(new.target_project_keys) or '*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null)) then
 if (t.type in ('step.recorded', 'plan.recorded')) and (t.payload ->> 'issue') is not null then
-  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.payload ->> 'issue') order by p.key) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where p.project_key is null), coalesce(source_home_21.present, false), source_home_21.project, source_home_21.owner, source_home_21.parties into source_2_present, source_fact_6_exists, source_fact_21_present, source_fact_21_project, source_fact_21_owner, source_fact_21_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_21 on true;
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.payload ->> 'issue') order by p.key) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where p.project_key is null), coalesce(source_home_23.present, false), source_home_23.project, source_home_23.owner, source_home_23.parties into source_2_present, source_fact_8_exists, source_fact_23_present, source_fact_23_project, source_fact_23_owner, source_fact_23_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_23 on true;
 end if;
 end if;
 if tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or (('!' = any(new.target_project_keys) or '*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null)) then
 if (t.issue_key) is not null then
-  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.issue_key) order by p.key) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where p.project_key is null), coalesce(source_home_23.present, false), source_home_23.project, source_home_23.owner, source_home_23.parties into source_3_present, source_fact_8_exists, source_fact_23_present, source_fact_23_project, source_fact_23_owner, source_fact_23_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_23 on true;
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.issue_key) order by p.key) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where p.project_key is null), coalesce(source_home_25.present, false), source_home_25.project, source_home_25.owner, source_home_25.parties into source_3_present, source_fact_10_exists, source_fact_25_present, source_fact_25_project, source_fact_25_owner, source_fact_25_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_25 on true;
+end if;
+end if;
+if true then
+if (t.type in ('child.added', 'child.status', 'child.removed')) and (t.issue_key) is not null then
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.issue_key) order by p.key) select (select count(*) <> 0 from source_rows), array(select (p.project_key)::text from source_rows p), exists (select from source_rows p where p.project_key is null) into source_4_present, source_fact_1_values, source_fact_3_exists;
 end if;
 end if;
 if tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or (('!' = any(new.target_project_keys) or '*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null)) then
 if (t.type in ('result.recorded', 'result.retracted')) and (t.payload ->> 'issue') is not null then
-  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.payload ->> 'issue') order by p.key) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where p.project_key is null), array(select (p.project_key)::text from source_rows p) into source_4_present, source_fact_12_exists, source_fact_27_values;
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.payload ->> 'issue') order by p.key) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where p.project_key is null), array(select (p.project_key)::text from source_rows p) into source_5_present, source_fact_14_exists, source_fact_29_values;
 end if;
 end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.payload is distinct from old.payload or new.type is distinct from old.type)) then
@@ -2842,7 +2854,7 @@ if (t.type = 'user_agent_state.updated') and ((t.payload ->> 'session_id')) is n
     perform 1 from public.agent_sessions p where (p.id = (t.payload ->> 'session_id')) order by p.id for key share;
   end if;
   with source_rows as materialized (select p.owner, p.parties, p.project_key from public.agent_sessions p where (p.id = (t.payload ->> 'session_id')) order by p.id) select (select count(*) <> 0 from source_rows), array(select (p.project_key)::text from source_rows p), exists (select from source_rows p where p.project_key is null and p.owner is null), exists (select from source_rows p), exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required), array(select person from (select distinct unnest(parties) as person from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) source) candidates
-		where not exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) into source_5_present, source_fact_0_values, source_fact_1_exists, source_fact_15_exists, source_fact_16_required, source_fact_16_parties;
+		where not exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) into source_6_present, source_fact_0_values, source_fact_2_exists, source_fact_17_exists, source_fact_18_required, source_fact_18_parties;
 end if;
 end if;
 if (tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or (('!' = any(new.target_project_keys) or '*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null))) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.payload is distinct from old.payload or new.type is distinct from old.type) or (('!' = any(new.target_project_keys) or '*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null)) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null) then
@@ -2850,7 +2862,7 @@ if (t.type = 'references.published') and (t.payload ->> 'artifact_id') is not nu
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.payload is distinct from old.payload or new.type is distinct from old.type) or (('!' = any(new.target_project_keys) or '*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null)) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null then
     perform 1 from public.artifact_versions p where (p.artifact_id::text = t.payload ->> 'artifact_id') and (p.artifact_id = (case when (t.payload ->> 'artifact_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.payload ->> 'artifact_id')::uuid end)) and (p.number::text = t.payload ->> 'version') and (p.number = (case when (t.payload ->> 'version') ~ '^-?[0-9]{1,18}$' then (t.payload ->> 'version')::bigint end)) order by p.id for key share;
   end if;
-  with source_rows as materialized (select p.owner, p.parties, p.project_key from public.artifact_versions p where (p.artifact_id::text = t.payload ->> 'artifact_id') and (p.artifact_id = (case when (t.payload ->> 'artifact_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.payload ->> 'artifact_id')::uuid end)) and (p.number::text = t.payload ->> 'version') and (p.number = (case when (t.payload ->> 'version') ~ '^-?[0-9]{1,18}$' then (t.payload ->> 'version')::bigint end)) order by p.id) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where p.project_key is null and p.owner is null), coalesce(source_home_25.present, false), source_home_25.project, source_home_25.owner, source_home_25.parties into source_6_present, source_fact_10_exists, source_fact_25_present, source_fact_25_project, source_fact_25_owner, source_fact_25_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_25 on true;
+  with source_rows as materialized (select p.owner, p.parties, p.project_key from public.artifact_versions p where (p.artifact_id::text = t.payload ->> 'artifact_id') and (p.artifact_id = (case when (t.payload ->> 'artifact_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.payload ->> 'artifact_id')::uuid end)) and (p.number::text = t.payload ->> 'version') and (p.number = (case when (t.payload ->> 'version') ~ '^-?[0-9]{1,18}$' then (t.payload ->> 'version')::bigint end)) order by p.id) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where p.project_key is null and p.owner is null), coalesce(source_home_27.present, false), source_home_27.project, source_home_27.owner, source_home_27.parties into source_7_present, source_fact_12_exists, source_fact_27_present, source_fact_27_project, source_fact_27_owner, source_fact_27_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_27 on true;
 end if;
 end if;
 if (tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or (('!' = any(new.target_project_keys) or '*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null))) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id) or (('!' = any(new.target_project_keys) or '*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null)) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null) then
@@ -2858,7 +2870,7 @@ if (t.artifact_id) is not null then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id) or (('!' = any(new.target_project_keys) or '*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null)) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null then
     perform 1 from public.artifacts p where (p.id = t.artifact_id) and (p.session_id is null) and (p.project_key is not null) order by p.id for key share;
   end if;
-  with source_rows as materialized (select p.owner, p.parties, p.subject_project from public.artifacts p where (p.id = t.artifact_id) and (p.session_id is null) and (p.project_key is not null) order by p.id) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where p.subject_project is null and p.owner is null), coalesce(source_home_24.present, false), source_home_24.project, source_home_24.owner, source_home_24.parties into source_7_present, source_fact_9_exists, source_fact_24_present, source_fact_24_project, source_fact_24_owner, source_fact_24_parties from (values (0)) one left join lateral (select true as present, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_24 on true;
+  with source_rows as materialized (select p.owner, p.parties, p.subject_project from public.artifacts p where (p.id = t.artifact_id) and (p.session_id is null) and (p.project_key is not null) order by p.id) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where p.subject_project is null and p.owner is null), coalesce(source_home_26.present, false), source_home_26.project, source_home_26.owner, source_home_26.parties into source_8_present, source_fact_11_exists, source_fact_26_present, source_fact_26_project, source_fact_26_owner, source_fact_26_parties from (values (0)) one left join lateral (select true as present, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_26 on true;
 end if;
 end if;
 if (tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or (('!' = any(new.target_project_keys) or '*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null))) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.payload is distinct from old.payload or new.type is distinct from old.type) or (('!' = any(new.target_project_keys) or '*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null)) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null) then
@@ -2866,7 +2878,7 @@ if (t.type like 'ask.%') and (coalesce(t.payload ->> 'ask_id', t.payload ->> 'id
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.payload is distinct from old.payload or new.type is distinct from old.type) or (('!' = any(new.target_project_keys) or '*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null)) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null then
     perform 1 from public.asks p where (p.id::text = coalesce(t.payload ->> 'ask_id', t.payload ->> 'id')) order by p.id for key share;
   end if;
-  with source_rows as materialized (select p.project_key from public.asks p where (p.id::text = coalesce(t.payload ->> 'ask_id', t.payload ->> 'id')) order by p.id) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null) or p.project_key = '!'), coalesce(source_home_17.present, false), source_home_17.project, source_home_17.owner, source_home_17.parties into source_8_present, source_fact_2_exists, source_fact_17_present, source_fact_17_project, source_fact_17_owner, source_fact_17_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_17 on true;
+  with source_rows as materialized (select p.project_key from public.asks p where (p.id::text = coalesce(t.payload ->> 'ask_id', t.payload ->> 'id')) order by p.id) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null) or p.project_key = '!'), coalesce(source_home_19.present, false), source_home_19.project, source_home_19.owner, source_home_19.parties into source_9_present, source_fact_4_exists, source_fact_19_present, source_fact_19_project, source_fact_19_owner, source_fact_19_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_19 on true;
 end if;
 end if;
 if (tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or (('!' = any(new.target_project_keys) or '*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null))) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.payload is distinct from old.payload or new.type is distinct from old.type) or (('!' = any(new.target_project_keys) or '*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null)) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null) then
@@ -2874,7 +2886,7 @@ if (t.type like 'comment.%') and (coalesce(t.payload ->> 'comment_id', t.payload
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.payload is distinct from old.payload or new.type is distinct from old.type) or (('!' = any(new.target_project_keys) or '*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null)) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null then
     perform 1 from public.comments p where (p.id::text = coalesce(t.payload ->> 'comment_id', t.payload ->> 'id')) order by p.id for key share;
   end if;
-  with source_rows as materialized (select p.project_key from public.comments p where (p.id::text = coalesce(t.payload ->> 'comment_id', t.payload ->> 'id')) order by p.id) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null) or p.project_key = '!'), coalesce(source_home_18.present, false), source_home_18.project, source_home_18.owner, source_home_18.parties into source_9_present, source_fact_3_exists, source_fact_18_present, source_fact_18_project, source_fact_18_owner, source_fact_18_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_18 on true;
+  with source_rows as materialized (select p.project_key from public.comments p where (p.id::text = coalesce(t.payload ->> 'comment_id', t.payload ->> 'id')) order by p.id) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null) or p.project_key = '!'), coalesce(source_home_20.present, false), source_home_20.project, source_home_20.owner, source_home_20.parties into source_10_present, source_fact_5_exists, source_fact_20_present, source_fact_20_project, source_fact_20_owner, source_fact_20_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_20 on true;
 end if;
 end if;
 if (tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or (('!' = any(new.target_project_keys) or '*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null))) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.payload is distinct from old.payload or new.type is distinct from old.type) or (('!' = any(new.target_project_keys) or '*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null)) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null) then
@@ -2882,8 +2894,8 @@ if (t.type like 'message.%') and (coalesce(t.payload ->> 'message_id', t.payload
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.payload is distinct from old.payload or new.type is distinct from old.type) or (('!' = any(new.target_project_keys) or '*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null)) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null then
     perform 1 from public.messages p where (p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id')) order by p.created_at, p.id for key share;
   end if;
-  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id')) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where ((p.project_key is null and p.owner is null) or p.target_project_keys is null) or p.project_key = '!'), exists (select from source_rows p where ((p.project_key is null and p.owner is null) or p.target_project_keys is null) or '!' = any(p.target_project_keys)), coalesce(source_home_19.present, false), source_home_19.project, source_home_19.owner, source_home_19.parties, array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
-		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) into source_10_present, source_fact_4_exists, source_fact_11_exists, source_fact_19_present, source_fact_19_project, source_fact_19_owner, source_fact_19_parties, source_fact_26_values, source_fact_30_required, source_fact_30_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_19 on true;
+  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.messages p where (p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id')) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where ((p.project_key is null and p.owner is null) or p.target_project_keys is null) or p.project_key = '!'), exists (select from source_rows p where ((p.project_key is null and p.owner is null) or p.target_project_keys is null) or '!' = any(p.target_project_keys)), coalesce(source_home_21.present, false), source_home_21.project, source_home_21.owner, source_home_21.parties, array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) into source_11_present, source_fact_6_exists, source_fact_13_exists, source_fact_21_present, source_fact_21_project, source_fact_21_owner, source_fact_21_parties, source_fact_28_values, source_fact_32_required, source_fact_32_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_21 on true;
 end if;
 end if;
 if (tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or (('!' = any(new.target_project_keys) or '*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null))) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.payload is distinct from old.payload or new.type is distinct from old.type) or (('!' = any(new.target_project_keys) or '*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null)) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null) then
@@ -2892,7 +2904,7 @@ if (t.type = 'message.delivery') and (t.payload ->> 'message_id') is not null an
     perform 1 from public.message_deliveries p where (p.message_id::text = t.payload ->> 'message_id') and (p.message_id = (case when (t.payload ->> 'message_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.payload ->> 'message_id')::uuid end)) and (p.attempt::text = t.payload ->> 'attempt') order by p.message_id, p.attempt for key share;
   end if;
   with source_rows as materialized (select p.owner, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.message_deliveries p where (p.message_id::text = t.payload ->> 'message_id') and (p.message_id = (case when (t.payload ->> 'message_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.payload ->> 'message_id')::uuid end)) and (p.attempt::text = t.payload ->> 'attempt') order by p.message_id, p.attempt) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where ((p.project_key is null and p.owner is null) or p.target_project_keys is null) or '!' = any(p.target_project_keys)), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
-		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) into source_11_present, source_fact_13_exists, source_fact_28_values, source_fact_31_required, source_fact_31_parties;
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) into source_12_present, source_fact_15_exists, source_fact_30_values, source_fact_33_required, source_fact_33_parties;
 end if;
 end if;
 if (tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or (('!' = any(new.target_project_keys) or '*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null))) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.payload is distinct from old.payload or new.type is distinct from old.type) or (('!' = any(new.target_project_keys) or '*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null)) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null) then
@@ -2901,18 +2913,18 @@ if (t.type = 'comment.delivery') and (t.payload ->> 'comment_id') is not null an
     perform 1 from public.comment_deliveries p where (p.comment_id::text = t.payload ->> 'comment_id') and (p.comment_id = (case when (t.payload ->> 'comment_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.payload ->> 'comment_id')::uuid end)) and (p.attempt::text = t.payload ->> 'attempt') and (p.target = t.payload ->> 'target') order by p.comment_id, p.target, p.attempt for key share;
   end if;
   with source_rows as materialized (select p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.comment_deliveries p where (p.comment_id::text = t.payload ->> 'comment_id') and (p.comment_id = (case when (t.payload ->> 'comment_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.payload ->> 'comment_id')::uuid end)) and (p.attempt::text = t.payload ->> 'attempt') and (p.target = t.payload ->> 'target') order by p.comment_id, p.target, p.attempt) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where ((p.project_key is null) or p.target_project_keys is null) or '!' = any(p.target_project_keys)), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
-		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) into source_12_present, source_fact_14_exists, source_fact_29_values, source_fact_32_required, source_fact_32_parties;
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) into source_13_present, source_fact_16_exists, source_fact_31_values, source_fact_34_required, source_fact_34_parties;
 end if;
 end if;
 copy_pending := ('!' = any(new.target_project_keys) or '*' = any(new.target_project_keys)) and (new.copied_project_keys is null or array_position(new.copied_project_keys, null) is not null);
 if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) or copy_pending then
-  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select project from (select unnest(source_fact_26_values) as project union all select unnest(source_fact_27_values) as project union all select unnest(source_fact_26_values) as project union all select unnest(source_fact_28_values) as project union all select unnest(source_fact_29_values) as project) source where project <> '!') copied where project is not null and project <> '' order by project);
-  if not (not source_fact_2_exists and not source_fact_3_exists and not source_fact_4_exists and not source_fact_5_exists and not source_fact_6_exists and not source_fact_7_exists and not source_fact_8_exists and not source_fact_9_exists and not source_fact_10_exists and not source_fact_4_exists and not source_fact_11_exists and not source_fact_12_exists and not source_fact_11_exists and not source_fact_13_exists and not source_fact_14_exists and not ((t.issue_key is not null) and not source_3_present)) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select project from (select unnest(source_fact_28_values) as project union all select unnest(source_fact_29_values) as project union all select unnest(source_fact_28_values) as project union all select unnest(source_fact_30_values) as project union all select unnest(source_fact_31_values) as project) source where project <> '!') copied where project is not null and project <> '' order by project);
+  if not (not source_fact_4_exists and not source_fact_5_exists and not source_fact_6_exists and not source_fact_7_exists and not source_fact_8_exists and not source_fact_9_exists and not source_fact_10_exists and not source_fact_11_exists and not source_fact_12_exists and not source_fact_6_exists and not source_fact_13_exists and not source_fact_14_exists and not source_fact_13_exists and not source_fact_15_exists and not source_fact_16_exists and not ((t.issue_key is not null) and not source_3_present)) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
 end if;
 if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) or copy_pending then
-  if exists (select from (select source_fact_30_parties as parties where source_fact_30_required union all select source_fact_30_parties as parties where source_fact_30_required union all select source_fact_31_parties as parties where source_fact_31_required union all select source_fact_32_parties as parties where source_fact_32_required union all select new.copied_parties as parties where new.copied_owner_required) copied) then
-    new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select source_fact_30_parties as parties where source_fact_30_required union all select source_fact_30_parties as parties where source_fact_30_required union all select source_fact_31_parties as parties where source_fact_31_required union all select source_fact_32_parties as parties where source_fact_32_required union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
-		where not exists (select from (select source_fact_30_parties as parties where source_fact_30_required union all select source_fact_30_parties as parties where source_fact_30_required union all select source_fact_31_parties as parties where source_fact_31_required union all select source_fact_32_parties as parties where source_fact_32_required union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  if exists (select from (select source_fact_32_parties as parties where source_fact_32_required union all select source_fact_32_parties as parties where source_fact_32_required union all select source_fact_33_parties as parties where source_fact_33_required union all select source_fact_34_parties as parties where source_fact_34_required union all select new.copied_parties as parties where new.copied_owner_required) copied) then
+    new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select source_fact_32_parties as parties where source_fact_32_required union all select source_fact_32_parties as parties where source_fact_32_required union all select source_fact_33_parties as parties where source_fact_33_required union all select source_fact_34_parties as parties where source_fact_34_required union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select source_fact_32_parties as parties where source_fact_32_required union all select source_fact_32_parties as parties where source_fact_32_required union all select source_fact_33_parties as parties where source_fact_33_required union all select source_fact_34_parties as parties where source_fact_34_required union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
     new.copied_owner_required := true;
   else
     new.copied_parties := '{}'::text[];
@@ -2922,14 +2934,14 @@ end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
 if array_position(t.copied_project_keys, null) is null then
-select * into k from (select home.project as key_subject_project, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties, case when (not (not source_fact_1_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (not source_fact_2_exists and not source_fact_3_exists and not source_fact_4_exists and not source_fact_5_exists and not source_fact_6_exists and not source_fact_7_exists and not source_fact_8_exists and not source_fact_9_exists and not source_fact_10_exists and not source_fact_4_exists and not source_fact_11_exists and not source_fact_12_exists and not source_fact_11_exists and not source_fact_13_exists and not source_fact_14_exists and not ((t.issue_key is not null) and not source_3_present)))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select '*'::text as project where (marked_every_project) union all select '!'::text as project where (t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and ((t.issue_key is not null) and not source_3_present) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '!') or exists (select from (select unnest(source_fact_0_values) as project union all select '*'::text as project where (marked_every_project) union all select '!'::text as project where (t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and ((t.issue_key is not null) and not source_3_present) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select '*'::text as project where (marked_every_project) union all select '!'::text as project where (t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and ((t.issue_key is not null) and not source_3_present) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select '{}'::text[] as parties where (t.type = 'user_agent_state.updated' and (t.payload ->> 'session_id') is not null) and not source_fact_15_exists union all select source_fact_16_parties as parties where source_fact_16_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select '{}'::text[] as parties where (t.type = 'user_agent_state.updated' and (t.payload ->> 'session_id') is not null) and not source_fact_15_exists union all select source_fact_16_parties as parties where source_fact_16_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
-		where not exists (select from (select '{}'::text[] as parties where (t.type = 'user_agent_state.updated' and (t.payload ->> 'session_id') is not null) and not source_fact_15_exists union all select source_fact_16_parties as parties where source_fact_16_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, home.writer_decides as key_writer_decides, home.writer_origin as key_writer_origin from (values (0)) one left join lateral (
-		select * from (select 0 as place, (source_fact_17_project)::text as project, (source_fact_17_owner)::text as owner, (source_fact_17_parties)::text[] as parties, (case when source_fact_17_project is null and source_fact_17_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_17_project is null and source_fact_17_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_17_present union all select 1 as place, (source_fact_18_project)::text as project, (source_fact_18_owner)::text as owner, (source_fact_18_parties)::text[] as parties, (case when source_fact_18_project is null and source_fact_18_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_18_project is null and source_fact_18_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_18_present union all select 2 as place, (source_fact_19_project)::text as project, (source_fact_19_owner)::text as owner, (source_fact_19_parties)::text[] as parties, (case when source_fact_19_project is null and source_fact_19_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_19_project is null and source_fact_19_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_19_present union all select 3 as place, (source_fact_20_project)::text as project, (source_fact_20_owner)::text as owner, (source_fact_20_parties)::text[] as parties, (case when source_fact_20_project is null and source_fact_20_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_20_project is null and source_fact_20_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_20_present union all select 4 as place, (source_fact_21_project)::text as project, (source_fact_21_owner)::text as owner, (source_fact_21_parties)::text[] as parties, (case when source_fact_21_project is null and source_fact_21_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_21_project is null and source_fact_21_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_21_present union all select 5 as place, (source_fact_22_project)::text as project, (source_fact_22_owner)::text as owner, (source_fact_22_parties)::text[] as parties, (case when source_fact_22_project is null and source_fact_22_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_22_project is null and source_fact_22_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_22_present union all select 6 as place, (source_fact_23_project)::text as project, (source_fact_23_owner)::text as owner, (source_fact_23_parties)::text[] as parties, (case when source_fact_23_project is null and source_fact_23_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_23_project is null and source_fact_23_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_23_present union all select 7 as place, (source_fact_24_project)::text as project, (source_fact_24_owner)::text as owner, (source_fact_24_parties)::text[] as parties, (case when source_fact_24_project is null and source_fact_24_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_24_project is null and source_fact_24_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_24_present union all select 8 as place, (source_fact_25_project)::text as project, (source_fact_25_owner)::text as owner, (source_fact_25_parties)::text[] as parties, (case when source_fact_25_project is null and source_fact_25_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_25_project is null and source_fact_25_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_25_present union all select 9 as place, (source_fact_19_project)::text as project, (source_fact_19_owner)::text as owner, (source_fact_19_parties)::text[] as parties, (case when source_fact_19_project is null and source_fact_19_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_19_project is null and source_fact_19_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_19_present union all select 10 as place, (writer.project_key)::text as project, (writer.owner)::text as owner, (writer.parties)::text[] as parties, (true)::boolean as writer_decides, (writer.writer_origin)::text as writer_origin from (select recorded_writer.project_key as project_key, recorded_writer.owner as owner, recorded_writer.parties as parties, recorded_writer.writer_origin as writer_origin) writer union all select 11 as place, ('!')::text as project, (null::text)::text as owner, (null::text[])::text[] as parties, (false)::boolean as writer_decides, ('parent')::text as writer_origin where (t.issue_key is not null) and not source_3_present union all select 12 as place, (null::text)::text as project, (case t.actor ->> 'kind' when 'session' then coalesce('session:' || nullif(t.actor ->> 'id', ''), 'person:' || nullif(t.actor ->> 'owner', ''), 'session:' || (t.actor ->> 'id')) when 'user' then 'person:' || (t.actor ->> 'id') else 'deployment' end)::text as owner, (array(select distinct person from unnest(array[(case t.actor ->> 'kind' when 'session' then coalesce('session:' || nullif(t.actor ->> 'id', ''), 'person:' || nullif(t.actor ->> 'owner', ''), 'session:' || (t.actor ->> 'id')) when 'user' then 'person:' || (t.actor ->> 'id') else 'deployment' end)::text]) person where person like 'person:%'))::text[] as parties, (false)::boolean as writer_decides, ('owner')::text as writer_origin ) homes
+select * into k from (select home.project as key_subject_project, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties, case when (not (not source_fact_2_exists and not source_fact_3_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (not source_fact_4_exists and not source_fact_5_exists and not source_fact_6_exists and not source_fact_7_exists and not source_fact_8_exists and not source_fact_9_exists and not source_fact_10_exists and not source_fact_11_exists and not source_fact_12_exists and not source_fact_6_exists and not source_fact_13_exists and not source_fact_14_exists and not source_fact_13_exists and not source_fact_15_exists and not source_fact_16_exists and not ((t.issue_key is not null) and not source_3_present)))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select '*'::text as project where (marked_every_project) union all select '!'::text as project where (t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and ((t.issue_key is not null) and not source_3_present) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '!') or exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select '*'::text as project where (marked_every_project) union all select '!'::text as project where (t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and ((t.issue_key is not null) and not source_3_present) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select '*'::text as project where (marked_every_project) union all select '!'::text as project where (t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and ((t.issue_key is not null) and not source_3_present) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select '{}'::text[] as parties where (t.type = 'user_agent_state.updated' and (t.payload ->> 'session_id') is not null) and not source_fact_17_exists union all select source_fact_18_parties as parties where source_fact_18_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select '{}'::text[] as parties where (t.type = 'user_agent_state.updated' and (t.payload ->> 'session_id') is not null) and not source_fact_17_exists union all select source_fact_18_parties as parties where source_fact_18_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select '{}'::text[] as parties where (t.type = 'user_agent_state.updated' and (t.payload ->> 'session_id') is not null) and not source_fact_17_exists union all select source_fact_18_parties as parties where source_fact_18_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, home.writer_decides as key_writer_decides, home.writer_origin as key_writer_origin from (values (0)) one left join lateral (
+		select * from (select 0 as place, (source_fact_19_project)::text as project, (source_fact_19_owner)::text as owner, (source_fact_19_parties)::text[] as parties, (case when source_fact_19_project is null and source_fact_19_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_19_project is null and source_fact_19_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_19_present union all select 1 as place, (source_fact_20_project)::text as project, (source_fact_20_owner)::text as owner, (source_fact_20_parties)::text[] as parties, (case when source_fact_20_project is null and source_fact_20_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_20_project is null and source_fact_20_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_20_present union all select 2 as place, (source_fact_21_project)::text as project, (source_fact_21_owner)::text as owner, (source_fact_21_parties)::text[] as parties, (case when source_fact_21_project is null and source_fact_21_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_21_project is null and source_fact_21_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_21_present union all select 3 as place, (source_fact_22_project)::text as project, (source_fact_22_owner)::text as owner, (source_fact_22_parties)::text[] as parties, (case when source_fact_22_project is null and source_fact_22_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_22_project is null and source_fact_22_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_22_present union all select 4 as place, (source_fact_23_project)::text as project, (source_fact_23_owner)::text as owner, (source_fact_23_parties)::text[] as parties, (case when source_fact_23_project is null and source_fact_23_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_23_project is null and source_fact_23_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_23_present union all select 5 as place, (source_fact_24_project)::text as project, (source_fact_24_owner)::text as owner, (source_fact_24_parties)::text[] as parties, (case when source_fact_24_project is null and source_fact_24_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_24_project is null and source_fact_24_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_24_present union all select 6 as place, (source_fact_25_project)::text as project, (source_fact_25_owner)::text as owner, (source_fact_25_parties)::text[] as parties, (case when source_fact_25_project is null and source_fact_25_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_25_project is null and source_fact_25_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_25_present union all select 7 as place, (source_fact_26_project)::text as project, (source_fact_26_owner)::text as owner, (source_fact_26_parties)::text[] as parties, (case when source_fact_26_project is null and source_fact_26_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_26_project is null and source_fact_26_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_26_present union all select 8 as place, (source_fact_27_project)::text as project, (source_fact_27_owner)::text as owner, (source_fact_27_parties)::text[] as parties, (case when source_fact_27_project is null and source_fact_27_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_27_project is null and source_fact_27_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_27_present union all select 9 as place, (source_fact_21_project)::text as project, (source_fact_21_owner)::text as owner, (source_fact_21_parties)::text[] as parties, (case when source_fact_21_project is null and source_fact_21_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_21_project is null and source_fact_21_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_21_present union all select 10 as place, (writer.project_key)::text as project, (writer.owner)::text as owner, (writer.parties)::text[] as parties, (true)::boolean as writer_decides, (writer.writer_origin)::text as writer_origin from (select recorded_writer.project_key as project_key, recorded_writer.owner as owner, recorded_writer.parties as parties, recorded_writer.writer_origin as writer_origin) writer union all select 11 as place, ('!')::text as project, (null::text)::text as owner, (null::text[])::text[] as parties, (false)::boolean as writer_decides, ('parent')::text as writer_origin where (t.issue_key is not null) and not source_3_present union all select 12 as place, (null::text)::text as project, (case t.actor ->> 'kind' when 'session' then coalesce('session:' || nullif(t.actor ->> 'id', ''), 'person:' || nullif(t.actor ->> 'owner', ''), 'session:' || (t.actor ->> 'id')) when 'user' then 'person:' || (t.actor ->> 'id') else 'deployment' end)::text as owner, (array(select distinct person from unnest(array[(case t.actor ->> 'kind' when 'session' then coalesce('session:' || nullif(t.actor ->> 'id', ''), 'person:' || nullif(t.actor ->> 'owner', ''), 'session:' || (t.actor ->> 'id')) when 'user' then 'person:' || (t.actor ->> 'id') else 'deployment' end)::text]) person where person like 'person:%'))::text[] as parties, (false)::boolean as writer_decides, ('owner')::text as writer_origin ) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
 else
-select * into k from (select home.project as key_subject_project, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties, case when (not (not source_fact_1_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (not source_fact_2_exists and not source_fact_3_exists and not source_fact_4_exists and not source_fact_5_exists and not source_fact_6_exists and not source_fact_7_exists and not source_fact_8_exists and not source_fact_9_exists and not source_fact_10_exists and not source_fact_4_exists and not source_fact_11_exists and not source_fact_12_exists and not source_fact_11_exists and not source_fact_13_exists and not source_fact_14_exists and not ((t.issue_key is not null) and not source_3_present)))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select '*'::text as project where (marked_every_project) union all select '!'::text as project where (t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and ((t.issue_key is not null) and not source_3_present) union all select unnest(t.copied_project_keys) as project union all select project from (select unnest(source_fact_26_values) as project union all select unnest(source_fact_27_values) as project union all select unnest(source_fact_26_values) as project union all select unnest(source_fact_28_values) as project union all select unnest(source_fact_29_values) as project) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' and targets.project = '!') or exists (select from (select unnest(source_fact_0_values) as project union all select '*'::text as project where (marked_every_project) union all select '!'::text as project where (t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and ((t.issue_key is not null) and not source_3_present) union all select unnest(t.copied_project_keys) as project union all select project from (select unnest(source_fact_26_values) as project union all select unnest(source_fact_27_values) as project union all select unnest(source_fact_26_values) as project union all select unnest(source_fact_28_values) as project union all select unnest(source_fact_29_values) as project) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select '*'::text as project where (marked_every_project) union all select '!'::text as project where (t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and ((t.issue_key is not null) and not source_3_present) union all select unnest(t.copied_project_keys) as project union all select project from (select unnest(source_fact_26_values) as project union all select unnest(source_fact_27_values) as project union all select unnest(source_fact_26_values) as project union all select unnest(source_fact_28_values) as project union all select unnest(source_fact_29_values) as project) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select '{}'::text[] as parties where (t.type = 'user_agent_state.updated' and (t.payload ->> 'session_id') is not null) and not source_fact_15_exists union all select source_fact_16_parties as parties where source_fact_16_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select source_fact_30_parties as parties where source_fact_30_required union all select source_fact_30_parties as parties where source_fact_30_required union all select source_fact_31_parties as parties where source_fact_31_required union all select source_fact_32_parties as parties where source_fact_32_required) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select '{}'::text[] as parties where (t.type = 'user_agent_state.updated' and (t.payload ->> 'session_id') is not null) and not source_fact_15_exists union all select source_fact_16_parties as parties where source_fact_16_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select source_fact_30_parties as parties where source_fact_30_required union all select source_fact_30_parties as parties where source_fact_30_required union all select source_fact_31_parties as parties where source_fact_31_required union all select source_fact_32_parties as parties where source_fact_32_required) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
-		where not exists (select from (select '{}'::text[] as parties where (t.type = 'user_agent_state.updated' and (t.payload ->> 'session_id') is not null) and not source_fact_15_exists union all select source_fact_16_parties as parties where source_fact_16_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select source_fact_30_parties as parties where source_fact_30_required union all select source_fact_30_parties as parties where source_fact_30_required union all select source_fact_31_parties as parties where source_fact_31_required union all select source_fact_32_parties as parties where source_fact_32_required) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, home.writer_decides as key_writer_decides, home.writer_origin as key_writer_origin from (values (0)) one left join lateral (
-		select * from (select 0 as place, (source_fact_17_project)::text as project, (source_fact_17_owner)::text as owner, (source_fact_17_parties)::text[] as parties, (case when source_fact_17_project is null and source_fact_17_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_17_project is null and source_fact_17_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_17_present union all select 1 as place, (source_fact_18_project)::text as project, (source_fact_18_owner)::text as owner, (source_fact_18_parties)::text[] as parties, (case when source_fact_18_project is null and source_fact_18_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_18_project is null and source_fact_18_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_18_present union all select 2 as place, (source_fact_19_project)::text as project, (source_fact_19_owner)::text as owner, (source_fact_19_parties)::text[] as parties, (case when source_fact_19_project is null and source_fact_19_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_19_project is null and source_fact_19_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_19_present union all select 3 as place, (source_fact_20_project)::text as project, (source_fact_20_owner)::text as owner, (source_fact_20_parties)::text[] as parties, (case when source_fact_20_project is null and source_fact_20_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_20_project is null and source_fact_20_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_20_present union all select 4 as place, (source_fact_21_project)::text as project, (source_fact_21_owner)::text as owner, (source_fact_21_parties)::text[] as parties, (case when source_fact_21_project is null and source_fact_21_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_21_project is null and source_fact_21_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_21_present union all select 5 as place, (source_fact_22_project)::text as project, (source_fact_22_owner)::text as owner, (source_fact_22_parties)::text[] as parties, (case when source_fact_22_project is null and source_fact_22_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_22_project is null and source_fact_22_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_22_present union all select 6 as place, (source_fact_23_project)::text as project, (source_fact_23_owner)::text as owner, (source_fact_23_parties)::text[] as parties, (case when source_fact_23_project is null and source_fact_23_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_23_project is null and source_fact_23_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_23_present union all select 7 as place, (source_fact_24_project)::text as project, (source_fact_24_owner)::text as owner, (source_fact_24_parties)::text[] as parties, (case when source_fact_24_project is null and source_fact_24_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_24_project is null and source_fact_24_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_24_present union all select 8 as place, (source_fact_25_project)::text as project, (source_fact_25_owner)::text as owner, (source_fact_25_parties)::text[] as parties, (case when source_fact_25_project is null and source_fact_25_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_25_project is null and source_fact_25_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_25_present union all select 9 as place, (source_fact_19_project)::text as project, (source_fact_19_owner)::text as owner, (source_fact_19_parties)::text[] as parties, (case when source_fact_19_project is null and source_fact_19_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_19_project is null and source_fact_19_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_19_present union all select 10 as place, (writer.project_key)::text as project, (writer.owner)::text as owner, (writer.parties)::text[] as parties, (true)::boolean as writer_decides, (writer.writer_origin)::text as writer_origin from (select recorded_writer.project_key as project_key, recorded_writer.owner as owner, recorded_writer.parties as parties, recorded_writer.writer_origin as writer_origin) writer union all select 11 as place, ('!')::text as project, (null::text)::text as owner, (null::text[])::text[] as parties, (false)::boolean as writer_decides, ('parent')::text as writer_origin where (t.issue_key is not null) and not source_3_present union all select 12 as place, (null::text)::text as project, (case t.actor ->> 'kind' when 'session' then coalesce('session:' || nullif(t.actor ->> 'id', ''), 'person:' || nullif(t.actor ->> 'owner', ''), 'session:' || (t.actor ->> 'id')) when 'user' then 'person:' || (t.actor ->> 'id') else 'deployment' end)::text as owner, (array(select distinct person from unnest(array[(case t.actor ->> 'kind' when 'session' then coalesce('session:' || nullif(t.actor ->> 'id', ''), 'person:' || nullif(t.actor ->> 'owner', ''), 'session:' || (t.actor ->> 'id')) when 'user' then 'person:' || (t.actor ->> 'id') else 'deployment' end)::text]) person where person like 'person:%'))::text[] as parties, (false)::boolean as writer_decides, ('owner')::text as writer_origin ) homes
+select * into k from (select home.project as key_subject_project, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties, case when (not (not source_fact_2_exists and not source_fact_3_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (not source_fact_4_exists and not source_fact_5_exists and not source_fact_6_exists and not source_fact_7_exists and not source_fact_8_exists and not source_fact_9_exists and not source_fact_10_exists and not source_fact_11_exists and not source_fact_12_exists and not source_fact_6_exists and not source_fact_13_exists and not source_fact_14_exists and not source_fact_13_exists and not source_fact_15_exists and not source_fact_16_exists and not ((t.issue_key is not null) and not source_3_present)))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select '*'::text as project where (marked_every_project) union all select '!'::text as project where (t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and ((t.issue_key is not null) and not source_3_present) union all select unnest(t.copied_project_keys) as project union all select project from (select unnest(source_fact_28_values) as project union all select unnest(source_fact_29_values) as project union all select unnest(source_fact_28_values) as project union all select unnest(source_fact_30_values) as project union all select unnest(source_fact_31_values) as project) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' and targets.project = '!') or exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select '*'::text as project where (marked_every_project) union all select '!'::text as project where (t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and ((t.issue_key is not null) and not source_3_present) union all select unnest(t.copied_project_keys) as project union all select project from (select unnest(source_fact_28_values) as project union all select unnest(source_fact_29_values) as project union all select unnest(source_fact_28_values) as project union all select unnest(source_fact_30_values) as project union all select unnest(source_fact_31_values) as project) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select '*'::text as project where (marked_every_project) union all select '!'::text as project where (t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and ((t.issue_key is not null) and not source_3_present) union all select unnest(t.copied_project_keys) as project union all select project from (select unnest(source_fact_28_values) as project union all select unnest(source_fact_29_values) as project union all select unnest(source_fact_28_values) as project union all select unnest(source_fact_30_values) as project union all select unnest(source_fact_31_values) as project) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select '{}'::text[] as parties where (t.type = 'user_agent_state.updated' and (t.payload ->> 'session_id') is not null) and not source_fact_17_exists union all select source_fact_18_parties as parties where source_fact_18_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select source_fact_32_parties as parties where source_fact_32_required union all select source_fact_32_parties as parties where source_fact_32_required union all select source_fact_33_parties as parties where source_fact_33_required union all select source_fact_34_parties as parties where source_fact_34_required) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select '{}'::text[] as parties where (t.type = 'user_agent_state.updated' and (t.payload ->> 'session_id') is not null) and not source_fact_17_exists union all select source_fact_18_parties as parties where source_fact_18_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select source_fact_32_parties as parties where source_fact_32_required union all select source_fact_32_parties as parties where source_fact_32_required union all select source_fact_33_parties as parties where source_fact_33_required union all select source_fact_34_parties as parties where source_fact_34_required) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select '{}'::text[] as parties where (t.type = 'user_agent_state.updated' and (t.payload ->> 'session_id') is not null) and not source_fact_17_exists union all select source_fact_18_parties as parties where source_fact_18_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select source_fact_32_parties as parties where source_fact_32_required union all select source_fact_32_parties as parties where source_fact_32_required union all select source_fact_33_parties as parties where source_fact_33_required union all select source_fact_34_parties as parties where source_fact_34_required) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, home.writer_decides as key_writer_decides, home.writer_origin as key_writer_origin from (values (0)) one left join lateral (
+		select * from (select 0 as place, (source_fact_19_project)::text as project, (source_fact_19_owner)::text as owner, (source_fact_19_parties)::text[] as parties, (case when source_fact_19_project is null and source_fact_19_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_19_project is null and source_fact_19_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_19_present union all select 1 as place, (source_fact_20_project)::text as project, (source_fact_20_owner)::text as owner, (source_fact_20_parties)::text[] as parties, (case when source_fact_20_project is null and source_fact_20_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_20_project is null and source_fact_20_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_20_present union all select 2 as place, (source_fact_21_project)::text as project, (source_fact_21_owner)::text as owner, (source_fact_21_parties)::text[] as parties, (case when source_fact_21_project is null and source_fact_21_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_21_project is null and source_fact_21_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_21_present union all select 3 as place, (source_fact_22_project)::text as project, (source_fact_22_owner)::text as owner, (source_fact_22_parties)::text[] as parties, (case when source_fact_22_project is null and source_fact_22_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_22_project is null and source_fact_22_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_22_present union all select 4 as place, (source_fact_23_project)::text as project, (source_fact_23_owner)::text as owner, (source_fact_23_parties)::text[] as parties, (case when source_fact_23_project is null and source_fact_23_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_23_project is null and source_fact_23_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_23_present union all select 5 as place, (source_fact_24_project)::text as project, (source_fact_24_owner)::text as owner, (source_fact_24_parties)::text[] as parties, (case when source_fact_24_project is null and source_fact_24_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_24_project is null and source_fact_24_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_24_present union all select 6 as place, (source_fact_25_project)::text as project, (source_fact_25_owner)::text as owner, (source_fact_25_parties)::text[] as parties, (case when source_fact_25_project is null and source_fact_25_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_25_project is null and source_fact_25_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_25_present union all select 7 as place, (source_fact_26_project)::text as project, (source_fact_26_owner)::text as owner, (source_fact_26_parties)::text[] as parties, (case when source_fact_26_project is null and source_fact_26_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_26_project is null and source_fact_26_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_26_present union all select 8 as place, (source_fact_27_project)::text as project, (source_fact_27_owner)::text as owner, (source_fact_27_parties)::text[] as parties, (case when source_fact_27_project is null and source_fact_27_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_27_project is null and source_fact_27_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_27_present union all select 9 as place, (source_fact_21_project)::text as project, (source_fact_21_owner)::text as owner, (source_fact_21_parties)::text[] as parties, (case when source_fact_21_project is null and source_fact_21_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_21_project is null and source_fact_21_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_21_present union all select 10 as place, (writer.project_key)::text as project, (writer.owner)::text as owner, (writer.parties)::text[] as parties, (true)::boolean as writer_decides, (writer.writer_origin)::text as writer_origin from (select recorded_writer.project_key as project_key, recorded_writer.owner as owner, recorded_writer.parties as parties, recorded_writer.writer_origin as writer_origin) writer union all select 11 as place, ('!')::text as project, (null::text)::text as owner, (null::text[])::text[] as parties, (false)::boolean as writer_decides, ('parent')::text as writer_origin where (t.issue_key is not null) and not source_3_present union all select 12 as place, (null::text)::text as project, (case t.actor ->> 'kind' when 'session' then coalesce('session:' || nullif(t.actor ->> 'id', ''), 'person:' || nullif(t.actor ->> 'owner', ''), 'session:' || (t.actor ->> 'id')) when 'user' then 'person:' || (t.actor ->> 'id') else 'deployment' end)::text as owner, (array(select distinct person from unnest(array[(case t.actor ->> 'kind' when 'session' then coalesce('session:' || nullif(t.actor ->> 'id', ''), 'person:' || nullif(t.actor ->> 'owner', ''), 'session:' || (t.actor ->> 'id')) when 'user' then 'person:' || (t.actor ->> 'id') else 'deployment' end)::text]) person where person like 'person:%'))::text[] as parties, (false)::boolean as writer_decides, ('owner')::text as writer_origin ) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
 end if;
 else
@@ -2938,8 +2950,8 @@ t.owner := old.owner;
 t.parties := old.parties;
 t.writer_decides := old.writer_decides;
 t.writer_origin := old.writer_origin;
-select * into k from (select home.project as key_subject_project, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties, case when (not (not source_fact_1_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (not source_fact_2_exists and not source_fact_3_exists and not source_fact_4_exists and not source_fact_5_exists and not source_fact_6_exists and not source_fact_7_exists and not source_fact_8_exists and not source_fact_9_exists and not source_fact_10_exists and not source_fact_4_exists and not source_fact_11_exists and not source_fact_12_exists and not source_fact_11_exists and not source_fact_13_exists and not source_fact_14_exists and not ((t.issue_key is not null) and not source_3_present)))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select '*'::text as project where (marked_every_project) union all select '!'::text as project where (t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and ((t.issue_key is not null) and not source_3_present) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '!') or exists (select from (select unnest(source_fact_0_values) as project union all select '*'::text as project where (marked_every_project) union all select '!'::text as project where (t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and ((t.issue_key is not null) and not source_3_present) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select '*'::text as project where (marked_every_project) union all select '!'::text as project where (t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and ((t.issue_key is not null) and not source_3_present) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select '{}'::text[] as parties where (t.type = 'user_agent_state.updated' and (t.payload ->> 'session_id') is not null) and not source_fact_15_exists union all select source_fact_16_parties as parties where source_fact_16_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select '{}'::text[] as parties where (t.type = 'user_agent_state.updated' and (t.payload ->> 'session_id') is not null) and not source_fact_15_exists union all select source_fact_16_parties as parties where source_fact_16_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
-		where not exists (select from (select '{}'::text[] as parties where (t.type = 'user_agent_state.updated' and (t.payload ->> 'session_id') is not null) and not source_fact_15_exists union all select source_fact_16_parties as parties where source_fact_16_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, home.writer_decides as key_writer_decides, home.writer_origin as key_writer_origin from (values (0)) one left join lateral (
+select * into k from (select home.project as key_subject_project, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties, case when (not (not source_fact_2_exists and not source_fact_3_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (not source_fact_4_exists and not source_fact_5_exists and not source_fact_6_exists and not source_fact_7_exists and not source_fact_8_exists and not source_fact_9_exists and not source_fact_10_exists and not source_fact_11_exists and not source_fact_12_exists and not source_fact_6_exists and not source_fact_13_exists and not source_fact_14_exists and not source_fact_13_exists and not source_fact_15_exists and not source_fact_16_exists and not ((t.issue_key is not null) and not source_3_present)))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select '*'::text as project where (marked_every_project) union all select '!'::text as project where (t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and ((t.issue_key is not null) and not source_3_present) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '!') or exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select '*'::text as project where (marked_every_project) union all select '!'::text as project where (t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and ((t.issue_key is not null) and not source_3_present) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select '*'::text as project where (marked_every_project) union all select '!'::text as project where (t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and ((t.issue_key is not null) and not source_3_present) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select '{}'::text[] as parties where (t.type = 'user_agent_state.updated' and (t.payload ->> 'session_id') is not null) and not source_fact_17_exists union all select source_fact_18_parties as parties where source_fact_18_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select '{}'::text[] as parties where (t.type = 'user_agent_state.updated' and (t.payload ->> 'session_id') is not null) and not source_fact_17_exists union all select source_fact_18_parties as parties where source_fact_18_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select '{}'::text[] as parties where (t.type = 'user_agent_state.updated' and (t.payload ->> 'session_id') is not null) and not source_fact_17_exists union all select source_fact_18_parties as parties where source_fact_18_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, home.writer_decides as key_writer_decides, home.writer_origin as key_writer_origin from (values (0)) one left join lateral (
 		select * from (select 0 as place, (t.subject_project)::text as project, (t.owner)::text as owner, (t.parties)::text[] as parties, (t.writer_decides)::boolean as writer_decides, (t.writer_origin)::text as writer_origin  union all select 1 as place, (t.subject_project)::text as project, (t.owner)::text as owner, (t.parties)::text[] as parties, (t.writer_decides)::boolean as writer_decides, (t.writer_origin)::text as writer_origin  union all select 2 as place, (t.subject_project)::text as project, (t.owner)::text as owner, (t.parties)::text[] as parties, (t.writer_decides)::boolean as writer_decides, (t.writer_origin)::text as writer_origin  union all select 3 as place, (t.subject_project)::text as project, (t.owner)::text as owner, (t.parties)::text[] as parties, (t.writer_decides)::boolean as writer_decides, (t.writer_origin)::text as writer_origin  union all select 4 as place, (t.subject_project)::text as project, (t.owner)::text as owner, (t.parties)::text[] as parties, (t.writer_decides)::boolean as writer_decides, (t.writer_origin)::text as writer_origin  union all select 5 as place, (t.subject_project)::text as project, (t.owner)::text as owner, (t.parties)::text[] as parties, (t.writer_decides)::boolean as writer_decides, (t.writer_origin)::text as writer_origin  union all select 6 as place, (t.subject_project)::text as project, (t.owner)::text as owner, (t.parties)::text[] as parties, (t.writer_decides)::boolean as writer_decides, (t.writer_origin)::text as writer_origin  union all select 7 as place, (t.subject_project)::text as project, (t.owner)::text as owner, (t.parties)::text[] as parties, (t.writer_decides)::boolean as writer_decides, (t.writer_origin)::text as writer_origin  union all select 8 as place, (t.subject_project)::text as project, (t.owner)::text as owner, (t.parties)::text[] as parties, (t.writer_decides)::boolean as writer_decides, (t.writer_origin)::text as writer_origin  union all select 9 as place, (t.subject_project)::text as project, (t.owner)::text as owner, (t.parties)::text[] as parties, (t.writer_decides)::boolean as writer_decides, (t.writer_origin)::text as writer_origin  union all select 10 as place, (t.subject_project)::text as project, (t.owner)::text as owner, (t.parties)::text[] as parties, (t.writer_decides)::boolean as writer_decides, (t.writer_origin)::text as writer_origin  union all select 11 as place, ('!')::text as project, (null::text)::text as owner, (null::text[])::text[] as parties, (false)::boolean as writer_decides, ('parent')::text as writer_origin where (t.issue_key is not null) and not source_3_present union all select 12 as place, (null::text)::text as project, (case t.actor ->> 'kind' when 'session' then coalesce('session:' || nullif(t.actor ->> 'id', ''), 'person:' || nullif(t.actor ->> 'owner', ''), 'session:' || (t.actor ->> 'id')) when 'user' then 'person:' || (t.actor ->> 'id') else 'deployment' end)::text as owner, (array(select distinct person from unnest(array[(case t.actor ->> 'kind' when 'session' then coalesce('session:' || nullif(t.actor ->> 'id', ''), 'person:' || nullif(t.actor ->> 'owner', ''), 'session:' || (t.actor ->> 'id')) when 'user' then 'person:' || (t.actor ->> 'id') else 'deployment' end)::text]) person where person like 'person:%'))::text[] as parties, (false)::boolean as writer_decides, ('owner')::text as writer_origin ) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
 end if;
@@ -2951,15 +2963,13 @@ new.target_owner_required := k.key_target_owner_required;
 new.target_parties := k.key_target_parties;
 new.writer_decides := k.key_writer_decides;
 new.writer_origin := k.key_writer_origin;
-if new.subject_project is null and current_setting('dispatch.key_fill', true) is distinct from 'events' then
-  if exists (select from unnest(array[case when (t.actor)::jsonb ->> 'kind' = 'session' then (t.actor)::jsonb ->> 'id' else (t.actor)::jsonb -> 'act' ->> 'session' end, case when (case t.actor ->> 'kind' when 'session' then coalesce('session:' || nullif(t.actor ->> 'id', ''), 'person:' || nullif(t.actor ->> 'owner', ''), 'session:' || (t.actor ->> 'id')) when 'user' then 'person:' || (t.actor ->> 'id') else 'deployment' end)::text like 'session:%' then substring((case t.actor ->> 'kind' when 'session' then coalesce('session:' || nullif(t.actor ->> 'id', ''), 'person:' || nullif(t.actor ->> 'owner', ''), 'session:' || (t.actor ->> 'id')) when 'user' then 'person:' || (t.actor ->> 'id') else 'deployment' end)::text from 9) end]) named(id) where named.id <> '' and not exists (select from public.agent_sessions held where held.id = named.id and held.project_key is not null)) then
-    if not exists (select from public.key_fills fill where fill.table_name = 'events' and fill.started_at is not null) then
-      new.subject_project := null;
-      new.writer_decides := null;
-      new.owner := null;
-      new.parties := null;
-      if (case when (case t.actor ->> 'kind' when 'session' then coalesce('session:' || nullif(t.actor ->> 'id', ''), 'person:' || nullif(t.actor ->> 'owner', ''), 'session:' || (t.actor ->> 'id')) when 'user' then 'person:' || (t.actor ->> 'id') else 'deployment' end)::text like 'session:%' then substring((case t.actor ->> 'kind' when 'session' then coalesce('session:' || nullif(t.actor ->> 'id', ''), 'person:' || nullif(t.actor ->> 'owner', ''), 'session:' || (t.actor ->> 'id')) when 'user' then 'person:' || (t.actor ->> 'id') else 'deployment' end)::text from 9) end) <> '' then new.writer_origin := 'conversation'; end if;
-    end if;
+if awaited and (new.subject_project is null or new.writer_decides) and current_setting('dispatch.key_fill', true) is distinct from 'events' then
+  if not exists (select from public.key_fills fill where fill.table_name = 'events' and fill.started_at is not null) then
+    new.subject_project := null;
+    new.writer_decides := null;
+    new.owner := null;
+    new.parties := null;
+    if (case t.actor ->> 'kind' when 'session' then coalesce('session:' || nullif(t.actor ->> 'id', ''), 'person:' || nullif(t.actor ->> 'owner', ''), 'session:' || (t.actor ->> 'id')) when 'user' then 'person:' || (t.actor ->> 'id') else 'deployment' end)::text like 'session:_%' then new.writer_origin := 'conversation'; end if;
   end if;
 end if;
 return new;
@@ -3586,6 +3596,7 @@ declare
   k record;
   recorded_writer record;
   replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+  awaited boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_1_present boolean := false; source_fact_1_project text; source_fact_1_owner text; source_fact_1_parties text[];
@@ -3615,6 +3626,7 @@ end if;
 t := new;
 if tg_op = 'INSERT' or replacing or was_unfilled or new.writer_project_known is null then
   select * into recorded_writer from public.dispatch_writer_keys((t.author)::jsonb, t.writer_project, t.writer_person, coalesce(t.writer_recorded, false), (case t.author ->> 'kind' when 'session' then coalesce('session:' || nullif(t.author ->> 'id', ''), 'person:' || nullif(t.author ->> 'owner', ''), 'session:' || (t.author ->> 'id')) when 'user' then 'person:' || (t.author ->> 'id') else 'deployment' end)::text, (null::text)::text, t.writer_origin);
+  awaited := recorded_writer.awaited;
 end if;
 if tg_op = 'INSERT' or replacing or new.writer_project_known is null then
   new.writer_project := recorded_writer.writer_project;
@@ -3680,15 +3692,13 @@ new.target_owner_required := k.key_target_owner_required;
 new.target_parties := k.key_target_parties;
 new.writer_decides := k.key_writer_decides;
 new.writer_origin := k.key_writer_origin;
-if new.project_key is null and current_setting('dispatch.key_fill', true) is distinct from 'going_requests' then
-  if exists (select from unnest(array[case when (t.author)::jsonb ->> 'kind' = 'session' then (t.author)::jsonb ->> 'id' else (t.author)::jsonb -> 'act' ->> 'session' end, case when (case t.author ->> 'kind' when 'session' then coalesce('session:' || nullif(t.author ->> 'id', ''), 'person:' || nullif(t.author ->> 'owner', ''), 'session:' || (t.author ->> 'id')) when 'user' then 'person:' || (t.author ->> 'id') else 'deployment' end)::text like 'session:%' then substring((case t.author ->> 'kind' when 'session' then coalesce('session:' || nullif(t.author ->> 'id', ''), 'person:' || nullif(t.author ->> 'owner', ''), 'session:' || (t.author ->> 'id')) when 'user' then 'person:' || (t.author ->> 'id') else 'deployment' end)::text from 9) end]) named(id) where named.id <> '' and not exists (select from public.agent_sessions held where held.id = named.id and held.project_key is not null)) then
-    if not exists (select from public.key_fills fill where fill.table_name = 'going_requests' and fill.started_at is not null) then
-      new.project_key := null;
-      new.writer_decides := null;
-      new.owner := null;
-      new.parties := null;
-      if (case when (case t.author ->> 'kind' when 'session' then coalesce('session:' || nullif(t.author ->> 'id', ''), 'person:' || nullif(t.author ->> 'owner', ''), 'session:' || (t.author ->> 'id')) when 'user' then 'person:' || (t.author ->> 'id') else 'deployment' end)::text like 'session:%' then substring((case t.author ->> 'kind' when 'session' then coalesce('session:' || nullif(t.author ->> 'id', ''), 'person:' || nullif(t.author ->> 'owner', ''), 'session:' || (t.author ->> 'id')) when 'user' then 'person:' || (t.author ->> 'id') else 'deployment' end)::text from 9) end) <> '' then new.writer_origin := 'conversation'; end if;
-    end if;
+if awaited and (new.project_key is null or new.writer_decides) and current_setting('dispatch.key_fill', true) is distinct from 'going_requests' then
+  if not exists (select from public.key_fills fill where fill.table_name = 'going_requests' and fill.started_at is not null) then
+    new.project_key := null;
+    new.writer_decides := null;
+    new.owner := null;
+    new.parties := null;
+    if (case t.author ->> 'kind' when 'session' then coalesce('session:' || nullif(t.author ->> 'id', ''), 'person:' || nullif(t.author ->> 'owner', ''), 'session:' || (t.author ->> 'id')) when 'user' then 'person:' || (t.author ->> 'id') else 'deployment' end)::text like 'session:_%' then new.writer_origin := 'conversation'; end if;
   end if;
 end if;
 return new;
@@ -3846,20 +3856,23 @@ declare
   k record;
   recorded_writer record;
   replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+  awaited boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
-source_fact_3_present boolean := false; source_fact_3_project text; source_fact_3_owner text; source_fact_3_parties text[];
+source_fact_2_exists boolean := false;
+source_fact_4_present boolean := false; source_fact_4_project text; source_fact_4_owner text; source_fact_4_parties text[];
+source_fact_8_values text[] := '{}'::text[];
 source_1_present boolean := false;
-source_fact_2_present boolean := false; source_fact_2_project text; source_fact_2_owner text; source_fact_2_parties text[];
+source_fact_3_present boolean := false; source_fact_3_project text; source_fact_3_owner text; source_fact_3_parties text[];
 source_2_present boolean := false;
 source_fact_0_exists boolean := false;
-source_fact_4_values text[] := '{}'::text[];
+source_fact_5_values text[] := '{}'::text[];
 source_3_present boolean := false;
 source_fact_1_exists boolean := false;
-source_fact_5_values text[] := '{}'::text[];
 source_fact_6_values text[] := '{}'::text[];
-source_fact_7_required boolean := false; source_fact_7_parties text[] := '{}'::text[];
-source_fact_8_required boolean := false; source_fact_8_parties text[] := '{}'::text[];
+source_fact_7_values text[] := '{}'::text[];
+source_fact_9_required boolean := false; source_fact_9_parties text[] := '{}'::text[];
+source_fact_10_required boolean := false; source_fact_10_parties text[] := '{}'::text[];
 
 begin
 if tg_op = 'UPDATE' then replacing := (new.context is distinct from old.context or new.issues is distinct from old.issues or new.words is distinct from old.words or new.author_login is distinct from old.author_login or new.writer_origin is distinct from old.writer_origin or new.writer_person is distinct from old.writer_person or new.writer_project is distinct from old.writer_project or new.writer_recorded is distinct from old.writer_recorded); copy_replacing := false; was_unfilled := (old.project_key is null and old.owner is null) or old.target_project_keys is null; end if;
@@ -3882,6 +3895,7 @@ end if;
 t := new;
 if tg_op = 'INSERT' or replacing or was_unfilled or new.writer_project_known is null then
   select * into recorded_writer from public.dispatch_writer_keys((jsonb_build_object('kind', 'user', 'id', t.author_login))::jsonb, t.writer_project, t.writer_person, coalesce(t.writer_recorded, false), ('person:' || t.author_login)::text, (null::text)::text, t.writer_origin);
+  awaited := recorded_writer.awaited;
 end if;
 if tg_op = 'INSERT' or replacing or new.writer_project_known is null then
   new.writer_project := recorded_writer.writer_project;
@@ -3891,17 +3905,17 @@ end if;
 t := new;
 if true then
 if (t.context ->> 'project') is not null then
-  with source_rows as materialized (select p.key from public.projects p where (p.key = t.context ->> 'project') and ((nullif(current_setting('dispatch.viewer_open', true), '') is null or p.key = any((select public.dispatch_viewer_projects())::text[]))) order by p.key) select (select count(*) <> 0 from source_rows), coalesce(source_home_3.present, false), source_home_3.project, source_home_3.owner, source_home_3.parties into source_0_present, source_fact_3_present, source_fact_3_project, source_fact_3_owner, source_fact_3_parties from (values (0)) one left join lateral (select true as present, (p.key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_3 on true;
+  with source_rows as materialized (select p.key from public.projects p where (p.key = t.context ->> 'project') and ((nullif(current_setting('dispatch.viewer_open', true), '') is null or p.key = any((select public.dispatch_viewer_projects())::text[]))) order by p.key) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where p.key is null), coalesce(source_home_4.present, false), source_home_4.project, source_home_4.owner, source_home_4.parties, array(select (p.key)::text from source_rows p) into source_0_present, source_fact_2_exists, source_fact_4_present, source_fact_4_project, source_fact_4_owner, source_fact_4_parties, source_fact_8_values from (values (0)) one left join lateral (select true as present, (p.key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_4 on true;
 end if;
 end if;
 if true then
 if (t.context ->> 'issue') is not null then
-  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.context ->> 'issue') and ((nullif(current_setting('dispatch.viewer_open', true), '') is null or p.project_key = any((select public.dispatch_viewer_projects())::text[]))) order by p.key) select (select count(*) <> 0 from source_rows), coalesce(source_home_2.present, false), source_home_2.project, source_home_2.owner, source_home_2.parties into source_1_present, source_fact_2_present, source_fact_2_project, source_fact_2_owner, source_fact_2_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_2 on true;
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.context ->> 'issue') and ((nullif(current_setting('dispatch.viewer_open', true), '') is null or p.project_key = any((select public.dispatch_viewer_projects())::text[]))) order by p.key) select (select count(*) <> 0 from source_rows), coalesce(source_home_3.present, false), source_home_3.project, source_home_3.owner, source_home_3.parties into source_1_present, source_fact_3_present, source_fact_3_project, source_fact_3_owner, source_fact_3_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_3 on true;
 end if;
 end if;
 if tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null then
 if true then
-  with source_rows as materialized (select p.project_key from public.issues p where (p.key = any(t.issues)) order by p.key) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where p.project_key is null), array(select (p.project_key)::text from source_rows p) into source_2_present, source_fact_0_exists, source_fact_4_values;
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = any(t.issues)) order by p.key) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where p.project_key is null), array(select (p.project_key)::text from source_rows p) into source_2_present, source_fact_0_exists, source_fact_5_values;
 end if;
 end if;
 if (tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.continues is distinct from old.continues) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null) then
@@ -3911,17 +3925,17 @@ if (t.continues) is not null then
   end if;
   with source_rows as materialized (select p.owner, p.parties, p.project_key, p.target_owner_required, p.target_parties, p.target_project_keys from public.going_runs p where (p.id = t.continues) order by p.id) select (select count(*) <> 0 from source_rows), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), array(select (p.project_key)::text from source_rows p), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required), array(select person from (select distinct unnest(parties) as person from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) source) candidates
 		where not exists (select from (select p.parties as parties from source_rows p where p.project_key is null and p.owner is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
-		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) into source_3_present, source_fact_1_exists, source_fact_5_values, source_fact_6_values, source_fact_7_required, source_fact_7_parties, source_fact_8_required, source_fact_8_parties;
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) into source_3_present, source_fact_1_exists, source_fact_6_values, source_fact_7_values, source_fact_9_required, source_fact_9_parties, source_fact_10_required, source_fact_10_parties;
 end if;
 end if;
 if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
-  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select project from (select unnest(source_fact_4_values) as project union all select unnest(source_fact_5_values) as project union all select unnest(source_fact_6_values) as project) source where project <> '!') copied where project is not null and project <> '' order by project);
-  if not (not source_fact_0_exists and not source_fact_1_exists and not source_fact_1_exists) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select project from (select unnest(source_fact_5_values) as project union all select unnest(source_fact_6_values) as project union all select unnest(source_fact_7_values) as project union all select unnest(source_fact_8_values) as project) source where project <> '!') copied where project is not null and project <> '' order by project);
+  if not (not source_fact_0_exists and not source_fact_1_exists and not source_fact_1_exists and not source_fact_2_exists) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
 end if;
 if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
-  if exists (select from (select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select new.copied_parties as parties where new.copied_owner_required) copied) then
-    new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
-		where not exists (select from (select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  if exists (select from (select source_fact_9_parties as parties where source_fact_9_required union all select source_fact_10_parties as parties where source_fact_10_required union all select new.copied_parties as parties where new.copied_owner_required) copied) then
+    new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select source_fact_9_parties as parties where source_fact_9_required union all select source_fact_10_parties as parties where source_fact_10_required union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select source_fact_9_parties as parties where source_fact_9_required union all select source_fact_10_parties as parties where source_fact_10_required union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
     new.copied_owner_required := true;
   else
     new.copied_parties := '{}'::text[];
@@ -3931,14 +3945,14 @@ end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
 if array_position(t.copied_project_keys, null) is null then
-select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties, case when not (true) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (not source_fact_0_exists and not source_fact_1_exists and not source_fact_1_exists)) then null::text[] else array(select distinct targets.project from (select null::text as project where false union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties, case when not (true) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (not source_fact_0_exists and not source_fact_1_exists and not source_fact_1_exists and not source_fact_2_exists)) then null::text[] else array(select distinct targets.project from (select null::text as project where false union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
 		where not exists (select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, home.writer_decides as key_writer_decides, home.writer_origin as key_writer_origin from (values (0)) one left join lateral (
-		select * from (select 0 as place, (source_fact_2_project)::text as project, (source_fact_2_owner)::text as owner, (source_fact_2_parties)::text[] as parties, (case when source_fact_2_project is null and source_fact_2_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_2_project is null and source_fact_2_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_2_present union all select 1 as place, (source_fact_3_project)::text as project, (source_fact_3_owner)::text as owner, (source_fact_3_parties)::text[] as parties, (case when source_fact_3_project is null and source_fact_3_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_3_project is null and source_fact_3_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_3_present union all select 2 as place, (writer.project_key)::text as project, (writer.owner)::text as owner, (writer.parties)::text[] as parties, (true)::boolean as writer_decides, (writer.writer_origin)::text as writer_origin from (select recorded_writer.project_key as project_key, recorded_writer.owner as owner, recorded_writer.parties as parties, recorded_writer.writer_origin as writer_origin) writer union all select 3 as place, (null::text)::text as project, ('person:' || t.author_login)::text as owner, (array(select distinct person from unnest(array[('person:' || t.author_login)::text]) person where person like 'person:%'))::text[] as parties, (false)::boolean as writer_decides, ('owner')::text as writer_origin ) homes
+		select * from (select 0 as place, (source_fact_3_project)::text as project, (source_fact_3_owner)::text as owner, (source_fact_3_parties)::text[] as parties, (case when source_fact_3_project is null and source_fact_3_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_3_project is null and source_fact_3_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_3_present union all select 1 as place, (source_fact_4_project)::text as project, (source_fact_4_owner)::text as owner, (source_fact_4_parties)::text[] as parties, (case when source_fact_4_project is null and source_fact_4_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_4_project is null and source_fact_4_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_4_present union all select 2 as place, (writer.project_key)::text as project, (writer.owner)::text as owner, (writer.parties)::text[] as parties, (true)::boolean as writer_decides, (writer.writer_origin)::text as writer_origin from (select recorded_writer.project_key as project_key, recorded_writer.owner as owner, recorded_writer.parties as parties, recorded_writer.writer_origin as writer_origin) writer union all select 3 as place, (null::text)::text as project, ('person:' || t.author_login)::text as owner, (array(select distinct person from unnest(array[('person:' || t.author_login)::text]) person where person like 'person:%'))::text[] as parties, (false)::boolean as writer_decides, ('owner')::text as writer_origin ) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
 else
-select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties, case when not (true) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (not source_fact_0_exists and not source_fact_1_exists and not source_fact_1_exists)) then null::text[] else array(select distinct targets.project from (select null::text as project where false union all select unnest(t.copied_project_keys) as project union all select project from (select unnest(source_fact_4_values) as project union all select unnest(source_fact_5_values) as project union all select unnest(source_fact_6_values) as project) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
-		where not exists (select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, home.writer_decides as key_writer_decides, home.writer_origin as key_writer_origin from (values (0)) one left join lateral (
-		select * from (select 0 as place, (source_fact_2_project)::text as project, (source_fact_2_owner)::text as owner, (source_fact_2_parties)::text[] as parties, (case when source_fact_2_project is null and source_fact_2_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_2_project is null and source_fact_2_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_2_present union all select 1 as place, (source_fact_3_project)::text as project, (source_fact_3_owner)::text as owner, (source_fact_3_parties)::text[] as parties, (case when source_fact_3_project is null and source_fact_3_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_3_project is null and source_fact_3_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_3_present union all select 2 as place, (writer.project_key)::text as project, (writer.owner)::text as owner, (writer.parties)::text[] as parties, (true)::boolean as writer_decides, (writer.writer_origin)::text as writer_origin from (select recorded_writer.project_key as project_key, recorded_writer.owner as owner, recorded_writer.parties as parties, recorded_writer.writer_origin as writer_origin) writer union all select 3 as place, (null::text)::text as project, ('person:' || t.author_login)::text as owner, (array(select distinct person from unnest(array[('person:' || t.author_login)::text]) person where person like 'person:%'))::text[] as parties, (false)::boolean as writer_decides, ('owner')::text as writer_origin ) homes
+select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties, case when not (true) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (not source_fact_0_exists and not source_fact_1_exists and not source_fact_1_exists and not source_fact_2_exists)) then null::text[] else array(select distinct targets.project from (select null::text as project where false union all select unnest(t.copied_project_keys) as project union all select project from (select unnest(source_fact_5_values) as project union all select unnest(source_fact_6_values) as project union all select unnest(source_fact_7_values) as project union all select unnest(source_fact_8_values) as project) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select source_fact_9_parties as parties where source_fact_9_required union all select source_fact_10_parties as parties where source_fact_10_required) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select source_fact_9_parties as parties where source_fact_9_required union all select source_fact_10_parties as parties where source_fact_10_required) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select source_fact_9_parties as parties where source_fact_9_required union all select source_fact_10_parties as parties where source_fact_10_required) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, home.writer_decides as key_writer_decides, home.writer_origin as key_writer_origin from (values (0)) one left join lateral (
+		select * from (select 0 as place, (source_fact_3_project)::text as project, (source_fact_3_owner)::text as owner, (source_fact_3_parties)::text[] as parties, (case when source_fact_3_project is null and source_fact_3_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_3_project is null and source_fact_3_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_3_present union all select 1 as place, (source_fact_4_project)::text as project, (source_fact_4_owner)::text as owner, (source_fact_4_parties)::text[] as parties, (case when source_fact_4_project is null and source_fact_4_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_4_project is null and source_fact_4_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_4_present union all select 2 as place, (writer.project_key)::text as project, (writer.owner)::text as owner, (writer.parties)::text[] as parties, (true)::boolean as writer_decides, (writer.writer_origin)::text as writer_origin from (select recorded_writer.project_key as project_key, recorded_writer.owner as owner, recorded_writer.parties as parties, recorded_writer.writer_origin as writer_origin) writer union all select 3 as place, (null::text)::text as project, ('person:' || t.author_login)::text as owner, (array(select distinct person from unnest(array[('person:' || t.author_login)::text]) person where person like 'person:%'))::text[] as parties, (false)::boolean as writer_decides, ('owner')::text as writer_origin ) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
 end if;
 else
@@ -3947,9 +3961,9 @@ t.owner := old.owner;
 t.parties := old.parties;
 t.writer_decides := old.writer_decides;
 t.writer_origin := old.writer_origin;
-select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties, case when not (true) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (not source_fact_0_exists and not source_fact_1_exists and not source_fact_1_exists)) then null::text[] else array(select distinct targets.project from (select null::text as project where false union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties, case when not (true) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (not source_fact_0_exists and not source_fact_1_exists and not source_fact_1_exists and not source_fact_2_exists)) then null::text[] else array(select distinct targets.project from (select null::text as project where false union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
 		where not exists (select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, home.writer_decides as key_writer_decides, home.writer_origin as key_writer_origin from (values (0)) one left join lateral (
-		select * from (select 0 as place, (source_fact_2_project)::text as project, (source_fact_2_owner)::text as owner, (source_fact_2_parties)::text[] as parties, (case when source_fact_2_project is null and source_fact_2_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_2_project is null and source_fact_2_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_2_present and (t.writer_decides is distinct from true) union all select 1 as place, (source_fact_3_project)::text as project, (source_fact_3_owner)::text as owner, (source_fact_3_parties)::text[] as parties, (case when source_fact_3_project is null and source_fact_3_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_3_project is null and source_fact_3_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_3_present and (t.writer_decides is distinct from true) union all select 2 as place, (t.project_key)::text as project, (t.owner)::text as owner, (t.parties)::text[] as parties, (t.writer_decides)::boolean as writer_decides, (t.writer_origin)::text as writer_origin  union all select 3 as place, (null::text)::text as project, ('person:' || t.author_login)::text as owner, (array(select distinct person from unnest(array[('person:' || t.author_login)::text]) person where person like 'person:%'))::text[] as parties, (false)::boolean as writer_decides, ('owner')::text as writer_origin ) homes
+		select * from (select 0 as place, (source_fact_3_project)::text as project, (source_fact_3_owner)::text as owner, (source_fact_3_parties)::text[] as parties, (case when source_fact_3_project is null and source_fact_3_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_3_project is null and source_fact_3_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_3_present and (t.writer_decides is distinct from true) union all select 1 as place, (source_fact_4_project)::text as project, (source_fact_4_owner)::text as owner, (source_fact_4_parties)::text[] as parties, (case when source_fact_4_project is null and source_fact_4_owner is null then null::boolean else false end)::boolean as writer_decides, (case when source_fact_4_project is null and source_fact_4_owner is null then 'unknown' else 'parent' end)::text as writer_origin where source_fact_4_present and (t.writer_decides is distinct from true) union all select 2 as place, (t.project_key)::text as project, (t.owner)::text as owner, (t.parties)::text[] as parties, (t.writer_decides)::boolean as writer_decides, (t.writer_origin)::text as writer_origin  union all select 3 as place, (null::text)::text as project, ('person:' || t.author_login)::text as owner, (array(select distinct person from unnest(array[('person:' || t.author_login)::text]) person where person like 'person:%'))::text[] as parties, (false)::boolean as writer_decides, ('owner')::text as writer_origin ) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
 end if;
 new.project_key := k.key_project_key;
@@ -3960,15 +3974,13 @@ new.target_owner_required := k.key_target_owner_required;
 new.target_parties := k.key_target_parties;
 new.writer_decides := k.key_writer_decides;
 new.writer_origin := k.key_writer_origin;
-if new.project_key is null and current_setting('dispatch.key_fill', true) is distinct from 'going_runs' then
-  if exists (select from unnest(array[case when (jsonb_build_object('kind', 'user', 'id', t.author_login))::jsonb ->> 'kind' = 'session' then (jsonb_build_object('kind', 'user', 'id', t.author_login))::jsonb ->> 'id' else (jsonb_build_object('kind', 'user', 'id', t.author_login))::jsonb -> 'act' ->> 'session' end, case when ('person:' || t.author_login)::text like 'session:%' then substring(('person:' || t.author_login)::text from 9) end]) named(id) where named.id <> '' and not exists (select from public.agent_sessions held where held.id = named.id and held.project_key is not null)) then
-    if not exists (select from public.key_fills fill where fill.table_name = 'going_runs' and fill.started_at is not null) then
-      new.project_key := null;
-      new.writer_decides := null;
-      new.owner := null;
-      new.parties := null;
-      if (case when ('person:' || t.author_login)::text like 'session:%' then substring(('person:' || t.author_login)::text from 9) end) <> '' then new.writer_origin := 'conversation'; end if;
-    end if;
+if awaited and (new.project_key is null or new.writer_decides) and current_setting('dispatch.key_fill', true) is distinct from 'going_runs' then
+  if not exists (select from public.key_fills fill where fill.table_name = 'going_runs' and fill.started_at is not null) then
+    new.project_key := null;
+    new.writer_decides := null;
+    new.owner := null;
+    new.parties := null;
+    if ('person:' || t.author_login)::text like 'session:_%' then new.writer_origin := 'conversation'; end if;
   end if;
 end if;
 return new;
@@ -4006,34 +4018,6 @@ return new;
 end
 $$;
 revoke all on function public.handoffs_row_security_stamp() from public;
-create or replace function public.issue_component_members_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare
-  t public.issue_component_members%rowtype;
-  k record;
-  recorded_writer record;
-  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
-source_scan boolean;
-source_0_present boolean := false;
-source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
-
-begin
-if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.project_key is null; end if;
-t := new;
-t := new;
-if true then
-if (t.issue_key) is not null then
-  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.issue_key) order by p.key) select (select count(*) <> 0 from source_rows), coalesce(source_home_0.present, false), source_home_0.project, source_home_0.owner, source_home_0.parties into source_0_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_0 on true;
-end if;
-end if;
-select * into k from (select home.project as key_project_key from (values (0)) one left join lateral (
-		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present union all select 1 as place, ('!')::text as project, (null::text)::text as owner, (null::text[])::text[] as parties where (t.issue_key is not null) and not source_0_present) homes
-		order by homes.place, homes.project limit 1) home on true) expected;
-new.project_key := k.key_project_key;
-return new;
-end
-$$;
-revoke all on function public.issue_component_members_row_security_stamp() from public;
 create or replace function public.issue_components_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -4622,6 +4606,7 @@ declare
   k record;
   recorded_writer record;
   replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+  awaited boolean := false; error_project text;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_exists boolean := false;
@@ -4660,7 +4645,10 @@ if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (cop
 end if;
 t := new;
 if new.error is not null and (was_unfilled or (tg_op = 'INSERT' or new.error is distinct from old.error or new.error_author is distinct from old.error_author)) then
-  new.copied_project_keys := coalesce((select array_agg(distinct project order by project) from unnest(new.copied_project_keys || array[coalesce((select p.key from public.projects p where p.key = coalesce(case when (tg_op = 'INSERT' or new.error is distinct from old.error or new.error_author is distinct from old.error_author) then public.dispatch_viewer_project() end, new.error_author ->> 'project')), (select held.project_key from public.agent_sessions held where held.id = case when new.error_author ->> 'kind' = 'session' then new.error_author ->> 'id' end and held.placed_by_broker), '')]) project where project is distinct from ''), '{}');
+  select coalesce(credential.project, case when held.placed_by_broker then held.project_key end), coalesce(credential.project is null and named.id <> '' and held.project_key is null, false)
+  into error_project, awaited from (select (select p.key from public.projects p where p.key = coalesce(case when (tg_op = 'INSERT' or new.error is distinct from old.error or new.error_author is distinct from old.error_author) then public.dispatch_viewer_project() end, new.error_author ->> 'project')) as project) credential
+  cross join (select case when new.error_author ->> 'kind' = 'session' then new.error_author ->> 'id' end as id) named left join public.agent_sessions held on held.id = named.id;
+  new.copied_project_keys := coalesce((select array_agg(distinct project order by project) from unnest(new.copied_project_keys || array[coalesce(error_project, '')]) project where project <> ''), '{}');
   t := new;
 end if;
 if tg_op = 'INSERT' or was_unfilled or replacing then
@@ -4690,11 +4678,9 @@ new.parties := k.key_parties;
 new.target_project_keys := k.key_target_project_keys;
 new.target_owner_required := k.key_target_owner_required;
 new.target_parties := k.key_target_parties;
-if new.error is not null and (was_unfilled or (tg_op = 'INSERT' or new.error is distinct from old.error or new.error_author is distinct from old.error_author)) and (select p.key from public.projects p where p.key = coalesce(case when (tg_op = 'INSERT' or new.error is distinct from old.error or new.error_author is distinct from old.error_author) then public.dispatch_viewer_project() end, new.error_author ->> 'project')) is null and current_setting('dispatch.key_fill', true) is distinct from 'message_deliveries' then
-  if exists (select from unnest(array[case when new.error_author ->> 'kind' = 'session' then new.error_author ->> 'id' end]) named(id) where named.id <> '' and not exists (select from public.agent_sessions held where held.id = named.id and held.project_key is not null)) then
-    if not exists (select from public.key_fills fill where fill.table_name = 'message_deliveries' and fill.started_at is not null) then
-      new.target_project_keys := null;
-    end if;
+if awaited and current_setting('dispatch.key_fill', true) is distinct from 'message_deliveries' then
+  if not exists (select from public.key_fills fill where fill.table_name = 'message_deliveries' and fill.started_at is not null) then
+    new.target_project_keys := null;
   end if;
 end if;
 return new;
@@ -4764,6 +4750,7 @@ declare
   k record;
   recorded_writer record;
   replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+  awaited boolean := false; recipient_awaited boolean := false;
 source_scan boolean;
 marked_every_project boolean := false;
 source_0_present boolean := false;
@@ -4803,17 +4790,18 @@ else
   new.writer_origin := old.writer_origin;
 end if;
 if tg_op = 'INSERT' or (new.target is distinct from old.target) then
-  select named.recipient_project, named.recipient_person, named.recipient_sight into new.recipient_project, new.recipient_person, new.recipient_decided from public.dispatch_recipient_keys((t.target)::text, true) named;
+  select named.recipient_project, named.recipient_person, named.recipient_sight, named.awaited into new.recipient_project, new.recipient_person, new.recipient_decided, recipient_awaited from public.dispatch_recipient_keys((t.target)::text, true) named;
 elsif old.recipient_decided is not null then
   new.recipient_project := old.recipient_project;
   new.recipient_person := old.recipient_person;
   new.recipient_decided := old.recipient_decided;
 else
-  select named.recipient_project, named.recipient_person, named.recipient_sight into new.recipient_project, new.recipient_person, new.recipient_decided from public.dispatch_recipient_keys((t.target)::text, false) named;
+  select named.recipient_project, named.recipient_person, named.recipient_sight, named.awaited into new.recipient_project, new.recipient_person, new.recipient_decided, recipient_awaited from public.dispatch_recipient_keys((t.target)::text, false) named;
 end if;
 t := new;
 if tg_op = 'INSERT' or replacing or was_unfilled or new.writer_project_known is null then
   select * into recorded_writer from public.dispatch_writer_keys((t.author)::jsonb, t.writer_project, t.writer_person, coalesce(t.writer_recorded, false), (case t.author ->> 'kind' when 'session' then coalesce('session:' || nullif(t.author ->> 'id', ''), 'person:' || nullif(t.author ->> 'owner', ''), 'session:' || (t.author ->> 'id')) when 'user' then 'person:' || (t.author ->> 'id') else 'deployment' end)::text, (t.target)::text, t.recipient_decided is not null, t.recipient_project, t.recipient_person, t.writer_origin);
+  awaited := recorded_writer.awaited or recorded_writer.project_key is null and recipient_awaited;
 end if;
 if tg_op = 'INSERT' or replacing or new.writer_project_known is null then
   new.writer_project := recorded_writer.writer_project;
@@ -4901,18 +4889,16 @@ new.target_owner_required := k.key_target_owner_required;
 new.target_parties := k.key_target_parties;
 new.writer_decides := k.key_writer_decides;
 new.writer_origin := k.key_writer_origin;
-if new.project_key is null and current_setting('dispatch.key_fill', true) is distinct from 'messages' then
-  if exists (select from unnest(array[case when (t.author)::jsonb ->> 'kind' = 'session' then (t.author)::jsonb ->> 'id' else (t.author)::jsonb -> 'act' ->> 'session' end, case when (t.target)::text like 'session:%' then substring((t.target)::text from 9) end, case when (case t.author ->> 'kind' when 'session' then coalesce('session:' || nullif(t.author ->> 'id', ''), 'person:' || nullif(t.author ->> 'owner', ''), 'session:' || (t.author ->> 'id')) when 'user' then 'person:' || (t.author ->> 'id') else 'deployment' end)::text like 'session:%' then substring((case t.author ->> 'kind' when 'session' then coalesce('session:' || nullif(t.author ->> 'id', ''), 'person:' || nullif(t.author ->> 'owner', ''), 'session:' || (t.author ->> 'id')) when 'user' then 'person:' || (t.author ->> 'id') else 'deployment' end)::text from 9) end]) named(id) where named.id <> '' and not exists (select from public.agent_sessions held where held.id = named.id and held.project_key is not null)) then
-    if not exists (select from public.key_fills fill where fill.table_name = 'messages' and fill.started_at is not null) then
-      new.project_key := null;
-      new.writer_decides := null;
-      new.owner := null;
-      new.parties := null;
-      new.recipient_project := null;
-      new.recipient_person := null;
-      new.recipient_decided := null;
-      if (case when (case t.author ->> 'kind' when 'session' then coalesce('session:' || nullif(t.author ->> 'id', ''), 'person:' || nullif(t.author ->> 'owner', ''), 'session:' || (t.author ->> 'id')) when 'user' then 'person:' || (t.author ->> 'id') else 'deployment' end)::text like 'session:%' then substring((case t.author ->> 'kind' when 'session' then coalesce('session:' || nullif(t.author ->> 'id', ''), 'person:' || nullif(t.author ->> 'owner', ''), 'session:' || (t.author ->> 'id')) when 'user' then 'person:' || (t.author ->> 'id') else 'deployment' end)::text from 9) end) <> '' then new.writer_origin := 'conversation'; end if;
-    end if;
+if awaited and (new.project_key is null or new.writer_decides) and current_setting('dispatch.key_fill', true) is distinct from 'messages' then
+  if not exists (select from public.key_fills fill where fill.table_name = 'messages' and fill.started_at is not null) then
+    new.project_key := null;
+    new.writer_decides := null;
+    new.owner := null;
+    new.parties := null;
+    new.recipient_project := null;
+    new.recipient_person := null;
+    new.recipient_decided := null;
+    if (case t.author ->> 'kind' when 'session' then coalesce('session:' || nullif(t.author ->> 'id', ''), 'person:' || nullif(t.author ->> 'owner', ''), 'session:' || (t.author ->> 'id')) when 'user' then 'person:' || (t.author ->> 'id') else 'deployment' end)::text like 'session:_%' then new.writer_origin := 'conversation'; end if;
   end if;
 end if;
 return new;
@@ -5853,6 +5839,7 @@ declare
   k record;
   recorded_writer record;
   replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+  awaited boolean := false;
 source_scan boolean;
 
 begin
@@ -5876,6 +5863,7 @@ end if;
 t := new;
 if tg_op = 'INSERT' or replacing or was_unfilled or new.writer_project_known is null then
   select * into recorded_writer from public.dispatch_title_writer_keys((t.writer_actor)::jsonb, t.writer_project, t.writer_person, coalesce(t.writer_recorded, false), ('session:' || t.session_id)::text, (null::text)::text, t.writer_origin);
+  awaited := recorded_writer.awaited;
 end if;
 if tg_op = 'INSERT' or replacing or new.writer_project_known is null then
   new.writer_project := recorded_writer.writer_project;
@@ -5902,15 +5890,13 @@ new.owner := k.key_owner;
 new.parties := k.key_parties;
 new.writer_decides := k.key_writer_decides;
 new.writer_origin := k.key_writer_origin;
-if new.project_key is null and current_setting('dispatch.key_fill', true) is distinct from 'session_titles' then
-  if exists (select from unnest(array[case when (t.writer_actor)::jsonb ->> 'kind' = 'session' then (t.writer_actor)::jsonb ->> 'id' else (t.writer_actor)::jsonb -> 'act' ->> 'session' end, case when ('session:' || t.session_id)::text like 'session:%' then substring(('session:' || t.session_id)::text from 9) end]) named(id) where named.id <> '' and not exists (select from public.agent_sessions held where held.id = named.id and held.project_key is not null)) then
-    if not exists (select from public.key_fills fill where fill.table_name = 'session_titles' and fill.started_at is not null) then
-      new.project_key := null;
-      new.writer_decides := null;
-      new.owner := null;
-      new.parties := null;
-      if (case when ('session:' || t.session_id)::text like 'session:%' then substring(('session:' || t.session_id)::text from 9) end) <> '' then new.writer_origin := 'conversation'; end if;
-    end if;
+if awaited and (new.project_key is null or new.writer_decides) and current_setting('dispatch.key_fill', true) is distinct from 'session_titles' then
+  if not exists (select from public.key_fills fill where fill.table_name = 'session_titles' and fill.started_at is not null) then
+    new.project_key := null;
+    new.writer_decides := null;
+    new.owner := null;
+    new.parties := null;
+    if ('session:' || t.session_id)::text like 'session:_%' then new.writer_origin := 'conversation'; end if;
   end if;
 end if;
 return new;
@@ -6103,6 +6089,7 @@ declare
   k record;
   recorded_writer record;
   replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+  awaited boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
 source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
@@ -6128,6 +6115,7 @@ end if;
 t := new;
 if tg_op = 'INSERT' or replacing or was_unfilled or new.writer_project_known is null then
   select * into recorded_writer from public.dispatch_writer_keys((jsonb_build_object('kind', 'user', 'id', t.login))::jsonb, t.writer_project, t.writer_person, coalesce(t.writer_recorded, false), ('person:' || t.login)::text, (null::text)::text, t.writer_origin);
+  awaited := recorded_writer.awaited;
 end if;
 if tg_op = 'INSERT' or replacing or new.writer_project_known is null then
   new.writer_project := recorded_writer.writer_project;
@@ -6162,15 +6150,13 @@ new.owner := k.key_owner;
 new.parties := k.key_parties;
 new.writer_decides := k.key_writer_decides;
 new.writer_origin := k.key_writer_origin;
-if new.project_key is null and current_setting('dispatch.key_fill', true) is distinct from 'user_document_reads' then
-  if exists (select from unnest(array[case when (jsonb_build_object('kind', 'user', 'id', t.login))::jsonb ->> 'kind' = 'session' then (jsonb_build_object('kind', 'user', 'id', t.login))::jsonb ->> 'id' else (jsonb_build_object('kind', 'user', 'id', t.login))::jsonb -> 'act' ->> 'session' end, case when ('person:' || t.login)::text like 'session:%' then substring(('person:' || t.login)::text from 9) end]) named(id) where named.id <> '' and not exists (select from public.agent_sessions held where held.id = named.id and held.project_key is not null)) then
-    if not exists (select from public.key_fills fill where fill.table_name = 'user_document_reads' and fill.started_at is not null) then
-      new.project_key := null;
-      new.writer_decides := null;
-      new.owner := null;
-      new.parties := null;
-      if (case when ('person:' || t.login)::text like 'session:%' then substring(('person:' || t.login)::text from 9) end) <> '' then new.writer_origin := 'conversation'; end if;
-    end if;
+if awaited and (new.project_key is null or new.writer_decides) and current_setting('dispatch.key_fill', true) is distinct from 'user_document_reads' then
+  if not exists (select from public.key_fills fill where fill.table_name = 'user_document_reads' and fill.started_at is not null) then
+    new.project_key := null;
+    new.writer_decides := null;
+    new.owner := null;
+    new.parties := null;
+    if ('person:' || t.login)::text like 'session:_%' then new.writer_origin := 'conversation'; end if;
   end if;
 end if;
 return new;
@@ -6632,44 +6618,81 @@ $$;
 revoke all on function public.write_suggestions_row_security_stamp() from public;
 create or replace function public.agent_sessions_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare started text[];
+declare started text[]; passed bigint;
 begin
 if tg_op = 'INSERT' then
 if tg_op = 'INSERT' then
   perform 1 from public.events t, (select (new).*) p where (t.type = 'user_agent_state.updated' and p.id = (t.payload ->> 'session_id')) and not ((t.subject_project is null and t.owner is null) or t.target_project_keys is null) order by t.id for update of t;
 end if;
 update public.events t set "subject_project" = t."subject_project" from (select (new).*) p where (t.type = 'user_agent_state.updated' and p.id = (t.payload ->> 'session_id')) and not ((t.subject_project is null and t.owner is null) or t.target_project_keys is null);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_events', (coalesce(nullif(current_setting('dispatch.keys_passed_events', true), ''), '0')::bigint + passed)::text, true);
+end if;
 update public.session_owners t set "project_key" = t."project_key" from (select (new).*) p where (p.id = t.session_id) and not (t.project_key is null and t.owner is null);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_session_owners', (coalesce(nullif(current_setting('dispatch.keys_passed_session_owners', true), ''), '0')::bigint + passed)::text, true);
+end if;
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where (t.suggested_kind = 'session' and p.id = t.suggested_id) and not ((t.project_key is null and t.owner is null) or t.target_project_keys is null);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_write_suggestions', (coalesce(nullif(current_setting('dispatch.keys_passed_write_suggestions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 else
   if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) then return null; end if;
-  perform 1 from public.agent_sessions held where held.ctid = new.ctid for update;
   if old.project_key is null and old.owner is null and (new.project_key is not null or new.owner is not null) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
+    if not (started && array['events', 'session_owners', 'write_suggestions']) then return null; end if;
   end if;
+  perform 1 from public.agent_sessions held where held.ctid = new.ctid for update;
 if (started is null or 'events' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) then
   perform 1 from public.events t, (select (new).*) p where t.type = 'user_agent_state.updated' and p.id = (t.payload ->> 'session_id') order by t.id for update of t;
 end if;
 update public.events t set "subject_project" = t."subject_project" from (select (new).*) p where t.type = 'user_agent_state.updated' and p.id = (t.payload ->> 'session_id');
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_events', (coalesce(nullif(current_setting('dispatch.keys_passed_events', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'events' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) then
   perform 1 from public.events t, (select (old).*) p where t.type = 'user_agent_state.updated' and p.id = (t.payload ->> 'session_id') order by t.id for update of t;
 end if;
 update public.events t set "subject_project" = t."subject_project" from (select (old).*) p where t.type = 'user_agent_state.updated' and p.id = (t.payload ->> 'session_id');
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_events', (coalesce(nullif(current_setting('dispatch.keys_passed_events', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'session_owners' = any(started)) then
 update public.session_owners t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.session_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_session_owners', (coalesce(nullif(current_setting('dispatch.keys_passed_session_owners', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'session_owners' = any(started)) then
 update public.session_owners t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.session_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_session_owners', (coalesce(nullif(current_setting('dispatch.keys_passed_session_owners', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'write_suggestions' = any(started)) then
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where t.suggested_kind = 'session' and p.id = t.suggested_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_write_suggestions', (coalesce(nullif(current_setting('dispatch.keys_passed_write_suggestions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'write_suggestions' = any(started)) then
 update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where t.suggested_kind = 'session' and p.id = t.suggested_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_write_suggestions', (coalesce(nullif(current_setting('dispatch.keys_passed_write_suggestions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 end if;
 return null;
@@ -6678,37 +6701,62 @@ $$;
 revoke all on function public.agent_sessions_row_security_propagate() from public;
 create or replace function public.artifact_versions_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare started text[];
+declare started text[]; passed bigint;
 begin
 if tg_op = 'INSERT' then
 if tg_op = 'INSERT' then
   perform 1 from public.artifacts t, (select (new).*) p where t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id) order by t.id for update of t;
 end if;
 update public.artifacts t set "subject_project" = t."subject_project" from (select (new).*) p where t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_artifacts', (coalesce(nullif(current_setting('dispatch.keys_passed_artifacts', true), ''), '0')::bigint + passed)::text, true);
+end if;
 update public.artifact_version_forms t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.version_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_artifact_version_forms', (coalesce(nullif(current_setting('dispatch.keys_passed_artifact_version_forms', true), ''), '0')::bigint + passed)::text, true);
+end if;
 else
   if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.artifact_id is distinct from old.artifact_id or new.number is distinct from old.number or new.id is distinct from old.id) then return null; end if;
-  perform 1 from public.artifact_versions held where held.ctid = new.ctid for update;
   if old.project_key is null and old.owner is null and (new.project_key is not null or new.owner is not null) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
+    if not (started && array['artifacts', 'artifact_version_forms']) then return null; end if;
   end if;
+  perform 1 from public.artifact_versions held where held.ctid = new.ctid for update;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.artifact_id is distinct from old.artifact_id or new.number is distinct from old.number) and (started is null or 'artifacts' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.artifact_id is distinct from old.artifact_id or new.number is distinct from old.number or new.id is distinct from old.id) then
   perform 1 from public.artifacts t, (select (new).*) p where t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id) order by t.id for update of t;
 end if;
 update public.artifacts t set "subject_project" = t."subject_project" from (select (new).*) p where t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_artifacts', (coalesce(nullif(current_setting('dispatch.keys_passed_artifacts', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.artifact_id is distinct from old.artifact_id or new.number is distinct from old.number) and (started is null or 'artifacts' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.artifact_id is distinct from old.artifact_id or new.number is distinct from old.number or new.id is distinct from old.id) then
   perform 1 from public.artifacts t, (select (old).*) p where t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id) order by t.id for update of t;
 end if;
 update public.artifacts t set "subject_project" = t."subject_project" from (select (old).*) p where t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_artifacts', (coalesce(nullif(current_setting('dispatch.keys_passed_artifacts', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'artifact_version_forms' = any(started)) then
 update public.artifact_version_forms t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.version_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_artifact_version_forms', (coalesce(nullif(current_setting('dispatch.keys_passed_artifact_version_forms', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'artifact_version_forms' = any(started)) then
 update public.artifact_version_forms t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.version_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_artifact_version_forms', (coalesce(nullif(current_setting('dispatch.keys_passed_artifact_version_forms', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 end if;
 return null;
@@ -6717,297 +6765,654 @@ $$;
 revoke all on function public.artifact_versions_row_security_propagate() from public;
 create or replace function public.artifacts_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare started text[];
+declare started text[]; passed bigint; strayed bigint;
 begin
 if tg_op = 'INSERT' then
 if tg_op = 'INSERT' then
   perform 1 from public.embeddings t, (select (new).*) p where t.kind = 'document_block' and p.id::text = split_part(t.id, '#', 1) order by t.kind, t.id for update of t;
 end if;
 update public.embeddings t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'document_block' and p.id::text = split_part(t.id, '#', 1);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_embeddings', (coalesce(nullif(current_setting('dispatch.keys_passed_embeddings', true), ''), '0')::bigint + passed)::text, true);
+end if;
 update public.check_state_sets t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.check_artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_check_state_sets', (coalesce(nullif(current_setting('dispatch.keys_passed_check_state_sets', true), ''), '0')::bigint + passed)::text, true);
+end if;
 update public.check_states t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.check_artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_check_states', (coalesce(nullif(current_setting('dispatch.keys_passed_check_states', true), ''), '0')::bigint + passed)::text, true);
+end if;
 update public.document_search t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_document_search', (coalesce(nullif(current_setting('dispatch.keys_passed_document_search', true), ''), '0')::bigint + passed)::text, true);
+end if;
 update public.embedding_window_states t set "project_key" = t."project_key" from (select (new).*) p where t.owner_key = p.id::text and t.kind = 'document_block' and p.id::text = split_part(t.owner_key, '#', 1);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_embedding_window_states', (coalesce(nullif(current_setting('dispatch.keys_passed_embedding_window_states', true), ''), '0')::bigint + passed)::text, true);
+end if;
 update public.question_document_revisions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_question_document_revisions', (coalesce(nullif(current_setting('dispatch.keys_passed_question_document_revisions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 update public.question_owner_revisions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_question_owner_revisions', (coalesce(nullif(current_setting('dispatch.keys_passed_question_owner_revisions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 update public.question_version_revisions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_question_version_revisions', (coalesce(nullif(current_setting('dispatch.keys_passed_question_version_revisions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 update public.reference_excerpt_freshness t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_reference_excerpt_freshness', (coalesce(nullif(current_setting('dispatch.keys_passed_reference_excerpt_freshness', true), ''), '0')::bigint + passed)::text, true);
+end if;
 update public.reference_excerpt_owed t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_reference_excerpt_owed', (coalesce(nullif(current_setting('dispatch.keys_passed_reference_excerpt_owed', true), ''), '0')::bigint + passed)::text, true);
+end if;
 else
   if not (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id or new.ref_key is distinct from old.ref_key) then return null; end if;
-  perform 1 from public.artifacts held where held.ctid = new.ctid for update;
   if old.subject_project is null and old.owner is null and (new.subject_project is not null or new.owner is not null) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
+    if not (started && array['artifact_versions', 'asks', 'comments', 'check_results', 'definitions', 'embeddings', 'artifact_deletions', 'artifact_retirements', 'artifact_reviews', 'artifact_version_counts', 'check_state_sets', 'check_states', 'comment_list_marks', 'comment_watermarks', 'decision_keeps', 'doc_ask_block_authors', 'doc_closed_edit_sources', 'doc_conditional_edit_queue', 'doc_guarded_ranges', 'doc_pending_authors', 'doc_refused_clients', 'doc_retired_clients', 'document_block_versions', 'document_blocks', 'document_edit_notices', 'document_search', 'embedding_window_states', 'file_text', 'going_events', 'going_request_sources', 'question_document_revisions', 'question_owner_revisions', 'question_version_revisions', 'reference_excerpt_freshness', 'reference_excerpt_owed', 'search_items', 'user_document_reads', 'write_suggestions']) then return null; end if;
   end if;
+  perform 1 from public.artifacts held where held.ctid = new.ctid for update;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id) and (started is null or 'artifact_versions' = any(started)) then
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id or new.ref_key is distinct from old.ref_key) then
   perform 1 from public.artifact_versions t, (select (new).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null order by t.id for update of t;
 end if;
 update public.artifact_versions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_artifact_versions', (coalesce(nullif(current_setting('dispatch.keys_passed_artifact_versions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id) and (started is null or 'artifact_versions' = any(started)) then
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id or new.ref_key is distinct from old.ref_key) then
   perform 1 from public.artifact_versions t, (select (old).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null order by t.id for update of t;
 end if;
 update public.artifact_versions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_artifact_versions', (coalesce(nullif(current_setting('dispatch.keys_passed_artifact_versions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'asks' = any(started)) then
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id or new.ref_key is distinct from old.ref_key) then
   perform 1 from public.asks t, (select (new).*) p where p.id = t.artifact_id order by t.id for update of t;
 end if;
 update public.asks t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_asks', (coalesce(nullif(current_setting('dispatch.keys_passed_asks', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'asks' = any(started)) then
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id or new.ref_key is distinct from old.ref_key) then
   perform 1 from public.asks t, (select (old).*) p where p.id = t.artifact_id order by t.id for update of t;
 end if;
 update public.asks t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_asks', (coalesce(nullif(current_setting('dispatch.keys_passed_asks', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'comments' = any(started)) then
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id or new.ref_key is distinct from old.ref_key) then
   perform 1 from public.comments t, (select (new).*) p where p.id = t.artifact_id order by t.id for update of t;
 end if;
 update public.comments t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_comments', (coalesce(nullif(current_setting('dispatch.keys_passed_comments', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'comments' = any(started)) then
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id or new.ref_key is distinct from old.ref_key) then
   perform 1 from public.comments t, (select (old).*) p where p.id = t.artifact_id order by t.id for update of t;
 end if;
 update public.comments t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_comments', (coalesce(nullif(current_setting('dispatch.keys_passed_comments', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'check_results' = any(started)) then
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id or new.ref_key is distinct from old.ref_key) then
   perform 1 from public.check_results t, (select (new).*) p where p.id = t.check_artifact_id order by t.created_at, t.id for update of t;
 end if;
 update public.check_results t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.check_artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_check_results', (coalesce(nullif(current_setting('dispatch.keys_passed_check_results', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'check_results' = any(started)) then
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id or new.ref_key is distinct from old.ref_key) then
   perform 1 from public.check_results t, (select (old).*) p where p.id = t.check_artifact_id order by t.created_at, t.id for update of t;
 end if;
 update public.check_results t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.check_artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_check_results', (coalesce(nullif(current_setting('dispatch.keys_passed_check_results', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id) and (started is null or 'definitions' = any(started)) then
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id or new.ref_key is distinct from old.ref_key) then
   perform 1 from public.definitions t, (select (new).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null order by t.id for update of t;
 end if;
 update public.definitions t set "subject_project" = t."subject_project" from (select (new).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_definitions', (coalesce(nullif(current_setting('dispatch.keys_passed_definitions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id) and (started is null or 'definitions' = any(started)) then
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id or new.ref_key is distinct from old.ref_key) then
   perform 1 from public.definitions t, (select (old).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null order by t.id for update of t;
 end if;
 update public.definitions t set "subject_project" = t."subject_project" from (select (old).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_definitions', (coalesce(nullif(current_setting('dispatch.keys_passed_definitions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'embeddings' = any(started)) then
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id or new.ref_key is distinct from old.ref_key) then
   perform 1 from public.embeddings t, (select (new).*) p where t.kind = 'document_block' and p.id::text = split_part(t.id, '#', 1) order by t.kind, t.id for update of t;
 end if;
 update public.embeddings t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'document_block' and p.id::text = split_part(t.id, '#', 1);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_embeddings', (coalesce(nullif(current_setting('dispatch.keys_passed_embeddings', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'embeddings' = any(started)) then
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id or new.ref_key is distinct from old.ref_key) then
   perform 1 from public.embeddings t, (select (old).*) p where t.kind = 'document_block' and p.id::text = split_part(t.id, '#', 1) order by t.kind, t.id for update of t;
 end if;
 update public.embeddings t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'document_block' and p.id::text = split_part(t.id, '#', 1);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_embeddings', (coalesce(nullif(current_setting('dispatch.keys_passed_embeddings', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'artifact_deletions' = any(started)) then
 update public.artifact_deletions t set "subject_project" = t."subject_project" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_artifact_deletions', (coalesce(nullif(current_setting('dispatch.keys_passed_artifact_deletions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'artifact_deletions' = any(started)) then
 update public.artifact_deletions t set "subject_project" = t."subject_project" from (select (old).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_artifact_deletions', (coalesce(nullif(current_setting('dispatch.keys_passed_artifact_deletions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'artifact_retirements' = any(started)) then
 update public.artifact_retirements t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_artifact_retirements', (coalesce(nullif(current_setting('dispatch.keys_passed_artifact_retirements', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'artifact_retirements' = any(started)) then
 update public.artifact_retirements t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_artifact_retirements', (coalesce(nullif(current_setting('dispatch.keys_passed_artifact_retirements', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id) and (started is null or 'artifact_reviews' = any(started)) then
 update public.artifact_reviews t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_artifact_reviews', (coalesce(nullif(current_setting('dispatch.keys_passed_artifact_reviews', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id) and (started is null or 'artifact_reviews' = any(started)) then
 update public.artifact_reviews t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_artifact_reviews', (coalesce(nullif(current_setting('dispatch.keys_passed_artifact_reviews', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'artifact_version_counts' = any(started)) then
 update public.artifact_version_counts t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_artifact_version_counts', (coalesce(nullif(current_setting('dispatch.keys_passed_artifact_version_counts', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'artifact_version_counts' = any(started)) then
 update public.artifact_version_counts t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_artifact_version_counts', (coalesce(nullif(current_setting('dispatch.keys_passed_artifact_version_counts', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'check_state_sets' = any(started)) then
 update public.check_state_sets t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.check_artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_check_state_sets', (coalesce(nullif(current_setting('dispatch.keys_passed_check_state_sets', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'check_state_sets' = any(started)) then
 update public.check_state_sets t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.check_artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_check_state_sets', (coalesce(nullif(current_setting('dispatch.keys_passed_check_state_sets', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'check_states' = any(started)) then
 update public.check_states t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.check_artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_check_states', (coalesce(nullif(current_setting('dispatch.keys_passed_check_states', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'check_states' = any(started)) then
 update public.check_states t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.check_artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_check_states', (coalesce(nullif(current_setting('dispatch.keys_passed_check_states', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'comment_list_marks' = any(started)) then
-update public.comment_list_marks t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+with given as (
+  update public.comment_list_marks t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id
+  returning with (old as stored, new as given) to_jsonb(stored) - '{project_key,copied_project_keys,copied_owner_required,copied_parties}'::text[] is distinct from to_jsonb(given) - '{project_key,copied_project_keys,copied_owner_required,copied_parties}'::text[] as other
+) select count(*), count(*) filter (where given.other) into passed, strayed from given;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_comment_list_marks', (coalesce(nullif(current_setting('dispatch.keys_passed_comment_list_marks', true), ''), '0')::bigint + passed)::text, true);
+  if strayed > 0 then perform set_config('dispatch.keys_strayed_comment_list_marks', strayed::text, true); end if;
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'comment_list_marks' = any(started)) then
-update public.comment_list_marks t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+with given as (
+  update public.comment_list_marks t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id
+  returning with (old as stored, new as given) to_jsonb(stored) - '{project_key,copied_project_keys,copied_owner_required,copied_parties}'::text[] is distinct from to_jsonb(given) - '{project_key,copied_project_keys,copied_owner_required,copied_parties}'::text[] as other
+) select count(*), count(*) filter (where given.other) into passed, strayed from given;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_comment_list_marks', (coalesce(nullif(current_setting('dispatch.keys_passed_comment_list_marks', true), ''), '0')::bigint + passed)::text, true);
+  if strayed > 0 then perform set_config('dispatch.keys_strayed_comment_list_marks', strayed::text, true); end if;
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'comment_watermarks' = any(started)) then
-update public.comment_watermarks t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+with given as (
+  update public.comment_watermarks t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id
+  returning with (old as stored, new as given) to_jsonb(stored) - '{project_key,copied_project_keys,copied_owner_required,copied_parties}'::text[] is distinct from to_jsonb(given) - '{project_key,copied_project_keys,copied_owner_required,copied_parties}'::text[] as other
+) select count(*), count(*) filter (where given.other) into passed, strayed from given;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_comment_watermarks', (coalesce(nullif(current_setting('dispatch.keys_passed_comment_watermarks', true), ''), '0')::bigint + passed)::text, true);
+  if strayed > 0 then perform set_config('dispatch.keys_strayed_comment_watermarks', strayed::text, true); end if;
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'comment_watermarks' = any(started)) then
-update public.comment_watermarks t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+with given as (
+  update public.comment_watermarks t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id
+  returning with (old as stored, new as given) to_jsonb(stored) - '{project_key,copied_project_keys,copied_owner_required,copied_parties}'::text[] is distinct from to_jsonb(given) - '{project_key,copied_project_keys,copied_owner_required,copied_parties}'::text[] as other
+) select count(*), count(*) filter (where given.other) into passed, strayed from given;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_comment_watermarks', (coalesce(nullif(current_setting('dispatch.keys_passed_comment_watermarks', true), ''), '0')::bigint + passed)::text, true);
+  if strayed > 0 then perform set_config('dispatch.keys_strayed_comment_watermarks', strayed::text, true); end if;
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id) and (started is null or 'decision_keeps' = any(started)) then
 update public.decision_keeps t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_decision_keeps', (coalesce(nullif(current_setting('dispatch.keys_passed_decision_keeps', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id) and (started is null or 'decision_keeps' = any(started)) then
 update public.decision_keeps t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_decision_keeps', (coalesce(nullif(current_setting('dispatch.keys_passed_decision_keeps', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'doc_ask_block_authors' = any(started)) then
 update public.doc_ask_block_authors t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_doc_ask_block_authors', (coalesce(nullif(current_setting('dispatch.keys_passed_doc_ask_block_authors', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'doc_ask_block_authors' = any(started)) then
 update public.doc_ask_block_authors t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_doc_ask_block_authors', (coalesce(nullif(current_setting('dispatch.keys_passed_doc_ask_block_authors', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'doc_closed_edit_sources' = any(started)) then
 update public.doc_closed_edit_sources t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_doc_closed_edit_sources', (coalesce(nullif(current_setting('dispatch.keys_passed_doc_closed_edit_sources', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'doc_closed_edit_sources' = any(started)) then
 update public.doc_closed_edit_sources t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_doc_closed_edit_sources', (coalesce(nullif(current_setting('dispatch.keys_passed_doc_closed_edit_sources', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'doc_conditional_edit_queue' = any(started)) then
 update public.doc_conditional_edit_queue t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_doc_conditional_edit_queue', (coalesce(nullif(current_setting('dispatch.keys_passed_doc_conditional_edit_queue', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'doc_conditional_edit_queue' = any(started)) then
 update public.doc_conditional_edit_queue t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_doc_conditional_edit_queue', (coalesce(nullif(current_setting('dispatch.keys_passed_doc_conditional_edit_queue', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'doc_guarded_ranges' = any(started)) then
 update public.doc_guarded_ranges t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_doc_guarded_ranges', (coalesce(nullif(current_setting('dispatch.keys_passed_doc_guarded_ranges', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'doc_guarded_ranges' = any(started)) then
 update public.doc_guarded_ranges t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_doc_guarded_ranges', (coalesce(nullif(current_setting('dispatch.keys_passed_doc_guarded_ranges', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'doc_pending_authors' = any(started)) then
 update public.doc_pending_authors t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_doc_pending_authors', (coalesce(nullif(current_setting('dispatch.keys_passed_doc_pending_authors', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'doc_pending_authors' = any(started)) then
 update public.doc_pending_authors t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_doc_pending_authors', (coalesce(nullif(current_setting('dispatch.keys_passed_doc_pending_authors', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'doc_refused_clients' = any(started)) then
 update public.doc_refused_clients t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_doc_refused_clients', (coalesce(nullif(current_setting('dispatch.keys_passed_doc_refused_clients', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'doc_refused_clients' = any(started)) then
 update public.doc_refused_clients t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_doc_refused_clients', (coalesce(nullif(current_setting('dispatch.keys_passed_doc_refused_clients', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'doc_retired_clients' = any(started)) then
 update public.doc_retired_clients t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_doc_retired_clients', (coalesce(nullif(current_setting('dispatch.keys_passed_doc_retired_clients', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'doc_retired_clients' = any(started)) then
 update public.doc_retired_clients t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_doc_retired_clients', (coalesce(nullif(current_setting('dispatch.keys_passed_doc_retired_clients', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'document_block_versions' = any(started)) then
 update public.document_block_versions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_document_block_versions', (coalesce(nullif(current_setting('dispatch.keys_passed_document_block_versions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'document_block_versions' = any(started)) then
 update public.document_block_versions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_document_block_versions', (coalesce(nullif(current_setting('dispatch.keys_passed_document_block_versions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'document_blocks' = any(started)) then
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id or new.ref_key is distinct from old.ref_key) then
   perform 1 from public.document_blocks t, (select (new).*) p where p.id = t.artifact_id order by t.artifact_id, t.block_id for update of t;
 end if;
 update public.document_blocks t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_document_blocks', (coalesce(nullif(current_setting('dispatch.keys_passed_document_blocks', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'document_blocks' = any(started)) then
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id or new.ref_key is distinct from old.ref_key) then
   perform 1 from public.document_blocks t, (select (old).*) p where p.id = t.artifact_id order by t.artifact_id, t.block_id for update of t;
 end if;
 update public.document_blocks t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_document_blocks', (coalesce(nullif(current_setting('dispatch.keys_passed_document_blocks', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'document_edit_notices' = any(started)) then
 update public.document_edit_notices t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_document_edit_notices', (coalesce(nullif(current_setting('dispatch.keys_passed_document_edit_notices', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'document_edit_notices' = any(started)) then
 update public.document_edit_notices t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_document_edit_notices', (coalesce(nullif(current_setting('dispatch.keys_passed_document_edit_notices', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'document_search' = any(started)) then
 update public.document_search t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_document_search', (coalesce(nullif(current_setting('dispatch.keys_passed_document_search', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'document_search' = any(started)) then
 update public.document_search t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_document_search', (coalesce(nullif(current_setting('dispatch.keys_passed_document_search', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'embedding_window_states' = any(started)) then
 update public.embedding_window_states t set "project_key" = t."project_key" from (select (new).*) p where t.owner_key = p.id::text and t.kind = 'document_block' and p.id::text = split_part(t.owner_key, '#', 1);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_embedding_window_states', (coalesce(nullif(current_setting('dispatch.keys_passed_embedding_window_states', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'embedding_window_states' = any(started)) then
 update public.embedding_window_states t set "project_key" = t."project_key" from (select (old).*) p where t.owner_key = p.id::text and t.kind = 'document_block' and p.id::text = split_part(t.owner_key, '#', 1);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_embedding_window_states', (coalesce(nullif(current_setting('dispatch.keys_passed_embedding_window_states', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'file_text' = any(started)) then
 update public.file_text t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_file_text', (coalesce(nullif(current_setting('dispatch.keys_passed_file_text', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'file_text' = any(started)) then
 update public.file_text t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_file_text', (coalesce(nullif(current_setting('dispatch.keys_passed_file_text', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'going_events' = any(started)) then
 update public.going_events t set "project_key" = t."project_key" from (select (new).*) p where t.name = 'item' and (t.data ->> 'kind') = 'document' and p.id::text = (t.data ->> 'id');
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_events', (coalesce(nullif(current_setting('dispatch.keys_passed_going_events', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'going_events' = any(started)) then
 update public.going_events t set "project_key" = t."project_key" from (select (old).*) p where t.name = 'item' and (t.data ->> 'kind') = 'document' and p.id::text = (t.data ->> 'id');
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_events', (coalesce(nullif(current_setting('dispatch.keys_passed_going_events', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'going_request_sources' = any(started)) then
 update public.going_request_sources t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'document' and p.id::text = t.item_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_request_sources', (coalesce(nullif(current_setting('dispatch.keys_passed_going_request_sources', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'going_request_sources' = any(started)) then
 update public.going_request_sources t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'document' and p.id::text = t.item_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_request_sources', (coalesce(nullif(current_setting('dispatch.keys_passed_going_request_sources', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'question_document_revisions' = any(started)) then
 update public.question_document_revisions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_question_document_revisions', (coalesce(nullif(current_setting('dispatch.keys_passed_question_document_revisions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'question_document_revisions' = any(started)) then
 update public.question_document_revisions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_question_document_revisions', (coalesce(nullif(current_setting('dispatch.keys_passed_question_document_revisions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'question_owner_revisions' = any(started)) then
 update public.question_owner_revisions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_question_owner_revisions', (coalesce(nullif(current_setting('dispatch.keys_passed_question_owner_revisions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'question_owner_revisions' = any(started)) then
 update public.question_owner_revisions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_question_owner_revisions', (coalesce(nullif(current_setting('dispatch.keys_passed_question_owner_revisions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'question_version_revisions' = any(started)) then
 update public.question_version_revisions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_question_version_revisions', (coalesce(nullif(current_setting('dispatch.keys_passed_question_version_revisions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'question_version_revisions' = any(started)) then
 update public.question_version_revisions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_question_version_revisions', (coalesce(nullif(current_setting('dispatch.keys_passed_question_version_revisions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'reference_excerpt_freshness' = any(started)) then
 update public.reference_excerpt_freshness t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_reference_excerpt_freshness', (coalesce(nullif(current_setting('dispatch.keys_passed_reference_excerpt_freshness', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'reference_excerpt_freshness' = any(started)) then
 update public.reference_excerpt_freshness t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_reference_excerpt_freshness', (coalesce(nullif(current_setting('dispatch.keys_passed_reference_excerpt_freshness', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'reference_excerpt_owed' = any(started)) then
 update public.reference_excerpt_owed t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_reference_excerpt_owed', (coalesce(nullif(current_setting('dispatch.keys_passed_reference_excerpt_owed', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'reference_excerpt_owed' = any(started)) then
 update public.reference_excerpt_owed t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_reference_excerpt_owed', (coalesce(nullif(current_setting('dispatch.keys_passed_reference_excerpt_owed', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'search_items' = any(started)) then
 update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'document' and p.id::text = t.id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_search_items', (coalesce(nullif(current_setting('dispatch.keys_passed_search_items', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'search_items' = any(started)) then
 update public.search_items t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'document' and p.id::text = t.id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_search_items', (coalesce(nullif(current_setting('dispatch.keys_passed_search_items', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id) and (started is null or 'user_document_reads' = any(started)) then
 update public.user_document_reads t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_user_document_reads', (coalesce(nullif(current_setting('dispatch.keys_passed_user_document_reads', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id) and (started is null or 'user_document_reads' = any(started)) then
 update public.user_document_reads t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_user_document_reads', (coalesce(nullif(current_setting('dispatch.keys_passed_user_document_reads', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.ref_key is distinct from old.ref_key) and (started is null or 'write_suggestions' = any(started)) then
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where (p.id = t.source_artifact_id) or (t.suggested_id = any(array[p.ref_key, p.id::text]) and t.suggested_kind in ('artifact', 'document') and (p.ref_key = t.suggested_id or p.id::text = t.suggested_id)) or (split_part(t.suggested_id, '#', 1) collate "C" = p.ref_key and t.suggested_id collate "C" >= p.ref_key and t.suggested_id collate "C" < p.ref_key || '$' and t.suggested_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.suggested_id, '#', 1));
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_write_suggestions', (coalesce(nullif(current_setting('dispatch.keys_passed_write_suggestions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id or new.ref_key is distinct from old.ref_key) and (started is null or 'write_suggestions' = any(started)) then
 update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where (p.id = t.source_artifact_id) or (t.suggested_id = any(array[p.ref_key, p.id::text]) and t.suggested_kind in ('artifact', 'document') and (p.ref_key = t.suggested_id or p.id::text = t.suggested_id)) or (split_part(t.suggested_id, '#', 1) collate "C" = p.ref_key and t.suggested_id collate "C" >= p.ref_key and t.suggested_id collate "C" < p.ref_key || '$' and t.suggested_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.suggested_id, '#', 1));
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_write_suggestions', (coalesce(nullif(current_setting('dispatch.keys_passed_write_suggestions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 end if;
 return null;
@@ -7016,155 +7421,312 @@ $$;
 revoke all on function public.artifacts_row_security_propagate() from public;
 create or replace function public.asks_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare started text[];
+declare started text[]; passed bigint;
 begin
 if tg_op = 'INSERT' then
 if tg_op = 'INSERT' then
   perform 1 from public.search_text_versions t, (select (new).*) p where t.kind = 'ask' and p.id::text = t.id order by t.kind, t.id, t.event_seq for update of t;
 end if;
 update public.search_text_versions t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'ask' and p.id::text = t.id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_search_text_versions', (coalesce(nullif(current_setting('dispatch.keys_passed_search_text_versions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 if tg_op = 'INSERT' then
   perform 1 from public.embeddings t, (select (new).*) p where split_part(t.id, '#', 1) = 'ask/' || p.id::text and t.kind = 'ask_part' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) order by t.kind, t.id for update of t;
 end if;
 update public.embeddings t set "subject_project" = t."subject_project" from (select (new).*) p where split_part(t.id, '#', 1) = 'ask/' || p.id::text and t.kind = 'ask_part' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_embeddings', (coalesce(nullif(current_setting('dispatch.keys_passed_embeddings', true), ''), '0')::bigint + passed)::text, true);
+end if;
 update public.embedding_window_states t set "project_key" = t."project_key" from (select (new).*) p where t.owner_key = 'ask/' || p.id::text and t.kind = 'ask_part' and p.id::text = split_part(split_part(t.owner_key, '#', 1), '/', 2);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_embedding_window_states', (coalesce(nullif(current_setting('dispatch.keys_passed_embedding_window_states', true), ''), '0')::bigint + passed)::text, true);
+end if;
 else
   if not (new.project_key is distinct from old.project_key or new.id is distinct from old.id) then return null; end if;
-  perform 1 from public.asks held where held.ctid = new.ctid for update;
   if old.project_key is null and new.project_key is not null then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
+    if not (started && array['definitions', 'search_text_versions', 'embeddings', 'answer_agreements', 'ask_block_state', 'ask_block_texts', 'ask_blocks', 'ask_followers', 'ask_rewrites', 'embedding_window_states', 'going_events', 'going_request_sources', 'item_person_mentions', 'push_waits', 'search_items', 'user_ask_snooze', 'user_threads', 'write_suggestions']) then return null; end if;
   end if;
+  perform 1 from public.asks held where held.ctid = new.ctid for update;
 if (started is null or 'definitions' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.id is distinct from old.id) then
   perform 1 from public.definitions t, (select (new).*) p where p.id = t.ask_id order by t.id for update of t;
 end if;
 update public.definitions t set "subject_project" = t."subject_project" from (select (new).*) p where p.id = t.ask_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_definitions', (coalesce(nullif(current_setting('dispatch.keys_passed_definitions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'definitions' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.id is distinct from old.id) then
   perform 1 from public.definitions t, (select (old).*) p where p.id = t.ask_id order by t.id for update of t;
 end if;
 update public.definitions t set "subject_project" = t."subject_project" from (select (old).*) p where p.id = t.ask_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_definitions', (coalesce(nullif(current_setting('dispatch.keys_passed_definitions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'search_text_versions' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.id is distinct from old.id) then
   perform 1 from public.search_text_versions t, (select (new).*) p where t.kind = 'ask' and p.id::text = t.id order by t.kind, t.id, t.event_seq for update of t;
 end if;
 update public.search_text_versions t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'ask' and p.id::text = t.id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_search_text_versions', (coalesce(nullif(current_setting('dispatch.keys_passed_search_text_versions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'search_text_versions' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.id is distinct from old.id) then
   perform 1 from public.search_text_versions t, (select (old).*) p where t.kind = 'ask' and p.id::text = t.id order by t.kind, t.id, t.event_seq for update of t;
 end if;
 update public.search_text_versions t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'ask' and p.id::text = t.id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_search_text_versions', (coalesce(nullif(current_setting('dispatch.keys_passed_search_text_versions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'embeddings' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.id is distinct from old.id) then
   perform 1 from public.embeddings t, (select (new).*) p where split_part(t.id, '#', 1) = 'ask/' || p.id::text and t.kind = 'ask_part' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) order by t.kind, t.id for update of t;
 end if;
 update public.embeddings t set "subject_project" = t."subject_project" from (select (new).*) p where split_part(t.id, '#', 1) = 'ask/' || p.id::text and t.kind = 'ask_part' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_embeddings', (coalesce(nullif(current_setting('dispatch.keys_passed_embeddings', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'embeddings' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.id is distinct from old.id) then
   perform 1 from public.embeddings t, (select (old).*) p where split_part(t.id, '#', 1) = 'ask/' || p.id::text and t.kind = 'ask_part' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) order by t.kind, t.id for update of t;
 end if;
 update public.embeddings t set "subject_project" = t."subject_project" from (select (old).*) p where split_part(t.id, '#', 1) = 'ask/' || p.id::text and t.kind = 'ask_part' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_embeddings', (coalesce(nullif(current_setting('dispatch.keys_passed_embeddings', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'answer_agreements' = any(started)) then
 update public.answer_agreements t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.ask_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_answer_agreements', (coalesce(nullif(current_setting('dispatch.keys_passed_answer_agreements', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'answer_agreements' = any(started)) then
 update public.answer_agreements t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.ask_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_answer_agreements', (coalesce(nullif(current_setting('dispatch.keys_passed_answer_agreements', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'ask_block_state' = any(started)) then
 update public.ask_block_state t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.ask_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_ask_block_state', (coalesce(nullif(current_setting('dispatch.keys_passed_ask_block_state', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'ask_block_state' = any(started)) then
 update public.ask_block_state t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.ask_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_ask_block_state', (coalesce(nullif(current_setting('dispatch.keys_passed_ask_block_state', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'ask_block_texts' = any(started)) then
 update public.ask_block_texts t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.ask_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_ask_block_texts', (coalesce(nullif(current_setting('dispatch.keys_passed_ask_block_texts', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'ask_block_texts' = any(started)) then
 update public.ask_block_texts t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.ask_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_ask_block_texts', (coalesce(nullif(current_setting('dispatch.keys_passed_ask_block_texts', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'ask_blocks' = any(started)) then
 update public.ask_blocks t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.ask_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_ask_blocks', (coalesce(nullif(current_setting('dispatch.keys_passed_ask_blocks', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'ask_blocks' = any(started)) then
 update public.ask_blocks t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.ask_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_ask_blocks', (coalesce(nullif(current_setting('dispatch.keys_passed_ask_blocks', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'ask_followers' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.id is distinct from old.id) then
   perform 1 from public.ask_followers t, (select (new).*) p where p.id = t.ask_id order by t.ask_id, t.session_id for update of t;
 end if;
 update public.ask_followers t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.ask_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_ask_followers', (coalesce(nullif(current_setting('dispatch.keys_passed_ask_followers', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'ask_followers' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.id is distinct from old.id) then
   perform 1 from public.ask_followers t, (select (old).*) p where p.id = t.ask_id order by t.ask_id, t.session_id for update of t;
 end if;
 update public.ask_followers t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.ask_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_ask_followers', (coalesce(nullif(current_setting('dispatch.keys_passed_ask_followers', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'ask_rewrites' = any(started)) then
 update public.ask_rewrites t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.ask_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_ask_rewrites', (coalesce(nullif(current_setting('dispatch.keys_passed_ask_rewrites', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'ask_rewrites' = any(started)) then
 update public.ask_rewrites t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.ask_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_ask_rewrites', (coalesce(nullif(current_setting('dispatch.keys_passed_ask_rewrites', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'embedding_window_states' = any(started)) then
 update public.embedding_window_states t set "project_key" = t."project_key" from (select (new).*) p where t.owner_key = 'ask/' || p.id::text and t.kind = 'ask_part' and p.id::text = split_part(split_part(t.owner_key, '#', 1), '/', 2);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_embedding_window_states', (coalesce(nullif(current_setting('dispatch.keys_passed_embedding_window_states', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'embedding_window_states' = any(started)) then
 update public.embedding_window_states t set "project_key" = t."project_key" from (select (old).*) p where t.owner_key = 'ask/' || p.id::text and t.kind = 'ask_part' and p.id::text = split_part(split_part(t.owner_key, '#', 1), '/', 2);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_embedding_window_states', (coalesce(nullif(current_setting('dispatch.keys_passed_embedding_window_states', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'going_events' = any(started)) then
 update public.going_events t set "project_key" = t."project_key" from (select (new).*) p where t.name = 'item' and (t.data ->> 'kind') = 'ask' and p.id::text = (t.data ->> 'id');
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_events', (coalesce(nullif(current_setting('dispatch.keys_passed_going_events', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'going_events' = any(started)) then
 update public.going_events t set "project_key" = t."project_key" from (select (old).*) p where t.name = 'item' and (t.data ->> 'kind') = 'ask' and p.id::text = (t.data ->> 'id');
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_events', (coalesce(nullif(current_setting('dispatch.keys_passed_going_events', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'going_request_sources' = any(started)) then
 update public.going_request_sources t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'ask' and p.id::text = t.item_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_request_sources', (coalesce(nullif(current_setting('dispatch.keys_passed_going_request_sources', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'going_request_sources' = any(started)) then
 update public.going_request_sources t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'ask' and p.id::text = t.item_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_request_sources', (coalesce(nullif(current_setting('dispatch.keys_passed_going_request_sources', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'item_person_mentions' = any(started)) then
 update public.item_person_mentions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.ask_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_item_person_mentions', (coalesce(nullif(current_setting('dispatch.keys_passed_item_person_mentions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'item_person_mentions' = any(started)) then
 update public.item_person_mentions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.ask_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_item_person_mentions', (coalesce(nullif(current_setting('dispatch.keys_passed_item_person_mentions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'push_waits' = any(started)) then
 update public.push_waits t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.ask_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_push_waits', (coalesce(nullif(current_setting('dispatch.keys_passed_push_waits', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'push_waits' = any(started)) then
 update public.push_waits t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.ask_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_push_waits', (coalesce(nullif(current_setting('dispatch.keys_passed_push_waits', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'search_items' = any(started)) then
 update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'ask' and p.id::text = t.id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_search_items', (coalesce(nullif(current_setting('dispatch.keys_passed_search_items', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'search_items' = any(started)) then
 update public.search_items t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'ask' and p.id::text = t.id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_search_items', (coalesce(nullif(current_setting('dispatch.keys_passed_search_items', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'user_ask_snooze' = any(started)) then
 update public.user_ask_snooze t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.ask_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_user_ask_snooze', (coalesce(nullif(current_setting('dispatch.keys_passed_user_ask_snooze', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'user_ask_snooze' = any(started)) then
 update public.user_ask_snooze t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.ask_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_user_ask_snooze', (coalesce(nullif(current_setting('dispatch.keys_passed_user_ask_snooze', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'user_threads' = any(started)) then
 update public.user_threads t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'ask' and p.id = t.thread_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_user_threads', (coalesce(nullif(current_setting('dispatch.keys_passed_user_threads', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'user_threads' = any(started)) then
 update public.user_threads t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'ask' and p.id = t.thread_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_user_threads', (coalesce(nullif(current_setting('dispatch.keys_passed_user_threads', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'write_suggestions' = any(started)) then
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where (p.id = t.source_ask_id) or (t.suggested_kind = 'ask' and p.id::text = t.suggested_id) or (split_part(t.suggested_id, '#', 1) collate "C" >= 'ask/' || p.id::text and split_part(t.suggested_id, '#', 1) collate "C" < 'ask/' || p.id::text || '0' and t.suggested_id collate "C" >= 'ask/' || p.id::text and t.suggested_id collate "C" < 'ask/' || p.id::text || '0' and t.suggested_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.suggested_id like 'ask/%' and p.id::text = split_part(split_part(t.suggested_id, '#', 1), '/', 2));
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_write_suggestions', (coalesce(nullif(current_setting('dispatch.keys_passed_write_suggestions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'write_suggestions' = any(started)) then
 update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where (p.id = t.source_ask_id) or (t.suggested_kind = 'ask' and p.id::text = t.suggested_id) or (split_part(t.suggested_id, '#', 1) collate "C" >= 'ask/' || p.id::text and split_part(t.suggested_id, '#', 1) collate "C" < 'ask/' || p.id::text || '0' and t.suggested_id collate "C" >= 'ask/' || p.id::text and t.suggested_id collate "C" < 'ask/' || p.id::text || '0' and t.suggested_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.suggested_id like 'ask/%' and p.id::text = split_part(split_part(t.suggested_id, '#', 1), '/', 2));
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_write_suggestions', (coalesce(nullif(current_setting('dispatch.keys_passed_write_suggestions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 end if;
 return null;
@@ -7173,26 +7735,43 @@ $$;
 revoke all on function public.asks_row_security_propagate() from public;
 create or replace function public.check_results_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare started text[];
+declare started text[]; passed bigint;
 begin
 if tg_op = 'INSERT' then
 else
   if not (new.project_key is distinct from old.project_key or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) then return null; end if;
-  perform 1 from public.check_results held where held.ctid = new.ctid for update;
   if old.project_key is null and new.project_key is not null then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
+    if not (started && array['check_result_retractions', 'write_suggestions']) then return null; end if;
   end if;
+  perform 1 from public.check_results held where held.ctid = new.ctid for update;
 if (started is null or 'check_result_retractions' = any(started)) then
 update public.check_result_retractions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.result_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_check_result_retractions', (coalesce(nullif(current_setting('dispatch.keys_passed_check_result_retractions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'check_result_retractions' = any(started)) then
 update public.check_result_retractions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.result_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_check_result_retractions', (coalesce(nullif(current_setting('dispatch.keys_passed_check_result_retractions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'write_suggestions' = any(started)) then
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where t.suggested_kind = 'result' and p.id::text = t.suggested_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_write_suggestions', (coalesce(nullif(current_setting('dispatch.keys_passed_write_suggestions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'write_suggestions' = any(started)) then
 update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where t.suggested_kind = 'result' and p.id::text = t.suggested_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_write_suggestions', (coalesce(nullif(current_setting('dispatch.keys_passed_write_suggestions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 end if;
 return null;
@@ -7201,30 +7780,55 @@ $$;
 revoke all on function public.check_results_row_security_propagate() from public;
 create or replace function public.comments_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
-declare started text[];
+declare started text[]; passed bigint;
 begin
 if tg_op = 'INSERT' then
 if tg_op = 'INSERT' then
   perform 1 from (select t.* from public.going_request_posts t, (select (new).*) p where p.id = t.comment_id) t, public.going_requests p where p.id = t.request_id order by p.id for no key update of p;
 end if;
 update public.going_request_posts t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_request_posts', (coalesce(nullif(current_setting('dispatch.keys_passed_going_request_posts', true), ''), '0')::bigint + passed)::text, true);
+end if;
 if tg_op = 'INSERT' then
   perform 1 from public.search_text_versions t, (select (new).*) p where t.kind = 'comment' and p.id::text = t.id order by t.kind, t.id, t.event_seq for update of t;
 end if;
 update public.search_text_versions t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'comment' and p.id::text = t.id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_search_text_versions', (coalesce(nullif(current_setting('dispatch.keys_passed_search_text_versions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 if tg_op = 'INSERT' then
   perform 1 from public.embeddings t, (select (new).*) p where split_part(t.id, '#', 1) = 'comment/' || p.id::text and t.kind = 'comment_block' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) order by t.kind, t.id for update of t;
 end if;
 update public.embeddings t set "subject_project" = t."subject_project" from (select (new).*) p where split_part(t.id, '#', 1) = 'comment/' || p.id::text and t.kind = 'comment_block' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_embeddings', (coalesce(nullif(current_setting('dispatch.keys_passed_embeddings', true), ''), '0')::bigint + passed)::text, true);
+end if;
 update public.comment_fallback_copies t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_comment_fallback_copies', (coalesce(nullif(current_setting('dispatch.keys_passed_comment_fallback_copies', true), ''), '0')::bigint + passed)::text, true);
+end if;
 update public.embedding_window_states t set "project_key" = t."project_key" from (select (new).*) p where t.owner_key = 'comment/' || p.id::text and t.kind = 'comment_block' and p.id::text = split_part(split_part(t.owner_key, '#', 1), '/', 2);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_embedding_window_states', (coalesce(nullif(current_setting('dispatch.keys_passed_embedding_window_states', true), ''), '0')::bigint + passed)::text, true);
+end if;
 update public.kept_delivery_expiries t set "project_key" = t."project_key" from (select (new).*) p where t.post_kind = 'comment' and p.id = t.post_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_kept_delivery_expiries', (coalesce(nullif(current_setting('dispatch.keys_passed_kept_delivery_expiries', true), ''), '0')::bigint + passed)::text, true);
+end if;
 else
   if not (new.project_key is distinct from old.project_key or new.id is distinct from old.id) then return null; end if;
-  perform 1 from public.comments held where held.ctid = new.ctid for update;
   if old.project_key is null and new.project_key is not null then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
+    if not (started && array['going_request_posts', 'search_text_versions', 'embeddings', 'comment_block_state', 'comment_block_texts', 'comment_blocks', 'comment_fallback_copies', 'comment_mentions', 'comment_thread_follows', 'embedding_window_states', 'going_events', 'going_request_sources', 'item_person_mentions', 'kept_delivery_expiries', 'search_items', 'user_threads', 'write_suggestions']) then return null; end if;
   end if;
+  perform 1 from public.comments held where held.ctid = new.ctid for update;
 if (started is null or 'going_request_posts' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.id is distinct from old.id) then
   perform 1 from (select t.* from public.going_request_posts t, (select (new).*) p where p.id = t.comment_id) t, public.going_requests p where p.id = t.request_id order by p.id for no key update of p;
@@ -7237,117 +7841,253 @@ end if;
 end if;
 if (started is null or 'going_request_posts' = any(started)) then
 update public.going_request_posts t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_request_posts', (coalesce(nullif(current_setting('dispatch.keys_passed_going_request_posts', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'going_request_posts' = any(started)) then
 update public.going_request_posts t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_request_posts', (coalesce(nullif(current_setting('dispatch.keys_passed_going_request_posts', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'search_text_versions' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.id is distinct from old.id) then
   perform 1 from public.search_text_versions t, (select (new).*) p where t.kind = 'comment' and p.id::text = t.id order by t.kind, t.id, t.event_seq for update of t;
 end if;
 update public.search_text_versions t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'comment' and p.id::text = t.id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_search_text_versions', (coalesce(nullif(current_setting('dispatch.keys_passed_search_text_versions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'search_text_versions' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.id is distinct from old.id) then
   perform 1 from public.search_text_versions t, (select (old).*) p where t.kind = 'comment' and p.id::text = t.id order by t.kind, t.id, t.event_seq for update of t;
 end if;
 update public.search_text_versions t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'comment' and p.id::text = t.id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_search_text_versions', (coalesce(nullif(current_setting('dispatch.keys_passed_search_text_versions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'embeddings' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.id is distinct from old.id) then
   perform 1 from public.embeddings t, (select (new).*) p where split_part(t.id, '#', 1) = 'comment/' || p.id::text and t.kind = 'comment_block' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) order by t.kind, t.id for update of t;
 end if;
 update public.embeddings t set "subject_project" = t."subject_project" from (select (new).*) p where split_part(t.id, '#', 1) = 'comment/' || p.id::text and t.kind = 'comment_block' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_embeddings', (coalesce(nullif(current_setting('dispatch.keys_passed_embeddings', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'embeddings' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.id is distinct from old.id) then
   perform 1 from public.embeddings t, (select (old).*) p where split_part(t.id, '#', 1) = 'comment/' || p.id::text and t.kind = 'comment_block' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) order by t.kind, t.id for update of t;
 end if;
 update public.embeddings t set "subject_project" = t."subject_project" from (select (old).*) p where split_part(t.id, '#', 1) = 'comment/' || p.id::text and t.kind = 'comment_block' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_embeddings', (coalesce(nullif(current_setting('dispatch.keys_passed_embeddings', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'comment_block_state' = any(started)) then
 update public.comment_block_state t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_comment_block_state', (coalesce(nullif(current_setting('dispatch.keys_passed_comment_block_state', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'comment_block_state' = any(started)) then
 update public.comment_block_state t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_comment_block_state', (coalesce(nullif(current_setting('dispatch.keys_passed_comment_block_state', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'comment_block_texts' = any(started)) then
 update public.comment_block_texts t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_comment_block_texts', (coalesce(nullif(current_setting('dispatch.keys_passed_comment_block_texts', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'comment_block_texts' = any(started)) then
 update public.comment_block_texts t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_comment_block_texts', (coalesce(nullif(current_setting('dispatch.keys_passed_comment_block_texts', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'comment_blocks' = any(started)) then
 update public.comment_blocks t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_comment_blocks', (coalesce(nullif(current_setting('dispatch.keys_passed_comment_blocks', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'comment_blocks' = any(started)) then
 update public.comment_blocks t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_comment_blocks', (coalesce(nullif(current_setting('dispatch.keys_passed_comment_blocks', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'comment_fallback_copies' = any(started)) then
 update public.comment_fallback_copies t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_comment_fallback_copies', (coalesce(nullif(current_setting('dispatch.keys_passed_comment_fallback_copies', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'comment_fallback_copies' = any(started)) then
 update public.comment_fallback_copies t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_comment_fallback_copies', (coalesce(nullif(current_setting('dispatch.keys_passed_comment_fallback_copies', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'comment_mentions' = any(started)) then
 update public.comment_mentions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_comment_mentions', (coalesce(nullif(current_setting('dispatch.keys_passed_comment_mentions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'comment_mentions' = any(started)) then
 update public.comment_mentions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_comment_mentions', (coalesce(nullif(current_setting('dispatch.keys_passed_comment_mentions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'comment_thread_follows' = any(started)) then
 update public.comment_thread_follows t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_comment_thread_follows', (coalesce(nullif(current_setting('dispatch.keys_passed_comment_thread_follows', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'comment_thread_follows' = any(started)) then
 update public.comment_thread_follows t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_comment_thread_follows', (coalesce(nullif(current_setting('dispatch.keys_passed_comment_thread_follows', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'embedding_window_states' = any(started)) then
 update public.embedding_window_states t set "project_key" = t."project_key" from (select (new).*) p where t.owner_key = 'comment/' || p.id::text and t.kind = 'comment_block' and p.id::text = split_part(split_part(t.owner_key, '#', 1), '/', 2);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_embedding_window_states', (coalesce(nullif(current_setting('dispatch.keys_passed_embedding_window_states', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'embedding_window_states' = any(started)) then
 update public.embedding_window_states t set "project_key" = t."project_key" from (select (old).*) p where t.owner_key = 'comment/' || p.id::text and t.kind = 'comment_block' and p.id::text = split_part(split_part(t.owner_key, '#', 1), '/', 2);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_embedding_window_states', (coalesce(nullif(current_setting('dispatch.keys_passed_embedding_window_states', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'going_events' = any(started)) then
 update public.going_events t set "project_key" = t."project_key" from (select (new).*) p where t.name = 'item' and (t.data ->> 'kind') = 'comment' and p.id::text = (t.data ->> 'id');
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_events', (coalesce(nullif(current_setting('dispatch.keys_passed_going_events', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'going_events' = any(started)) then
 update public.going_events t set "project_key" = t."project_key" from (select (old).*) p where t.name = 'item' and (t.data ->> 'kind') = 'comment' and p.id::text = (t.data ->> 'id');
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_events', (coalesce(nullif(current_setting('dispatch.keys_passed_going_events', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'going_request_sources' = any(started)) then
 update public.going_request_sources t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'comment' and p.id::text = t.item_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_request_sources', (coalesce(nullif(current_setting('dispatch.keys_passed_going_request_sources', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'going_request_sources' = any(started)) then
 update public.going_request_sources t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'comment' and p.id::text = t.item_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_request_sources', (coalesce(nullif(current_setting('dispatch.keys_passed_going_request_sources', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'item_person_mentions' = any(started)) then
 update public.item_person_mentions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_item_person_mentions', (coalesce(nullif(current_setting('dispatch.keys_passed_item_person_mentions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'item_person_mentions' = any(started)) then
 update public.item_person_mentions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_item_person_mentions', (coalesce(nullif(current_setting('dispatch.keys_passed_item_person_mentions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'kept_delivery_expiries' = any(started)) then
 update public.kept_delivery_expiries t set "project_key" = t."project_key" from (select (new).*) p where t.post_kind = 'comment' and p.id = t.post_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_kept_delivery_expiries', (coalesce(nullif(current_setting('dispatch.keys_passed_kept_delivery_expiries', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'kept_delivery_expiries' = any(started)) then
 update public.kept_delivery_expiries t set "project_key" = t."project_key" from (select (old).*) p where t.post_kind = 'comment' and p.id = t.post_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_kept_delivery_expiries', (coalesce(nullif(current_setting('dispatch.keys_passed_kept_delivery_expiries', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'search_items' = any(started)) then
 update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'comment' and p.id::text = t.id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_search_items', (coalesce(nullif(current_setting('dispatch.keys_passed_search_items', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'search_items' = any(started)) then
 update public.search_items t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'comment' and p.id::text = t.id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_search_items', (coalesce(nullif(current_setting('dispatch.keys_passed_search_items', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'user_threads' = any(started)) then
 update public.user_threads t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'comment' and p.id = t.thread_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_user_threads', (coalesce(nullif(current_setting('dispatch.keys_passed_user_threads', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'user_threads' = any(started)) then
 update public.user_threads t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'comment' and p.id = t.thread_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_user_threads', (coalesce(nullif(current_setting('dispatch.keys_passed_user_threads', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'write_suggestions' = any(started)) then
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where (t.suggested_kind = 'comment' and p.id::text = t.suggested_id) or (split_part(t.suggested_id, '#', 1) collate "C" >= 'comment/' || p.id::text and split_part(t.suggested_id, '#', 1) collate "C" < 'comment/' || p.id::text || '0' and t.suggested_id collate "C" >= 'comment/' || p.id::text and t.suggested_id collate "C" < 'comment/' || p.id::text || '0' and t.suggested_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.suggested_id like 'comment/%' and p.id::text = split_part(split_part(t.suggested_id, '#', 1), '/', 2));
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_write_suggestions', (coalesce(nullif(current_setting('dispatch.keys_passed_write_suggestions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'write_suggestions' = any(started)) then
 update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where (t.suggested_kind = 'comment' and p.id::text = t.suggested_id) or (split_part(t.suggested_id, '#', 1) collate "C" >= 'comment/' || p.id::text and split_part(t.suggested_id, '#', 1) collate "C" < 'comment/' || p.id::text || '0' and t.suggested_id collate "C" >= 'comment/' || p.id::text and t.suggested_id collate "C" < 'comment/' || p.id::text || '0' and t.suggested_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.suggested_id like 'comment/%' and p.id::text = split_part(split_part(t.suggested_id, '#', 1), '/', 2));
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_write_suggestions', (coalesce(nullif(current_setting('dispatch.keys_passed_write_suggestions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 end if;
 return null;
@@ -7356,20 +8096,29 @@ $$;
 revoke all on function public.comments_row_security_propagate() from public;
 create or replace function public.components_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare started text[];
+declare started text[]; passed bigint;
 begin
 if tg_op = 'INSERT' then
 else
   if not (new.project_key is distinct from old.project_key or new.id is distinct from old.id) then return null; end if;
-  perform 1 from public.components held where held.ctid = new.ctid for update;
   if old.project_key is null and new.project_key is not null then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
+    if not (started && array['write_suggestions']) then return null; end if;
   end if;
+  perform 1 from public.components held where held.ctid = new.ctid for update;
 if (started is null or 'write_suggestions' = any(started)) then
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where t.suggested_kind = 'component' and p.project_key || '/' || p.id = t.suggested_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_write_suggestions', (coalesce(nullif(current_setting('dispatch.keys_passed_write_suggestions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id or new.project_key is distinct from old.project_key) and (started is null or 'write_suggestions' = any(started)) then
 update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where t.suggested_kind = 'component' and p.project_key || '/' || p.id = t.suggested_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_write_suggestions', (coalesce(nullif(current_setting('dispatch.keys_passed_write_suggestions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 end if;
 return null;
@@ -7378,20 +8127,29 @@ $$;
 revoke all on function public.components_row_security_propagate() from public;
 create or replace function public.definitions_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare started text[];
+declare started text[]; passed bigint;
 begin
 if tg_op = 'INSERT' then
 else
   if not (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) then return null; end if;
-  perform 1 from public.definitions held where held.ctid = new.ctid for update;
   if old.subject_project is null and old.owner is null and (new.subject_project is not null or new.owner is not null) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
+    if not (started && array['word_questions']) then return null; end if;
   end if;
+  perform 1 from public.definitions held where held.ctid = new.ctid for update;
 if (started is null or 'word_questions' = any(started)) then
 update public.word_questions t set "subject_project" = t."subject_project" from (select (new).*) p where t.source = 'define' and 'define:' || p.id::text = t.text_key and p.id = (case when (substr(t.text_key, 8)) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (substr(t.text_key, 8))::uuid end);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_word_questions', (coalesce(nullif(current_setting('dispatch.keys_passed_word_questions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'word_questions' = any(started)) then
 update public.word_questions t set "subject_project" = t."subject_project" from (select (old).*) p where t.source = 'define' and 'define:' || p.id::text = t.text_key and p.id = (case when (substr(t.text_key, 8)) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (substr(t.text_key, 8))::uuid end);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_word_questions', (coalesce(nullif(current_setting('dispatch.keys_passed_word_questions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 end if;
 return null;
@@ -7400,32 +8158,57 @@ $$;
 revoke all on function public.definitions_row_security_propagate() from public;
 create or replace function public.events_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare started text[];
+declare started text[]; passed bigint;
 begin
 if tg_op = 'INSERT' then
 else
   if not (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) then return null; end if;
-  perform 1 from public.events held where held.ctid = new.ctid for update;
   if old.subject_project is null and old.owner is null and (new.subject_project is not null or new.owner is not null) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
+    if not (started && array['outbox_role_copy_expiries', 'project_access_changes', 'word_questions']) then return null; end if;
   end if;
+  perform 1 from public.events held where held.ctid = new.ctid for update;
 if (started is null or 'outbox_role_copy_expiries' = any(started)) then
 update public.outbox_role_copy_expiries t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.event_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_outbox_role_copy_expiries', (coalesce(nullif(current_setting('dispatch.keys_passed_outbox_role_copy_expiries', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'outbox_role_copy_expiries' = any(started)) then
 update public.outbox_role_copy_expiries t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.event_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_outbox_role_copy_expiries', (coalesce(nullif(current_setting('dispatch.keys_passed_outbox_role_copy_expiries', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'project_access_changes' = any(started)) then
 update public.project_access_changes t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.event_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_project_access_changes', (coalesce(nullif(current_setting('dispatch.keys_passed_project_access_changes', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'project_access_changes' = any(started)) then
 update public.project_access_changes t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.event_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_project_access_changes', (coalesce(nullif(current_setting('dispatch.keys_passed_project_access_changes', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'word_questions' = any(started)) then
 update public.word_questions t set "subject_project" = t."subject_project" from (select (new).*) p where t.source = 'event' and p.id = t.event_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_word_questions', (coalesce(nullif(current_setting('dispatch.keys_passed_word_questions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'word_questions' = any(started)) then
 update public.word_questions t set "subject_project" = t."subject_project" from (select (old).*) p where t.source = 'event' and p.id = t.event_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_word_questions', (coalesce(nullif(current_setting('dispatch.keys_passed_word_questions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 end if;
 return null;
@@ -7434,20 +8217,29 @@ $$;
 revoke all on function public.events_row_security_propagate() from public;
 create or replace function public.going_plan_rows_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare started text[];
+declare started text[]; passed bigint;
 begin
 if tg_op = 'INSERT' then
 else
   if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.plan is distinct from old.plan or new.row is distinct from old.row or new.run_id is distinct from old.run_id) then return null; end if;
-  perform 1 from public.going_plan_rows held where held.ctid = new.ctid for update;
   if old.project_key is null and old.owner is null and (new.project_key is not null or new.owner is not null) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
+    if not (started && array['going_plan_landings']) then return null; end if;
   end if;
+  perform 1 from public.going_plan_rows held where held.ctid = new.ctid for update;
 if (started is null or 'going_plan_landings' = any(started)) then
 update public.going_plan_landings t set "project_key" = t."project_key" from (select (new).*) p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_plan_landings', (coalesce(nullif(current_setting('dispatch.keys_passed_going_plan_landings', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.plan is distinct from old.plan or new.row is distinct from old.row or new.run_id is distinct from old.run_id) and (started is null or 'going_plan_landings' = any(started)) then
 update public.going_plan_landings t set "project_key" = t."project_key" from (select (old).*) p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_plan_landings', (coalesce(nullif(current_setting('dispatch.keys_passed_going_plan_landings', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 end if;
 return null;
@@ -7456,26 +8248,35 @@ $$;
 revoke all on function public.going_plan_rows_row_security_propagate() from public;
 create or replace function public.going_plans_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare started text[];
+declare started text[]; passed bigint;
 begin
 if tg_op = 'INSERT' then
 else
   if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.plan is distinct from old.plan or new.run_id is distinct from old.run_id) then return null; end if;
-  perform 1 from public.going_plans held where held.ctid = new.ctid for update;
   if old.project_key is null and old.owner is null and (new.project_key is not null or new.owner is not null) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
+    if not (started && array['going_plan_rows']) then return null; end if;
   end if;
+  perform 1 from public.going_plans held where held.ctid = new.ctid for update;
 if (started is null or 'going_plan_rows' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.plan is distinct from old.plan or new.run_id is distinct from old.run_id) then
   perform 1 from public.going_plan_rows t, (select (new).*) p where p.run_id = t.run_id and p.plan = t.plan order by t.run_id, t.plan, t.row for update of t;
 end if;
 update public.going_plan_rows t set "project_key" = t."project_key" from (select (new).*) p where p.run_id = t.run_id and p.plan = t.plan;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_plan_rows', (coalesce(nullif(current_setting('dispatch.keys_passed_going_plan_rows', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.plan is distinct from old.plan or new.run_id is distinct from old.run_id) and (started is null or 'going_plan_rows' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.plan is distinct from old.plan or new.run_id is distinct from old.run_id) then
   perform 1 from public.going_plan_rows t, (select (old).*) p where p.run_id = t.run_id and p.plan = t.plan order by t.run_id, t.plan, t.row for update of t;
 end if;
 update public.going_plan_rows t set "project_key" = t."project_key" from (select (old).*) p where p.run_id = t.run_id and p.plan = t.plan;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_plan_rows', (coalesce(nullif(current_setting('dispatch.keys_passed_going_plan_rows', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 end if;
 return null;
@@ -7484,25 +8285,39 @@ $$;
 revoke all on function public.going_plans_row_security_propagate() from public;
 create or replace function public.going_request_posts_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare started text[];
+declare started text[]; passed bigint;
 begin
 if tg_op = 'INSERT' then
 if tg_op = 'INSERT' then
   perform 1 from public.going_requests p, (select (new).*) t where p.id = t.request_id order by p.id for update of p;
 end if;
 update public.going_requests p set "project_key" = p."project_key" from (select (new).*) t where p.id = t.request_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_requests', (coalesce(nullif(current_setting('dispatch.keys_passed_going_requests', true), ''), '0')::bigint + passed)::text, true);
+end if;
 else
   if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.request_id is distinct from old.request_id) then return null; end if;
-  perform 1 from public.going_request_posts held where held.ctid = new.ctid for update;
+  if not (old.project_key is null and old.owner is null and (new.project_key is not null or new.owner is not null)) then
+    perform 1 from public.going_request_posts held where held.ctid = new.ctid for update;
+  end if;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.request_id is distinct from old.request_id) then
   perform 1 from public.going_requests p, (select (new).*) t where p.id = t.request_id order by p.id for update of p;
 end if;
 update public.going_requests p set "project_key" = p."project_key" from (select (new).*) t where p.id = t.request_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_requests', (coalesce(nullif(current_setting('dispatch.keys_passed_going_requests', true), ''), '0')::bigint + passed)::text, true);
+end if;
 if (new.request_id is distinct from old.request_id) then
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.request_id is distinct from old.request_id) then
   perform 1 from public.going_requests p, (select (old).*) t where p.id = t.request_id order by p.id for update of p;
 end if;
 update public.going_requests p set "project_key" = p."project_key" from (select (old).*) t where p.id = t.request_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_requests', (coalesce(nullif(current_setting('dispatch.keys_passed_going_requests', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 end if;
 return null;
@@ -7511,32 +8326,57 @@ $$;
 revoke all on function public.going_request_posts_row_security_propagate() from public;
 create or replace function public.going_requests_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare started text[];
+declare started text[]; passed bigint;
 begin
 if tg_op = 'INSERT' then
 else
   if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) then return null; end if;
-  perform 1 from public.going_requests held where held.ctid = new.ctid for update;
   if old.project_key is null and old.owner is null and (new.project_key is not null or new.owner is not null) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
+    if not (started && array['going_request_posts', 'going_events', 'going_request_sources']) then return null; end if;
   end if;
+  perform 1 from public.going_requests held where held.ctid = new.ctid for update;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'going_request_posts' = any(started)) then
 update public.going_request_posts t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.request_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_request_posts', (coalesce(nullif(current_setting('dispatch.keys_passed_going_request_posts', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'going_request_posts' = any(started)) then
 update public.going_request_posts t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.request_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_request_posts', (coalesce(nullif(current_setting('dispatch.keys_passed_going_request_posts', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'going_events' = any(started)) then
 update public.going_events t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.request_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_events', (coalesce(nullif(current_setting('dispatch.keys_passed_going_events', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'going_events' = any(started)) then
 update public.going_events t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.request_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_events', (coalesce(nullif(current_setting('dispatch.keys_passed_going_events', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'going_request_sources' = any(started)) then
 update public.going_request_sources t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.request_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_request_sources', (coalesce(nullif(current_setting('dispatch.keys_passed_going_request_sources', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'going_request_sources' = any(started)) then
 update public.going_request_sources t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.request_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_request_sources', (coalesce(nullif(current_setting('dispatch.keys_passed_going_request_sources', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 end if;
 return null;
@@ -7545,38 +8385,63 @@ $$;
 revoke all on function public.going_requests_row_security_propagate() from public;
 create or replace function public.going_runs_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare started text[];
+declare started text[]; passed bigint;
 begin
 if tg_op = 'INSERT' then
 else
   if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) then return null; end if;
-  perform 1 from public.going_runs held where held.ctid = new.ctid for update;
   if old.project_key is null and old.owner is null and (new.project_key is not null or new.owner is not null) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
+    if not (started && array['going_plans', 'going_run_events', 'going_run_steps']) then return null; end if;
   end if;
+  perform 1 from public.going_runs held where held.ctid = new.ctid for update;
 if (started is null or 'going_plans' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) then
   perform 1 from public.going_plans t, (select (new).*) p where p.id = t.run_id order by t.run_id, t.plan for update of t;
 end if;
 update public.going_plans t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.run_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_plans', (coalesce(nullif(current_setting('dispatch.keys_passed_going_plans', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'going_plans' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) then
   perform 1 from public.going_plans t, (select (old).*) p where p.id = t.run_id order by t.run_id, t.plan for update of t;
 end if;
 update public.going_plans t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.run_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_plans', (coalesce(nullif(current_setting('dispatch.keys_passed_going_plans', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'going_run_events' = any(started)) then
 update public.going_run_events t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.run_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_run_events', (coalesce(nullif(current_setting('dispatch.keys_passed_going_run_events', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'going_run_events' = any(started)) then
 update public.going_run_events t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.run_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_run_events', (coalesce(nullif(current_setting('dispatch.keys_passed_going_run_events', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (started is null or 'going_run_steps' = any(started)) then
 update public.going_run_steps t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.run_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_run_steps', (coalesce(nullif(current_setting('dispatch.keys_passed_going_run_steps', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'going_run_steps' = any(started)) then
 update public.going_run_steps t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.run_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_run_steps', (coalesce(nullif(current_setting('dispatch.keys_passed_going_run_steps', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 end if;
 return null;
@@ -7585,20 +8450,29 @@ $$;
 revoke all on function public.going_runs_row_security_propagate() from public;
 create or replace function public.handoffs_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare started text[];
+declare started text[]; passed bigint;
 begin
 if tg_op = 'INSERT' then
 else
   if not (new.project_key is distinct from old.project_key or new.id is distinct from old.id) then return null; end if;
-  perform 1 from public.handoffs held where held.ctid = new.ctid for update;
   if old.project_key is null and new.project_key is not null then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
+    if not (started && array['write_suggestions']) then return null; end if;
   end if;
+  perform 1 from public.handoffs held where held.ctid = new.ctid for update;
 if (started is null or 'write_suggestions' = any(started)) then
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where t.suggested_kind = 'handoff' and p.id::text = t.suggested_id and p.id = (case when (t.suggested_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.suggested_id)::uuid end);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_write_suggestions', (coalesce(nullif(current_setting('dispatch.keys_passed_write_suggestions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'write_suggestions' = any(started)) then
 update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where t.suggested_kind = 'handoff' and p.id::text = t.suggested_id and p.id = (case when (t.suggested_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.suggested_id)::uuid end);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_write_suggestions', (coalesce(nullif(current_setting('dispatch.keys_passed_write_suggestions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 end if;
 return null;
@@ -7607,7 +8481,7 @@ $$;
 revoke all on function public.handoffs_row_security_propagate() from public;
 create or replace function public.messages_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare started text[];
+declare started text[]; passed bigint;
 begin
 if tg_op = 'INSERT' then
 if tg_op = 'INSERT' then
@@ -7617,25 +8491,63 @@ if tg_op = 'INSERT' then
   perform 1 from public.messages p, (select (new).*) t where p.in_reply_to = t.id and p.project_key is null order by p.created_at, p.id for update of p;
 end if;
 update public.messages p set "project_key" = p."project_key" from (select (new).*) t where p.in_reply_to = t.id and p.project_key is null;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_messages', (coalesce(nullif(current_setting('dispatch.keys_passed_messages', true), ''), '0')::bigint + passed)::text, true);
+end if;
 update public.going_request_posts t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_request_posts', (coalesce(nullif(current_setting('dispatch.keys_passed_going_request_posts', true), ''), '0')::bigint + passed)::text, true);
+end if;
 if tg_op = 'INSERT' then
   perform 1 from public.search_text_versions t, (select (new).*) p where t.kind = 'message' and p.id::text = t.id order by t.kind, t.id, t.event_seq for update of t;
 end if;
 update public.search_text_versions t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'message' and p.id::text = t.id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_search_text_versions', (coalesce(nullif(current_setting('dispatch.keys_passed_search_text_versions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 update public.broadcasts p set "project_key" = p."project_key" from (select (new).*) t where p.id = t.broadcast_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_broadcasts', (coalesce(nullif(current_setting('dispatch.keys_passed_broadcasts', true), ''), '0')::bigint + passed)::text, true);
+end if;
 if tg_op = 'INSERT' then
   perform 1 from public.embeddings t, (select (new).*) p where split_part(t.id, '#', 1) = 'message/' || p.id::text and t.kind = 'message_block' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) order by t.kind, t.id for update of t;
 end if;
 update public.embeddings t set "subject_project" = t."subject_project" from (select (new).*) p where split_part(t.id, '#', 1) = 'message/' || p.id::text and t.kind = 'message_block' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_embeddings', (coalesce(nullif(current_setting('dispatch.keys_passed_embeddings', true), ''), '0')::bigint + passed)::text, true);
+end if;
 update public.embedding_window_states t set "project_key" = t."project_key" from (select (new).*) p where t.owner_key = 'message/' || p.id::text and t.kind = 'message_block' and p.id::text = split_part(split_part(t.owner_key, '#', 1), '/', 2);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_embedding_window_states', (coalesce(nullif(current_setting('dispatch.keys_passed_embedding_window_states', true), ''), '0')::bigint + passed)::text, true);
+end if;
 update public.kept_delivery_expiries t set "project_key" = t."project_key" from (select (new).*) p where t.post_kind in ('message', 'broadcast') and p.id = t.post_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_kept_delivery_expiries', (coalesce(nullif(current_setting('dispatch.keys_passed_kept_delivery_expiries', true), ''), '0')::bigint + passed)::text, true);
+end if;
 update public.message_send_request_keys t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_message_send_request_keys', (coalesce(nullif(current_setting('dispatch.keys_passed_message_send_request_keys', true), ''), '0')::bigint + passed)::text, true);
+end if;
 update public.user_agent_thread_dismissed t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_user_agent_thread_dismissed', (coalesce(nullif(current_setting('dispatch.keys_passed_user_agent_thread_dismissed', true), ''), '0')::bigint + passed)::text, true);
+end if;
 else
   if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id or new.broadcast_id is distinct from old.broadcast_id) then return null; end if;
-  perform 1 from public.messages held where held.ctid = new.ctid for update;
   if old.project_key is null and old.owner is null and (new.project_key is not null or new.owner is not null) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
+  end if;
+  if started is null or started && array['going_request_posts', 'search_text_versions', 'embeddings', 'embedding_window_states', 'going_events', 'going_request_sources', 'item_person_mentions', 'kept_delivery_expiries', 'message_block_state', 'message_blocks', 'message_send_request_keys', 'search_items', 'user_agent_thread_dismissed', 'user_threads', 'write_suggestions'] then
+    perform 1 from public.messages held where held.ctid = new.ctid for update;
   end if;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) and (started is null or 'going_request_posts' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id or new.broadcast_id is distinct from old.broadcast_id) then
@@ -7653,6 +8565,10 @@ if (new.project_key is distinct from old.project_key or new.owner is distinct fr
   perform 1 from public.messages p, (select (new).*) t where (p.in_reply_to = t.id and p.project_key is null) and not ((p.project_key is null and p.owner is null) or p.target_project_keys is null) order by p.created_at, p.id for update of p;
 end if;
 update public.messages p set "project_key" = p."project_key" from (select (new).*) t where (p.in_reply_to = t.id and p.project_key is null) and not ((p.project_key is null and p.owner is null) or p.target_project_keys is null);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_messages', (coalesce(nullif(current_setting('dispatch.keys_passed_messages', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 end if;
 if (new.id is distinct from old.id) then
@@ -7661,115 +8577,247 @@ if (new.project_key is distinct from old.project_key or new.owner is distinct fr
   perform 1 from public.messages p, (select (old).*) t where (p.in_reply_to = t.id and p.project_key is null) and not ((p.project_key is null and p.owner is null) or p.target_project_keys is null) order by p.created_at, p.id for update of p;
 end if;
 update public.messages p set "project_key" = p."project_key" from (select (old).*) t where (p.in_reply_to = t.id and p.project_key is null) and not ((p.project_key is null and p.owner is null) or p.target_project_keys is null);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_messages', (coalesce(nullif(current_setting('dispatch.keys_passed_messages', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 end if;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) and (started is null or 'going_request_posts' = any(started)) then
 update public.going_request_posts t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_request_posts', (coalesce(nullif(current_setting('dispatch.keys_passed_going_request_posts', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'going_request_posts' = any(started)) then
 update public.going_request_posts t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.message_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_request_posts', (coalesce(nullif(current_setting('dispatch.keys_passed_going_request_posts', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) and (started is null or 'search_text_versions' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id or new.broadcast_id is distinct from old.broadcast_id) then
   perform 1 from public.search_text_versions t, (select (new).*) p where t.kind = 'message' and p.id::text = t.id order by t.kind, t.id, t.event_seq for update of t;
 end if;
 update public.search_text_versions t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'message' and p.id::text = t.id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_search_text_versions', (coalesce(nullif(current_setting('dispatch.keys_passed_search_text_versions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'search_text_versions' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id or new.broadcast_id is distinct from old.broadcast_id) then
   perform 1 from public.search_text_versions t, (select (old).*) p where t.kind = 'message' and p.id::text = t.id order by t.kind, t.id, t.event_seq for update of t;
 end if;
 update public.search_text_versions t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'message' and p.id::text = t.id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_search_text_versions', (coalesce(nullif(current_setting('dispatch.keys_passed_search_text_versions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.broadcast_id is distinct from old.broadcast_id) then
 update public.broadcasts p set "project_key" = p."project_key" from (select (new).*) t where p.id = t.broadcast_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_broadcasts', (coalesce(nullif(current_setting('dispatch.keys_passed_broadcasts', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.broadcast_id is distinct from old.broadcast_id) then
 update public.broadcasts p set "project_key" = p."project_key" from (select (old).*) t where p.id = t.broadcast_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_broadcasts', (coalesce(nullif(current_setting('dispatch.keys_passed_broadcasts', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) and (started is null or 'embeddings' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id or new.broadcast_id is distinct from old.broadcast_id) then
   perform 1 from public.embeddings t, (select (new).*) p where split_part(t.id, '#', 1) = 'message/' || p.id::text and t.kind = 'message_block' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) order by t.kind, t.id for update of t;
 end if;
 update public.embeddings t set "subject_project" = t."subject_project" from (select (new).*) p where split_part(t.id, '#', 1) = 'message/' || p.id::text and t.kind = 'message_block' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_embeddings', (coalesce(nullif(current_setting('dispatch.keys_passed_embeddings', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'embeddings' = any(started)) then
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id or new.broadcast_id is distinct from old.broadcast_id) then
   perform 1 from public.embeddings t, (select (old).*) p where split_part(t.id, '#', 1) = 'message/' || p.id::text and t.kind = 'message_block' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) order by t.kind, t.id for update of t;
 end if;
 update public.embeddings t set "subject_project" = t."subject_project" from (select (old).*) p where split_part(t.id, '#', 1) = 'message/' || p.id::text and t.kind = 'message_block' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_embeddings', (coalesce(nullif(current_setting('dispatch.keys_passed_embeddings', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) and (started is null or 'embedding_window_states' = any(started)) then
 update public.embedding_window_states t set "project_key" = t."project_key" from (select (new).*) p where t.owner_key = 'message/' || p.id::text and t.kind = 'message_block' and p.id::text = split_part(split_part(t.owner_key, '#', 1), '/', 2);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_embedding_window_states', (coalesce(nullif(current_setting('dispatch.keys_passed_embedding_window_states', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'embedding_window_states' = any(started)) then
 update public.embedding_window_states t set "project_key" = t."project_key" from (select (old).*) p where t.owner_key = 'message/' || p.id::text and t.kind = 'message_block' and p.id::text = split_part(split_part(t.owner_key, '#', 1), '/', 2);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_embedding_window_states', (coalesce(nullif(current_setting('dispatch.keys_passed_embedding_window_states', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) and (started is null or 'going_events' = any(started)) then
 update public.going_events t set "project_key" = t."project_key" from (select (new).*) p where t.name = 'item' and (t.data ->> 'kind') = 'message' and p.id::text = (t.data ->> 'id');
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_events', (coalesce(nullif(current_setting('dispatch.keys_passed_going_events', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'going_events' = any(started)) then
 update public.going_events t set "project_key" = t."project_key" from (select (old).*) p where t.name = 'item' and (t.data ->> 'kind') = 'message' and p.id::text = (t.data ->> 'id');
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_events', (coalesce(nullif(current_setting('dispatch.keys_passed_going_events', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) and (started is null or 'going_request_sources' = any(started)) then
 update public.going_request_sources t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'message' and p.id::text = t.item_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_request_sources', (coalesce(nullif(current_setting('dispatch.keys_passed_going_request_sources', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'going_request_sources' = any(started)) then
 update public.going_request_sources t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'message' and p.id::text = t.item_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_going_request_sources', (coalesce(nullif(current_setting('dispatch.keys_passed_going_request_sources', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) and (started is null or 'item_person_mentions' = any(started)) then
 update public.item_person_mentions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_item_person_mentions', (coalesce(nullif(current_setting('dispatch.keys_passed_item_person_mentions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'item_person_mentions' = any(started)) then
 update public.item_person_mentions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.message_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_item_person_mentions', (coalesce(nullif(current_setting('dispatch.keys_passed_item_person_mentions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) and (started is null or 'kept_delivery_expiries' = any(started)) then
 update public.kept_delivery_expiries t set "project_key" = t."project_key" from (select (new).*) p where t.post_kind in ('message', 'broadcast') and p.id = t.post_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_kept_delivery_expiries', (coalesce(nullif(current_setting('dispatch.keys_passed_kept_delivery_expiries', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'kept_delivery_expiries' = any(started)) then
 update public.kept_delivery_expiries t set "project_key" = t."project_key" from (select (old).*) p where t.post_kind in ('message', 'broadcast') and p.id = t.post_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_kept_delivery_expiries', (coalesce(nullif(current_setting('dispatch.keys_passed_kept_delivery_expiries', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) and (started is null or 'message_block_state' = any(started)) then
 update public.message_block_state t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_message_block_state', (coalesce(nullif(current_setting('dispatch.keys_passed_message_block_state', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'message_block_state' = any(started)) then
 update public.message_block_state t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.message_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_message_block_state', (coalesce(nullif(current_setting('dispatch.keys_passed_message_block_state', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) and (started is null or 'message_blocks' = any(started)) then
 update public.message_blocks t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_message_blocks', (coalesce(nullif(current_setting('dispatch.keys_passed_message_blocks', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'message_blocks' = any(started)) then
 update public.message_blocks t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.message_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_message_blocks', (coalesce(nullif(current_setting('dispatch.keys_passed_message_blocks', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) and (started is null or 'message_send_request_keys' = any(started)) then
 update public.message_send_request_keys t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_message_send_request_keys', (coalesce(nullif(current_setting('dispatch.keys_passed_message_send_request_keys', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'message_send_request_keys' = any(started)) then
 update public.message_send_request_keys t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.message_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_message_send_request_keys', (coalesce(nullif(current_setting('dispatch.keys_passed_message_send_request_keys', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) and (started is null or 'search_items' = any(started)) then
 update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'message' and p.id::text = t.id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_search_items', (coalesce(nullif(current_setting('dispatch.keys_passed_search_items', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'search_items' = any(started)) then
 update public.search_items t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'message' and p.id::text = t.id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_search_items', (coalesce(nullif(current_setting('dispatch.keys_passed_search_items', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) and (started is null or 'user_agent_thread_dismissed' = any(started)) then
 update public.user_agent_thread_dismissed t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_user_agent_thread_dismissed', (coalesce(nullif(current_setting('dispatch.keys_passed_user_agent_thread_dismissed', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'user_agent_thread_dismissed' = any(started)) then
 update public.user_agent_thread_dismissed t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.message_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_user_agent_thread_dismissed', (coalesce(nullif(current_setting('dispatch.keys_passed_user_agent_thread_dismissed', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) and (started is null or 'user_threads' = any(started)) then
 update public.user_threads t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'message' and p.id = t.thread_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_user_threads', (coalesce(nullif(current_setting('dispatch.keys_passed_user_threads', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'user_threads' = any(started)) then
 update public.user_threads t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'message' and p.id = t.thread_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_user_threads', (coalesce(nullif(current_setting('dispatch.keys_passed_user_threads', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) and (started is null or 'write_suggestions' = any(started)) then
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where (t.suggested_kind = 'message' and p.id::text = t.suggested_id) or (split_part(t.suggested_id, '#', 1) collate "C" >= 'message/' || p.id::text and split_part(t.suggested_id, '#', 1) collate "C" < 'message/' || p.id::text || '0' and t.suggested_id collate "C" >= 'message/' || p.id::text and t.suggested_id collate "C" < 'message/' || p.id::text || '0' and t.suggested_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.suggested_id like 'message/%' and p.id::text = split_part(split_part(t.suggested_id, '#', 1), '/', 2));
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_write_suggestions', (coalesce(nullif(current_setting('dispatch.keys_passed_write_suggestions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'write_suggestions' = any(started)) then
 update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where (t.suggested_kind = 'message' and p.id::text = t.suggested_id) or (split_part(t.suggested_id, '#', 1) collate "C" >= 'message/' || p.id::text and split_part(t.suggested_id, '#', 1) collate "C" < 'message/' || p.id::text || '0' and t.suggested_id collate "C" >= 'message/' || p.id::text and t.suggested_id collate "C" < 'message/' || p.id::text || '0' and t.suggested_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.suggested_id like 'message/%' and p.id::text = split_part(split_part(t.suggested_id, '#', 1), '/', 2));
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_write_suggestions', (coalesce(nullif(current_setting('dispatch.keys_passed_write_suggestions', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 end if;
 return null;
@@ -7778,16 +8826,30 @@ $$;
 revoke all on function public.messages_row_security_propagate() from public;
 create or replace function public.request_key_steps_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare started text[];
+declare started text[]; passed bigint;
 begin
 if tg_op = 'INSERT' then
 update public.request_keys p set "subject_project" = p."subject_project" from (select (new).*) t where p.login = t.login and p.idempotency_key = t.idempotency_key;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_request_keys', (coalesce(nullif(current_setting('dispatch.keys_passed_request_keys', true), ''), '0')::bigint + passed)::text, true);
+end if;
 else
   if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.idempotency_key is distinct from old.idempotency_key or new.login is distinct from old.login) then return null; end if;
-  perform 1 from public.request_key_steps held where held.ctid = new.ctid for update;
+  if not (old.project_key is null and old.owner is null and (new.project_key is not null or new.owner is not null)) then
+    perform 1 from public.request_key_steps held where held.ctid = new.ctid for update;
+  end if;
 update public.request_keys p set "subject_project" = p."subject_project" from (select (new).*) t where p.login = t.login and p.idempotency_key = t.idempotency_key;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_request_keys', (coalesce(nullif(current_setting('dispatch.keys_passed_request_keys', true), ''), '0')::bigint + passed)::text, true);
+end if;
 if (new.idempotency_key is distinct from old.idempotency_key or new.login is distinct from old.login) then
 update public.request_keys p set "subject_project" = p."subject_project" from (select (old).*) t where p.login = t.login and p.idempotency_key = t.idempotency_key;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_request_keys', (coalesce(nullif(current_setting('dispatch.keys_passed_request_keys', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 end if;
 return null;
@@ -7796,23 +8858,36 @@ $$;
 revoke all on function public.request_key_steps_row_security_propagate() from public;
 create or replace function public.search_text_versions_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare started text[];
+declare started text[]; passed bigint;
 begin
 if tg_op = 'INSERT' then
 if new.kind = 'issue' then
 update public.search_text_versions_spec t set "project_key" = t."project_key" from (select (new).*) p where p.kind = 'issue' and p.id = t.id and p.event_seq = t.event_seq;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_search_text_versions_spec', (coalesce(nullif(current_setting('dispatch.keys_passed_search_text_versions_spec', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 else
   if not (new.subject_project is distinct from old.subject_project or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.event_seq is distinct from old.event_seq or new.id is distinct from old.id or new.kind is distinct from old.kind) then return null; end if;
-  perform 1 from public.search_text_versions held where held.ctid = new.ctid for update;
   if old.subject_project is null and new.subject_project is not null then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
+    if not (started && array['search_text_versions_spec']) then return null; end if;
   end if;
+  perform 1 from public.search_text_versions held where held.ctid = new.ctid for update;
 if (new.subject_project is distinct from old.subject_project or new.event_seq is distinct from old.event_seq or new.id is distinct from old.id or new.kind is distinct from old.kind) and (started is null or 'search_text_versions_spec' = any(started)) then
 update public.search_text_versions_spec t set "project_key" = t."project_key" from (select (new).*) p where p.kind = 'issue' and p.id = t.id and p.event_seq = t.event_seq;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_search_text_versions_spec', (coalesce(nullif(current_setting('dispatch.keys_passed_search_text_versions_spec', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 if (new.event_seq is distinct from old.event_seq or new.id is distinct from old.id or new.kind is distinct from old.kind) and (started is null or 'search_text_versions_spec' = any(started)) then
 update public.search_text_versions_spec t set "project_key" = t."project_key" from (select (old).*) p where p.kind = 'issue' and p.id = t.id and p.event_seq = t.event_seq;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_search_text_versions_spec', (coalesce(nullif(current_setting('dispatch.keys_passed_search_text_versions_spec', true), ''), '0')::bigint + passed)::text, true);
+end if;
 end if;
 end if;
 return null;

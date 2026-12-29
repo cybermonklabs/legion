@@ -128,10 +128,9 @@ func init() {
 		RowSecurityClasses[name] = table
 	}
 	runs := RowSecurityClasses["going_runs"]
-	runs.Parents = from{
-		rowOf("issues", "p.key = t.context ->> 'issue' and "+visibleToWriter("p.project_key")),
-		rowOf("projects", "p.key = t.context ->> 'project' and "+visibleToWriter("p.key")),
-	}
+	page := rowOf("projects", "p.key = t.context ->> 'project' and "+visibleToWriter("p.key"))
+	runs.Parents = from{rowOf("issues", "p.key = t.context ->> 'issue' and "+visibleToWriter("p.project_key")), page}
+	runs.Targets = append(runs.Targets, copiedRowOf(page))
 	RowSecurityClasses["going_runs"] = runs
 	requests := RowSecurityClasses["going_requests"]
 	requests.Parents = from{rowOf("projects", "p.key = t.project and "+visibleToWriter("p.key"))}
@@ -212,6 +211,7 @@ func init() {
 	ask := rowOf("asks", "t.type like 'ask.%' and p.id::text = coalesce(t.payload ->> 'ask_id', t.payload ->> 'id')")
 	event.Parents = append(copiedRowsOf(from{ask}), event.Parents...)
 	event.Targets = append(event.Targets, rowOf("agent_sessions", "t.type = 'user_agent_state.updated' and p.id = (t.payload ->> 'session_id')"))
+	event.Targets = append(event.Targets, rowOf("issues", "t.type in ('child.added', 'child.status', 'child.removed') and p.key = t.issue_key"))
 	event.Targets = append(event.Targets, copiedRowsOf(from{
 		rowOf("issues", "t.type in ('result.recorded', 'result.retracted') and p.key = t.payload ->> 'issue'"),
 		secondProjectOf(message),

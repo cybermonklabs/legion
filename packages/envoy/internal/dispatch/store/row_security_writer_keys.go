@@ -21,7 +21,7 @@ func (t RowSecurityTable) recipientDecisionSQL() (string, error) {
 		return "", err
 	}
 	decide := func(seenByViewer bool) string {
-		return fmt.Sprintf("  select named.recipient_project, named.recipient_person, named.recipient_sight into new.recipient_project, new.recipient_person, new.recipient_decided from public.dispatch_recipient_keys((%s)::text, %t) named;\n", t.Recipient, seenByViewer)
+		return fmt.Sprintf("  select named.recipient_project, named.recipient_person, named.recipient_sight, named.awaited into new.recipient_project, new.recipient_person, new.recipient_decided, recipient_awaited from public.dispatch_recipient_keys((%s)::text, %t) named;\n", t.Recipient, seenByViewer)
 	}
 	return "if tg_op = 'INSERT' or " + changedColumns(addressed) + " then\n" + decide(true) +
 		"elsif old.recipient_decided is not null then\n  new.recipient_project := old.recipient_project;\n  new.recipient_person := old.recipient_person;\n  new.recipient_decided := old.recipient_decided;\nelse\n" + decide(false) +
@@ -47,53 +47,42 @@ func beforeFill(name string) string {
 	return "not exists (select from public.key_fills fill where fill.table_name = '" + name + "' and fill.started_at is not null)"
 }
 
-func unplacedSession(named ...string) string {
-	return "exists (select from unnest(array[" + strings.Join(named, ", ") + "]) named(id) where named.id <> '' and not exists (select from public.agent_sessions held where held.id = named.id and held.project_key is not null))"
-}
-
 const (
 	errorChanged       = "(tg_op = 'INSERT' or new.error is distinct from old.error or new.error_author is distinct from old.error_author)"
 	errorAuthorSession = "case when new.error_author ->> 'kind' = 'session' then new.error_author ->> 'id' end"
 	errorAuthorProject = "(select p.key from public.projects p where p.key = coalesce(case when " + errorChanged + " then public.dispatch_viewer_project() end, new.error_author ->> 'project'))"
 	errorAuthorStep    = "if new.error is not null and (was_unfilled or " + errorChanged + ") then\n" +
-		"  new.copied_project_keys := coalesce((select array_agg(distinct project order by project) from unnest(new.copied_project_keys || array[coalesce(" + errorAuthorProject +
-		", (select held.project_key from public.agent_sessions held where held.id = " + errorAuthorSession + " and held.placed_by_broker), '')]) project where project is distinct from ''), '{}');\n  t := new;\nend if;\n"
+		"  select coalesce(credential.project, case when held.placed_by_broker then held.project_key end), coalesce(credential.project is null and named.id <> '' and held.project_key is null, false)\n" +
+		"  into error_project, awaited from (select " + errorAuthorProject + " as project) credential\n" +
+		"  cross join (select " + errorAuthorSession + " as id) named left join public.agent_sessions held on held.id = named.id;\n" +
+		"  new.copied_project_keys := coalesce((select array_agg(distinct project order by project) from unnest(new.copied_project_keys || array[coalesce(error_project, '')]) project where project <> ''), '{}');\n  t := new;\nend if;\n"
 )
 
 func (l RowSecurityList) awaitedErrorAuthorStep(name string) string {
-	return "if new.error is not null and (was_unfilled or " + errorChanged + ") and " + errorAuthorProject + " is null and " + outsideFill(name) + " then\n  if " +
-		unplacedSession(errorAuthorSession) + " then\n    if " + beforeFill(name) + " then\n      new." + l[name].TargetColumn() + " := null;\n    end if;\n  end if;\nend if;\n"
+	return "if awaited and " + outsideFill(name) + " then\n  if " + beforeFill(name) + " then\n    new." + l[name].TargetColumn() + " := null;\n  end if;\nend if;\n"
 }
 
 func (l RowSecurityList) awaitedSessionStep(name, owner string) string {
 	table := l[name]
-	actor := "(" + table.writerActor() + ")::jsonb"
-	sessionOf := func(named string) string {
-		return "case when (" + named + ")::text like 'session:%' then substring((" + named + ")::text from 9) end"
-	}
-	sessions := []string{"case when " + actor + " ->> 'kind' = 'session' then " + actor + " ->> 'id' else " + actor + " -> 'act' ->> 'session' end"}
 	empty := []string{table.KeyColumn(), "writer_decides"}
 	if l.HoldsOwner(name) {
 		empty = append(empty, "owner", table.PartiesColumn())
 	}
 	if table.Recipient != "" {
-		sessions = append(sessions, sessionOf(table.Recipient))
 		empty = append(empty, "recipient_project")
 		for _, column := range recipientDecisionColumns {
 			empty = append(empty, column.Name)
 		}
 	}
-	conversation := ""
-	if owner != "" {
-		sessions = append(sessions, sessionOf(owner))
-		conversation = "      if (" + sessionOf(owner) + ") <> '' then new.writer_origin := 'conversation'; end if;\n"
-	}
 	var step strings.Builder
-	fmt.Fprintf(&step, "if new.%s is null and %s then\n  if %s then\n    if %s then\n", table.KeyColumn(), outsideFill(name), unplacedSession(sessions...), beforeFill(name))
+	fmt.Fprintf(&step, "if awaited and (new.%s is null or new.writer_decides) and %s then\n  if %s then\n", table.KeyColumn(), outsideFill(name), beforeFill(name))
 	for _, column := range empty {
-		fmt.Fprintf(&step, "      new.%s := null;\n", column)
+		fmt.Fprintf(&step, "    new.%s := null;\n", column)
 	}
-	step.WriteString(conversation + "    end if;\n  end if;\nend if;\n")
+	if owner != "" {
+		fmt.Fprintf(&step, "    if (%s)::text like 'session:_%%' then new.writer_origin := 'conversation'; end if;\n", owner)
+	}
+	step.WriteString("  end if;\nend if;\n")
 	return step.String()
 }
 
@@ -110,20 +99,23 @@ const writerKeysText = `-- Content writers retain the writing credential's proje
 -- of the session counts as sight of it, and a name in the actor does not.
 -- Nullable protection columns and trigger maintenance leave earlier writers compatible; committed fills handle stored rows.
 create function public.dispatch_recipient_keys(recipient text, seen_by_viewer boolean, out recipient_project text, out recipient_person text,
-    out recipient_sight text)
+    out recipient_sight text, out awaited boolean)
 language plpgsql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
     recipient_sight := '%[5]s';
+    awaited := false;
     if recipient like 'session:%%' then
         select case when place.seen and (held.placed_by_broker or reader.person is not null) then held.project_key end,
             case when place.seen then reader.person end,
-            case when place.seen or held.id is not distinct from public.dispatch_viewer_session() then '%[5]s' else '%[6]s' end
-        into recipient_project, recipient_person, recipient_sight from public.agent_sessions held
+            case when place.seen or held.id is not distinct from public.dispatch_viewer_session() then '%[5]s' else '%[6]s' end,
+            held.project_key is null
+        into recipient_project, recipient_person, recipient_sight, awaited from public.agent_sessions held
         cross join lateral (select public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) as person) reader
         cross join lateral (select coalesce(not seen_by_viewer or %[1]s or %[2]s, false) as seen) place
         where held.id = substring(recipient from 9);
         if not found then
             recipient_sight := case when not seen_by_viewer or %[1]s then '%[5]s' else '%[7]s' end;
+            awaited := recipient <> 'session:';
         end if;
     elsif recipient like 'person:%%' then
         recipient_person := substring(recipient from 8);
@@ -135,7 +127,7 @@ revoke all on function public.dispatch_recipient_keys(text, boolean) from public
 create function public.dispatch_writer_keys(actor jsonb, held_project text, held_person text, recorded boolean, fallback_owner text, recipient text,
     recipient_decided boolean, decided_project text, decided_person text, stored_origin text,
     out project_key text, out owner text, out parties text[], out writer_project text,
-    out writer_project_known boolean, out writer_origin text, out recipient_project text)
+    out writer_project_known boolean, out writer_origin text, out recipient_project text, out awaited boolean)
 language plpgsql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
     writer_session text;
@@ -147,7 +139,9 @@ declare
     recipient_person text;
     writer_person text;
     missing_project boolean := false;
+    recipient_awaited boolean := false;
 begin
+    awaited := false;
     writer_session := case when actor ->> 'kind' = 'session' then actor ->> 'id' else actor -> 'act' ->> 'session' end;
     conversation := case when fallback_owner like 'session:%%' then substring(fallback_owner from 9) end;
     writer_person := case when recorded then held_person else actor_person end;
@@ -169,6 +163,9 @@ begin
         where held.id = writer_session and held.placed_by_broker;
         if project_key is not null then writer_origin := 'broker-session'; end if;
     end if;
+    if project_key is null and writer_session <> '' then
+        awaited := not exists (select from public.agent_sessions held where held.id = writer_session and held.project_key is not null);
+    end if;
     if (writer_project is null or missing_project) and conversation is not null and stored_origin is null and recorded and conversation is distinct from public.dispatch_viewer_session() then
         select case when not coalesce(%[2]s, false) then '%[3]s' end into mark from public.agent_sessions held where held.id = conversation;
         if not found and conversation is distinct from writer_session then mark := '%[4]s'; end if;
@@ -178,16 +175,20 @@ begin
         where held.id = conversation and held.placed_by_broker;
         from_conversation := project_key is not null;
     end if;
+    if project_key is null and conversation <> '' and not awaited then
+        awaited := not exists (select from public.agent_sessions held where held.id = conversation and held.project_key is not null);
+    end if;
     if recipient_decided then
         recipient_project := decided_project;
         recipient_person := decided_person;
     elsif recipient is not null then
-        select named.recipient_project, named.recipient_person into recipient_project, recipient_person
+        select named.recipient_project, named.recipient_person, named.awaited into recipient_project, recipient_person, recipient_awaited
         from public.dispatch_recipient_keys(recipient, false) named;
     end if;
     if project_key is null and recipient_project is not null then writer_origin := 'recipient'; end if;
     project_key := coalesce(project_key, recipient_project);
     if project_key is null then
+        awaited := awaited or recipient_awaited;
         if writer_project_known then writer_origin := 'owner'; end if;
         owner := coalesce('person:' || nullif(actor_person, ''), case when actor ->> 'kind' = 'session' then 'session:' || nullif(actor ->> 'id', '') end, fallback_owner, 'deployment');
         parties := array(select distinct person from unnest(array[writer_person, recipient_person, actor_person]) person where person is not null and person <> '' order by person);
@@ -207,10 +208,10 @@ revoke all on function public.dispatch_writer_keys(jsonb, text, text, boolean, t
 create function public.dispatch_writer_keys(actor jsonb, held_project text, held_person text, recorded boolean, fallback_owner text, recipient text,
     recipient_decided boolean, decided_project text, decided_person text,
     out project_key text, out owner text, out parties text[], out writer_project text,
-    out writer_project_known boolean, out writer_origin text, out recipient_project text)
+    out writer_project_known boolean, out writer_origin text, out recipient_project text, out awaited boolean)
 language plpgsql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
-    select * into project_key, owner, parties, writer_project, writer_project_known, writer_origin, recipient_project
+    select * into project_key, owner, parties, writer_project, writer_project_known, writer_origin, recipient_project, awaited
     from public.dispatch_writer_keys(actor, held_project, held_person, recorded, fallback_owner, recipient, recipient_decided, decided_project, decided_person, null::text);
 end
 $$;
@@ -218,18 +219,20 @@ revoke all on function public.dispatch_writer_keys(jsonb, text, text, boolean, t
 
 create function public.dispatch_writer_keys(actor jsonb, held_project text, held_person text, recorded boolean, fallback_owner text, recipient text, stored_origin text,
     out project_key text, out owner text, out parties text[], out writer_project text,
-    out writer_project_known boolean, out writer_origin text, out recipient_project text)
+    out writer_project_known boolean, out writer_origin text, out recipient_project text, out awaited boolean)
 language plpgsql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
     decided_project text;
     decided_person text;
+    recipient_awaited boolean := false;
 begin
     if recipient is not null then
-        select named.recipient_project, named.recipient_person into decided_project, decided_person
+        select named.recipient_project, named.recipient_person, named.awaited into decided_project, decided_person, recipient_awaited
         from public.dispatch_recipient_keys(recipient, true) named;
     end if;
-    select * into project_key, owner, parties, writer_project, writer_project_known, writer_origin, recipient_project
+    select * into project_key, owner, parties, writer_project, writer_project_known, writer_origin, recipient_project, awaited
     from public.dispatch_writer_keys(actor, held_project, held_person, recorded, fallback_owner, recipient, true, decided_project, decided_person, stored_origin);
+    awaited := awaited or project_key is null and recipient_awaited;
 end
 $$;
 revoke all on function public.dispatch_writer_keys(jsonb, text, text, boolean, text, text, text) from public;
@@ -237,10 +240,10 @@ grant execute on function public.dispatch_writer_keys(jsonb, text, text, boolean
 
 create function public.dispatch_writer_keys(actor jsonb, held_project text, held_person text, recorded boolean, fallback_owner text, recipient text,
     out project_key text, out owner text, out parties text[], out writer_project text,
-    out writer_project_known boolean, out writer_origin text, out recipient_project text)
+    out writer_project_known boolean, out writer_origin text, out recipient_project text, out awaited boolean)
 language plpgsql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
-    select * into project_key, owner, parties, writer_project, writer_project_known, writer_origin, recipient_project
+    select * into project_key, owner, parties, writer_project, writer_project_known, writer_origin, recipient_project, awaited
     from public.dispatch_writer_keys(actor, held_project, held_person, recorded, fallback_owner, recipient, null::text);
 end
 $$;
@@ -249,17 +252,18 @@ grant execute on function public.dispatch_writer_keys(jsonb, text, text, boolean
 
 create function public.dispatch_title_writer_keys(actor jsonb, held_project text, held_person text, recorded boolean, fallback_owner text, recipient text, stored_origin text,
     out project_key text, out owner text, out parties text[], out writer_project text,
-    out writer_project_known boolean, out writer_origin text, out recipient_project text)
+    out writer_project_known boolean, out writer_origin text, out recipient_project text, out awaited boolean)
 language plpgsql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
     if coalesce(recorded, false) or coalesce(jsonb_typeof(actor) = 'object', false) then
-        select * into project_key, owner, parties, writer_project, writer_project_known, writer_origin, recipient_project
+        select * into project_key, owner, parties, writer_project, writer_project_known, writer_origin, recipient_project, awaited
         from public.dispatch_writer_keys(actor, held_project, held_person, recorded, fallback_owner, recipient, stored_origin);
     else
         owner := fallback_owner;
         parties := '{}'::text[];
         writer_project_known := false;
         writer_origin := 'unknown';
+        awaited := fallback_owner like 'session:_%%' and not exists (select from public.agent_sessions held where held.id = substring(fallback_owner from 9) and held.project_key is not null);
     end if;
 end
 $$;
@@ -268,10 +272,10 @@ grant execute on function public.dispatch_title_writer_keys(jsonb, text, text, b
 
 create function public.dispatch_title_writer_keys(actor jsonb, held_project text, held_person text, recorded boolean, fallback_owner text, recipient text,
     out project_key text, out owner text, out parties text[], out writer_project text,
-    out writer_project_known boolean, out writer_origin text, out recipient_project text)
+    out writer_project_known boolean, out writer_origin text, out recipient_project text, out awaited boolean)
 language plpgsql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
-    select * into project_key, owner, parties, writer_project, writer_project_known, writer_origin, recipient_project
+    select * into project_key, owner, parties, writer_project, writer_project_known, writer_origin, recipient_project, awaited
     from public.dispatch_title_writer_keys(actor, held_project, held_person, recorded, fallback_owner, recipient, null::text);
 end
 $$;

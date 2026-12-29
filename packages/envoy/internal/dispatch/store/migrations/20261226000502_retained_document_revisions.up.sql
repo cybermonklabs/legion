@@ -1,5 +1,6 @@
 -- Actual artifact deletion records the source of deployment-owned document revisions.
 set local lock_timeout = '500ms';
+lock table "public"."events" in access share mode nowait;
 lock table "public"."artifacts",
   "public"."question_document_revisions",
   "public"."question_owner_revisions",

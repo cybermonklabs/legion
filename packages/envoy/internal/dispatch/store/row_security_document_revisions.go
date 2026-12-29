@@ -43,6 +43,8 @@ func documentRevisionSourceComplete(name string) string {
 
 const retainedDocumentRevisionsHeader = "-- Actual artifact deletion records the source of deployment-owned document revisions.\n"
 
+const retainedDocumentRevisionsReadSQL = "lock table \"public\".\"events\" in access share mode nowait;\n"
+
 const retainedDocumentRevisionsProofSQL = `set local lock_timeout = '500ms';
 
 create table public.question_document_removals (
@@ -206,7 +208,9 @@ func RowSecurityDocumentRevisionsSQL() (string, error) {
 	}
 	sql.WriteString(retainedArtifactQuestionRevisionsSQL)
 	sql.WriteString(documentRevisionMaintenanceSQL(true))
-	return triggersAtOnce(sql.String()) + retainedDocumentRevisionsBackfillSQL, nil
+	locked := triggersAtOnce(sql.String())
+	opening := migrationOpening.FindString(locked)
+	return opening + retainedDocumentRevisionsReadSQL + locked[len(opening):] + retainedDocumentRevisionsBackfillSQL, nil
 }
 
 // RowSecurityDocumentRevisionsDownSQL drops the stampers and removes actual-removal provenance.

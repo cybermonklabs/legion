@@ -14,6 +14,10 @@ import (
 
 const keyFillTable = "dispatch.key_fill"
 
+const keysPassed = "dispatch.keys_passed_"
+
+const keysStrayed = "dispatch.keys_strayed_"
+
 var lookupHints = []struct {
 	on   *regexp.Regexp
 	hint string
@@ -245,7 +249,31 @@ func (l RowSecurityList) propagationWrite(step propagationStep, changed, row str
 			taken, err = l.lockBelow(changed, step.table, row, step.on)
 		}
 	}
-	return taken + restamp(step.table, row, step.on) + "\n", err
+	return taken + l.countedRestamp(step.table, restamp(step.table, row, step.on)), err
+}
+
+func (l RowSecurityList) countedRestamp(table, update string) string {
+	if len(l[table].JudgedTriggers) == 0 {
+		return update + "\n" + countPassed(table, "")
+	}
+	columns := "'{" + strings.Join(append(slices.Clone(l.KeyColumns(table)), "copied_project_keys", "copied_owner_required", "copied_parties"), ",") + "}'::text[]"
+	return fmt.Sprintf(`with given as (
+  %[1]s
+  returning with (old as stored, new as given) to_jsonb(stored) - %[2]s is distinct from to_jsonb(given) - %[2]s as other
+) select count(*), count(*) filter (where given.other) into passed, strayed from given;
+`, strings.TrimSuffix(update, ";"), columns) + countPassed(table, "strayed")
+}
+
+func countPassed(table, strayed string) string {
+	counted, told := "get diagnostics passed = row_count;\n", ""
+	if strayed != "" {
+		counted = ""
+		told = fmt.Sprintf("  if %[1]s > 0 then perform set_config('%[2]s', %[1]s::text, true); end if;\n", strayed, keysStrayed+table)
+	}
+	return counted + fmt.Sprintf(`if current_setting('%[1]s', true) <> '' then
+  perform set_config('%[2]s', (coalesce(nullif(current_setting('%[2]s', true), ''), '0')::bigint + passed)::text, true);
+%[3]send if;
+`, keyFillTable, keysPassed+table, told)
 }
 
 func (l RowSecurityList) withoutUnfilled(step propagationStep, on string) string {
@@ -322,6 +350,19 @@ func (l RowSecurityList) firstKeys(name string) string {
 		return fmt.Sprintf("old.%[1]s is null and old.owner is null and (new.%[1]s is not null or new.owner is not null)", key)
 	}
 	return fmt.Sprintf("old.%[1]s is null and new.%[1]s is not null", key)
+}
+
+func (l RowSecurityList) holdChanged(parent, readStarted string, below []string, above bool) string {
+	lock := "perform 1 from public." + parent + " held where held.ctid = new.ctid for update;\n"
+	if len(below) == 0 {
+		return "  if not (" + l.firstKeys(parent) + ") then\n    " + lock + "  end if;\n"
+	}
+	reaches := "started && array['" + strings.Join(below, "', '") + "']"
+	first := "  if " + l.firstKeys(parent) + " then\n    " + readStarted
+	if above {
+		return first + "  end if;\n  if started is null or " + reaches + " then\n    " + lock + "  end if;\n"
+	}
+	return first + "    if not (" + reaches + ") then return null; end if;\n  end if;\n  " + lock
 }
 
 func (l RowSecurityList) propagateSQL(parent string, installed []string) (string, error) {
@@ -435,10 +476,16 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 			updated.WriteString(propagationGuard(step, row, write, len(passed)))
 		}
 	}
-	marks := ""
-	if sessionTuples || slices.ContainsFunc(steps, func(step propagationStep) bool { return !step.above && passesUpdates(step) }) {
-		marks = "  if " + l.firstKeys(parent) + " then\n    " + readStarted + "  end if;\n"
+	var below []string
+	for _, step := range steps {
+		if !step.above && passesUpdates(step) && !slices.Contains(below, step.table) {
+			below = append(below, step.table)
+		}
 	}
+	if sessionTuples {
+		below = append(below, "graph_tuples")
+	}
+	held := l.holdChanged(parent, readStarted, below, slices.ContainsFunc(steps, func(step propagationStep) bool { return step.above }))
 	declarations := ""
 	if sessionTuples {
 		insertedText, updatedText := inserted.String(), updated.String()
@@ -453,6 +500,9 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 		updated.WriteString("if " + eligible + " then\n" + sessionTuplesFinishSQL() + "end if;\n")
 		declarations = " tuple_count bigint;"
 	}
+	if slices.ContainsFunc(steps, func(step propagationStep) bool { return len(l[step.table].JudgedTriggers) != 0 }) {
+		declarations += " strayed bigint;"
+	}
 	planCache := ""
 	if l[parent].GenericPlanPropagation {
 		planCache = " set plan_cache_mode = force_generic_plan"
@@ -460,6 +510,7 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 	if !slices.ContainsFunc(steps, passesUpdates) {
 		return fmt.Sprintf(`create or replace function public.%s_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$
+declare passed bigint;%s
 begin
 if tg_op = 'INSERT' then
 %send if;
@@ -468,23 +519,22 @@ end
 $$;
 revoke all on function public.%s_row_security_propagate() from public;
 create or replace trigger zz_row_security_propagate after insert on public.%s for each row execute function public.%s_row_security_propagate();
-`, parent, planCache, inserted.String(), parent, parent, parent), nil
+`, parent, planCache, declarations, inserted.String(), parent, parent, parent), nil
 	}
 	return fmt.Sprintf(`create or replace function public.%s_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$
-declare started text[];%s
+declare started text[]; passed bigint;%s
 begin
 if tg_op = 'INSERT' then
 %selse
   if not %s then return null; end if;
-  perform 1 from public.%s held where held.ctid = new.ctid for update;
 %s%send if;
 return null;
 end
 $$;
 revoke all on function public.%s_row_security_propagate() from public;
 create or replace trigger zz_row_security_propagate after insert or update on public.%s for each row execute function public.%s_row_security_propagate();
-`, parent, planCache, declarations, inserted.String(), changedColumns(passed), parent, marks, updated.String(), parent, parent, parent), nil
+`, parent, planCache, declarations, inserted.String(), changedColumns(passed), held, updated.String(), parent, parent, parent), nil
 }
 
 func sessionTuplesPrepareSQL() string {
@@ -508,6 +558,6 @@ func sessionTuplesFinishSQL() string {
   update public.graph_tuples set project_key = project_key
   where (to_kind = 'session' and to_id = new.id)
      or (from_kind = 'session' and from_id = new.id and to_kind <> 'value');
-end if;
+` + countPassed("graph_tuples", "") + `end if;
 `
 }

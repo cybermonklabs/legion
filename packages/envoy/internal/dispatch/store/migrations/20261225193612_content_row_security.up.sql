@@ -66,7 +66,6 @@ lock table "public"."artifacts",
   "public"."going_run_steps",
   "public"."going_runs",
   "public"."handoffs",
-  "public"."issue_component_members",
   "public"."issue_components",
   "public"."issue_external_links",
   "public"."issue_facts",
@@ -331,8 +330,6 @@ create or replace trigger zz_row_security_stamp before insert or update of "auth
 create or replace trigger zz_row_security_stamp_unfilled before update on public.going_runs for each row when (((old.project_key is null and old.owner is null) or old.target_project_keys is null) and ((new.project_key is null and new.owner is null) or new.target_project_keys is null)) execute function public.going_runs_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "issue_key", "project_key" on public.handoffs for each row execute function public.handoffs_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.handoffs for each row when ((old.project_key is null) and (new.project_key is null)) execute function public.handoffs_row_security_stamp();
-create or replace trigger zz_row_security_stamp before insert or update of "issue_key", "project_key" on public.issue_component_members for each row execute function public.issue_component_members_row_security_stamp();
-create or replace trigger zz_row_security_stamp_unfilled before update on public.issue_component_members for each row when ((old.project_key is null) and (new.project_key is null)) execute function public.issue_component_members_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "issue_key", "project_key" on public.issue_components for each row execute function public.issue_components_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.issue_components for each row when ((old.project_key is null) and (new.project_key is null)) execute function public.issue_components_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "issue_key", "project_key" on public.issue_external_links for each row execute function public.issue_external_links_row_security_stamp();
