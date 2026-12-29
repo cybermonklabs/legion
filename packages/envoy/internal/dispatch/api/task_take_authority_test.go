@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -779,6 +780,13 @@ func activeTaskTeam(t *testing.T, tour *routeTour) (taskWorkflowRig, string) {
 
 func activateTaskTeam(t *testing.T, rig taskWorkflowRig) string {
 	t.Helper()
+	team := uuid.NewString()
+	activateTaskTeamRun(t, rig, team)
+	return team
+}
+
+func activateTaskTeamRun(t *testing.T, rig taskWorkflowRig, team string) {
+	t.Helper()
 	daemon := rig.daemon
 	wantStatus(t, "start the team's own issue", rig.call(t, http.MethodPatch, "", tourPerson("alice"), map[string]any{
 		"labels_add": []string{"legion"}, "status": "in_progress",
@@ -791,10 +799,8 @@ func activateTaskTeam(t *testing.T, rig taskWorkflowRig) string {
 	if state.PlanCustody == nil || !state.PlanCustody.Ready {
 		t.Fatalf("the active team's plan is missing or unready: %+v", state.PlanCustody)
 	}
-	team := uuid.NewString()
 	wantStatus(t, "bind the team's run to its own plan task", rig.call(t, http.MethodPost, "/tasks/@plan/take", daemon,
 		takeTaskBody(team, uuid.NewString(), state.PlanCustody.ReadinessRevision)), http.StatusOK)
-	return team
 }
 
 func outsideTaskTakeBody(issue, team string, revision int64, repo, role string) map[string]any {
@@ -987,6 +993,54 @@ func checkOutsideReportAfterSourceParks(t *testing.T, revoke bool) {
 		after.Attempts[0].Report.ID != receipt.ID || after.Attempts[0].Report.Commit != taskWorkflowHead {
 		t.Fatalf("outside report lost its original source or author: receipt %+v, workflow %+v", receipt, after)
 	}
+}
+
+func TestATakeForAnAbsentTeamIssueRefusesItsOtherInputsFirst(t *testing.T) {
+	t.Parallel()
+	source, taker, team, _ := manualOutsideTask(t)
+	absent := nextIssueKey(t, source.database, legionProjectOf(taker.issue.Key))
+	take := outsideTaskTakeBody(absent, team, source.revision(t, "work"), "acme/source", "implementer")
+	for _, test := range []struct {
+		name, task string
+		changed    map[string]any
+		status     int
+		code       string
+	}{
+		{"malformed team run", "work", map[string]any{"team_run": "not-a-uuid"}, http.StatusBadRequest, "RUN_REPORT_INPUT"},
+		{"malformed request", "work", map[string]any{"request_id": "not-a-uuid"}, http.StatusBadRequest, "RUN_REPORT_INPUT"},
+		{"missing task", "absent", nil, http.StatusNotFound, "RUN_REPORT_NOT_FOUND"},
+		{"no other fault", "work", nil, http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+		{"another project's team issue", "absent", map[string]any{"team_issue": "ELSE-1", "team_run": "not-a-uuid"}, http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			requireRefused(t, source.call(t, http.MethodPost, "/tasks/"+test.task+"/take", taker.daemon, withFields(take, test.changed)), test.status, test.code)
+		})
+	}
+}
+
+func TestATakeRefusesATeamIssueCreatedWhileItWaited(t *testing.T) {
+	t.Parallel()
+	source, taker, _, _ := manualOutsideTask(t)
+	project, team := legionProjectOf(taker.issue.Key), uuid.NewString()
+	unborn := nextIssueKey(t, source.database, project)
+	take := source.requestFor(t, http.MethodPost, "/tasks/work/take", taker.daemon,
+		outsideTaskTakeBody(unborn, team, source.revision(t, "work"), "acme/source", "implementer"))
+	handler, pid := oneConnectionHandler(t, source.served.deps)
+	hold := holdKeyOwner(t, source.database, source.issue.Key)
+	defer hold.Release()
+	answered := startResultRequest(handler, take)
+	if early, answeredEarly := storetest.WaitForQueuedBehind(t, hold.Tx, pid, answered); answeredEarly {
+		t.Fatalf("the take answered %d %s before the source issue's lock was free", early.Code, early.Body)
+	}
+	born := decodeBody[tourIssue](t, wantStatus(t, "create the team's issue", dispatchRequest(t, source.handler, http.MethodPost, "/api/v1/issues",
+		map[string]string{"project": project, "title": "The team's issue", "spec": "# Spec\n\nThe work."}, "alice"), http.StatusCreated))
+	if born.Key != unborn {
+		t.Fatalf("the project's next issue is %s, want %s", born.Key, unborn)
+	}
+	awaitSettled(t, source.database, born.Document)
+	activateTaskTeamRun(t, taskWorkflowRig{routeTour: source.routeTour, issue: born, daemon: taker.daemon}, team)
+	hold.Release()
+	requireRefused(t, <-answered, http.StatusForbidden, "RUN_REPORT_FORBIDDEN")
 }
 
 func TestOutsideTaskTakeChecksTheRelayedArchitectSession(t *testing.T) {

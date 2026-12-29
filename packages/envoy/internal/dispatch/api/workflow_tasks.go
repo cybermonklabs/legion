@@ -189,6 +189,8 @@ func taskWriteError(err error) error {
 // A take may acquire the executing issue's native plan in the same transaction.
 type taskGrantWithNativePlan struct{ workflowstore.TaskGrant }
 
+var errTaskTeamIssue = errorf(apicode.RunReportForbidden, "the executing daemon must name its own team's issue")
+
 func (s *server) mutateTask(w http.ResponseWriter, r *http.Request, teamIssue string, personAllowed bool, run func(context.Context, pgx.Tx, issueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
 	s.mutateTaskGraph(w, r, teamIssue, personAllowed, false, run)
 }
@@ -214,19 +216,20 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 		return
 	}
 	defer tx.Rollback(ctx)
+	owners, teamAbsent := taskTakeOwners(key, teamIssue), false
 	if teamIssue != "" && teamIssue != key {
-		// An absent issue is refused before its lock, so this write does not wait for the transaction
-		// that may be creating its key.
-		project := ""
-		if legionProjectOf(teamIssue) == writer.callerProject {
-			if project, _, err = issueProject(ctx, tx, teamIssue); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-		}
-		if project == "" {
-			s.writeHandlerError(w, r, errorf(apicode.RunReportForbidden, "the executing daemon must name its own team's issue"))
+		if legionProjectOf(teamIssue) != writer.callerProject {
+			s.writeHandlerError(w, r, errTaskTeamIssue)
 			return
+		}
+		project, _, err := issueProject(ctx, tx, teamIssue)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		// This write does not wait for the transaction that may be creating the team's issue.
+		if teamAbsent = project == ""; teamAbsent {
+			owners = taskTakeOwners(key, "")
 		}
 	}
 	lock := store.LockDeliveryEvidence
@@ -237,7 +240,7 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := store.LockOwners(ctx, tx, taskTakeOwners(key, teamIssue)...); err != nil {
+	if err := store.LockOwners(ctx, tx, owners...); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -256,6 +259,10 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 	}
 	taskKey := r.PathValue("task")
 	answer, changed, err := run(ctx, tx, writer, workflow, taskKey)
+	if err == nil && teamAbsent {
+		// The team's issue was created since, and this write does not hold its lock.
+		err = errTaskTeamIssue
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, taskWriteError(err))
 		return
@@ -567,18 +574,19 @@ func (s *server) authorizeTaskLaunch(ctx context.Context, target runReportTarget
 	})
 }
 
-// requireUnstoppedTaskLaunch counts a cancelled close against the launches bound before it alone. An
-// open issue was reopened since, so the close is not the latest stop of its next launch.
+// requireUnstoppedTaskLaunch leaves out a cancelled close up to the attempt's team_seq: the team's
+// issue was open again when the attempt was granted, so that close does not stop it.
 func requireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target runReportTarget, number int64, teamIssue string) error {
 	var eligible bool
 	err := tx.QueryRow(ctx, `
 		with lifecycle as (
-			select id, seq, stops_work, false as closes from workflow_task_issue_lifecycle where issue_key = $4
+			select id, seq, stops_work from workflow_task_issue_lifecycle where issue_key = $4
 			union all
-			select id, seq, true, type = 'issue.closed' from events where issue_key = $4 and
-				(type = 'issue.stopped' or type = 'issue.closed' and payload #>> '{close,disposition}' = 'cancelled')
+			select id, seq, true from events where issue_key = $4 and
+				(type = 'issue.stopped' or type = 'issue.closed' and payload #>> '{close,disposition}' = 'cancelled'
+					and seq > coalesce((select (task->>'team_seq')::bigint from workflow_task_attempts where issue_key = $1 and id = $2), 0))
 		)
-		select (team.closed_at is not null or coalesce((select not stops_work from lifecycle where not closes order by seq desc limit 1), true))
+		select (team.closed_at is not null or coalesce((select not stops_work from lifecycle order by seq desc limit 1), true))
 			and (l.launch is null or (l.team_lifecycle_event_id is not null
 				and not exists (select 1 from lifecycle where stops_work and id > l.team_lifecycle_event_id)))
 		from issues team left join workflow_run_launches l on l.issue_key = $1 and l.run_id = $2 and l.launch = $3

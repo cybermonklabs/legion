@@ -858,6 +858,8 @@ func TestTaskCutoverContinuationRequiresTheExactImplementation(t *testing.T) {
 			}
 			if report, ok := attempt["report"].(map[string]any); ok {
 				wantStatus(t, "changed earlier report", put(withFields(attempt, map[string]any{"report": withFields(report, map[string]any{"body": "different"})})), http.StatusConflict)
+				unborn := nextIssueKey(t, rig.database, legionProjectOf(issue))
+				wantStatus(t, "another issue's report", put(withFields(attempt, map[string]any{"report": withFields(report, map[string]any{"issue": unborn})})), http.StatusConflict)
 			}
 			checkImportReceipt(t, put(attempt), imported, plan, 1)
 			checkImportReceipt(t, put(attempt), imported, plan, 0)
