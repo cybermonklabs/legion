@@ -324,6 +324,7 @@
 ["TestLegionGhQuotaRejectsUnboundInstallation"]	300
 ["TestLegionGhQuotaReportsAFullPipe"]	300
 ["TestLegionGhQuotaStreamsHTTPRefusalsWithoutReadingAhead"]	300
+["TestLegionGhQuotaWritesTheRulesNonRateKind"]	300
 ["TestLegionGhReadsAPIBooleanAssignmentWithoutInventingAField"]	300
 ["TestLegionGhReadsAWorkflowRunsJSONInputsOneFieldAtATime"]	300
 ["TestLegionGhReadsNoHelpForTheGuardsVisibilityReads"]	300

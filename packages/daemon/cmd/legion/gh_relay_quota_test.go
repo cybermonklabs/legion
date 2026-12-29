@@ -129,6 +129,93 @@ func TestLegionGhQuotaReceiptsFromChildRelay(t *testing.T) {
 	}
 }
 
+// TestLegionGhQuotaWritesTheRulesNonRateKind: an answer the refusal rule reads as a refusal of no
+// rate (a 401, or a 403 of one of GitHub's non-rate messages) makes the relay write one
+// github_quota_non_rate_refusal receipt that names the rule's kind, as githubrate's LogRefusal
+// writes one for Dispatch, the broker and the airlock, beside any legion_gh_quota_response receipt
+// of its budget. An answer with no budget headers writes it too. A rate refusal and a 422 of a
+// validation failure write none. The named revert: legion-relay-drops-the-non-rate-kind.
+func TestLegionGhQuotaWritesTheRulesNonRateKind(t *testing.T) {
+	t.Parallel()
+	const (
+		token     = "ghs_non_rate_fixture"
+		requestID = "ABCD:1234:AB12:4567:FEEDFACE"
+		private   = "never serialize this non-rate fixture text"
+		path      = "/repos/acme/widgets/commits/main"
+	)
+	reset := time.Now().Add(time.Hour).Unix()
+	for _, row := range []struct {
+		name, body, kind, resource string
+		status                     int
+		graphQL, noBudget          bool
+	}{
+		{name: "permission 403 with its budget", status: 403, body: `{"message":"Resource not accessible by integration. ` + private + `"}`, kind: "permission", resource: "core"},
+		{name: "permission 403 with no budget headers", status: 403, body: `{"message":"Must have admin rights to Repository. ` + private + `"}`, kind: "permission", resource: "unknown", noBudget: true},
+		{name: "SAML enforcement 403", status: 403, body: `{"message":"Resource protected by organization SAML enforcement. ` + private + `"}`, kind: "saml_enforcement", resource: "core"},
+		{name: "401 of a credential GitHub does not take", status: 401, body: `{"message":"Bad credentials. ` + private + `"}`, kind: "unauthorized", resource: "core"},
+		{name: "GraphQL permission 403", graphQL: true, status: 403, body: `{"message":"Resource not accessible by integration. ` + private + `"}`, kind: "permission", resource: "graphql"},
+		{name: "secondary 403 writes none", status: 403, body: `{"message":"You have exceeded a secondary rate limit. ` + private + `"}`},
+		{name: "validation 422 writes none", status: 422, body: `{"message":"Validation Failed. ` + private + `"}`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			env, proxy := ghRelayRig(t)
+			method, uri, args := "GET", path, []string{"api", "--include", path[1:]}
+			if row.graphQL {
+				method, uri, args = "POST", "/graphql", []string{"api", "--include", "graphql"}
+				writeQuotaFixtureHosts(t, env["GH_CONFIG_DIR"], "101", token, token)
+				ghRelaySetRequests(t, env, ghRelayRequest{Method: method, URI: uri, Body: `{"query":"{ viewer { login } }"}`})
+			} else {
+				writeQuotaFixtureHosts(t, filepath.Join(env["LEGION_GH_OWNERS_DIR"], "acme"), "101", token, token)
+				ghRelaySetRequests(t, env, ghRelayRequest{URI: uri})
+			}
+			header := quotaFixtureHeaders(84, 16, reset)
+			if row.graphQL {
+				header.Set("X-RateLimit-Resource", "graphql")
+			}
+			if row.noBudget {
+				header = make(http.Header)
+			}
+			header.Set("Content-Type", "application/json")
+			header.Set("X-GitHub-Request-Id", requestID)
+			proxy.relayReplies("api.github.com", method, uri, ghRelayReply{Status: row.status, Headers: header, Body: row.body})
+			run := ghRelayRun(t, env, args...)
+			if run.code != 1 || !strings.Contains(run.stdout, fmt.Sprintf("HTTP/1.1 %d", row.status)) || !strings.HasSuffix(run.stdout, row.body) {
+				t.Fatalf("relay changed gh's answer: exit=%d stdout=%q stderr=%q", run.code, run.stdout, run.stderr)
+			}
+			if requests := proxy.relayTake(); len(requests) != 1 || requests[0].uri != uri {
+				t.Fatalf("expected just the planned request; got %d requests", len(requests))
+			}
+			if strings.Contains(run.log.String(), private) || strings.Contains(run.log.String(), token) {
+				t.Fatal("a quota receipt leaked upstream data")
+			}
+			var nonRate []map[string]any
+			for text := range strings.Lines(run.log.String()) {
+				if !strings.Contains(text, `"msg":"github_quota_non_rate_refusal"`) {
+					continue
+				}
+				var receipt map[string]any
+				if err := json.Unmarshal([]byte(text), &receipt); err != nil {
+					t.Fatalf("non-rate receipt is not one JSON line: %v", err)
+				}
+				nonRate = append(nonRate, receipt)
+			}
+			if row.kind == "" {
+				if len(nonRate) != 0 {
+					t.Fatalf("the rule reads no refusal of no rate in this answer, but the relay wrote %v", nonRate)
+				}
+				return
+			}
+			if len(nonRate) != 1 {
+				t.Fatalf("got %d github_quota_non_rate_refusal receipts, want one of kind %s; log:\n%s", len(nonRate), row.kind, run.log.String())
+			}
+			wantQuotaReceipt(t, nonRate[0], map[string]any{
+				"msg": "github_quota_non_rate_refusal", "source": "response", "installation": "101", "resource": row.resource,
+				"status": float64(row.status), "kind": row.kind, "request_id": requestID,
+			})
+		})
+	}
+}
+
 func TestLegionGhGraphQLQuotaReceiptsFromChildRelay(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
