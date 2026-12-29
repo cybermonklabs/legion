@@ -621,7 +621,7 @@ func TestTheOutboxPublishesEachEventOnceAcrossBothProcesses(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = holderSub.Unsubscribe() })
 	lane := make(chan contracts.Envelope, 256)
-	laneSub, err := conn.Subscribe(contracts.RoleTopicPrefix+outboxRoleLane, func(msg *natsgo.Msg) {
+	laneSub, err := conn.Subscribe(contracts.RoleTopicPrefix+">", func(msg *natsgo.Msg) {
 		var item contracts.Envelope
 		if err := json.Unmarshal(msg.Data, &item); err == nil {
 			lane <- item
@@ -689,7 +689,7 @@ func TestTheOutboxPublishesEachEventOnceAcrossBothProcesses(t *testing.T) {
 	received := collectEnvelopesThrough(t, forwards, marker)
 	perEvent := map[string]int{}
 	for _, item := range received {
-		if item.Topic != contracts.RoleTopicPrefix+outboxRoleLane {
+		if item.Topic != contracts.RoleSubject(contracts.NoProject, outboxRoleLane) {
 			t.Errorf("the holder received a forward of event %s on topic %q, want the role's", item.SourceEventID, item.Topic)
 		}
 		perEvent[item.SourceEventID]++
@@ -749,6 +749,7 @@ const (
 
 type healthReport struct {
 	NATS            *bool     `json:"nats"`
+	OutboxInbox     *string   `json:"outbox_inbox"`
 	MissingStreams  *[]string `json:"missing_streams"`
 	OutboxPublisher *bool     `json:"outbox_publisher"`
 }
@@ -787,7 +788,10 @@ func (p *dispatchProcess) natsReading(ctx context.Context) (string, bool) {
 	if report.NATS == nil {
 		return "no nats field in /healthz", false
 	}
-	return fmt.Sprintf("nats=%t", *report.NATS), *report.NATS
+	if report.OutboxInbox == nil {
+		return fmt.Sprintf("nats=%t, no outbox_inbox field in /healthz", *report.NATS), false
+	}
+	return fmt.Sprintf("nats=%t outbox_inbox=%s", *report.NATS, *report.OutboxInbox), *report.NATS && *report.OutboxInbox == "confirmed"
 }
 
 func publisherRound(ctx context.Context, pair *dispatchPair) (*dispatchProcess, time.Time, string) {

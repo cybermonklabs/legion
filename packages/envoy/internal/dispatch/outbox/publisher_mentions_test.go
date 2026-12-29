@@ -323,7 +323,7 @@ func TestAnUnansweredSessionMentionHoldsTheCopiesOfTheSessionItNames(t *testing.
 	const (
 		issueTopic  = "notifications.dispatch.issue.T-1.comment.created"
 		holderTopic = "notifications.agent." + roleHolder
-		routeTopic  = "notifications.role.reviewer"
+		routeTopic  = "notifications.role._.reviewer"
 	)
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -378,7 +378,7 @@ func TestARouteSuppressedByAnUnansweredMentionsTargetFollowsThatMention(t *testi
 	t.Parallel()
 	const (
 		issueTopic = "notifications.dispatch.issue.T-1.comment.created"
-		routeTopic = "notifications.role.reviewer"
+		routeTopic = "notifications.role._.reviewer"
 	)
 	ctx := context.Background()
 	database := storetest.Open(t)
