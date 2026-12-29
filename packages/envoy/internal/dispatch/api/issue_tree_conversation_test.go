@@ -119,10 +119,10 @@ func (c cvSeed) ask(question string, at time.Time, labels ...string) model.Ask {
 	return ask
 }
 
-func (c cvSeed) deletePost(table, id string) {
+func (c cvSeed) deletePost(table, id, by string) {
 	c.t.Helper()
 	seedExec(c.t, c.database, "delete a post", `update `+table+` set deleted_at = statement_timestamp(), deleted_by = $2::jsonb, body = ''
-		where id = $1::uuid`, id, cvPerson)
+		where id = $1::uuid`, id, by)
 }
 
 func cvPlace(t *testing.T, database *store.Store, kind, id, toKind, toID string) {
@@ -329,7 +329,7 @@ func seedCVFixture(t *testing.T, project string) cvFixture {
 	ids["d1-r1"] = c.comment(cvPerson, "This reply stays after its parent is deleted.", cvAt(17), ids["d1"])
 	ids["r6"] = c.node(cvNode{kind: "requirement", parentKind: "comment", parentID: ids["d1"], at: cvAt(18),
 		text: "A deleted post leaves its requirements in place.", rank: "a0"})
-	c.deletePost("comments", ids["d1"])
+	c.deletePost("comments", ids["d1"], cvPerson)
 	ids["r1"] = c.node(cvNode{kind: "requirement", parentKind: "ask", parentID: storage.ID, at: cvAt(20),
 		text: "Exports go to object storage.", rank: "a0"})
 	ids["r2"] = c.node(cvNode{kind: "requirement", parentKind: "ask", parentID: storage.ID, at: cvAt(21),
@@ -364,7 +364,7 @@ func seedCVFixture(t *testing.T, project string) cvFixture {
 var cvFixtureOrder = []string{
 	"ask1", "ask1-reply", "r1", "ch1", "r2", "ch2", "ask2",
 	"c1", "c1-r1", "c1-r2", "c1-r3", "r3", "withdrawn", "ch3", "c1-r4",
-	"m1", "m1-r1", "r4", "k1", "r5", "d1-r1", "r6",
+	"m1", "m1-r1", "r4", "k1", "r5", "d1", "d1-r1", "r6",
 }
 
 func TestConversationViewListsTheExchangeInPreOrder(t *testing.T) {
@@ -384,9 +384,9 @@ func TestConversationViewListsTheExchangeInPreOrder(t *testing.T) {
 	parents := map[string]string{
 		"ask1": "", "ask1-reply": "ask1", "r1": "ask1", "ch1": "r1", "r2": "ask1", "ch2": "ask1", "ask2": "",
 		"c1": "", "c1-r1": "c1", "c1-r2": "c1-r1", "c1-r3": "c1-r2", "c1-r4": "c1", "r3": "c1", "withdrawn": "c1", "ch3": "withdrawn",
-		"m1": "", "m1-r1": "m1", "r4": "m1", "k1": "", "r5": "k1", "d1-r1": "", "r6": "",
+		"m1": "", "m1-r1": "m1", "r4": "m1", "k1": "", "r5": "k1", "d1": "", "d1-r1": "d1", "r6": "d1",
 	}
-	children := map[string]int{"ask1": 4, "r1": 1, "c1": 4, "c1-r1": 1, "c1-r2": 1, "withdrawn": 1, "m1": 2, "k1": 1}
+	children := map[string]int{"ask1": 4, "r1": 1, "c1": 4, "c1-r1": 1, "c1-r2": 1, "withdrawn": 1, "m1": 2, "k1": 1, "d1": 2}
 	for _, name := range cvFixtureOrder {
 		node := byName[name]
 		wantKind, wantID := graphstore.KindIssue, f.issue
@@ -399,7 +399,7 @@ func TestConversationViewListsTheExchangeInPreOrder(t *testing.T) {
 		if node.ChildCount != children[name] {
 			t.Errorf("%s child_count = %d, want %d", name, node.ChildCount, children[name])
 		}
-		if len(node.TextTree) == 0 {
+		if len(node.TextTree) == 0 && name != "d1" {
 			t.Errorf("%s has no text_tree under Dispatch-Trees: 1", name)
 		}
 		wantUnder := ""
@@ -416,6 +416,11 @@ func TestConversationViewListsTheExchangeInPreOrder(t *testing.T) {
 			t.Errorf("%s reads as withdrawn (%s by %+v at %v)", name, node.State, node.WithdrawnBy, node.WithdrawnAt)
 		}
 	}
+	if node := byName["d1"]; node.State != "deleted" || node.Text != "" || node.DeletedBy == nil || node.DeletedBy.Kind != "user" ||
+		node.DeletedBy.ID != "alice" || node.DeletedAt == nil {
+		t.Errorf("the post its author deleted, with a reply and r6 under it, reads as %s with text %q, deleted by %+v at %v; want deleted by alice with no text",
+			node.State, node.Text, node.DeletedBy, node.DeletedAt)
+	}
 	if node := byName["withdrawn"]; node.State != "withdrawn" || node.WithdrawnBy == nil || node.WithdrawnBy.ID != cvProvenAgent.ID ||
 		node.WithdrawnAt == nil || !node.WithdrawnAt.Equal(cvAt(29)) {
 		t.Errorf("the requirement its writer withdrew, with ch3 under it, reads as %s, withdrawn by %+v at %v; want withdrawn by %s at %v",
@@ -423,7 +428,7 @@ func TestConversationViewListsTheExchangeInPreOrder(t *testing.T) {
 	}
 	for name, want := range map[string]string{
 		"ch3": "A requirement the agent withdrew.", "ch1": "Exports go to object storage.",
-		"r5": "ISO 8601", "d1-r1": "Nightly export of orders",
+		"r5": "ISO 8601", "d1-r1": "", "r6": "",
 	} {
 		if got := byName[name].Parent.FirstLine; got != want {
 			t.Errorf("%s's parent first_line = %q, want %q", name, got, want)
@@ -559,7 +564,10 @@ func TestConversationPagesReadEveryNodeOnceWhilePostsArrive(t *testing.T) {
 	lateReply := c.comment(cvPerson, "A late reply to the last root.", cvStart.Add(149*time.Minute+3*time.Second), roots[149])
 	lateRoot := c.comment(cvPerson, "A new root after the others.", cvStart.Add(200*time.Minute), "")
 	c.place(graphstore.KindComment, lateRoot, graphstore.KindIssue, c.issue)
-	c.deletePost("comments", first.Nodes[199].ID)
+	if last := first.Nodes[199]; last.Parent == nil || last.Parent.ID != first.Nodes[198].ID {
+		t.Fatalf("the first page ends with %s under %+v, want a reply to the root before it", last.ID, last.Parent)
+	}
+	c.deletePost("comments", first.Nodes[198].ID, cvPerson)
 	second := c.read("alice", *first.Cursor, false)
 	if len(second.Nodes) != 200 || second.Cursor == nil || second.Remaining == nil || *second.Remaining != 52 {
 		t.Fatalf("second page: %d nodes, cursor %v, remaining %v; want 200, a cursor and 52", len(second.Nodes), second.Cursor, second.Remaining)
@@ -919,22 +927,64 @@ func TestConversationRefusesACursorOnceARequirementMoved(t *testing.T) {
 	}
 }
 
-func TestAReplyStandsUnderTheIssueOnceThePostItAnswersIsDeleted(t *testing.T) {
+func TestConversationKeepsADeletedPostWhileWordsStandUnderIt(t *testing.T) {
 	t.Parallel()
-	c := newCVSeed(t, "CVDEL", "A person deletes their post")
-	root := c.comment(cvPerson, "A person's post.", cvAt(1), "")
-	c.place(graphstore.KindComment, root, graphstore.KindIssue, c.issue)
-	reply := c.comment(cvAgent, "An agent's reply.", cvAt(2), root)
-	if page := c.read("alice", "", false); !slices.Equal(cvIDs(page.Nodes), []string{root, reply}) {
-		t.Fatalf("before the delete alice reads %v, want the post and its reply", cvIDs(page.Nodes))
+	c := newCVSeed(t, "CVDEL", "Deleted posts")
+	ids := map[string]string{}
+	root := func(name, author, body string, minute int) {
+		ids[name] = c.comment(author, body, cvAt(minute), "")
+		c.place(graphstore.KindComment, ids[name], graphstore.KindIssue, c.issue)
 	}
-	c.deletePost("comments", root)
+	root("agent", cvAgent, "An agent's post a person answered.", 1)
+	ids["agent-r"] = c.comment(cvPerson, "A person's answer to the agent.", cvAt(2), ids["agent"])
+	root("own", cvPerson, "A person's post two replies answer.", 3)
+	ids["own-agent"] = c.comment(cvAgent, "An agent's reply to the person.", cvAt(4), ids["own"])
+	ids["own-person"] = c.comment(cvPerson, "Another person's reply.", cvAt(5), ids["own"])
+	root("bare", cvAgent, "An agent's post nothing answers.", 6)
+	root("chain", cvPerson, "A post whose one reply was deleted too.", 7)
+	ids["chain-r"] = c.comment(cvAgent, "A reply that was deleted.", cvAt(8), ids["chain"])
+	ids["message"] = c.message(cvPerson, "A message a requirement stands under.", cvAt(9), "")
+	ids["message-r"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindMessage, parentID: ids["message"], at: cvAt(10),
+		text: "The export names its files by date.", rank: "a0"})
+	before := []string{"agent", "agent-r", "own", "own-agent", "own-person", "bare", "chain", "chain-r", "message", "message-r"}
+	if got := cvIDs(c.read("alice", "", false).Nodes); !slices.Equal(got, cvNamed(ids, before...)) {
+		t.Fatalf("before the deletes alice reads %v, want %v", cvNames(ids, got), before)
+	}
+
+	c.deletePost("comments", ids["agent"], cvAgent)
+	c.deletePost("comments", ids["own"], cvPerson)
+	c.deletePost("comments", ids["bare"], cvAgent)
+	c.deletePost("comments", ids["chain-r"], cvAgent)
+	c.deletePost("comments", ids["chain"], cvPerson)
+	c.deletePost("messages", ids["message"], cvPerson)
 	page := c.read("alice", "", false)
-	if !slices.Equal(cvIDs(page.Nodes), []string{reply}) {
-		t.Fatalf("after the delete alice reads %v, want the reply alone", cvIDs(page.Nodes))
+	order := []string{"agent", "agent-r", "own", "own-agent", "own-person", "message", "message-r"}
+	if got := cvIDs(page.Nodes); !slices.Equal(got, cvNamed(ids, order...)) {
+		t.Fatalf("after the deletes alice reads %v, want %v: a deleted post with nothing listed under it is not in the read",
+			cvNames(ids, got), order)
 	}
-	if parent := page.Nodes[0].Parent; parent == nil || parent.Kind != graphstore.KindIssue || parent.ID != c.issue || page.Nodes[0].Under != "" {
-		t.Fatalf("after the delete the reply stands under %+v with under %q, want the issue and no under", parent, page.Nodes[0].Under)
+	byName := map[string]displaymodel.IssueTreeNode{}
+	for index, name := range order {
+		byName[name] = page.Nodes[index]
+	}
+	for _, row := range []struct {
+		name, by string
+		children int
+	}{{"agent", "conversation-agent", 1}, {"own", "alice", 2}, {"message", "alice", 1}} {
+		node := byName[row.name]
+		if node.State != "deleted" || node.Text != "" || node.DeletedBy == nil || node.DeletedBy.ID != row.by || node.DeletedAt == nil {
+			t.Errorf("%s reads as %s with text %q, deleted by %+v at %v; want deleted by %s with no text",
+				row.name, node.State, node.Text, node.DeletedBy, node.DeletedAt, row.by)
+		}
+		if node.Parent == nil || node.Parent.Kind != graphstore.KindIssue || node.Parent.ID != c.issue || node.ChildCount != row.children {
+			t.Errorf("%s stands under %+v with %d children, want the issue and %d", row.name, node.Parent, node.ChildCount, row.children)
+		}
+	}
+	for name, parent := range map[string]string{"agent-r": "agent", "own-agent": "own", "own-person": "own", "message-r": "message"} {
+		node := byName[name]
+		if node.State == "deleted" || node.Parent == nil || node.Parent.ID != ids[parent] || node.Parent.FirstLine != "" {
+			t.Errorf("%s reads as %s under %+v, want it under the deleted %s, whose words are gone", name, node.State, node.Parent, parent)
+		}
 	}
 }
 
@@ -1223,7 +1273,7 @@ func TestConversationSaysWhereEachPlacedAskAndCommentStands(t *testing.T) {
 	ids["d"] = c.comment(cvPerson, "A post its author deleted.", cvAt(14), "")
 	c.place(graphstore.KindComment, ids["d"], graphstore.KindIssue, c.issue)
 	ask("a-d", "An ask under the deleted post?", 15, graphstore.KindComment, ids["d"])
-	c.deletePost("comments", ids["d"])
+	c.deletePost("comments", ids["d"], cvPerson)
 	ask("moved", "An ask moved from the issue to the post?", 16, graphstore.KindIssue, c.issue)
 	seedExec(t, c.database, "take the ask from the issue", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		values ('ask', $1, 'part_of', 'issue', $2, statement_timestamp(), $3::jsonb, 0, false)`, ids["moved"], c.issue, cvAgent)
@@ -1237,14 +1287,14 @@ func TestConversationSaysWhereEachPlacedAskAndCommentStands(t *testing.T) {
 		"a": issue, "a-a": {"a", address("ask", "a")},
 		"m": {}, "a-m": {"m", address("message", "m")}, "m-r": {parent: "m"},
 		"c-r": {"m-r", "dispatch://requirement/" + ids["m-r"]}, "m-r-ch": {parent: "m-r"}, "a-ch": {"m-r-ch", "dispatch://check/" + ids["m-r-ch"]},
-		"private": issue, "a-p": {"private", address("comment", "private")}, "a-d": {},
+		"private": issue, "a-p": {"private", address("comment", "private")}, "d": issue, "a-d": {"d", address("comment", "d")},
 	}
 	for _, reader := range []struct {
 		login string
 		order []string
 	}{
-		{"alice", []string{"c", "c-reply", "a-c", "moved", "a", "a-a", "m", "a-m", "m-r", "c-r", "m-r-ch", "a-ch", "private", "a-p", "a-d"}},
-		{"bob", []string{"c", "c-reply", "a-c", "moved", "a", "a-a", "m", "a-m", "m-r", "c-r", "m-r-ch", "a-ch", "a-p", "a-d"}},
+		{"alice", []string{"c", "c-reply", "a-c", "moved", "a", "a-a", "m", "a-m", "m-r", "c-r", "m-r-ch", "a-ch", "private", "a-p", "d", "a-d"}},
+		{"bob", []string{"c", "c-reply", "a-c", "moved", "a", "a-a", "m", "a-m", "m-r", "c-r", "m-r-ch", "a-ch", "a-p", "d", "a-d"}},
 	} {
 		page := c.read(reader.login, "", false)
 		if got := cvIDs(page.Nodes); !slices.Equal(got, cvNamed(ids, reader.order...)) {

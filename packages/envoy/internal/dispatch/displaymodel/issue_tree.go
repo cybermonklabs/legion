@@ -129,9 +129,10 @@ type IssueTreeDocumentNode struct {
 // and RejectedAt from the write that made it gone, and keeps its place and what stands under it;
 // one that the session or personal token that wrote it made gone itself, a withdrawal, has State
 // withdrawn, with WithdrawnBy and WithdrawnAt, while a listed node stands under it, and is not in
-// the read with nothing under it. A requirement's or a check's Attributes are its current values
-// but its text, its rank and its node's state, visibility, project and parties: a check's are its
-// check fields.
+// the read with nothing under it. A comment or a message that was deleted has State deleted, no
+// text, DeletedBy and DeletedAt while a listed node stands under it, and is not in the read with
+// nothing under it. A requirement's or a check's Attributes are its current values but its text,
+// its rank and its node's state, visibility, project and parties: a check's are its check fields.
 type IssueTreeNode struct {
 	ChildCount     int                 `json:"child_count"`
 	ChildrenCursor *string             `json:"children_cursor,omitempty"`
@@ -145,7 +146,7 @@ type IssueTreeNode struct {
 	RepliesToBlock *IssueTreeEnd       `json:"replies_to_block,omitempty"`
 	Rank           *string             `json:"rank"`
 	Author         []model.Actor       `json:"author" nullable:"false"`
-	State          string              `json:"state" enum:"live,gone,proposed,settled,overtaken,rejected,withdrawn"`
+	State          string              `json:"state" enum:"live,gone,proposed,settled,overtaken,rejected,withdrawn,deleted"`
 	Visibility     string              `json:"visibility" enum:"project,author"`
 	MadeAt         *time.Time          `json:"made_at"`
 	PlacementSeq   *int64              `json:"placement_seq,omitempty"`

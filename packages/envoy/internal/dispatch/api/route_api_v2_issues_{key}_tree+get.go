@@ -41,6 +41,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"A requirement or check that is gone carries state rejected, rejected_by and rejected_at, and keeps what stands under it; " +
 			"one its own session or token withdrew carries state withdrawn, withdrawn_by and withdrawn_at while something listed stands under it, " +
 			"and is not listed with nothing under it. " +
+			"A comment or message that was deleted carries state deleted, no text, deleted_by and deleted_at while something listed stands under it, " +
+			"and is not listed with nothing under it. " +
 			"Each comment on a document's text carries on: the document's address, its slug and the words it quotes. " +
 			"An answered ask carries its answer, a requirement or check its revision, and a check what it serves. " +
 			"may_write and may_settle say whether the caller may write and settle the issue's nodes. " +
