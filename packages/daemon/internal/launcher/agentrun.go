@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -520,10 +521,30 @@ func (m *manager) agentCallsEnded(calls *agentCalls) {
 	}
 }
 
+// envoySessionVariable names the session a program of the old way reports under. The runtime knows
+// it (internal/runtime/paneenv.go), so it can reach a start of its own one day.
+const envoySessionVariable = "ENVOY_SESSION_ID"
+
+// agentEnvironment is the environment of the program of a run. The session of an agent of the new
+// way is the ID of its ACP conversation, and nothing else: Claude Code's plugin reads
+// ENVOY_SESSION_ID before the ID of the conversation, so a program whose environment carried one
+// would register under one name and report its turns under another, and its start of a task would
+// be answered "none" for ever. The launcher sets none and takes one it is given out.
+func agentEnvironment(env []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return name == envoySessionVariable
+	})
+}
+
 // agentSettings are the settings of one run: the paths that the role and the launcher both see, and
-// what the order says.
+// what the order says. The state directory, and Claude Code's directory in it, is one path for both:
+// the issue's volume is mounted at the same place in the launcher's container and in the role's
+// namespaces, so only the private directory of a generation has two views, which launcherPath
+// translates.
 func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, dir string) (agentrun.Settings, claudecode.Settings, error) {
 	order := command.Agent
+	env = agentEnvironment(env)
 	state := shimwire.EnvValue(env, "XDG_STATE_HOME")
 	if state == "" {
 		return agentrun.Settings{}, claudecode.Settings{}, errors.New("the start carries no XDG_STATE_HOME, which holds the agent's journal and its conversation")

@@ -190,13 +190,23 @@ func commandsOwnHomes(cfg RoleInitConfig, homes string) (string, error) {
 	if !cfg.OwnHome {
 		return homes, nil
 	}
-	commands := filepath.Join(homes, roleCommandsDir)
-	if err := os.MkdirAll(commands, 0o755); err != nil {
-		return "", fmt.Errorf("make the directory the role's commands run under: %w", err)
+	own := os.Getenv(roleCommandHomeEnv)
+	if err := os.Unsetenv(roleCommandHomeEnv); err != nil {
+		return "", fmt.Errorf("take %s out of the command's environment: %w", roleCommandHomeEnv, err)
 	}
-	own, err := os.MkdirTemp(commands, "command-")
-	if err != nil {
-		return "", fmt.Errorf("make this command's own directory under the role's: %w", err)
+	if own == "" {
+		commands := filepath.Join(homes, roleCommandsDir)
+		if err := os.MkdirAll(commands, 0o755); err != nil {
+			return "", fmt.Errorf("make the directory the role's commands run under: %w", err)
+		}
+		made, err := os.MkdirTemp(commands, "command-")
+		if err != nil {
+			return "", fmt.Errorf("make this command's own directory under the role's: %w", err)
+		}
+		return made, nil
+	}
+	if err := os.MkdirAll(own, 0o755); err != nil {
+		return "", fmt.Errorf("make this command's own directory, %s: %w", own, err)
 	}
 	return own, nil
 }

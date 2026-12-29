@@ -133,6 +133,7 @@ go_test(
         "agentanswer_test.go",
         "agentend_test.go",
         "agentgone_test.go",
+        "agenthold_test.go",
         "agentimage_test.go",
         "agentlive_test.go",
         "agentprocess_test.go",

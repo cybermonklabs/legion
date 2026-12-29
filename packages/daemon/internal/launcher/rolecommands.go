@@ -36,6 +36,37 @@ var (
 
 const roleCommandsDir = "commands"
 
+// roleCommandHomeEnv names the directory one command of the role builds its own home and stage in.
+// The launcher makes it, so it can remove that one directory when that command ends, also while
+// other commands of the role still run. role-init takes it out of the environment before it starts
+// the command, so the command itself never reads it.
+const roleCommandHomeEnv = "LEGION_ROLE_COMMAND_HOME"
+
+// commandHome makes the directory this command of the role runs under, inside the directory that
+// holds the homes of the role's commands.
+func (m *manager) commandHome() (string, error) {
+	if m.cfg.RolesDir == "" {
+		return "", nil
+	}
+	commands := filepath.Join(m.cfg.RolesDir, RoleHomesDir, m.role, roleCommandsDir)
+	if err := os.MkdirAll(commands, 0o755); err != nil {
+		return "", fmt.Errorf("make the directory the role's commands run under: %w", err)
+	}
+	own, err := os.MkdirTemp(commands, "command-")
+	if err != nil {
+		return "", fmt.Errorf("make this command's own directory under the role's: %w", err)
+	}
+	return own, nil
+}
+
+// clearCommandHome removes what one command of the role left in its own home.
+func (m *manager) clearCommandHome(home string) {
+	if home == "" {
+		return
+	}
+	_ = rolefile.RemoveTree(home)
+}
+
 func commandEnvironment(env []string) []string {
 	kept := make([]string, 0, len(env))
 	for _, line := range env {
@@ -48,11 +79,14 @@ func commandEnvironment(env []string) []string {
 	return kept
 }
 
+// clearCommandHomes removes the directory the homes of the role's commands stand in. It runs after
+// its own command has let its hold go, so the last command out takes the directory with it; a
+// command that still runs holds it.
 func (m *manager) clearCommandHomes() {
 	m.mu.Lock()
 	held := len(m.roleCommands)
 	m.mu.Unlock()
-	if held > 1 || m.cfg.RolesDir == "" {
+	if held > 0 || m.cfg.RolesDir == "" {
 		return
 	}
 	_ = rolefile.RemoveTree(filepath.Join(m.cfg.RolesDir, RoleHomesDir, m.role, roleCommandsDir))
@@ -82,10 +116,18 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 	if beside && active == nil {
 		return errNoRoleProgram
 	}
+	home, err := m.commandHome()
+	if err != nil {
+		return err
+	}
+	// The directory that holds the homes of the role's commands goes last, when no command holds it
+	// any longer, and this command's own directory goes before this command lets its hold go.
+	defer m.clearCommandHomes()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	hold := m.holdRoleCommand(cancel)
+	hold := m.holdRoleCommand(generation, cancel)
 	defer m.releaseRoleCommand(hold)
+	defer m.clearCommandHome(home)
 	stdout, stderr := command.Stdout, command.Stderr
 	if stdout == nil || stderr == nil {
 		toLog, toLogErr := m.log.writers(m.role)
@@ -101,6 +143,9 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 		env = os.Environ()
 	}
 	env = commandEnvironment(env)
+	if home != "" {
+		env = append(env, roleCommandHomeEnv+"="+home)
+	}
 	if !m.namespaced {
 		cmd := exec.Command(command.Argv[0], command.Argv[1:]...)
 		cmd.Env, cmd.Stdout, cmd.Stderr = env, stdout, stderr
@@ -115,6 +160,10 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 		group := cmd.Process.Pid
 		return awaitRoleCommand(ctx, command, func() error {
 			waitErr := cmd.Wait()
+			// A command that ended may have started processes of its own, and without namespaces
+			// nothing else ends them: the launcher holds no handle on them after its hold goes, and
+			// a later stop finds no command to cancel. They end with their group, here.
+			_ = syscall.Kill(-group, syscall.SIGKILL)
 			if waitErr == nil {
 				return nil
 			}
@@ -135,7 +184,6 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 	}
 	process.output = []io.Writer{stdout, stderr}
 	process.cmd.Dir = command.Directory
-	defer m.clearCommandHomes()
 	process.cmd.WaitDelay = roleCommandDrain
 	started, err := m.startHeld(process.cmd)
 	_ = process.write.Close()
@@ -243,12 +291,13 @@ func awaitRoleCommand(ctx context.Context, command roleCommand, wait func() erro
 }
 
 type roleCommandHold struct {
-	cancel context.CancelFunc
-	done   chan struct{}
+	generation uint64
+	cancel     context.CancelFunc
+	done       chan struct{}
 }
 
-func (m *manager) holdRoleCommand(cancel context.CancelFunc) *roleCommandHold {
-	hold := &roleCommandHold{cancel: cancel, done: make(chan struct{})}
+func (m *manager) holdRoleCommand(generation uint64, cancel context.CancelFunc) *roleCommandHold {
+	hold := &roleCommandHold{generation: generation, cancel: cancel, done: make(chan struct{})}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.roleCommands == nil {
@@ -265,11 +314,16 @@ func (m *manager) releaseRoleCommand(hold *roleCommandHold) {
 	close(hold.done)
 }
 
-func (m *manager) endRoleCommands() {
+// endRoleCommands ends the commands of one generation of the role and returns when nothing of them
+// runs. The generation 0 means every command of the role, which is what the container's own stop
+// ends. A command of a later generation is left alone: its own generation ends it.
+func (m *manager) endRoleCommands(generation uint64) {
 	m.mu.Lock()
 	holds := make([]*roleCommandHold, 0, len(m.roleCommands))
 	for hold := range m.roleCommands {
-		holds = append(holds, hold)
+		if generation == 0 || hold.generation == generation {
+			holds = append(holds, hold)
+		}
 	}
 	m.mu.Unlock()
 	for _, hold := range holds {

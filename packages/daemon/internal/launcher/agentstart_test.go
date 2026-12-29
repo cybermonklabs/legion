@@ -6,12 +6,14 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func agentOrder(t *testing.T) (*manager, shimwire.LauncherStart, []string, string, *child) {
@@ -28,7 +30,7 @@ func agentOrder(t *testing.T) (*manager, shimwire.LauncherStart, []string, strin
 	}
 	command := shimwire.LauncherStart{ID: "start-7", Generation: 7, Argv: []string{"/bin/true"},
 		Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramClaudeCode, Role: "a", RoleType: "implementer",
-			Directory: state, RoleTextFile: text, SkillInstaller: "/bin/true"}}
+			Directory: state, RoleTextFile: text, Executable: trueCommand, SkillInstaller: trueCommand}}
 	active := &child{generation: 7, dir: dir, agentStarted: make(chan struct{}), agentSpawned: make(chan struct{}),
 		runEnded: make(chan struct{}), done: make(chan struct{}), unproven: make(chan struct{})}
 	return m, command, append(os.Environ(), "XDG_STATE_HOME="+state), dir, active
@@ -66,7 +68,13 @@ func TestAStartIsAnsweredWhenTheAgentProgramRunsAndNotWhenItsConversationOpens(t
 	go func() {
 		answered <- m.startAgentRun(ctx, command, env, dir, active, startMark{stopped: make(chan struct{})})
 	}()
-	<-spawned
+	select {
+	case <-spawned:
+	case err := <-answered:
+		t.Fatalf("the run ended before its program ran: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the runner never started the program of the run")
+	}
 	select {
 	case err := <-answered:
 		if err != nil {
@@ -256,36 +264,83 @@ func TestTheEndOfTheConnectionEndsEveryCallOfTheRunner(t *testing.T) {
 		_, err := m.serve(ctx, "test", func(context.Context, string) (net.Conn, error) { return toLauncher, nil })
 		served <- err
 	}()
+	// net.Pipe carries nothing of its own: every frame the launcher writes waits for a reader, and
+	// the command loop waits behind that write. One goroutine reads them all, so no frame of the
+	// launcher's holds the start this case needs.
 	reader, writer := shimwire.NewReader(fromLauncher), shimwire.NewWriter(fromLauncher)
-	if _, err := readFrame(reader); err != nil {
-		t.Fatal(err)
+	frames := make(chan shimwire.Frame, 64)
+	go func() {
+		defer close(frames)
+		for {
+			frame, err := readFrame(reader)
+			if err != nil {
+				return
+			}
+			frames <- frame
+		}
+	}()
+	if hello := testwait.Receive(t, "the launcher's hello", frames); hello == nil {
+		t.Fatal("the connection ended before the launcher said hello")
 	}
 	if err := writer.WriteFrame(shimwire.LauncherHelloAck{AgentRuns: true}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := readFrame(reader); err != nil {
 		t.Fatal(err)
 	}
 	if err := writer.WriteFrame(shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"/bin/true"}}); err != nil {
 		t.Fatal(err)
 	}
-	<-held
+	testwait.Receive(t, "the start reaching the launcher's child", held)
 	answered := make(chan error, 1)
 	go func() {
 		_, err := m.agentCall(context.Background(), "a-call-of-the-runner",
 			shimwire.LauncherStartTask{ID: "a-call-of-the-runner", Generation: 1, Session: "ses-1"})
 		answered <- err
 	}()
-	if _, err := readFrame(reader); err != nil {
-		t.Fatal(err)
+	for waiting := true; waiting; {
+		select {
+		case frame, open := <-frames:
+			if !open {
+				t.Fatal("the connection ended before the call of the runner reached it")
+			}
+			_, carries := frame.(shimwire.LauncherStartTask)
+			waiting = !carries
+		case err := <-answered:
+			t.Fatalf("the call of the runner ended before it reached the connection: %v", err)
+		case <-time.After(30 * time.Second):
+			t.Fatal("the call of the runner never reached the connection")
+		}
 	}
 	_ = fromLauncher.Close()
-	select {
-	case <-answered:
-	case <-time.After(10 * time.Second):
-		t.Error("the daemon's connection ended, and the call of the runner waits for the start that holds the command loop")
+	if err := testwait.Receive(t, "the call of the runner after the connection ended", answered); err == nil {
+		t.Error("the call was answered although the connection that carried it had ended")
 	}
 	close(release)
 	cancel()
-	<-served
+	testwait.Receive(t, "the launcher's serve after its context ended", served)
+}
+
+// TestNoEnvoySessionReachesTheProgramOfARun holds the rule of the contract: the session of an agent
+// of the new way is the ID of its ACP conversation. A start that carries ENVOY_SESSION_ID must not
+// pass it to the program; everything else of the role's environment passes.
+func TestNoEnvoySessionReachesTheProgramOfARun(t *testing.T) {
+	t.Parallel()
+	m, command, env, dir, _ := agentOrder(t)
+	const told = envoySessionVariable + "=a-session-of-the-old-way"
+	const kept = "ENVOY_SESSION_ROLE=tester"
+	env = append(env, told, kept)
+	settings, claude, err := m.agentSettings(command, env, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for what, given := range map[string][]string{"the runner's settings": settings.Environment, "the program's settings": claude.Environment} {
+		if slices.Contains(given, told) {
+			t.Errorf("%s carry %s: the agent would register under that session and report its turns under the ID of its conversation", what, told)
+		}
+		if !slices.Contains(given, kept) {
+			t.Errorf("%s do not carry %s, so this case cannot tell one variable from another", what, kept)
+		}
+	}
+	// The old way keeps the variable as it is today: a command of the role still gets it.
+	if !slices.Contains(commandEnvironment(env), told) {
+		t.Errorf("a command of the role no longer carries %s, which the old way names its session by", told)
+	}
 }

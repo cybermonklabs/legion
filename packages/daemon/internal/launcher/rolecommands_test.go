@@ -101,7 +101,7 @@ func TestAStopEndsEveryCommandTheLauncherRunsForTheRole(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	m.endRoleCommands()
+	m.endRoleCommands(0)
 	select {
 	case err := <-ended:
 		if !errors.Is(err, context.Canceled) {

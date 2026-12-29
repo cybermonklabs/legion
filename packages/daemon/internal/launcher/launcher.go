@@ -1277,6 +1277,10 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 		m.sweepUntilEnded(active)
 	}
 	active.release()
+	// The commands that ran beside this generation end before anything says that the generation is
+	// over. A stop that reads no child, or a next start that the end lets through, would otherwise
+	// run while they still do.
+	m.endRoleCommands(active.generation)
 	m.mu.Lock()
 	if m.child == active {
 		m.child = nil
@@ -1285,7 +1289,6 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	_ = rolefile.RemoveTree(active.dir)
 	close(active.done)
 	m.mu.Unlock()
-	m.endRoleCommands()
 	_ = m.state()
 }
 

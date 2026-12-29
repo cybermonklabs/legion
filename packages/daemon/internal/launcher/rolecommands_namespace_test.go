@@ -184,7 +184,7 @@ func TestAStopEndsACommandOfTheRoleThatHangs(t *testing.T) {
 	if !untilFile(t, r.roleState("ticks")) {
 		t.Fatalf("the hanging command never started; the launcher's log: %s", r.m.log.stderr.(*lockedBuffer).String())
 	}
-	r.m.endRoleCommands()
+	r.m.endRoleCommands(0)
 	select {
 	case err := <-ended:
 		if !errors.Is(err, context.Canceled) {
