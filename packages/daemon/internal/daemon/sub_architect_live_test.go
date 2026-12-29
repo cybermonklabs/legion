@@ -241,39 +241,46 @@ func (r *subArchitectLive) blockerStep() {
 	held := r.waitFor(e+" recorded at todo, blocked on "+b, e, func(got api.Issue) bool {
 		return got.Phase == phase.Admitted && got.Status == "todo" && got.Slot == nil
 	})
-	if snapshot := r.workflowOf(e); snapshot.Admission.Eligible || !slices.Equal(snapshot.Admission.BlockedBy, []string{b}) {
-		t.Fatalf("the workflow of %s shows admission %+v, want it ineligible and waiting on %s", e, snapshot.Admission, b)
+	namesB := func(admission api.Admission) bool {
+		return slices.ContainsFunc(admission.Blocked, func(row api.BlockedIssue) bool {
+			return row.Issue == e && slices.Equal(row.BlockedBy, []string{b}) && row.Cycle == ""
+		})
 	}
-	testwait.Eventually(t, "the daemon's admission line to hold "+e, func() bool {
-		return slices.Contains(r.state().Admission.Waiting, e)
-	})
+	var admission api.Admission
+	if !testwait.Holds(15*time.Second, 100*time.Millisecond, func() bool {
+		admission = r.state().Admission
+		return slices.Contains(admission.Waiting, e) && namesB(admission)
+	}) {
+		t.Fatalf("the daemon's state shows waiting %v and blocked %+v; want %s waiting with exactly %s as its blocker", admission.Waiting, admission.Blocked, e, b)
+	}
 	architect := r.token(e, claim.RoleArchitect)
 	var got api.Issue
 	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
 		state := r.state()
-		got = state.Issues[e]
-		return !slices.Contains(state.Admission.Waiting, e) || got.Phase != phase.Admitted ||
+		got, admission = state.Issues[e], state.Admission
+		return !slices.Contains(admission.Waiting, e) || !namesB(admission) || got.Phase != phase.Admitted ||
 			got.Slot != nil || got.Architect != nil || r.launched(architect)
 	}) {
-		t.Fatalf("while %s works, %s is %s with slot %+v and architect %+v (launched %v); want it waiting without a slot or architect",
-			b, e, got.Phase, got.Slot, got.Architect, r.launched(architect))
+		t.Fatalf("while %s works, %s is %s with slot %+v and architect %+v (launched %v), and the daemon shows blocked %+v; want it waiting on %s without a slot or architect",
+			b, e, got.Phase, got.Slot, got.Architect, r.launched(architect), admission.Blocked, b)
 	}
-	r.note("read back over %s: %s stayed %s without a slot, architect entry or launch; Dispatch named %s as its blocker",
+	r.note("read back over %s: %s stayed %s in the daemon's admission line without a slot, architect entry or launch, and the daemon's state named %s as its blocker",
 		liveSettle, e, held.Phase, b)
 	closeID := r.personWrite(b, "done")
 	r.waitProcessedEvent(fmt.Sprintf("dispatch-%d", closeID))
 	r.publishBlockerWake(e, closeID)
 	r.note("drove a person's close of %s: an issue.closed envelope", b)
 	r.startsWithItsArchitect(e)
-	testwait.Eventually(t, "the daemon to list "+e+" as holding a slot", func() bool {
-		return slices.Contains(r.state().Admission.Active, e)
+	admission = testwait.Until(t, "the daemon to list "+e+" as holding a slot", func() (api.Admission, bool) {
+		now := r.state().Admission
+		return now, slices.Contains(now.Active, e)
 	})
+	if slices.ContainsFunc(admission.Blocked, func(row api.BlockedIssue) bool { return row.Issue == e }) {
+		t.Fatalf("after %s closed, the daemon lists %s as holding a slot and still shows it blocked: %+v", b, e, admission.Blocked)
+	}
 	told := r.waitTold(r.tree, "the child-status notice that "+e+" started", func(n record.Notice) bool {
 		return n.Kind == "child-status" && strings.HasPrefix(n.Reason, e+" was admitted under "+r.tree)
 	})
-	if snapshot := r.workflowOf(e); !snapshot.Admission.Eligible || len(snapshot.Admission.BlockedBy) != 0 {
-		t.Fatalf("after %s closed, the workflow of %s shows admission %+v, want it eligible without blockers", b, e, snapshot.Admission)
-	}
 	r.note("read back: a child-status notice on %s's architect topic — %s", r.tree, told.Reason)
 }
 
@@ -760,16 +767,6 @@ func (r *subArchitectLive) publishDispatchEvent(subject string, envelope map[str
 	if _, err := r.js.Publish(testwait.Context(r.t), subject, raw); err != nil {
 		r.t.Fatalf("publish %s: %v", subject, err)
 	}
-}
-
-func (r *subArchitectLive) workflowOf(key string) dispatch.WorkflowSnapshot {
-	r.t.Helper()
-	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
-	snapshot, err := client.WorkflowSnapshot(r.t.Context(), key)
-	if err != nil {
-		r.t.Fatalf("read the workflow of %s: %v", key, err)
-	}
-	return snapshot
 }
 
 func (r *subArchitectLive) register(issue string, role claim.Role, session string, since int) *subArchitectSession {
