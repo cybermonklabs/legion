@@ -61,13 +61,13 @@ describe("the packed @sjawhar/pi-cipher", () => {
     unpacked = path.join(scratch, "plugin");
     Bun.spawnSync(["mkdir", "-p", unpacked]);
     expect(
-      Bun.spawnSync(["tar", "xzf", tarball, "-C", unpacked, "--strip-components=1"]).exitCode,
+      Bun.spawnSync(["tar", "xzf", tarball, "-C", unpacked, "--strip-components=1"]).exitCode
     ).toBe(0);
   });
 
   test("the packed manifest declares skills at dist/skills and no extensions or bin", () => {
     const packed: PackedManifest = JSON.parse(
-      readFileSync(path.join(unpacked, "package.json"), "utf8"),
+      readFileSync(path.join(unpacked, "package.json"), "utf8")
     );
     expect(packed.omp.skills).toEqual(["dist/skills"]);
     expect(packed.omp.extensions).toBeUndefined();

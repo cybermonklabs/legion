@@ -53,7 +53,7 @@ describe("the packed @sjawhar/codex-cipher", () => {
     unpacked = path.join(scratch, "plugin");
     Bun.spawnSync(["mkdir", "-p", unpacked]);
     expect(
-      Bun.spawnSync(["tar", "xzf", tarball, "-C", unpacked, "--strip-components=1"]).exitCode,
+      Bun.spawnSync(["tar", "xzf", tarball, "-C", unpacked, "--strip-components=1"]).exitCode
     ).toBe(0);
   });
 
@@ -85,7 +85,7 @@ describe("the packed @sjawhar/codex-cipher", () => {
 
   test("the manifest has name 'codex-cipher', a version matching package.json, no hooks or MCP servers", () => {
     const pluginJson = JSON.parse(
-      readFileSync(path.join(unpacked, ".codex-plugin", "plugin.json"), "utf8"),
+      readFileSync(path.join(unpacked, ".codex-plugin", "plugin.json"), "utf8")
     );
     const packageJson = JSON.parse(readFileSync(path.join(unpacked, "package.json"), "utf8"));
     expect(pluginJson.name).toBe("codex-cipher");
