@@ -45,6 +45,7 @@ func newCredentialListener(t *testing.T) *credentialListener {
 	t.Helper()
 	l := &credentialListener{}
 	l.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
 		l.mu.Lock()
 		l.requests = append(l.requests, listenerRequest{method: r.Method, path: r.URL.Path, header: r.Header.Clone()})
 		l.mu.Unlock()
@@ -326,9 +327,9 @@ func TestProbeCredentialsRejectsTheBearerSelectedAtBoot(t *testing.T) {
 			t.Fatalf("startup did not present the configured shared bearer to %s", r.path)
 		}
 	}
-	if _, err := NewCredentialProbe(nil).Run(t.Context(), cfg, getenv, "", quietLogger()); err == nil ||
-		!strings.HasPrefix(err.Error(), "Envoy listener: ") || !strings.Contains(err.Error(), "envoy_token_file") {
-		t.Errorf("probe = %v, want an Envoy listener refusal naming envoy_token_file", err)
+	_, refused := NewCredentialProbe(nil).Run(t.Context(), cfg, getenv, "", io.Discard)
+	if want := (ProbeFault{Service: ServiceEnvoyListener, Step: StepConfig, Kind: KindSharedBearer, Setting: SettingEnvoyTokenFile}); refused == nil || *refused != want {
+		t.Errorf("probe refused with %+v, want %+v", refused, want)
 	}
 	if after := len(listener.received()); after != len(requests) {
 		t.Errorf("listener received %d additional requests from the refused probe", after-len(requests))

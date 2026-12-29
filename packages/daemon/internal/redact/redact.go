@@ -12,7 +12,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/answerreason"
 	"github.com/sjawhar/envoy/natsurl"
 )
 
@@ -68,12 +67,7 @@ func portShown(text, port string) string {
 	}
 }
 
-// RequestError is err, a failed request to server at route, with the route's credentials withheld;
-// a request failure said by its kind (answerreason.Request) prints that reason alone.
 func RequestError(server, route string, err error) error {
-	if reason, failed := answerreason.Request(err); failed {
-		return &requestError{URL(route) + ": " + reason, err}
-	}
 	shown := err
 	var transport *url.Error
 	if errors.As(err, &transport) {

@@ -2,12 +2,12 @@ package admincmd
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"io"
+	"io/fs"
 	"log"
 	"log/slog"
 	"os"
-	"strconv"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -15,12 +15,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
-	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
 // probeCredentialsNow is the clock of the probe's broker client.
 var probeCredentialsNow = time.Now
 
+// newProbeCredentialsCommand runs daemon.CredentialProbe. Each line it writes is one of the
+// probe's own (daemon.ProbeFault, daemon.CredentialProbeReport), built from facts of fixed sets:
+// no text of an error, an answer or a library reaches stdout or stderr, and Go's process-wide
+// loggers print nothing while the probe runs.
 func newProbeCredentialsCommand(stdout, stderr io.Writer, release string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "probe-credentials",
@@ -29,34 +32,38 @@ func newProbeCredentialsCommand(stdout, stderr io.Writer, release string) *cobra
 	}
 	path := cmd.Flags().String("config", clicmd.DefaultConfigPath, "path to legion.yaml")
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
-		cfg, err := config.LoadForValidation(*path, nil)
-		if err != nil {
-			redact.PrintRefusal(stderr, "legion probe-credentials", err)
-			return 1
-		}
+		defer quietProcessLogs()()
 		probe := daemon.NewCredentialProbe(probeCredentialsNow)
 		stdout, stderr := probe.Printed(stdout), probe.Printed(stderr)
-		// Go's standard logger prints nothing while the probe runs: net/http writes to it the bytes
-		// a service sends on an idle connection.
-		defer log.SetOutput(log.Writer())
-		log.SetOutput(io.Discard)
-		logger := slog.New(slog.NewJSONHandler(stderr, redact.HandlerOptions(&slog.HandlerOptions{Level: slog.LevelWarn})))
-		report, err := probe.Run(ctx, cfg, os.Getenv, release, logger)
+		cfg, err := config.LoadForValidation(*path, nil)
 		if err != nil {
-			redact.PrintRefusal(stderr, "legion probe-credentials", err)
+			unloaded := daemon.ProbeFault{Service: daemon.ServiceLegionConfig, Step: daemon.StepConfig, Kind: daemon.KindInvalid}
+			if errors.As(err, new(*fs.PathError)) {
+				unloaded.Kind = daemon.KindUnreadable
+			}
+			_ = unloaded.WriteRefusal(stderr)
 			return 1
 		}
-		fmt.Fprintf(stdout, "probe-credentials: Dispatch credential=broker session=%s\n", session(report.DispatchSession, report.DispatchSessionWithheld))
-		fmt.Fprintf(stdout, "probe-credentials: Envoy listener credential=broker session=%s\n", session(report.ListenerSession, report.ListenerSessionWithheld))
+		report, refused := probe.Run(ctx, cfg, os.Getenv, release, stderr)
+		if refused != nil {
+			_ = refused.WriteRefusal(stderr)
+			return 1
+		}
+		_, _ = report.WriteTo(stdout)
 		return 0
 	})
 	return cmd
 }
 
-// session is a session the probe returned as its result line prints it.
-func session(name string, withheld bool) string {
-	if withheld {
-		return "withheld"
+// quietProcessLogs discards what Go's standard logger and slog's default logger are given, net/http's
+// note of the bytes a service sends on an idle connection among them, and returns what restores them.
+func quietProcessLogs() func() {
+	writer, flags, logger := log.Writer(), log.Flags(), slog.Default()
+	log.SetOutput(io.Discard)
+	slog.SetDefault(slog.New(slog.DiscardHandler))
+	return func() {
+		slog.SetDefault(logger)
+		log.SetOutput(writer)
+		log.SetFlags(flags)
 	}
-	return strconv.Quote(name)
 }

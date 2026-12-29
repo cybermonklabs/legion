@@ -475,7 +475,7 @@ func TestABrokerRefusalRunsNothing(t *testing.T) {
 		{"error_description", []string{"HTTP 400 invalid_request", "error_description"}, http.StatusBadRequest,
 			map[string]any{"error": "invalid_request", "error_description": "no result entry lists the run of subject token the-runs-oidc-token, " + resultPlaceholder}},
 		{"issued_token_type", []string{"issued_token_type"}, http.StatusOK, grantWith("issued_token_type", resultPlaceholder)},
-		{"expires_in", []string{"JSON of another shape"}, http.StatusOK, grantWith("expires_in", resultPlaceholder)},
+		{"expires_in", []string{"not JSON"}, http.StatusOK, grantWith("expires_in", resultPlaceholder)},
 		{"503", []string{"HTTP 503"}, http.StatusServiceUnavailable, map[string]any{"error": resultPlaceholder}},
 		{"302", []string{"HTTP 302"}, http.StatusFound, map[string]any{"error": resultPlaceholder}},
 	} {

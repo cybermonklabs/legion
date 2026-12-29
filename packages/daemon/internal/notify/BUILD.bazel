@@ -12,7 +12,6 @@ go_library(
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/redact",
-        "//packages/envoy/answerreason",
         "//packages/envoy/listenerwire",
         "//packages/envoy/roleholder",
     ],

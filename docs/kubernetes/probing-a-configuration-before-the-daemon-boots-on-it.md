@@ -60,34 +60,62 @@ a change that removes or renames one the pod still names passes here and fails a
 Run `legion probe-credentials --config <legion.yaml>` in an isolated candidate pod with the replacement daemon's image, configuration, ServiceAccount, environment and mounts.
 Keep the incumbent daemon running.
 The command trades the daemon's pod identity for a broker token, calls Dispatch's `whoami` and project read, and reads the project's controller role from the Envoy listener.
-If the projected token file named by `AGENT_SECRETS_MACHINE_TOKEN_FILE` cannot be read, the command exits 1 with `Local identity` before it contacts the broker.
+If the projected token file named by `AGENT_SECRETS_MACHINE_TOKEN_FILE` cannot be read, the command refuses with `service=local-identity kind=unreadable` before it contacts the broker.
 It does not start a daemon or worker, renew its token, declare a Dispatch contract, take a claim or lease, or write to the listener's registry.
 All credential checks share one 30-second limit; a full daemon start can keep retrying after the probe would stop.
 
 A successful run prints two lines:
 
 ```text
-probe-credentials: Dispatch credential=broker session="legion-daemon:EXAMPLE"
-probe-credentials: Envoy listener credential=broker session="controller-session"
+probe-credentials: passed service=dispatch credential=broker session=legion-daemon:EXAMPLE
+probe-credentials: passed service=envoy-listener credential=broker holder=held state=live
 ```
 
-`credential=broker` names what the probe sent.
-Dispatch's answer names the daemon session it authenticated, and the listener's authenticated role lookup shows that it accepted that credential for the read.
-The listener line gives the controller session from that lookup, or `session=""` if there is no holder.
-Each line prints `session=withheld` when the answer names a session or holder that is not printed: one that has no id's form, or that holds a credential the probe presented.
-Its output prints no `Location` header, status line, header line or trailer from an answer, no bytes of an answer it could not read, and no credential the probe presented, raw or encoded; it does not follow a redirect to another origin.
-A failed request prints only the kind of failure: a redirect it does not follow, a `Location` that does not parse, an answer it could not read, or no answer, such as a timeout, a host name that does not resolve, a certificate that does not verify or a refused connection, and not the network's error text.
-The broker and Dispatch clients print no log lines of their own during the probe.
-If the role lookup returns HTTP 500, the probe reports a lookup fault on stderr and exits 1 without printing credential results.
+- `credential=broker` names what the probe sent.
+- `session` is the daemon's own session for the configured project.
+  The probe prints it only after Dispatch's `whoami` answered that session for the broker token.
+  It prints `session=withheld` when that session shares 8 bytes with a credential the probe presented.
+- `holder=held` says that the listener's authenticated role lookup named a holder of the project's controller role.
+  `state` is that holder's state: `live`, `unresponsive` or `gone`, the states the listener sends.
+  The probe refuses a lookup that names a holder in another state.
+  `holder=none` says that the role is unclaimed.
+  The probe does not print the holder's session: the listener chose that word, and it can hold a credential.
+
+Each line on stderr is a refusal, which ends the run with exit 1, or a failure that the probe retries:
+
+```text
+legion probe-credentials: transient service=dispatch step=whoami kind=refused status=401 code=BROKER_TOKEN_NOT_ACTIVE
+legion probe-credentials: refused service=secrets-broker step=whoami kind=refused status=403 code=access_denied
+```
+
+Each field comes from a fixed set or is a number:
+
+- `service`: `legion-config`, `local-identity`, `secrets-broker`, `dispatch` or `envoy-listener`.
+  A trade that the token transport makes during a Dispatch or listener request names `secrets-broker`, at the step of that request.
+- `step`: `config`, `trade`, `whoami`, `project-read` or `role-lookup`.
+- `kind`:
+  - for a setting: `unset`, `shared-bearer`, `unreadable` or `invalid`, with `setting=` the setting of legion.yaml or of the pod's environment;
+  - for an answer: `refused`, `outage` or `unexpected-status`; `not-json`, with `offset=` the byte where Go's JSON decoder stopped; `wrong-shape`, with `wanted=` the Go type it wanted; `wrong-member`, with `member=` the member of the broker's token answer;
+  - for Dispatch: `session-mismatch`, `project-mismatch` or `owner-missing` (from `whoami`), and `stored-file`;
+  - for the listener: `no-holder`, `unexpected-reason` (a 404 whose reason is not `unclaimed`), `unexpected-answer`, or `unexpected-state` (a holder in a state the listener does not send);
+  - for a request: `redirected-elsewhere`, `location-unparsed`, `unread` (a status line, header, trailer or body that could not be read), or `unanswered`, with `network=` `canceled`, `timeout`, `dns`, `tls-certificate`, `connection-refused`, `dial` or `other`;
+  - `timed-out` or `stopped`, and `other` for a failure of no kind above.
+- `status`: the answer's HTTP status, where the probe has it.
+- `code`: the broker's OAuth error where a specification registers it, or Dispatch's code where Dispatch's API declares it; `code=(not-printed)` says that the answer named another code.
+- `retries`: on a refusal at the probe's deadline, how many times the probe ran the failing step again; the other fields are those of its last failure.
+
+The probe prints no other text: no word of an answer, an error or a library.
+A service can echo the credential that it refuses, and the pod's log keeps what the probe prints.
+When `service=legion-config`, `legion config check --config <legion.yaml>` says why the file did not load; for a service's own words, read its request records.
+The probe's requests do not follow a redirect to another origin, and each closes its connection after the answer.
+The clients it runs log nothing, it installs no TLS-timeout recorder, and Go's process-wide loggers print nothing while it runs.
+Both streams also withhold each credential the probe presented, raw or encoded.
+
+If the role lookup returns HTTP 500, the probe refuses with `service=envoy-listener kind=refused status=500` and prints no credential results.
 Startup can continue after a listener fault behind the credential check; the probe cannot verify a role read from a 500, which can also come from a proxy.
-A credential refusal names the service on stderr and exits 1.
-The refusal and each retry warning give the HTTP status number and the service's error code, but no text from the service's answer: a service can echo the credential that it refuses, and the pod's log keeps what the probe prints.
-They print Dispatch's code only when Dispatch's API declares it, and a value from an answer (the session, project or owner that `whoami` names) only when it has an id's form and holds no credential the probe presented.
-An answer that cannot be decoded keeps the decoder's reason, whether the answer is not JSON or JSON of another shape, with the byte where it stopped or the type it wanted, without the answer's bytes.
-The broker, Dispatch and the listener each print a failed request and an answer that cannot be decoded in the same words.
 If Dispatch returns HTTP 401 with `BROKER_TOKEN_NOT_ACTIVE`, the probe trades for a fresh token and tries the read again once.
 Other Dispatch HTTP 401 or 403 responses stop the probe at once.
-The probe also exits 1 if `envoy_token_file` selects the shared Envoy bearer, or if `dispatch_token_broker` is not enabled.
+The probe also refuses with `kind=shared-bearer` if `envoy_token_file` selects the shared Envoy bearer, or if `dispatch_token_broker` is not enabled.
 Before removing the bearer, check both services' request records for the candidate's authentication with its own Cipher credential.
 The listener can answer the role lookup without verifying the presented token if its authentication is disabled, so the two stdout lines alone do not prove that deployment is checking the token.
 

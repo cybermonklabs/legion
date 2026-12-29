@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clitest"
 	"github.com/sjawhar/envoy/programfile"
+	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
@@ -215,11 +216,10 @@ func TestLegionRunsTheCredentialProbe(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "absent-legion.yaml")
 	var stdout, stderr bytes.Buffer
 	code := runCommandBinary(t, testwait.Context(t), buildLegion(t), []string{"probe-credentials", "--config", path}, &stdout, &stderr)
-	stderrText := stderr.String()
-	if code != 1 || stdout.Len() != 0 ||
-		!strings.Contains(stderrText, "legion probe-credentials:") ||
-		!strings.Contains(stderrText, path) {
-		t.Errorf("exit %d, stdout %q, stderr %q; want the credential probe to exit 1, write no stdout, and refuse on stderr naming the command and the missing %s", code, stdout.String(), stderrText, path)
+	line, prefixed := strings.CutPrefix(stderr.String(), daemon.RefusalPrefix+" ")
+	want := []string{"refused", "service=" + daemon.ServiceLegionConfig.String(), "step=" + daemon.StepConfig.String(), "kind=" + daemon.KindUnreadable.String()}
+	if code != 1 || stdout.Len() != 0 || !prefixed || !strings.HasSuffix(line, "\n") || !slices.Equal(strings.Fields(line), want) {
+		t.Errorf("exit %d, stdout %q, stderr %q; want the credential probe to exit 1, write no stdout, and refuse on stderr with the fields %v", code, stdout.String(), stderr.String(), want)
 	}
 }
 

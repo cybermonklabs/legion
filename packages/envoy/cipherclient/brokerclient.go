@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	internal "github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 type (
@@ -15,6 +16,8 @@ type (
 	Source                 = internal.Source
 	ProjectedTokenError    = internal.ProjectedTokenError
 	RefusedError           = internal.RefusedError
+	UnavailableError       = internal.UnavailableError
+	AnswerError            = internal.AnswerError
 	LifetimeBoundError     = internal.LifetimeBoundError
 	GrantNeverEndsError    = internal.GrantNeverEndsError
 	SuccessorNotLaterError = internal.SuccessorNotLaterError
@@ -27,6 +30,10 @@ const GrantNeverEndsCode = internal.GrantNeverEndsCode
 const SuccessorNotLaterCode = internal.SuccessorNotLaterCode
 
 const TokenNotActiveCode = oauthwire.TokenNotActiveCode
+
+// RegisteredCode reports whether code, an OAuth error member of a broker's answer, is a constant a
+// specification registers rather than text the broker chose, so that a caller may print it.
+func RegisteredCode(code string) bool { return redact.RegisteredCode(code) }
 
 const (
 	BrokerURLVar                  = internal.BrokerURLVar
