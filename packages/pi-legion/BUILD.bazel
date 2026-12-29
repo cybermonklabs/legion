@@ -85,6 +85,7 @@ _VISIBLE_WORLD_CHANNELS = [
     "git",
     "links",
     "scan",
+    "unread",
     "view",
 ]
 

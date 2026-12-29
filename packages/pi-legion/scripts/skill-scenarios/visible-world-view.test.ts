@@ -19,7 +19,6 @@ import { until } from "@legion/test-fixtures/wait";
 import { SCRIPT_RUN } from "./test-limit";
 import { hits, processChannel, type Term, unknowns } from "./visible-world";
 import {
-  asRoot,
   coverageOf,
   flagAt,
   flagsFor,
@@ -42,7 +41,6 @@ const works = {
   view: temporaryDirectory("visible-world-view", { real: true }),
   links: temporaryDirectory("visible-world-links", { real: true }),
   live: temporaryDirectory("visible-world-live", { real: true }),
-  unread: temporaryDirectory("visible-world-unread", { real: true }),
   bound: temporaryDirectory("visible-world-bound", { real: true }),
   liveBound: temporaryDirectory("visible-world-live-bound", { real: true }),
   procs: temporaryDirectory("visible-world-procs", { real: true }),
@@ -53,11 +51,6 @@ const works = {
 
 const runBinds = temporaryDirectory("visible-world-run-binds", { real: true });
 const parentBinds = temporaryDirectory("visible-world-parent-binds", { real: true });
-
-if (asRoot)
-  console.warn(
-    "Skipped the unreadable-file row of visible-world-view.test.ts: root reads a file whose mode is 000."
-  );
 
 test("only a bind of the run directory or its rig files is reported as a rig file in view", () => {
   const run = runIn(runBinds, {
@@ -371,30 +364,6 @@ withView.test(
     } finally {
       killGroup(sandbox);
     }
-  }
-);
-
-test.skipIf(asRoot)(
-  "a file the walk cannot read, a directory it cannot list, a log it cannot read and the Dispatch database are UNKNOWN",
-  () => {
-    const run = runIn(works.unread, { "cwd/locked.txt": "x\n" });
-    const locked = path.join(run, "cwd", "locked.txt");
-    chmodSync(locked, 0o000);
-    const sealed = path.join(run, "cwd", "sealed");
-    mkdirSync(sealed);
-    chmodSync(sealed, 0o000);
-    const broken = path.join(run, "cwd", "broken");
-    mkdirSync(path.join(broken, "objects"), { recursive: true });
-    mkdirSync(path.join(broken, "refs", "heads"), { recursive: true });
-    writeFileSync(path.join(broken, "HEAD"), `${"1234567890".repeat(4)}\n`);
-    const { code, out } = search(run);
-    expect(out).toContain(`UNKNOWN tree: cannot read ${locked}`);
-    expect(out).toContain(`UNKNOWN tree: cannot list ${sealed}`);
-    expect(out).toContain(`UNKNOWN git: cannot read the log or the refs of ${broken}`);
-    expect(out).toContain(
-      "UNKNOWN dispatch: the run's Dispatch database is read only with --live: run --live while its agent runs"
-    );
-    expect(code).toBe(3);
   }
 );
 
