@@ -6,6 +6,7 @@ import {
   type ProjectAmbiguities,
   type ProjectIndex,
   projectsForGitHub,
+  scopeProjectWork,
 } from "../github/projects.ts";
 import { type GitHubRead, readAsGitHubOwner } from "../github/transport.ts";
 import type {
@@ -175,7 +176,17 @@ export function createReviewSource({
     return item && ambiguity ? { ...item, projectAmbiguity: ambiguity } : item;
   }
 
-  return { readWaiting, readFull: readWaiting, readGitHubEvent } satisfies Omit<Source, "kind">;
+  function scopeWork(scope: SourceScope) {
+    return scopeProjectWork(projects, (item, index) => {
+      const target = pullTarget(item);
+      return target ? projectFor(scope, index, target.repository) : undefined;
+    });
+  }
+
+  return { readWaiting, readFull: readWaiting, readGitHubEvent, scopeWork } satisfies Omit<
+    Source,
+    "kind"
+  >;
 }
 
 export const reviewSource = createReviewSource();

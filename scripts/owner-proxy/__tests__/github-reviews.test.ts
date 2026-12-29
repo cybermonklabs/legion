@@ -179,6 +179,7 @@ function reviewWake(
       },
       report: async ({ type }) => {
         notices.push(type);
+        return { ownerDelivered: true, errors: [], pending: [] };
       },
     });
   return { records, notices, execute };

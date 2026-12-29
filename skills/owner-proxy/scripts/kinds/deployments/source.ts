@@ -3,12 +3,14 @@ import {
   type ProjectIndex,
   projectInScope,
   projectsForGitHub,
+  scopeProjectWork,
 } from "../github/projects.ts";
 import { type GitHubRead, readAsGitHubOwner } from "../github/transport.ts";
 import type { Source, SourceItem, SourceResult, SourceScope } from "../registry.ts";
 import {
   configuredDeployments,
   DeploymentReads,
+  deploymentRepository,
   deploymentUrl,
   pendingEnvironments,
   runOf,
@@ -72,7 +74,19 @@ export function createDeploymentSource(
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
   }
-  return { readWaiting, readFull: readWaiting };
+
+  function scopeWork(scope: SourceScope) {
+    let repositories: ReadonlyMap<string, string> | undefined;
+    return scopeProjectWork(projects, (item, index) => {
+      repositories ??= configuredDeployments(scope.config);
+      const repository = deploymentRepository(item);
+      return repository && repositories.has(repository)
+        ? projectInScope(scope, index, repository)
+        : undefined;
+    });
+  }
+
+  return { readWaiting, readFull: readWaiting, scopeWork };
 }
 
 export const deploymentSource = createDeploymentSource(readAsGitHubOwner, projectsForGitHub);

@@ -33,6 +33,12 @@ export function deploymentUrl(repository: string, run: number, environment: numb
   return `https://github.com/${repository}/actions/runs/${run}#environment-${environment}`;
 }
 
+export function deploymentRepository(item: string): string | undefined {
+  const url = URL.parse(item);
+  if (url?.origin !== "https://github.com") return undefined;
+  return /^\/([\w.-]+\/[\w.-]+)\/actions\/runs\/\d+$/.exec(url.pathname)?.[1]?.toLowerCase();
+}
+
 export function configuredDeployments(config: ProxyConfig): Map<string, string> {
   const result = new Map<string, string>();
   for (const entry of config.github.deploy_repositories) {

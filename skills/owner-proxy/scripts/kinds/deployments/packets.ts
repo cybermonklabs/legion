@@ -7,6 +7,7 @@ import type { WorkItem } from "../registry.ts";
 import {
   configuredDeployments,
   DeploymentReads,
+  deploymentRepository,
   deploymentUrl,
   pendingEnvironments,
   positiveId,
@@ -21,14 +22,12 @@ import type { Comparison, DeploymentFacts, Order, Preview } from "./rule.ts";
 import { packetGateJob } from "./workflow-job.ts";
 
 function boundDeployment(work: WorkItem) {
-  const link = URL.parse(work.item);
-  const parts = link && /^\/([\w.-]+\/[\w.-]+)\/actions\/runs\/(\d+)$/.exec(link.pathname);
   const runId = positiveId(field(work.revision, "run_id"));
   const attempt = positiveId(field(work.revision, "run_attempt"));
   const environmentId = positiveId(field(work.revision, "environment_id"));
   const environment = stringField(work.revision, "environment");
   const head = sha(field(work.revision, "head"));
-  const repository = parts?.[1]?.toLowerCase();
+  const repository = deploymentRepository(work.item);
   if (
     !repository ||
     !runId ||

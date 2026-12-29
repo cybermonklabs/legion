@@ -136,13 +136,15 @@ function fixture(linux: "off" | "decide", vlx: "decide" | null = "decide") {
       async report(failure) {
         if (failure.type !== "missed_event")
           throw new Error(`Unexpected wake failure ${failure.type}`);
+        return { ownerDelivered: true, errors: [], pending: [] };
       },
     });
-  return { calls, records, execute };
+  return { calls, records, execute, queuedInScope: source.scopeWork(scope) };
 }
 
 test("LINUX off excludes the shared repository despite the live VLX mapping", async () => {
   const trial = fixture("off");
+  expect(await trial.queuedInScope(url, `github:${repository}`)).toBe(false);
   expect((await trial.execute(delivery)).work).toEqual([]);
   expect(trial.calls).toEqual([]);
   expect((await trial.execute()).work).toEqual([]);
@@ -158,6 +160,8 @@ test.each([false, true])(
   "both live overrides use owner mode and record both mappings (event %s)",
   async (event) => {
     const trial = fixture("decide");
+    expect(await trial.queuedInScope(url, `github:${repository}`)).toBe(true);
+    expect(await trial.queuedInScope(url, "VLX")).toBe(false);
     const result = await trial.execute(event ? delivery : undefined);
     expect(result.work).toMatchObject([
       { item: url, revision: head, mode: "shadow", project: `github:${repository}` },
@@ -171,6 +175,7 @@ test.each([false, true])(
 
 test("a single configured override supplies the project and its mode", async () => {
   const trial = fixture("decide", null);
+  expect(await trial.queuedInScope(url, "LINUX")).toBe(true);
   const event = await trial.execute(delivery);
   expect(event.work).toMatchObject([{ item: url, mode: "decide", project: "LINUX" }]);
   expect(
