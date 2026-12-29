@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -40,7 +41,7 @@ func newDevSignInRouterWithPeople(t *testing.T, serverURL string, sessions *memo
 		t.Fatalf("build context: %v", err)
 	}
 	standInEventLog(ctx, 0)
-	handler, background := New(ctx, roles.All)
+	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	return handler, people
 }
@@ -238,7 +239,6 @@ func TestLoopbackURL(t *testing.T) {
 		"http://127.0.0.1:9022",
 		"https://127.0.0.2/api",
 		"http://localhost:9022",
-		"http://LocalHost",
 		"http://[::1]:9022",
 		"http://127.0.0.1:9022/path?next=x#frag",
 		"//127.0.0.1:9022",
@@ -250,6 +250,7 @@ func TestLoopbackURL(t *testing.T) {
 	for _, raw := range []string{
 		"",
 		"https://api.github.com",
+		"http://LocalHost",
 		"http://10.0.0.5:9022",
 		"http://127.0.0.1@api.github.com",
 		"http://127.0.0.1:9022@api.github.com",
@@ -348,7 +349,7 @@ func TestDevSignInIsNotMountedByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build context: %v", err)
 	}
-	handler, background := New(ctx, roles.All)
+	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, devSignInRequest(t, devSignInOrigin+"/auth/_dev/signin?login=alice"))

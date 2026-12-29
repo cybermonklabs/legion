@@ -1,8 +1,8 @@
 # Pi Shared architecture
 
 `@legion/pi-shared` is a private package, never published, holding what Legion's agent plugins must do alike.
-Both Oh My Pi plugins compile it in: `@sjawhar/pi-envoy`, which every session loads, and `@sjawhar/pi-legion`, which a Legion pane loads beside it; claude-envoy inlines it too.
-This file owns the interface between the two Oh My Pi plugins and the rules both follow.
+Two of the Oh My Pi plugins compile it in: `@sjawhar/pi-envoy`, which every session loads, and `@sjawhar/pi-legion`, which a Legion pane loads beside it; claude-envoy inlines it too.
+This file owns the interface between those two plugins and the rules both follow.
 `AGENTS.md` has the rules for changing the interface.
 
 ## Parts
@@ -21,11 +21,16 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 
 - Each plugin bundles its own copy of `src/interface.ts`, so nothing in it is shared by import:
   the one object lives on `globalThis` under a `Symbol.for` key both copies compute.
+  Call `envoyPluginInterface()` at each use so the plugin reads the current process-wide object from its key.
 
 - pi-envoy publishes into it from its factory; pi-legion reads it at `session_start` and refuses to run when it is absent or at another version.
 
 - `ENVOY_PLUGIN_INTERFACE_VERSION` says which shape a copy expects.
   The two plugins install and release separately, so the daemon's boot gate (`packages/daemon/internal/daemon/bootgate.go`) refuses a pair whose interface versions differ.
+  Change the version when the shape of `EnvoyPluginInterface` or what either side reads from it changes.
+
+- The daemon's load probe (`packages/daemon/internal/daemon/probe.mjs`) uses the `Symbol.for` strings of `ENVOY_PLUGIN_INTERFACE_KEY`, `LEGION_PLUGIN_LOADED_KEY` and `LEGACY_LEGION_LOADED_KEY`.
+  Renaming any of those keys requires the probe to change with the plugins.
 
 - Store only process-wide state on the interface, never a function bound to one extension instance:
   Oh My Pi re-binds every extension factory for each in-process `task` subagent, so a stored callback would be a subagent's.
@@ -83,7 +88,7 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
   pi-envoy's `*_omp` targets are many of 60 s each, and in each of them the preparation would come out of the tests' own time, so Bazel builds one cache for them all (`//packages/pi-envoy:omp_test_cache`), outside every test's deadline.
   Ordinary OMP preparation observes direct-child completion and process-group absence before native validation or parse-database access, with finite file capture rather than an inherited pipe's EOF.
   Group absence does not cover descendants that left the group, establish the adopting reaper's promptness or guarantee disposal by a blocked or dead preparer.
-  Exclusively owned private-build population, snapshot and metadata APIs run without a test's deadline or shared-cache lock, and pi-envoy's cache build is their one caller outside tests; each Oh My Pi that they or the build start is killed after 300 s, which only a hang reaches.
+  Exclusively owned private-build population, snapshot and metadata APIs run without a test's deadline or shared-cache lock, and pi-envoy's cache build is their one caller; each Oh My Pi that they or the build start is killed after 300 s, which only a hang reaches.
   Built-cache consumers leave their input immutable and serialize updates to their writable shared cache.
   Refusing optional cache retention must not keep a fixture's server, process or scratch directory alive; its cleanup owner still releases the remaining resources and preserves the failure.
 

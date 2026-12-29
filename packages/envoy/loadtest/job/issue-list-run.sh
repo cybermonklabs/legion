@@ -9,12 +9,7 @@
 #                 18 and LOADTEST_PG_LOCALE=en_US.UTF-8, production's collation, start, and seed
 #                 --corpus issue-lists; the run fails unless the seeded template is in libc
 #                 en_US.UTF-8 (locale.txt, which also gives 'a' < 'B' in it, true there and false
-#                 under C), and each report names its locale. Then each boot fill its reads take the
-#                 stored path by (fills_load: priority_members', its fields', its order's and
-#                 issue_resolved's) that this Dispatch runs (bin/envoy-dispatch.json, boot_fills)
-#                 must read done in the seeded template, which every reset clones, or the run fails
-#                 naming the fill (fills_done, fills.txt; v2-explain and v2-tenfold read fills_v2
-#                 alike). Before the load, on a clone of the seeded
+#                 under C), and each report names its locale. Before the load, on a clone of the seeded
 #                 template that this Dispatch serves, it sends one request of each form of
 #                 routes-INFRA-7548.txt, one at a time, as loadgen issue-list-forms renders it over the
 #                 seeded corpus (the load client's own code: its path, identity, encoding and trees
@@ -112,7 +107,7 @@
 #                 the side, the commits, the PostgreSQL version, the
 #                 container's CPUs and kernel (gVisor's or the node's), the snapshots' times and
 #                 span, the write requests (POST, PUT, PATCH and DELETE) and the read requests of
-#                 the access log's msg="dispatch: request" lines between them, the WAL bytes (the
+#                 the access log's request lines between them, the WAL bytes (the
 #                 LSN difference) and records, each per write request too, its full-page images
 #                 and all its records by record type (null without pg_walinspect), for each table
 #                 its updates, its heap-only (HOT) updates and their share, its measured
@@ -150,9 +145,8 @@
 #                 the last as a form of its own, <form>-last, at offset= the last multiple of the
 #                 page's limit below the first page's total, or, where the total is null
 #                 (changed_after), at changed_after= the first page's changed_through, while it
-#                 says changed_complete false; a form of one page has no last. The boot fills of
-#                 priority_members and issue_resolved that this Dispatch runs read done there, as
-#                 the seeded template holds them. It writes explain-v2.md and explain-v2.json: for
+#                 says changed_complete false; a form of one page has no last. It writes
+#                 explain-v2.md and explain-v2.json: for
 #                 each form and page its status, bytes and server time (elapsed_ms, db_ms and
 #                 db_calls of its line in Dispatch's log); for each of its statements, custom and
 #                 generic, the execution and planning time, the shared hit and read buffers and the
@@ -161,7 +155,7 @@
 #                 total time times its loops); each hash node's buckets, batches and peak memory
 #                 (Hash, HashAggregate and hashed SubPlan), from which work_mem is sized, and the
 #                 file of the whole plan in explain.tgz; and each gate read's server time by reader
-#                 beside the gate's bound, 300 ms of server time at rest, with the fills' readings:
+#                 beside the gate's bound, 300 ms of server time at rest:
 #                 after the pass's requests, with the statement log off, each page of a gate form is
 #                 read once as a warm-up and then three times, one at a time (v2_gate_reads), and
 #                 judged by the median of the three. No step: it passes once both files are in the
@@ -988,7 +982,7 @@ EOF
 build_api_test() { build_test_binary "$1" "$api_rel" "$2" "$3"; }
 
 build_test_binary() {
-  (cd -- "$1/packages/envoy" && GOWORK=off go test -c -o "$3" "./${2#packages/envoy/}/") >"$out/$4.build.log" 2>&1
+  (cd -- "$1/packages/envoy" && GOWORK=off go test -tags testhooks -c -o "$3" "./${2#packages/envoy/}/") >"$out/$4.build.log" 2>&1
 }
 
 
@@ -1082,6 +1076,13 @@ doc_base_verdict() {
 }
 
 
+request_lines() {
+  jq -R -r 'if startswith("{") then
+      fromjson? | objects | select(.message == "dispatch: request") | to_entries
+      | map(({message: "msg", severity: "level"}[.key] // .key) + "=" + (.value | tostring | if test("^[^ =\"]+$") then . else tojson end)) | join(" ")
+    else select(contains("msg=\"dispatch: request\"")) end' "$1"
+}
+
 field() { awk -v k="$2" '{ for (i = 1; i <= NF; i++) if (index($i, k "=") == 1) { print substr($i, length(k) + 2); found = 1; exit } } END { if (!found) print "-" }' <<<"$1"; }
 
 
@@ -1109,7 +1110,7 @@ measure_block() {
     fi
 
 
-    lines=$(awk 'index($0, "msg=\"dispatch: request\"") && index($0, " method=GET ") && index($0, " route=/api/v1/issues ") { print; if (++n == 2) exit }' "$heap_log")
+    lines=$(request_lines "$heap_log" | awk 'index($0, " method=GET ") && index($0, " route=/api/v1/issues ") && ++n <= 2')
     [ "$(grep -c . <<<"$lines")" = 2 ] || fail "the heap run at B=$b logged no two GET /api/v1/issues request lines ($(basename -- "$heap_log"))"
     line=$(sed -n 1p <<<"$lines")
     small=$(field "$line" bytes) large=$(field "$(sed -n 2p <<<"$lines")" bytes)
@@ -1273,16 +1274,16 @@ run_v1_same() {
   cp -- "$src/$compare" "$evidence/issue_list_v1_compare_test.go"
   {
     printf 'cd %q\n' "$src/packages/envoy"
-    printf 'DISPATCH_HEAD_SERVER=%q DISPATCH_BASE_SERVER=%q DISPATCH_LATER_SERVER=%q DISPATCH_TEST_DATABASE_URL=%q GOWORK=off go test -count=1 -v -timeout %q -run %q ./cmd/dispatch/\n' \
+    printf 'DISPATCH_HEAD_SERVER=%q DISPATCH_BASE_SERVER=%q DISPATCH_LATER_SERVER=%q DISPATCH_TEST_DATABASE_URL=%q GOWORK=off go test -tags testhooks -count=1 -v -timeout %q -run %q ./cmd/dispatch/\n' \
       "$h/envoy-dispatch" "$b/envoy-dispatch" "$h/envoy-dispatch-plus-1ns" "$test_db" "$test_timeout" "^${v1_small_test}\$"
-    printf 'DISPATCH_HEAD_SERVER=%q DISPATCH_BASE_SERVER=%q DISPATCH_TEST_DATABASE_URL=%q ISSUE_LIST_V1_CORPUS=production ISSUE_LIST_V1_SCALE=1 GOWORK=off go test -count=1 -v -timeout %q -run %q ./cmd/dispatch/\n' \
+    printf 'DISPATCH_HEAD_SERVER=%q DISPATCH_BASE_SERVER=%q DISPATCH_TEST_DATABASE_URL=%q ISSUE_LIST_V1_CORPUS=production ISSUE_LIST_V1_SCALE=1 GOWORK=off go test -tags testhooks -count=1 -v -timeout %q -run %q ./cmd/dispatch/\n' \
       "$h/envoy-dispatch" "$b/envoy-dispatch" "$test_db" "$test_timeout" '^(TestEveryChangedV1IssueListFormAnswersTheBaseBytes|TestTheV1CompareMatrixCoversEveryIssueListQueryKey)$'
   } >"$evidence/test-commands.sh"
   tar -C "$out" -czf "$out/v1-evidence.tgz" v1-evidence || fail "could not archive the complete evidence overlay"
   upload "$out/v1-same.txt" "$out/v1-evidence.tgz" "$out/v1-base-build.log" "$out/v1-head-build.log"
   (cd -- "$src/packages/envoy" && DISPATCH_HEAD_SERVER=$h/envoy-dispatch DISPATCH_BASE_SERVER=$b/envoy-dispatch \
     DISPATCH_LATER_SERVER=$h/envoy-dispatch-plus-1ns DISPATCH_TEST_DATABASE_URL=$test_db \
-    GOWORK=off go test -count=1 -v -timeout "$test_timeout" -run "^${v1_small_test}\$" ./cmd/dispatch/) \
+    GOWORK=off go test -tags testhooks -count=1 -v -timeout "$test_timeout" -run "^${v1_small_test}\$" ./cmd/dispatch/) \
     >"$out/v1-small.test.log" 2>&1 || rc=$?
   upload "$out/v1-small.test.log"
   v=$(test_verdict "$out/v1-small.test.log" "$v1_small_test")
@@ -1296,7 +1297,7 @@ run_v1_same() {
   rc=0
   (cd -- "$src/packages/envoy" && DISPATCH_HEAD_SERVER=$h/envoy-dispatch DISPATCH_BASE_SERVER=$b/envoy-dispatch \
     DISPATCH_TEST_DATABASE_URL=$test_db ISSUE_LIST_V1_CORPUS=production ISSUE_LIST_V1_SCALE=1 \
-    GOWORK=off go test -count=1 -v -timeout "$test_timeout" -run "^($(
+    GOWORK=off go test -tags testhooks -count=1 -v -timeout "$test_timeout" -run "^($(
       IFS='|'
       echo "${v1_tests[*]}"
     ))\$" ./cmd/dispatch/) >"$out/v1-same.test.log" 2>&1 || rc=$?
@@ -1859,17 +1860,17 @@ capture_fixture() {
     file=$out/issue-list-base-advances.txt
     pages=$(jq -r 'select(.priority_page) | .form' "$forms" | paste -sd '|' -)
     [ -n "$pages" ] || fail "loadgen issue-list-forms names no form of the priority page ($forms)"
-    grep -m 20 -E "msg=\"dispatch: request\".* user_agent=loadgen-issue-list/($pages)( |$)" "$step/dispatch.log" >"$file.raw" || true
+    request_lines "$step/dispatch.log" | awk -v pages="^($pages)\$" 'match($0, / user_agent=loadgen-issue-list\/[^ ]+/) && substr($0, RSTART + 31, RLENGTH - 31) ~ pages && ++n <= 20' >"$file.raw"
   else
     file=$out/issue-list-stack.txt
-    awk 'index($0, "msg=\"dispatch: request\"") && index($0, " user_agent=loadgen-issue-list/") {
+    request_lines "$step/dispatch.log" | awk 'index($0, " user_agent=loadgen-issue-list/") {
         keep = 0
         if (index($0, " first_byte_ms=") && first++ < 5) keep = 1
         if (index($0, " stream_end=") && ended++ < 5) keep = 1
         if (index($0, " status=499 ") && left++ < 5) keep = 1
         if (index($0, " query_keys=") && keys++ < 5) keep = 1
         if (keep) print
-      }' "$step/dispatch.log" >"$file.raw"
+      }' >"$file.raw"
   fi
   sed -E 's/ host=[^ ]+/ host=<name>.<tailnet>.ts.net/; s/ address=[^ ]+/ address=192.0.2.1/; s/ peer=[^ ]+/ peer=192.0.2.1/' "$file.raw" >"$file"
   rm -f -- "$file.raw"
@@ -1950,50 +1951,6 @@ load_setup() {
   [ "$requests" = "$named" ] || fail "the mix's rates sum to $requests a second, and its header names --requests $named"
 }
 
-
-
-
-
-
-
-fills_v2=(priority_members_fill issue_resolved_fill)
-fills_load=(priority_members_fill priority_members_fields_fill priority_members_order_fill issue_resolved_fill)
-
-
-
-
-
-
-
-
-
-boot_fills=""
-
-fills_done() {
-  local table present state
-  # shellcheck source=packages/envoy/loadtest/common.sh
-  boot_fills=$(source "$lt/common.sh" && record_boot_fills "$LOADTEST_ROOT/bin/envoy-dispatch.json") ||
-    fail "the record of the Dispatch build does not say which boot fills it runs (above)"
-  : >"$out/fills.txt"
-  for table in "$@"; do
-    if [[ ,$boot_fills, != *",$table,"* ]]; then
-      printf '%s: this build runs no such fill\n' "$table" >>"$out/fills.txt"
-      continue
-    fi
-    present=$(stack_psql dispatch_seed -c "select to_regclass('public.$table') is not null") ||
-      fail "could not read whether the seeded template holds $table"
-    if [ "$present" != t ]; then
-      printf '%s: absent from this build'"'"'s schema, which reads no such fill\n' "$table" >>"$out/fills.txt"
-      continue
-    fi
-    state=$(stack_psql dispatch_seed -c "select done from $table") || fail "could not read $table.done in the seeded template"
-    [ "$state" = t ] ||
-      fail "the seeded template holds the fill $table not done ($table.done is '$state'): the seed's Dispatch stopped before that boot fill ended, so every clone a reset makes would run it again under the measurement, and its reads would walk the chains until it ended"
-    printf '%s: done in the seeded template at its first read, a wait of 0 s\n' "$table" >>"$out/fills.txt"
-  done
-  upload "$out/fills.txt"
-  cat -- "$out/fills.txt" >&2
-}
 
 
 
@@ -2123,7 +2080,6 @@ run_load() {
   local from to verdict=0
   local -a judge
   load_setup routes-INFRA-7548.txt production
-  fills_done "${fills_load[@]}"
   explain_forms "" "$(basename -- "$mix")" "$forms"
   load_step
   capture_fixture
@@ -2139,7 +2095,6 @@ run_load() {
     report_head c-limits " ($from to $to)"
     printf 'The running database: %s\n\n' "$(tr '\n' ' ' <"$out/database.txt")"
     printf 'The container at the start of the step: %s\nat its end: %s\n\n' "$(cat "$out/cgroup-start.txt")" "$(cat "$out/cgroup-end.txt")"
-    printf 'The boot fills its reads depend on: %s\n\n' "$(paste -sd ';' "$out/fills.txt" | sed 's/;/; /g')"
     printf 'The forms'"'"' statements before the load: explain.md (%s plans did not EXPLAIN).\n\n' "$explain_errors"
     # shellcheck disable=SC2016 # Markdown's code span, not a command substitution
     printf '`loadgen accesslog %s`\n\n' "${judge[*]}"
@@ -2212,25 +2167,6 @@ SQL
 
 
 
-v2_fill_states() {
-  local table present reading
-  : >"$out/explain-done-fills.jsonl"
-  for table in "${fills_v2[@]}"; do
-    [[ ,$boot_fills, == *",$table,"* ]] || continue
-    present=$(stack_psql dispatch -c "select to_regclass('public.$table') is not null") || fail "could not read whether the stack's database holds $table"
-    [ "$present" = t ] || continue
-    reading=$(stack_psql dispatch -c "select json_build_object('cursor', cursor, 'done', done) from $table") ||
-      fail "could not read $table in the stack's database"
-    jq -c --arg table "$table" '{when: "after the pass", table: $table} + .' <<<"$reading" >>"$out/explain-done-fills.jsonl" ||
-      fail "could not write the reading of $table ($reading)"
-  done
-}
-
-
-
-
-
-
 v2_gate_reads() {
   local dir=$1 form path who encoding trees n
   while IFS=$'\t' read -r form path who encoding trees; do
@@ -2248,7 +2184,7 @@ v2_gate_reads() {
 
 
 v2_server_lines() {
-  awk 'index($0, "msg=\"dispatch: request\"") && index($0, " user_agent=loadgen-issue-list/") {
+  request_lines "$1" | awk 'index($0, " user_agent=loadgen-issue-list/") {
       form = elapsed = db = calls = status = ""
       for (i = 1; i <= NF; i++) {
         if (index($i, "user_agent=loadgen-issue-list/") == 1) form = substr($i, 31)
@@ -2258,7 +2194,7 @@ v2_server_lines() {
         else if (index($i, "status=") == 1) status = substr($i, 8)
       }
       print form "\t" elapsed "\t" db "\t" calls "\t" status
-    }' "$1" |
+    }' |
     jq -R -c 'split("\t") | {form: .[0], elapsed_ms: (.[1] | tonumber? // null), db_ms: (.[2] | tonumber? // null), db_calls: (.[3] | tonumber? // null),
       status: (.[4] | tonumber? // null)}' \
       >"$2" || fail "could not read the forms' request lines from Dispatch's log ($(basename -- "$1"))"
@@ -2281,7 +2217,7 @@ v2_server_lines() {
 v2_explain_report() {
   v2_server_lines "$out/explain-dispatch.log" "$out/explain/server.jsonl"
   jq -n --slurpfile forms "$out/explain/forms.jsonl" --slurpfile plans "$out/explain/plans.jsonl" --slurpfile server "$out/explain/server.jsonl" \
-    --slurpfile gate "$gate_forms" --slurpfile donefills "$out/explain-done-fills.jsonl" \
+    --slurpfile gate "$gate_forms" \
     --slurpfile corpus "$out/issue-list-corpus.json" --arg run "$run" --arg side "$side" --arg dispatch "$dispatch_commit" \
     --arg harness "$head_commit" --arg postgres "$(sed -n 's/^version: //p' "$out/database.txt")" --arg locale "$pg_locale" --arg mix "$(basename -- "$mix")" \
     --arg gatemix "$v2_gate_mix" --argjson bound "$v2_gate_bound_ms" --argjson judged "$v2_gate_judged" --argjson refer "$v2_gate_refer_ms" --arg how "$v2_explain_how" '
@@ -2306,17 +2242,16 @@ v2_explain_report() {
     | {run: $run, side: $side, dispatch_commit: $dispatch, harness_commit: $harness, postgres: $postgres, locale: $locale, mix: $mix,
        corpus: ($corpus[0] | {profile, issues, open, events, largest_project, largest_project_issues: .projects[0].issues, largest_project_reader}),
        how: $how, forms: $entries,
-       fills: {done: $donefills},
        priority_gate: {mix: $gatemix, bound_ms: $bound, judged_reads: $judged, refer_ms: $refer, reads: $reads, missing: $missing,
          verdict: (if all($reads[]; .within) and $missing == [] then "pass" else "fail" end),
          said: ("\([$reads[] | select(.within)] | length) of \($reads | length) reads of the priority forms answered 200 with the median of \($judged) reads after a warm-up within \($bound) ms of server time, \([$reads[] | select(.referred)] | length) of them with a median over \($refer) ms"
            + (if $missing == [] then "" else "; no first page read of \($missing | join(", "))" end))}}' \
-    >"$out/explain-v2.json" || fail "could not write explain-v2.json (explain/: forms.jsonl, plans.jsonl, server.jsonl; explain-done-fills.jsonl)"
+    >"$out/explain-v2.json" || fail "could not write explain-v2.json (explain/: forms.jsonl, plans.jsonl, server.jsonl)"
   {
     printf '# R7: the /api/v2 issue list at ten times the data, run %s, the %s\n\n' "$run" "$side"
     jq -r '"Dispatch \(.dispatch_commit) (the \(.side)), harness \(.harness_commit); \(.postgres), its seeded template \(.locale). The corpus \(.corpus.profile): \(.corpus.issues) issues (\(.corpus.open) open) and \(.corpus.events) events, the largest project \(.corpus.largest_project) of \(.corpus.largest_project_issues), its walk reader \(.corpus.largest_project_reader). The mixes \(.mix) and \(.priority_gate.mix).\n\n\(.how)\n"' "$out/explain-v2.json"
     printf '## The query-plan gate'"'"'s priority forms\n\n'
-    jq -r '"The query-plan gate'"'"'s bound: \(.priority_gate.bound_ms) ms of server time (the request line'"'"'s elapsed_ms) at rest, judged as the median of the server times of a page'"'"'s \(.priority_gate.judged_reads) judged reads, which follow one warm-up read of it on the same server with the statement log off; a median over \(.priority_gate.refer_ms) ms is named apart, since under the ten-times load a read'"'"'s p95 ran 1.22 to 1.28 times its median at rest. Each form of \(.priority_gate.mix) (priority=none; every priority level: priority=0, 1, 2, 3 and none; the four levels without none: priority=0, 1, 2 and 3; priority=3; and advances=none) at its first page and at its last, as its reader, after the pass of every form on a reset of the seeded template (\(if .fills.done == [] then "this build runs no boot fill of priority_members or issue_resolved" else "the boot fills of priority_members and issue_resolved this build runs: \(.fills.done | map("\(.table) done \(.done) \(.when)") | join("; "))" end)). The pass'"'"'s read is the one whose statements its EXPLAIN reads, with the statement log on.\n",
+    jq -r '"The query-plan gate'"'"'s bound: \(.priority_gate.bound_ms) ms of server time (the request line'"'"'s elapsed_ms) at rest, judged as the median of the server times of a page'"'"'s \(.priority_gate.judged_reads) judged reads, which follow one warm-up read of it on the same server with the statement log off; a median over \(.priority_gate.refer_ms) ms is named apart, since under the ten-times load a read'"'"'s p95 ran 1.22 to 1.28 times its median at rest. Each form of \(.priority_gate.mix) (priority=none; every priority level: priority=0, 1, 2, 3 and none; the four levels without none: priority=0, 1, 2 and 3; priority=3; and advances=none) at its first page and at its last, as its reader, after the pass of every form on a reset of the seeded template. The pass'"'"'s read is the one whose statements its EXPLAIN reads, with the statement log on.\n",
       "| Form | Reader | Page | Median server ms | Judged reads: server ms (db ms, db calls), status | Warm-up server ms | Pass'"'"'s read: server ms (db ms) | Within \(.priority_gate.bound_ms) ms |",
       "| --- | --- | --- | --- | --- | --- | --- | --- |",
       (.priority_gate.refer_ms as $refer | .priority_gate.reads[] | "| \(.form) | \(.reader) | \(.page) | \(.median_ms // "-") | \(.judged | map("\(.elapsed_ms // "-") (\(.db_ms // "-"), \(.db_calls // "-")), \(.status // "-")") | join("; ")) | \(.warmup.elapsed_ms // "-") | \(.server.elapsed_ms // "-") (\(.server.db_ms // "-")) | \(if .within then "yes" else "NO" end)\(if .referred then ", median over \($refer) ms" else "" end) |"),
@@ -2365,7 +2300,6 @@ v2_explain_report() {
 
 run_v2_explain() {
   load_setup routes-INFRA-7548-v2-tenfold.txt tenfold
-  fills_done "${fills_v2[@]}"
   gate_forms=$out/issue-list-gate-forms.jsonl
   mix_forms "$lt/$v2_gate_mix" "$gate_forms"
   v2_walk_reader_check
@@ -2374,9 +2308,8 @@ run_v2_explain() {
   explain_forms last "$(basename -- "$mix") and $v2_gate_mix" "$forms" "$out/issue-list-gate-only-forms.jsonl"
   v2_gate_reads "$out/explain"
   upload "$out/explain-dispatch.log"
-  v2_fill_states
   v2_explain_report
-  upload "$out/explain-v2.md" "$out/explain-v2.json" "$out/walk-reader.txt" "$out/explain-done-fills.jsonl"
+  upload "$out/explain-v2.md" "$out/explain-v2.json" "$out/walk-reader.txt"
   printf '\n========== explain-v2.md ==========\n' >&2
   cat -- "$out/explain-v2.md" >&2
   ((explain_errors == 0)) || finish 4 "$explain_errors statement plans did not EXPLAIN (explain-v2.md)"
@@ -2832,7 +2765,6 @@ run_v2_tenfold() {
   local from to verdict=0 judged totals_failed why="" reader db_issues corpus_issues non_ascii groups_said
   local -a judge
   load_setup routes-INFRA-7548-v2-tenfold.txt tenfold
-  fills_done "${fills_v2[@]}"
   db_issues=$(stack_psql dispatch_seed -c 'select count(*) from issues') || fail "could not count the issues of the seeded template dispatch_seed"
   non_ascii=$(stack_psql dispatch_seed -c 'select count(*) from issues where octet_length(title) <> char_length(title)') ||
     fail "could not count the titles outside ASCII in the seeded template dispatch_seed"
@@ -2870,7 +2802,6 @@ run_v2_tenfold() {
     printf 'The database: the seeded template every reset clones holds %s issues (select count(*) from issues), the corpus'"'"'s %s (issue-list-corpus.json) and %s of the stack'"'"'s own seed; %s of its titles (%s%%) hold a character outside ASCII.\n\n' \
       "$db_issues" "$corpus_issues" "$((db_issues - corpus_issues))" "$non_ascii" "$(awk -v n="$non_ascii" -v d="$db_issues" 'BEGIN { printf "%.2f", 100 * n / d }')"
     printf 'The container at the start of the step: %s\nat its end: %s\n\n' "$(cat "$out/cgroup-start.txt")" "$(cat "$out/cgroup-end.txt")"
-    printf 'The boot fills its reads depend on: %s\n\n' "$(paste -sd ';' "$out/fills.txt" | sed 's/;/; /g')"
     # shellcheck disable=SC2016 # jq's string interpolation and Markdown's code spans
     jq -r 'if .skipped then "The start state of issues was skipped (ISSUE_LIST_V2_START_STATE=skip): no update of issues and no refusal; at its moment, after the step'"'"'s reset and before its probe and warm-up, \(.reading.relallvisible) of the \(.reading.relpages) heap pages of issues all-visible, autovacuum_count \(.reading.autovacuum_count); visibility recovery not judged.\n"
       else "The start state of issues (v2-start-state, after the step'"'"'s reset and before its probe and warm-up): \(.updated) rows updated with no value moved, one on each heap page whose number modulo 5 is below \(.pages_of_five) (the hash of all \(.rows_after) rows the same before and after); \(.not_all_visible_percent * 100 | round / 100)% of the \(.reading.relpages) heap pages not all-visible right after the updates, which the visibility recovery below judges; autovacuum_count \(.before.autovacuum_count) and vacuum_count \(.before.vacuum_count) before the updates and \(.after.autovacuum_count) and \(.after.vacuum_count) at that reading, with autovacuum off on issues between them; \(.after.n_dead_tup) dead rows then, below autovacuum'"'"'s trigger without the table'"'"'s settings, \(.after.trigger | floor); the storage parameters of issues `\(.reloptions_before)` before and `\(.reloptions_after)` after.\n" end' "$out/start-state.json"
@@ -3314,7 +3245,7 @@ heap_only_claims() {
 
 claims_report() {
   local dir=$out/claims
-  grep -o 'user_agent=issue-list-run/claims-[a-z]* status=[0-9]* elapsed_ms=[0-9]*' "$out/kinds-dispatch.log" |
+  request_lines "$out/kinds-dispatch.log" | grep -o 'user_agent=issue-list-run/claims-[a-z]* status=[0-9]* elapsed_ms=[0-9]*' |
     awk '{ split($1, u, "claims-"); split($3, e, "="); print u[2] "\t" e[2] }' >"$dir/server.tsv" ||
     fail "the kinds phase's dispatch.log holds no request line of the claims phase (kinds-dispatch.log)"
   jq -n --slurpfile readings "$dir/readings.jsonl" --rawfile writes "$dir/writes.tsv" --rawfile server "$dir/server.tsv" \
@@ -3473,7 +3404,7 @@ heap_only_summary() {
       method = substr($0, i + length(key)); sub(/ .*/, "", method)
       if (method == "POST" || method == "PUT" || method == "PATCH" || method == "DELETE") writes++; else reads++
     }
-    END { if (!failed) printf "{\"span_s\": %.3f, \"write_requests\": %d, \"read_requests\": %d}\n", t1 - t0, writes, reads }' "$3") || return 1
+    END { if (!failed) printf "{\"span_s\": %.3f, \"write_requests\": %d, \"read_requests\": %d}\n", t1 - t0, writes, reads }' < <(request_lines "$3")) || return 1
   jq -n --slurpfile before "$1" --slurpfile after "$2" --slurpfile kinds "$4" --slurpfile walstats "$5" --argjson requests "$requests" \
     --arg run "$run" --arg side "$side" --arg head "$head_commit" --arg base "$base_commit" --arg dispatch "$dispatch_commit" --arg postgres "$pg" \
     --arg cpu_requested "${ISSUE_LIST_CPU_REQUESTED:-}" --arg cpu_limit "$cpus" --arg runtime "$(uname -sr)" "$heap_only_lsn"'

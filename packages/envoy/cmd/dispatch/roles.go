@@ -38,6 +38,7 @@ const (
 	jobCommentListWarm
 	jobSchemaAdmission
 	jobGitHubRateReading
+	jobHorizonObserver
 	jobOutboxPublisher
 	jobEmbeddingQueue
 	jobMeaningVectorsFill
@@ -119,11 +120,12 @@ var jobs = [...]struct {
 	jobCommentListWarm:                {"comment list warm-up", apiRole, nil, nil},
 	jobSchemaAdmission:                {"schema admission", roomsRole, nil, nil},
 	jobGitHubRateReading:              {"GitHub rate reading", apiRole | workerRole, nil, nil},
+	jobHorizonObserver:                {"event horizon observer", apiRole | workerRole, nil, nil},
 	jobOutboxPublisher:                {"outbox publisher", workerRole, nil, []string{"dispatch-outbox"}},
 	jobEmbeddingQueue:                 {"embedding queue", workerRole, nil, nil},
 	jobMeaningVectorsFill:             {"meaning vectors fill", workerRole, []string{"meaning vectors fill"}, []string{"meaning-vectors-fill"}},
 	jobMeaningVectorIndexBuild:        {"meaning vector index build", workerRole, nil, nil},
-	jobSearchItemsWorker:              {"search items worker", workerRole, nil, nil},
+	jobSearchItemsWorker:              {"search items worker", workerRole, nil, []string{"search-items-worker"}},
 	jobFileTextExtractor:              {"file text extractor", workerRole, nil, nil},
 	jobSearchWordCountsWalk:           {"search word counts walk", workerRole, []string{"search word counts walk"}, []string{"search-word-counts-fill"}},
 	jobSearchIndexBuild:               {"search index build", workerRole, nil, nil},
@@ -146,7 +148,7 @@ var jobs = [...]struct {
 	jobCIReconcile:                    {"CI reconcile", workerRole, []string{"CI reconcile"}, []string{cireconcile.Lease}},
 	jobCIVerify:                       {"CI verify", workerRole, []string{"CI verify"}, []string{cireconcile.VerifyLease}},
 	jobKeptCounts:                     {"kept backlink counts", workerRole, nil, nil},
-	jobMergeStateReads:                {"merge-state reads", workerRole, nil, nil},
+	jobMergeStateReads:                {"merge-state reads", workerRole, nil, []string{mergeStateHold}},
 	jobMergeWindowReconcile:           {"merge window reconcile", workerRole, []string{"merge window reconcile", "merge window GitHub readiness repair", "merge window GitHub readiness sweep"}, []string{"merge-window-reconcile", "merge-window-github-readiness-repair", "merge-window-github-readiness-sweep"}},
 	jobMergeWindow:                    {"merge window", workerRole, []string{"merge window"}, []string{"merge-window"}},
 	jobMergeBot:                       {"merge bot", workerRole, nil, nil},

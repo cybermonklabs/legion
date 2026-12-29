@@ -38,10 +38,8 @@
 #                           (its log to LOG) and wait for /readyz on those builds, then /healthz.
 #   stack.sh reset --replay [LOG]
 #                           the same from this build's prepared replay template (replay-prepare;
-#                           refused without one or, for builds holding any retired-fill creator,
-#                           while its retired fills are not confirmed finished),
-#                           and before Dispatch starts, `loadgen replay-checksum -db dispatch`
-#                           into $LOADTEST_ROOT/replay/last-reset.json.
+#                           refused without one), and before Dispatch starts, `loadgen replay-checksum
+#                           -db dispatch` into $LOADTEST_ROOT/replay/last-reset.json.
 #   stack.sh restart-dispatch
 #                           stop Dispatch by its pid and start it again as the last reset or seed did
 #                           (same database and listener path, its log appended), with the same
@@ -95,18 +93,16 @@
 #                           of bin/envoy-dispatch.json's dispatch_binary_sha256): from
 #                           dispatch_replay_seed, migrated by this build's Dispatch, its block-index
 #                           backfill done, quiet, vacuumed (replay/prepared/<key>.json). Reused once
-#                           made; the 3 most recently used are kept. Builds holding any retired-fill
-#                           creator require the seed or cached template's fills to be confirmed
-#                           finished; the refusal says how to finish them with an earlier release.
+#                           made; the 3 most recently used are kept.
 #
 # A Dispatch built from another commit (build_dispatch_at) is built in a `git archive` export of that
-# commit's packages/envoy under $LOADTEST_ROOT/dispatch-src/<commit>[-<patch sha256, 12 hex>], with
-# GOWORK=off GOTOOLCHAIN=local; a tree without cmd/dispatch/pprof.go gets zz_loadtest_pprof.go.txt as
-# cmd/dispatch/zz_loadtest_pprof.go, which serves pprof on LOADTEST_DISPATCH_PPROF_PORT. Every
+# commit's packages/envoy and any root go.mod/go.sum under
+# $LOADTEST_ROOT/dispatch-src/<commit>[-<patch sha256, 12 hex>], with GOWORK=off GOTOOLCHAIN=local.
+# A tree without cmd/dispatch/pprof.go gets zz_loadtest_pprof.go.txt as cmd/dispatch/zz_loadtest_pprof.go,
+# which serves pprof on LOADTEST_DISPATCH_PPROF_PORT. Every
 # Dispatch binary has a <binary>.json beside it: dispatch_commit, dispatch_tree, dispatch_src (the
 # packages/envoy tree it was built from), build_dirty, patch, patch_sha256, dispatch_pprof_overlay,
-# dispatch_binary_sha256, go_version, newest_migration, migrations (every version in that tree) and
-# boot_fills (the boot fills that build runs, comma-separated, or none: common.sh tree_boot_fills).
+# dispatch_binary_sha256, go_version, newest_migration and migrations (every version in that tree).
 # No seed is made or reused while bin/envoy-dispatch.json holds a dispatch_binary_sha256 other than
 # bin/envoy-dispatch's; stack.sh setup writes both again.
 #
@@ -514,7 +510,7 @@ port_holder_walk() (
   local -A seen=()
   local -a links=()
   # shellcheck disable=SC2185 # find reads its paths from stdin (-files0-from -), not from argv
-  listing=$(printf '%s\0' "${entries[@]}" | LC_ALL=C find -files0-from - -mindepth 1 -maxdepth 1 \( "${names[@]}" \) -print 2>"$err" || exit "$?") || status=$?
+  listing=$(printf '%s\0' "${entries[@]}" | uniq -z | LC_ALL=C find -files0-from - -mindepth 1 -maxdepth 1 \( "${names[@]}" \) -print 2>"$err" || exit "$?") || status=$?
   while IFS= read -r line || [ -n "$line" ]; do
     rest=${line#*find: \'"$proc"/}
     [ "$rest" = "$line" ] || [[ ! $rest =~ ^[0-9]+(/[^\']*)?\':\ (Permission\ denied|No\ such\ file\ or\ directory)$ ]] || continue
@@ -807,8 +803,7 @@ migration_versions() {
 }
 
 write_build_json() {
-  local binary=$1 dir=$2 migrate_step=false table=$2/cmd/dispatch/subcommands.go boot_fills
-  boot_fills=$(tree_boot_fills "$dir") || exit 1
+  local binary=$1 dir=$2 migrate_step=false table=$2/cmd/dispatch/subcommands.go
   if [ -f "$table" ] && awk '
     /^var subcommands = / { in_table = 1; next }
     in_table && /^}/ { exit }
@@ -821,12 +816,12 @@ write_build_json() {
     --argjson overlay "$8" --arg binary_sha "$(sha256_of "$binary")" --arg src "$dir" \
     --arg go "$(go version "$binary" | awk '{ print $NF }')" --argjson migration "$(newest_migration "$dir")" \
     --argjson migrations "$(migration_versions "$dir")" \
-    --argjson migrate_step "$migrate_step" --arg boot_fills "$boot_fills" \
+    --argjson migrate_step "$migrate_step" \
     'def orNull: if . == "" then null else . end;
      {dispatch_commit: $commit, dispatch_tree: ($tree | orNull), dispatch_src: $src, build_dirty: $dirty,
       patch: ($patch | orNull), patch_sha256: ($patch_sha | orNull), dispatch_pprof_overlay: $overlay,
       dispatch_binary_sha256: $binary_sha, go_version: $go, newest_migration: $migration,
-      migrations: $migrations, migrate_step: $migrate_step, boot_fills: $boot_fills}' >"$binary.json"
+      migrations: $migrations, migrate_step: $migrate_step}' >"$binary.json"
 }
 
 build_dispatch_at() {
@@ -845,7 +840,13 @@ build_dispatch_at() {
     note "exporting packages/envoy at $sha${patch:+ with $patch_name} into $tree"
     rm -rf -- "$tree"
     mkdir -p -- "$tree"
-    git -C "$SRC" archive "$sha" packages/envoy | tar -x -C "$tree"
+    local module_files path archive_paths=(packages/envoy)
+    module_files=$(git -C "$SRC" ls-tree --name-only "$sha" -- go.mod go.sum) ||
+      die "could not read root Go module inputs at $sha"
+    while IFS= read -r path; do
+      [ -z "$path" ] || archive_paths+=("$path")
+    done <<<"$module_files"
+    git -C "$SRC" archive "$sha" "${archive_paths[@]}" | tar -x -C "$tree"
     if [ -n "$patch" ]; then
       (cd -- "$tree" && GIT_CEILING_DIRECTORIES=$srcroot git apply -p1 "$patch") ||
         die "$patch does not apply to $sha"
@@ -853,6 +854,8 @@ build_dispatch_at() {
     : >"$tree/.complete"
   fi
   BUILT_TREE=$tree/packages/envoy
+  local refusal
+  refusal=$(in_tree_go_module "$tree" "$sha" 2>&1) || die "$refusal"
   local overlay=false
   if [ ! -f "$BUILT_TREE/cmd/dispatch/pprof.go" ]; then
     cp -f -- "$PPROF_OVERLAY" "$BUILT_TREE/cmd/dispatch/zz_loadtest_pprof.go"
@@ -919,10 +922,11 @@ cmd_setup() {
   fi
 
   local nats_version
-  nats_version=$(awk '$1 == "github.com/nats-io/nats-server/v2" { print $2; exit }' "$ENVOY_SRC/go.mod")
-  [ -n "$nats_version" ] || die "$ENVOY_SRC/go.mod pins no github.com/nats-io/nats-server/v2"
-  note "building nats-server $nats_version, the module $ENVOY_SRC/go.mod links, into $BIN"
-  build_nats_server "$ENVOY_SRC" "$nats_version" "$BIN/nats-server" || die "nats-server $nats_version, the module $ENVOY_SRC/go.mod links, did not build"
+  nats_version=$(GOWORK=off go -C "$ENVOY_SRC" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2) ||
+    die "go list could not read the nats-server version the module at $ENVOY_SRC links"
+  [ -n "$nats_version" ] || die "the module at $ENVOY_SRC links no pinned github.com/nats-io/nats-server/v2"
+  note "building nats-server $nats_version, the module at $ENVOY_SRC links, into $BIN"
+  build_nats_server "$ENVOY_SRC" "$nats_version" "$BIN/nats-server" || die "nats-server $nats_version, the module at $ENVOY_SRC links, did not build"
   note "$("$BIN/nats-server" --version)"
 
   if [ ! -f "$PGDATA/PG_VERSION" ]; then
@@ -1061,12 +1065,18 @@ seed_step() {
       loadgen seed-tokens 2>&1 | tee "$LOGS/seed-tokens.log" >&2
       ;;
     seed-finish)
-      loadgen seed-finish -pg "$(seed_database_url)" -boot-fills "$2" ||
+      loadgen seed-finish -pg "$(seed_database_url)" ||
         die "loadgen seed-finish failed; see $LOGS/dispatch-seed.log"
       ;;
     stop-dispatch) stop_one dispatch ;;
     *) die "seed_step: no step '$1'" ;;
   esac
+}
+
+stack_seed_check() {
+  local build_versions
+  build_versions=$(stack_build_migration_versions) || exit 1
+  seed_template_check sql "$1" "$build_versions"
 }
 
 cmd_seed() {
@@ -1092,9 +1102,8 @@ cmd_seed() {
   need_stack
   running postgres || die "Postgres is not running; stack.sh start first"
   if db_exists dispatch_seed && [ -f "$SEED_META" ] && [ "$force" = false ]; then
-    local build_versions made
-    build_versions=$(stack_build_migration_versions) || exit 1
-    seed_template_check sql dispatch_seed "$build_versions"
+    local made
+    stack_seed_check dispatch_seed
     made=$(jq -r '.corpus // ""' "$SEED_META")
     if [ -n "$corpus" ] && [ "$made" != "$corpus" ]; then
       die "the seed dispatch_seed holds corpus '${made:-none}', not '$corpus' (seed.meta.json corpus); stack.sh seed --force --corpus $corpus reseeds"
@@ -1124,11 +1133,8 @@ cmd_seed() {
     note "seed extended by $added events; $(jq -c . "$SEED_META")"
     return 0
   fi
-  local reseed="run stack.sh setup with LOADTEST_SRC at a checkout that has it, then seed. An older Dispatch needs a seed of its own: name it in LOADTEST_DISPATCH_SRC or LOADTEST_DISPATCH_COMMIT for that setup"
   loadgen seed-refs -h >/dev/null 2>&1 ||
-    die "the loadgen at $BIN was built from a checkout that has no seed-refs; $reseed"
-  [[ $(loadgen seed-finish -h 2>&1) == *-boot-fills* ]] ||
-    die "the loadgen at $BIN was built from a checkout whose seed-finish takes no -boot-fills; $reseed"
+    die "the loadgen at $BIN was built from a checkout that has no seed-refs; run stack.sh setup with LOADTEST_SRC at a checkout that has it, then stack.sh seed --force. An older Dispatch needs a seed of its own: name it in LOADTEST_DISPATCH_SRC or LOADTEST_DISPATCH_COMMIT for that setup"
   local command
   case $corpus in
     dispatch-seed)
@@ -1147,15 +1153,18 @@ cmd_seed() {
     loadgen seed-polls -h >/dev/null 2>&1 ||
       die "the loadgen at $BIN was built from a checkout that has no seed-polls; rebuild loadgen before running stack.sh seed --polls"
   fi
-  local started=$SECONDS boot_fills
-  boot_fills=$(record_boot_fills "$BIN/envoy-dispatch.json") || exit 1
+  [ -f "$BIN/envoy-dispatch.json" ] || die "no Dispatch build record at $BIN/envoy-dispatch.json; run stack.sh setup"
+  local build_versions
+  build_versions=$(stack_build_migration_versions) || exit 1
+  require_build_versions "$build_versions"
+  local started=$SECONDS
   stop_one dispatch
   sql postgres 'drop database if exists dispatch' >/dev/null
   sql postgres 'drop database if exists dispatch_seed' >/dev/null
   rm -f -- "$SEED_META" "$ROOT/seed.json" "$ROOT/issue-list-corpus.json" "$ROOT/polls-seed.json"
   sql postgres 'create database dispatch' >/dev/null
   trap 'stop_one dispatch' EXIT
-  seed_writes "$corpus" "$polls" "$boot_fills"
+  seed_writes "$corpus" "$polls"
   trap - EXIT
 
   local extension=null
@@ -1169,7 +1178,6 @@ cmd_seed() {
   local migration migrations
   migration=$(sql dispatch 'select max(version) from schema_migrations')
   migrations=$(sql dispatch "select coalesce(json_agg(version order by version), '[]'::json) from schema_migrations")
-  [ -f "$BIN/envoy-dispatch.json" ] || die "no Dispatch build record at $BIN/envoy-dispatch.json; run stack.sh setup"
   jq -n --argjson migration "$migration" --argjson migrations "$migrations" --arg commit "$(build_commit)" \
     --argjson dirty "$(build_dirty)" --arg corpus "$corpus" \
     --argjson counts "$(seed_counts dispatch)" --arg at "$(date -u +%FT%TZ)" --arg pg "$("$PGBIN/postgres" --version)" \
@@ -1194,9 +1202,7 @@ cmd_reset() {
   need_stack
   running postgres || die "Postgres is not running; stack.sh start first"
   db_exists dispatch_seed || die "no template database dispatch_seed; stack.sh seed first"
-  local build_versions
-  build_versions=$(stack_build_migration_versions) || exit 1
-  seed_template_check sql dispatch_seed "$build_versions"
+  stack_seed_check dispatch_seed
   stop_one dispatch
   stop_one listener
   sql postgres 'drop database if exists dispatch' >/dev/null
@@ -1210,7 +1216,7 @@ cmd_reset() {
 
 cmd_restart_dispatch() {
   need_stack
-  local old log direct rtt binary db healthz build_versions started=$SECONDS
+  local old log direct rtt binary db healthz started=$SECONDS
   old=$(pid_of dispatch) || die "Dispatch is not running; stack.sh reset starts it"
   log=$(jq -r '.dispatch_log // empty' "$STACK")
   [ -n "$log" ] || die "$STACK records no dispatch_log; stack.sh reset starts Dispatch with one"
@@ -1219,10 +1225,7 @@ cmd_restart_dispatch() {
   binary=$(jq -r --arg d "$BIN/envoy-dispatch" '.dispatch_binary // $d' "$STACK")
   db=$(jq -r '.dispatch_db // "dispatch"' "$STACK")
   healthz=$(jq -r '.dispatch_healthz_seconds // 120' "$STACK")
-  if [ "$binary" = "$BIN/envoy-dispatch" ]; then
-    build_versions=$(stack_build_migration_versions) || exit 1
-    seed_template_check sql "$db" "$build_versions"
-  fi
+  [ "$binary" != "$BIN/envoy-dispatch" ] || stack_seed_check "$db"
   stop_one dispatch
   printf '\nstack.sh: restart-dispatch: pid %s stopped at %s; starting again\n\n' "$old" "$(date -u +%FT%T.%3NZ)" >>"$log"
   launch_dispatch "$log" "$direct" "$rtt" "$binary" "$db" "$healthz" --append
@@ -1231,14 +1234,13 @@ cmd_restart_dispatch() {
 
 cmd_start_dispatch() {
   [ $# -le 1 ] || die "start-dispatch takes at most one argument, its LOG; got $#"
-  local log=${1:-$LOGS/dispatch.log} db build_versions
+  local log=${1:-$LOGS/dispatch.log} db
   need_stack
   running dispatch && die "Dispatch is already running (pid $(pid_of dispatch)); stack.sh restart-dispatch starts it again"
   running postgres || die "Postgres is not running; stack.sh start first"
   db=$(jq -r '.dispatch_db // "dispatch"' "$STACK")
   db_exists "$db" || die "no database $db, which $STACK records Dispatch last ran on; stack.sh reset makes one"
-  build_versions=$(stack_build_migration_versions) || exit 1
-  seed_template_check sql "$db" "$build_versions"
+  stack_seed_check "$db"
   start_dispatch "$log" "$BIN/envoy-dispatch" "$db"
 }
 
