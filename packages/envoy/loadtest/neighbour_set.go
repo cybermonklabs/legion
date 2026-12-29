@@ -536,6 +536,8 @@ func readNeighbourTrial(path string, p neighbourProfile) (neighbourTrial, error)
 		return refuse("%v", err)
 	}
 	switch {
+	case f.Void:
+		return refuse("the run is void: %s", strings.Join(f.VoidReasons, "; "))
 	case !f.Hour.Equal(p.Hour):
 		return refuse("it is of the hour from %s, not %s", f.Hour.Format(time.RFC3339), p.Hour.Format(time.RFC3339))
 	case f.Multiple != p.Multiple:

@@ -186,6 +186,13 @@ func renderNeighbourCalibration(md *markdown, f neighbourCPUFile) {
 	md.line("Meets: %s. The CPU of every neighbour database together reaches at least its target and at most %.0f%% above it over %s, in the minute the target is at its p95 and in the minute the target is highest, each beside the target in that minute, and each database's blocks for each call come within %.0f%% of production's, but for one that runs another's statements. "+
 		"Each group's CPU, and all block accesses, are posted beside their targets and not judged.\n",
 		meets, 100*neighbourCPUTolerance, span, 100*neighbourBlockTolerance)
+	if len(f.SQLProxies) > 0 {
+		md.line("Auth Proxy void: %t. A proxy must stay below 90%% of its CPU limit at p95 over whole minutes.\n", f.Void)
+		for _, line := range sqlProxyVoidMeasures(f.SQLProxies) {
+			md.line("- %s: %s. %s", mdCell(line.ID), line.State, mdCell(line.Reason))
+		}
+		md.line("")
+	}
 	for _, miss := range f.Misses {
 		md.line("- %s", mdCell(miss))
 	}

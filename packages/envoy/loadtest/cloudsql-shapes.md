@@ -391,6 +391,11 @@ A run is void (class `sql_proxy`) where the CPU of a proxy, beside a server or b
 That line is unmeasured, which voids the run too, for a proxy with no whole minute of good samples or no limit, and `judge-input -sql-proxy`, which a run with the proxy gives, names each Dispatch pod's proxy and the driver's that cgroup.jsonl holds no sample of.
 A run without the proxy has no such line.
 shape.json and calibrate.json record the proxy as `sql_proxy`: its image, its connection name and the CPUs and memory of the servers' and the driver's, or null.
+For each proxied calibration trial and hour, `calibrate` ships `<neighbour-file>-cgroup.jsonl` beside its JSON.
+`neighbour-drive -sql-proxy` records the connection path in that JSON.
+`neighbour-cpu` reads those samples and applies the same Auth Proxy CPU rule as the shape judge.
+Its `void`, `void_reasons` and `sql_proxies` record the result.
+A void calibration supplies no tier, cannot serve as an earlier tier run and cannot set reads through `neighbour-profile -trials`.
 A shape's run.json records the same, since it ships with the measured step: the campaign judges a run from then on, and its shape.json is written at the Job's end.
 
 `loadgen campaign` takes the same values as `-sql-proxy-image` and so on, with `-sql-proxy-version`, the version that production runs, and is refused without them unless it is a dry run.

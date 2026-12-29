@@ -35,6 +35,7 @@ type neighbourDriveOptions struct {
 	warmupEndFile string
 	warmupPoll    time.Duration
 	fullMinute    bool
+	sqlProxy      bool
 	duration      time.Duration
 	startMinute   int
 	minutes       int
@@ -128,6 +129,7 @@ warmup_ figures are the same of the warm-up.`)
 	warmupMin := fs.Duration("warmup-min", 0, "with -warmup-end-file, the shortest warm-up: the first look for the file is this long after the schedule's start; 0 to -warmup")
 	warmupEndFile := fs.String("warmup-end-file", "", "a file whose appearance ends the warm-up: looked for every "+endFilePoll.String()+" from -warmup-min on, the measured window starting at the first look that finds it, or at -warmup")
 	fullMinute := fs.Bool("full-minute", false, fullMinuteUsage+". The log's \"driving\" line gives the time that the warm-up counts from, for loadgen run -warmup-from")
+	sqlProxy := fs.Bool("sql-proxy", false, "record that the load connects through the Auth Proxy; neighbour-cpu requires its cgroup samples beside the output")
 	startMinute := fs.Int("start-minute", 0, "first measured minute of the profile's replayed hour, 0 to 59; begins as warm-up ends")
 	minutes := fs.Int("minutes", 0, "consecutive measured minutes from -start-minute; 0 means the rest of the hour, otherwise positive with start + minutes at most 60")
 	conns := fs.Int("conns", 16, "connections to each test-owned database")
@@ -173,7 +175,7 @@ warmup_ figures are the same of the warm-up.`)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	f, err := driveNeighbours(ctx, neighbourDriveOptions{dsn: dsn, profile: profile, profileSHA256: sum, only: splitList(*only),
-		warmup: *warmup, warmupMin: *warmupMin, warmupEndFile: *warmupEndFile, warmupPoll: endFilePoll, fullMinute: *fullMinute,
+		warmup: *warmup, warmupMin: *warmupMin, warmupEndFile: *warmupEndFile, warmupPoll: endFilePoll, fullMinute: *fullMinute, sqlProxy: *sqlProxy,
 		duration: *duration, startMinute: *startMinute, minutes: *minutes, minute: time.Minute, conns: int32(*conns), inFlight: int64(*inFlight), seed: *seed,
 		logger: newLogger("neighbour-drive"), readings: readNeighbourReadings, speedMinutes: neighbourSpeedMinutes})
 	if err != nil {
@@ -233,7 +235,7 @@ func driveNeighbours(ctx context.Context, opt neighbourDriveOptions) (neighbourF
 	}
 	defer admin.Close(context.Background())
 	file := neighbourFile{ProfileSHA256: opt.profileSHA256, Hour: opt.profile.Hour, Multiple: opt.profile.Multiple, Setting: opt.profile.Setting.posted(),
-		StartMinute: opt.startMinute, Minutes: opt.minutes, Only: opt.only, Groups: opt.profile.Groups, Sources: opt.profile.Sources}
+		StartMinute: opt.startMinute, Minutes: opt.minutes, Only: opt.only, Groups: opt.profile.Groups, Sources: opt.profile.Sources, SQLProxy: opt.sqlProxy}
 	var ioTiming string
 	if err := admin.QueryRow(ctx, "show track_io_timing").Scan(&ioTiming); err != nil {
 		return neighbourFile{}, err
