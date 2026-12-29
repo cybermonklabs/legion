@@ -991,10 +991,10 @@ func observe(m *Machine, ctx context.Context, ev Event) error {
 		if err := m.ensureEnrolled(ctx); err != nil {
 			return err
 		}
+		m.tellAnsweredFailures(ctx)
 		if err := m.restoreGitHubRole(ctx); err != nil {
 			return err
 		}
-		m.tellAnsweredFailures(ctx)
 		if m.restoredTurn && m.unnumberedShim && m.claim.State == StateWorking {
 			return m.askRestoredTurn(ctx, ev)
 		}
@@ -1415,7 +1415,11 @@ func lateRefused(m *Machine, ctx context.Context, ev Event) error {
 }
 
 func (m *Machine) recordBusyTurn(ctx context.Context) error {
-	return m.recordAgentTurn(ctx, "supervise: the agent's busy answer records the claim working; its task waits for the end of the turn the agent is in")
+	err := m.recordAgentTurn(ctx, "supervise: the agent's busy answer records the claim working; its task waits for the end of the turn the agent is in")
+	if err != nil || m.claim.GitHubRole.Pending == nil {
+		return err
+	}
+	return m.restoreGitHubRole(ctx)
 }
 
 func (m *Machine) recordAgentTurn(ctx context.Context, line string) error {
@@ -1478,18 +1482,8 @@ func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStar
 	if err := m.putStep(ctx, StepRecord{TurnStartedAt: m.deps.Clock.Now()}); err != nil {
 		return err
 	}
-	if _, waiting := m.timers[TimerGitHubRole]; waiting || !m.hasGitHubEnrollmentRoute() {
+	if _, waiting := m.timers[TimerGitHubRole]; waiting && m.claim.GitHubRole.Pending == nil {
 		return nil
-	}
-	var delivery *Delivery
-	if own {
-		if m.waitsForTaskGitHubRole(p) {
-			return nil
-		}
-		delivery = p
-	}
-	if err := m.wantGitHubRole(ctx, delivery); err != nil {
-		return err
 	}
 	return m.restoreGitHubRole(ctx)
 }

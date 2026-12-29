@@ -779,7 +779,7 @@ func (r *claimCompactionLive) killUnderTheRuntimesHold(token claim.Token) (*loca
 	hold := r.rt.hold(token)
 	from := r.daemon.count()
 	killed := time.Now()
-	pid := r.rt.killProcessGroup(*dead.Locator)
+	pid := r.rt.killProcessGroup(*locatorFromView(dead.Locator))
 	uncertain := r.awaitLogFrom("the daemon's read of "+string(token)+"'s process to answer uncertain", from, time.Minute,
 		func(record loggedRecord) bool {
 			return record.Message == "supervise: process uncertain" && record.Attrs["claim"] == string(token)

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/clock"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -603,6 +605,62 @@ func TestSessionProofRejectedOnLauncherAuthRoute(t *testing.T) {
 	status, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/enrollments", input)
 	if status != http.StatusUnauthorized || decode[wireError](t, body).Code != "LAUNCHER_INVALID" {
 		t.Fatalf("POST /v1/enrollments (valid session proof) = %d %s, want 401 LAUNCHER_INVALID", status, body)
+	}
+}
+
+func TestTmuxEnrollmentRetryAfterLeaseExpiryReturnsGone(t *testing.T) {
+	t.Parallel()
+	const (
+		account = "example-daemon@example-project.iam.gserviceaccount.com"
+		service = "legion-daemon"
+		claim   = "legion-example-stage-41-implementer"
+		path    = "/v1/enrollments"
+	)
+	daemon, pane := newSigningKey(t), newSigningKey(t)
+	thumbprint := thumbprintOf(t, daemon)
+	ts := newTestServerWith(t, func(d *api.Deps) {
+		registry := identities(t, google.GoogleEntry{Account: account, Service: service})
+		d.Enroll.Subjects, d.Enroll.Policy = registry, registry.Policy()
+		d.Enroll.TmuxLauncherThumbprint = thumbprint
+	})
+	box := google.Identity{
+		Account: account, EmailVerified: true,
+		Compute: google.ComputeEngine{Project: "example-project", Zone: "example-zone-a", Instance: "example-box", InstanceID: "41"},
+	}
+	jwk, err := json.Marshal(jose.JSONWebKey{Key: &daemon.PublicKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expires := time.Now().Add(time.Hour)
+	credential, err := ts.deps.Enroll.IssueTokenLogin(t.Context(), enroll.TokenLogin{
+		Subject: google.MachineSubject(box, thumbprint), Service: service, Host: "example-project/example-zone-a/example-box",
+		TokenExpires: expires, Thumbprint: thumbprint, JWK: jwk, Expires: expires,
+	})
+	if err != nil {
+		t.Fatalf("issue launcher credential: %v", err)
+	}
+	input := map[string]any{
+		"kind": "tmux", "runtime_id": claim, "claim": claim, "generation": 1, "thumbprint": thumbprintOf(t, pane),
+	}
+	status, body := ts.launcher(t, daemon, credential.String(), http.MethodPost, path, input)
+	if status != http.StatusCreated {
+		t.Fatalf("first launch = %d %s, want 201", status, body)
+	}
+	id := decode[wireEnrolled](t, body).EnrollmentID
+	if id == "" {
+		t.Fatalf("first launch returned no enrollment ID: %s", body)
+	}
+	if _, err := ts.Store.Pool.Exec(t.Context(), `update enrollments set lease_expires_at = now() - interval '1 hour' where id=$1`, id); err != nil {
+		t.Fatalf("expire launch lease: %v", err)
+	}
+
+	status, body = ts.launcher(t, daemon, credential.String(), http.MethodPost, path, input)
+	if status != http.StatusGone || decode[wireError](t, body).Code != "GITHUB_ROLE_ENROLLMENT_ENDED" {
+		t.Fatalf("retry expired launch = %d %s, want 410 GITHUB_ROLE_ENROLLMENT_ENDED", status, body)
+	}
+	answer := decode[map[string]json.RawMessage](t, body)
+	if answer["enrollment_id"] != nil || answer["lease_expires_at"] != nil {
+		t.Fatalf("expired launch returned an enrollment: %s", body)
 	}
 }
 

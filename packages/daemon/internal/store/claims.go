@@ -204,7 +204,7 @@ func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation
 }
 
 func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
-	if c.GitHubRole.Step != "" {
+	if c.GitHubRole.HasStep() {
 		if err := s.requireGitHubRoleProject(c.Project); err != nil {
 			return false, err
 		}
@@ -444,7 +444,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 	}
 	var over bool
 	var githubRole *supervise.GitHubRole
-	if c.GitHubRole.Step != "" {
+	if c.GitHubRole.HasStep() {
 		githubRole = &c.GitHubRole
 	}
 	err = tx.QueryRow(ctx, `with launched as (insert into claim_launches (claim, generation, role_profile)
@@ -1137,7 +1137,6 @@ type storedTaskLaunch struct {
 	DeliveryID string `json:"delivery_id"`
 	claim.TaskLaunch
 	claim.TaskLaunchProof
-	GitHubLeaseRole string `json:"github_lease_role,omitempty"`
 }
 
 func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery) error {
@@ -1184,8 +1183,7 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 	}
 	var taskLaunch *storedTaskLaunch
 	if d.TaskLaunch != nil {
-		taskLaunch = &storedTaskLaunch{DeliveryID: d.ID, TaskLaunch: *d.TaskLaunch, TaskLaunchProof: d.TaskLaunchProof,
-			GitHubLeaseRole: d.GitHubLeaseRole}
+		taskLaunch = &storedTaskLaunch{DeliveryID: d.ID, TaskLaunch: *d.TaskLaunch, TaskLaunchProof: d.TaskLaunchProof}
 	}
 	unconfirmed := d.ConfirmedAt.IsZero()
 	if unconfirmed {
@@ -1727,9 +1725,6 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		if taskLaunch != nil && taskLaunch.DeliveryID == *deliveryID {
 			c.Pending.TaskLaunch = &taskLaunch.TaskLaunch
 			c.Pending.TaskLaunchProof = taskLaunch.TaskLaunchProof
-			if c.Pending.GitHubLeaseRole == "" {
-				c.Pending.GitHubLeaseRole = taskLaunch.GitHubLeaseRole
-			}
 		}
 		if !c.Pending.PhaseAssignment {
 			c.Pending.PhaseAssignmentRevision = 0

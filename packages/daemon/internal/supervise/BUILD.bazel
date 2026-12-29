@@ -17,6 +17,7 @@ go_library(
         "end.go",
         "endedwork.go",
         "gate.go",
+        "github_role.go",
         "lifecycle.go",
         "machine.go",
         "outcome.go",

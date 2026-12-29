@@ -491,7 +491,7 @@ func (b brokerEnroller) retireGitHubRoles(ctx context.Context, st *store.Store, 
 			}
 			err := b.SetGitHubRoleStep(ctx, end.Enrollment, end.Step, "", "", false)
 			var refusal *cipher.APIError
-			if err == nil || errors.As(err, &refusal) && refusal.Code == "GITHUB_ROLE_ENROLLMENT_ENDED" {
+			if err == nil || errors.As(err, &refusal) && refusal.GitHubEnrollmentEnded() {
 				err = st.ClearGitHubRoleEnd(ctx, project, end)
 			}
 			if err != nil && ctx.Err() == nil {

@@ -169,7 +169,7 @@ func (d Delivery) HasBranchStart(claimRole claim.Role) bool {
 }
 
 func (d Delivery) assignsGitHubRole() bool {
-	return d.GitHubLeaseRole != "" || d.TaskLaunch != nil || !d.NewsOnly && d.WaitID == "" && !d.RetroWake()
+	return d.GitHubLeaseRole != "" || d.TaskLaunch != nil || !d.NewsOnly && !d.RetroWake()
 }
 func (s StartAt) Set() bool { return s.Bookmark != "" }
 
@@ -634,7 +634,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	}
 	take := func(ctx context.Context, conn runtime.Conn) error {
 		if m.claim.Role != claim.RoleController {
-			if err := m.startGitHubDelivery(ctx, conn, p); err != nil {
+			if err := m.startGitHubDelivery(ctx, conn, m.claim.Pending); err != nil {
 				return err
 			}
 		}
@@ -754,6 +754,12 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	m.askFirst = false
 	if askAgent {
 		if streaming, _ := m.streaming(ctx, conn); streaming {
+			if m.gitHubDeliveryWasNotIssued(p) {
+				if err := m.recordAgentTurn(ctx, "supervise: the agent is in a turn of its own; the GitHub role of its waiting task was not delivered"); err != nil {
+					return err
+				}
+				return m.restoreGitHubRole(ctx)
+			}
 			m.claim.State = StateWorking
 			m.startTurn(p.ID)
 			m.log.Info("supervise: the agent is in a turn; confirming the delivery an earlier daemon sent", "delivery", p.ID)
@@ -1268,6 +1274,9 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, tu
 	p := m.claim.Pending
 	m.disarm(TimerPromptRetry)
 	retired := m.stored()
+	if role := retired.GitHubRole.Pending; role != nil && role.ID == p.ID && !p.ConfirmedAt.IsZero() {
+		retired.GitHubRole = role.Role
+	}
 	var completion PhaseCompletion
 	if completed && p.PhaseAssignment {
 		completion = PhaseCompletion{Session: m.claim.Session, Generation: p.Generation, Phase: p.Phase,
@@ -1350,6 +1359,11 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, tu
 		return err
 	}
 	m.retirementLanded(ctx, retired.State)
+	if m.claim.GitHubRole.Pending != nil {
+		if err := m.restoreGitHubRole(ctx); err != nil {
+			m.log.Warn("supervise: restore the GitHub role after retiring the delivery", "delivery", p.ID, "error", err)
+		}
+	}
 	return nil
 }
 
@@ -1615,7 +1629,7 @@ func (m *Machine) turnAnswers(ctx context.Context) (news []byte, basis turnBasis
 	if p != nil && m.unansweredPrompt.delivery == p.ID {
 		return news, turnByUnansweredPrompt
 	}
-	if m.askFirst && (p == nil || !m.askFirstNeverTakes(*p)) {
+	if m.askFirst && (p == nil || !m.askFirstNeverTakes(*p)) && !m.gitHubDeliveryWasNotIssued(p) {
 		return news, turnByQuestion
 	}
 	return news, turnNone

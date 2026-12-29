@@ -607,7 +607,7 @@ func (r *rhrRun) up(role claim.Role, issue string) api.OperatorClaim {
 	r.awaitReady(token)
 	held := r.claim(token)
 	r.note("%s's %s: its real pane registered and reported ready as session %s, %s after its start was let go (process %s)",
-		issue, role, held.Session, time.Since(opened).Round(time.Millisecond), held.Locator.Label())
+		issue, role, held.Session, time.Since(opened).Round(time.Millisecond), locatorFromView(held.Locator).Label())
 	return held
 }
 
@@ -1259,10 +1259,11 @@ func (r *rhrRun) burst() {
 	held := r.up(claim.RolePlanner, r.x)
 	r.idle(held.Token)
 	r.converge(r.x, 90*time.Second)
-	pid := held.Locator.Label()
+	pid := locatorFromView(held.Locator).Label()
 	r.operator(held.Token, "stop")
 	r.waitState(held.Token, supervise.StateQueued)
-	r.note("stopped; the process %s is gone: %v", pid, r.claim(held.Token).Locator == nil || r.claim(held.Token).Locator.Label() != pid)
+	stopped := locatorFromView(r.claim(held.Token).Locator)
+	r.note("stopped; the process %s is gone: %v", pid, stopped == nil || stopped.Label() != pid)
 	r.converge(r.x, 90*time.Second)
 	before := r.newestGeneration(held.Token)
 	mark := r.daemon.count()

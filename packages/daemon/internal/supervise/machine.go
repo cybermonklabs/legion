@@ -4252,7 +4252,7 @@ func NormalizeClaim(c *Claim) (enrollment *Enrollment, changed bool) {
 	if c.ProcessEnded != (EndedProcess{}) && c.ProcessEndedAt().IsZero() {
 		c.ProcessEnded, changed = EndedProcess{}, true
 	}
-	if c.GitHubRole.Step != "" && !c.GitHubRole.holds(*c) {
+	if c.GitHubRole.HasStep() && !c.GitHubRole.holds(*c) {
 		c.GitHubRole, changed = GitHubRole{}, true
 	}
 	if c.PodReplacement != (PodReplacementHold{}) && !c.PodReplacement.Matches(c.Locator) {

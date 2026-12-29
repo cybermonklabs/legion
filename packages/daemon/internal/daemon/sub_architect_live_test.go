@@ -262,7 +262,7 @@ func (r *subArchitectLive) failureStep() {
 	}
 	r.rt.refuseResumes(architect, errors.New("the pod did not start"))
 	r.childArchitect.end()
-	r.rt.Emit(runtime.Observation{Locator: *booted.Locator, Kind: runtime.Gone, Detail: "the driver ended the process"})
+	r.rt.Emit(runtime.Observation{Locator: *locatorFromView(booted.Locator), Kind: runtime.Gone, Detail: "the driver ended the process"})
 	r.note("drove the end of %s's process: its shim's connection closed and the runtime's report of it gone, with every relaunch of it refused", architect)
 	r.waitClaim(architect, "failed", func(held api.OperatorClaim) bool { return claimHeldIn(held, supervise.StateFailed, nil) })
 	failed := r.d.claim(architect)
@@ -289,7 +289,7 @@ func (r *subArchitectLive) failureStep() {
 	}
 	r.rt.refuseResumes(plannerToken, fmt.Errorf("the session store holds no %s: %w", held.SessionFile, runtime.ErrSessionFileMissing))
 	planner.end()
-	r.rt.Emit(runtime.Observation{Locator: *held.Locator, Kind: runtime.Gone, Detail: "the driver ended the process"})
+	r.rt.Emit(runtime.Observation{Locator: *locatorFromView(held.Locator), Kind: runtime.Gone, Detail: "the driver ended the process"})
 	r.note("drove the end of %s's process, as for the architect, its session file found in no store at the relaunch", plannerToken)
 	fresh := r.launchSince(plannerToken, mark)
 	r.rt.allowResumes(plannerToken)

@@ -535,10 +535,14 @@ func (s *Service) createTmux(ctx context.Context, cred Credential, in Enrollment
 	actor := record.LauncherActor(cred.ID.String())
 	switch {
 	case err == nil:
-		if live && (old.Subject == nil || *old.Subject != *cred.Subject) {
+		sameSubject := old.Subject != nil && *old.Subject == *cred.Subject
+		if live && !sameSubject {
 			return Enrollment{}, ErrNotEnrollingCredential
 		}
-		if old.Generation == in.Generation && old.Thumbprint == in.Thumbprint && live {
+		if old.Generation == in.Generation && old.Thumbprint == in.Thumbprint && sameSubject {
+			if !live {
+				return Enrollment{}, ErrNotLive
+			}
 			in.ID, in.LeaseExpires, in.Existing = old.ID, old.LeaseExpires, true
 			return in, tx.Commit(ctx)
 		}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
@@ -259,7 +260,10 @@ func TestATransientEnrollmentFailureIsRetriedOnTheNextAliveObservation(t *testin
 func githubRoleHarness(t *testing.T, broker *roleSessionTestBroker, peer *roleSessionTestPeer) *harness {
 	t.Helper()
 	h := newHarness(t)
-	broker.fakeEnroller = &fakeEnroller{now: h.clock.Now}
+	if broker.fakeEnroller == nil {
+		broker.fakeEnroller = &fakeEnroller{}
+	}
+	broker.fakeEnroller.now = h.clock.Now
 	peer.Conn = h.conn
 	h.deps.Secrets = broker
 	h.deps.Conns = roleSessionTestConns{Conns: h.conns, peer: peer}
@@ -403,6 +407,209 @@ func TestGitHubRoleEndedEnrollmentDoesNotHoldANewAssignment(t *testing.T) {
 	h.wantPrompts(2)
 }
 
+func roleOnImplement(t *testing.T) (*harness, *roleSessionTestBroker) {
+	t.Helper()
+	broker, peer := &roleSessionTestBroker{}, &roleSessionTestPeer{}
+	h := githubRoleHarness(t, broker, peer)
+	h.must(askedDelivery)
+	h.wantPrompts(1)
+	h.must(StreamTurnStart{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
+	return h, broker
+}
+
+func TestGitHubRoleStaysWithTheRunningTurnWhileAnotherTaskWaits(t *testing.T) {
+	h, broker := roleOnImplement(t)
+	broker.roleErr = runtime.ErrGitHubCipherUnreachable
+	_ = h.handle(RequestDeliver{Claim: h.token, Role: claim.RoleReviewer, ID: "review", Task: "Review this change."})
+	h.wantPrompts(1)
+	h.must(StreamTurnStart{Claim: h.token})
+	broker.roleErr = nil
+	h.advance(5 * time.Second)
+	if broker.role != "implementer" {
+		t.Fatalf("a turn that never got the review has the role %q", broker.role)
+	}
+	h.must(StreamTurnEnd{Claim: h.token})
+	h.wantPrompts(2)
+	if broker.role != "reviewer" {
+		t.Fatalf("the review runs as %q", broker.role)
+	}
+}
+
+func TestGitHubRoleRestartDoesNotAttributeAnOwnTurnToAnUnsentDelivery(t *testing.T) {
+	h, broker := roleOnImplement(t)
+	broker.lostRoleReply = errors.New("the broker committed the change but did not reply")
+	_ = h.handle(RequestDeliver{Claim: h.token, Role: claim.RoleReviewer, ID: "review", Task: "Review this change."})
+	h.wantPrompts(1)
+	if broker.role != "reviewer" {
+		t.Fatal("Cipher did not apply the attempted change")
+	}
+
+	h.restart()
+	h.conn.SetStreaming(true)
+	h.helloWithIdentity()
+	p := h.claim().Pending
+	if p == nil || !p.ConfirmedAt.IsZero() || broker.role != "implementer" {
+		t.Fatalf("the unprompted turn at restart took the waiting delivery's role %q or confirmed it: %+v", broker.role, p)
+	}
+
+	h.conn.SetStreaming(false)
+	h.must(StreamTurnEnd{Claim: h.token})
+	h.wantPrompts(2)
+	if broker.role != "reviewer" {
+		t.Fatalf("the review was sent with role %q", broker.role)
+	}
+}
+
+func TestGitHubRoleOfAWithdrawnTaskIsNotTaken(t *testing.T) {
+	h, broker := roleOnImplement(t)
+	stands := true
+	h.m.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return stands, nil }
+	broker.roleErr = runtime.ErrGitHubCipherUnreachable
+	_ = h.handle(RequestDeliver{Claim: h.token, Role: claim.RoleReviewer, ID: "review", Task: "Review this change.", Phase: phase.Reviewing, Generation: 1})
+	stands = false
+	h.advance(5 * time.Second)
+	broker.roleErr = nil
+	h.advance(5 * time.Second)
+	_ = h.handle(RuntimeObservation{Observation: runtime.Observation{Kind: runtime.Alive, Locator: h.locator(), At: h.clock.Now()}})
+	h.wantPrompts(1)
+	if broker.role != "implementer" {
+		t.Fatalf("the withdrawn review left the role %q", broker.role)
+	}
+}
+
+func TestGitHubRoleFollowsAWaitsWake(t *testing.T) {
+	h, broker := roleOnImplement(t)
+	h.must(RequestDeliver{Claim: h.token, Role: claim.RoleReviewer, ID: "review", Task: "Review this change."})
+	h.wantPrompts(2)
+	h.must(StreamTurnStart{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
+	h.must(RequestDeliver{Claim: h.token, Role: claim.RoleImplementer, ID: "wait", WaitID: "w-1", Task: "Your wait ended."})
+	h.wantPrompts(3)
+	if broker.role != "implementer" {
+		t.Fatalf("the implementer's wait ended and its work runs as %q", broker.role)
+	}
+}
+
+func TestGitHubRoleRestoresThePreviousWorkAfterAChangedDeliveryIsWithdrawn(t *testing.T) {
+	broker, peer := &roleSessionTestBroker{}, &roleSessionTestPeer{}
+	h := githubRoleHarness(t, broker, peer)
+	h.must(askedDelivery)
+	h.wantPrompts(1)
+	h.must(StreamTurnStart{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
+	old := broker.step
+	stands := true
+	h.m.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return stands, nil }
+	peer.socketErr = errors.New("the new role socket could not start")
+	_ = h.handle(RequestDeliver{Claim: h.token, Role: claim.RoleReviewer, ID: "review", Task: "Review this change.", Phase: phase.Reviewing, Generation: 1})
+	h.wantPrompts(1)
+	if broker.role != "reviewer" || broker.step == old {
+		t.Fatal("Cipher did not commit the attempted role change")
+	}
+	stands, peer.socketErr = false, nil
+	h.advance(5 * time.Second)
+	h.wantPrompts(1)
+	if broker.role != "implementer" || broker.step == old || peer.live != broker.step {
+		t.Fatalf("after dropping the changed delivery: broker=%s/%s, socket=%q", broker.role, broker.step, peer.live)
+	}
+}
+
+func TestGitHubRoleReturnsToTheBusyTurnsWorkWhenThePromptIsRefused(t *testing.T) {
+	h, broker := roleOnImplement(t)
+	h.conn.SetStreaming(true)
+	h.conn.FailPrompt(busyRefusal())
+	h.must(RequestDeliver{Claim: h.token, Role: claim.RoleReviewer, ID: "review", Task: "Review this change."})
+	h.wantPrompts(2)
+	h.wantState(StateWorking)
+	if p := h.claim().Pending; p == nil || !p.ConfirmedAt.IsZero() || broker.role != "implementer" {
+		t.Fatalf("the busy turn has role %q and pending delivery %+v", broker.role, p)
+	}
+}
+
+func TestGitHubRoleReturnsToTheEarlierWorkWhenAProvisionalTurnIsTakenBack(t *testing.T) {
+	h, broker := roleOnImplement(t)
+	gated := newGatedConn()
+	gated.SetStreaming(true)
+	gated.FailPrompt(busyRefusal())
+	h.deps.Conns.(roleSessionTestConns).peer.Conn = gated
+	defer func() { gated.release <- struct{}{} }()
+	if err := h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Role: claim.RoleReviewer, ID: "review", Task: "Review this change."}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the review prompt", gated.entered)
+	if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token}); err != nil {
+		t.Fatal(err)
+	}
+	if p := h.claim().Pending; p == nil || p.ConfirmedAt.IsZero() {
+		t.Fatalf("the unanswered prompt was not provisionally confirmed: %+v", p)
+	}
+	gated.release <- struct{}{}
+	h.m.Wait()
+	if p := h.claim().Pending; p == nil || !p.ConfirmedAt.IsZero() || broker.role != "implementer" {
+		t.Fatalf("after taking back the turn's confirmation: role %q, delivery %+v", broker.role, p)
+	}
+}
+
+func TestGitHubRoleStaysWithTheResentPromptTheAgentHolds(t *testing.T) {
+	h, broker := roleOnImplement(t)
+	h.must(RequestDeliver{Claim: h.token, Role: claim.RoleReviewer, ID: "review", Task: "Review this change."})
+	h.wantPrompts(2)
+	h.advance(testRPC)
+	h.conn.SetStreaming(true)
+	h.observe(runtime.Alive)
+	h.wantPrompts(3)
+	h.wantState(StateWorking)
+	if p := h.claim().Pending; p == nil || !p.ConfirmedAt.IsZero() || broker.role != "reviewer" {
+		t.Fatalf("the resent prompt is not waiting for its turn confirmation: role %q, delivery %+v", broker.role, p)
+	}
+	h.observe(runtime.Alive)
+	if broker.role != "reviewer" {
+		t.Fatalf("the observation changed the role of the prompt the agent holds to %q", broker.role)
+	}
+	h.restart()
+	h.helloWithIdentity()
+	if broker.role != "reviewer" {
+		t.Fatalf("a rebuilt daemon changed the role of the prompt the agent holds to %q", broker.role)
+	}
+}
+
+func TestGitHubRoleStaysWithConfirmedWorkReplacedInTheQueue(t *testing.T) {
+	h, broker := roleOnImplement(t)
+	h.must(RequestDeliver{Claim: h.token, Role: claim.RoleReviewer, ID: "review", Task: "Review this change."})
+	h.wantPrompts(2)
+	h.must(StreamTurnStart{Claim: h.token, DeliveryID: "review"})
+	h.must(RequestDeliver{Claim: h.token, Role: claim.RoleImplementer, ID: "next", Task: "Implement the next change."})
+	h.wantPrompts(2)
+	if p := h.claim().Pending; p == nil || p.ID != "next" || broker.role != "reviewer" {
+		t.Fatalf("the running review has role %q with pending delivery %+v", broker.role, p)
+	}
+}
+
+func TestGitHubRoleRetriesALostUpdateReplyInFiveSeconds(t *testing.T) {
+	h, broker := roleOnImplement(t)
+	broker.lostRoleReply = errors.New("the broker reply was lost after committing the update")
+	_ = h.handle(RequestDeliver{Claim: h.token, Role: claim.RoleReviewer, ID: "review", Task: "Review this change."})
+	h.wantPrompts(1)
+	if broker.role != "reviewer" {
+		t.Fatal("Cipher did not commit the role change before losing the answer")
+	}
+	h.advance(5 * time.Second)
+	h.wantPrompts(2)
+}
+
+func TestGitHubEnrollmentEndedBeforeThePaneLearnsItsIDDoesNotHoldATask(t *testing.T) {
+	broker := &roleSessionTestBroker{fakeEnroller: &fakeEnroller{
+		enrollErr: &cipher.APIError{Status: http.StatusGone, Code: "GITHUB_ROLE_ENROLLMENT_ENDED"},
+	}}
+	h := githubRoleHarness(t, broker, &roleSessionTestPeer{})
+	h.must(askedDelivery)
+	h.wantPrompts(1)
+	if h.claim().Enrollment != nil {
+		t.Fatal("the broker did not make a new enrollment for the expired launch")
+	}
+}
+
 func TestGitHubRoleRetriesFailedSocketAndReconcilesAtTurnAndProbe(t *testing.T) {
 	broker := &roleSessionTestBroker{}
 	peer := &roleSessionTestPeer{socketErr: errors.New("socket could not start")}
@@ -497,10 +704,13 @@ func TestGitHubRoleRecoversDuringTheDeliveryThatStartedDuringAnEnrollmentOutage(
 	h.must(RequestDeliver{Claim: h.token, ID: delivery, Task: "implement the widget"})
 	h.wantPrompts(1)
 	h.must(StreamTurnStart{Claim: h.token})
-	step := h.store.load(h.token).GitHubRole.Step
-	if len(peer.steps) != 0 || step == "" {
-		t.Fatalf("outage sent shim steps %+v or failed to record the desired step %q", peer.steps, step)
+	saved := h.store.load(h.token)
+	attempt := saved.GitHubRole.Pending
+	if len(peer.steps) != 0 || saved.Pending == nil || saved.Pending.ConfirmedAt.IsZero() ||
+		attempt == nil || attempt.ID != delivery || attempt.Role.Step == "" {
+		t.Fatalf("outage sent shim steps %+v or did not save the confirmed delivery's role: %+v", peer.steps, attempt)
 	}
+	step := attempt.Role.Step
 
 	broker.enrollErr = errors.New("the launcher sign-in has not settled")
 	h.advance(5 * time.Second)
@@ -592,11 +802,11 @@ func TestAnInitialGitHubRoleRefusalRetriesOnlyWhenTransient(t *testing.T) {
 				}
 				return
 			}
-			saved := h.store.load(h.token).GitHubRole.Step
-			if saved == "" {
-				t.Fatal("the authorized role has no persisted step")
+			saved := h.store.load(h.token).GitHubRole
+			if saved.Step != "" || saved.Pending == nil || saved.Pending.ID != step || saved.Pending.Role.Step == "" {
+				t.Fatalf("the waiting delivery does not hold its own persisted step: %+v", saved)
 			}
-			want := roleSessionTestStep{enrollment: "enr-1", step: saved, session: session, active: true}
+			want := roleSessionTestStep{enrollment: "enr-1", step: saved.Pending.Role.Step, session: session, active: true}
 			if len(peer.steps) != 1 || peer.steps[0] != want {
 				t.Fatalf("activated GitHub steps = %+v, want one signed session for %+v", peer.steps, want)
 			}
@@ -617,6 +827,7 @@ type roleSessionTestBroker struct {
 	*fakeEnroller
 	enrollment, step, role string
 	roleErr                error
+	lostRoleReply          error
 	ended                  bool
 }
 
@@ -635,7 +846,9 @@ func (b *roleSessionTestBroker) SetGitHubRoleStep(_ context.Context, enrollment,
 		return permanentErr{msg: "the previous GitHub role step does not match"}
 	}
 	b.enrollment, b.step, b.role = enrollment, step, role
-	return nil
+	err := b.lostRoleReply
+	b.lostRoleReply = nil
+	return err
 }
 
 type roleSessionTestConns struct {
@@ -657,7 +870,7 @@ type roleSessionTestStep struct {
 }
 
 type roleSessionTestPeer struct {
-	*fake.Conn
+	runtime.Conn
 	steps     []roleSessionTestStep
 	live      string
 	socketErr error

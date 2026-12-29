@@ -1599,6 +1599,18 @@ func TestGitHubRoleRetirementUsesTheProjectGateAndClearsOnlyTheExactEnd(t *testi
 	if got, found, err := next.ReadClaim(ctx, c.Token); err != nil || !found || got.GitHubRole != c.GitHubRole {
 		t.Fatalf("replacement role after restart and acknowledgement: %+v, found %t, err %v", got.GitHubRole, found, err)
 	}
+	attempt := c.GitHubRole
+	attempt.Step = "attempted-step"
+	c.GitHubRole.Pending = &supervise.GitHubRoleDelivery{ID: "next-delivery", Role: attempt}
+	if _, err := next.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := next.ReadClaim(ctx, c.Token)
+	if err != nil || !found || got.GitHubRole.Step != c.GitHubRole.Step ||
+		got.GitHubRole.Pending == nil || got.GitHubRole.Pending.Role.Step != attempt.Step {
+		t.Fatalf("claim after saving the attempted role: %+v, found %t, err %v", got.GitHubRole, found, err)
+	}
+	wantEnds(next, "fixturetest", otherStep, otherEnrollment)
 	if err := Transact(ctx, next.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var trees []string
 		err := tx.QueryRow(ctx, `select legion_take_trees('Fixture/Test', '{}', '{}', array[$1]::text[], '{}', '{}', '{}')`, c.Tree).Scan(&trees)
@@ -1614,7 +1626,9 @@ func TestGitHubRoleRetirementUsesTheProjectGateAndClearsOnlyTheExactEnd(t *testi
 	if got, found, err := next.ReadClaim(ctx, c.Token); err != nil || !found || got.GitHubRole != (supervise.GitHubRole{}) {
 		t.Fatalf("role after release under its tree's fence: %+v, found %t, err %v", got.GitHubRole, found, err)
 	}
-	wantEnds(next, "fixturetest", otherStep, otherEnrollment, supervise.GitHubRoleEnd{Enrollment: old.Enrollment, Step: "current-step"})
+	wantEnds(next, "fixturetest", otherStep, otherEnrollment,
+		supervise.GitHubRoleEnd{Enrollment: old.Enrollment, Step: "current-step"},
+		supervise.GitHubRoleEnd{Enrollment: old.Enrollment, Step: attempt.Step})
 }
 
 func TestRetireDeliveryRefusesADeliveryTheClaimDoesNotHold(t *testing.T) {
