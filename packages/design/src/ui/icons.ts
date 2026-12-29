@@ -20,6 +20,7 @@ export const ICONS = {
   "chevron-right": ["M6.25 4.5 9.75 8l-3.5 3.5"],
   "chevron-up": ["M4.5 9.75 8 6.25l3.5 3.5"],
   close: ["M4 4l8 8M12 4l-8 8"],
+  menu: ["M2.5 4h11M2.5 8h11M2.5 12h11"],
   search: ["M7 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM10.5 10.5 14 14"],
   reply: ["M6.4 4 2.8 7.6l3.6 3.6M3.2 7.6h6a3.6 3.6 0 0 1 3.6 3.6v1.6"],
   attach: [

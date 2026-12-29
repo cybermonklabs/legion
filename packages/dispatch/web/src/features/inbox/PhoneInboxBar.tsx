@@ -10,7 +10,6 @@ import {
 import { ShellNavigationButton } from "../shell/shell-navigation";
 import { DONE_WORDS } from "./done-words";
 import { InboxCountBadge } from "./InboxCountBadge";
-import { phoneControl } from "./phone-controls";
 import { useDrawnInboxCount } from "./useInboxCount";
 
 export function PhoneInboxBar({
@@ -37,7 +36,7 @@ export function PhoneInboxBar({
       className="flex h-11 min-w-0 items-center gap-2 md:any-pointer-coarse:gap-4"
       data-inbox-phone-bar=""
     >
-      <ShellNavigationButton className={phoneControl} />
+      <ShellNavigationButton />
       {searching ? (
         <>
           <div className="flex min-w-0 flex-1">{searchBox}</div>

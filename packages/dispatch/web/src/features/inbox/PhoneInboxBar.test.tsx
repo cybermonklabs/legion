@@ -4,6 +4,7 @@ import { render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { ControlRow } from "../../components/list/ControlRow";
+import { ShellNavigationContext } from "../shell/shell-navigation";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 
 function Bar({ narrowed, searching }: { narrowed: number; searching: boolean }): ReactNode {
@@ -27,14 +28,21 @@ function iconOf(name: string): string | null | undefined {
   return screen.getByRole("button", { name }).querySelector("svg")?.getAttribute("data-icon");
 }
 
-test("the phone Inbox bar draws Search, Close search and Options as the shared icon buttons, and Options counts the filters that are on", () => {
+const drawer = { hold: () => () => undefined, onOpen: () => undefined, open: false };
+
+test("the phone Inbox bar draws Open navigation, Search, Close search and Options as the shared icon buttons, and Options counts the filters that are on", () => {
   const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } });
   const view = render(<Bar narrowed={1} searching={false} />, {
     wrapper: ({ children }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      <QueryClientProvider client={client}>
+        <ShellNavigationContext value={drawer}>{children}</ShellNavigationContext>
+      </QueryClientProvider>
     ),
   });
   try {
+    expect(iconOf("Open navigation")).toBe("menu");
+    const navigation = screen.getByRole("button", { expanded: false, name: "Open navigation" });
+    expect(navigation).toHaveAttribute("aria-haspopup", "dialog");
     expect(iconOf("Inbox search")).toBe("search");
     expect(iconOf("Inbox options")).toBe("sliders");
     const options = screen.getByRole("button", { name: "Inbox options" });

@@ -1,3 +1,4 @@
+import { IconButton } from "@legion/design/ui";
 import { createContext, type ReactNode, useContext, useLayoutEffect } from "react";
 
 export interface ShellNavigation {
@@ -8,11 +9,22 @@ export interface ShellNavigation {
 
 export const ShellNavigationContext = createContext<ShellNavigation | undefined>(undefined);
 
-export function ShellNavigationButton({ className }: { className: string }): ReactNode {
+export function ShellNavigationButton({ className }: { className?: string }): ReactNode {
   const navigation = useContext(ShellNavigationContext);
   const hold = navigation?.hold;
   useLayoutEffect(() => hold?.(), [hold]);
   if (navigation === undefined) return null;
+  if (className === undefined) {
+    return (
+      <IconButton
+        aria-expanded={navigation.open}
+        aria-haspopup="dialog"
+        icon="menu"
+        label="Open navigation"
+        onClick={navigation.onOpen}
+      />
+    );
+  }
   return (
     <button
       aria-expanded={navigation.open}

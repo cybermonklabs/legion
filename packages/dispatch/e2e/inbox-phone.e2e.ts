@@ -153,8 +153,8 @@ test("on a phone the Inbox lists its first row and returns focus when Search clo
   }
 });
 
-// SLOW(>=2s): two questions and a thread seeded, then three taps, each after the press audit.
-test("the phone Inbox bar's Search, Close search and Options are 36 px, and each takes a tap in 44 px of its own @phone @phone-only", async ({
+// SLOW(>=2s): two questions and a thread seeded, then four taps, each after the press audit.
+test("the phone Inbox bar's Open navigation, Search, Close search and Options are 36 px, and each takes a tap in 44 px of its own @phone @phone-only", async ({
   browser,
 }) => {
   await seedPhoneInbox();
@@ -170,6 +170,10 @@ test("the phone Inbox bar's Search, Close search and Options are 36 px, and each
       expect(await designFindings(page, "[data-inbox-phone-bar]", "presses")).toEqual([]);
       await page.touchscreen.tap(face.x + face.width / 2, face.y - 3);
     };
+    await tapAboveFace("Open navigation");
+    await expect(page.getByRole("dialog", { name: "Navigation" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(bar.getByRole("button", { exact: true, name: "Open navigation" })).toBeFocused();
     await tapAboveFace("Inbox search");
     await expect(inboxSearchBox(page)).toBeFocused();
     await tapAboveFace("Close search");
