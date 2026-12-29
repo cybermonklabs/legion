@@ -3187,6 +3187,39 @@ describe("the dispatch CLI", () => {
     });
   });
 
+  describe("read --references", () => {
+    test("an issue's rest page refuses an old page without mention discriminators and exits 1", async () => {
+      const { code, stdout } = await run(["read", "--issue", "DSP-4", "--references", "in"], omp);
+
+      expect(code, stdout).toBe(1);
+      expect(stdout).toContain(
+        "- mentions: not read (the server does not support mention pages). Try again: dispatch read --issue DSP-4 --references in --offset 0"
+      );
+      expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+        "GET /api/v1/issues/DSP-4/references",
+      ]);
+    });
+
+    test("a references flag outside an issue rest page, or a bad offset, is refused before any request", async () => {
+      for (const flags of [
+        ["--references", "in"],
+        ["--ref", "dispatch://DSP-4", "--references", "in"],
+        ["--issue", "DSP-4", "--references", "sideways"],
+        ["--issue", "DSP-4", "--references", "in", "--offset", "-1"],
+        ["--issue", "DSP-4", "--references", "in", "--offset", "1.5"],
+        ["--issue", "DSP-4", "--offset", "5"],
+        ["--issue", "DSP-4", "--references", "in", "--as-of", "2026-12-01T00:00:00Z"],
+        ["--issue", "DSP-4", "--references", "in", "--artifact", "spec"],
+      ]) {
+        const { code, stdout } = await run(["read", ...flags], omp);
+
+        expect(code, flags.join(" ")).toBe(2);
+        expect(stdout, flags.join(" ")).not.toContain("unknown flag");
+      }
+      expect(requests).toEqual([]);
+    });
+  });
+
   test("a picture is written to a file the agent opens", async () => {
     const { code, stdout } = await run(
       ["doc-read", "--ref", "dispatch://agent/ses-pic/artifact/shot-png@v1"],

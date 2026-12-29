@@ -8,10 +8,16 @@ import type {
   GraphReferences,
   IssueCoverage,
   IssueReferencesAnswer,
+  IssueReferencesSummaryAnswer,
 } from "@legion/contracts";
 import { actorText, deletedMark, editedMark, withEditedMark } from "../actor-text";
 import { textHead } from "../ask-answer";
-import type { DispatchClient, GraphReferencesQuery } from "../dispatch-http";
+import type {
+  DispatchClient,
+  GraphReferencesQuery,
+  IssueReferencePageQuery,
+  IssueReferencePageRead,
+} from "../dispatch-http";
 import { ITEM_KINDS, type ItemKind, type ParsedDispatchRef } from "../dispatch-owner";
 import { messageFor } from "../errors";
 import { LEFT_OUT, type LeftOutPart, type ReadCut } from "./as-of";
@@ -97,8 +103,19 @@ export function issueReferencesOrUnavailable(
   client: DispatchClient,
   key: string,
   cut?: ReadCut
-): Promise<IssueReferencesAnswer | string> {
+): Promise<IssueReferencesSummaryAnswer | IssueReferencesAnswer | string> {
   return presentOrUnavailable(cut, LEFT_OUT.issueReferences, () => client.getIssueReferences(key));
+}
+
+export function issueReferencePageOrUnavailable(
+  client: DispatchClient,
+  key: string,
+  query: IssueReferencePageQuery,
+  cut?: ReadCut
+): Promise<IssueReferencePageRead | string> {
+  return presentOrUnavailable(cut, LEFT_OUT.issueReferences, () =>
+    client.getIssueReferencePage(key, query)
+  );
 }
 
 export function issueCoverageOrReason(

@@ -2953,30 +2953,30 @@
   },
   "GET /api/v2/issues/{key}/references [linked from]": {
     "cold": {
-      "statements": 14,
-      "round_trips": 22
+      "statements": 20,
+      "round_trips": 31
     },
     "not modified": {
-      "statements": 14,
-      "round_trips": 14
+      "statements": 20,
+      "round_trips": 20
     },
     "warm": {
-      "statements": 14,
-      "round_trips": 14
+      "statements": 20,
+      "round_trips": 20
     }
   },
   "GET /api/v2/issues/{key}/references [linked from] trees": {
     "cold": {
-      "statements": 14,
-      "round_trips": 22
+      "statements": 20,
+      "round_trips": 31
     },
     "not modified": {
-      "statements": 14,
-      "round_trips": 14
+      "statements": 20,
+      "round_trips": 20
     },
     "warm": {
-      "statements": 14,
-      "round_trips": 14
+      "statements": 20,
+      "round_trips": 20
     }
   },
   "GET /api/v2/me/answers": {

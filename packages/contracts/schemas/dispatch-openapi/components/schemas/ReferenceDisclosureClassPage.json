@@ -1,0 +1,42 @@
+{
+  "properties": {
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/ReferenceDisclosureRow"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "kind_class": {
+      "enum": [
+        "deliberate",
+        "mentions"
+      ],
+      "type": "string"
+    },
+    "limit": {
+      "type": "integer"
+    },
+    "offset": {
+      "type": "integer"
+    },
+    "order": {
+      "enum": [
+        "newest"
+      ],
+      "type": "string"
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "items",
+    "total",
+    "limit",
+    "offset"
+  ],
+  "type": "object"
+}

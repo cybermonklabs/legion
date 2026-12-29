@@ -1,0 +1,28 @@
+diff --git a/packages/envoy/internal/dispatch/refs/graph.go b/packages/envoy/internal/dispatch/refs/graph.go
+--- a/packages/envoy/internal/dispatch/refs/graph.go
++++ b/packages/envoy/internal/dispatch/refs/graph.go
+@@ -1222,6 +1222,9 @@
+ // so it is cut here, at the read, to a block excerpt's length, as the whole text it is
+ // (findingExcerpt).
+ func (n resolvedNode) name(origins text.Origins) string {
++	if probe := NameProbe.Load(); probe != nil {
++		(*probe)(n.GraphNode)
++	}
+ 	switch {
+ 	case n.Kind == graphstore.KindLensBlock:
+ 		return findingExcerpt(n.text, origins)
+diff --git a/packages/envoy/internal/dispatch/refs/name_probe.go b/packages/envoy/internal/dispatch/refs/name_probe.go
+new file mode 100644
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/refs/name_probe.go
+@@ -0,0 +1,10 @@
++package refs
++
++import (
++	"sync/atomic"
++
++	"github.com/sjawhar/envoy/internal/dispatch/model"
++)
++
++// NameProbe observes names computed by a temporary test build.
++var NameProbe atomic.Pointer[func(model.GraphNode)]

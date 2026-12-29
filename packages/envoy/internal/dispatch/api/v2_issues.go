@@ -436,28 +436,29 @@ func loadReferenceRowsV2(ctx context.Context, q queryer, ids []string) (map[stri
 	return documents, rows.Err()
 }
 
-func (s *server) issueReferenceRowsV2(ctx context.Context, who model.Actor, key, relation string) (refs.UnnamedReferences, []model.ReferenceLink, error) {
-	directions := refs.LinksOut
-	if relation == "linked_from" {
-		directions = refs.LinksIn
-	}
-	read, err := s.issueLinks(ctx, who, key, directions)
+func (s *server) issueReferencePageV2(ctx context.Context, who model.Actor, key string, query issueReferencesV2Query) ([]model.ReferenceLink, int, error) {
+	who, err := s.graphReader(ctx, who)
 	if err != nil {
-		return refs.UnnamedReferences{}, nil, err
+		return nil, 0, err
 	}
-	switch relation {
+	relation := refs.RelationMembers
+	switch query.Relation {
 	case "links":
-		return read, read.Links, nil
+		relation = refs.RelationLinks
 	case "linked_from":
-		return read, read.LinkedFrom, nil
+		relation = refs.RelationLinkedFrom
 	}
-	members := make([]model.ReferenceLink, 0, len(read.Links))
-	for _, link := range read.Links {
-		if link.Node.Kind == "artifact" {
-			members = append(members, link)
-		}
+	var links []model.ReferenceLink
+	var total int
+	err = s.inClosureReadWith(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, q store.Queryer) error {
+		var err error
+		links, total, err = refs.ClosurePage(ctx, q, who, key, relation, query.Offset, query.Limit, s.deps.Origins)
+		return err
+	})
+	if err != nil {
+		return nil, 0, s.closureReadError(err)
 	}
-	return read, members, nil
+	return links, total, nil
 }
 
 func referenceRowsV2(ctx context.Context, q queryer, relation string, links []model.ReferenceLink, trees bool) ([]referenceRowV2, error) {
@@ -1071,19 +1072,17 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
-	read, links, err := s.issueReferenceRowsV2(r.Context(), s.requestReader(r), key, query.Relation)
+	links, total, err := s.issueReferencePageV2(r.Context(), s.requestReader(r), key, query)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	listed := pageOf(links, query.pageQuery)
-	read.Name(listed.Items)
-	rows, err := referenceRowsV2(r.Context(), s.deps.Store.Pool, query.Relation, listed.Items, wantsDisplayTrees(r))
+	rows, err := referenceRowsV2(r.Context(), s.deps.Store.Pool, query.Relation, links, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer := page[referenceRowV2]{Items: rows, Total: listed.Total, Limit: listed.Limit, Offset: listed.Offset}
+	answer := newPage(rows, total, query.pageQuery)
 	etag, err := issueReferencesV2ETag(query.Relation, answer)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/api/references_counts.go b/packages/envoy/internal/dispatch/api/references_counts.go
+--- a/packages/envoy/internal/dispatch/api/references_counts.go
++++ b/packages/envoy/internal/dispatch/api/references_counts.go
+@@ -163,6 +163,8 @@
+ func (s *server) referenceDisclosurePage(read refs.UnnamedReferences, direction string, limit, offset int, trees bool) page[referenceDisclosureRow] {
+ 	var links []model.ReferenceLink
+ 	var total int
++	read.Name(read.Links)
++	read.Name(read.LinkedFrom)
+ 	if direction == "in" {
+ 		links, total = incomingReferenceDisclosure(read, limit, offset)
+ 	} else {

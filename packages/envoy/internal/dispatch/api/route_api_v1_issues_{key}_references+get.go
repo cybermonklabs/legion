@@ -18,7 +18,11 @@ var _ = declareRoute(routeDecl{
 		"current ask part, comment block, or message block as its owning item. The ETag changes when either " +
 		"list changes, such as after a new " +
 		"link or an edit to a linked node's displayed data, and when a member's address moves, as a " +
-		"conversion of its document into a lens moves it. counts=only answers the two disclosure totals without rows. direction=out or in answers one disclosure in its display order, limit 1 to 200 (default 50) and offset (default 0). A link in both directions appears only in out, with also_references true.",
+		"conversion of its document into a lens moves it. counts=only answers the two disclosure totals without rows. direction=out or in answers one disclosure in its display order, limit 1 to 200 (default 50) and offset (default 0). A link in both directions appears only in out, with also_references true." +
+		" A node is deliberate when either directional row has a kind other than mentions, and is in the class mentions otherwise. A node in both directions keeps the outgoing row's kinds." +
+		" With direction, kind_class=deliberate or mentions keeps the rows of that class, and order=newest orders the rows by the newest created_at of each node's links, newest first, then by node kind and id; the page then also answers kind_class and order as given, and its total is the rows of the class after in drops each node that is in out." +
+		" form=summary, alone or beside versions, reads one closure and answers {form, out, in}: each way's deliberate rows whole in the display order, and its mentions as a page of the 50 newest, newest first, with their total; it holds no member." +
+		" form other than summary, form beside counts, direction, limit, offset, kind_class or order, kind_class or order without direction, and a kind_class or order of another value or given twice answer 400 INVALID_QUERY.",
 	Handler:   (*server).getIssueReferences,
 	Successor: successorIs(http.MethodGet, "/issues/{key}/references"),
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
@@ -26,7 +30,8 @@ var _ = declareRoute(routeDecl{
 		Status: http.StatusOK, Response: issueReferencesRead{}, Params: issueReferencesQuery{},
 		Also: []routeAnswer{
 			{Status: http.StatusOK, Body: issueReferenceCounts{}},
-			{Status: http.StatusOK, Body: page[referenceDisclosureRow]{}},
+			{Status: http.StatusOK, Body: referenceDisclosureClassPage{}},
+			{Status: http.StatusOK, Body: referenceDisclosureSummary{}},
 			{Status: http.StatusNotModified},
 		},
 	},

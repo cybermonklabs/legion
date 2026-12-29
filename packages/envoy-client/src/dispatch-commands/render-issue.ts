@@ -12,9 +12,12 @@ import type {
   IssueCoverage,
   IssueDetails,
   IssueProgress,
+  IssueReferenceClassesAnswer,
   IssueReferencesAnswer,
+  IssueReferencesSummaryAnswer,
   IssueRouteStatus,
   MessageEventPayload,
+  ReferenceDisclosureRow,
   ReferenceLink,
 } from "@legion/contracts";
 import {
@@ -28,12 +31,18 @@ import {
 } from "@legion/contracts";
 import { actorText, deletedMark, withEditedMark } from "../actor-text";
 import { askAnswerText, textHead } from "../ask-answer";
-import type { DispatchClient } from "../dispatch-http";
+import type { DispatchClient, IssueReferencePageRead } from "../dispatch-http";
 import { humanEditHead } from "../human-edit";
 import { LEFT_OUT, leftOutAt, orLeftOut, type ReadCut } from "./as-of";
 import { approvalLine, documentListLines } from "./document-targets";
 import { linkFor } from "./links";
-import { edgeLine, graphReferences, graphSectionLines, inboundWords } from "./render-graph";
+import {
+  type EdgeDirection,
+  edgeLine,
+  graphReferences,
+  graphSectionLines,
+  inboundWords,
+} from "./render-graph";
 
 function componentsLine(components: IssueComponents, asOf: string | undefined): string {
   const ids = components.ids ?? [];
@@ -279,7 +288,7 @@ export function olderServerWarnings(issue: {
   return warnings.length === 0 ? {} : { warnings };
 }
 
-export const STRUCTURAL_EDGES_IN: readonly GraphEdgeKind[] = ["child_of", "blocked_by"];
+const STRUCTURAL_EDGES_IN: readonly GraphEdgeKind[] = ["child_of", "blocked_by"];
 
 const SET_ON_PURPOSE_EDGES_IN: readonly GraphEdgeKind[] = [
   ...STRUCTURAL_EDGES_IN,
@@ -290,6 +299,10 @@ const SET_ON_PURPOSE_EDGES_IN: readonly GraphEdgeKind[] = [
   ...POINTER_KINDS,
 ];
 
+const MENTION_PAGES_UNSUPPORTED = "the server does not support mention pages";
+
+export type RestCommand = (direction: EdgeDirection, offset: number) => string;
+
 export type IssueReferencesRead =
   | {
       readonly refusal: string;
@@ -298,9 +311,15 @@ export type IssueReferencesRead =
     }
   | {
       readonly refusal?: undefined;
-      readonly answer: IssueReferencesAnswer;
+      readonly answer: IssueReferencesSummaryAnswer | IssueReferencesAnswer;
       readonly incoming: GraphReferences | string;
     };
+
+function isReferencesSummary(
+  references: IssueReferencesSummaryAnswer | IssueReferencesAnswer
+): references is IssueReferencesSummaryAnswer {
+  return "form" in references && references.form === "summary";
+}
 
 function referencedByReadsEveryEdgeIn(
   references: IssueReferencesAnswer
@@ -308,26 +327,28 @@ function referencedByReadsEveryEdgeIn(
   return references.links === undefined;
 }
 
-// After a refusal, Referenced by says that every link set on purpose to the issue is listed, which
-// holds only for the kinds read here, so this function alone chooses the read the line stands on.
+export function edgesSetOnPurposeIn(
+  client: DispatchClient,
+  issueRef: string,
+  cut: ReadCut | undefined
+): Promise<GraphReferences | string> {
+  return graphReferences(client, { to: issueRef, kind: SET_ON_PURPOSE_EDGES_IN }, cut);
+}
+
 export async function readIssueReferences(
   client: DispatchClient,
   issueRef: string,
-  references: IssueReferencesAnswer | string,
-  structuralIn: GraphReferences | string,
+  references: IssueReferencesSummaryAnswer | IssueReferencesAnswer | string,
+  setOnPurposeIn: GraphReferences | string,
   cut: ReadCut | undefined
 ): Promise<IssueReferencesRead> {
-  if (typeof references === "string") {
-    return {
-      refusal: references,
-      incoming: await graphReferences(client, { to: issueRef, kind: SET_ON_PURPOSE_EDGES_IN }, cut),
-    };
-  }
+  if (typeof references === "string") return { refusal: references, incoming: setOnPurposeIn };
   return {
     answer: references,
-    incoming: referencedByReadsEveryEdgeIn(references)
-      ? await graphReferences(client, { to: issueRef }, cut)
-      : structuralIn,
+    incoming:
+      !isReferencesSummary(references) && referencedByReadsEveryEdgeIn(references)
+        ? await graphReferences(client, { to: issueRef }, cut)
+        : setOnPurposeIn,
   };
 }
 
@@ -339,6 +360,11 @@ function referenceLinkLine({ kinds, node, via }: ReferenceLink, near: "via" | "t
       : `${address} · ${deletedMark(node.deleted_at, node.deleted_by)}`;
   const words = near === "to" ? inboundWords(kinds ?? []) : (kinds ?? []).join(",");
   return `- ${words} ${node.kind} ${target} · ${near} ${via.kind} ${via.id}`;
+}
+
+function outgoingLine(disclosed: ReferenceDisclosureRow): string {
+  const also = disclosed.also_references ? " · also references this issue" : "";
+  return `${referenceLinkLine(disclosed.row, "via")}${also}`;
 }
 
 function memberLines(references: Pick<IssueReferencesAnswer, "members" | "truncated">): string[] {
@@ -354,9 +380,72 @@ function memberLines(references: Pick<IssueReferencesAnswer, "members" | "trunca
   ];
 }
 
+interface ReferenceClassLines {
+  readonly rows: readonly ReferenceDisclosureRow[];
+  readonly cut: string | undefined;
+}
+
+function codePointOrder(left: string, right: string): number {
+  let leftIndex = 0;
+  let rightIndex = 0;
+  while (leftIndex < left.length && rightIndex < right.length) {
+    const leftPoint = left.codePointAt(leftIndex) ?? 0;
+    const rightPoint = right.codePointAt(rightIndex) ?? 0;
+    if (leftPoint !== rightPoint) return leftPoint - rightPoint;
+    leftIndex += leftPoint > 0xffff ? 2 : 1;
+    rightIndex += rightPoint > 0xffff ? 2 : 1;
+  }
+  return left.length - right.length;
+}
+
+function classLines(
+  { deliberate: deliberateRows, mentions }: IssueReferenceClassesAnswer,
+  direction: EdgeDirection,
+  rest: RestCommand
+): ReferenceClassLines {
+  const deliberate = deliberateRows ?? [];
+  const items = mentions.items ?? [];
+  const next = mentions.offset + items.length;
+  if (next < mentions.total) {
+    return {
+      rows: [...deliberate, ...items],
+      cut: `- mentions: ${items.length} of ${mentions.total} listed here, newest first. The rest: ${rest(direction, next)}`,
+    };
+  }
+  return {
+    rows: [...deliberate, ...items].sort(
+      (left, right) =>
+        codePointOrder(left.row.node.kind, right.row.node.kind) ||
+        codePointOrder(left.row.node.id, right.row.node.id)
+    ),
+    cut: undefined,
+  };
+}
+
+function wholeClassLines(answer: IssueReferencesAnswer): {
+  readonly references: ReferenceClassLines;
+  readonly referencedBy: ReferenceClassLines;
+} {
+  const sections = issueReferenceSections(answer);
+  return {
+    references: {
+      rows: sections.references.map(({ row, alsoReferences }) => ({
+        row,
+        also_references: alsoReferences,
+      })),
+      cut: undefined,
+    },
+    referencedBy: {
+      rows: sections.referencedBy.map((row) => ({ row, also_references: false })),
+      cut: undefined,
+    },
+  };
+}
+
 function referenceSections(
   read: IssueReferencesRead,
-  outgoing: GraphReferences | string
+  outgoing: GraphReferences | string,
+  rest: RestCommand
 ): { readonly references: readonly string[]; readonly referencedBy?: readonly string[] } {
   const incoming = read.incoming;
   if (read.refusal !== undefined) {
@@ -369,32 +458,78 @@ function referenceSections(
       ],
     };
   }
-  const references = read.answer;
-  if (referencedByReadsEveryEdgeIn(references)) return { references: memberLines(references) };
-  const sections = issueReferenceSections(references);
-  const structural =
+  const answer = read.answer;
+  if (!isReferencesSummary(answer) && referencedByReadsEveryEdgeIn(answer)) {
+    return { references: memberLines(answer) };
+  }
+  const classes = isReferencesSummary(answer)
+    ? {
+        references: classLines(answer.out, "out", rest),
+        referencedBy: classLines(answer.in, "in", rest),
+      }
+    : wholeClassLines(answer);
+  const printedKinds = isReferencesSummary(answer) ? SET_ON_PURPOSE_EDGES_IN : STRUCTURAL_EDGES_IN;
+  const edgesIn =
     typeof incoming === "string"
       ? []
-      : (incoming.edges ?? []).filter((edge) => STRUCTURAL_EDGES_IN.includes(edge.kind));
+      : (incoming.edges ?? []).filter((edge) => printedKinds.includes(edge.kind));
   const outgoingEdges = typeof outgoing === "string" ? [] : (outgoing.edges ?? []);
-  const elsewhere = new Set(
-    [...outgoingEdges, ...structural].map((edge) => graphNodeKey(edge.node))
-  );
-  const referencesLines = sections.references
-    .filter(({ row }) => !elsewhere.has(graphNodeKey(row.node)))
-    .map(({ alsoReferences, row }) => {
-      const also = alsoReferences ? " · also references this issue" : "";
-      return `${referenceLinkLine(row, "via")}${also}`;
-    });
+  const elsewhere = new Set([...outgoingEdges, ...edgesIn].map((edge) => graphNodeKey(edge.node)));
+  const referencesLines = [
+    ...classes.references.rows
+      .filter(({ row }) => !elsewhere.has(graphNodeKey(row.node)))
+      .map(outgoingLine),
+    ...(classes.references.cut === undefined ? [] : [classes.references.cut]),
+  ];
   const referencedBy = [
-    ...sections.referencedBy.map((row) => referenceLinkLine(row, "to")),
+    ...classes.referencedBy.rows.map(({ row }) => referenceLinkLine(row, "to")),
     ...(typeof incoming === "string"
       ? [`- ${incoming}`]
-      : structural.map((edge) => edgeLine(edge, "in"))),
+      : edgesIn.map((edge) => edgeLine(edge, "in"))),
+    ...(classes.referencedBy.cut === undefined ? [] : [classes.referencedBy.cut]),
   ];
   return {
     references: referencesLines.length === 0 ? ["- none"] : referencesLines,
     referencedBy: referencedBy.length === 0 ? ["- none"] : referencedBy,
+  };
+}
+
+export function mentionsPageText(
+  page: IssueReferencePageRead | string,
+  direction: EdgeDirection,
+  offset: number,
+  rest: RestCommand
+): { readonly text: string; readonly refused: boolean } {
+  if (
+    typeof page === "string" ||
+    !("kind_class" in page) ||
+    page.kind_class !== "mentions" ||
+    page.order !== "newest"
+  ) {
+    const reason = typeof page === "string" ? page : MENTION_PAGES_UNSUPPORTED;
+    return {
+      text: `- mentions: not read (${reason}). Try again: ${rest(direction, offset)}`,
+      refused: true,
+    };
+  }
+  const section = direction === "in" ? "Referenced by" : "References";
+  const items = page.items ?? [];
+  if (items.length === 0) {
+    return {
+      text: `${section}, mentions after ${page.offset} of ${page.total}, newest first:\n- none`,
+      refused: false,
+    };
+  }
+  const next = page.offset + items.length;
+  return {
+    text: [
+      `${section}, mentions ${page.offset + 1} to ${next} of ${page.total}, newest first:`,
+      ...items.map((disclosed) =>
+        direction === "in" ? referenceLinkLine(disclosed.row, "to") : outgoingLine(disclosed)
+      ),
+      ...(next < page.total ? [`- the rest: ${rest(direction, next)}`] : []),
+    ].join("\n"),
+    refused: false,
   };
 }
 
@@ -406,13 +541,14 @@ export function issueSummary(
   outgoing: GraphReferences | string,
   linkBase: string | undefined,
   coverage: IssueCoverage | string,
+  rest: RestCommand,
   agents?: LiveAgents,
   asOf?: string
 ): string {
   const asks = issue.open_asks ?? [];
   const labels = issue.labels ?? [];
   const links = issue.external_links ?? [];
-  const sections = referenceSections(references, outgoing);
+  const sections = referenceSections(references, outgoing, rest);
   const spec = issue.artifacts?.find((artifact) => artifact.primary);
   const specApproval =
     spec === undefined ? undefined : approvalLine(spec, typeof issue.closed_at === "string");

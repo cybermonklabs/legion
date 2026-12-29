@@ -3,7 +3,10 @@ import type {
   GraphExcerpt,
   GraphNode,
   IssueReferences,
+  ReferenceDisclosureClassPage,
+  ReferenceDisclosureSummary,
   ReferenceLink,
+  ReferenceSummarySide,
 } from "./dispatch-api.generated";
 
 export type GraphEdge = Omit<GraphEdgeWithTrees, "excerpt"> & { readonly excerpt?: GraphExcerpt };
@@ -31,6 +34,14 @@ export type GraphEdgeKind =
 
 export type IssueReferencesAnswer = Omit<IssueReferences, "links" | "linked_from"> &
   Partial<Pick<IssueReferences, "links" | "linked_from">>;
+
+export type IssueReferenceClassesAnswer = ReferenceSummarySide;
+
+export type IssueReferencesSummaryAnswer = ReferenceDisclosureSummary;
+
+export type ReferenceKindClass = NonNullable<ReferenceDisclosureClassPage["kind_class"]>;
+
+export type IssueReferenceClassPageAnswer = ReferenceDisclosureClassPage;
 
 export function graphNodeKey(node: Pick<GraphNode, "kind" | "id" | "ref">): string {
   return node.ref ?? `${node.kind} ${node.id}`;

@@ -31,18 +31,18 @@ func TestARelationAnswersPastAnUnreadableNodeOnlyTheOtherDirectionLinks(t *testi
 	createReferenceAPIComment(t, handler, other.Key, "It cites dispatch://"+issue.Key+" as well.")
 
 	v1, v2 := "/api/v1/issues/"+issue.Key+"/references", "/api/v2/issues/"+issue.Key+"/references"
-	const out, in, both = "out", "in", "both"
-	reads := []struct{ name, target, reads string }{
+	const out, in, both, neither = "out", "in", "both", ""
+	reads := []struct{ name, target, fails string }{
 		{"the v1 whole read", v1, both},
 		{"the v1 counts", v1 + "?counts=only", both},
 		{"a v1 page out", v1 + "?direction=out&limit=1", both},
 		{"a v1 page in", v1 + "?direction=in&limit=1", both},
 		{"a v1 page in past its end", v1 + "?direction=in&offset=50", both},
 		{"the v2 links", v2 + "?relation=links", out},
-		{"a v2 links page past its end", v2 + "?relation=links&offset=50", out},
-		{"the v2 members", v2 + "?relation=members", out},
+		{"a v2 links page past its end", v2 + "?relation=links&offset=50", neither},
+		{"the v2 members", v2 + "?relation=members", neither},
 		{"the v2 linked_from", v2 + "?relation=linked_from", in},
-		{"a v2 linked_from page past its end", v2 + "?relation=linked_from&offset=50", in},
+		{"a v2 linked_from page past its end", v2 + "?relation=linked_from&offset=50", neither},
 	}
 	send := func(target string) *httptest.ResponseRecorder {
 		return dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
@@ -69,7 +69,7 @@ func TestARelationAnswersPastAnUnreadableNodeOnlyTheOtherDirectionLinks(t *testi
 		restore := breakCommentAuthor(t, database, broken.comment)
 		for index, read := range reads {
 			got := send(read.target)
-			if read.reads == both || read.reads == broken.direction {
+			if read.fails == both || read.fails == broken.direction {
 				if got.Code != http.StatusInternalServerError {
 					t.Errorf("%s with the author of the comment %s, %s, broken: status=%d body=%s, want 500 as before",
 						read.name, broken.comment, broken.direction, got.Code, got.Body.String())

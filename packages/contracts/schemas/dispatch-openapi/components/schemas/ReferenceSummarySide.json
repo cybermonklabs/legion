@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "deliberate": {
+      "items": {
+        "$ref": "#/components/schemas/ReferenceDisclosureRow"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "mentions": {
+      "$ref": "#/components/schemas/PageOfReferenceDisclosureRow"
+    }
+  },
+  "required": [
+    "deliberate",
+    "mentions"
+  ],
+  "type": "object"
+}

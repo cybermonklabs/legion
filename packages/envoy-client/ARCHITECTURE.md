@@ -18,6 +18,9 @@ pi-envoy, pi-dispatch, pi-legion, pi-shared and claude-envoy (the Claude Code an
   Nothing uses it yet, so `//packages/envoy-client:srcs`, which every plugin's build reads, leaves it out.
 
 - Dispatch access: the HTTP client, the `dispatch` command, and what a host adds to a session's context.
+  An issue summary reads one reference closure, keeps every deliberate link, and limits only mentions; the server's totals and returned-row offsets decide the cut and the next page.
+  A server that ignores the summary option keeps the whole-read output, while a mention page without its class and order is refused rather than printed as a different list.
+  The command layer supplies continuation commands to the renderer, so renderer consumers in host hooks do not import the command specifications and their schemas.
 
 - Credentials: `@legion/cipher-client` exchanges a machine's identity or presents a token written by the session runtime.
   In token-file mode, each HTTP request and each new NATS connection takes its own snapshot of the file; no client-side renewal runs on a live connection.

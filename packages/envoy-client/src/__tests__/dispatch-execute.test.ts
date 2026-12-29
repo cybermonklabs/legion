@@ -20280,6 +20280,53 @@ describe("executeDispatchTool", () => {
       row(nodes.theirs, "See the parser's plan.", ["mentions"], viaComment),
     ];
 
+    const purposefulKinds =
+      "child_of,blocked_by,part_of,followed_by,affects,depends_on,has_kind,triggered_by,constrained_by,prevented_by";
+    const disclosure = (link: ReferenceLinkRow, alsoReferences = false) => ({
+      row: link,
+      also_references: alsoReferences,
+    });
+    const summarySide = (
+      deliberate: readonly ReferenceLinkRow[],
+      mentions: readonly ReferenceLinkRow[],
+      total = mentions.length
+    ) => ({
+      deliberate: deliberate.map((link) => disclosure(link)),
+      mentions: { items: mentions.map((link) => disclosure(link)), total, limit: 50, offset: 0 },
+    });
+    const smallSummary = {
+      form: "summary",
+      out: {
+        deliberate: [disclosure(links[2])],
+        mentions: {
+          items: [
+            disclosure(links[5]),
+            disclosure(links[4]),
+            disclosure(links[3]),
+            disclosure(links[1], true),
+            disclosure(links[0]),
+          ],
+          total: 5,
+          limit: 50,
+          offset: 0,
+        },
+      },
+      in: summarySide([], [linkedFrom[3], linkedFrom[2], linkedFrom[1]]),
+    };
+    const mentionRows = (direction: "in" | "out", count: number) =>
+      Array.from({ length: count }, (_, index) =>
+        row(
+          {
+            ...nodes.theirs,
+            id: `${direction}-${String(count - index).padStart(3, "0")}`,
+            ref: `dispatch://DSP-50/comment/${direction}-${String(count - index).padStart(3, "0")}`,
+          },
+          "See the parser.",
+          ["mentions"],
+          direction === "in" ? { kind: "issue", id: "DSP-42" } : viaComment
+        )
+      );
+
     const between = [
       "Events:",
       "- none",
@@ -20292,9 +20339,14 @@ describe("executeDispatchTool", () => {
       "- child_of issue dispatch://DSP-40 (Parent work · 2026-09-01T10:00:00Z)",
     ];
 
-    async function readIssue(references: () => Response, edgesInto: readonly EdgeIn[] = edgesIn) {
+    async function readIssue(
+      references: (target: URL) => Response,
+      edgesInto: readonly EdgeIn[] = edgesIn,
+      args: Record<string, unknown> = {}
+    ) {
       const requests: string[] = [];
       const graphIn: string[] = [];
+      const referenceQueries: string[] = [];
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
         requests.push(target.pathname);
@@ -20342,7 +20394,10 @@ describe("executeDispatchTool", () => {
           });
         }
         if (target.pathname === "/api/v1/issues/DSP-42/events") return response([]);
-        if (target.pathname === "/api/v1/issues/DSP-42/references") return references();
+        if (target.pathname === "/api/v1/issues/DSP-42/references") {
+          referenceQueries.push(target.search);
+          return references(target);
+        }
         if (target.pathname === "/api/v1/issues/DSP-42/coverage") {
           return response({
             issue: "DSP-42",
@@ -20393,7 +20448,7 @@ describe("executeDispatchTool", () => {
       };
       const result = await executeDispatchTool({
         tool: "dispatch_read",
-        args: { issue: "DSP-42" },
+        args: { issue: "DSP-42", ...args },
         cwd: "/workspace",
         host: "omp",
         config,
@@ -20402,11 +20457,34 @@ describe("executeDispatchTool", () => {
         fetchImpl: fetchImpl as typeof fetch,
       });
       return {
+        result,
+        referenceQueries,
         requests,
         graphIn,
         sections: result.text.slice(result.text.indexOf("\nReferences:\n") + 1),
       };
     }
+
+    const wholeReferencesLines = [
+      `- mentions artifact dispatch://CORE/artifact/a-md · via comment ${ownComment}`,
+      `- mentions artifact dispatch://CORE/artifact/c-md · via comment ${ownComment} · also references this issue`,
+      "- mentions,serves artifact dispatch://DSP-40/artifact/r-md · via artifact artifact-checks",
+      `- mentions issue dispatch://DSP-50 · via comment ${ownComment}`,
+    ];
+    const wholeReferencedByLines = [
+      "- mentions from artifact dispatch://CORE/artifact/e-md · to artifact DSP-42/checks-md",
+      "- mentions from artifact dispatch://OPS/artifact/design-notes · to issue DSP-42",
+      `- mentions from comment dispatch://DSP-50/comment/${theirComment} · to comment ${ownComment}`,
+    ];
+    const wholeSections = [
+      "References:",
+      ...wholeReferencesLines,
+      ...between,
+      "Referenced by:",
+      ...wholeReferencedByLines,
+      ...structuralInLines,
+      ...linksSection,
+    ].join("\n");
 
     // If this test fails because it is brittle, delete it.
     test("prints each node the issue links to under References and each node that links to it under Referenced by, each once", async () => {
@@ -20421,25 +20499,11 @@ describe("executeDispatchTool", () => {
         linked_from: linkedFrom,
       };
 
-      const { graphIn, sections } = await readIssue(() => response(answer));
+      const { graphIn, referenceQueries, sections } = await readIssue(() => response(answer));
 
-      expect(sections).toBe(
-        [
-          "References:",
-          `- mentions artifact dispatch://CORE/artifact/a-md · via comment ${ownComment}`,
-          `- mentions artifact dispatch://CORE/artifact/c-md · via comment ${ownComment} · also references this issue`,
-          "- mentions,serves artifact dispatch://DSP-40/artifact/r-md · via artifact artifact-checks",
-          `- mentions issue dispatch://DSP-50 · via comment ${ownComment}`,
-          ...between,
-          "Referenced by:",
-          "- mentions from artifact dispatch://CORE/artifact/e-md · to artifact DSP-42/checks-md",
-          "- mentions from artifact dispatch://OPS/artifact/design-notes · to issue DSP-42",
-          `- mentions from comment dispatch://DSP-50/comment/${theirComment} · to comment ${ownComment}`,
-          ...structuralInLines,
-          ...linksSection,
-        ].join("\n")
-      );
-      expect(graphIn).toEqual(["child_of,blocked_by"]);
+      expect(sections).toBe(wholeSections);
+      expect(referenceQueries).toEqual(["?versions=latest&form=summary"]);
+      expect(graphIn).toEqual([purposefulKinds]);
     });
 
     test("reads links and linked_from of null as lists with no row", async () => {
@@ -20567,7 +20631,7 @@ describe("executeDispatchTool", () => {
           ...linksSection,
         ].join("\n")
       );
-      expect(graphIn).toEqual(["child_of,blocked_by", ""]);
+      expect(graphIn).toEqual([purposefulKinds, ""]);
     });
 
     const lens = "eeeeeeee-0000-4000-8000-000000000060";
@@ -20628,10 +20692,294 @@ describe("executeDispatchTool", () => {
         expect(requests.filter((path) => path === "/api/v1/issues/DSP-42/references")).toEqual([
           "/api/v1/issues/DSP-42/references",
         ]);
-        expect(graphIn).toEqual([
-          "child_of,blocked_by",
-          "child_of,blocked_by,part_of,followed_by,affects,depends_on,has_kind,triggered_by,constrained_by,prevented_by",
-        ]);
+        expect(graphIn).toEqual([purposefulKinds]);
+      }
+    );
+
+    test("a summary with at most fifty mentions each way prints exactly the whole read's sections", async () => {
+      const { referenceQueries, graphIn, requests, sections } = await readIssue(() =>
+        response(smallSummary)
+      );
+
+      expect(sections).toBe(wholeSections);
+      expect(referenceQueries).toEqual(["?versions=latest&form=summary"]);
+      expect(graphIn).toEqual([purposefulKinds]);
+      expect(requests.filter((path) => path === "/api/v1/references")).toHaveLength(2);
+    });
+
+    test("a summary prints every kind set on purpose into the issue", async () => {
+      const kinds = [
+        "followed_by",
+        "affects",
+        "depends_on",
+        "has_kind",
+        "triggered_by",
+        "constrained_by",
+        "prevented_by",
+      ];
+      const extra = kinds.map((kind, index) =>
+        edgeIn(kind, issueOf(`DSP-${60 + index}`), { text: kind }, "2026-09-13T10:00:00Z")
+      );
+      const { graphIn, sections } = await readIssue(
+        () => response(smallSummary),
+        [...edgesIn, partOfIn, ...extra]
+      );
+
+      expect(sections).toBe(
+        [
+          "References:",
+          ...wholeReferencesLines,
+          ...between,
+          "Referenced by:",
+          ...wholeReferencedByLines,
+          ...structuralInLines,
+          partOfInLine,
+          "- follows issue dispatch://DSP-60 (followed_by · 2026-09-13T10:00:00Z)",
+          "- affects from issue dispatch://DSP-61 (affects · 2026-09-13T10:00:00Z)",
+          "- depends_on from issue dispatch://DSP-62 (depends_on · 2026-09-13T10:00:00Z)",
+          "- has_kind from issue dispatch://DSP-63 (has_kind · 2026-09-13T10:00:00Z)",
+          "- triggered_by from issue dispatch://DSP-64 (triggered_by · 2026-09-13T10:00:00Z)",
+          "- constrained_by from issue dispatch://DSP-65 (constrained_by · 2026-09-13T10:00:00Z)",
+          "- prevented_by from issue dispatch://DSP-66 (prevented_by · 2026-09-13T10:00:00Z)",
+          ...linksSection,
+        ].join("\n")
+      );
+      expect(graphIn).toEqual([purposefulKinds]);
+    });
+
+    test("a cut summary prints deliberate closure rows whole, merged kinds once, and newest mentions before the exact cut lines", async () => {
+      const out = mentionRows("out", 50);
+      const incoming = mentionRows("in", 50);
+      const deliberate = ["attests", "needs", "parent", "serves", "shaped"].map((kind, index) =>
+        row(
+          {
+            ...nodes.r,
+            id: `deliberate-${index}`,
+            ref: `dispatch://DSP-40/artifact/deliberate-${index}`,
+          },
+          kind,
+          ["mentions", kind],
+          { kind: "artifact", id: "artifact-checks" }
+        )
+      );
+      const answer = {
+        form: "summary",
+        out: summarySide(deliberate, out, 1204),
+        in: summarySide([], incoming, 14032),
+      };
+      const { sections } = await readIssue(() => response(answer));
+
+      expect(sections).toBe(
+        [
+          "References:",
+          ...["attests", "needs", "parent", "serves", "shaped"].map(
+            (kind, index) =>
+              `- mentions,${kind} artifact dispatch://DSP-40/artifact/deliberate-${index} · via artifact artifact-checks`
+          ),
+          ...out.map((link) => `- mentions comment ${link.node.ref} · via comment ${ownComment}`),
+          "- mentions: 50 of 1204 listed here, newest first. The rest: dispatch read --issue DSP-42 --references out --offset 50",
+          ...between,
+          "Referenced by:",
+          ...incoming.map((link) => `- mentions from comment ${link.node.ref} · to issue DSP-42`),
+          ...structuralInLines,
+          "- mentions: 50 of 14032 listed here, newest first. The rest: dispatch read --issue DSP-42 --references in --offset 50",
+          ...linksSection,
+        ].join("\n")
+      );
+    });
+
+    test("a successful summary with more than two hundred mentions still prints an older blocked_by", async () => {
+      const incoming = mentionRows("in", 50);
+      const answer = {
+        form: "summary",
+        out: summarySide([], []),
+        in: summarySide([], incoming, 201),
+      };
+      const { sections, graphIn } = await readIssue(
+        () => response(answer),
+        [...mentionsOfOthers, olderBlock]
+      );
+
+      expect(sections).toBe(
+        [
+          "References:",
+          "- none",
+          ...between,
+          "Referenced by:",
+          ...incoming.map((link) => `- mentions from comment ${link.node.ref} · to issue DSP-42`),
+          "- blocks issue dispatch://DSP-45 (Waiting work · 2026-08-01T10:00:00Z)",
+          "- mentions: 50 of 201 listed here, newest first. The rest: dispatch read --issue DSP-42 --references in --offset 50",
+          ...linksSection,
+        ].join("\n")
+      );
+      expect(graphIn).toEqual([purposefulKinds]);
+    });
+
+    test("a summary cut uses the server total and offset fifty after the elsewhere filter drops rows", async () => {
+      const visible = mentionRows("out", 48);
+      const answer = {
+        form: "summary",
+        out: summarySide([], [links[3], links[4], ...visible], 1204),
+        in: summarySide([], []),
+      };
+      const { sections } = await readIssue(() => response(answer));
+
+      expect(sections).toBe(
+        [
+          "References:",
+          ...visible.map(
+            (link) => `- mentions comment ${link.node.ref} · via comment ${ownComment}`
+          ),
+          "- mentions: 50 of 1204 listed here, newest first. The rest: dispatch read --issue DSP-42 --references out --offset 50",
+          ...between,
+          "Referenced by:",
+          ...structuralInLines,
+          ...linksSection,
+        ].join("\n")
+      );
+    });
+
+    test("a rest page asks once for two hundred newest mentions and advances by the returned server rows", async () => {
+      const items = mentionRows("in", 200).map((link) => disclosure(link));
+      const { result, requests, referenceQueries } = await readIssue(
+        () =>
+          response({
+            items,
+            total: 14032,
+            limit: 200,
+            offset: 50,
+            kind_class: "mentions",
+            order: "newest",
+          }),
+        [],
+        { references: "in", offset: 50 }
+      );
+
+      expect(result.text).toBe(
+        [
+          "Referenced by, mentions 51 to 250 of 14032, newest first:",
+          ...items.map(
+            ({ row: link }) => `- mentions from comment ${link.node.ref} · to issue DSP-42`
+          ),
+          "- the rest: dispatch read --issue DSP-42 --references in --offset 250",
+        ].join("\n")
+      );
+      expect(result.refused).not.toBe(true);
+      expect(referenceQueries).toEqual([
+        "?versions=latest&direction=in&kind_class=mentions&order=newest&limit=200&offset=50",
+      ]);
+      expect(requests).toEqual(["/api/v1/issues/DSP-42/references"]);
+    });
+
+    test("an outgoing rest page keeps also_references and uses a short server page to find the next offset", async () => {
+      const items = [disclosure(links[0]), disclosure(links[1], true), disclosure(links[5])];
+      const { result, referenceQueries } = await readIssue(
+        () =>
+          response({
+            items,
+            total: 100,
+            limit: 200,
+            offset: 50,
+            kind_class: "mentions",
+            order: "newest",
+          }),
+        [],
+        { references: "out", offset: 50 }
+      );
+
+      expect(result.text).toBe(
+        [
+          "References, mentions 51 to 53 of 100, newest first:",
+          `- mentions artifact dispatch://CORE/artifact/a-md · via comment ${ownComment}`,
+          `- mentions artifact dispatch://CORE/artifact/c-md · via comment ${ownComment} · also references this issue`,
+          `- mentions issue dispatch://DSP-50 · via comment ${ownComment}`,
+          "- the rest: dispatch read --issue DSP-42 --references out --offset 53",
+        ].join("\n")
+      );
+      expect(referenceQueries).toEqual([
+        "?versions=latest&direction=out&kind_class=mentions&order=newest&limit=200&offset=50",
+      ]);
+    });
+
+    test("the final rest page has no rest command", async () => {
+      const { result } = await readIssue(
+        () =>
+          response({
+            items: [disclosure(linkedFrom[3])],
+            total: 251,
+            limit: 200,
+            offset: 250,
+            kind_class: "mentions",
+            order: "newest",
+          }),
+        [],
+        { references: "in", offset: 250 }
+      );
+
+      expect(result.text).toBe(
+        [
+          "Referenced by, mentions 251 to 251 of 251, newest first:",
+          `- mentions from comment dispatch://DSP-50/comment/${theirComment} · to comment ${ownComment}`,
+        ].join("\n")
+      );
+    });
+
+    test.each([
+      ["in", 0, 0, "Referenced by, mentions after 0 of 0, newest first:\n- none"],
+      ["out", 300, 250, "References, mentions after 300 of 250, newest first:\n- none"],
+    ] as const)(
+      "an empty rest page (%s, offset %d, total %d) has no inverted range or rest command",
+      async (direction, offset, total, expected) => {
+        const { result } = await readIssue(
+          () =>
+            response({
+              items: [],
+              total,
+              limit: 200,
+              offset,
+              kind_class: "mentions",
+              order: "newest",
+            }),
+          [],
+          { references: direction, offset }
+        );
+
+        expect(result.text).toBe(expected);
+        expect(result.refused).not.toBe(true);
+      }
+    );
+
+    test("a refused rest page prints the exact refusal and retry command", async () => {
+      const { result, requests } = await readIssue(
+        () => response({ code: "REFERENCES_TIMEOUT", error: refusal }, 503),
+        [],
+        { references: "in", offset: 250 }
+      );
+
+      expect(result.text).toBe(
+        `- mentions: not read (unavailable: REFERENCES_TIMEOUT: ${refusal}). Try again: dispatch read --issue DSP-42 --references in --offset 250`
+      );
+      expect(result.refused).toBe(true);
+      expect(requests).toEqual(["/api/v1/issues/DSP-42/references"]);
+    });
+
+    const ordinaryPage = { items: [], total: 0, limit: 200, offset: 250 };
+    const restAt250 = { references: "in", offset: 250 };
+    test.each([
+      ["an ordinary page", ordinaryPage],
+      ["a whole read", { members: [], links: [], linked_from: [], truncated: false }],
+      ["a page without order", { ...ordinaryPage, kind_class: "mentions" }],
+      ["a page without kind_class", { ...ordinaryPage, order: "newest" }],
+    ])(
+      "a rest page refuses %s from a server without mention page discriminators",
+      async (_case, answer) => {
+        const { result, requests } = await readIssue(() => response(answer), [], restAt250);
+
+        expect(result.text).toBe(
+          "- mentions: not read (the server does not support mention pages). Try again: dispatch read --issue DSP-42 --references in --offset 250"
+        );
+        expect(result.refused).toBe(true);
+        expect(requests).toEqual(["/api/v1/issues/DSP-42/references"]);
       }
     );
   });

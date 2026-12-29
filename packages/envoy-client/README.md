@@ -3259,6 +3259,27 @@ says the day was not saved, or the due date not cleared, and exits 1; and `dispa
 day whose answer carries no `due_date` says the day was not saved and exits 1
 (`refuseUnsavedDueDate`), while a create with `--clear-due-date` stores what such a release
 stores, no due date, and says nothing of it.
+`dispatch read --issue <KEY>` reads the issue's reference closure once, with
+`GET /api/v1/issues/{key}/references?form=summary` (`DispatchClient.getIssueReferences`), beside
+two graph reads: the links out of the issue, and the links into it of every kind set on purpose
+(`edgesSetOnPurposeIn`). `References:` and `Referenced by:` list the closure's links that are not
+mentions whole. A direction with 50 mentions or fewer lists them too, merged with the other links
+by kind and id, as the whole closure lists them. A direction with more lists its newest 50 after
+the other links, and ends its section with
+`- mentions: 50 of <N> listed here, newest first. The rest: dispatch read --issue <KEY> --references out --offset 50`
+(`in` under `Referenced by:`): N and the offset are the server's, so a row that another section
+already prints still counts. A Dispatch release without `form=summary` answers the whole closure,
+and the command prints the whole closure, with no such line.
+`dispatch read --issue <KEY> --references in|out [--offset N]` reads one page of up to 200 of those
+mentions, newest first (`getIssueReferencePage`, with `kind_class=mentions` and `order=newest`),
+under `Referenced by, mentions <first> to <last> of <N>, newest first:` (`References, …` for
+`out`), and ends with `- the rest: dispatch read --issue <KEY> --references in --offset <next>`
+while the server holds more, where `<next>` counts the rows the server returned. A page past the
+last mention prints `…, mentions after <offset> of <N>, newest first:` and `- none`. A refused page,
+or a page without `kind_class` and `order` from a release that does not know them, prints
+`- mentions: not read (<reason>). Try again: <the same command>` and exits 1. `--references` goes
+with `--issue` alone and `--offset` only beside `--references`; any other use exits 2 before any
+request.
 With `--include-children` or `--unlink-children`, `dispatch issue-update`
 sends `POST /api/v1/issues/{key}/status-change` (`DispatchClient.changeIssueStatus`) in place of
 the PATCH. The two flags go with `--status` alone, with `--reason` beside `done`, and with

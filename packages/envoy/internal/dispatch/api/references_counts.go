@@ -30,18 +30,30 @@ func referenceDisclosureKey(node model.GraphNode) string {
 
 func (s *server) readReferenceDisclosure(w http.ResponseWriter, r *http.Request, who model.Actor, latestOnly bool, shape readShape) bool {
 	q := r.URL.Query()
-	if !q.Has("counts") && !q.Has("direction") {
+	summary, newOptions := q.Has("form"), q.Has("kind_class") || q.Has("order")
+	if !q.Has("counts") && !q.Has("direction") && !summary && !newOptions {
 		return false
 	}
 	direction, counts := q.Get("direction"), q.Has("counts")
 	limit, offset := 50, 0
-	if counts {
+	var class, order string
+	switch {
+	case summary:
+		if len(q["form"]) != 1 || q.Get("form") != "summary" || counts || q.Has("direction") || q.Has("limit") || q.Has("offset") || newOptions {
+			writeError(w, r, apicode.InvalidQuery, "form must be summary, given once and without counts, direction, kind_class, order, limit or offset")
+			return true
+		}
+		shape.members = append(shape.members, readShapeMember{"form", "summary"})
+	case newOptions && !q.Has("direction"):
+		writeError(w, r, apicode.InvalidQuery, "kind_class and order are options of a direction page: give direction=out or in")
+		return true
+	case counts:
 		if len(q["counts"]) != 1 || q.Get("counts") != "only" || q.Has("direction") || q.Has("limit") || q.Has("offset") {
 			writeError(w, r, apicode.InvalidQuery, "counts must be only and cannot be combined with direction, limit or offset")
 			return true
 		}
 		shape.members = append(shape.members, readShapeMember{"counts", "only"})
-	} else {
+	default:
 		if len(q["direction"]) != 1 || (direction != "out" && direction != "in") {
 			writeError(w, r, apicode.InvalidQuery, "direction must be out or in")
 			return true
@@ -62,24 +74,57 @@ func (s *server) readReferenceDisclosure(w http.ResponseWriter, r *http.Request,
 		}
 		shape.members = append(shape.members, readShapeMember{"direction", direction},
 			readShapeMember{"limit", strconv.Itoa(limit)}, readShapeMember{"offset", strconv.Itoa(offset)})
+		if q.Has("kind_class") {
+			class = q.Get("kind_class")
+			if len(q["kind_class"]) != 1 || (class != referenceClassDeliberate && class != referenceClassMentions) {
+				writeError(w, r, apicode.InvalidQuery, "kind_class must be deliberate or mentions, given once")
+				return true
+			}
+			shape.members = append(shape.members, readShapeMember{"kind_class", class})
+		}
+		if q.Has("order") {
+			order = q.Get("order")
+			if len(q["order"]) != 1 || order != referenceOrderNewest {
+				writeError(w, r, apicode.InvalidQuery, "order must be newest, given once")
+				return true
+			}
+			shape.members = append(shape.members, readShapeMember{"order", order})
+		}
 	}
 	noteReadShape(r.Context(), shape)
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return true
 	}
-	read, err := s.issueLinks(r.Context(), who, key, refs.LinksOut|refs.LinksIn)
+	var read refs.UnnamedReferences
+	var newest refs.NewestReferences
+	var err error
+	if summary || order != "" {
+		newest, err = s.issueNewestLinks(r.Context(), who, key)
+		read = newest.UnnamedReferences
+	} else {
+		read, err = s.issueLinks(r.Context(), who, key)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return true
 	}
 	trees := wantsDisplayTrees(r)
 	var answer any
-	if counts {
+	switch {
+	case summary:
+		answer = referenceSummaryOf(newest, newest.Name, trees)
+	case counts:
 		_, total := incomingReferenceDisclosure(read, 0, 0)
 		answer = issueReferenceCounts{ReferencesCount: len(read.Links), ReferencedByCount: total}
-	} else {
+	case class == "" && order == "":
 		answer = s.referenceDisclosurePage(read, direction, limit, offset, trees)
+	default:
+		var newestFirst func([]model.ReferenceLink)
+		if order != "" {
+			newestFirst = func(links []model.ReferenceLink) { newest.NewestFirst(linkDirection(direction), links) }
+		}
+		answer = referenceClassPage(read, newestFirst, direction, class, order, limit, offset, trees)
 	}
 	encoded, err := json.Marshal(answer)
 	if err != nil {
@@ -118,12 +163,19 @@ func incomingReferenceDisclosure(read refs.UnnamedReferences, limit, offset int)
 func (s *server) referenceDisclosurePage(read refs.UnnamedReferences, direction string, limit, offset int, trees bool) page[referenceDisclosureRow] {
 	var links []model.ReferenceLink
 	var total int
-	var alsoReferences map[string]bool
 	if direction == "in" {
 		links, total = incomingReferenceDisclosure(read, limit, offset)
 	} else {
 		total = len(read.Links)
 		links = read.Links[min(offset, total):min(offset+limit, total)]
+	}
+	read.Name(links)
+	return page[referenceDisclosureRow]{Items: referenceDisclosureRows(read, direction, links, trees), Total: total, Limit: limit, Offset: offset}
+}
+
+func referenceDisclosureRows(read refs.UnnamedReferences, direction string, links []model.ReferenceLink, trees bool) []referenceDisclosureRow {
+	var alsoReferences map[string]bool
+	if direction == "out" {
 		alsoReferences = make(map[string]bool, len(links))
 		for _, row := range links {
 			alsoReferences[referenceDisclosureKey(row.Node)] = false
@@ -135,7 +187,6 @@ func (s *server) referenceDisclosurePage(read refs.UnnamedReferences, direction 
 			}
 		}
 	}
-	read.Name(links)
 	items := make([]referenceDisclosureRow, len(links))
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		for index, link := range links {
@@ -145,5 +196,5 @@ func (s *server) referenceDisclosurePage(read refs.UnnamedReferences, direction 
 			registerGraphText(reader, link.Node, "", &row.NameTree, link.Name, blockTreeSource{})
 		}
 	})
-	return page[referenceDisclosureRow]{Items: items, Total: total, Limit: limit, Offset: offset}
+	return items
 }

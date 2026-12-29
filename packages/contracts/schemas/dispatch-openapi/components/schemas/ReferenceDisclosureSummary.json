@@ -1,0 +1,22 @@
+{
+  "properties": {
+    "form": {
+      "enum": [
+        "summary"
+      ],
+      "type": "string"
+    },
+    "in": {
+      "$ref": "#/components/schemas/ReferenceSummarySide"
+    },
+    "out": {
+      "$ref": "#/components/schemas/ReferenceSummarySide"
+    }
+  },
+  "required": [
+    "form",
+    "out",
+    "in"
+  ],
+  "type": "object"
+}

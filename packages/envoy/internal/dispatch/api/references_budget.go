@@ -22,11 +22,15 @@ func (s *server) referencesClosureAllowance() time.Duration {
 }
 
 func (s *server) inClosureRead(ctx context.Context, read func(ctx context.Context, q store.Queryer) error) error {
+	return s.inClosureReadWith(ctx, pgx.TxOptions{}, read)
+}
+
+func (s *server) inClosureReadWith(ctx context.Context, options pgx.TxOptions, read func(ctx context.Context, q store.Queryer) error) error {
 	bound := s.referencesClosureAllowance()
 	started := s.clock().Now()
 	ctx, cancel := s.clock().WithTimeout(ctx, bound+time.Second)
 	defer cancel()
-	return s.inSettingsRead(ctx, closureSettings, func(tx pgx.Tx) error {
+	return s.inSettingsReadWith(ctx, options, closureSettings, func(tx pgx.Tx) error {
 		return read(ctx, closureBudget{tx: tx, clock: s.clock(), started: started, bound: bound})
 	})
 }

@@ -1,0 +1,8 @@
+diff --git a/packages/envoy/internal/dispatch/api/references_counts.go b/packages/envoy/internal/dispatch/api/references_counts.go
+--- a/packages/envoy/internal/dispatch/api/references_counts.go
++++ b/packages/envoy/internal/dispatch/api/references_counts.go
+@@ -117,2 +117,4 @@
+ 	case counts:
++		read.Name(read.Links)
++		read.Name(read.LinkedFrom)
+ 		_, total := incomingReferenceDisclosure(read, 0, 0)

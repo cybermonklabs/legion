@@ -210,6 +210,14 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   commentHistory: (client) => client.commentHistory("comment-1", AT),
   getComments: (client) => client.getComments("DSP-1", AT),
   getIssueReferences: (client) => client.getIssueReferences("DSP-1"),
+  getIssueReferencePage: (client) =>
+    client.getIssueReferencePage("DSP-1", {
+      direction: "in",
+      kind_class: "mentions",
+      order: "newest",
+      limit: 200,
+      offset: 0,
+    }),
   getReferences: (client) => client.getReferences({ to: "DSP-1" }),
   writeHandoff: (client) => client.writeHandoff("DSP-1", "implement", { body: "{}", actor }),
   listHandoffs: (client) => client.listHandoffs("DSP-1"),

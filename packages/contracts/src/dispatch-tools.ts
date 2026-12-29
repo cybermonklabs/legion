@@ -659,7 +659,10 @@ const READ_HISTORY_RULE = "For history, use ref to name one comment or issue mes
 const READ_VIEWS = ["plan"] as const;
 const READ_VIEW_RULE =
   "Use view plan with issue alone. Omit project, artifact, ref, message, comment, history, events, all_events and as_of.";
-const READ_RULE = `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_COMMENT_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE}`;
+const READ_REFERENCE_DIRECTIONS = ["in", "out"] as const;
+const READ_REFERENCES_RULE =
+  "Use references with issue alone, and offset only with references. Omit project, artifact, ref, message, comment, history, view, events, all_events and as_of.";
+const READ_RULE = `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_COMMENT_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE} ${READ_REFERENCES_RULE}`;
 
 const DISPATCH_OWNER_RULES: readonly string[] = [
   DOCUMENT_OWNER_RULE,
@@ -683,6 +686,8 @@ function readProblem(value: unknown): string | undefined {
     readonly events?: unknown;
     readonly all_events?: unknown;
     readonly as_of?: unknown;
+    readonly references?: unknown;
+    readonly offset?: unknown;
   };
   const historyKept = input.history !== true || typeof input.ref === "string";
   const viewKept =
@@ -697,6 +702,20 @@ function readProblem(value: unknown): string | undefined {
       input.events === undefined &&
       input.all_events === undefined &&
       input.as_of === undefined);
+  const referencesKept =
+    (input.references === undefined && input.offset === undefined) ||
+    (input.references !== undefined &&
+      typeof input.issue === "string" &&
+      input.project === undefined &&
+      input.artifact === undefined &&
+      input.ref === undefined &&
+      input.message === undefined &&
+      input.comment === undefined &&
+      input.history === undefined &&
+      input.view === undefined &&
+      input.events === undefined &&
+      input.all_events === undefined &&
+      input.as_of === undefined);
   const conversation =
     typeof input.message === "string"
       ? { other: input.comment, rule: READ_MESSAGE_RULE }
@@ -708,6 +727,7 @@ function readProblem(value: unknown): string | undefined {
       [readOwner.check(value), READ_OWNER_RULE],
       [historyKept, READ_HISTORY_RULE],
       [viewKept, READ_VIEW_RULE],
+      [referencesKept, READ_REFERENCES_RULE],
     ]);
   }
   const alone =
@@ -720,6 +740,7 @@ function readProblem(value: unknown): string | undefined {
     [alone, conversation.rule],
     [historyKept, READ_HISTORY_RULE],
     [viewKept, READ_VIEW_RULE],
+    [referencesKept, READ_REFERENCES_RULE],
   ]);
 }
 
@@ -2927,7 +2948,9 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "Each can be at most 3,750,000 bytes, and the read shows at most 10 MiB total. " +
       "Open pictures listed by reference with dispatch doc-read. For a picture over 3,750,000 bytes, use the printed download path with dispatch api --path. " +
       "Use --view plan with issue alone to read every page of its Plan in place of the issue summary. " +
-      "Each task line gives the task's issue, block and text. Tasks follow the tasks they need. Each issue has a line for its start and done positions.",
+      "Each task line gives the task's issue, block and text. Tasks follow the tasks they need. Each issue has a line for its start and done positions. " +
+      "In an issue summary, References and Referenced by list the links set on purpose whole, and at most the newest 50 mentions each way. " +
+      "Where a direction has more, its last line gives the count and the command for the rest: --references with in or out, 200 mentions a page, newest first.",
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z.string().describe("Project key owning the document.").optional(),
@@ -2984,6 +3007,19 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
           "Use plan with issue alone to read its Plan and the Plans of its descendants. " +
             "Each task appears once with its issue, after the tasks it needs. Each issue shows its start and done positions. " +
             "The read groups and labels tasks in a cycle. Unscheduled tasks have no position."
+        )
+        .optional(),
+      references: z
+        .enum(READ_REFERENCE_DIRECTIONS)
+        .describe(
+          "Use with issue alone to list the issue's mentions, up to 200, newest first: in for links to the issue, out for links from it. " +
+            "A last line gives the command for the next page while more remain."
+        )
+        .optional(),
+      offset: z
+        .number({ int: true, min: 0 })
+        .describe(
+          "Mentions to skip before the page; nonnegative integer; default 0. Use with references."
         )
         .optional(),
       as_of: asOfArgument(

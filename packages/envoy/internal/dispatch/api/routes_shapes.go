@@ -140,6 +140,9 @@ type issueReferencesQuery struct {
 	Direction string `query:"direction" enum:"out,in"`
 	Limit     int    `query:"limit"`
 	Offset    int    `query:"offset"`
+	Form      string `query:"form" enum:"summary"`
+	KindClass string `query:"kind_class" enum:"deliberate,mentions"`
+	Order     string `query:"order" enum:"newest"`
 }
 
 type referenceTargetsQuery struct {

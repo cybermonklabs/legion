@@ -122,7 +122,7 @@ func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey str
 	return seenReferences(ctx, closure), nil
 }
 
-func (s *server) issueLinks(ctx context.Context, who model.Actor, issueKey string, directions refs.Directions) (refs.UnnamedReferences, error) {
+func (s *server) issueLinks(ctx context.Context, who model.Actor, issueKey string) (refs.UnnamedReferences, error) {
 	who, err := s.graphReader(ctx, who)
 	if err != nil {
 		return refs.UnnamedReferences{}, err
@@ -130,11 +130,30 @@ func (s *server) issueLinks(ctx context.Context, who model.Actor, issueKey strin
 	var read refs.UnnamedReferences
 	err = s.inClosureRead(ctx, func(ctx context.Context, q store.Queryer) error {
 		var err error
-		read, err = refs.ClosureLinks(ctx, q, who, issueKey, s.deps.Origins, directions)
+		read, err = refs.ClosureLinks(ctx, q, who, issueKey, s.deps.Origins)
 		return err
 	})
 	if err != nil {
 		return refs.UnnamedReferences{}, s.closureReadError(err)
+	}
+	seen := seenReferences(ctx, refs.References{Links: read.Links, LinkedFrom: read.LinkedFrom})
+	read.Links, read.LinkedFrom = seen.Links, seen.LinkedFrom
+	return read, nil
+}
+
+func (s *server) issueNewestLinks(ctx context.Context, who model.Actor, key string) (refs.NewestReferences, error) {
+	who, err := s.graphReader(ctx, who)
+	if err != nil {
+		return refs.NewestReferences{}, err
+	}
+	var read refs.NewestReferences
+	err = s.inClosureRead(ctx, func(ctx context.Context, q store.Queryer) error {
+		var err error
+		read, err = refs.NewestClosureLinks(ctx, q, who, key, s.deps.Origins)
+		return err
+	})
+	if err != nil {
+		return refs.NewestReferences{}, s.closureReadError(err)
 	}
 	seen := seenReferences(ctx, refs.References{Links: read.Links, LinkedFrom: read.LinkedFrom})
 	read.Links, read.LinkedFrom = seen.Links, seen.LinkedFrom

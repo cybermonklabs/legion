@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  An issue's dispatch read lists every deliberate link and its newest 50 mentions
+  in each direction. A cut line gives the total and a command to read the rest,
+  200 mentions at a time with --references in or out and --offset. Older servers
+  keep the whole-read output; an unsupported mention page is refused explicitly.
+time: 2026-12-29T11:55:00Z
+custom:
+  Issue: INFRA-7284

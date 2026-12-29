@@ -71,7 +71,9 @@ import type {
   IssuePriority,
   IssueProposed,
   IssueRead,
+  IssueReferenceClassPageAnswer,
   IssueReferencesAnswer,
+  IssueReferencesSummaryAnswer,
   IssueRouteStatus,
   IssueSteps,
   IssueSummary,
@@ -91,6 +93,7 @@ import type {
   NodeStateInput,
   NodeStateWritten,
   OpenAsksResponse,
+  PageOfReferenceDisclosureRow,
   PointerInput,
   PointerWritten,
   PostHistoryRead,
@@ -100,6 +103,7 @@ import type {
   Project,
   ProjectPlans,
   RecordCheckResultInput,
+  ReferenceKindClass,
   RelatedCheckInput,
   RequestKeyReceived,
   ResolveAskInput,
@@ -782,6 +786,19 @@ export type GraphReferencesQuery = ({ readonly to: string } | { readonly from: s
   readonly dependencyKind?: NonNullable<GraphEdge["dependency_kind"]>;
   readonly since?: number;
 };
+
+export interface IssueReferencePageQuery {
+  readonly direction: "in" | "out";
+  readonly kind_class: ReferenceKindClass;
+  readonly order: "newest";
+  readonly limit: number;
+  readonly offset: number;
+}
+
+export type IssueReferencePageRead =
+  | IssueReferenceClassPageAnswer
+  | PageOfReferenceDisclosureRow
+  | IssueReferencesAnswer;
 
 export interface IssueReadOptions {
   readonly events?: number | "all" | undefined;
@@ -3208,12 +3225,26 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v1", "projects", project, "plans"], undefined, query);
   }
 
-  async getIssueReferences(issue: string): Promise<IssueReferencesAnswer> {
+  async getIssueReferences(
+    issue: string
+  ): Promise<IssueReferencesSummaryAnswer | IssueReferencesAnswer> {
     return this.#json(
       "GET",
       ["api", "v1", "issues", await this.#resolveIssue(issue), "references"],
       undefined,
-      { versions: "latest" }
+      { versions: "latest", form: "summary" }
+    );
+  }
+
+  async getIssueReferencePage(
+    issue: string,
+    query: IssueReferencePageQuery
+  ): Promise<IssueReferencePageRead> {
+    return this.#json(
+      "GET",
+      ["api", "v1", "issues", await this.#resolveIssue(issue), "references"],
+      undefined,
+      { versions: "latest", ...query }
     );
   }
 

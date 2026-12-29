@@ -177,9 +177,9 @@ describe("DispatchClient", () => {
       session: "ses_checker",
       summary: "Checked the integration.",
       body: "",
-      status: "historical",
+      status: "historical" as const,
     };
-    const returned = { ...history, status: "returned", reason: "Check the new head." };
+    const returned = { ...history, status: "returned" as const, reason: "Check the new head." };
     const { fetchImpl, requests } = fakeFetch([
       jsonResponse(history),
       jsonResponse(returned),
@@ -604,7 +604,7 @@ describe("DispatchClient", () => {
       jsonResponse(
         routeAnswer("POST /api/v1/artifacts/{id}/comments", { artifact_id: "artifact-1" })
       ),
-      ...Array.from({ length: 6 }, read),
+      ...Array.from({ length: 7 }, read),
     ]);
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -629,6 +629,13 @@ describe("DispatchClient", () => {
     });
     await client.getArtifactEvents("artifact-1");
     await client.getIssueReferences("CORE-1");
+    await client.getIssueReferencePage("CORE-1", {
+      direction: "out",
+      kind_class: "mentions",
+      order: "newest",
+      limit: 200,
+      offset: 50,
+    });
     await client.getArtifactReferences("artifact-1");
     await client.getReferences({ to: "dispatch://CORE-1/ask/ask-1" });
     await client.getReferences({
@@ -650,7 +657,8 @@ describe("DispatchClient", () => {
       "/api/v1/artifacts/artifact-1/comments",
       "/api/v1/artifacts/artifact-1/comments",
       "/api/v1/artifacts/artifact-1/events?after=0&limit=200",
-      "/api/v1/issues/CORE-1/references?versions=latest",
+      "/api/v1/issues/CORE-1/references?versions=latest&form=summary",
+      "/api/v1/issues/CORE-1/references?versions=latest&direction=out&kind_class=mentions&order=newest&limit=200&offset=50",
       "/api/v1/artifacts/artifact-1/references",
       "/api/v1/references?to=dispatch%3A%2F%2FCORE-1%2Fask%2Fask-1",
       "/api/v1/references?from=dispatch%3A%2F%2FCORE%2Fartifact%2Frunbook-md&kind=mentions%2Cattached_to&since=918",

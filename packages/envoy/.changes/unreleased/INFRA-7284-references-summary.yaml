@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  GET /api/v1/issues/{key}/references takes form=summary, which reads one closure
+  and answers each way's deliberate links whole and its newest 50 mentions with
+  their count. Its direction pages take kind_class=deliberate or mentions and
+  order=newest, and a page read with either names it in its answer. The candidate
+  dispatch_read refuses the references and offset arguments. Reads without these
+  options answer as before.
+time: 2026-12-29T10:50:00Z
+custom:
+  Issue: INFRA-7284

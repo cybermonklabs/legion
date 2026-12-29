@@ -1,6 +1,7 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+load(":references_oracle.bzl", "references_disclosure_proofs")  # keep
 
 workspace_sources(name = "tree")
 
@@ -1369,3 +1370,6 @@ go_control_test(
     library = ":api",
     patch = "//scripts:e2e/controls/composed-workflows/parent-approval.patch",
 )
+
+# keep
+references_disclosure_proofs(of = "api_test")

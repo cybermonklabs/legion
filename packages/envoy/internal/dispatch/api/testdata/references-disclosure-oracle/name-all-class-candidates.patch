@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/api/references_summary.go b/packages/envoy/internal/dispatch/api/references_summary.go
+--- a/packages/envoy/internal/dispatch/api/references_summary.go
++++ b/packages/envoy/internal/dispatch/api/references_summary.go
+@@ -112,7 +112,7 @@
+ 	}
+ 	total := len(links)
+ 	window := links[min(offset, total):min(offset+limit, total)]
+-	read.Name(window)
++	read.Name(links)
+ 	return referenceDisclosureClassPage{
+ 		page:      page[referenceDisclosureRow]{Items: referenceDisclosureRows(read, direction, window, trees), Total: total, Limit: limit, Offset: offset},
+ 		KindClass: class,

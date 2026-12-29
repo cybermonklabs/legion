@@ -167,7 +167,8 @@ func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name s
 		}
 	}
 	if name == "dispatch_read" {
-		if issue == "" || project != "" || artifact != "" || args["message"] != nil || args["events"] != nil || args["all_events"] == true || args["history"] == true || args["view"] != nil {
+		if issue == "" || project != "" || artifact != "" || args["message"] != nil || args["events"] != nil || args["all_events"] == true || args["history"] == true || args["view"] != nil ||
+			args["references"] != nil || args["offset"] != nil {
 			return refuse("candidate issue reads name one issue or its children")
 		}
 		query := url.Values{"exclude": {"artifacts"}}

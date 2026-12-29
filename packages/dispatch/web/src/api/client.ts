@@ -103,10 +103,13 @@ import type {
 } from "./types";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
-export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
+export type IssueReferenceShape = Pick<
+  Query<IssueReferenceRoute, "get">,
+  "counts" | "direction" | "limit" | "offset"
+>;
 export type IssueReferencePresentation =
   | IssueReferencesAnswer
-  | Json200<Op<IssueReferenceRoute, "get">>;
+  | Exclude<Json200<Op<IssueReferenceRoute, "get">>, { form: "summary" }>;
 
 export type FetchImplementation = (
   input: RequestInfo | URL,
@@ -2228,11 +2231,17 @@ export class DispatchApiClient {
     await this.send(unsubscribeArtifactRequest(id, sessionId), bounds);
   }
 
-  getIssueReferences(
+  async getIssueReferences(
     key: string,
     shape?: IssueReferenceShape
   ): Promise<IssueReferencePresentation> {
-    return this.read("/api/v1/issues/{key}/references", { key }, { ...shape, versions: "latest" });
+    const answer = await this.read(
+      "/api/v1/issues/{key}/references",
+      { key },
+      { ...shape, versions: "latest" }
+    );
+    if ("form" in answer) throw new Error("Expected reference counts or rows, not a summary.");
+    return answer;
   }
 
   getIssueCollaborators(key: string) {
