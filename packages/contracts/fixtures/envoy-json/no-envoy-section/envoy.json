@@ -1,6 +1,0 @@
-{
-  "dispatch": {
-    "enabled": true,
-    "serverUrl": "https://dispatch.internal.example"
-  }
-}

@@ -902,7 +902,7 @@ func (q *taskIssueQueue) recoverVerifiedCloseBeforeTaskStop(ctx context.Context,
 	issue, err := store.ReadOnly(ctx, q.work.pool, "read a root before its stop", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
 		return q.work.records.Issue(ctx, tx, snapshot.Issue)
 	})
-	if err != nil || issue == nil || issue.VerifiedClosedRoot() || !issue.TaskRootNeedsHistory(through) {
+	if err != nil || issue == nil || issue.Parent != nil || issue.VerifiedClosedRoot() || !issue.TaskRootNeedsHistory(through) {
 		return nil, err
 	}
 	closed, err := intake.ReadUnobservedTaskClose(ctx, q.work.dispatch.EventsPage, issue.Key, issue.LastDispatchSeq, through)
@@ -1100,6 +1100,16 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	}
 	if err := q.work.catchUpPendingOwnWrite(ctx, fact); err != nil {
 		return false, err
+	}
+	if resume && !change.Reopened && !recovered && snapshot.Status == "todo" &&
+		snapshot.Parent == nil && snapshot.Labeled && snapshot.Admission.Eligible {
+		issue, err := store.ReadOnly(ctx, q.work.pool, "distinguish first admission from a retained resume",
+			func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+				return q.work.records.Issue(ctx, tx, snapshot.Issue)
+			})
+		if err != nil || issue == nil {
+			return false, err
+		}
 	}
 	if fact.TaskRootHistory == nil && (fact.Parent != "" || change.ParentChanged || stop) {
 		var closed bool

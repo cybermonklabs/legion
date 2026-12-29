@@ -1,5 +1,0 @@
---- a/greeting.txt
-+++ b/greeting.txt
-@@ -1,2 +1,2 @@
--hello
-+hello, world

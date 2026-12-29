@@ -1,5 +1,0 @@
-kind: Fixed
-body: The skill-scenario rig checks that a given Postgres URL names this machine before the shared PostgreSQL URL helper reads it, and its notes print no part of a URL that the helper refuses, one with an sslpassword parameter included.
-time: 2026-12-25T20:35:00Z
-custom:
-    Issue: pr12596

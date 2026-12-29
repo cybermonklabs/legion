@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  The Bazel targets of the controller process tests take only the controller's role prompt from the daemon's prompts, instead of every Markdown file there.
-  The T36, T38 and texts targets take, from the daemon's `internal/api` and `internal/daemon` packages, only the four rig test sources that `label-texts.sh` requires, instead of every Go file and `testdata/` file of both packages.
-time: 2026-12-26T20:30:00Z
-custom:
-  Issue: INFRA-8747

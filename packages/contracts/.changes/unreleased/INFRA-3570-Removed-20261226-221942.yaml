@@ -1,6 +1,0 @@
-kind: Removed
-body: |-
-  Daemon API entry `20261228072956_round-and-close-read-nothing` removes the pod release confirmation and records routes and the `podReleaseRecords` key from state and issue records. The TypeScript schemas no longer expose the removed requests or records.
-time: 2026-12-26T22:19:42Z
-custom:
-  Issue: INFRA-3570

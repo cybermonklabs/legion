@@ -1,1 +1,0 @@
-- **Failing acceptance.** For a bound task, name the input tasks that need repair in `failed_tasks`. For ordered steps, use `request_backward_move` for required repair. Missing evidence alone does not return work.
