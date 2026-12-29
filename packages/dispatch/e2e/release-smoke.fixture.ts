@@ -136,7 +136,7 @@ trap stop TERM INT
 # Each stand-in server binds port 0 and the port is read from what it prints, so no other program
 # can take a port found free first.
 serve() {
-  local name=$1 binary=$2 web=$3 root commit log
+  local name=$1 binary=$2 web=$3 root commit log listener_output listening
   local binary_of=STUB_\${name}_BINARY web_of=STUB_\${name}_WEB commit_of=STUB_\${name}_COMMIT
   local instance_of=STUB_\${name}_INSTANCE
   web=\${!web_of:-$web}
@@ -145,14 +145,13 @@ serve() {
   cp -R "$web/." "$root/"
   printf '{"ok":true,"commit":"%s"}' "$commit" > "$root/healthz"
   log="$root.server"
-  python3 -u -m http.server 0 --bind 127.0.0.1 --directory "$root" > "$log" 2>&1 &
+  exec {listener_output}< <(exec python3 -u -m http.server 0 --bind 127.0.0.1 --directory "$root" 2>"$log")
   children+=($!)
-  port=""
-  for _ in $(seq 100); do
-    [[ $(< "$log") =~ port\\ ([0-9]+) ]] && { port=\${BASH_REMATCH[1]}; break; }
-    sleep 0.1
-  done
-  [ -n "$port" ] || give_up "the stand-in server of $name named no port within 10 s: $(< "$log")"
+  if ! IFS= read -r -t 10 -u "$listener_output" listening || [[ ! $listening =~ port\\ ([0-9]+) ]]; then
+    give_up "the stand-in server of $name named no port within 10 s: $(< "$log")"
+  fi
+  port=\${BASH_REMATCH[1]}
+  exec {listener_output}<&-
   (
     export DISPATCH_PORT="$port" DISPATCH_WEB_DIST="$web"
     if [ -n "\${DISPATCH_E2E_RELEASE_LOG_DIR:-}" ]; then
@@ -163,11 +162,8 @@ serve() {
     exec "\${!binary_of:-$binary}" 600
   ) &
   children+=($!)
-  for _ in $(seq 100); do
-    curl -fsS -o /dev/null "http://127.0.0.1:$port/healthz" 2>/dev/null && return 0
-    sleep 0.1
-  done
-  give_up "the stand-in server of $name did not answer /healthz within 10 s"
+  curl -fsS --max-time 10 -o /dev/null "http://127.0.0.1:$port/healthz" 2>/dev/null ||
+    give_up "the stand-in server of $name did not answer /healthz within 10 s"
 }
 if [ "\${DISPATCH_E2E_PROCESSES:-1}" = 2 ]; then
   serve B "$DISPATCH_E2E_BINARY_B" "\${DISPATCH_E2E_WEB_DIST_B:-$DISPATCH_E2E_WEB_DIST}"
