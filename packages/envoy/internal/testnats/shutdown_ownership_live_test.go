@@ -16,65 +16,115 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestACleanupCutoffRetainsTheShutdownAndStore(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"stop", "lame-duck"} {
-		for _, phase := range []string{"shutdown", "wait"} {
-			t.Run(mode+"/"+phase, func(t *testing.T) {
-				owner := &lifecycleOwner{errorRecorder: &errorRecorder{TB: t}}
-				server, _ := Start(owner)
-				t.Cleanup(owner.run)
-				marker := filepath.Join(server.StoreDir(), "owned")
-				if err := os.WriteFile(marker, []byte("still owned"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				hold, returned := holdInstanceShutdown(t, server, mode, phase)
-
-				owner.deadline = time.Now().Add(time.Second)
-				owner.run()
-				wantOwnedStore(t, marker)
-				wantShutdownFailure(t, owner.recorded(), server)
-				server.relay.mu.Lock()
-				closed := server.relay.closed
-				server.relay.mu.Unlock()
-				if !closed {
-					t.Fatal("expired cleanup left the relay open")
-				}
-				wantStartRefused(t, server)
-
-				server.Stop(owner)
-				failures := owner.recorded()
-				if len(failures) != 2 {
-					t.Fatalf("the repeated stop recorded %d failures, want 2 including cleanup: %q", len(failures), failures)
-				}
-				wantShutdownFailure(t, failures[1:], server)
-				wantOwnedStore(t, marker)
-
-				owner.run()
-				if failures := owner.recorded(); len(failures) != 3 {
-					t.Fatalf("the repeated cleanup recorded %d failures, want 3: %q", len(failures), failures)
-				}
-				wantOwnedStore(t, marker)
-				hold.release()
-				testwait.Receive(t, "the held shutdown to return", returned)
-				server.Stop(t)
-				owner.run()
-				if _, err := os.Stat(filepath.Dir(server.StoreDir())); !os.IsNotExist(err) {
-					t.Fatalf("the completed instance's directory remains after cleanup: %v", err)
-				}
-				if failures := owner.recorded(); len(failures) != 3 {
-					t.Fatalf("cleanup after completion added a failure: %q", failures)
-				}
-				hold.wantBegunOnce(t, mode)
-				if got := hold.waits.Load(); got != 1 {
-					t.Fatalf("the instance's WaitForShutdown ran %d times, want 1", got)
-				}
-			})
+	starts := []struct {
+		name     string
+		inMemory bool
+		start    func(testing.TB) (*Server, string)
+	}{{"disk", false, Start}, {"memory", true, StartOnMemoryFilesystem}}
+	for _, start := range starts {
+		for _, mode := range []string{"stop", "lame-duck"} {
+			for _, phase := range []string{"shutdown", "wait"} {
+				t.Run(start.name+"/"+mode+"/"+phase, func(t *testing.T) {
+					testCleanupCutoffRetainsTheShutdownAndStore(t, start.inMemory, start.start, mode, phase)
+				})
+			}
 		}
 	}
+}
+
+func testCleanupCutoffRetainsTheShutdownAndStore(t *testing.T, inMemory bool, start func(testing.TB) (*Server, string), mode, phase string) {
+	if inMemory {
+		if err := memoryFilesystem(memoryRoot); err != nil {
+			t.Skipf("no memory filesystem: %s %v", memoryRoot, err)
+		}
+	}
+	owner := &lifecycleOwner{errorRecorder: &errorRecorder{TB: t}}
+	server, _ := start(owner)
+	t.Cleanup(owner.run)
+	instance := filepath.Dir(server.StoreDir())
+	owned := filepath.Dir(instance)
+	if inMemory && (filepath.Dir(owned) != memoryRoot || !strings.HasPrefix(filepath.Base(owned), ownedDirectory)) {
+		t.Skipf("the store went to the disk, at %s: memoryDirectoryOrDisk logged why", server.StoreDir())
+	}
+	marker := filepath.Join(server.StoreDir(), "owned")
+	if err := os.WriteFile(marker, []byte("still owned"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hold, returned := holdInstanceShutdown(t, server, mode, phase)
+
+	owner.deadline = time.Now().Add(time.Second)
+	owner.run()
+	wantOwnedStore(t, marker)
+	wantShutdownFailure(t, owner.recorded(), server)
+	if !relayClosed(server) {
+		t.Fatal("expired cleanup left the relay open")
+	}
+	wantStartRefused(t, server)
+
+	server.Stop(owner)
+	failures := owner.recorded()
+	if len(failures) != 2 {
+		t.Fatalf("the repeated stop recorded %d failures, want 2 including cleanup: %q", len(failures), failures)
+	}
+	wantShutdownFailure(t, failures[1:], server)
+	wantOwnedStore(t, marker)
+
+	owner.run()
+	if failures := owner.recorded(); len(failures) != 3 {
+		t.Fatalf("the repeated cleanup recorded %d failures, want 3: %q", len(failures), failures)
+	}
+	wantOwnedStore(t, marker)
+	hold.release()
+	testwait.Receive(t, "the held shutdown to return", returned)
+	server.Stop(t)
+	owner.run()
+	if _, err := os.Stat(instance); !os.IsNotExist(err) {
+		t.Fatalf("the completed instance's directory remains after cleanup: %v", err)
+	}
+	if _, err := os.Stat(owned); inMemory && !os.IsNotExist(err) {
+		t.Fatalf("the memory directory of the completed instance remains after cleanup: %v", err)
+	}
+	if failures := owner.recorded(); len(failures) != 3 {
+		t.Fatalf("cleanup after completion added a failure: %q", failures)
+	}
+	hold.wantBegunOnce(t, mode)
+	if got := hold.waits.Load(); got != 1 {
+		t.Fatalf("the instance's WaitForShutdown ran %d times, want 1", got)
+	}
+}
+
+func TestAServerThatOutlivesItsTestKeepsItsStoreUntilItIsDown(t *testing.T) {
+	t.Parallel()
+	owner := &lifecycleOwner{errorRecorder: &errorRecorder{TB: t}}
+	server, stop := StartUnbound(owner)
+	t.Cleanup(func() { _ = stop() })
+	marker := filepath.Join(server.StoreDir(), "owned")
+	if err := os.WriteFile(marker, []byte("still owned"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hold, returned := holdInstanceShutdown(t, server, "stop", "wait")
+
+	owner.deadline = time.Now().Add(time.Second)
+	if err := stop(); err == nil || !strings.Contains(err.Error(), server.URL()) {
+		t.Fatalf("the stop of %s while its shutdown is held returned %v, want an error that names the server", server.URL(), err)
+	}
+	wantOwnedStore(t, marker)
+	wantStartRefused(t, server)
+
+	hold.release()
+	testwait.Receive(t, "the held shutdown to return", returned)
+	owner.deadline = time.Time{}
+	_ = stop()
+	if _, err := os.Stat(filepath.Dir(server.StoreDir())); !os.IsNotExist(err) {
+		t.Fatalf("the directory of the server that is down remains: %v", err)
+	}
+	hold.wantBegunOnce(t, "stop")
 }
 
 func TestACompletedShutdownAllowsRestartOnTheSameStore(t *testing.T) {
@@ -157,54 +207,53 @@ func TestAnUnfinishedShutdownPreventsStoreAndConfigMutation(t *testing.T) {
 
 			hold, returned := holdInstanceShutdown(t, server, mode, "wait")
 			messages := filepath.Join(server.StoreDir(), "jetstream", "$G", "streams", "UNCUT", "msgs")
-			var files []struct {
-				path string
-				data []byte
-			}
+			var files []storedFile
 			for _, path := range []string{filepath.Join(messages, "1.blk"), filepath.Join(messages, "index.db"), server.configPath} {
 				data, err := os.ReadFile(path)
 				if err != nil {
 					t.Fatalf("read %s before attempting mutation during held completion: %v", path, err)
 				}
-				files = append(files, struct {
-					path string
-					data []byte
-				}{path, data})
+				files = append(files, storedFile{path, data})
 			}
 			owner.deadline = time.Now().Add(time.Second)
-			called := false
+			keepCalled := false
 			var before, after int64
-			cut := &fatalRecorder{TB: owner}
-			testwait.Returns(t, "CutStream to refuse mutation before shutdown completion", func() {
-				before, after = server.CutStream(cut, "UNCUT", func(int64) int64 {
-					called = true
-					return 0
-				})
-			})
-			if called || before != 0 || after != 0 {
-				t.Errorf("CutStream proceeded before shutdown completion: keep called %t, sizes %d and %d", called, before, after)
+			refusals := []struct {
+				name string
+				call func(testing.TB)
+			}{
+				{"CutStream", func(tb testing.TB) {
+					before, after = server.CutStream(tb, "UNCUT", func(int64) int64 {
+						keepCalled = true
+						return 0
+					})
+				}},
+				{"Restart", func(tb testing.TB) { server.Restart(tb, "jetstream {}\nserver_name: changed-on-restart\n") }},
+				{"FlipStored", func(tb testing.TB) { server.FlipStored(tb, "UNCUT", []byte("must remain whole")) }},
 			}
-			wantShutdownFailure(t, owner.recorded(), server)
-			restart := &fatalRecorder{TB: owner}
-			testwait.Returns(t, "Restart to refuse config replacement before shutdown completion", func() {
-				server.Restart(restart, "jetstream {}\nserver_name: changed-on-restart\n")
-			})
-			failures := owner.recorded()
-			if len(failures) != 2 {
-				t.Fatalf("Restart recorded %d failures, want 2 including CutStream: %q", len(failures), failures)
+			for i, refusal := range refusals {
+				recorder := &fatalRecorder{TB: owner}
+				testwait.Returns(t, refusal.name+" to refuse a change before shutdown completion", func() { refusal.call(recorder) })
+				failures := owner.recorded()
+				if len(failures) != i+1 {
+					t.Fatalf("%s left %d failures, want %d, one for each refusal so far: %q", refusal.name, len(failures), i+1, failures)
+				}
+				wantShutdownFailure(t, failures[i:], server)
+				if recorder.message != "" {
+					t.Fatalf("%s reached a later fatal: %q", refusal.name, recorder.message)
+				}
+				if server.running() {
+					t.Fatalf("%s launched before shutdown completion", refusal.name)
+				}
 			}
-			wantShutdownFailure(t, failures[1:], server)
+			if keepCalled || before != 0 || after != 0 {
+				t.Errorf("CutStream proceeded before shutdown completion: keep called %t, sizes %d and %d", keepCalled, before, after)
+			}
 			for _, file := range files {
 				data, err := os.ReadFile(file.path)
 				if err != nil || string(data) != string(file.data) {
 					t.Errorf("unfinished shutdown allowed mutation of %s: error %v, contents unchanged %t", file.path, err, string(data) == string(file.data))
 				}
-			}
-			if cut.message != "" || restart.message != "" {
-				t.Fatalf("the refused mutations reached a later fatal: CutStream %q, Restart %q", cut.message, restart.message)
-			}
-			if server.running() {
-				t.Fatal("Restart launched before shutdown completion")
 			}
 
 			hold.release()
@@ -228,13 +277,14 @@ func TestAnUnfinishedShutdownPreventsStoreAndConfigMutation(t *testing.T) {
 			reader.Close()
 			server.Stop(t)
 			owner.run()
-			if failures := owner.recorded(); len(failures) != 2 {
+			if failures := owner.recorded(); len(failures) != len(refusals) {
 				t.Fatalf("cleanup after completion added a failure: %q", failures)
 			}
 		})
 	}
 }
 
+//nolint:paralleltest // goroutinetest.Running searches every goroutine for (*serverStop).join, which another test's stop would match.
 func TestRegisteredCleanupJoinsRealShutdownAfterStopCutoff(t *testing.T) {
 	owner := &lifecycleOwner{errorRecorder: &errorRecorder{TB: t}}
 	server, _ := Start(owner)
@@ -245,7 +295,7 @@ func TestRegisteredCleanupJoinsRealShutdownAfterStopCutoff(t *testing.T) {
 	}
 	actual := server.natsServer()
 	server.mu.Lock()
-	down := server.shutdown.done
+	down := server.stopping.down
 	server.mu.Unlock()
 	gate := &shutdownNoticeHold{Logger: server.log, reached: make(chan struct{}), gate: make(chan struct{})}
 	actual.SetLoggerV2(gate, false, false, false)
@@ -272,7 +322,6 @@ func TestRegisteredCleanupJoinsRealShutdownAfterStopCutoff(t *testing.T) {
 	if now := time.Now(); giveUp.After(now) || !last.After(now) {
 		t.Fatalf("the owner's deadline does not separate Stop's give-up at %s, already past, from cleanup's end at %s, still ahead", giveUp, last)
 	}
-	owner.deadlineRead = make(chan struct{})
 	actorDone := make(chan struct{})
 	cancelActor := make(chan struct{})
 	actorResult := make(chan error, 1)
@@ -283,10 +332,12 @@ func TestRegisteredCleanupJoinsRealShutdownAfterStopCutoff(t *testing.T) {
 	})
 	go func() {
 		defer close(actorDone)
-		select {
-		case <-owner.deadlineRead:
-		case <-cancelActor:
-			return
+		for len(goroutinetest.Running("testnats.(*serverStop).join(")) == 0 {
+			select {
+			case <-cancelActor:
+				return
+			case <-time.After(testwait.Poll):
+			}
 		}
 		defer gate.release()
 		data, err := os.ReadFile(marker)
@@ -294,10 +345,7 @@ func TestRegisteredCleanupJoinsRealShutdownAfterStopCutoff(t *testing.T) {
 			actorResult <- fmt.Errorf("cleanup lost the unfinished real instance's store: data %q, error %v", data, err)
 			return
 		}
-		server.relay.mu.Lock()
-		closed := server.relay.closed
-		server.relay.mu.Unlock()
-		if closed {
+		if relayClosed(server) {
 			actorResult <- fmt.Errorf("cleanup closed the relay before joining real Shutdown")
 			return
 		}
@@ -319,10 +367,7 @@ func TestRegisteredCleanupJoinsRealShutdownAfterStopCutoff(t *testing.T) {
 	if _, err := os.Stat(filepath.Dir(server.StoreDir())); !os.IsNotExist(err) {
 		t.Fatalf("the completed real instance's directory remains after cleanup: %v", err)
 	}
-	server.relay.mu.Lock()
-	closed := server.relay.closed
-	server.relay.mu.Unlock()
-	if !closed {
+	if !relayClosed(server) {
 		t.Fatal("joined cleanup left the relay open")
 	}
 	if got := gate.stops.Load(); got != 1 {
@@ -352,18 +397,13 @@ func (h *shutdownNoticeHold) release() { h.once.Do(func() { close(h.gate) }) }
 
 type lifecycleOwner struct {
 	*errorRecorder
-	cleanups     []func()
-	deadline     time.Time
-	deadlineRead chan struct{}
-	deadlineSeen sync.Once
+	cleanups []func()
+	deadline time.Time
 }
 
 func (o *lifecycleOwner) Cleanup(clean func()) { o.cleanups = append(o.cleanups, clean) }
 
 func (o *lifecycleOwner) Deadline() (time.Time, bool) {
-	if o.deadlineRead != nil {
-		o.deadlineSeen.Do(func() { close(o.deadlineRead) })
-	}
 	if !o.deadline.IsZero() {
 		return o.deadline, true
 	}
@@ -388,12 +428,7 @@ func (r *errorRecorder) Errorf(format string, args ...any) {
 	r.errors = append(r.errors, fmt.Sprintf(format, args...))
 }
 
-func (r *errorRecorder) Deadline() (time.Time, bool) {
-	if timed, ok := r.TB.(interface{ Deadline() (time.Time, bool) }); ok {
-		return timed.Deadline()
-	}
-	return time.Time{}, false
-}
+func (r *errorRecorder) Deadline() (time.Time, bool) { return deadlineOf(r.TB) }
 
 func (r *errorRecorder) recorded() []string {
 	r.mu.Lock()
@@ -416,11 +451,24 @@ func (f *fatalRecorder) Fatalf(format string, args ...any) {
 	runtime.Goexit()
 }
 
-func (f *fatalRecorder) Deadline() (time.Time, bool) {
-	if timed, ok := f.TB.(interface{ Deadline() (time.Time, bool) }); ok {
+func (f *fatalRecorder) Deadline() (time.Time, bool) { return deadlineOf(f.TB) }
+
+func deadlineOf(tb testing.TB) (time.Time, bool) {
+	if timed, ok := tb.(interface{ Deadline() (time.Time, bool) }); ok {
 		return timed.Deadline()
 	}
 	return time.Time{}, false
+}
+
+type storedFile struct {
+	path string
+	data []byte
+}
+
+func relayClosed(server *Server) bool {
+	server.relay.mu.Lock()
+	defer server.relay.mu.Unlock()
+	return server.relay.closed
 }
 
 func wantOwnedStore(t testing.TB, marker string) {
@@ -497,8 +545,8 @@ func holdInstanceShutdown(t testing.TB, server *Server, mode, phase string) (*he
 	t.Helper()
 	hold := &heldInstanceShutdown{phase: phase, reached: make(chan struct{}), gate: make(chan struct{})}
 	server.mu.Lock()
-	hold.shutdownServer = server.shutdown.srv
-	server.shutdown.srv = hold
+	hold.shutdownServer = server.stopping.srv
+	server.stopping.srv = hold
 	server.mu.Unlock()
 	returned := make(chan struct{})
 	t.Cleanup(func() {
@@ -511,7 +559,7 @@ func holdInstanceShutdown(t testing.TB, server *Server, mode, phase string) (*he
 			_ = server.LameDuck()
 		}()
 	} else {
-		down := server.beginShutdown(false)
+		down := server.beginShutdown(false).down
 		go func() {
 			<-down
 			close(returned)

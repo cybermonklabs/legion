@@ -11,6 +11,9 @@
 -- inputs, so β_f and κ_f read one day and one set of them; a durable line makes only a durable
 -- recipient, which this file does not count. Only kind `session` counts: a role recipient belongs
 -- to the role-copy count, not the session copies measured here.
+-- Two limits that no row shows. A message forwarded for a role whose only trace is its session's
+-- bulk expired line counts as one session recipient, and with its role line as none. A minute with
+-- no consumer-list read loses each recipient of its messages that has no line.
 -- A notice's delivery belongs to its own sequence, never the message that caused it.
 
 SET TimeZone = 'UTC';

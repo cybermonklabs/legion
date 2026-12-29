@@ -65,13 +65,13 @@ type RegistryEntry struct {
 }
 
 // NativeRead is one candidate request of one native-context head read. A nil Response is written
-// as null, a read with no decoded response.
+// as null, a read with no decoded response, and a zero StartedAt or CompletedAt as no key.
 type NativeRead struct {
 	ReadID         string            `json:"read_id"`
 	Kind           string            `json:"kind"`
 	Day            string            `json:"day"`
-	StartedAt      time.Time         `json:"started_at"`
-	CompletedAt    time.Time         `json:"completed_at"`
+	StartedAt      time.Time         `json:"started_at,omitzero"`
+	CompletedAt    time.Time         `json:"completed_at,omitzero"`
 	Mode           string            `json:"mode"`
 	Account        string            `json:"account"`
 	StoreAccount   string            `json:"store_account"`

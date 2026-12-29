@@ -113,7 +113,11 @@ func (r *ciRepairs) pull(ctx context.Context) {
 		for _, msg := range messages {
 			outcome := r.fold(ctx, msg.Subject, msg.Data)
 			if r.settle(msg, outcome) {
-				eventline.NewDurableAck(bus.ListenerCIRepairsDurable, msg.Subject, msg.Metadata(), outcome).Write()
+				metadata := &nats.MsgMetadata{
+					Sequence:     nats.SequencePair{Consumer: msg.ConsumerSeq, Stream: msg.StreamSeq},
+					NumDelivered: msg.NumDelivered,
+				}
+				eventline.NewDurableAck(bus.ListenerCIRepairsDurable, msg.Subject, metadata, outcome).Write()
 			}
 		}
 		if err != nil {

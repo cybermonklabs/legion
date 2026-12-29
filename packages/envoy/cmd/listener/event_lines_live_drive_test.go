@@ -292,8 +292,8 @@ func (r *linesRun) handoverReceipt(t *testing.T) {
 	control.AwaitReached(t, mark, hold)
 	control.Release(t, hold.ID)
 	started := control.AwaitReached(t, mark, newStart)
-	if started.Boundary == nil || !started.Boundary.Created || started.Boundary.LastSeq < seq {
-		t.Fatalf("UNKNOWN: %s's new run reported %+v, want a recreated consumer whose boundary is at or above %d", id, started.Boundary, seq)
+	if started.Boundary == nil || started.Boundary.Created || started.Boundary.LastSeq < seq {
+		t.Fatalf("UNKNOWN: %s's new run reported %+v, want the consumer kept and a boundary at or above %d", id, started.Boundary, seq)
 	}
 	answer.Store(true)
 	control.Release(t, newStart.ID)

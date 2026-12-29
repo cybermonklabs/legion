@@ -526,10 +526,6 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 	var unmodeled []string
 	for _, m := range stored {
 		messages[m.Family]++
-		if m.SenderNotice != "dead_letter" {
-			fanoutMessages[m.Family]++
-			dataBytes[m.Family] += int(m.DataBytes)
-		}
 		if !slices.Contains(linesOwnLanes, m.Family) {
 			recipients[recipientsKey{m.Family, "durable"}]++
 		}
@@ -542,10 +538,6 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 			recipients[recipientsKey{m.Family, recipient.kind}]++
 			if recipient.kind == "session" {
 				messageSessions++
-				if m.SenderNotice != "dead_letter" {
-					sessionRecipients[m.Family]++
-					bytesTimes[m.Family] += int(m.DataBytes)
-				}
 			}
 			if recipient.kind == "role" && m.Family == "agent" {
 				holder := strings.TrimPrefix(m.Subject, contracts.AgentTopicPrefix)
@@ -555,6 +547,10 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 			}
 		}
 		if m.SenderNotice != "dead_letter" {
+			fanoutMessages[m.Family]++
+			dataBytes[m.Family] += int(m.DataBytes)
+			sessionRecipients[m.Family] += messageSessions
+			bytesTimes[m.Family] += messageSessions * int(m.DataBytes)
 			histogram[histogramKey{m.Family, messageSessions}]++
 		}
 		for _, name := range otherDurablesOf(m, consumers, durable) {

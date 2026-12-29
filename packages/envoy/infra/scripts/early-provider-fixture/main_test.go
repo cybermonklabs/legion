@@ -16,12 +16,10 @@ func TestReleaseAssertionsRejectUnsafeObservations(t *testing.T) {
 	good := observations{
 		Digest:                baseGraphDigest,
 		MutatedDigest:         mutatedGraphDigest,
-		StepRefused:           true,
-		StepReadRequests:      1,
 		PreviewSucceeded:      true,
 		PreviewHasGateCreate:  true,
 		CLIExit:               0,
-		CLIConfigMapRequests:  1,
+		CLIHoldRefusals:       1,
 		BrokerStarted:         true,
 		BrokerGETStatus:       404,
 		BrokerGETBody:         json.RawMessage(`{"error":"no_row","hold_read":false}`),
@@ -52,9 +50,6 @@ func TestReleaseAssertionsRejectUnsafeObservations(t *testing.T) {
 	}{
 		{"wrong digest", func(o *observations) { o.Digest = o.MutatedDigest }},
 		{"graph mutation ignored", func(o *observations) { o.MutatedDigest = o.Digest }},
-		{"forbidden read accepted", func(o *observations) { o.StepRefused = false }},
-		{"step read never reached fixture", func(o *observations) { o.StepReadRequests = 0 }},
-		{"step read leaked secret", func(o *observations) { o.StepLeakedSecret = true }},
 		{"preview failed", func(o *observations) { o.PreviewSucceeded = false }},
 		{"preview omitted gate resource", func(o *observations) { o.PreviewHasGateCreate = false }},
 		{"preview creates Job", func(o *observations) { o.PreviewJobs = 1 }},
@@ -64,7 +59,8 @@ func TestReleaseAssertionsRejectUnsafeObservations(t *testing.T) {
 		{"CLI false success", func(o *observations) { o.CLIEnvelopeProblem = "the command claimed a reading for a refused read" }},
 		{"CLI wrong reason", func(o *observations) { o.CLIEnvelopeProblem = "the envelope's reason is invalid_input" }},
 		{"CLI nonzero exit", func(o *observations) { o.CLIExit = 1 }},
-		{"CLI skipped ConfigMap read", func(o *observations) { o.CLIConfigMapRequests = 0 }},
+		{"CLI asked for the layout ConfigMap", func(o *observations) { o.CLIConfigMapRequests = 1 }},
+		{"CLI skipped the hold read", func(o *observations) { o.CLIHoldRefusals = 0 }},
 		{"CLI started Job on refusal", func(o *observations) { o.CLIJobs = 1 }},
 		{"sole reader startup refused", func(o *observations) { o.BrokerStarted = false }},
 		{"GET unauthenticated", func(o *observations) { o.BrokerGETStatus = 401 }},
@@ -158,11 +154,11 @@ func TestReleaseArtifactEvidenceRejectsWrongProvenanceAndMissingTokens(t *testin
 			}
 		})
 	}
-	schema := []byte(`{"name":"envoy-infra","version":"1.2.3","functions":{"envoy-infra:index:readLayoutStep":{},"envoy-infra:index:declaredGraphDigest":{}},"resources":{"envoy-infra:index:CensusGate":{"isComponent":false}}}`)
+	schema := []byte(`{"name":"envoy-infra","version":"1.2.3","functions":{"envoy-infra:index:declaredGraphDigest":{}},"resources":{"envoy-infra:index:CensusGate":{"isComponent":false}}}`)
 	if err := checkSchema(schema, "1.2.3"); err != nil {
 		t.Fatalf("release schema refused: %v", err)
 	}
-	for _, token := range []string{"envoy-infra:index:readLayoutStep", "envoy-infra:index:declaredGraphDigest", "envoy-infra:index:CensusGate"} {
+	for _, token := range []string{"envoy-infra:index:declaredGraphDigest", "envoy-infra:index:CensusGate"} {
 		t.Run(token, func(t *testing.T) {
 			mutated := []byte(strings.ReplaceAll(string(schema), token, "absent"))
 			if err := checkSchema(mutated, "1.2.3"); err == nil {
@@ -170,18 +166,22 @@ func TestReleaseArtifactEvidenceRejectsWrongProvenanceAndMissingTokens(t *testin
 			}
 		})
 	}
+	withStepReader := strings.Replace(string(schema), `"functions":{`, `"functions":{"envoy-infra:index:readLayoutStep":{},`, 1)
+	if err := checkSchema([]byte(withStepReader), "1.2.3"); err == nil {
+		t.Fatal("a schema that still serves readLayoutStep accepted")
+	}
 }
 
 func TestRefusedCLIEnvelopeCannotClaimSuccess(t *testing.T) {
 	commit := strings.Repeat("a", 40)
-	valid := `{"schemaVersion":1,"runId":"123","attempt":"1","commit":"` + commit + `","reading":null,"reason":{"code":"layout_unreadable","message":"ConfigMap read forbidden"}}` + "\n"
+	valid := `{"schemaVersion":1,"runId":"123","attempt":"1","commit":"` + commit + `","reading":null,"reason":{"code":"hold_unreadable","message":"broker hold read was refused with HTTP 403"}}` + "\n"
 	if err := checkRefusedEnvelope([]byte(valid), "123", "1", commit); err != nil {
 		t.Fatalf("refused read envelope rejected: %v", err)
 	}
 	for _, row := range []struct{ name, output string }{
 		{"false success", strings.ReplaceAll(valid, `"reading":null`, `"reading":{"encoding":"gzip+base64","data":"AAAA"}`)},
-		{"missing reason", strings.ReplaceAll(valid, `{"code":"layout_unreadable","message":"ConfigMap read forbidden"}`, `null`)},
-		{"wrong reason", strings.ReplaceAll(valid, "layout_unreadable", "invalid_input")},
+		{"missing reason", strings.ReplaceAll(valid, `{"code":"hold_unreadable","message":"broker hold read was refused with HTTP 403"}`, `null`)},
+		{"wrong reason", strings.ReplaceAll(valid, "hold_unreadable", "invalid_input")},
 		{"another run", strings.ReplaceAll(valid, `"runId":"123"`, `"runId":"124"`)},
 		{"another attempt", strings.ReplaceAll(valid, `"attempt":"1"`, `"attempt":"2"`)},
 		{"another commit", strings.ReplaceAll(valid, commit, strings.Repeat("b", 40))},

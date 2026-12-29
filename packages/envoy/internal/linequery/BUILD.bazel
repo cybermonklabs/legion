@@ -61,6 +61,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

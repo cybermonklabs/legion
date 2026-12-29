@@ -31,6 +31,7 @@ func (kv *afterLeaderKV) NewestFromLeader(ctx context.Context, key string) (nats
 }
 
 func TestCarriesHeadLabelsItsStopWithTheStreamReadBeforeTheLeaderRead(t *testing.T) {
+	t.Parallel()
 	h := retiringHead(t, time.Hour, 0)
 	stopped, _ := h.retire(t)
 	h.deleteRequest(t)
@@ -44,7 +45,7 @@ func TestCarriesHeadLabelsItsStopWithTheStreamReadBeforeTheLeaderRead(t *testing
 	if err != nil {
 		t.Fatalf("encode the stopped record: %v", err)
 	}
-	js, err := h.conn.JetStream()
+	js, err := h.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("bind JetStream: %v", err)
 	}

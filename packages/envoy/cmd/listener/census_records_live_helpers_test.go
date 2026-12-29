@@ -102,7 +102,6 @@ func (r *recordsRig) startEdge(t *testing.T, machine, replica string) *recordsLi
 		EnvBrokerAccountTokenFile + "=" + r.account,
 		EnvPublicURL + "=" + listenerBrokerOrigin,
 		"ENVOY_INSTANCE_ID=" + replica,
-		config.RelayLogEnvVar + "=1",
 	}})
 	return startRecordsListener(t, started, machine, replica)
 }
@@ -715,20 +714,9 @@ func requireAbsentPopulation(t *testing.T, in linequery.Input) {
 	}
 
 	start, end := in.WindowStart.Truncate(time.Microsecond), in.WindowEnd.Truncate(time.Microsecond)
-	var minutes []time.Time
-	for minute := start; !minute.Add(time.Minute).After(end); minute = minute.Add(time.Minute) {
-		minutes = append(minutes, minute)
-	}
-	for _, minute := range minutes {
-		for _, session := range slices.Sorted(maps.Keys(registered)) {
-			if latest := latestRegistration(session, minute); !latest.IsZero() {
-				in.Registry = append(in.Registry, linequery.RegistryEntry{ReadTime: minute, SessionID: session, UpdatedAt: latest})
-			}
-		}
-	}
 	var want []string
 	socketsAlone := false
-	for _, minute := range minutes {
+	for minute := start; !minute.Add(time.Minute).After(end); minute = minute.Add(time.Minute) {
 		absent := 0
 		for session, first := range firstSeen {
 			if first.After(minute) {

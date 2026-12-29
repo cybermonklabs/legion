@@ -212,7 +212,7 @@ An excluded pair is held to the same labels, except that an excluded Slack event
 `recordedName`, `schemaPath` and `hasUpstreamSchema` read the action `none` as the event's payload and schema with no action: `push.json` and `push/event.schema.json`.
 
 The generator's Slack rule, app_mention to `mention` and every other event to `message` (`slackKind` in `slack.go`), follows the listener classification pinned at [`packages/envoy/internal/contracts/normalize.go` at `da67df11d1d53b299ca696c978749a0efdb5b539`](https://github.com/cybermonklabs/legion/blob/da67df11d1d53b299ca696c978749a0efdb5b539/packages/envoy/internal/contracts/normalize.go).
-`packages/envoy/internal/contracts/normalize.go` holds the rule as `contracts.SlackKind`; the generator keeps a local copy for its ordered JSON representation.
+`packages/envoy/internal/contracts/normalize.go` holds the rule as the unexported `slackKind`; the generator keeps a local copy for its ordered JSON representation.
 
 ## Derived payloads
 
@@ -576,7 +576,7 @@ It holds no secret or private text.
 Run one named test at a time from `packages/envoy`:
 
 ```bash
-GOMAXPROCS=2 go test -count=1 -p=1 -parallel=1 -run '^TestTheGeneratorRefusesARealHost$' ./loadtest/cmd/webhook-corpus
+GOMAXPROCS=2 go test -tags testhooks -count=1 -p=1 -parallel=1 -run '^TestTheGeneratorRefusesARealHost$' ./loadtest/cmd/webhook-corpus
 ```
 
 Use the same flags with each name below.

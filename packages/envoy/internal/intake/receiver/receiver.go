@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bodybudget"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/verify"
@@ -365,11 +364,9 @@ func githubAction(body []byte) string {
 }
 
 func slackKind(payload map[string]json.RawMessage) string {
-	var event struct {
-		Type string `json:"type"`
-	}
+	var event map[string]json.RawMessage
 	_ = json.Unmarshal(payload["event"], &event)
-	return contracts.SlackKindOf(event.Type)
+	return eventline.SlackKind(stringField(event, "type"))
 }
 
 func refused(err error) bool { return errors.Is(err, ErrStoreFull) || errors.Is(err, ErrRefused) }

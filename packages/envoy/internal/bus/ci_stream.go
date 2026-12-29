@@ -10,8 +10,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-
-	"github.com/sjawhar/envoy/eventline"
 )
 
 func StreamConfig() nats.StreamConfig {
@@ -32,7 +30,6 @@ func StreamEpoch(created time.Time) int64 { return created.UnixMicro() }
 
 func (c *Client) NotificationStreamProgress(ctx context.Context) (id string, lastSeq uint64, maxAge time.Duration, err error) {
 	info, err := c.JS().StreamInfo(Stream, nats.Context(ctx))
-	eventline.APIError("Client.NotificationStreamProgress", "STREAM.INFO", err)
 	if err != nil {
 		return "", 0, 0, err
 	}
@@ -41,7 +38,6 @@ func (c *Client) NotificationStreamProgress(ctx context.Context) (id string, las
 
 func (c *Client) DeliveryDurableProgress(ctx context.Context) (bound bool, floor uint64, pending, ackPending int, err error) {
 	info, err := c.JS().ConsumerInfo(Stream, DispatchDeliveryDurable, nats.Context(ctx))
-	eventline.APIError("Client.DeliveryDurableProgress", "CONSUMER.INFO", err)
 	if err != nil {
 		return false, 0, 0, 0, err
 	}
@@ -57,6 +53,9 @@ func (c *Client) NotificationStreamInfo(ctx context.Context) (NotificationStream
 	return c.CIStreamInfo(ctx, Stream)
 }
 
+// CIStreamInfo reads stream's state with one STREAM.INFO, within ctx's bound. A stream the hub lacks
+// that the topology Job or envoy-infra buckets create makes answers MissingStore's error, which names
+// that maker; the session listener's stream keeps the server's answer.
 func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationStreamState, error) {
 	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+stream, nil)
 	if err != nil {
@@ -80,7 +79,9 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, err)
 	}
 	if response.Error != nil {
-		eventline.APIErrorCode("Client.CIStreamInfo", "STREAM.INFO", int(response.Error.ErrorCode))
+		if response.Error.ErrorCode == jetstream.JSErrCodeStreamNotFound && MissingStoreRepair(stream) != RepairSessionListener {
+			return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, MissingStore(stream, c.operatorMade, false, response.Error))
+		}
 		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, response.Error)
 	}
 	return NotificationStreamState{
@@ -112,9 +113,6 @@ func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []str
 		}
 		if err := json.Unmarshal(reply.Data, &response); err != nil {
 			return time.Time{}, false, fmt.Errorf("bus: read the first message of %s under %s above %d: %w", Stream, filter, seq, err)
-		}
-		if response.Error != nil {
-			eventline.APIErrorCode("Client.FirstStoredAfter", "STREAM.MSG.GET", int(response.Error.ErrorCode))
 		}
 		switch {
 		case response.Error != nil && response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound:
@@ -153,7 +151,6 @@ func (c *Client) NotificationSequenceMissing(ctx context.Context, seq uint64) (b
 		return false, fmt.Errorf("bus: unexpected response type %q for notification sequence %d", response.Type, seq)
 	}
 	if response.Error != nil {
-		eventline.APIErrorCode("Client.NotificationSequenceMissing", "STREAM.MSG.GET", int(response.Error.ErrorCode))
 		if response.Message == nil && response.Error.Code == 404 && response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound {
 			return true, nil
 		}

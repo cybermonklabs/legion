@@ -57,15 +57,16 @@ The read of one day of the stream: one row for each stored message that the read
 | `seq` | number | The message's stream sequence. |
 | `time` | string, RFC 3339 | The time the stream stored the message. |
 | `subject` | string | The message's full subject. |
-| `family` | string | The subject's family, by Envoy's table of subject families. |
+| `family` | string | The subject's family, by Envoy's table of subject families (`eventline.SubjectFamily`), after a private project's leading `private.<KEY>.` is taken off. |
 | `data_bytes` | number | The size of the message's data, without its headers or subject. |
 | `sender_notice` | string | `dead_letter` when the envelope's `source` is `envoy` and its `dedupe_key` starts with `envoy.dead-letter.`, `receipt` when that source is `envoy` and the key starts with `envoy.receipt.`, and the empty string otherwise. |
 
 The read takes `source` and `dedupe_key` from the envelope to classify `sender_notice` and keeps no part of the message's body.
+Without this key in the stream read, `recipients.sql` and `fanout_bytes.sql` count a dead letter as an ordinary message.
 `recipients.sql`'s `histogram` part and every part of `fanout_bytes.sql` exclude `dead_letter` sequences and keep receipts.
 The histogram and the byte products count recipients of kind `session` alone, not `role` or `durable`.
 The `recipients` and `left_out` parts keep every stored message and every recipient kind.
-The full subject serves the consumer join alone: it stays inside the production project and is dropped after the join.
+The full subject serves the consumer join and the ClickHouse count: it stays inside the production project and is dropped after both.
 
 ## The repeated session-registry read
 
@@ -132,10 +133,10 @@ The topology supplies `$G` as both the reached store and the only store account,
 After the first hold and before the containment cut, the `jsread` kind in `CLIENTS` reaches `JETSTREAM` through the same-name `$JS.API.>` import.
 `JETSTREAM` is then the only store account.
 The layout declaration supplies the reached store, the step's store accounts and any declared placement of `KV_envoy_context_records`.
-A missing placement is recorded as an empty `bucket_store`, never as an inferred Store placement.
+A missing placement is recorded as an empty `bucket_store`, never as an inferred `STORE` placement.
 
-Once the declaration has both `JETSTREAM` and Store and their reader accounts, the operator sends the same request through both configured diagnostic connections: `READER_JETSTREAM` reaches `JETSTREAM`, and Store's declared reader reaches Store.
-The fixture calls Store's reader `READER_STORE`; the query reads its name from `reader_accounts`, not from that fixture spelling.
+Once the declaration has both `JETSTREAM` and `STORE` and their reader accounts, the operator sends the same request through both configured diagnostic connections: `READER_JETSTREAM` reaches `JETSTREAM`, and the declared reader of `STORE` reaches `STORE`.
+The query knows the two store accounts by these names, those of the layout declaration (`natslayout.JetStreamAccount`, `natslayout.StoreAccount`), and reads each reader's name from `reader_accounts`.
 Each reader imports the seven `jsread` request patterns from its own store alone, including `STREAM.INFO.*`, without aliases or another exporter.
 A declaration with only `READER_JETSTREAM` remains single-connection mode; the existence of the first reader does not start paired mode.
 No Kubernetes, census or system-account read chooses placement.
@@ -156,11 +157,11 @@ Read ids are unique across observations.
 | `day` | string | A terminal observation's candidate UTC day, `YYYY-MM-DD`; empty for an ordinary observation. |
 | `started_at` | string, RFC 3339 | The request's UTC start time, rounded down to the microsecond. |
 | `completed_at` | string, RFC 3339 | The UTC time the response or recorded failure completed, rounded up to the microsecond; not earlier than `started_at`. |
-| `mode` | string | `static` before the first hold; `single` while one configured connection serves; `paired` after both reader/store pairs are declared. |
-| `account` | string | The connection's actual account: `$G`, `CLIENTS`, `READER_JETSTREAM` or Store's declared reader account. |
+| `mode` | string | `static` before the first hold; `single` while one configured connection serves; `paired` after both reader/store pairs are declared, and in no other row. |
+| `account` | string | The connection's actual account: `$G`, `CLIENTS`, `READER_JETSTREAM` or the declared reader account of `STORE`. |
 | `store_account` | string | The store account this connection reaches. |
 | `store_accounts` | array of strings | All store accounts in this topology or declaration step. |
-| `reader_accounts` | object of strings | The declaration's store-to-reader mapping, for example `{"JETSTREAM":"READER_JETSTREAM","Store":"READER_STORE"}`; `{}` before readers exist. |
+| `reader_accounts` | object of strings | The declaration's store-to-reader mapping, for example `{"JETSTREAM":"READER_JETSTREAM","STORE":"READER_STORE"}`; `{}` before readers exist. |
 | `bucket_store` | string | The declaration's placement of `KV_envoy_context_records`, or empty where it declares none. |
 | `result` | string | `response` when raw API JSON arrived; otherwise `no_responders`, `timeout`, `refused` or `malformed`. |
 | `response` | object or null | The original API response object, unmodified; null without a decoded response. |
@@ -205,6 +206,7 @@ In paired mode, one success naming the stream and the other candidate's 10059 id
 Both candidates returning 10059 mean not provisioned and no head.
 Two successes, one missing candidate, a refused request, no responders, a timeout, an API error or a malformed or leaderless success leave the observation unread.
 A 10059 alone never replaces the other candidate's answer in paired mode.
+In either mode, a row leaves its observation unread where it lacks `started_at` or `completed_at`, or where its `mode` disagrees with the reader accounts that its declaration gives `JETSTREAM` and `STORE`.
 
 For UTC candidate day D, ordinary observations have request start times in `[D - 72 hours, D + 24 hours)`.
 Each day also needs its own terminal observation, whose requests all start at or after D + 24 hours and complete no later than 60 seconds afterward.
@@ -218,6 +220,6 @@ A final ordinary observation just before midnight cannot replace the terminal ob
 A head remains at least 72 hours after its context retires, and its deletion marker remains for 72 more hours, so a shorter gap cannot hide a native session that registered and retired between reads.
 
 `native_day_flags.sql` takes candidate days from `[window_start, window_end)` and prints one JSON-exportable `day` (`YYYY-MM-DD`) and boolean `native` per candidate, ordered by day.
-The measurement runs the request and query unchanged and exports these rows for the existing `-day-flags` input.
+The measurement runs the request and query unchanged and exports these rows for the `-day-flags` input of `envoy-profiles from-queries`, the program of the delivery benchmark, which this repository does not hold.
 Flags only remove candidates: a head first seen after midnight can flag the preceding day, and retained heads and deletion markers can flag later days.
 The first candidate whose row has `native: false` remains available for the measurement.

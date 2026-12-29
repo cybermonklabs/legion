@@ -106,6 +106,9 @@ func volumeMessage(t *testing.T, line string) string {
 	var record map[string]any
 	if json.Unmarshal([]byte(line), &record) == nil {
 		if message, ok := record["msg"].(string); ok {
+			if message == censusRecordMessage {
+				return ""
+			}
 			return message
 		}
 		if event, ok := record["event"].(string); ok && record["message"] == event {

@@ -24,6 +24,7 @@ func (c aheadClock) Now() time.Time { return c.Clock.Now().Add(c.by) }
 
 // If this test fails because it is brittle, delete it.
 func TestAMarksTimeIsItsWebhooksWriteAndNoWriteOfDispatchsMovesIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -112,6 +113,7 @@ func TestAMarksTimeIsItsWebhooksWriteAndNoWriteOfDispatchsMovesIt(t *testing.T) 
 }
 
 func TestAReadPastACursorThatBeganBeforeSinceReadsOnlyTheRecordsWrittenSince(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))

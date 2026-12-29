@@ -11,6 +11,7 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -23,7 +24,7 @@ import { useOpenedGroups } from "../../components/CappedGroup";
 import { Chip } from "../../components/Chip";
 import { EmptyState } from "../../components/EmptyState";
 import { useFocusLossOwner } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { ControlRow } from "../../components/list/ControlRow";
 import { IssueCard } from "../../components/list/IssueCard";
@@ -141,7 +142,7 @@ const BoardColumnView = memo(function BoardColumnView({
           // biome-ignore lint/plugin: a text size outside the type scale; the shared design's migration replaces it
           className={`flex items-center justify-between gap-2 text-base font-semibold ${textPrimaryOnSurface}`}
         >
-          <StatusPill>{statusLabel(column.status)}</StatusPill>
+          <StatusPill status={column.status}>{statusLabel(column.status)}</StatusPill>
           <Pill>{column.total ?? "–"}</Pill>
         </div>
       </header>
@@ -175,23 +176,23 @@ const BoardColumnView = memo(function BoardColumnView({
         </SortableContext>
       )}
       {read.hasMore ? (
-        // biome-ignore lint/plugin: a native button; the shared design's migration replaces it
-        <button
-          // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-          className={`mt-3 w-full rounded-xl border px-3 py-2 text-sm refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${listFocusRing}`}
-          data-board-next
-          {...heldPress(read.reading !== undefined, () => {
-            void read.loadMore({ cancelRefetch: false });
-          })}
-          ref={end}
-          type="button"
-        >
-          {read.reading === "next-page"
-            ? `Loading more ${statusLabel(column.status)} cards…`
-            : read.reading === "refresh"
-              ? `Refreshing ${statusLabel(column.status)} cards…`
-              : `Load more ${statusLabel(column.status)} cards`}
-        </button>
+        <div className="mt-3 grid">
+          <Button
+            data-board-next
+            onClick={(event) => {
+              armHeldClick(event);
+              void read.loadMore({ cancelRefetch: false });
+            }}
+            pending={read.reading !== undefined}
+            ref={end}
+          >
+            {read.reading === "next-page"
+              ? `Loading more ${statusLabel(column.status)} cards…`
+              : read.reading === "refresh"
+                ? `Refreshing ${statusLabel(column.status)} cards…`
+                : `Load more ${statusLabel(column.status)} cards`}
+          </Button>
+        </div>
       ) : null}
     </section>
   );
@@ -266,6 +267,9 @@ function QuestionOpening({ tookFocusFrom }: { tookFocusFrom: RefObject<Element |
   }, [tookFocusFrom]);
   return null;
 }
+
+const EMPTY_ATTRIBUTE = "data-board-empty";
+const EMPTY_SELECTOR = `[${EMPTY_ATTRIBUTE}]`;
 
 export function IssueBoard({
   openedBy,
@@ -411,6 +415,7 @@ export function IssueBoard({
   const [announcement, setAnnouncement] = useState("");
   const moveFocus = useRef<{
     key: string;
+    landing: string;
     column: string;
     held: Element;
     scrolled: boolean;
@@ -419,7 +424,7 @@ export function IssueBoard({
     press: object;
     ended: boolean;
   } | null>(null);
-  const focusedPriority = useRef<{ element: Element; key: string } | null>(null);
+  const focusedPriority = useRef<{ column: string; element: Element; key: string } | null>(null);
   const followsPriorityPick = usePriorityPick();
   const lastPressedKey = useRef<string | null>(null);
   const questionTookFocusFrom = useRef<Element | null>(null);
@@ -441,10 +446,22 @@ export function IssueBoard({
     if (lost === null || lost.element.isConnected || !focusOnDocument()) return false;
     if (!followsPriorityPick(lost)) return false;
     focusedPriority.current = null;
-    const trigger = boardNode(`[data-board-card="${lost.key}"]`)?.querySelector<HTMLElement>(
-      PRIORITY_TRIGGER_SELECTOR
-    );
-    if (trigger == null) return false;
+    const landing = `[data-board-card="${lost.key}"] ${PRIORITY_TRIGGER_SELECTOR}`;
+    const trigger = boardNode(landing);
+    if (trigger == null) {
+      moveFocus.current = {
+        at: [],
+        column: lost.column,
+        ended: true,
+        held: lost.element,
+        key: lost.key,
+        landing,
+        press: {},
+        scrolled: true,
+        where: () => [],
+      };
+      return readMoveFocusLoss();
+    }
     trigger.focus();
     return document.activeElement === trigger;
   };
@@ -457,9 +474,13 @@ export function IssueBoard({
       moveFocus.current = null;
       return readPriorityLoss();
     }
-    const reading = queryClient.isFetching(projectReads) > 0;
-    const rail = boardNode(claim.column);
-    const landing = boardNode(`[data-board-card="${claim.key}"]`) ?? rail ?? null;
+    const reading =
+      queryClient
+        .getQueryCache()
+        .findAll({ ...projectReads, predicate: ({ state }) => state.fetchStatus !== "idle" })
+        .length > 0;
+    const rail = boardNode(projection.empty ? EMPTY_SELECTOR : claim.column);
+    const landing = boardNode(claim.landing) ?? rail ?? null;
     if (landing !== null && landing !== document.activeElement) {
       claim.held = landing;
       if (claim.scrolled) landing.focus({ preventScroll: true });
@@ -470,6 +491,14 @@ export function IssueBoard({
     return landing !== null && document.activeElement === landing;
   };
   useFocusLossOwner(boardRef, readMoveFocusLoss);
+  useEffect(() => {
+    const endWhereReaderLeft = ({ target }: FocusEvent) => {
+      const claim = moveFocus.current;
+      if (claim?.ended && target !== claim.held) moveFocus.current = null;
+    };
+    document.addEventListener("focusin", endWhereReaderLeft, true);
+    return () => document.removeEventListener("focusin", endWhereReaderLeft, true);
+  }, []);
 
   useLayoutEffect(() => {
     readMoveFocusLoss();
@@ -634,6 +663,7 @@ export function IssueBoard({
         ended: false,
         held,
         key,
+        landing: `[data-board-card="${key}"]`,
         press,
         scrolled,
         where,
@@ -906,7 +936,18 @@ export function IssueBoard({
         const key = target.matches(PRIORITY_TRIGGER_SELECTOR)
           ? cardAround(target)?.dataset.boardCard
           : undefined;
-        focusedPriority.current = key === undefined ? null : { element: target, key };
+        const column = columnAround(target);
+        focusedPriority.current =
+          key === undefined || column === null
+            ? null
+            : {
+                column: laneColumnSelector(
+                  column.dataset.boardColumn as IssueStatus,
+                  column.dataset.boardLane ?? null
+                ),
+                element: target,
+                key,
+              };
       }}
       ref={boardRef}
     >
@@ -926,6 +967,8 @@ export function IssueBoard({
       {projection.empty ? (
         <EmptyState
           elementTiming="board-empty"
+          marks={{ [EMPTY_ATTRIBUTE]: "" }}
+          tabIndex={-1}
           label={activeFilterCount === 0 ? "Empty project board" : "No matching project issues"}
           message={
             activeFilterCount === 0

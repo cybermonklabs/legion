@@ -5,6 +5,10 @@
 -- recorded request/response rows, including the declaration's account mapping, not a live census.
 -- A response is read only where each field it holds has the type schemas.md fixes, so a malformed
 -- success or stream-not-found answer is unread, never an answer with no head.
+-- A row leaves its whole observation unread where it lacks its start or its completion time, or
+-- where its mode is not that of the declaration: paired with a reader account for each of the
+-- store accounts JETSTREAM and STORE, static or single without. So a store account whose name
+-- this file does not know never turns a pair into a single connection.
 -- A gap can hide a context that registered and retired between reads: a head remains at least
 -- 72 hours after retirement, so a gap of that length cannot prove a candidate day non-native.
 -- The terminal read closes the interval after midnight; a last ordinary read cannot replace it.
@@ -55,9 +59,11 @@ answers AS (
         coalesce(well_formed AND try_cast(response->>'$.error.err_code' AS BIGINT) = 10059
             AND (response->'$.cluster') IS NULL, false) AS missing,
         coalesce(array_length(json_keys(response, '$.state.subjects')), 0) AS heads,
-        coalesce(nullif(reader_accounts->>'$.JETSTREAM', '') IS NOT NULL AND nullif(reader_accounts->>'$.Store', '') IS NOT NULL, false)
-            AND list_contains(store_accounts, 'JETSTREAM') AND list_contains(store_accounts, 'Store') AS paired,
-        array_length(store_accounts) = 1 AND list_contains(store_accounts, store_account) AS single_store_reached
+        coalesce(nullif(reader_accounts->>'$.JETSTREAM', '') IS NOT NULL AND nullif(reader_accounts->>'$.STORE', '') IS NOT NULL, false)
+            AND list_contains(store_accounts, 'JETSTREAM') AND list_contains(store_accounts, 'STORE') AS paired,
+        array_length(store_accounts) = 1 AND list_contains(store_accounts, store_account) AS single_store_reached,
+        coalesce(completed_at >= started_at AND list_contains(store_accounts, store_account)
+            AND CASE WHEN paired THEN mode = 'paired' ELSE mode IN ('static', 'single') END, false) AS valid_row
     FROM checked_reads
 ),
 observations AS (
@@ -69,9 +75,9 @@ observations AS (
         count(*) FILTER (WHERE success) AS successes,
         count(*) FILTER (WHERE missing) AS not_found,
         sum(CASE WHEN success THEN heads ELSE 0 END) AS heads,
-        bool_and(completed_at >= started_at AND list_contains(store_accounts, store_account)) AS valid_rows,
+        bool_and(valid_row) AS valid_rows,
         count(*) FILTER (WHERE account = reader_accounts->>'$.JETSTREAM' AND store_account = 'JETSTREAM') = 1
-            AND count(*) FILTER (WHERE account = reader_accounts->>'$.Store' AND store_account = 'Store') = 1 AS pair_accounts
+            AND count(*) FILTER (WHERE account = reader_accounts->>'$.STORE' AND store_account = 'STORE') = 1 AS pair_accounts
     FROM answers
     GROUP BY read_id, kind, day
 ),

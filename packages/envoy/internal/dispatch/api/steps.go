@@ -13,10 +13,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -152,7 +152,7 @@ func (s *server) putIssueStepRatingFrom(w http.ResponseWriter, r *http.Request, 
 	write := input.write()
 	write.Rating = &workflowstore.StepRating{Rating: *input.Rating}
 	if input.RatingReason != nil {
-		write.Rating.Reason = pmdoc.LineFeeds(*input.RatingReason)
+		write.Rating.Reason = lineending.ToLF(*input.RatingReason)
 	}
 	s.writeIssueStep(w, r, write, actor, key, false, unmade, unchanged)
 }
@@ -347,19 +347,18 @@ func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor m
 }
 
 func (s *server) lockRecordedIssue(w http.ResponseWriter, r *http.Request, tx pgx.Tx, key string) (string, bool) {
-	if err := store.LockOwnersShared(r.Context(), tx, store.IssueOwner(key)); err != nil {
-		s.writeHandlerError(w, r, err)
-		return "", false
+	err := refuseMissingIssue(r.Context(), tx, key)
+	if err == nil {
+		err = store.LockOwnersShared(r.Context(), tx, store.IssueOwner(key))
 	}
 	var project string
-	if err := tx.QueryRow(r.Context(), `
+	if err == nil {
+		err = tx.QueryRow(r.Context(), `
 		select project_key from issues where key = $1
-	`, key).Scan(&project); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, r, apicode.IssueNotFound, fmt.Sprintf("no issue %s", key))
-			return "", false
-		}
-		s.writeHandlerError(w, r, err)
+	`, key).Scan(&project)
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, issueNotFoundOf(err, key))
 		return "", false
 	}
 	return project, true
@@ -367,29 +366,50 @@ func (s *server) lockRecordedIssue(w http.ResponseWriter, r *http.Request, tx pg
 
 func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	steps, err := workflowstore.IssueSteps(r.Context(), s.deps.Store.Pool, key)
+	var held bool
+	if err := s.deps.Store.Pool.QueryRow(r.Context(),
+		`select exists(select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !held {
+		s.writeHandlerError(w, r, pgx.ErrNoRows)
+		return
+	}
+	read, err := issuesStepTasks(r.Context(), s.deps.Store.Pool, []string{key})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if len(steps) == 0 {
-		var held bool
-		if err := s.deps.Store.Pool.QueryRow(r.Context(),
-			`select exists(select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if !held {
-			s.writeHandlerError(w, r, pgx.ErrNoRows)
-			return
-		}
-	}
-	plans, err := workflowstore.IssuesPlans(r.Context(), s.deps.Store.Pool, []string{key})
+	WriteJSON(w, http.StatusOK, read[key])
+}
+
+func issuesStepTasks(ctx context.Context, q store.Queryer, keys []string) (map[string]model.IssueSteps, error) {
+	steps, err := workflowstore.IssuesStepReads(ctx, q, keys)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return nil, err
 	}
-	WriteJSON(w, http.StatusOK, issueStepTasks(key, plans[key].Versions, steps))
+	plans, err := workflowstore.IssuesPlans(ctx, q, keys)
+	if err != nil {
+		return nil, err
+	}
+	read := make(map[string]model.IssueSteps, len(keys))
+	for _, key := range keys {
+		read[key] = issueStepTasks(key, plans[key].Versions, steps[key])
+	}
+	return read, nil
+}
+
+func stepRecordsOf(tasks []model.StepTask) []model.StepRecord {
+	runs := 0
+	for _, task := range tasks {
+		runs += len(task.Steps)
+	}
+	records := make([]model.StepRecord, 0, runs)
+	for _, task := range tasks {
+		records = append(records, task.Steps...)
+	}
+	return records
 }
 
 func issueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workflowstore.StepRead) model.IssueSteps {

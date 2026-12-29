@@ -16,6 +16,9 @@
 -- expired in bulk writes a line that names no sequence, and a durable that no program of Envoy
 -- acknowledges writes none. The sender counts as any other recipient: its own consumer delivers
 -- its message on a topic it follows.
+-- Two limits that no row shows. A message forwarded for a role whose only trace is its session's
+-- bulk expired line counts as one session recipient, and with its role line as none. A minute with
+-- no consumer-list read loses each recipient of its messages that has no line.
 -- Dispatch's CI lanes `dispatch-ci` and `dispatch-ci-receipts` acknowledge the CI copies and
 -- receipts streams, whose sequences are not the notification stream's, so their lines name no
 -- stored message here; `dispatch-ci-notifications` reads the notification stream and counts.

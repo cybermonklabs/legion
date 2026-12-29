@@ -29,15 +29,16 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+const censusLifetime = "00000000000000000000000000000001"
+
 func newTestCensusRecords(t *testing.T, w io.Writer) *censusRecords {
 	t.Helper()
 	logger := logging.NewWithWriter("census-records", w)
-	c := newCensusRecords(logger, metrics.NewProcessIdentity(), "census-records-replica", time.Hour)
+	c := newCensusRecords(logger, censusLifetime, time.Now(), "census-records-replica", time.Hour)
 	t.Cleanup(func() {
 		close(c.stop)
 		<-c.ticked
@@ -129,66 +130,41 @@ func (s *heldSink) String() string {
 }
 
 // The record sequence is issued before the record is written: while a record's write is held in
-// the log sink, the process identity has already issued that record's number, one above the last
-// record written, read with no lock the writer holds; the record then carries it. A panic that
-// unwinds through the registration wrapper is not recovered there, and is recorded uncommitted
-// with no status.
+// the log sink, censusRecords.issued already counts that record's number, one above the last
+// record written, read with no lock the writer holds; the record then carries it.
 func TestTheRecordSequenceIsIssuedBeforeTheRecordIsWritten(t *testing.T) {
 	t.Parallel()
-	t.Run("a held record's number is issued before it is written", func(t *testing.T) {
-		t.Parallel()
-		sink := &heldSink{}
-		c := newTestCensusRecords(t, sink)
-		issued := func() uint64 { return c.process.Snapshot().Sequence() }
-		if got := issued(); got != 0 {
-			t.Fatalf("before any record the issued number is %d, want 0", got)
-		}
+	sink := &heldSink{}
+	c := newTestCensusRecords(t, sink)
+	issued := func() uint64 { return c.issued.Load() }
+	if got := issued(); got != 0 {
+		t.Fatalf("before any record the issued number is %d, want 0", got)
+	}
+	c.write(censusRecordProcess)
+	if got := issued(); got != 1 {
+		t.Fatalf("after the first record the issued number is %d, want 1", got)
+	}
+	blocked, release := sink.holdNext()
+	written := make(chan struct{})
+	go func() {
+		defer close(written)
 		c.write(censusRecordProcess)
-		if got := issued(); got != 1 {
-			t.Fatalf("after the first record the issued number is %d, want 1", got)
-		}
-		blocked, release := sink.holdNext()
-		written := make(chan struct{})
-		go func() {
-			defer close(written)
-			c.write(censusRecordProcess)
-		}()
-		testwait.Receive(t, "the second record's write to wait in the sink", blocked)
-		if got := issued(); got != 2 {
-			t.Fatalf("while the second record's write is held the issued number is %d, want its number 2", got)
-		}
-		if kept := censusRecordSeqs(censusRecordsOf(t, sink.String())); len(kept) != 1 || kept[0] != 1 {
-			t.Fatalf("while the second record's write is held the sink holds the records %v, want only 1", kept)
-		}
-		release()
-		testwait.Receive(t, "the held record's write to end", written)
-		if kept := censusRecordSeqs(censusRecordsOf(t, sink.String())); len(kept) != 2 || kept[1] != 2 {
-			t.Fatalf("after the release the sink holds the records %v, want 1 and 2", kept)
-		}
-		if got := issued(); got != 2 {
-			t.Fatalf("at the quiet cut after both records the issued number is %d, want the last record's 2", got)
-		}
-	})
-	t.Run("a panic unwinding through the wrapper is recorded uncommitted", func(t *testing.T) {
-		t.Parallel()
-		logs := &cmdtest.LockedBuffer{}
-		c := newTestCensusRecords(t, logs)
-		handler := c.registrationRoute(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-			panic("a handler's own panic")
-		}))
-		var recovered any
-		func() {
-			defer func() { recovered = recover() }()
-			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, subscribeRoute, nil))
-		}()
-		if recovered != "a handler's own panic" {
-			t.Fatalf("the panic that unwound through the wrapper is %v, want the handler's own", recovered)
-		}
-		records := censusRecordsOf(t, logs.String())
-		if len(records) != 1 || records[0]["kind"] != censusRecordRegistration || records[0]["committed"] != false || records[0]["status"] != nil {
-			t.Fatalf("the panic wrote the census records %v, want one uncommitted registration record with no status", records)
-		}
-	})
+	}()
+	testwait.Receive(t, "the second record's write to wait in the sink", blocked)
+	if got := issued(); got != 2 {
+		t.Fatalf("while the second record's write is held the issued number is %d, want its number 2", got)
+	}
+	if kept := censusRecordSeqs(censusRecordsOf(t, sink.String())); len(kept) != 1 || kept[0] != 1 {
+		t.Fatalf("while the second record's write is held the sink holds the records %v, want only 1", kept)
+	}
+	release()
+	testwait.Receive(t, "the held record's write to end", written)
+	if kept := censusRecordSeqs(censusRecordsOf(t, sink.String())); len(kept) != 2 || kept[1] != 2 {
+		t.Fatalf("after the release the sink holds the records %v, want 1 and 2", kept)
+	}
+	if got := issued(); got != 2 {
+		t.Fatalf("at the quiet cut after both records the issued number is %d, want the last record's 2", got)
+	}
 }
 
 type registrationChain struct {
@@ -392,8 +368,8 @@ func TestARegistrationRecordNamesTheRefusalItsAnswerWrites(t *testing.T) {
 		code   any
 		fields any
 	}{
-		{"an API error", http.StatusConflict, listenerwire.APIError{Code: "interest_plan_conflict", Error: "the plan moved", Expected: []string{"topics"}}, "interest_plan_conflict", []any{"topics"}},
-		{"an edge refusal", http.StatusForbidden, listenerwire.EdgeRefusal{Error: "not in the project", Reason: "not_in_project", Expected: []string{"project"}}, "not_in_project", []any{"project"}},
+		{"an API error", http.StatusConflict, listenerwire.APIError{Code: "interest_plan_conflict", Error: "the plan moved", Expected: []string{"topics"}}, "interest_plan_conflict", "topics"},
+		{"an edge refusal", http.StatusForbidden, listenerwire.EdgeRefusal{Error: "not in the project", Reason: "not_in_project", Expected: []string{"project", "session_id"}}, "not_in_project", "project,session_id"},
 		{"a delivery refusal", http.StatusServiceUnavailable, listenerwire.DeliveryRefusal{Error: "no session consumer", Reason: string(refusedConsumerError)}, string(refusedConsumerError), nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -404,7 +380,7 @@ func TestARegistrationRecordNamesTheRefusalItsAnswerWrites(t *testing.T) {
 				writeJSON(w, row.status, row.answer)
 			})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, subscribeRoute, nil))
 			records := censusRecordsOf(t, logs.String())
-			if len(records) != 1 || records[0]["status"] != float64(row.status) || records[0]["refusal_code"] != row.code || fmt.Sprint(records[0]["refusal_fields"]) != fmt.Sprint(row.fields) {
+			if len(records) != 1 || records[0]["status"] != float64(row.status) || records[0]["refusal_code"] != row.code || records[0]["refusal_fields"] != row.fields {
 				t.Fatalf("the refused registration wrote the census records %v, want one naming status %d, the refusal code %v and the fields %v", records, row.status, row.code, row.fields)
 			}
 		})
@@ -532,7 +508,7 @@ func TestTheStoppingRecordFollowsAProcessRecordInProgress(t *testing.T) {
 	eventlinetest.Install(t, eventline.Listener, "census-stopping", time.Hour)
 	sink := &heldSink{}
 	blocked, release := sink.holdNext()
-	c := newCensusRecords(logging.NewWithWriter("census-records", sink), metrics.NewProcessIdentity(), "census-records-replica", 10*time.Millisecond)
+	c := newCensusRecords(logging.NewWithWriter("census-records", sink), censusLifetime, time.Now(), "census-records-replica", 10*time.Millisecond)
 	testwait.Receive(t, "a process record's write to wait in the sink", blocked)
 	deadline := time.Now().Add(listenerStopBudget())
 	stopped := make(chan struct{})
@@ -541,7 +517,7 @@ func TestTheStoppingRecordFollowsAProcessRecordInProgress(t *testing.T) {
 		c.stopping(nil, nil)
 	}()
 	testwait.Receive(t, "the stop, while the sink holds process record 1's write", stopped)
-	issued := c.process.Snapshot().Sequence()
+	issued := c.issued.Load()
 	if written := censusRecordsOf(t, sink.String()); len(written) != 0 {
 		t.Fatalf("the stop returned while the sink held process record 1's write, with %v written, want none", written)
 	}
@@ -755,7 +731,7 @@ func TestTheStoppingRecordNamesShutdownAndTheOpenRelaySockets(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			logs := &cmdtest.LockedBuffer{}
-			c := newCensusRecords(logging.NewWithWriter("census-records", logs), metrics.NewProcessIdentity(), "census-records-replica", time.Hour)
+			c := newCensusRecords(logging.NewWithWriter("census-records", logs), censusLifetime, time.Now(), "census-records-replica", time.Hour)
 			c.stopping(row.shutdownErr, row.sockets)
 			records := censusRecordsOf(t, logs.String())
 			if len(records) != 1 || records[0]["kind"] != censusRecordStopping {

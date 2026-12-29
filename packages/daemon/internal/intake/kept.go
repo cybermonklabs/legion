@@ -17,8 +17,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/eventline"
-
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -662,8 +660,7 @@ func WithStreamPositionForTests(ctx context.Context, project string, point Strea
 }
 
 func (c *Consumers) StreamPoint(ctx context.Context) (StreamPoint, error) {
-	stream, err := c.js.Stream(ctx, notificationStream)
-	eventline.APIError("Consumers.StreamPoint", "STREAM.INFO", err)
+	stream, err := readNotificationStream(ctx, c.js)
 	if err != nil {
 		return StreamPoint{}, fmt.Errorf("read the position of %s: %w", notificationStream, err)
 	}

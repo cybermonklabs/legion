@@ -18,6 +18,7 @@ import (
 )
 
 func TestANotePastTheRecordBoundGivesWay(t *testing.T) {
+	t.Parallel()
 	const bigID = 1 << 40
 	for _, tc := range []struct {
 		name  string

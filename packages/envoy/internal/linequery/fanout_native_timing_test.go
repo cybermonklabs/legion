@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/linequery"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 func TestTheFanOutNumbersOfNativeDaySevenCandidateDays(t *testing.T) {
@@ -131,30 +132,24 @@ func TestTheFanOutNumbersOfNativeDayTerminalAndGapRules(t *testing.T) {
 	backwards := terminal
 	backwards.StartedAt = nativeTime("2026-12-05T00:00:00.000001Z")
 	undeclaredStore := terminal
-	undeclaredStore.StoreAccount = "JETSTREAM"
+	undeclaredStore.StoreAccount = natslayout.JetStreamAccount
 	secondTerminal := terminal
 	secondTerminal.ReadID = "second terminal"
 	otherDay := terminal
 	otherDay.Day = "2026-12-03"
-	pairRead := func(store string) linequery.NativeRead {
-		r := nativeMissing
-		r.Mode, r.Account, r.StoreAccount = "paired", nativeReaderAccounts[store], store
-		r.StoreAccounts, r.ReaderAccounts = []string{"JETSTREAM", "Store"}, nativeReaders("JETSTREAM", "Store")
-		return r
-	}
-	pair := []linequery.NativeRead{pairRead("JETSTREAM"), pairRead("Store")}
+	pair := []linequery.NativeRead{nativePairRow(natslayout.JetStreamAccount), nativePairRow(natslayout.StoreAccount)}
 	earlyPair := nativeTerminal(pair)
 	earlyPair[0].StartedAt = nativeTime("2026-12-04T23:59:59.999999Z")
 	latePair := nativeTerminal(pair)
 	latePair[1].CompletedAt = nativeTime("2026-12-05T00:01:00.000001Z")
 	jetstreamReaderAtStore := nativeTerminal(pair)
-	jetstreamReaderAtStore[0].StoreAccount = "Store"
+	jetstreamReaderAtStore[0].StoreAccount = natslayout.StoreAccount
 	storeReaderAtJetStream := nativeTerminal(pair)
-	storeReaderAtJetStream[1].StoreAccount = "JETSTREAM"
+	storeReaderAtJetStream[1].StoreAccount = natslayout.JetStreamAccount
 	jetstreamByClients := nativeTerminal(pair)
-	jetstreamByClients[0].Account = "CLIENTS"
+	jetstreamByClients[0].Account = natslayout.ClientsAccount
 	storeByClients := nativeTerminal(pair)
-	storeByClients[1].Account = "CLIENTS"
+	storeByClients[1].Account = natslayout.ClientsAccount
 	cases := []struct {
 		name     string
 		rows     []linequery.NativeRead
@@ -185,11 +180,11 @@ func TestTheFanOutNumbersOfNativeDayTerminalAndGapRules(t *testing.T) {
 		{"one request of a terminal pair starts microsecond before midnight", gapless(earlyPair...), true, []control{{"start a pair at its latest request", []edit{{"min(started_at) AS started_at", "max(started_at) AS started_at"}}}}},
 		{"one answer of a terminal pair completes microsecond late", gapless(latePair...), true, []control{{"complete a pair at its earliest answer", []edit{{"max(completed_at) AS completed_at", "min(completed_at) AS completed_at"}}}}},
 		{"terminal completes microsecond before its start", gapless(backwards), true, []control{{"accept a completion before the start", []edit{{"completed_at >= started_at AND ", ""}}}}},
-		{"terminal reaches an undeclared store account", gapless(undeclaredStore), true, []control{{"accept an undeclared store account", []edit{{" AND list_contains(store_accounts, store_account)) AS valid_rows", ") AS valid_rows"}}}}},
-		{"JETSTREAM reader of a terminal pair reaches Store", gapless(jetstreamReaderAtStore...), true, []control{{"accept any store the JETSTREAM reader reaches", []edit{{" AND store_account = 'JETSTREAM') = 1", ") = 1"}}}}},
-		{"Store reader of a terminal pair reaches JETSTREAM", gapless(storeReaderAtJetStream...), true, []control{{"accept any store the Store reader reaches", []edit{{" AND store_account = 'Store') = 1", ") = 1"}}}}},
+		{"terminal reaches an undeclared store account", gapless(undeclaredStore), true, []control{{"accept an undeclared store account", []edit{{" AND list_contains(store_accounts, store_account)\n            AND CASE", "\n            AND CASE"}}}}},
+		{"JETSTREAM reader of a terminal pair reaches STORE", gapless(jetstreamReaderAtStore...), true, []control{{"accept any store the JETSTREAM reader reaches", []edit{{" AND store_account = 'JETSTREAM') = 1", ") = 1"}}}}},
+		{"STORE reader of a terminal pair reaches JETSTREAM", gapless(storeReaderAtJetStream...), true, []control{{"accept any store the STORE reader reaches", []edit{{" AND store_account = 'STORE') = 1", ") = 1"}}}}},
 		{"account other than its reader reads JETSTREAM in a terminal pair", gapless(jetstreamByClients...), true, []control{{"accept any account that reads JETSTREAM", []edit{{"WHERE account = reader_accounts->>'$.JETSTREAM' AND store", "WHERE store"}}}}},
-		{"account other than its reader reads Store in a terminal pair", gapless(storeByClients...), true, []control{{"accept any account that reads Store", []edit{{"WHERE account = reader_accounts->>'$.Store' AND store", "WHERE store"}}}}},
+		{"account other than its reader reads STORE in a terminal pair", gapless(storeByClients...), true, []control{{"accept any account that reads STORE", []edit{{"WHERE account = reader_accounts->>'$.STORE' AND store", "WHERE store"}}}}},
 		{"two accepted terminal observations for one day", gapless(terminal, secondTerminal), true, []control{{"accept more than one terminal observation", []edit{{"coalesce(s.terminal_reads, 0) <> 1", "coalesce(s.terminal_reads, 0) = 0"}}}}},
 		{"terminal observation labelled for another day", gapless(otherDay), true, []control{{"ignore the day of a terminal observation", []edit{{"kind = 'terminal' AND day = strftime(day_start, '%Y-%m-%d')", "kind = 'terminal'"}}}}},
 	}

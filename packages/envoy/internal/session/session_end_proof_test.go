@@ -387,7 +387,7 @@ func TestAReapWritesAnEndOnlyForAWritersRegistration(t *testing.T) {
 	now.Advance(3 * time.Minute)
 	reads.failing.Store(true)
 
-	if deleted, err := r.deleteGone(testwait.Context(t), goneCandidate{sessionID: judged, lastSeen: 1}, nil); err != nil || !deleted {
+	if _, deleted, err := r.deleteGone(testwait.Context(t), goneCandidate{sessionID: judged, lastSeen: 1}, nil); err != nil || !deleted {
 		t.Fatalf("delete %s with no judged revision = %t, %v; want it judged again and deleted", judged, deleted, err)
 	}
 	met := metrics.New()

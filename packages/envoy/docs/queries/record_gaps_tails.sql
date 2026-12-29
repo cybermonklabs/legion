@@ -3,7 +3,8 @@
 -- records.
 --
 -- Parameters: window_start and window_end, the window; entries, the copy (schemas.md), which runs
--- from 5 minutes before the window to 5 minutes after it.
+-- from 5 minutes before the window to 5 minutes after it. For absent_population.sql's number the
+-- window begins 72 hours before the day, since over the day alone no gap of that look-back is named.
 -- Answers one row for each part of the window that the kept records leave unproven, with its kind,
 -- replica and lifetime id, and the part of the window it covers:
 --   gap: the record sequence numbers first_missing to last_missing were lost, between the kept
@@ -17,7 +18,8 @@
 --   stop exits within its budget, 28 seconds from the stop's start, which ends before 60 seconds
 --   after its stopping record; and after the last kept record of a lifetime with no kept stopping
 --   record, as a killed process's, to the start of the replica's next lifetime or to the window's
---   end.
+--   end. A lifetime's start is in whole seconds, so one that starts within the second of the
+--   replica's previous start does not end that lifetime's tail.
 --
 -- The records are read over every kept entry of the copy, so a kept record after the window bounds
 -- a lifetime's tail at its end, and one before it bounds its start. A stopping record whose

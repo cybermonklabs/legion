@@ -18,10 +18,15 @@ type Option func(*options)
 
 type options struct {
 	instance string
+	level    slog.Level
 }
 
 func WithInstance(instance string) Option {
 	return func(o *options) { o.instance = instance }
+}
+
+func WithLevel(level slog.Level) Option {
+	return func(o *options) { o.level = level }
 }
 
 func New(machineID string, opts ...Option) *Logger {
@@ -29,7 +34,7 @@ func New(machineID string, opts ...Option) *Logger {
 }
 
 func NewWithWriter(machineID string, w io.Writer, opts ...Option) *Logger {
-	var o options
+	o := options{level: slog.LevelInfo}
 	for _, opt := range opts {
 		opt(&o)
 	}
@@ -37,7 +42,7 @@ func NewWithWriter(machineID string, w io.Writer, opts ...Option) *Logger {
 	if o.instance != "" {
 		ids = append(ids, slog.String("instance", o.instance))
 	}
-	handler := slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo})
+	handler := slog.NewJSONHandler(w, &slog.HandlerOptions{Level: o.level})
 	return &Logger{ids: ids, logger: slog.New(handler)}
 }
 
@@ -87,16 +92,9 @@ func (l *Logger) Slog() *slog.Logger {
 func (l *Logger) LogEvent(level slog.Level, msg string, attrs ...slog.Attr) {
 	all := make([]slog.Attr, 0, len(l.ids)+1+len(attrs))
 	all = append(all, l.ids...)
-	all = append(all, TS(time.Now()))
+	all = append(all, slog.String("ts", time.Now().UTC().Format(time.RFC3339Nano)))
 	all = append(all, attrs...)
 	l.logger.LogAttrs(context.Background(), level, msg, all...)
-}
-
-// TS is the ts attribute of a line made at t, which every line of the wrapper's own calls carries
-// (LogEvent): t in UTC, in RFC 3339 with nanoseconds. A record made for the handler Slog answers
-// takes it here too where it is to read as such a line, as the listener's census records do.
-func TS(t time.Time) slog.Attr {
-	return slog.String("ts", t.UTC().Format(time.RFC3339Nano))
 }
 
 func (l *Logger) Info(msg string, attrs ...slog.Attr) {

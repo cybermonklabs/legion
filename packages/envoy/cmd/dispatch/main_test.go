@@ -170,26 +170,6 @@ func iapWhoami(handler http.Handler, assertion string, headers map[string]string
 	return response
 }
 
-// A test build's githubRateFirstAfterBuild is a duration above zero, and buildSettings refuses any
-// other value, naming the setting; every other build leaves it empty, which keeps the github_rate
-// pass's whole-minute schedule. It sets the package's setting, so it runs alone.
-func TestBuildSettingsReadTheGitHubRateFirstRunAndRefuseOneThatIsNoDurationAboveZero(t *testing.T) {
-	saved := githubRateFirstAfterBuild
-	t.Cleanup(func() { githubRateFirstAfterBuild = saved })
-	for value, want := range map[string]time.Duration{"": 0, "3s": 3 * time.Second} {
-		githubRateFirstAfterBuild = value
-		if build, err := buildSettings(); err != nil || build.githubRateFirstAfter != want {
-			t.Errorf("buildSettings with main.githubRateFirstAfterBuild=%q: first run after %s, err %v; want %s", value, build.githubRateFirstAfter, err, want)
-		}
-	}
-	for _, value := range []string{"soon", "0s", "-1s"} {
-		githubRateFirstAfterBuild = value
-		if _, err := buildSettings(); err == nil || !strings.Contains(err.Error(), "main.githubRateFirstAfterBuild=") {
-			t.Errorf("buildSettings with main.githubRateFirstAfterBuild=%q: err %v, want the setting's refusal", value, err)
-		}
-	}
-}
-
 func TestResolveBootConfigReadsIAPIdentity(t *testing.T) {
 	t.Parallel()
 	boot, err := resolveBootConfig(envGetter(iapIdentityEnvironment(map[string]string{"DISPATCH_IDENTITY": " iap "})))
@@ -517,7 +497,7 @@ func TestResolveBootConfigRejectsAgentSecretsURLWithPathOrBadScheme(t *testing.T
 		"DISPATCH_IDENTITY_HEADER_TRUSTED":          "1",
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": "/var/run/secrets/broker/token",
 	}
-	for _, badURL := range []string{"broker.internal:9090", "https://broker.internal/v1"} {
+	for _, badURL := range []string{"broker.internal:9090", "https://broker.internal/v1", "http://LOCALHOST:9090"} {
 		env := map[string]string{}
 		for key, value := range base {
 			env[key] = value
@@ -939,7 +919,7 @@ func TestDispatchHandlerReportsDisabledNATS(t *testing.T) {
 func TestDispatchHandlerReportsDisconnectedNATS(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: &bus.Client{}, presence: newStreamPresence(streamUnknown)}, nil, nil, "", nil, nil, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: &bus.Client{}, presence: newStreamPresence(streamUnknown, nil)}, nil, nil, "", nil, nil, issuers{}, nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 
@@ -967,9 +947,9 @@ func TestHealthzNamesAMissingStream(t *testing.T) {
 		want     string
 	}{
 		{"NATS disabled", nil, "null"},
-		{"unknown", newStreamPresence(streamUnknown), "null"},
-		{"present", newStreamPresence(streamPresent), "[]"},
-		{"missing", newStreamPresence(streamMissing), `["ENVOY_NOTIFICATIONS"]`},
+		{"unknown", newStreamPresence(streamUnknown, nil), "null"},
+		{"present", newStreamPresence(streamPresent, nil), "[]"},
+		{"missing", newStreamPresence(streamMissing, nil), `["ENVOY_NOTIFICATIONS"]`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var client *bus.Client
@@ -1000,7 +980,7 @@ func TestHealthzNamesAMissingStream(t *testing.T) {
 func TestTheStreamMetricFollowsPresence(t *testing.T) {
 	t.Parallel()
 	const family = "envoy_dispatch_nats_stream_missing"
-	presence := newStreamPresence(streamUnknown)
+	presence := newStreamPresence(streamUnknown, nil)
 	registry := metrics.New()
 	registerStreamMetric(registry, presence)
 	disabled := metrics.New()
@@ -1363,7 +1343,7 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 		go func() { publisher.Run(ctx); close(done) }()
 		stop := func() { cancel(); <-done }
 		t.Cleanup(stop)
-		return &process{outbox: publisher, handler: dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: newStreamPresence(streamUnknown)}, publisher, nil, "", nil, nil, issuers{}, nil), stop: stop}
+		return &process{outbox: publisher, handler: dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: newStreamPresence(streamUnknown, nil)}, publisher, nil, "", nil, nil, issuers{}, nil), stop: stop}
 	}
 	probe := func(p *process) bool {
 		t.Helper()
@@ -2741,6 +2721,22 @@ func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAVectorPermissionDenial
 	}
 	if !strings.Contains(explained.Error(), "deployment's bootstrap") {
 		t.Errorf("explainMigrateError(%v) = %v, want it to name the deployment bootstrap", original, explained)
+	}
+}
+
+func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAReadRolePermissionDenial(t *testing.T) {
+	t.Parallel()
+	pgErr := &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: "permission denied to create role",
+		Detail: "Only roles with the CREATEROLE attribute may create roles."}
+	original := fmt.Errorf("apply migration 20261224052013: execute migration: migration 20261224052013_dispatch_reader_columns.up.sql: %w", pgErr)
+	explained := explainMigrateError(original)
+	if !errors.Is(explained, original) {
+		t.Fatalf("explainMigrateError does not wrap the original error (errors.Is fails)")
+	}
+	for _, want := range []string{"dispatch_reader", "deployment's bootstrap"} {
+		if !strings.Contains(explained.Error(), want) {
+			t.Errorf("explainMigrateError(%v) = %v, want it to name %s", original, explained, want)
+		}
 	}
 }
 

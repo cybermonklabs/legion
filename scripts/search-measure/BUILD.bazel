@@ -8,6 +8,11 @@ _UNITTEST_INPUTS = glob(
 ) + [
     "//packages/envoy/scripts:reads_scripts_search_measure",
     "//scripts/e2e/lib:reads_scripts_search_measure",
+    # dispatch_read_test reads the server's own codes, so that a 5xx code the server adds
+    # cannot quietly become a refusal the client never tries again.
+    "//packages/envoy/internal/dispatch/api/apicode:sources",
+    # and the contracts package, since a declaration can name its code by a constant of it
+    "//packages/envoy/internal/contracts:generated.go",
 ]
 
 test_suite(
@@ -16,6 +21,7 @@ test_suite(
         ":unittest_copy_test",
         ":unittest_judge_test",
         ":unittest_measure_test",
+        ":unittest_quality_test",
     ],
 )
 
@@ -32,6 +38,14 @@ harness_test(
     size = "small",
     src = "unittest.test.sh",
     args = ["judge"],
+    data = _UNITTEST_INPUTS,
+)
+
+harness_test(
+    name = "unittest_quality_test",
+    size = "small",
+    src = "unittest.test.sh",
+    args = ["quality"],
     data = _UNITTEST_INPUTS,
 )
 

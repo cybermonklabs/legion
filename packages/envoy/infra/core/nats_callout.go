@@ -23,15 +23,8 @@ const calloutPingLines = "# a replica of the auth service that answers nothing i
 
 const privateProjectsTagLines = privateProjectsTagComment + "server_tags: [\"" + natsgrant.PrivateProjectsServerTag + "\"]\n"
 
-// privateProjectsTagComment is privateProjectsTagLines' comment line, which a private hub's step
-// render writes before its one server_tags line too (stepTagLines).
 const privateProjectsTagComment = "# this hub is rendered with privateProjects: nats-server names this tag in each authorization request it sends the auth service\n"
 
-// stepTagLines are the lines a layout step's render ends with in place of privateProjectsTagLines:
-// the step's tag (natslayout.StepTag), which Cipher's placement reads from each authorization
-// request, in one server_tags line beside the private-projects tag when the hub has one, since
-// nats-server's parser keeps only the last of two server_tags keys (conf/parse.go at v2.15.4).
-// They are part of CalloutLines, so a change of step rolls the clustered hub's pods.
 func stepTagLines(step natslayout.Step, private bool) string {
 	comment := "# this hub renders the account layout step " + string(step) + ": nats-server names its tag in each authorization request it sends the auth service\n"
 	tags := []string{natslayout.StepTag(step)}

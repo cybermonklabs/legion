@@ -117,7 +117,7 @@ func (w *Writer) ReadMarks(ctx context.Context, now, since time.Time, cursor Mar
 				from = entry.Revision
 			}
 			return nil
-		}, kvwatch.ScanMetaOnly()); err != nil {
+		}, kvwatch.ScanMetaOnly(), kvwatch.ScanFailOnUnread()); err != nil {
 			return Marks{}, err
 		}
 		if from == 0 {

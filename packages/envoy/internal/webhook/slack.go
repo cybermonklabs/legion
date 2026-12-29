@@ -51,7 +51,8 @@ func SlackHandler(secret string, publisher Publisher, bodies *bodybudget.BodyBud
 		defer line.write()
 		var payload map[string]any
 		err = json.Unmarshal(body, &payload)
-		line.event = contracts.SlackKind(payload)
+		inner, _ := payload["event"].(map[string]any)
+		line.event = eventline.SlackKind(stringValue(inner["type"]))
 		if err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
@@ -62,7 +63,6 @@ func SlackHandler(secret string, publisher Publisher, bodies *bodybudget.BodyBud
 			return
 		}
 		if typeName(payload["type"]) == "event_callback" && stringValue(payload["event_id"]) != "" {
-			inner, _ := payload["event"].(map[string]any)
 			items := contracts.SlackEnvelopes(contracts.SlackEnvelopeInput{Body: payload, EventID: id.New(), TraceID: id.New()})
 			for _, item := range items {
 				if err := item.Validate(); err != nil {

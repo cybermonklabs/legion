@@ -22,7 +22,9 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime is l-v-census-records.
+// A listener writes one census record for each registration answer, relay socket opening and end,
+// minute of its process and graceful stop, each once, with the next number of its own sequence and
+// its process's lifetime, and a restarted listener starts both again.
 func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) {
 	t.Parallel()
 	r := newRecordsRig(t)
@@ -59,12 +61,12 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 			{what: "invalid JSON", session: "ses_records_invalid", body: "not json " + recordsBodyMarker, status: http.StatusBadRequest, text: "invalid json",
 				want: map[string]any{"committed": true, "status": float64(400), "body": censusBodyUndecoded}},
 			{what: "an empty session id", session: "ses_records_unnamed", body: recordsRegistration("", value, nil), status: http.StatusBadRequest, text: "session_id is required",
-				want: map[string]any{"committed": true, "status": float64(400), "body": censusBodyDecoded, "session_id": "", "refusal_fields": []any{"session_id"}}},
+				want: map[string]any{"committed": true, "status": float64(400), "body": censusBodyDecoded, "session_id": "", "refusal_fields": "session_id"}},
 			{what: "a session-binding refusal", session: "ses_records_bound_a", body: recordsRegistration("ses_records_bound_b", value, nil), status: http.StatusForbidden,
 				text: "this access token acts as session ses_records_bound_a, so it may not act as ses_records_bound_b",
-				want: map[string]any{"committed": true, "status": float64(403), "body": censusBodyDecoded, "session_id": "ses_records_bound_b", "refusal_fields": []any{"session_id"}}},
+				want: map[string]any{"committed": true, "status": float64(403), "body": censusBodyDecoded, "session_id": "ses_records_bound_b", "refusal_fields": "session_id"}},
 			{what: "a serving-port refusal", session: "ses_records_port", body: recordsRegistration("ses_records_port", value, map[string]any{"port": 1}), status: http.StatusBadRequest, text: "port is not supported",
-				want: map[string]any{"committed": true, "status": float64(400), "body": censusBodyDecoded, "session_id": "ses_records_port", "refusal_fields": []any{"port"}}},
+				want: map[string]any{"committed": true, "status": float64(400), "body": censusBodyDecoded, "session_id": "ses_records_port", "refusal_fields": "port"}},
 			{what: "a delivery refusal", session: "ses_records_no_consumer", body: recordsRegistration("ses_records_no_consumer", value, map[string]any{"delivery": map[string]any{"consumer": false}}),
 				status: http.StatusConflict, text: "asked for no session consumer",
 				want: map[string]any{"committed": true, "status": float64(409), "body": censusBodyDecoded, "session_id": "ses_records_no_consumer", "refusal_code": "not_requested"}},
@@ -211,17 +213,6 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		l.WaitExit(t, "SIGTERM")
 
 		records := requireRecordsOfProcess(t, l)
-		relayRecords := 0
-		for line := range strings.Lines(l.Output.Lines(`"msg":"` + relayLogRecord + `"`)) {
-			var relayRecord map[string]any
-			if err := json.Unmarshal([]byte(line), &relayRecord); err != nil || relayRecord["process_id"] != records[0]["lifetime_id"] {
-				t.Fatalf("a relay log record of %s names the process %v, want the census records' lifetime %v: %s", l.name, relayRecord["process_id"], records[0]["lifetime_id"], line)
-			}
-			relayRecords++
-		}
-		if relayRecords == 0 {
-			t.Fatalf("%s wrote no relay log record to compare its lifetime with", l.name)
-		}
 		firstRecords, firstLines = records, l.keptLines(t)
 
 		again := r.startEdge(t, "records-edge", recordsReplica)

@@ -11,6 +11,11 @@
 -- also move on a role claim or a refused edge heartbeat, so those can imply presence there.
 -- spans holds a copy of that reading, from 72 hours before the window to its end, so a change to
 -- the reading is made in record_gaps_tails.sql too.
+-- Limits that no row shows. The copy must begin 72 hours and 5 minutes before the day: one that
+-- begins 5 minutes before it loses a session last seen hours earlier on a listener that has since
+-- stopped. Missed registry reads in an unproven span make a session that kept registering read as
+-- absent. To see this number's unproven spans, run record_gaps_tails.sql from 72 hours before the
+-- day too: over the day alone it names no gap of the look-back.
 
 SET TimeZone = 'UTC';
 

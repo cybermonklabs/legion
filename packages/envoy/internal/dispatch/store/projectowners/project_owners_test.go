@@ -161,9 +161,9 @@ func TestAnInsertWithNoOwnerTakesTheDefaultAssignee(t *testing.T) {
 	}
 }
 
-func giveByUpdate(ctx context.Context, tx pgx.Tx, key, owner string) error {
+func giveByUpdate(ctx context.Context, tx pgx.Tx, key, owner string) (func(), error) {
 	_, err := tx.Exec(ctx, `update projects set owner = $2 where key = $1 and owner is null`, key, owner)
-	return err
+	return nil, err
 }
 
 func projectOwner(t *testing.T, database *store.Store, key string) string {
