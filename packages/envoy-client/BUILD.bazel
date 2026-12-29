@@ -597,7 +597,6 @@ filegroup(
     visibility = ["//packages/dispatch-client:__pkg__"],
 )
 
-
 exports_files(
     ["package.json"],
     visibility = ["//visibility:public"],
