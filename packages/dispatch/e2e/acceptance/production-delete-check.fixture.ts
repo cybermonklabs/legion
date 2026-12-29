@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import * as os from "node:os";
 import { MessageType, Y } from "@legion/proof-editor/sync-wire";
+import * as playwright from "@playwright/test";
 import {
   createEncoder,
   type Encoder,
@@ -16,8 +17,8 @@ import {
   compiledBlockSchema as manifest,
 } from "../../web/src/features/doc/schema";
 import * as wire from "../tools/raw-document-socket";
-import { UnknownEvidence } from "./production-read-evidence";
 import { productionReadIssue } from "./production-read-issue";
+import { UnknownEvidence } from "./production-read-receipt";
 import { fixtureRegistrySample } from "./production-registry.fixture";
 import type { RegistryPhase, RegistryRead } from "./production-registry-evidence";
 import { fixtureRoute, fixtureRouteSha256 } from "./production-route.fixture";
@@ -99,7 +100,14 @@ const server = Bun.serve({
         sign_in_required: false,
       });
     }
-    if (url.pathname === "/api/v1/schema/blocks") return Response.json(manifest);
+    if (url.pathname === "/api/v1/schema/blocks") {
+      if (fault !== "changed-served-manifest") return Response.json(manifest);
+      const changed =
+        events.at(-1)?.action === "authenticate" &&
+        !events.some(({ action }) => action === "page-step-1-after-auth");
+      events.push({ action: changed ? "serve changed manifest" : "serve manifest" });
+      return Response.json(changed ? { ...manifest, version: manifest.version + 1 } : manifest);
+    }
     if (url.pathname === "/api/v1/issues" && method === "POST") {
       const { project, title } = (await request.json()) as { project: string; title: string };
       const ordinal = documents.length + 1;
@@ -369,25 +377,30 @@ mock.module("./production-read", () => ({
     return evidence;
   },
 }));
+const actualPlaywright = { ...playwright };
 mock.module(import.meta.resolve("@playwright/test"), () => ({
+  ...actualPlaywright,
   expect: () => ({
     toContainText: async () => {},
     toHaveText: async () => {},
     toHaveAttribute: async () => {},
     toBeVisible: async () => {},
   }),
-  test: (name: string, callback: (fixture: { browser: object }) => Promise<void>) =>
-    test(name, async () => {
-      try {
-        await callback({ browser: {} });
-      } finally {
-        server.stop(true);
-        await Bun.write(
-          `${process.env.DISPATCH_CHECK_DIR}/fixture-observations.json`,
-          JSON.stringify({ events, requests })
-        );
-      }
-    }),
+  test: Object.assign(
+    (name: string, callback: (fixture: { browser: object }) => Promise<void>) =>
+      test(name, async () => {
+        try {
+          await callback({ browser: {} });
+        } finally {
+          server.stop(true);
+          await Bun.write(
+            `${process.env.DISPATCH_CHECK_DIR}/fixture-observations.json`,
+            JSON.stringify({ events, requests })
+          );
+        }
+      }),
+    actualPlaywright.test
+  ),
 }));
 mock.module(import.meta.resolve("../bearer-browser"), () => ({
   openBearerContext: async () => {

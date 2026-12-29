@@ -23,6 +23,7 @@ import {
   holdFirstRequest,
   typeAtEnd,
 } from "./editor";
+import { expectTimeout } from "./expect-timeout";
 import { type HeldRequests, holdRequests } from "./held-press";
 import { sql } from "./psql";
 import { textInUpdate, textItemsInUpdate } from "./witness/doc-wire";
@@ -72,7 +73,7 @@ export function originPage(page: Page): Promise<Page> {
       await reader.route(url, (route) =>
         route.fulfill({ body: "<!doctype html><title>origin</title>", contentType: "text/html" })
       );
-      await reader.goto(url);
+      await reader.goto(url, { timeout: expectTimeout });
       return reader;
     })();
     pages.set(origin, opened);
@@ -447,7 +448,7 @@ export interface SavedEditDocument {
 }
 
 export async function openWritable(page: Page, document: SavedEditDocument): Promise<void> {
-  await page.goto(document.path);
+  await page.goto(document.path, { timeout: expectTimeout });
   await expect(documentEditor(page)).toContainText(document.shows);
   await expect(connectedDot(page)).toHaveText("connected");
   await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
@@ -579,15 +580,15 @@ export function keptEditEntry(panel: Locator, text: string): Locator {
 }
 
 export async function openKeptEditsFromInbox(page: Page, id: string): Promise<Locator> {
-  await page.goto("/");
-  await keptEditsLine(page).click();
+  await page.goto("/", { timeout: expectTimeout });
+  await keptEditsLine(page).click({ timeout: expectTimeout });
   await expect(page).toHaveURL(/\/unsent-edits$/u);
   await expect(
     page.getByRole("heading", { level: 1, name: "Unsent edits that could not be sent" })
   ).toBeVisible();
   const link = page.locator(`a[href^="/unsent-edits/"][href*="${id}"]`);
   await expect(link).toHaveCount(1);
-  await link.click();
+  await link.click({ timeout: expectTimeout });
   const panel = keptEditsPanel(page);
   await expect(panel).toBeVisible();
   return panel;

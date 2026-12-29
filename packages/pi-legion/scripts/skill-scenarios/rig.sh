@@ -1588,7 +1588,7 @@ listener_up() {
 # shellcheck disable=SC2329 # await_start in start_listener runs it
 listener_answers() {
   printf 'Authorization: Bearer %s' "$(<"$S/envoy-token")" |
-    curl -fsS -o /dev/null -H @- "http://127.0.0.1:$envoy_port/v1/sessions"
+    curl -fsS --max-time 5 -o /dev/null -H @- "http://127.0.0.1:$envoy_port/v1/sessions"
 }
 
 announced() {
@@ -1657,7 +1657,7 @@ start_dispatch() {
     start_listening dispatch "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to report its port" \
     'dispatch: listening".*["=]127\.0\.0\.1:([0-9]+)' dispatch_port bash "$checkout/packages/dispatch/e2e/run-server.sh"
   await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to answer /api/v1/whoami" \
-    curl -fsS -o /dev/null -H 'Authorization: Bearer e2e-token' "http://127.0.0.1:$dispatch_port/api/v1/whoami"
+    curl -fsS --max-time 5 -o /dev/null -H 'Authorization: Bearer e2e-token' "http://127.0.0.1:$dispatch_port/api/v1/whoami"
 }
 
 start_broker() {
@@ -2529,9 +2529,14 @@ handoff_line() {
 
 hold_tester_role() {
   local registered=''
+  local deadline=$((SECONDS + 60))
   until registered=$(jq -rn 'first(inputs | select(.path == "/legion/v1/claims/register" and .status == 200) | .sessionId // empty)' "$evidence/daemon.log" 2>/dev/null) &&
     [ -n "$registered" ]; do
     tail -n 1 "$R/out.txt" 2>/dev/null | grep -q '^exit=' && return 0
+    if ((SECONDS >= deadline)); then
+      fail "the tester session did not register within 60 seconds; see $evidence/daemon.log"
+      return 1
+    fi
     sleep 1
   done
   seed_ts tester-role "$R/fixture.json" "$registered"

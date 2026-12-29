@@ -51,8 +51,8 @@ _RUNTIME_READS = {
     "src/__tests__/fixtures/artifact-route-allowances.sha256": "src/__tests__/dispatch-artifact-route-census.test.ts",
     ":artifact_route_sources": "src/__tests__/dispatch-artifact-route-census.test.ts",
     "//packages/pi-legion:artifact_route_sources": "src/__tests__/dispatch-artifact-route-census.test.ts",
-    ":document_selection_sources": "src/__tests__/dispatch-document-selection-boundary.test.ts",
-    "//packages/pi-legion:document_selection_sources": "src/__tests__/dispatch-document-selection-boundary.test.ts",
+    ":document_selection_sources": "src/__tests__/dispatch-document-selection-boundary-source.test.ts",
+    "//packages/pi-legion:document_selection_sources": "src/__tests__/dispatch-document-selection-boundary-source.test.ts",
     "test/candidate-start.ts": "test/dispatch-stack-ready.test.ts",
     "test/ci-results-stack.ts": "test/dispatch-stack-ready.test.ts",
     "test/fixtures/standalone-nkey.conf": "src/__tests__/standalone-nkey.test.ts",
@@ -229,6 +229,8 @@ _NATIVE_ROLES = glob(["src/__tests__/native-*.test.ts"])
 
 _DISPATCH_SUBCOMMANDS = [
     "src/__tests__/artifact-delete-command.test.ts",
+    "src/__tests__/artifact-delete-command.selectors.test.ts",
+    "src/__tests__/artifact-write-lost-answer.test.ts",
     "src/__tests__/artifact-held-file-name.test.ts",
     "src/__tests__/as-of-acknowledged.test.ts",
     "src/__tests__/as-of-refusals.test.ts",

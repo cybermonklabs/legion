@@ -5,8 +5,6 @@
  *  the document, or input the page shows as not saved */
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
-import { DOCUMENT_DELETED_CLOSE_CODE } from "@legion/contracts/dispatch-api-limits";
 import { SAVE_BOUND_MS } from "../web/src/features/shell/save-before-reload";
 import { baseUrl, createIssue, createIssueArtifact, createProject, dashboardOrigin } from "./api";
 import { documentEditor, documentTransport, placeCaretAtEnd } from "./editor";
@@ -252,7 +250,7 @@ for (const input of INPUTS) {
         .poll(async () => (await sockets()).map((socket) => socket.closedWith), {
           message: "the reconnect is closed with 4409",
         })
-        .toContain(DOCUMENT_SCHEMA_CLOSE_CODE);
+        .toContain(4409);
       await expect(
         page.getByText("A person decides whether to replace the document")
       ).toBeVisible();
@@ -293,7 +291,7 @@ for (const input of INPUTS) {
       await deleteWrittenDocument(stack, document.id);
       await expect
         .poll(async () => (await sockets())[0]?.closedWith, { message: "the page gets 4410" })
-        .toBe(DOCUMENT_DELETED_CLOSE_CODE);
+        .toBe(4410);
       await expect
         .poll(reads.held, { message: "the page's read after the 4410 is held here" })
         .toBeGreaterThan(0);
@@ -418,7 +416,7 @@ test("safe delete: flush: refused save: input IndexedDB refuses meets a 4410 clo
     await deleteWrittenDocument(stack, notes.id);
     await expect
       .poll(async () => (await sockets())[0]?.closedWith, { message: "the page gets 4410" })
-      .toBe(DOCUMENT_DELETED_CLOSE_CODE);
+      .toBe(4410);
     await inventory.release();
     expect(
       await page.evaluate(() => window.__refusedWrites ?? 0),

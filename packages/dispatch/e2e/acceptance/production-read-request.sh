@@ -2,4 +2,5 @@
 set +x
 set -euo pipefail
 umask 077
-exec bun "$(dirname -- "$0")/production-read.ts" request "$@"
+source "$(dirname -- "$0")/production-process-env.sh"
+run_production_reader request "$@"

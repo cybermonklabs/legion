@@ -24,7 +24,6 @@ import {
   IDEMPOTENCY_KEY_IN_FLIGHT,
   IDEMPOTENCY_REPLAYED_HEADER,
   MARKDOWN_DOCUMENT_MAX_BYTES,
-  PROJECT_KEY_RULE,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
@@ -49,11 +48,7 @@ import { hostedDispatch } from "../dispatch-commands/host-session";
 import { dispatchSettings } from "../dispatch-config";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { readFileText } from "../dispatch-file-text";
-import {
-  DISPATCH_TOOL_DEADLINE_MS,
-  DISPATCH_WRITE_RETRY,
-  stillRunningText,
-} from "../dispatch-http";
+import { DISPATCH_WRITE_RETRY } from "../dispatch-http";
 import { forgetShownPictures } from "../dispatch-picture-tools";
 import { type DeviceOf, envoyConfigPath, readEnvoyConfig } from "../envoy-config";
 import { shellQuote } from "../shell-quote";
@@ -950,7 +945,7 @@ describe("the dispatch CLI", () => {
           if (request.method !== "POST" || !request.url.endsWith("/api/v1/issues/DSP-1/messages")) {
             return fetch(request);
           }
-          keys.push(request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "");
+          keys.push(request.headers.get("Idempotency-Key") ?? "");
           if (keys.length !== 1) return fetch(request);
           if (!silent) return keyInFlight();
           jest.advanceTimersByTime(DISPATCH_WRITE_RETRY.silenceMs);
@@ -974,16 +969,17 @@ describe("the dispatch CLI", () => {
 
         expect(code, stderr).toBe(0);
         expect(keys.length).toBeGreaterThan(1);
+        expect(keys[0], "the message sends Idempotency-Key").toBeTruthy();
         expect(new Set(keys)).toEqual(new Set([keys[0] as string]));
         const notices = stderr.split("\n").filter((line) => line !== "");
         expect(notices).toHaveLength(1);
         const notice = notices[0] ?? "";
         expect(notice).toContain(keys[0] as string);
-        expect(notice).toContain(stillRunningText(!silent));
+        expect(notice).toContain(silent ? "may still be running" : "is still running");
         const [, minutes = "0", seconds = "0"] =
           /up to (?:(\d+) min)? ?(?:(\d+) s)?/.exec(notice) ?? [];
         const mostMs = (Number(minutes) * 60 + Number(seconds)) * 1_000;
-        expect(mostMs).toBeGreaterThan(DISPATCH_TOOL_DEADLINE_MS);
+        expect(mostMs).toBeGreaterThan(60_000);
         expect(mostMs).toBeLessThanOrEqual(
           DISPATCH_WRITE_RETRY.runWithinMs + DISPATCH_WRITE_RETRY.silenceMs
         );
@@ -1014,7 +1010,7 @@ describe("the dispatch CLI", () => {
           const path = new URL(request.url).pathname;
           if (request.method === "POST" && path === slowPath) {
             firstWriteAt ??= performance.now();
-            keys.push(request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "");
+            keys.push(request.headers.get("Idempotency-Key") ?? "");
             if (performance.now() - firstWriteAt < 70_000) return keyInFlight();
             collected = true;
             return Response.json(
@@ -1062,6 +1058,7 @@ describe("the dispatch CLI", () => {
 
         expect(result?.code, JSON.stringify(result)).toBe(0);
         expect(collected).toBe(true);
+        expect(keys[0], "the pending write sends Idempotency-Key").toBeTruthy();
         expect(new Set(keys)).toEqual(new Set([keys[0] as string]));
         expect(following).toEqual([
           command === "resolve-comment"
@@ -1212,7 +1209,7 @@ describe("the dispatch CLI", () => {
       if (request.method !== "POST" || new URL(request.url).pathname !== path) {
         return fetch(request);
       }
-      const key = request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "";
+      const key = request.headers.get("Idempotency-Key") ?? "";
       keys.push(key);
       switch (keys.length) {
         case 1: {
@@ -1255,15 +1252,16 @@ describe("the dispatch CLI", () => {
       jest.useRealTimers();
     }
     expect(ended?.code, ended?.stdout).toBe(1);
-    expect(ended?.stdout).toContain(`${CHECK_STATES_UNSETTLED}: `);
+    expect(ended?.stdout).toContain("CHECK_STATES_UNSETTLED: ");
     expect({ attempts: keys.length, keys: new Set(keys).size }).toEqual({ attempts: 3, keys: 1 });
+    expect(keys[0], "the unsettled write sends Idempotency-Key").toBeTruthy();
     expect(handoffs).toEqual([]);
 
     const fresh: string[] = [];
     const counted = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = new Request(input, init);
       if (request.method === "POST" && new URL(request.url).pathname === path) {
-        fresh.push(request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "");
+        fresh.push(request.headers.get("Idempotency-Key") ?? "");
       }
       return fetch(request);
     }) as typeof fetch;
@@ -1275,6 +1273,7 @@ describe("the dispatch CLI", () => {
       stderr: "",
     });
     expect(fresh).toHaveLength(1);
+    expect(fresh[0], "the fresh write sends Idempotency-Key").toBeTruthy();
     expect(fresh[0]).not.toBe(keys[0]);
     expect(handoffs).toHaveLength(1);
   });
@@ -1654,7 +1653,9 @@ describe("the dispatch CLI", () => {
     );
 
     expect(code).toBe(1);
-    expect(stdout.trim()).toBe(printedBlockCapRefusal(1, DISPATCH_BLOCK_UNITS + 1));
+    expect(stdout.trim()).toBe(
+      "CAP_EXCEEDED: body block 1 (paragraph) is 1 characters over the 32000-character block limit (32001/32000)"
+    );
     const posted = requests.find((request) => request.path === "/api/v1/issues/DSP-1/comments");
     expect(posted?.body).toMatchObject({ body });
   });
@@ -1801,10 +1802,8 @@ describe("the dispatch CLI", () => {
   });
 
   test("an upload's dry run refuses a text past the document limit in UTF-8 bytes as the call does, sending nothing", async () => {
-    expect(PAST_DOCUMENT_LIMIT.length).toBeLessThan(MARKDOWN_DOCUMENT_MAX_BYTES);
-    expect(Buffer.byteLength(PAST_DOCUMENT_LIMIT, "utf8")).toBeGreaterThan(
-      MARKDOWN_DOCUMENT_MAX_BYTES
-    );
+    expect(PAST_DOCUMENT_LIMIT.length).toBeLessThan(1_048_576);
+    expect(Buffer.byteLength(PAST_DOCUMENT_LIMIT, "utf8")).toBeGreaterThan(1_048_576);
 
     const dry = await run([...UPLOAD, "--dry-run"], omp, PAST_DOCUMENT_LIMIT);
     expect(requests).toEqual([]);
@@ -3473,7 +3472,9 @@ describe("the dispatch CLI", () => {
   test("dispatch search refuses a project that is not a key in the server's wording, sending nothing", async () => {
     const { code, stdout } = await run(["search", "--query", "ok", "--project", "lower"], omp);
     expect(code).toBe(2);
-    expect(stdout).toContain(`project is not a project key: ${PROJECT_KEY_RULE}`);
+    expect(stdout).toContain(
+      "project is not a project key: an uppercase letter, then 1 to 9 uppercase letters or digits, such as CORE"
+    );
     expect(requests).toEqual([]);
   });
 
@@ -3588,7 +3589,7 @@ describe("the dispatch CLI", () => {
       broker.stop(true);
     }
 
-    expect(ran.stdout.split("\n")).toContain(`${DISPATCH_READ_ONLY_TOKEN}: ${refusal}`);
+    expect(ran.stdout.split("\n")).toContain(`READ_ONLY_TOKEN: ${refusal}`);
     expect(ran.code).toBe(1);
     expect(trades.map((form) => form.get("scope"))).toEqual(["read"]);
     expect(sent.filter((one) => one.method !== "GET").map((one) => one.path)).toEqual([

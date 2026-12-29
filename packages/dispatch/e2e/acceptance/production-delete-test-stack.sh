@@ -14,6 +14,9 @@ if [[ $case_name == staging-on ]]; then flag=on; fi
 
 cd -- "$(dirname -- "$0")/../.."
 acceptance=e2e/acceptance
+source "$acceptance/production-process-env.sh"
+tools_env=()
+base_process_env tools_env
 if [[ ${DISPATCH_E2E_REUSE_SERVERS:-} != 1 ]]; then
   : "${DISPATCH_E2E_SERVER_BIN:?A prebuilt Dispatch test server is required}"
   : "${DISPATCH_E2E_WEB_DIST:?A prebuilt Dispatch web bundle is required}"
@@ -28,8 +31,13 @@ if [[ ${DISPATCH_E2E_REUSE_SERVERS:-} != 1 ]]; then
     export DISPATCH_CHECK_S2_DIGEST="sha256:${DISPATCH_CHECK_S2_DIGEST%% *}"
     export DISPATCH_E2E_SERVER_BIN="$staged"
   fi
-  unset DATABASE_URL DISPATCH_E2E_PORT DISPATCH_E2E_NATS_URLS
-  exec env DISPATCH_E2E_REAL_BROKER=0 DISPATCH_E2E_PROCESSES=1 DISPATCH_E2E_SIGNIN= \
+  harness_env=()
+  append_process_env harness_env TEST_SRCDIR TEST_UNDECLARED_OUTPUTS_DIR DISPATCH_CHECK_EVIDENCE_DIR \
+    DISPATCH_CHECK_S1_DIGEST DISPATCH_CHECK_S2_DIGEST DISPATCH_CHECK_CHROMIUM_EXECUTABLE \
+    DISPATCH_E2E_SERVER_BIN DISPATCH_E2E_WEB_DIST DISPATCH_E2E_PG_IMAGE DISPATCH_E2E_SUPERVISED_STACK \
+    PLAYWRIGHT_BROWSERS_PATH PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS DOCKER_HOST CI
+  exec env -i "${tools_env[@]}" "${harness_env[@]}" \
+    DISPATCH_E2E_REAL_BROKER=0 DISPATCH_E2E_PROCESSES=1 DISPATCH_E2E_SIGNIN= \
     DISPATCH_E2E_IDENTITY=cookie \
     DISPATCH_E2E_PG_BIN="${PGBIN:-${DISPATCH_E2E_PG_BIN:-}}" \
     DISPATCH_E2E_DOCUMENT_DELETE_MODE="$flag" \
@@ -38,6 +46,8 @@ fi
 if [[ -n ${DISPATCH_E2E_PG_BIN:-} ]]; then
   export PATH="$DISPATCH_E2E_PG_BIN:$PATH"
 fi
+tools_env=()
+base_process_env tools_env
 
 if [[ ! ${DISPATCH_E2E_PORT:-} =~ ^[1-9][0-9]{0,4}$ || ${DISPATCH_E2E_PROCESSES:-1} != 1 || ${DISPATCH_E2E_STACK_COUNT:-} != 1 ]]; then
   printf 'A private, single-process with-harness.sh stack is required.\n' >&2
@@ -54,12 +64,20 @@ root=$(cd -- "$root" && pwd)
 export DISPATCH_CHECK_DIR
 DISPATCH_CHECK_DIR=$(mktemp -d "$root/safe-delete-$case_name.XXXXXXXX")
 printf 'Test stack evidence: %s\n' "$DISPATCH_CHECK_DIR"
+scenario_env=()
+append_process_env scenario_env DISPATCH_URL DISPATCH_CHECK_MODE DISPATCH_CHECK_DIR DISPATCH_CHECK_PROJECT \
+  DISPATCH_CHECK_CONTROL DISPATCH_CHECK_TEST_COMPACTION DISPATCH_CHECK_CHROMIUM_EXECUTABLE \
+  DISPATCH_E2E_PORT DISPATCH_E2E_REUSE_SERVERS DEV_SIGNIN_LOGIN \
+  PLAYWRIGHT_BROWSERS_PATH PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS CI
 
 if [[ $case_name == staging-* ]]; then
   export DISPATCH_CHECK_KUBE_CONTEXT=none DISPATCH_CHECK_OTHER_PROJECT=OTHER
   export DISPATCH_CHECK_S1_TAG=fixture-s1 DISPATCH_CHECK_S2_TAG=fixture-s2
   export DISPATCH_CHECK_S2_COMMIT=c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1
-  env -u DATABASE_URL bash "$acceptance/production-delete-check.sh"
+  staging_env=()
+  append_process_env staging_env DISPATCH_CHECK_KUBE_CONTEXT DISPATCH_CHECK_OTHER_PROJECT \
+    DISPATCH_CHECK_S1_TAG DISPATCH_CHECK_S1_DIGEST DISPATCH_CHECK_S2_TAG DISPATCH_CHECK_S2_DIGEST DISPATCH_CHECK_S2_COMMIT
+  env -i "${tools_env[@]}" "${scenario_env[@]}" "${staging_env[@]}" bash "$acceptance/production-delete-check.sh"
   smoke=$DISPATCH_CHECK_DIR/staging-smoke.json
   jq -e --arg mode "${flag%%:*}" --arg commit "$DISPATCH_CHECK_S2_COMMIT" '
     .mode == "staging" and .verdict == "PASS" and .reasons == [] and
@@ -85,10 +103,11 @@ fi
 
 : "${DATABASE_URL:?with-harness.sh must supply a disposable database}"
 export DISPATCH_CHECK_DATABASE_URL="$DATABASE_URL"
+database_env=("DISPATCH_CHECK_DATABASE_URL=$DATABASE_URL" "DATABASE_URL=$DATABASE_URL")
 
 call_hook() {
   local method=$1 path=$2 body=$3 observed
-  observed=$(bun -e '
+  observed=$(env -i "${tools_env[@]}" DISPATCH_URL="$DISPATCH_URL" bun --no-env-file -e '
     const [method, path, body] = process.argv.slice(1);
     const response = await fetch(new URL(path, process.env.DISPATCH_URL), {
       method, body, redirect: "error", signal: AbortSignal.timeout(30_000),
@@ -118,26 +137,31 @@ step4=0
 if [[ $case_name == pass ]]; then
   (
     cd -- ../..
-    packages/dispatch/e2e/acceptance/production-delete-check.sh; test $? -eq 4 &&
-      packages/dispatch/e2e/acceptance/production-read-request.sh &&
-      packages/dispatch/e2e/acceptance/production-read-wait.sh &&
-      bun packages/dispatch/e2e/acceptance/decode-updates.ts --from-artifact
+    env -i "${tools_env[@]}" "${scenario_env[@]}" "${database_env[@]}" \
+      packages/dispatch/e2e/acceptance/production-delete-check.sh; test $? -eq 4 &&
+      env -i "${tools_env[@]}" "${scenario_env[@]}" packages/dispatch/e2e/acceptance/production-read-request.sh &&
+      env -i "${tools_env[@]}" "${scenario_env[@]}" "${database_env[@]}" \
+        packages/dispatch/e2e/acceptance/production-read-wait.sh &&
+      env -i "${tools_env[@]}" "${scenario_env[@]}" bun --no-env-file packages/dispatch/e2e/acceptance/decode-updates.ts --from-artifact
   ) || step4=$?
 else
   step1=0
-  bash "$acceptance/production-delete-check.sh" || step1=$?
+  env -i "${tools_env[@]}" "${scenario_env[@]}" "${database_env[@]}" bash "$acceptance/production-delete-check.sh" || step1=$?
   if [[ $step1 != 4 ]]; then
     unread_control "Command 1 exited $step1 instead of 4 (read pending)."
   fi
   case "$case_name" in
     checkpoint|empty)
       page=$(jq -er '.documents[0].artifactId' "$DISPATCH_CHECK_DIR/scenario.json")
-      bun "$acceptance/production-stack-read-control.ts" "$case_name" "$page"
+      env -i "${tools_env[@]}" "${scenario_env[@]}" "${database_env[@]}" \
+        bun --no-env-file "$acceptance/production-stack-read-control.ts" "$case_name" "$page"
       ;;
   esac
-  bash "$acceptance/production-read-request.sh" || unread_control "Command 2 failed."
-  bash "$acceptance/production-read-wait.sh" || unread_control "Command 3 did not finish the database read."
-  bun "$acceptance/decode-updates.ts" --from-artifact || step4=$?
+  env -i "${tools_env[@]}" "${scenario_env[@]}" bash "$acceptance/production-read-request.sh" ||
+    unread_control "Command 2 failed."
+  env -i "${tools_env[@]}" "${scenario_env[@]}" "${database_env[@]}" bash "$acceptance/production-read-wait.sh" ||
+    unread_control "Command 3 did not finish the database read."
+  env -i "${tools_env[@]}" "${scenario_env[@]}" bun --no-env-file "$acceptance/decode-updates.ts" --from-artifact || step4=$?
 fi
 scenario=$DISPATCH_CHECK_DIR/scenario.json
 ids=$(jq -er '[.documents[].artifactId] | select(length == 2 and (unique | length == 2)) | select(all(test("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"))) | .[]' "$scenario")

@@ -13,11 +13,12 @@ export const harnessApplicationName = "dispatch-e2e-harness";
 function psqlCommand(
   url: string,
   rest: readonly string[],
-  applicationName: string = harnessApplicationName
+  applicationName: string = harnessApplicationName,
+  inheritedEnv: NodeJS.ProcessEnv = process.env
 ): { args: string[]; env: NodeJS.ProcessEnv } {
   const split = splitDatabaseUrl(url);
   const env: NodeJS.ProcessEnv = Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => name !== "PGHOSTADDR")
+    Object.entries(inheritedEnv).filter(([name]) => name !== "PGHOSTADDR")
   );
   if (split.password !== undefined) {
     if (env.PGSERVICE !== undefined) {
@@ -226,17 +227,23 @@ export function openPsql(url: string): PsqlConnection {
 export async function sqlAt(
   url: string,
   statements: readonly string[],
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  env?: NodeJS.ProcessEnv
 ): Promise<string> {
-  const command = psqlCommand(url, [
-    "-X",
-    "-v",
-    "ON_ERROR_STOP=1",
-    "-v",
-    "VERBOSITY=verbose",
-    "-tA",
-    ...statements.flatMap((statement) => ["-c", statement]),
-  ]);
+  const command = psqlCommand(
+    url,
+    [
+      "-X",
+      "-v",
+      "ON_ERROR_STOP=1",
+      "-v",
+      "VERBOSITY=verbose",
+      "-tA",
+      ...statements.flatMap((statement) => ["-c", statement]),
+    ],
+    harnessApplicationName,
+    env
+  );
   const { stdout } = await execFileAsync("psql", command.args, { env: command.env, signal });
   return stdout.trim();
 }

@@ -673,7 +673,6 @@ The cross-build comparison runs in these targets under `//packages/dispatch`:
 | --- | --- |
 | `e2e_cross_build_previous` | Rollback, safe-delete Pages, and the unknown event type |
 | `e2e_cross_build_previous_compatibility` | Lazy loads, a kept comment edit, a comment's mentions, and references |
-| `e2e_cross_build_previous_saved_edits` | Saved edits after document removal, hidden projects, and sign-in changes |
 | `e2e_cross_build_previous_earlier_input` | An earlier page typing through a delete and restore |
 | `e2e_cross_build_previous_three_texts` | Settled, offline, and new text after a restore |
 | `e2e_cross_build_previous_stale_reconnect` | The earlier page reconnecting after restore with its pre-delete count |
@@ -690,23 +689,17 @@ The other phases take build B from `//packages/envoy/scripts:dispatch_previous_r
 `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>` overrides `PREVIOUS_RELEASE_COMMIT` alone.
 Each target checks build B's `COMMIT` before starting Playwright.
 
-The saved-edits phase needs a previous page from before Dispatch kept and listed edits of removed documents.
-Its historical comparison is `legion-envoy-v40.2.0` (`c57e279bdb7672abf48cdcf669f32cf5dfc38bd2`), which predates the rollback floor.
-
-The Bazel cross-build targets omit `saved edits (c-pages, the root's test)` and `saved edits (rollback)` because both require a build B whose page predates keeping and listing edits of removed documents.
-Use the direct command below with that earlier build to run those rows.
-
 To supply B yourself outside Bazel:
 
 ```bash
 DISPATCH_E2E_BINARY_B=<dir>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<dir>/web \
-  bun run e2e:multiprocess -- cross-build.multiprocess
+  bun run e2e:multiprocess -- e2e/cross-build.multiprocess.e2e.ts e2e/cross-build-safe-delete.multiprocess.e2e.ts
 ```
 
 B then runs that envoy-dispatch and serves that web dist (both paths absolute or from `packages/envoy`).
 That build must be `legion-envoy-v56.2.3` or later, the rollback floor, and `build-dispatch-build.sh` builds no earlier release.
 It serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
-`e2e/cross-build.multiprocess.e2e.ts` splits each browser context, its page from one build and its API, sockets and `/auth` from the other.
+`e2e/cross-build.multiprocess.e2e.ts` and `e2e/cross-build-safe-delete.multiprocess.e2e.ts` split each browser context, its page from one build and its API, sockets and `/auth` from the other.
 It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E_BINARY_B`, since it reads a page of B only from the build beside that binary.
 The Bazel release comparisons preload the compiled Chromium network shim and load
 the built contracts without transforming them again. Playwright loads while the

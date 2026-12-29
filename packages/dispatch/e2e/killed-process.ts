@@ -1,3 +1,4 @@
+import { expectTimeout } from "./expect-timeout";
 import { restoreProcesses } from "./process-control";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
@@ -33,7 +34,7 @@ export async function forgetKilledProcess(
       },
       {
         message: "every process live at the kill but the killed one stamped its heartbeat after it",
-        timeout: 30_000,
+        timeout: expectTimeout,
       }
     )
     .toBe(liveAtKill.length - 1);

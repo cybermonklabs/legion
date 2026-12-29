@@ -1,16 +1,17 @@
 import { expect, mock, spyOn, test } from "bun:test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import { join } from "node:path";
 import { deploymentEvidence } from "./production-read-evidence";
-import { verifyServedRelease } from "./production-registry-evidence";
+import { withoutReadCredentials } from "./production-read-receipt";
 import {
   fixtureRoute,
   fixtureRouteBytes,
   fixtureRouteSha256,
   writeS2MergeFixture,
 } from "./production-route.fixture";
+import { verifyServedRelease } from "./production-served-release";
 
 let machine: string = fixtureRoute.kube.host;
 const realOs = { ...os };
@@ -25,6 +26,7 @@ function releaseHistory(checkout: string) {
   const git = (...args: string[]) =>
     execFileSync("git", args, {
       cwd: checkout,
+      env: withoutReadCredentials(process.env),
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     }).trim();
@@ -103,6 +105,7 @@ async function withFixture(check: (fixture: Fixture) => Promise<void>) {
       `#!/bin/sh
 set -eu
 [ -z "\${DISPATCH_CHECK_BEARER+x}" ]
+[ -z "\${DATABASE_URL+x}" ]
 printf '%s\\n' "$*" >> "$POD_READER_CALLS"
 case "$*" in
   *" auth whoami "*) printf '{"status":{"userInfo":{"username":"%s"}}}\\n' "$POD_READER_ACCOUNT" ;;
@@ -114,7 +117,7 @@ esac
       { mode: 0o700 }
     );
     const env: NodeJS.ProcessEnv = {
-      PATH: directory,
+      PATH: `${directory}:${process.env.PATH ?? ""}`,
       POD_READER_CALLS: calls,
       POD_READER_RESPONSE: podFile,
       POD_READER_ACCOUNT: operator,
@@ -122,6 +125,7 @@ esac
       DISPATCH_CHECK_PRODUCTION_ROUTE_FILE: routeFile,
       DISPATCH_CHECK_PROJECT: "FIXTURE",
       DISPATCH_CHECK_BEARER: "dsp_pod_reader_fixture",
+      DATABASE_URL: "fixture-check-url",
       DISPATCH_SESSION_ID: "pod-reader-fixture",
       DISPATCH_CHECK_S1_TAG: tag,
       DISPATCH_CHECK_S1_DIGEST: image,
@@ -184,7 +188,7 @@ test("production reads the roster with the approved profile and authenticated ac
   });
 });
 
-test("the served release lookup strips credentials before starting GitHub CLI", () => {
+test("the served release lookup strips credentials before starting Git and GitHub CLI", () => {
   const checkout = mkdtempSync(join(realOs.tmpdir(), "safe-delete-release-credentials-"));
   try {
     const { mergeCommit, s2Tag } = releaseHistory(checkout);
@@ -202,6 +206,41 @@ test("the served release lookup strips credentials before starting GitHub CLI", 
       .map((name) => `[ -z "\${${name}+x}" ] || exit 90`)
       .join("\n");
     writeFileSync(gh, readFileSync(gh, "utf8").replace("#!/bin/sh\n", `#!/bin/sh\n${checks}\n`));
+    const realGit = Bun.which("git");
+    if (realGit === null) throw new Error("the release fixture requires Git on PATH");
+    const git = join(checkout, "git");
+    const gitCall = join(checkout, "git-call");
+    writeFileSync(
+      git,
+      `#!/bin/sh
+set -eu
+${checks}
+printf '%s\\n' "$*" > "$FIXTURE_GIT_CALL"
+exec "$FIXTURE_REAL_GIT" "$@"
+`,
+      { mode: 0o700 }
+    );
+    const env = {
+      ...inherited,
+      PATH: checkout,
+      FIXTURE_GIT_CALL: gitCall,
+      FIXTURE_REAL_GIT: realGit,
+      DISPATCH_CHECK_S1_TAG: tag,
+      DISPATCH_CHECK_S1_DIGEST: image,
+      DISPATCH_CHECK_S2_TAG: tag,
+      DISPATCH_CHECK_S2_DIGEST: image,
+      DISPATCH_CHECK_S2_COMMIT: s2Tag,
+      DISPATCH_CHECK_S2_MERGE_COMMIT: mergeCommit,
+    };
+    const ancestryArgs = [
+      "--no-replace-objects",
+      "merge-base",
+      "--is-ancestor",
+      mergeCommit,
+      s2Tag,
+    ];
+    expect(spawnSync(git, ancestryArgs, { cwd: checkout, env, stdio: "ignore" }).status).toBe(90);
+    expect(existsSync(gitCall)).toBe(false);
     expect(() =>
       verifyServedRelease(
         {
@@ -211,19 +250,11 @@ test("the served release lookup strips credentials before starting GitHub CLI", 
             served: { commit: s2Tag, digest: image },
           },
         },
-        {
-          ...inherited,
-          PATH: checkout,
-          DISPATCH_CHECK_S1_TAG: tag,
-          DISPATCH_CHECK_S1_DIGEST: image,
-          DISPATCH_CHECK_S2_TAG: tag,
-          DISPATCH_CHECK_S2_DIGEST: image,
-          DISPATCH_CHECK_S2_COMMIT: s2Tag,
-          DISPATCH_CHECK_S2_MERGE_COMMIT: mergeCommit,
-        },
+        env,
         checkout
       )
     ).not.toThrow();
+    expect(readFileSync(gitCall, "utf8")).toBe(`${ancestryArgs.join(" ")}\n`);
   } finally {
     rmSync(checkout, { recursive: true, force: true });
   }
@@ -255,7 +286,7 @@ test("production accepts a served descendant of the S2 merge and still checks ev
     expect(() => deploymentEvidence(evidence, "deployment")).not.toThrow();
     writeS2MergeFixture(checkout, mergeCommit);
     const env = {
-      PATH: checkout,
+      PATH: `${checkout}:${process.env.PATH ?? ""}`,
       DISPATCH_CHECK_S1_TAG: "s1",
       DISPATCH_CHECK_S1_DIGEST: image,
       DISPATCH_CHECK_S2_TAG: "s2",
@@ -277,9 +308,7 @@ test("production accepts a served descendant of the S2 merge and still checks ev
       ...pod,
       commit: s2Tag,
     }));
-    expect(() => deploymentEvidence(wrongPod, "deployment")).toThrow(
-      "pod commit does not match"
-    );
+    expect(() => deploymentEvidence(wrongPod, "deployment")).toThrow("pod commit does not match");
 
     const wrongImage = structuredClone(evidence);
     wrongImage.kubernetes.pods = wrongImage.kubernetes.pods.map((pod) => ({

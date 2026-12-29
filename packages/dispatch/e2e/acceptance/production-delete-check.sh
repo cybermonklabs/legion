@@ -30,8 +30,29 @@ for result in scenario.json staging-smoke.json scenario-error.txt playwright; do
 done
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
-unset DEBUG DEBUG_FILE NODE_DEBUG NODE_DEBUG_NATIVE PWDEBUG PW_TEST_HTML_REPORT_OPEN
-if ! PLAYWRIGHT_BASE_URL="${DISPATCH_URL:-}" \
+source e2e/acceptance/production-process-env.sh
+browser_env=()
+base_process_env browser_env
+production_session_env browser_env
+production_route_env browser_env
+append_process_env browser_env DISPATCH_CHECK_PROJECT DISPATCH_CHECK_OTHER_PROJECT \
+  DISPATCH_CHECK_CONTROL DISPATCH_CHECK_TEST_COMPACTION DISPATCH_CHECK_CHROMIUM_EXECUTABLE \
+  DISPATCH_CHECK_S1_TAG DISPATCH_CHECK_S1_DIGEST DISPATCH_CHECK_S2_TAG DISPATCH_CHECK_S2_DIGEST \
+  DISPATCH_CHECK_S2_COMMIT DISPATCH_CHECK_S2_MERGE_COMMIT DISPATCH_CHECK_SERVED_COMMIT DISPATCH_CHECK_SERVED_DIGEST \
+  KUBECONFIG CLOUDSDK_CONFIG CLOUDSDK_CORE_PROJECT GOOGLE_APPLICATION_CREDENTIALS \
+  GIT_DIR GIT_WORK_TREE GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM \
+  DISPATCH_E2E_PORT DISPATCH_E2E_REUSE_SERVERS DEV_SIGNIN_LOGIN \
+  COMMAND_ONE_FIXTURE FIXTURE_BUN FIXTURE_TEST STAGE_FIXTURE REAL_BUN \
+  PLAYWRIGHT_BROWSERS_PATH PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS CI
+if [[ ${DISPATCH_CHECK_MODE:-deployment} == test ]]; then
+  if [[ ${DISPATCH_CHECK_KUBE_CONTEXT:-} != none ]]; then
+    append_process_env browser_env DISPATCH_CHECK_DATABASE_URL DATABASE_URL
+  fi
+else
+  append_process_env browser_env DISPATCH_CHECK_BEARER
+  if [[ -v DISPATCH_CHECK_DATABASE_URL ]]; then browser_env+=(DISPATCH_CHECK_DATABASE_URL=); fi
+fi
+if ! env -i "${browser_env[@]}" PLAYWRIGHT_BASE_URL="${DISPATCH_URL:-}" \
   bun --no-env-file --bun run playwright test --config e2e/acceptance/production-delete-check.config.ts >/dev/null 2>&1; then
   if [[ -s $DISPATCH_CHECK_DIR/scenario-error.txt ]]; then
     cat -- "$DISPATCH_CHECK_DIR/scenario-error.txt" >&2
@@ -42,7 +63,10 @@ if ! PLAYWRIGHT_BASE_URL="${DISPATCH_URL:-}" \
 fi
 if [[ ${DISPATCH_CHECK_KUBE_CONTEXT:-} == none ]]; then
   smoke="$DISPATCH_CHECK_DIR/staging-smoke.json"
-  if ! verdict=$(bun --no-env-file -e '
+  verdict_env=()
+  base_process_env verdict_env
+  append_process_env verdict_env FIXTURE_BUN REAL_BUN
+  if ! verdict=$(env -i "${verdict_env[@]}" bun --no-env-file -e '
     const { mode, verdict, reasons } = await Bun.file(process.argv[1]).json();
     if (mode !== "staging" || !Array.isArray(reasons) ||
         !reasons.every(reason => typeof reason === "string" && reason.trim() !== "")) {

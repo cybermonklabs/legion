@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import type { ElementHandle } from "@playwright/test";
 
+import { expectTimeout } from "./expect-timeout";
 import { expect, type Locator, type Page, type Request, type Route } from "./test";
 
 export interface HeldRequests {
@@ -25,7 +26,13 @@ export async function holdRequests(
     await route.fallback();
   };
   await page.route(url, handler);
-  await untilRoutesSeeRequests(page);
+  try {
+    await untilRoutesSeeRequests(page);
+  } catch (error) {
+    gate.resolve();
+    await page.unroute(url, handler);
+    throw error;
+  }
   return {
     count: () => sent,
     release: async () => {
@@ -49,14 +56,14 @@ export async function untilRoutesSeeRequests(page: Page): Promise<void> {
         await page.route(probe, answer);
         try {
           await page.evaluate(async (probePath) => {
-            await fetch(probePath).catch(() => undefined);
+            await fetch(probePath, { signal: AbortSignal.timeout(1_000) }).catch(() => undefined);
           }, path);
         } finally {
           await page.unroute(probe, answer);
         }
         return reached;
       },
-      { message: "no request of the page reached its routes", timeout: 0 }
+      { message: "no request of the page reached its routes", timeout: expectTimeout }
     )
     .toBe(true);
 }

@@ -1,10 +1,5 @@
-import {
-  type ExportFence,
-  fenceColumn,
-  readExportFence,
-  requireEvidence,
-  UnknownEvidence,
-} from "./production-read-evidence";
+import { type ExportFence, fenceColumn, readExportFence } from "./production-read-evidence";
+import { requireEvidence, UnknownEvidence } from "./production-read-receipt";
 import type { ProductionRoute } from "./production-route";
 
 const header = Buffer.from(`${fenceColumn}\n`);

@@ -2,28 +2,30 @@ import { join } from "node:path";
 import { FRAGMENT_NAME } from "@legion/proof-editor/roots";
 import { Y } from "@legion/proof-editor/sync-wire";
 import {
-  checkedOutput,
   type ExportFence,
   lifecycleChecks,
   type Marker,
   markerNames,
-  namesFor,
   privateDirectory,
   putJson,
-  type Receipt,
   readPrivateFile,
-  readReceipt,
-  record,
   requestIn,
-  requireEvidence,
   type Scenario,
   type ScenarioDocument,
   scenarioIn,
-  UnknownEvidence,
   type UpdateRange,
 } from "./production-read-evidence";
 import { splitPsqlOutput } from "./production-read-fence";
-import { verifyServedRelease } from "./production-registry-evidence";
+import {
+  checkedOutput,
+  namesFor,
+  type Receipt,
+  readReceipt,
+  record,
+  requireEvidence,
+  UnknownEvidence,
+} from "./production-read-receipt";
+import { verifyServedRelease } from "./production-served-release";
 
 type Verdict = "PASS" | "FAIL" | "UNKNOWN" | "NORESULT";
 interface DocumentReading {

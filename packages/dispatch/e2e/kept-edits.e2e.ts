@@ -10,10 +10,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
-import {
-  DOCUMENT_DELETED_CLOSE_CODE,
-  DOCUMENT_TOO_LARGE_CLOSE_CODE,
-} from "@legion/contracts/dispatch-api-limits";
 import { Y } from "@legion/proof-editor/sync-wire";
 
 import {
@@ -747,11 +743,11 @@ test("safe delete: rows: a read-only admission keeps the row and sends none", as
     await page.goto(document.path);
     await expect(page.getByText("This issue is closed. Its document is read-only.")).toBeVisible();
     await expect
-      .poll(authentication)
-      .toBeDefined()
-      .catch(() => {});
+      .poll(authentication, {
+        message: "UNKNOWN: no authentication answer from the artifact socket",
+      })
+      .toBeDefined();
     const answer = authentication();
-    test.skip(answer === undefined, "UNKNOWN: no authentication answer from the artifact socket");
     expect(answer, "the artifact socket authenticates the page as readonly").toEqual({
       kind: "authenticated",
       scope: "readonly",
@@ -797,7 +793,7 @@ test("safe delete: rows: an interrupted replay leaves each edit in a saved row o
       .poll(async () => (await records())[0]?.closedWith, {
         message: "the delete closed tab X's socket",
       })
-      .toBe(DOCUMENT_DELETED_CLOSE_CODE);
+      .toBe(4410);
     await x.evaluate(() => (Reflect.get(window, "__resumeReplay") as () => void)());
     await inventory.release();
     for (const deadline = Date.now() + WATCH_MS; Date.now() < deadline; ) {
@@ -1181,7 +1177,7 @@ test("safe delete: rows: a replay whose send the server refuses keeps the refuse
       .poll(async () => (await sockets())[0]?.closedWith, {
         message: "the server refused a frame of tab X's replay with the refused-update close",
       })
-      .toBe(DOCUMENT_TOO_LARGE_CLOSE_CODE);
+      .toBe(4413);
     const hex = (row: StoredEditRow) => Buffer.from(row.update).toString("hex");
     expect(
       (await sockets())[0]?.sentUpdates,
@@ -1579,7 +1575,7 @@ test("safe delete: fresh copy after 4410: the page opens a fresh copy at the new
     await deleteWrittenDocument(stack, document.id);
     await expect
       .poll(async () => (await sockets())[0]?.closedWith, { message: "the page gets 4410" })
-      .toBe(DOCUMENT_DELETED_CLOSE_CODE);
+      .toBe(4410);
     await expect.poll(reads.held, { message: "the page reads the text again" }).toBeGreaterThan(0);
     await restoreWrittenDocument(stack, document.id);
     await page.evaluate(() => {

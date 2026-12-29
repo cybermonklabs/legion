@@ -149,7 +149,7 @@ start_process broker exec_with_env PATH="$PATH" \
 await_start broker "$broker_pid" 60 "the broker to report its address" \
   grep -q '"message":"broker listening","addr":"[^"]*"' "$work/logs/broker.log"
 broker_url="http://$(sed -n 's/.*"message":"broker listening","addr":"\([^"]*\)".*/\1/p' "$work/logs/broker.log" | head -n1)"
-until_true 30 "the broker's health check" curl -sf "$broker_url/healthz"
+until_true 30 "the broker's health check" curl --max-time 5 -sf "$broker_url/healthz"
 
 if [ ! -f "$root/packages/dispatch/web/dist/index.html" ]; then
   note "building the Dispatch dashboard"

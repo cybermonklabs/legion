@@ -2345,7 +2345,7 @@ lets a later reader check a fact.
 Builds one Dispatch build from a commit of this repository into a directory, for the two-build
 test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild,testhooks`), which runs it beside this tree
 on one Postgres and one NATS, and for the browser suite's cross-build run
-(`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
+(`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts` and `packages/dispatch/e2e/cross-build-safe-delete.multiprocess.e2e.ts`), which drives one build's page against
 the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
 worktree or branch, and runs `bun install --frozen-lockfile --ignore-scripts`, the contracts'
 explicit `gen:go` and `build`, `bun --bun run build:web`, the commit's own

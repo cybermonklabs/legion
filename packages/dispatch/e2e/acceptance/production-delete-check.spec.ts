@@ -9,12 +9,8 @@ import {
   ScenarioSetupError,
 } from "../scenarios/safe-delete-scenario";
 import { prepareSafeDeleteRun } from "./production-delete-preflight";
-import {
-  readScenario,
-  record,
-  stagingSmokeRecord,
-  UnknownEvidence,
-} from "./production-read-evidence";
+import { readScenario, stagingSmokeRecord } from "./production-read-evidence";
+import { record, UnknownEvidence } from "./production-read-receipt";
 
 class ScenarioCheckError extends Error {}
 

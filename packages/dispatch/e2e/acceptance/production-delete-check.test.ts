@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readScenario } from "./production-read-evidence";
+import { withoutReadCredentials } from "./production-read-receipt";
 import { fixtureRoute, fixtureRouteBytes, writeS2MergeFixture } from "./production-route.fixture";
 
 if (process.env.COMMAND_ONE_FIXTURE) {
@@ -160,6 +161,22 @@ if (process.env.COMMAND_ONE_FIXTURE) {
     20_000
   );
 
+  test("production gives UNKNOWN when the served manifest changes after authentication", () => {
+    const refused = runCommand("changed-served-manifest");
+    expect(refused.status, refused.output).toBe(2);
+    expect(refused.stderr).toContain(
+      "UNKNOWN: page-step-1-after-auth: the registry pair changed after authentication"
+    );
+    expect(refused.events.map(({ action }) => action).slice(-5)).toEqual([
+      "serve manifest",
+      "page-step-1",
+      "authenticate",
+      "serve changed manifest",
+      "page-step-1-after-auth",
+    ]);
+    expect(refused.scenario).toBeUndefined();
+  }, 20_000);
+
   test.each([
     ["alternate", /does not match the approved profile/u],
     ["missing", /DISPATCH_CHECK_PRODUCTION_ROUTE_FILE/u],
@@ -212,7 +229,11 @@ function runCommand(
   };
   try {
     const git = (...args: string[]) =>
-      execFileSync("git", args, { cwd: directory, encoding: "utf8" }).trim();
+      execFileSync("git", args, {
+        cwd: directory,
+        env: withoutReadCredentials(process.env),
+        encoding: "utf8",
+      }).trim();
     git("init", "-q");
     git(
       "-c",
@@ -312,7 +333,7 @@ esac
     if ([output, ...written.map(read)].some((text) => text?.includes(bearer))) {
       throw new Error("Command 1 leaked the fixture credential");
     }
-    expect(read("kube-calls")?.trimEnd().split("\n") ?? []).toEqual(
+    expect(read("kube-calls")?.trimEnd().split("\n") ?? [], output).toEqual(
       !staging && profile === "approved" ? kubeCalls : []
     );
     for (const file of [

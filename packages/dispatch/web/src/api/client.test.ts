@@ -673,13 +673,24 @@ test("a large single fetch chunk reaches the response reader in bounded slices",
   if (reader === undefined) throw new Error("expected a streaming body");
   let received = 0;
   let last = 0;
-  for (;;) {
+  let ended = false;
+  // A read that does not end the stream must add at least one byte, so the loop stops within
+  // bytes.length + 1 reads: at the end of the stream, or once the reader gives more than was sent.
+  while (received <= bytes.length) {
     const part = await reader.read();
-    if (part.done) break;
+    if (part.done) {
+      ended = true;
+      break;
+    }
+    expect(
+      part.value.byteLength,
+      `a read after ${received} of ${bytes.length} bytes gave no bytes and did not end the stream`
+    ).toBeGreaterThan(0);
     expect(part.value.byteLength).toBeLessThan(bytes.length);
     received += part.value.byteLength;
     last = part.value[part.value.byteLength - 1] ?? 0;
   }
+  expect(ended, `the reader gave ${received} of ${bytes.length} bytes and did not end`).toBe(true);
   expect(received).toBe(bytes.length);
   expect(last).toBe(37);
 });

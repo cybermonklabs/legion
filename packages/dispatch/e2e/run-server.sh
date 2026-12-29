@@ -384,21 +384,22 @@ fi
 document_delete_file="$(mktemp "$document_delete_dir/document-delete.XXXXXXXX")"
 printf '%s\n' "$document_delete_mode" >"$document_delete_file"
 
-export DATABASE_URL="$database_url" DISPATCH_APP_PEM_B64="$app_pem"
-[ "${#signin_secret_env[@]}" -eq 0 ] || export "${signin_secret_env[@]}"
-[ "${#github_link_secret_env[@]}" -eq 0 ] || export "${github_link_secret_env[@]}"
+push_env=()
 if [ -n "$push_key" ]; then
-  export DISPATCH_PUSH_VAPID_KEY="$push_key"
-  export DISPATCH_PUSH_ENDPOINT_ORIGINS="$push_origins"
+  push_env=(DISPATCH_PUSH_VAPID_KEY="$push_key" DISPATCH_PUSH_ENDPOINT_ORIGINS="$push_origins")
 fi
+rum_secret_env=()
 if [ -n "$rum_application_id" ]; then
-  export DISPATCH_RUM_APPLICATION_ID="$rum_application_id"
-  export DISPATCH_RUM_CLIENT_TOKEN="$rum_client_token"
+  rum_secret_env=(DISPATCH_RUM_APPLICATION_ID="$rum_application_id" DISPATCH_RUM_CLIENT_TOKEN="$rum_client_token")
 fi
 if [ -n "$server_log" ]; then
   exec 2> >(tee -a "$server_log" >&2)
 fi
-exec "${listen[@]}" env \
+exec env -i \
+  PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" \
+  LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" GODEBUG="${GODEBUG:-}" \
+  DATABASE_URL="$database_url" DISPATCH_APP_PEM_B64="$app_pem" \
+  "${signin_secret_env[@]}" "${github_link_secret_env[@]}" "${push_env[@]}" "${rum_secret_env[@]}" \
   "${broker_env[@]}" \
   "${file_store_env[@]}" \
   "${fake_embedder_env[@]}" \
@@ -440,4 +441,4 @@ exec "${listen[@]}" env \
   XDG_CACHE_HOME=/nonexistent \
   XDG_CONFIG_HOME=/nonexistent \
   XDG_DATA_HOME=/nonexistent \
-  "$server_bin"
+  "${listen[@]}" "$server_bin"

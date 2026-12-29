@@ -10,24 +10,14 @@ import {
 import { createEnvoyClient, holderStateOf } from "@legion/envoy-client/transport";
 import { databaseAddress, splitDatabaseUrl } from "../pg-url";
 import {
-  digest,
-  maxEvidenceBytes,
-  namesFor,
   privateDirectory,
   putJson,
-  type Receipt,
-  type Request,
   readOrigin,
   readPrivateFile,
-  readReceipt,
-  record,
   requestFor,
   requestIn,
-  requireEvidence,
   scenarioIn,
-  schema,
   sqlFor,
-  UnknownEvidence,
 } from "./production-read-evidence";
 import {
   controllerConnectionGuard,
@@ -36,7 +26,19 @@ import {
   exportPsqlOptions,
 } from "./production-read-fence";
 import { productionReadIssue } from "./production-read-issue";
-import { withoutReadCredentials } from "./production-read-receipt";
+import {
+  digest,
+  maxEvidenceBytes,
+  namesFor,
+  type Receipt,
+  type Request,
+  readReceipt,
+  record,
+  requireEvidence,
+  schema,
+  UnknownEvidence,
+  withoutReadCredentials,
+} from "./production-read-receipt";
 import {
   deploymentRegistryReadMs,
   type RegistryEvidence,
@@ -422,6 +424,7 @@ async function lockProgress(directory: string) {
     );
     const conflictExit = 3;
     const result = spawnSync("flock", ["-n", "-E", String(conflictExit), "3"], {
+      env: withoutReadCredentials(process.env),
       stdio: ["ignore", "ignore", "ignore", file.fd],
     });
     requireEvidence(result.status !== conflictExit, "another read command holds this request");

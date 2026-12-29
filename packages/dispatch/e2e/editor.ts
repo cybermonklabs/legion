@@ -21,6 +21,7 @@ import {
   documentFrame,
   updateClocks,
 } from "./document-frames";
+import { expectTimeout } from "./expect-timeout";
 import { untilRoutesSeeRequests } from "./held-press";
 import { clickWithRendererDiagnosis, settledState } from "./settled";
 import { asUser } from "./users";
@@ -241,8 +242,8 @@ async function setEditorRange(
   target: EditorRange,
   scope?: Locator
 ): Promise<void> {
-  await editor.waitFor();
-  await editor.focus();
+  await editor.waitFor({ timeout: expectTimeout });
+  await editor.focus({ timeout: expectTimeout });
   await (scope ?? editor).evaluate((root, target) => {
     const range = document.createRange();
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
