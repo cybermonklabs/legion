@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -337,18 +338,18 @@ func (s *editServer) head(document editedDocument) (int64, error) {
 	return head, err
 }
 
-func (s *editServer) guard(t *testing.T, document editedDocument, blocks ...string) []model.EditBlockPrecondition {
+func (s *editServer) guard(t *testing.T, document editedDocument, place editPlace) []model.EditBlockPrecondition {
 	t.Helper()
-	var guard []model.EditBlockPrecondition
+	token := place.unlistedToken
 	for _, block := range readDocumentPreconditionBlocks(t, s.handler, document.id) {
-		if slices.Contains(blocks, block.ID) {
-			guard = append(guard, model.EditBlockPrecondition{ID: block.ID, Token: block.Token})
+		if block.ID == place.block {
+			token = block.Token
 		}
 	}
-	if len(guard) != len(blocks) {
-		t.Fatalf("the document has %d of the %d blocks to guard", len(guard), len(blocks))
+	if token == "" {
+		t.Fatalf("the document lists no block %s to guard", place.block)
 	}
-	return guard
+	return []model.EditBlockPrecondition{{ID: place.block, Token: token}}
 }
 
 func (s *editServer) blockWith(t *testing.T, document editedDocument, text string) string {
@@ -362,6 +363,8 @@ func (s *editServer) blockWith(t *testing.T, document editedDocument, text strin
 	return ""
 }
 
+var quotedDocumentText = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+
 func (s *editServer) send(t *testing.T, ctx context.Context, document editedDocument, ops []model.EditOp, guard []model.EditBlockPrecondition) error {
 	t.Helper()
 	body := map[string]any{"actor": sessionActor(), "ops": ops}
@@ -373,14 +376,18 @@ func (s *editServer) send(t *testing.T, ctx context.Context, document editedDocu
 	response := httptest.NewRecorder()
 	s.handler.ServeHTTP(response, request)
 	var answer struct {
-		Code    string `json:"code"`
-		Changed bool   `json:"changed"`
+		Code            string          `json:"code"`
+		Error           string          `json:"error"`
+		Mismatches      json.RawMessage `json:"mismatches"`
+		UnguardedBlocks json.RawMessage `json:"unguarded_blocks"`
+		Changed         bool            `json:"changed"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
 		return fmt.Errorf("the edit was answered %d with no JSON object: %w", response.Code, err)
 	}
 	if response.Code != http.StatusOK {
-		return fmt.Errorf("the edit was answered %d %s", response.Code, answer.Code)
+		return fmt.Errorf("the edit was answered %d %s: %s; mismatches=%s unguarded_blocks=%s", response.Code, answer.Code,
+			quotedDocumentText.ReplaceAllString(answer.Error, `"…"`), answer.Mismatches, answer.UnguardedBlocks)
 	}
 	if !answer.Changed {
 		return errors.New("the edit changed nothing")
@@ -608,7 +615,7 @@ func TestTheRigFindsTheSpanOfAnEdit(t *testing.T) {
 		stored := rig.storedBytes(t, document)
 		first := editRequest{
 			ops:   []model.EditOp{{Op: "replace", Find: "The first place.", With: "The first place again."}},
-			guard: rig.guard(t, document, rig.blockWith(t, document, "The first place.")),
+			guard: rig.guard(t, document, editPlace{block: rig.blockWith(t, document, "The first place.")}),
 		}
 
 		ctx := context.Background()
@@ -672,6 +679,46 @@ func TestTheRigFindsTheSpanOfAnEdit(t *testing.T) {
 		rig.edit(t, document, second)
 		for _, text := range []string{"The first place again.", "The second place again.", "A write in between."} {
 			rig.blockWith(t, document, text)
+		}
+	})
+
+	t.Run("a guard on the place that an edit changes", func(t *testing.T) {
+		const table = "| Entry | Notes |\n| --- | --- |\n" +
+			"| One | The first row holds its own few words |\n| Two | The second row holds quite other words |\n"
+		const list = "The paragraph above stands well apart from the list.\n\n## Items\n\n" +
+			"- The listed point holds nine words of its own\n- Another point\n"
+		rig := newEditRig(t, storetest.Open(t))
+		rig.linkIssues(t)
+		for _, test := range []struct{ operation, markdown, wrote string }{
+			{operation: editChange, markdown: table, wrote: "quite other again"},
+			{operation: editRow, markdown: table, wrote: "Added 00001"},
+			{operation: editListBeside, markdown: list, wrote: "Then holds nine words"},
+		} {
+			t.Run(test.operation, func(t *testing.T) {
+				document := rig.upload(t, test.operation+".md", test.markdown)
+				selected := func() (editPlaces, editPlace, editRequest) {
+					places := placesOf(t, rig.stored(t, document))
+					op, place, ok := places.operation(test.operation, 1)
+					if !ok {
+						t.Fatalf("the document has no place for the operation %s", test.operation)
+					}
+					return places, place, editRequest{ops: []model.EditOp{op}, guard: rig.guard(t, document, place)}
+				}
+
+				_, place, stale := selected()
+				stale.before = rig.writes(t, document, model.EditOp{Op: "replace", Find: place.phrase, With: place.phrase + " changed"})
+				if _, err := rig.try(t, document, stale); err == nil ||
+					!strings.Contains(err.Error(), " PRECONDITION_FAILED: ") || !strings.Contains(err.Error(), place.block) {
+					t.Errorf("the edit after a write to its own place ended with %v, want PRECONDITION_FAILED that names the block %s", err, place.block)
+				}
+
+				places, _, current := selected()
+				current.before = rig.writes(t, document, places.between(1))
+				rig.edit(t, document, current)
+				for _, text := range []string{test.wrote, "meanwhile"} {
+					rig.blockWith(t, document, text)
+				}
+			})
 		}
 	})
 
