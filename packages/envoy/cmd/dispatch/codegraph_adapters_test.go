@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,7 +30,7 @@ func TestCodegraphCreatesAndAdoptsAnUpdateWithStableRunIdentity(t *testing.T) {
 		run     = "337fa45b-1e6b-4f13-bff3-797125a40002"
 		jobsURL = "/apis/batch/v1/namespaces/proof-builds/jobs"
 		repo    = "github.com/example/private-repo"
-		profile = "fixture_private_codegraph_read"
+		profile = "GITHUB_CODEGRAPH_BASES_READ"
 	)
 	var mu sync.Mutex
 	var created batchv1.Job
@@ -228,6 +229,100 @@ func TestCodegraphReadsProbeResultFromTheFetchProbeScope(t *testing.T) {
 			}
 			if err != nil || result == nil || result.Cluster != cluster || result.KubernetesServiceAccount != ksa || result.GoogleAccount != gsa {
 				t.Fatalf("probe result = %+v, %v", result, err)
+			}
+		})
+	}
+}
+
+func TestCodegraphReadsReplacementResultAcrossRegions(t *testing.T) {
+	t.Parallel()
+	const (
+		job     = "cgb-update-regional-result-1"
+		repo    = "github.com/example/private-repo"
+		cluster = "example-worker"
+		ksa     = "proof-builds/proof-builder"
+		gsa     = "proof-builder@example.iam.gserviceaccount.com"
+		first   = "337fa45b-1e6b-4f13-bff3-797125a40002"
+		second  = "c759e7c8-e6e7-4862-9e1c-9eb41dcb1aaf"
+	)
+	hash := strings.Repeat("1", 64)
+	stopped := codegraphbases.RunResult{
+		Job: job, Attempt: 1, Cluster: cluster, KubernetesServiceAccount: ksa, GoogleAccount: gsa,
+		Outcome: "preempted", Pods: []string{first},
+	}
+	completed := codegraphbases.RunResult{
+		Job: job, Attempt: 1, Cluster: cluster, KubernetesServiceAccount: ksa, GoogleAccount: gsa,
+		Pods: []string{second}, Buckets: map[string]codegraphbases.BucketResult{
+			"us-west1": {Result: "skipped"}, "us-central1": {Result: "ok"},
+		},
+	}
+	for _, tc := range []struct {
+		name                     string
+		west, central            *codegraphbases.RunResult
+		centralError             int
+		wantPreempted, wantError bool
+	}{
+		{name: "replacement receipt in central", west: &stopped, central: &completed},
+		{name: "replacement receipt in west", west: &completed, central: &stopped},
+		{name: "no later receipt", west: &stopped, centralError: http.StatusNotFound, wantPreempted: true},
+		{name: "later receipt unknown", west: &stopped, centralError: http.StatusForbidden, wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			objects := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				object := "/o/runs/v1/" + repo + "/" + hash + "/" + job + ".json"
+				var receipt *codegraphbases.RunResult
+				switch r.URL.Path {
+				case "/storage/v1/b/proof-test-west" + object:
+					receipt = tc.west
+				case "/storage/v1/b/proof-test-central" + object:
+					receipt = tc.central
+				default:
+					t.Errorf("unexpected result read %s", r.URL)
+					http.NotFound(w, r)
+					return
+				}
+				if r.Method != http.MethodGet || r.URL.Query().Get("alt") != "media" {
+					t.Errorf("unexpected result read %s %s", r.Method, r.URL)
+				}
+				if receipt == nil {
+					w.WriteHeader(tc.centralError)
+					fmt.Fprintf(w, `{"error":{"code":%d,"message":"central receipt unavailable"}}`, tc.centralError)
+					return
+				}
+				w.Header().Set("X-Goog-Generation", "1")
+				if err := json.NewEncoder(w).Encode(receipt); err != nil {
+					t.Errorf("send result: %v", err)
+				}
+			}))
+			defer objects.Close()
+			client, err := storage.NewClient(t.Context(), option.WithEndpoint(objects.URL+"/storage/v1/"), option.WithoutAuthentication(), storage.WithJSONReads())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			backend := codegraphBackend{store: codegraphbases.Store{Client: client}, config: codegraphConfig{
+				namespace: "proof-builds", serviceAccount: "proof-builder", googleAccount: gsa,
+				test: codegraphbases.BucketPair{"us-west1": "proof-test-west", "us-central1": "proof-test-central"},
+			}}
+			result, err := backend.RunResult(t.Context(), codegraphsched.JobRequest{
+				Kind: codegraphsched.KindUpdate, Name: job, Attempt: 1, Test: true,
+				Source: codegraphsched.Source{Repo: repo}, Engine: codegraphsched.Engine{Hash: hash},
+			})
+			switch {
+			case tc.wantError:
+				if err == nil || result != nil {
+					t.Fatalf("unknown replacement receipt gave %+v, %v, want an error and no outcome", result, err)
+				}
+			case tc.wantPreempted:
+				if err != nil || result == nil || result.Outcome != "preempted" || !slices.Equal(result.Pods, []string{first}) {
+					t.Fatalf("single preempted receipt gave %+v, %v", result, err)
+				}
+			default:
+				if err != nil || result == nil || result.Outcome != "" || result.Buckets["us-west1"].Result != "skipped" ||
+					result.Buckets["us-central1"].Result != "ok" || !slices.Equal(result.Pods, []string{first, second}) {
+					t.Fatalf("replacement receipt gave %+v, %v, want the completed result and both pods", result, err)
+				}
 			}
 		})
 	}
