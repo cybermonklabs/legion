@@ -60,6 +60,26 @@ func TestASessionThatAListenerServesKeepsTheOldPath(t *testing.T) {
 	}
 }
 
+func TestAServedSessionsPathSaysWhatItsProgramCanRun(t *testing.T) {
+	for name, row := range map[string]struct {
+		login Login
+		want  string
+	}{
+		"a-program-for-both-paths": {Login{Told: Told{Path: Legacy}, Programs: both}, "{legacy,native} f"},
+		"an-actor":                 {Login{Told: Told{Path: Legacy}, Actor: true}, "t"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := fixture(t)
+			row.login.Session, row.login.Holder = served, owner
+			servedOn(t, serves(t, s, Rules{}, row.login), "legacy", 0)
+			var got string
+			if scan(t, s, &got, `select concat_ws(' ', programs, actor) from session_paths`); got != row.want {
+				t.Errorf("the programs and the actor's mark of the stored path are %q, want %q", got, row.want)
+			}
+		})
+	}
+}
+
 func TestTheSuccessorOfAServedSessionStartsWhereItIs(t *testing.T) {
 	s := fixture(t)
 	connect(t, s, "example-older", Native)
@@ -78,6 +98,7 @@ func TestAListenersWordStoresNothingWhereTheHubWouldNotStoreTheOldPath(t *testin
 		{"told-native", Login{Told: Told{Path: Native}, Programs: both}},
 		{"told-to-try-again", Login{Told: Told{Problem: TryAgain}, Programs: both}},
 		{"an-actor-from-before-the-offer", Login{Actor: true}},
+		{"turned-away-before-the-path", Login{Told: Told{Path: Legacy}, Programs: both, Refused: true}},
 	} {
 		for name, rules := range map[string]Rules{"new-sessions-on-native": newOnNative, "new-sessions-on-legacy": offered} {
 			t.Run(row.name+"/"+name, func(t *testing.T) {
@@ -257,6 +278,7 @@ func TestAStoredOldPathIsServedWhateverTheTokenSays(t *testing.T) {
 		"told-to-try-again":  {Holder: "person:example-other", Told: Told{Problem: TryAgain}, Programs: both},
 		"told-native":        {Holder: "person:example-other", Told: Told{Path: Native}, Programs: both},
 		"an-actor-not-moved": {Holder: "person:example-other", Told: Told{Path: Native, Problem: NotMoved}, Actor: true},
+		"turned-away":        {Holder: "person:example-other", Told: Told{Path: Legacy}, Programs: both, Refused: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := fixture(t)
@@ -287,7 +309,7 @@ func TestAListenersWordStoresNothingOverAnotherPathOrOneThatIsNotKnown(t *testin
 		rules         Rules
 		want          string
 	}{
-		{"on-native", `update session_paths set path = 'native'`, offered, "native"},
+		{"on-native", `update session_paths set path = 'native', used_at = now() - interval '2 days'`, offered, "native"},
 		{"a-stored-word-of-a-later-release", `update session_paths set path = 'example-later'`, offered, StoredUnknown},
 		{"moved-to-a-word-of-a-later-release", `with gone as (delete from session_paths returning session, link)
 			insert into session_path_changes (session, place, link, transfer, from_path, to_path, at, from_path_ends, changed_by)

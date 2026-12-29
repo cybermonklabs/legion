@@ -3,12 +3,12 @@
 # must fail: TestAListenersWordStoresNothingWhereTheHubWouldNotStoreTheOldPath/told-native/new-sessions-on-legacy
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -224,7 +224,7 @@
+@@ -235,7 +235,7 @@
  		}
  		kept := true
  		switch {
--		case path == "" && (l.firstPath() != Legacy || rules.judge(l, "").refused != ""):
-+		case path == "" && (rules.NewSessions == Native || rules.judge(l, "").refused != ""):
+-		case path == "" && (l.Refused || l.firstPath() != Legacy || rules.judge(l, "").refused != ""):
++		case path == "" && (l.Refused || rules.NewSessions == Native || rules.judge(l, "").refused != ""):
  			return Standing{Path: StoredNone, Place: now.place(), Problem: TryAgain}, nil
  		case path == "":
  			path = Legacy

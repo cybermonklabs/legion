@@ -103,6 +103,7 @@ func (p sessionPaths) inTokens() oauth.PathSettings {
 		},
 		Stored:      p.standing(p.store.Stored),
 		Serves:      p.standing(p.store.Serves),
+		Hub:         config.NATSAuthReader(),
 		ListDiffers: p.listDiffers,
 		Install:     p.text,
 	}
