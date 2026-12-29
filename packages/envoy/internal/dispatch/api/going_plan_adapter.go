@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -159,10 +160,13 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 		}
 	}
 	reply, err := goingrun.Replies(ctx, pool, id)
-	if err == nil && reply != "" {
+	if err == nil && (reply != "" || plan != nil) {
 		var hidden bool
 		if hidden, err = s.hidesRunWords(ctx, caller, id); hidden {
-			reply = goingWordsHidden
+			if reply != "" {
+				reply = goingWordsHidden
+			}
+			plan = planWithoutWords(plan)
 		}
 	}
 	if err != nil {
@@ -170,4 +174,47 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 		return goingRunWithPlan{}, false
 	}
 	return goingRunWithPlan{Run: run, Reply: reply, Plan: plan, Undoable: undoable}, true
+}
+
+// planWithoutWords takes the words out of a plan whose run was made from a source the reader may
+// no longer see. Each row keeps what it did and to what, so the person can still see which
+// changes were made and undo them, and loses the words the run wrote from that source.
+func planWithoutWords(plan *goingplan.Plan) *goingplan.Plan {
+	if plan == nil {
+		return nil
+	}
+	without := *plan
+	without.Titles = nil
+	without.Rows = slices.Clone(plan.Rows)
+	for at, row := range without.Rows {
+		without.Rows[at].Arguments = argumentsWithoutWords(row.Arguments)
+		if row.Reason != "" {
+			without.Rows[at].Reason = goingWordsHidden
+		}
+	}
+	return &without
+}
+
+// argumentsWithoutWords keeps the arguments that name a record or a field and takes out every
+// value a model wrote from what it read.
+func argumentsWithoutWords(arguments json.RawMessage) json.RawMessage {
+	var held map[string]any
+	if len(arguments) == 0 || json.Unmarshal(arguments, &held) != nil {
+		return arguments
+	}
+	for name, value := range held {
+		if _, isText := value.(string); !isText {
+			continue
+		}
+		switch name {
+		case "issue", "project", "parent", "artifact", "ask", "comment", "message", "status", "assignee", "label", "kind", "state", "slug", "id", "target":
+		default:
+			held[name] = goingWordsHidden
+		}
+	}
+	written, err := json.Marshal(held)
+	if err != nil {
+		return arguments
+	}
+	return written
 }
