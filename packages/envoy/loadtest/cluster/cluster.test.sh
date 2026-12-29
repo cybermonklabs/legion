@@ -2392,7 +2392,7 @@ case $verb in
   rollout)
     # FAKE_READYZ_MISSING: a Dispatch pod that is never ready, as a build with the migrate step is on
     # a database the step did not migrate.
-    if [ -n "${FAKE_READYZ_MISSING:-}" ] && [[ " $* " == *" rollout status deployment/dispatch"* ]]; then
+    if [ -n "${FAKE_READYZ_MISSING:-}" ] && [[ " $* " == *" rollout status deployment/dispatch"* && " $* " != *" deployment/dispatch-listener "* ]]; then
       echo 'error: timed out waiting for the condition' >&2
       exit 1
     fi
@@ -12596,6 +12596,8 @@ source "$here/test-shape-readings.sh"
 source "$here/test-requests.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/test-fleet.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-fleet.sh"
+# shellcheck source=packages/envoy/loadtest/cluster/test-end-run.sh disable=SC1091 # followed under shellcheck -x
+source "$here/test-end-run.sh"
 if [[ $cluster_test_part == image-* ]]; then
 # shellcheck source=packages/envoy/loadtest/cluster/test-image.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-image.sh"

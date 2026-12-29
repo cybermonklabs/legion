@@ -5,7 +5,7 @@ requests_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1.
 readonly requests_image
 
 # What the run of the fake's records asked of the quota at its most: its last render of each object, each
-# Deployment at the most replicas it was scaled to, run-job's own pod, one pod of each kind of Job that
+# Deployment at the most replicas it was scaled to, run-job's own pod and its end-run Job's, one pod of each kind of Job that
 # comes and goes, and one more server: a roll's surge, or the migrate Job that runs before a roll.
 requests_applied() {
   run_cluster run-job --name lt-20261222t010101-ab12 --namespace "$ns" --image "$requests_image" --active-deadline-seconds 14400 -- status --namespace "$ns"
@@ -50,7 +50,7 @@ def standing(asks, n):
         total[line] += v * n
     total["pods"] += n
 
-standing(pod(jobs[0]["spec"]["template"]["spec"]), 1)
+standing(pod(jobs[0]["spec"]["template"]["spec"]), 2)
 for (kind, name), d in docs.items():
     spec = d.get("spec", {})
     if kind == "Service":
