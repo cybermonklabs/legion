@@ -1251,6 +1251,16 @@ func TestAPersonsReplyThatNamesNoRecipientGoesToTheAgentOfItsThread(t *testing.T
 		start(map[string]any{"body": "And the slow checks?", "reply_to": head, "delivery": "aside", "mentions": one})(t)
 		return head
 	}
+	inAnAsksThread := func(t *testing.T) string {
+		t.Helper()
+		ask := postID(t, sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/asks", map[string]any{
+			"question": "Which approach?", "actor": sessionActorOf(strangerSession),
+		}))
+		asked := start(map[string]any{"body": "Say more.", "ask_id": ask})(t)
+		return createIssueMessage(t, rig.handler, rig.issue, map[string]any{
+			"body": "Do you know?", "in_reply_to": asked, "target": toS, "delivery": "aside",
+		}, "alice").ID
+	}
 	for _, row := range []struct {
 		name   string
 		head   func(t *testing.T) string
@@ -1270,6 +1280,7 @@ func TestAPersonsReplyThatNamesNoRecipientGoesToTheAgentOfItsThread(t *testing.T
 			input: map[string]any{"body": "[@T](dispatch://agent/" + strangerSession + ") knows.", "delivery": "steer"}, sentTo: toS, mode: "steer", others: []string{toT}},
 		{name: "an empty mentions list", head: newThread, input: map[string]any{"mentions": []any{}}},
 		{name: "an agent as the writer", head: newThread, input: map[string]any{"actor": sessionActorOf(strangerSession)}},
+		{name: "a message in an ask's thread", head: inAnAsksThread},
 		{name: "an agent's comment that mentions S", head: start(map[string]any{
 			"body": "Please look.", "mentions": one, "actor": sessionActorOf(strangerSession),
 		})},
@@ -1301,6 +1312,44 @@ func TestAPersonsReplyThatNamesNoRecipientGoesToTheAgentOfItsThread(t *testing.T
 				t.Errorf("the reply is addressed to %q and sent as %v, want %q and %v: %s", reply.AddressedTo, got, row.sentTo, want, created.Body.String())
 			}
 		})
+	}
+}
+
+// The answer to a reply on an issue its caller may not see is the same whether the issue holds the post
+// it names, sent to an agent or not, or no issue does.
+func TestAReplyOnAHiddenIssueTellsNothingOfThePostItNames(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	hidden := rig.issue(t, privateTestProject, "A hidden issue", nil)
+	written := func(input map[string]any) string {
+		created := rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+hidden+"/comments", input)
+		requireTaken(t, "write on the hidden issue", created, http.StatusCreated)
+		return postID(t, created)
+	}
+	sent := written(map[string]any{"body": "Can this ship?", "delivery": "steer", "mentions": []map[string]any{{"target": "session:s1"}}})
+	plain := written(map[string]any{"body": "A note."})
+	rig.makePrivate(t)
+	for _, version := range []string{"v1", "v2"} {
+		for _, delivery := range []any{nil, "steer"} {
+			answer := func(parent string) string {
+				input := map[string]any{"body": "Checking.", "reply_to": parent}
+				if delivery != nil {
+					input["delivery"] = delivery
+				}
+				path := "/api/" + version + "/issues/" + hidden + "/comments"
+				response := rig.serve(withPerson(brokerRequest(t, http.MethodPost, path, input, "", ""), unlistedPerson))
+				if response.Code < 400 {
+					t.Fatalf("%s took a reply on a hidden issue: status=%d body=%s", version, response.Code, response.Body.String())
+				}
+				return fmt.Sprintf("%d %s", response.Code, strings.ReplaceAll(response.Body.String(), parent, "<the post>"))
+			}
+			unknown := answer(uuid.NewString())
+			for what, parent := range map[string]string{"a post sent to an agent": sent, "a plain post": plain} {
+				if got := answer(parent); got != unknown {
+					t.Errorf("%s with delivery %v: a reply to %s is answered %s, and to no post %s", version, delivery, what, got, unknown)
+				}
+			}
+		}
 	}
 }
 

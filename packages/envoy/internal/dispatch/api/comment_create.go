@@ -625,16 +625,21 @@ func (s *server) validateAndWriteComment(w http.ResponseWriter, r *http.Request,
 	s.writeComment(w, r, owner, validatedComment{input: input, actor: actor, visibility: visibility, delivery: delivery, parties: parties, direct: direct})
 }
 
+const replyRecipientDescription = "A person's reply with no mentions goes to its thread's addressed_to, in delivery's mode or else that of the newest delivery between the two; an empty mentions list leaves that recipient out. "
+
 // addressReply gives a person's reply on an issue the recipient of its thread (Comment.AddressedTo of
 // the first post) where the request has no mentions, in the request's delivery where it gives one. A
 // page of the build before release 1 sends such a reply, since it knows no addressed_to. A request
-// with an empty mentions list reaches nobody but whom its text names.
+// with an empty mentions list reaches nobody but whom its text names, and so does a reply in an ask's
+// thread. A hidden issue's thread is not read, since the answer would tell whether it holds the post.
 func (s *server) addressReply(ctx context.Context, owner owner, input *commentInput) error {
 	if owner.IssueKey == nil || input.ReplyTo == nil || input.AskID != nil || input.Anchor != nil ||
-		input.Mentions != nil {
+		input.Mentions != nil || hidesIssue(ctx, *owner.IssueKey) {
 		return nil
 	}
-	target, delivery, err := s.threadDelivery(ctx, *owner.IssueKey, *input.ReplyTo, addressedToSQL)
+	target, delivery, err := s.threadDelivery(ctx, *owner.IssueKey, *input.ReplyTo, func(post string) string {
+		return `(select ` + addressedToSQL("first.id") + ` from comments first where first.id = ` + post + ` and first.ask_id is null)`
+	})
 	if err != nil || target == nil {
 		return err
 	}
