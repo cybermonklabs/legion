@@ -69,6 +69,7 @@ async function claudeHost(
   const modCalls: ModCallName[] = []
   const inbox: string[] = []
   let transcriptReads = 0
+  let diskWaits = 0
   const warn = (text: string): void => {
     warnings.push(text)
   }
@@ -103,9 +104,10 @@ async function claudeHost(
     receipts: writeReceipts(directory, warn),
     refreshSettings: () => undefined,
     reply: async () => undefined,
-    rowOnDisk: pane
-      ? (sessionId, rows) => claudeRowOnDisk(configDir, sessionId, rows)
-      : async () => undefined,
+    rowOnDisk: (sessionId, rows) => {
+      diskWaits += 1
+      return claudeRowOnDisk(configDir, sessionId, rows)
+    },
     session,
     sessionId: () => SESSION,
     state: userTurnState(stateFile, await readUserTurnState(stateFile)),
@@ -113,6 +115,7 @@ async function claudeHost(
     warn,
   })
   return {
+    diskWaits: () => diskWaits,
     inbox,
     modCalls,
     transcriptReads: () => transcriptReads,
@@ -299,4 +302,44 @@ test("in a Legion pane, a Send whose row reaches the transcript after its append
   await host.transcript(transcriptRow("row-1", null))
   await until("the Send's receipt", () => dispatch.receipts.length === 1)
   expect(dispatch.receipts).toEqual([RECEIPT])
+})
+
+test("in an idle terminal session, a Send whose row reaches the transcript after its prompt's append is receipted with no turn to end", async () => {
+  const directory = scratch()
+  const dispatch = standInDispatch(true)
+  const host = await claudeHost(directory, dispatch, { as: "prompt" })
+  await host.route(sendFrame())
+  host.observe({
+    door: "prompt",
+    kind: "append",
+    message: { content: [{ text: BODY, type: "text" }], role: "user", type: "user" },
+    origin: { kind: "plugin", name: "claude-envoy", asUser: true },
+    uuid: "prompt-row",
+    wrote: "message",
+    dispatchMessageId: MESSAGE,
+  })
+  await until("the transcript read at the prompt's append", () => host.transcriptReads() >= 1)
+  expect(dispatch.receipts).toEqual([])
+  await host.transcript(transcriptRow("prompt-row", null))
+  await until("the Send's receipt", () => dispatch.receipts.length === 1)
+  expect(dispatch.receipts).toEqual([RECEIPT])
+})
+
+test("in a terminal session, a Send's row that waits for a request is not waited on at its append", async () => {
+  const directory = scratch()
+  const dispatch = standInDispatch(true)
+  const host = await claudeHost(directory, dispatch, { as: "row", uuid: "row-1", waits: true })
+  await host.route(sendFrame())
+  host.observe({
+    door: "delivery",
+    kind: "append",
+    message: { content: [{ text: BODY, type: "text" }], role: "user", type: "user" },
+    origin: { kind: "unclassified" },
+    uuid: "row-1",
+    dispatchMessageId: MESSAGE,
+  })
+  await until("the transcript read at the row's append", () => host.transcriptReads() >= 1)
+  await host.idle()
+  expect(host.diskWaits()).toBe(0)
+  expect(dispatch.receipts).toEqual([])
 })

@@ -417,11 +417,11 @@ export function createModUserTurnRouter<Effort>(
         .then(() => receiptRows(receipts.awaiting())),
     )
   }
-  const record = (row: string, messageId: string): void => {
+  const record = (row: string, messageId: string, untilOnDisk = inPane): void => {
     void writes.track(
       state.delivered(row, messageId).then(
         () => {
-          receiptRows([messageId], inPane)
+          receiptRows([messageId], untilOnDisk)
           return writes.take({ sessionId: rowRecipient, messageId })
         },
         (error: unknown) =>
@@ -808,7 +808,7 @@ export function createModUserTurnRouter<Effort>(
       }
       if (event.kind !== "append") return
       if (event.dispatchMessageId !== undefined) {
-        record(event.uuid, event.dispatchMessageId)
+        record(event.uuid, event.dispatchMessageId, inPane || event.door === "prompt")
         forgetMessage(event.dispatchMessageId)
         return
       }
