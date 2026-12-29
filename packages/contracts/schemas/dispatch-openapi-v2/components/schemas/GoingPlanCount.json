@@ -1,7 +1,14 @@
 {
   "additionalProperties": false,
   "properties": {
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
     "changes": {
+      "type": "integer"
+    },
+    "issues": {
       "type": "integer"
     },
     "plan": {
@@ -19,6 +26,9 @@
       ],
       "type": "string"
     },
+    "version": {
+      "type": "string"
+    },
     "waiting": {
       "type": "integer"
     }
@@ -26,9 +36,12 @@
   "required": [
     "run",
     "plan",
+    "version",
     "state",
     "changes",
-    "waiting"
+    "waiting",
+    "issues",
+    "at"
   ],
   "type": "object"
 }
