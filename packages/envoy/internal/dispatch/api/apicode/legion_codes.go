@@ -44,12 +44,13 @@ var (
 	PlanInput      = both(contracts.PlanInputCode, http.StatusBadRequest)
 	PlanOtherIssue = both(contracts.PlanOtherIssueCode, http.StatusConflict)
 	// The refusals of the Legion fence that the contracts package names for a client to act on: a
-	// daemon write whose epoch is below its project's fence, or that names none once the fence is
-	// above 0 (the first check, fenceDaemonWrites, and legion.TransactionStep), and one whose epoch
-	// is above it (the first check); a raise of the fence (legion.RaiseFence) whose wait for the
-	// fence's gate or its activation lock outlasted its bound, and one beside a server process of a
-	// build that does not check the fence. StaleEpoch holds for the refused write's epoch alone, so
-	// no request key keeps it (storedAnswer).
+	// daemon write on its own credential or acting for another session whose epoch is below that
+	// daemon's project fence, or that names none once the fence is above 0 (the first check,
+	// fenceDaemonWrites, and legion.TransactionStep), and one whose epoch is above it (the first
+	// check); a raise of the fence (legion.RaiseFence) whose wait for the fence's gate or its
+	// activation lock outlasted its bound, and one beside a server process of a build that does not
+	// check the fence. StaleEpoch holds for the refused write's epoch alone, so no request key keeps
+	// it (storedAnswer).
 	StaleEpoch      = both(contracts.StaleEpochCode, http.StatusConflict)
 	EpochNotRaised  = both(contracts.EpochNotRaisedCode, http.StatusConflict)
 	FenceBusy       = both(contracts.FenceBusyCode, http.StatusServiceUnavailable)
@@ -62,8 +63,8 @@ var (
 // The Legion fence's refusals that name a fault of the caller's own build or credential, which no
 // client can act on, so the contracts package names none of them.
 var (
-	// EpochInput refuses a Legion daemon's write whose Legion-Epoch does not parse, is sent twice,
-	// or names another project than the daemon's own.
+	// EpochInput refuses a write made by a Legion daemon on its own credential or acting for
+	// another session whose Legion-Epoch does not parse, is sent twice, or names another project.
 	EpochInput = both("EPOCH_INPUT", http.StatusBadRequest)
 	// FenceInput refuses a raise of a project's Legion fence whose epoch is no integer literal from
 	// 1 to 9223372036854775807.
