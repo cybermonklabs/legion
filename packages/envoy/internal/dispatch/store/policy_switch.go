@@ -36,7 +36,7 @@ func LockRestriction(ctx context.Context, tx pgx.Tx) error {
 // without the row policies: row security is off, turning it on is not finished, or a transaction is open that began
 // before it was seen to be on. tx itself counts as such a transaction, and so does one whose start PostgreSQL does not
 // show this login or does not keep (track_activities). A start that is missing though the state is shown belongs to a
-// transaction that began or ended during the read.
+// transaction that began or ended during the read, and a connection that opened later holds none from before.
 //
 // tx then shares the row of the switch until it ends. Turning row security off writes that row before it asks what is
 // hidden, so it waits for each write that shares it, whether or not that one holds LockRestriction too, and sees what it
@@ -130,7 +130,8 @@ select array(
 			or pg_has_role(a.usesysid, '` + OpenRole + `', 'member')
 			or pg_has_role(a.usesysid, (select relowner from pg_class where oid = 'public.projects'::regclass), 'member'))
 		and (a.xact_start <= $1
-			or a.xact_start is null and coalesce(a.state, 'disabled') = 'disabled' and a.pid in (select pid from in_transaction))
+			or a.xact_start is null and coalesce(a.state, 'disabled') = 'disabled' and coalesce(a.backend_start <= $1, true)
+				and a.pid in (select pid from in_transaction))
 	order by a.xact_start nulls first, a.pid
 )`
 
