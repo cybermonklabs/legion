@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/notify/rolestandin"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -405,6 +406,59 @@ func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 				c.owes(reason, record.KeptApproval{}, c.answer, c.changes)
 			})
 		}
+		t.Run("a catch-up, "+reason+" before the answer to its send, which says stored", func(t *testing.T) {
+			t.Parallel()
+			c := newPublishedCatchUp(t)
+			c.service.OnAnswer(func(rolestandin.Reply) { c.ends(reason) })
+			c.unread()
+			c.owes(reason, c.approval, c.answer, c.changes)
+		})
+		t.Run("a catch-up, "+reason+" once it was told and the answer to its next send ended it", func(t *testing.T) {
+			t.Parallel()
+			c := newPublishedCatchUp(t)
+			c.toldAndSentAgain()
+			c.unread()
+			c.ends(reason)
+			c.owes(reason, c.approval, c.answer, c.changes)
+		})
+		t.Run("a catch-up, "+reason+" once it was told and before the answer to its next send ended it", func(t *testing.T) {
+			t.Parallel()
+			c := newPublishedCatchUp(t)
+			c.toldAndSentAgain()
+			c.ends(reason)
+			c.unread()
+			c.owes(reason, c.approval, c.answer, c.changes)
+		})
+		t.Run("a catch-up, "+reason+" once the answer to its send ended it and nobody was told since", func(t *testing.T) {
+			t.Parallel()
+			c := newPublishedCatchUp(t)
+			c.unread()
+			c.ends(reason)
+			c.owes(reason, c.approval, c.answer, c.changes)
+		})
+		t.Run("a catch-up, "+reason+" once the answer to its send ended it and a later one told what it named", func(t *testing.T) {
+			t.Parallel()
+			c := newPublishedCatchUp(t)
+			c.unread()
+			later := c.next()
+			later.told()
+			later.settled()
+			c.ends(reason)
+			c.owesNothing()
+		})
+		t.Run("a catch-up, "+reason+" once the answer to its send ended it and while a later one is on its way", func(t *testing.T) {
+			t.Parallel()
+			c := newPublishedCatchUp(t)
+			c.unread()
+			later := c.next()
+			c.ends(reason)
+			if rows := catchUpRows(t, c.pool, "INFRA-12"); len(rows) != 1 || rows[0].ID != later.row.ID {
+				t.Errorf("the outbox holds %d catch-ups, want row %d alone, which names what the first one named", len(rows), later.row.ID)
+			}
+			later.told()
+			later.settled()
+			c.owesNothing()
+		})
 		t.Run("a catch-up, "+reason+" once its root went on to its next change", func(t *testing.T) {
 			t.Parallel()
 			c := newPublishedCatchUp(t)
@@ -448,6 +502,7 @@ type publishedCatchUp struct {
 	approval        record.KeptApproval
 	row             record.OutboxRow
 	notice          record.Notice
+	service         *rolestandin.Service
 }
 
 func newPublishedCatchUp(t *testing.T) *publishedCatchUp {
@@ -479,20 +534,37 @@ func queuePublishedCatchUp(t *testing.T) *publishedCatchUp {
 		}
 		return c.runner.engine.CatchUpTheTreesOwed(ctx, tx, []string{"INFRA-12"}, c.clock)
 	})
-	rows := catchUpRows(t, c.pool, "INFRA-12")
+	c.queued()
+	c.service = rolestandin.New(t, "infra", serviceStored)
+	c.runner.notices = c.service.Client()
+	return c
+}
+
+func (c *publishedCatchUp) queued() {
+	c.t.Helper()
+	rows := catchUpRows(c.t, c.pool, "INFRA-12")
 	if len(rows) != 1 {
-		t.Fatalf("the engine queued %d catch-ups, want one", len(rows))
+		c.t.Fatalf("the engine queued %d catch-ups, want one", len(rows))
 	}
 	c.row = rows[0]
 	payload, err := record.DecodeOutboxPayload(c.row)
 	if err != nil {
-		t.Fatalf("decode the queued catch-up: %v", err)
+		c.t.Fatalf("decode the queued catch-up: %v", err)
 	}
 	c.notice = payload.(record.Notice)
 	if named := c.notice.CatchUp.Kept; named == nil || len(named.Decisions) != 2 || named.KeptApproval != c.approval {
-		t.Fatalf("the queued catch-up names %+v, want the decisions %+v and %+v and the approval %+v", named, c.answer, c.changes, c.approval)
+		c.t.Fatalf("the queued catch-up names %+v, want the decisions %+v and %+v and the approval %+v", named, c.answer, c.changes, c.approval)
 	}
-	return c
+}
+
+func (c *publishedCatchUp) next() *publishedCatchUp {
+	c.t.Helper()
+	c.write("queue the next catch-up", func(ctx context.Context, tx pgx.Tx) error {
+		return c.runner.engine.CatchUpTheTreesOwed(ctx, tx, []string{"INFRA-12"}, c.clock)
+	})
+	next := *c
+	next.queued()
+	return &next
 }
 
 func (c *publishedCatchUp) gates(steps ...record.DesignStep) {
@@ -528,14 +600,70 @@ func (c *publishedCatchUp) settled() {
 	if err := c.runner.settleTold(c.t.Context(), c.row, c.notice); err != nil {
 		c.t.Fatalf("settle the published catch-up: %v", err)
 	}
+	c.finished()
+}
+
+func (c *publishedCatchUp) unread() {
+	c.t.Helper()
+	c.sent()
+	c.finished()
+}
+
+func (c *publishedCatchUp) sent() {
+	c.t.Helper()
+	if err := c.runner.notice(c.t.Context(), c.row, c.notice); err != nil {
+		c.t.Fatalf("send the catch-up through the role service: %v", err)
+	}
+	if _, sent := c.key(); !sent {
+		c.t.Fatalf("the role service got %v, want the catch-up of row %d", c.service.Keys(), c.row.ID)
+	}
+}
+
+// toldAndSentAgain is a catch-up that its architect's session got, whose decisions the daemon forgot for it, and whose
+// row goes out again, since the daemon stopped before it finished the row.
+func (c *publishedCatchUp) toldAndSentAgain() {
+	c.t.Helper()
+	c.service.Answers(rolestandin.Delivers("ses_infra_architect", 0))
+	c.sent()
+	if owed := keptDecisions(c.t, c.pool, c.runner.records, "INFRA-12"); len(owed) != 0 {
+		c.t.Fatalf("the decisions owed after the catch-up told them are %+v, want none", owed)
+	}
+	c.service.Redecides(serviceEnded)
+}
+
+func (c *publishedCatchUp) key() (key string, sent bool) {
+	for _, key := range c.service.Keys() {
+		if row, _, _, ok := record.ParseOutboxKey(key); ok && row == c.row.ID {
+			return key, true
+		}
+	}
+	return record.OutboxKey(c.row.ID), false
+}
+
+func (c *publishedCatchUp) finished() {
+	c.t.Helper()
 	if _, err := c.pool.Exec(c.t.Context(), "delete from outbox where id = $1", c.row.ID); err != nil {
-		c.t.Fatalf("remove the delivered row: %v", err)
+		c.t.Fatalf("remove the finished row: %v", err)
+	}
+}
+
+func (c *publishedCatchUp) owesNothing() {
+	c.t.Helper()
+	if queued := catchUpRows(c.t, c.pool, "INFRA-12"); len(queued) != 0 {
+		c.t.Errorf("the outbox holds %d catch-ups, want none", len(queued))
+	}
+	if owed := keptDecisions(c.t, c.pool, c.runner.records, "INFRA-12"); len(owed) != 0 {
+		c.t.Errorf("the decisions owed are %+v, want none: a later catch-up told them", owed)
+	}
+	if row, kept := readKeptApproval(c.t, c.pool, "INFRA-12"); kept {
+		c.t.Errorf("the approval owed is %+v, want none: a later catch-up told it", row)
 	}
 }
 
 func (c *publishedCatchUp) ends(reason string) {
 	c.t.Helper()
-	ended := c.storedEnd(reason, record.OutboxKey(c.row.ID))
+	key, _ := c.key()
+	ended := c.storedEnd(reason, key)
 	c.acknowledged(c.publish(ended))
 	c.endedOnce(ended)
 	if n := c.givenUp(); n != 0 {

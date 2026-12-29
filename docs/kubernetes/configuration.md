@@ -612,6 +612,8 @@ To check the grant, create the three durables, restart onto them, and check that
 See the daemon's permission test (`packages/daemon/internal/daemon/nats_permissions_test.go`) for the grant checks.
 The same get confirms the Dispatch consumer idle before admission releases the roots it holds for that consumer to catch up: nats-server answers a publish before it counts the message as pending on a consumer, so the consumer's own count can read idle while a message waits, and the daemon reads the stream for the first message after the consumer's delivered sequence instead.
 When that get does not answer within its bound, because the NATS server is loaded or because the daemon's user lacks the grant (NATS refuses by not answering), a boot's or a recovery's reconcile reads the consumer as not idle and holds the roots its listing shows behind their log, and the hold poller, which reads again on its ticker, takes the consumer's own count, so holds are still released; each logs a WARN line naming both causes.
+The same reconcile finds by that get the last message stored on the Dispatch consumer's own subjects, as far as its holds wait.
+Without an answer they wait for the stream's last message, so an event that keeps failing can hold those roots until the daemon gives it up; a WARN line `the last message stored for the Dispatch consumer is not known` says so.
 With `scoped_nats_intake` the daemon reads through a short-lived probe consumer instead, and while a probe does not answer, the hold poller too reads the consumer as not idle and holds the roots until a later read succeeds.
 Its state names the age of a consumer's oldest waiting message only where the daemon holds that message: the scoped grant holds no `STREAM.MSG.GET`, and the daemon opens no probe for the age.
 The stored-message get reaches a deployment with the envoy-infra release that carries it:
@@ -671,6 +673,8 @@ the scoped grant fixes the filter of each consumer that the daemon creates, but 
 The broker builds the scoped grant from the consumers that its own release lists (`natsgrant.DaemonConsumers`).
 So while the entry is `-`, upgrade the broker before a daemon release that opens a new consumer, as the release that opens `legion-go-<project>-kept` does: a daemon that is refused the create of one of its consumers does not start.
 Where the daemon must go first, restore the entry to `*` until the broker runs an Envoy release that lists the new consumer.
+With `role_service: true`, the daemon starts only with `scoped_nats_intake: true` and its own service token, and its error names the setting that is missing: only a `daemon/-/-` entry lets it send to the role service.
+So take `role_service` out before anything else that this section puts back.
 For rollback, restore the broker entry to `*` and reconnect the daemon before disabling `scoped_nats_intake`.
 Before disabling scoped intake, stop new events on the lanes the old client does not read and let the scoped daemon finish those lanes.
 Check that both pending and unacknowledged counts are zero.

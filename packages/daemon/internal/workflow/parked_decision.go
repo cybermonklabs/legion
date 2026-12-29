@@ -217,11 +217,13 @@ func (e *Engine) HandOverKept(ctx context.Context, tx pgx.Tx, from int64, now ti
 	return e.CatchUpTheTreesOwed(ctx, tx, trees, now)
 }
 
-// ReturnUnreadKept owes again what a catch-up of issue, sent at generation, named and nobody read,
-// and with catchUp queues a new one. The approval comes back only in the run of the tree that sent
+// ReturnUnreadKept settles a catch-up of issue, sent at generation, that nobody read. With owe it
+// owes again what the catch-up named, and with catchUp it queues a new one for what is owed and no
+// queued catch-up names. An earlier end of the same catch-up has owed it already, and a later
+// catch-up can have told it since, so a second end passes no owe. The approval comes back only in the run of the tree that sent
 // the catch-up: a new admission keeps the approval that stands by itself, and clears the gates that
 // could say whether a newer one replaced this one.
-func (e *Engine) ReturnUnreadKept(ctx context.Context, tx pgx.Tx, issue string, generation uint64, named record.KeptDecisions, catchUp bool, now time.Time) error {
+func (e *Engine) ReturnUnreadKept(ctx context.Context, tx pgx.Tx, issue string, generation uint64, named record.KeptDecisions, owe, catchUp bool, now time.Time) error {
 	root, err := e.store.Issue(ctx, tx, issue)
 	if err != nil || root == nil {
 		return err
@@ -235,8 +237,10 @@ func (e *Engine) ReturnUnreadKept(ctx context.Context, tx pgx.Tx, issue string, 
 		if owner == nil {
 			continue
 		}
-		if err := e.store.AddParkedDecision(ctx, tx, mark.Parked()); err != nil {
-			return err
+		if owe {
+			if err := e.store.AddParkedDecision(ctx, tx, mark.Parked()); err != nil {
+				return err
+			}
 		}
 		if !slices.Contains(trees, owner.Tree) {
 			trees = append(trees, owner.Tree)
@@ -246,7 +250,7 @@ func (e *Engine) ReturnUnreadKept(ctx context.Context, tx pgx.Tx, issue string, 
 	if err != nil {
 		return err
 	}
-	if generation >= root.TreeRun() && keptApprovalStands(gates, e.cfg.Steps, root.Tree, named.KeptApproval) {
+	if owe && generation >= root.TreeRun() && keptApprovalStands(gates, e.cfg.Steps, root.Tree, named.KeptApproval) {
 		if err := e.store.OweApprovalAgain(ctx, tx, root.Tree, named.KeptApproval); err != nil {
 			return err
 		}

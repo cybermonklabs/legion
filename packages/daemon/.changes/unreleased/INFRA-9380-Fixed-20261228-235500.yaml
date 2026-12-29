@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The warning that the last message stored for the Dispatch consumer is not known names the NATS right to read a message only where that read got no answer.
+  The read of the consumer's own state counts into the same 5 seconds as the reads after it.
+time: 2026-12-28T23:55:00Z
+custom:
+  Issue: INFRA-9380
