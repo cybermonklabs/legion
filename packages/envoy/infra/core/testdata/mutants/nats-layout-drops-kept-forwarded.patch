@@ -1,0 +1,14 @@
+# nats-layout-drops-kept-forwarded: the first hold's crossing of the kept lanes leaves out the forward notices, which the listener stores for Dispatch's outbox. The subtest that catches it is named for the family, a name the header's grammar cannot hold, so this names the test it sits in.
+# package: ./infra/core/
+# must fail: TestEveryClosedListFamilyAndLegionLaneStillLands
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -474,7 +474,7 @@
+ 	for _, subject := range bus.StreamCarriedSubjects() {
+ 		switch subject {
+ 		case bus.KeptTopicPrefix + ">":
+-			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">", bus.KeptForwardedSubjectPrefix+">")
++			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">")
+ 		case contracts.LegionNoticeTopicPrefix + ">":
+ 			families = append(families,
+ 				bus.LegionWakeTopic,
