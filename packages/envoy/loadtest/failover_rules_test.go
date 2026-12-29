@@ -1,7 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -71,10 +73,166 @@ type failoverMatched struct {
 	base     failoverBase
 	proof    *failoverLog
 	whole    *matchResult
+	forms    map[string]map[string]journalWrite
+	pair     journalWrite
 	phase    func(string)
 
 	matches  int
 	matching time.Duration
+}
+
+const (
+	failoverFormDraws   = 20000
+	failoverDayDocument = "notes.md"
+	failoverDaySameText = "same.md"
+	failoverDayPair     = "pair.md"
+	failoverDayPairText = "# Pair\n\nThe service reads the queue.\n"
+)
+
+type failoverDay struct {
+	issue, spare            string
+	walked, rewritten, pair string
+	changes                 map[string]string
+	edited                  map[string]bool
+}
+
+func writeFailoverDay(t *testing.T, database *store.Store, handler http.Handler) failoverDay {
+	t.Helper()
+	ctx := t.Context()
+	rows, err := database.Pool.Query(ctx, `select key from issues where closed_at is null order by key`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(open) < 12 {
+		t.Fatalf("the seed holds the open issues %v (%v), want 12 or more", open, err)
+	}
+	const writer = "ses-seed-0"
+	write := func(method, path string, body map[string]any) string {
+		t.Helper()
+		var made struct {
+			ID       string `json:"id"`
+			Artifact struct {
+				ID string `json:"id"`
+			} `json:"artifact"`
+		}
+		if answer := editTestOK(t, handler, method, path, "", mixActor(body, writer)); json.Unmarshal(answer, &made) != nil {
+			t.Fatalf("read the answer of %s %s: %s", method, path, answer)
+		}
+		return cmp.Or(made.Artifact.ID, made.ID)
+	}
+	day := failoverDay{issue: open[0], spare: open[11], edited: map[string]bool{}, changes: map[string]string{
+		"status title": open[1], "parent title": open[2], "parent=null title": open[3], "blocked_by title": open[4], "blocked_by=[] title": open[5],
+		"labels title": open[6], "labels=[] title": open[7], "priority title": open[8], "priority=null title": open[9], "title": open[10],
+	}}
+	document := func(name string, texts ...string) (id string) {
+		t.Helper()
+		for _, text := range texts {
+			id = write(http.MethodPost, "/api/v1/issues/"+day.issue+"/artifacts", map[string]any{"name": name, "content": text})
+		}
+		return id
+	}
+	const drained = "# Design\n\nThe service drains the queue.\n"
+	day.walked = document("design.md", "# Design\n\nThe service reads the queue.\n", drained)
+	rewrite := func(paragraphs []string) string {
+		return strings.ReplaceAll(strings.Join(paragraphs, "\n\n"), "ED-1", day.issue) + "\n"
+	}
+	day.rewritten = document("rewritten.md", rewrite(editRewrittenFrom), rewrite(editRewrittenTo))
+	document(failoverDayDocument, "# Notes\n\nThe pool holds four workers.\n", "# Notes\n\nThe pool holds eight workers.\n")
+	document(failoverDaySameText, drained, drained)
+	day.pair = document(failoverDayPair, failoverDayPairText)
+	editTestOK(t, handler, http.MethodPost, "/api/v1/artifacts/"+day.pair+"/reviews", "alice", map[string]any{"state": "approved"})
+	for _, size := range []int{321, 654} {
+		answer := sendAsTheReplay(t, ctx, handler, mixRequest{method: http.MethodPost, path: "/api/v1/issues/" + day.issue + "/artifacts",
+			body: mixUpload{Name: "trace.bin", Actor: sessionActor(writer), Size: size}})
+		if answer.Code != http.StatusCreated {
+			t.Fatalf("the day's file was answered %d: %s", answer.Code, answer.Body)
+		}
+	}
+	comment := func(body map[string]any) string {
+		t.Helper()
+		return write(http.MethodPost, "/api/v1/issues/"+day.issue+"/comments", body)
+	}
+	told := []map[string]string{{"target": "session:ses-reader"}}
+	root := comment(map[string]any{"body": "See dispatch://" + open[1] + "."})
+	comment(map[string]any{"body": "It waits on the queue.", "reply_to": root})
+	comment(map[string]any{"body": "Take the queue next.", "mentions": told, "delivery": "btw"})
+	comment(map[string]any{"body": "Take the pool after it.", "reply_to": root, "mentions": told, "delivery": "btw"})
+	for _, change := range []struct {
+		forms  []string
+		bodies []map[string]any
+	}{
+		{[]string{"status title"}, []map[string]any{{"status": "in_progress"}}},
+		{[]string{"parent title", "parent=null title"}, []map[string]any{{"parent": day.issue}}},
+		{[]string{"blocked_by title", "blocked_by=[] title"}, []map[string]any{{"blocked_by": []string{day.issue}}}},
+		{[]string{"labels title", "labels=[] title"}, []map[string]any{{"labels": []string{"queue"}}, {"labels": []string{}}}},
+		{[]string{"priority title", "priority=null title"}, []map[string]any{{"priority": 3}, {"priority": nil}}},
+	} {
+		for _, form := range change.forms {
+			for _, body := range change.bodies {
+				write(http.MethodPatch, "/api/v1/issues/"+day.changes[form], maps.Clone(body))
+			}
+		}
+	}
+	return day
+}
+
+func (day failoverDay) forms() map[string]map[string]string {
+	return map[string]map[string]string{
+		mixUploadRoute: {"a new file": "", "a further version of a file": "", "a new document": "", "a further version of a document": "",
+			"a further version of a document with its text": ""},
+		"POST /api/v1/projects/{key}/artifacts": {"a new file": ""},
+		mixCommentRoute:                         {"body": "", "body reply_to": "", "body delivery mentions": "", "body delivery mentions reply_to": ""},
+		mixPatchRoute:                           day.changes,
+		mixEditRoute:                            {"text": "", "text under a token": "", "blocks": "", "blocks under a token": ""},
+	}
+}
+
+func (day failoverDay) formsWithNoContentOfTheDay() map[string]map[string]string {
+	return map[string]map[string]string{mixUploadRoute: {"a new file": ""}, mixCommentRoute: {"body": ""}, mixPatchRoute: {"title": day.spare}}
+}
+
+func (day failoverDay) formOf(req mixRequest) string {
+	switch body := req.body.(type) {
+	case mixUpload:
+		if body.Summary != "" {
+			return "a further version of a file"
+		}
+		return "a new file"
+	case *mixDocumentUpload:
+		switch {
+		case !body.again:
+			return "a new document"
+		case body.name == failoverDayDocument:
+			return "a further version of a document"
+		case body.name == failoverDaySameText:
+			return "a further version of a document with its text"
+		}
+		return ""
+	case *mixEdit:
+		form := map[string]string{day.walked: "text", day.rewritten: "blocks"}[body.id]
+		switch {
+		case form == "" || body.refused || (body.guarded && !day.edited[body.id]):
+			return ""
+		case body.guarded:
+			return form + " under a token"
+		}
+		return form
+	case map[string]any:
+		var fields []string
+		for _, name := range slices.Sorted(maps.Keys(body)) {
+			value, _ := json.Marshal(body[name])
+			switch text := string(value); {
+			case name == "actor":
+			case text == "null" || text == "[]":
+				fields = append(fields, name+"="+text)
+			default:
+				fields = append(fields, name)
+			}
+		}
+		return strings.Join(fields, " ")
+	}
+	return fmt.Sprintf("a body of type %T", req.body)
 }
 
 func matchEachWriteOfTheMix(t *testing.T) *failoverMatched {
@@ -86,6 +244,9 @@ func matchEachWriteOfTheMix(t *testing.T) *failoverMatched {
 	phase := failoverPhase(t)
 	database, handler, rec := seedAsTheFlowDoes(t)
 	phase("database clone and seed")
+	day := writeFailoverDay(t, database, handler)
+	rec.WriteTargets.To = time.Now().UTC().Add(time.Hour)
+	phase("a day of each form")
 	setup, err := prepareKeptDay(t, database, rec)
 	if err != nil {
 		t.Fatal(err)
@@ -98,6 +259,8 @@ func matchEachWriteOfTheMix(t *testing.T) *failoverMatched {
 		t.Fatal(err)
 	}
 	var writes []journalWrite
+	var forms map[string]map[string]int64
+	var pair int64
 	var base failoverBase
 	var found *matchResult
 	proof := &failoverLog{}
@@ -105,7 +268,7 @@ func matchEachWriteOfTheMix(t *testing.T) *failoverMatched {
 		if _, err := earlier.Exec(ctx, `select count(*) from public.issues`); err != nil {
 			return err
 		}
-		writes = sendEachWriteOfTheMix(t, handler, setup)
+		writes, forms, pair = sendEachWriteOfTheMix(t, handler, setup, day)
 		phase("writes")
 		if base, err = readFailoverBase(ctx, earlier, writes); err != nil {
 			return err
@@ -146,7 +309,24 @@ func matchEachWriteOfTheMix(t *testing.T) *failoverMatched {
 	if c := found.Total; c.Missing+c.Doubled+c.NotJudged+c.Unexplained != 0 {
 		t.Errorf("a match of writes that all landed counts %+v: missing %+v, doubled %+v", c, found.Missing, found.Doubled)
 	}
-	return &failoverMatched{database: database, cfg: cfg, writes: writes, base: base, proof: proof, whole: found, phase: phase}
+	m := &failoverMatched{database: database, cfg: cfg, writes: writes, base: base, proof: proof, whole: found, forms: map[string]map[string]journalWrite{}, phase: phase}
+	for _, w := range writes {
+		if w.Seq == pair {
+			m.pair = w
+		}
+	}
+	for route, sent := range forms {
+		m.forms[route] = map[string]journalWrite{}
+		for form, seq := range sent {
+			at := slices.IndexFunc(found.matched, func(w journalWrite) bool { return w.Seq == seq })
+			if at < 0 {
+				t.Errorf("the match does not find the write of %s that is %q", route, form)
+				continue
+			}
+			m.forms[route][form] = found.matched[at]
+		}
+	}
+	return m
 }
 
 func TestTheFailoverMatchFindsEachWriteOfTheMixAndMissesItInAnEarlierCopy(t *testing.T) {
@@ -178,9 +358,12 @@ func TestTheFailoverMatchFindsEachWriteOfTheMixAndMissesItInAnEarlierCopy(t *tes
 	m.phase("control: a held owner")
 }
 
+// The writes with no answer are checked here because this half of the damage takes the fewest matches.
 func TestTheFailoverMatchFindsDamageToEachEvenRoute(t *testing.T) {
 	t.Parallel()
-	checkFailoverMatchOfRouteDamage(t, matchEachWriteOfTheMix(t), 0)
+	m := matchEachWriteOfTheMix(t)
+	checkFailoverMatchOfRouteDamage(t, m, 0)
+	checkFailoverMatchOfWritesWithNoAnswer(t, m)
 }
 
 func TestTheFailoverMatchFindsDamageToEachOddRoute(t *testing.T) {
@@ -261,7 +444,7 @@ func checkCommentToAddTwice(t *testing.T, cfg *pgx.ConnConfig, id string) {
 	}
 }
 
-func sendEachWriteOfTheMix(t *testing.T, handler http.Handler, setup *mixSetup) []journalWrite {
+func sendEachWriteOfTheMix(t *testing.T, handler http.Handler, setup *mixSetup, day failoverDay) (writes []journalWrite, forms map[string]map[string]int64, pair int64) {
 	t.Helper()
 	server := httptest.NewServer(handler)
 	defer server.Close()
@@ -277,6 +460,7 @@ func sendEachWriteOfTheMix(t *testing.T, handler http.Handler, setup *mixSetup) 
 	delete(setup.credentials, accesslog.KindBrokerToken)
 	run := newMixRun(setup, log.New(io.Discard, "", 0))
 	var marker int64
+	forms = map[string]map[string]int64{}
 	for i, name := range slices.Sorted(maps.Keys(mixBodyGens)) {
 		entry := setup.entry(name)
 		if entry == nil {
@@ -287,12 +471,47 @@ func sendEachWriteOfTheMix(t *testing.T, handler http.Handler, setup *mixSetup) 
 		one.entries = []*mixEntry{entry}
 		drawer := newMixDrawer(&one, one.sessionIDs(), 7170, func() int64 { marker++; return marker })
 		r := rand.New(rand.NewPCG(7170, uint64(i)))
+		if want := day.forms()[name]; want != nil {
+			draw := func() (mixRequest, bool) { return drawer.draw(r) }
+			send := func(req mixRequest) (int64, int) {
+				recs := newCollector[reqRec](1)
+				run.send(ctx, a, req, true, recs)
+				answers := recs.snapshot()
+				if len(answers) != 1 {
+					t.Fatalf("%s %s was answered %+v, want one answer", req.method, req.path, answers)
+				}
+				return journal.seq.Load(), answers[0].status
+			}
+			forms[name] = sendEachForm(t, want, day, draw, send)
+			one.pools.content = mixWriteContents{}
+			for form, seq := range sendEachForm(t, day.formsWithNoContentOfTheDay()[name], day, draw, send) {
+				forms[name][form+" with no content of the day"] = seq
+			}
+			continue
+		}
 		for range failoverTestRounds {
 			if req, drawn := drawer.draw(r); drawn {
 				run.send(ctx, a, req, true, newCollector[reqRec](1))
 			}
 		}
 	}
+	if made := setup.edits.counts(); made.Walked != 2 || made.Fallback != 2 || made.Guarded != 2 {
+		t.Errorf("the edits of the fixture count %+v, want two of its text and two of its blocks, one of each under a token", made)
+	}
+	own := func() string { marker++; return markerTag(7170, marker) }
+	for _, w := range []struct {
+		path string
+		body map[string]any
+	}{
+		{"/api/v1/artifacts/" + day.pair + "/edits", map[string]any{"ops": []map[string]any{{"op": "replace", "find": "reads", "with": "drains"}}}},
+		{"/api/v1/artifacts/" + day.pair + "/approval-requests", map[string]any{"summary": own()}},
+		{"/api/v1/issues/" + day.issue + "/artifacts", map[string]any{"name": failoverDayPair, "content": failoverDayPairText, "summary": own()}},
+	} {
+		if res := a.call(ctx, http.MethodPost, w.path, who{}, mixActor(w.body, setup.sessionIDs()[1])); !res.ok() {
+			t.Fatalf("%s was answered %d %s (%v)", w.path, res.status, res.body, res.err)
+		}
+	}
+	pair = journal.seq.Load()
 	for range 2 {
 		a.callMix(ctx, http.MethodPut, "/api/v1/me/issues/LGA-1/state", who{person: "person-0"}, map[string]any{"last_read_seq": 1}, sendOptions{})
 	}
@@ -316,13 +535,52 @@ func sendEachWriteOfTheMix(t *testing.T, handler http.Handler, setup *mixSetup) 
 	if want := journal.acknowledged.Load() + journal.unacknowledged.Load(); int64(len(writes)) != want {
 		t.Fatalf("the journal holds %d writes and counted %d", len(writes), want)
 	}
-	return writes
+	return writes, forms, pair
+}
+
+func sendEachForm(t *testing.T, want map[string]string, day failoverDay, draw func() (mixRequest, bool), send func(mixRequest) (seq int64, status int)) map[string]int64 {
+	t.Helper()
+	sent := map[string]int64{}
+	for range failoverFormDraws {
+		if len(sent) == len(want) {
+			break
+		}
+		req, drawn := draw()
+		if !drawn {
+			continue
+		}
+		form := day.formOf(req)
+		if form == "" {
+			continue
+		}
+		issue, held := want[form]
+		if !held {
+			t.Fatalf("the replay sends %s %s as %q, a form that this fixture does not hold", req.method, req.path, form)
+		}
+		if sent[form] != 0 || (issue != "" && req.path != "/api/v1/issues/"+issue) {
+			continue
+		}
+		seq, status := send(req)
+		if status/100 != 2 {
+			t.Fatalf("%s %s, which is %q, was answered %d, want 2xx", req.method, req.path, form, status)
+		}
+		sent[form] = seq
+		if edit, ok := req.body.(*mixEdit); ok {
+			day.edited[edit.id] = true
+		}
+	}
+	for form := range want {
+		if sent[form] == 0 {
+			t.Errorf("in %d draws the replay sent none that is %q", failoverFormDraws, form)
+		}
+	}
+	return sent
 }
 
 const failoverAddEvent = `insert into public.events (id, issue_key, seq, type, actor, payload, notify, created_at, artifact_id, project_key)
 		select (select max(id) from public.events) + row_number() over (), issue_key, seq + 1000 + (select max(id) from public.events)::int, type, actor, payload || $2::jsonb, notify, created_at, artifact_id, project_key from public.events where id = any($1)`
 
-func (m *failoverMatched) damaged(t *testing.T, name string, more []journalWrite, damage func(pgx.Tx) error, check func(*matchResult)) {
+func (m *failoverMatched) damaged(t *testing.T, name string, writes []journalWrite, damage func(pgx.Tx) error, check func(*matchResult)) {
 	t.Helper()
 	ctx := context.Background()
 	if err := inDiscardedTx(ctx, m.cfg, func(tx pgx.Tx) error {
@@ -335,7 +593,7 @@ func (m *failoverMatched) damaged(t *testing.T, name string, more []journalWrite
 			}
 		}
 		began := time.Now()
-		got, err := matchJournal(ctx, tx, slices.Concat(m.writes, more), m.base, &failoverLog{})
+		got, err := matchJournal(ctx, tx, writes, m.base, &failoverLog{})
 		m.matches, m.matching = m.matches+1, m.matching+time.Since(began)
 		if err == nil {
 			check(got)
@@ -344,6 +602,26 @@ func (m *failoverMatched) damaged(t *testing.T, name string, more []journalWrite
 	}); err != nil {
 		t.Errorf("%s: %v", name, err)
 	}
+}
+
+func loseEvent(tx pgx.Tx, w journalWrite) error {
+	_, err := tx.Exec(context.Background(), `delete from public.events where id = any($1)`, w.Events)
+	return err
+}
+
+func (m *failoverMatched) loseRow(tx pgx.Tx, w journalWrite) error {
+	ctx := context.Background()
+	if w.name() == mixPatchRoute {
+		_, err := tx.Exec(ctx, `update public.issues set title = 'before' where key = $1`, w.Named["key"])
+		return err
+	}
+	if err := stageJournal(ctx, tx, m.writes); err != nil {
+		return err
+	}
+	rule := failoverRules[w.name()]
+	table, _, _ := strings.Cut(rule.From, " ")
+	_, err := tx.Exec(ctx, `delete from `+table+` where ctid in (select t.ctid from pg_temp.failover_writes w, `+rule.From+` where w.seq = $1 and `+rule.Named+`)`, w.Seq)
+	return err
 }
 
 func (m *failoverMatched) first(t *testing.T, name string) journalWrite {
@@ -360,51 +638,133 @@ func (m *failoverMatched) first(t *testing.T, name string) journalWrite {
 func checkFailoverMatchOfRouteDamage(t *testing.T, m *failoverMatched, parity int) {
 	t.Helper()
 	ctx := context.Background()
-	names := func(writes []journalWrite, w journalWrite) bool {
-		return slices.ContainsFunc(writes, func(o journalWrite) bool { return o.Seq == w.Seq })
+	holds := func(found, of []journalWrite) bool {
+		return !slices.ContainsFunc(of, func(w journalWrite) bool {
+			return !slices.ContainsFunc(found, func(o journalWrite) bool { return o.Seq == w.Seq })
+		})
 	}
 	for i, route := range m.whole.Routes {
 		if i%2 != parity {
 			continue
 		}
 		rule, before := failoverRules[route.Name], m.matches
-		if rule.Event != "" {
-			w := m.first(t, route.Name)
-			m.damaged(t, route.Name, nil, func(tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, `delete from public.events where id = any($1)`, w.Events)
-				return err
-			}, func(got *matchResult) {
-				if !names(got.Missing, w) || got.Total.Missing != 1 || got.Total.Matched != m.whole.Total.Matched-1 {
-					t.Errorf("%s with its event gone counts %+v, want it missing", route.Name, got.Total)
+		damage := func(name string, exact bool, of ...journalWrite) {
+			t.Helper()
+			each := func(do func(pgx.Tx, journalWrite) error) func(pgx.Tx) error {
+				return func(tx pgx.Tx) error {
+					for _, w := range of {
+						if err := do(tx, w); err != nil {
+							return err
+						}
+					}
+					return nil
 				}
-			})
-			m.damaged(t, route.Name, nil, func(tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, failoverAddEvent, w.Events, `{}`)
-				return err
-			}, func(got *matchResult) {
-				if got.Total.Doubled != 1 || got.Total.Matched != m.whole.Total.Matched-1 {
-					t.Errorf("%s with its event there twice counts %+v, want one doubled", route.Name, got.Total)
-				}
-			})
-		}
-		if rule.From != "" && route.stored() > 0 {
-			w := m.first(t, route.Name)
-			table, _, _ := strings.Cut(rule.From, " ")
-			m.damaged(t, route.Name, nil, func(tx pgx.Tx) error {
-				if err := stageJournal(ctx, tx, m.writes); err != nil {
+			}
+			lost := func(got *matchResult) bool {
+				return holds(got.Missing, of) && got.Total.Missing == len(of) && got.Total.Matched == m.whole.Total.Matched-len(of) && got.Total.Doubled == 0
+			}
+			if rule.Event != "" {
+				m.damaged(t, name, m.writes, each(loseEvent), func(got *matchResult) {
+					if !lost(got) {
+						t.Errorf("%s, with its event gone counts %+v and misses %+v, want %+v alone missing", name, got.Total, got.Missing, of)
+					}
+				})
+				m.damaged(t, name, m.writes, each(func(tx pgx.Tx, w journalWrite) error {
+					_, err := tx.Exec(ctx, failoverAddEvent, w.Events, `{}`)
 					return err
-				}
-				_, err := tx.Exec(ctx, `delete from `+table+` where ctid in (select t.ctid from pg_temp.failover_writes w, `+rule.From+` where w.seq = $1 and `+rule.Named+`)`, w.Seq)
-				return err
-			}, func(got *matchResult) {
-				if !names(got.Missing, w) {
-					t.Errorf("%s with its row gone counts %+v, want it missing", route.Name, got.Total)
-				}
-			})
+				}), func(got *matchResult) {
+					if got.Total.Doubled != len(of) || got.Total.Matched != m.whole.Total.Matched-len(of) || (exact && !holds(got.Doubled, of)) {
+						t.Errorf("%s, with its event there twice counts %+v and doubles %+v, want %+v doubled", name, got.Total, got.Doubled, of)
+					}
+				})
+			}
+			if rule.From != "" && route.stored() > 0 {
+				m.damaged(t, name, m.writes, each(m.loseRow), func(got *matchResult) {
+					if !holds(got.Missing, of) || (exact && !lost(got)) {
+						t.Errorf("%s, with its row gone counts %+v and misses %+v, want %+v missing", name, got.Total, got.Missing, of)
+					}
+				})
+			}
 		}
-		t.Logf("%s: route %d of %d, %d kinds of damage", route.Name, i, len(m.whole.Routes), m.matches-before)
+		forms, replayed := m.forms[route.Name]
+		switch {
+		case route.Name == mixUploadRoute:
+			// One upload at a time: with two of them gone at once, a rule that finds one by the row of the other would pass.
+			for form, w := range forms {
+				damage(route.Name+", "+form, true, w)
+			}
+		case replayed:
+			damage(route.Name, true, slices.Collect(maps.Values(forms))...)
+		case rule.Event != "" || (rule.From != "" && route.stored() > 0):
+			damage(route.Name, false, m.first(t, route.Name))
+		}
+		t.Logf("%s: route %d of %d, %d forms, %d kinds of damage", route.Name, i, len(m.whole.Routes), len(forms), m.matches-before)
 	}
 	m.phase(fmt.Sprintf("damage to the event and row of each route, %d matches of %s", m.matches, m.matching))
+}
+
+func checkFailoverMatchOfWritesWithNoAnswer(t *testing.T, m *failoverMatched) {
+	t.Helper()
+	silenced := func(of []journalWrite) []journalWrite {
+		writes := slices.Clone(m.writes)
+		for i, w := range writes {
+			if slices.ContainsFunc(of, func(o journalWrite) bool { return o.Seq == w.Seq }) {
+				w.Status, w.Events, w.Named = 0, nil, maps.Clone(w.Named)
+				maps.DeleteFunc(w.Named, func(name, _ string) bool { return name != "actor" && !strings.HasPrefix(name, "path.") })
+				writes[i] = w
+			}
+		}
+		return writes
+	}
+	check := func(name string, there bool, of ...journalWrite) {
+		t.Helper()
+		want := m.whole.Total
+		for _, w := range of {
+			want.Acknowledged--
+			want.Matched--
+			want.Unacknowledged++
+			want.NoAnswer++
+			switch {
+			case failoverRules[w.name()].Group != "":
+				want.RowUnknown++
+			case there:
+				want.WithRow++
+			default:
+				want.WithoutRow++
+			}
+		}
+		lose := func(tx pgx.Tx) error {
+			for _, w := range of {
+				if err := errors.Join(loseEvent(tx, w), m.loseRow(tx, w)); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		if there {
+			lose = nil
+		}
+		m.damaged(t, name, silenced(of), lose, func(got *matchResult) {
+			if got.Total != want {
+				t.Errorf("%s: the match counts %+v, want %+v (missing %+v, doubled %+v)", name, got.Total, want, got.Missing, got.Doubled)
+			}
+		})
+	}
+	var others []journalWrite
+	for route, forms := range m.forms {
+		for form, w := range forms {
+			if route != mixUploadRoute {
+				others = append(others, w)
+				continue
+			}
+			check("an upload with no answer that is "+form, true, w)
+			check("an upload with no answer that is "+form+", lost", false, w)
+		}
+	}
+	check("every other form with no answer", true, others...)
+	check("every other form with no answer, lost", false, others...)
+	check("an upload with no answer beside an edit of its document by its session", true, m.pair)
+	m.phase(fmt.Sprintf("writes with no answer, %d matches of %s", m.matches, m.matching))
 }
 
 func checkFailoverMatchOfOtherDamage(t *testing.T, m *failoverMatched) {
@@ -417,7 +777,7 @@ func checkFailoverMatchOfOtherDamage(t *testing.T, m *failoverMatched) {
 	comment, title, created, read := first(failoverDoubledRoute), first("PATCH /api/v1/issues/{key}"), first("POST /api/v1/issues"), first(failoverDocumentReadRoute)
 	edit, deploy, dismissal, state := first("POST /api/v1/artifacts/{id}/edits"), first("POST /api/v1/deploys"), first("POST /api/v1/me/inbox/dismiss"), first("PUT /api/v1/me/issues/{key}/state")
 	nameless, unruled, unanswered, landed, sharing, reused, opened, otherEdit := comment, comment, comment, comment, created, state, read, edit
-	keyed := slices.DeleteFunc(slices.Clone(m.whole.matched), func(w journalWrite) bool { return w.Key == "" })
+	keyed := slices.DeleteFunc(slices.Clone(m.whole.matched), func(w journalWrite) bool { return w.Key == "" || w.name() != created.name() })
 	if len(keyed) != 2 || !slices.Equal(keyed[0].Events, keyed[1].Events) {
 		t.Fatalf("of the create sent twice under one request key %+v matched, want both sends with one event", keyed)
 	}
@@ -452,10 +812,18 @@ func checkFailoverMatchOfOtherDamage(t *testing.T, m *failoverMatched) {
 	}
 	retitled := run(`update public.issues set title = 'after' where key = $1`, title.Named["key"])
 	approval, secondAsk := first("POST /api/v1/artifacts/{id}/approval-requests"), "7a1c0000-0000-4000-8000-000000007170"
-	copiedVersion := func(change string) func(pgx.Tx) error {
+	copiedVersion := func(document, number, change string) func(pgx.Tx) error {
 		return run(`insert into public.artifact_versions select (jsonb_populate_record(v, jsonb_build_object('id', gen_random_uuid(), 'markdown', `+versions.TextOf("v")+`, 'created_at', v.created_at + interval '1 ms',
 			'number', (select max(number) + 1 from public.artifact_versions where artifact_id = v.artifact_id)) || $3::jsonb)).*
-			from public.artifact_versions v where v.artifact_id = $1::uuid and v.number = $2::text::int`, edit.Named["path.id"], edit.Named["number"], change)
+			from public.artifact_versions v where v.artifact_id = $1::uuid and v.number = $2::text::int`, document, number, change)
+	}
+	editedAgain := func(change string) func(pgx.Tx) error {
+		return copiedVersion(edit.Named["path.id"], edit.Named["number"], change)
+	}
+	uploads := m.forms[mixUploadRoute]
+	document, file, further := uploads["a new document"], uploads["a new file"], uploads["a further version of a document"]
+	uploadedAgain := func(w journalWrite, change string) func(pgx.Tx) error {
+		return copiedVersion(w.Named["artifact_id"], w.Named["number"], change)
 	}
 	versionEvent := run(`insert into public.events (id, issue_key, seq, type, actor, payload, notify, created_at, artifact_id, project_key)
 		select (select max(id) + 1 from public.events), e.issue_key, e.seq + 1000 + (select max(id) from public.events)::int, e.type, v.authors->0,
@@ -507,18 +875,29 @@ func checkFailoverMatchOfOtherDamage(t *testing.T, m *failoverMatched) {
 			want: func(c matchCount) matchCount { c.Matched--; c.Doubled++; return c }},
 		{name: "a plan review that is there twice", damage: run(`insert into public.artifact_reviews select (jsonb_populate_record(v, jsonb_build_object('id', gen_random_uuid()))).*
 			from public.artifact_reviews v where v.id = $1::uuid`, review.Named["id"]), want: func(c matchCount) matchCount { c.Matched--; c.Doubled++; return c }},
-		{name: "an edit whose version is there again with no event", damage: copiedVersion(`{}`), want: doubled},
-		{name: "an edit whose version is there twice again with no event", damage: both(copiedVersion(`{}`), copiedVersion(`{}`)), want: doubled},
-		{name: "an edit whose version is there again with no event, beside one like it with no answer", more: []journalWrite{otherEdit}, damage: copiedVersion(`{}`),
+		{name: "an edit whose version is there again with no event", damage: editedAgain(`{}`), want: doubled},
+		{name: "an edit whose version is there twice again with no event", damage: both(editedAgain(`{}`), editedAgain(`{}`)), want: doubled},
+		{name: "an edit whose version is there again with no event, beside one like it with no answer", more: []journalWrite{otherEdit}, damage: editedAgain(`{}`),
 			want: func(c matchCount) matchCount { return doubled(addedUnanswered(c)) }},
-		{name: "a version of another author with no event", damage: copiedVersion(anotherAuthor), want: unexplained},
-		{name: "a version of another text with no event", damage: copiedVersion(`{"markdown": "another text"}`), want: unexplained},
-		{name: "a version of another author with its event", damage: both(copiedVersion(anotherAuthor), versionEvent), want: same},
-		{name: "a version of another author in the edit's own transaction", damage: both(copiedVersion(anotherAuthor),
+		{name: "a version of another author with no event", damage: editedAgain(anotherAuthor), want: unexplained},
+		{name: "a version of another text with no event", damage: editedAgain(`{"markdown": "another text"}`), want: unexplained},
+		{name: "a version of another author with its event", damage: both(editedAgain(anotherAuthor), versionEvent), want: same},
+		{name: "a version of another author in the edit's own transaction", damage: both(editedAgain(anotherAuthor),
 			run(`update public.artifact_versions set created_at = created_at - interval '1 ms' where artifact_id = $1::uuid and number = (select max(number) from public.artifact_versions where artifact_id = $1::uuid)`, edit.Named["path.id"]),
 			versionEvent), want: same},
 		{name: "a spec made since the earlier copy, under an edit with no answer", more: []journalWrite{madeEdit(spec)}, want: addedUnanswered},
-		{name: "a file made since the earlier copy, under an edit with no answer", more: []journalWrite{madeEdit(first("POST /api/v1/issues/{key}/artifacts").Named["artifact_id"])}, want: addedUnanswered},
+		{name: "a file made since the earlier copy, under an edit with no answer", more: []journalWrite{madeEdit(file.Named["artifact_id"])}, want: addedUnanswered},
+		{name: "a document made since the earlier copy, under an edit with no answer", more: []journalWrite{madeEdit(document.Named["artifact_id"])}, want: addedUnanswered},
+		{name: "a document with a further version since the earlier copy, under an edit with no answer", more: []journalWrite{madeEdit(m.pair.Named["artifact_id"])}, want: addedUnanswered},
+		{name: "a new document that is there again as its second version", damage: uploadedAgain(document, `{}`), want: doubled},
+		{name: "a new file that is there again as its second version", damage: uploadedAgain(file, `{}`), want: doubled},
+		{name: "a further version of a document that is there again", damage: uploadedAgain(further, `{}`), want: doubled},
+		{name: "a new document that the server settled", damage: uploadedAgain(document, `{"authors": [], "markdown": "settled"}`), want: same},
+		{name: "a new document that its author's approval request settled", damage: uploadedAgain(document, `{"markdown": "settled"}`), want: same},
+		{name: "a new document that its author edited", damage: uploadedAgain(document, `{"named": true, "summary": "lgm3x", "markdown": "edited"}`), want: same},
+		{name: "a further version whose number another upload has", damage: run(`update public.artifact_versions set summary = 'lgm3x' where artifact_id = $1::uuid and number = $2::text::int`,
+			further.Named["artifact_id"], further.Named["number"]), want: missing},
+		{name: "a new document whose number another upload has", damage: run(`update public.artifacts set name = 'lgm3x.md' where id = $1::uuid`, document.Named["artifact_id"]), want: missing},
 		{name: "a plan review that is there again with no event", damage: copiedReview(`{}`), want: doubled},
 		{name: "a plan review of another version with no event", damage: copiedReview(`{"version": 1000}`), want: unexplained},
 		{name: "a plan review carried to a later version with no event", damage: copiedReview(`{"version": 1000, "carries_version": 1}`), want: unexplained},
@@ -557,7 +936,7 @@ func checkFailoverMatchOfOtherDamage(t *testing.T, m *failoverMatched) {
 		{name: "a write with no answer that left no row", more: []journalWrite{unanswered}, want: func(c matchCount) matchCount { c.Unacknowledged++; c.NoAnswer++; c.WithoutRow++; return c }},
 		{name: "a write with no answer that left a row", more: []journalWrite{landed}, want: func(c matchCount) matchCount { c.Unacknowledged++; c.NoAnswer++; c.WithRow++; return c }},
 	} {
-		m.damaged(t, row.name, row.more, row.damage, func(got *matchResult) {
+		m.damaged(t, row.name, slices.Concat(m.writes, row.more), row.damage, func(got *matchResult) {
 			if want := row.want(m.whole.Total); got.Total != want {
 				t.Errorf("%s: the match counts %+v, want %+v (missing %+v, doubled %+v)", row.name, got.Total, want, got.Missing, got.Doubled)
 			}
