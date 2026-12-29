@@ -27,6 +27,9 @@
 // No other field changes ok or the status. A deploy check that needs NATS, file storage or sign-in
 // must check nats, files or signin separately.
 //
+// A start waits at most five seconds for the first comparison of the list of private projects with
+// the database before it serves, so a NATS outage delays a start and stops none.
+//
 // nats reports whether the publisher is connected. With DISPATCH_NATS_DISABLED=1 it is null. An
 // outage reports false without changing readiness. The outbox waits for the bus.
 //
@@ -478,9 +481,10 @@
 // gives each database it makes the same default, and each test that takes its store there runs
 // under it.
 //
-// The operator passes envoy-dispatch census --store and envoy-dispatch delivery-audit run their
-// read-only transactions with set local statement_timeout = 0. With a store present, the census
-// closes its graph-store snapshot before reading the decisions census in a separate snapshot.
+// The operator passes envoy-dispatch census --store, envoy-dispatch census --issue-lists and
+// envoy-dispatch delivery-audit run their read-only transactions with set local
+// statement_timeout = 0. With a store present, census --store closes its graph-store snapshot
+// before reading the decisions census in a separate snapshot.
 // dispatch-seed runs its bulk vacuum (analyze) with statement_timeout off, on a dedicated
 // connection that closes after it. The command's context still cancels the vacuum, and pooled
 // connections keep their own timeouts.
@@ -645,10 +649,11 @@
 //   - The owner lock (store.LockOwner, LockOwners, LockOwnersShared, LockOwnerAndRead,
 //     LockOwnersAndRead and QueueLockOwner), and so docs' lockArtifactOwner and api's
 //     lockIssueOwners. A try (TryLockOwners) waits for nothing.
-//   - The decision step's boot lock (docs/decision_step.go), a room's append lock
-//     (docs/room_appends.go) and lockRoom's waiting room lock (docs/persistence.go, for
-//     withRoomLock writers and a failed room's eviction through passRoomLock or writeCompaction),
-//     all session-level.
+//   - The decision step's boot lock (docs/decision_step.go) and a prune's room lock on a connection
+//     of its own (docs/persistence.go, PruneAfter), both session-level.
+//   - A room's append lock (docs/room_appends.go) and withRoomTx's waiting room lock
+//     (docs/persistence.go, for its writers and a failed room's eviction through passRoomLock or
+//     writeCompaction), both transaction-level.
 //   - In docs: a document's room (lockDocumentRoom), a project's documents (LockProjectArtifacts), a
 //     project's copied asks (lockProjectCopies), a document's conditional edit queue
 //     (lockConditionalEditQueue) and a settlement's take of the document's revision fence row
@@ -733,8 +738,8 @@
 // with its reason. api/going_grant.go's goingTokenCaller takes its token row's lock clause as a
 // parameter (lock, which goingGrantCallerOn sets to for share when a storing call holds the grant,
 // and passes from its token case); it reads its answer (the token's owner, name, scopes,
-// revocation and expiry, in a materialized with) under the role's default, as the row locks above
-// that do other work do.
+// projects, revocation and expiry, in a materialized with) under the role's default, as the row
+// locks above that do other work do.
 //
 // # Caller share of database time
 //

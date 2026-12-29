@@ -108,7 +108,7 @@ export interface ConsumerFrame extends RelayFrame {
 
 export interface ConsumerDeliveryHost {
   deliver(frame: ConsumerFrame): void | Promise<void>;
-  gap(notice: ConsumerGapNotice): void | Promise<void>;
+  gap(notice: ConsumerGapNotice): void | Promise<void> | "stored";
   durableGap?(notice: KeyedGapNotice): Promise<void>;
   log(message: string, error?: unknown): void;
 }
@@ -251,6 +251,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   let registeredResume: ResumePoint | undefined;
   let gapTold = false;
   let replacedTold = false;
+  let noticesStored: boolean | undefined;
   let gapFloor: number | undefined;
   let pendingFloor: number | undefined;
   let gapGeneration = 0;
@@ -296,6 +297,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     stream?: string
   ): GapAcceptance => {
     if (kind === "stream_recreated") replacedTold = true;
+    let stored = false;
     try {
       const result = host.gap({
         kind,
@@ -304,6 +306,12 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         ...(floor === undefined ? {} : { floor }),
         ...(stream === undefined ? {} : { stream }),
       });
+      if (result === "stored") {
+        stored = true;
+        onAccepted?.();
+        noticesStored = stored && noticesStored !== false;
+        return "accepted";
+      }
       if (result instanceof Promise) {
         result.then(
           () => onAccepted?.(),
@@ -314,8 +322,10 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
             onRejected?.();
           }
         );
+        noticesStored = noticesStored !== false;
         return "pending";
       }
+      noticesStored = noticesStored !== false;
       return "accepted";
     } catch (error) {
       try {
@@ -578,6 +588,12 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   }
 
   const receive = (message: RelayMessage) => {
+    noticesStored = undefined;
+    take(message);
+    if (noticesStored) safely("gap notice save", () => persist());
+  };
+
+  const take = (message: RelayMessage) => {
     if (message.headers?.get(RelayHeader.probe) === "1") {
       if (message.reply !== undefined && message.reply !== "") send(message.reply, "done");
       return;

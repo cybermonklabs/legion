@@ -1,6 +1,8 @@
 /** @stack real the pane and the pills are drawn from the to-do frame a session publishes, which the
  *  live relay carries, and only a laid-out page can lose the line a person reads as its width moves */
 
+import AxeBuilder from "@axe-core/playwright";
+
 import {
   agentLink,
   expectPane,
@@ -12,9 +14,11 @@ import {
   pane as sidePane,
   visitAgents,
 } from "./agent-workspace";
+import { listedSession, setLiveSessions } from "./agents";
 import { publishAgentStreamFrame } from "./api";
 import { frontLiveView } from "./live-views";
-import { expect, type Locator, type Page, test } from "./test";
+import { expectRunsPast } from "./scroll-box-stops";
+import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const PARAGRAPHS = Array.from(
@@ -25,6 +29,8 @@ const PARAGRAPHS = Array.from(
 
 const PANE_JUST_FITS_PX = 1_403;
 const LINE_PX = 20;
+const CUT_ENTRY =
+  "Write the parser for each of the formats that the old importer reads. Write the…";
 
 interface Reading {
   readonly text: string;
@@ -158,6 +164,59 @@ async function readAcrossAGap(page: Page, view: Locator): Promise<void> {
   expect(Math.abs(await fromMiddle())).toBeLessThan(2);
 }
 
+const LONG_TITLE = "Move the importer to the new parser, and test it on the sample files";
+const HALF_ACTIVITY_BUTTON_PX = 30;
+
+function headerSpace(header: Locator): Promise<{ readonly rows: number; readonly short: number }> {
+  return header.evaluate((row) => {
+    const parts = [...row.children].map((part) => part.getBoundingClientRect());
+    const controls = row.lastElementChild;
+    const [first] = parts;
+    const last = parts.at(-1);
+    if (controls === null || first === undefined || last === undefined) {
+      throw new Error("the header draws nothing");
+    }
+    const gap = (box: Element) => Number.parseFloat(getComputedStyle(box).columnGap);
+    const button = controls.querySelector('[data-testid="agent-activity-toggle"]');
+    const activity = button === null ? 0 : button.getBoundingClientRect().width + gap(controls);
+    const all = parts.reduce((sum, { width }) => sum + width, gap(row) * (parts.length - 1));
+    return {
+      rows: last.top >= first.bottom ? 2 : 1,
+      short: all - activity - row.getBoundingClientRect().width,
+    };
+  });
+}
+
+interface LongTurn {
+  readonly agentId: string;
+  readonly page: Page;
+  readonly thread: Locator;
+  readonly view: Locator;
+}
+
+async function onALongTurn(
+  browser: Browser,
+  read: (turn: LongTurn) => Promise<void>,
+  title?: string
+): Promise<void> {
+  const [agent] = await seedWorkspaceAgents(1);
+  if (agent === undefined) throw new Error("no agent was seeded");
+  if (title !== undefined) {
+    await setLiveSessions([{ ...listedSession(agent.id, agent.name), title }]);
+  }
+  await publishLongTurn(agent.id);
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 900, width: 1_440 });
+    await page.goto(liveAddress(agent));
+    const view = frontLiveView(page);
+    await read({ agentId: agent.id, page, thread: view.getByTestId("agent-thread"), view });
+  } finally {
+    await context.close();
+  }
+}
+
 // SLOW(>=2s): a live view opened on a long turn, a frame waited on, and the pane closed and opened
 test("the pane opens with the session's first to-do list, closes to a pill and opens again, and the paragraph being read stays in its place", async ({
   browser,
@@ -208,6 +267,74 @@ test("the pane opens with the session's first to-do list, closes to a pill and o
   } finally {
     await context.close();
   }
+});
+
+// SLOW(>=2s): a live view opened on a long turn, scrolled three times, and a frame waited on
+test("the pane that opens with the session's first to-do list, while the reader's middle is in a gap, keeps the paragraph below the gap in its place", async ({
+  browser,
+}) => {
+  await onALongTurn(browser, async ({ agentId, page, thread, view }) => {
+    await readAcrossAGap(page, view);
+    const reading = await middleParagraph(thread);
+
+    await publishPlan(agentId);
+    await expect(view.getByRole("complementary", { name: "Activity" })).toBeVisible();
+    await expectInPlace(thread, reading);
+  });
+});
+
+// SLOW(>=2s): a live view opened on a long turn, scrolled twice, and a frame waited on
+test("the Activity button that comes with the first to-do list takes room the header kept for it, so the thread does not move down", async ({
+  browser,
+}) => {
+  await onALongTurn(
+    browser,
+    async ({ agentId, page, thread, view }) => {
+      const header = view.getByTestId("agent-view-header");
+      await expect(header).toContainText(LONG_TITLE);
+      await expect(header).toContainText("Connection: Live");
+      await expect(header.getByTestId("agent-list-loading")).toHaveCount(0);
+      await page.setViewportSize({
+        height: 900,
+        width: Math.ceil(1_440 + (await headerSpace(header)).short + HALF_ACTIVITY_BUTTON_PX),
+      });
+      await readFromTheMiddle(page, view);
+      const activity = view.getByRole("button", { name: "Activity" });
+      await expect(activity).toHaveCount(0);
+      const reading = await middleParagraph(thread);
+      const top = (await thread.boundingBox())?.y;
+
+      await publishPlan(agentId);
+      await expect(activity).toBeVisible();
+      await expect(view.getByRole("complementary", { name: "Activity" })).toBeVisible();
+      const space = await headerSpace(header);
+      expect(space.short, "the header must fit one row without the button").toBeLessThan(0);
+      expect(space.rows, "the header must need two rows with the button").toBe(2);
+      await expectInPlace(thread, reading);
+      expect((await thread.boundingBox())?.y).toBe(top);
+    },
+    LONG_TITLE
+  );
+});
+
+// SLOW(>=2s): a live view opened on a long turn, scrolled twice, and a frame waited on
+test("the pane that opens behind the search dialog keeps the paragraph being read in its place", async ({
+  browser,
+}) => {
+  await onALongTurn(browser, async ({ agentId, page, thread, view }) => {
+    await readFromTheMiddle(page, view);
+    const reading = await middleParagraph(thread);
+    await page.keyboard.press("Control+k");
+    const search = page.getByRole("dialog", { name: "Search" });
+    await expect(search).toBeVisible();
+
+    await publishPlan(agentId);
+    await expect(view.getByTestId("agent-activity-pane")).toBeVisible();
+    await expect(search).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(search).toHaveCount(0);
+    await expectInPlace(thread, reading);
+  });
 });
 
 // SLOW(>=2s): two live views opened side by side, each on a long turn, and the panes closed
@@ -281,8 +408,8 @@ test("a view that was in the background when the pane closed comes back with the
   }
 });
 
-// SLOW(>=2s): a live view opened, two frames waited on, and the window resized twice
-test("from 768 px the two pills keep one row and a long to-do is cut, and below it the to-do pill shows the count alone", async ({
+// SLOW(>=2s): a live view opened, two frames waited on, and the window resized three times
+test("from 768 px the two pills keep one row and a long to-do is cut at a word, the pill is named by what it draws, and below it the to-do pill shows the count alone", async ({
   browser,
 }) => {
   const [agent] = await seedWorkspaceAgents(1);
@@ -322,14 +449,25 @@ test("from 768 px the two pills keep one row and a long to-do is cut, and below 
       return { first, row, second };
     };
 
+    await widthOfPills(page, pills, 1_400);
+    const drawn = (await todo.innerText()).replace(/\s+/gu, " ").trim();
+    await expect(todo, "the pill's name leaves out words the pill draws").toHaveAccessibleName(
+      drawn
+    );
+    expect(drawn, "the pill does not draw the to-do cut at a word within 80 characters").toBe(
+      `1/2 done · ${CUT_ENTRY}`
+    );
+
     await widthOfPills(page, pills, 768);
-    await expect(todo).toHaveAccessibleName(`1/2 done · ${entry.trim()}`);
+    await expect(todo).toHaveText(`1/2 done · ${CUT_ENTRY}`, { useInnerText: true });
+    await expect(todo).toHaveAccessibleName(`1/2 done · ${CUT_ENTRY}`);
     const wide = await boxes();
     expect(wide.second.y).toBe(wide.first.y);
     expect(wide.second.x + wide.second.width).toBeLessThanOrEqual(wide.row.x + wide.row.width);
     expect(wide.row.height).toBe(wide.first.height);
 
     await widthOfPills(page, pills, 767);
+    await expect(todo).toHaveText("1/2 done", { useInnerText: true });
     await expect(todo).toHaveAccessibleName("1/2 done");
     const narrow = await boxes();
     expect(narrow.first.width).toBeLessThan(wide.first.width / 2);
@@ -394,6 +532,155 @@ test("two pills that wrap in a narrow pane of a wide touch screen each keep a 44
       })
     );
     expect(missed, "each pill takes a press 21 px above and below its middle").toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a live view opened on a phone's touch screen and a frame waited on
+test("on a phone a touch on the message box beside an open to-do list leaves the focus in the box for the next letter @webkit", async ({
+  browser,
+}) => {
+  const [agent] = await seedWorkspaceAgents(1);
+  if (agent === undefined) throw new Error("no agent was seeded");
+  await publishLongTurn(agent.id);
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(liveAddress(agent));
+    const view = frontLiveView(page);
+    await expectLongTurn(view);
+    await publishPlan(agent.id);
+    const pill = view
+      .getByTestId("agent-activity-pills")
+      .getByRole("button", { name: /^1\/2 done/ });
+    await expect(pill).toBeVisible();
+    const box = view.getByTestId("agent-composer").locator("textarea");
+    const edges = await box.boundingBox();
+    if (edges === null) throw new Error("the message box is not drawn");
+    await pill.tap();
+    const list = page.getByRole("dialog", { name: "To-do" });
+    await expect(list.getByTestId("agent-todo")).toHaveCount(2);
+    await page.touchscreen.tap(edges.x + edges.width / 2, edges.y + edges.height / 2);
+    await expect(list).toHaveCount(0);
+    await page.evaluate(() => {
+      const frames = Promise.withResolvers<void>();
+      requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
+      return frames.promise;
+    });
+    await expect(box).toBeFocused();
+    await page.keyboard.type("q");
+    await expect(box, "the letter typed after the touch").toHaveValue("q");
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a live view opened on a phone, a frame waited on, and an axe scan of the open list
+test("on a phone a to-do list taller than the screen opens in a list that Tab comes back to and the keys then scroll", async ({
+  browser,
+}) => {
+  const [agent] = await seedWorkspaceAgents(1);
+  if (agent === undefined) throw new Error("no agent was seeded");
+  await publishLongTurn(agent.id);
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(liveAddress(agent));
+    const view = frontLiveView(page);
+    await expectLongTurn(view);
+    await publishAgentStreamFrame(agent.id, {
+      entries: Array.from({ length: 40 }, (_, index) => ({
+        content: `Step ${index}`,
+        status: index === 0 ? "in_progress" : "pending",
+      })),
+      kind: "plan",
+      seq: 2,
+      v: 1,
+    });
+    const pill = view
+      .getByTestId("agent-activity-pills")
+      .getByRole("button", { name: /^0\/40 done/ });
+    await pill.click();
+    const list = page.getByRole("dialog", { name: "To-do" });
+    await expectRunsPast(list, "the open to-do list on a 390 by 844 phone", { axis: "y" });
+    await expect(list, "the open list does not take the focus").toBeFocused();
+
+    const scan = await new AxeBuilder({ page })
+      .include('[role="dialog"]')
+      .withRules(["scrollable-region-focusable"])
+      .analyze();
+    expect(
+      scan.violations.flatMap((violation) => violation.nodes.map((node) => node.target.join(" "))),
+      "axe finds that the keyboard cannot reach the open list"
+    ).toEqual([]);
+    await page.keyboard.press("Shift+Tab");
+    await expect(pill, "Shift+Tab from the open list does not reach its pill").toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(list, "Tab from the pill does not come back to the open list").toBeFocused();
+    const scrolled = () => list.evaluate((box) => box.scrollTop);
+    expect(await scrolled(), "the open list starts scrolled").toBe(0);
+    await page.keyboard.press("PageDown");
+    await expect
+      .poll(scrolled, { message: "PageDown does not scroll the open list" })
+      .toBeGreaterThan(0);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a live view opened on a phone, a frame waited on, and the keys pressed in the open list
+test("on a phone Tab from the subagents pill goes into an open list that holds the Finished button, and the keys scroll it", async ({
+  browser,
+}) => {
+  const [agent] = await seedWorkspaceAgents(1);
+  if (agent === undefined) throw new Error("no agent was seeded");
+  await publishLongTurn(agent.id);
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(liveAddress(agent));
+    const view = frontLiveView(page);
+    await expectLongTurn(view);
+    await publishAgentStreamFrame(agent.id, {
+      kind: "subagents",
+      seq: 2,
+      subagents: Array.from({ length: 30 }, (_, index) => ({
+        id: `S${index}`,
+        state: index < 28 ? "running" : "completed",
+        title: `Part ${index}`,
+      })),
+      v: 1,
+    });
+    const pill = view
+      .getByTestId("agent-activity-pills")
+      .getByRole("button", { exact: true, name: "30 subagents · 28 running" });
+    await pill.click();
+    const list = page.getByRole("dialog", { name: "Subagents" });
+    await expect(list.getByRole("button", { name: /^Finished 2/ })).toBeVisible();
+    await expectRunsPast(list, "the open subagents list on a 390 by 844 phone", { axis: "y" });
+    await expect(list).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(pill, "Shift+Tab from the open list does not reach its pill").toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect
+      .poll(() => list.evaluate((box) => box.contains(document.activeElement)), {
+        message: "Tab from the pill does not go into the open list",
+      })
+      .toBe(true);
+    const scrolled = () => list.evaluate((box) => box.scrollTop);
+    const end = await list.evaluate((box) => box.scrollHeight - box.clientHeight);
+    await page.keyboard.press("Home");
+    await expect
+      .poll(scrolled, { message: "Home does not scroll the open list to its top" })
+      .toBe(0);
+    await page.keyboard.press("End");
+    await expect
+      .poll(scrolled, { message: "End does not scroll the open list to its end" })
+      .toBeGreaterThanOrEqual(end - 1);
   } finally {
     await context.close();
   }

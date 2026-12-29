@@ -17,6 +17,25 @@ var (
 	ErrSignInSuperseded = errors.New("another account signed in to this address meanwhile")
 )
 
+// RefusalReason is the class of a refusal Person answered, as a fixed word for its log line. The
+// refusal's own text holds the claims it read, which the rule's RefusalLogFields name as fields.
+func RefusalReason(err error) string {
+	switch {
+	case errors.Is(err, ErrNotMember):
+		return "not-member"
+	case errors.Is(err, ErrNotInDomain):
+		return "not-in-domain"
+	case errors.Is(err, ErrEmailNotVerified):
+		return "email-not-verified"
+	case errors.Is(err, ErrNoEmail):
+		return "no-email"
+	case errors.Is(err, ErrNoPerson):
+		return "no-person"
+	default:
+		return "refused"
+	}
+}
+
 type SignInRule interface {
 	Person(claims oidc.Claims) (string, error)
 	RefusalLogFields(claims oidc.Claims) []any

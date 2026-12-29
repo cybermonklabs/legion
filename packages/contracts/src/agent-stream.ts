@@ -1,4 +1,5 @@
 import { DISPATCH_EVENT_BODY_MAX } from "./dispatch-tools-constants";
+import type { TranscriptSources } from "./transcript-sources";
 
 export const AGENT_STREAM_SUBJECT_PREFIX = "agentstream." as const;
 
@@ -25,6 +26,7 @@ export const AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS = 60_000;
 export const AGENT_STREAM_LIMITS = {
   partChars: 16_000,
   toolChars: 8_000,
+  toolTitleChars: 200,
   modelChars: 200,
   historyMessages: 200,
   historyBytes: 512 * 1024,
@@ -78,6 +80,7 @@ export type AgentStreamPart =
       readonly toolCallId: string;
       readonly toolName: string;
       readonly argsText: string;
+      readonly title?: string;
     };
 
 export const AGENT_STREAM_EVENT_ID_PREFIX = "e:";
@@ -223,6 +226,7 @@ export interface AgentStreamSettingsReported {
     readonly level: string | null;
     readonly levels: readonly string[];
   } | null;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export interface AgentStreamSettingsUnreported {
@@ -230,6 +234,7 @@ export interface AgentStreamSettingsUnreported {
   readonly kind: "settings";
   readonly seq: number;
   readonly reported: false;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export type AgentStreamSettings = AgentStreamSettingsReported | AgentStreamSettingsUnreported;
@@ -240,18 +245,21 @@ export interface AgentStreamConversationFrame {
   readonly seq: number;
   readonly id: string;
   readonly changed?: true;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export interface AgentStreamReplayNeededFrame {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
   readonly kind: "replay-needed";
   readonly seq: number;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export type AgentStreamTurnFrame = {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
   readonly kind: "turn";
   readonly seq: number;
+  readonly transcriptSources?: TranscriptSources;
 } & (
   | { readonly running: true; readonly turnId: string }
   | { readonly running: false; readonly turnId?: never }
@@ -289,6 +297,7 @@ export interface AgentStreamPlanFrame {
   readonly seq: number;
   readonly entries: readonly AgentStreamPlanEntry[];
   readonly omitted?: number;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export const AGENT_STREAM_SUBAGENT_STATES = [
@@ -309,6 +318,7 @@ export interface AgentStreamSubagent {
   readonly startedAt?: number;
   readonly endedAt?: number;
   readonly toolCount?: number;
+  readonly transcriptCursor?: string;
 }
 
 export interface AgentStreamSubagentsFrame {
@@ -317,6 +327,7 @@ export interface AgentStreamSubagentsFrame {
   readonly seq: number;
   readonly subagents: readonly AgentStreamSubagent[];
   readonly omitted?: number;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export type AgentStreamFrame =
@@ -354,6 +365,7 @@ export type AgentStreamFrame =
       readonly kind: "commands";
       readonly seq: number;
       readonly commands: readonly AgentStreamCommand[];
+      readonly transcriptSources?: TranscriptSources;
     }
   | {
       readonly v: typeof AGENT_STREAM_PROTOCOL;
@@ -364,6 +376,7 @@ export type AgentStreamFrame =
       readonly interval?: number;
       readonly at?: number;
       readonly readAt?: number;
+      readonly transcriptSources?: TranscriptSources;
     }
   | {
       readonly v: typeof AGENT_STREAM_PROTOCOL;
@@ -372,6 +385,7 @@ export type AgentStreamFrame =
       readonly interval?: number;
       readonly at?: number;
       readonly readAt?: number;
+      readonly transcriptSources?: TranscriptSources;
     };
 
 export interface AgentStreamControlMessage {
@@ -390,17 +404,19 @@ export interface AgentStreamHistoryRequest {
 
 const historyCursorEncoder = new TextEncoder();
 
+export function isAgentStreamHistoryCursor(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= AGENT_STREAM_HISTORY_CURSOR_BYTES &&
+    historyCursorEncoder.encode(value).length <= AGENT_STREAM_HISTORY_CURSOR_BYTES
+  );
+}
+
 export function parseAgentStreamHistoryRequest(value: unknown): AgentStreamHistoryRequest | null {
   if (!isWireObject(value)) return null;
   const { v, type, before } = value;
-  if (
-    v !== AGENT_STREAM_PROTOCOL ||
-    type !== "history" ||
-    typeof before !== "string" ||
-    before.length === 0 ||
-    before.length > AGENT_STREAM_HISTORY_CURSOR_BYTES ||
-    historyCursorEncoder.encode(before).length > AGENT_STREAM_HISTORY_CURSOR_BYTES
-  ) {
+  if (v !== AGENT_STREAM_PROTOCOL || type !== "history" || !isAgentStreamHistoryCursor(before)) {
     return null;
   }
   return { v, type, before };
@@ -510,6 +526,7 @@ export interface AgentStreamReplay {
   readonly conversation?: AgentStreamConversationFrame;
   readonly earlier?: string | null;
   readonly unwatchedThrough?: number;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export interface AgentStreamHistoryPage {
@@ -518,6 +535,7 @@ export interface AgentStreamHistoryPage {
   readonly session_id: string;
   readonly frames: readonly AgentStreamFrame[];
   readonly earlier?: string;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export function capAgentStreamText(text: string, limit: number): string {
@@ -577,7 +595,8 @@ export function isAgentStreamPlanFrame(value: unknown): value is AgentStreamPlan
 
 function isSubagent(value: unknown): value is AgentStreamSubagent {
   if (!isWireObject(value)) return false;
-  const { id, title, state, agent, activity, startedAt, endedAt, toolCount } = value;
+  const { id, title, state, agent, activity, startedAt, endedAt, toolCount, transcriptCursor } =
+    value;
   return (
     isWorkText(id) &&
     isWorkText(title) &&
@@ -586,7 +605,8 @@ function isSubagent(value: unknown): value is AgentStreamSubagent {
     (activity === undefined || isWorkText(activity)) &&
     (startedAt === undefined || Number.isFinite(startedAt)) &&
     (endedAt === undefined || Number.isFinite(endedAt)) &&
-    (toolCount === undefined || isWorkCount(toolCount))
+    (toolCount === undefined || isWorkCount(toolCount)) &&
+    (transcriptCursor === undefined || isAgentStreamHistoryCursor(transcriptCursor))
   );
 }
 

@@ -69,6 +69,7 @@ type member struct {
 	port, routePort int
 	config          string
 	srv             *server.Server
+	stop            func()
 }
 
 func (m *member) url() string { return "nats://" + net.JoinHostPort(m.host, strconv.Itoa(m.port)) }
@@ -113,17 +114,9 @@ func (c *cluster) start(t *testing.T, m *member) {
 	opts, err := server.ProcessConfigFile(path)
 	require.NoError(t, err)
 	opts.NoSigs = true
-	srv, err := server.NewServer(opts)
-	require.NoError(t, err)
-	go srv.Start()
-	t.Cleanup(func() {
-		srv.Shutdown()
-		srv.WaitForShutdown()
-	})
-	require.True(t, srv.ReadyForConnections(untilGiveUp(t)), "%s did not start", m.name)
-	m.srv = srv
-	m.port = srv.Addr().(*net.TCPAddr).Port
-	m.routePort = srv.ClusterAddr().Port
+	m.srv, m.stop = testnats.StartOptions(t, opts)
+	m.port = m.srv.Addr().(*net.TCPAddr).Port
+	m.routePort = m.srv.ClusterAddr().Port
 }
 
 func listenAt(host string, port int) string {
@@ -133,26 +126,16 @@ func listenAt(host string, port int) string {
 	return net.JoinHostPort(host, strconv.Itoa(port))
 }
 
-func untilGiveUp(t *testing.T) time.Duration {
-	end, bounded := testwait.GiveUpAt(t)
-	if !bounded {
-		return time.Duration(1 << 62)
-	}
-	return time.Until(end)
-}
-
 func (c *cluster) stop(t *testing.T, m *member) {
 	t.Helper()
-	m.srv.Shutdown()
-	m.srv.WaitForShutdown()
+	m.stop()
 	m.srv = nil
 	c.awaitMesh(t)
 }
 
 func (c *cluster) restart(t *testing.T, m *member, config string) {
 	t.Helper()
-	m.srv.Shutdown()
-	m.srv.WaitForShutdown()
+	m.stop()
 	if config != "" {
 		m.config = config
 	}
@@ -455,20 +438,22 @@ func TestTheCensusListsEveryConnectionOfEveryDeclaredServer(t *testing.T) {
 }
 
 // Every other census here that sends a request sets the seam's Owed. This one reads as every caller outside the package does: with
-// none, the census listens for one Options.Wait after each request, whatever has answered, and ends. Its six requests take six waits
-// at least, and twenty are its limit. A census that needs more is read once again with twice the wait, for a machine that stood still.
-// A server that answers later than the wait reads as silent, and the test asks with twice the wait.
+// none, the census listens for one Options.Wait after each request, whatever has answered, and ends. It sends six requests, each once.
+// They take three waits at least, since the four that ask one server's accounts go out at the same time, and twenty are its limit. A
+// census that needs more is read once again with twice the wait, for a machine that stood still. A server that answers later than the
+// wait reads as silent, and the test asks with twice the wait.
 func TestACensusWithPlainOptionsListensOnceForEachRequest(t *testing.T) {
 	t.Parallel()
 	c := withClients(t, startClusterOf(t, names[:1], func(string) string { return censusConfig("", "") }))
 	plain := natscensus.Options{Servers: names[:1], Accounts: []string{alpha, beta}, Wait: wait}
-	census, waits, err := readPlain(t, c.census, plain)
+	census, asked, waits, err := readPlain(t, c.census, plain)
 	for errors.Is(err, natscensus.ErrServerSilent) {
 		plain.Wait *= 2
-		census, waits, err = readPlain(t, c.census, plain)
+		census, asked, waits, err = readPlain(t, c.census, plain)
 	}
 	require.NoError(t, err, "a census of one server, after %.1f waits", waits)
-	require.GreaterOrEqual(t, waits, 6.0, "the waits of six requests")
+	require.EqualValues(t, 6, asked, "the requests of one census")
+	require.GreaterOrEqual(t, waits, 3.0, "the waits of six requests, four of them at the same time")
 	require.Equal(t, c.own(t), census.Connections)
 	accounts := make([]string, 0, len(census.Accounts))
 	for _, graph := range census.Accounts {
@@ -485,28 +470,29 @@ func TestACensusWithPlainOptionsRefusesWhenNobodyAnswers(t *testing.T) {
 	reader := c.clients[strings.ToLower(alpha)+"-0"]
 	heard, err := reader.SubscribeSync(natsgrant.HoldCensusAccountz)
 	require.NoError(t, err)
-	_, waits, err := readPlain(t, reader, natscensus.Options{Servers: names[:1], Accounts: []string{alpha, beta}, Wait: wait})
+	_, asked, waits, err := readPlain(t, reader, natscensus.Options{Servers: names[:1], Accounts: []string{alpha, beta}, Wait: wait})
 	requireSilent(t, err, "n-1")
+	require.EqualValues(t, 1, asked, "the requests of one refused census")
 	require.GreaterOrEqual(t, waits, 1.0, "the wait of one request")
 	_, err = heard.NextMsgWithContext(testwait.Context(t))
 	require.NoError(t, err, "the request that nobody answered")
 }
 
-func readPlain(t *testing.T, nc *nats.Conn, o natscensus.Options) (census natscensus.Census, waits float64, err error) {
+func readPlain(t *testing.T, nc *nats.Conn, o natscensus.Options) (census natscensus.Census, asked uint64, waits float64, err error) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	for range 2 {
 		limited, cancel := context.WithTimeout(ctx, 20*o.Wait)
-		began := time.Now()
+		sent, began := nc.Stats().OutMsgs, time.Now()
 		census, err = natscensus.Read(limited, nc, o)
-		waits = float64(time.Since(began)) / float64(o.Wait)
+		asked, waits = nc.Stats().OutMsgs-sent, float64(time.Since(began))/float64(o.Wait)
 		cancel()
 		if !errors.Is(err, context.DeadlineExceeded) {
 			break
 		}
 		o.Wait *= 2
 	}
-	return census, waits, err
+	return census, asked, waits, err
 }
 
 // n-1 holds six connections, so with pages of 3 its CONNZ takes three pages, and the census lists
@@ -873,19 +859,12 @@ func forge(t *testing.T, c *censusCluster, subject, asked string, from *member, 
 func TestNoDeclaredServerRefuses(t *testing.T) {
 	t.Parallel()
 	lone := &member{name: "lone", host: testport.LoopbackIP().String()}
-	srv, err := server.NewServer(&server.Options{Host: lone.host, Port: server.RANDOM_PORT, NoLog: true, NoSigs: true})
-	require.NoError(t, err)
-	go srv.Start()
-	t.Cleanup(func() {
-		srv.Shutdown()
-		srv.WaitForShutdown()
-	})
-	require.True(t, srv.ReadyForConnections(untilGiveUp(t)), "%s did not start", lone.name)
-	lone.srv, lone.port = srv, srv.Addr().(*net.TCPAddr).Port
+	lone.srv, _ = testnats.StartOptions(t, &server.Options{Host: lone.host, Port: server.RANDOM_PORT, NoLog: true, NoSigs: true})
+	lone.port = lone.srv.Addr().(*net.TCPAddr).Port
 	reader := connect(t, lone, nats.Name("reader"))
 	watcher := connect(t, lone, nats.Name("watcher"))
 	seen := make(chan *nats.Msg, 16)
-	_, err = watcher.ChanSubscribe(">", seen)
+	_, err := watcher.ChanSubscribe(">", seen)
 	require.NoError(t, err)
 	require.NoError(t, watcher.Flush())
 	census, err := natscensus.Read(testwait.Context(t), reader, natscensus.Options{Accounts: []string{alpha, beta}, Wait: wait})

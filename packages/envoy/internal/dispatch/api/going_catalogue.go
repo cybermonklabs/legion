@@ -55,7 +55,6 @@ const (
 	goingWriteLegionRecord    = "the Legion daemon's record of the issue's workflow, which its session alone writes"
 	goingWriteLeftOutToolCall = "the write of a tool goingToolsLeftOut names"
 	goingWritePushDevice      = "a signed-in browser's own push subscription, which it makes and ends itself and no agent's command does"
-	goingWritePrivacyAck      = "a listed store acknowledges the project's privacy revision itself, which no agent's command does"
 )
 
 func goingToolsLeftOutNames() string {
@@ -417,7 +416,7 @@ func BuildGoingCatalogue() (GoingCatalogue, error) {
 
 func buildGoingCatalogue(routes []apiRoute, version apiVersion) (GoingCatalogue, error) {
 	if version == apiV2 {
-		return buildGoingCatalogueFrom(routes, version, goingtools.WritesV2())
+		return buildGoingCatalogueWith(routes, version, goingtools.WritesV2(), nil)
 	}
 	table, refusals := resolveGoingToolRoutes(routes, version, goingToolRoutes)
 	return buildGoingCatalogueWith(routes, version, table, refusals)
@@ -448,10 +447,6 @@ func resolveGoingToolRoutes(routes []apiRoute, version apiVersion, table map[str
 		resolved[tool] = bound
 	}
 	return resolved, refusals
-}
-
-func buildGoingCatalogueFrom(routes []apiRoute, version apiVersion, table map[string][]goingtools.Route) (GoingCatalogue, error) {
-	return buildGoingCatalogueWith(routes, version, table, nil)
 }
 
 func buildGoingCatalogueWith(routes []apiRoute, version apiVersion, table map[string][]goingtools.Route, refusals []string) (GoingCatalogue, error) {

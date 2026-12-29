@@ -8,9 +8,11 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -22,6 +24,10 @@ func Refusal(setting, dsn string) error {
 			" part of its user name, password or database name as its host, port, database or query and prints it;"+
 			" write each \"@\" in a password, a user name or a query value other than a database name as %%40, and a \"/\" in a"+
 			" password as %%2F; a database name holds no \"@\"", setting)
+	case queryPasswordHoldsAt:
+		return fmt.Errorf("%s cannot be read: its first \"@\" follows a password in its query, so Postgres reads all before that"+
+			" \"@\" as the user name and password and the rest of the password as the host, and"+
+			" prints it; write each \"@\" in a password as %%40, and a \"?\" in a user name or password as %%3F", setting)
 	case schemeMistyped:
 		return fmt.Errorf("%s cannot be read: it names the postgres scheme but does not begin with postgres:// or postgresql://"+
 			" in lower case, with nothing before it, so Postgres would read it as one keyword setting and can print it whole;"+
@@ -63,6 +69,7 @@ type refusal int
 const (
 	kept refusal = iota
 	atPast
+	queryPasswordHoldsAt
 	schemeMistyped
 	keyMalformed
 	queryKeyMalformed
@@ -77,6 +84,9 @@ func refusalOf(dsn string) refusal {
 	if _, _, _, isURL := cutURL(dsn); isURL {
 		if atPastUserinfo(dsn) {
 			return atPast
+		}
+		if queryPasswordInUserinfo(dsn) {
+			return queryPasswordHoldsAt
 		}
 		settings := urlSettings(dsn)
 		for _, setting := range settings {
@@ -246,6 +256,17 @@ func urlDecoded(part string) string {
 		return decoded
 	}
 	return part
+}
+
+func queryPasswordInUserinfo(dsn string) bool {
+	userinfo, _, _, _ := cutURL(dsn)
+	_, query, _ := strings.Cut(userinfo, "?")
+	for pair := range strings.SplitSeq(query, "&") {
+		if key, _, valued := strings.Cut(pair, "="); valued && isPasswordKey(urlDecoded(key)) {
+			return true
+		}
+	}
+	return false
 }
 
 func atPastUserinfo(dsn string) bool {
@@ -465,7 +486,11 @@ func ConnectError(setting, dsn string, err error) error {
 		return &connectError{text: "connect to Postgres: " + setting + " cannot be parsed as a Postgres DSN; the driver's error is not printed, since it quotes the DSN", err: err}
 	}
 	address, password := target(dsn)
-	return &connectError{text: fmt.Sprintf("connect to Postgres at %s: %s", address, redactPassword(err.Error(), append(dsnSecrets(dsn), password))), err: err}
+	secrets := append(dsnSecrets(dsn), password)
+	if slices.ContainsFunc(secrets, func(secret string) bool { return !utf8.ValidString(secret) }) {
+		return &connectError{text: "connect to Postgres at " + address + ": the driver's error is not printed: the password of this connection is not valid UTF-8, so it cannot be masked there; if " + setting + " is a URL that holds it, write its \"%\" as %25", err: err}
+	}
+	return &connectError{text: fmt.Sprintf("connect to Postgres at %s: %s", address, redactPassword(err.Error(), secrets)), err: err}
 }
 
 const spilledAddress = "the configured Postgres"

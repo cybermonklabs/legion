@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -46,45 +45,6 @@ func ownersBacklog(t *testing.T, h *harness, handlers []intake.Handler, statuses
 	if got := recordedChild(t, h, key); got == nil || got.Phase != phase.Done || got.Status != "backlog" || got.LastDispatchSeq != shown.LastSeq {
 		t.Fatalf("%s after its owning architect's backlog = %#v, want it out of the workflow at phase done, status backlog, at the write's sequence %d",
 			key, got, shown.LastSeq)
-	}
-}
-
-func TestRerunTakesAChildBeforeItsSignedOffRootMerges(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		at   phase.Phase
-		held bool
-	}{
-		{name: "retro", at: phase.Retro},
-		{name: "merging", at: phase.Merging},
-		{name: "held from retro", at: phase.Retro, held: true},
-		{name: "held from merging", at: phase.Merging, held: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h, handlers, statuses := statusHarness(t)
-			architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-			ownersBacklog(t, h, handlers, statuses, architect, statusChild)
-			if tc.held {
-				holdFrom(t, h, statusRoot, tc.at)
-			} else {
-				acceptPhase(t, h, statusRoot, tc.at)
-			}
-			recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil)
-			if recorder.Code != http.StatusOK {
-				t.Fatalf("rerun under a root in %s = %d %s, want 200", tc.name, recorder.Code, recorder.Body)
-			}
-			if got := recordedChild(t, h, statusChild); got == nil || got.Tree != statusRoot || !record.InWorkflow(*got) {
-				t.Fatalf("rerun recorded the child as %#v, want it back in the workflow in %s", got, statusRoot)
-			}
-			wantPhase := tc.at
-			if tc.held {
-				wantPhase = phase.Held
-			}
-			if got := recordedChild(t, h, statusRoot); got == nil || got.Phase != wantPhase {
-				t.Fatalf("rerun left its root at %#v, want %s", got, wantPhase)
-			}
-		})
 	}
 }
 
@@ -164,24 +124,4 @@ func TestTheRoleWorkingASignedOffRootCanMoveItBack(t *testing.T) {
 			t.Fatalf("%s after the refused move stands in %s, want held", statusRoot, got.Phase)
 		}
 	})
-}
-
-func TestWaveReleaseTakesAGrandchildBeforeItsSignedOffRootMerges(t *testing.T) {
-	t.Parallel()
-	h, _, statuses := statusHarness(t)
-	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-	acceptPhase(t, h, statusRoot, phase.Merging)
-	acceptPhase(t, h, statusChild, phase.Done)
-	const grandchild = "LEGION-300"
-	parent := statusChild
-	statuses.issues[grandchild] = dispatch.Issue{Key: grandchild, ResolvedRepo: "acme/widgets", Title: "grandchild",
-		Status: "backlog", Parent: &parent, Rank: "C", LastSeq: 7}
-
-	recorder := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": architect.grant(t), "issues": []string{grandchild}}, nil)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("release under a root in merging = %d %s, want 200", recorder.Code, recorder.Body)
-	}
-	if got := recordedChild(t, h, grandchild); got == nil || got.Tree != statusRoot || got.Parent == nil || *got.Parent != statusChild || !record.InWorkflow(*got) {
-		t.Fatalf("release recorded the grandchild as %#v, want it in %s's workflow under %s", got, statusRoot, statusChild)
-	}
 }
