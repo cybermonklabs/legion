@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import type { AgentStreamPlanEntry, AgentStreamSubagentState } from "@legion/contracts"
 import {
   type Fields,
@@ -46,11 +47,15 @@ const NOTIFIED_ENDS = new Map<string, AgentStreamSubagentState>([
 ])
 
 const NOTIFICATION_OPEN = "<task-notification>"
+const NOTIFICATION_CLOSE = "</task-notification>"
 const NOTIFIED_TOOL_USE = /^<tool-use-id>([^<\n]+)<\/tool-use-id>$/m
 const NOTIFIED_TASK = /^<task-id>([^<\n]+)<\/task-id>$/m
 const NOTIFIED_STATUS = /^<status>([^<\n]+)<\/status>$/m
 const NOTIFIED_TOOL_USES = /<tool_uses>(\d+)<\/tool_uses>/g
 const INTERRUPTION = /^\[Request interrupted by user[^\]\n]*\]$/
+const CLOSED_BY_CLAUDE =
+  /^(\[(Request interrupted|Tool call (interrupted|did not complete|skipped|not completed|result not in this copy))|The user doesn't want to take this action right now)/
+const SYNTHETIC_MODEL = "<synthetic>"
 const COMMAND_OPEN = "<command-name>"
 
 function taskStatus(value: unknown): TaskStatus | undefined {
@@ -73,6 +78,30 @@ function promptText(content: unknown): string | undefined {
     return part?.["type"] === "text" && typeof part["text"] === "string" ? [part["text"]] : []
   })
   return texts.length === 0 ? undefined : texts.join("\n")
+}
+
+function rowTexts(content: unknown): string[] {
+  if (typeof content === "string") return [content]
+  if (!Array.isArray(content)) return []
+  return content.flatMap((block) => {
+    const part = fields(block)
+    if (part?.["type"] === "tool_result") return rowTexts(part["content"])
+    return part?.["type"] === "text" && typeof part["text"] === "string" ? [part["text"]] : []
+  })
+}
+
+function childRuns(row: Fields): boolean {
+  const message = fields(row["message"])
+  if (row["type"] === "assistant") {
+    return (
+      message?.["stop_reason"] !== "end_turn" &&
+      message?.["model"] !== SYNTHETIC_MODEL &&
+      row["isApiErrorMessage"] !== true
+    )
+  }
+  if (row["isCompactSummary"] === true || row["isVisibleInTranscriptOnly"] === true) return false
+  const texts = row["type"] === "user" ? rowTexts(message?.["content"]) : undefined
+  return texts !== undefined && !texts.every((words) => CLOSED_BY_CLAUDE.test(words.trim()))
 }
 
 function todoList(value: unknown): AgentStreamPlanEntry[] | undefined {
@@ -110,6 +139,8 @@ export class ClaudeWork {
   readonly #resumes = new Map<string, string>()
   readonly #notices = new Set<string>()
   readonly #launches = new Map<string, Omit<SubagentStart, "at">>()
+  readonly #halted = new Set<string>()
+  #stoppedAt: number | undefined
   #tasks = new Map<string, Task>()
   #todos: readonly AgentStreamPlanEntry[] = []
   #family: "tasks" | "todos" = "tasks"
@@ -137,6 +168,10 @@ export class ClaudeWork {
       case "system":
         if (row["subtype"] === "agents_killed" && at !== undefined) {
           this.#subagents.turnEnded()
+          for (const { id, state } of this.#subagents.list()) {
+            if (state === "running") rememberBounded(this.#halted, id, WORK_ROWS_MAX)
+          }
+          this.#stoppedAt = at
           this.#mark(this.#subagents.stop(at))
         }
         break
@@ -158,6 +193,25 @@ export class ClaudeWork {
     this.#subagents.historyRead()
   }
 
+  followed(): string[] {
+    const listed = new Set(this.#subagents.list().map(({ id }) => id))
+    return [...this.#agents].flatMap(([agentId, id]) => (listed.has(id) ? [agentId] : []))
+  }
+
+  child(agentId: string, raw: Fields): void {
+    const row = fields(raw)
+    const id = this.#agents.get(agentId)
+    if (row === undefined || id === undefined || this.#halted.has(id) || !childRuns(row)) return
+    const at = timeOf(row["timestamp"])
+    if (!this.#subagents.run(id, at, { at, own: true })) return
+    const stoppedAt = this.#stoppedAt
+    if (at !== undefined && stoppedAt !== undefined && at <= stoppedAt) {
+      rememberBounded(this.#halted, id, WORK_ROWS_MAX)
+      this.#subagents.end(id, "incomplete", stoppedAt)
+    }
+    this.publish()
+  }
+
   stop(at: number): void {
     if (this.#subagents.stop(at)) this.publish()
   }
@@ -167,6 +221,8 @@ export class ClaudeWork {
     this.#notices.clear()
     this.#agents.clear()
     this.#resumes.clear()
+    this.#halted.clear()
+    this.#stoppedAt = undefined
     this.#launches.clear()
     this.#tasks = new Map()
     this.#todos = []
@@ -207,7 +263,7 @@ export class ClaudeWork {
       const agent = text(input?.["subagent_type"])
       const title = text(input?.["description"]) ?? text(input?.["name"]) ?? agent ?? id
       rememberBoundedEntry(this.#launches, id, { agent, title }, WORK_ROWS_MAX)
-      this.#mark(this.#subagents.start(id, { agent, at, title }))
+      this.#mark(this.#subagents.start(id, { agent, at, title }, { at }))
     }
   }
 
@@ -295,17 +351,25 @@ export class ClaudeWork {
     at: number | undefined,
   ): void {
     if (answer !== "answered") {
-      this.#mark(this.#subagents.end(id, answer === "denied" ? "incomplete" : "failed", at))
+      this.#mark(
+        this.#subagents.end(id, answer === "denied" ? "incomplete" : "failed", at, {}, { at }),
+      )
       return
     }
     const agentId = text(outcome?.["agentId"]) ?? text(outcome?.["taskId"])
     if (agentId !== undefined) rememberBoundedEntry(this.#agents, agentId, id, WORK_ROWS_MAX)
     if (outcome?.["status"] !== "completed") return
     this.#mark(
-      this.#subagents.end(id, "completed", at, {
-        agent: text(outcome["agentType"]),
-        toolCount: count(outcome["totalToolUseCount"]),
-      }),
+      this.#subagents.end(
+        id,
+        "completed",
+        at,
+        {
+          agent: text(outcome["agentType"]),
+          toolCount: count(outcome["totalToolUseCount"]),
+        },
+        { at },
+      ),
     )
   }
 
@@ -321,16 +385,16 @@ export class ClaudeWork {
             : this.#resumes.get(named)
       const state = NOTIFIED_ENDS.get(NOTIFIED_STATUS.exec(notification)?.[1]?.trim() ?? "")
       if (id === undefined || state === undefined || !this.#subagents.has(id)) continue
-      const notice = `${named} ${state}`
+      const element = notification.split(NOTIFICATION_CLOSE, 1)[0] ?? notification
+      const notice = createHash("sha256").update(element).digest("base64")
       const news = named === undefined ? queued : !this.#notices.has(notice)
       if (news) {
         if (named !== undefined) rememberBounded(this.#notices, notice, WORK_ROWS_MAX)
         const toolUses = [...notification.matchAll(NOTIFIED_TOOL_USES)].at(-1)?.[1]
-        this.#mark(
-          this.#subagents.end(id, state, at, {
-            toolCount: toolUses === undefined ? undefined : count(Number(toolUses)),
-          }),
-        )
+        const detail = { toolCount: toolUses === undefined ? undefined : count(Number(toolUses)) }
+        if (state === "incomplete") rememberBounded(this.#halted, id, WORK_ROWS_MAX)
+        const record = state === "incomplete" ? undefined : { at }
+        this.#mark(this.#subagents.end(id, state, at, detail, record))
       }
       if (queued) this.#subagents.queued(id)
       else this.#subagents.delivered(id)
@@ -341,8 +405,9 @@ export class ClaudeWork {
     const taskId =
       text(outcome?.["task_id"]) ?? text(input?.["task_id"]) ?? text(input?.["shell_id"])
     const id = taskId === undefined ? undefined : this.#agents.get(taskId)
-    if (id === undefined || this.#subagents.ended(id)) return
-    this.#mark(this.#subagents.end(id, "incomplete", at))
+    if (id === undefined) return
+    rememberBounded(this.#halted, id, WORK_ROWS_MAX)
+    if (!this.#subagents.ended(id)) this.#mark(this.#subagents.end(id, "incomplete", at))
   }
 
   #resumed(useId: string, outcome: Fields | undefined, at: number | undefined): void {
@@ -352,7 +417,11 @@ export class ClaudeWork {
     const launch = id === undefined ? undefined : this.#launches.get(id)
     if (id === undefined || launch === undefined) return
     rememberBoundedEntry(this.#resumes, useId, id, WORK_ROWS_MAX)
-    this.#mark(this.#subagents.start(id, { ...launch, at }) || this.#subagents.run(id, at))
+    this.#halted.delete(id)
+    const record = { at }
+    this.#mark(
+      this.#subagents.start(id, { ...launch, at }, record) || this.#subagents.run(id, at, record),
+    )
   }
 
   #created(outcome: Fields | undefined): void {
