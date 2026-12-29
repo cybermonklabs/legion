@@ -188,9 +188,9 @@ fn loaded(
 ) -> std::result::Result<Vec<(crate::native::Load, String)>, String> {
     let mut libs = Vec::new();
     for load in crate::native::plan(project, graph, node)?.iter() {
-        let bytes =
-            std::fs::read(&load.file).map_err(|_| format!("it loads {}, which is not there", load.file.display()))?;
-        libs.push((load.clone(), sha256(&bytes)));
+        let digest = project.digests.of(&load.file);
+        let digest = digest.map_err(|_| format!("it loads {}, which is not there", load.file.display()))?;
+        libs.push((load.clone(), digest));
     }
     Ok(libs)
 }

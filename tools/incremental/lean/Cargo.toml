@@ -16,6 +16,12 @@ name = "leanplug"
 path = "src/main.rs"
 doc = false
 
+[[bin]]
+name = "stand-in"
+path = "tests/programs/stand_in.rs"
+test = false
+doc = false
+
 [[example]]
 name = "garden"
 path = "examples/garden.rs"

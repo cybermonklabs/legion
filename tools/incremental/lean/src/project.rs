@@ -1,6 +1,7 @@
 //! What Lake knows of a project. `lakeside`, a small program in Lean, loads the project as `lake` does and says it once for each
 //! run (`programs/lakeside.lean`). It also reads the imports of a source, by Lean's own reader.
 
+use crate::digests::Digests;
 use crate::toolchain::Files;
 use incremental::{Error, On, Result};
 use serde::Deserialize;
@@ -198,6 +199,8 @@ pub struct Project {
     pub modules: Vec<Module>,
     /// What the native compiles and links use.
     pub native: Option<crate::native::Tools>,
+    /// What was read of the files that many compiles and steps use.
+    pub(crate) digests: Digests,
     names: HashMap<String, usize>,
     side: Mutex<Option<Side>>,
 }
@@ -320,6 +323,7 @@ impl Project {
             libs: of.libs,
             native: of.native,
             modules: of.modules,
+            digests: Digests::default(),
             names,
             side: Mutex::new(Some(side)),
         })

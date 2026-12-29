@@ -1,0 +1,182 @@
+//! What `leanplug` itself does for each module that compiles, counted in the bytes that it reads and writes. The compiler, Lake
+//! and the C compiler are a program that stands in for them (`programs/stand_in.rs`).
+#![cfg(target_os = "linux")]
+#![allow(missing_docs)]
+
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::fs;
+use std::os::unix::fs::{MetadataExt as _, symlink};
+use std::path::PathBuf;
+use std::process::Command;
+
+/// The size of the shared library that each module of `Use` loads.
+const LIBRARY: u64 = 1 << 20;
+
+/// A project with the module `Fast`, which is compiled to a shared library, and modules `Use.M<n>` that load it. Every four
+/// of these import each other in a row, so that more modules are only more of the same.
+struct Project(PathBuf);
+
+/// What the program read and wrote, with what the programs that it started did.
+#[derive(Clone, Copy, Debug)]
+struct Cost {
+    read: u64,
+    written: u64,
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Project {
+    fn new(name: &str, fast: &str, count: usize) -> Self {
+        let dir = std::env::temp_dir().join(format!("leanplug-cost-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("root/Use")).unwrap();
+        fs::create_dir_all(dir.join("toolchain")).unwrap();
+        let this = Self(dir.canonicalize().unwrap());
+        for program in ["lakeside", "lean", "cc", "counted"] {
+            symlink(env!("CARGO_BIN_EXE_stand-in"), this.0.join("toolchain").join(program)).unwrap();
+        }
+        this.write_fast(fast);
+        let names: Vec<String> = (0..count).map(|at| format!("Use.M{at}")).collect();
+        for (at, name) in names.iter().enumerate() {
+            let before = if at % 4 == 0 { String::new() } else { format!("import {}\n", names[at - 1]) };
+            fs::write(this.source(name), format!("import Fast\n{before}")).unwrap();
+        }
+        fs::write(this.0.join("root/project.json"), this.json(&names).to_string()).unwrap();
+        this
+    }
+
+    fn source(&self, module: &str) -> PathBuf {
+        self.0.join("root").join(module.replace('.', "/") + ".lean")
+    }
+
+    fn write_fast(&self, text: &str) {
+        fs::write(self.source("Fast"), text).unwrap();
+    }
+
+    /// What `lakeside` says of it.
+    fn json(&self, names: &[String]) -> Value {
+        let (root, toolchain) = (self.0.join("root"), self.0.join("toolchain"));
+        let build = root.join(".lake/build");
+        let lib = |name: &str, is_native: bool| {
+            json!({
+                "package": "p", "name": name, "project": true, "package_dir": root, "package_id": "p",
+                "lib_dir": build.join("lib/lean"), "ir_dir": build.join("ir"), "stages": build.join("leanplug"),
+                "lean_args": [], "options": {}, "in_server": false, "elab_in_server": false, "postpone_compile": false,
+                "unsupported": null, "identity": {"package": "p"}, "identity_flags": [], "identity_flags_module": [],
+                "native": {
+                    "precompile_modules": is_native, "precompile_imports": is_native, "should_precompile": is_native,
+                    "is_plugin": true, "lib_name": format!("p_{name}"), "roots": [name], "weak_leanc_args": [],
+                    "shared_file": build.join(format!("lib/libp_{name}.so")), "leanc_args": [], "link_args": [],
+                    "unsupported": null,
+                },
+            })
+        };
+        let module = |name: &str, lib: usize| {
+            json!({
+                "name": name, "lib": lib, "components": name.split('.').collect::<Vec<_>>(), "clash": null, "several": false,
+                "path": name.replace('.', "/"), "source": self.source(name), "dynlib": format!("p_{name}"),
+                "source_name": format!("./{}.lean", name.replace('.', "/")),
+            })
+        };
+        let graph = toolchain.join("modules");
+        let digest = leanplug::project::sha256(b"");
+        fs::write(&graph, format!("lakeside toolchain 2 {digest}\n")).unwrap();
+        let mut files = "lean-compiler-digest-verified 2\n".to_owned();
+        let is = fs::metadata(toolchain.join("lean")).unwrap();
+        let (changed, state) = ((is.mtime(), is.mtime_nsec()), (is.ctime(), is.ctime_nsec()));
+        let _ = write!(files, "{}\t{}\t{}\t{}.{:09}", is.dev(), is.ino(), is.size(), changed.0, changed.1);
+        let _ = writeln!(files, "\t{}.{:09}\tlean", state.0, state.1);
+        let mut modules = vec![module("Fast", 0)];
+        modules.extend(names.iter().map(|name| module(name, 1)));
+        json!({
+            "root": root, "lean": toolchain.join("lean"), "sysroot": toolchain, "githash": "", "lean_path": "",
+            "env": [["LOG", self.0.join("log")]], "compiler_digest": "1", "core_contrib_digest": "1",
+            "runtime_digest": "02".repeat(32), "runtime_stamps": null, "toolchain_digest": "1", "toolchain_files": files,
+            "toolchain_graph": graph, "toolchain_graph_sha256": digest, "targets": names, "others": [], "programs": [],
+            "places": [["lib p.0", ".lake/build/lib/lean"], ["ir p.0", ".lake/build/ir"], ["native p.0", ".lake/build/lib"]],
+            "claims": [
+                {"dir": root, "roots": ["Fast"], "globs": [["one", "Fast"]]},
+                {"dir": root, "roots": ["Use"], "globs": [["below", "Use"]]},
+            ],
+            "libs": [lib("Fast", true), lib("Use", false)],
+            "modules": modules,
+            "native": {
+                "cc": toolchain.join("cc"), "cc_flags": [], "link_flags": [], "include_dir": toolchain,
+                "lean_lib_dir": toolchain, "env": [],
+            },
+        })
+    }
+
+    /// Builds it. Gives the identity of each compile that ran, by its module, and what the run cost.
+    fn run(&self) -> (BTreeMap<String, String>, Cost) {
+        let _ = fs::remove_file(self.0.join("log"));
+        let mut command = Command::new(self.0.join("toolchain/counted"));
+        command.arg(self.0.join("io")).arg(env!("CARGO_BIN_EXE_leanplug"));
+        command
+            .args(["run", "--jobs", "4", "--store"])
+            .arg(self.0.join("store"))
+            .arg("--root")
+            .arg(self.0.join("root"));
+        command.env("LAKESIDE", self.0.join("toolchain/lakeside")).env_remove("INCREMENTAL_PROFILE");
+        let run = command.output().unwrap();
+        let said = [run.stdout, run.stderr].map(|said| String::from_utf8_lossy(&said).into_owned());
+        assert!(run.status.success(), "{said:?}");
+        let io = fs::read_to_string(self.0.join("io")).unwrap();
+        let count = |name: &str| io.lines().find_map(|line| line.strip_prefix(name)?.trim().parse().ok()).unwrap();
+        let log = fs::read_to_string(self.0.join("log")).unwrap_or_default();
+        let ran: BTreeMap<_, _> = log.lines().filter_map(|line| line.split_once(' ')).map(owned).collect();
+        assert_eq!(ran.len(), log.lines().count(), "each compiles once: {log}");
+        (ran, Cost { read: count("rchar:"), written: count("wchar:") })
+    }
+}
+
+fn owned((name, identity): (&str, &str)) -> (String, String) {
+    (name.to_owned(), identity.to_owned())
+}
+
+/// What a build from nothing costs with so many modules that load the library.
+fn cost_of(count: usize) -> Cost {
+    let project = Project::new(&format!("of-{count}"), "-- one\n", count);
+    let (ran, cost) = project.run();
+    assert_eq!(ran.len(), count + 1);
+    cost
+}
+
+/// The cost of a module does not grow with how many compiled before it, and it is far below the size of the library that all of
+/// them load.
+#[test]
+fn a_module_costs_the_same_however_many_there_are() {
+    let [few, more, most] = [16, 32, 64].map(cost_of);
+    println!("{few:?}\n{more:?}\n{most:?}");
+    for (what, of) in [("read", (|cost| cost.read) as fn(Cost) -> u64), ("written", |cost| cost.written)] {
+        let (early, late) = ((of(more) - of(few)) / 16, (of(most) - of(more)) / 32);
+        println!("{what} for each module: {early}, {late}");
+        assert!(late < LIBRARY / 16, "{late} bytes are {what} for each module");
+        assert!(
+            late < early * 5 / 4,
+            "{early} bytes are {what} for each of the first modules, and {late} for each later one"
+        );
+    }
+}
+
+/// A library that is built again, with other bytes of the same size, is another one for each module that loads it in that run.
+#[test]
+fn a_library_that_is_built_again_is_another_one_in_the_same_run() {
+    let project = Project::new("again", "-- one\n", 12);
+    let (first, _) = project.run();
+    let library = |project: &Project| fs::metadata(project.0.join("root/.lake/build/lib/libp_Fast.so")).unwrap().len();
+    assert_eq!((first.len(), library(&project)), (13, LIBRARY));
+    assert_eq!(project.run().0, BTreeMap::new(), "nothing changed");
+    project.write_fast("-- two\n");
+    let (second, _) = project.run();
+    let (fresh, _) = Project::new("fresh", "-- two\n", 12).run();
+    assert_eq!((&second, library(&project)), (&fresh, LIBRARY));
+    let same: Vec<_> = first.iter().filter(|(name, identity)| second.get(*name) == Some(identity)).collect();
+    assert!(same.is_empty(), "the library is another one for each: {same:?}");
+}

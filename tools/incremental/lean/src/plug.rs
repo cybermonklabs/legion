@@ -312,7 +312,9 @@ impl Shared {
         }
         let made = self.below(&[node]).and_then(|below| {
             let loads = self.loads.get(&node).into_iter().flat_map(|loads| loads.iter());
-            let loads = loads.map(|load| Input::of(&load.step, "so", &load.file)).collect::<Result<Vec<_>>>()?;
+            let digests = &self.project.digests;
+            let loads =
+                loads.map(|load| Input::of(digests, &load.step, "so", &load.file)).collect::<Result<Vec<_>>>()?;
             let compiled = self.compiler.compile(&self.project, &self.graph, node)?;
             Ok((below, compiled, loads))
         });
