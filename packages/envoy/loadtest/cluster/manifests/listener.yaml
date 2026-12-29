@@ -49,6 +49,8 @@ spec:
         - name: envoy-listener
           image: __LISTENER_IMAGE__
           env:
+            - name: GOMEMLIMIT
+              value: 2560MiB
             - name: PORT
               value: "9020"
             - name: ENVOY_LISTEN_HOST

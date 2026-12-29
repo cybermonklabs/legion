@@ -4,7 +4,7 @@ cmd_shape() {
   scratch_shape_split "$@"
   dispatch_env_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   graph_bound_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
-  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy prepare-record search-index-fix headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-log-pattern neighbour-profile neighbour-conns neighbour-start-minute wave run-kind hub-claim-bytes pause-max start-by after-hour-bound swap-index swap-index-bytes database-gauge-project $SQL_PROXY_FLAGS $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured print-requests connection-memory-split" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy prepare-record search-index-fix headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-log-pattern neighbour-profile neighbour-conns neighbour-start-minute wave run-kind hub-claim-bytes pause-max start-by after-hour-bound swap-index swap-index-bytes database-gauge-project $SQL_PROXY_FLAGS $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured print-requests connection-memory-split prewarm-past-search-limit" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   if [ -n "${OPT[print-requests]:-}" ]; then
     shape_requests
@@ -260,7 +260,7 @@ shape_prewarm_opts() {
   PREWARM_LIST=() PREWARM_KIND=() PREWARM_SETTING=() PREWARM_ITEM=() PREWARM_STEPS_JSON='[]' SHAPE_PREWARM_DURATION="" SHAPE_PREWARM_SECONDS=0
   SHAPE_PAST_60=${OPT[prewarm-past-60]:-} SHAPE_PAST_60_SIZE_SECONDS=0 SHAPE_SCOPE_BYTES=0
   if [ -z "$spec" ]; then
-    for f in prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes; do
+    for f in prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-past-search-limit; do
       [ -z "${OPT[$f]:-}" ] || die "shape: --$f belongs to --prewarm: the prewarm steps after the measured replay"
     done
     return 0
@@ -1138,6 +1138,8 @@ shape_prewarm_gate() {
   p95=$(kube_read exec "$RUNNER_POD" -c runner -- cat /work/steps/shape/judge-input.json | jq -er '.request_line_p95.search | numbers') || p95=""
   if [ -z "$p95" ]; then
     note "shape: the measured replay's judge-input.json holds no search p95 of its request lines, so the prewarm steps ($asked) run"
+  elif [ -n "${OPT[prewarm-past-search-limit]:-}" ]; then
+    note "shape: the measured replay's search p95 of its request lines is $p95 s, and the prewarm steps ($asked) run whatever it is (--prewarm-past-search-limit)"
   elif awk -v v="$p95" -v m="$SHAPE_SEARCH_P95_MAX_S" 'BEGIN { exit !(v > m) }'; then
     skipped=true
     note "shape: the measured replay's search p95 of its request lines is $p95 s, above $SHAPE_SEARCH_P95_MAX_S s: this shape already misses the search limit, so its prewarm steps ($asked) are skipped"

@@ -589,7 +589,7 @@ case $verb in
         jq -n --arg n "$name" --arg e "$end" '{metadata: {name: $n}, status: {conditions: [{type: $e, status: "True"}]}}'
         ;;
       # FAKE_POD_WATCH_FAIL: the watch exits at once; FAKE_POD_WATCH_ERROR: it sends an ERROR event.
-      *" --watch-only --output-watch-events "*)
+      *" get --raw /api/v1/namespaces/"*"/pods?watch=1&"*)
         [ -z "${FAKE_POD_WATCH_FAIL:-}" ] || exit 1
         if [ -n "${FAKE_POD_WATCH_ERROR:-}" ]; then
           echo '{"type":"ERROR","object":{"kind":"Status","status":"Failure","reason":"Expired","code":410}}'
@@ -8178,8 +8178,8 @@ write_pods
 jq '.metadata.resourceVersion = "4242"' "$fake/pods.json" >"$fake/pods.json.new" && mv -- "$fake/pods.json.new" "$fake/pods.json"
 run_cluster replay-mix --namespace "$ns" wc --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
 ((RC == 0)) || fail "replay-mix with a watched window exited $RC: $(cat "$tmp/out")"
-grep -qF -- "get pods -l dispatch-loadtest/run=$run --watch-only --output-watch-events --resource-version=4242 --request-timeout=0 -o json" "$fake/kubectl.log" ||
-  fail "replay-mix did not watch the run's pods from the start listing's resourceVersion: $(grep -F -- --watch-only "$fake/kubectl.log")"
+grep -qE -- "get --raw /api/v1/namespaces/$ns/pods\\?watch=1&labelSelector=dispatch-loadtest%2Frun%3D$run&resourceVersion=4242&timeoutSeconds=[0-9]+$" "$fake/kubectl.log" ||
+  fail "replay-mix did not watch the run's pods from the start listing's resourceVersion: $(grep -F -- 'watch=1' "$fake/kubectl.log")"
 jq -e '.complete == true and .error == "" and .resource_version == "4242"
   and [.events[].type] == ["DELETED"] and .events[0].object.metadata.name == "dispatch-5d9c"' "$run_dir/steps/wc/pods-window-deleted.json" >/dev/null ||
   fail "the watch replay-mix stopped at the window's end is not complete with the deleted pod: $(cat "$run_dir/steps/wc/pods-window-deleted.json")"
@@ -9806,11 +9806,11 @@ pass "a headroom step runs before the prewarm steps; a prewarm restart step (no 
 part_shape_prewarm_restarts() {
 
 local run_dir set_at
-shape_prewarm_run "$tmp/root-shape" "" "restart,restart:$prewarm_settings"
+FAKE_SEARCH_P95=1.6 shape_prewarm_run "$tmp/root-shape" "" "restart,restart:$prewarm_settings" --prewarm-past-search-limit
 shape_prewarm_own "
 restart $inst
 restart $inst" "shape prewarm-restart prewarm-restart-2" '["clone", "set", "restart", "restart"]' \
-  '.prewarm == ["restart", "restart:DISPATCH_MEANING_VECTOR_ARMS=off,DISPATCH_MEANING_PREWARM_SESSIONS=3"] and .prewarm_skipped == false
+  '.prewarm == ["restart", "restart:DISPATCH_MEANING_VECTOR_ARMS=off,DISPATCH_MEANING_PREWARM_SESSIONS=3"] and .search_request_line_p95_s == 1.6 and .prewarm_skipped == false
   and ([.prewarm_steps[] | {step, kind, settings}] == [{step: "prewarm-restart", kind: "restart", settings: {}},
     {step: "prewarm-restart-2", kind: "restart", settings: {DISPATCH_MEANING_VECTOR_ARMS: "off", DISPATCH_MEANING_PREWARM_SESSIONS: "3"}}])
   and all(.prewarm_steps[]; (.restart_at | test("^[0-9]{4}-")) and (.accepting_at | test("^[0-9]{4}-")) and .restart_to_accepting_s > 5)

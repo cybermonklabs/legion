@@ -1110,8 +1110,10 @@ func expectedShape(t shapeTable, arg shapeRunArg, kind shapeRunKind) (shape tabl
 	return shape, false, fmt.Errorf("-table holds no shape %s and its %s ladder no tier of that run's name", arg.Name, arg.Case)
 }
 
+// ladderTierOf is the ladder tier of a run, of whatever kind: a tier whose ladder run passes gets a
+// second run, under a name the table holds only in its ladder.
 func ladderTierOf(t shapeTable, arg shapeRunArg, kind shapeRunKind) (string, bool) {
-	if kind != shapeKindLadder {
+	if _, tabled := t.shape(arg.Name); tabled && kind != shapeKindLadder {
 		return "", false
 	}
 	i := slices.IndexFunc(t.Ladders[arg.Case], func(tier string) bool {
@@ -1520,6 +1522,7 @@ type shapesInputs struct {
 	taken                                        string
 	heldRulings, windowRulings                   map[string][]shapeHeldRuling
 	copyDied                                     shapeCopyDieds
+	awaited                                      map[string]string
 }
 
 func summarizeShapes(args shapeRunArgs, in shapesInputs) (shapesSummary, error) {
@@ -1919,7 +1922,7 @@ func summarizeShapes(args shapeRunArgs, in shapesInputs) (shapesSummary, error) 
 	}
 	for _, c := range []shapeCase{shapeShared, shapeAlone} {
 		if slices.ContainsFunc(sum.Shapes, func(s shapeResult) bool { return s.Case == c }) {
-			res := decideCase(&sum, c, owed, in.table, in.caseNone[c])
+			res := decideCase(&sum, c, owed, in.table, in.caseNone[c], in.awaited)
 			if sum.RecallMissed != nil {
 				res.Named, res.PriceRegionalUSD = nil, nil
 			}
@@ -2014,7 +2017,7 @@ func summarizeShapes(args shapeRunArgs, in shapesInputs) (shapesSummary, error) 
 	return sum, nil
 }
 
-func decideCase(sum *shapesSummary, c shapeCase, owed map[string]bool, table *shapeTable, specNone string) shapeCaseResult {
+func decideCase(sum *shapesSummary, c shapeCase, owed map[string]bool, table *shapeTable, specNone string, awaited map[string]string) shapeCaseResult {
 	res := shapeCaseResult{Case: c}
 	var shapes []*shapeResult
 	for i := range sum.Shapes {
@@ -2074,6 +2077,12 @@ func decideCase(sum *shapesSummary, c shapeCase, owed map[string]bool, table *sh
 			sum.Rerun = append(sum.Rerun, s.Name)
 		case costsNoMore && secondRun(s):
 			sum.SecondRuns = append(sum.SecondRuns, s.Name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(awaited)) {
+		if shapeCase(awaited[name]) == c && !slices.Contains(res.Shapes, name) {
+			res.Waiting = append(res.Waiting, name)
+			sum.Waiting = append(sum.Waiting, name)
 		}
 	}
 	var copyWaits []string
@@ -3217,7 +3226,7 @@ that shape costs no more than every eligible shape of the case; -second-run name
 gets one at any price. A case names its cheapest eligible shape by regional monthly price (a shape
 alone's price holding the other databases' own instance, -alone-extra), of two at one price the one
 with the lower highest CPU p95 over its counted runs, once none of its shapes that costs no
-more can still be named. Where a case names nothing and none of its shapes can still be named, its
+more can still be named and it has a judged run of each shape that -awaited names. Where a case names nothing and none of its shapes can still be named, its
 next wave adds its ladder's next tier only when every shape of the case has failed (its first or
 second run failed) or has a resolved stop: with -table, the first of the case's ladder no run of
 the case has used (ladder_tier, run as ladder_name), and once its ladder is spent no candidate of
@@ -3275,6 +3284,8 @@ none is.`)
 	fs.Var(&resolutions, "stop-resolution", "a stopped shape's resolution, the database owner's spec text or ruling (on a held shape ruled first, its stop), as NAME=REFERENCE, where it is posted; a window that waits for the window's ruling takes -window-ruling alone; without it the shape's case waits for the architect; repeated for each")
 	caseNone := shapeTexts{flag: "case-none", key: "CASE", text: "REFERENCE", by: map[string]string{}}
 	fs.Var(&caseNone, "case-none", "a case, shared or alone, that the database owner's spec says names none, as CASE=REFERENCE, where the spec is posted; it takes effect once every shape of the case is out, in place of the case's next ladder tier (default: a case names none only once its ladder's last tier, 96 vCPUs, failed)")
+	awaited := shapeTexts{flag: "awaited", key: "NAME", text: "CASE", by: map[string]string{}}
+	fs.Var(&awaited, "awaited", "a shape of which no run is judged yet and one is still to come, as NAME=shared|alone: its case names no shape, adds no ladder tier and names none until then (repeated)")
 	jobEnded := shapeTexts{flag: "job-ended", key: "DIR", text: "REASON", by: map[string]string{}}
 	fs.Var(&jobEnded, "job-ended", "a -run's directory whose Job ended after its step 2, before its verdict or after it, as DIR=REASON: the run keeps its verdict, taken once its copy's recall check is done, counts toward no stop and posts the readings it lost (lost; needs -table), and a run of the taken shape that lost some is owed once more on the next dump, of its kind, on steps 1, 2 and the lost steps; repeated for each")
 	taken := fs.String("taken", "", "the shape the database owner took for the layout and search-load runs, where it took another than the named one (default: the named shape); where that shape failed a counted second run or a run owed for its lost readings, or is stopped, take_again says the owner takes a shape again")
@@ -3340,7 +3351,7 @@ none is.`)
 		specNone[shapeCase(c)] = ref
 	}
 	in := shapesInputs{aloneExtras: extras, asked: asked, prepared: prepared, derived: derived, plans: plans, recalls: recalls, hostLost: hostLost,
-		recallNotGating: *recallNotGating, sqlProxyVersion: *sqlProxyVersion, cloneOf: cloneOf.by, stopped: stopped.by, stopResolutions: resolutions.by, jobEnded: jobEnded.by, caseNone: specNone, limits: limits,
+		recallNotGating: *recallNotGating, sqlProxyVersion: *sqlProxyVersion, cloneOf: cloneOf.by, stopped: stopped.by, stopResolutions: resolutions.by, jobEnded: jobEnded.by, caseNone: specNone, limits: limits, awaited: awaited.by,
 		taken: *taken, heldRulings: heldRulings.by, windowRulings: windowRulings.by, copyDied: copyDied}
 	if *tablePath != "" {
 		table, err := readShapeTable(*tablePath)

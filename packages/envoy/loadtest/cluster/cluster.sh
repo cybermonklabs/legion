@@ -1032,7 +1032,8 @@
 #                  [--production-env NAME=VALUE]... [--database-gauge-project P]
 #                  [--prewarm-log-pattern TEXT] [--headroom F[,F...]] [--connection-memory-split] [--headroom-duration D]
 #                  [--prewarm STEP[,STEP...] --prewarm-duration D --prewarm-at OFFSET
-#                   [--prewarm-past-60 ID [--prewarm-past-60-size D] --prewarm-scope-bytes N]]
+#                   [--prewarm-past-60 ID [--prewarm-past-60-size D] --prewarm-scope-bytes N]
+#                   [--prewarm-past-search-limit]]
 #                  [--hub-claim-bytes N] [--pause-after-measured --pause-max D] [--after-hour-bound D]
 #                  [--swap-index swap --swap-index-bytes N | --swap-index first-commands] [--start-by T]
 #                  [--sql-proxy-image REF:<version>@sha256:DIGEST --sql-proxy-service-account SA --sql-proxy-admin-address IP
@@ -1252,7 +1253,8 @@
 #       refused without --prewarm-past-60, it without --prewarm, and --webhook-rates with it. A shape
 #       whose measured replay already misses the search limit (judge-input.json's
 #       request_line_p95.search above 1 s) skips the prewarm steps, which measure the time back
-#       within it; shape.json records that p95 and the skip, and the headroom steps still run. A
+#       within it; shape.json records that p95 and the skip, and the headroom steps still run.
+#       --prewarm-past-search-limit runs them all the same, for a dry run, which tries each step. A
 #       shape is shared or alone, and shape takes exactly one of --neighbour-profile FILE (shared:
 #       loadgen neighbour-drive in the runner, on the clone's DSN, -start-minute --neighbour-start-minute
 #       (default 0, from 0 to 59) and -minutes the measured replay's --duration in whole minutes,
@@ -2086,7 +2088,8 @@ STALE_SECONDS=900
 LOCK_READ_TRIES=3
 LOCK_READ_RETRY_SECONDS=2
 RUNNER_STOP_GRACE_SECONDS=120
-RUNNER_RUN_SLACK_SECONDS=900
+# Ten times production's sessions took 10 minutes to register before a replay's warm-up.
+RUNNER_RUN_SLACK_SECONDS=2700
 RUN_LABEL=dispatch-loadtest/run
 ROLE_LABEL=dispatch-loadtest/role
 BUILD_LABEL=dispatch-loadtest/build
@@ -8221,8 +8224,9 @@ replay_deleted_watch_start() {
   printf '%s\n' "$rv" >"$dir/pods-watch.resource-version"
   mkfifo "$dir/pods-watch.pipe" || die "making the deleted-pod watch pipe failed"
   bound=$((30 + $(duration_seconds "${OPT[duration]}") + RUNNER_RUN_SLACK_SECONDS + 600))
-  timeout "$bound" kubectl -n "$NS" get pods -l "$RUN_LABEL=$RUN" --watch-only --output-watch-events \
-    --resource-version="$rv" --request-timeout=0 -o json >"$dir/pods-watch.pipe" 2>"$dir/pods-watch.log" &
+  timeout "$bound" kubectl -n "$NS" get --raw \
+    "/api/v1/namespaces/$NS/pods?watch=1&labelSelector=${RUN_LABEL//\//%2F}%3D$RUN&resourceVersion=$rv&timeoutSeconds=$bound" \
+    >"$dir/pods-watch.pipe" 2>"$dir/pods-watch.log" &
   REPLAY_POD_WATCH_PID=$!
   (
     set +e
