@@ -31,6 +31,10 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 	if err := ctx.Err(); err != nil {
 		return FixturePublication{}, err
 	}
+	engineStore, err := fixtureEngineRoot(engineStore)
+	if err != nil {
+		return FixturePublication{}, err
+	}
 	if repo == "" {
 		repos, err := engineRepos(engineStore, true)
 		if err != nil {
@@ -137,6 +141,26 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 		}
 	}
 	return publication, errors.Join(failures...)
+}
+
+func fixtureEngineRoot(path string) (string, error) {
+	const separator = string(filepath.Separator)
+	parts := strings.Split(path, separator)
+	if slices.Contains(parts, "..") {
+		return "", fmt.Errorf("%w: engine store %q contains a parent component", ErrObjectIntegrity, path)
+	}
+	for len(parts) > 1 {
+		last := parts[len(parts)-1]
+		if last != "" && last != "." {
+			break
+		}
+		parts = parts[:len(parts)-1]
+	}
+	root := strings.Join(parts, separator)
+	if root == "" && strings.HasPrefix(path, separator) {
+		return separator, nil
+	}
+	return root, nil
 }
 
 // WithdrawFixture marks a named test generation in each authorized test bucket.
