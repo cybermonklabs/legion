@@ -3,58 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
-	"net/http"
+	"encoding/base64"
+	"maps"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
-
-type fakeJobLogging struct {
-	lines   []string
-	maxPage int
-	at      time.Time
-}
-
-func (f *fakeJobLogging) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost || r.URL.Path != "/v2/entries:list" {
-		http.Error(w, "no such route", http.StatusNotFound)
-		return
-	}
-	if r.Header.Get("Authorization") != "Bearer "+cloudsqlTestToken {
-		http.Error(w, "no credential", http.StatusUnauthorized)
-		return
-	}
-	var req entriesListRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	size := req.PageSize
-	if f.maxPage > 0 {
-		size = min(size, f.maxPage)
-	}
-	offset := 0
-	if req.PageToken != "" {
-		offset, _ = strconv.Atoi(req.PageToken)
-	}
-	end := min(offset+size, len(f.lines))
-	var entries []loggingEntry
-	for _, line := range f.lines[min(offset, end):end] {
-		entries = append(entries, loggingEntry{TextPayload: line, Timestamp: f.at})
-	}
-	page := entriesListPage{Entries: entries}
-	if end < len(f.lines) {
-		page.NextPageToken = strconv.Itoa(end)
-	}
-	_ = json.NewEncoder(w).Encode(page)
-}
 
 func frameToLines(t *testing.T, step, run string, names ...string) []string {
 	t.Helper()
@@ -341,6 +300,174 @@ func TestJobFilesRefusesANameOutsideTheStep(t *testing.T) {
 	for _, name := range []string{"../secret", "/etc/passwd", "sub/../../escape"} {
 		if err := frameStepFile(&bytes.Buffer{}, step, "run-7", name); err == nil {
 			t.Errorf("job-files framed %q, a name outside the step directory", name)
+		}
+	}
+}
+
+func loadgenProcess(t *testing.T, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(binary, args...)
+	cmd.Env = append(os.Environ(), testLoadgenEnv+"=1")
+	var out, said bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &said
+	err = cmd.Run()
+	return out.String(), said.String(), err
+}
+
+func savedTree(t *testing.T) (dir, held string, files map[string][]byte) {
+	t.Helper()
+	dir, held = t.TempDir(), filepath.Join(t.TempDir(), "held")
+	record := make([]byte, 3*jobFileChunkBytes+17)
+	for i := range record {
+		record[i] = byte(i*31 + 7)
+	}
+	files = map[string][]byte{
+		"shape/judge-input.json":              []byte("the input\n"),
+		"prewarm-stop/prewarm-rate-stop.json": record,
+		"prewarm-stop/search-records.csv":     bytes.Repeat([]byte("a line\n"), 30000),
+		"prewarm-stop/judge-input.json":       []byte("cut in the log\n"),
+		"prewarm-stop/pool-words.json":        []byte("the words of a search\n"),
+		"prewarm-stop/two words.txt":          []byte("no one token\n"),
+		"prewarm-stop/final-metrics-a.log":    bytes.Repeat([]byte("a request of someone\n"), 90000),
+		"prewarm-stop/phase/summary.json":     []byte("a listed name in a directory of its own\n"),
+	}
+	for name, b := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines := frameToLines(t, filepath.Join(dir, "shape"), "run-7", "judge-input.json")
+	cut := frameToLines(t, dir, "run-7", "prewarm-stop/judge-input.json")
+	if err := os.WriteFile(held, []byte(strings.Join(append(lines, cut[:1]...), "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir, held, files
+}
+
+// TestJobFilesOfATreeWritesListedFilesWithinItsBounds: job-files -tree frames the files below a directory
+// whose names may go to the log and that the log does not hold, the smallest first, within its bounds in
+// bytes and in time. files.json names every file with its bytes and its sha256, and why one was left out;
+// nothing of a file whose name is not on the list is written. job-files-fetch gives the framed ones back
+// below -out, byte for byte.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (fetchJobFiles in job_files.go), whose idle connections another test's httptest.Server.Close closes.
+func TestJobFilesOfATreeWritesListedFilesWithinItsBounds(t *testing.T) {
+	const late, unhashed = "left out: -max-time 1ns had passed", "; its sha256 is not known: -max-time 1ns had passed"
+	unlisted := map[string]string{
+		"steps/prewarm-stop/pool-words.json":     "left out: " + stepFileNotListed,
+		"steps/prewarm-stop/two words.txt":       "left out: " + stepFileNotListed,
+		"steps/prewarm-stop/final-metrics-a.log": "left out: " + stepFileNotListed + ": it holds a Dispatch pod's whole log",
+		"steps/prewarm-stop/phase/summary.json":  "left out: " + stepFileNotListed + ": it holds the files of the pre-window phase's replay",
+	}
+	within, outside := maps.Clone(unlisted), map[string]string{}
+	for name, why := range unlisted {
+		outside[name] = why + unhashed
+	}
+	maps.Copy(within, map[string]string{
+		"steps/shape/judge-input.json":              "held as judge-input.json",
+		"steps/prewarm-stop/judge-input.json":       "framed",
+		"steps/prewarm-stop/prewarm-rate-stop.json": "framed",
+		"steps/prewarm-stop/search-records.csv":     "left out: its 210000 bytes are over the 12512 left of -max-bytes 160000",
+	})
+	maps.Copy(outside, map[string]string{
+		"steps/shape/judge-input.json":              late,
+		"steps/prewarm-stop/judge-input.json":       late,
+		"steps/prewarm-stop/prewarm-rate-stop.json": late,
+		"steps/prewarm-stop/search-records.csv":     late,
+	})
+	for _, tc := range []struct {
+		name, bound string
+		want        map[string]string
+	}{{"bytes", "1m", within}, {"time", "1ns", outside}} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, held, files := savedTree(t)
+			framed, said, err := loadgenProcess(t, "job-files", "-tree", dir, "-prefix", "steps", "-held", held, "-max-bytes", "160000", "-max-time", tc.bound, "-run", "run-7")
+			if err != nil {
+				t.Fatalf("job-files -tree ended with %v: %s", err, said)
+			}
+			out, err := jobFilesFetchLines(t, strings.Split(strings.TrimRight(framed, "\n"), "\n"), 3)
+			if err != nil {
+				t.Fatalf("job-files-fetch: %v", err)
+			}
+			rec, _, err := readStepFile[struct {
+				Files []struct {
+					Name    string `json:"name"`
+					Bytes   int64  `json:"bytes"`
+					SHA256  string `json:"sha256"`
+					HeldAs  string `json:"held_as"`
+					LeftOut string `json:"left_out"`
+				} `json:"files"`
+			}](filepath.Join(out, "steps", "files.json"), "list", "job-files' list", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]string{}
+			for _, f := range rec.Files {
+				want := files[strings.TrimPrefix(f.Name, "steps/")]
+				if f.Bytes != int64(len(want)) {
+					t.Errorf("files.json gives %s %d bytes, want %d", f.Name, f.Bytes, len(want))
+				}
+				if f.SHA256 != sha256Hex(want) && (f.SHA256 != "" || !strings.Contains(f.LeftOut, "had passed") && !strings.Contains(f.LeftOut, "-max-bytes")) {
+					t.Errorf("files.json gives %s the sha256 %q, want its own", f.Name, f.SHA256)
+				}
+				b, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(f.Name)))
+				switch {
+				case err == nil && f.HeldAs == "" && f.LeftOut == "":
+					got[f.Name] = "framed"
+					if !bytes.Equal(b, want) {
+						t.Errorf("%s came back as %d bytes, want the %d of the tree", f.Name, len(b), len(want))
+					}
+				case err == nil:
+					t.Errorf("%s was framed, and files.json holds %+v of it", f.Name, f)
+				case f.HeldAs != "":
+					got[f.Name] = "held as " + f.HeldAs
+				default:
+					got[f.Name] = "left out: " + f.LeftOut
+					if chunk := base64.StdEncoding.EncodeToString(want[:min(len(want), 12)]); strings.Contains(framed, chunk) {
+						t.Errorf("%s was left out, and the log carries its first bytes", f.Name)
+					}
+					if listed := !strings.HasPrefix(f.LeftOut, stepFileNotListed); listed != strings.Contains(said, f.Name+": "+f.LeftOut) {
+						t.Errorf("job-files says of %s, left out since %q: %s; want a listed file named and an unlisted one counted", f.Name, f.LeftOut, said)
+					}
+				}
+			}
+			if !maps.Equal(got, tc.want) {
+				t.Errorf("files.json holds\n%v\nwant\n%v", got, tc.want)
+			}
+			if want := "4 files are not on the list"; !strings.Contains(said, want) {
+				t.Errorf("job-files does not say %q: %s", want, said)
+			}
+		})
+	}
+}
+
+func TestJobFilesOfATreeRefusesWhatItCannotBound(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	whole := []string{"-tree", dir, "-prefix", "steps", "-max-bytes", "10", "-max-time", "1s", "-run", "run-7"}
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"no bound in bytes":     {dropFlags(whole, "-max-bytes"), "-max-bytes"},
+		"no bound in time":      {dropFlags(whole, "-max-time"), "-max-time"},
+		"no prefix":             {dropFlags(whole, "-prefix"), "-prefix"},
+		"a prefix that escapes": {append(dropFlags(whole, "-prefix"), "-prefix", "../steps"), "-prefix"},
+		"a file beside a tree":  {append(slices.Clone(whole), "judge-input.json"), "judge-input.json"},
+		"a step beside a tree":  {append([]string{"-step", dir}, whole...), "-step"},
+		"a bound with no tree":  {[]string{"-step", dir, "-run", "run-7", "-max-bytes", "10", "judge-input.json"}, "-tree"},
+		"a tree that is absent": {append(dropFlags(whole, "-tree"), "-tree", filepath.Join(dir, "absent")), "absent"},
+	} {
+		if framed, said, err := loadgenProcess(t, append([]string{"job-files"}, tc.args...)...); err == nil || framed != "" || !strings.Contains(said, tc.want) {
+			t.Errorf("%s: job-files ended with %v, framed %q and said %q, want it refused naming %s", name, err, framed, said, tc.want)
 		}
 	}
 }
