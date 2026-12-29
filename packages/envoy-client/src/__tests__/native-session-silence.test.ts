@@ -63,12 +63,14 @@ test("rule 12: the silence of a new sign-in does not begin with an old repeat of
 
 test("rule 12: after an answer to the first try the silence of a read that is still wanted begins anew", () => {
   const rig = new Rig().start();
-  rig.advance(119_000);
   const { call } = rig.last("mail");
+  rig.advance(119_000);
+  expect(rig.last("mail").call).toBeGreaterThan(call);
   const first = page([copy(1)], 1n, { more: true });
   rig
     .event({ kind: "answer", call, answer: { request_id: "r", result: first } } as SessionEvent)
     .run();
+  rig.word("m1", "handled").answer("receipt", acknowledged(1n));
   const answeredAt = rig.now;
   rig.advance(answeredAt + 119_000);
   expect(silences(rig)).toEqual([]);
