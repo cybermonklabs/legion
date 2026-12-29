@@ -37,6 +37,7 @@ import {
   FakeNats,
   noInterest,
   openDelivery,
+  optionsWithoutRecords,
   recordingClient,
   sessionOptions,
   settled,
@@ -375,7 +376,7 @@ async function failingDelivery() {
     },
   }
   const channel = await startChannelSession(
-    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
+    optionsWithoutRecords(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
       notifier,
       startSignal: booting.signal,
     }),
@@ -433,6 +434,53 @@ test("control: a delivery that fails with no stop begun says so on stderr", asyn
   }
 })
 
+test.each([
+  ["with no stop begun", 1],
+  ["once the stop has begun", 0],
+] as const)(
+  "with records, a relayed message whose write fails %s is named on stderr %i times",
+  async (when, times) => {
+    const booting = new AbortController()
+    const writing = held()
+    const failing = held()
+    const nats = new FakeNats()
+    const channel = await startChannelSession(
+      sessionOptions(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
+        connection: nats,
+        notifier: {
+          notification: async () => {
+            writing.resolve()
+            await failing.promise
+            throw new Error("the bridge did not take the message")
+          },
+        },
+        startSignal: booting.signal,
+      }),
+    )
+    const stderr = stderrWrites()
+    try {
+      nats.emitRelay("ses_claude", {
+        subject: directSubject,
+        seq: 1,
+        raw: deliveryRaw,
+        reply: "_INBOX.1",
+      })
+      await waitSettled("the message reaching the failing notifier", writing.promise)
+      if (when === "once the stop has begun") booting.abort()
+      failing.resolve()
+      expect(await nats.settled("_INBOX.1")).toBe("nak")
+
+      const named = stderr.written.filter((line) =>
+        line.includes("the bridge did not take the message"),
+      )
+      expect(named).toHaveLength(times)
+    } finally {
+      stderr.restore()
+      await channel.shutdown()
+    }
+  },
+)
+
 async function heldFrameSession() {
   const booting = new AbortController()
   const writing = held()
@@ -462,7 +510,7 @@ async function heldFrameSession() {
     },
   })
   const channel = await startChannelSession(
-    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
+    optionsWithoutRecords(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
       notifier,
       client,
       startSignal: booting.signal,

@@ -8,6 +8,7 @@ import {
   refusedForGood,
 } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
+import { FOLLOW_CLOCK_ALLOWANCE_MS } from "@legion/envoy-client/host/follows";
 import {
   type HandledIdentity,
   type PersonIdentity,
@@ -155,37 +156,54 @@ const MAY_HIDE_A_STOP: Readonly<Record<string, true>> = {
   ACCEPT_SUPERSEDED: true,
 };
 
-function mayHideAStop(refusal: UserTurnRefusal, isFirst: boolean): boolean {
-  if (refusal.reason !== "failed") return false;
-  const { error } = refusal;
-  return refusedForGood(error)
-    ? error instanceof DispatchServiceError && Object.hasOwn(MAY_HIDE_A_STOP, error.code)
-    : !isFirst;
-}
-
 export interface StoppedUserTurn {
   readonly stopped: StopOutcome;
 }
 
 interface StopAwareAcceptOptions extends UserTurnAcceptOptions {
-  readonly frame?: (UserTurnAcceptFrame & Partial<Pick<ConsumerFrame, "late">>) | undefined;
+  readonly frame: (UserTurnAcceptFrame & Pick<ConsumerFrame, "late">) | undefined;
+  /**
+   * When the session was last stopped, by the server's clock. Dispatch tells the person of the
+   * newest attempt that it made before a Stop, also where its frame has not reached the session.
+   */
+  readonly stoppedAt: () => number | undefined;
+}
+
+function isBeforeStop({ rendered, stoppedAt }: StopAwareAcceptOptions): boolean {
+  const stopped = stoppedAt();
+  if (stopped === undefined) return false;
+  const madeAt = rendered.envelope?.issued_at;
+  return madeAt === undefined || madeAt <= stopped + FOLLOW_CLOCK_ALLOWANCE_MS;
+}
+
+function mayHideAStop(refusal: UserTurnRefusal, options: StopAwareAcceptOptions): boolean {
+  if (refusal.reason === "handled") return isBeforeStop(options);
+  if (refusal.reason !== "failed") return false;
+  const { error } = refusal;
+  return refusedForGood(error)
+    ? error instanceof DispatchServiceError && Object.hasOwn(MAY_HIDE_A_STOP, error.code)
+    : options.frame?.late !== false || isBeforeStop(options);
 }
 
 export async function acceptUnlessStopped(
   options: StopAwareAcceptOptions
 ): Promise<AcceptedUserTurnDelivery | StoppedUserTurn | undefined> {
-  const isFirst = options.frame?.late === false;
   let refused: UserTurnRefusal | undefined;
   const accepted = await acceptUserTurn({
     ...options,
     warn: (refusal) => {
-      if (mayHideAStop(refusal, isFirst)) refused = refusal;
+      if (mayHideAStop(refusal, options)) refused = refusal;
       else options.warn(refusal);
     },
   });
   if (accepted === "withdrawn") return { stopped: WITHDRAWN_AT_DISPATCH };
   if (refused === undefined) return accepted;
-  const stopped = await readStopOutcome(options.dispatch, options.actorId, refused.delivery);
+  const dispatch: DispatchSource = async (timeoutMs) => {
+    const client = await options.dispatch(timeoutMs);
+    if (client === undefined) throw new Error("the session no longer has Dispatch settings");
+    return client;
+  };
+  const stopped = await readStopOutcome(dispatch, options.actorId, refused.delivery);
   if (stopped !== undefined) return { stopped };
   options.warn(refused);
   return undefined;
