@@ -48,6 +48,13 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   It also keeps the work that the launcher owes after an interrupted turn, or after a failed one with a new try, and a turn that the program started itself and that completes does not settle it.
   One process at a time has the journal open, and a second launcher of the same agent ends at once.
   When the journal cannot be saved until the runner ends, the runner returns an error with the number of turns whose end is missing there.
+  The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.
+  The state directory, and Claude Code's directory in it, is one path for the launcher and for the role, because the issue's volume is mounted at the same place in both; only the private directory of a generation has two views, and a path outside the role's own directory is refused by name.
+  Each file of a run is read in the pod's image before the run begins, and the error names the file, the sandbox and the pod, because the launcher knows no name of its image.
+  The keeper takes a fence for each conversation of the run, and it reads that its generation still holds the claim in the same transaction in which it takes the next fence; a launcher whose claim a later generation took writes no row of any conversation.
+  An end of a turn that was saved before a restart goes out under the run and the conversation in which the turn ran, not under the one that sends it, and the hello says which of these frames the daemon takes.
+
+- A command of the role holds its generation before it makes its home, and no command starts for a generation that has ended, so a stop that reads no child and a next start cannot run beside the commands of the generation before them. Each command builds its home in a directory of its own, which goes when the command ends; the directory that holds those homes goes with the last command out. A command's process group is ended while the leader is not yet reaped, because a reaped leader's ID is free and the kill could otherwise reach another group.
 
 - Clients carry the daemon's own writes out to other services, among them Dispatch, the Envoy listener and GitHub.
 

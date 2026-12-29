@@ -138,7 +138,6 @@ type LauncherHello struct {
 	CredentialWait     bool   `json:"credentialWait,omitempty"`
 	ActsAfterGiveUp    bool   `json:"actsAfterGiveUp,omitempty"`
 	Pool               bool   `json:"pool,omitempty"`
-	// AgentPrograms are the programs that this launcher can run by a start with an Agent.
 	AgentPrograms []string `json:"agentPrograms,omitempty"`
 }
 
@@ -201,11 +200,7 @@ type LauncherHelloAck struct {
 	VolumeTrim  *LauncherVolumeTrim  `json:"volumeTrim,omitempty"`
 	KernelKills bool                 `json:"kernelKills,omitempty"`
 	AgentKills  bool                 `json:"agentKills,omitempty"`
-	// AgentRuns says that this daemon takes launcher_start_task and launcher_turn_ended. A launcher sends
-	// neither without it, because an unknown frame ends the connection.
 	AgentRuns bool `json:"agentRuns,omitempty"`
-	// DeclaredWaits says that this daemon takes the waits that an agent saved. Without it the launcher
-	// keeps each one and the runner goes on with the ends of its turns.
 	DeclaredWaits bool `json:"declaredWaits,omitempty"`
 }
 
@@ -329,11 +324,7 @@ const (
 type LauncherChild struct {
 	Generation uint64 `json:"generation"`
 	PID        int    `json:"pid"`
-	// Agent is nil until the conversation of a run that a start with an Agent began is open.
 	Agent *LauncherAgent `json:"agent,omitempty"`
-	// AgentSecrets is the key and the pod's token of a run whose login the launcher gives, which a
-	// shim gives in its own hello2. It comes with the child, before a conversation is open, and
-	// again at each connection with the token read anew.
 	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
 }
 
