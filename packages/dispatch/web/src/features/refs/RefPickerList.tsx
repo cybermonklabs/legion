@@ -1,4 +1,4 @@
-import { Button, Listbox, ListboxRow } from "@legion/design/ui";
+import { Listbox, ListboxRow } from "@legion/design/ui";
 import { type ReactNode, useId, useLayoutEffect, useRef } from "react";
 import { Timestamp, useRelativeTimeTick } from "../../components/list/age";
 import { relativeTimeLabel } from "../../components/list/relative-time";
@@ -121,15 +121,16 @@ export function RefPartsControl({
 }): ReactNode {
   if (row.parts === undefined) return null;
   return (
-    <Button
+    <button
+      className={`max-w-[calc(50%-1.25rem)] shrink-0 truncate rounded-md px-2 py-1 text-xs font-medium ${textOptionDescription}`}
       onClick={(event) => {
         event.stopPropagation();
         picker.openParts(row.id);
       }}
-      variant="ghost"
+      type="button"
     >
       {words.parts[row.parts.kind].control}
-    </Button>
+    </button>
   );
 }
 

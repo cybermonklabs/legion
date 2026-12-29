@@ -346,6 +346,43 @@ test("a decision block's answer area picks a session the same way and asks back 
   }
 });
 
+// SLOW(>=2s): the conversation is drawn, and its list opened and pressed at three widths.
+test("the middle of a session's row picks the session on a narrow screen, and Documents stands beside it @phone", async ({
+  browser,
+  hasTouch,
+}) => {
+  const { ask, issue } = await seedOpenAsk();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const field = page
+      .locator("#issue-conversation-panel")
+      .getByTestId(`ask-${ask.id}`)
+      .getByLabel("Your answer");
+    for (const width of [320, 375, 390]) {
+      await page.setViewportSize({ height: 844, width });
+      const list = await openRefPicker(field, "Ask @");
+      const row = list.getByRole("option", { name: /^Planner\b/ });
+      const documents = row.getByRole("button", { name: "Documents" });
+      await expect(documents).toBeVisible();
+      const past = await row.evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        const button = node.querySelector("button")?.getBoundingClientRect();
+        return button === undefined ? Number.NaN : button.left - (box.left + box.width / 2);
+      });
+      expect(
+        past,
+        `at ${width} px a finger on the middle of the row reaches Documents`
+      ).toBeGreaterThan(16);
+      await (hasTouch ? row.tap() : row.click());
+      await expect(field).toHaveValue(`Ask ${plannerMention}`);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
 test("the Conversation tab's copy of an ask, and the reply box under an answered ask, send a picked session @phone", async ({
   browser,
 }) => {
