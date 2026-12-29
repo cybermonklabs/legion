@@ -585,6 +585,65 @@ test.each([
   }
 );
 
+test("a check state event rereads the checks when their first read fails", async () => {
+  jest.useFakeTimers();
+  const client = newClient({ staleTime: Infinity });
+  const heldChecks = Promise.withResolvers<Response>();
+  const pullPath = "repos/Acme/Widgets/pulls/7";
+  const checkPath = `repos/Acme/Widgets/commits/${PULL_HEAD}/check-runs?per_page=100&page=1`;
+  const workflowPath = `repos/Acme/Widgets/actions/runs?head_sha=${PULL_HEAD}&per_page=100&page=1`;
+  let checksReads = 0;
+  const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) => {
+    if (path === pullPath) {
+      return Response.json({ head: { sha: PULL_HEAD }, state: "open", title: "Ship the header" });
+    }
+    if (path === checkPath) {
+      if (++checksReads === 1) return heldChecks.promise;
+      return Response.json({
+        check_runs: [{ id: 1, name: "build", status: "completed", conclusion: "success" }],
+      });
+    }
+    if (path === workflowPath) return Response.json({ total_count: 0, workflow_runs: [] });
+    throw new Error(`Unexpected GitHub read: ${path}`);
+  });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <GitHubFeed>
+        <GitHubLink link={{ kind: "github_pr", url: PULL_URL }} />
+      </GitHubFeed>
+    </QueryClientProvider>
+  );
+  try {
+    await advance(100);
+    expect(githubRest.mock.calls.map(([path]) => path)).toEqual([pullPath, checkPath]);
+    const { socket, sub } = openFeed();
+    receive(socket, eventFrame(sub, checkChanged(1, "acme/widgets", PULL_HEAD, 7)));
+    await advance(BATCH_WINDOW_MS);
+    expect(githubRest.mock.calls.map(([path]) => path)).toEqual([pullPath, checkPath]);
+
+    await act(async () => {
+      heldChecks.reject(new Error("The first check-runs request failed"));
+    });
+    await advance(100);
+    const card = within(view.container);
+    expect(card.getByText("checks: unavailable")).toBeDefined();
+    await advance(MIN_REFETCH_INTERVAL_MS);
+    const recoveryReads = githubRest.mock.calls
+      .slice(2)
+      .filter(([path]) => path === checkPath || path === workflowPath)
+      .map(([path, init]) => [path, init?.headers?.["Cache-Control"]]);
+    expect(recoveryReads).toEqual([
+      [checkPath, "no-cache"],
+      [workflowPath, "no-cache"],
+    ]);
+    expect(card.getByText("checks: success")).toBeDefined();
+  } finally {
+    view.unmount();
+    githubRest.mockRestore();
+    realClock();
+  }
+});
+
 test("a fork check event refreshes both parent pull requests and leaves the fork's same-number card alone", async () => {
   jest.useFakeTimers();
   const client = newClient({ staleTime: Infinity });
