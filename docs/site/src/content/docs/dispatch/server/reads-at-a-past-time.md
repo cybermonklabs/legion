@@ -50,7 +50,7 @@ The keyword fill sets `idle_in_transaction_session_timeout` so PostgreSQL frees 
 Dispatch disables PostgreSQL JIT compilation: compiling a meaning search at a cut took 7.5 s of an 8.3 s read.
 Production's Cloud SQL runs with JIT off too, so a time measured with JIT on includes compilation that production never pays.
 A statement bound to a cut holds the cut in its text, so Dispatch sends it in pgx's describe-cache mode: the default mode would leave a prepared statement on the connection for each cut.
-pgx has no mode for one batch, so Dispatch sends a batch's statements at a cut one at a time.
+pgx has no mode for one batch, so Dispatch sends a batch's statements at a cut one at a time, but for a one-trip batch (`SendBatchInOneTrip`), which it encodes itself and sends whole.
 Name each base table of a shadow with the schema `public`, so that no shadow reads another shadow.
 The approval-event GIN index carries `payload ? 'approval'` in its predicate so unrelated ask-event queries do not imply the partial index and scan it whole; candidate reads must state the same predicate to use it.
 Its `fastupdate` setting stays off so lookups do not scan a pending list of unrelated event writes.
