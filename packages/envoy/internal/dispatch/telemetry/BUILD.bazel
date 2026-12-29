@@ -857,7 +857,6 @@ _CONTAINER_BINARY = "telemetry_containers_acceptance_edges_test"
         ] else []),
         deadline = budget[1],
         env = {"TELEMETRY_GITHUB_USE_REQUIRE_SEED": "1"} if github_use_volume else {},
-        package_test_files = not github_use_volume,
         services = [
             clickhouse[0],
             "nats_event_store",
