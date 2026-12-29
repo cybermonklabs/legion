@@ -598,7 +598,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		case takenDirectCopy:
 			err := handOverDirectFrame(ctx, cfg, record.Previous, successor, frame, message)
 			if copyTooLarge(err) {
-				ended := endedOriginCopy{path: originCopyHandover, replaced: record.Previous, origin: addressedSubject(message), sequence: message.Sequence, item: frame.Envelope(), refusal: err}
+				ended := endedOriginCopy{path: originCopyHandover, replaced: record.Previous, origin: message.Keep.Origin, addressed: addressedSubject(message), sequence: message.Sequence, item: frame.Envelope(), refusal: err}
 				if err := ended.end(ctx, cfg); err != nil {
 					return stop(err)
 				}

@@ -91,6 +91,7 @@ func reportOriginCopyTooLarge(cfg listenerDeliveryHandlerConfig, level slog.Leve
 type endedOriginCopy struct {
 	path, origin   string
 	role, replaced string
+	addressed      string
 	sequence       uint64
 	item           contracts.Envelope
 	refusal        error
@@ -110,7 +111,7 @@ func (e endedOriginCopy) told() (addressed, received string) {
 		}
 		return e.sentTo(), received
 	}
-	session := sessionNamedBy(e.origin)
+	session := sessionNamedBy(e.addressed)
 	if session == "" {
 		return "a session", "The session that the message was sent to, or a session that replaced it, may have received the message."
 	}

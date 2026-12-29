@@ -1,6 +1,7 @@
 package store
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -202,7 +203,7 @@ func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanc
 			renewal.sent[role] = *renewed.sent
 		}
 		if len(renewal.Unjudged) > 0 && renewed.unadopted || unjudgedRoles[role] && renewed.superseded != nil {
-			r.renewalFailures.record(r.now(), renewalFailureKey{role: role, sessionID: sessionID},
+			r.recordRenewalFailure(role, sessionID, stated.of(role),
 				fmt.Errorf("renew role %s's claim held by %s: a rule of the request could not be read: %w", DiagnosticName(role), sessionID, renewal.RuleErr))
 		}
 		switch {
@@ -453,7 +454,7 @@ func roleOfTopic(topic string) (string, bool) {
 //
 // A read of the claim that did not answer or failed - ErrMalformedRoleClaim and a key the bus
 // refuses included - and a write that did not answer or failed are this renewal's failures: each
-// is returned naming role and recorded against role and sessionID (renewalFailures.record),
+// is returned naming role and recorded against role and sessionID (recordRenewalFailure),
 // since such a claim may be sessionID's and is then not renewed. A lost compare-and-swap, a claim
 // of another session or process, a handed-back claim and a role with no claim record are none:
 // the record said what stands, and nothing of sessionID's went unrenewed. A write that landed
@@ -463,7 +464,7 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 	claim, err := stated.readClaim(ctx, r, role)
 	if err != nil {
 		err = fmt.Errorf("renew role %s's claim held by %s: %w", DiagnosticName(role), sessionID, err)
-		r.renewalFailures.record(r.now(), key, err)
+		r.recordRenewalFailure(role, sessionID, stated, err)
 		return claimRenewal{}, err
 	}
 	var sent *RoleClaim
@@ -510,7 +511,7 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 	switch {
 	case err != nil:
 		err = fmt.Errorf("renew role %s's claim held by %s: %w", DiagnosticName(role), sessionID, err)
-		r.renewalFailures.record(r.now(), key, err)
+		r.recordRenewalFailure(role, sessionID, stated, err)
 		return claimRenewal{sent: sent}, err
 	case outcome == roleClaimWriteLanded:
 		r.renewalFailures.clear(key)
@@ -537,24 +538,62 @@ type renewalFailureKey struct {
 	sessionID string
 }
 
+const (
+	statedFailuresOfARequest = 64
+	statedFailuresKept       = 4096
+)
+
 type renewalFailures struct {
-	mu      sync.Mutex
-	entries map[renewalFailureKey]RenewalFailure
+	mu          sync.Mutex
+	entries     map[renewalFailureKey]RenewalFailure
+	stated      map[renewalFailureKey]*list.Element
+	statedByAge list.List
 }
 
 func (f *renewalFailures) record(now time.Time, key renewalFailureKey, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.drop(key)
+	f.put(now, key, err)
+}
+
+func (f *renewalFailures) recordStated(now time.Time, key renewalFailureKey, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, held := f.entries[key]; held && f.stated[key] == nil {
+		f.put(now, key, err)
+		return
+	}
+	f.drop(key)
+	if f.statedByAge.Len() == statedFailuresKept {
+		f.drop(f.statedByAge.Front().Value.(renewalFailureKey))
+	}
+	if f.stated == nil {
+		f.stated = map[renewalFailureKey]*list.Element{}
+	}
+	f.stated[key] = f.statedByAge.PushBack(key)
+	f.put(now, key, err)
+}
+
+func (f *renewalFailures) put(now time.Time, key renewalFailureKey, err error) {
 	if f.entries == nil {
 		f.entries = map[renewalFailureKey]RenewalFailure{}
 	}
 	f.entries[key] = RenewalFailure{At: now, Err: err}
 }
 
+func (f *renewalFailures) drop(key renewalFailureKey) {
+	delete(f.entries, key)
+	if place := f.stated[key]; place != nil {
+		f.statedByAge.Remove(place)
+		delete(f.stated, key)
+	}
+}
+
 func (f *renewalFailures) clear(key renewalFailureKey) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	delete(f.entries, key)
+	f.drop(key)
 }
 
 func (f *renewalFailures) get(key renewalFailureKey) (RenewalFailure, bool) {
@@ -567,9 +606,11 @@ func (f *renewalFailures) get(key renewalFailureKey) (RenewalFailure, bool) {
 func (f *renewalFailures) prune(now time.Time, window time.Duration) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	maps.DeleteFunc(f.entries, func(_ renewalFailureKey, failure RenewalFailure) bool {
-		return now.Sub(failure.At) >= window
-	})
+	for key, failure := range f.entries {
+		if now.Sub(failure.At) >= window {
+			f.drop(key)
+		}
+	}
 }
 
 // RecordRenewalFailures records cause against each role a renewal of sessionID would weigh, for a
@@ -579,7 +620,12 @@ func (f *renewalFailures) prune(now time.Time, window time.Duration) {
 // registration needs, the listener still renews the roles after this record. A role renewed then
 // loses the record, and any other keeps it, one refused as superseded included: the 503 does not
 // tell the process of that refusal.
-func (r *Registry) RecordRenewalFailures(sessionID string, cause error, topics ...string) {
+//
+// It records cause against the roles of stated too, and answers those that neither the copies nor
+// topics name, for the caller to renew (HolderStatement.OnRecord). A request can state any name, so
+// these are 64 at most, only names that a claim can be stored under, and the registry keeps 4,096
+// of their records in all: a further one replaces the oldest.
+func (r *Registry) RecordRenewalFailures(sessionID string, cause error, stated HolderEpochs, topics ...string) []string {
 	if row, ok := r.Cached(sessionID); ok {
 		topics = slices.Concat(topics, row.Topics)
 	}
@@ -587,6 +633,27 @@ func (r *Registry) RecordRenewalFailures(sessionID string, cause error, topics .
 	for _, role := range roles {
 		r.renewalFailures.record(r.now(), renewalFailureKey{role: role, sessionID: sessionID},
 			registrationRenewalFailure{role: role, sessionID: sessionID, cause: cause})
+	}
+	var onlyStated []string
+	bucket := r.roles()
+	for _, role := range slices.Sorted(maps.Keys(stated)) {
+		if len(onlyStated) == statedFailuresOfARequest {
+			break
+		}
+		if _, known := slices.BinarySearch(roles, role); known || bucket.RefusesWrite(role) != nil {
+			continue
+		}
+		role = strings.Clone(role)
+		r.renewalFailures.recordStated(r.now(), renewalFailureKey{role: role, sessionID: sessionID},
+			registrationRenewalFailure{role: role, sessionID: sessionID, cause: cause})
+		onlyStated = append(onlyStated, role)
+	}
+	return onlyStated
+}
+
+func (r *Registry) recordRenewalFailure(role, sessionID string, stated roleEpochStatement, err error) {
+	if !stated.onRecord {
+		r.renewalFailures.record(r.now(), renewalFailureKey{role: role, sessionID: sessionID}, err)
 	}
 }
 

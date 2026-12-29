@@ -272,12 +272,17 @@ func newOutageHolder(t *testing.T, laned bool) (holder outageHolder, blind func(
 
 func (h outageHolder) register(t *testing.T, instance string, epochs map[string]uint64, topics []string) *httptest.ResponseRecorder {
 	t.Helper()
+	return h.registerSession(t, privIntruder, instance, epochs, topics)
+}
+
+func (h outageHolder) registerSession(t *testing.T, sessionID, instance string, epochs map[string]uint64, topics []string) *httptest.ResponseRecorder {
+	t.Helper()
 	var body listenerwire.SubscribeRequest
-	if err := json.Unmarshal([]byte(consumerRegistration(privIntruder, "epoch-1", append([]string{releaseKeptTopic}, topics...)...)), &body); err != nil {
+	if err := json.Unmarshal([]byte(consumerRegistration(sessionID, "epoch-1", append([]string{releaseKeptTopic}, topics...)...)), &body); err != nil {
 		t.Fatal(err)
 	}
 	body.ClientInstanceID, body.HolderEpochs = instance, epochs
-	return h.call(t, http.MethodPost, h.namedToken(privIntruder, "INFRA"), "/v1/interests/subscribe", string(mustJSON(t, body)))
+	return h.call(t, http.MethodPost, h.namedToken(sessionID, "INFRA"), "/v1/interests/subscribe", string(mustJSON(t, body)))
 }
 
 func (h outageHolder) rewrite(t *testing.T, role string, change func(*store.RoleClaim)) store.RoleClaim {
@@ -494,15 +499,18 @@ func TestALongListOutageLeavesNoRoleToASecondProcess(t *testing.T) {
 func TestARoleThatAListOutageLeavesUnrenewedGoesToNoSecondProcess(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		laned bool
-		older uint64
-		claim func(*store.RoleClaim)
-		entry func(*session.SessionEntry)
+		name   string
+		laned  bool
+		older  uint64
+		madeUp int
+		claim  func(*store.RoleClaim)
+		entry  func(*session.SessionEntry)
 	}{
 		{name: "refused for an older epoch", older: 1},
 		{name: "whose claim names no process", laned: true, claim: func(claim *store.RoleClaim) { claim.ClientInstanceID = "" }},
-		{name: "of a session whose entry names another machine", entry: func(entry *session.SessionEntry) { entry.MachineID = "another-machine" }},
+		{name: "of a session whose entry names another machine", entry: movedToAnotherMachine},
+		{name: "stated as the last of 64 by a session whose entry names another machine", madeUp: 63, entry: movedToAnotherMachine},
+		{name: "in the stored registration of a session that states 100 others and whose entry names another machine", laned: true, madeUp: 100, entry: movedToAnotherMachine},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -523,9 +531,9 @@ func TestARoleThatAListOutageLeavesUnrenewedGoesToNoSecondProcess(t *testing.T) 
 				}
 			}
 			before := epochLeaderClaim(t, registry, missedRole)
-			var epochs map[string]uint64
+			epochs := madeUpRoles(0, row.madeUp)
 			if !row.laned {
-				epochs = map[string]uint64{missedRole: before.HolderEpoch() - row.older}
+				epochs[missedRole] = before.HolderEpoch() - row.older
 			}
 			blind()
 
@@ -603,6 +611,80 @@ func TestAReadThatNobodyAnswersCostsAnOutageNoKnownRenewal(t *testing.T) {
 				if revision == before[what] {
 					t.Errorf("%s still stands at revision %d, want the heartbeat to renew it", what, revision)
 				}
+			}
+		})
+	}
+}
+
+func movedToAnotherMachine(entry *session.SessionEntry) { entry.MachineID = "another-machine" }
+
+func madeUpRoles(request, count int) map[string]uint64 {
+	epochs := make(map[string]uint64, count)
+	for i := range count {
+		epochs[fmt.Sprintf("a-made-up-role-%03d-%03d", request, i)] = 1
+	}
+	return epochs
+}
+
+// TestAListOutageKeepsFewRecordsOfRolesThatOnlyRequestsName holds the memory that refused registrations can take.
+// Each states 100 roles that no claim, no stored registration and no copy of the listener names, and leaves a
+// record of 64 of them at most. The listener keeps 4,096 of these records, the newest, and they push out no record
+// of a role that a session holds.
+func TestAListOutageKeepsFewRecordsOfRolesThatOnlyRequestsName(t *testing.T) {
+	t.Parallel()
+	const stated, ofOneRequest, kept, requests = 100, 64, 4096, 4096/64 + 2
+	for _, row := range []struct{ name, session string }{
+		{"of a session with nothing stored", "ses_outage_nothing_stored"},
+		{"of a session whose entry is renewed, where no claim that a request states can be read", privIntruder},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			holder, blind := newOutageHolder(t, true)
+			registry := holder.deps.registry
+			held := map[string]uint64{holder.own: epochLeaderClaim(t, registry, holder.own).HolderEpoch()}
+			swapRegistryRoleHandle(t, registry, withNoLeader)
+			blind()
+			requirePrivateListOutage(t, holder.register(t, holdingProcess, held, nil), "the holder's heartbeat")
+
+			recorded := func(request int) int {
+				count := 0
+				for role := range madeUpRoles(request, stated) {
+					if _, failed := registry.RenewalFailedWithin(role, row.session, time.Hour); failed {
+						count++
+					}
+				}
+				return count
+			}
+			noKeys := []string{"a claim's key holds no space", "a" + strings.Repeat("x", 4096)}
+			needsTheList := []string{"notifications.dispatch.issue.PUB.PUB-1"}
+			for request := range requests {
+				epochs := madeUpRoles(request, stated)
+				for _, role := range noKeys {
+					epochs[role] = 1
+				}
+				if row.session == privIntruder {
+					epochs[holder.own] = held[holder.own]
+				}
+				requirePrivateListOutage(t, holder.registerSession(t, row.session, holdingProcess, epochs, needsTheList), "a registration that states made-up roles")
+				if got := recorded(request); got != ofOneRequest && (request == 0 || request == requests-1) {
+					t.Errorf("request %d left a record of %d of the %d roles it made up, want %d", request, got, stated, ofOneRequest)
+				}
+			}
+
+			total := 0
+			for request := range requests {
+				total += recorded(request)
+			}
+			if total != kept || recorded(0) != 0 {
+				t.Errorf("%d requests left %d records, %d of them of the first, want the newest %d", requests, total, recorded(0), kept)
+			}
+			for _, role := range noKeys {
+				if _, failed := registry.RenewalFailedWithin(role, row.session, time.Hour); failed {
+					t.Errorf("the listener keeps a record of %.40q, which no claim can be stored under", role)
+				}
+			}
+			if _, failed := registry.RenewalFailedWithin(holder.own, privIntruder, time.Hour); !failed {
+				t.Errorf("the made-up roles pushed out the record of %s, which its session holds and could not renew", holder.own)
 			}
 		})
 	}

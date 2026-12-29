@@ -238,6 +238,9 @@ func TestTheLetterOfACopyThatLostItsAddresseeNamesNoSession(t *testing.T) {
 			if !strings.Contains(letters[0].Payload, "The session that the message was sent to, or a session that replaced it, may have received the message.") {
 				t.Errorf("the letter does not say that the session it was sent to, or one that replaced it, may have the message:\n%s", letters[0].Payload)
 			}
+			if lines := linesIn(rig.harness.logs.String(), originCopyTooLargeLine, map[string]any{"level": "WARN", "path": originCopyHandover, "event_id": item.EventID, "origin_subject": first}); len(lines) != 1 {
+				t.Errorf("the listener logged the ended copy with its stored origin %q %d times, want once", first, len(lines))
+			}
 		})
 	}
 }

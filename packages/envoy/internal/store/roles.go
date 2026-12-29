@@ -600,6 +600,7 @@ type HolderStatement struct {
 	own        map[string]RoleClaim
 	refused    map[string]uint64
 	adoptsNone bool
+	onRecord   []string
 }
 
 // NewHolderStatement is the statement of epochs, weighed against the claims whose holder shown
@@ -613,6 +614,14 @@ func NewHolderStatement(epochs HolderEpochs, shown HolderShown) HolderStatement 
 // takes over none that names no process yet (Registry.RenewRoleClaims).
 func (s HolderStatement) AdoptingNone() HolderStatement {
 	s.adoptsNone = true
+	return s
+}
+
+// OnRecord is s for the renewal that follows Registry.RecordRenewalFailures, and roles are those
+// that it answered. Each has its record already, so a renewal of one that fails adds none, and one
+// that writes clears it.
+func (s HolderStatement) OnRecord(roles []string) HolderStatement {
+	s.onRecord = roles
 	return s
 }
 
@@ -652,7 +661,7 @@ func (s HolderStatement) Refused(roleKey string) bool {
 
 func (s HolderStatement) of(roleKey string) roleEpochStatement {
 	epoch := s.epochs[roleKey]
-	return roleEpochStatement{epoch: epoch, named: epoch != 0, shown: s.shown, own: s.own[roleKey], adoptsNone: s.adoptsNone}
+	return roleEpochStatement{epoch: epoch, named: epoch != 0, shown: s.shown, own: s.own[roleKey], adoptsNone: s.adoptsNone, onRecord: slices.Contains(s.onRecord, roleKey)}
 }
 
 func (s HolderStatement) namedRoles() []string {
@@ -671,6 +680,7 @@ type roleEpochStatement struct {
 	shown      HolderShown
 	own        RoleClaim
 	adoptsNone bool
+	onRecord   bool
 }
 
 func (s roleEpochStatement) sent(claim RoleClaim) bool {
