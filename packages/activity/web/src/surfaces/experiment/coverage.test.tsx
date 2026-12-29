@@ -291,6 +291,29 @@ test("the Experiment chooser reports unknown membership when no choices can be c
   expect(view.getByText(detail)).toBeDefined();
 });
 
+test("the Experiment chooser shows an unverified candidate beside confirmed choices", async () => {
+  const detail = "The store could not verify membership for fixture-candidate.";
+  const view = await chooser({
+    ...emptyList,
+    experiments: [{ id: "trial-a", sessions: 1, repository: false }],
+    receipt: {
+      ...emptyList.receipt,
+      coverage: [
+        ...emptyList.receipt.coverage,
+        {
+          source: "sessions unknown at the cut",
+          host: "fixture-host",
+          through: null,
+          state: "unknown",
+          detail,
+        },
+      ],
+    },
+  });
+  expect(view.getByRole("button", { name: "trial-a" })).toBeDefined();
+  expect(view.getByText(detail)).toBeDefined();
+});
+
 test("the Experiment chooser reports no sessions for a complete empty list", async () => {
   const view = await chooser(emptyList);
   expect(view.getByText(emptyMessage)).toBeDefined();

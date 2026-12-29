@@ -535,14 +535,11 @@ function ExperimentChooser({
         Choose an experiment
       </h3>
       {experiments.length === 0 ? (
-        <>
-          <p className={textSecondaryOnSurface}>
-            {unknownSessionCoverage.length > 0
-              ? "Experiment membership is unknown in this window."
-              : "No experiment has sessions in this window."}
-          </p>
-          <SessionCoverage coverage={unknownSessionCoverage} />
-        </>
+        <p className={textSecondaryOnSurface}>
+          {unknownSessionCoverage.length > 0
+            ? "Experiment membership is unknown in this window."
+            : "No experiment has sessions in this window."}
+        </p>
       ) : (
         <ul className="grid gap-1">
           {experiments.map((experiment) => (
@@ -567,6 +564,7 @@ function ExperimentChooser({
           ))}
         </ul>
       )}
+      <SessionCoverage coverage={unknownSessionCoverage} />
     </section>
   );
 }
