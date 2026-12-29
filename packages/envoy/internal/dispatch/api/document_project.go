@@ -10,19 +10,20 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
-func documentRowOf(route apiRoute) projectPath {
+func documentRowOf(route core.ApiRoute) core.ProjectPathForAPI {
 	switch {
 	case route.IDs != nil && route.IDs.Kind == "artifact", holdsSegments(route.Pattern, "/artifacts/{id}"):
-		return projectPathArtifact
+		return core.ProjectPathArtifactForAPI
 	case holdsSegments(route.Pattern, "/marks/{kind}/{id}"):
 		return projectPathMarkedDocument
 	}
-	return projectPathNone
+	return core.ProjectPathNoneForAPI
 }
 
 func holdsSegments(pattern, part string) bool {
@@ -30,9 +31,9 @@ func holdsSegments(pattern, part string) bool {
 }
 
 // withinSeenDocument holds a route the sight gate admits every full member to while no statement
-func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) withinSeenDocument(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	of := documentRowOf(route)
-	if route.Sight != sightUntilPrivate || of == projectPathNone {
+	if route.Sight != core.SightUntilPrivateForAPI || of == core.ProjectPathNoneForAPI {
 		return handler
 	}
 	resolve, _ := s.resolverOf(of)
@@ -45,7 +46,7 @@ func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) ht
 }
 
 // hiddenDocumentAnswer is what route answers a request withinSeenDocument finds naming a document
-func (s *server) hiddenDocumentAnswer(route apiRoute, of projectPath, handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) hiddenDocumentAnswer(route core.ApiRoute, of core.ProjectPathForAPI, handler http.HandlerFunc) http.HandlerFunc {
 	missing := s.missingDocumentAnswer(route)
 	if !readsDocumentByID(route, of) {
 		return missing
@@ -53,12 +54,12 @@ func (s *server) hiddenDocumentAnswer(route apiRoute, of projectPath, handler ht
 	return markedByID(handler, missing)
 }
 
-func readsDocumentByID(route apiRoute, of projectPath) bool {
-	return of == projectPathMarkedDocument || of == projectPathArtifact && route.IDs != nil && route.IDs.Kind == "artifact"
+func readsDocumentByID(route core.ApiRoute, of core.ProjectPathForAPI) bool {
+	return of == projectPathMarkedDocument || of == core.ProjectPathArtifactForAPI && route.IDs != nil && route.IDs.Kind == "artifact"
 }
 
 // or as a mark's target, the paths withinSeenDocument holds: the 404 the route gives an id that
-func (s *server) missingDocumentAnswer(route apiRoute) http.HandlerFunc {
+func (s *server) missingDocumentAnswer(route core.ApiRoute) http.HandlerFunc {
 	code, message := apicode.ArtifactNotFound, "artifact not found"
 	if route.IDs != nil && !route.IDs.NotFound.IsZero() {
 		code = route.IDs.NotFound
@@ -67,7 +68,7 @@ func (s *server) missingDocumentAnswer(route apiRoute) http.HandlerFunc {
 		message = route.IDs.NotFoundMessage
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		s.writeHandlerError(w, r, errorf(code, "%s", message))
+		s.WriteHandlerError(w, r, core.Errorf(code, "%s", message))
 	}
 }
 
@@ -80,7 +81,7 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		reader, judged := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader)
 		if !judged {
-			writeError(w, r, apicode.DocSocketCredentialRefused, docSocketCredentialRefusal)
+			core.WriteError(w, r, apicode.DocSocketCredentialRefused, core.DocSocketCredentialRefusal)
 			return
 		}
 		if apiform.CanonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader.actor) {
@@ -91,15 +92,15 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 		}
 		ctx := r.Context()
 		actor := reader.actor
-		if read, ok := ctx.Value(liveSocketReadKey{}).(liveSocketRead); ok {
-			actor.Viewer = read.viewer
-			if read.epoch != s.socketAccess.Epoch() {
-				viewer, err := s.viewerOf(ctx, actor)
+		if read, ok := ctx.Value(liveSocketReadKey{}).(core.LiveSocketRead); ok {
+			actor.Viewer = read.Viewer
+			if read.Epoch != s.SocketAccess.Epoch() {
+				viewer, err := s.ViewerOf(ctx, actor)
 				if err != nil {
 					if s.refusedBySocketCheck(w, r) {
 						return
 					}
-					s.log().Error("dispatch: renew the document socket's reader before admission", "error", err)
+					s.Log().Error("dispatch: renew the document socket's reader before admission", "error", err)
 					socket.RefuseHiddenDocument(w)
 					return
 				}
@@ -112,7 +113,7 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 		if s.refusedBySocketCheck(w, r) {
 			return
 		}
-		reader.handOff.at = s.clock().Now()
+		reader.handOff.at = s.Clock().Now()
 		close(reader.handOff.done)
 		socket.ServeHTTP(w, r.WithContext(ctx))
 	}
@@ -123,13 +124,13 @@ func (s *server) refusedBySocketCheck(w http.ResponseWriter, r *http.Request) bo
 	if ended == nil {
 		return false
 	}
-	s.writeAuthenticationError(w, r, socketCheckRefusal(ended))
+	s.WriteAuthenticationError(w, r, socketCheckRefusal(ended))
 	return true
 }
 
 func (s *server) roomReadBy(r *http.Request, reader model.Actor) bool {
 	room := r.PathValue("room")
-	project, _, err := artifactProject(r.Context(), s.deps.Store.Pool, room)
+	project, _, err := artifactProject(r.Context(), s.Deps.Store.Pool, room)
 	if err == nil && project == "" {
 		return true
 	}
@@ -139,7 +140,7 @@ func (s *server) roomReadBy(r *http.Request, reader model.Actor) bool {
 			return reads
 		}
 	}
-	s.log().Error("dispatch: read the project of a document socket's room", "room", room, "error", err)
+	s.Log().Error("dispatch: read the project of a document socket's room", "room", room, "error", err)
 	return false
 }
 
@@ -149,7 +150,7 @@ func canonicalUUID(value string) bool {
 }
 
 func (s *server) callerReads(ctx context.Context, caller model.Actor, project string) (bool, error) {
-	viewer, err := s.viewerAt(ctx, caller)
+	viewer, err := s.ViewerAt(ctx, caller)
 	if err != nil {
 		return false, err
 	}
@@ -157,7 +158,7 @@ func (s *server) callerReads(ctx context.Context, caller model.Actor, project st
 }
 
 func (s *server) callerReadsIssue(ctx context.Context, caller model.Actor, key string) (bool, error) {
-	project, _, err := issueProject(asof.WithoutCut(ctx), s.deps.Store.Pool, key)
+	project, _, err := core.IssueProject(asof.WithoutCut(ctx), s.Deps.Store.Pool, key)
 	if err != nil || project == "" {
 		return err == nil, err
 	}
@@ -171,7 +172,7 @@ func (s *server) hiddenDocuments(ctx context.Context, documents []string) (map[s
 		return nil, nil
 	}
 	ctx = asof.WithoutCut(ctx)
-	rows, err := s.deps.Store.Pool.Query(ctx, documentProjectsByID, documents)
+	rows, err := s.Deps.Store.Pool.Query(ctx, documentProjectsByID, documents)
 	if err != nil {
 		return nil, fmt.Errorf("read the projects of the documents a request names: %w", err)
 	}
@@ -179,7 +180,7 @@ func (s *server) hiddenDocuments(ctx context.Context, documents []string) (map[s
 	if err != nil || len(projects) == 0 {
 		return nil, err
 	}
-	reads, err := s.requestViewer(ctx)
+	reads, err := s.RequestViewer(ctx)
 	if err != nil {
 		return nil, err
 	}

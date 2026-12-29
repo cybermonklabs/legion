@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -21,7 +22,7 @@ func nameSearchHitDocuments(results []displaymodel.SearchResult) {
 	}
 }
 
-func (s *server) attachAskStates(ctx context.Context, q queryer, who model.Actor, results []displaymodel.SearchResult, reader *texttrees.Reader) error {
+func (s *server) attachAskStates(ctx context.Context, q core.Queryer, who model.Actor, results []displaymodel.SearchResult, reader *texttrees.Reader) error {
 	indexByID := map[string]int{}
 	var askIDs []string
 	for index := range results {
@@ -67,7 +68,7 @@ func (s *server) attachAskStates(ctx context.Context, q queryer, who model.Actor
 	return nil
 }
 
-func attachItemAuthors(ctx context.Context, q queryer, who model.Actor, results []displaymodel.SearchResult) error {
+func attachItemAuthors(ctx context.Context, q core.Queryer, who model.Actor, results []displaymodel.SearchResult) error {
 	indexByItem := map[[2]string]int{}
 	var commentIDs, messageIDs []string
 	for index, result := range results {

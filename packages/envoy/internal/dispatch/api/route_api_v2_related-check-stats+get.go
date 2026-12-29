@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/related-check-stats", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightUntilPrivate,
-		Read:  s.declaredRead("GET /api/v1/related-checks"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/related-check-stats", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightUntilPrivateForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/related-checks"),
 		Description: "Count the related-item checks recorded when an issue, an ask or a new decision block was " +
 			"written: those within from and to on created_at, RFC3339, from inclusive and to exclusive (400 INVALID_QUERY " +
 			"when from is not before to); project=<key>, repeatable, keeps those projects' checks, with no default " +
@@ -26,11 +27,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"records are written at different moments and only the check's own row is retried, so near a window's " +
 			"edge the count can name a write more or fewer than the window's checks show, and a write whose offer rows " +
 			"could not be recorded is not counted.",
-		Handler:  s.getRelatedCheckStatsV2,
-		Resource: "related-check-stats", Kind: kindReport,
+		Handler:  (&server{Server: s}).getRelatedCheckStatsV2,
+		Resource: "related-check-stats", Kind: core.KindReportForAPI,
 		TimeFields: []string{"created_at"}, CrossProject: true,
 		Query:    relatedCheckStatsV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: relatedCheckStatsV2{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, queryProjectMalformedRefusal},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: relatedCheckStatsV2{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.QueryProjectMalformedRefusal},
 	}
 })

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
 )
 
@@ -69,7 +70,7 @@ func readMultipartActor(r *http.Request, parameters map[string]string) (*apicode
 		}
 		if unstorable == nil || name < invalidField {
 			textReader.Reset(source)
-			refusal, err := unstorableTextReader(nuljson.NulEscaped(name), textReader)
+			refusal, err := core.UnstorableTextReader(nuljson.NulEscaped(name), textReader)
 			if limited.N == 0 {
 				return nil, multipart.ErrMessageTooLarge
 			}

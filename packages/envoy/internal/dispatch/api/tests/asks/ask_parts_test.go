@@ -1,0 +1,740 @@
+//go:build testhooks
+
+package asks_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+func askPartRefs(t *testing.T, database *store.Store, askID string) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select block_id, to_kind, to_id from ask_block_refs where ask_id = $1::uuid
+		order by block_id, to_kind, to_id
+	`, askID)
+	if err != nil {
+		t.Fatalf("read the part links of ask %s: %v", askID, err)
+	}
+	defer rows.Close()
+	links := []string{}
+	for rows.Next() {
+		var block, kind, id string
+		if err := rows.Scan(&block, &kind, &id); err != nil {
+			t.Fatalf("scan a part link of ask %s: %v", askID, err)
+		}
+		links = append(links, block+" "+kind+" "+id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the part links of ask %s: %v", askID, err)
+	}
+	return links
+}
+
+func askRefs(t *testing.T, database *store.Store, askID string) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select to_kind, to_id from refs where from_kind = 'ask' and from_id = $1 order by to_kind, to_id
+	`, askID)
+	if err != nil {
+		t.Fatalf("read the links of ask %s: %v", askID, err)
+	}
+	defer rows.Close()
+	links := []string{}
+	for rows.Next() {
+		var kind, id string
+		if err := rows.Scan(&kind, &id); err != nil {
+			t.Fatalf("scan a link of ask %s: %v", askID, err)
+		}
+		links = append(links, kind+" "+id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the links of ask %s: %v", askID, err)
+	}
+	return links
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAnEditThatFirstIndexesAnAsksPartsRecordsNoMakingTime(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "First indexed by an edit", "A spec")
+	ask := apitest.CreatePartAsk(t, handler, issue.Key, "Which day do we ship?",
+		map[string]string{"label": "Monday", "description": "Ship at the start of the week."},
+		map[string]string{"label": "Tuesday", "description": "Ship once the review lands."})
+	seedAskPartIndex(t, database, ask.ID)
+
+	apitest.EditPartAskOptions(t, handler, ask.ID, "reword an option",
+		map[string]string{"label": "Monday", "description": "Ship at the start of the week."},
+		map[string]string{"label": "Tuesday", "description": "Ship once the review lands and the queue is green."})
+
+	apitest.RequireAskParts(t, database, ask.ID, "the edit that first indexes the ask", "b1@1 b2@1 b3@1", 1)
+	for _, part := range []string{"b1", "b2", "b3"} {
+		if made := askPartMadeAt(t, database, ask.ID, part); made != nil {
+			t.Fatalf("part %s of the ask the edit first indexed was made at %v, want no making time", part, *made)
+		}
+	}
+}
+
+func seedAskPartIndex(t *testing.T, database *store.Store, askID string) {
+	t.Helper()
+	ctx := context.Background()
+	for _, statement := range []string{
+		`delete from ask_block_refs where ask_id = $1::uuid`,
+		`delete from ask_block_texts where ask_id = $1::uuid`,
+		`delete from ask_blocks where ask_id = $1::uuid`,
+		`update ask_block_state set revision = 0, next_block = 1, body_sha256 = null, owed_at = now() where ask_id = $1::uuid`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement, askID); err != nil {
+			t.Fatalf("seed the part index of ask %s: %v", askID, err)
+		}
+	}
+}
+
+func askPartMadeAt(t *testing.T, database *store.Store, askID, blockID string) *time.Time {
+	t.Helper()
+	var made *time.Time
+	if err := database.Pool.QueryRow(context.Background(), `
+		select made_at from ask_blocks where ask_id = $1::uuid and block_id = $2
+	`, askID, blockID).Scan(&made); err != nil {
+		t.Fatalf("read the making time of %s of ask %s: %v", blockID, askID, err)
+	}
+	return made
+}
+
+func rewordAsAnEarlierRelease(t *testing.T, database *store.Store, issueKey string, ask model.Ask, question string, options []model.AskOption) {
+	t.Helper()
+	ctx := context.Background()
+	encoded, err := json.Marshal(options)
+	if err != nil {
+		t.Fatalf("encode the rewording's options: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		update asks set question = $2, options = $3, edited_at = now() where id = $1::uuid
+	`, ask.ID, question, encoded); err != nil {
+		t.Fatalf("reword the decided ask's row: %v", err)
+	}
+	payload, err := json.Marshal(map[string]any{
+		"id":        ask.ID,
+		"previous":  model.NewAskEditPrevious(ask),
+		"edited_by": model.Actor{Kind: "session", ID: "session-0123456789abcdef"},
+	})
+	if err != nil {
+		t.Fatalf("encode the rewording's payload: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select $1, coalesce(max(seq), 0) + 1, 'ask.edited', '{"kind":"session","id":"session-0123456789abcdef"}', $2::jsonb, false
+		from events where issue_key = $1
+	`, issueKey, payload); err != nil {
+		t.Fatalf("append the rewording's ask.edited: %v", err)
+	}
+}
+
+func askEditedEvents(t *testing.T, database *store.Store, askID string) int {
+	t.Helper()
+	var count int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*)::int from events where type = 'ask.edited' and payload->>'id' = $1
+	`, askID).Scan(&count); err != nil {
+		t.Fatalf("count the ask.edited events of ask %s: %v", askID, err)
+	}
+	return count
+}
+
+// If this test fails because it is brittle, delete it.
+func TestALinkInAnOptionStartsAtThatOption(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	apitest.CreateReferenceAPIProject(t, handler, "CORE")
+	apitest.CreateReferenceAPIProject(t, handler, "OPS")
+	source := apitest.CreateReferenceAPIIssue(t, handler, "OPS")
+	target := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
+	spec := "dispatch://" + target.Key + "/spec"
+
+	option := apitest.CreatePartAsk(t, handler, source.Key, "Which transport?",
+		map[string]string{"label": "REST", "description": "as " + spec + " reads it"},
+		map[string]string{"label": "gRPC"})
+	if links := askPartRefs(t, database, option.ID); len(links) != 1 || links[0] != "b2 artifact "+target.Key+"/spec" {
+		t.Fatalf("the links of the option ask's parts = %#v, want one from its REST option", links)
+	}
+	if links := askRefs(t, database, option.ID); len(links) != 0 {
+		t.Fatalf("the links of the option ask's own row = %#v, want none: its question holds no link", links)
+	}
+
+	question := apitest.CreatePartAsk(t, handler, source.Key, "Does dispatch://"+target.Key+" ship first?")
+	if links := askPartRefs(t, database, question.ID); len(links) != 1 || links[0] != "b1 issue "+target.Key {
+		t.Fatalf("the links of the question ask's parts = %#v, want one from its question", links)
+	}
+	if links := askRefs(t, database, question.ID); len(links) != 1 || links[0] != "issue "+target.Key {
+		t.Fatalf("the links of the question ask's own row = %#v, want its question's", links)
+	}
+	apitest.RequireIssueBacklinkCount(t, handler, target.Key, 2)
+}
+
+func TestAnAnsweredAsksEventNamesWhatItsAnswerMentions(t *testing.T) {
+	t.Parallel()
+	handler, _ := testserver.NewTestHandlerWithStore(t)
+	apitest.CreateReferenceAPIProject(t, handler, "CORE")
+	apitest.CreateReferenceAPIProject(t, handler, "OPS")
+	source := apitest.CreateReferenceAPIIssue(t, handler, "OPS")
+	target := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
+	ask := apitest.CreatePartAsk(t, handler, source.Key, "Which day do we ship?",
+		map[string]string{"label": "Monday"})
+	apitest.AnswerPartAsk(t, handler, ask, "alice", []string{"Monday"}, "Monday, once dispatch://"+target.Key+" lands.")
+
+	apitest.RequireReferencesChanged(t, handler, source.Key, "ask.answered", ask.ID, []model.ChangedReference{
+		{Kind: "issue", ID: target.Key},
+	})
+}
+
+func answeredEventID(t *testing.T, database *store.Store, issueKey string) int64 {
+	t.Helper()
+	var id int64
+	if err := database.Pool.QueryRow(context.Background(), `
+		select coalesce(max(id), 0) from events where issue_key = $1 and type = 'ask.answered'
+	`, issueKey).Scan(&id); err != nil {
+		t.Fatalf("read the ask.answered event of %s: %v", issueKey, err)
+	}
+	if id == 0 {
+		t.Fatalf("no ask.answered event on %s", issueKey)
+	}
+	return id
+}
+
+func askPartTime(t *testing.T, database *store.Store, askID, blockID string) time.Time {
+	t.Helper()
+	var made, changed time.Time
+	if err := database.Pool.QueryRow(context.Background(), `
+		select made_at, changed_at from ask_blocks where ask_id = $1::uuid and block_id = $2
+	`, askID, blockID).Scan(&made, &changed); err != nil {
+		t.Fatalf("read the times of %s of ask %s: %v", blockID, askID, err)
+	}
+	if !made.Equal(changed) {
+		t.Fatalf("part %s of ask %s was made at %v and changed at %v; want one revision's time", blockID, askID, made, changed)
+	}
+	return made
+}
+
+func TestAnAskOptionIsAddressable(t *testing.T) {
+	t.Parallel()
+	const option = "Monday — Ship at the start of the week."
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Addressable ask parts", "A spec")
+	ask := apitest.CreatePartAsk(t, handler, issue.Key, "Which day do we ship?",
+		map[string]string{"label": "Monday", "description": "Ship at the start of the week."},
+		map[string]string{"label": "Tuesday"})
+	askRef := "dispatch://" + issue.Key + "/ask/" + ask.ID
+	optionRef := apitest.AskPartRef(issue.Key, ask.ID, "b2")
+	citer := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "We take " + optionRef + "."}, "alice")
+
+	if got := apitest.ItemBlockRefs(t, database, "comment", citer.ID); strings.Join(got, ",") != "b1->ask_block:ask/"+ask.ID+"#b2" {
+		t.Fatalf("the citing comment's block mentions = %v, want b1 -> ask_block ask/%s#b2", got, ask.ID)
+	}
+	written := apitest.ReadGraph(t, handler, url.Values{"from": {"dispatch://" + issue.Key + "/comment/" + citer.ID}}).Edges
+	if len(written) != 1 || written[0].Kind != "mentions" {
+		t.Fatalf("the citing comment writes %#v, want its one mention of the option", written)
+	}
+	if node := written[0].Node; node.Kind != "block" || node.ID != "ask/"+ask.ID+"#b2" || node.BlockID != "b2" ||
+		node.Ref != optionRef || node.Parent == nil || node.Parent.ID != ask.ID {
+		t.Fatalf("the mention's other end = %#v, want part b2 of ask %s", written[0].Node, ask.ID)
+	}
+
+	part := apitest.ReadGraph(t, handler, url.Values{"to": {optionRef}})
+	if node := part.Node; node.Kind != "block" || node.ID != "ask/"+ask.ID+"#b2" || node.BlockID != "b2" ||
+		node.Ref != optionRef || node.Text != option || node.ChangedVersion != 1 {
+		t.Fatalf("?to= the option reads the node %#v, want part b2 reading %q", part.Node, option)
+	}
+	if len(part.Edges) != 1 || part.Edges[0].Node.ID != "comment/"+citer.ID+"#b1" {
+		t.Fatalf("?to= the option lists %#v, want the mention from block b1 of comment %s", part.Edges, citer.ID)
+	}
+
+	whole := apitest.ReadGraph(t, handler, url.Values{"to": {askRef}})
+	if len(whole.Edges) != 1 || whole.Edges[0].Kind != "mentions" || whole.Edges[0].Block == nil ||
+		whole.Edges[0].Block.BlockID != "b2" || whole.Edges[0].Node.ID != "comment/"+citer.ID+"#b1" {
+		t.Fatalf("?to= the ask lists %#v, want the mention once, at its part b2", whole.Edges)
+	}
+	askRead := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask.ID, nil, "alice")
+	if askRead.Code != http.StatusOK {
+		t.Fatalf("read the ask: status=%d body=%s", askRead.Code, askRead.Body.String())
+	}
+	counted := apitest.DecodeBody[struct {
+		Ask apitest.AskBacklinkCount `json:"ask"`
+	}](t, askRead).Ask
+	apitest.RequireAskBacklinkCount(t, map[string]*int{counted.ID: counted.ReferencedByCount}, ask.ID, 1)
+
+	missing := apitest.GraphRequest(t, handler, url.Values{"to": {apitest.AskPartRef(issue.Key, ask.ID, "b9")}})
+	if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), `"code":"NOT_FOUND"`) ||
+		!strings.Contains(missing.Body.String(), `no part \"b9\" in ask `+ask.ID) {
+		t.Fatalf("?to= part b9: status=%d body=%s", missing.Code, missing.Body.String())
+	}
+
+	if parts := apitest.ReadGraph(t, handler, url.Values{"to": {askRef}, "kind": {"part_of"}}).Edges; len(parts) != 3 {
+		t.Fatalf("?to= the ask with kind=part_of lists %d edges, want its question and two options", len(parts))
+	}
+	apitest.AnswerPartAsk(t, handler, ask, "alice", []string{"Monday"}, "Ship it then.")
+	if parts := apitest.ReadGraph(t, handler, url.Values{"to": {askRef}, "kind": {"part_of"}}).Edges; len(parts) != 4 {
+		t.Fatalf("?to= the answered ask with kind=part_of lists %d edges, want its four parts", len(parts))
+	}
+}
+
+func TestAnAskPartCarriesTheFactsOfEveryNode(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Ask part facts", "A spec")
+	ask := apitest.CreatePartAsk(t, handler, issue.Key, "Which day do we ship?", map[string]string{"label": "Monday"})
+	askRef := "dispatch://" + issue.Key + "/ask/" + ask.ID
+	optionRef := apitest.AskPartRef(issue.Key, ask.ID, "b2")
+	citer := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "We take " + optionRef + "."}, "alice")
+
+	opened, answered := 1, 2
+	ofAsk := &model.NodeParent{Kind: "ask", ID: ask.ID, Ref: askRef,
+		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: issue.PrimaryArtifactID})}
+	asked := apitest.NodeFacts{
+		MadeBy: apitest.ActorNames([]model.Actor{ask.Author}), MadeAt: &ask.CreatedAt,
+		ChangedBy: apitest.ActorNames([]model.Actor{ask.Author}), ChangedAt: &ask.CreatedAt,
+		Parent: ofAsk, ParentVersion: &opened,
+	}
+	apitest.RequireFacts(t, "the option read by its own reference", apitest.ReadNode(t, handler, optionRef), asked)
+	written := apitest.ReadGraph(t, handler, url.Values{"from": {"dispatch://" + issue.Key + "/comment/" + citer.ID}}).Edges
+	if len(written) != 1 {
+		t.Fatalf("the citing comment writes %#v, want its one mention of the option", written)
+	}
+	apitest.RequireFacts(t, "the option as the other end of the comment's mention", written[0].Node, asked)
+
+	answer := apitest.AnswerPartAsk(t, handler, ask, "alice", []string{"Monday"}, "Ship it then.")
+	if answer.Answer == nil {
+		t.Fatal("the answered ask carries no answer")
+	}
+	answeredAt := askPartTime(t, database, ask.ID, "b3")
+	if !answeredAt.Equal(answer.Answer.At.Truncate(time.Microsecond)) {
+		t.Fatalf("the answer part was written at %v, want the answer's time %v", answeredAt, answer.Answer.At)
+	}
+	apitest.RequireFacts(t, "the answer part", apitest.ReadNode(t, handler, apitest.AskPartRef(issue.Key, ask.ID, "b3")), apitest.NodeFacts{
+		MadeBy: apitest.ActorNames([]model.Actor{{Kind: "user", ID: "alice"}}), MadeAt: &answeredAt,
+		ChangedBy: apitest.ActorNames([]model.Actor{{Kind: "user", ID: "alice"}}), ChangedAt: &answeredAt,
+		Parent: ofAsk, ParentVersion: &answered,
+	})
+}
+
+func TestAPinnedAskPartShowsTheRevisionItNames(t *testing.T) {
+	t.Parallel()
+	const (
+		tuesday  = "Tuesday — Ship once the review lands."
+		reworded = "Tuesday — Ship once the review lands and the queue is green."
+	)
+	handler, _ := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Pinned ask parts", "A spec")
+	ask := apitest.CreatePartAsk(t, handler, issue.Key, "Which day do we ship?",
+		map[string]string{"label": "Monday", "description": "Ship at the start of the week."},
+		map[string]string{"label": "Tuesday", "description": "Ship once the review lands."})
+	optionRef := apitest.AskPartRef(issue.Key, ask.ID, "b3")
+	apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
+		"body": "Now " + optionRef + ", then " + optionRef + "@v1.",
+	}, "alice")
+
+	requirePin := func(step, ref, text, state string, removedVersion int, current string) model.GraphReferences {
+		t.Helper()
+		read := apitest.ReadGraph(t, handler, url.Values{"to": {ref}})
+		want := model.BlockPin{Version: 1, Ref: optionRef + "@v1", Text: text, State: state, RemovedVersion: removedVersion}
+		if read.Node.Pin == nil || *read.Node.Pin != want {
+			t.Fatalf("%s: the pin reads %#v, want %#v", step, read.Node.Pin, want)
+		}
+		if read.Node.Text != current {
+			t.Fatalf("%s: the pinned node's text = %q, want %q", step, read.Node.Text, current)
+		}
+		return read
+	}
+	requireUnpinned := func(step, text string) {
+		t.Helper()
+		if read := apitest.ReadGraph(t, handler, url.Values{"to": {optionRef}}); read.Node.Pin != nil || read.Node.Text != text {
+			t.Fatalf("%s: the unpinned read = %#v, want the text %q and no pin", step, read.Node, text)
+		}
+	}
+	requireNotFound := func(step, ref, message string) {
+		t.Helper()
+		response := apitest.GraphRequest(t, handler, url.Values{"to": {ref}})
+		if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), message) {
+			t.Fatalf("%s: status=%d body=%s, want 404 saying %q", step, response.Code, response.Body.String(), message)
+		}
+	}
+
+	if read := requirePin("before the edit", optionRef+"@v1", tuesday, "unchanged", 0, tuesday); len(read.Edges) != 1 {
+		t.Fatalf("before the edit: the pinned read lists %d edges, want the one mention (pinned and unpinned are one target)", len(read.Edges))
+	}
+	requireUnpinned("before the edit", tuesday)
+	requireNotFound("a pin past the revision", optionRef+"@v2", "no revision 2 of ask "+ask.ID+"; its current revision is 1")
+
+	edited := apitest.EditPartAskOptions(t, handler, ask.ID, "reword the option",
+		map[string]string{"label": "Monday", "description": "Ship at the start of the week."},
+		map[string]string{"label": "Tuesday", "description": "Ship once the review lands and the queue is green."})
+	requirePin("after the reword", optionRef+"@v1", tuesday, "changed", 0, reworded)
+	requireUnpinned("after the reword", reworded)
+
+	apitest.EditPartAskOptions(t, handler, edited.ID, "drop the option",
+		map[string]string{"label": "Monday", "description": "Ship at the start of the week."})
+	removed := requirePin("after the drop", optionRef+"@v1", tuesday, "removed", 3, "")
+	if len(removed.Edges) != 0 || removed.Node.ChangedVersion != 0 || removed.Node.ParentVersion == nil ||
+		*removed.Node.ParentVersion != 2 || removed.Node.Parent == nil || removed.Node.Parent.ID != ask.ID {
+		t.Fatalf("after the drop: the removed part reads %#v with %d edges, want no edge, part of ask %s at revision 2",
+			removed.Node, len(removed.Edges), ask.ID)
+	}
+	if read := apitest.ReadGraph(t, handler, url.Values{"to": {optionRef + "@v2"}}); read.Node.Pin == nil ||
+		read.Node.Pin.Text != reworded || read.Node.Pin.State != "removed" {
+		t.Fatalf("after the drop: the pin at revision 2 reads %#v, want its reworded text, removed", read.Node.Pin)
+	}
+	requireNotFound("the unpinned read after the drop", optionRef, `no part \"b3\" in ask `+ask.ID)
+	requireNotFound("a pin to the revision that dropped it", optionRef+"@v3", `no part \"b3\" in ask `+ask.ID+" at revision 3")
+}
+
+func TestAnAnsweredAsksPartEdgesAreListedSince(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.Held()})
+	apitest.CreateReferenceAPIProject(t, handler, "CORE")
+	apitest.CreateReferenceAPIProject(t, handler, "OPS")
+	source := apitest.CreateReferenceAPIIssue(t, handler, "OPS")
+	target := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
+	ask := apitest.CreatePartAsk(t, handler, source.Key, "Does dispatch://"+target.Key+" ship first?",
+		map[string]string{"label": "Monday"})
+	askRef := "dispatch://" + source.Key + "/ask/" + ask.ID
+	beforeTheAnswer := apitest.EventHead(t, database)
+	apitest.AnswerPartAsk(t, handler, ask, "alice", []string{"Monday"}, "Monday, once dispatch://"+target.Key+" lands.")
+	theAnswer := answeredEventID(t, database, source.Key)
+
+	since := url.Values{"from": {askRef}, "since": {strconv.FormatInt(beforeTheAnswer, 10)}}
+	apitest.WholeSinceRead(t, "?from= the ask since the log's head before the answer, wanting the answer part's mention stamped with event "+strconv.FormatInt(theAnswer, 10), handler,
+		func(bounded http.Handler) model.GraphReferences { return apitest.ReadGraph(t, bounded, since) },
+		func(read model.GraphReferences) bool {
+			if len(read.Edges) != 1 {
+				return false
+			}
+			edge := read.Edges[0]
+			return edge.Kind == "mentions" && edge.Node.ID == target.Key &&
+				edge.Block != nil && edge.Block.BlockID == "b3" &&
+				edge.SourceSeq != nil && *edge.SourceSeq == theAnswer
+		})
+
+	apitest.WholeSinceRead(t, "?from= the ask since the answer's own event, wanting no edges", handler,
+		func(bounded http.Handler) model.GraphReferences {
+			return apitest.ReadGraph(t, bounded, url.Values{"from": {askRef}, "since": {strconv.FormatInt(theAnswer, 10)}})
+		},
+		func(read model.GraphReferences) bool { return len(read.Edges) == 0 })
+}
+
+func askOptionIDs(ask model.Ask) []string {
+	ids := make([]string, len(ask.Options))
+	for index, option := range ask.Options {
+		ids[index] = option.ID
+	}
+	return ids
+}
+
+func TestAnAsksReadCarriesThePartIDsOfItsOptionsAndAnswer(t *testing.T) {
+	t.Parallel()
+	const monday = "Monday — Ship at the start of the week."
+	handler, _ := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Ask part ids", "A spec")
+	ask := apitest.CreatePartAsk(t, handler, issue.Key, "Which day do we ship?",
+		map[string]string{"label": "Monday", "description": "Ship at the start of the week."},
+		map[string]string{"label": "Tuesday"})
+
+	read := testserver.ReadPartAsk(t, handler, ask.ID)
+	if got := askOptionIDs(read); !reflect.DeepEqual(got, []string{"b2", "b3"}) {
+		t.Fatalf("the read ask's option ids = %v, want b2 and b3", got)
+	}
+	if read.Revision != 1 {
+		t.Fatalf("the read ask's revision = %d, want the revision of its first indexing", read.Revision)
+	}
+	node := apitest.ReadNode(t, handler, apitest.AskPartRef(issue.Key, ask.ID, read.Options[0].ID))
+	if node.Kind != "block" || node.ID != "ask/"+ask.ID+"#"+read.Options[0].ID || node.Text != monday {
+		t.Fatalf("the reference of option %q reads %#v, want the part reading %q", read.Options[0].ID, node, monday)
+	}
+
+	apitest.AnswerPartAsk(t, handler, ask, "alice", []string{"Monday"}, "Ship it then.")
+	answered := testserver.ReadPartAsk(t, handler, ask.ID)
+	if answered.Answer == nil || answered.Answer.ID != "b4" {
+		t.Fatalf("the answered ask's answer = %#v, want the part id b4", answered.Answer)
+	}
+	if got := askOptionIDs(answered); !reflect.DeepEqual(got, []string{"b2", "b3"}) {
+		t.Fatalf("the answered ask's option ids = %v, want b2 and b3 still", got)
+	}
+	if answered.Revision != 2 {
+		t.Fatalf("the answered ask's revision = %d, want 2: the answer is a revision of its parts", answered.Revision)
+	}
+	if answer := apitest.ReadNode(t, handler, apitest.AskPartRef(issue.Key, ask.ID, answered.Answer.ID)); answer.Text != "Monday - Ship it then." {
+		t.Fatalf("the reference of the answer part reads %#v, want the answer's text", answer)
+	}
+}
+
+func TestAWriteCannotMintOrMoveAnAskPartID(t *testing.T) {
+	t.Parallel()
+	handler, _ := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Minted part ids", "A spec")
+	ask := apitest.CreatePartAsk(t, handler, issue.Key, "Which day do we ship?",
+		map[string]string{"label": "Monday", "id": "b9"})
+	if got := askOptionIDs(testserver.ReadPartAsk(t, handler, ask.ID)); !reflect.DeepEqual(got, []string{"b2"}) {
+		t.Fatalf("the opened ask's option ids = %v, want the minted b2", got)
+	}
+
+	apitest.EditPartAskOptions(t, handler, ask.ID, "send the option back with an id of its own",
+		map[string]string{"label": "Monday", "id": "b7"})
+	if got := askOptionIDs(testserver.ReadPartAsk(t, handler, ask.ID)); !reflect.DeepEqual(got, []string{"b2"}) {
+		t.Fatalf("the edited ask's option ids = %v, want the minted b2, unmoved", got)
+	}
+}
+
+func TestAnAskWhoseIndexIsBehindItsRowCarriesNoWrongPartIDs(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Parts behind the row", "A spec")
+	ask := apitest.CreatePartAsk(t, handler, issue.Key, "Ship on Monday?",
+		map[string]string{"label": "Yes", "description": "Monday."},
+		map[string]string{"label": "No", "description": "Later."})
+	if got := askOptionIDs(testserver.ReadPartAsk(t, handler, ask.ID)); !reflect.DeepEqual(got, []string{"b2", "b3"}) {
+		t.Fatalf("the opened ask's option ids = %v, want b2 and b3", got)
+	}
+
+	rewordAsAnEarlierRelease(t, database, issue.Key, ask, "Ship on Tuesday?",
+		[]model.AskOption{{Label: "Tuesday", Description: "Ship it."}, {Label: "No", Description: "Later."}})
+
+	behind := testserver.ReadPartAsk(t, handler, ask.ID)
+	if got := askOptionIDs(behind); !reflect.DeepEqual(got, []string{"", "b3"}) {
+		t.Fatalf("the option ids of an ask whose index is behind its row = %v, want none for the option no part stands for and b3 for the one the rewording left", got)
+	}
+	if behind.Revision != 1 {
+		t.Fatalf("the ask's revision = %d, want 1, the revision its parts have reached", behind.Revision)
+	}
+}
+
+func TestAnAskEventPayloadNamesOnlyThePartsItsOwnOptionsStandFor(t *testing.T) {
+	t.Parallel()
+	handler, _ := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Ask event part ids", "A spec")
+	ask := apitest.CreatePartAsk(t, handler, issue.Key, "Which day do we ship?",
+		map[string]string{"label": "Monday"}, map[string]string{"label": "Tuesday"})
+	apitest.EditPartAskOptions(t, handler, ask.ID, "reword both options",
+		map[string]string{"label": "Wednesday"}, map[string]string{"label": "Thursday"})
+	current := testserver.ReadPartAsk(t, handler, ask.ID)
+	if got := askOptionIDs(current); !reflect.DeepEqual(got, []string{"b2", "b3"}) {
+		t.Fatalf("the edited ask's option ids = %v, want the reworded parts b2 and b3", got)
+	}
+
+	opened, openedRevision := askEventOptions(t, handler, issue.Key, "ask.opened", ask.ID)
+	if !reflect.DeepEqual(opened, []string{"Monday:", "Tuesday:"}) {
+		t.Fatalf("the ask.opened payload's options = %v, want the options it opened with, carrying no part id", opened)
+	}
+	if openedRevision != current.Revision {
+		t.Fatalf("the ask.opened payload's revision = %d, want the ask's %d", openedRevision, current.Revision)
+	}
+	edited, editedRevision := askEventOptions(t, handler, issue.Key, "ask.edited", ask.ID)
+	if !reflect.DeepEqual(edited, []string{"Wednesday:b2", "Thursday:b3"}) {
+		t.Fatalf("the ask.edited payload's options = %v, want each with the part it stands for", edited)
+	}
+	if editedRevision != current.Revision {
+		t.Fatalf("the ask.edited payload's revision = %d, want the ask's %d", editedRevision, current.Revision)
+	}
+}
+
+func askEventOptions(t *testing.T, handler http.Handler, issueKey, eventType, askID string) ([]string, int) {
+	t.Helper()
+	for _, event := range apitest.IssueEvents(t, handler, issueKey) {
+		if event.Type != eventType {
+			continue
+		}
+		var payload struct {
+			ID       string            `json:"id"`
+			Revision int               `json:"revision"`
+			Options  []model.AskOption `json:"options"`
+		}
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			t.Fatalf("decode the %s payload: %v", eventType, err)
+		}
+		if payload.ID != askID {
+			continue
+		}
+		options := make([]string, len(payload.Options))
+		for index, option := range payload.Options {
+			options[index] = option.Label + ":" + option.ID
+		}
+		return options, payload.Revision
+	}
+	t.Fatalf("no %s event about %s on %s", eventType, askID, issueKey)
+	return nil, 0
+}
+
+func TestAListedAskCarriesThePartIDsItsOwnReadCarries(t *testing.T) {
+	t.Parallel()
+	handler, _ := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Listed part ids", "A spec")
+	ask := apitest.CreatePartAsk(t, handler, issue.Key, "Which day do we ship?",
+		map[string]string{"label": "Monday"}, map[string]string{"label": "Tuesday"})
+	want := testserver.ReadPartAsk(t, handler, ask.ID)
+	if got := askOptionIDs(want); !reflect.DeepEqual(got, []string{"b2", "b3"}) {
+		t.Fatalf("the ask's own read carries the option ids %v, want b2 and b3", got)
+	}
+
+	detail := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice")
+	if detail.Code != http.StatusOK {
+		t.Fatalf("read issue %s: status=%d body=%s", issue.Key, detail.Code, detail.Body.String())
+	}
+	open := apitest.DecodeBody[struct {
+		OpenAsks []model.Ask `json:"open_asks"`
+	}](t, detail).OpenAsks
+	if len(open) != 1 || !reflect.DeepEqual(askOptionIDs(open[0]), askOptionIDs(want)) || open[0].Revision != want.Revision {
+		t.Fatalf("the issue detail's open_asks = %#v, want the ask's option ids %v at revision %d",
+			open, askOptionIDs(want), want.Revision)
+	}
+
+	inbox := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
+	if inbox.Code != http.StatusOK {
+		t.Fatalf("read inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
+	}
+	rows := apitest.DecodeBody[[]model.Ask](t, inbox)
+	if len(rows) != 1 || rows[0].ID != ask.ID ||
+		!reflect.DeepEqual(askOptionIDs(rows[0]), askOptionIDs(want)) || rows[0].Revision != want.Revision {
+		t.Fatalf("the inbox rows = %#v, want the ask's option ids %v at revision %d",
+			rows, askOptionIDs(want), want.Revision)
+	}
+}
+
+func TestAReplyToAnAskNamesThePartItAnswers(t *testing.T) {
+	t.Parallel()
+	const monday = "Monday — Ship at the start of the week."
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Ask thread replies", "A spec")
+	ask := apitest.CreatePartAsk(t, handler, issue.Key, "Which day do we ship?",
+		map[string]string{"label": "Monday", "description": "Ship at the start of the week."},
+		map[string]string{"label": "Tuesday"})
+	optionRef := apitest.AskPartRef(issue.Key, ask.ID, "b2")
+	option := &model.ReplyBlock{Node: "ask/" + ask.ID + "#b2", Ref: optionRef, BlockID: "b2", Text: monday}
+
+	reply := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
+		"body": "Monday works for us.", "ask_id": ask.ID, "reply_to_block": "b2",
+	}, "alice")
+	if reply.AskID == nil || *reply.AskID != ask.ID {
+		t.Fatalf("the reply's ask_id = %v, want %s", reply.AskID, ask.ID)
+	}
+	apitest.RequireReplyBlock(t, "the write's answer", reply.ReplyBlock, option)
+	apitest.RequireReplyBlock(t, "GET the reply", apitest.ReadCommentThread(t, handler, reply.ID).Comment.ReplyBlock, option)
+
+	askReplies := func(step string) []model.Comment {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask.ID, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s", step, response.Code, response.Body.String())
+		}
+		return apitest.DecodeBody[struct {
+			Replies []model.Comment `json:"replies"`
+		}](t, response).Replies
+	}
+	if replies := askReplies("read the ask"); len(replies) != 1 || replies[0].ID != reply.ID {
+		t.Fatalf("the ask's replies = %#v, want the reply", replies)
+	} else {
+		apitest.RequireReplyBlock(t, "the ask's replies", replies[0].ReplyBlock, option)
+	}
+
+	if edges := apitest.ReadGraph(t, handler, url.Values{"to": {optionRef}, "kind": {"replies_to"}}).Edges; len(edges) != 1 ||
+		edges[0].Node.Kind != "comment" || edges[0].Node.ID != reply.ID {
+		t.Fatalf("?to= the option with kind=replies_to lists %#v, want the reply", edges)
+	}
+	askRead := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask.ID, nil, "alice")
+	if askRead.Code != http.StatusOK {
+		t.Fatalf("read the ask: status=%d body=%s", askRead.Code, askRead.Body.String())
+	}
+	counted := apitest.DecodeBody[struct {
+		Ask apitest.AskBacklinkCount `json:"ask"`
+	}](t, askRead).Ask
+	apitest.RequireAskBacklinkCount(t, map[string]*int{counted.ID: counted.ReferencedByCount}, ask.ID, 0)
+
+	apitest.EditPartAskOptions(t, handler, ask.ID, "drop Monday", map[string]string{"label": "Tuesday"})
+	removed := *option
+	removed.Removed = true
+	apitest.RequireReplyBlock(t, "GET the reply after the edit dropped the option",
+		apitest.ReadCommentThread(t, handler, reply.ID).Comment.ReplyBlock, &removed)
+	if replies := askReplies("read the ask after the edit"); len(replies) != 1 {
+		t.Fatalf("the ask's replies after the edit = %#v, want the reply", replies)
+	} else {
+		apitest.RequireReplyBlock(t, "the ask's replies after the edit", replies[0].ReplyBlock, &removed)
+	}
+
+	post := func(input map[string]any) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", input, "alice")
+	}
+	apitest.RequireRefusal(t, "a part the ask does not hold", post(map[string]any{"body": "On b9.", "ask_id": ask.ID, "reply_to_block": "b9"}),
+		"INVALID_COMMENT", "reply_to_block b9 is not a block of ask "+ask.ID)
+	apitest.RequireRefusal(t, "a part the edit dropped", post(map[string]any{"body": "On Monday.", "ask_id": ask.ID, "reply_to_block": "b2"}),
+		"INVALID_COMMENT", "reply_to_block b2 is not a block of ask "+ask.ID)
+
+	var older string
+	if err := database.Pool.QueryRow(context.Background(), `
+		insert into comments (issue_key, author, body, ask_id)
+		values ($1, '{"kind":"user","id":"alice"}', $2, $3::uuid) returning id::text
+	`, issue.Key, "Written before the parts were blocks.", ask.ID).Scan(&older); err != nil {
+		t.Fatalf("insert a reply as an older build: %v", err)
+	}
+	replies := askReplies("read the ask with the older reply")
+	if len(replies) != 2 || replies[1].ID != older {
+		t.Fatalf("the ask's replies = %#v, want the reply and the older one", replies)
+	}
+	apitest.RequireReplyBlock(t, "the older reply", replies[1].ReplyBlock, nil)
+	apitest.RequireReplyBlock(t, "GET the older reply", apitest.ReadCommentThread(t, handler, older).Comment.ReplyBlock, nil)
+
+	climbed := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
+		"body": "On that.", "reply_to": reply.ID, "reply_to_block": "b1",
+	}, "bob")
+	apitest.RequireReplyBlock(t, "a reply naming a block of a comment in the ask's thread", climbed.ReplyBlock,
+		&model.ReplyBlock{
+			Node: "comment/" + reply.ID + "#b1", Ref: "dispatch://" + issue.Key + "/comment/" + reply.ID + "#b-b1",
+			BlockID: "b1", Text: "Monday works for us.",
+		})
+	apitest.RequireRefusal(t, "a block the comment the reply answers does not hold",
+		post(map[string]any{"body": "On b9.", "reply_to": reply.ID, "reply_to_block": "b9"}),
+		"INVALID_COMMENT", "reply_to_block b9 is not a block of comment "+reply.ID)
+}
+
+func TestAReplyNamesABlockOfTheItemTheRequestNamed(t *testing.T) {
+	t.Parallel()
+	handler, _ := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Blocks in an ask's thread", "A spec")
+	ask := apitest.CreatePartAsk(t, handler, issue.Key, "Which day do we ship?",
+		map[string]string{"label": "Monday"}, map[string]string{"label": "Tuesday"})
+	under := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
+		"body": "Monday works.\n\nTuesday is tight.", "ask_id": ask.ID,
+	}, "alice")
+
+	commentRef := "dispatch://" + issue.Key + "/comment/" + under.ID
+	tight := &model.ReplyBlock{Node: "comment/" + under.ID + "#b2", Ref: commentRef + "#b-b2", BlockID: "b2", Text: "Tuesday is tight."}
+	onComment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
+		"body": "It is.", "reply_to": under.ID, "reply_to_block": "b2",
+	}, "bob")
+	if onComment.AskID == nil || *onComment.AskID != ask.ID {
+		t.Fatalf("the reply's ask_id = %v, want the thread's ask %s", onComment.AskID, ask.ID)
+	}
+	apitest.RequireReplyBlock(t, "the write's answer", onComment.ReplyBlock, tight)
+	apitest.RequireReplyBlock(t, "GET the reply", apitest.ReadCommentThread(t, handler, onComment.ID).Comment.ReplyBlock, tight)
+	if edges := apitest.ReadGraph(t, handler, url.Values{"to": {tight.Ref}, "kind": {"replies_to"}}).Edges; len(edges) != 1 ||
+		edges[0].Node.ID != onComment.ID {
+		t.Fatalf("?to= the comment's block lists %#v, want the reply", edges)
+	}
+
+	post := func(input map[string]any) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", input, "alice")
+	}
+	apitest.RequireRefusal(t, "a block with neither reply_to nor ask_id",
+		post(map[string]any{"body": "On b2.", "reply_to_block": "b2"}),
+		"INVALID_COMMENT", "reply_to_block requires reply_to")
+}

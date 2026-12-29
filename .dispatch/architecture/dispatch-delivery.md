@@ -45,7 +45,11 @@ paths:
   - packages/envoy/cmd/dispatch/settings_merge_window_test.go
   - packages/envoy/cmd/dispatch/settings_broker_test.go
   - packages/envoy/internal/dispatch/api/deps_delivery.go
-  - packages/envoy/internal/dispatch/api/testserver_delivery_test.go
+  - packages/envoy/internal/dispatch/api/core/deps_delivery.go
+  - packages/envoy/internal/dispatch/api/server_delivery_state.go
+  - packages/envoy/internal/dispatch/api/core/server_delivery_state.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver_delivery.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_delivery.go
   - packages/envoy/cmd/dispatch/window_settings_test.go
   - packages/envoy/cmd/dispatch/merge_window_ci_gate_test.go
   - packages/envoy/cmd/dispatch/merge_bot_sizes_test.go

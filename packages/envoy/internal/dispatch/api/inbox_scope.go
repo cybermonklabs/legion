@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 )
 
@@ -56,7 +57,7 @@ var inboxThreadTypes = []string{"question", "decision", "approval", "comment", "
 
 func parseThreadTypes(values []string) (reply, agent bool, types []string, err error) {
 	if len(values) == 0 {
-		return false, false, nil, errorf(apicode.InvalidQuery,
+		return false, false, nil, core.Errorf(apicode.InvalidQuery,
 			"type is required: name one or more of %s", strings.Join(inboxThreadTypes, ", "))
 	}
 	for _, value := range values {
@@ -70,7 +71,7 @@ func parseThreadTypes(values []string) (reply, agent bool, types []string, err e
 				types = append(types, name)
 			}
 		default:
-			return false, false, nil, errorf(apicode.InvalidQuery,
+			return false, false, nil, core.Errorf(apicode.InvalidQuery,
 				"type takes %s", strings.Join(inboxThreadTypes, ", "))
 		}
 	}
@@ -121,7 +122,7 @@ func parseInboxScopeFilters(input inboxScopeFilters) (inboxReadScope, error) {
 			}
 			level, known := inboxReadPriorityLevels[name]
 			if !known {
-				return scope, errorf(apicode.InvalidQuery,
+				return scope, core.Errorf(apicode.InvalidQuery,
 					"priority takes P0, P1, P2, P3 and %s", inboxReadNone)
 			}
 			scope.priorities = append(scope.priorities, level)
@@ -136,7 +137,7 @@ func parseInboxScopeFilters(input inboxScopeFilters) (inboxReadScope, error) {
 				continue
 			}
 			if !slices.Contains(askroutes.Urgencies, name) {
-				return scope, errorf(apicode.InvalidQuery,
+				return scope, core.Errorf(apicode.InvalidQuery,
 					"urgency takes low, med, high, blocking and %s", inboxReadNone)
 			}
 		}

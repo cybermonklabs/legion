@@ -15,7 +15,6 @@ paths:
   - packages/envoy/internal/dispatch/model/asks_model.go
   - packages/envoy/internal/dispatch/api/apicode/asks_codes.go
   - packages/envoy/internal/dispatch/api/apicode/asks_conditions.go
-  - packages/envoy/dispatchwire/asks
-  - packages/envoy/dispatchwire/events/asks.go
-  - packages/envoy/internal/dispatch/api/testserver_asks_test.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver_asks.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_asks.go
 ---

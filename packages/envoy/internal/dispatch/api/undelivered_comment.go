@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -18,7 +19,7 @@ import (
 var outboxActor = model.Actor{Kind: "system", ID: "dispatch-outbox"}
 
 type undeliveredSend struct {
-	owner owner
+	owner core.Owner
 	// project is the owner's, and empty for a document of no project.
 	project string
 	// what is empty for an event that tells of another project (rolesend.UndeliveredSend.What).
@@ -46,7 +47,7 @@ func (s *server) queueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 		return nil, fmt.Errorf("read what was undelivered to role %s: %w", end.Role, err)
 	case !owed:
 		return nil, nil
-	case sent.owner == owner{}:
+	case sent.owner == core.Owner{}:
 		return untold("what was sent is of neither an issue nor a document")
 	}
 	told := rolesend.UndeliveredSend{
@@ -92,10 +93,10 @@ func readUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.End) (sent und
 		return undeliveredSend{}, false, err
 	}
 	sent = undeliveredSend{
-		owner: ownerOf(event.owner()), project: event.project(), what: event.name(),
-		began: rolesend.WrittenAt(event.writtenAt), stopped: event.stopped,
+		owner: core.OwnerOf(event.Owner()), project: event.Project(), what: event.Name(),
+		began: rolesend.WrittenAt(event.WrittenAt), stopped: event.Stopped,
 	}
-	if event.tellsOfAnotherProject() {
+	if event.TellsOfAnotherProject() {
 		sent.what = ""
 	}
 	if !end.FirstKept.IsZero() {

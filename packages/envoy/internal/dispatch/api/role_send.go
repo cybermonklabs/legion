@@ -10,7 +10,7 @@ import (
 
 func (s *server) sendToRole(ctx context.Context, d resolvedDelivery, role string) sendOutcome {
 	envelope := rolePostEnvelope(d, role)
-	answer := s.deps.RoleSender.Send(ctx, rolesend.Request{
+	answer := s.Deps.RoleSender.Send(ctx, rolesend.Request{
 		Role: role, Envelope: envelope, PublicationID: envelope.DedupeKey,
 		Projects: rolesend.Projects(d.project, ""), ConnectedOnly: d.connectedOnly, Deadline: d.deadline,
 	})

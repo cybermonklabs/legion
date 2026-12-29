@@ -5177,7 +5177,7 @@ cd packages/envoy && go test -tags testhooks -count=1 -v -run '^TestTheRequestLi
 
 `issue-list-advances-forms.txt` holds the lines of `advances=<id>`, `advances=any`,
 `advances=none` and two ids, which `TestTheRequestLineNamesTheAdvancesFormAndNoID`
-(`internal/dispatch/api`) writes where `ISSUE_LIST_CAPTURE_DIR` names that directory.
+(`internal/dispatch/api/tests/issues`) writes where `ISSUE_LIST_CAPTURE_DIR` names that directory.
 
 ## The lists run in a Job
 
@@ -5557,7 +5557,7 @@ mode, which the script's header describes in full:
   A part that fails does not keep the later ones from running, and the last line names each that failed.
   `ISSUE_LIST_PROFILE=tenth`, given to `render`, seeds part 1 at a tenth of production's size, to try the harness: the `check:` rows of the values `Tenfold` holds are then not judged.
   The rule of the load fails at that size: the mix sends each list as often as its full size asks, and the judge wants a list of up to 5,000 issues every 10 s.
-- `check-stream`, c-stream: the `internal/dispatch/api` test binary built at `ISSUE_LIST_COMMIT`,
+- `check-stream`, c-stream: the `internal/dispatch/api/tests/issues` test binary built at `ISSUE_LIST_COMMIT`,
   run against the Job's own PostgreSQL 18
   (an `initdb` of its own, with pgvector,
   collating under `en_US.UTF-8` with the libc provider as CI's Postgres does,
@@ -5632,9 +5632,9 @@ mode, which the script's header describes in full:
   head, each count by linter, and each head finding that the base has fewer of; with
   `ISSUE_LIST_QUALITY_REPORT=1`, `tools/quality`'s report of the two commits too.
 - `scale-tests`, the issue list's scale tests: the test binaries of
-  `internal/dispatch/api`, `internal/dispatch/store/storetest/issuelistseed` and `loadtest`, built at
+  `internal/dispatch/api/tests/issues`, `internal/dispatch/store/storetest/issuelistseed` and `loadtest`, built at
   `ISSUE_LIST_COMMIT`, each run once against the Job's own PostgreSQL 18, as `check-stream`'s, with
-  `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`: the api package's tests under
+  `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`: the tests that `internal/dispatch/api/tests/issues` names under its
   `test_membership/issue_list_scale/`, which read Production's corpus, and the seed's and the load client's tests of
   Production's and `Scale(7558)`'s corpora. Each has a smaller sibling, on AccessTree's corpus
   or, for the load client's, on Tenth's, Production's shape at a tenth of its size.

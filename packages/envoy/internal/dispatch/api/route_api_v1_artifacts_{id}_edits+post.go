@@ -5,15 +5,16 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-var routePostV1ArtifactsIdEdits = declareRoute(routeDecl{
+var routePostV1ArtifactsIdEdits = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/artifacts/{id}/edits",
-	Caller:  callerRule{Kind: callerSignedIn},
-	Sight:   sightPath,
+	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:   core.SightPathForAPI,
 	Description: "Apply quote-anchored edit ops with an optional optimistic-concurrency precondition. A batch that is not a person's own (one whose credential does not hold the person scope: an agent's session, a pod's service account, the deployment's shared token) whose result drops the block of an answered ask, or retypes it, is 409 ANSWERED_ASK_KEPT, quoting each such ask's question and naming its node and its block's address, and writes nothing; a person's own, at a browser or through a token of theirs that holds the person scope, is taken. An edit of a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing; one of an issue's decisions document once it is retired is 409 DECISIONS_ARE_NODES instead: a decision is a `decision` block in the spec." +
 		" The id must be a UUID. An edit returns 400 INVALID_ASK_BLOCK if it adds or changes an ask that " +
 		"lacks the required paragraphs or that settlement cannot read. An ask must have one or more " +
@@ -22,23 +23,23 @@ var routePostV1ArtifactsIdEdits = declareRoute(routeDecl{
 		"concurrent browser deletion removes the edit before Dispatch renders the version, the whole batch " +
 		"returns 409 EDIT_LOST_TO_CONCURRENT_CHANGE and writes nothing. If Dispatch detects the loss after " +
 		"commit when it publishes the edit, the batch returns 200 with the lost operation indexes in " +
-		routeDescriptionNumbers.Sprintf("lost_ops. Dispatch refuses a batch if its combined insert and replacement Markdown exceeds %d weighted elements. ",
+		core.RouteDescriptionNumbers.Sprintf("lost_ops. Dispatch refuses a batch if its combined insert and replacement Markdown exceeds %d weighted elements. ",
 			pmdoc.MaxDocumentElements) +
 		fmt.Sprintf("It refuses an edit if the Markdown that GET .../text returns would exceed %d MiB ", pmdoc.MaxDocumentBytes>>20) +
 		"and be longer than before. It also refuses an increase in rendered Markdown weight if the result " +
-		routeDescriptionNumbers.Sprintf("exceeds %d weighted elements. ", pmdoc.MaxDocumentElements) +
+		core.RouteDescriptionNumbers.Sprintf("exceeds %d weighted elements. ", pmdoc.MaxDocumentElements) +
 		editDecodeCapDescription + ". Each refusal returns 413 CAP_EXCEEDED, puts the reason in error and writes nothing.",
-	Handler:       (*server).editArtifact,
-	Successor:     successorIs(http.MethodPost, "/artifacts/{id}/edits"),
-	WriteClass:    scopeProject,
+	Handler:       (*core.Server).EditArtifact,
+	Successor:     core.SuccessorIs(http.MethodPost, "/artifacts/{id}/edits"),
+	WriteClass:    core.ScopeProjectForAPI,
 	WritesContent: true,
-	ID:            &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
-	Shape: routeShape{
-		Status: http.StatusOK, Response: editArtifactResponse{}, Request: editArtifactInput{}, Advice: displaymodel.WriteAdvice{},
-		Refusals: []routeAnswer{
-			{Status: http.StatusConflict, Body: editPreconditionError{}},
-			{Status: http.StatusConflict, Body: editLostError{}},
-			{Status: http.StatusConflict, Body: ambiguousTargetError{}},
+	ID:            &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
+	Shape: core.RouteShape{
+		Status: http.StatusOK, Response: core.EditArtifactResponse{}, Request: core.EditArtifactInput{}, Advice: displaymodel.WriteAdvice{},
+		Refusals: []core.RouteAnswer{
+			{Status: http.StatusConflict, Body: core.EditPreconditionError{}},
+			{Status: http.StatusConflict, Body: core.EditLostError{}},
+			{Status: http.StatusConflict, Body: core.AmbiguousTargetError{}},
 		},
 	},
 })

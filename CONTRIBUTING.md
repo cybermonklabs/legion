@@ -19,6 +19,11 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Once it exists, the selector queries its tests on the base and the merge, even when only the implementation changed.
   Remove a label from `KNOWN_FAILURES` with its repair.
 
+- For some large selections, `prepare-packages` divides that work among `package-part` jobs.
+  The required `ci` job checks their results against its own selection of the same merge.
+  To repeat a split run, rerun all jobs.
+  Results from an earlier attempt cannot complete a later one.
+
 - The separate `Full CI` workflow runs the changed packages' larger tests without the omissions of the required `ci` job.
   It does not block merging.
   After merging, `Main cache` checks the test inventory, builds the affected targets and runs their small tests without these omissions.
