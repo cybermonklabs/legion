@@ -29,6 +29,9 @@ func TestMeasuredReadbackDiscardsAnOvertakenSchemaStep(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if before.Children[0].Attrs.Block == nil {
+				before.Children[0].Attrs.Block = BlockValues{}
+			}
 			before.Children[0].Attrs.Block["size"] = float64(30)
 			after := replaceBlocks(before, map[int]*Node{1: paragraph("Edited.")})
 			runs := changedRuns(2, []int{1})

@@ -25,10 +25,10 @@ func parityRendering(t *testing.T, tree *Node, totals bool) (string, []BlockOffs
 	return markdown, offsets, carried
 }
 
-func (c parityCase) runArms(t *testing.T, schemas [2]BlockSchema) (work [2]parityWork, installs int) {
+func (c parityCase) runArms(t *testing.T, schemas [2]BlockSchema) (work [2]parityWork, installs int, failed [2]bool) {
 	t.Helper()
 	for arm := range work {
-		t.Run(parityArms[arm], func(t *testing.T) {
+		failed[arm] = !t.Run(parityArms[arm], func(t *testing.T) {
 			ran, installed := c.run(t, schemas, arm == 1)
 			work[arm] = ran
 			if arm == 0 {

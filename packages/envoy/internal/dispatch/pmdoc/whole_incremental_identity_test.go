@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"testing"
 )
 
 func (a parityAnswer) renamed(names map[string]string, minted string) parityAnswer {
@@ -38,4 +39,39 @@ func (a parityAnswer) renamed(names map[string]string, minted string) parityAnsw
 	}
 	a.found, a.refusal, a.verdict, a.stored, a.markdown = replace(a.found), replace(a.refusal), replace(a.verdict), replace(a.stored), replace(a.markdown)
 	return a
+}
+
+func TestParityDiagnosticsLeaveSharedRecordsUnchanged(t *testing.T) {
+	t.Parallel()
+	tree := blocksAlone([]*Node{paragraph("one"), paragraph("two")})
+	markdown, offsets, layout := measuredReadbackLayout(t, tree)
+	record := *layout.measurements().at(1)
+	record.stored.block = 17
+	layout.records.measured.Store(measuredLeaf([]measuredBlock{*layout.measurements().at(0), record}))
+	wantMeasured := fmt.Sprintf("%+v", *layout.measurements().at(1))
+	var measured parityAnswer
+	parityLayoutOf(markdown, offsets, layout, &measured)
+	if got := fmt.Sprintf("%+v", *layout.measurements().at(1)); got != wantMeasured {
+		t.Fatalf("diagnostics changed a shared measured record: %s, want %s", got, wantMeasured)
+	}
+	_, _, partial, err := RenderWithLayout(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	totals, held := layout.DocumentTotals()
+	if !held {
+		t.Fatal("the fixture has no complete totals")
+	}
+	partial = partial.WithDocumentTotals(totals)
+	partial.partial.blocks[1] = record
+	wantPartial := fmt.Sprintf("%+v", partial.partial.blocks[1])
+	var carried parityAnswer
+	parityLayoutOf(markdown, offsets, partial, &carried)
+	if got := fmt.Sprintf("%+v", partial.partial.blocks[1]); got != wantPartial {
+		t.Fatalf("diagnostics changed a retained partial record: %s, want %s", got, wantPartial)
+	}
+	record.stored.block = 0
+	if measured.records[1] != fmt.Sprintf("%+v", record) || carried.records[1] != measured.records[1] {
+		t.Fatal("the diagnostics did not normalize their own record copies")
+	}
 }

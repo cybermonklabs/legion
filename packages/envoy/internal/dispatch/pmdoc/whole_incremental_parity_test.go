@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"runtime/debug"
 	"slices"
 	"testing"
 
@@ -381,21 +382,28 @@ func parityLayoutOf(markdown string, offsets []BlockOffset, layout *Layout, answ
 	answer.totals, answer.totalsHeld = layout.DocumentTotals()
 	answer.records = make([]string, len(layout.ends))
 	layout.measurements().each(func(index int, block *measuredBlock) bool {
-		copy := *block
-		copy.stored.block = 0
-		answer.records[index] = fmt.Sprintf("%+v", copy)
+		answer.records[index] = parityRecord(*block)
 		return true
 	})
 	if layout.HoldsDocumentTotals() {
 		for index, block := range layout.partial.blocks {
-			block.stored.block = 0
-			answer.records[index] = fmt.Sprintf("%+v", block)
+			answer.records[index] = parityRecord(block)
 		}
 	}
 }
 
+func parityRecord(block measuredBlock) string {
+	block.stored.block = 0
+	return fmt.Sprintf("%+v", block)
+}
+
 func (c parityCase) run(t *testing.T, schema [2]BlockSchema, totals bool) (work parityWork, installs int) {
 	t.Helper()
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			t.Fatalf("parity path panicked: %v\n%s", recovered, debug.Stack())
+		}
+	}()
 	if err := Install(schema[1]); err != nil { t.Fatal(err) }
 	wholeDoc, incrementalDoc := crdt.New(crdt.WithClientID(1)), crdt.New(crdt.WithClientID(1))
 	defer wholeDoc.Destroy()
@@ -593,11 +601,12 @@ func TestTheIncrementalPathAnswersWhatTheWholePathAnswers(t *testing.T) {
 	schemas := paritySchemas(t)
 	var work [2]parityWork
 	var installs int
+	diagnosed := false
 	for trial := range *parityCases {
 		c, err := generateParityCase(t, schemas, *paritySeed, trial)
 		if err != nil { t.Fatalf("generate case %d of seed %d: %v", trial, *paritySeed, err) }
 		t.Run(fmt.Sprintf("generated/%d", trial), func(t *testing.T) {
-			ran, installed := c.runArms(t, schemas)
+			ran, installed, failed := c.runArms(t, schemas)
 			for arm, next := range ran {
 				work[arm].written += next.written
 				work[arm].spliced += next.spliced
@@ -605,6 +614,16 @@ func TestTheIncrementalPathAnswersWhatTheWholePathAnswers(t *testing.T) {
 				work[arm].unmeasured += next.unmeasured
 			}
 			installs += installed
+			if !diagnosed {
+				for arm, failed := range failed {
+					if failed {
+						diagnosed = true
+						shrunk := c.shrunk(t, schemas, arm == 1)
+						t.Logf("%s arm:\n%s\nshrunk to:\n%s", parityArms[arm], c.describe(t, schemas), shrunk.describe(t, schemas))
+						break
+					}
+				}
+			}
 		})
 	}
 	for _, c := range parityRegressionRows(t) {

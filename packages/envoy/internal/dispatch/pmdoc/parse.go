@@ -146,6 +146,7 @@ func parseStamped(markdown string, leading leadingMark, budget *WriteBudget) (*N
 }
 
 func parseStampedAt(markdown string, at origin, leading leadingMark, budget *WriteBudget, mint func() string) (*Node, error) {
+	observeParse()
 	doc, err := parseMarkdown(blockReader, markdown, at, leading, true, "", budget, nil)
 	if err != nil {
 		return nil, err
@@ -201,6 +202,10 @@ func parseForWrite(markdown string, live *Node, budget *WriteBudget) (*Node, err
 }
 
 func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget) (*Node, error) {
+	return parseForWriteHoldingLayout(markdown, live, held, readFrontmatter, within, leading, budget, nil)
+}
+
+func parseForWriteHoldingLayout(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget, layout *Layout) (*Node, error) {
 	doc, err := parseMarkdown(writtenReader, LineFeeds(markdown), fromStart, leading, readFrontmatter, within, budget, nil)
 	if err != nil {
 		return nil, err
@@ -211,11 +216,7 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 	if err := RepeatedBlockID(live, doc, doc); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrSchema, err)
 	}
-	refuse := refuseUncreatable
-	if live != held {
-		refuse = refuseUncreatableFragment
-	}
-	if err := refuse([]*Node{doc}, func() *Node { return held }); err != nil {
+	if err := refuseUncreatableIn([]*Node{doc}, func() *Node { return held }, live == held, layout); err != nil {
 		return nil, err
 	}
 	carryBlockIDs(doc, live)

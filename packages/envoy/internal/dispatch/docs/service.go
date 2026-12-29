@@ -154,6 +154,7 @@ type Service struct {
 	eventHorizon                *events.Horizon
 	objectPassFinished          atomic.Int64
 	maxPendingItems             int
+	shadowMeasures              shadowMeasureCounts
 	afterEditNoticeIDs          func(ids []string)
 	afterEditNoticeRead         func(artifactID string)
 	rooms                       sync.Map

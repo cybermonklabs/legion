@@ -101,6 +101,7 @@ func render(doc *Node, spanCells int) (*renderer, error) {
 }
 
 func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
+	observeWholeRender()
 	defer recoverPanic(&r, &err, "rendering a document")
 	if doc == nil || doc.Type != "doc" {
 		if doc == nil {
@@ -279,6 +280,7 @@ func listItemMarker(ordered bool, number int, other bool) string {
 }
 
 func (r *renderer) block(n *Node, prefix string) {
+	observeBlockRender()
 	start := r.b.Len()
 	blockOffset := -1
 	if n.Type != "doc" && !isInlineNodeType(n.Type) {

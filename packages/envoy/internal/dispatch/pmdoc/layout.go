@@ -13,6 +13,7 @@ type Layout struct {
 	folded      bool
 	spanCells   int
 	incremental bool
+	partial     *partialRecords
 	records     *layoutRecords
 	wholeCause  string
 }
@@ -31,6 +32,7 @@ const (
 	blockOrderedList
 	blockOtherListMarker
 	blockVerbatimText
+	blockUnheldSpread
 )
 
 const blockMarkerClass = blockEmptyParagraph | blockBulletList | blockOrderedList
@@ -82,7 +84,27 @@ func renderedFlags(written *Node, other bool) blockFlags {
 	if holdsFootnoteDefinition(written) {
 		flags |= blockHoldsFootnoteDefinition
 	}
+	if holdsUnheldSpread(written) {
+		flags |= blockUnheldSpread
+	}
 	return flags
+}
+
+func holdsUnheldSpread(node *Node) bool {
+	if derivedAttribute(node.Type) == "spread" {
+		if _, held := listSpread(node).Get(); !held {
+			return true
+		}
+	}
+	if isTextblock(node.Type) {
+		return false
+	}
+	for _, child := range writtenChildren(node) {
+		if holdsUnheldSpread(child) {
+			return true
+		}
+	}
+	return false
 }
 
 func (l *Layout) appendRendered(flags blockFlags, end, charged int) {

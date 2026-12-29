@@ -697,7 +697,27 @@ func shadowHolds(service *Service, artifactID, text string) error {
 	}
 	shadow.mu.Lock()
 	defer shadow.mu.Unlock()
-	if shadow.markdown == nil || !strings.Contains(*shadow.markdown, text) {
+	if shadow.released {
+		return fmt.Errorf("the room's shadow was released before the commit holding %q was measured", text)
+	}
+	doc, err := shadow.rebuilt(prefixRead{ctx: context.Background()}, artifactID)
+	if err != nil {
+		return fmt.Errorf("rebuild the room's shadow: %w", err)
+	}
+	repairAt := 0
+	for _, measured := range shadow.measured {
+		for repairAt < len(shadow.repairs) && shadow.repairs[repairAt].seq < measured.seq {
+			if !applyToShadow(service.logger, artifactID, doc, shadow.repairs[repairAt].update) {
+				return errors.New("apply a repair to the room's shadow")
+			}
+			repairAt++
+		}
+		if !applyToShadow(service.logger, artifactID, doc, measured.update) {
+			return errors.New("apply a measured class to the room's shadow")
+		}
+	}
+	markdown := shadow.markdown(doc, true, pmdoc.ServedSchema())
+	if markdown == nil || !strings.Contains(*markdown, text) {
 		return fmt.Errorf("the room's shadow does not hold %q", text)
 	}
 	return nil

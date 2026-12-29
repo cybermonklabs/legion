@@ -162,7 +162,7 @@ func (l *Layout) blocksDecideWithLayout(next *Layout, before, after *Node, runs 
 	if before == nil || after == nil || !l.BlocksMeasured() || !l.blocksReadAlone() || len(l.ends) != len(before.Children) {
 		return false
 	}
-	if len(writtenAttrs(before)) != 0 || len(writtenAttrs(after)) != 0 {
+	if !l.records.rootEmpty || len(writtenAttrs(after)) != 0 {
 		return false
 	}
 	if len(runs) == 0 {
