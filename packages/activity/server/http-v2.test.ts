@@ -188,6 +188,11 @@ test.each([
     { from: Date.parse("2026-12-26T19:59:59Z") + 999 },
   ],
   [
+    "a bound of ten fraction digits whose last is a zero, which names a whole nanosecond",
+    { from: "2025-02-28T23:59:59.1234567890Z", to: "2025-03-01T00:00:00Z" },
+    { from: Date.parse("2025-02-28T23:59:59Z") + 123, to: Date.parse("2025-03-01T00:00:00Z") },
+  ],
+  [
     "RFC 3339's lower-case t and z",
     { from: "2026-12-26t19:00:00z" },
     { from: Date.parse("2026-12-26T19:00:00Z") },
@@ -242,12 +247,20 @@ test("an hour row counts when it overlaps the exact window, decided before any r
   expect(hours("2026-12-26T18:00:00Z", "2026-12-26T19:00:00Z")).toBe(0);
 });
 
+test("the exact window keeps a bound to the nanosecond", () => {
+  const decoded = exactWindow().decode(
+    "window",
+    new URLSearchParams({ from: "2025-02-28T23:59:59.1234567890Z", to: "2025-03-01T00:00:00Z" })
+  );
+  expect(decoded.fromNs).toBe(1_740_787_199_123_456_789n);
+  expect(decoded.from).toBe(1_740_787_199_123);
+});
+
 const repeated = (key: string) => `${key} is given 2 times; it takes one value`;
-const notTime = (key: string) =>
-  `${key} must be an RFC 3339 time with an offset (Z or ±hh:mm), such as 2026-12-26T19:30:00Z`;
-const notNanosecond = (key: string) =>
-  `${key} must name a whole nanosecond: a finer time cannot be served`;
-const leapSecond = (key: string) => `${key} is not a time: leap seconds are not supported`;
+// The one parser's texts, which the page's routes and Dispatch's own /api/v2 answer as well.
+const notTime = "Use an RFC 3339 timestamp with seconds and an offset.";
+const notNanosecond = "fractional seconds must be exact to a nanosecond";
+const leapSecond = "leap seconds are not supported";
 const limitBound = "limit must be one integer from 1 to 200";
 const offsetBound = "offset must be one integer from 0 to 9007199254740991";
 
@@ -259,30 +272,23 @@ test.each([
   ],
   ["to missing", { to: undefined }, "to is required: give from and to, each an RFC 3339 time"],
   ["from given twice", { from: [window.from, window.from] }, repeated("from")],
-  ["from with a space for T", { from: "2026-12-26 19:00:00Z" }, notTime("from")],
-  ["from without an offset", { from: "2026-12-26T19:00:00" }, notTime("from")],
-  ["from as a date", { from: "2026-12-26" }, notTime("from")],
-  ["from on a day that does not exist", { from: "2026-02-30T19:00:00Z" }, notTime("from")],
+  ["from with a space for T", { from: "2026-12-26 19:00:00Z" }, notTime],
+  ["from without an offset", { from: "2026-12-26T19:00:00" }, notTime],
+  ["from as a date", { from: "2026-12-26" }, notTime],
+  [
+    "from on a day that does not exist",
+    { from: "2026-02-30T19:00:00Z" },
+    "The date 2026-02-30 has an invalid day 30.",
+  ],
   [
     "from with a fraction finer than a nanosecond",
     { from: "2026-12-26T19:00:00.0000000005Z" },
-    notNanosecond("from"),
+    notNanosecond,
   ],
-  ["from with a one-digit hour", { from: "2026-12-26T9:00:00Z" }, notTime("from")],
-  ["from with an offset of +24:00", { from: "2026-12-26T19:00:00+24:00" }, notTime("from")],
-  ["from with an offset minute of 60", { from: "2026-12-26T19:00:00+00:60" }, notTime("from")],
-  ["from at a leap second", { from: "2026-12-26T23:59:60Z" }, leapSecond("from")],
-  ["to at a leap second", { to: "2026-12-27T00:59:60Z" }, leapSecond("to")],
-  [
-    "from on a day that does not exist, at a leap second",
-    { from: "2026-02-30T23:59:60Z" },
-    notTime("from"),
-  ],
-  [
-    "from at a leap second with a fraction finer than a nanosecond",
-    { from: "2026-02-28T23:59:60.1234567891Z" },
-    leapSecond("from"),
-  ],
+  ["from with a one-digit hour", { from: "2026-12-26T9:00:00Z" }, notTime],
+  ["from with an offset of +24:00", { from: "2026-12-26T19:00:00+24:00" }, notTime],
+  ["from with an offset minute of 60", { from: "2026-12-26T19:00:00+00:60" }, notTime],
+  ["from at a leap second", { from: "2026-12-26T23:59:60Z" }, leapSecond],
   [
     "from equal to to",
     { to: window.from },
@@ -323,6 +329,21 @@ test.each([
     expect((await handle(request(probePath, window))).status).toBe(200);
   }
 );
+
+// The times T6's lead read against Dispatch's own /api/v2, with the text and the field it gave
+// for each: this server is a parity failure when any of them differs. The date is read before the
+// leap second, and the leap second before the fraction.
+test.each([
+  ["from", "2025-02-30T23:59:60.1234567891Z", "The date 2025-02-30 has an invalid day 30."],
+  ["from", "2025-02-28T23:59:60.1234567891Z", "leap seconds are not supported"],
+  ["from", "2026-11-17T09:00:00.0000000001Z", "fractional seconds must be exact to a nanosecond"],
+  ["to", "2026-12-27T00:59:60Z", "leap seconds are not supported"],
+])("a v2 route refuses %s=%s in the shared words, naming the field", async (key, time, detail) => {
+  const response = await handle(request(probePath, { ...window, [key]: time }));
+  expect(await answer(response)).toMatchObject(
+    problem(400, "Bad Request", "INVALID_QUERY", detail, { key })
+  );
+});
 
 test.each([
   ["limit 0", { limit: "0" }, "INVALID_LIMIT", limitBound],

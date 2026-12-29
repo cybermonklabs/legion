@@ -5,7 +5,12 @@ export const nanosPerMs = 1_000_000n;
 
 const timestampSyntax = "Use an RFC 3339 timestamp with seconds and an offset.";
 
-function utcNanos(value: string): bigint | string {
+/**
+ * The instant `value` names, in epoch nanoseconds, or the reason it names none. The page's routes
+ * and `/api/v2` both read a time here, so each of them refuses a time with the same words as
+ * Dispatch's own `/api/v2`, which a conformance driver compares them against.
+ */
+export function utcNanos(value: string): bigint | string {
   const match =
     /^((?:\d{4}|[+-]\d{6})-\d{2}-\d{2})T((?:[01]\d|2[0-3]):[0-5]\d:(?:[0-5]\d|60))(?:\.(\d+))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.exec(
       value

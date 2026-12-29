@@ -1,3 +1,4 @@
+import { floorMillis, nanosPerMs, utcNanos } from "../shared/experiment-window";
 import { type ProblemCode, ProblemError } from "./problem";
 
 /** An OpenAPI query parameter of a `/api/v2` route. */
@@ -30,7 +31,9 @@ export type DecodedQuery<Q extends QueryDeclaration> = {
   readonly [K in keyof Q]: Q[K] extends QueryField<infer T> ? T : never;
 };
 
-const invalid = (detail: string) => new ProblemError("INVALID_QUERY", detail);
+/** A refused query, naming the key at fault where one key is at fault. */
+const invalid = (detail: string, key?: string) =>
+  new ProblemError("INVALID_QUERY", detail, key === undefined ? {} : { members: { key } });
 
 /** The one value of `key`, or undefined when the query leaves it out. */
 function single(given: URLSearchParams, key: string): string | undefined {
@@ -41,49 +44,9 @@ function single(given: URLSearchParams, key: string): string | undefined {
 }
 
 const hourMs = 3_600_000;
-const nsPerMs = 1_000_000n;
-export const hourNs = BigInt(hourMs) * nsPerMs;
+export const hourNs = BigInt(hourMs) * nanosPerMs;
 const longestWindowMs = 7 * 24 * hourMs;
 const exampleTime = "2026-12-26T19:30:00Z";
-// RFC 3339 §5.6's date-time: its grammar lets `T` and `Z` be lower case, and it has no other
-// spelling, so a time outside this shape is refused before it is read (the architect, 29 December).
-const rfc3339 =
-  /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/;
-
-/** The instant `raw` names, in epoch nanoseconds. */
-function instant(key: string, raw: string): bigint {
-  const notTime = () =>
-    invalid(`${key} must be an RFC 3339 time with an offset (Z or ±hh:mm), such as ${exampleTime}`);
-  const match = rfc3339.exec(raw);
-  if (!match) throw notTime();
-  const [year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0] = match
-    .slice(1, 7)
-    .map(Number);
-  const [fraction = "", sign, offsetHours = "0", offsetMinutes = "0"] = match.slice(7);
-  // Date.UTC reads a year below 100 as 19xx; setUTCFullYear takes it as given. A leap second would
-  // roll the date into the next day, so the calendar is read with 59 in its place and the leap
-  // second is refused after it: a malformed date keeps the ordinary reason (T5b, 29 December).
-  const local = new Date(0);
-  local.setUTCFullYear(year, month - 1, day);
-  local.setUTCHours(hour, minute, Math.min(second, 59));
-  const offset = Number(offsetHours) * 60 + Number(offsetMinutes);
-  if (
-    local.getUTCFullYear() !== year ||
-    local.getUTCMonth() !== month - 1 ||
-    local.getUTCDate() !== day ||
-    hour > 23 ||
-    minute > 59 ||
-    Number(offsetHours) > 23 ||
-    Number(offsetMinutes) > 59
-  )
-    throw notTime();
-  // RFC 3339 writes a leap second as :60. No store row and no clock here can hold one.
-  if (second > 59) throw invalid(`${key} is not a time: leap seconds are not supported`);
-  if (/[^0]/.test(fraction.slice(9)))
-    throw invalid(`${key} must name a whole nanosecond: a finer time cannot be served`);
-  const at = local.getTime() - (sign === "-" ? -offset : offset) * 60_000;
-  return BigInt(at) * nsPerMs + BigInt(fraction.slice(0, 9).padEnd(9, "0"));
-}
 
 export interface ExactWindow {
   /** The exact bounds, in epoch nanoseconds. Every edge decision uses these. */
@@ -101,7 +64,7 @@ export interface ExactWindow {
  * December).
  */
 export function hourInWindow(hourStart: number, window: ExactWindow): boolean {
-  const start = BigInt(hourStart) * nsPerMs;
+  const start = BigInt(hourStart) * nanosPerMs;
   return start < window.toNs && start + hourNs > window.fromNs;
 }
 
@@ -115,7 +78,11 @@ export function exactWindow(prefix = ""): QueryField<ExactWindow> {
     const raw = single(given, key);
     if (raw === undefined)
       throw invalid(`${key} is required: give ${fromKey} and ${toKey}, each an RFC 3339 time`);
-    return instant(key, raw);
+    // The page's routes read a time with this parser and so does Dispatch's own `/api/v2`; a
+    // reader of either server must be refused in the same words.
+    const nanos = utcNanos(raw);
+    if (typeof nanos === "string") throw invalid(nanos, key);
+    return nanos;
   };
   return {
     keys: () => [fromKey, toKey],
@@ -125,15 +92,15 @@ export function exactWindow(prefix = ""): QueryField<ExactWindow> {
         throw invalid(
           `${fromKey} must be before ${toKey}: the window [${fromKey}, ${toKey}) is half-open`
         );
-      if (toNs - fromNs > BigInt(longestWindowMs) * nsPerMs)
+      if (toNs - fromNs > BigInt(longestWindowMs) * nanosPerMs)
         throw invalid(
           `${toKey} must be at most 7 days after ${fromKey}: the window is 7 days or less`
         );
       return {
         fromNs,
         toNs,
-        from: Number(fromNs / nsPerMs),
-        to: Number(toNs / nsPerMs),
+        from: Number(floorMillis(fromNs)),
+        to: Number(floorMillis(toNs)),
       };
     },
     parameters: () =>
