@@ -6,8 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/atefake/internal/fork/apierror"
-	"github.com/sjawhar/legion/atefake/internal/fork/ateinterceptors"
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -294,19 +292,28 @@ func isServed(t *testing.T, conn *grpc.ClientConn, m protoreflect.MethodDescript
 	return status.Code(invoke(t, conn, m, dynamicpb.NewMessage(m.Input()))) != codes.Unimplemented
 }
 
-func requestsWithAnUnknownField(t *testing.T, root protoreflect.MessageDescriptor) []*dynamicpb.Message {
+type unknownFieldRequest struct {
+	request *dynamicpb.Message
+	leaf    protoreflect.Message
+	path    string
+}
+
+func requestsWithAnUnknownField(t *testing.T, root protoreflect.MessageDescriptor) []unknownFieldRequest {
 	t.Helper()
-	var out []*dynamicpb.Message
+	var out []unknownFieldRequest
 	var walk func(path []protoreflect.FieldDescriptor, md protoreflect.MessageDescriptor, onPath map[protoreflect.FullName]bool)
 	walk = func(path []protoreflect.FieldDescriptor, md protoreflect.MessageDescriptor, onPath map[protoreflect.FullName]bool) {
 		req := dynamicpb.NewMessage(root)
 		var leaf protoreflect.Message = req
+		var names []string
 		for _, fd := range path {
+			name := string(fd.Name())
 			switch {
 			case fd.IsList():
 				l := leaf.Mutable(fd).List()
 				e := l.NewElement()
 				l.Append(e)
+				name += "[0]"
 				leaf = e.Message()
 			case fd.IsMap():
 				if fd.MapKey().Kind() != protoreflect.StringKind {
@@ -316,12 +323,18 @@ func requestsWithAnUnknownField(t *testing.T, root protoreflect.MessageDescripto
 				v := m.NewValue()
 				m.Set(protoreflect.ValueOfString("k").MapKey(), v)
 				leaf = v.Message()
+				name += "[k]"
 			default:
 				leaf = leaf.Mutable(fd).Message()
 			}
+			names = append(names, name)
 		}
 		unknownField(leaf.Interface(), 9999)
-		out = append(out, req)
+		field := "request"
+		if len(names) > 0 {
+			field = strings.Join(names, ".")
+		}
+		out = append(out, unknownFieldRequest{req, leaf, field})
 		for i := range md.Fields().Len() {
 			fd := md.Fields().Get(i)
 			next := fd.Message()
@@ -340,51 +353,52 @@ func requestsWithAnUnknownField(t *testing.T, root protoreflect.MessageDescripto
 	return out
 }
 
-// The fork's server runs its unknown-field check on every request before any handler
-// (cmd/ateapi/internal/server/server.go:183), so each served RPC must answer a request with an
-// unknown field in any one message exactly as that check answers the request as sent. The
-// expected answer comes from the fork's check, which TestCopiesMatchTheFork holds to the pinned
-// source; this test proves where the fake runs it. RPCs the fake does not serve stay Unimplemented.
 func TestUnknownFieldsAreCheckedOnServedRPCsOnly(t *testing.T) {
 	s, _ := fixture(t, Config{Workers: map[string]map[string]string{"a": {"pool": "a"}}})
 	conn := serve(t, s)
-	forkCheck := ateinterceptors.NewRejectUnknownFieldsUnaryInterceptor(skipUnknownStatusField)
-	accept := func(context.Context, any) (any, error) { return nil, nil }
+	servedRPCs := map[protoreflect.Name]bool{
+		"CreateActor": true, "GetActor": true, "ListActors": true, "UpdateActor": true,
+		"SuspendActor": true, "ResumeActor": true, "RevertActor": true, "DeleteActor": true,
+		"CreateActorEgressPolicy": true, "GetActorEgressPolicy": true,
+		"UpdateActorEgressPolicy": true, "DeleteActorEgressPolicy": true,
+		"ListWorkers": true, "ListWorkerActorAssignments": true, "DrainWorker": true, "DeleteWorker": true,
+	}
 	var served, unserved, refused, skipped int
 	for _, m := range unaryControlMethods(t) {
-		root := dynamicpb.NewMessage(m.Input())
-		unknownField(root, 9999)
-		if !isServed(t, conn, m) {
+		if got := isServed(t, conn, m); got != servedRPCs[m.Name()] {
+			t.Errorf("%s served = %t, want %t", m.Name(), got, servedRPCs[m.Name()])
+		}
+		if !servedRPCs[m.Name()] {
 			unserved++
+			root := dynamicpb.NewMessage(m.Input())
+			unknownField(root, 9999)
 			if err := invoke(t, conn, m, root); status.Code(err) != codes.Unimplemented {
 				t.Errorf("%s is not served, but a request with an unknown field got %v, want Unimplemented", m.Name(), err)
 			}
 			continue
 		}
 		served++
-		if msg := status.Convert(invoke(t, conn, m, root)).Message(); !strings.HasPrefix(msg, "request: Invalid value") {
-			t.Errorf("%s answered an unknown field of the request with %q, want a refusal naming the request", m.Name(), msg)
-		}
 		for _, req := range requestsWithAnUnknownField(t, m.Input()) {
-			_, forkErr := forkCheck(t.Context(), req, &grpc.UnaryServerInfo{FullMethod: controlMethod(string(m.Name()))}, accept)
-			got := status.Convert(invoke(t, conn, m, req))
-			if forkErr == nil {
+			got := status.Convert(invoke(t, conn, m, req.request))
+			if m.Name() == "UpdateActor" && (req.path == "actor.status" || strings.HasPrefix(req.path, "actor.status.")) {
 				skipped++
-				if strings.Contains(got.Message(), "unknown field") {
-					t.Errorf("%s refused an unknown field the fork skips: %v", m.Name(), got.Err())
+				req.leaf.SetUnknown(nil)
+				want := status.Convert(invoke(t, conn, m, req.request))
+				if got.Code() != want.Code() || got.Message() != want.Message() {
+					t.Errorf("%s rejected an unknown field at %s: got %v, without unknown field got %v", m.Name(), req.path, got.Err(), want.Err())
 				}
 				continue
 			}
 			refused++
-			want, _ := apierror.FromError(forkErr)
-			if got.Code() != want.Code() || got.Message() != want.Message() {
-				t.Errorf("%s answered %v, want the fork's %v", m.Name(), got.Err(), want.Err())
+			want := req.path + ": Invalid value: unknown field with protobuf tag 9999"
+			if got.Code() != codes.InvalidArgument || got.Message() != want {
+				t.Errorf("%s with an unknown field at %s: got %v, want InvalidArgument with message %q", m.Name(), req.path, got.Err(), want)
 			}
 		}
 	}
-	t.Logf("%d served and %d unserved methods; served requests the fork refuses: %d, skips: %d", served, unserved, refused, skipped)
-	if served == 0 || unserved == 0 || refused == 0 || skipped == 0 {
-		t.Fatalf("enumerated %d served, %d unserved methods, %d refused and %d skipped requests; each must be above zero", served, unserved, refused, skipped)
+	t.Logf("%d served and %d unserved methods; %d unknown fields refused, %d skipped", served, unserved, refused, skipped)
+	if served != len(servedRPCs) || unserved == 0 || refused == 0 || skipped == 0 {
+		t.Fatalf("enumerated %d of %d served methods, %d unserved methods, %d refusals and %d skips", served, len(servedRPCs), unserved, refused, skipped)
 	}
 }
 
@@ -392,11 +406,6 @@ func unknownField(m proto.Message, num protowire.Number) {
 	m.ProtoReflect().SetUnknown(protowire.AppendVarint(protowire.AppendTag(nil, num, protowire.VarintType), 42))
 }
 
-// The fork's functional test TestRejectUnknownFields_UpdateActorUserField: an unknown field under
-// actor.worker_selector is refused with InvalidArgument naming actor.worker_selector, even when
-// actor.status also carries one, and the actor stays as it was. The fork skips status alone on an
-// Update, so a create with an unknown field under status is refused before the create drops the
-// status, and an unknown field of the request itself is named "request".
 func TestUnknownFieldsAreRefusedLikeTheFork(t *testing.T) {
 	_, c := fixture(t, Config{Templates: map[string]Template{"test": {Command: []string{"sleep", "60"}}}, Workers: map[string]map[string]string{"slot": nil}})
 	ref, uid := actor(t, c, nil)

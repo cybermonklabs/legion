@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/sjawhar/legion/atefake/internal/fork/apierror"
 	"github.com/sjawhar/legion/atefake/internal/fork/apivalidation"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc/codes"
@@ -378,7 +379,11 @@ func canDetachWithoutWorker(ctx context.Context, st *ateapi.ActorStatus, err err
 	if ctx.Err() != nil || st.GetWorkerAssignment() != nil || st.GetCrash() != nil {
 		return false
 	}
-	switch status.Code(err) {
+	code := status.Code(err)
+	if code == codes.Unknown {
+		code = apierror.Code(err)
+	}
+	switch code {
 	case codes.Unavailable, codes.DeadlineExceeded:
 		return isDurable(latestLocal(st))
 	default:
