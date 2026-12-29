@@ -991,6 +991,10 @@ test.each(["idle", "reconnected"] as const)(
         setPageHidden(false);
         await within(view.container).findByText("After the update");
         expect(reads).toBe(2);
+        expect(githubRest.mock.calls.map(([, init]) => init?.headers?.["Cache-Control"])).toEqual([
+          undefined,
+          "no-cache",
+        ]);
       } finally {
         restorePageVisibility();
         view.unmount();
@@ -1025,6 +1029,8 @@ for (const [code, status, reads] of [
           "error"
         );
         expect(githubRest).toHaveBeenCalledTimes(reads);
+        const headers = githubRest.mock.calls.map(([, init]) => init?.headers?.["Cache-Control"]);
+        expect(headers).toEqual(reads === 1 ? [undefined] : [undefined, "no-cache", "no-cache"]);
       } finally {
         view.unmount();
         client.clear();

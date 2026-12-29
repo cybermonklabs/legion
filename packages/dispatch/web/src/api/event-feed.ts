@@ -214,7 +214,7 @@ export function useEventFeed({
         const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
         let targets: RefreshTarget[];
         try {
-          targets = eventRefreshTargets(event, viewer, queryClient);
+          targets = eventRefreshTargets(event, viewer);
         } catch (error) {
           console.error("event feed: an event this page cannot read", raw, error);
           requireEventReload();

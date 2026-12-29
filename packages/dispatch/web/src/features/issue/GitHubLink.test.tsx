@@ -81,10 +81,8 @@ test("a pull request's checks read from two sources are read again from GitHub a
     new Response(JSON.stringify(body), {
       headers: { "Content-Type": "application/json", "X-Dispatch-Source": source },
     });
-  const reads: { path: string; pinned: boolean }[] = [];
   const githubRest = spyOn(api, "githubRest").mockImplementation(async (path, init) => {
     const pinned = init?.headers?.["X-Dispatch-Source"] === "github";
-    reads.push({ path, pinned });
     if (path === "repos/owner/repository/pulls/7") {
       return json({ head: { sha: "abc123" }, state: "open", title: "Ship the header" });
     }
@@ -114,8 +112,12 @@ test("a pull request's checks read from two sources are read again from GitHub a
   try {
     const link = await view.q.findByRole("link");
     expect(await within(link).findByText("checks: failure")).toBeDefined();
-    const headReads = reads.filter(({ path }) => !path.endsWith("/pulls/7"));
-    expect(headReads.map(({ pinned }) => pinned)).toEqual([false, false, true, true]);
+    const headers = githubRest.mock.calls
+      .filter(([path]) => !path.endsWith("/pulls/7"))
+      .map(([, init]) => init?.headers);
+    const revalidate = { "Cache-Control": "no-cache" };
+    const pinned = { ...revalidate, "X-Dispatch-Source": "github" };
+    expect(headers).toEqual([revalidate, revalidate, pinned, pinned]);
   } finally {
     view.unmount();
     githubRest.mockRestore();
@@ -298,6 +300,11 @@ test("a mounted GitHub pull waits for focus when no event arrives", () =>
       await within(view.container).findByText("Checks finished");
       await within(view.container).findByText("checks: success");
       expect(reads).toBe(6);
+      const pullReads = githubRest.mock.calls.filter(([path]) => path.endsWith("/pulls/7"));
+      expect(pullReads.map(([, init]) => init?.headers?.["Cache-Control"])).toEqual([
+        undefined,
+        "no-cache",
+      ]);
     } finally {
       restorePageVisibility();
       view.unmount();

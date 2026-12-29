@@ -15,7 +15,6 @@ import {
   architectureSourcesQuery,
   inboxQuery,
   inboxThreadsKey,
-  markGitHubChecksForRevalidation,
   myAsksKey,
   myRepliesKey,
   projectAccessQuery,
@@ -1915,7 +1914,7 @@ function pullRequestCardTargets(repo: string, number: number): RefreshTarget[] {
   ];
 }
 
-function githubCardTargets(event: DispatchEvent, queryClient?: QueryClient): RefreshTarget[] {
+function githubCardTargets(event: DispatchEvent): RefreshTarget[] {
   switch (event.type) {
     case "check.state_changed": {
       const { repo, head, pull_requests, pull_request_refs } = event.payload;
@@ -1928,28 +1927,9 @@ function githubCardTargets(event: DispatchEvent, queryClient?: QueryClient): Ref
         return [];
       }
       const refs = pull_request_refs ?? pull_requests.map((number) => ({ repo, number }));
-      const matchPull = pullRequestLinkMatch(refs);
-      const needsChecksRead = new Map<unknown, () => boolean>();
-      if (queryClient !== undefined) {
-        const links = queryClient
-          .getQueryCache()
-          .findAll({ queryKey: ["github-link"], predicate: matchPull });
-        for (const { queryKey: [, url] } of links) {
-          const needsRead = markGitHubChecksForRevalidation(queryClient, [
-            "github-link-checks",
-            url,
-            head,
-          ]);
-          needsChecksRead.set(url, needsRead);
-        }
-      }
       return [
-        { queryKey: ["github-link"], match: matchPull },
-        {
-          queryKey: ["github-link-checks"],
-          match: pullRequestLinkMatch(refs, head),
-          when: (_answer, { queryKey: [, url] }) => needsChecksRead.get(url)?.() ?? true,
-        },
+        { queryKey: ["github-link"], match: pullRequestLinkMatch(refs) },
+        { queryKey: ["github-link-checks"], match: pullRequestLinkMatch(refs, head) },
       ];
     }
     case "issue.pull_request_attribution_changed":
@@ -1962,15 +1942,11 @@ function githubCardTargets(event: DispatchEvent, queryClient?: QueryClient): Ref
   }
 }
 
-export function eventRefreshTargets(
-  event: DispatchEvent,
-  signedInLogin?: string,
-  queryClient?: QueryClient
-): RefreshTarget[] {
+export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
   targets.push(...pageReadRefreshTargets(event, signedInLogin));
   targets.push(...referenceNameTargets(event), ...questionMapTargets(event));
-  targets.push(...githubCardTargets(event, queryClient));
+  targets.push(...githubCardTargets(event));
   const threadsIssue = askThreadsIssue(event);
   if (threadsIssue !== null) {
     targets.push(askThreadsOn(threadsIssue));

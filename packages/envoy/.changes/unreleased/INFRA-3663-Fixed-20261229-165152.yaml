@@ -2,10 +2,12 @@ kind: Fixed
 body: |-
   GitHub cards in Dispatch no longer poll every 30 seconds. Dispatch check-state events reread
   the matching pull request links and check lists. A check event from a fork can identify the
-  parent pull request. Finalization, attribution changes, and Dispatch's automatic closes reread
-  the matching pull request links and unfurls. A close-triggered read asks GitHub to revalidate
-  while Dispatch may still be waiting for the close webhook. If socket replay misses events,
-  Dispatch rereads mounted GitHub cards once, including GitHub issue unfurls.
+  parent pull request. Check-run and workflow-run reads always request revalidation. The proxy
+  can still answer from complete stored check data. Finalization, attribution changes, and
+  Dispatch's automatic closes reread the matching pull request links and unfurls. Rereads request
+  revalidation, so a close-triggered pull request reread asks GitHub while Dispatch may still be
+  waiting for the close webhook. If socket replay misses events, Dispatch rereads mounted GitHub
+  cards once, including GitHub issue unfurls.
 
   Known gap: GitHub issue cards have no matching content event. A GitHub check run that leaves
   Dispatch's published check state unchanged can wait for the next window focus that refreshes

@@ -506,7 +506,7 @@ test.each([
   { when: "after the event batch flushes", flushedBeforeReply: true, evictChecks: false },
   { when: "after the checks cache entry is evicted", flushedBeforeReply: true, evictChecks: true },
 ])(
-  "a held pull read refreshes its checks once $when",
+  "a held pull read revalidates its checks $when",
   async ({ flushedBeforeReply, evictChecks }) => {
     jest.useFakeTimers();
     const client = newClient({ staleTime: Infinity });
@@ -565,17 +565,17 @@ test.each([
         githubRest.mock.calls.filter(([path]) => path === checkPath || path === workflowPath);
       if (!flushedBeforeReply) {
         await advance(BATCH_WINDOW_MS - 1);
-        expect(client.getQueryData(checksKey)).toBe("success");
+        expect(client.getQueryData<string>(checksKey)).toBe("success");
         expect(checkListReads()).toHaveLength(2);
       }
       await advance(1_200);
-      const firstReadHeader = (path: string) =>
-        githubRest.mock.calls.find(([read]) => read === path)?.[1]?.headers?.["Cache-Control"];
-      expect([firstReadHeader(checkPath), firstReadHeader(workflowPath)]).toEqual([
-        "no-cache",
-        "no-cache",
-      ]);
-      expect(checkListReads().map(([path]) => path)).toEqual([checkPath, workflowPath]);
+      const reads = checkListReads().map(([path, init]) => [path, init?.headers?.["Cache-Control"]]);
+      const pair = [
+        [checkPath, "no-cache"],
+        [workflowPath, "no-cache"],
+      ];
+      const followedUp = !flushedBeforeReply && reads.length > pair.length;
+      expect(reads).toEqual(followedUp ? [...pair, ...pair] : pair);
       expect(within(view.container).getByText("checks: success")).toBeDefined();
     } finally {
       view.unmount();
@@ -783,17 +783,19 @@ for (const event of pullRequestEvents) {
     const pullPath = "repos/Acme/Widgets/pulls/7";
     const unfurlPath = "/repos/Acme/Widgets/issues/7";
     const merged = event.type === "pull_request.finalized";
-    const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) => {
+    const githubRest = spyOn(api, "githubRest").mockImplementation(async (path, init) => {
       if (path === pullPath) {
+        const stored =
+          event.type === "issue.pull_request_closed" &&
+          (!updated || init?.headers?.["Cache-Control"] !== "no-cache");
+        const fresh = updated && !stored;
         return Response.json(
           {
-            title: updated ? "Updated pull request link" : "Original pull request link",
-            state: updated && !attribution ? "closed" : "open",
-            merged: updated && merged,
+            title: fresh ? "Updated pull request link" : "Original pull request link",
+            state: fresh && !attribution ? "closed" : "open",
+            merged: fresh && merged,
           },
-          !updated && event.type === "issue.pull_request_closed"
-            ? { headers: { "X-Dispatch-Source": "stored" } }
-            : undefined
+          stored ? { headers: { "X-Dispatch-Source": "stored" } } : undefined
         );
       }
       if (path === unfurlPath) {

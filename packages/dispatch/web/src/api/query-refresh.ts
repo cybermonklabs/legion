@@ -331,7 +331,6 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     return;
   }
   forgive(state, hash);
-  if (isGitHubQuery(query)) query.invalidate();
   void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
 }
 

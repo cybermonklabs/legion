@@ -1,11 +1,8 @@
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import {
-  hashKey,
   infiniteQueryOptions,
-  type QueryClient,
   type QueryFunctionContext,
-  type QueryKey,
   type QueryState,
   queryOptions,
   replaceEqualDeep,
@@ -586,72 +583,21 @@ const GITHUB = {
   refetchOnReconnect: false,
 } as const;
 
-const GITHUB_REVALIDATION_HEADERS = { "Cache-Control": "no-cache" } as const;
-const MAX_PENDING_GITHUB_CHECKS = 1_024;
-
-interface PendingGitHubChecks {
-  requested: number;
-  answered: number;
-}
-
-const pendingGitHubChecks = new WeakMap<QueryClient, Map<string, PendingGitHubChecks>>();
-
-/** Records the event and tells its batch whether a successful read has answered it. */
-export function markGitHubChecksForRevalidation(
-  client: QueryClient,
-  queryKey: QueryKey
-): () => boolean {
-  let pending = pendingGitHubChecks.get(client);
-  if (pending === undefined) {
-    pending = new Map();
-    pendingGitHubChecks.set(client, pending);
-  }
-  // Keep the mark even if the checks query has no observer and leaves the cache.
-  const key = hashKey(queryKey);
-  const mark = pending.get(key) ?? { requested: 0, answered: 0 };
-  const requested = ++mark.requested;
-  pending.delete(key);
-  pending.set(key, mark);
-  if (pending.size > MAX_PENDING_GITHUB_CHECKS) {
-    const oldest = pending.keys().next();
-    if (!oldest.done) pending.delete(oldest.value);
-  }
-  return () => mark.answered < requested;
-}
-
-export async function withGitHubChecksRevalidation<T>(
-  context: QueryFunctionContext,
-  read: (headers?: Readonly<Record<string, string>>) => Promise<T>
-): Promise<T> {
-  const pending = pendingGitHubChecks.get(context.client);
-  if (pending === undefined) return read();
-  const key = hashKey(context.queryKey);
-  const mark = pending.get(key);
-  if (mark === undefined) return read();
-
-  const requested = mark.requested;
-  const answer = await read(GITHUB_REVALIDATION_HEADERS);
-  if (!context.signal.aborted) {
-    mark.answered = Math.max(mark.answered, requested);
-    // A newer event can arrive while the lists are being read. Leave its mark in place.
-    if (mark.requested === requested && pending.get(key) === mark) pending.delete(key);
-  }
-  return answer;
-}
-
-export function githubQueryNeedsRevalidation({ client, queryKey }: QueryFunctionContext): boolean {
-  return client.getQueryState(queryKey)?.isInvalidated === true;
-}
+export const GITHUB_REVALIDATION_HEADERS = { "Cache-Control": "no-cache" } as const;
 
 export function readGitHubQuery(
-  context: QueryFunctionContext,
-  path: string,
-  headers?: Readonly<Record<string, string>>
+  { client, queryKey }: QueryFunctionContext,
+  path: string
 ): Promise<Response> {
-  if (githubQueryNeedsRevalidation(context)) {
-    return api.githubRest(path, { headers: { ...headers, ...GITHUB_REVALIDATION_HEADERS } });
+  const state = client.getQueryState(queryKey);
+  // A retry can start before a failed attempt becomes the query's final error.
+  if (
+    state !== undefined &&
+    (state.data !== undefined || state.errorUpdateCount > 0 || state.fetchFailureCount > 0)
+  ) {
+    return api.githubRest(path, { headers: GITHUB_REVALIDATION_HEADERS });
   }
-  return headers === undefined ? api.githubRest(path) : api.githubRest(path, { headers });
+  return api.githubRest(path);
 }
 
 interface DeliveryLiveBodies {
