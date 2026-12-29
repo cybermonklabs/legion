@@ -165,6 +165,11 @@ func (b *codegraphBackend) PrepareProbe(ctx context.Context, request codegraphsc
 	return request, nil
 }
 
+func (c codegraphConfig) matchesProbeWorker(request codegraphsched.JobRequest) bool {
+	worker, found := c.probeWorkers[request.Worker]
+	return found && worker.Cluster == request.ExpectedCluster && worker.ComputeClass == request.ComputeClass
+}
+
 func (b *codegraphBackend) render(request codegraphsched.JobRequest, dryRun bool) (*batchv1.Job, error) {
 	buckets, err := b.buckets(request.Test)
 	if err != nil {
@@ -176,8 +181,11 @@ func (b *codegraphBackend) render(request codegraphsched.JobRequest, dryRun bool
 	var brokerURL, brokerProfile string
 	switch request.Kind {
 	case codegraphsched.KindFetchProbe:
-		if !request.Test || (!dryRun && (request.ComputeClass == "" || request.ExpectedCluster == "" || !slices.Contains(b.config.privateSources, request.Source.Repo))) {
+		if !request.Test || (!dryRun && !slices.Contains(b.config.privateSources, request.Source.Repo)) {
 			return nil, fmt.Errorf("%w: fetch probe requires a pinned worker and a test source with a broker grant", codegraphsched.ErrJobRefused)
+		}
+		if !dryRun && !b.config.matchesProbeWorker(request) {
+			return nil, fmt.Errorf("%w: fetch probe pin for worker %q differs from the current inventory", codegraphsched.ErrJobRefused, request.Worker)
 		}
 		brokerURL = b.config.brokerURL
 		brokerProfile = b.config.brokerProfile

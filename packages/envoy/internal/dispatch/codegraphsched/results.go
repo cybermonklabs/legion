@@ -41,7 +41,22 @@ func success(outcome string) bool {
 	return outcome == "ok" || outcome == "skipped" || outcome == "superseded"
 }
 
-func (s *Scheduler) settle(ctx context.Context, attempt attemptRow, result *Result, outcome string, now time.Time) error {
+func (s *Scheduler) settle(ctx context.Context, attempt attemptRow, result *Result, outcome string, now time.Time, ownsLease func() error) error {
+	var generation int64
+	if attempt.request.Bundle != nil {
+		if !s.cancelBundleStage(attempt.request.Name) {
+			return nil
+		}
+		var err error
+		generation, err = s.inspectSourceBundle(ctx, attempt.request)
+		if err != nil {
+			return err
+		}
+	}
+	return s.settleObserved(ctx, attempt, result, outcome, now, generation, ownsLease)
+}
+
+func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, result *Result, outcome string, now time.Time, generation int64, ownsLease func() error) error {
 	request := attempt.request
 	if outcome == "" {
 		outcome = attemptOutcome(request, result)
@@ -56,6 +71,11 @@ func (s *Scheduler) settle(ctx context.Context, attempt attemptRow, result *Resu
 			outcome = "ok"
 		} else if outcome == "ok" {
 			outcome = "withdrawal pending"
+		}
+	}
+	if request.Bundle != nil {
+		if err := ownsLease(); err != nil {
+			return err
 		}
 	}
 	var failed *Chain
@@ -84,11 +104,8 @@ func (s *Scheduler) settle(ctx context.Context, attempt attemptRow, result *Resu
 	if err == nil && failed != nil {
 		s.ports.ObserveFailure(*failed, outcome)
 	}
-	if err == nil && closed && request.Bundle != nil && s.bundles != nil {
-		if object := SourceBundleObjectName(request.RunID, request.Attempt); object == "" || object != request.Bundle.Object {
-			return errors.Join(errors.New("closed attempt has an invalid source bundle address"), readErr)
-		}
-		if deleteErr := s.bundles.DeleteBundle(ctx, *request.Bundle, 0); deleteErr != nil {
+	if err == nil && closed && generation > 0 {
+		if deleteErr := s.bundles.DeleteBundle(ctx, *request.Bundle, generation); deleteErr != nil {
 			err = fmt.Errorf("delete closed attempt's source bundle: %w", deleteErr)
 		}
 	}

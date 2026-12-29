@@ -10,12 +10,13 @@ import (
 )
 
 type Scheduler struct {
-	db       DB
-	ports    Ports
-	now      func() time.Time
-	testOnly bool
-	bundles  SourceBundles
-	sweptAt  time.Time
+	db              DB
+	ports           Ports
+	now             func() time.Time
+	testOnly        bool
+	bundles         SourceBundles
+	bundleStage     *bundleStage
+	nextBundleSweep time.Time
 }
 
 func New(db DB, ports Ports, now func() time.Time) *Scheduler {
@@ -29,7 +30,23 @@ func NewTestOnly(db DB, ports Ports, now func() time.Time) *Scheduler {
 
 // Tick reconciles durable attempts before starting further work. Its caller holds the role lease.
 func (s *Scheduler) Tick(ctx context.Context) error {
-	return errors.Join(s.tick(ctx), s.sweepSourceBundles(ctx, s.now().UTC()), s.refreshFailures(ctx))
+	return s.TickOwned(ctx, nil)
+}
+
+// TickOwned reconciles work using the watched lease context and checks the exact owner before bundle writes.
+func (s *Scheduler) TickOwned(ctx context.Context, checkOwner func(context.Context) error) error {
+	ownsLease := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if checkOwner != nil {
+			if err := checkOwner(ctx); err != nil {
+				return err
+			}
+		}
+		return ctx.Err()
+	}
+	return errors.Join(s.tick(ctx, ownsLease), s.sweepSourceBundles(ctx, s.now().UTC()), s.refreshFailures(ctx))
 }
 
 func (s *Scheduler) refreshFailures(ctx context.Context) error {
@@ -45,7 +62,7 @@ func (s *Scheduler) refreshFailures(ctx context.Context) error {
 	return nil
 }
 
-func (s *Scheduler) tick(ctx context.Context) error {
+func (s *Scheduler) tick(ctx context.Context, ownsLease func() error) error {
 	now := s.now().UTC()
 	if err := s.advanceRetirements(ctx, now); err != nil {
 		return err
@@ -54,6 +71,7 @@ func (s *Scheduler) tick(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	s.pruneBundleStage(attempts)
 	jobs, err := s.ports.ListJobs(ctx)
 	if err != nil {
 		return fmt.Errorf("list CodeGraph jobs: %w", err)
@@ -61,7 +79,7 @@ func (s *Scheduler) tick(ctx context.Context) error {
 	var errs []error
 	for _, attempt := range attempts {
 		job, exists := jobs[attempt.request.Name]
-		if err := s.reconcile(ctx, attempt, job, exists, now); err != nil {
+		if err := s.reconcile(ctx, attempt, job, exists, now, ownsLease); err != nil {
 			errs = append(errs, fmt.Errorf("reconcile job %s: %w", attempt.request.Name, err))
 		}
 	}
@@ -69,7 +87,7 @@ func (s *Scheduler) tick(ctx context.Context) error {
 	queued, err := s.queuedAttempts(ctx, now)
 	errs = append(errs, err)
 	for _, attempt := range queued {
-		if err := s.submit(ctx, attempt, now); err != nil {
+		if err := s.submit(ctx, attempt, now, ownsLease); err != nil {
 			errs = append(errs, fmt.Errorf("create job %s: %w", attempt.request.Name, err))
 		}
 	}
@@ -214,7 +232,18 @@ func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 	return errors.Join(errs...)
 }
 
-func (s *Scheduler) reconcile(ctx context.Context, attempt attemptRow, job Job, exists bool, now time.Time) error {
+func (s *Scheduler) reconcile(ctx context.Context, attempt attemptRow, job Job, exists bool, now time.Time, ownsLease func() error) error {
+	canSubmit := !exists && attempt.jobCreated == nil && now.Before(attempt.created.Add(uncreatedLimit))
+	if !canSubmit && !s.cancelBundleStage(attempt.request.Name) {
+		return nil
+	}
+	if canSubmit && s.bundleStage != nil && s.bundleStage.name == attempt.request.Name && !s.bundleStage.finished() {
+		allowed, err := submissionAllowed(ctx, s.db, attempt.request)
+		if err != nil || allowed {
+			return err
+		}
+		return s.settle(ctx, attempt, nil, "disabled", now, ownsLease)
+	}
 	if exists {
 		if err := s.markJobCreated(ctx, attempt, now); err != nil || !job.Finished {
 			return err
@@ -225,15 +254,15 @@ func (s *Scheduler) reconcile(ctx context.Context, attempt attemptRow, job Job, 
 		return err
 	}
 	if result != nil {
-		return s.settle(ctx, attempt, result, "", now)
+		return s.settle(ctx, attempt, result, "", now, ownsLease)
 	}
-	if !exists && attempt.jobCreated == nil && now.Before(attempt.created.Add(uncreatedLimit)) {
-		return s.submit(ctx, attempt, now)
+	if canSubmit {
+		return s.submit(ctx, attempt, now, ownsLease)
 	}
-	return s.settle(ctx, attempt, nil, "no result", now)
+	return s.settle(ctx, attempt, nil, "no result", now, ownsLease)
 }
 
-func (s *Scheduler) submit(ctx context.Context, attempt attemptRow, now time.Time) error {
+func (s *Scheduler) submit(ctx context.Context, attempt attemptRow, now time.Time, ownsLease func() error) error {
 	request := attempt.request
 	if buildKind(request.Kind) || request.Kind == KindFetchProbe {
 		allowed, err := submissionAllowed(ctx, s.db, request)
@@ -241,7 +270,7 @@ func (s *Scheduler) submit(ctx context.Context, attempt attemptRow, now time.Tim
 			return err
 		}
 		if !allowed {
-			return s.settle(ctx, attempt, nil, "disabled", now)
+			return s.settle(ctx, attempt, nil, "disabled", now, ownsLease)
 		}
 	}
 	if open, err := submissionPending(ctx, s.db, request.Name); err != nil || !open {
@@ -250,44 +279,42 @@ func (s *Scheduler) submit(ctx context.Context, attempt attemptRow, now time.Tim
 	if request.Kind == KindFetchProbe && request.Target == "" {
 		probe, err := s.ports.PrepareProbe(ctx, request)
 		if err != nil {
-			return s.submissionError(ctx, attempt, err, now)
+			return s.submissionError(ctx, attempt, err, now, ownsLease)
 		}
 		if !commitPattern.MatchString(probe.Target) || probe.ComputeClass == "" || probe.ExpectedCluster == "" {
 			err := fmt.Errorf("%w: fetch probe needs a full commit, pinned compute class and expected cluster", ErrJobRefused)
-			return s.submissionError(ctx, attempt, err, now)
+			return s.submissionError(ctx, attempt, err, now, ownsLease)
 		}
 		open, allowed, err := s.sealProbe(ctx, &attempt, probe)
 		if err != nil || !open {
 			return err
 		}
 		if !allowed {
-			return s.settle(ctx, attempt, nil, "disabled", now)
+			return s.settle(ctx, attempt, nil, "disabled", now, ownsLease)
 		}
 		request = attempt.request
 	}
 	if request.Bundle != nil {
-		if s.bundles == nil {
-			return fmt.Errorf("source-bundle storage is unavailable for sealed attempt %s", request.Name)
-		}
-		if err := s.bundles.StageBundle(ctx, request); err != nil {
-			return s.submissionError(ctx, attempt, err, now)
+		ready, err := s.stageBundleIfNeeded(ctx, attempt, now, ownsLease)
+		if err != nil || !ready {
+			return err
 		}
 		allowed, err := submissionAllowed(ctx, s.db, request)
 		if err != nil {
 			return err
 		}
 		if !allowed {
-			return s.settle(ctx, attempt, nil, "disabled", now)
+			return s.settle(ctx, attempt, nil, "disabled", now, ownsLease)
 		}
 		if open, err := submissionPending(ctx, s.db, request.Name); err != nil || !open {
 			return err
 		}
 	}
-	if err := ctx.Err(); err != nil {
+	if err := ownsLease(); err != nil {
 		return err
 	}
 	if err := s.ports.CreateJob(ctx, request); err != nil {
-		return s.submissionError(ctx, attempt, err, now)
+		return s.submissionError(ctx, attempt, err, now, ownsLease)
 	}
 	return s.markJobCreated(ctx, attempt, now)
 }
@@ -350,9 +377,9 @@ func (s *Scheduler) sealProbe(ctx context.Context, attempt *attemptRow, probe Jo
 	return open, allowed, err
 }
 
-func (s *Scheduler) submissionError(ctx context.Context, attempt attemptRow, err error, now time.Time) error {
+func (s *Scheduler) submissionError(ctx context.Context, attempt attemptRow, err error, now time.Time, ownsLease func() error) error {
 	if errors.Is(err, ErrJobRefused) {
-		return errors.Join(err, s.settle(ctx, attempt, &Result{Reason: err.Error()}, "refused", now))
+		return errors.Join(err, s.settle(ctx, attempt, &Result{Reason: err.Error()}, "refused", now, ownsLease))
 	}
 	return err
 }

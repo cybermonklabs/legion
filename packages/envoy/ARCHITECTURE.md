@@ -78,6 +78,10 @@ The three share one module, which pins their dependency versions, and one image;
   The scheduler submits builder Jobs only after every Job kind passes a server-side admission dry run.
   The workers that process GitHub pushes mark matching chains due in Postgres, and the scheduler repairs missed pushes by reading branch tips and usable bases.
   It commits an attempt and its Job name before submitting to Kubernetes, so a restart adopts that same Job or reads its stored result.
+  Private-source Jobs normally fetch from GitHub with a repository-scoped token from the broker.
+  With bundle fallback enabled for a repository, the scheduler seals the object address in the attempt and stages the pinned source in a dedicated bucket using a repository-scoped GitHub App token.
+  One staging task can run while the lease holder continues reconciliation, and lease loss cancels that task.
+  The holder verifies the staged object before submitting the builder Job or closing the attempt, and the builder reads the bundle using its own storage identity.
 
 - An issue-close or reopen notification makes each document process read current state; it carries no transition identity.
   A process revokes sockets whose admission used the other issue state even when another admission already refreshed the room's record, but a repeated notification leaves correctly admitted sockets and settlement credit intact.

@@ -129,7 +129,7 @@ func runCodegraphScheduler(ctx context.Context, database *store.Pool, leases dut
 		}
 	}()
 	var repaired time.Time
-	pass := func(caller context.Context) {
+	pass := func(caller context.Context, checkOwner func(context.Context) error) {
 		if backend == nil {
 			var err error
 			backend, err = openCodegraphBackend(ctx, config, github, githubURL, stats)
@@ -152,7 +152,7 @@ func runCodegraphScheduler(ctx context.Context, database *store.Pool, leases dut
 			}
 			stats.ready.Store(true)
 		}
-		if err := scheduler.Tick(caller); err != nil && caller.Err() == nil {
+		if err := scheduler.TickOwned(caller, checkOwner); err != nil && caller.Err() == nil {
 			slog.ErrorContext(caller, "dispatch codegraph bases: reconcile builder Jobs", "error", err)
 		}
 		if now := time.Now(); now.Sub(repaired) >= codegraphsched.RepairInterval && caller.Err() == nil {
@@ -168,7 +168,43 @@ func runCodegraphScheduler(ctx context.Context, database *store.Pool, leases dut
 	ticker := time.NewTicker(codegraphsched.TickInterval)
 	defer ticker.Stop()
 	for due := time.Now(); ctx.Err() == nil; {
-		duty.Exclusive(ctx, nil, leases, codegraphLease, due, codegraphsched.TickInterval, pass)
+		if config.sourceBundleBucket == "" {
+			duty.Exclusive(ctx, nil, leases, codegraphLease, due, codegraphsched.TickInterval, func(caller context.Context) {
+				pass(caller, nil)
+			})
+		} else {
+			duty.ExclusiveWatched(ctx, nil, leases, database, codegraphLease, due, codegraphsched.TickInterval,
+				func(caller context.Context, checkOwner func(context.Context) error) time.Time {
+					defer func() {
+						if scheduler != nil {
+							scheduler.StopBundleStage()
+						}
+					}()
+					served := due
+					var notified <-chan struct{}
+					for checkOwner(caller) == nil {
+						pass(caller, checkOwner)
+						if scheduler == nil {
+							return served
+						}
+						done := scheduler.BundleStageDone()
+						if done == nil {
+							return served
+						}
+						if done == notified {
+							done = nil
+						}
+						select {
+						case served = <-ticker.C:
+						case <-done:
+							notified = done
+						case <-caller.Done():
+							return served
+						}
+					}
+					return served
+				})
+		}
 		select {
 		case due = <-ticker.C:
 		case <-ctx.Done():

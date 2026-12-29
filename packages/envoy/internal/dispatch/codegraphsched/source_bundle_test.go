@@ -3,7 +3,9 @@ package codegraphsched
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 )
@@ -12,50 +14,93 @@ const fixtureSourceBucket = "example-codegraph-source"
 
 type fakeSourceBundles struct {
 	fixture      *fixture
+	mu           sync.Mutex
 	staged       []JobRequest
 	objects      map[SourceBundle]BundleObject
+	probeOnly    bool
+	beforeStage  func(context.Context) error
+	afterInspect func()
+	inspectErr   error
 	stageErr     error
 	deleteErr    error
+	listErr      error
 	beforeDelete func(SourceBundle, int64)
-	afterStage   func(JobRequest)
+	writeOnError bool
 	lists        int
 }
 
-func (*fakeSourceBundles) BundleBucket(request JobRequest) string {
-	if request.Source.Repo == testRepo && (buildKind(request.Kind) || request.Kind == KindFetchProbe) {
+func (b *fakeSourceBundles) BundleBucket(request JobRequest) string {
+	if request.Source.Repo == testRepo && (!b.probeOnly && buildKind(request.Kind) || request.Kind == KindFetchProbe && request.Target != "") {
 		return fixtureSourceBucket
 	}
 	return ""
 }
 
-func (b *fakeSourceBundles) StageBundle(ctx context.Context, request JobRequest) error {
+func (b *fakeSourceBundles) PrepareBundle(ctx context.Context, request JobRequest) (func(context.Context) error, error) {
 	t := b.fixture.t
 	t.Helper()
 	var stored JobRequest
 	var created, finished *time.Time
-	requireOK(t, b.fixture.db.QueryRow(ctx, `select request, job_created_at, finished_at from codegraph_attempts where job_name = $1`, request.Name).Scan(&stored, &created, &finished))
+	if err := b.fixture.db.QueryRow(ctx, `select request, job_created_at, finished_at from codegraph_attempts where job_name = $1`, request.Name).Scan(&stored, &created, &finished); err != nil {
+		t.Errorf("read committed staging request: %v", err)
+		return nil, err
+	}
 	want := SourceBundle{Bucket: fixtureSourceBucket, Object: "codegraph-source/attempts/" + stored.RunID + "/" + strconv.Itoa(stored.Attempt) + ".bundle"}
 	if request.Bundle == nil || stored.Bundle == nil || *request.Bundle != want || *stored.Bundle != want || created != nil || finished != nil || stored.Target != request.Target || stored.ExpectedCluster != request.ExpectedCluster {
-		t.Fatalf("staging lacks an open, committed and pinned request: given=%+v stored=%+v bundle=%v created=%v finished=%v", request, stored, stored.Bundle, created, finished)
+		err := fmt.Errorf("staging lacks an open, committed and pinned request: given=%+v stored=%+v bundle=%v created=%v finished=%v", request, stored, stored.Bundle, created, finished)
+		t.Error(err)
+		return nil, err
 	}
-	b.staged = append(b.staged, request)
-	b.objects[want] = BundleObject{SourceBundle: want, Generation: 17, Created: b.fixture.clock()}
-	if b.afterStage != nil {
-		b.afterStage(request)
+	return func(ctx context.Context) error {
+		b.mu.Lock()
+		b.staged = append(b.staged, request)
+		b.mu.Unlock()
+		if b.beforeStage != nil {
+			if err := b.beforeStage(ctx); err != nil {
+				return err
+			}
+		}
+		if b.stageErr == nil || b.writeOnError {
+			b.mu.Lock()
+			b.objects[want] = BundleObject{SourceBundle: want, Generation: 17, Created: b.fixture.clock()}
+			b.mu.Unlock()
+		}
+		return b.stageErr
+	}, nil
+}
+
+func (b *fakeSourceBundles) stagedRequests() []JobRequest {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]JobRequest(nil), b.staged...)
+}
+
+func (b *fakeSourceBundles) InspectBundle(_ context.Context, request JobRequest) (int64, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.afterInspect != nil {
+		b.afterInspect()
 	}
-	return b.stageErr
+	if b.inspectErr != nil {
+		return 0, b.inspectErr
+	}
+	return b.objects[*request.Bundle].Generation, nil
 }
 
 func (b *fakeSourceBundles) ListBundles(context.Context) ([]BundleObject, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.lists++
 	var out []BundleObject
 	for _, object := range b.objects {
 		out = append(out, object)
 	}
-	return out, nil
+	return out, b.listErr
 }
 
 func (b *fakeSourceBundles) DeleteBundle(_ context.Context, bundle SourceBundle, generation int64) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.beforeDelete != nil {
 		b.beforeDelete(bundle, generation)
 	}
@@ -66,13 +111,50 @@ func (b *fakeSourceBundles) DeleteBundle(_ context.Context, bundle SourceBundle,
 	return nil
 }
 
+func awaitSourceBundleSignal(t *testing.T, signal <-chan struct{}) {
+	t.Helper()
+	if signal == nil {
+		t.Fatal("scheduler has no tracked staging task")
+	}
+	select {
+	case <-signal:
+	case <-time.After(15 * time.Second):
+		t.Fatal("source bundle task did not signal")
+	}
+}
+
+func onlyStagedSourceBundle(t *testing.T, bundles *fakeSourceBundles) JobRequest {
+	t.Helper()
+	staged := bundles.stagedRequests()
+	if len(staged) != 1 {
+		t.Fatalf("staged %d bundle requests, want one", len(staged))
+	}
+	return staged[0]
+}
+
+func assertSourceBundleUnsubmitted(t *testing.T, f *fixture, name string) {
+	t.Helper()
+	var created, finished *time.Time
+	var outcome string
+	requireOK(t, f.db.QueryRow(f.ctx, `select job_created_at, finished_at, outcome from codegraph_attempts where job_name = $1`, name).Scan(&created, &finished, &outcome))
+	if created != nil || finished != nil || outcome != "" || f.runState(name) != "open" {
+		t.Fatalf("worker changed attempt %s: created=%v finished=%v outcome=%v state=%s", name, created, finished, outcome, f.runState(name))
+	}
+	if _, exists := f.ports.jobs[name]; exists {
+		t.Fatalf("worker created Job %s", name)
+	}
+}
+
 func TestSourceBundleAttemptStagesAfterCommitAndRecoversTheSamePinnedProbe(t *testing.T) {
 	f := setup(t)
 	f.add(true, engineA)
 	jobName, err := f.admin.EnqueueFetchProbe(f.ctx, testRepo, "worker-1")
 	requireOK(t, err)
-	bundles := &fakeSourceBundles{fixture: f, objects: make(map[SourceBundle]BundleObject), stageErr: errStop}
+	bundles := &fakeSourceBundles{fixture: f, probeOnly: true, objects: make(map[SourceBundle]BundleObject), stageErr: errors.Join(errStop, ErrSourceBundleWriteUnconfirmed)}
 	f.scheduler().WithSourceBundles(bundles)
+	t.Cleanup(f.scheduler().StopBundleStage)
+	f.tick()
+	awaitSourceBundleSignal(t, f.scheduler().BundleStageDone())
 	if err := f.scheduler().Tick(f.ctx); !errors.Is(err, errStop) {
 		t.Fatalf("lost staging failure: %v", err)
 	}
@@ -88,6 +170,9 @@ func TestSourceBundleAttemptStagesAfterCommitAndRecoversTheSamePinnedProbe(t *te
 	f.ports.head = commitB
 	f.restart()
 	f.scheduler().WithSourceBundles(bundles)
+	t.Cleanup(f.scheduler().StopBundleStage)
+	f.tick()
+	awaitSourceBundleSignal(t, f.scheduler().BundleStageDone())
 	f.tick()
 	probes := jobsOf(f.ports, KindFetchProbe, "")
 	if len(probes) != 1 || probes[0].Bundle == nil || *probes[0].Bundle != *first.Bundle || probes[0].Name != jobName || probes[0].Target != commitA || probes[0].ExpectedCluster != "pinned-cluster" || probes[0].ComputeClass != "pinned-class" {
@@ -107,15 +192,114 @@ func TestSourceBundleAttemptStagesAfterCommitAndRecoversTheSamePinnedProbe(t *te
 			return
 		}
 		var finished *time.Time
+		if generation != 17 {
+			t.Fatalf("closed probe cleanup used generation %d, want 17", generation)
+		}
 		requireOK(t, f.db.QueryRow(f.ctx, `select finished_at from codegraph_attempts where job_name = $1`, jobName).Scan(&finished))
 		if finished == nil {
 			t.Fatal("deleted the probe bundle before the attempt committed closed")
 		}
 	}
 	f.ports.finish(t, probes[0], regionalSuccess())
+	bundles.inspectErr = errors.New("could not verify finished probe source bundle")
+	if err := f.scheduler().Tick(f.ctx); !errors.Is(err, bundles.inspectErr) || f.runState(jobName) != "open" {
+		t.Fatalf("unfinished source observation closed the probe: state=%s err=%v", f.runState(jobName), err)
+	}
+	if _, exists := bundles.objects[*first.Bundle]; !exists {
+		t.Fatal("unverified cleanup removed the probe bundle")
+	}
+	bundles.inspectErr = nil
 	f.tick()
 	if _, exists := bundles.objects[*first.Bundle]; exists {
 		t.Fatal("closed probe kept its staged bundle")
+	}
+}
+
+func TestSourceBundleFailureDefersBuildAndLetsNewPushSupersedeIt(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	refused := errors.New("source storage refused the bundle upload")
+	bundles := &fakeSourceBundles{fixture: f, objects: make(map[SourceBundle]BundleObject), stageErr: refused}
+	f.scheduler().WithSourceBundles(bundles)
+	t.Cleanup(f.scheduler().StopBundleStage)
+	f.tick()
+	awaitSourceBundleSignal(t, f.scheduler().BundleStageDone())
+	jobName := onlyStagedSourceBundle(t, bundles).Name
+	assertSourceBundleUnsubmitted(t, f, jobName)
+	if err := f.scheduler().Tick(f.ctx); !errors.Is(err, refused) {
+		t.Fatalf("staging error was lost: %v", err)
+	}
+	if len(bundles.staged) != 1 || len(f.ports.builds()) != 0 {
+		t.Fatalf("staging refusal reached the manager or missed the build: staged=%d builds=%d", len(bundles.staged), len(f.ports.builds()))
+	}
+	var outcome *string
+	var finished *time.Time
+	var retryAt time.Time
+	requireOK(t, f.db.QueryRow(f.ctx, `
+		select a.outcome, a.finished_at, r.next_attempt_at
+		from codegraph_attempts a join codegraph_runs r using (run_id)
+		where a.job_name = $1`, jobName).Scan(&outcome, &finished, &retryAt))
+	if finished == nil || outcome == nil || *outcome != "source" || !retryAt.Equal(f.now.Add(time.Minute)) {
+		t.Fatalf("staging refusal did not settle as source with a one-minute retry: outcome=%v finished=%v retry=%v", outcome, finished, retryAt)
+	}
+	f.now = f.now.Add(30 * time.Second)
+	bundles.stageErr = nil
+	f.push(commitB)
+	f.tick()
+	awaitSourceBundleSignal(t, f.scheduler().BundleStageDone())
+	f.tick()
+	if next := f.latest(); f.runState(jobName) != "superseded" || next.Target != commitB || next.Name == jobName {
+		t.Fatalf("new push did not replace the waiting attempt: old=%s next=%+v", f.runState(jobName), next)
+	}
+}
+
+func TestSourceBundleStagingPolicyRefusalClosesTheProbe(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	jobName, err := f.admin.EnqueueFetchProbe(f.ctx, testRepo, "worker-1")
+	requireOK(t, err)
+	bundles := &fakeSourceBundles{
+		fixture: f, probeOnly: true, objects: make(map[SourceBundle]BundleObject),
+		stageErr: fmt.Errorf("%w: the pinned worker is no longer in the inventory", ErrJobRefused),
+	}
+	f.scheduler().WithSourceBundles(bundles)
+	t.Cleanup(f.scheduler().StopBundleStage)
+	f.tick()
+	awaitSourceBundleSignal(t, f.scheduler().BundleStageDone())
+	if err := f.scheduler().Tick(f.ctx); !errors.Is(err, ErrJobRefused) {
+		t.Fatalf("the worker's placement refusal was lost: %v", err)
+	}
+	var outcome string
+	requireOK(t, f.db.QueryRow(f.ctx, `select outcome from codegraph_attempts where job_name = $1`, jobName).Scan(&outcome))
+	if _, exists := f.ports.jobs[jobName]; exists || outcome != "refused" || f.runState(jobName) != "failed" {
+		t.Fatalf("a refused probe was submitted or left pending: created=%v outcome=%q state=%q", exists, outcome, f.runState(jobName))
+	}
+}
+
+func TestSourceBundleSweepRetriesAfterAnIncompleteList(t *testing.T) {
+	f := setup(t)
+	old := SourceBundle{fixtureSourceBucket, "codegraph-source/attempts/11111111-1111-4111-8111-111111111111/1.bundle"}
+	refused := errors.New("source storage refused the next list page")
+	bundles := &fakeSourceBundles{
+		fixture: f, listErr: refused,
+		objects: map[SourceBundle]BundleObject{old: {old, 21, f.now.Add(-25 * time.Hour)}},
+	}
+	f.scheduler().WithSourceBundles(bundles)
+	if err := f.scheduler().Tick(f.ctx); !errors.Is(err, refused) {
+		t.Fatalf("incomplete listing lost its error: %v", err)
+	}
+	if _, exists := bundles.objects[old]; !exists || bundles.lists != 1 {
+		t.Fatalf("incomplete listing affected the orphan or repeated itself: exists=%v lists=%d", exists, bundles.lists)
+	}
+	bundles.listErr = nil
+	f.tick()
+	if bundles.lists != 1 {
+		t.Fatalf("swept again before the retry interval: lists=%d", bundles.lists)
+	}
+	f.now = f.now.Add(5 * time.Minute)
+	f.tick()
+	if _, exists := bundles.objects[old]; exists || bundles.lists != 2 {
+		t.Fatalf("restored listing did not collect the orphan: exists=%v lists=%d", exists, bundles.lists)
 	}
 }
 
@@ -124,6 +308,9 @@ func TestSourceBundleDailySweepRetriesClosedAndOldOrphanButKeepsOpen(t *testing.
 	f.add(true, engineA)
 	bundles := &fakeSourceBundles{fixture: f, objects: make(map[SourceBundle]BundleObject)}
 	f.scheduler().WithSourceBundles(bundles)
+	t.Cleanup(f.scheduler().StopBundleStage)
+	f.tick()
+	awaitSourceBundleSignal(t, f.scheduler().BundleStageDone())
 	f.tick()
 	closed := f.latest()
 	if closed.Bundle == nil {
@@ -136,6 +323,8 @@ func TestSourceBundleDailySweepRetriesClosedAndOldOrphanButKeepsOpen(t *testing.
 	}
 	bundles.deleteErr = nil
 	f.push(commitB)
+	f.tick()
+	awaitSourceBundleSignal(t, f.scheduler().BundleStageDone())
 	f.tick()
 	open := f.latest()
 	if open.Bundle == nil || *open.Bundle == *closed.Bundle {
@@ -185,15 +374,219 @@ func TestSourceBundleChecksTheSourceAgainAfterStaging(t *testing.T) {
 	f := setup(t)
 	f.add(true, engineA)
 	bundles := &fakeSourceBundles{fixture: f, objects: make(map[SourceBundle]BundleObject)}
-	bundles.afterStage = func(request JobRequest) {
-		requireOK(t, f.admin.RemoveSource(f.ctx, request.Source.Repo, true))
+	started, cancelled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	bundles.beforeStage = func(ctx context.Context) error {
+		close(started)
+		<-ctx.Done()
+		close(cancelled)
+		<-release
+		return nil
 	}
 	f.scheduler().WithSourceBundles(bundles)
+	t.Cleanup(f.scheduler().StopBundleStage)
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	f.tick()
+	awaitSourceBundleSignal(t, started)
+	request := onlyStagedSourceBundle(t, bundles)
+	requireOK(t, f.admin.RemoveSource(f.ctx, request.Source.Repo, true))
+	f.tick()
+	awaitSourceBundleSignal(t, cancelled)
+	assertSourceBundleUnsubmitted(t, f, request.Name)
+	close(release)
+	awaitSourceBundleSignal(t, f.scheduler().BundleStageDone())
+	assertSourceBundleUnsubmitted(t, f, request.Name)
 	f.tick()
 	if len(bundles.staged) != 1 || len(f.ports.builds()) != 0 || len(bundles.objects) != 0 {
 		t.Fatalf("removed source affected staging, Job creation or cleanup: staged=%d builds=%d objects=%d", len(bundles.staged), len(f.ports.builds()), len(bundles.objects))
 	}
 	if state := f.runState(bundles.staged[0].Name); state != "superseded" {
 		t.Fatalf("removed source left its build in state %q", state)
+	}
+}
+
+func TestSourceBundleWatchedTickCancelsStagingAndOtherWorkProgresses(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	ctx, cancel := context.WithCancel(f.ctx)
+	defer cancel()
+	unblockCtx, unblock := context.WithCancel(f.ctx)
+	defer unblock()
+	started := make(chan struct{})
+	bundles := &fakeSourceBundles{fixture: f, objects: make(map[SourceBundle]BundleObject)}
+	bundles.beforeStage = func(ctx context.Context) error {
+		close(started)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-unblockCtx.Done():
+			return errStop
+		}
+	}
+	scheduler := f.scheduler().WithSourceBundles(bundles)
+	t.Cleanup(scheduler.StopBundleStage)
+	checkOwner := func(ctx context.Context) error { return ctx.Err() }
+	ticked := make(chan error, 1)
+	go func() { ticked <- scheduler.TickOwned(ctx, checkOwner) }()
+	select {
+	case err := <-ticked:
+		requireOK(t, err)
+	case <-time.After(15 * time.Second):
+		cancel()
+		unblock()
+		<-ticked
+		t.Fatal("leased Tick did not return while the stage was blocked")
+	}
+	awaitSourceBundleSignal(t, started)
+	done := scheduler.BundleStageDone()
+	if done == nil {
+		t.Fatal("blocked staging task has no completion signal")
+	}
+	request := onlyStagedSourceBundle(t, bundles)
+	assertSourceBundleUnsubmitted(t, f, request.Name)
+	lists := jobsOf(f.ports, KindList, "")
+	if len(lists) != 1 {
+		t.Fatalf("Tick did not submit the source list while staging: %+v", lists)
+	}
+	f.ports.finish(t, lists[0], regionalSuccess())
+	requireOK(t, f.admin.AddEngine(f.ctx, engine(engineB, true)))
+	requireOK(t, scheduler.TickOwned(ctx, checkOwner))
+	var pending int
+	requireOK(t, f.db.QueryRow(f.ctx, `select count(*) from codegraph_attempts a join codegraph_runs r using (run_id) where r.kind = 'full' and r.test and a.finished_at is null`).Scan(&pending))
+	if staged := len(bundles.stagedRequests()); staged != 1 || pending != 2 || f.runState(lists[0].Name) != "done" {
+		t.Fatalf("Tick did not reconcile and scan with one stage running: staged=%d pending builds=%d list state=%s", staged, pending, f.runState(lists[0].Name))
+	}
+	cancel()
+	awaitSourceBundleSignal(t, done)
+	assertSourceBundleUnsubmitted(t, f, request.Name)
+	scheduler.StopBundleStage()
+	if scheduler.BundleStageDone() != nil {
+		t.Fatal("stopped scheduler still tracks the cancelled task")
+	}
+}
+
+func TestSourceBundleRestartAdoptsVerifiedObjectWithoutStagingAgain(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	bundles := &fakeSourceBundles{fixture: f, objects: make(map[SourceBundle]BundleObject), stageErr: ErrSourceBundleWriteUnconfirmed, writeOnError: true}
+	f.scheduler().WithSourceBundles(bundles)
+	t.Cleanup(f.scheduler().StopBundleStage)
+	f.tick()
+	awaitSourceBundleSignal(t, f.scheduler().BundleStageDone())
+	request := onlyStagedSourceBundle(t, bundles)
+	assertSourceBundleUnsubmitted(t, f, request.Name)
+	f.scheduler().StopBundleStage()
+	f.restart()
+	f.scheduler().WithSourceBundles(bundles)
+	t.Cleanup(f.scheduler().StopBundleStage)
+	f.tick()
+	builds := f.ports.builds()
+	if len(builds) != 1 || builds[0].Name != request.Name || builds[0].Bundle == nil || *builds[0].Bundle != *request.Bundle ||
+		len(bundles.stagedRequests()) != 1 || f.scheduler().BundleStageDone() != nil {
+		t.Fatalf("restart did not reuse the verified object of %s: builds=%+v stages=%+v", request.Name, builds, bundles.stagedRequests())
+	}
+}
+
+func TestSourceBundleIncompleteInspectionAndLostOwnerPreserveAttempt(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		stageErr    error
+		wantOutcome string
+	}{
+		{name: "verified object"},
+		{name: "definitive source failure", stageErr: errors.New("upload failed without creating an object"), wantOutcome: "source"},
+		{name: "permanent refusal", stageErr: fmt.Errorf("%w: staging was refused", ErrJobRefused), wantOutcome: "refused"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			f.add(true, engineA)
+			bundles := &fakeSourceBundles{fixture: f, objects: make(map[SourceBundle]BundleObject), stageErr: tc.stageErr}
+			scheduler := f.scheduler().WithSourceBundles(bundles)
+			t.Cleanup(scheduler.StopBundleStage)
+			f.tick()
+			awaitSourceBundleSignal(t, scheduler.BundleStageDone())
+			request := onlyStagedSourceBundle(t, bundles)
+			bundles.inspectErr = errors.New("source object observation was incomplete")
+			if err := scheduler.Tick(f.ctx); !errors.Is(err, bundles.inspectErr) {
+				t.Fatalf("lost inspection failure: %v", err)
+			}
+			assertSourceBundleUnsubmitted(t, f, request.Name)
+			bundles.inspectErr = nil
+			var ownerErr error
+			bundles.afterInspect = func() { ownerErr = errStop }
+			checkOwner := func(context.Context) error { return ownerErr }
+			if err := scheduler.TickOwned(f.ctx, checkOwner); !errors.Is(err, errStop) {
+				t.Fatalf("lost owner check after inspection: %v", err)
+			}
+			assertSourceBundleUnsubmitted(t, f, request.Name)
+			bundles.afterInspect = nil
+			ownerErr = nil
+			err := scheduler.TickOwned(f.ctx, checkOwner)
+			if tc.stageErr == nil {
+				requireOK(t, err)
+				if job := f.latest(); job.Name != request.Name {
+					t.Fatalf("created Job %s instead of %s", job.Name, request.Name)
+				}
+			} else {
+				var outcome string
+				var finished time.Time
+				requireOK(t, f.db.QueryRow(f.ctx, `select outcome, finished_at from codegraph_attempts where job_name = $1`, request.Name).Scan(&outcome, &finished))
+				if !errors.Is(err, tc.stageErr) || outcome != tc.wantOutcome || !finished.Equal(f.now) || len(f.ports.builds()) != 0 {
+					t.Fatalf("authoritative Tick did not settle the failed attempt: error=%v outcome=%q (want %q) finished=%v builds=%+v", err, outcome, tc.wantOutcome, finished, f.ports.builds())
+				}
+			}
+			if staged := len(bundles.stagedRequests()); staged != 1 {
+				t.Fatalf("reconciliation staged %d times, want one", staged)
+			}
+		})
+	}
+}
+
+func TestSourceBundleMissingAttemptReleasesStagingSlot(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	started, cancelled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	bundles := &fakeSourceBundles{fixture: f, objects: make(map[SourceBundle]BundleObject)}
+	bundles.beforeStage = func(ctx context.Context) error {
+		close(started)
+		<-ctx.Done()
+		close(cancelled)
+		<-release
+		return ctx.Err()
+	}
+	scheduler := f.scheduler().WithSourceBundles(bundles)
+	t.Cleanup(scheduler.StopBundleStage)
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	f.tick()
+	awaitSourceBundleSignal(t, started)
+	request := onlyStagedSourceBundle(t, bundles)
+	done := scheduler.BundleStageDone()
+	_, err := f.db.Exec(f.ctx, `update codegraph_runs set state = 'superseded', outcome = 'new push', finished_at = $2 where run_id = $1`, request.RunID, f.now)
+	requireOK(t, err)
+	requireOK(t, f.admin.AddEngine(f.ctx, engine(engineB, true)))
+	f.tick()
+	awaitSourceBundleSignal(t, cancelled)
+	if scheduler.BundleStageDone() != done || len(bundles.stagedRequests()) != 1 {
+		t.Fatal("the vanished attempt released the slot before its worker stopped")
+	}
+	close(release)
+	awaitSourceBundleSignal(t, done)
+	bundles.beforeStage = nil
+	f.tick()
+	awaitSourceBundleSignal(t, scheduler.BundleStageDone())
+	f.tick()
+	if job := f.latest(); job.Name == request.Name || job.Engine.Hash != engineB || len(bundles.stagedRequests()) != 2 {
+		t.Fatalf("stale slot blocked the remaining build or resubmitted the vanished attempt: job=%+v stages=%+v", job, bundles.stagedRequests())
 	}
 }

@@ -53,6 +53,7 @@ func bundleFixtureSettings() map[string]string {
 		"BUCKETS": "us-west1=fixture-west,us-central1=fixture-central", "TEST_BUCKETS": "us-west1=fixture-test-west,us-central1=fixture-test-central",
 		"MANAGER_PROJECT": "fixture-manager", "MANAGER_LOCATION": "fixture-location", "MANAGER_CLUSTER": "fixture-cluster",
 		"PRIVATE_SOURCES": bundleFixtureRepo, "BROKER_URL": "https://broker.example.invalid", "BROKER_PROFILE": "GITHUB_CODEGRAPH_BASES_READ",
+		"PROBE_WORKERS": `[{"worker":"fixture-worker","cluster":"fixture-cluster","computeClass":"fixture-full"}]`,
 	}
 }
 
@@ -116,6 +117,7 @@ func TestCodegraphSourceBundleKeepsBrokerProbeAndPinsTheBundleProbe(t *testing.T
 	if err := problems.first(); err != nil {
 		t.Fatal(err)
 	}
+	cfg.privateSources = append(cfg.privateSources, "github.com/example/broker-only")
 	backend := codegraphBackend{config: cfg}
 	request := bundleFixtureRequest()
 	for _, staged := range []bool{false, true} {
@@ -150,20 +152,61 @@ func TestCodegraphSourceBundleKeepsBrokerProbeAndPinsTheBundleProbe(t *testing.T
 			t.Fatalf("ordinary probe lost its scoped broker: %+v", wire)
 		}
 	}
-	for _, change := range []func(*codegraphsched.JobRequest){
-		func(r *codegraphsched.JobRequest) { r.Bundle.Bucket = "wrong-source-bucket" },
-		func(r *codegraphsched.JobRequest) { r.Bundle.Object = "codegraph-source/acceptance/probe.txt" },
-		func(r *codegraphsched.JobRequest) { r.Source.Repo = "github.com/example/unapproved" },
-		func(r *codegraphsched.JobRequest) { r.Kind = codegraphsched.KindWithdraw },
-		func(r *codegraphsched.JobRequest) { r.Test = false },
+	for _, refusal := range []struct {
+		change func(*codegraphsched.JobRequest)
+		reason string
+	}{
+		{func(r *codegraphsched.JobRequest) { r.Bundle.Bucket = "wrong-source-bucket" }, "source bundle must match"},
+		{func(r *codegraphsched.JobRequest) { r.Bundle.Object = "codegraph-source/acceptance/probe.txt" }, "source bundle must match"},
+		{func(r *codegraphsched.JobRequest) { r.Source.Repo = "github.com/example/broker-only" }, "source bundle must match"},
+		{func(r *codegraphsched.JobRequest) { r.Source.Repo = "github.com/example/unapproved" }, "fetch probe requires a pinned worker and a test source"},
+		{func(r *codegraphsched.JobRequest) {
+			r.Kind = codegraphsched.KindWithdraw
+			r.Worker, r.ExpectedCluster, r.ComputeClass = "", "", ""
+			r.Generation = "337fa45b-1e6b-4f13-bff3-797125a40003"
+		}, "source bundle must match"},
+		{func(r *codegraphsched.JobRequest) { r.Test = false }, "fetch probe requires a pinned worker and a test source"},
 	} {
-		refused := request
+		candidate := request
 		bundle := *request.Bundle
-		refused.Bundle = &bundle
-		change(&refused)
-		if _, err := backend.render(refused, false); err == nil {
-			t.Fatalf("render accepted bundle outside durable source scope: %+v", refused)
+		candidate.Bundle = &bundle
+		refusal.change(&candidate)
+		if _, err := backend.render(candidate, false); err == nil || !strings.Contains(err.Error(), refusal.reason) {
+			t.Fatalf("render returned %v for invalid bundle request %+v, want %q", err, candidate, refusal.reason)
 		}
+	}
+}
+
+func TestCodegraphSavedProbeRefusesStaleWorkerInventory(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		inventory string
+	}{
+		{"worker removed", `[]`},
+		{"worker moved", `[{"worker":"fixture-worker","cluster":"replacement-cluster","computeClass":"fixture-full"}]`},
+		{"compute class changed", `[{"worker":"fixture-worker","cluster":"fixture-cluster","computeClass":"fixture-spot"}]`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			values := bundleFixtureSettings()
+			values["PROBE_WORKERS"] = test.inventory
+			values["SOURCE_BUNDLE_BUCKET"], values["SOURCE_BUNDLE_FALLBACK"] = bundleFixtureBucket, bundleFixtureRepo
+			cfg, problems := bundleFixtureConfig(t, values)
+			if err := problems.first(); err != nil {
+				t.Fatal(err)
+			}
+			backend := codegraphBackend{config: cfg}
+			request := bundleFixtureRequest()
+			if _, err := backend.render(request, false); err == nil {
+				t.Error("the manager would receive a broker probe with a stale worker pin")
+			}
+			request.Bundle = &codegraphsched.SourceBundle{Bucket: bundleFixtureBucket, Object: bundleFixtureObject}
+			if err := backend.validateSourceBundle(request); err == nil {
+				t.Error("the scheduler would stage a bundle for a stale worker pin")
+			}
+			if _, err := backend.render(request, false); err == nil {
+				t.Error("the manager would receive a bundle probe with a stale worker pin")
+			}
+		})
 	}
 }
 
@@ -191,18 +234,29 @@ func TestCodegraphSourceBundleFetchesOnePinnedCommitWithoutStoringItsCredential(
 	fixtureURL := (&url.URL{Scheme: "file", Path: origin}).String()
 	script := fmt.Sprintf(`#!/bin/sh
 set -eu
+process_group() {
+  read -r stat < "/proc/$1/stat"
+  stat=${stat##*) }
+  set -- $stat
+  printf '%%s\n' "$3"
+}
 case " $* " in
   *' fetch '*)
     case " $* " in *' --depth=1 '*' https://github.com/example/private %s:refs/heads/codegraph-source '*) ;; *) exit 11 ;; esac
     case " $* " in *%s*|*%s*) exit 12 ;; esac
     [ "${GIT_CONFIG_VALUE_1:-}" = 'Authorization: Basic %s' ]
     [ "${GIT_TRACE+x}${GH_TOKEN+x}" = '' ]
+    if [ -r "/proc/$$/stat" ]; then
+      git_group=$(process_group "$$")
+      test_group=$(process_group %d)
+      [ -n "$git_group" ] && [ -n "$test_group" ] && [ "$git_group" != "$test_group" ] || exit 41
+    fi
     exec env GIT_ALLOW_PROTOCOL=file %q -c %q "$@";;
   *)
     [ "${GIT_CONFIG_VALUE_1+x}" = '' ]
     exec %q "$@";;
 esac
-`, pinned, bundleFixtureToken, auth, auth, git, "url."+fixtureURL+".insteadOf=https://github.com/example/private", git)
+`, pinned, bundleFixtureToken, auth, auth, os.Getpid(), git, "url."+fixtureURL+".insteadOf=https://github.com/example/private", git)
 	if err := os.WriteFile(wrapper, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -341,13 +395,95 @@ func TestCodegraphSourceBundleStorageReusesAnUncertainCreateAndDeletesByGenerati
 	if err := backend.ensureSourceBundle(t.Context(), wrong, fill); err == nil {
 		t.Fatal("reused an existing object that named a different commit")
 	}
+	if generation, err := backend.InspectBundle(t.Context(), request); err != nil || generation != 17 {
+		t.Fatalf("the pinned bundle did not verify at generation 17: generation=%d err=%v", generation, err)
+	}
+	for _, fault := range []struct{ field, value string }{
+		{"size", "1"},
+		{"crc32c", "AAAAAA=="},
+	} {
+		mu.Lock()
+		original := object[fault.field]
+		object[fault.field] = fault.value
+		mu.Unlock()
+		if generation, err := backend.InspectBundle(t.Context(), request); err == nil || generation != 0 {
+			t.Errorf("accepted object whose server %s disagreed with upload metadata: generation=%d err=%v", fault.field, generation, err)
+		}
+		mu.Lock()
+		object[fault.field] = original
+		mu.Unlock()
+	}
 	if err := backend.DeleteBundle(t.Context(), *request.Bundle, 0); err != nil {
 		t.Fatal(err)
+	}
+	if generation, err := backend.InspectBundle(t.Context(), request); err != nil || generation != 0 {
+		t.Fatalf("completed lookup of the deleted object returned generation=%d err=%v", generation, err)
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	if fills != 1 || uploads != 1 || deletes != 1 || object != nil {
 		t.Fatalf("prepare, create and delete counts = %d, %d, %d, object=%v", fills, uploads, deletes, object)
+	}
+}
+
+func TestCodegraphSourceBundleListRequiresEveryPage(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		refuseOn  int
+		wantCalls int
+	}{
+		{"complete listing", 0, 2},
+		{"first page refused", 1, 1},
+		{"second page refused", 2, 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var mu sync.Mutex
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				calls++
+				token := r.URL.Query().Get("pageToken")
+				if r.Method != http.MethodGet || r.URL.Path != "/storage/v1/b/"+bundleFixtureBucket+"/o" ||
+					r.URL.Query().Get("prefix") != "codegraph-source/attempts/" ||
+					(calls == 1 && token != "") || (calls == 2 && token != "next-page") || calls > 2 {
+					t.Errorf("unexpected bundle list request %d: %s %s", calls, r.Method, r.URL)
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case calls == test.refuseOn:
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = io.WriteString(w, `{"error":{"code":403,"message":"fixture refused list permission"}}`)
+				case calls == 1:
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"items": []map[string]string{{
+							"name": bundleFixtureObject, "generation": "17", "timeCreated": "2026-01-01T01:00:00Z",
+						}},
+						"nextPageToken": "next-page",
+					})
+				default:
+					_, _ = io.WriteString(w, `{"items":[]}`)
+				}
+			}))
+			t.Cleanup(server.Close)
+			client := bundleFixtureStorage(t, server.URL)
+			backend := codegraphBackend{store: codegraphbases.Store{Client: client}, config: codegraphConfig{sourceBundleBucket: bundleFixtureBucket}}
+			objects, err := backend.ListBundles(t.Context())
+			if test.refuseOn != 0 {
+				if err == nil || !strings.Contains(err.Error(), "fixture refused list permission") || len(objects) != 0 {
+					t.Fatalf("refused list page returned objects=%v, error=%v", objects, err)
+				}
+			} else if err != nil || len(objects) != 1 || objects[0].Object != bundleFixtureObject || objects[0].Generation != 17 {
+				t.Fatalf("complete listing returned objects=%v, error=%v", objects, err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if calls != test.wantCalls {
+				t.Errorf("list made %d requests, want %d", calls, test.wantCalls)
+			}
+		})
 	}
 }
 
@@ -371,7 +507,7 @@ func TestCodegraphSourceBundleVerifiesTestMarkersBeforeStaging(t *testing.T) {
 	backend := codegraphBackend{config: cfg, store: codegraphbases.Store{Client: bundleFixtureStorage(t, server.URL)}}
 	request := bundleFixtureRequest()
 	request.Bundle = &codegraphsched.SourceBundle{Bucket: bundleFixtureBucket, Object: bundleFixtureObject}
-	if err := backend.StageBundle(t.Context(), request); err == nil || !strings.Contains(err.Error(), `has role "production"`) {
+	if _, err := backend.PrepareBundle(t.Context(), request); err == nil || !strings.Contains(err.Error(), `has role "production"`) {
 		t.Fatalf("expected test-marker refusal before staging, got %v", err)
 	}
 }

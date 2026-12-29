@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -41,8 +42,8 @@ func TestCodegraphAdmissionDryRunsEachBuilderCommand(t *testing.T) {
 			if pin := job.Spec.Template.Annotations["theorem.dev/cluster"]; pin != "fixture-cluster" {
 				t.Errorf("dry-run fetch probe pins cluster %q, want fixture-cluster", pin)
 			}
-			if class := pod.NodeSelector["cloud.google.com/compute-class"]; class != "example-spot" {
-				t.Errorf("dry-run fetch probe uses compute class %q, want example-spot", class)
+			if class := pod.NodeSelector["cloud.google.com/compute-class"]; class != "example-ondemand" {
+				t.Errorf("dry-run fetch probe uses compute class %q, want example-ondemand", class)
 			}
 			if pod.RuntimeClassName != nil {
 				t.Errorf("dry-run fetch probe changed the native runtime to %q", *pod.RuntimeClassName)
@@ -77,12 +78,12 @@ func TestCodegraphAdmissionDryRunsEachBuilderCommand(t *testing.T) {
 			production: codegraphbases.BucketPair{"us-west1": "fixture-prod-west", "us-central1": "fixture-prod-central"},
 			test:       codegraphbases.BucketPair{"us-west1": "fixture-test-west", "us-central1": "fixture-test-central"},
 			probeWorkers: map[string]codegraphProbeWorker{
-				"fixture-worker": {Worker: "fixture-worker", Cluster: "fixture-cluster", ComputeClass: "example-spot"},
+				"fixture-worker": {Worker: "fixture-worker", Cluster: "fixture-cluster", ComputeClass: "example-ondemand"},
 			},
 		},
 	}
-	if err := backend.checkAdmission(t.Context()); err == nil {
-		t.Fatal("a refused withdrawal Job should leave the scheduler unready")
+	if err := backend.checkAdmission(t.Context()); err == nil || !strings.Contains(err.Error(), "fixture denies withdrawal") {
+		t.Fatalf("the startup check lost the manager's withdrawal refusal: %v", err)
 	}
 	mu.Lock()
 	defer mu.Unlock()
