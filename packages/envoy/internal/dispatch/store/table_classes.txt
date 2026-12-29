@@ -189,6 +189,7 @@ graph_edges open repositories
 graph_nodes link repositories
 graph_tuples link repositories
 handoffs project content
+issue_claim_mark_owners project issues
 issue_close_requests open issues
 issue_component_members project content
 issue_components project content
