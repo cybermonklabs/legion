@@ -2,7 +2,6 @@
 
 `rig.sh label-tree` applies a manifest's lines to a fresh tree of the label's commit (`patch`, `unpatch`, `drop`, `replace`;
 see `scored-runs-contracts.ts`, `parseManifest`).
-This file names the commits each committed patch and each drop text was read from.
 A path in a manifest is relative to the label's tree; a patch or a text file is relative to `packages/pi-legion/scripts/skill-scenarios/`.
 
 ## `owner-walk-D.patch` (`controls/owner-walk-D.txt`)
