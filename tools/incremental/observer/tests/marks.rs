@@ -960,21 +960,18 @@ fn a_file_is_of_its_programs_only_where_no_other_one_read_it_before_or_after() {
 /// What a unit made itself is no question, so what its program found there before that is all that stands in the way.
 #[test]
 fn a_file_is_of_its_programs_only_where_no_other_one_used_what_they_did_there() {
-    let new = "runs /bin/cp a.txt tool/new";
-    let in_new = "runs /bin/cp a.txt tool/dir/new";
-    let (dir, take) = ("runs /bin/mkdir tool/dir", "runs /bin/rm tool/x");
-    let cases: &[(&str, &[&str], &[&str], &[&str])] = &[
-        ("another one reads what it made", &[new, "runs /bin/cat tool/new"], &[CP], &[]),
+    const NEW: &str = "runs /bin/cp a.txt tool/new";
+    const DIR: &str = "runs /bin/mkdir tool/dir";
+    const IN_DIR: &str = "runs /bin/cp a.txt tool/dir/new";
+    check_used_by(&[
+        ("another one reads what it made", &[NEW, "runs /bin/cat tool/new"], &[CP], &[]),
         ("another one reads what it wrote to", &["runs /bin/cp a.txt tool/x", "runs /bin/cat tool/x"], &[CP], &[]),
-        ("it reads that itself", &[new, "runs /bin/cp tool/new other"], &[CP], &["tool"]),
+        ("it reads that itself", &[NEW, "runs /bin/cp tool/new other"], &[CP], &["tool"]),
         ("another one made it", &["runs /usr/bin/touch tool/new", "runs /bin/cat tool/new"], &[CAT], &[]),
-        ("below a new directory", &[dir, in_new, "runs /bin/cat tool/dir/new"], &["/bin/mkdir", CP], &[]),
-        ("all are listed", &[dir, in_new, "runs /bin/cat tool/dir/new"], &["/bin/mkdir", CP, CAT], &["tool"]),
-        ("another one sees that it is gone", &[take, "read tool/x"], &["/bin/rm"], &[]),
-    ];
-    for (name, orders, programs, wants) in cases {
-        assert_eq!(used_by(orders, programs), *wants, "{name}");
-    }
+        ("below a new directory", &[DIR, IN_DIR, "runs /bin/cat tool/dir/new"], &["/bin/mkdir", CP], &[]),
+        ("all are listed", &[DIR, IN_DIR, "runs /bin/cat tool/dir/new"], &["/bin/mkdir", CP, CAT], &["tool"]),
+        ("another one sees that it is gone", &["runs /bin/rm tool/x", "read tool/x"], &["/bin/rm"], &[]),
+    ]);
 }
 
 #[test]

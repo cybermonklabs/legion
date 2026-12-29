@@ -74,7 +74,9 @@ fn main() {
                     let mut program = std::process::Command::new(&program);
                     panic!("{}", std::os::unix::process::CommandExt::exec(program.args(rest)));
                 });
-                (0..).for_each(|number| drop(read(&format!("{what}/{number}"))));
+                for number in 0_u64.. {
+                    let _ = read(&format!("{what}/{number}"));
+                }
             }
             // The same program once more in this very process. It answers in the place of this one.
             "again" => {

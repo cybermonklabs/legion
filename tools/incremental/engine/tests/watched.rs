@@ -543,8 +543,14 @@ fn the_memory_of_a_program_counts_for_a_unit_in_which_another_program_used_it() 
     project.scratch.write("script", "#!/bin/sh\nread x < store/x; echo $x\n");
     set_mode(&project, "script", 0o755);
     project.run();
-    let again = project.run();
-    assert!(!again["reads"].starts_with("kept"), "the client did not accept the word of the plug-in: {again:?}");
+    project.run();
+    assert_eq!(project.ran(), NONE);
+    project.scratch.write("store/x", "none\n");
+    assert_eq!(
+        project.ran(),
+        ["both", "other", "reads", "script"],
+        "the client did not accept the word of the plug-in"
+    );
 
     project.options.extend(["--accept", "plug-in"]);
     // The first time each file is new that a unit writes, and `handed` finds its own the second time.
@@ -556,7 +562,7 @@ fn the_memory_of_a_program_counts_for_a_unit_in_which_another_program_used_it() 
     let record = project.records("other")[0].to_string();
     assert!(record.contains(r#""store/x""#) && !record.contains("it answers for what"), "{record}");
     project.scratch.write("store/x", "two\n");
-    assert_eq!(project.ran(), ["both", "other", "script"]);
+    assert_eq!(project.ran(), ["both", "other", "script"], "one that only its own programs read");
     project.scratch.write("store/w", "two\n");
     assert_eq!(project.ran(), NONE);
     project.scratch.write("store/h", "two\n");
