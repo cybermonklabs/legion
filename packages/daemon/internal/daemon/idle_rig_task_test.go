@@ -203,6 +203,7 @@ func (r *idleWakeRig) tookItsDelivery() func(api.OperatorClaim) bool {
 	}
 	return func(c api.OperatorClaim) bool {
 		return c.Pending == nil || held[string(c.Token)] &&
-			(idleRigWorking(c) || c.State == string(api.ClaimQueued) && c.Locator == nil)
+			(idleRigWorking(c) || claimHeldIn(c, supervise.StateIdle, nil) ||
+				c.State == string(api.ClaimQueued) && c.Locator == nil)
 	}
 }
