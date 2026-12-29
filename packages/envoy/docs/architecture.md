@@ -16,6 +16,19 @@ It verifies raw signatures and writes `ENVOY_INTAKE_DELIVERIES`, putting bodies 
 The listener's existing webhook routes remain available until ingress moves to the receiver.
 The receiver's settings, health policy, metrics and shutdown order are in `cmd/intake-receiver/README.md`.
 
+The standalone `cmd/role-service` takes role sends over NATS from the callers that the auth callout proves.
+It checks each against its caller and passes it on, over one NATS request on `envoy.roles.v1.pass.send`, to a listener, which serves it as its own publish route serves that caller's message.
+The service stores nothing.
+Its settings, answers, metrics and stop are in `cmd/role-service/README.md`.
+
+A listener takes such sends only where it connects to NATS with a service credential of its own, on a server that asks for one.
+An edge listener takes none, and neither does the listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`), whose NATS user the auth service gives no such grant.
+A listener that receives webhooks takes them like any other.
+Where the auth service does not give the grant, the listener stays ready, serves everything else and logs `role pass refused`.
+It takes role sends within 15 minutes of an upgrade of the auth service, when it signs in to NATS again, or at once after a restart.
+It loses them within the same time after the auth service goes back a release.
+At a stop it takes no new one and answers each that runs.
+
 ## Core pieces
 
 - `packages/contracts`
@@ -199,7 +212,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The role claim watcher also reads its bucket in full on a schedule (`kvwatch.WithScheduledRead`, `roleClaimRepairInterval` in `internal/store/role_claim_repair.go`), so a claim the copy lost is put back and one the bucket no longer holds is taken out.
   No act decides from that copy: each reads the role's claim record from the bucket when it acts.
 - `envoy-listener raise-holder-epochs` is the listener binary's one command besides serving (`cmd/listener/raise_holder_epochs.go`), read off its first argument before the listener's configuration is loaded. With the listener's own NATS settings (`NATS_URLS`, `ENVOY_MACHINE_ID`, its credential and, at an edge, `ENVOY_EDGE_PROJECTS`) it opens `envoy_roles` alone, creating no bucket and no stream, and gives each standing role claim a holder epoch above the one it carries (in `grant_id`'s prefix when prefixed, else in `holder_epoch` paired with `holder_epoch_grant_id`, rising above any carried `holder_epoch`), each in one write conditional on the claim it read (`store.Registry.RaiseHolderEpochs`). It prints one line on standard output, `raised <n>; left <m> that a write changed first; left <k> unreadable; failed <f>`, names each raise that failed with its error on standard error, and exits 0 only when `m`, `k` and `f` are 0 and that line was written, else 1, and 2 for bad arguments. It runs while no listener serves the bucket: after a restore of the role bucket and before any listener starts on it, so no epoch answered before the restore is answered again. A second run raises again, which is safe.
-- one Cloud Storage object outside the NATS store holds a role's holder generation (`rolegeneration`), which a recovery raises before the role service serves again, so a store restored from a backup cannot roll the generation back
+- one Cloud Storage object outside the NATS store holds a role's holder generation (`rolegeneration`), which a recovery raises before the role service serves again, so a store restored from a backup cannot roll the generation back; the role service of `cmd/role-service` needs no such step
 
 ## Listener API
 
@@ -494,7 +507,7 @@ holder (`writeGrantGuardRefusal`, `store.ErrRoleClaimRevisionMismatch`, `store.E
 agent subject carries the envelope's `holder_epoch` from the claim its resolution read
 (`envelopeHolderEpoch`, which leaves an epoch past the `int64` range off rather than wrap it): the
 role lane's forward (`roleForward.forwarded`, `cmd/listener/role_lane.go`), the publish route's
-(`roleSend.forwarded` and `sendToRole`, `cmd/listener/confirmed.go`), the delivery path's
+(`roleSend.forwardedTo` and `sendToRole`, `cmd/listener/confirmed.go`), the delivery path's
 (`resolveRoleForward`, `cmd/listener/delivery.go`), the kept lane walk's
 (`cmd/listener/role_keep.go`), and a role-marked send to the target that holds the role
 (`sendHandler` and `resolveMarkedKeepSend`, `cmd/listener/send_role.go`). The relay's notice in
@@ -603,11 +616,11 @@ past the server's max payload comes before the role-holder resolution, the sende
 publish, as the send route's does. Its role 404s
 (`unclaimed`, `holder_lapsed`) keep their bodies, and a role send gives one only when the listener
 kept nothing: the request sent `keep: false`; the role's token is one `roles.Valid` refuses, which
-no claim can ever name; or the keep itself failed, also a keep whose publish went out and was
-never acknowledged, which may have stored the copy. A keep the bus refuses for its size is no such
+no claim can ever name; or the keep itself failed in a way that proves that nothing is stored
+(`keepStoredNothing`), such as a refusal by the stream. A keep the bus refuses for its size is no such
 404 but the table's `413`. A role send whose message the
 listener kept answers `202` instead, both for a role nobody claims and for a claim whose holder
-is not live. Three failed keeps are no such 404. A keep the bus refuses before it sends anything,
+is not live. Four failed keeps are no such 404. A keep the bus refuses before it sends anything,
 because the deployed stream does not capture the role's kept lane
 `notifications.envoy.kept.role.<role>` (`bus.ErrSubjectNotDeployed`), as during a hub move's
 quiesce, as a read of its subjects made for the request confirms, is the send route's not-sent
@@ -621,13 +634,17 @@ whose error begins `envoy: the message bus did not answer`, recorded `bus_unavai
 publish reaches JetStream when the listener holds its NATS connection, or gets it back within the
 keep's 2 s, and the subjects the listener holds still capture the lane or the read cannot be made.
 Neither of those two keeps anything or raises a refusal exception, and neither costs the sender
-anything, a wake reported before the keep included (`roleSend.keepNotSent`,
+anything, a wake reported before the keep included (`roleSend.keepFailed`,
 `senderCharge.keepFailed`), unless an earlier forward of the same send failed with no refusal, which
 may have stored the message, so the send costs one (`sendToRole`). The third is a repeat of a message
 the lane already holds, whose copy or whose lane's cursor the listener could not read back. It is the
 `503` with `Retry-After: 1` that says no stored copy was read (`errStoredCopyUnread`), recorded
 `stored_copy_unreadable`. It raises no refusal exception, since the copy can still wait for the
-role's next holder, and its wake costs the sender one. A keep made while the listener has no NATS
+role's next holder, and its wake costs the sender one. The fourth went out and was never
+acknowledged, so it may have stored the copy. It is the `503` with `Retry-After: 1` and
+`code: "maybe_stored"`, recorded `bus_unavailable`, and raises no refusal exception. A keep of
+Dispatch's that the role service hands over gives that 404 only for a role that no claim can name,
+because Dispatch takes a `404` as final and tries again after any `503`. A keep made while the listener has no NATS
 connection for the whole of the keep's 2 s is none of these: its publish waits for a reconnect and
 sends nothing, whatever the stream captures, and it is a keep that failed, the 404 above with its
 refusal exception, whose wake costs the sender one. A role topic's send then runs on within its own
@@ -791,7 +808,12 @@ A kept role message records `accepted` because the listener answers 202.
 `role_unclaimed` and `role_lapsed` name sends that the listener could not keep or deliver.
 `role_no_source_session` names a publish or role-marked send that named no source session and was not kept.
 
-Only requests for the send and publish routes get caller records. The record uses the canonical
+A send that the role service hands over gets a record too, with `credential` `role_pass`: its `outcome` is one of publish's, or `role_pass_busy` where the listener already serves as many of them as it takes at once.
+As on the publish route, a refusal that would hide a forward that may be stored is `503` with that forward's outcome, `bus_unavailable` or `earlier_attempt_in_process`.
+At a hand-over the same holds for a success answer that would hide another sender's copy.
+Where the stream holds the message and no copy of it can be read, its answer always has the code `maybe_stored`.
+
+Of the listener's routes, only send and publish get caller records. The record uses the canonical
 route when a request escapes a byte within a path segment. An escaped slash is not a separator.
 
 Responses before the message handler name no admitting credential or verified principal:
@@ -851,6 +873,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_origin_copies_too_large_total` | listener | counter | `path`: `lane`, `takeover`, `handover`, `relay`, `drain` | each message the listener ends because its copy fits the max payload only without an `Envoy-Origin-Subject` header it may not lose, with an ERROR line, or a WARN line where the path itself sends the sender a dead letter, as every path but `drain` can ("A copy too large for its origin header", above); one message can count more than once, at one listener too, since each takeover of the role and each listener that tries the copy counts it | sum |
 | `envoy_origin_headers_dropped_total` | listener | counter | `path`: `lane`, `route`, `keep`, `drain`, `late`, `relay`, `takeover`, `handover`; `source`, the source the message claims, `other` for one that no envelope has | each message the listener sends a copy of without its `Envoy-Origin-Subject` header because only that header took the copy past the max payload, counted before the send, with a WARN line ("A copy too large for its origin header", above) | sum |
 | `envoy_listener_durable_outcomes_total` | listener | counter | `delivery_status` (above) | the outcome for each recipient of the machine durable's deliveries and of role sends, not a receipt | sum |
+| `envoy_listener_role_pass_subscribed` | listener | gauge | none | 1 while the listener's subscription for the role service's sends stands, 0 otherwise, on every listener; the log says why | maximum |
 | `envoy_probe_last_send_timestamp_seconds` | probe | gauge | `path`: `direct`, `role` | the time of the path's last send the listener accepted | maximum |
 | `envoy_probe_oldest_unreceived_send_timestamp_seconds` | probe | gauge | `path` | the send time of the path's oldest message with no receipt, 0 when none | per path: the probe runs as one process |
 | `envoy_probe_overdue_messages_total` | probe | counter | `path` | each message with no receipt 60 s after its send, by the probe's own clock, once; served at 0 for each path from the start | sum |
@@ -1665,7 +1688,9 @@ meet the frame store one forward past it on that holder's subject, and answers `
 forward. That is one publish and at most one read of the lane. The forward past it has an
 `issued_at` of its own, on this route the time its holder was resolved and on the kept lane the
 time of the resend, so a later duplicate of it is judged by its own age: one the stream stored in
-time is answered at once. This route withdraws its own forward past a withdrawn frame in its turn
+time is answered at once. Where the frame names the time its message arrived (`Envoy-Keep-Since`),
+which counts before `issued_at`, the forward past it names the new time there too (`sentAgain`).
+This route withdraws its own forward past a withdrawn frame in its turn
 when the stream stored that one late too, and answers `503` with `code: "maybe_stored"`; the kept
 lane withdraws none. The session is shown
 that time as the message's, `roles.ForwardFenceAge` (55 minutes) or more after the message was
@@ -1855,7 +1880,7 @@ its own, and answers that forward (`answeredLateForward`, `pastWithdrawn`), so t
 the role's holder; a shared relay of the former holder sends the withdrawn frame nothing, and an
 edge relay may send it to the former holder too (above). A send whose window
 ends after a forward went out and was not acknowledged answers 503 with code `maybe_stored`
-(`roleSend.unacknowledged`, `forwardMayHaveStored`); 504 `delivery_failed` is left for a send no
+(`roleSend.unsettled`, `forwardMayHaveStored`); 504 `delivery_failed` is left for a send no
 forward of which could have stored the message: each refused by the stream, answered no-responders,
 or ended before its publish.
 
@@ -1979,7 +2004,7 @@ under the role's guard, each past its own cursor under its own claims, in turns
 (`handOverKeptLanes`): each pass of a lane runs in turn, and a lane whose next pass must wait - a
 read or a walk that failed, on its own widening pauses, or the default lane under another walk's
 claim, walked again after `bus.KeptRoleClaimWindow` - waits while the role's other
-lanes are walked, so no lane holds another back. A walk reads its lane's head again and starts
+lanes are walked, so within one hand-over no lane holds another back. A walk reads its lane's head again and starts
 after the cursor. It takes the next copy that the listener's last sweep walk found on the lane
 (`nextKeptCopyOn`), while the leader that the walk read from still leads and the stream still holds
 that copy and the message the walk ended at, each with its stored time, and searches for it where
@@ -2007,7 +2032,8 @@ nats-server answers a search by subject with the stream locked, and every publis
 read of a lane's next copy searches by its subject. A copy that a sweep's walk saw is read at its own
 sequence. Every other goes through `bus.Client.NextKeptMessage`, whose doc comment gives its rules and
 their reasons: in a claim's, a registration's and a newly kept message's handover, in the handover
-behind a keep of Dispatch's outbox, and in the outbox's read of the next expiry notice. It reads the
+behind a keep of Dispatch's outbox, in the outbox's read of the next expiry notice, and in the read a
+role service's hand-over makes of an older message kept for its role (`readOlderKept`). It reads the
 lane's newest message, which is the next one where the stream counts it alone on the lane. Else it reads
 each message under `notifications.envoy.kept.>` in turn until one is of the lane.
 
@@ -2035,9 +2061,10 @@ then fails with its cursor before the damaged notice, until that notice can be r
 A search that ends before it finds a copy keeps how far it got (`bus.KeptSearch`), and the next pass goes
 on from there, or from the end of a sweep's walk that lies further on and still stands.
 `roleKeepDrainWindow` ends a drain's search, and two seconds end
-each slice of the outbox's. The handover behind a keep goes on, slice after slice, for as long as each
-crosses a message: a lane whose last ended copy is days old can have thousands of other roles'
-messages before the copy just kept. It reads the role's holder and the lane's cursor again before each
+each slice of the outbox's. A role service's hand-over searches until the window of its send ends, and
+each of its tries goes on from where the last one stopped. The handover behind a keep goes on, slice
+after slice, for as long as each crosses a message: a lane whose last ended copy is days old can have
+thousands of other roles' messages before the copy just kept. It reads the role's holder and the lane's cursor again before each
 slice, since the role can change hands meanwhile. The holder's later events wait behind it, so it ends
 at `keptHandoverBound`, 5 seconds, and the listener's sweep hands the copy over. The search for an
 expiry notice goes on in the outbox's next pass.
