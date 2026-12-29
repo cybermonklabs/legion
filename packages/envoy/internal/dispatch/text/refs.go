@@ -23,14 +23,41 @@ import (
 // tested against.
 const referenceEnd = `\t\n\f\r \p{Z}<>"'` + "`" + `\[\]|`
 
-// referencePattern is a reference span. The one bracket a span may hold is a bracketed IPv6 host
-// right after `http(s)://`, so a server at an IPv6 literal keeps its dashboard URLs as references.
 var referencePattern = regexp.MustCompile(`(?:dispatch://|https?://(?:\[[0-9A-Fa-f:.]+\])?)[^` + referenceEnd + `]+`)
 
-// ReferenceSpans is the byte span, [start, end), of each reference candidate in body, in order:
-// referencePattern's matches. A package outside text reads the pattern through it, so it cannot
-// reassign the pattern.
-func ReferenceSpans(body string) [][]int { return referencePattern.FindAllStringIndex(body, -1) }
+// ReferenceSpans returns the byte spans [start, end) of reference candidates in body, in order.
+func ReferenceSpans(body string) [][]int {
+	var spans [][]int
+	for from := 0; from < len(body); {
+		scheme := strings.Index(body[from:], "://")
+		if scheme < 0 {
+			break
+		}
+		scheme += from
+		before := body[from:scheme]
+		start := scheme
+		from = scheme + len("://")
+		switch {
+		case strings.HasSuffix(before, "dispatch"):
+			start -= len("dispatch")
+		case strings.HasSuffix(before, "https"):
+			start -= len("https")
+		case strings.HasSuffix(before, "http"):
+			start -= len("http")
+		default:
+			continue
+		}
+		span := referencePattern.FindStringIndex(body[start:])
+		if span == nil {
+			break
+		}
+		span[0] += start
+		span[1] += start
+		spans = append(spans, span)
+		from = span[1]
+	}
+	return spans
+}
 
 // IssueNumberShape is an issue key's number: from 1 up, with no leading zero, as Dispatch numbers
 // its issues.
@@ -229,7 +256,7 @@ func ExtractAt(body string, origins Origins) []Located {
 // ExtractAtWithReferenceImages extracts references as ExtractAt does, with the positions of
 // drawn reference images supplied by the renderer when a picker link might be in image alt text.
 func ExtractAtWithReferenceImages(body string, origins Origins, drawnImages func(string) map[int]struct{}) []Located {
-	located, _ := extractSpans(body, origins, referencePattern.FindAllStringIndex(body, -1), true, drawnImages)
+	located, _ := extractSpans(body, origins, ReferenceSpans(body), true, drawnImages)
 	return located
 }
 
@@ -253,7 +280,7 @@ func ParseRef(value string, origins Origins) (Ref, bool) {
 // extractAt is ExtractAt, holding what each reference names to the bounds the index keys when
 // bounded (Extract's reading of text, InBound) and not when not (ParseRef's of a request).
 func extractAt(body string, origins Origins, bounded bool) []Located {
-	located, _ := ExtractSpans(body, origins, referencePattern.FindAllStringIndex(body, -1), bounded)
+	located, _ := ExtractSpans(body, origins, ReferenceSpans(body), bounded)
 	return located
 }
 
@@ -639,7 +666,7 @@ func DispatchSpans(value string) [][2]int {
 		return nil
 	}
 	var spans [][2]int
-	for _, span := range referencePattern.FindAllStringIndex(value, -1) {
+	for _, span := range ReferenceSpans(value) {
 		if strings.HasPrefix(value[span[0]:span[1]], "dispatch://") {
 			spans = append(spans, [2]int{span[0], span[0] + len(SpanReference(value, span[0], span[1]))})
 		}

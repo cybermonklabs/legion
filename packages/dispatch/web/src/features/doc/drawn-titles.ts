@@ -6,7 +6,14 @@ import type {
 } from "@legion/proof-editor/reference-titles";
 
 import { issueReferenceName } from "../refs/issue-reference-name";
-import { type DispatchReferenceRoute, issueOfRoute, shortForm } from "../refs/routes";
+import {
+  buildDispatchReference,
+  type DispatchReferenceRoute,
+  issueOfRoute,
+  parseNodeReference,
+  referenceHref,
+  shortForm,
+} from "../refs/routes";
 import { readTextReferences } from "../refs/text-references";
 
 export interface ResolvedReference {
@@ -48,17 +55,33 @@ export function drawnTitle(
   return name?.known === true ? { title: reference } : undefined;
 }
 
+/** The address as written, which can name a tab the stored reference drops. An address that writes
+ *  an id short gives way to the stored reference, the only one that carries the whole id. */
+function writtenOrWhole(address: string, reference: string): string {
+  const written = parseNodeReference(address);
+  return written !== undefined && buildDispatchReference(written) === reference
+    ? address
+    : reference;
+}
+
 export function drawnTarget(
   resolved: ResolvedReference,
   name: ReferenceName | undefined
 ): EditorReferenceTarget | undefined {
   const drawn = drawnTitle(resolved, name);
+  const address = resolved.words.slice(0, resolved.length);
+  const webAddress = resolved.address && /^https?:\/\//iu.test(address) ? address : undefined;
+  const href =
+    webAddress ??
+    (resolved.address ? writtenOrWhole(address, resolved.reference) : resolved.reference);
   return drawn === undefined
     ? undefined
     : {
         ...drawn,
-        href: resolved.route.kind === "person" ? undefined : resolved.reference,
+        href: resolved.route.kind === "person" ? undefined : href,
         length: resolved.length,
+        path: webAddress ?? referenceHref(resolved.route),
+        ...(webAddress === undefined ? {} : { reference: resolved.reference }),
       };
 }
 

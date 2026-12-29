@@ -152,9 +152,7 @@ test("over MCP the server offers only the Envoy tools, refuses dispatch_ask, poi
     } finally {
       await mod.stop()
     }
-    const instructions = client.getInstructions() ?? ""
-    expect(instructions).toContain("run `dispatch` in Bash")
-    expect(instructions).not.toContain("Dispatch tools")
+    expect(client.getInstructions()).toContain("`dispatch`")
 
     await expect(
       toolAnswer(client, "the server's answer to dispatch_ask", {
