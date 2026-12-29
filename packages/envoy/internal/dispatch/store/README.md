@@ -1,5 +1,21 @@
 # Dispatch store
 
+`advisorystore` names and times the advisory locks Go takes, including the store's and API's takes.
+The delivery triggers, outbox drain and SQL-only owner-lock gate take their locks inside PostgreSQL, without Go wait or hold timers.
+A registry take that waits lifts the session's default `statement_timeout` for its wait alone and restores the earlier bound afterward.
+It keeps a bound that its transaction set of its own (`advisorystore/lockwait.go`).
+The save, lift and restore statements in `statement_timeout.go` come from that registry.
+The store's row and table lock helpers queue them through `advisorystore.QueueLift`.
+That helper also prepares uncached statements under the lift, before pgx prepares the batch.
+
+`LockOwners`, `LockOwnersShared` and `TryLockOwners` use `advisorystore.OwnerLocks`.
+Each call takes all its owner keys in one SQL statement, with no split by owner kind.
+`QueueLockOwner` tracks `advisorystore.OwnerWrite` on a `WriteBatch`, whose `Send` passes each part through `advisorystore.Batch.Send`.
+`OwnerOfEvent`, `QueueOwnerRow`, `OwnerRows` and `LockOwnerRows` share the event broker's owner selection and locking with other writers.
+`QueueOwnerRow` takes the advisory lock, then the owner's row and transaction ID before the broker draws an event ID.
+`FillMeaningVectorsBatch` calls `advisorystore.FillMeaningVectorsBatch`.
+The database function's owner-key tries remain SQL-only and untimed.
+
 **Name a new migration for the UTC instant it was created.**
 Use `migrations/<UTC timestamp>_<name>.up.sql`, with the timestamp in `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`).
 Two open pull requests that take the next number can collide without a Git conflict, whereas timestamps from different seconds sort separately.
@@ -397,8 +413,10 @@ For each partial event index serving a shadow, keep a predicate the shadow's con
 ## Statement bounds
 
 The role's default `statement_timeout` (`RoleStatementTimeout`) ends a statement that runs past it, so a statement known to run longer sets a bound of its own, unless its only work is to take a lock or to build an index concurrently.
-In a transaction, send a statement whose only work is to take a lock through a lock-wait helper such as `ExecLockWait` or `QueueLockWait`, unless a `lock_timeout` of its own bounds it.
-On a connection that holds no transaction, queue `LiftDefaultStatementTimeout` before it.
+Send an advisory lock through its `advisorystore` take.
+For a row or table lock in a transaction, use `ExecLockWait`, `ExecLockWaitTag` or `WriteBatch.QueueLockWait`.
+These helpers use `advisorystore.QueueLift` to lift only the session's default and restore the earlier bound after the wait.
+For a plain `pgx.Batch`, use `QueueLiftDefaultStatementTimeout` and call its returned restore function after queuing the lock.
 A lock inside a statement that also reads or writes rows keeps that statement's timeout, the default or its own.
 Give a statement that Query Insights named past 30 s twice its longest measurement, rounded up to 10 s, or 140 s where Query Insights gives only a band, 16.8 to 67 s.
 Some statements that production measured past 30 s have no such bound, because no Query Insights row names them: twelve rows of `pg_stat_statements` at 30 to 64 s, and one whose longest call took 141 s at a mean of 8 ms over 4,809,105 calls.

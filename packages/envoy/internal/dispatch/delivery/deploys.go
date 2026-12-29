@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -80,17 +82,25 @@ func lockDeployProgram(ctx context.Context, tx pgx.Tx, repo, program string) err
 	return err
 }
 
-// LockCheckedDeploys excludes writers before the close compares current rows.
-// Lock repositories and programs in sorted order, before any row or owner lock.
-// An empty program list means selection depends on the whole repository's set.
-func LockCheckedDeploys(ctx context.Context, tx pgx.Tx, repo string, programs []string) error {
-	if len(programs) == 0 {
-		_, err := advisorystore.LockDeployProgramSet(repo, advisorystore.Exclusive).Exec(ctx, tx)
-		return err
+// LockCheckedDeploys excludes writers before a close compares current deploys.
+// It takes all repository-set locks first, sorted by repository, then all program locks sorted by repository and program.
+// An empty program list selects the whole repository's set.
+func LockCheckedDeploys(ctx context.Context, tx pgx.Tx, repositories map[string][]string) error {
+	repos := slices.Sorted(maps.Keys(repositories))
+	for _, repo := range repos {
+		if len(repositories[repo]) == 0 {
+			if _, err := advisorystore.LockDeployProgramSet(repo, advisorystore.Exclusive).Exec(ctx, tx); err != nil {
+				return err
+			}
+		}
 	}
-	for _, program := range programs {
-		if _, err := advisorystore.LockDeployProgram(repo, program, advisorystore.Shared).Exec(ctx, tx); err != nil {
-			return err
+	for _, repo := range repos {
+		programs := repositories[repo]
+		slices.Sort(programs)
+		for _, program := range slices.Compact(programs) {
+			if _, err := advisorystore.LockDeployProgram(repo, program, advisorystore.Shared).Exec(ctx, tx); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

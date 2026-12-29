@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -566,7 +567,8 @@ type holdSearchIndexUnlock struct {
 }
 
 func (g *holdSearchIndexUnlock) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if data.SQL == keyUnlock {
+	sql, _ := advisorystore.LockSearchIndexBuild().Unlock().SQL()
+	if data.SQL == sql {
 		g.started <- ctx
 		select {
 		case <-ctx.Done():

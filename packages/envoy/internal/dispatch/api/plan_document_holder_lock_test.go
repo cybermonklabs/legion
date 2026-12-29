@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -76,7 +77,7 @@ func TestAPlanHoldersUploadWaitsBrieflyForTheHoldersIssue(t *testing.T) {
 			if err := source.database.Pool.QueryRow(t.Context(), `
 				select count(*) from pg_stat_activity
 				where datname = current_database() and $1::int = any(pg_blocking_pids(pid)) and query = $2`,
-				backend, store.OwnerLockStatement).Scan(&waiting); err != nil {
+				backend, storetest.OwnerLockStatement).Scan(&waiting); err != nil {
 				t.Fatalf("read the requests that wait on the holder's issue: %v", err)
 			}
 			return waiting > 0, waiting > 0 || len(answered) > 0

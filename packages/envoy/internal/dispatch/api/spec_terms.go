@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -40,7 +40,7 @@ func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approve
 }
 
 func lockSpecTerms(ctx context.Context, q queryer, root string) error {
-	if err := store.ExecLockWait(ctx, q, `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`, root); err != nil {
+	if err := advisorystore.LockSpecTerms(root).Scan(ctx, q, nil); err != nil {
 		return fmt.Errorf("lock the list of terms of %s: %w", root, err)
 	}
 	return nil

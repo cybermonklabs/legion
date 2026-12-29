@@ -54,8 +54,8 @@ go_library(
         "issuelist.go",
         "listener_census.go",
         "live.go",
-        "lockprobe.go",
         "locksampler.go",
+        "locktimes.go",
         "loopseed.go",
         "loopseed_check.go",
         "loopseed_export.go",
@@ -298,6 +298,8 @@ go_test(
         "issuelist_test.go",
         "listener_census_test.go",
         "lists_test.go",
+        "locktimes_p99_test.go",
+        "locktimes_test.go",
         "loopseed_check_test.go",
         "loopseed_export_test.go",
         "oidcmint_test.go",
@@ -329,7 +331,10 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(DISPATCH_DB + ["TestTheDurableProbeReadsTheRowsCommitFromPostgres"] + V2_FORMS_JUDGE + TENTH_CORPUS),
+        anchored(DISPATCH_DB + [
+            "TestPrepareReplayMetadataUsesTheCommandRoot",
+            "TestTheDurableProbeReadsTheRowsCommitFromPostgres",
+        ] + V2_FORMS_JUDGE + TENTH_CORPUS),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "asks-census-2026-12-03.json",  # keep
@@ -446,7 +451,10 @@ go_test_part(
     of = "loadtest_test",
     args = [
         "-test.run",
-        anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"]),
+        anchored([
+            "TestPrepareReplayMetadataUsesTheCommandRoot",
+            "TestTheDurableProbeReadsTheRowsCommitFromPostgres",
+        ]),
     ],
     env = {"LOADTEST_PG_TESTS": "required"},
     services = ["postgres_commit_ts"],

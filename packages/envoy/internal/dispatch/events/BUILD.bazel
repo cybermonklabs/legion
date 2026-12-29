@@ -9,7 +9,6 @@ go_library(
         "horizon_writers.go",
         "identity.go",
         "observer.go",
-        "owner_rows.go",
         "raise_ids.go",
         "repository_projects.go",
         "reset.go",

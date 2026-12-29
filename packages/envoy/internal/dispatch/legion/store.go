@@ -99,8 +99,8 @@ func NotifyRead(ctx context.Context, db Execer, project string) error {
 func QueueLockObservations(batch *pgx.Batch, locks *advisorystore.Batch) {
 	take := advisorystore.LockLegionObservations()
 	sql, args := take.SQL()
-	store.QueueExec(batch, "take the Legion observations' lock", sql, args...)
-	locks.Track(batch.QueuedQueries[len(batch.QueuedQueries)-1], take)
+	queued := store.QueueExec(batch, "take the Legion observations' lock", sql, args...)
+	locks.Track(queued, take)
 }
 
 // insertObservations runs insert, a statement that inserts into legion_observations, in tx under

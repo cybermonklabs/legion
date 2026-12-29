@@ -373,6 +373,11 @@ func distinctKeys(keys []string) []string {
 	return slices.Compact(keys)
 }
 
+// TryPullRequestLinkReadShared tries a shared hold of a pull request's head while its task report is checked.
+func TryPullRequestLinkReadShared(repo string, number int) Take {
+	return take(&PullRequestLinkRead, Tried, Transaction, linkReadIdentity(repo, int64(number)), repo, number)
+}
+
 // LockPullRequestLinkReads takes the link-read locks of numbers of repo in one statement, each key
 // once and in the order of the keys, as the park of owed link reads does before it locks any of
 // their rows.
@@ -458,6 +463,21 @@ func LockGoingPlanWrites(run string) Take {
 // lower case, then '#' and its number.
 func LockExternalLink(link string) Take {
 	return take(&ExternalLink, Exclusive, Transaction, link, link)
+}
+
+// LockExternalIssueCreation serializes imports of the same external reference before their link reservation.
+func LockExternalIssueCreation(reference string) Take {
+	return take(&IssueCreateExternal, Exclusive, Transaction, reference, reference)
+}
+
+// LockDeliveryEvidence excludes evidence writers for admission, or holds admission off while evidence is written.
+func LockDeliveryEvidence(mode Mode) Take {
+	return take(&DeploymentDeliveryEvidence, mode, Transaction, "")
+}
+
+// TryRecipientsCatchUp tries the deployment's recipients catch-up cursor for one transaction.
+func TryRecipientsCatchUp() Take {
+	return take(&RecipientsCatchUp, Tried, Transaction, "")
 }
 
 // LockProvenSessions takes the lock of project's proven-sessions setting in mode, exclusive for a

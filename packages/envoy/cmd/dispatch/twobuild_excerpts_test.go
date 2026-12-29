@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -179,8 +181,6 @@ func (o processOutputs) String() string {
 	return out.String()
 }
 
-const unlockExcerptWorkerLeases = `select bool_and(pg_advisory_unlock($1, hashtext(n))) from unnest($2::text[]) n`
-
 var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, storeRefsFormsLease, decisionsRefsFormsLease, legacyRefsFormsLease}
 
 func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, processes ...*dispatchProcess) func() {
@@ -215,7 +215,7 @@ func holdWorkerLeases(t *testing.T, label string, database *store.Store, leases 
 			conn.Release()
 			return
 		}
-		_ = duty.FreeSessionLock(conn, unlockExcerptWorkerLeases, excerptLeaseNamespace, taken)
+		_ = freeExcerptWorkerLeases(conn, taken)
 	}()
 	for _, name := range leases {
 		testwait.Until(t, fmt.Sprintf("%s: the %q lease to come free", label, name), func() (withOutput[string], bool) {
@@ -231,13 +231,43 @@ func holdWorkerLeases(t *testing.T, label string, database *store.Store, leases 
 	var once sync.Once
 	release := func() {
 		once.Do(func() {
-			if err := duty.FreeSessionLock(conn, unlockExcerptWorkerLeases, excerptLeaseNamespace, leases); err != nil {
+			if err := freeExcerptWorkerLeases(conn, leases); err != nil {
 				t.Errorf("%s: free held worker leases: %v", label, err)
 			}
 		})
 	}
 	t.Cleanup(release)
 	return release
+}
+
+func freeExcerptWorkerLeases(conn *pgxpool.Conn, leases []string) error {
+	ctx, cancel := duty.LeaseCall()
+	defer cancel()
+	var unlockErr error
+	for _, lease := range leases {
+		freed, err := advisorystore.LockDutyLease(lease).Unlock().Try(ctx, conn)
+		if err != nil {
+			unlockErr = err
+			break
+		}
+		if !freed {
+			unlockErr = fmt.Errorf("the %s lease was not held", lease)
+			break
+		}
+	}
+	if unlockErr != nil {
+		dead := conn.Hijack()
+		closing, closeCancel := duty.LeaseCall()
+		defer closeCancel()
+		closeErr := dead.Close(closing)
+		advisorystore.ReportClosed(dead)
+		if closeErr != nil {
+			return fmt.Errorf("%w; close its connection: %v", unlockErr, closeErr)
+		}
+		return unlockErr
+	}
+	conn.Release()
+	return nil
 }
 
 func waitForExcerptSettlement(t *testing.T, label string, database *store.Store, docIDs []string, processes ...*dispatchProcess) {

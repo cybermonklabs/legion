@@ -7,13 +7,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 type WriteBatch struct {
-	batch  pgx.Batch
-	builds []func() ([]any, error)
-	last   []*lastStatement
-	run    string
+	batch    pgx.Batch
+	builds   []func() ([]any, error)
+	advisory advisorystore.Batch
+	last     []*lastStatement
+	run      string
 }
 
 type lastStatement struct {
@@ -61,6 +64,12 @@ func (b *WriteBatch) Queue(what, sql string, args ...any) Queued {
 	b.builds = append(b.builds, nil)
 	queued.Exec(nil)
 	return queued
+}
+
+func (b *WriteBatch) queueAdvisory(what string, take advisorystore.Take) {
+	sql, args := take.SQL()
+	queued := b.Queue(what, sql, args...)
+	b.advisory.Track(queued.query, take)
 }
 
 func (b *WriteBatch) QueueBuilt(what, sql string, build func() ([]any, error)) Queued {
@@ -144,8 +153,8 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 	if b.batch.Len() == 0 {
 		return nil
 	}
-	queued, builds := b.batch.QueuedQueries, b.builds
-	b.batch, b.builds = pgx.Batch{}, nil
+	queued, builds, locks := b.batch.QueuedQueries, b.builds, b.advisory
+	b.batch, b.builds, b.advisory = pgx.Batch{}, nil, advisorystore.Batch{}
 	measured := make([]int, len(queued))
 	for index := range measured {
 		measured[index] = -1
@@ -172,7 +181,7 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 		end, buildErr := partEnd(start, len(queued), sendBound, size)
 		if end > start {
 			batch := pgx.Batch{QueuedQueries: queued[start:end]}
-			if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+			if err := locks.Send(ctx, tx, &batch).Close(); err != nil {
 				return err
 			}
 			for index := start; index < end; index++ {
