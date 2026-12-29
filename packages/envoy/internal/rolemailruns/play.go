@@ -22,9 +22,11 @@ type Outcome struct {
 	Missed bool
 }
 
-// Went is one call that went out, with the names of the faults that find something to do there.
+// Went is one call that went out, At after the script began, with the names of the faults that find
+// something to do there.
 type Went struct {
 	Call string
+	At   time.Duration
 	Can  map[string]bool
 }
 
@@ -69,7 +71,7 @@ func Play(t *testing.T, runs Runs, run Run, bound time.Duration, start Start) (o
 		w.judgeQuiet()
 		out = Outcome{Broken: w.broken, Log: w.log, Host: w.hostAnswers(), Missed: w.missed}
 		for _, a := range w.went {
-			out.Calls = append(out.Calls, Went{a.call, a.can})
+			out.Calls = append(out.Calls, Went{a.call, a.when, a.can})
 		}
 		w.halt()
 		w.mu.Unlock()
@@ -179,6 +181,7 @@ func (w *world) step(s Step) {
 		}
 	case "host_claim":
 		w.moves(l)
+		w.hostSpeaks(l)
 		w.asks(l, native.RoleClaimModeSoft)
 		w.of[l].asks++
 		w.of[l].barred = false
@@ -187,13 +190,14 @@ func (w *world) step(s Step) {
 			w.asks(l, native.RoleClaimModeHard)
 			w.of[l].forced = now
 		}
+		w.judgeWish(l)
 		after = func() { client.Claim(w.Named(l), s.ByForce) }
 	case "host_release":
 		w.givesUp(l, false)
-		after = func() { client.Release(w.Named(l)) }
+		after = func() { client.Release(w.Named(l)); w.gaveUp(l) }
 	case "host_hand_back":
 		w.givesUp(l, true)
-		after = func() { client.HandBack(w.Named(l)) }
+		after = func() { client.HandBack(w.Named(l)); w.gaveUp(l) }
 	case "stop":
 		w.stopping, w.stoppedOn, w.stoppedAt = true, -1, now
 		if w.up && w.beaten {
@@ -212,7 +216,7 @@ func (w *world) step(s Step) {
 		w.wantsBeat()
 		w.movesAll()
 		for _, r := range w.of {
-			r.barred, r.mayBar, r.mayHearAgain, r.toldToClaim = false, false, true, false
+			r.barred, r.shut, r.mayBar, r.mayHearAgain, r.toldToClaim = false, false, false, true, false
 		}
 		w.giveUpOpen()
 		after = func() { client.Rights(s.Rights) }
