@@ -3,7 +3,9 @@
 // checkpoint and the events after it, and carries out the core's effects: fenced writes to the
 // log, model calls, the executor's Run, Kill and Reconcile, and the driver-side tools. A session
 // stays in a driver's memory only while it has work; once its turn ended and nothing waits, the
-// driver releases its lease and forgets it.
+// driver releases its lease and forgets it. A notice of an event the session's loop had already
+// read can reach the driver after that; while the driver keeps its record of what the loop read,
+// that notice takes no new lease (forgotten).
 //
 // The core's rules are in internal/core/agentsession's package doc; this package keeps the
 // driver's side of them:
@@ -156,9 +158,10 @@ type Driver struct {
 	extra     []tools.Tool
 	tools     *tools.Registry
 
-	mu       sync.Mutex
-	sessions map[uuid.UUID]*entry
-	wg       sync.WaitGroup
+	mu        sync.Mutex
+	sessions  map[uuid.UUID]*entry
+	forgotten map[uuid.UUID]forgotten
+	wg        sync.WaitGroup
 }
 
 type entry struct {
@@ -168,6 +171,27 @@ type entry struct {
 	notified, leftAt int64
 	force            bool
 }
+
+// forgotten is the last seq the loop of a session read before the driver let the session go, and
+// when it let it go. Postgres sends a commit's notice to the Wake connection, which the driver
+// reads on its own time, so the notice of the loop's last write can come after the driver forgot
+// the session. Such a notice is no new work: without this record it would start a loop that takes
+// the next lease, reads the log, reconciles the workspace's executor and leaves. A record lasts
+// forgetWindow, and the driver keeps at most forgetLimit records, dropping the oldest. A notice
+// checks only its own session's record; each forget and Run every forgetWindow drop the records
+// past the window, so a session that never comes back has no record after twice the window, and
+// the map never holds more than forgetLimit (Go keeps a map's buckets at their peak, so that is
+// the bound on its memory). A stale notice that comes after its record expired or was dropped
+// starts a loop, which finds nothing to do and leaves.
+type forgotten struct {
+	fed int64
+	at  time.Time
+}
+
+const (
+	forgetWindow = time.Minute
+	forgetLimit  = 4096
+)
 
 // New checks cfg and fills its defaults.
 func New(cfg Config, opts ...Option) (*Driver, error) {
@@ -202,7 +226,7 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	d := &Driver{cfg: cfg, live: noLive{}, publisher: noPublisher{}, sessions: map[uuid.UUID]*entry{}}
+	d := &Driver{cfg: cfg, live: noLive{}, publisher: noPublisher{}, sessions: map[uuid.UUID]*entry{}, forgotten: map[uuid.UUID]forgotten{}}
 	for _, opt := range opts {
 		opt(d)
 	}
@@ -227,10 +251,17 @@ func (d *Driver) Run(ctx context.Context) error {
 		return fmt.Errorf("driver: listen for wakes: %w", err)
 	}
 	defer d.wg.Wait()
+	prune := d.cfg.Clock.NewTimer(forgetWindow)
+	defer prune.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-prune.C():
+			d.mu.Lock()
+			d.pruneForgotten(d.cfg.Clock.Now())
+			d.mu.Unlock()
+			prune.Reset(forgetWindow)
 		case n, ok := <-wakes:
 			if !ok {
 				if ctx.Err() != nil {
@@ -263,6 +294,9 @@ func (d *Driver) notice(ctx context.Context, n sessionlog.Notice) {
 			return
 		}
 		e.notify(n.Seq)
+		return
+	}
+	if d.stale(n) {
 		return
 	}
 	e := &entry{kick: make(chan struct{}, 1)}
@@ -331,6 +365,9 @@ func (d *Driver) serve(ctx context.Context, sid uuid.UUID, e *entry) {
 			continue
 		}
 		delete(d.sessions, sid)
+		if e.leaving {
+			d.forget(sid, e.leftAt)
+		}
 		if d.cfg.Activity != nil {
 			d.cfg.Activity(-1)
 		}
@@ -351,4 +388,44 @@ func (d *Driver) leave(e *entry, fed int64) bool {
 	}
 	e.leaving, e.leftAt = true, fed
 	return true
+}
+
+// stale reports whether n names a seq the loop of a session this driver forgot had already read,
+// within forgetWindow of when the driver forgot it. Any other notice of that session ends its
+// record. The caller holds d.mu.
+func (d *Driver) stale(n sessionlog.Notice) bool {
+	f, ok := d.forgotten[n.Session]
+	if !ok {
+		return false
+	}
+	if n.Seq != 0 && n.Seq <= f.fed && d.cfg.Clock.Now().Sub(f.at) < forgetWindow {
+		return true
+	}
+	delete(d.forgotten, n.Session)
+	return false
+}
+
+// forget records the seq sid's loop had read when it left. The caller holds d.mu.
+func (d *Driver) forget(sid uuid.UUID, fed int64) {
+	now := d.cfg.Clock.Now()
+	d.pruneForgotten(now)
+	if _, ok := d.forgotten[sid]; !ok && len(d.forgotten) >= forgetLimit {
+		var oldest uuid.UUID
+		var at time.Time
+		for id, f := range d.forgotten {
+			if at.IsZero() || f.at.Before(at) {
+				oldest, at = id, f.at
+			}
+		}
+		delete(d.forgotten, oldest)
+	}
+	d.forgotten[sid] = forgotten{fed: fed, at: now}
+}
+
+func (d *Driver) pruneForgotten(now time.Time) {
+	for id, f := range d.forgotten {
+		if now.Sub(f.at) >= forgetWindow {
+			delete(d.forgotten, id)
+		}
+	}
 }

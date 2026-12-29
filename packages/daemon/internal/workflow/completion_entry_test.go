@@ -197,7 +197,7 @@ func TestAPlanRoleStepCompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t 
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker")
-			if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and position = 2", root.Key); err != nil {
+			if _, err := pool.Exec(t.Context(), "update retained_roles set type = 'testing' where issue = $1 and task = 'a' and position = 2", root.Key); err != nil {
 				t.Fatalf("store the type of checker: %v", err)
 			}
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})

@@ -12,6 +12,7 @@ bazel test --config=ci //scripts:dispatch_compose_credential_live_test
 ```
 
 This small, short test uses declared binaries and loaded images; it builds or pulls nothing at test runtime.
+It loads its images inside its own time, so Dispatch runs from `//packages/envoy:dispatch_proof_image`: the smoke image's Debian layers, account, user and environment, with `envoy-dispatch` and the web app as its only programs.
 Bazel starts the PostgreSQL server that the target declares ([Optional servers for a target](../../../docs/testing/bazel-test-services.md)) before the test runs, and stops it when the target ends.
 The test refuses a server URL whose host is no loopback address or whose port is outside the machine's local port range, then creates the broker's and Dispatch's databases there with the declared `psql`, passing the password in `PGPASSWORD`.
 It starts its own real identity issuer, real broker and NATS auth-callout hub, then starts the production Compose Dispatch twice against that same hub.
@@ -24,7 +25,8 @@ The listener-identity token is staged outside that directory.
 The live assertions require a new authenticated `dispatch/` connection and `/healthz` with `"nats": true` for the admitted start.
 The unset-directory start must have no `NATS_SERVICE_TOKEN_FILE` in PID 1's environment, remain running, serve `/healthz` with `"nats": false`, and cause a new broker `no_credential` refusal.
 The test also compares a synthetic dollar-bearing marker in Dispatch's actual database environment and checks Docker's effective limits: 2 CPUs and 2147483648 bytes of memory.
-Its overall deadline leaves time for teardown within Bazel's 60-second timeout.
+Each wait ends by the test's timeout less 13 seconds, and teardown ends by 55 seconds or the timeout less 3 seconds, whichever comes first, so teardown fits within Bazel's 60-second timeout.
+Both limits count from the start of the test's process, and the test's timeout (`TEST_TIMEOUT`) is what is left of Bazel's after PostgreSQL's start.
 Sanitized logs and health, connection, refusal and resource summaries are retained in the test outputs.
 The test log records phase times and bounded sanitized container logs on failure.
 The two starts share their run-owned data volume so that Dispatch keeps its generated signing key while a stopped predecessor's database registration expires.

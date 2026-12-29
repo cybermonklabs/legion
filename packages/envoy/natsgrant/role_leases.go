@@ -13,11 +13,6 @@ func RoleLeaseKeys() []string {
 	return []string{bus.RoleLeaseDroppedRebuiltKeys, bus.RoleLeaseHoldBarrierKey, bus.RoleLeaseAccountsMovedKey}
 }
 
-// built is p under the two deny rules every grant this package builds goes through: the
-// flow-control forms' (WithFlowControlDeny) and the role-lease keys' (WithRoleLeaseKeyDeny). The
-// held operator's grant takes the second with its exception (operatorGrant). HeldAPI goes through
-// neither: it keeps the denies of the grant it is given and adds only $JS.API.> and $JS.ACK.>, so
-// it refuses a key or a form only where that grant does.
 func built(p Permissions) Permissions {
 	return WithRoleLeaseKeyDeny(WithFlowControlDeny(p))
 }
@@ -33,11 +28,6 @@ func WithRoleLeaseKeyDeny(p Permissions) Permissions {
 	return withRoleLeaseKeyDeny(p, nil)
 }
 
-// withRoleLeaseKeyDeny is WithRoleLeaseKeyDeny with the held-row exception for each key of held,
-// the keys under a hold, judged entry by entry: an allow entry that lies inside such a key
-// (insideKey) is the held operator's row on it and selects no deny of it, since the deny would
-// override it, while any other entry that overlaps the key, the lease bucket's,
-// $KV.*.hold.barrier, $KV.> or >, selects the deny, beside a held row on that key too.
 func withRoleLeaseKeyDeny(p Permissions, held []string) Permissions {
 	var missing []string
 	for _, key := range RoleLeaseKeys() {
@@ -61,8 +51,6 @@ func withRoleLeaseKeyDeny(p Permissions, held []string) Permissions {
 	return p
 }
 
-// insideKey reports whether every subject entry matches, key matches too: SubjectsMeet answers
-// the entry unchanged.
 func insideKey(entry, key string) bool {
 	meet, _ := SubjectsMeet(entry, key)
 	return meet == entry

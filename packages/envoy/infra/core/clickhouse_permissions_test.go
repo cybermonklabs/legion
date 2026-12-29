@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -70,8 +71,11 @@ func TestClickHousePermissionsReadTheirDurablesOnARealServer(t *testing.T) {
 
 	reader, readerJS, refusals := connectGrantedWith(t, uri, readerSeed, testnats.MaxWait(t))
 	for _, d := range durables {
-		info, err := readerJS.ConsumerInfo(d.stream, d.durable)
-		require.NoError(t, err, "%s: read the info of %s", d.stream, d.durable)
+		info := testwait.Until(t, d.durable+" to count the stored message", func() (*natsgo.ConsumerInfo, bool) {
+			info, err := readerJS.ConsumerInfo(d.stream, d.durable)
+			require.NoError(t, err, "%s: read the info of %s", d.stream, d.durable)
+			return info, info.NumPending >= 1
+		})
 		require.Equal(t, uint64(1), info.NumPending, "%s: %s has the stored message pending", d.stream, d.durable)
 		sub, err := readerJS.PullSubscribe(info.Config.FilterSubject, d.durable, natsgo.Bind(d.stream, d.durable))
 		require.NoError(t, err, "%s: bind %s", d.stream, d.durable)
@@ -93,6 +97,10 @@ func TestClickHousePermissionsReadTheirDurablesOnARealServer(t *testing.T) {
 	stream, err := js.StreamInfo(bus.Stream)
 	require.NoError(t, err)
 	require.Equal(t, uint64(1), stream.State.Msgs, "the notification stream holds only the message stored before the reader's publish")
+
+	stream, err = js.StreamInfo(topology.CIEventsStream)
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), stream.State.Msgs, "the CI events stream holds only the message stored for clickhouse-ci")
 }
 
 func declaredConsumer(t *testing.T, stream, durable string) natsgo.ConsumerConfig {

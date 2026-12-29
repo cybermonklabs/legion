@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { StatusDot } from "../../components/list/status";
+import { StatusMark } from "../../components/list/status";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, surfaceMutedBg, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { issueSummaryQuery } from "./reference-target";
@@ -27,7 +27,7 @@ export function ItemChip({
       <span className={`shrink-0 font-semibold ${textPrimaryOnSurface}`}>{issue}</span>
       {summary === undefined ? null : (
         <>
-          <StatusDot status={summary.status} testId="item-chip-status" />
+          <StatusMark status={summary.status} testId="item-chip-status" />
           <span
             className={`min-w-0 truncate ${textSecondaryOnSurface}`}
             data-testid="item-chip-title"

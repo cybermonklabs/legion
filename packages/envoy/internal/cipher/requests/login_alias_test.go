@@ -245,6 +245,110 @@ func TestSlackLoginAliasKeepsTheExistingGrantAndRefreshChain(t *testing.T) {
 	}
 }
 
+// TestSlackLoginAliasThatReplacesItsSourceKeepsTheOneRefreshChain walks a person's Slack login
+// through its rename: served by its own name, then beside an alias of a new name, then by the
+// alias alone (replacesSource). The provider refreshes the login once, under the source's name,
+// and every later release under either name reads that one chain. Once the alias replaces its
+// source, a new request of the old name is refused as a name served only through the alias, and
+// the old name's grant releases nothing. The flag is an edit of the alias's entry, so it ends the
+// alias's earlier grant as any edit of a profile does, and the owner's next request of the alias
+// is granted at once for the session. The alias is denied to another identity, and the broker
+// still holds one chain, keyed by the source's name.
+func TestSlackLoginAliasThatReplacesItsSourceKeepsTheOneRefreshChain(t *testing.T) {
+	t.Parallel()
+	m, ownerEnrollment, ownerKey, _ := newFixture(t)
+	const seed = `{"client_id":"fixture-client","token_url":"https://slack.com/api/oauth.v2.user.access","resource":"https://mcp.slack.com","refresh_token":"xoxe-1-fixture-seed"}`
+	source := policytest.Secret(directSlackName, fixtureOperator, policy.TierAgent, seed)
+	source.Tags[policy.TagType] = policy.TypeSlackLogin
+	source.Tags[policy.TagRequesters] = fixtureOperator
+	source.Tags[policy.TagDefaultGrant] = policy.DefaultGrantSession
+	retag(t, m, source)
+	ctx := t.Context()
+	ask := func(enrollment string, key *ecdsa.PrivateKey, name string) (Request, error) {
+		return m.Create(ctx, fixturePrincipal(t, m, enrollment), signRequest(t, m, key, "read Slack", name), "")
+	}
+	roll := func(profile string) {
+		m.Policy = policytest.Roll(t, m.Policy, fixtureStore(m), m.Store, policytest.ProfilesFile(profile), fixtureService)
+		m.Chain = NewChainVerifier(m.Store, testAudience, m.Skew, m.Policy)
+	}
+	var refreshes atomic.Int32
+	const access = "xoxe.xoxp-fixture-access"
+	slack := &secrets.SlackLogin{
+		Chains: m.Store.SecretStoreDatabase(),
+		Sealer: fixtureSlackSealer{},
+		HTTP: &http.Client{Transport: fixtureSlackTransport(func(req *http.Request) (*http.Response, error) {
+			var body string
+			switch req.URL.Path {
+			case "/api/oauth.v2.user.access":
+				refreshes.Add(1)
+				body = `{"ok":true,"access_token":"` + access + `","refresh_token":"xoxe-1-fixture-rotated","expires_in":43200}`
+			case "/api/auth.test":
+				body = `{"ok":true,"team_id":"T0FIXTURE","user_id":"U0FIXTURE"}`
+			default:
+				return nil, fmt.Errorf("unexpected Slack path: %s", req.URL.Path)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})},
+	}
+	m.Minters = map[string]TypeMinter{policy.TypeSlackLogin: {Mint: slack.Mint, Metadata: slack.Metadata}}
+	release := func(label, name string, grant *string) {
+		t.Helper()
+		if grant == nil {
+			t.Fatalf("%s: no grant to release", label)
+		}
+		got, err := m.Values(ctx, *grant, ownerEnrollment, ReleaseCall{})
+		if err != nil || got.Values[name] != access {
+			t.Fatalf("%s: release of %s = %v, %v; want the login's access token", label, name, got.Values, err)
+		}
+	}
+	sessionGrant := func(label string, got Request, err error) {
+		t.Helper()
+		if err != nil || got.State != "granted" || got.GrantID == nil || got.LifetimeSeconds != nil {
+			t.Fatalf("%s: state=%q session_grant=%t error=%v, want the owner's session grant", label, got.State, got.GrantID != nil && got.LifetimeSeconds == nil, err)
+		}
+	}
+
+	direct, err := ask(ownerEnrollment, ownerKey, directSlackName)
+	sessionGrant("the old name before the rename", direct, err)
+	release("the old name before the rename", directSlackName, direct.GrantID)
+
+	roll(`{"name":"OWNER_SLACK_LOGIN","source":"SLACK_LOGIN","loginAlias":true}`)
+	kept, err := ask(ownerEnrollment, ownerKey, aliasedSlackName)
+	sessionGrant("the alias beside its source", kept, err)
+	release("the alias beside its source", aliasedSlackName, kept.GrantID)
+	release("the old name's grant beside the alias", directSlackName, direct.GrantID)
+
+	roll(`{"name":"OWNER_SLACK_LOGIN","source":"SLACK_LOGIN","loginAlias":true,"replacesSource":true}`)
+	old, err := ask(ownerEnrollment, ownerKey, directSlackName)
+	if want := directSlackName + " is served only through its profiles: ask for " + aliasedSlackName; !errors.Is(err, policy.ErrServedOnlyAsProfiles) || err.Error() != want || old.GrantID != nil {
+		t.Fatalf("the old name once the alias replaces it: grant=%t error=%v, want the refusal %q", old.GrantID != nil, err, want)
+	}
+	if got, err := m.Values(ctx, *direct.GrantID, ownerEnrollment, ReleaseCall{}); err == nil {
+		t.Fatalf("the old name's grant once the alias replaces it released %d values; want no release", len(got.Values))
+	}
+	if got, err := m.Values(ctx, *kept.GrantID, ownerEnrollment, ReleaseCall{}); err == nil {
+		t.Fatalf("the alias's grant from before replacesSource released %d values; want it ended by the edit of the alias's entry", len(got.Values))
+	}
+	replaced, err := ask(ownerEnrollment, ownerKey, aliasedSlackName)
+	sessionGrant("the alias that replaces its source", replaced, err)
+	release("the alias that replaces its source", aliasedSlackName, replaced.GrantID)
+	stranger, strangerKey := newEnrollment(t, m.Store, "session", "stranger", new(otherPerson), nil)
+	denied, err := ask(stranger, strangerKey, aliasedSlackName)
+	if err != nil || denied.State != "denied" || denied.GrantID != nil || denied.Detail == nil || *denied.Detail != aliasedSlackName+": "+policy.ReasonRequesterNotListed {
+		t.Fatalf("the replacing alias for another identity: state=%q grant=%t error=%v, want requester-not-listed", denied.State, denied.GrantID != nil, err)
+	}
+
+	var chains int
+	var sourceName string
+	var writes int64
+	if err := m.Store.Pool.QueryRow(ctx, `select count(*), coalesce(min(source), ''), coalesce(sum(refresh_count), 0) from slack_login_chains`).Scan(&chains, &sourceName, &writes); err != nil {
+		t.Fatal(err)
+	}
+	if chains != 1 || sourceName != directSlackName || writes != 1 || refreshes.Load() != 1 {
+		t.Fatalf("chains=%d, source=%q, saves=%d, provider refreshes=%d, want one refresh under the original source", chains, sourceName, writes, refreshes.Load())
+	}
+}
+
 type fixtureSlackTransport func(*http.Request) (*http.Response, error)
 
 func (f fixtureSlackTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

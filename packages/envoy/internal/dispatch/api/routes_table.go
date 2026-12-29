@@ -4,34 +4,35 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 )
 
-type writeScope string
+type WriteScope string
 
 const (
-	scopeProject    writeScope = "project"
-	scopeSession    writeScope = "session"
-	scopeDeployment writeScope = "deployment"
+	ScopeProject    WriteScope = "project"
+	ScopeSession    WriteScope = "session"
+	ScopeDeployment WriteScope = "deployment"
 	// withinProjectScope passes the row through by this class rather than by a name it compares.
-	scopeProjectInBody writeScope = "project-in-body"
+	ScopeProjectInBody WriteScope = "project-in-body"
 	// answer belongs to, so the project check passes it through (withinProjectScope) and this
-	scopeNoWrite writeScope = "no-write"
+	ScopeNoWrite WriteScope = "no-write"
 )
 
-type idRoute struct {
+type IDRoute struct {
 	Kind            string
 	WithinIssue     bool
 	Blocks          bool
@@ -42,7 +43,7 @@ type idRoute struct {
 	Reason          string
 }
 
-func (route idRoute) resolves() bool { return route.Kind != "" || route.Blocks }
+func resolves(route IDRoute) bool { return route.Kind != "" || route.Blocks }
 
 func hasIDWildcard(pattern string) bool {
 	return strings.Contains(pattern, "{id}") || strings.Contains(pattern, "{block_id}")
@@ -68,9 +69,9 @@ func undecidedIDRoutes(routes []apiRoute) []string {
 			undecided = append(undecided, name+": its IDs column says neither what its id names nor why no prefix is resolved there")
 		case entry == nil:
 			undecided = append(undecided, name+": it states no ID, which says neither what its id names nor why no prefix is resolved there")
-		case entry.resolves() && entry.Reason != "":
+		case resolves(*entry) && entry.Reason != "":
 			undecided = append(undecided, name+": "+source+" names a kind to resolve and a reason not to")
-		case !entry.resolves() && strings.TrimSpace(entry.Reason) == "":
+		case !resolves(*entry) && strings.TrimSpace(entry.Reason) == "":
 			undecided = append(undecided, name+": "+source+" resolves no prefix there and gives no reason")
 		case entry.Kind != "" && entry.NotFound.IsZero() && !entry.NoNotFound:
 			undecided = append(undecided, name+": "+source+" resolves an id there and does not say what 404 the route answers for one it does not hold")
@@ -78,7 +79,7 @@ func undecidedIDRoutes(routes []apiRoute) []string {
 			undecided = append(undecided, name+": "+source+" says the route answers no 404 for an id it does not hold and names one anyway")
 		case entry.Blocks && entry.BlockNotFound.IsZero():
 			undecided = append(undecided, name+": "+source+" resolves a block id there and does not say what 404 the route answers for one the document does not hold")
-		case !entry.resolves() && (!entry.NotFound.IsZero() || !entry.BlockNotFound.IsZero() || entry.NoNotFound):
+		case !resolves(*entry) && (!entry.NotFound.IsZero() || !entry.BlockNotFound.IsZero() || entry.NoNotFound):
 			undecided = append(undecided, name+": "+source+" resolves nothing there and names a not-found answer anyway")
 		}
 	}
@@ -86,7 +87,7 @@ func undecidedIDRoutes(routes []apiRoute) []string {
 	return slices.Compact(undecided)
 }
 
-type routeScopeSet []string
+type Scopes []string
 
 var (
 	v2PersonScope  = routeScopeSet{model.ScopePerson}
@@ -94,15 +95,18 @@ var (
 	settingsScope  = routeScopeSet{model.ScopeSettings}
 )
 
-type scopeRule uint8
+// ScopeRule is the rule that admits a credential lacking the scopes of a route's caller kind: none
+// (NoScopeRule), where the scopes alone decide, or the rule of a project's registered Legion
+// controller (ControllerRule, controller_rule.go).
+type ScopeRule uint8
 
 const (
-	noScopeRule scopeRule = iota
-	controllerRule
+	NoScopeRule ScopeRule = iota
+	ControllerRule
 )
 
-func (rule scopeRule) String() string {
-	if rule == controllerRule {
+func (rule ScopeRule) String() string {
+	if rule == ControllerRule {
 		return "controller"
 	}
 	return ""
@@ -129,13 +133,19 @@ type routeDecl struct {
 
 	ID *idRoute
 
+	HidesRow func(id string) error
+
 	ResolvesQueryIDPrefix bool
 
 	Read readEntry
 
 	ResultsScope bool
+	Judge        *JudgeAdmission
 
 	DeploysScope bool
+
+	ProjectOf        projectPath
+	TargetsPathIssue bool
 
 	CreatesCredential bool
 
@@ -148,13 +158,24 @@ type routeDecl struct {
 	DelegationRead  bool
 
 	Shape routeShape
-}
 
-var routeRegistry []routeDecl
+	HandlerKey HandlerKey
 
-func declareRoute(route routeDecl) routeDecl {
-	routeRegistry = append(routeRegistry, route)
-	return route
+	BodyLimit         routeBodyLimit
+	Replay            func(*server) keyedReplay
+	Resumes           bool
+	RefuseKey         func(s *server, w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
+	Reread            keyedReread
+	AnswerHoldsSecret bool
+
+	StatusChangeForm    bool
+	AnswersLatency      bool
+	RefusesClosedOwner  bool
+	AbsentFields        []asof.AbsentField
+	Freshness           Freshness
+	Deadline            Deadline
+	DecisionBlockExempt string
+	GoingExempt         string
 }
 
 var routeDescriptionNumbers = message.NewPrinter(language.English)
@@ -199,25 +220,27 @@ func countAsFrequency(n int) string {
 	}
 }
 
-var rowRegistry []func(*server) routeRow
+var declaredRoutesByName = sync.OnceValue(func() map[string]*routeDecl {
+	return indexRouteDeclarations(packageRegistries().declarations())
+})
 
-func declareRow(row func(*server) routeRow) bool {
-	rowRegistry = append(rowRegistry, row)
-	return true
+func indexRouteDeclarations(routes []routeDecl) map[string]*routeDecl {
+	index := make(map[string]*routeDecl, len(routes))
+	for i := range routes {
+		route := &routes[i]
+		name := route.Method + " " + route.Pattern
+		if _, exists := index[name]; !exists {
+			index[name] = route
+		}
+	}
+	return index
 }
 
 func declaredRoute(name string) (routeDecl, bool) {
-	for index := range routeRegistry {
-		if route := &routeRegistry[index]; namesRoute(name, route.Method, route.Pattern) {
-			return *route, true
-		}
+	if route := declaredRoutesByName()[name]; route != nil {
+		return *route, true
 	}
 	return routeDecl{}, false
-}
-
-func namesRoute(name, method, pattern string) bool {
-	return len(name) == len(method)+1+len(pattern) && name[len(method)] == ' ' &&
-		strings.HasPrefix(name, method) && strings.HasSuffix(name, pattern)
 }
 
 // the limited-token gate (refuseLimitedToken); it does not refuse one of those routes without the
@@ -240,7 +263,7 @@ func readClassRefusals(routes []apiRoute) []string {
 			continue
 		}
 		switch {
-		case entry.Writes == readWritesUnset:
+		case entry.Writes == ReadWritesUnset:
 			refused = append(refused, name+": a GET route stating no read class")
 		case entry.Writes != readWritesNothing && entry.Writes != readWritesState:
 			refused = append(refused, name+": its read class is "+strconv.Itoa(int(entry.Writes))+", which is neither readWritesNothing nor readWritesState")
@@ -289,7 +312,6 @@ func searchRefusalDescription() string {
 		"Otherwise a statement timeout returns 503 SEARCH_TIMEOUT: the search did not finish, so its result is unknown, and it is not an empty result; a narrower query may finish inside the bound. " +
 		fmt.Sprintf("A search that finds every meaning slot held waits up to %s for one; if none comes free it searches by keywords alone and returns hits with degraded=%s, as when no query embedding came back, ", meaningSlotWait, contracts.SearchDegradedEmbedderUnavailable) +
 		fmt.Sprintf("or 503 SEARCH_BUSY with Retry-After: %d where that keyword search found nothing, since its meaning half never ran and its result is unknown. ", searchBusyRetryAfterSeconds) +
-		"A search of the present asked while the search table is still filling with the items written before it existed, or while the fill's record of its progress is missing, returns 503 SEARCH_ITEMS_NOT_FILLED; try again in a few minutes. " +
 		fmt.Sprintf("While the table's search indexes are still being built after a deploy, which can take over an hour at production's size, a search of the present answers from the indexes that are built and returns its hits with degraded=%s, unless its meaning half already marked them: its keywords may then miss the items of a kind whose index is not built yet, the title list, the exact count or the ranking across kinds. ", contracts.SearchDegradedIndexesBuilding) +
 		"A q Postgres's query parser cannot hold, more than about 30 dashes before one word, returns 400 INVALID_QUERY."
 }
@@ -299,10 +321,10 @@ func searchOwnWindowBudgetDescription() string {
 		searchOwnWindowDocumentWindows, searchOwnWindowCommentWindows)
 }
 
-const searchKeywordRankDescription = "by BM25, or, where the database does not hold the extension pg_textsearch or is still moving to BM25, by how many of the query's words each item holds, then by Postgres's own rank, then the newest first,"
+const searchKeywordRankDescription = "by BM25, or, where the database does not hold the extension pg_textsearch, by how many of the query's words each item holds, then by Postgres's own rank, then the newest first,"
 
 func searchDescription(declares string) string {
-	return fmt.Sprintf("Full-text search ?q= across issues, documents, asks, comments, and messages, within ?project= when given: every match ranked on one list across the kinds, the keyword list ranked %s and the meaning list by cosine similarity, fused by the reciprocal of each hit's place in each list, one page of ?limit= (1-50, default 20) from ?offset=, with total, how many items match: the items that hold a word the query ranks by and meet the conditions it writes, or, where it ranks by no word (the -ferry), the items that meet its conditions, each under every narrowing of the search and the reader's visibility, counted up to %d (a q with neither counts none), and the reachable hits that count leaves out, an issue named by key or a meaning hit, so total may exceed the cap (total_capped says the count stopped at its cap, so more match), and reachable, how many the pages can reach (each list's best %d of each kind, and each issue added above its own document). A search at a past time (as_of) counts with no cap and ranks by its own statements: each kind's keyword leg by its length-normalised rank, and the issue, ask and message meaning legs' cosine weighted onto that scale. A search of the present, ?keywords_only=true too, ranks an issue directly above the highest-ranked of its own documents that are hits, unless it already ranks higher, and, where the server sets DISPATCH_SEARCH_ADDED_ISSUES=on (off by default), adds there, as a row of kind issue, an issue that is not itself a hit, where the issue meets ?status=, ?author= and ?updated_since= and q writes no \"phrase\", -word or OR, since the issue's own text is not read to test it against them; where one or more of those documents are on the page, the issue's snippet is the matched passage of the highest-ranked of them on the page, not its title. A comment's, a message's and an ask's hit carries author, the actor that wrote it. ?kind= names one of issue, document, comment, ask and message and is repeated for each kind wanted: those kinds alone are ranked, counted and paged, and with no kind named every kind is. A q that is one issue key in any form a person writes it - CORE-1042, core-1042, CORE 1042, CORE1042, or the number alone, which names that issue of the project the number is read in, or of every project at once, all of them then heading the list in project order - puts that issue first. The number is read in ?project= when the search is narrowed to one, and otherwise in ?number_project=, the project of the page the search was made from: that parameter narrows nothing at all, so a search carrying it answers every project's rows, and a request naming both reads the number in the ?project= it filters by. A q of plain words matches an item holding any of them, and BM25, where it ranks the answer, weighs a rare word above a common one. A q that writes a \"phrase\", a -word or OR matches what Postgres's websearch_to_tsquery matches: OR, in capitals, offers what stands on either side of it as alternatives, and an or in any other case is a word, as in a sentence, the words and phrases written side by side without OR are required together, and each -word and -\"phrase\" is excluded. At a past time the keyword legs read every q so, one of plain words too, which there requires each of its words, and the meaning legs hold their hits to none of q's words. The answer's query {operators, broadened} names the forms it read. Where such a q's conditions leave out every item the search of the present keeps, it reads q's words again as plain words, in half of what the first read left of the bound: any of them matches, no phrase, OR or -word holds an item back, an excluded word ranks nothing, and where that read finds items the answer, ranked, counted and cut into snippets as a q of those words is, says broadened true. broadened is false in every other answer: where that read finds nothing, where it runs out of its time (the search then answers as it would have without it), and at a past time. ?status=, ?author= and ?updated_since= narrow every leg of the search beside ?project=: the status of the issue a row belongs to (a row with no issue, such as a project document, matches none), the actor id that wrote the item a row names (a person's login or a session id; an issue's and a document's is their creator), and the RFC3339 time at or after which that item was last written. The answer's filters echoes those four and never ?number_project=, which narrowed nothing. ?keywords_only=true runs the keyword leg alone and makes no embedding call, whatever embedder the deployment configured; its answer is not stamped degraded, because nothing is unavailable - the caller asked for the words alone. The command bar sends it on every keystroke, so a person typing waits on no model call and no reader of this route should take the bar's type-ahead for the hybrid path. A request leaving it out also searches by meaning wherever an embedder is configured, except for the past-time comment and document searches described below. %s A search of the present whose ?kind= names only comments, documents or both takes a meaning slot only if one is free, and with none answers by keywords alone, unmarked. A search at a past time finds comments and documents by their words alone. Their hits at a past time have no own-window meaning score and no block_id. A search at a past time whose ?kind= names only comments, documents or both runs its keyword statement alone. It takes no meaning slot, makes no embedding call and answers with no degraded marker, even where no embedder is configured. Issues, asks and messages at a past time still match by their words and by meaning. %s A q under 2 characters that is not a single ASCII digit, or a kind outside those five, is 400 INVALID_QUERY. A q over %d characters is 400 CAP_EXCEEDED, a project or number_project that is not a project key 400 INVALID_PROJECT or INVALID_NUMBER_PROJECT, a repeated, blank or unreadable status, author or updated_since 400 INVALID_STATUS, INVALID_AUTHOR or INVALID_UPDATED_SINCE, and a keywords_only that is neither true nor false 400 INVALID_KEYWORDS_ONLY. %s",
+	return fmt.Sprintf("Full-text search ?q= across issues, documents, asks, comments, and messages, within ?project= when given: every match ranked on one list across the kinds, the keyword list ranked %s and the meaning list by cosine similarity, fused by the reciprocal of each hit's place in each list, one page of ?limit= (1-50, default 20) from ?offset=, with total, how many items match: the items that hold a word the query ranks by and meet the conditions it writes, or, where it ranks by no word (the -ferry), the items that meet its conditions, each under every narrowing of the search and the reader's visibility, counted up to %d (a q with neither counts none), and the reachable hits that count leaves out, an issue named by key or a meaning hit, so total may exceed the cap (total_capped says the count stopped at its cap, so more match), and reachable, how many the pages can reach (each list's best %d of each kind, and each issue added above its own document). A search at a past time (as_of) counts with no cap and ranks by its own statements: each kind's keyword leg by its length-normalised rank, and the issue, ask and message meaning legs' cosine weighted onto that scale. A search of the present, ?keywords_only=true too, ranks an issue directly above the highest-ranked of its own documents that are hits, unless it already ranks higher, and, where the server sets DISPATCH_SEARCH_ADDED_ISSUES=on (off by default), adds there, as a row of kind issue, an issue that is not itself a hit, where the issue meets ?status=, ?author= and ?updated_since= and q writes no \"phrase\", -word or OR, since the issue's own text is not read to test it against them; where one or more of those documents are on the page, the issue's snippet is the matched passage of the highest-ranked of them on the page, not its title. A comment's, a message's and an ask's hit carries author, the actor that wrote it. ?kind= names one of issue, document, comment, ask and message and is repeated for each kind wanted: those kinds alone are ranked, counted and paged, and with no kind named every kind is. A q that is one issue key in any form a person writes it - CORE-1042, core-1042, CORE 1042, CORE1042, or the number alone, which names that issue of the project the number is read in, or of every project at once, all of them then heading the list in project order - puts that issue first. The number is read in ?project= when the search is narrowed to one, and otherwise in ?number_project=, the project of the page the search was made from: that parameter narrows nothing at all, so a search carrying it answers every project's rows, and a request naming both reads the number in the ?project= it filters by. A q of plain words matches an item holding any of them, and BM25, where it ranks the answer, weighs a rare word above a common one. A q that writes a \"phrase\", a -word or OR matches what Postgres's websearch_to_tsquery matches: OR, in capitals, offers what stands on either side of it as alternatives, and an or in any other case is a word, as in a sentence, the words and phrases written side by side without OR are required together, and each -word and -\"phrase\" is excluded. At a past time the keyword legs read every q so, one of plain words too, which there requires each of its words, and the meaning legs hold their hits to none of q's words. The answer's query {operators, broadened} names the forms it read. Where such a q's conditions leave out every item the search of the present keeps, it reads q's words again as plain words, in half of what the first read left of the bound: any of them matches, no phrase, OR or -word holds an item back, an excluded word ranks nothing, and where that read finds items the answer, ranked, counted and cut into snippets as a q of those words is, says broadened true. broadened is false in every other answer: where that read finds nothing, where it runs out of its time (the search then answers as it would have without it), and at a past time. ?status=, ?author= and ?updated_since= narrow every leg of the search beside ?project=: the status of the issue a row belongs to (a row with no issue, such as a project document, matches none), the actor id that wrote the item a row names (a person's login or a session id; an issue's and a document's is their creator), and the RFC3339 time at or after which that item was last written. The answer's filters echoes those four and never ?number_project=, which narrowed nothing. ?keywords_only=true runs the keyword leg alone and makes no embedding call, whatever embedder the deployment configured; its answer is not stamped degraded for leaving meaning out, since the caller asked for the words alone. Only a search index that is still being built stamps it (indexes_building), and it can then miss items. The command bar sends it on every keystroke, so a person typing waits on no model call and no reader of this route should take the bar's type-ahead for the hybrid path. A request leaving it out also searches by meaning wherever an embedder is configured, except for the past-time comment and document searches described below. %s A search of the present whose ?kind= names only comments, documents or both takes a meaning slot only if one is free, and with none answers by keywords alone, unmarked unless a search index is still being built. A search at a past time finds comments and documents by their words alone. Their hits at a past time have no own-window meaning score and no block_id. A search at a past time whose ?kind= names only comments, documents or both runs its keyword statement alone. It takes no meaning slot, makes no embedding call and answers with no degraded marker, even where no embedder is configured. Issues, asks and messages at a past time still match by their words and by meaning. %s A q under 2 characters that is not a single ASCII digit, or a kind outside those five, is 400 INVALID_QUERY. A q over %d characters is 400 CAP_EXCEEDED, a project or number_project that is not a project key 400 INVALID_PROJECT or INVALID_NUMBER_PROJECT, a repeated, blank or unreadable status, author or updated_since 400 INVALID_STATUS, INVALID_AUTHOR or INVALID_UPDATED_SINCE, and a keywords_only that is neither true nor false 400 INVALID_KEYWORDS_ONLY. %s",
 		searchKeywordRankDescription, contracts.SearchTotalCap, contracts.SearchKindDepth, searchOwnWindowBudgetDescription(), declares, contracts.SearchQueryMax, searchRefusalDescription()) +
 		" Only items of the projects the caller's credential may read now match at all, at a past time too: an item of a project it may not read is in no page, no total and no ranking, so the answer is the one it would be were that project never written."
 }
@@ -348,13 +370,12 @@ func threadPageDescription(entries, filters string) string {
 }
 
 func (s *server) routes() []apiRoute {
-	replays := s.keyedReplays()
-	declared := slices.SortedFunc(slices.Values(routeRegistry), byPatternThenMethod)
-	rows := s.routeRows()
+	declared := s.registries().sortedDeclarations()
+	rows := s.registeredRows()
 	size := 2 * len(rows)
 	for index := range declared {
 		switch {
-		case !declared[index].TestHook:
+		case !declared[index].decl.TestHook:
 			size++
 		case s.deps.TestHooksEnabled:
 			size += 2
@@ -363,18 +384,26 @@ func (s *server) routes() []apiRoute {
 	routes := make([]apiRoute, 0, size)
 	for _, declaration := range declared {
 		switch {
-		case !declaration.TestHook:
-			routes = append(routes, v1Route(s, declaration, replays))
+		case !declaration.decl.TestHook:
+			route := v1Route(s, declaration.decl)
+			route.ref = declaration.ref
+			routes = append(routes, route)
 		case s.deps.TestHooksEnabled:
-			routes = append(routes, testHookRoutes(s, declaration)...)
+			for _, route := range testHookRoutes(s, declaration.decl) {
+				route.ref = declaration.ref
+				routes = append(routes, route)
+			}
 		}
 	}
 	computations := map[string]bool{}
 	for _, row := range rows {
-		if row.Kind == kindComputation {
-			computations[row.Method+" "+row.Pattern] = true
+		if row.row.Kind == kindComputation {
+			computations[row.row.Method+" "+row.row.Pattern] = true
 		}
-		routes = append(routes, mountRow(row)...)
+		for _, route := range mountRow(row.row) {
+			route.ref = row.ref
+			routes = append(routes, route)
+		}
 	}
 	for index, route := range routes {
 		routes[index].storesNothing = route.Kind == kindComputation ||
@@ -383,9 +412,9 @@ func (s *server) routes() []apiRoute {
 			routes[index].Description += " A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER and changes nothing."
 		}
 		if !route.decoded() {
-			routes[index].Description += asOfDescription(route.Method+" "+route.Pattern, route.Read)
+			routes[index].Description += AsOfDescription(route.Read, route.AbsentFields)
 		}
-		if route.Caller.alternative() == controllerRule {
+		if callerRuleAlternative(route.Caller) == controllerRule {
 			routes[index].Description += controllerRuleText
 		}
 	}
@@ -398,12 +427,44 @@ func (s *server) routes() []apiRoute {
 	return routes
 }
 
-func (s *server) routeRows() []routeRow {
-	rows := make([]routeRow, 0, len(rowRegistry))
-	for _, build := range rowRegistry {
-		rows = append(rows, build(s))
+type registeredDecl struct {
+	decl routeDecl
+	ref  RouteRef
+}
+
+type registeredRow struct {
+	row routeRow
+	ref RouteRef
+}
+
+func (pair routeRegistries) sortedDeclarations() []registeredDecl {
+	var declared []registeredDecl
+	for _, registry := range []*routeRegistry{pair.api, pair.v1Legacy} {
+		for index, decl := range registry.declarations() {
+			declared = append(declared, registeredDecl{decl: decl, ref: RouteRef{module: registry.module, index: index}})
+		}
 	}
-	slices.SortFunc(rows, byRowPatternThenMethod)
+	slices.SortFunc(declared, func(left, right registeredDecl) int { return byPatternThenMethod(left.decl, right.decl) })
+	return declared
+}
+
+func (s *server) registeredRows() []registeredRow {
+	registry := s.registries().api
+	builders := registry.rowBuilders()
+	rows := make([]registeredRow, 0, len(builders))
+	for index, build := range builders {
+		rows = append(rows, registeredRow{row: build(s), ref: RouteRef{module: registry.module, row: true, index: index}})
+	}
+	slices.SortFunc(rows, func(left, right registeredRow) int { return byRowPatternThenMethod(left.row, right.row) })
+	return rows
+}
+
+func (s *server) routeRows() []routeRow {
+	refs := s.registeredRows()
+	rows := make([]routeRow, len(refs))
+	for index, row := range refs {
+		rows[index] = row.row
+	}
 	return rows
 }
 
@@ -429,8 +490,8 @@ func routeIndexEntries(routes []apiRoute) []routeIndexEntry {
 		entries[index] = routeIndexEntry{
 			Method:      route.Method,
 			Path:        route.Pattern,
-			Auth:        route.Caller.auth(),
-			Scopes:      route.Caller.scopes(),
+			Auth:        callerRuleAuth(route.Caller),
+			Scopes:      callerRuleScopes(route.Caller),
 			Description: route.Description,
 		}
 	}
@@ -454,19 +515,4 @@ func routeIndexBody(entries []routeIndexEntry) routeIndex {
 
 func (s *server) getRouteIndex(w http.ResponseWriter, _ *http.Request) {
 	WriteJSON(w, http.StatusOK, routeIndexBody(s.routeIndex))
-}
-
-// WriteRouteIndex writes the body the index of one version of the API answers on a server without
-// test hooks, read from the table alone: no database, no listener. version 1 is GET /api/v1's,
-// version 2 GET /api/v2's, and any other is refused. `envoy-dispatch routes` prints it, and the
-// docs site's API reference is generated from that output.
-func WriteRouteIndex(w io.Writer, version int) error {
-	routes := (&server{}).routes()
-	switch apiVersion(version) {
-	case apiV1:
-		return json.NewEncoder(w).Encode(routeIndexBody(routeIndexEntries(servedAt(apiV1, routes))))
-	case apiV2:
-		return json.NewEncoder(w).Encode(routeIndexV2Body(routeIndexV2Entries(servedAt(apiV2, routes)), pageQuery{}))
-	}
-	return fmt.Errorf("the API has no version %d: its versions are 1 and 2", version)
 }

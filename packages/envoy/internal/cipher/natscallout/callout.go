@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
@@ -53,6 +54,7 @@ type Settings struct {
 	URLs                                   []string
 	SeedFile, IssuerSeedFile, XKeySeedFile string
 	Services                               []config.NATSService
+	Protected                              *natsgrant.ProtectedConsumers
 	Account                                string
 	replica                                *replicaSettings
 }
@@ -139,6 +141,9 @@ func StartDeciding(ctx context.Context, settings Settings, deps Deps, decide Dec
 }
 
 func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (*Service, error) {
+	if settings.Protected == nil {
+		return nil, errors.New("natscallout: BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS must build the protected-consumer inventory before the auth service starts")
+	}
 	rs := deployed()
 	if settings.replica != nil {
 		rs = *settings.replica
@@ -182,7 +187,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		}
 		return "", false
 	}
-	options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithPromptReconnect()}
+	options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection()}
 	if rs.redialWait != nil {
 		options = append(options, bus.WithRedialWait(rs.redialWait))
 	}
@@ -197,9 +202,9 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	s := &Service{
 		conn:  conn,
 		clock: clk,
-		answer: &answerer{issuer: issuer, xkey: xkey, account: account, deps: deps, services: settings.Services, decide: decide,
+		answer: &answerer{issuer: issuer, xkey: xkey, account: account, protected: settings.Protected, deps: deps, services: settings.Services, decide: decide,
 			clock: clk, refusalWork: rs.refusalWork, drops: &drops{}, hub: newHubClock(),
-			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}},
+			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}, sessions: &refusedSessions{clock: clk}},
 		slots:      make(chan struct{}, rs.slots),
 		delivered:  make(chan struct{}),
 		done:       make(chan struct{}),
@@ -327,6 +332,7 @@ func (s *Service) Ready(ctx context.Context) error {
 type answerer struct {
 	issuer, xkey                nkeys.KeyPair
 	account                     string
+	protected                   *natsgrant.ProtectedConsumers
 	deps                        Deps
 	services                    []config.NATSService
 	decide                      DecideFunc
@@ -334,6 +340,7 @@ type answerer struct {
 	refusalWork                 func()
 	drops                       *drops
 	dropped, refusals, failures *tally
+	sessions                    *refusedSessions
 	hub                         *hubClock
 }
 
@@ -394,12 +401,15 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 		UserNkey: claims.UserNkey, ServerID: claims.Server.ID,
 		Nonce: claims.ClientInformation.Nonce, Token: claims.ConnectOptions.Token, Sig: claims.ConnectOptions.SignedNonce,
 		User: claims.ConnectOptions.Username, Password: claims.ConnectOptions.Password, Host: claims.ClientInformation.Host,
+		ClientName: claims.ConnectOptions.Name,
 		ServerTags: claims.Server.Tags,
+	}
+	if claims.IssuedAt > 0 {
+		req.IssuedAt = time.Unix(claims.IssuedAt, 0)
 	}
 	kind := credentialKind(req)
 	var decision Decision
 	var refused *Refusal
-	var anchor time.Time
 	switch {
 	case serverXKey == "":
 		refused = refuse(labelUnsealed, "the authorization request was not sealed to the service's key")
@@ -410,10 +420,9 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 		}
 		return
 	default:
-		anchor = a.deps.now()
 		decision, refused = settle(req)
 	}
-	user, refused := admit(a.account, req, anchor, decision, refused)
+	user, refused := admit(a.account, a.protected, req, a.deps.now(), decision, refused)
 	if refused != nil && a.refusalWork != nil {
 		a.refusalWork()
 	}
@@ -427,6 +436,9 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 			}
 			return detail
 		})
+		if refused.Session != "" {
+			a.sessions.add(refused.Session, refused.Label)
+		}
 	}
 }
 
@@ -465,25 +477,41 @@ func asRefusal(err error) *Refusal {
 	return refuse(labelServiceFailed, "the service failed").because(err)
 }
 
-const userLife = 900 * time.Second
+const userLife = natsgrant.CalloutUserLife
 
-func admit(account string, req Request, anchor time.Time, decision Decision, refused *Refusal) (*jwt.UserClaims, *Refusal) {
+const unnamedTimeReserve = 2 * time.Minute
+
+func loginEnd(issued, now, expires time.Time) (time.Time, bool) {
+	left := min(userLife, expires.Sub(now))
+	if issued.IsZero() {
+		issued, left = now.Truncate(time.Second), left-unnamedTimeReserve
+	}
+	return issued.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
+}
+
+func issued(protected *natsgrant.ProtectedConsumers, decision Decision) natsgrant.Permissions {
+	return natsgrant.FamilyDeny(protected.Deny(decision.Grant, decision.Owner), decision.Families)
+}
+
+func admit(account string, protected *natsgrant.ProtectedConsumers, req Request, now time.Time, decision Decision, refused *Refusal) (*jwt.UserClaims, *Refusal) {
 	if refused != nil {
 		return nil, refused
 	}
+	decision.Grant = issued(protected, decision)
 	if decision.Account != "" {
 		account = decision.Account
 	}
 	if refused := guard(account, decision); refused != nil {
 		return nil, refused
 	}
-	expires := anchor.Add(userLife)
-	if decision.Expires.Before(expires) {
-		expires = decision.Expires
+	expires, live := loginEnd(req.IssuedAt, now, decision.Expires)
+	if !live {
+		return nil, refuse(labelTokenNotLive, "the login has no time left")
 	}
 	user := jwt.NewUserClaims(req.UserNkey)
 	user.Audience = account
 	user.Name = decision.Name
+	user.Tags.Add(decision.Labels...)
 	user.Expires = expires.Unix()
 	user.Pub.Allow.Add(decision.Grant.Publish...)
 	user.Sub.Allow.Add(decision.Grant.Subscribe...)

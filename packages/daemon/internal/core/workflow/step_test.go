@@ -246,6 +246,14 @@ func with(s State, change func(*State)) State {
 	return c
 }
 
+func effectKindsOf(effects []Effect) []EffectKind {
+	kinds := []EffectKind{}
+	for _, e := range effects {
+		kinds = append(kinds, e.Kind)
+	}
+	return kinds
+}
+
 func line() []LineStep {
 	return []LineStep{
 		{Phase: Planning, Role: Planner, Claim: cPlanner},
@@ -364,7 +372,7 @@ func waitsForReviewer(start State) State {
 func awaitReviewer() []Effect {
 	return []Effect{{ID: 1, Kind: EffectAwaitAgent, Owe: Owe{Claim: cReviewer, Role: Reviewer, Task: "a", Place: 4, Phase: Reviewing,
 		Report: testHandoff(VerdictPass, "tests pass", testBody)}, AgentWait: AgentWaitIdentity{Generation: 3, Since: 200, ClaimAgent: cReviewer}},
-		{ID: 2, Kind: EffectOpen, Open: core.Open{Kind: "start", Subject: "LEG-7/a/4/reviewer/agent-wait", Episode: 1, Owner: owner, WorkLimit: core.StartBound}},
+		{ID: 2, Kind: EffectOpen, Open: core.Open{Kind: "start", Subject: "LEG-7/a/4/reviewer/agent-wait", Episode: 1, Owner: owner}},
 		finished(3, "a", 3, Tester, Testing, "tests pass", VerdictPass), testerEnd(4, 1, ResultPassed, 0)}
 }
 
@@ -406,7 +414,7 @@ func reviewerEnd(id core.EffectID, result string, returnedTo int64) Effect {
 }
 
 func openStep(id core.EffectID, subject string, episode int64) Effect {
-	return Effect{ID: id, Kind: EffectOpen, Open: core.Open{Kind: ObligationStep, Subject: subject, Episode: episode, Owner: owner, WorkLimit: core.DeliverBound}}
+	return Effect{ID: id, Kind: EffectOpen, Open: core.Open{Kind: ObligationStep, Subject: subject, Episode: episode, Owner: owner}}
 }
 
 func closeStep(id core.EffectID, subject string, episode int64, outcome core.Outcome) Effect {
@@ -1468,7 +1476,7 @@ func sequences() []sequence {
 			control: "a recorded report of a left phase keeps MergerOwed",
 			start:   verifying(),
 			steps: []step{
-				{NewReport(200, mergerReport()), mergedOnce(), []Effect{judgeClose(1)}},
+				{NewReport(200, mergerReport()), with(mergedOnce(), func(s *State) { s.LastEffect = 0 }), nil},
 			},
 		},
 		{
@@ -1690,9 +1698,4 @@ func noPlan(s State) State {
 			s.Owed[i].Task = ""
 		}
 	})
-}
-
-func unread(r Report) Report {
-	r.GitHubUnread = true
-	return r
 }

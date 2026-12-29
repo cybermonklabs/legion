@@ -27,6 +27,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -238,9 +239,19 @@ func TestADocumentSocketReadsItsProjectOncePerRoomReadInterval(t *testing.T) {
 
 	between := int((roomReadInterval - 1) / check)
 	started := rig.served.roomReadsStarted.Load()
-	reaching := checkedThrough(t, rig.served, fake, opened.Add(check), between, check, 1)
-	if reads := rig.served.roomReadsStarted.Load() - started; reads != 0 {
-		t.Fatalf("the %d checks before %s had passed since the upgrade started %d project reads, want none: a socket reads its project once each roomReadInterval", between, roomReadInterval, reads)
+	reaching := opened.Add(check)
+	awaitArmedCountAt(t, fake, "the socket's first check", reaching, 1)
+	for range between {
+		checked := rig.served.heartbeatChecks.Load()
+		fake.Set(reaching)
+		waitUntil(t, "the socket's check at "+reaching.Format(time.RFC3339Nano)+" to return", func() bool {
+			return rig.served.heartbeatChecks.Load() > checked
+		})
+		if reads := rig.served.roomReadsStarted.Load() - started; reads != 0 {
+			t.Fatalf("the %d checks before %s had passed since the upgrade started %d project reads, want none: a socket reads its project once each roomReadInterval", between, roomReadInterval, reads)
+		}
+		reaching = reaching.Add(check)
+		awaitArmedCountAt(t, fake, "the socket's next check", reaching, 1)
 	}
 	select {
 	case <-peer.Ended:
@@ -479,13 +490,13 @@ func TestAHiddenRoomsRefusalNamesItsCallerAsAMissingRoomsDoes(t *testing.T) {
 		}
 		return testwait.Until(t, "the access-log line of "+login+"'s socket of "+room, func() (string, bool) {
 			for _, line := range accessLines(t, logged)[before:] {
-				if !strings.Contains(line, " path=/ws/doc/"+room+" ") {
+				if accesslogtest.Field(line, "path") != "/ws/doc/"+room {
 					continue
 				}
 				var fields []string
-				for _, field := range strings.Fields(line) {
-					if strings.HasPrefix(field, "caller_kind=") || strings.HasPrefix(field, "caller=") {
-						fields = append(fields, field)
+				for _, member := range accesslogtest.Members(line) {
+					if member[0] == "caller_kind" || member[0] == "caller" {
+						fields = append(fields, member[0]+"="+member[1])
 					}
 				}
 				return strings.Join(fields, " "), true

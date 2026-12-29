@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-    Dispatch omits private issue details from visible issue relationships, generated comments, and event payloads. Readers with access keep those details, and comments written by people stay unchanged.
-time: 2026-12-23T00:52:53Z
-custom:
-    Issue: pr12454

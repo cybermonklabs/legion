@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 var _ = declareRoute(routeDecl{
@@ -14,9 +15,10 @@ var _ = declareRoute(routeDecl{
 	Description: "List a document's comments. The answer carries an ETag, which moves for every write the list shows, a delivery attempt that appends no event included; If-None-Match answers 304." +
 		" The list includes suggestions. The document must not belong to an issue or to an agent " +
 		"conversation.",
-	Handler:   (*server).listArtifactComments,
-	Successor: successorIs(http.MethodGet, "/artifacts/{id}/comments"),
-	ID:        &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
-	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfCommentListAtACut},
-	Shape:     routeShape{Status: http.StatusOK, Response: []shapedComment{}, Params: asOfQuery{}},
+	Handler:      (*server).listArtifactComments,
+	Successor:    successorIs(http.MethodGet, "/artifacts/{id}/comments"),
+	ID:           &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
+	Read:         readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfCommentListAtACut},
+	Shape:        routeShape{Status: http.StatusOK, Response: []shapedComment{}, Params: asOfQuery{}},
+	AbsentFields: asof.CommentFields("/*"),
 })
