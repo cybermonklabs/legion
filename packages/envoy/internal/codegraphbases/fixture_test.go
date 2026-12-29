@@ -135,6 +135,64 @@ func TestPublishFixtureRequiresRepositoryInventory(t *testing.T) {
 	}
 }
 
+func TestPublishFixtureRefusesOpaqueEngineStore(t *testing.T) {
+	targetParent, linkParent := t.TempDir(), t.TempDir()
+	root := filepath.Join(targetParent, "engine-store")
+	for _, engineStore := range []string{root, targetParent, linkParent} {
+		sealed := filepath.Join(engineStore, objectTestRepo, "bases", objectTestGeneration)
+		lifecycleWrite(t, filepath.Join(sealed, "manifest.json"), string(readObjectGolden(t, "manifest")))
+		lifecycleWrite(t, filepath.Join(sealed, "codegraph.db"), "sealed database fixture data")
+	}
+	link := filepath.Join(linkParent, "linked-engine-store")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	ancestor := filepath.Join(t.TempDir(), "linked-ancestor")
+	if err := os.Symlink(targetParent, ancestor); err != nil {
+		t.Fatal(err)
+	}
+	separator := string(os.PathSeparator)
+	for _, address := range []struct{ name, repo string }{
+		{name: "discovery"},
+		{name: "explicit", repo: objectTestRepo},
+	} {
+		t.Run(address.name, func(t *testing.T) {
+			for _, tc := range []struct {
+				name, engineStore, refusal string
+			}{
+				{name: "real root", engineStore: root},
+				{name: "real root with slash", engineStore: root + separator},
+				{name: "real root with dot", engineStore: root + separator + "."},
+				{name: "symlinked ancestor", engineStore: filepath.Join(ancestor, "engine-store")},
+				{name: "symlink", engineStore: link, refusal: "not a directory"},
+				{name: "symlink with slash", engineStore: link + separator, refusal: "not a directory"},
+				{name: "symlink with dot", engineStore: link + separator + ".", refusal: "not a directory"},
+				{name: "symlink with parent traversal", engineStore: link + separator + "..", refusal: "parent component"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					fake, store := newObjectTestStore(t)
+					fake.putJSON(objectTestIndexName(), Index{Engine: objectTestEngine()})
+					c := Consumer{Objects: store, Buckets: BucketPair{fixtureTestRegion: objectTestBucket}}
+					got, err := c.PublishFixture(t.Context(), address.repo, tc.engineStore, objectTestGeneration, nil)
+					if tc.refusal == "" {
+						if err != nil || got.Repo != objectTestRepo || got.Generation != objectTestGeneration || got.Buckets[fixtureTestRegion] != "ok" {
+							t.Fatalf("valid fixture root failed publication: %+v, %v", got, err)
+						}
+						return
+					}
+					if !errors.Is(err, ErrObjectIntegrity) || !strings.Contains(err.Error(), link) ||
+						!strings.Contains(err.Error(), tc.refusal) || got.Generation != "" {
+						t.Errorf("PublishFixture did not refuse opaque engine store %s: %+v, %v", tc.engineStore, got, err)
+					}
+					if history := fake.history(); len(history) != 0 {
+						t.Errorf("symlink engine store reached object storage: %v", history)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestPublishFixtureDiscoveryRequiresReadableInventory(t *testing.T) {
 	const hiddenRepo = "github.com/restricted/widget"
 	const hiddenRepositoryID = 987654321
