@@ -211,8 +211,13 @@ var owedEventsSQL = eventRowsSQL(`(
 	order by r.created_at, r.id
 `
 
-const owedCountPayload = `case when jsonb_typeof(e.payload) = 'object'
-	and jsonb_typeof(e.payload -> 'body') = 'string' then e.payload - 'body' else e.payload end`
+const owedCountColumns = "*, payload #> '{}'::text[] as count_payload"
+
+const owedCountPayload = `case when jsonb_typeof(e.count_payload) = 'object'
+	and jsonb_typeof(e.count_payload -> 'body') = 'string' then e.count_payload - 'body' else e.count_payload end`
+
+const owedCountRecordKey = `case when e.issue_key is null and e.artifact_id is null and e.project_key is null
+	then e.count_payload ->> 'issue' end`
 
 func (r *owedReader) open(ctx context.Context) error {
 	query := owedEventsSQL
@@ -228,7 +233,7 @@ func (r *owedReader) open(ctx context.Context) error {
 			select id, created_at, true as due, next_attempt_at, array[id] as candidates, 1 as window_size
 			from events where published_at is null and (payload ->> 'pending') is distinct from 'true'`+bounds+`
 			order by id
-		)`, "$1", owedCountPayload) + " order by r.id"
+		)`, "$1", owedCountColumns, owedCountPayload, owedCountRecordKey) + " order by r.id"
 	}
 	_, err := r.tx.Exec(ctx, "declare "+owedCursor+" no scroll cursor for "+query, model.RecordEventTypes)
 	return err
