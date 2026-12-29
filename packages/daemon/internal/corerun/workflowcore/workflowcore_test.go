@@ -77,7 +77,7 @@ func TestATakenReportOwesTheNextTaskCarryingTheReport(t *testing.T) {
 		t.Errorf("the start carries obligation %+v at generation %d, want %+v at original generation 7",
 			start.Obligation, start.ObligationGeneration, wantObligation)
 	}
-	if n := r.count(`select count(*) from step_starts where issue = $1 and kind = 'step' and place = 2 and run = 'open' and entry = 1 and entry_task = $2 and claim = $3`,
+	if n := r.count(`select count(*) from retained_runs where issue = $1 and kind = 'step' and place = 2 and run = 'open' and entry = 1 and entry_task = $2 and claim = $3`,
 		issueKey, start.Task, effects[0].Owe.Claim); n != 1 {
 		t.Errorf("open runs of step 2 at entry 1 holding the start's task under the owed claim = %d, want 1", n)
 	}
@@ -129,7 +129,7 @@ func TestAStartAtAnotherEntryThanTheCoreOwesLeavesNothing(t *testing.T) {
 	if starts := r.starts(); len(starts) != 0 {
 		t.Fatalf("the outbox holds the starts %+v, want none", starts)
 	}
-	if n := r.count(`select count(*) from step_starts where issue = $1 and kind = 'step' and place = 2`, issueKey); n != 0 {
+	if n := r.count(`select count(*) from retained_runs where issue = $1 and kind = 'step' and place = 2`, issueKey); n != 0 {
 		t.Fatalf("runs of step 2 = %d, want none", n)
 	}
 	if kept, spent := r.keptIDs(), r.count(`select count(*) from core_events where core = $1 and subject = $2`, workflowcore.Name, issueKey); len(kept) != 0 || spent != 0 {
@@ -151,7 +151,7 @@ func TestTheSameReportAgainIsAnsweredAlreadyRecorded(t *testing.T) {
 	if starts := r.starts(); len(starts) != 1 {
 		t.Fatalf("the outbox holds the starts %+v, want the first report's one", starts)
 	}
-	if n := r.count(`select count(*) from step_starts where issue = $1 and kind = 'step' and place = 2`, issueKey); n != 1 {
+	if n := r.count(`select count(*) from retained_runs where issue = $1 and kind = 'step' and place = 2`, issueKey); n != 1 {
 		t.Fatalf("runs of step 2 = %d, want the first report's one", n)
 	}
 	if kept := r.keptIDs(); !reflect.DeepEqual(kept, []core.EffectID{1}) {
