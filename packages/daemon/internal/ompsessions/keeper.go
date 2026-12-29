@@ -65,7 +65,7 @@ type KeeperOpening struct {
 const KeeperEmptyPhase = "{}"
 
 // KeeperUnsaved gives the bytes that a claim adds to the row of the file at path, and when the file was written, also where it adds none.
-// The time is zero where the row keeps its own: there is no such file, it holds exactly the bytes of the row, or each holds a line that the other lacks.
+// The time is zero where the row keeps its own: there is no such file, it begins with exactly the bytes of the row and adds nothing to it, or each holds a line that the other lacks.
 // It can run more than once.
 type KeeperUnsaved func(path string, row []byte) (added []byte, written time.Time)
 

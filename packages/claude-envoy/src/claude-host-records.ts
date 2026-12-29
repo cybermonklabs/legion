@@ -6,6 +6,7 @@ import {
   findRepeat,
   type HandledIdentity,
   heldAs,
+  joins,
   repeats,
   STILL_HELD,
   type WordsKey,
@@ -73,6 +74,8 @@ export interface ClaudeHostRecords extends HostFileRecords {
     words?: string,
   ): Promise<HostWrite>
   findChangedRow(identity: HandledIdentity): Promise<HostRead<RowReference>>
+  carried(identity: HandledIdentity): void
+  findHeldRow(identity: HandledIdentity): Promise<HostRead<RowReference>>
   findNamedRow(identity: HandledIdentity, uuid: string): Promise<HostRead<RowReference>>
   listEnteredRows(
     waiting: readonly WaitingPost[],
@@ -94,6 +97,7 @@ function holdsWords(row: ClaudeRecordRow, { contentDigest }: PersonRowAttributio
 }
 
 const KEEPER_ROWS_PER_SAVE = 128
+const CARRIED_MAX = 256
 
 export function awaitsRow({ uuid, runId, queueOutcome }: PersonRowAttribution): boolean {
   return uuid === runId && queueOutcome !== "refused"
@@ -203,6 +207,7 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
     (process.env[CLAUDE_SAVE_SOCKET]
       ? createClaudeKeeper({ sessionId: binding.sessionId })
       : undefined)
+  const carried: HandledIdentity[] = []
   let owner: ClaudeKeeperCapability | undefined
   let transcriptPath = options.transcriptPath
   const unavailable = (error: unknown) => ({
@@ -325,6 +330,7 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
     rows: readonly ClaudeRecordRow[],
     next: HandledIdentity,
     asOf: number,
+    counts: (row: ClaudeRecordRow) => boolean = () => true,
   ) {
     const accepted = view.records.flatMap(({ record }) =>
       record?.kind === "person-row" &&
@@ -335,11 +341,53 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
     return findRepeat(
       accepted.flatMap((identity) => {
         const { person, exact: row } = attributedRow(view, rows, identity)
-        return person === undefined || row === undefined ? [] : [{ identity, person, row }]
+        return person === undefined || row === undefined || !counts(row)
+          ? []
+          : [{ identity, person, row }]
       }),
       ({ identity, row }) => heldAs(identity, row.at ?? now()),
       next,
       asOf,
+    )
+  }
+
+  function cardRow(
+    saved: RecordView["records"],
+    rows: readonly ClaudeRecordRow[],
+    identity: HandledIdentity,
+    asOf: number,
+    counts: (row: ClaudeRecordRow) => boolean = () => true,
+  ): { readonly reference: RowReference } | undefined {
+    const [metadata] = saved
+    if (metadata === undefined) return undefined
+    const { kind, payload, recordedAt } = JSON.parse(metadata.raw) as {
+      readonly kind: string
+      readonly payload?: { readonly secret?: string }
+      readonly recordedAt: number
+    }
+    const secret = kind === "file-metadata" ? payload?.secret : undefined
+    if (secret === undefined) return undefined
+    const posts = recordedPosts(saved)
+    const wanted = new Set(marksOf(identity, secret))
+    const marked = rows.filter((row) => row.marks?.some((mark) => wanted.has(mark)) && counts(row))
+    return (
+      findRepeat(
+        marked,
+        ({ marks = [], at = now() }) => heldByMarks(marks, secret, at),
+        identity,
+        asOf,
+      ) ??
+      findRepeat(
+        rows.flatMap((row) => {
+          const { at, reference } = row
+          if (at === undefined || at >= recordedAt || !counts(row)) return []
+          const card = cardOf(row, posts)
+          return card === undefined ? [] : [{ at, card, reference }]
+        }),
+        ({ at, card }) => heldAs(card.identity, at),
+        identity,
+        asOf,
+      )
     )
   }
 
@@ -371,8 +419,11 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
       if (view.kind === "unavailable") return view
       const snapshot = await scanner.read()
       if (snapshot.kind !== "found") return snapshot
+      const { holds, rows } = snapshot.value
+      const isCarried = carried.some((each) => joins(each, identity))
+      const counts = (row: ClaudeRecordRow): boolean => isCarried || holds(row)
       if (view.kind === "found") {
-        const shown = personRow(view.value, snapshot.value.rows, identity, asOf)
+        const shown = personRow(view.value, rows, identity, asOf, counts)
         if (shown !== undefined) {
           const { person: saved, row } = shown
           const named = { ...saved, uuid: awaitsRow(saved) ? row.inputUuid : saved.uuid }
@@ -384,37 +435,7 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
         }
       }
       const saved = view.kind === "found" ? view.value.records : []
-      const [metadata] = saved
-      if (metadata === undefined) return { kind: "absent" }
-      const { kind, payload, recordedAt } = JSON.parse(metadata.raw) as {
-        readonly kind: string
-        readonly payload?: { readonly secret?: string }
-        readonly recordedAt: number
-      }
-      const secret = kind === "file-metadata" ? payload?.secret : undefined
-      if (secret === undefined) return { kind: "absent" }
-      const { rows } = snapshot.value
-      const posts = recordedPosts(saved)
-      const wanted = new Set(marksOf(identity, secret))
-      const marked = rows.filter((row) => row.marks?.some((mark) => wanted.has(mark)))
-      const found =
-        findRepeat(
-          marked,
-          ({ marks = [], at = now() }) => heldByMarks(marks, secret, at),
-          identity,
-          asOf,
-        ) ??
-        findRepeat(
-          rows.flatMap((row) => {
-            const { at, reference } = row
-            if (at === undefined || at >= recordedAt) return []
-            const card = cardOf(row, posts)
-            return card === undefined ? [] : [{ at, card, reference }]
-          }),
-          ({ at, card }) => heldAs(card.identity, at),
-          identity,
-          asOf,
-        )
+      const found = cardRow(saved, rows, identity, asOf, counts)
       return found === undefined ? { kind: "absent" } : { kind: "found", value: found.reference }
     },
     async confirmRows(address, rows) {
@@ -609,6 +630,22 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
         ? { kind: "absent" }
         : { kind: "found", value: row.reference }
     },
+    carried(identity) {
+      carried.push(identity)
+      if (carried.length > CARRIED_MAX) carried.shift()
+    },
+    async findHeldRow(identity) {
+      const snapshot = await scanner.read()
+      if (snapshot.kind !== "found") return snapshot
+      const held = snapshot.value.held.filter(snapshot.value.holds)
+      if (held.length === 0) return { kind: "absent" }
+      const view = await records.read(binding)
+      if (view.kind !== "found") return view
+      const found =
+        personRow(view.value, held, identity, now())?.row ??
+        cardRow(view.value.records, held, identity, now())
+      return found === undefined ? { kind: "absent" } : { kind: "found", value: found.reference }
+    },
     async listEnteredRows(waiting, noted) {
       const snapshot = await scanner.read()
       if (snapshot.kind !== "found") return snapshot
@@ -630,16 +667,23 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
       const view = await records.read(binding)
       const saved = view.kind === "found" ? view.value.records : []
       const posts = new Map([...olderPosts, ...recordedPosts(saved)])
-      const { rows, unread } = snapshot.value
+      const { held, rows, unread } = snapshot.value
       const named = new Set<string>()
+      const namedAttempts = new Map<string, Set<number>>()
       const unnamed: UnnamedLine[] = []
-      for (const { at, inputUuid, mayBePost, quotes = [], text, uuid } of rows) {
-        for (const { messageId } of quotes) named.add(messageId)
+      for (const { at, inputUuid, mayBePost, quotes = [], text, uuid } of [...rows, ...held]) {
+        for (const { messageId, attempt } of quotes) {
+          named.add(messageId)
+          if (attempt === undefined) continue
+          const attempts = namedAttempts.get(messageId) ?? new Set<number>()
+          attempts.add(attempt)
+          namedAttempts.set(messageId, attempts)
+        }
         const post = posts.get(uuid) ?? posts.get(inputUuid)
         if (post !== undefined) named.add(post)
         else if (mayBePost === true) unnamed.push({ at, text })
       }
-      return { kind: "found", value: { named, unnamed, unread } }
+      return { kind: "found", value: { named, namedAttempts, unnamed, unread } }
     },
     async listLegacyRows(olderPosts) {
       const snapshot = await scanner.read()

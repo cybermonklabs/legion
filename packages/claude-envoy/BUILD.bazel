@@ -197,6 +197,20 @@ _RECORD_TESTS = [
     "src/claude-keeper.test.ts",
     "src/claude-record-rows.test.ts",
     "src/host-file-records.test.ts",
+    "tests/claude-record-delivery.test.ts",
+    "tests/claude-record-positions.test.ts",
+    "tests/claude-record-scope.test.ts",
+    "tests/claude-record-session.test.ts",
+    "tests/claude-record-sync.test.ts",
+    "tests/claude-record-takeover.test.ts",
+    "tests/claude-two-sessions.test.ts",
+    "tests/mod-record-attribution.test.ts",
+]
+
+_RECORD_TURN_TESTS = [
+    "tests/claude-busy-note.test.ts",
+    "tests/claude-record-turns.test.ts",
+    "tests/claude-stop-told.test.ts",
 ]
 
 _CODEX_RECORD_DELIVERY_TESTS = [
@@ -222,7 +236,7 @@ _CODEX_RECORD_TESTS = [
     "tests/codex-record-takeover.test.ts",
 ]
 
-_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _CODEX_RECORD_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_POD_SESSION_TESTS + [
+_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _RECORD_TURN_TESTS + _CODEX_RECORD_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_POD_SESSION_TESTS + [
     test_file
     for test_files in _CODEX_ROLE_TESTS.values()
     for test_file in test_files
@@ -316,15 +330,21 @@ bun_test(
     tmpdir_left_empty = True,
 )
 
-bun_test(
-    name = "bun_test_records",
-    size = "small",
-    srcs = _RECORD_TESTS,
-    data = _TEST_DATA,
-    script = "test:main",
-    tags = ["cpu:4"],
-    tmpdir_left_empty = True,
-)
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = srcs,
+        data = _TEST_DATA,
+        script = "test:main",
+        tags = ["cpu:4"],
+        tmpdir_left_empty = True,
+    )
+    for name, srcs in {
+        "bun_test_records": _RECORD_TESTS,
+        "bun_test_record_turns": _RECORD_TURN_TESTS,
+    }.items()
+]
 
 bun_test(
     name = "bun_test_transcript_sources",

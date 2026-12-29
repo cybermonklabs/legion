@@ -18,6 +18,7 @@ import type { UserTurnRefusal } from "./accept-user-turn";
 import {
   acceptUnlessStopped,
   CLAUDE_STOP_NOT_KNOWN,
+  isBeforeStop,
   OMP_STOP_NOT_KNOWN,
   readStopOutcome,
   STOP_NOT_SAVED,
@@ -316,6 +317,18 @@ const throwing = (error: Error) => () => {
 };
 
 const PRESSED = 1_000_000;
+
+test.each([
+  ["without a Stop", PRESSED, undefined, false],
+  ["without a send time or a Stop", undefined, undefined, false],
+  ["without a send time, after a Stop", undefined, PRESSED, true],
+  ["before the Stop", PRESSED - 1, PRESSED, true],
+  ["at the Stop", PRESSED, PRESSED, true],
+  ["at the clock margin", PRESSED + 2_000, PRESSED, true],
+  ["after the clock margin", PRESSED + 2_001, PRESSED, false],
+] as const)("a message made %s is compared with the Stop", (_, madeAt, stoppedAt, expected) => {
+  expect(isBeforeStop(madeAt, stoppedAt)).toBe(expected);
+});
 
 test("a correction of an attempt that the session took is read only where a Stop came after it, and the read decides", async () => {
   const correction = async (issuedAt: number, shown: ShownDelivery, stoppedAt?: number) => {
