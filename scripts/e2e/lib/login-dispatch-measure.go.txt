@@ -1,0 +1,613 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	randv2 "math/rand/v2"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type followerCounts struct {
+	causes, drops map[string]int64
+	admitted      []int64
+	changed       int64
+	pathNoAnswer  int64
+}
+
+func (s *followerSide) counts(t *testing.T) followerCounts {
+	t.Helper()
+	counts := followerCounts{causes: map[string]int64{}, drops: map[string]int64{}}
+	for _, broker := range s.brokers {
+		var admitted int64
+		for labels, value := range scrapeMetric(t, broker.MetricsAddr(t), "broker_nats_callout_decisions_total") {
+			if !strings.Contains(labels, `kind="session"`) {
+				continue
+			}
+			if strings.Contains(labels, `outcome="admitted"`) {
+				admitted += int64(value)
+				continue
+			}
+			_, reason, found := strings.Cut(labels, `reason="`)
+			if !found {
+				t.Fatalf("a refused decision has no reason: %s", labels)
+			}
+			reason, _, _ = strings.Cut(reason, `"`)
+			counts.causes[reason] += int64(value)
+		}
+		counts.admitted = append(counts.admitted, admitted)
+		for labels, value := range scrapeMetric(t, broker.MetricsAddr(t), "broker_nats_callout_dropped_total") {
+			_, reason, found := strings.Cut(labels, `reason="`)
+			if !found {
+				t.Fatalf("a dropped authorization has no reason: %s", labels)
+			}
+			reason, _, _ = strings.Cut(reason, `"`)
+			counts.drops[reason] += int64(value)
+		}
+		for labels, value := range scrapeMetric(t, broker.MetricsAddr(t), "broker_nats_callout_reads_total") {
+			if strings.Contains(labels, `read="path"`) && strings.Contains(labels, `result="no_answer"`) {
+				counts.pathNoAnswer += int64(value)
+			}
+		}
+		if s.source == nil {
+			continue
+		}
+		address, _ := broker.AwaitRecord(t, "follower proof observer", nil)["addr"].(string)
+		if address == "" {
+			t.Fatal("the binding observer names no address")
+		}
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+address+"/counts", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := brokerHTTP.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var row map[string]int64
+		err = json.NewDecoder(response.Body).Decode(&row)
+		_ = response.Body.Close()
+		if err != nil || response.StatusCode != http.StatusOK {
+			t.Fatalf("binding counts = %d, %v", response.StatusCode, err)
+		}
+		counts.changed += row["list_changed"]
+	}
+	return counts
+}
+
+func followerDelta(before, after followerCounts) followerCounts {
+	for cause, n := range before.causes {
+		after.causes[cause] -= n
+	}
+	for reason, n := range before.drops {
+		after.drops[reason] -= n
+	}
+	for i, n := range before.admitted {
+		after.admitted[i] -= n
+	}
+	after.changed -= before.changed
+	after.pathNoAnswer -= before.pathNoAnswer
+	if after.changed != 0 {
+		after.causes["path_try_again"] -= after.changed
+		after.causes["list_changed"] = after.changed
+	}
+	for reason, n := range after.drops {
+		if n != 0 {
+			after.causes["dropped_"+reason] = n
+		}
+	}
+	return after
+}
+
+func sumFollower(counts map[string]int64) int64 {
+	var sum int64
+	for _, n := range counts {
+		sum += n
+	}
+	return sum
+}
+
+type followerWave struct {
+	admitted []time.Duration
+	sent     int64
+	refused  int64
+	clients  map[string]int64
+	causes   map[string]int64
+	changed  int64
+	apply    time.Duration
+	path     int64
+	far      int64
+	way      []time.Duration
+}
+
+func followerPercentile(values []time.Duration, percentile int) int64 {
+	if len(values) == 0 {
+		return 0
+	}
+	return values[(len(values)-1)*percentile/100].Nanoseconds()
+}
+
+func (s *followerSide) finishWave(t *testing.T, before followerCounts, wave *followerWave) {
+	t.Helper()
+	testwait.Pause(2 * time.Second)
+	deadline := time.Now().Add(time.Minute)
+	for {
+		now := followerDelta(before, s.counts(t))
+		var admitted int64
+		valid := true
+		for _, n := range now.admitted {
+			valid = valid && n >= 0
+			admitted += n
+		}
+		for _, n := range now.causes {
+			valid = valid && n >= 0
+		}
+		decided := sumFollower(now.causes)
+		late := admitted - int64(len(wave.admitted))
+		notAsked := wave.sent - admitted - decided
+		connectedFailures := wave.sent - int64(len(wave.admitted))
+		otherFailures := connectedFailures - wave.clients["authorization"]
+		if valid && late >= 0 && notAsked >= 0 && notAsked <= otherFailures && decided+late+notAsked == connectedFailures {
+			wave.causes = now.causes
+			for cause, n := range wave.causes {
+				if n == 0 {
+					delete(wave.causes, cause)
+				}
+			}
+			if late != 0 {
+				wave.causes["admitted_after_client_gave_up"] = late
+			}
+			if notAsked != 0 {
+				wave.causes["connection_ended_before_authorization"] = notAsked
+			}
+			for cause, n := range wave.clients {
+				if strings.HasPrefix(cause, "before_connect_") && n != 0 {
+					wave.causes[cause] = n
+				}
+			}
+			if sumFollower(wave.causes) != wave.refused {
+				t.Fatalf("%d program-side refusals have process-side causes %v", wave.refused, wave.causes)
+			}
+			wave.changed, wave.path, wave.far = now.changed, now.pathNoAnswer, now.admitted[len(now.admitted)-1]
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d requests: programs saw %v and admitted %d; processes counted %v and admitted %d, dropped %v",
+				wave.sent, wave.clients, len(wave.admitted), now.causes, admitted, now.drops)
+		}
+		testwait.Pause(250 * time.Millisecond)
+	}
+}
+
+func (s *followerSide) wave(t *testing.T, applyDuring bool) followerWave {
+	t.Helper()
+	before := s.counts(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	wave := followerWave{clients: map[string]int64{}, causes: map[string]int64{}}
+	var mu sync.Mutex
+	var signing sync.WaitGroup
+	var admitted atomic.Int64
+	start, quarter := make(chan struct{}), make(chan struct{})
+	var openQuarter sync.Once
+	applyResult := make(chan struct {
+		took time.Duration
+		err  error
+	}, 1)
+	if applyDuring {
+		go func() {
+			select {
+			case <-quarter:
+			case <-ctx.Done():
+				applyResult <- struct {
+					took time.Duration
+					err  error
+				}{err: ctx.Err()}
+				return
+			}
+			took, err := s.source.apply(ctx)
+			applyResult <- struct {
+				took time.Duration
+				err  error
+			}{took, err}
+		}()
+	} else {
+		applyResult <- struct {
+			took time.Duration
+			err  error
+		}{}
+	}
+	connections := make([]net.Conn, len(s.sessions))
+	var began time.Time
+	for i, session := range s.sessions {
+		signing.Go(func() {
+			<-start
+			for ctx.Err() == nil {
+				connection, sent, err := followerSignIn(ctx, s.direct, session)
+				if err == nil {
+					connections[i] = connection
+					mu.Lock()
+					wave.sent++
+					wave.admitted = append(wave.admitted, time.Since(began))
+					mu.Unlock()
+					if admitted.Add(1) == int64((len(s.sessions)+3)/4) {
+						openQuarter.Do(func() { close(quarter) })
+					}
+					return
+				}
+				mu.Lock()
+				if sent {
+					wave.sent++
+				}
+				cause := followerCause(err)
+				if !sent {
+					cause = "before_connect_" + cause
+				}
+				wave.clients[cause]++
+				wave.refused++
+				mu.Unlock()
+				timer := time.NewTimer(2*time.Second + randv2.N(time.Second))
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+				}
+			}
+		})
+	}
+	began = time.Now()
+	close(start)
+	signing.Wait()
+	applied := testwait.Receive(t, "the concurrent signed Apply", applyResult)
+	if applied.err != nil {
+		t.Fatal(applied.err)
+	}
+	wave.apply = applied.took
+	s.finishWave(t, before, &wave)
+	for _, connection := range connections {
+		if connection != nil {
+			_ = connection.Close()
+		}
+	}
+	slices.Sort(wave.admitted)
+	if len(wave.admitted) != len(s.sessions) {
+		t.Fatalf("only %d of %d sessions were admitted", len(wave.admitted), len(s.sessions))
+	}
+	return wave
+}
+
+func (s *followerSide) forget(t *testing.T) {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), s.loginURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	for _, name := range []string{"session_lists", "session_list_looks", "session_path_changes", "session_paths"} {
+		var there bool
+		if err := conn.QueryRow(t.Context(), `select to_regclass($1) is not null`, name).Scan(&there); err != nil {
+			t.Fatal(err)
+		}
+		if there {
+			if _, err := conn.Exec(t.Context(), `truncate `+name); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func (s *followerSide) round(t *testing.T, phase string, index int, first bool, mode string) {
+	t.Helper()
+	if time.Since(s.minted) > 35*time.Minute {
+		s.mint()
+	}
+	if first {
+		s.forget(t)
+	}
+	if mode == "distance" {
+		s.restart(t)
+	}
+	var endWay func() []time.Duration
+	if mode == "distance" {
+		endWay = followerWay(t, s)
+	}
+	wave := s.wave(t, s.source != nil)
+	if endWay != nil {
+		wave.way = endWay()
+	}
+	row := map[string]any{
+		"kind": "round", "side": s.name, "phase": phase, "index": index, "sessions": len(s.sessions),
+		"admitted": len(wave.admitted), "attempts": wave.sent, "last_ns": followerPercentile(wave.admitted, 100),
+		"median_ns": followerPercentile(wave.admitted, 50), "p99_ns": followerPercentile(wave.admitted, 99),
+		"refused": wave.refused, "client_causes": wave.clients, "causes": wave.causes, "list_changed": wave.changed,
+		"apply_ns": wave.apply.Nanoseconds(), "path_no_answer": wave.path, "far_admitted": wave.far,
+		"way_median_ns": followerPercentile(wave.way, 50), "way_p99_ns": followerPercentile(wave.way, 99),
+	}
+	if s.source != nil {
+		var lists, native int
+		if err := s.source.store.Pool.QueryRow(t.Context(), `select (select count(*) from session_lists), (select count(*) from session_paths where path = 'native')`).Scan(&lists, &native); err != nil {
+			t.Fatal(err)
+		}
+		row["lists"], row["native"] = lists, native
+	}
+	followerEmit(t, row)
+	for i, broker := range s.brokers {
+		path := filepath.Join(os.Getenv("LEGION_FOLLOWER_EVIDENCE"), fmt.Sprintf("%s-%s-%d-process-%d.log", s.name, phase, index, i))
+		if err := os.WriteFile(path, []byte(broker.Log()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testwait.Pause(3 * time.Second)
+}
+
+func followerNoUpdate(t *testing.T, s *followerSide) {
+	t.Helper()
+	count := min(300, len(s.sessions))
+	subset := *s
+	subset.sessions = slices.Clone(s.sessions[:count])
+	wave := subset.wave(t, false)
+	followerEmit(t, map[string]any{"kind": "no_update", "side": s.name, "sessions": count, "admitted": len(wave.admitted), "attempts": wave.sent, "refused": wave.refused, "client_causes": wave.clients, "causes": wave.causes, "list_changed": wave.changed})
+	if wave.changed != 0 {
+		t.Fatalf("no concurrent Apply produced %d list_changed refusals", wave.changed)
+	}
+}
+
+func (s *followerSide) stale(t *testing.T, session followerSession) (followerWave, bool) {
+	t.Helper()
+	before := s.counts(t)
+	blocker, err := s.source.store.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Rollback(context.Background())
+	if _, err := blocker.Exec(t.Context(), `select from session_paths where session = $1 for update`, session.name); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		connection net.Conn
+		sent       bool
+		err        error
+	}
+	pending := make(chan result, 1)
+	go func() {
+		connection, sent, err := followerSignIn(testwait.Context(t), s.direct, session)
+		pending <- result{connection, sent, err}
+	}()
+	locked := false
+	for !locked {
+		select {
+		case answer := <-pending:
+			if answer.connection != nil {
+				_ = answer.connection.Close()
+			}
+			return followerWave{}, false
+		default:
+		}
+		locked = len(storetest.LockWaitersBehind(t, s.source.store.Pool, blocker.Conn().PgConn().PID())) == 1
+		if !locked {
+			testwait.Pause(2 * time.Millisecond)
+		}
+	}
+	apply, err := s.source.apply(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := blocker.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	answer := testwait.Receive(t, "the stale path verdict to reach Hold", pending)
+	wave := followerWave{clients: map[string]int64{}, apply: apply}
+	if answer.sent {
+		wave.sent = 1
+	}
+	if answer.err != nil {
+		wave.refused = 1
+		cause := followerCause(answer.err)
+		if !answer.sent {
+			cause = "before_connect_" + cause
+		}
+		wave.clients[cause] = 1
+	} else {
+		wave.admitted = []time.Duration{1}
+		_ = answer.connection.Close()
+	}
+	s.finishWave(t, before, &wave)
+	return wave, true
+}
+
+func followerChanged(t *testing.T, s *followerSide) {
+	t.Helper()
+	for try := 1; try <= 10; try++ {
+		wave, observed := s.stale(t, s.sessions[0])
+		if !observed || wave.causes["list_changed"] != 1 {
+			followerEmit(t, map[string]any{"kind": "changed_attempt", "side": s.name, "try": try, "observed": observed, "causes": wave.causes})
+			continue
+		}
+		if wave.refused != 1 || len(wave.causes) != 1 || wave.changed != 1 {
+			t.Fatalf("a stale path verdict has causes %v, want list_changed alone", wave.causes)
+		}
+		before := s.counts(t)
+		connection, sent, err := followerSignIn(t.Context(), s.direct, s.sessions[0])
+		if err != nil {
+			t.Fatalf("the next try after list_changed = %v, want admission", err)
+		}
+		_ = connection.Close()
+		retry := followerWave{admitted: []time.Duration{1}, sent: 1, clients: map[string]int64{}, causes: map[string]int64{}}
+		if !sent {
+			t.Fatal("the next try did not send CONNECT")
+		}
+		s.finishWave(t, before, &retry)
+		followerEmit(t, map[string]any{"kind": "changed_guard", "side": s.name, "try": try, "list_changed": wave.changed, "refused": wave.refused, "causes": wave.causes, "apply_ns": wave.apply.Nanoseconds(), "retry_admitted": true})
+		return
+	}
+	t.Fatal("ten controlled races produced no counted list_changed refusal")
+}
+
+func followerDatabase(t *testing.T) {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), storetest.DatabaseURL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	for _, setting := range []string{"fsync", "full_page_writes", "synchronous_commit"} {
+		var value string
+		if err := conn.QueryRow(t.Context(), "show "+setting).Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Printf("SHOW %s = %s\n", setting, value)
+		if value != "on" {
+			t.Fatalf("%s = %s, want on before measuring", setting, value)
+		}
+	}
+	followerEmit(t, map[string]any{
+		"kind": "resources", "class": os.Getenv("LEGION_FOLLOWER_RUN_CLASS"),
+		"cpus": os.Getenv("LEGION_FOLLOWER_RUN_CPUS"), "memory": os.Getenv("LEGION_FOLLOWER_RUN_MEMORY"),
+		"postgres_cpus":   os.Getenv("LEGION_FOLLOWER_RUN_POSTGRES_CPUS"),
+		"postgres_memory": os.Getenv("LEGION_FOLLOWER_RUN_POSTGRES_MEMORY"),
+		"postgres_disk":   os.Getenv("LEGION_FOLLOWER_RUN_POSTGRES_DISK"),
+		"fsync":           "on", "full_page_writes": "on", "synchronous_commit": "on",
+	})
+	var fsync, pages, commit, method, version string
+	if err := conn.QueryRow(t.Context(), `select current_setting('fsync'), current_setting('full_page_writes'), current_setting('synchronous_commit'), current_setting('wal_sync_method'), version()`).Scan(&fsync, &pages, &commit, &method, &version); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(t.Context(), `create table follower_commits (number int)`); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	for i := range 1000 {
+		if _, err := conn.Exec(t.Context(), `insert into follower_commits values ($1)`, i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	followerEmit(t, map[string]any{"kind": "database", "fsync": fsync, "full_page_writes": pages, "synchronous_commit": commit, "wal_sync_method": method, "version": version, "commits_1000_ns": time.Since(began).Nanoseconds()})
+	if fsync != "on" || pages != "on" || commit != "on" {
+		t.Fatal("load measurements require durable commits")
+	}
+}
+
+func followerNetworkCosts(t *testing.T) {
+	t.Helper()
+	address := followerDelayed(t, storetest.DatabaseURL(t), time.Duration(followerInt(t, "LEGION_FOLLOWER_RTT_MS", 50))*time.Millisecond)
+	var opened, selected []time.Duration
+	for range 20 {
+		began := time.Now()
+		conn, err := pgx.Connect(t.Context(), address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opened = append(opened, time.Since(began))
+		for range 25 {
+			began = time.Now()
+			if _, err := conn.Exec(t.Context(), "select 1"); err != nil {
+				t.Fatal(err)
+			}
+			selected = append(selected, time.Since(began))
+		}
+		_ = conn.Close(context.Background())
+	}
+	for name, values := range map[string][]time.Duration{"open": opened, "select": selected} {
+		slices.Sort(values)
+		var sum time.Duration
+		for _, value := range values {
+			sum += value
+		}
+		followerEmit(t, map[string]any{"kind": "network", "operation": name, "count": len(values), "average_ns": (sum / time.Duration(len(values))).Nanoseconds(), "p99_ns": followerPercentile(values, 99), "max_ns": values[len(values)-1].Nanoseconds()})
+	}
+}
+
+func followerWay(t *testing.T, s *followerSide) func() []time.Duration {
+	t.Helper()
+	address := followerDelayed(t, s.loginURL, time.Duration(followerInt(t, "LEGION_FOLLOWER_RTT_MS", 50))*time.Millisecond)
+	conn, err := pgx.Connect(t.Context(), address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop, done := make(chan struct{}), make(chan struct{})
+	var values []time.Duration
+	var failure error
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				began := time.Now()
+				if _, err := conn.Exec(t.Context(), "select 1"); err != nil {
+					failure = err
+					return
+				}
+				values = append(values, time.Since(began))
+			}
+		}
+	}()
+	return func() []time.Duration {
+		close(stop)
+		<-done
+		_ = conn.Close(context.Background())
+		if failure != nil {
+			t.Fatal(failure)
+		}
+		slices.Sort(values)
+		return values
+	}
+}
+
+func followerApart(t *testing.T, s *followerSide, expectedFailure bool) {
+	t.Helper()
+	original := s.envs
+	s.envs = original[len(original)-1:]
+	s.forget(t)
+	s.restart(t)
+	successes := 0
+	for i, session := range s.sessions[:min(12, len(s.sessions))] {
+		if i != 0 {
+			testwait.Pause(5 * time.Second)
+		}
+		admitted := false
+		var causes []string
+		began := time.Now()
+		tries := 0
+		for tries < 2 {
+			tries++
+			conn, _, err := followerSignIn(t.Context(), s.direct, session)
+			if err == nil {
+				_ = conn.Close()
+				admitted = true
+				successes++
+				break
+			}
+			causes = append(causes, followerCause(err))
+			if tries < 2 {
+				testwait.Pause(2 * time.Second)
+			}
+		}
+		followerEmit(t, map[string]any{"kind": "apart", "index": i, "side": s.name, "admitted": admitted, "tries": tries, "elapsed_ns": time.Since(began).Nanoseconds(), "causes": causes})
+	}
+	s.envs = original
+	if len(original) > 1 {
+		s.restart(t)
+	}
+	want := min(12, len(s.sessions))
+	if expectedFailure && successes == want || !expectedFailure && successes != want {
+		t.Fatalf("%s: %d of %d new distant sessions admitted within two tries", s.name, successes, want)
+	}
+}
