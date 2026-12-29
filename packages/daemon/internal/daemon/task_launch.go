@@ -94,20 +94,52 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 	return w.runSelectedTask(ctx, client, snapshot, slot, attempt)
 }
 
+// taskWorkHold names what holds an issue's task work back.
+type taskWorkHold string
+
+const (
+	taskWorkFree     taskWorkHold = ""
+	taskWorkReplaced taskWorkHold = "the daemon is being replaced"
+	taskWorkReleased taskWorkHold = "the project is being released"
+	taskWorkPaused   taskWorkHold = "the project is paused"
+	taskWorkStopped  taskWorkHold = "the issue is stopped"
+	taskWorkUnread   taskWorkHold = "the daemon could not read it"
+)
+
 func (w *workflowRuntime) taskLaunchAllowed(ctx context.Context, issue string) (bool, error) {
+	hold, err := w.taskWorkHold(ctx, issue)
+	return hold == taskWorkFree && err == nil, err
+}
+
+// taskWorkHold says what holds the work of an issue back, and nothing when none does. A daemon that
+// is being replaced, a project release and a pause hold the work for a while; a stopped issue ends
+// it. The answer of "may I start" tells those apart, and taskLaunchAllowed does not.
+func (w *workflowRuntime) taskWorkHold(ctx context.Context, issue string) (taskWorkHold, error) {
 	if w.releaseMark.held() {
-		return false, nil
+		return taskWorkReplaced, nil
 	}
 	release, found, err := w.bootStore.ReadProjectRelease(ctx, w.projectID)
-	if err != nil || found && release.EndedAt.IsZero() {
-		return false, err
+	if err != nil {
+		return taskWorkUnread, err
+	}
+	if found && release.EndedAt.IsZero() {
+		return taskWorkReleased, nil
 	}
 	_, paused, err := w.bootStore.OpenPause(ctx, w.dispatchProject)
-	if paused || err != nil {
-		return false, err
+	if err != nil {
+		return taskWorkUnread, err
+	}
+	if paused {
+		return taskWorkPaused, nil
 	}
 	stoppedBy, err := w.bootStore.IssueStopSource(ctx, issue)
-	return stoppedBy == "" && err == nil, err
+	if err != nil {
+		return taskWorkUnread, err
+	}
+	if stoppedBy != "" {
+		return taskWorkStopped, nil
+	}
+	return taskWorkFree, nil
 }
 
 func taskCustodyRefusal(err error) bool {

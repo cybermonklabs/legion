@@ -35,7 +35,9 @@ func (r *endRecorder) TaskwayRun(_ context.Context, token claim.Token) (store.Ta
 	return run, found, nil
 }
 
-func (r *endRecorder) RecordTaskwayRun(context.Context, store.TaskwayRun, time.Time) error { return nil }
+func (r *endRecorder) RecordTaskwayRun(context.Context, store.TaskwayRun, time.Time) error {
+	return nil
+}
 
 func (r *endRecorder) SaveTurnEnd(_ context.Context, token claim.Token, ended shimwire.LauncherTurnEnded, at time.Time) (bool, error) {
 	r.mu.Lock()

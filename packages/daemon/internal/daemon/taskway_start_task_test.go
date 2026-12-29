@@ -3,8 +3,11 @@ package daemon
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -32,13 +35,21 @@ func (l startTaskLaunches) TaskProcessLaunches(context.Context, claim.Token, uin
 type startTaskAuthority struct {
 	eligible bool
 	err      error
+	errOf    map[string]error
 	asked    int
 	session  string
+}
+
+func dispatchStatus(status int) error {
+	return &dispatch.Error{Status: status, Message: "Dispatch refused the launch"}
 }
 
 func (a *startTaskAuthority) TaskLaunchEligible(_ context.Context, _ claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (bool, error) {
 	a.asked++
 	a.session = session
+	if err, named := a.errOf[proof.BindingID]; named {
+		return false, err
+	}
 	if proof.TeamRun == "" || proof.BindingID == "" {
 		return false, errors.New("the ask carried no exact proof of the launch")
 	}
@@ -58,14 +69,14 @@ type startTaskRig struct {
 	authority *startTaskAuthority
 }
 
-func givesWork(context.Context, string) (bool, error) { return true, nil }
+func givesWork(context.Context, string) (taskWorkHold, error) { return taskWorkFree, nil }
 
 func newStartTaskRig(t *testing.T, claimOf supervise.Claim, found bool, launches startTaskLaunches, authority *startTaskAuthority) *startTaskRig {
 	return newStartTaskRigWith(t, claimOf, found, launches, givesWork, authority)
 }
 
 func newStartTaskRigWith(t *testing.T, claimOf supervise.Claim, found bool, launches startTaskLaunches,
-	allowed func(context.Context, string) (bool, error), authority *startTaskAuthority,
+	hold func(context.Context, string) (taskWorkHold, error), authority *startTaskAuthority,
 ) *startTaskRig {
 	t.Helper()
 	token, err := claim.NewToken("s1", startTaskIssue, claim.RoleImplementer)
@@ -79,7 +90,7 @@ func newStartTaskRigWith(t *testing.T, claimOf supervise.Claim, found bool, laun
 	runs := newTaskwayRuns()
 	runs.serve(taskway.NewAgents(), registry, func(claim.Token, supervise.Event) bool { return true },
 		recorder, time.Now, quietLogger())
-	runs.decide(launches, func(claim.Token) (supervise.Claim, bool) { return claimOf, found }, allowed, authority)
+	runs.decide(launches, func(claim.Token) (supervise.Claim, bool) { return claimOf, found }, hold, authority)
 	return &startTaskRig{runs: runs, token: token, authority: authority}
 }
 
@@ -139,7 +150,7 @@ func TestEachCheckOfMayIStartRefusesOnItsOwn(t *testing.T) {
 		claimOf    supervise.Claim
 		found      bool
 		launches   startTaskLaunches
-		allowed    func(context.Context, string) (bool, error)
+		hold       func(context.Context, string) (taskWorkHold, error)
 		authority  *startTaskAuthority
 		want       shimwire.StartTaskState
 	}{
@@ -167,28 +178,52 @@ func TestEachCheckOfMayIStartRefusesOnItsOwn(t *testing.T) {
 		{name: "the daemon holds no machine of this claim", generation: startTaskGeneration, session: startTaskSession, found: false,
 			launches: startTaskLaunches{rows: []store.SavedTaskLaunch{row}}, authority: &startTaskAuthority{eligible: true},
 			want: shimwire.StartTaskWait},
-		{name: "the project gives out no work", generation: startTaskGeneration, session: startTaskSession, claimOf: workingClaim(), found: true,
+		{name: "no open launch while the project is paused", generation: startTaskGeneration, session: startTaskSession,
+			claimOf: workingClaim(), found: true, launches: startTaskLaunches{rows: []store.SavedTaskLaunch{otherSession}},
+			authority: &startTaskAuthority{eligible: true},
+			hold:      func(context.Context, string) (taskWorkHold, error) { return taskWorkPaused, nil }, want: shimwire.StartTaskNone},
+		{name: "the project is paused", generation: startTaskGeneration, session: startTaskSession, claimOf: workingClaim(), found: true,
 			launches: startTaskLaunches{rows: []store.SavedTaskLaunch{row}}, authority: &startTaskAuthority{eligible: true},
-			allowed: func(context.Context, string) (bool, error) { return false, nil }, want: shimwire.StartTaskWait},
-		{name: "the daemon cannot read whether work is given out", generation: startTaskGeneration, session: startTaskSession,
+			hold: func(context.Context, string) (taskWorkHold, error) { return taskWorkPaused, nil }, want: shimwire.StartTaskWait},
+		{name: "the daemon is being replaced", generation: startTaskGeneration, session: startTaskSession, claimOf: workingClaim(), found: true,
+			launches: startTaskLaunches{rows: []store.SavedTaskLaunch{row}}, authority: &startTaskAuthority{eligible: true},
+			hold: func(context.Context, string) (taskWorkHold, error) { return taskWorkReplaced, nil }, want: shimwire.StartTaskWait},
+		{name: "the issue is stopped", generation: startTaskGeneration, session: startTaskSession, claimOf: workingClaim(), found: true,
+			launches: startTaskLaunches{rows: []store.SavedTaskLaunch{row}}, authority: &startTaskAuthority{eligible: true},
+			hold: func(context.Context, string) (taskWorkHold, error) { return taskWorkStopped, nil }, want: shimwire.StartTaskNone},
+		{name: "the daemon cannot read what holds the work", generation: startTaskGeneration, session: startTaskSession,
 			claimOf: workingClaim(), found: true, launches: startTaskLaunches{rows: []store.SavedTaskLaunch{row}},
 			authority: &startTaskAuthority{eligible: true},
-			allowed:   func(context.Context, string) (bool, error) { return false, errors.New("the store did not answer") },
-			want:      shimwire.StartTaskWait},
+			hold: func(context.Context, string) (taskWorkHold, error) {
+				return taskWorkUnread, errors.New("the store did not answer")
+			},
+			want: shimwire.StartTaskWait},
 		{name: "Dispatch refuses the launch", generation: startTaskGeneration, session: startTaskSession, claimOf: workingClaim(), found: true,
 			launches: startTaskLaunches{rows: []store.SavedTaskLaunch{row}}, authority: &startTaskAuthority{},
 			want: shimwire.StartTaskNone},
+		{name: "Dispatch does not know the attempt, 404", generation: startTaskGeneration, session: startTaskSession,
+			claimOf: workingClaim(), found: true, launches: startTaskLaunches{rows: []store.SavedTaskLaunch{row}},
+			authority: &startTaskAuthority{eligible: true, errOf: map[string]error{"binding-1": dispatchStatus(http.StatusNotFound)}},
+			want:      shimwire.StartTaskNone},
+		{name: "the launch is not the current one, 409", generation: startTaskGeneration, session: startTaskSession,
+			claimOf: workingClaim(), found: true, launches: startTaskLaunches{rows: []store.SavedTaskLaunch{row}},
+			authority: &startTaskAuthority{eligible: true, errOf: map[string]error{"binding-1": dispatchStatus(http.StatusConflict)}},
+			want:      shimwire.StartTaskNone},
+		{name: "control: Dispatch fails with 500", generation: startTaskGeneration, session: startTaskSession,
+			claimOf: workingClaim(), found: true, launches: startTaskLaunches{rows: []store.SavedTaskLaunch{row}},
+			authority: &startTaskAuthority{eligible: true, errOf: map[string]error{"binding-1": dispatchStatus(http.StatusInternalServerError)}},
+			want:      shimwire.StartTaskWait},
 		{name: "Dispatch does not answer", generation: startTaskGeneration, session: startTaskSession, claimOf: workingClaim(), found: true,
-			launches: startTaskLaunches{rows: []store.SavedTaskLaunch{row}},
+			launches:  startTaskLaunches{rows: []store.SavedTaskLaunch{row}},
 			authority: &startTaskAuthority{err: errors.New("Dispatch did not answer")}, want: shimwire.StartTaskWait},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			allowed := tc.allowed
-			if allowed == nil {
-				allowed = givesWork
+			hold := tc.hold
+			if hold == nil {
+				hold = givesWork
 			}
-			rig := newStartTaskRigWith(t, tc.claimOf, tc.found, tc.launches, allowed, tc.authority)
+			rig := newStartTaskRigWith(t, tc.claimOf, tc.found, tc.launches, hold, tc.authority)
 			if answer := rig.ask(t, tc.generation, tc.session); answer.State != tc.want {
 				t.Fatalf("%s = %+v, want %s", tc.name, answer, tc.want)
 			}
@@ -239,5 +274,103 @@ func TestADaemonThatDecidesNothingYetAnswersWait(t *testing.T) {
 	answer := runs.StartTask(context.Background(), token, shimwire.LauncherStartTask{ID: "ask-3", Generation: 1, Session: "ses-1"})
 	if answer.State != shimwire.StartTaskWait || answer.Reason == "" {
 		t.Fatalf("the answer of a daemon that decides nothing = %+v, want wait with a reason", answer)
+	}
+}
+
+func TestTheOneEligibleLaunchOfTheSessionIsTheAnswer(t *testing.T) {
+	t.Parallel()
+	token, err := claim.NewToken("s1", startTaskIssue, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	older := startTaskLaunchRow(token, startTaskSession, startTaskGeneration)
+	older.Attempt, older.Launch, older.BindingID = "attempt-old", 2, "binding-old"
+	present := startTaskLaunchRow(token, startTaskSession, startTaskGeneration)
+	authority := &startTaskAuthority{eligible: true, errOf: map[string]error{"binding-old": dispatchStatus(http.StatusConflict)}}
+	rig := newStartTaskRig(t, workingClaim(), true, startTaskLaunches{rows: []store.SavedTaskLaunch{older, present}}, authority)
+	answer := rig.ask(t, startTaskGeneration, startTaskSession)
+	if answer.State != shimwire.StartTaskMayStart || answer.Launch == nil || answer.Launch.Attempt != startTaskAttempt {
+		t.Fatalf("the answer = %+v, want may-start with the launch of %s, not the higher number of the older attempt", answer, startTaskAttempt)
+	}
+}
+
+func TestMoreThanOneCurrentLaunchOfARunAnswersWait(t *testing.T) {
+	t.Parallel()
+	token, err := claim.NewToken("s1", startTaskIssue, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := startTaskLaunchRow(token, startTaskSession, startTaskGeneration)
+	second.Attempt, second.BindingID = "attempt-2", "binding-2"
+	rig := newStartTaskRig(t, workingClaim(), true,
+		startTaskLaunches{rows: []store.SavedTaskLaunch{startTaskLaunchRow(token, startTaskSession, startTaskGeneration), second}},
+		&startTaskAuthority{eligible: true})
+	if answer := rig.ask(t, startTaskGeneration, startTaskSession); answer.State != shimwire.StartTaskWait {
+		t.Fatalf("two current launches = %+v, want wait", answer)
+	}
+}
+
+func TestTheWorkHoldOfAnIssueComesFromTheStore(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	project, err := claim.ProjectToken("LEGION")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatchProject: "LEGION", projectID: project, releaseMark: &projectRelease{}}
+
+	hold, err := w.taskWorkHold(ctx, custodyTestIssue)
+	if err != nil || hold != taskWorkFree {
+		t.Fatalf("control: the hold of a running issue = %q, %v; want none", hold, err)
+	}
+	if allowed, err := w.taskLaunchAllowed(ctx, custodyTestIssue); !allowed || err != nil {
+		t.Fatalf("control: taskLaunchAllowed of a running issue = %t, %v; want true", allowed, err)
+	}
+
+	if _, err := st.Pool().Exec(ctx, `update issues set stopped_by = $1 where key = $1`, custodyTestIssue); err != nil {
+		t.Fatal(err)
+	}
+	hold, err = w.taskWorkHold(ctx, custodyTestIssue)
+	if err != nil || hold != taskWorkStopped {
+		t.Fatalf("the hold of a stopped issue = %q, %v; want %q", hold, err, taskWorkStopped)
+	}
+	if allowed, err := w.taskLaunchAllowed(ctx, custodyTestIssue); allowed || err != nil {
+		t.Fatalf("taskLaunchAllowed of a stopped issue = %t, %v; want false, as before", allowed, err)
+	}
+
+	if _, err := st.Pool().Exec(ctx, `update issues set stopped_by = '' where key = $1`, custodyTestIssue); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := st.Pool().Exec(ctx, `insert into project_pauses (project, began_at, by_kind, reason)
+		values ('LEGION', now(), 'operator', 'the model provider is down')`); err != nil {
+		t.Fatal(err)
+	}
+	hold, err = w.taskWorkHold(ctx, custodyTestIssue)
+	if err != nil || hold != taskWorkPaused {
+		t.Fatalf("the hold while the project is paused = %q, %v; want %q", hold, err, taskWorkPaused)
+	}
+	if _, err := st.Pool().Exec(ctx, `update project_pauses set ended_at = now(), ended_by_kind = 'operator', ended_by_session = '' where ended_at is null`); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := st.StartProjectRelease(ctx, "LEGION", time.Now, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	hold, err = w.taskWorkHold(ctx, custodyTestIssue)
+	if err != nil || hold != taskWorkReleased {
+		t.Fatalf("the hold while the project is being released = %q, %v; want %q", hold, err, taskWorkReleased)
+	}
+	if _, err := st.Pool().Exec(ctx, `update project_releases set ended_at = now() where ended_at is null`); err != nil {
+		t.Fatal(err)
+	}
+	w.releaseMark.mark()
+	hold, err = w.taskWorkHold(ctx, custodyTestIssue)
+	if err != nil || hold != taskWorkReplaced {
+		t.Fatalf("the hold while the daemon is being replaced = %q, %v; want %q", hold, err, taskWorkReplaced)
+	}
+	if allowed, err := w.taskLaunchAllowed(ctx, custodyTestIssue); allowed || err != nil {
+		t.Fatalf("taskLaunchAllowed while the daemon is being replaced = %t, %v; want false, as before", allowed, err)
 	}
 }
