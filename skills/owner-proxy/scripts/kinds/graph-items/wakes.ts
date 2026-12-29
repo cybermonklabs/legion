@@ -1,8 +1,8 @@
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { DAY_MS } from "./day.ts";
-import { asObject, field, isStrings, stringField } from "../../lib/json.ts";
 import { Unreadable } from "../../lib/commands.ts";
+import { asObject, field, isStrings, stringField } from "../../lib/json.ts";
+import { DAY_MS } from "./day.ts";
 import type { GraphPrevious } from "./source.ts";
 
 export interface DispatchActor {

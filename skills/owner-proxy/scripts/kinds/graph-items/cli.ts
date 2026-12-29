@@ -1,11 +1,11 @@
-import { ArgsError, parseFlags } from "./args.ts";
+import type { DispatchGet } from "../../lib/commands.ts";
 import type { GraphConfig, Mode } from "../../lib/graph-config.ts";
+import { ArgsError, parseFlags } from "./args.ts";
+import { settleCommand } from "./cli-settle.ts";
+import { readCommand, writeCommand } from "./cli-write.ts";
 import { CoverageUnreadable, type GhGet, type PullRequest, reviewCoverage } from "./coverage.ts";
 import type { RunCtx } from "./ctx.ts";
 import type { GraphEntry } from "./entry.ts";
-import type { DispatchGet } from "../../lib/commands.ts";
-import { readCommand, writeCommand } from "./cli-write.ts";
-import { settleCommand } from "./cli-settle.ts";
 
 export interface GraphCliDeps {
   run: RunCtx;

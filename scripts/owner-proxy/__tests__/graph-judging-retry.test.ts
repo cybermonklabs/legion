@@ -1,9 +1,9 @@
 import { beforeEach, expect, test } from "bun:test";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { refusalOf } from "../../owner-proxy-audit/backtest-judge.ts";
 import type { GraphEntry } from "../../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
-import type { JudgeRun } from "../../../skills/owner-proxy/scripts/lib/graph-judge.ts";
 import { judgeGraphItem } from "../../../skills/owner-proxy/scripts/kinds/graph-items/judging.ts";
+import type { JudgeRun } from "../../../skills/owner-proxy/scripts/lib/graph-judge.ts";
+import { refusalOf } from "../../owner-proxy-audit/backtest-judge.ts";
 import { A, B, CLOSE, entry, fenced, work } from "./fixtures/graph-kind.ts";
 import { judging } from "./fixtures/judging-harness.ts";
 

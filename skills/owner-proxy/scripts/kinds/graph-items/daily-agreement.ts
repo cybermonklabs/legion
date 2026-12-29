@@ -1,3 +1,4 @@
+import type { DispatchGet } from "../../lib/commands.ts";
 import type { GraphConfig } from "../../lib/graph-config.ts";
 import type { GhGet } from "./coverage.ts";
 import type { RunCtx } from "./ctx.ts";
@@ -7,7 +8,6 @@ import { OUTCOMES, outcomeEvents, type RecordOutcomes } from "./outcome.ts";
 import { agreementOf, verdictOutcomes } from "./outcome-agreement.ts";
 import { datedFacts } from "./outcome-facts.ts";
 import { githubHistory, rfc3339 } from "./outcome-history.ts";
-import type { DispatchGet } from "../../lib/commands.ts";
 
 const AGREEMENT_LINE = "graph_items shadow, outcome within 7 days:";
 const EPOCH = "1970-01-01T00:00:00Z";

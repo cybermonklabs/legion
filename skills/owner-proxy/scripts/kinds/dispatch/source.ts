@@ -1,4 +1,4 @@
-import { GRAPH_ASK_PREFIX } from "../../lib/ask-marker.ts";
+import { GRAPH_ASK_PREFIX, graphAskPath } from "../../lib/ask-marker.ts";
 import type { ProxyConfig } from "../../lib/config.ts";
 import type { EventIndexRow, Source, SourceEvent, SourceResult, SourceScope } from "../registry.ts";
 import { askItem, object, text, timestamp, type WireKind } from "./shape.ts";
@@ -59,6 +59,13 @@ function queryOf(scope: SourceScope, kind: WireKind, inbox: boolean): URLSearchP
   return query;
 }
 
+// The graph_items kind owns the asks it makes. The Inbox query asks Dispatch to leave
+// them out; the source drops any that a server without that filter still returns.
+function isGraphAsk(row: unknown, kind: WireKind): boolean {
+  const question = object(row)?.question;
+  return kind === "question" && typeof question === "string" && graphAskPath(question) !== null;
+}
+
 function inScope(scope: SourceScope, project: string): boolean {
   return (scope.projects?.includes(project) ?? true) && !scope.excludeProjects?.includes(project);
 }
@@ -75,13 +82,15 @@ async function readInbox(
   try {
     const rows = await read(scope.config, `/api/v1/inbox?${query}`);
     if (!Array.isArray(rows)) throw new Error("Dispatch Inbox did not return a list");
-    const items = rows.map((row) => {
-      const item = askItem(row, kind);
-      if (!inScope(scope, item.project)) {
-        throw new Error("Dispatch Inbox returned an item outside the project scope");
-      }
-      return item;
-    });
+    const items = rows
+      .filter((row) => !isGraphAsk(row, kind))
+      .map((row) => {
+        const item = askItem(row, kind);
+        if (!inScope(scope, item.project)) {
+          throw new Error("Dispatch Inbox returned an item outside the project scope");
+        }
+        return item;
+      });
     return { ok: true, count: items.length, items };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
@@ -131,6 +140,7 @@ async function readEvent(
     default:
       throw new Error(`Dispatch returned an invalid ask state for event ${event.id}`);
   }
+  if (isGraphAsk(ask, kind)) return null;
   const item = askItem(
     {
       ...ask,

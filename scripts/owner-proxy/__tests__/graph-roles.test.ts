@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { namesPerson, rolesOf } from "../../../skills/owner-proxy/scripts/kinds/graph-items/roles.ts";
+import {
+  namesPerson,
+  rolesOf,
+} from "../../../skills/owner-proxy/scripts/kinds/graph-items/roles.ts";
 
 const ADA = "Ada Lovelace";
 

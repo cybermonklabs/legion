@@ -1,8 +1,8 @@
 import { field, listField, stringField, stringsField } from "../../lib/json.ts";
 import { RecordTextError, recordFacts } from "./frontmatter.ts";
-import { namesOf, ownsIt, waitsOnIt } from "./roles.ts";
 import { ASK_ID, issueKey } from "./outcome-facts.ts";
 import { rfc3339 } from "./outcome-history.ts";
+import { namesOf, ownsIt, waitsOnIt } from "./roles.ts";
 
 export type Outcome = "close" | "link" | "hand_on" | "ask";
 export const OUTCOMES: readonly Outcome[] = ["close", "link", "hand_on", "ask"];

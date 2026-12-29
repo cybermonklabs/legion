@@ -1,7 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { MAX_NEEDED_ISSUES, type Search } from "./answer.ts";
 import { field, isStrings } from "../../lib/json.ts";
+import { MAX_NEEDED_ISSUES, type Search } from "./answer.ts";
 import { type DispatchRead, knownIssueKeys } from "./packet.ts";
 import { issueText } from "./packet-text.ts";
 

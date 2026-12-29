@@ -1,0 +1,68 @@
+import { Unreadable } from "../../lib/commands.ts";
+import type { ProxyConfig } from "../../lib/config.ts";
+import type { JsonValue, SourceItem, SourceResult } from "../registry.ts";
+import type { GraphDeps } from "./deps.ts";
+import type { GraphEntry } from "./entry.ts";
+import { graphWake } from "./graph-wake.ts";
+import { graphItemUrl } from "./keys.ts";
+import { type GraphCandidate, graphCandidates } from "./listing.ts";
+import { readGraphRecords } from "./records.ts";
+
+// The engine lists an item when its revision changes, so the revision carries the
+// kind's own reason to judge the record now. A record the kind has no work for keeps
+// one revision while its hash stands, and the judge closes the engine's item at it.
+export function engineRevision(
+  sha256: string,
+  candidate: GraphCandidate | undefined,
+  mode: ProxyConfig["graph"]["mode"]
+): JsonValue {
+  if (candidate === undefined) return { sha256, work: null };
+  const { reason, entry } = candidate;
+  return { sha256, work: reason, entry: entry?.id ?? null, at: entry?.at ?? null, mode };
+}
+
+// One graph read per wake: the waiting read, the reconcile read and the gap read of
+// one scope all answer from it.
+export async function readGraphSource(config: ProxyConfig, deps: GraphDeps): Promise<SourceResult> {
+  const graph = config.graph;
+  let entries: GraphEntry[];
+  try {
+    entries = await readGraphRecords(deps.dispatchGet, graph.recordsProject);
+  } catch (error) {
+    if (!(error instanceof Unreadable)) throw error;
+    return { ok: false, error: error.message, reason: error.message };
+  }
+  const wake = await graphWake(graph, entries, { ...deps, get: deps.dispatchGet });
+  if (wake === null) return { ok: true, count: 0, items: [] };
+  const { record } = wake;
+  if (!record.ok) {
+    return {
+      ok: false,
+      error: record.reason,
+      reason: record.reason,
+      dispatch_actor: record.dispatch_actor,
+    };
+  }
+  const listed = graphCandidates({ items: wake.items, entries, asks: wake.asks, now: deps.now() });
+  const work = new Map(listed.candidates.map((c) => [c.item.path, c]));
+  const first = new Map<string, string>();
+  for (const entry of entries) if (!first.has(entry.item)) first.set(entry.item, entry.at);
+  const items: SourceItem[] = wake.items.map((item) => ({
+    item: graphItemUrl(graph.repository, item.path),
+    project: graph.recordsProject,
+    revision: engineRevision(item.sha256, work.get(item.path), graph.mode),
+    arrived: first.get(item.path) ?? record.at,
+    keys: [item.path],
+  }));
+  return {
+    ok: true,
+    count: items.length,
+    items,
+    owner: record.owner,
+    waiting_on: record.waiting_on,
+    listed: record.listed,
+    running: record.running,
+    waiting: record.waiting,
+    dispatch_actor: record.dispatch_actor,
+  };
+}

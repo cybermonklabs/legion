@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The owner-proxy skill judges the owner's open context-graph records as a fifth kind, `graph_items`,
+  inside the owner proxy's own wake. It is `off` until the config sets `kinds.graph_items` and the
+  `graph` keys. In `shadow` it records each verdict in the `## graph_records` section of the day's
+  record document and writes nothing; in `decide` it performs the act the judge chose. The daily
+  report gives the kind's lines, and the questions source leaves out the asks the kind makes.
+time: 2026-12-29T12:09:00Z
+custom:
+  Issue: INFRA-8206

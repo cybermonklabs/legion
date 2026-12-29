@@ -2,9 +2,9 @@ import { beforeEach, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { judgeGraphItem } from "../../../skills/owner-proxy/scripts/kinds/graph-items/judging.ts";
 import { Findings } from "../../owner-proxy-audit/findings.ts";
 import { checkJudgeRuns } from "../../owner-proxy-audit/state-dir.ts";
-import { judgeGraphItem } from "../../../skills/owner-proxy/scripts/kinds/graph-items/judging.ts";
 import { A, CLOSE, fenced, LINK, NOW, work } from "./fixtures/graph-kind.ts";
 import { judging } from "./fixtures/judging-harness.ts";
 

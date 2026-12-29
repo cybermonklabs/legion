@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { type GraphDailyDeps, graphDailyLines } from "../../../skills/owner-proxy/scripts/kinds/graph-items/daily.ts";
+import {
+  type GraphDailyDeps,
+  graphDailyLines,
+} from "../../../skills/owner-proxy/scripts/kinds/graph-items/daily.ts";
 import type { GraphEntry } from "../../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
 import type { WakeRecord } from "../../../skills/owner-proxy/scripts/kinds/graph-items/wakes.ts";
 import { config, entry, graphCtx, HOUR_MS, NOW } from "./fixtures/graph-kind.ts";

@@ -3,7 +3,11 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { MAX_NEEDED_ISSUES } from "../../../skills/owner-proxy/scripts/kinds/graph-items/answer.ts";
-import { type NeedsDeps, SEARCH_BYTES, serveNeeds } from "../../../skills/owner-proxy/scripts/kinds/graph-items/needs.ts";
+import {
+  type NeedsDeps,
+  SEARCH_BYTES,
+  serveNeeds,
+} from "../../../skills/owner-proxy/scripts/kinds/graph-items/needs.ts";
 
 const scratch = temporaryDirectories("graph-needs");
 let dir: string;

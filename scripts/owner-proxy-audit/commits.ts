@@ -1,6 +1,6 @@
+import type { GhGet } from "../../skills/owner-proxy/scripts/kinds/graph-items/coverage.ts";
 import { captureCommand, Unreadable } from "../../skills/owner-proxy/scripts/lib/commands.ts";
 import { field } from "../../skills/owner-proxy/scripts/lib/json.ts";
-import type { GhGet } from "../../skills/owner-proxy/scripts/kinds/graph-items/coverage.ts";
 import { message } from "./findings.ts";
 import { inside } from "./window.ts";
 

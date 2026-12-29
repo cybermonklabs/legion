@@ -1,5 +1,19 @@
 #!/usr/bin/env bun
 import { writeFile } from "node:fs/promises";
+import type { GhGet } from "../../skills/owner-proxy/scripts/kinds/graph-items/coverage.ts";
+import {
+  CTX_READ_TIMEOUT_MS,
+  type RunCtx,
+  spawnCtx,
+} from "../../skills/owner-proxy/scripts/kinds/graph-items/ctx.ts";
+import { DAY_MS } from "../../skills/owner-proxy/scripts/kinds/graph-items/day.ts";
+import {
+  type GraphEntry,
+  type GraphVerdict,
+  latestEntries,
+} from "../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
+import { sha256Hex } from "../../skills/owner-proxy/scripts/kinds/graph-items/frontmatter.ts";
+import { readGraphItems } from "../../skills/owner-proxy/scripts/kinds/graph-items/source.ts";
 import {
   captureCommand,
   type DispatchGet,
@@ -8,12 +22,6 @@ import {
   Unreadable,
 } from "../../skills/owner-proxy/scripts/lib/commands.ts";
 import { field } from "../../skills/owner-proxy/scripts/lib/json.ts";
-import type { GhGet } from "../../skills/owner-proxy/scripts/kinds/graph-items/coverage.ts";
-import { CTX_READ_TIMEOUT_MS, type RunCtx, spawnCtx } from "../../skills/owner-proxy/scripts/kinds/graph-items/ctx.ts";
-import { DAY_MS } from "../../skills/owner-proxy/scripts/kinds/graph-items/day.ts";
-import { type GraphEntry, type GraphVerdict, latestEntries } from "../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
-import { sha256Hex } from "../../skills/owner-proxy/scripts/kinds/graph-items/frontmatter.ts";
-import { readGraphItems } from "../../skills/owner-proxy/scripts/kinds/graph-items/source.ts";
 import { type Commits, type Git, gitCommits, githubCommits, gitRunner } from "./commits.ts";
 import { checkAsk, faultWritesWithoutCommit, linksOf } from "./decide-acts.ts";
 import { checkEvents, windowEvents } from "./events.ts";

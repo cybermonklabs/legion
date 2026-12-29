@@ -1,11 +1,11 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { GraphConfig } from "../../lib/graph-config.ts";
+import { field, isStrings } from "../../lib/json.ts";
 import { COST_LINE, costLine, dayOutcomes } from "./cost.ts";
-import { type MetricsGet } from "./metrics.ts";
 import type { OutcomeDeps } from "./daily-agreement.ts";
 import type { GraphEntry } from "./entry.ts";
-import { field, isStrings } from "../../lib/json.ts";
+import type { MetricsGet } from "./metrics.ts";
 import { outcomeEvents } from "./outcome.ts";
 import { datedFacts } from "./outcome-facts.ts";
 import { githubHistory } from "./outcome-history.ts";

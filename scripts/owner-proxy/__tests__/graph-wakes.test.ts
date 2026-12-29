@@ -2,9 +2,6 @@ import { beforeEach, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { Findings } from "../../owner-proxy-audit/findings.ts";
-import { wakeActors } from "../../owner-proxy-audit/state-dir.ts";
-import { Unreadable } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 import {
   actorOf,
   appendWake,
@@ -13,6 +10,9 @@ import {
   readWakes,
   type WakeRecord,
 } from "../../../skills/owner-proxy/scripts/kinds/graph-items/wakes.ts";
+import { Unreadable } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
+import { Findings } from "../../owner-proxy-audit/findings.ts";
+import { wakeActors } from "../../owner-proxy-audit/state-dir.ts";
 import { A, B } from "./fixtures/graph-kind.ts";
 
 const scratch = temporaryDirectories("graph-wakes");

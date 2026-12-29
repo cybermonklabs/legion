@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 import { performAct } from "../../../skills/owner-proxy/scripts/kinds/graph-items/act.ts";
-import { type GraphAct, type GraphEntry, parseGraphEntry } from "../../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
+import {
+  type GraphAct,
+  type GraphEntry,
+  parseGraphEntry,
+} from "../../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
 import { A, CLOSE, config, entry, LINK, NOW, work } from "./fixtures/graph-kind.ts";
 
 const ITEM = work(A, { mode: "decide" });
@@ -296,11 +300,14 @@ test.each([
   ["a timeout", "request timed out\n"],
   ["no connection", "could not reach Dispatch\n"],
   ["a made issue", `${SAID.issue as string}; the assignment failed\n`],
-])("exit 1 with %s is unknown: Dispatch exits 1 when it refused, failed or was not reached", async (_, stdout) => {
-  const r = await perform(HAND_ON, { dispatch: { code: 1, stdout } });
-  expect(r.order).toEqual(["read", "unknown", "issue", "unknown"]);
-  expect(r.last).toMatchObject({ state: "unknown", sha_expected: ITEM.revision, act: HAND_ON });
-});
+])(
+  "exit 1 with %s is unknown: Dispatch exits 1 when it refused, failed or was not reached",
+  async (_, stdout) => {
+    const r = await perform(HAND_ON, { dispatch: { code: 1, stdout } });
+    expect(r.order).toEqual(["read", "unknown", "issue", "unknown"]);
+    expect(r.last).toMatchObject({ state: "unknown", sha_expected: ITEM.revision, act: HAND_ON });
+  }
+);
 
 test("exit 2 is a usage error, which made nothing, so the item is judged again", async () => {
   const r = await perform(HAND_ON, { dispatch: { code: 2, stdout: "unknown flag --spec-file\n" } });

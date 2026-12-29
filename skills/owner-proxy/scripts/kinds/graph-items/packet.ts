@@ -1,21 +1,21 @@
-import {
-  issueText,
-  threadText,
-  THREAD_MESSAGES,
-  THREAD_BYTES,
-  ISSUE_BYTES,
-} from "./packet-text.ts";
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { graphAskLine } from "../../lib/ask-marker.ts";
 import { type DispatchGet, Unreadable } from "../../lib/commands.ts";
 import { field, stringField } from "../../lib/json.ts";
-import { type Coverage, type GhGet, type PullRequest } from "./coverage.ts";
-import { type RunCtx } from "./ctx.ts";
+import type { Coverage, GhGet, PullRequest } from "./coverage.ts";
+import type { RunCtx } from "./ctx.ts";
 import { type RecordFacts, RecordTextError, recordFacts } from "./frontmatter.ts";
 import type { GraphWorkItem } from "./listing.ts";
-import { itemProjectOf } from "./projects.ts";
 import { readArchitectures, readGithubItems, readOpenAsks } from "./packet-reads.ts";
+import {
+  ISSUE_BYTES,
+  issueText,
+  THREAD_BYTES,
+  THREAD_MESSAGES,
+  threadText,
+} from "./packet-text.ts";
+import { itemProjectOf } from "./projects.ts";
 import { type ShownRecord, showRecord } from "./source.ts";
 
 export type DispatchRead = (key: string) => Promise<{ ok: boolean; text: string }>;

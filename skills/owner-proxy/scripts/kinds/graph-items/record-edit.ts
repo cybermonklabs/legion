@@ -1,5 +1,5 @@
-import { FRONTMATTER } from "./frontmatter.ts";
 import { asObject, isStrings } from "../../lib/json.ts";
+import { FRONTMATTER } from "./frontmatter.ts";
 
 export interface RecordQuote {
   source: string;

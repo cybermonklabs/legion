@@ -1,10 +1,10 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { type JudgeRun, packetsRootOf } from "../../lib/graph-judge.ts";
+import { isolationFault } from "../../lib/graph-judge-output.ts";
 import { readJudgeAnswer } from "./answer.ts";
 import type { GraphEntry } from "./entry.ts";
 import { FRONTMATTER } from "./frontmatter.ts";
-import { isolationFault } from "../../lib/graph-judge-output.ts";
-import { type JudgeRun, packetsRootOf } from "../../lib/graph-judge.ts";
 import type { GraphWorkItem } from "./listing.ts";
 import { type DispatchSearch, serveNeeds } from "./needs.ts";
 import {

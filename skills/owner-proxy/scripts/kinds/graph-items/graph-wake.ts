@@ -1,13 +1,13 @@
 import { mkdir } from "node:fs/promises";
+import { type DispatchGet, Unreadable } from "../../lib/commands.ts";
 import type { GraphConfig } from "../../lib/graph-config.ts";
+import { packetsRootOf } from "../../lib/graph-judge.ts";
+import { type AskState, readGraphAsks } from "./asks.ts";
 import type { RunCtx } from "./ctx.ts";
 import type { GraphEntry } from "./entry.ts";
-import { type DispatchGet, Unreadable } from "../../lib/commands.ts";
-import { packetsRootOf } from "../../lib/graph-judge.ts";
 import { type GraphWorkItem, listGraphWork } from "./listing.ts";
 import { type ProjectMap, readProjectMap } from "./projects.ts";
-import { readGraphItems } from "./source.ts";
-import { readGraphAsks } from "./asks.ts";
+import { type GraphOpenItem, readGraphItems } from "./source.ts";
 import { actorOf, appendWake, previousOf, readWakes, type WakeRecord } from "./wakes.ts";
 
 export interface GraphWakeDeps {
@@ -24,6 +24,8 @@ export interface GraphWake {
   record: WakeRecord;
   work: GraphWorkItem[];
   projects: ProjectMap | null;
+  items: GraphOpenItem[];
+  asks: ReadonlyMap<string, AskState>;
 }
 
 export async function graphWake(
@@ -44,7 +46,7 @@ export async function graphWake(
       dispatch_actor: actor,
     };
     await appendWake(deps.state, record);
-    return { record, work: [], projects: null };
+    return { record, work: [], projects: null, items: [], asks: new Map() };
   };
   if (actor === null) {
     const said = whoami.text.trim().split("\n")[0];
@@ -91,5 +93,5 @@ export async function graphWake(
     dispatch_actor: actor,
   };
   await appendWake(deps.state, record);
-  return { record, work: listing.work, projects };
+  return { record, work: listing.work, projects, items: read.items, asks: asks.asks };
 }

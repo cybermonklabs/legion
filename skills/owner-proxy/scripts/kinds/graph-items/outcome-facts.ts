@@ -2,9 +2,9 @@ import { type DispatchGet, Unreadable } from "../../lib/commands.ts";
 import { asObject, field, listField } from "../../lib/json.ts";
 import type { GhGet } from "./coverage.ts";
 import { CTX_READ_TIMEOUT_MS, type RunCtx } from "./ctx.ts";
-import { ctxErrorText, envelopeData } from "./source.ts";
 import type { DatedFacts } from "./outcome.ts";
 import { renderHeader, rfc3339 } from "./outcome-history.ts";
+import { ctxErrorText, envelopeData } from "./source.ts";
 
 const DISPATCH_ISSUE = /^(?:dispatch:\/\/|https?:\/\/[^/]+\/issues\/)([A-Z][A-Z0-9]*-\d+)\/?$/;
 const GITHUB_ITEM = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/(?:pull|issues)\/(\d+)\/?$/;

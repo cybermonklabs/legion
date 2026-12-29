@@ -46,3 +46,5 @@ A project mode overrides the owner's mode for that kind. Check the latest round 
 ### Graph items
 
 `kinds.graph_items` defaults to `off` and is set at owner scope. A live graph kind requires `graph.person`, `graph.server` (an HTTP or HTTPS URL), `graph.repository` (`owner/repo`) and `due.graph_item` (the verdict deadline). `graph.metrics_project` optionally names the Google Cloud project for cost readings. Set `records` to a Dispatch project reference if `ledger` points elsewhere. If `ledger` is absent, `records` supplies its location.
+
+The graph kind keeps its own entries in the `## graph_records` section of the day's record document in the `records` project, apart from the engine's `## graph_items` entries. A graph item's key is the GitHub URL of its record file, `https://github.com/<graph.repository>/blob/HEAD/<path>`, with each path segment URL-encoded. The kind maps the URL back to the path before each read, act and record.

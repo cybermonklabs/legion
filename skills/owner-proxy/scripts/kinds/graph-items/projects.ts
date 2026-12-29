@@ -1,5 +1,5 @@
-import { field, stringField } from "../../lib/json.ts";
 import { type DispatchGet, getOk, Unreadable } from "../../lib/commands.ts";
+import { field, stringField } from "../../lib/json.ts";
 
 export interface ProjectMap {
   projects: ReadonlySet<string>;

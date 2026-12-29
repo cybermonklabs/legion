@@ -1,3 +1,4 @@
+import "./kinds/graph-items/register.ts";
 import { registeredKind, type WorkItem } from "./kinds/registry.ts";
 import { registerCommand, runCommand } from "./lib/cli.ts";
 import { judgeCommand } from "./lib/judge.ts";

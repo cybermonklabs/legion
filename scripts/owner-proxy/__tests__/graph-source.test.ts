@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test";
-import type { DispatchGet } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
-import type { GraphConfig } from "../../../skills/owner-proxy/scripts/lib/graph-config.ts";
-import type { CtxResult, RunCtx } from "../../../skills/owner-proxy/scripts/kinds/graph-items/ctx.ts";
+import { readGraphAsks } from "../../../skills/owner-proxy/scripts/kinds/graph-items/asks.ts";
+import type {
+  CtxResult,
+  RunCtx,
+} from "../../../skills/owner-proxy/scripts/kinds/graph-items/ctx.ts";
 import type { GraphEntry } from "../../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
 import { readGraphItems } from "../../../skills/owner-proxy/scripts/kinds/graph-items/source.ts";
-import { readGraphAsks } from "../../../skills/owner-proxy/scripts/kinds/graph-items/asks.ts";
+import type { DispatchGet } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
+import type { GraphConfig } from "../../../skills/owner-proxy/scripts/lib/graph-config.ts";
 
 const PERSON = "Ada Lovelace";
 

@@ -3,6 +3,33 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { flag } from "../../skills/owner-proxy/scripts/kinds/graph-items/args.ts";
+import type { GhGet } from "../../skills/owner-proxy/scripts/kinds/graph-items/coverage.ts";
+import {
+  CTX_READ_TIMEOUT_MS,
+  type RunCtx,
+  spawnCtx,
+} from "../../skills/owner-proxy/scripts/kinds/graph-items/ctx.ts";
+import type { GraphEntry } from "../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
+import {
+  OUTCOMES,
+  type OutcomeEvent,
+  outcomeEvents,
+  type RecordOutcomes,
+  type RecordVersion,
+  type UndatedOutcome,
+} from "../../skills/owner-proxy/scripts/kinds/graph-items/outcome.ts";
+import {
+  agreementOf,
+  verdictOutcomes,
+} from "../../skills/owner-proxy/scripts/kinds/graph-items/outcome-agreement.ts";
+import { datedFacts } from "../../skills/owner-proxy/scripts/kinds/graph-items/outcome-facts.ts";
+import {
+  gitHistory,
+  githubHistory,
+  rfc3339,
+} from "../../skills/owner-proxy/scripts/kinds/graph-items/outcome-history.ts";
+import { packetText } from "../../skills/owner-proxy/scripts/kinds/graph-items/packet.ts";
+import { readStateEntries } from "../../skills/owner-proxy/scripts/kinds/graph-items/state.ts";
 import {
   captureCommand,
   captureText,
@@ -12,22 +39,13 @@ import {
   ghAnswer,
   Unreadable,
 } from "../../skills/owner-proxy/scripts/lib/commands.ts";
-import type { GhGet } from "../../skills/owner-proxy/scripts/kinds/graph-items/coverage.ts";
-import { CTX_READ_TIMEOUT_MS, type RunCtx, spawnCtx } from "../../skills/owner-proxy/scripts/kinds/graph-items/ctx.ts";
-import type { GraphEntry } from "../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
-import { field, stringField } from "../../skills/owner-proxy/scripts/lib/json.ts";
 import {
   judgeHomeOf,
   modelsFileOf,
   packetsRootOf,
   resolveJudgeOmp,
 } from "../../skills/owner-proxy/scripts/lib/graph-judge.ts";
-import { OUTCOMES, type OutcomeEvent, outcomeEvents, type RecordOutcomes, type RecordVersion, type UndatedOutcome } from "../../skills/owner-proxy/scripts/kinds/graph-items/outcome.ts";
-import { agreementOf, verdictOutcomes } from "../../skills/owner-proxy/scripts/kinds/graph-items/outcome-agreement.ts";
-import { datedFacts } from "../../skills/owner-proxy/scripts/kinds/graph-items/outcome-facts.ts";
-import { gitHistory, githubHistory, rfc3339 } from "../../skills/owner-proxy/scripts/kinds/graph-items/outcome-history.ts";
-import { packetText } from "../../skills/owner-proxy/scripts/kinds/graph-items/packet.ts";
-import { readStateEntries } from "../../skills/owner-proxy/scripts/kinds/graph-items/state.ts";
+import { field, stringField } from "../../skills/owner-proxy/scripts/lib/json.ts";
 import { type CaseJudgeCall, caseJudge, type JudgeAnswer, refusalOf } from "./backtest-judge.ts";
 import {
   buildPacket,

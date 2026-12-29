@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 import type { GraphEntry } from "../../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
-import { promptOf, reversalFault } from "../../../skills/owner-proxy/scripts/kinds/graph-items/judging.ts";
+import {
+  promptOf,
+  reversalFault,
+} from "../../../skills/owner-proxy/scripts/kinds/graph-items/judging.ts";
 import { printable } from "../../../skills/owner-proxy/scripts/kinds/graph-items/print.ts";
 import { CLOSE, entry, NOW, recordText } from "./fixtures/graph-kind.ts";
 

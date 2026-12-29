@@ -1,5 +1,5 @@
-import { isDispatchAct } from "./act.ts";
 import type { GraphConfig } from "../../lib/graph-config.ts";
+import { isDispatchAct } from "./act.ts";
 import { type GraphEntry, type GraphVerdict, latestEntries } from "./entry.ts";
 import { lastReadable, type WakeRecord } from "./wakes.ts";
 

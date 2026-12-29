@@ -1,6 +1,6 @@
 import type { GraphEntry } from "../../../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
-import type { JudgeRun } from "../../../../skills/owner-proxy/scripts/lib/graph-judge.ts";
 import type { JudgingDeps } from "../../../../skills/owner-proxy/scripts/kinds/graph-items/judging.ts";
+import type { JudgeRun } from "../../../../skills/owner-proxy/scripts/lib/graph-judge.ts";
 import { type CtxStub, graphCtx, judgeRun, NOW, packetDeps } from "./graph-kind.ts";
 
 export type Answer = (dir: string, prompt: string) => Partial<JudgeRun>;

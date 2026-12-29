@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
+import { readRecordEntries } from "../../../skills/owner-proxy/scripts/kinds/graph-items/record.ts";
 import { recordSlug } from "../../../skills/owner-proxy/scripts/lib/record-doc.ts";
 import { DispatchDocuments } from "../../owner-proxy/__tests__/fixtures/dispatch-documents.ts";
-import { readRecordEntries } from "../../../skills/owner-proxy/scripts/kinds/graph-items/record.ts";
 import {
   auditHarness,
   DECIDE,

@@ -5,7 +5,10 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import type { GhGet } from "../../../skills/owner-proxy/scripts/kinds/graph-items/coverage.ts";
 import type { RunCtx } from "../../../skills/owner-proxy/scripts/kinds/graph-items/ctx.ts";
-import type { GraphEntry, GraphVerdict } from "../../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
+import type {
+  GraphEntry,
+  GraphVerdict,
+} from "../../../skills/owner-proxy/scripts/kinds/graph-items/entry.ts";
 import { sha256Hex } from "../../../skills/owner-proxy/scripts/kinds/graph-items/frontmatter.ts";
 import type { JudgeAnswer } from "../backtest-judge.ts";
 import { type AgreementDeps, main } from "../graph-agreement.ts";

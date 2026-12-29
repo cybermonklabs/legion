@@ -1,7 +1,7 @@
 import { Unreadable } from "../../lib/commands.ts";
 import { asObject, field, stringField, stringsField } from "../../lib/json.ts";
 import { CTX_READ_TIMEOUT_MS, type CtxResult, type RunCtx } from "./ctx.ts";
-import { type Role } from "./entry.ts";
+import type { Role } from "./entry.ts";
 
 export interface GraphOpenItem {
   path: string;
