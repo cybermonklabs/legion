@@ -77,7 +77,11 @@ export function MarkdownPreview({
     else element.setAttribute("elementtiming", mark);
   }, [elementTiming, lead, markdown, tree]);
   const textPaint = (current: boolean) => {
-    if (!current) return;
+    if (!current) {
+      paint.current = undefined;
+      syncTiming();
+      return;
+    }
     const element = root.current;
     if (element === null) return;
     const hasWords = Boolean(element.textContent?.trim());

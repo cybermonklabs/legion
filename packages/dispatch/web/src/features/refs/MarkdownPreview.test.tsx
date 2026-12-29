@@ -518,6 +518,109 @@ test.each([
   }
 );
 
+test("a superseded worker paint never takes the timing mark of the text it replaced", async () => {
+  const worker = installFakeParseWorker();
+  const prose = (name: string): string => `${name} readable prose. `.repeat(300).trim();
+  const paints: boolean[] = [];
+  const { preview, rerender, view } = renderPreview({ lines: 2, markdown: prose("First") });
+  try {
+    await act(() => worker.answer(0));
+    expect(words(preview())).toBe(prose("First"));
+
+    rerender({ lines: 2, markdown: prose("Superseded") });
+    await act(() => worker.waitForRequests(2));
+    rerender({ lines: 2, markdown: prose("Pending") });
+    await act(() => worker.answer(1));
+    await act(() => worker.waitForRequests(3));
+    expect(words(preview())).toBe(prose("Superseded"));
+
+    rerender({
+      lines: 2,
+      markdown: prose("First"),
+      elementTiming: "current",
+      onTextPaint: (hasWords) => {
+        paints.push(hasWords);
+      },
+    });
+    expect(words(preview())).toBe(prose("Superseded"));
+    expect(preview()).toHaveAttribute("data-markdown-pending", "true");
+    expect(preview()).not.toHaveAttribute("elementtiming");
+    expect(paints).toEqual([]);
+
+    await act(() => worker.answer(2));
+    expect(words(preview())).toBe(prose("Pending"));
+    expect(preview()).not.toHaveAttribute("elementtiming");
+    expect(paints).toEqual([]);
+
+    await act(() => worker.answer(3));
+    expect(words(preview())).toBe(prose("First"));
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([true]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a superseded worker paint clears an existing timing mark without hiding marked pending text", async () => {
+  const worker = installFakeParseWorker();
+  const prose = (name: string): string => `${name} readable prose. `.repeat(300).trim();
+  const paints: boolean[] = [];
+  const props: PreviewProps = {
+    elementTiming: "current",
+    lines: 2,
+    markdown: prose("First"),
+    onTextPaint: (hasWords) => {
+      paints.push(hasWords);
+    },
+  };
+  const { preview, rerender, view } = renderPreview(props);
+  try {
+    await act(() => worker.answer(0));
+    expect(words(preview())).toBe(prose("First"));
+    expect(preview()).not.toHaveAttribute("data-markdown-pending");
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([true]);
+
+    rerender({ ...props, markdown: prose("Ignored") });
+    await act(() => worker.waitForRequests(2));
+    rerender(props);
+    await afterFrameAndTasks();
+    expect(words(preview())).toBe(prose("First"));
+    expect(preview()).not.toHaveAttribute("data-markdown-pending");
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([true, true]);
+
+    await act(() => worker.answer(1));
+    expect(words(preview())).toBe(prose("First"));
+    expect(preview()).not.toHaveAttribute("data-markdown-pending");
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([true, true]);
+
+    rerender({ ...props, markdown: prose("Superseded") });
+    await act(() => worker.waitForRequests(3));
+    rerender(props);
+    expect(words(preview())).toBe(prose("First"));
+    expect(preview()).toHaveAttribute("data-markdown-pending", "true");
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([true, true]);
+
+    await act(() => worker.answer(2));
+    await act(() => worker.waitForRequests(4));
+    expect(words(preview())).toBe(prose("Superseded"));
+    expect(preview()).toHaveAttribute("data-markdown-pending", "true");
+    expect(preview()).not.toHaveAttribute("elementtiming");
+    expect(paints).toEqual([true, true]);
+
+    await act(() => worker.answer(3));
+    expect(words(preview())).toBe(prose("First"));
+    expect(preview()).not.toHaveAttribute("data-markdown-pending");
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([true, true, true]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("an equal tree keeps a preview's timing mark without another paint notification", async () => {
   const paints: boolean[] = [];
   const props: PreviewProps = {
