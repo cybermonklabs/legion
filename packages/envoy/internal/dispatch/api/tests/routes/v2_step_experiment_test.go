@@ -10,10 +10,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -60,7 +60,7 @@ func TestTheV2ExperimentWriteNamesTheVariantTheV2ReadsAnswer(t *testing.T) {
 		if listed.Code != http.StatusOK {
 			t.Fatalf("GET /api/v2/issues/%s/steps %s: status=%d body=%s", issue, when, listed.Code, listed.Body.String())
 		}
-		steps := apitest.DecodeBody[api.PageForTest[model.StepRecord]](t, listed).Items
+		steps := apitest.DecodeBody[core.PageForTest[model.StepRecord]](t, listed).Items
 		if len(steps) != 1 || steps[0].ID != run || named(steps[0].Experiment, steps[0].Variant) != "planning/b" || steps[0].StartedAt == nil {
 			t.Fatalf("GET /api/v2/issues/%s/steps %s lists %s, want the one run %s, started, with the variant planning/b", issue, when, apitest.AsJSON(t, steps), run)
 		}
@@ -113,7 +113,7 @@ func TestTheV2ExperimentWriteNamesTheVariantTheV2ReadsAnswer(t *testing.T) {
 		t.Fatalf("GET /api/v2/projects/LEG/plans: status=%d body=%s", listed.Code, listed.Body.String())
 	}
 	v2 := map[string]string{}
-	for _, finished := range apitest.DecodeBody[api.PageForTest[model.FinishedIssue]](t, listed).Items {
+	for _, finished := range apitest.DecodeBody[core.PageForTest[model.FinishedIssue]](t, listed).Items {
 		v2[finished.Issue] = named(finished.Experiment, finished.Variant)
 	}
 	v1 := map[string]string{}

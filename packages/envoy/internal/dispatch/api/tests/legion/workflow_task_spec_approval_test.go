@@ -12,15 +12,15 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestFrozenApprovedVersionSelectedTaskBasis(t *testing.T) {
 	parent := testserver.NewTaskWorkflowRig(t)
-	project := api.LegionProjectOfForTest(parent.Issue.Key)
+	project := core.LegionProjectOfForTest(parent.Issue.Key)
 	child := apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create a child that may cite its ancestor",
 		apitest.DispatchRequest(t, parent.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
 			"project": project, "parent": parent.Issue.Key, "title": "A separate child archive",
@@ -108,7 +108,7 @@ func TestFrozenApprovedVersionSelectedTaskBasis(t *testing.T) {
 func TestFrozenApprovedVersionEveryCitedRequirementNeedsApproval(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
-	apitest.PublishGatedSteps(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
+	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
 	testserver.WriteTaskApprovalSpec(t, rig, rig.Issue, 2, "Read the two existing kinds of archive entry.")
 	apitest.ApproveVersion(t, rig.Handler, rig.Issue.Document, "alice", 2)
 	draft := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, "spec.md",
@@ -195,7 +195,7 @@ func TestFrozenApprovedVersionNamedCitationKeepsPublishedSpecHold(t *testing.T) 
 func TestFrozenApprovedVersionHigherApprovalDoesNotReleaseCitedDraft(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
-	apitest.PublishGatedSteps(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
+	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
 	testserver.WriteTaskApprovalSpec(t, rig, rig.Issue, 2, "Return two archive entries.")
 	testserver.WriteTaskApprovalSpec(t, rig, rig.Issue, 3, "Return three archive entries.")
 	apitest.ApproveVersion(t, rig.Handler, rig.Issue.Document, "alice", 3)
@@ -211,7 +211,7 @@ func TestFrozenApprovedVersionHigherApprovalDoesNotReleaseCitedDraft(t *testing.
 func TestFrozenApprovedVersionRequestedSpecV3UnversionedTask(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
-	apitest.PublishGatedSteps(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
+	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
 	testserver.WriteTaskApprovalSpec(t, rig, rig.Issue, 2, "Return two archive entries.")
 	apitest.ApproveVersion(t, rig.Handler, rig.Issue.Document, "alice", 2)
 	testserver.WriteTaskApprovalSpec(t, rig, rig.Issue, 3, "Return three archive entries.")

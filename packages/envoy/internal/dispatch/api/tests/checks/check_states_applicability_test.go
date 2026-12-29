@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -187,8 +188,8 @@ func TestScopePublicationDoesNotWaitForTheNextHeadWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer next.Rollback(t.Context())
-	(*api.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = func(_ string) {
-		(*api.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = nil
+	(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = func(_ string) {
+		(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = nil
 		tag, err := next.Exec(t.Context(), `update pull_request_heads set head_ref = $3
 			where repo = $1 and number = 1 and head_sha = $2`, apitest.CiJobRepository, apitest.FormerA, settlerPartBranch)
 		if err != nil || tag.RowsAffected() != 1 {
@@ -346,8 +347,8 @@ func TestTheSettlerRefreshesScopeWhenTheCheckUnionDoesNotChange(t *testing.T) {
 
 	writeSettlerBranchHead(t, rig, apitest.CiJobRepository, 1, settlerWholeBranch, "", apitest.FormerA, formerSecond(30))
 	writeSettlerBranchHead(t, rig, apitest.CiJobRepository, 2, settlerPartBranch, "", apitest.FormerA, formerSecond(30))
-	(*api.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = func(_ string) {
-		(*api.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = nil
+	(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = func(_ string) {
+		(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = nil
 		writeSettlerBranchHead(t, rig, apitest.CiJobRepository, 1, settlerPartBranch, "", apitest.FormerA, formerSecond(40))
 		writeSettlerBranchHead(t, rig, apitest.CiJobRepository, 2, settlerWholeBranch, "", apitest.FormerA, formerSecond(40))
 		consumeScopeMarksAsTheOlderPublisher(t, rig)
@@ -653,7 +654,7 @@ func TestASettleThatCannotReadTheIssuesRepositoryPublishesNothing(t *testing.T) 
 
 	refused := &apitest.FailingStatement{Marker: "with recursive subjects as (select $1::text as key), " + refs.IssueRepoTerms}
 	served, _ := testserver.NewSettlerServer(t, storetest.TracedStore(t, rig.Database, refused))
-	settler := rig.SettlerOf(t, (*api.ServerDepsForTest(served)), "the settler whose repository read fails", api.CheckStatesHooksForTest{})
+	settler := rig.SettlerOf(t, (*api.ServerDepsForTest(served)), "the settler whose repository read fails", core.CheckStatesHooksForTest{})
 	rig.Owe(t, rig.Issue)
 	after := apitest.LastEventID(t, rig.Database)
 	ran, failed, _ := api.CheckStatesSettlerSettleForTest(settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
@@ -684,7 +685,7 @@ func TestASettleWaitsForTheRetryOfAFailedRead(t *testing.T) {
 	rig.Exec(t, `update check_states_owed set failures = 1, due_at = now() + interval '1 hour' where issue_key = $1`, rig.Issue)
 	rig.Exec(t, `update check_state_serials set basis_owed = pg_current_xact_id() where issue_key = $1`, rig.Issue)
 	reads, marks := 0, apitest.MarksHeld(t, rig.Database, rig.Issue)
-	other := rig.SettlerOf(t, (*api.ServerDepsForTest(rig.Served)), "another process", *api.NewCheckStatesHooksForTest(api.CheckStatesHooksFieldsForTest{AfterMarks: func(string) { reads++ }}))
+	other := rig.SettlerOf(t, (*api.ServerDepsForTest(rig.Served)), "another process", *core.NewCheckStatesHooksForTest(core.CheckStatesHooksFieldsForTest{AfterMarks: func(string) { reads++ }}))
 	ran, failed, owed := api.CheckStatesSettlerSettleForTest(other, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
 	left := apitest.MarksHeld(t, rig.Database, rig.Issue)
 	if !ran || failed || owed || reads != 0 || len(marks) != 1 || len(left) != 1 || left[0].Id != marks[0].Id || !left[0].DueAt.Equal(marks[0].DueAt) {

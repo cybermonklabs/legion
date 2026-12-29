@@ -8,10 +8,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // newestCloseSeq is the sequence of the issue's newest issue.closed event.
@@ -72,7 +72,7 @@ func TestTheCloseReadNamesNoRequestForAFoldAndTheRequestOfAReasonedCancellation(
 	testserver.WantCloseError(t, managing.Send(t, http.MethodPost, path, body), apicode.CloseInput)
 	body["request_id"] = requestID
 	first := managing.Send(t, http.MethodPost, path, body)
-	if record := testserver.WantClosed(t, first, api.CloseOutcomeClosedForTest); record.Actor != (api.IssueCloseActorForTest{Kind: "session", ID: apitest.ChildStatusArchitect}) ||
+	if record := testserver.WantClosed(t, first, core.CloseOutcomeClosedForTest); record.Actor != (core.IssueCloseActorForTest{Kind: "session", ID: apitest.ChildStatusArchitect}) ||
 		record.RequestID != requestID || record.Reason != reason {
 		t.Fatalf("the cancellation answered %+v, want its architect, request %s and reason %q", record, requestID, reason)
 	}
@@ -98,7 +98,7 @@ func TestTheCloseReadNamesTheRequestOfAVerifiedCloseAndNoneForAnOrdinaryClose(t 
 	t.Parallel()
 	readClose := func(t *testing.T, rig testserver.CloseRig) map[string]any {
 		t.Helper()
-		route := *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v2/issues/" + rig.Issue + "/close"}})
+		route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v2/issues/" + rig.Issue + "/close"}})
 		return apitest.DecodeBody[map[string]any](t, apitest.WantStatus(t, "read the close of "+rig.Issue,
 			rig.Serve(rig.Request(t, route, testserver.TourRequest{As: rig.Daemon}, "")), http.StatusOK))
 	}
@@ -106,7 +106,7 @@ func TestTheCloseReadNamesTheRequestOfAVerifiedCloseAndNoneForAnOrdinaryClose(t 
 	verified := testserver.NewCloseRig(t, "CRQV")
 	verified.ProtectedMerge(t, 70)
 	request := uuid.NewString()
-	testserver.WantClosed(t, verified.Close(t, verified.Daemon, request, verified.Revision(t)), api.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, verified.Close(t, verified.Daemon, request, verified.Revision(t)), core.CloseOutcomeClosedForTest)
 	if read := readClose(t, verified); read["disposition"] != "verified" || read["close_request_id"] != request {
 		t.Fatalf("the verified close read is %+v, want disposition verified and close_request_id %s", read, request)
 	}

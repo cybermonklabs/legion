@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -249,7 +250,7 @@ func shotRead(t *testing.T, handler http.Handler, served *api.ServerForTest, sta
 	ctx := context.WithValue(context.Background(), apitest.CountedRead{}, true)
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	request.AddCookie(cookie)
-	request.Header.Set(api.DisplayTreesHeaderForTest, "1")
+	request.Header.Set(core.DisplayTreesHeaderForTest, "1")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	testwait.Returns(t, "the work the read of "+target+" detached to end", api.ServerDetachedForTest(served).Wait)
@@ -263,7 +264,7 @@ func requireEveryMemberAnswered(t *testing.T, target string, response *httptest.
 	if err != nil {
 		t.Fatalf("GET %s: parse the query: %v", target, err)
 	}
-	answer := apitest.DecodeBody[api.PageForTest[api.ReferenceReadForTest]](t, response)
+	answer := apitest.DecodeBody[core.PageForTest[api.ReferenceReadForTest]](t, response)
 	if len(answer.Items) != len(query["read"]) {
 		t.Errorf("GET %s: answered %d members, want one per read it names, %d: %s", target, len(answer.Items), len(query["read"]), response.Body.String())
 	}
@@ -372,15 +373,15 @@ func buildShotCorpus(t *testing.T, handler http.Handler) shotCorpus {
 	return corpus
 }
 
-func shotLiveViews(issue string) map[string]api.LiveView {
+func shotLiveViews(issue string) map[string]core.LiveView {
 	from, to := apitest.PipelineFixtureTime(26, 0, 0), apitest.PipelineFixtureTime(33, 0, 0)
 	at := apitest.PipelineFixtureTime(32, 12, 0)
-	return map[string]api.LiveView{
-		api.DeliveryLiveTimelineForTest: {DeliveryLiveView: testserver.TimelineRange(from, to, "")},
-		api.DeliveryLiveMeasuresForTest: {DeliveryLiveView: testserver.MeasuresRange(from, to, "")},
-		api.DeliveryLivePipelineForTest: {DeliveryLiveView: testserver.LivePipelineView(&at)},
-		api.LegionIssueViewForTest:      {DeliveryLiveView: api.DeliveryLiveView{Kind: api.LegionIssueViewForTest, Issue: apitest.IssueMember(issue)}},
-		api.LiveEventsViewForTest:       testserver.EventsView(),
+	return map[string]core.LiveView{
+		core.DeliveryLiveTimelineForTest: {DeliveryLiveView: testserver.TimelineRange(from, to, "")},
+		core.DeliveryLiveMeasuresForTest: {DeliveryLiveView: testserver.MeasuresRange(from, to, "")},
+		core.DeliveryLivePipelineForTest: {DeliveryLiveView: testserver.LivePipelineView(&at)},
+		core.LegionIssueViewForTest:      {DeliveryLiveView: core.DeliveryLiveView{Kind: core.LegionIssueViewForTest, Issue: apitest.IssueMember(issue)}},
+		api.LiveEventsViewForTest:        testserver.EventsView(),
 	}
 }
 
@@ -402,7 +403,7 @@ func liveAnswer(t *testing.T, client *testserver.SocketClient, sub string) {
 	t.Helper()
 	for {
 		switch frame := client.Next(t, "the first answer of "+sub).(type) {
-		case api.DeliveryLiveSnapshot:
+		case core.DeliveryLiveSnapshot:
 			if frame.Sub == sub {
 				return
 			}
@@ -410,7 +411,7 @@ func liveAnswer(t *testing.T, client *testserver.SocketClient, sub string) {
 			if frame.Sub == sub {
 				return
 			}
-		case api.LiveError:
+		case core.LiveError:
 			if frame.Sub == sub || frame.Sub == "" {
 				t.Fatalf("the live view %s was refused: %s %s", sub, frame.Code, frame.Message)
 			}
@@ -443,7 +444,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/interests/" {
 			return false
 		}
-		api.WriteJSON(w, http.StatusOK, []map[string]any{})
+		core.WriteJSON(w, http.StatusOK, []map[string]any{})
 		return true
 	})
 	broker := apitest.NewFakeBrokerRig(t)

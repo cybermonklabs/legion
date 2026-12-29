@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -40,7 +41,7 @@ func TestASubscriptionsContextEndsWhenItsSocketEnds(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			started := make(chan *contextBoundSubscription, 1)
 			release := make(chan struct{})
-			bound := *api.NewLiveKindForTest(api.LiveKindFieldsForTest{Resumes: true, Start: func(ctx context.Context, _ api.LiveStreamerForTest, _ string, _ api.LiveView, _ *api.EventsLiveResume) (api.LiveSubscriptionForTest, *api.LiveError) {
+			bound := *core.NewLiveKindForTest(core.LiveKindFieldsForTest{Resumes: true, Start: func(ctx context.Context, _ core.LiveStreamerForTest, _ string, _ core.LiveView, _ *core.EventsLiveResume) (core.LiveSubscriptionForTest, *core.LiveError) {
 				running := &contextBoundSubscription{done: make(chan struct{})}
 				go func() {
 					defer close(running.done)
@@ -52,7 +53,7 @@ func TestASubscriptionsContextEndsWhenItsSocketEnds(t *testing.T) {
 				started <- running
 				return running, nil
 			}})
-			rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{TestHooks: true, LiveKinds: map[string]api.LiveKindForTest{api.LiveEventsViewForTest: bound}}, nil)
+			rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{TestHooks: true, LiveKinds: map[string]core.LiveKindForTest{api.LiveEventsViewForTest: bound}}, nil)
 			testcleanup.Add(t, func() { close(release) })
 			client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 			client.Send(t, testserver.LiveSubscribe("e", testserver.EventsView(), ""))
@@ -61,7 +62,7 @@ func TestASubscriptionsContextEndsWhenItsSocketEnds(t *testing.T) {
 			end(t, rig, client)
 			returned := make(chan struct{})
 			go func() {
-				api.LiveSocketSetWaitForTest(api.ServerLiveSocketsForTest(rig.Served))
+				core.LiveSocketSetWaitForTest(api.ServerLiveSocketsForTest(rig.Served))
 				close(returned)
 			}()
 			testwait.Receive(t, "the socket's handler to return once the socket ended: its subscription's context ends, so its stop returns", returned)

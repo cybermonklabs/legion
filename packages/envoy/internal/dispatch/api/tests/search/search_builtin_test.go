@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -34,28 +35,28 @@ func requireBuiltinRanker(t *testing.T, database *store.Store) store.SearchRead 
 	return how
 }
 
-func builtinReadAnswered(t *testing.T, database *store.Store, parameters api.SearchParametersForTest) api.SearchBM25ReadForTest {
+func builtinReadAnswered(t *testing.T, database *store.Store, parameters core.SearchParametersForTest) core.SearchBM25ReadForTest {
 	t.Helper()
 	ctx := t.Context()
 	apitest.DrainSearchItems(t, ctx, database)
 	how := requireBuiltinRanker(t, database)
-	(*api.SearchParametersBuiltinForTest(&parameters)), (*api.SearchParametersMissingIndexesForTest(&parameters)) = how.Builtin, how.Missing
+	(*core.SearchParametersBuiltinForTest(&parameters)), (*core.SearchParametersMissingIndexesForTest(&parameters)) = how.Builtin, how.Missing
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the built-in read's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	read, err := testserver.ReadBM25ForTest(ctx, tx, parameters, api.SearchStatementBound)
+	read, err := testserver.ReadBM25ForTest(ctx, tx, parameters, core.SearchStatementBound)
 	if err != nil {
-		t.Fatalf("run the built-in read for %q: %v", (*api.SearchParametersTextForTest(&parameters)), err)
+		t.Fatalf("run the built-in read for %q: %v", (*core.SearchParametersTextForTest(&parameters)), err)
 	}
 	return read
 }
 
-func idsListed(read api.SearchBM25ReadForTest, list string, kinds ...string) []string {
+func idsListed(read core.SearchBM25ReadForTest, list string, kinds ...string) []string {
 	var ids []string
-	for index, id := range api.SearchBM25ReadIdsForTest(&read) {
-		if api.SearchBM25ReadListsForTest(&read)[index] == list && slices.Contains(kinds, api.SearchBM25ReadKindsForTest(&read)[index]) {
+	for index, id := range core.SearchBM25ReadIdsForTest(&read) {
+		if core.SearchBM25ReadListsForTest(&read)[index] == list && slices.Contains(kinds, core.SearchBM25ReadKindsForTest(&read)[index]) {
 			ids = append(ids, id)
 		}
 	}
@@ -82,13 +83,13 @@ func TestTheBuiltinReadOrdersByWordsHeldThenRank(t *testing.T) {
 	search := func(list string, asked ...string) []string {
 		t.Helper()
 		kinds, _ := api.ParseSearchKindsForTest(asked)
-		return idsListed(builtinReadAnswered(t, database, *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: query, Kinds: kinds, Limit: api.SearchDefaultLimitForTest,
+		return idsListed(builtinReadAnswered(t, database, *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: query, Kinds: kinds, Limit: core.SearchDefaultLimitForTest,
 			Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})), list, asked...)
 	}
-	if got, want := search(api.SearchListKeywordForTest, "issue"), []string{named, bodied, newerTie, olderTie, titled, repeated}; !slices.Equal(got, want) {
+	if got, want := search(core.SearchListKeywordForTest, "issue"), []string{named, bodied, newerTie, olderTie, titled, repeated}; !slices.Equal(got, want) {
 		t.Errorf("the text list orders the issues %v, want %v; %s holds no word", got, want, first)
 	}
-	if got := search(api.SearchListTitleForTest, "issue"); !slices.Equal(got, []string{named}) {
+	if got := search(core.SearchListTitleForTest, "issue"); !slices.Equal(got, []string{named}) {
 		t.Errorf("the title list holds the issues %v, want %s alone, whose title holds every word", got, named)
 	}
 
@@ -97,12 +98,12 @@ func TestTheBuiltinReadOrdersByWordsHeldThenRank(t *testing.T) {
 	twoInBody := testserver.CreateProjectDocument(t, handler, "RANK", "Notes", "A server and its lease.").ID
 	documents := func() []string {
 		t.Helper()
-		return slices.DeleteFunc(search(api.SearchListKeywordForTest, "document"), func(id string) bool { return id != everyWordInName && id != twoInBody })
+		return slices.DeleteFunc(search(core.SearchListKeywordForTest, "document"), func(id string) bool { return id != everyWordInName && id != twoInBody })
 	}
 	if got, want := documents(), []string{everyWordInName, twoInBody}; !slices.Equal(got, want) {
 		t.Errorf("the text list orders the documents %v, want %v: a document counts its name", got, want)
 	}
-	if got, want := search(api.SearchListTitleForTest, "issue", "document"), []string{everyWordInName, named}; !slices.Equal(got, want) {
+	if got, want := search(core.SearchListTitleForTest, "issue", "document"), []string{everyWordInName, named}; !slices.Equal(got, want) {
 		t.Errorf("the title list is %v, want %v: the document holds a word in its body too", got, want)
 	}
 
@@ -232,9 +233,9 @@ func TestEqualBuiltinHitsStandByKindThenId(t *testing.T) {
 	if want := []string{issue, spec, "ask " + id + "2", "ask " + id + "3", "comment " + id + "1", "comment " + id + "4"}; !slices.Equal(got, want) {
 		t.Errorf("the newest items stand %v, want %v", got, want)
 	}
-	if above := ranks[issue] - ranks[spec]; math.Abs(above-api.SearchIssueAboveItsDocumentForTest) > 1e-12 {
+	if above := ranks[issue] - ranks[spec]; math.Abs(above-core.SearchIssueAboveItsDocumentForTest) > 1e-12 {
 		t.Errorf("%s ranks %g above its spec %s, want %g: the spec stands first in the read, and the issue just above it",
-			filler.Key, above, filler.PrimaryArtifactID, api.SearchIssueAboveItsDocumentForTest)
+			filler.Key, above, filler.PrimaryArtifactID, core.SearchIssueAboveItsDocumentForTest)
 	}
 }
 
@@ -264,10 +265,10 @@ func TestABuiltinReadPastItsBoundAnswersSearchTimeout(t *testing.T) {
 	}
 	testserver.AwaitBackgroundWrites(t, served)
 	record := oneSearchRecord(t, database, "words = $1", "lighthouse keeper")
-	if !slices.ContainsFunc(record.Steps, func(step api.SearchStepForTest) bool {
-		return step.Name == api.SearchStepBM25ReadForTest && step.Outcome == api.SearchOutcomeTimedOutForTest && step.Path == api.SearchBuiltinPathForTest
+	if !slices.ContainsFunc(record.Steps, func(step core.SearchStepForTest) bool {
+		return step.Name == core.SearchStepBM25ReadForTest && step.Outcome == core.SearchOutcomeTimedOutForTest && step.Path == core.SearchBuiltinPathForTest
 	}) {
-		t.Errorf("the record's steps %+v hold no %s step that timed out on the path %s", record.Steps, api.SearchStepBM25ReadForTest, api.SearchBuiltinPathForTest)
+		t.Errorf("the record's steps %+v hold no %s step that timed out on the path %s", record.Steps, core.SearchStepBM25ReadForTest, core.SearchBuiltinPathForTest)
 	}
 }
 

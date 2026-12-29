@@ -7,10 +7,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -59,7 +59,7 @@ func TestSignedCookieCommandUndoRechecksAfterTheIssueLock(t *testing.T) {
 			}
 			responses := make(chan *httptest.ResponseRecorder, 1)
 			go func() { responses <- apitest.ReverseCommand(w.Alice, path) }()
-			storetest.WaitForSessionBehind(t, w.Db, holder, api.IssuePatchApplicationName, store.OwnerLockStatement)
+			storetest.WaitForSessionBehind(t, w.Db, holder, core.IssuePatchApplicationName, store.OwnerLockStatement)
 			if tc.change != "" {
 				if tag, err := holder.Exec(ctx, tc.change, tc.args...); err != nil || tag.RowsAffected() != 1 {
 					t.Fatalf("change the waiting caller's authority: %s (%v)", tag, err)

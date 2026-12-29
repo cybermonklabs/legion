@@ -11,10 +11,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -32,7 +32,7 @@ func v2StepsOf(t *testing.T, handler http.Handler, issue string) []model.StepRec
 	if listed.Code != http.StatusOK {
 		t.Fatalf("GET /api/v2/issues/%s/steps: status=%d body=%s", issue, listed.Code, listed.Body.String())
 	}
-	return apitest.DecodeBody[api.PageForTest[model.StepRecord]](t, listed).Items
+	return apitest.DecodeBody[core.PageForTest[model.StepRecord]](t, listed).Items
 }
 
 func TestTheCommitsRouteWritesEachFieldOnce(t *testing.T) {
@@ -186,7 +186,7 @@ func TestTheCommitsRouteRefusesAnotherWriter(t *testing.T) {
 			for _, id := range []string{recorded, uuid.NewString()} {
 				person := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.CommitSetPath(version, issue, id), apitest.WithFields(apitest.StepIdentity(nil), commits), "alice")
 				apitest.ExpectRefusal(t, "a person's commits of "+id, person, http.StatusForbidden, apicode.StepWriter.Name())
-				for _, session := range []string{api.LegionDaemonSessionPrefixForTest + "OTHER", "ses_agent"} {
+				for _, session := range []string{core.LegionDaemonSessionPrefixForTest + "OTHER", "ses_agent"} {
 					refused := apitest.PutCommits(t, handler, version, issue, id, apitest.WithFields(apitest.StepIdentity(map[string]any{"kind": "session", "id": session}), commits))
 					apitest.ExpectRefusal(t, "the commits of "+id+" as "+session, refused, http.StatusForbidden, apicode.StepWriter.Name())
 				}
@@ -248,7 +248,7 @@ func TestTheProjectReadCountsFixes(t *testing.T) {
 				t.Fatalf("GET /api/v2/projects/LEG/plans: status=%d body=%s", listed.Code, listed.Body.String())
 			}
 			v2 := map[string][2]int{}
-			for _, issue := range apitest.DecodeBody[api.PageForTest[model.FinishedIssue]](t, listed).Items {
+			for _, issue := range apitest.DecodeBody[core.PageForTest[model.FinishedIssue]](t, listed).Items {
 				v2[issue.Issue] = [2]int{issue.Fixes, issue.FailedSteps}
 			}
 			for _, read := range []struct {

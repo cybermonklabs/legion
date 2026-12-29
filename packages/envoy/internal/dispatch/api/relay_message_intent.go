@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -29,7 +30,7 @@ type messageRelay struct {
 }
 
 func (m *messageRelay) load(ctx context.Context) (bool, error) {
-	message, err := m.s.loadMessage(ctx, m.s.deps.Store.Pool, "", m.intent.PostID)
+	message, err := m.s.LoadMessage(ctx, m.s.Deps.Store.Pool, "", m.intent.PostID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -47,7 +48,7 @@ var messageAttemptLeftToLaterRelease = `
 
 func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, error) {
 	intent := m.intent
-	tx, err := m.s.begin(ctx)
+	tx, err := m.s.Begin(ctx)
 	if err != nil {
 		return relayAttemptState{}, err
 	}
@@ -55,8 +56,8 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 
 	var deleted, connectedOnly bool
 	var heldUntil *time.Time
-	attempt, err := scanMessageDelivery(tx.QueryRow(ctx, `
-		select `+messageDeliveryColumns+`,
+	attempt, err := core.ScanMessageDelivery(tx.QueryRow(ctx, `
+		select `+core.MessageDeliveryColumns+`,
 		       d.urgency, `+model.ConnectedOnlySQL+`,
 		       coalesce((select m.deleted_at is not null from messages m where m.id = d.message_id), true),
 		       d.claimed_at + `+model.DeliveryClaimLapseInterval+`
@@ -108,7 +109,7 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 }
 
 func (m *messageRelay) resolve(ctx context.Context) ResolvedMention {
-	route := messageTarget(m.message.Target)
+	route := core.MessageTarget(m.message.Target)
 	if m.read.SessionID != "" {
 		route = "session:" + m.read.SessionID
 	}
@@ -142,7 +143,7 @@ func (m *messageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	var directSend *listenerwire.DirectSend
 	if !state.connectedOnly && m.message.IssueKey == nil && m.message.BroadcastID == nil &&
 		m.message.Author.Kind == "user" && m.message.Author.Act == nil &&
-		strings.HasPrefix(messageTarget(m.message.Target), "session:") &&
+		strings.HasPrefix(core.MessageTarget(m.message.Target), "session:") &&
 		(pending.resolved.Delivery == "steer" || pending.resolved.Delivery == "aside") {
 		directSend = &listenerwire.DirectSend{MessageID: m.message.ID, Attempt: pending.attempt}
 	}
@@ -151,11 +152,11 @@ func (m *messageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		project, _ = contracts.IssueProject(*m.message.IssueKey)
 	}
 	return resolvedDelivery{
-		target: pending.resolved, route: messageTarget(m.message.Target),
+		target: pending.resolved, route: core.MessageTarget(m.message.Target),
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: m.message.ID},
 		body: m.message.Body, idempotencyKey: m.intent.DedupeID, urgency: pending.urgency,
 		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: state.connectedOnly,
-		directSend: directSend, project: project, checked: strings.HasPrefix(m.intent.DedupeID, taskFixFindingIntentPrefix),
+		directSend: directSend, project: project, checked: strings.HasPrefix(m.intent.DedupeID, core.TaskFixFindingIntentPrefix),
 	}, nil, nil
 }
 
@@ -163,7 +164,7 @@ var errStaleFixFinding = errors.New("the recorded session no longer holds the ac
 
 func (m *messageRelay) checkFixFinding(ctx context.Context, target ResolvedMention) error {
 	key := m.intent.DedupeID
-	finding, isFinding := strings.CutPrefix(key, taskFixFindingIntentPrefix)
+	finding, isFinding := strings.CutPrefix(key, core.TaskFixFindingIntentPrefix)
 	if !isFinding {
 		return nil
 	}
@@ -174,7 +175,7 @@ func (m *messageRelay) checkFixFinding(ctx context.Context, target ResolvedMenti
 		return errStaleFixFinding
 	}
 	var assigned bool
-	err := pgx.BeginTxFunc(ctx, m.s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, m.s.Deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, *m.message.IssueKey)
 		if err != nil || !workflow.Open {
 			return err
@@ -257,7 +258,7 @@ func (m *messageRelay) settleRow(ctx context.Context, tx pgx.Tx, in relaySettle)
 	if answered {
 		sessionID = in.answered.sessionID
 	}
-	row, err := scanMessageDelivery(tx.QueryRow(ctx, `
+	row, err := core.ScanMessageDelivery(tx.QueryRow(ctx, `
 		update message_deliveries d
 		set envelope_id = $4, state = $5, error = $6, duplicate = $7,
 		    session_id = case when $9::boolean then $10::text else d.session_id end
@@ -276,8 +277,8 @@ func (m *messageRelay) settleRow(ctx context.Context, tx pgx.Tx, in relaySettle)
 
 func (m *messageRelay) readRow(ctx context.Context, tx pgx.Tx, claim attemptClaim) (settledAttempt, bool, error) {
 	var mine bool
-	row, err := scanMessageDelivery(tx.QueryRow(ctx, `
-		select `+messageDeliveryColumns+`, claimed_at is not distinct from $3
+	row, err := core.ScanMessageDelivery(tx.QueryRow(ctx, `
+		select `+core.MessageDeliveryColumns+`, claimed_at is not distinct from $3
 		from message_deliveries
 		where message_id = $1 and attempt = $2
 	`, m.intent.PostID, claim.attempt, claim.claimedAt), &mine)
@@ -326,7 +327,7 @@ func (s *server) prepareMessageIntentSend(
 	claim attemptClaim,
 	urgency *string,
 ) (pendingMessageDelivery, bool, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return pendingMessageDelivery{}, false, err
 	}
@@ -392,7 +393,7 @@ func renewMessageIntentClaimTx(
 func (s *server) renewMessageIntentClaim(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery, intentID string,
 ) (pendingMessageDelivery, bool, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return pending, false, err
 	}
@@ -420,7 +421,7 @@ func (s *server) unpinStoppedMessageIntent(
 		return nil
 	}
 	err := func() error {
-		tx, err := s.begin(ctx)
+		tx, err := s.Begin(ctx)
 		if err != nil {
 			return err
 		}
@@ -453,7 +454,7 @@ func (s *server) newerMessageAttemptInAnotherModeStands(
 	ctx context.Context, intent model.DeliveryIntent, mode string,
 ) (bool, error) {
 	var stands bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, `
+	if err := s.Deps.Store.Pool.QueryRow(ctx, `
 		select exists (
 			select 1 from message_deliveries
 			where message_id = $1::uuid and attempt > $2 and state <> 'failed' and delivery <> $3

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -303,7 +304,7 @@ func TestUploadArtifactJSONRejectsOversizedContent(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
 	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
-		"name": "architect-spec.md", "content": strings.Repeat("x", api.MaxArtifactBlobSizeForTest+1),
+		"name": "architect-spec.md", "content": strings.Repeat("x", core.MaxArtifactBlobSizeForTest+1),
 	}, "alice")
 	if response.Code != http.StatusRequestEntityTooLarge || !strings.Contains(response.Body.String(), `"code":"CAP_EXCEEDED"`) {
 		t.Fatalf("oversized JSON content: status=%d body=%s", response.Code, response.Body.String())
@@ -314,7 +315,7 @@ func TestUploadRefusesAMarkdownDocumentOverOneMiB(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
-	over := []byte(strings.Repeat("word ", (api.MaxDocumentMarkdownBytesForTest/5)+1))
+	over := []byte(strings.Repeat("word ", (core.MaxDocumentMarkdownBytesForTest/5)+1))
 	response := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "big.md"}, "big.md", "text/markdown", over, "alice")
 	if response.Code != http.StatusRequestEntityTooLarge || !strings.Contains(response.Body.String(), `"code":"CAP_EXCEEDED"`) || !strings.Contains(response.Body.String(), "1 MiB") {
 		t.Fatalf("markdown over 1 MiB: status=%d body=%s, want 413 CAP_EXCEEDED naming 1 MiB", response.Code, response.Body.String())
@@ -343,7 +344,7 @@ func TestUploadRefusesAMalformedMultipartBodyAsBadInput(t *testing.T) {
 	if malformed.Code != http.StatusBadRequest || !strings.Contains(malformed.Body.String(), `"code":"ARTIFACT_INPUT"`) || !strings.Contains(malformed.Body.String(), `"error":"invalid multipart body: `) {
 		t.Fatalf("part header holding a control character: status=%d body=%s, want 400 ARTIFACT_INPUT with the parser's reason", malformed.Code, malformed.Body.String())
 	}
-	over := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "big.bin"}, "big.bin", "application/octet-stream", make([]byte, api.MaxArtifactBlobSizeForTest+(1<<20)+1), "alice")
+	over := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "big.bin"}, "big.bin", "application/octet-stream", make([]byte, core.MaxArtifactBlobSizeForTest+(1<<20)+1), "alice")
 	if over.Code != http.StatusRequestEntityTooLarge || !strings.Contains(over.Body.String(), `"code":"CAP_EXCEEDED"`) {
 		t.Fatalf("body past the upload limit: status=%d body=%s, want 413 CAP_EXCEEDED", over.Code, over.Body.String())
 	}
@@ -636,7 +637,7 @@ func TestDocumentsNearestRanksByExactDistanceAndFoldsOnlyASCII(t *testing.T) {
 		},
 	} {
 		var got []string
-		for _, document := range api.DocumentsNearestForTest(test.reference, test.documents) {
+		for _, document := range core.DocumentsNearestForTest(test.reference, test.documents) {
 			got = append(got, document.Name)
 		}
 		if strings.Join(got, ",") != strings.Join(test.want, ",") {
@@ -835,13 +836,13 @@ func TestARefusedFileUploadLeavesNoObjectInTheFileStore(t *testing.T) {
 		{
 			name:   "a new name past its bound",
 			path:   issueUploads,
-			upload: strings.Repeat("n", api.MaxNewArtifactKeyBytesForTest+1), content: apitest.PngBytes("long"), mime: "image/png",
+			upload: strings.Repeat("n", core.MaxNewArtifactKeyBytesForTest+1), content: apitest.PngBytes("long"), mime: "image/png",
 			status: http.StatusBadRequest, code: "INVALID_ARTIFACT",
 		},
 		{
 			name:   "a new reference key past its bound",
 			path:   issueUploads,
-			upload: strings.Repeat("k", api.MaxNewArtifactKeyBytesForTest), content: apitest.PngBytes("key"), mime: "image/png",
+			upload: strings.Repeat("k", core.MaxNewArtifactKeyBytesForTest), content: apitest.PngBytes("key"), mime: "image/png",
 			status: http.StatusBadRequest, code: "INVALID_ARTIFACT",
 		},
 		{
@@ -922,7 +923,7 @@ func TestConcurrentUploadsUnderOneNameAndItsSlugLeaveNoReferenceNamingTwo(t *tes
 func TestArtifactIDRoutesValidateBeforeDatabaseUse(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
-	api.Register(mux, t.Context(), api.Deps{
+	api.Register(mux, t.Context(), core.Deps{
 		Store:    &store.Store{},
 		Identity: identity.HeaderIdentity{People: apitest.UnrecordedPeople{}},
 	})
@@ -1070,7 +1071,7 @@ func TestARepeatOfAStoredUploadWhoseAnswerWasLostIsAnsweredWithItsVersion(t *tes
 			if first.Code != http.StatusCreated {
 				t.Fatalf("the first upload: status=%d body=%s", first.Code, first.Body.String())
 			}
-			landed := apitest.DecodeBody[api.ArtifactUploadResponseForTest](t, first.ResponseRecorder)
+			landed := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, first.ResponseRecorder)
 			if landed.Artifact.ID == "" || landed.Artifact.Slug == "" || landed.Version.Number != 1 {
 				t.Fatalf("the first upload: artifact id=%q slug=%q version=%d, want a new artifact at version 1",
 					landed.Artifact.ID, landed.Artifact.Slug, landed.Version.Number)
@@ -1112,13 +1113,13 @@ func TestARepeatOfAStoredUploadWhoseAnswerWasLostIsAnsweredWithItsVersion(t *tes
 
 const unansweredUploadKey = `status = null, headers = null, response = null`
 
-func requireReplayedUpload(t *testing.T, landed api.ArtifactUploadResponseForTest, repeat sentUpload) {
+func requireReplayedUpload(t *testing.T, landed core.ArtifactUploadResponseForTest, repeat sentUpload) {
 	t.Helper()
 	if repeat.Code != http.StatusCreated || !apitest.Replayed(repeat.ResponseRecorder) || !repeat.readWhole {
 		t.Fatalf("the repeat: status=%d replayed=%v read whole=%v body=%s, want 201 replayed with its body read to the end",
 			repeat.Code, apitest.Replayed(repeat.ResponseRecorder), repeat.readWhole, repeat.Body.String())
 	}
-	got := apitest.DecodeBody[api.ArtifactUploadResponseForTest](t, repeat.ResponseRecorder)
+	got := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, repeat.ResponseRecorder)
 	if got.Artifact.ID != landed.Artifact.ID || got.Artifact.Slug != landed.Artifact.Slug || got.Version.Number != landed.Version.Number {
 		t.Fatalf("the repeat: artifact id=%q slug=%q version=%d, want id=%q slug=%q version=%d",
 			got.Artifact.ID, got.Artifact.Slug, got.Version.Number, landed.Artifact.ID, landed.Artifact.Slug, landed.Version.Number)
@@ -1246,7 +1247,7 @@ func TestAClosedIssueRefusesAnUploadOnlyWhereItsHandlerWouldRun(t *testing.T) {
 			send := func() {
 				repeat := sendBigUpload(t, handler, issue.Key, "an-upload")
 				if state.code == "" {
-					requireReplayedUpload(t, apitest.DecodeBody[api.ArtifactUploadResponseForTest](t, landed.ResponseRecorder), repeat)
+					requireReplayedUpload(t, apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, landed.ResponseRecorder), repeat)
 					return
 				}
 				if code, _ := testserver.RefusalOf(t, repeat.ResponseRecorder); repeat.Code != http.StatusConflict || code != state.code || !repeat.readWhole {

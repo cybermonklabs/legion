@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -209,7 +210,7 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 	for _, sessionID := range requested {
 		targets = append(targets, *api.NewBroadcastTargetForTest(api.BroadcastTargetFieldsForTest{SessionID: sessionID, Title: sessionID}))
 	}
-	written, _, err := api.ServerWriteBroadcastForTest(direct, ctx, actor, body, "btw", targets, []api.BroadcastExclusionForTest{})
+	written, _, err := api.ServerWriteBroadcastForTest(direct, ctx, actor, body, "btw", targets, []core.BroadcastExclusionForTest{})
 	if err != nil {
 		t.Fatalf("write the broadcast whose process stopped mid-delivery: %v", err)
 	}
@@ -218,7 +219,7 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 	testserver.HoldRequestKey(t, database, apitest.HeldKey{
 		Login: "alice", Key: "press-1", Pattern: "/api/v1/broadcasts",
 		Request: apitest.JsonRequest(t, http.MethodPost, "/api/v1/broadcasts", input, nil),
-		Status:  &created, Recovery: api.BroadcastRecoveryForTest{BroadcastID: written.ID, Excluded: []api.BroadcastExclusionForTest{}},
+		Status:  &created, Recovery: core.BroadcastRecoveryForTest{BroadcastID: written.ID, Excluded: []core.BroadcastExclusionForTest{}},
 	})
 	recipient := func(sessionID string) model.Message {
 		t.Helper()

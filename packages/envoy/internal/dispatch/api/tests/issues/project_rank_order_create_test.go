@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -33,7 +34,7 @@ func TestAProjectCreateInsertsItsRankOrderRow(t *testing.T) {
 		}
 		if rows != 1 || (setting == nil) != (stored == nil) || (setting != nil && *setting != *stored) {
 			t.Errorf("create %s at %s left %d rows of project_rank_orders holding %q (null: %t), want one holding %q (null: %t)",
-				key, path, rows, api.DerefForTest(setting), setting == nil, api.DerefForTest(stored), stored == nil)
+				key, path, rows, core.DerefForTest(setting), setting == nil, core.DerefForTest(stored), stored == nil)
 		}
 		var events int
 		if err := database.Pool.QueryRow(t.Context(), `

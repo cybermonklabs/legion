@@ -3,10 +3,10 @@
 package testserver
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func LegionCardHeld(board api.LegionBoardResponseForTest, key string) (api.LegionBoardCardForTest, bool) {
+func LegionCardHeld(board core.LegionBoardResponseForTest, key string) (core.LegionBoardCardForTest, bool) {
 	for _, column := range board.Columns {
 		for _, card := range column.Cards {
 			if card.Key == key {
@@ -14,5 +14,5 @@ func LegionCardHeld(board api.LegionBoardResponseForTest, key string) (api.Legio
 			}
 		}
 	}
-	return api.LegionBoardCardForTest{}, false
+	return core.LegionBoardCardForTest{}, false
 }

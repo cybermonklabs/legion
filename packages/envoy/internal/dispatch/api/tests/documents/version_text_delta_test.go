@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -480,13 +481,13 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 			later[a.id+"/"+strconv.Itoa(version.number)] = version.created.After(w.cut.Time())
 		}
 	}
-	answers := testserver.DeclaredReads(api.RouteRegistriesDeclarationsForTest(api.PackageRegistriesForTest()))
+	answers := testserver.DeclaredReads(core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()))
 	refused := map[string]bool{}
 	reads := slices.Clone(present)
 	for _, read := range present {
 		route := deltaRouteOf(mux, read.target)
 		switch {
-		case answers[route].AsOf == api.AsOfAnswersForTest:
+		case answers[route].AsOf == core.AsOfAnswersForTest:
 			atCut := read
 			atCut.atCut = true
 			if later[read.version] {
@@ -717,7 +718,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 			want := artifact.version(t, number).text
 			if markdown, ok := deltaVersionMarkdown(answer); !ok || want == nil || markdown != *want {
 				t.Errorf("%s: GET %s, a delta row, answered %d %s; want 200 with its whole text %q",
-					artifact.row, target, answer.Status, apitest.AbbreviateAnswer(answer.Body), api.DerefForTest(want))
+					artifact.row, target, answer.Status, apitest.AbbreviateAnswer(answer.Body), core.DerefForTest(want))
 			}
 		}
 	}
@@ -761,13 +762,13 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 				case isDelta != (form != nil && *form == 2):
 					t.Errorf("%s: version %d's form row records text_form %v, want 2 for a delta row and none for a whole one (a delta: %t)", artifact.row, number, pointed(form), isDelta)
 				case !reflect.DeepEqual(text, wholeVersion.text):
-					t.Errorf("%s: version %d's text through the SQL accessor is %q, and %q while it was whole", artifact.row, number, api.DerefForTest(text), api.DerefForTest(wholeVersion.text))
+					t.Errorf("%s: version %d's text through the SQL accessor is %q, and %q while it was whole", artifact.row, number, core.DerefForTest(text), core.DerefForTest(wholeVersion.text))
 				case !reflect.DeepEqual(size, wholeVersion.size):
 					t.Errorf("%s: version %d's size is %v, and %v while it was whole", artifact.row, number, pointed(size), pointed(wholeVersion.size))
 				case !reflect.DeepEqual(sha, wholeVersion.sha):
-					t.Errorf("%s: version %d's artifact_version_text_sha256 is %v, and %v while it was whole", artifact.row, number, api.DerefForTest(sha), api.DerefForTest(wholeVersion.sha))
+					t.Errorf("%s: version %d's artifact_version_text_sha256 is %v, and %v while it was whole", artifact.row, number, core.DerefForTest(sha), core.DerefForTest(wholeVersion.sha))
 				case !reflect.DeepEqual(search, wholeVersion.search):
-					t.Errorf("%s: version %d's stored search vector is %v, and %v while it was whole", artifact.row, number, api.DerefForTest(search), api.DerefForTest(wholeVersion.search))
+					t.Errorf("%s: version %d's stored search vector is %v, and %v while it was whole", artifact.row, number, core.DerefForTest(search), core.DerefForTest(wholeVersion.search))
 				case file != (wholeVersion.text == nil):
 					t.Errorf("%s: version %d reads as a file row: %t, and %t while it was whole", artifact.row, number, file, wholeVersion.text == nil)
 				}
@@ -888,9 +889,9 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 			named++
 			newest := artifact.whole[len(artifact.whole)-1]
 			key := going.Hit{Kind: "document", ID: artifact.id}.Key()
-			if got, held := goingWhole[key]; !held || got.Passage == "" || !strings.Contains(api.DerefForTest(newest.text), got.Passage) {
+			if got, held := goingWhole[key]; !held || got.Passage == "" || !strings.Contains(core.DerefForTest(newest.text), got.Passage) {
 				t.Errorf("%s: the going items' passage around block %s read %q (held: %t) while every row was whole; want a part of its newest version %d, %q",
-					artifact.row, block, got.Passage, held, newest.number, api.DerefForTest(newest.text))
+					artifact.row, block, got.Passage, held, newest.number, core.DerefForTest(newest.text))
 			}
 		}
 		if named == 0 {
@@ -938,7 +939,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		}
 		for index, pin := range pins {
 			if pin == nil || *pin != want {
-				t.Errorf("review %d of the chain's version %s pins %v; want %s, the hash of its whole text", index+1, newest, api.DerefForTest(pin), want)
+				t.Errorf("review %d of the chain's version %s pins %v; want %s, the hash of its whole text", index+1, newest, core.DerefForTest(pin), want)
 			}
 		}
 	})
@@ -970,7 +971,7 @@ func deltaNewestBlock(t *testing.T, database *store.Store, artifact *deltaArtifa
 	if err != nil {
 		t.Fatalf("read the block texts of %s: %v", artifact.row, err)
 	}
-	newest := api.DerefForTest(artifact.whole[len(artifact.whole)-1].text)
+	newest := core.DerefForTest(artifact.whole[len(artifact.whole)-1].text)
 	for _, block := range blocks {
 		if block.Text != "" && strings.Contains(newest, block.Text) {
 			return block.ID
@@ -1114,7 +1115,7 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 		doc := &docs[index]
 		doc.texts = map[int]string{}
 		for _, version := range wholeRows(t, database, doc.id) {
-			doc.texts[version.number] = api.DerefForTest(version.text)
+			doc.texts[version.number] = core.DerefForTest(version.text)
 		}
 		for _, number := range doc.deltas {
 			text := doc.texts[number]

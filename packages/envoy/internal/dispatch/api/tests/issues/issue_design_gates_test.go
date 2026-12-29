@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -35,7 +36,7 @@ func createDesignGateChild(t *testing.T, handler http.Handler, project, parent, 
 	}](t, response)
 }
 
-func requireNoDesignGates(t *testing.T, superseded *api.SupersededApprovalForTest, what string) {
+func requireNoDesignGates(t *testing.T, superseded *core.SupersededApprovalForTest, what string) {
 	t.Helper()
 	if len(superseded.DesignGates) != 0 {
 		t.Fatalf("%s reports design_gates %#v, want none", what, superseded.DesignGates)
@@ -54,7 +55,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		issue := testserver.CreateAdviceIssue(t, handler, "DGATE", "Replaced set", &spec)
 		criteria := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
 
-		both := []api.IssueDesignGateForTest{
+		both := []core.IssueDesignGateForTest{
 			{Step: model.GatedStepCriteria, ArtifactID: criteria.Artifact.ID},
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID},
 		}
@@ -63,7 +64,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 			t.Fatalf("%s records %#v, want %#v", issue.Key, got, both)
 		}
 
-		criteriaOnly := []api.IssueDesignGateForTest{{Step: model.GatedStepCriteria, ArtifactID: criteria.Artifact.ID}}
+		criteriaOnly := []core.IssueDesignGateForTest{{Step: model.GatedStepCriteria, ArtifactID: criteria.Artifact.ID}}
 		publishDesignGates(t, handler, issue.Key, criteriaOnly)
 		if got := testserver.RecordedDesignGates(t, handler, issue.Key); !slices.Equal(got, criteriaOnly) {
 			t.Fatalf("%s records %#v after the replacing publish, want %#v", issue.Key, got, criteriaOnly)
@@ -72,13 +73,13 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 
 	t.Run("an empty list removes every row", func(t *testing.T) {
 		issue := testserver.CreateAdviceIssue(t, handler, "DGATE", "Cleared set", &spec)
-		gated := []api.IssueDesignGateForTest{{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID}}
+		gated := []core.IssueDesignGateForTest{{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID}}
 		publishDesignGates(t, handler, issue.Key, gated)
 		if got := testserver.RecordedDesignGates(t, handler, issue.Key); !slices.Equal(got, gated) {
 			t.Fatalf("%s records %#v, want %#v", issue.Key, got, gated)
 		}
 
-		publishDesignGates(t, handler, issue.Key, []api.IssueDesignGateForTest{})
+		publishDesignGates(t, handler, issue.Key, []core.IssueDesignGateForTest{})
 		if got := testserver.RecordedDesignGates(t, handler, issue.Key); len(got) != 0 {
 			t.Fatalf("%s records %#v after the empty publish, want none", issue.Key, got)
 		}
@@ -88,14 +89,14 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		root := testserver.CreateAdviceIssue(t, handler, "DGATE", "Handed-over root", &spec)
 		child := createDesignGateChild(t, handler, "DGATE", root.Key, "Hand-over child")
 
-		handed := []api.IssueDesignGateForTest{{Step: model.GatedStepSpec, ArtifactID: root.PrimaryArtifactID}}
+		handed := []core.IssueDesignGateForTest{{Step: model.GatedStepSpec, ArtifactID: root.PrimaryArtifactID}}
 		publishDesignGates(t, handler, child.Key, handed)
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+child.Key, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("read %s: status=%d body=%s", child.Key, response.Code, response.Body.String())
 		}
 		read := apitest.DecodeBody[struct {
-			DesignGates []api.IssueDesignGateForTest `json:"design_gates"`
+			DesignGates []core.IssueDesignGateForTest `json:"design_gates"`
 			Artifacts   []struct {
 				ID string `json:"id"`
 			} `json:"artifacts"`
@@ -112,7 +113,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 
 	t.Run("an issue Dispatch does not know is refused ISSUE_NOT_FOUND", func(t *testing.T) {
 		response := apitest.PublishDesignGatesResponse(t, handler, "DGATE-9999", map[string]any{
-			"gates": []api.IssueDesignGateForTest{}, "actor": apitest.SessionActor(),
+			"gates": []core.IssueDesignGateForTest{}, "actor": apitest.SessionActor(),
 		})
 		code, _ := testserver.RefusalOf(t, response)
 		if response.Code != http.StatusNotFound || code != "ISSUE_NOT_FOUND" {
@@ -128,7 +129,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		}
 		before := apitest.IssueEventTypes(t, handler, issue.Key)
 
-		gated := []api.IssueDesignGateForTest{{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID}}
+		gated := []core.IssueDesignGateForTest{{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID}}
 		publishDesignGates(t, handler, issue.Key, gated)
 		if after := apitest.IssueEventTypes(t, handler, issue.Key); !slices.Equal(after, before) {
 			t.Fatalf("a publish that changed the set left %v, want the %v already there: the record is the daemon's own fact about its own gate", after, before)
@@ -144,7 +145,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		if inbox := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "agent-token"); inbox.Code != http.StatusForbidden {
 			t.Fatalf("the deployment's credential on the inbox: status=%d body=%s, want 403", inbox.Code, inbox.Body.String())
 		}
-		published := publishDesignGates(t, handler, issue.Key, []api.IssueDesignGateForTest{
+		published := publishDesignGates(t, handler, issue.Key, []core.IssueDesignGateForTest{
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID},
 		})
 		if published.Issue != issue.Key || len(published.Gates) != 1 || published.Gates[0].Step != model.GatedStepSpec {
@@ -159,11 +160,11 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		}
 
 		criteria := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
-		publishDesignGates(t, handler, issue.Key, []api.IssueDesignGateForTest{
+		publishDesignGates(t, handler, issue.Key, []core.IssueDesignGateForTest{
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID},
 			{Step: model.GatedStepCriteria, ArtifactID: criteria.Artifact.ID},
 		})
-		want := []api.IssueDesignGateForTest{
+		want := []core.IssueDesignGateForTest{
 			{Step: model.GatedStepCriteria, ArtifactID: criteria.Artifact.ID},
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID},
 		}
@@ -205,13 +206,13 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 
 	t.Run("a live issue's gate names that issue and its step", func(t *testing.T) {
 		issue := testserver.CreateAdviceIssue(t, handler, "DGATE", "Gated spec", &spec)
-		publishDesignGates(t, handler, issue.Key, []api.IssueDesignGateForTest{
+		publishDesignGates(t, handler, issue.Key, []core.IssueDesignGateForTest{
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID},
 		})
 		approved := apitest.ApproveAdviceDocument(t, handler, issue.PrimaryArtifactID)
 
 		superseded := testserver.SupersededByEdit(t, handler, issue.PrimaryArtifactID, "A sentence the gate had not seen.", approved)
-		want := []api.SupersededApprovalGateForTest{{Issue: issue.Key, Step: model.GatedStepSpec}}
+		want := []core.SupersededApprovalGateForTest{{Issue: issue.Key, Step: model.GatedStepSpec}}
 		if !slices.Equal(superseded.DesignGates, want) {
 			t.Fatalf("design_gates = %#v, want %#v: the write reopened that issue's spec gate", superseded.DesignGates, want)
 		}
@@ -224,16 +225,16 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		apitest.PublishGatedSteps(t, handler, "GATEB", []string{model.GatedStepCriteria})
 		owner := testserver.CreateAdviceIssue(t, handler, "GATEA", "The issue the document belongs to", &spec)
 		other := testserver.CreateAdviceIssue(t, handler, "GATEB", "The issue handed that same document", &spec)
-		publishDesignGates(t, handler, owner.Key, []api.IssueDesignGateForTest{
+		publishDesignGates(t, handler, owner.Key, []core.IssueDesignGateForTest{
 			{Step: model.GatedStepSpec, ArtifactID: owner.PrimaryArtifactID},
 		})
-		publishDesignGates(t, handler, other.Key, []api.IssueDesignGateForTest{
+		publishDesignGates(t, handler, other.Key, []core.IssueDesignGateForTest{
 			{Step: model.GatedStepCriteria, ArtifactID: owner.PrimaryArtifactID},
 		})
 		approved := apitest.ApproveAdviceDocument(t, handler, owner.PrimaryArtifactID)
 
 		superseded := testserver.SupersededByEdit(t, handler, owner.PrimaryArtifactID, "A sentence neither gate had seen.", approved)
-		want := []api.SupersededApprovalGateForTest{
+		want := []core.SupersededApprovalGateForTest{
 			{Issue: owner.Key, Step: model.GatedStepSpec},
 			{Issue: other.Key, Step: model.GatedStepCriteria},
 		}
@@ -245,17 +246,17 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	t.Run("a done issue's gate beside a live one leaves the live one alone", func(t *testing.T) {
 		live := testserver.CreateAdviceIssue(t, handler, "DGATE", "The gate still open", &spec)
 		closed := testserver.CreateAdviceIssue(t, handler, "DGATE", "The gate that closed with its issue", &spec)
-		publishDesignGates(t, handler, live.Key, []api.IssueDesignGateForTest{
+		publishDesignGates(t, handler, live.Key, []core.IssueDesignGateForTest{
 			{Step: model.GatedStepSpec, ArtifactID: live.PrimaryArtifactID},
 		})
-		publishDesignGates(t, handler, closed.Key, []api.IssueDesignGateForTest{
+		publishDesignGates(t, handler, closed.Key, []core.IssueDesignGateForTest{
 			{Step: model.GatedStepCriteria, ArtifactID: live.PrimaryArtifactID},
 		})
 		apitest.CloseIssue(t, handler, closed.Key)
 		approved := apitest.ApproveAdviceDocument(t, handler, live.PrimaryArtifactID)
 
 		superseded := testserver.SupersededByEdit(t, handler, live.PrimaryArtifactID, "A sentence the open gate had not seen.", approved)
-		want := []api.SupersededApprovalGateForTest{{Issue: live.Key, Step: model.GatedStepSpec}}
+		want := []core.SupersededApprovalGateForTest{{Issue: live.Key, Step: model.GatedStepSpec}}
 		if !slices.Equal(superseded.DesignGates, want) {
 			t.Fatalf("design_gates = %#v, want %#v: a gate on a done issue holds no READY back", superseded.DesignGates, want)
 		}
@@ -266,14 +267,14 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 			t.Run(status, func(t *testing.T) {
 				document := testserver.CreateAdviceIssue(t, handler, "DGATE", "The document's own issue", &spec)
 				parked := testserver.CreateAdviceIssue(t, handler, "DGATE", "The gate of a tree that runs nothing", &spec)
-				publishDesignGates(t, handler, parked.Key, []api.IssueDesignGateForTest{
+				publishDesignGates(t, handler, parked.Key, []core.IssueDesignGateForTest{
 					{Step: model.GatedStepSpec, ArtifactID: document.PrimaryArtifactID},
 				})
 				apitest.SetIssueStatus(t, handler, parked.Key, status)
 				approved := apitest.ApproveAdviceDocument(t, handler, document.PrimaryArtifactID)
 
 				superseded := testserver.SupersededByEdit(t, handler, document.PrimaryArtifactID, "A sentence the parked gate had not seen.", approved)
-				want := []api.SupersededApprovalGateForTest{{Issue: parked.Key, Step: model.GatedStepSpec}}
+				want := []core.SupersededApprovalGateForTest{{Issue: parked.Key, Step: model.GatedStepSpec}}
 				if !slices.Equal(superseded.DesignGates, want) {
 					t.Fatalf("design_gates = %#v, want %#v: a gate whose issue is in %s, not done, is live",
 						superseded.DesignGates, want, status)
@@ -285,7 +286,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	t.Run("a gate only a done issue records names none", func(t *testing.T) {
 		live := testserver.CreateAdviceIssue(t, handler, "DGATE", "The issue the document belongs to", &spec)
 		closed := testserver.CreateAdviceIssue(t, handler, "DGATE", "The only issue whose gate records it", &spec)
-		publishDesignGates(t, handler, closed.Key, []api.IssueDesignGateForTest{
+		publishDesignGates(t, handler, closed.Key, []core.IssueDesignGateForTest{
 			{Step: model.GatedStepSpec, ArtifactID: live.PrimaryArtifactID},
 		})
 		apitest.CloseIssue(t, handler, closed.Key)
@@ -297,10 +298,10 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 
 	t.Run("a cleared record names none", func(t *testing.T) {
 		issue := testserver.CreateAdviceIssue(t, handler, "DGATE", "The gate the daemon withdrew", &spec)
-		publishDesignGates(t, handler, issue.Key, []api.IssueDesignGateForTest{
+		publishDesignGates(t, handler, issue.Key, []core.IssueDesignGateForTest{
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID},
 		})
-		publishDesignGates(t, handler, issue.Key, []api.IssueDesignGateForTest{})
+		publishDesignGates(t, handler, issue.Key, []core.IssueDesignGateForTest{})
 		approved := apitest.ApproveAdviceDocument(t, handler, issue.PrimaryArtifactID)
 
 		superseded := testserver.SupersededByEdit(t, handler, issue.PrimaryArtifactID, "A sentence written after the gate went.", approved)
@@ -311,14 +312,14 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		apitest.CreateAdviceProject(t, handler, "GATEONE")
 		apitest.PublishGatedSteps(t, handler, "GATEONE", []string{model.GatedStepSpec})
 		issue := testserver.CreateAdviceIssue(t, handler, "GATEONE", "Gated on its spec alone", &spec)
-		publishDesignGates(t, handler, issue.Key, []api.IssueDesignGateForTest{
+		publishDesignGates(t, handler, issue.Key, []core.IssueDesignGateForTest{
 			{Step: model.GatedStepCriteria, ArtifactID: issue.PrimaryArtifactID},
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID},
 		})
 		approved := apitest.ApproveAdviceDocument(t, handler, issue.PrimaryArtifactID)
 
 		superseded := testserver.SupersededByEdit(t, handler, issue.PrimaryArtifactID, "A sentence the spec gate had not seen.", approved)
-		want := []api.SupersededApprovalGateForTest{{Issue: issue.Key, Step: model.GatedStepSpec}}
+		want := []core.SupersededApprovalGateForTest{{Issue: issue.Key, Step: model.GatedStepSpec}}
 		if !slices.Equal(superseded.DesignGates, want) {
 			t.Fatalf("design_gates = %#v, want %#v: the criteria gate of a deployment that gates the spec alone holds no READY back",
 				superseded.DesignGates, want)
@@ -330,7 +331,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		apitest.PublishGatedSteps(t, handler, "GATEHOLD", []string{model.GatedStepSpec})
 		issue := testserver.CreateAdviceIssue(t, handler, "GATEHOLD", "Gated on its spec and its Verification document", &spec)
 		verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne check.\n")
-		gates := []api.IssueDesignGateForTest{
+		gates := []core.IssueDesignGateForTest{
 			{Step: model.GatedStepCriteria, ArtifactID: verification.Artifact.ID, Holds: new(true)},
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID, Holds: new(true)},
 		}
@@ -343,7 +344,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		approved := apitest.ApproveAdviceDocument(t, handler, verification.Artifact.ID)
 
 		superseded := testserver.SupersededByEdit(t, handler, verification.Artifact.ID, "One more check.", approved)
-		want := []api.SupersededApprovalGateForTest{{Issue: issue.Key, Step: model.GatedStepCriteria}}
+		want := []core.SupersededApprovalGateForTest{{Issue: issue.Key, Step: model.GatedStepCriteria}}
 		if !slices.Equal(superseded.DesignGates, want) {
 			t.Fatalf("design_gates = %#v, want %#v: the write reopened the criteria gate that holds this tree",
 				superseded.DesignGates, want)
@@ -364,7 +365,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("PATCH /api/v2/issues/%s with design_gates: status=%d body=%s", issue.Key, response.Code, response.Body.String())
 		}
-		stored := []api.IssueDesignGateForTest{
+		stored := []core.IssueDesignGateForTest{
 			{Step: model.GatedStepCriteria, ArtifactID: verification.Artifact.ID, Holds: new(true)},
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID},
 		}
@@ -373,7 +374,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		}
 		approved := apitest.ApproveAdviceDocument(t, handler, verification.Artifact.ID)
 		superseded := testserver.SupersededByEdit(t, handler, verification.Artifact.ID, "One more check.", approved)
-		want := []api.SupersededApprovalGateForTest{{Issue: issue.Key, Step: model.GatedStepCriteria}}
+		want := []core.SupersededApprovalGateForTest{{Issue: issue.Key, Step: model.GatedStepCriteria}}
 		if !slices.Equal(superseded.DesignGates, want) {
 			t.Fatalf("design_gates = %#v, want %#v: the /api/v2 write said the criteria row holds this tree",
 				superseded.DesignGates, want)
@@ -384,7 +385,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		apitest.CreateAdviceProject(t, handler, "GATEFREE")
 		apitest.PublishGatedSteps(t, handler, "GATEFREE", []string{model.GatedStepSpec})
 		issue := testserver.CreateAdviceIssue(t, handler, "GATEFREE", "Recorded by a daemon whose gate holds nothing here", &spec)
-		publishDesignGates(t, handler, issue.Key, []api.IssueDesignGateForTest{
+		publishDesignGates(t, handler, issue.Key, []core.IssueDesignGateForTest{
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID, Holds: new(false)},
 		})
 		approved := apitest.ApproveAdviceDocument(t, handler, issue.PrimaryArtifactID)
@@ -398,7 +399,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		apitest.PublishGatedSteps(t, handler, "GATEOLD", []string{model.GatedStepSpec})
 		issue := testserver.CreateAdviceIssue(t, handler, "GATEOLD", "Recorded by an older daemon", &spec)
 		verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne check.\n")
-		publishDesignGates(t, handler, issue.Key, []api.IssueDesignGateForTest{
+		publishDesignGates(t, handler, issue.Key, []core.IssueDesignGateForTest{
 			{Step: model.GatedStepCriteria, ArtifactID: verification.Artifact.ID, Holds: new(true)},
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID, Holds: new(true)},
 		})
@@ -412,7 +413,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("the older daemon's publish on %s: status=%d body=%s", issue.Key, response.Code, response.Body.String())
 		}
-		stored := []api.IssueDesignGateForTest{
+		stored := []core.IssueDesignGateForTest{
 			{Step: model.GatedStepCriteria, ArtifactID: verification.Artifact.ID},
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID},
 		}
@@ -422,7 +423,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 
 		approvedSpec := apitest.ApproveAdviceDocument(t, handler, issue.PrimaryArtifactID)
 		superseded := testserver.SupersededByEdit(t, handler, issue.PrimaryArtifactID, "A sentence the spec gate had not seen.", approvedSpec)
-		want := []api.SupersededApprovalGateForTest{{Issue: issue.Key, Step: model.GatedStepSpec}}
+		want := []core.SupersededApprovalGateForTest{{Issue: issue.Key, Step: model.GatedStepSpec}}
 		if !slices.Equal(superseded.DesignGates, want) {
 			t.Fatalf("design_gates = %#v, want %#v: the list names the spec of a row that says nothing of it",
 				superseded.DesignGates, want)
@@ -435,7 +436,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	t.Run("a project whose deployment gates nothing names none", func(t *testing.T) {
 		apitest.CreateAdviceProject(t, handler, "GATENONE")
 		issue := testserver.CreateAdviceIssue(t, handler, "GATENONE", "Recorded by a daemon that gates nothing", &spec)
-		publishDesignGates(t, handler, issue.Key, []api.IssueDesignGateForTest{
+		publishDesignGates(t, handler, issue.Key, []core.IssueDesignGateForTest{
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID},
 		})
 		approved := apitest.ApproveAdviceDocument(t, handler, issue.PrimaryArtifactID)
@@ -446,7 +447,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 
 	t.Run("a gate read that never answers costs the gate list and never the write", func(t *testing.T) {
 		issue := testserver.CreateAdviceIssue(t, handler, "DGATE", "Locked-out gate read", &spec)
-		publishDesignGates(t, handler, issue.Key, []api.IssueDesignGateForTest{
+		publishDesignGates(t, handler, issue.Key, []core.IssueDesignGateForTest{
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID},
 		})
 		approved := apitest.ApproveAdviceDocument(t, handler, issue.PrimaryArtifactID)

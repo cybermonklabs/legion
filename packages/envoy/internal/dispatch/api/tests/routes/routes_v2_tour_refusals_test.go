@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -155,13 +156,13 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "an experiment outside the daemon's rule for names", Change: refusalBody("experiment", "Not A Name"), Code: apicode.StepInput},
 		{Name: "a variant without its experiment", Change: refusalBody("experiment", nil), Code: apicode.StepInput},
 		{Name: "neither the experiment nor the variant", Change: refusalWithoutExperiment, Code: apicode.StepInput},
-		{Name: "a writer other than the issue's daemon", Change: refusalBody("actor", map[string]any{"kind": "session", "id": api.LegionDaemonSessionPrefixForTest + "OTHER"}), Code: apicode.StepWriter},
+		{Name: "a writer other than the issue's daemon", Change: refusalBody("actor", map[string]any{"kind": "session", "id": core.LegionDaemonSessionPrefixForTest + "OTHER"}), Code: apicode.StepWriter},
 		{Name: "an id whose record is a run of another issue", Change: refusalStepOfAnotherIssue, Code: apicode.StepOtherIssue},
 	},
 	"PUT /api/v2/issues/{key}/steps/{id}/commit-set": {
 		{Name: "a start_commit that is no whole commit id", Change: refusalBody("start_commit", apitest.HeadX[:39]), Code: apicode.StepInput},
 		{Name: "a fix_check of a run named a retro", Change: refusalBody("kind", "retro"), Code: apicode.StepInput},
-		{Name: "a writer other than the issue's daemon", Change: refusalBody("actor", map[string]any{"kind": "session", "id": api.LegionDaemonSessionPrefixForTest + "OTHER"}), Code: apicode.StepWriter},
+		{Name: "a writer other than the issue's daemon", Change: refusalBody("actor", map[string]any{"kind": "session", "id": core.LegionDaemonSessionPrefixForTest + "OTHER"}), Code: apicode.StepWriter},
 		{Name: "an id whose record is a run of another issue", Change: refusalStepOfAnotherIssue, Code: apicode.StepOtherIssue},
 	},
 	"POST /api/v2/artifacts/{id}/edits": {
@@ -288,7 +289,7 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 }
 
-func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []api.ApiRouteForTest) {
+func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.ApiRouteForTest) {
 	tour := testserver.NewRouteTour(t).Walking(table)
 	contract := testserver.NewTourContract(t)
 	steps := testserver.TourSteps()
@@ -311,7 +312,7 @@ func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []api.Api
 					contract.HoldRefusal(t, route, tour, request, missing.Code)
 				})
 			}
-			if route.Caller.Kind != api.CallerNoneForTest {
+			if route.Caller.Kind != core.CallerNoneForTest {
 				t.Run("no credential", func(t *testing.T) {
 					request := setup
 					request.As = testserver.TourCaller{}

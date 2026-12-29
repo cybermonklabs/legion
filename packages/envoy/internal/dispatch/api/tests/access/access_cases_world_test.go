@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -139,7 +140,7 @@ func newAccessCaseWorld(t *testing.T) *accessCaseWorld {
 	stand := modeltest.New(t, modeltest.Rule{Contains: apitest.DefineMarker, Reply: modeltest.Reply{Text: accessCaseDefinition}})
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{
 		Store:         storetest.TracedStore(t, storetest.Open(t), reads),
-		RewriteDefine: api.NewRewriteDefine(api.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
 	world := &accessCaseWorld{PrivateDocumentRig: rig, reads: reads}
 	world.absent = accessCasePlace{
@@ -404,7 +405,7 @@ func (world *accessCaseWorld) seedShortItems(t *testing.T) {
 func (world *accessCaseWorld) seedLens(t *testing.T) {
 	t.Helper()
 	testserver.WriteReasoningAs(t, world.Database, world.hidden.issue, model.Actor{Kind: "user", ID: apitest.BrokerTestPerson},
-		api.NewLensForTest(accessCasePrivateLens, "trade-off", *api.NewStoredEndForTest(api.StoredEndFieldsForTest{Kind: graphstore.KindIssue, Id: world.hidden.issue}), "", nil))
+		core.NewLensForTest(accessCasePrivateLens, "trade-off", *core.NewStoredEndForTest(core.StoredEndFieldsForTest{Kind: graphstore.KindIssue, Id: world.hidden.issue}), "", nil))
 }
 
 func (world *accessCaseWorld) writeVersion(t *testing.T, document, secret, summary string) {

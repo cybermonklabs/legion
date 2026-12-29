@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -42,11 +42,11 @@ func TestADefineStoresItsSelectionsAndTheModelsDefinitionsWithLineFeeds(t *testi
 		Reply: modeltest.Reply{Text: string(reply)},
 	})
 	askID := rig.Ask(apitest.RewriteQuestion)
-	define := func(t *testing.T, path, selection string) api.DefinitionReadForTest {
+	define := func(t *testing.T, path, selection string) core.DefinitionReadForTest {
 		t.Helper()
 		response := apitest.WantStatus(t, "alice's Define", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
 			map[string]any{"ask_id": askID, "words": []string{selection}}, "alice"), http.StatusCreated)
-		return apitest.DecodeBody[api.DefinitionReadForTest](t, response)
+		return apitest.DecodeBody[core.DefinitionReadForTest](t, response)
 	}
 	for _, path := range []string{"/api/v1/definitions", "/api/v2/definitions"} {
 		t.Run(path+": selection", func(t *testing.T) {
@@ -92,7 +92,7 @@ func TestTheServedModelIsStoredWithLineFeeds(t *testing.T) {
 	rig := testserver.NewRewriteRigWith(t, []string{"steer"}, apitest.RewriteRigOptions{Served: served})
 	requireCalls := func(t *testing.T, what, encoded string) {
 		t.Helper()
-		var calls []api.ReviewerCallForTest
+		var calls []core.ReviewerCallForTest
 		if err := json.Unmarshal([]byte(encoded), &calls); err != nil {
 			t.Fatalf("decode %s %s: %v", what, encoded, err)
 		}
@@ -143,7 +143,7 @@ func TestADefineUseWithNoReplyNamesTheDeploymentWithLineFeeds(t *testing.T) {
 		t.Fatalf("the stand-in got %d requests, want none", requests)
 	}
 	encoded := apitest.StoredText(t, rig.Database, "the definition's calls", `select calls::text from definitions where id = $1::uuid`, defined.ID)
-	var calls []api.ReviewerCallForTest
+	var calls []core.ReviewerCallForTest
 	if err := json.Unmarshal([]byte(encoded), &calls); err != nil {
 		t.Fatalf("decode the definition's calls %s: %v", encoded, err)
 	}

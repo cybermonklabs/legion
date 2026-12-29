@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -145,7 +146,7 @@ func TestAByIdTextReadWhoseDocumentGoesMidReadAnswersTextNotFound(t *testing.T) 
 	gone := fmt.Errorf("read the document's count of deletes: %w", pgx.ErrNoRows)
 	byID := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/0193b4c2-7d1e-7a00-8000-000000000001/text", nil)
 	response := httptest.NewRecorder()
-	api.ServerWriteHandlerErrorForTest((&api.ServerForTest{}), response, byID, api.TextNotFoundForTest(gone))
+	api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), response, byID, api.TextNotFoundForTest(gone))
 	code, text := testserver.RefusalOf(t, response)
 	const kept = "This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them."
 	if response.Code != http.StatusNotFound || code != "ARTIFACT_TEXT_NOT_FOUND" || text != kept {

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -99,23 +100,23 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 	}
 	read, err := api.ServerLoadArtifactForTest(s, ctx, database.Pool, photoID)
 	wantNoProject("loadArtifact of the conversation's file", read, err, photoID)
-	read, err = api.ServerLoadArtifactAtSlugForTest(s, ctx, database.Pool, api.ArtifactTargetForTest{Session: apitest.ConversationSession}, "photo-png")
+	read, err = api.ServerLoadArtifactAtSlugForTest(s, ctx, database.Pool, core.ArtifactTargetForTest{Session: apitest.ConversationSession}, "photo-png")
 	wantNoProject("loadArtifactAtSlug of the conversation's file", read, err, photoID)
-	read, err = api.ServerFindArtifactByNameOrSlugForTest(s, ctx, database.Pool, api.ArtifactTargetForTest{Session: apitest.ConversationSession}, "photo.png")
+	read, err = api.ServerFindArtifactByNameOrSlugForTest(s, ctx, database.Pool, core.ArtifactTargetForTest{Session: apitest.ConversationSession}, "photo.png")
 	wantNoProject("findArtifactByNameOrSlug in the conversation", read, err, photoID)
 
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
-	read, err = api.ServerLoadAnchorArtifactForTest(s, ctx, tx, api.DocumentOwnerForTest(photoID), photoID)
+	read, err = api.ServerLoadAnchorArtifactForTest(s, ctx, tx, core.DocumentOwnerForTest(photoID), photoID)
 	wantNoProject("loadAnchorArtifact on the file", read, err, photoID)
 	if anchor, err := api.ServerLoadAskAnchorArtifactForTest(s, ctx, tx, photoID); err != nil {
 		t.Errorf("loadAskAnchorArtifact: %v", err)
 	} else if anchor.Project != "" {
 		t.Errorf("loadAskAnchorArtifact project = %q, want none", anchor.Project)
 	}
-	if payload, err := api.ServerCommentEventPayloadForTest(s, ctx, tx, &model.Comment{ArtifactID: &photoID}, "", api.CommentEventThreadForTest{}, model.ReferenceChanges{}); err != nil {
+	if payload, err := api.ServerCommentEventPayloadForTest(s, ctx, tx, &model.Comment{ArtifactID: &photoID}, "", core.CommentEventThreadForTest{}, model.ReferenceChanges{}); err != nil {
 		t.Errorf("commentEventPayload on the file: %v", err)
 	} else if payload.ProjectKey != "" || payload.ArtifactSlug != "photo-png" {
 		t.Errorf("commentEventPayload on the file = project %q slug %q, want no project and the slug", payload.ProjectKey, payload.ArtifactSlug)
@@ -123,7 +124,7 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatalf("rollback: %v", err)
 	}
-	if project, err := api.ServerResolveSuggestionProjectForTest(s, ctx, *api.NewSuggestionSourceForTest(api.SuggestionSourceFieldsForTest{Kind: "ask", ArtifactID: photoID})); err != nil || project != "" {
+	if project, err := api.ServerResolveSuggestionProjectForTest(s, ctx, *core.NewSuggestionSourceForTest(core.SuggestionSourceFieldsForTest{Kind: "ask", ArtifactID: photoID})); err != nil || project != "" {
 		t.Errorf("resolveSuggestionProject = %q, %v; want no project and no error", project, err)
 	}
 	func() {
@@ -133,7 +134,7 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 			}
 		}()
 		apitest.DrainSearchItems(t, ctx, database)
-		found, err := api.ServerRunKeywordSearchForTest(s, api.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: "zebraquill", Limit: 10, Viewer: apitest.EveryProjectViewer}), api.SearchStatementBoundForTest)
+		found, err := api.ServerRunKeywordSearchForTest(s, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "zebraquill", Limit: 10, Viewer: apitest.EveryProjectViewer}), core.SearchStatementBoundForTest)
 		if err != nil {
 			t.Errorf("search over a comment on the conversation's file: %v", err)
 			return

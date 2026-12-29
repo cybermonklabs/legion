@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -93,7 +93,7 @@ func listedAsAlone(t *testing.T, handler http.Handler, list string, include list
 	if listed.Code != http.StatusOK {
 		t.Fatalf("GET %s (Dispatch-Asks %t): status=%d body=%s", target, readsAsks, listed.Code, listed.Body.String())
 	}
-	items := apitest.DecodeBody[api.PageForTest[json.RawMessage]](t, listed).Items
+	items := apitest.DecodeBody[core.PageForTest[json.RawMessage]](t, listed).Items
 	if len(items) < 2 {
 		t.Fatalf("GET %s lists %d documents, want at least two, whose texts it reads at once", target, len(items))
 	}

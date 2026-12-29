@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -38,7 +39,7 @@ type sourceMapRig struct {
 	callers []sourceMapCaller
 }
 
-func newSourceMapRig(t *testing.T, assets api.DashboardAssets, onClock clock.Clock) sourceMapRig {
+func newSourceMapRig(t *testing.T, assets core.DashboardAssets, onClock clock.Clock) sourceMapRig {
 	t.Helper()
 	database := storetest.Open(t)
 	sessions := peoplestore.NewPgSessionStore(database.Pool)

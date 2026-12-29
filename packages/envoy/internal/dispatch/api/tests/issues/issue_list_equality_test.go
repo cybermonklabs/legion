@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -358,9 +359,9 @@ func mainListing(t *testing.T, sent apitest.SpeedStatement) apitest.SpeedStateme
 	return apitest.SpeedStatement{}
 }
 
-func frozenSummaryTargets(row *api.IssueSummaryRowForTest, leading ...any) []any {
-	return slices.DeleteFunc(api.IssueSummaryRowTargetsForTest(row, leading...), func(target any) bool {
-		return target == &api.IssueSummaryRowIssueForTest(row).CancelledCloseSeq
+func frozenSummaryTargets(row *core.IssueSummaryRowForTest, leading ...any) []any {
+	return slices.DeleteFunc(core.IssueSummaryRowTargetsForTest(row, leading...), func(target any) bool {
+		return target == &core.IssueSummaryRowIssueForTest(row).CancelledCloseSeq
 	})
 }
 
@@ -380,22 +381,22 @@ func scanMainListing(ctx context.Context, s *api.ServerForTest, statement string
 		return nil, 0, err
 	}
 	defer rows.Close()
-	actors := make(api.ActorDecodeCacheForTest)
-	var row api.IssueSummaryRowForTest
+	actors := make(core.ActorDecodeCacheForTest)
+	var row core.IssueSummaryRowForTest
 	var leading []any
 	if paged {
 		leading = []any{&total, &inPage}
 	}
 	targets := frozenSummaryTargets(&row, leading...)
 	for rows.Next() {
-		row = api.IssueSummaryRowForTest{}
+		row = core.IssueSummaryRowForTest{}
 		if err := rows.Scan(targets...); err != nil {
 			return nil, 0, err
 		}
 		if !inPage {
 			continue
 		}
-		issue, err := api.IssueSummaryRowResolveWithForTest(&row, actors)
+		issue, err := core.IssueSummaryRowResolveWithForTest(&row, actors)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -491,8 +492,8 @@ func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 	attachListCorpusComponents(t, corpus)
 	trace := &testserver.SpeedTrace{}
 	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: corpus.database, Tracer: trace, Identity: apitest.HeaderIdentity(corpus.database)})
-	custom := api.NewServerForTest(api.ServerFieldsForTest{Deps: api.Deps{Store: apitest.PlanCacheStore(t, corpus.database, "force_custom_plan", 4)}})
-	genericPlan := api.NewServerForTest(api.ServerFieldsForTest{Deps: api.Deps{Store: apitest.PlanCacheStore(t, corpus.database, "force_generic_plan", 4)}})
+	custom := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: apitest.PlanCacheStore(t, corpus.database, "force_custom_plan", 4)}})
+	genericPlan := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: apitest.PlanCacheStore(t, corpus.database, "force_generic_plan", 4)}})
 	largest := corpus.priorities[0]
 	for _, shape := range []struct {
 		name, target string
@@ -576,18 +577,18 @@ func TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid(t *testing.T) {
 	pool := fixture.database.Pool
 
 	for _, key := range fixture.keys {
-		var components api.ComponentsScanForTest
-		var repo api.RepoScanForTest
-		var progress api.ProgressScanForTest
+		var components core.ComponentsScanForTest
+		var repo core.RepoScanForTest
+		var progress core.ProgressScanForTest
 		var scanned string
 		targets := []any{&scanned}
-		targets = append(targets, api.ComponentsScanTargetsForTest(&components)...)
-		targets = append(targets, api.RepoScanTargetsForTest(&repo)...)
-		targets = append(targets, api.ProgressScanTargetsForTest(&progress)...)
+		targets = append(targets, core.ComponentsScanTargetsForTest(&components)...)
+		targets = append(targets, core.RepoScanTargetsForTest(&repo)...)
+		targets = append(targets, core.ProgressScanTargetsForTest(&progress)...)
 		if err := pool.QueryRow(ctx, mainIssueReadFacts, key).Scan(targets...); err != nil {
 			t.Fatalf("read main's facts for %s: %v", key, err)
 		}
-		own, resolved, err := api.RepoScanResolveForTest(&repo, key)
+		own, resolved, err := core.RepoScanResolveForTest(&repo, key)
 		if err != nil {
 			t.Fatalf("resolve main's repository for %s: %v", key, err)
 		}
@@ -595,13 +596,13 @@ func TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", key, err)
 		}
-		if got, want := issueFactText(t, issue.Components), issueFactText(t, api.ComponentsScanResolveForTest(components, key)); got != want {
+		if got, want := issueFactText(t, issue.Components), issueFactText(t, core.ComponentsScanResolveForTest(components, key)); got != want {
 			t.Errorf("the read of %s answers components %s, want main's %s", key, got, want)
 		}
 		if got, want := issueFactText(t, []any{issue.Repo, issue.ResolvedRepo}), issueFactText(t, []any{own, resolved}); got != want {
 			t.Errorf("the read of %s answers repository %s, want main's %s", key, got, want)
 		}
-		if got, want := issueFactText(t, read), issueFactText(t, api.ProgressScanResolveForTest(&progress)); got != want {
+		if got, want := issueFactText(t, read), issueFactText(t, core.ProgressScanResolveForTest(&progress)); got != want {
 			t.Errorf("the read of %s answers progress %s, want main's %s", key, got, want)
 		}
 	}
@@ -614,11 +615,11 @@ func TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid(t *testing.T) {
 	order := []string{}
 	for rows.Next() {
 		var key string
-		var components api.ComponentsScanForTest
-		if err := rows.Scan(append([]any{&key}, api.ComponentsScanTargetsForTest(&components)...)...); err != nil {
+		var components core.ComponentsScanForTest
+		if err := rows.Scan(append([]any{&key}, core.ComponentsScanTargetsForTest(&components)...)...); err != nil {
 			t.Fatalf("scan main's tree facts: %v", err)
 		}
-		treeWant[key] = issueFactText(t, api.ComponentsScanResolveForTest(components, key))
+		treeWant[key] = issueFactText(t, core.ComponentsScanResolveForTest(components, key))
 		order = append(order, key)
 	}
 	rows.Close()
@@ -654,7 +655,7 @@ func TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid(t *testing.T) {
 		}
 		qualified := make([]string, len(ids))
 		for index, id := range ids {
-			qualified[index] = api.DeliveryComponentKeyForTest("LIST", id)
+			qualified[index] = core.DeliveryComponentKeyForTest("LIST", id)
 		}
 		deliveryWant[key] = fmt.Sprint(qualified)
 	}
@@ -670,7 +671,7 @@ func TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid(t *testing.T) {
 		t.Fatalf("the delivery facts cover %d issues, want main's %d", len(facts), len(deliveryWant))
 	}
 	for key, issue := range facts {
-		if got := fmt.Sprint(api.DeliveryIssueComponentsForTest(&issue)); got != deliveryWant[key] {
+		if got := fmt.Sprint(core.DeliveryIssueComponentsForTest(&issue)); got != deliveryWant[key] {
 			t.Errorf("the delivery facts give %s components %s, want main's %s", key, got, deliveryWant[key])
 		}
 	}
@@ -793,15 +794,15 @@ func mainIssues(t *testing.T, database *store.Store, statement string, arguments
 		t.Fatalf("run main's listing: %v", err)
 	}
 	defer rows.Close()
-	var row api.IssueSummaryRowForTest
-	targets := slices.Delete(api.IssueSummaryRowTargetsForTest(&row), advances, resolvedPriority)
+	var row core.IssueSummaryRowForTest
+	targets := slices.Delete(core.IssueSummaryRowTargetsForTest(&row), advances, resolvedPriority)
 	issues := []displaymodel.IssueSummary{}
 	for rows.Next() {
-		row = api.IssueSummaryRowForTest{}
+		row = core.IssueSummaryRowForTest{}
 		if err := rows.Scan(targets...); err != nil {
 			t.Fatalf("read a row of main's listing: %v", err)
 		}
-		issue, err := api.IssueSummaryRowResolveWithForTest(&row, nil)
+		issue, err := core.IssueSummaryRowResolveWithForTest(&row, nil)
 		if err != nil {
 			t.Fatalf("resolve a row of main's listing: %v", err)
 		}

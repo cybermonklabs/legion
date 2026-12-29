@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type UnreadableRowWrite struct {
@@ -42,16 +42,16 @@ func (write UnreadableRowWrite) CodeName(code apicode.Code) string {
 func (write UnreadableRowWrite) MissingAnswer(caller apitest.UnreadableRowCaller) (status int, code, message string) {
 	switch {
 	case caller.Delegated && !write.delegation:
-		refusal := api.DelegationRefusalForTest("this route is not a session read or a permitted text answer operation")
-		return http.StatusForbidden, write.CodeName(api.ApiErrorCodeForTest(refusal)), api.ApiErrorMessageForTest(refusal)
+		refusal := core.DelegationRefusalForTest("this route is not a session read or a permitted text answer operation")
+		return http.StatusForbidden, write.CodeName(core.ApiErrorCodeForTest(refusal)), core.ApiErrorMessageForTest(refusal)
 	case caller.Delegated:
-		refusal := api.DelegationRefusalForTest("this write does not resolve within the delegated project")
-		return http.StatusForbidden, write.CodeName(api.ApiErrorCodeForTest(refusal)), api.ApiErrorMessageForTest(refusal)
+		refusal := core.DelegationRefusalForTest("this write does not resolve within the delegated project")
+		return http.StatusForbidden, write.CodeName(core.ApiErrorCodeForTest(refusal)), core.ApiErrorMessageForTest(refusal)
 	case caller.Names != "" && write.PersonScope:
 		return http.StatusForbidden, write.CodeName(apicode.OAuthScopeRequired), ""
 	case caller.Names != "":
-		refusal := api.OutsideProjectScopeErrorForTest(caller.Names)
-		return http.StatusForbidden, write.CodeName(api.ApiErrorCodeForTest(refusal)), api.ApiErrorMessageForTest(refusal)
+		refusal := core.OutsideProjectScopeErrorForTest(caller.Names)
+		return http.StatusForbidden, write.CodeName(core.ApiErrorCodeForTest(refusal)), core.ApiErrorMessageForTest(refusal)
 	case caller.ApproveOnly && !write.approveOnly:
 		return http.StatusForbidden, write.CodeName(apicode.ApproveOnlyToken), ""
 	case caller.PersonPod && write.PodDecision:

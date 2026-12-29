@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
@@ -390,7 +391,7 @@ func issuesTourSteps() []TourStep {
 				project, _, _ := strings.Cut(issue.Key, "-")
 				SetDefaultRepository(t, tour.Handler, project, repo)
 				tour.Github.Answer(http.MethodGet, "/repos/"+repo+"/commits/"+apitest.ShaOne, func(w http.ResponseWriter, _ *http.Request) {
-					api.WriteJSON(w, http.StatusOK, map[string]string{"sha": apitest.ShaOne})
+					core.WriteJSON(w, http.StatusOK, map[string]string{"sha": apitest.ShaOne})
 				})
 				tour.IssueDocument(t, issue.Key, "verification.md", apitest.TourChecks)
 				earlier := apitest.RecordBranchResultAsPerson(t, tour.Handler, issue.Key, "bob",

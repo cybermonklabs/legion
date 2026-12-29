@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -151,7 +151,7 @@ func TestBodyTreeOfAStoredCommentMessageAndReplyDrawsTheFooterAsNothing(t *testi
 	t.Run("a write's own answer", func(t *testing.T) {
 		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 			map[string]any{"body": footedBody("A **written** comment")}, "alice")
-		request.Header.Set(api.DisplayTreesHeaderForTest, "1")
+		request.Header.Set(core.DisplayTreesHeaderForTest, "1")
 		written := httptest.NewRecorder()
 		handler.ServeHTTP(written, request)
 		if written.Code != http.StatusCreated {
@@ -413,7 +413,7 @@ func TestFirstLineTreesAreChosenPastTheMarkTheirTextStartsWith(t *testing.T) {
 			}
 
 			nodes := apitest.DecodeBody[struct {
-				Rows []api.PersonNodeForTest `json:"rows"`
+				Rows []core.PersonNodeForTest `json:"rows"`
 			}](t, apitest.TreesRequest(t, handler, "/api/v1/people/alice/nodes", true))
 			found := false
 			for _, node := range nodes.Rows {
@@ -460,11 +460,11 @@ func TestAmbiguousFirstLineTreesRespectTheTextStart(t *testing.T) {
 			request := httptest.NewRequest(http.MethodGet, "/api/v1/comments/abcd1234", nil)
 			request.Header.Set("Dispatch-Trees", "1")
 			answer := httptest.NewRecorder()
-			api.WriteAmbiguousIDForTest(answer, request, &refs.ErrPrefixAmbiguous{Prefix: "abcd1234", Candidates: []refs.Candidate{candidate, candidate}})
+			core.WriteAmbiguousIDForTest(answer, request, &refs.ErrPrefixAmbiguous{Prefix: "abcd1234", Candidates: []refs.Candidate{candidate, candidate}})
 			if answer.Code != http.StatusConflict {
 				t.Fatalf("writeAmbiguousID: status=%d body=%s", answer.Code, answer.Body.String())
 			}
-			read := apitest.DecodeBody[api.AmbiguousIDErrorForTest](t, answer)
+			read := apitest.DecodeBody[core.AmbiguousIDErrorForTest](t, answer)
 			if len(read.Candidates) != 2 {
 				t.Fatalf("writeAmbiguousID lists %d candidates, want two", len(read.Candidates))
 			}

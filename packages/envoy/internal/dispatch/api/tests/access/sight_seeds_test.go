@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -160,7 +161,7 @@ func seedBoundReportReads(t *testing.T, tour *testserver.RouteTour, issue, sessi
 	t.Helper()
 	daemon := testserver.NewBrokerCaller(t)
 	token := "split-report-read-daemon-" + issue
-	tour.BrokerSays(token, testserver.LiveDaemonTokenOf(daemon.Jkt, api.LegionProjectOfForTest(issue)))
+	tour.BrokerSays(token, testserver.LiveDaemonTokenOf(daemon.Jkt, core.LegionProjectOfForTest(issue)))
 	rig := testserver.TaskWorkflowRig{RouteTour: tour, Issue: apitest.TourIssue{Key: issue},
 		Daemon: testserver.TourCaller{Token: token, Broker: daemon}}
 	rig.SetPlan(t, map[string]any{"id": "launch", "role": "implementer"},

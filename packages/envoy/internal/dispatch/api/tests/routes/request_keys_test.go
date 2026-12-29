@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -159,7 +160,7 @@ func TestOnlyAVerdictIsStored(t *testing.T) {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			rig := testserver.NewKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
 				if run == 1 {
-					api.WriteJSON(w, status, api.ErrorBodyForTest{Code: "SOMETHING", Error: "this attempt"})
+					core.WriteJSON(w, status, core.ErrorBodyForTest{Code: "SOMETHING", Error: "this attempt"})
 					return
 				}
 				testserver.AnswerRun(run, w, r)
@@ -179,7 +180,7 @@ func TestOnlyAVerdictIsStored(t *testing.T) {
 	for _, status := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			rig := testserver.NewKeyedRig(t, func(_ int32, w http.ResponseWriter, _ *http.Request) {
-				api.WriteJSON(w, status, api.ErrorBodyForTest{Code: "REFUSED", Error: "refused"})
+				core.WriteJSON(w, status, core.ErrorBodyForTest{Code: "REFUSED", Error: "refused"})
 			})
 			first := rig.Send(t, "a", nil, "alice", "k")
 			again := rig.Send(t, "a", nil, "alice", "k")
@@ -206,7 +207,7 @@ func TestTheKeyedLayerKeeps503CheckStatesUnsettledAndReleasesAnyOther503(t *test
 	} {
 		rig := testserver.NewKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
 			if run == 1 {
-				api.WriteJSON(w, http.StatusServiceUnavailable, api.ErrorBodyForTest{Code: row.code, Error: "the first attempt"})
+				core.WriteJSON(w, http.StatusServiceUnavailable, core.ErrorBodyForTest{Code: row.code, Error: "the first attempt"})
 				return
 			}
 			testserver.AnswerRun(run, w, r)
@@ -283,9 +284,9 @@ func TestAKeyBelongsToItsLogin(t *testing.T) {
 		"a CI job's results token": {model.Actor{Kind: "session", Owner: &owner, Credential: &model.Credential{ResultsOnly: true, CI: run}},
 			false, "ci-run:example-org/example-repo#97"},
 		"a service token":        {model.Actor{Service: &service}, false, "service:" + service},
-		"the shared agent token": {model.Actor{}, false, api.RequestKeyAgentTokenForTest},
+		"the shared agent token": {model.Actor{}, false, core.RequestKeyAgentTokenForTest},
 	} {
-		if got := api.RequestKeyLoginForTest(test.actor, test.human); got != test.want {
+		if got := core.RequestKeyLoginForTest(test.actor, test.human); got != test.want {
 			t.Errorf("%s's keys belong to %q, want %q", name, got, test.want)
 		}
 	}
@@ -353,13 +354,13 @@ func TestEveryKeyedAnswerNamesItsKey(t *testing.T) {
 	rig := testserver.NewKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.PathValue("thing") == "broken":
-			api.WriteJSON(w, http.StatusInternalServerError, api.ErrorBodyForTest{Code: "BROKEN", Error: "the handler's own failure"})
+			core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "BROKEN", Error: "the handler's own failure"})
 		case r.PathValue("thing") == "empty":
 			w.WriteHeader(http.StatusNoContent)
 		case r.PathValue("thing") == "large":
 			w.Header().Set("Content-Type", "text/plain")
 			w.WriteHeader(http.StatusCreated)
-			_, _ = io.WriteString(w, strings.Repeat("x", api.KeyedAnswerKeptForTest+10))
+			_, _ = io.WriteString(w, strings.Repeat("x", core.KeyedAnswerKeptForTest+10))
 		case r.PathValue("thing") == "slow":
 			if slowRuns.Add(1) == 1 {
 				close(running)
@@ -558,7 +559,7 @@ func TestAFailureAfterACommittedWriteIsAnsweredCommitted(t *testing.T) {
 		if err := write(r.Context(), nil); err != nil {
 			t.Errorf("write: %v", err)
 		}
-		api.WriteJSON(w, http.StatusInternalServerError, api.ErrorBodyForTest{Code: "AFTER_THE_WRITE", Error: "failed after the write"})
+		core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "AFTER_THE_WRITE", Error: "failed after the write"})
 	})
 	if first := rig.Send(t, "a", nil, "alice", "half"); first.Code != http.StatusInternalServerError {
 		t.Fatalf("first: status=%d, want 500", first.Code)
@@ -590,7 +591,7 @@ func TestAHolderThatLostItsKeyCommitsNoWrite(t *testing.T) {
 			slow <- err
 		}
 		if err != nil {
-			s := &api.ServerForTest{}
+			s := &api.ServerForTest{Server: &core.Server{}}
 			api.ServerWriteHandlerErrorForTest(s, w, r, err)
 			return
 		}
@@ -608,8 +609,8 @@ func TestAHolderThatLostItsKeyCommitsNoWrite(t *testing.T) {
 		t.Fatalf("the repeat past the lease: status=%d body=%s, want run 2", takeover.Code, takeover.Body.String())
 	}
 	releaseOnce()
-	if err := testwait.Receive(t, "the old holder's commit result", slow); !errors.Is(err, api.ErrRequestKeyTakenOverForTest) {
-		t.Fatalf("the slow holder's commit = %v, want %v", err, api.ErrRequestKeyTakenOverForTest)
+	if err := testwait.Receive(t, "the old holder's commit result", slow); !errors.Is(err, core.ErrRequestKeyTakenOverForTest) {
+		t.Fatalf("the slow holder's commit = %v, want %v", err, core.ErrRequestKeyTakenOverForTest)
 	}
 	if first := apitest.AwaitResponse(t, answered); first.Code != http.StatusConflict {
 		t.Fatalf("the slow holder's answer: status=%d body=%s, want 409", first.Code, first.Body.String())
@@ -634,10 +635,10 @@ func TestAHolderWhoseKeyWasReleasedSinceLeavesTheNextHolderAlone(t *testing.T) {
 			testserver.AnswerRun(1, w, r)
 		}, http.StatusConflict},
 		{"it_says_that_it_lost_its_key", func(s *api.ServerForTest, w http.ResponseWriter, r *http.Request, _ rigWrite) {
-			api.ServerWriteHandlerErrorForTest(s, w, r, api.ErrRequestKeyTakenOverForTest)
+			api.ServerWriteHandlerErrorForTest(s, w, r, core.ErrRequestKeyTakenOverForTest)
 		}, http.StatusConflict},
 		{"it_answers_a_refusal_of_its_own", func(_ *api.ServerForTest, w http.ResponseWriter, _ *http.Request, _ rigWrite) {
-			api.WriteJSON(w, http.StatusBadRequest, api.ErrorBodyForTest{Code: "OF_THE_OLD_HOLDER", Error: "the old holder refuses"})
+			core.WriteJSON(w, http.StatusBadRequest, core.ErrorBodyForTest{Code: "OF_THE_OLD_HOLDER", Error: "the old holder refuses"})
 		}, http.StatusBadRequest},
 		{"it_fails", func(s *api.ServerForTest, w http.ResponseWriter, r *http.Request, _ rigWrite) {
 			api.ServerWriteHandlerErrorForTest(s, w, r, errors.New("the old holder fails"))
@@ -650,7 +651,7 @@ func TestAHolderWhoseKeyWasReleasedSinceLeavesTheNextHolderAlone(t *testing.T) {
 			endOld, letOldEnd := apitest.HeldUntilReleased(t)
 			commitNew, letNewCommit := apitest.HeldUntilReleased(t)
 			rig := newWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite) {
-				s := &api.ServerForTest{}
+				s := &api.ServerForTest{Server: &core.Server{}}
 				var err error
 				switch run {
 				case 1:
@@ -720,7 +721,7 @@ func TestAnAnswerThatTheKeyWasLostIsNeverKept(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
 		if run == 1 {
-			api.ServerWriteHandlerErrorForTest((&api.ServerForTest{}), w, r, api.ErrRequestKeyTakenOverForTest)
+			api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), w, r, core.ErrRequestKeyTakenOverForTest)
 			return
 		}
 		testserver.AnswerRun(run, w, r)
@@ -819,12 +820,12 @@ func TestRealWritesAreMarkedCommittedAndNeverRunTwice(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAnAnswerPastTheKeptSizeReplaysItsStatusAlone(t *testing.T) {
 	t.Parallel()
-	large := strings.Repeat("x", api.KeyedAnswerKeptForTest+10)
+	large := strings.Repeat("x", core.KeyedAnswerKeptForTest+10)
 	rig := testserver.NewKeyedRig(t, func(_ int32, w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
 		w.WriteHeader(http.StatusCreated)
-		_, _ = io.WriteString(w, large[:api.KeyedAnswerKeptForTest/2])
-		_, _ = io.WriteString(w, large[api.KeyedAnswerKeptForTest/2:])
+		_, _ = io.WriteString(w, large[:core.KeyedAnswerKeptForTest/2])
+		_, _ = io.WriteString(w, large[core.KeyedAnswerKeptForTest/2:])
 	})
 	first := rig.Send(t, "a", nil, "alice", "large")
 	if first.Code != http.StatusCreated || first.Body.String() != large {
@@ -847,7 +848,7 @@ func TestAMultipartRetryUnderANewBoundaryIsARepeat(t *testing.T) {
 		if err != nil {
 			t.Errorf("read the body: %v", err)
 		}
-		api.WriteJSON(w, http.StatusCreated, map[string]any{"run": run, "bytes": len(data)})
+		core.WriteJSON(w, http.StatusCreated, map[string]any{"run": run, "bytes": len(data)})
 	})
 	content := bytes.Repeat([]byte("0123456789abcdef"), (api.KeyedBodyInMemoryForTest/16)*2)
 	upload := func(boundary string, file []byte) *httptest.ResponseRecorder {
@@ -1023,14 +1024,14 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 			ctx := t.Context()
 			switch route {
 			case "results":
-				_, _, err := api.ServerReadIssueChecksForTest(served, ctx, issue, api.NoCommitNamedForTest, false, nil, nil)
+				_, _, err := api.ServerReadIssueChecksForTest(served, ctx, issue, core.NoCommitNamedForTest, false, nil, nil)
 				if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "read recorded text of block") {
 					t.Fatalf("results read returned %v, want the original block-text query error", err)
 				}
 			case "close preflight":
 				read, err := api.ServerReadCloseChecksForTest(served, ctx, issue, nil, false)
-				if err != nil || read == nil || !errors.Is(api.CloseCheckReadRefusalForTest(read), context.Canceled) ||
-					!strings.Contains(api.CloseCheckReadRefusalForTest(read).Error(), "read recorded text of block") {
+				if err != nil || read == nil || !errors.Is(core.CloseCheckReadRefusalForTest(read), context.Canceled) ||
+					!strings.Contains(core.CloseCheckReadRefusalForTest(read).Error(), "read recorded text of block") {
 					t.Fatalf("close preflight returned %+v, %v, want the original block-text query error", read, err)
 				}
 			case "keyed close":

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
@@ -170,10 +171,10 @@ func TestANarrowedPopulationComputesWhatAFreshReadReturns(t *testing.T) {
 			}
 			label := window
 
-			got := api.DeliveryTimelineComputeForTest(settings, api.DeliveryPopulationNarrowedToForTest(timeline, settings, narrowedFrom), narrowedFrom, narrowedTo, narrowedTo)
+			got := core.DeliveryTimelineComputeForTest(settings, core.DeliveryPopulationNarrowedToForTest(timeline, settings, narrowedFrom), narrowedFrom, narrowedTo, narrowedTo)
 			assertSameTree(t, "timeline "+label, asJSONTree(t, got), asJSONTree(t, testserver.ReadDeliveryBody(t, database, "timeline", window)))
 
-			gotMeasures := api.DeliveryMeasuresComputeForTest(settings, api.DeliveryPopulationNarrowedToForTest(measured, settings, narrowedFrom), narrowedFrom, narrowedTo, narrowedTo)
+			gotMeasures := core.DeliveryMeasuresComputeForTest(settings, core.DeliveryPopulationNarrowedToForTest(measured, settings, narrowedFrom), narrowedFrom, narrowedTo, narrowedTo)
 			assertSameTree(t, "measures "+label, asJSONTree(t, gotMeasures), asJSONTree(t, testserver.ReadDeliveryBody(t, database, "measures", window)))
 		}
 	}
@@ -182,8 +183,8 @@ func TestANarrowedPopulationComputesWhatAFreshReadReturns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}
-	narrowedBody := func(at time.Time) api.DeliveryTimelineWithMeasuresForTest {
-		return api.DeliveryTimelineComputeForTest(settings, api.DeliveryPopulationNarrowedToForTest(timeline, settings, at), at, to.Add(at.Sub(from)), at)
+	narrowedBody := func(at time.Time) core.DeliveryTimelineWithMeasuresForTest {
+		return core.DeliveryTimelineComputeForTest(settings, core.DeliveryPopulationNarrowedToForTest(timeline, settings, at), at, to.Add(at.Sub(from)), at)
 	}
 	shipsAt := func(waiting delivery.DeliveryWaitingPRView, merged, deployed time.Duration) bool {
 		return waiting.MergedAt.Equal(narrowFrom.Add(merged)) && waiting.DeployedAt != nil && waiting.DeployedAt.Equal(narrowFrom.Add(deployed))
@@ -246,8 +247,8 @@ func TestANarrowedPipelinePopulationComputesWhatAFreshReadReturns(t *testing.T) 
 	}
 	failingEdge := apitest.PipelineFixtureTime(31, 13, 30).Add(measures.FailingWindow + time.Second)
 	for _, later := range []time.Time{failingEdge, time.Date(2026, 10, 3, 0, 0, 0, 0, time.UTC)} {
-		got := api.DeliveryPipelineComputeForTest(settings, api.PipelinePopulationNarrowedToForTest(pop, settings, later), later, later)
-		want := testserver.ReadDeliveryBody(t, database, api.DeliveryLivePipelineForTest, "at="+later.Format(time.RFC3339))
+		got := core.DeliveryPipelineComputeForTest(settings, core.PipelinePopulationNarrowedToForTest(pop, settings, later), later, later)
+		want := testserver.ReadDeliveryBody(t, database, core.DeliveryLivePipelineForTest, "at="+later.Format(time.RFC3339))
 		assertSameTree(t, "pipeline at "+later.Format(time.RFC3339), asJSONTree(t, got), asJSONTree(t, want))
 	}
 }
@@ -257,10 +258,10 @@ func TestANarrowedPipelinePopulationComputesWhatAFreshReadReturns(t *testing.T) 
 func TestANarrowedWaitingLineKeepsADeployPullRequestSpelledInCapitals(t *testing.T) {
 	t.Parallel()
 	merged := narrowFrom.Add(10 * time.Minute)
-	population := *api.NewDeliveryPopulationForTest(api.DeliveryPopulationFieldsForTest{WithWaiting: true, Prs: []delivery.DeliveryPullRequest{{Repo: "Acme/Widgets", Number: 8, MergedAt: &merged}}})
-	narrowed := api.DeliveryPopulationNarrowedToForTest(population, delivery.DeliverySettings{DeployRepo: "acme/widgets"}, narrowFrom.Add(time.Hour))
-	if len(api.DeliveryPopulationWaitingForTest(&narrowed)) != 1 || api.DeliveryPopulationWaitingForTest(&narrowed)[0].Number != 8 {
-		t.Errorf("the narrowed waiting line = %+v, want Acme/Widgets#8", api.DeliveryPopulationWaitingForTest(&narrowed))
+	population := *core.NewDeliveryPopulationForTest(core.DeliveryPopulationFieldsForTest{WithWaiting: true, Prs: []delivery.DeliveryPullRequest{{Repo: "Acme/Widgets", Number: 8, MergedAt: &merged}}})
+	narrowed := core.DeliveryPopulationNarrowedToForTest(population, delivery.DeliverySettings{DeployRepo: "acme/widgets"}, narrowFrom.Add(time.Hour))
+	if len(core.DeliveryPopulationWaitingForTest(&narrowed)) != 1 || core.DeliveryPopulationWaitingForTest(&narrowed)[0].Number != 8 {
+		t.Errorf("the narrowed waiting line = %+v, want Acme/Widgets#8", core.DeliveryPopulationWaitingForTest(&narrowed))
 	}
 }
 
@@ -271,12 +272,12 @@ func TestNextExpiryIsTheOldestMergeLeaving(t *testing.T) {
 	now := time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC)
 	n := 7 * 24 * time.Hour
 	oldest := now.Add(-n + time.Hour)
-	pop := *api.NewDeliveryPopulationForTest(api.DeliveryPopulationFieldsForTest{Prs: []delivery.DeliveryPullRequest{
+	pop := *core.NewDeliveryPopulationForTest(core.DeliveryPopulationFieldsForTest{Prs: []delivery.DeliveryPullRequest{
 		{Repo: "acme/widgets", Number: 1, MergedAt: &oldest},
 		{Repo: "acme/widgets", Number: 2, MergedAt: new(now.Add(-time.Hour))},
 	}})
 	want := oldest.Add(n).Add(time.Nanosecond)
-	if got := api.NextExpiryForTest(pop, n, now); !got.Equal(want) {
+	if got := core.NextExpiryForTest(pop, n, now); !got.Equal(want) {
 		t.Fatalf("nextExpiry = %v, want %v (the oldest merge leaving)", got, want)
 	}
 }
@@ -286,12 +287,12 @@ func TestNextExpiryIsMidnightWhenNothingLeavesSooner(t *testing.T) {
 	now := time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC)
 	n := 7 * 24 * time.Hour
 	recent := now.Add(-time.Hour)
-	pop := *api.NewDeliveryPopulationForTest(api.DeliveryPopulationFieldsForTest{
+	pop := *core.NewDeliveryPopulationForTest(core.DeliveryPopulationFieldsForTest{
 		Prs:        []delivery.DeliveryPullRequest{{Repo: "acme/widgets", Number: 1, MergedAt: &recent}},
 		WindowRuns: []delivery.DeliveryRun{{RunID: 9, StartedAt: recent, HeadCommitAt: recent}},
 	})
 	want := time.Date(2026, 9, 11, 0, 0, 0, 0, time.UTC)
-	if got := api.NextExpiryForTest(pop, n, now); !got.Equal(want) {
+	if got := core.NextExpiryForTest(pop, n, now); !got.Equal(want) {
 		t.Fatalf("nextExpiry = %v, want %v (the next UTC midnight)", got, want)
 	}
 }
@@ -300,16 +301,16 @@ func TestPipelineNextExpiryIsTheFailingWindowEdge(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC)
 	completed := now.Add(-20 * time.Hour)
-	pop := *api.NewPipelinePopulationForTest(api.PipelinePopulationFieldsForTest{Checks: delivery.RunsWithJobs{Runs: []delivery.DeliveryRun{
+	pop := *core.NewPipelinePopulationForTest(core.PipelinePopulationFieldsForTest{Checks: delivery.RunsWithJobs{Runs: []delivery.DeliveryRun{
 		{RunID: 1, StartedAt: completed.Add(-time.Hour), CompletedAt: &completed, Conclusion: new(delivery.DeliveryRunConclusionFailure)},
 		{RunID: 2, StartedAt: now.Add(-time.Hour), CompletedAt: new(now.Add(-30 * time.Minute)), Conclusion: new(delivery.DeliveryRunConclusionSuccess)},
 	}}})
 	want := completed.Add(measures.FailingWindow).Add(time.Nanosecond)
-	if got := api.PipelineNextExpiryForTest(pop, now); !got.Equal(want) {
+	if got := core.PipelineNextExpiryForTest(pop, now); !got.Equal(want) {
 		t.Fatalf("pipelineNextExpiry = %v, want %v (run 1 leaving the failing window)", got, want)
 	}
 	late := time.Date(2026, 9, 10, 22, 0, 0, 0, time.UTC)
-	if got, midnight := api.PipelineNextExpiryForTest(pop, late), time.Date(2026, 9, 11, 0, 0, 0, 0, time.UTC); !got.Equal(midnight) {
+	if got, midnight := core.PipelineNextExpiryForTest(pop, late), time.Date(2026, 9, 11, 0, 0, 0, 0, time.UTC); !got.Equal(midnight) {
 		t.Fatalf("pipelineNextExpiry at 22:00 = %v, want the next UTC midnight %v", got, midnight)
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -38,8 +39,8 @@ type inboxCountsCase struct {
 }
 
 type inboxCountsTableAsk struct {
-	api.InboxCountRowForTest
-	Document *api.InboxDocumentForTest `json:"document"`
+	core.InboxCountRowForTest
+	Document *core.InboxDocumentForTest `json:"document"`
 }
 
 func (ask inboxCountsTableAsk) Project() string {
@@ -69,13 +70,13 @@ func TestTheInboxCountRulesMatchTheSharedTable(t *testing.T) {
 		t.Fatal("UNKNOWN: the shared table of inbox counts holds no case")
 	}
 	for _, row := range cases {
-		var asks []api.InboxCountRowForTest
+		var asks []core.InboxCountRowForTest
 		for _, ask := range row.Asks {
 			if row.Project == "" || ask.Project() == row.Project {
 				asks = append(asks, ask.InboxCountRowForTest)
 			}
 		}
-		if got := api.AsksWaitingOnForTest(asks, row.Viewer, row.Now); got != row.WaitingCount {
+		if got := core.AsksWaitingOnForTest(asks, row.Viewer, row.Now); got != row.WaitingCount {
 			t.Errorf("%s: asksWaitingOn = %d, want %d", row.Name, got, row.WaitingCount)
 		}
 		got, err := json.Marshal(api.SessionAskCountsForTest(asks, row.Viewer, row.Now))
@@ -97,7 +98,7 @@ const (
 	countsPrivateProject = "HUSH"
 )
 
-func makeInboxFixtureProjectPrivate(t *testing.T, database *store.Store, deps api.Deps) {
+func makeInboxFixtureProjectPrivate(t *testing.T, database *store.Store, deps core.Deps) {
 	t.Helper()
 	by := model.Actor{Kind: "user", ID: "alice"}
 	apitest.AccessWrite(t, database, "make "+countsPrivateProject+" private", func(tx pgx.Tx) error {
@@ -247,10 +248,10 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 				}
 			}
 
-			inboxOf := func(target string) []api.InboxCountRowForTest {
+			inboxOf := func(target string) []core.InboxCountRowForTest {
 				t.Helper()
 				type inboxRow struct {
-					api.InboxCountRowForTest
+					core.InboxCountRowForTest
 					ID string `json:"id"`
 				}
 				var decoded []inboxRow
@@ -265,7 +266,7 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 						}
 					}
 				}
-				rows := make([]api.InboxCountRowForTest, len(decoded))
+				rows := make([]core.InboxCountRowForTest, len(decoded))
 				for index, row := range decoded {
 					if what, out := leftOut[row.ID]; out {
 						t.Errorf("GET %s as %s lists %s %s", target, login, what, row.ID)
@@ -274,9 +275,9 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 				}
 				return rows
 			}
-			holdCount := func(target string, body []byte, rows []api.InboxCountRowForTest, scope string, now time.Time) {
+			holdCount := func(target string, body []byte, rows []core.InboxCountRowForTest, scope string, now time.Time) {
 				t.Helper()
-				want := api.AsksWaitingOnForTest(rows, login, now)
+				want := core.AsksWaitingOnForTest(rows, login, now)
 				if answer := fmt.Sprintf("{\"count\":%d}\n", want); string(body) != answer {
 					t.Errorf("GET %s as %s answered %q, want %q: asksWaitingOn over the rows the Inbox lists %s", target, login, body, answer, login)
 				}
@@ -339,12 +340,12 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 
 			for _, project := range []string{countsPublicProject, countsPrivateProject} {
 				issues := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/"+project+"/issues", nil, login)
-				var rows []api.InboxCountRowForTest
+				var rows []core.InboxCountRowForTest
 				if issues.Code == http.StatusOK {
 					rows = inboxOf("/api/v1/inbox?project=" + project)
 					if project == countsPrivateProject {
 						t.Logf("%s's /api/v1/inbox lists %d asks of the private project %s, of which %d wait on %s",
-							login, len(rows), project, api.AsksWaitingOnForTest(rows, login, now), login)
+							login, len(rows), project, core.AsksWaitingOnForTest(rows, login, now), login)
 					}
 				}
 				for _, version := range []string{"v1", "v2"} {
@@ -441,13 +442,13 @@ func TestTheInboxKeepsConversationAsksWithoutASessionOwner(t *testing.T) {
 					t.Errorf("%s lists %v, want %v", route, ids, want)
 				}
 			}
-			inbox := apitest.DecodeBody[[]api.InboxAskForTest](t, read("/api/v1/inbox"))
+			inbox := apitest.DecodeBody[[]core.InboxAskForTest](t, read("/api/v1/inbox"))
 			var ids []string
 			for _, row := range inbox {
 				ids = append(ids, row.ID)
 			}
 			checkIDs("Inbox", ids)
-			if got := apitest.DecodeBody[api.AsksWaitingCountForTest](t, read("/api/v1/me/asks/waiting-count")).Count; got != tc.waiting {
+			if got := apitest.DecodeBody[core.AsksWaitingCountForTest](t, read("/api/v1/me/asks/waiting-count")).Count; got != tc.waiting {
 				t.Errorf("waiting count: %d, want %d", got, tc.waiting)
 			}
 			perSession := apitest.DecodeBody[api.SessionAskCountsReadForTest](t, read("/api/v1/me/asks/by-session")).Sessions
@@ -543,7 +544,7 @@ func TestTheInboxRepliesAndBulkReadOmitAHiddenProject(t *testing.T) {
 	}
 	testserver.SeedMember(t, database, deps, "bob", "full", "")
 	held := apitest.BeginGateHold(t, database, "Bob's Inbox marks")
-	if err := api.LockPersonMarksForTest(t.Context(), held.Tx, "bob", api.MarksAloneForTest); err != nil {
+	if err := core.LockPersonMarksForTest(t.Context(), held.Tx, "bob", core.MarksAloneForTest); err != nil {
 		t.Fatal(err)
 	}
 	answer := apitest.ServeRequest(t, handler, http.MethodPost, "/api/v1/me/inbox/read-by-type", map[string]any{
@@ -680,9 +681,9 @@ func TestAnAskThreadHydratesInItsListSnapshot(t *testing.T) {
 				if response.Code != http.StatusOK {
 					t.Fatalf("read %s as %s: status=%d body=%s", path, login, response.Code, response.Body.String())
 				}
-				var thread api.AskThreadForTest
+				var thread core.AskThreadForTest
 				if path == "/api/v1/inbox" {
-					rows := apitest.DecodeBody[[]api.InboxAskForTest](t, response)
+					rows := apitest.DecodeBody[[]core.InboxAskForTest](t, response)
 					if len(rows) != 1 || rows[0].ID != ask {
 						t.Fatalf("read as %s did not return the seeded ask", login)
 					}

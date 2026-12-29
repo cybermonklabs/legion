@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -508,11 +509,11 @@ func TestTheSwitchRuleCaseByCase(t *testing.T) {
 			judged := row.judge(t, switchRuleRig{handler: handler, database: database, served: served})
 			for _, attempt := range judged {
 				switch {
-				case row.refused && (attempt.state != "failed" || api.DerefForTest(attempt.failure) != "the session is stopped"):
+				case row.refused && (attempt.state != "failed" || core.DerefForTest(attempt.failure) != "the session is stopped"):
 					t.Errorf("%s: the attempt is %s (%q), want it refused, failed reading \"the session is stopped\"",
-						attempt.what, attempt.state, api.DerefForTest(attempt.failure))
+						attempt.what, attempt.state, core.DerefForTest(attempt.failure))
 				case !row.refused && (attempt.state != "queued" || attempt.failure != nil):
-					t.Errorf("%s: the attempt is %s (%q), want it queued", attempt.what, attempt.state, api.DerefForTest(attempt.failure))
+					t.Errorf("%s: the attempt is %s (%q), want it queued", attempt.what, attempt.state, core.DerefForTest(attempt.failure))
 				}
 				if attempt.connectedOnly != attempt.asked {
 					t.Errorf("%s: the attempt carries connected_only=%v, want %v, what its request asked",
@@ -663,7 +664,7 @@ func TestTheClaimHoldersLivenessReadNeverAsksForStoppedSessions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the holder's liveness: %v", err)
 	}
-	if !api.HolderLivenessFetchedForTest(&liveness) || api.HolderLivenessHolderForTest(&liveness) != nil {
+	if !core.HolderLivenessFetchedForTest(&liveness) || core.HolderLivenessHolderForTest(&liveness) != nil {
 		t.Fatalf("liveness of a stopped holder = %#v, want fetched with no holder", liveness)
 	}
 

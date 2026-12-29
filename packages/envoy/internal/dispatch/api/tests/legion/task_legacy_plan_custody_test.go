@@ -11,13 +11,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func TestOutsidePlanTakeRespectsActiveLegacyArchitect(t *testing.T) {
 	t.Parallel()
 	source := testserver.NewTaskWorkflowRig(t)
 	source.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
-	testserver.SetDefaultRepository(t, source.Handler, api.LegionProjectOfForTest(source.Issue.Key), "acme/source")
+	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 	apitest.WantStatus(t, "give the source an admitted legacy team", source.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{
 		"labels_add": []string{"legion"}, "status": "in_progress",
 	}), http.StatusOK)

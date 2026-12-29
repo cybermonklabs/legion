@@ -5,10 +5,10 @@ package testserver
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func (place DocumentPlace) TargetOf(route api.ApiRouteForTest) string {
+func (place DocumentPlace) TargetOf(route core.ApiRouteForTest) string {
 	switch {
 	case TargetWildcard(route) == "id":
 		return place.Document

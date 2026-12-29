@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -48,7 +49,7 @@ var traversalWords = []string{
 // tuple store is a second way to hold what Dispatch already held, so the risk it carries is
 // reach: a new read that answers more than the read it stands beside, or an old read that
 // quietly answers something else. Each sub-test holds one half of that.
-func theStoreAddsNoReachAndNoReadChangesShape(t *testing.T, served []api.ApiRouteForTest) {
+func theStoreAddsNoReachAndNoReadChangesShape(t *testing.T, served []core.ApiRouteForTest) {
 	t.Run("the person read admits a person and nobody else", personReadReach)
 	t.Run("a declared shape is not an authorization", func(t *testing.T) { threeBadRequests(t, served) })
 	t.Run("a build that cannot address the new kinds reads what it read before", olderBuildReadsTheGraph)
@@ -85,7 +86,7 @@ func personReadReach(t *testing.T) {
 	if answered.Code != http.StatusOK {
 		t.Fatalf("a person-scoped credential: status=%d body=%s, want 200", answered.Code, answered.Body.String())
 	}
-	read := apitest.DecodeBody[api.PersonNodesForTest](t, answered)
+	read := apitest.DecodeBody[core.PersonNodesForTest](t, answered)
 	if read.Person != "alice" || read.Total != 1 || len(read.Rows) != 1 {
 		t.Fatalf("the page = %+v, want alice's one authored comment", read)
 	}
@@ -125,7 +126,7 @@ func personReadReach(t *testing.T) {
 		if own.Code != http.StatusOK {
 			t.Fatalf("carol reading her own page with no node: status=%d body=%s, want 200", own.Code, own.Body.String())
 		}
-		if read := apitest.DecodeBody[api.PersonNodesForTest](t, own); read.Person != "carol" || read.Total != 0 || len(read.Rows) != 0 {
+		if read := apitest.DecodeBody[core.PersonNodesForTest](t, own); read.Person != "carol" || read.Total != 0 || len(read.Rows) != 0 {
 			t.Fatalf("carol's own page with no node = %+v, want carol's page with no rows", read)
 		}
 	}
@@ -217,9 +218,9 @@ func followersAcrossTheBackfill(t *testing.T) {
 	}
 }
 
-func routesBeforeThisChild(t *testing.T, table []api.ApiRouteForTest) []api.ApiRouteForTest {
+func routesBeforeThisChild(t *testing.T, table []core.ApiRouteForTest) []core.ApiRouteForTest {
 	t.Helper()
-	var rows []api.ApiRouteForTest
+	var rows []core.ApiRouteForTest
 	for _, route := range table {
 		if route.Method+" "+route.Pattern == personNodesRoute {
 			continue
@@ -232,20 +233,20 @@ func routesBeforeThisChild(t *testing.T, table []api.ApiRouteForTest) []api.ApiR
 	return rows
 }
 
-func threeBadRequests(t *testing.T, table []api.ApiRouteForTest) {
+func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
 	issuer := apitest.NewServiceTokenIssuer(t)
 	broker := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		DashboardAssets:          testserver.HoldingSourceMap(apitest.StoredSourceMapName),
 		CiStamps:                 testserver.StampedCIStamps{},
 		Oidc:                     issuer.Verifier(t),
-		ProjectRepositoryReaders: []api.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
+		ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
 	})
 	reader := issuer.MintAs(t, apitest.ProjectRepositoryReader)
 	handler, served := broker.Handler, broker.Served
 	rows := routesBeforeThisChild(t, table)
 
 	for _, route := range rows {
-		if route.Caller.Kind == api.CallerNoneForTest {
+		if route.Caller.Kind == core.CallerNoneForTest {
 			continue
 		}
 		response := apitest.PersonPageRequest(t, handler, apitest.RouteProbePath(route.Pattern), "")
@@ -368,7 +369,7 @@ func threeBadRequests(t *testing.T, table []api.ApiRouteForTest) {
 		apitest.TaskLaunchReadRow:        {"/api/v2/issues/" + liveIssue.Key + "/runs/" + liveRun + "/launches/1", worker},
 		apitest.RunReportReadRow:         {run + "/report", worker},
 		apitest.ReceiptReadRow:           {run + "/reports/" + receipt.ID, worker},
-		apitest.OutsideTaskGrantsReadRow: {"/api/v2/projects/" + api.LegionProjectOfForTest(grant.TeamIssue) + "/outside-task-grants", executor},
+		apitest.OutsideTaskGrantsReadRow: {"/api/v2/projects/" + core.LegionProjectOfForTest(grant.TeamIssue) + "/outside-task-grants", executor},
 	}
 
 	reportIssue := apitest.RequireCreatedIssue(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
@@ -383,14 +384,14 @@ func threeBadRequests(t *testing.T, table []api.ApiRouteForTest) {
 	}
 	queries := routeProbeQueries(owned)
 	queries[apitest.TaskLaunchReadRow] = url.Values{"task": {apitest.ReadProbeTask}}.Encode()
-	read := func(route api.ApiRouteForTest, target string) *httptest.ResponseRecorder {
+	read := func(route core.ApiRouteForTest, target string) *httptest.ResponseRecorder {
 		switch route.Caller.Kind {
-		case api.CallerProjectRepositoryReaderForTest:
+		case core.CallerProjectRepositoryReaderForTest:
 			return apitest.AgentRequest(t, handler, http.MethodGet, target, nil, reader)
-		case api.CallerServiceAloneForTest:
+		case core.CallerServiceAloneForTest:
 			request := apitest.NewDispatchRequest(t, route.Method, target, nil, "")
 			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request.WithContext(context.WithValue(request.Context(), api.ResolvedCallerKeyForTest{}, testserver.CoveredRepositoriesReader)))
+			handler.ServeHTTP(response, request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, testserver.CoveredRepositoriesReader)))
 			return response
 		}
 		return apitest.DispatchRequest(t, handler, route.Method, target, nil, "alice")
@@ -464,10 +465,10 @@ func threeBadRequests(t *testing.T, table []api.ApiRouteForTest) {
 				apitest.CheckSignedTaskRead(t, name, plain, receipt)
 			}
 		}
-		if api.ApiRouteDecodedForTest(route) || name == apitest.OutsideTaskGrantsReadRow {
-			code, _, _ := api.CodePairForTest(route.Version, apicode.QueryKeyUnknown)
+		if core.ApiRouteDecodedForTest(route) || name == apitest.OutsideTaskGrantsReadRow {
+			code, _, _ := core.CodePairForTest(route.Version, apicode.QueryKeyUnknown)
 			sent, _ := url.ParseQuery(walk)
-			var refusal api.QueryKeyUnknownBody
+			var refusal core.QueryKeyUnknownBody
 			_ = json.Unmarshal(walked.Body.Bytes(), &refusal)
 			if declared := testserver.DeclaredQueryOf(route); walked.Code != http.StatusBadRequest || refusal.Code != code ||
 				!sent.Has(refusal.Key) || !slices.Equal(refusal.Declared, declared) {
@@ -629,7 +630,7 @@ func seededProbePath(pattern string, owned crossProject) string {
 	return apitest.RouteProbePath(path)
 }
 
-func undeclaredTraversal(route api.ApiRouteForTest) string {
+func undeclaredTraversal(route core.ApiRouteForTest) string {
 	declared := testserver.DeclaredQueryOf(route)
 	query := url.Values{}
 	for _, word := range traversalWords {
@@ -640,7 +641,7 @@ func undeclaredTraversal(route api.ApiRouteForTest) string {
 	return query.Encode()
 }
 
-func probeWithoutCredential(t *testing.T, handler http.Handler, route api.ApiRouteForTest) *httptest.ResponseRecorder {
+func probeWithoutCredential(t *testing.T, handler http.Handler, route core.ApiRouteForTest) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequestWithContext(t.Context(), route.Method,
 		apitest.RouteProbePath(route.Pattern), strings.NewReader(testserver.RouteProbeBody(route)))
@@ -650,7 +651,7 @@ func probeWithoutCredential(t *testing.T, handler http.Handler, route api.ApiRou
 	return response
 }
 
-func routeProbeBodyValue(route api.ApiRouteForTest) any {
+func routeProbeBodyValue(route core.ApiRouteForTest) any {
 	if route.Method == http.MethodGet {
 		return nil
 	}
@@ -693,15 +694,15 @@ func seedCrossProjectWait(t *testing.T, broker *testserver.BrokerTokenRig, owned
 	architectOf := func(issue apitest.TourIssue, session string) testserver.TourCaller {
 		t.Helper()
 		architect := testserver.PeopleSession(t, tour, issue, session)
-		project := api.LegionProjectOfForTest(issue.Key)
+		project := core.LegionProjectOfForTest(issue.Key)
 		credential := testserver.NewBrokerCaller(t)
 		token := "no-reach-wait-daemon-" + project
 		tour.BrokerSays(token, testserver.LiveDaemonTokenOf(credential.Jkt, project))
 		daemon := testserver.TourCaller{Token: token, Broker: credential}
 		apitest.WantStatus(t, "publish architect of "+issue.Key, testserver.PeopleRequest(t, tour, http.MethodPut,
 			"/api/v2/issues/"+issue.Key+"/role-holder-session-set", daemon, map[string]any{
-				"holders": []api.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: session}},
-				"actor":   map[string]string{"kind": "session", "id": api.LegionDaemonSessionOfForTest(issue.Key)},
+				"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: session}},
+				"actor":   map[string]string{"kind": "session", "id": core.LegionDaemonSessionOfForTest(issue.Key)},
 			}), http.StatusOK)
 		return architect
 	}
@@ -908,7 +909,7 @@ func seedTwoProjects(t *testing.T, broker *testserver.BrokerTokenRig) crossProje
 	return owned
 }
 
-func crossProjectPath(t *testing.T, route api.ApiRouteForTest, owned crossProject) (string, bool) {
+func crossProjectPath(t *testing.T, route core.ApiRouteForTest, owned crossProject) (string, bool) {
 	t.Helper()
 	pattern := route.Pattern
 	addressesObject := func(path string) bool {
@@ -1031,7 +1032,7 @@ func ownedNamed(answer string, owned crossProject) string {
 	return ""
 }
 
-func crossProjectRequest(t *testing.T, handler http.Handler, route api.ApiRouteForTest, target string, owned crossProject) *httptest.ResponseRecorder {
+func crossProjectRequest(t *testing.T, handler http.Handler, route core.ApiRouteForTest, target string, owned crossProject) *httptest.ResponseRecorder {
 	t.Helper()
 	switch unversionedRoute(route) {
 	case "PUT /issues/{key}/steps/{id}", "PUT /issues/{key}/steps/{id}/commit-set":
@@ -1054,8 +1055,8 @@ func crossProjectRequest(t *testing.T, handler http.Handler, route api.ApiRouteF
 	return apitest.DispatchRequest(t, handler, route.Method, target, routeProbeBodyValue(route), "alice")
 }
 
-func unversionedRoute(route api.ApiRouteForTest) string {
-	return route.Method + " " + strings.TrimPrefix(route.Pattern, api.VersionPrefixForTest(route.Version))
+func unversionedRoute(route core.ApiRouteForTest) string {
+	return route.Method + " " + strings.TrimPrefix(route.Pattern, core.VersionPrefixForTest(route.Version))
 }
 
 func answerShape(body []byte) string {
