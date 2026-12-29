@@ -1,6 +1,43 @@
 # Deploy
 
+Compose definitions run the on-prem Envoy listener, the Dispatch server against an external
+database, and a single-node Envoy with its own NATS. All services use host networking. The
+listener serves `127.0.0.1:9020` for local session registration and webhook ingress; Dispatch
+serves `127.0.0.1:8766` by default for the SPA, Google sign-in through a Cognito sign-in pool or
+with Google directly, and the native Dispatch API.
+
+## Host configuration lives in `compose/.env`
+
+Docker Compose reads `compose/.env` next to the compose files on every
+`docker compose` invocation, so the host's Dispatch settings belong there — not
+in a shell session. A `docker compose up` run by anyone (or any agent) then
+reproduces the same deployment; exported variables only override it.
+`compose/.env` holds secrets and is git-ignored; `compose/dispatch.env.example`
+is the template for Dispatch:
+
+```bash
+cp compose/dispatch.env.example compose/.env
+$EDITOR compose/.env
+```
+
+For browser access over the tailnet, bind Dispatch to the host's Tailscale
+IPv4 address and allow the plain-HTTP session cookie. The tailnet link is
+already encrypted; nothing else on the host can reach that address:
+
+```
+DISPATCH_LISTEN_HOST=100.x.y.z        # tailscale ip -4
+DISPATCH_SERVER_URL=http://example-host-devbox:8766 # the exact browser URL and sign-in callback origin
+DISPATCH_INSECURE_COOKIE=1            # cookies over the http:// tailnet URL
+```
+
+Never bind `0.0.0.0`: that exposes the sign-in endpoints and session cookies on
+every interface.
+
 ## Image
+
+The listener and Dispatch share the image built by `../docker/Dockerfile`. Its
+build context is the repository root: a Bun stage builds the SPA and generates
+the Go contracts, then a Go stage builds `envoy-listener` and `envoy-dispatch`.
 
 `ENVOY_IMAGE_TAG` has no Compose default. `scripts/up-listener.sh` and
 `scripts/up-dispatch.sh` set it to `local` for a checkout build. A host synced
@@ -216,6 +253,28 @@ filter subjects, ack wait, max ack pending, max deliver and inactive threshold) 
 keeps the durable's start. The durable then delivers again each message past the ack floor that
 the old durable had acknowledged out of order.
 
+## Dispatch configuration
+
+Generate the agent token once and record it, with the external database URL, in
+`compose/.env`:
+
+```bash
+cd packages/envoy/deploy
+cp compose/dispatch.env.example compose/.env
+sed -i "s|^DISPATCH_AGENT_TOKEN=.*|DISPATCH_AGENT_TOKEN=$(openssl rand -hex 32)|" compose/.env
+$EDITOR compose/.env          # DATABASE_URL, logins, listen host
+scripts/up-dispatch.sh
+curl "http://$(tailscale ip -4):8766/healthz"
+```
+
+Compose passes `DISPATCH_SERVER_URL` and `NATS_URLS` from `compose/.env` to Dispatch, but not `DISPATCH_SERVED_ORIGINS` or `DISPATCH_FORMER_ORIGINS`.
+The service does not mount an agent's `envoy.json`.
+Set `DISPATCH_NATS_DISABLED=1` when no NATS connection is available.
+When NATS is enabled, provision `ENVOY_NOTIFICATIONS` on the bus before starting Dispatch.
+A shared Envoy listener creates it.
+If NATS confirms the stream is missing, Dispatch exits before serving.
+If NATS is unreachable or the stream read fails, Dispatch starts and checks again in the background.
+
 ## Dispatch's identity at the Envoy listener
 
 The listener takes the source `dispatch`, which every Dispatch send carries, and the role a send is
@@ -244,6 +303,12 @@ Every one of Dispatch's direct messages needs both, `session:` routes included. 
 start log names whom its send route takes source `dispatch` from on its `listener role marks:`
 line: Dispatch's principal alone, or no caller while `ENVOY_DISPATCH_PRINCIPAL` is unset.
 
+**Setting a verifier closes the listener to every caller with no bearer.** A listener with the
+OIDC pair or the Google pair set answers `401` to a request that presents no token, so the host's
+own agent sessions, which reach an open loopback listener with none, stop working unless they
+present the listener's shared token. Set `ENVOY_API_TOKEN` with the verifier, and give each host
+session that token: `ENVOY_TOKEN` in its environment, or `envoy.token` in its `envoy.json`.
+
 With the compose files, the Dispatch container's start is refused (exit 78), naming both of
 Dispatch's two settings, until one is set in `compose/.env`; under `restart: unless-stopped` the
 container then restart-loops rather than stays down, while `docker compose up -d` itself exits 0.
@@ -253,13 +318,43 @@ the settings from `docker compose config`, so `NAME=""` and `NAME="${UNSET:-}"` 
 the container would get them); started by hand,
 the refusal shows only in `docker compose ps` and `logs`. `listener.compose.yml` (or
 `single-node.compose.yml`) passes the listener's verifier, principal and shared token from the
-same file.
+same file. On a Google Cloud VM, whose service account is Dispatch's identity:
+
+```bash
+cd packages/envoy/deploy
+account=$(curl -s -H 'Metadata-Flavor: Google' \
+  http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email)
+token=$(openssl rand -hex 32)
+cat >>compose/.env <<EOF
+ENVOY_ACCOUNT_GOOGLE_AUDIENCE=envoy-listener
+ENVOY_OIDC_GOOGLE_AUDIENCE=envoy-listener
+ENVOY_OIDC_GOOGLE_ACCOUNTS=$account
+ENVOY_DISPATCH_PRINCIPAL=$account
+ENVOY_API_TOKEN=$token
+ENVOY_TOKEN=$token
+EOF
+scripts/up-listener.sh
+scripts/up-dispatch.sh
+```
+
+Then give the host's sessions the same token (`ENVOY_TOKEN=$token`, or `"token"` under `envoy` in
+their `envoy.json`) before they next connect.
+
+Elsewhere, set `ENVOY_ACCOUNT_TOKEN_FILE` to the host path of Dispatch's token file (the compose
+file mounts it into the container, and refuses `up` when the path does not exist), and the
+listener's `ENVOY_OIDC_ISSUER`, `ENVOY_OIDC_AUDIENCE`, `ENVOY_DISPATCH_PRINCIPAL` and
+`ENVOY_API_TOKEN` instead.
 
 ## Dispatch's NATS credential
 
 Set `DISPATCH_NATS_TOKEN_DIR` in `compose/.env` when Dispatch's hub admits its clients through the auth service.
 Where `NATS_URLS` names no user, Dispatch then connects as the user `service` and presents a platform identity token, which the auth service verifies as it verifies every service's token.
 An issuer that the hub's auth service trusts writes the token, and the broker's `BROKER_NATS_SERVICES` names Dispatch's principal.
+
+For a remote hub, use `tls://` or a link already encrypted end-to-end, such as the tailnet described above.
+Dispatch sends the identity token as the NATS password.
+`ENVOY_ALLOW_REMOTE_NATS=1` permits a remote connection; it does not encrypt it.
+A user name or password in any `NATS_URLS` entry overrides the file credential, so leave credentials out of those URLs.
 
 - `DISPATCH_NATS_TOKEN_DIR` is the host directory that holds the token, as the file `token`.
   Compose binds the directory read-only at `/run/dispatch-nats` and sets Dispatch's `NATS_SERVICE_TOKEN_FILE` to `/run/dispatch-nats/token`.
@@ -293,3 +388,13 @@ An issuer that the hub's auth service trusts writes the token, and the broker's 
   They name the setting and print no value of it: a pasted token would otherwise appear in Docker's bind error, and a Dispatch that cannot read its token refuses to start, as does the image a deploy would roll back to.
   A direct `docker compose -f compose/dispatch.compose.yml up -d` runs no such check: a value pasted in place of the directory then appears in Docker's "bind source path does not exist" error and in `docker compose config`.
   `ENVOY_ACCOUNT_TOKEN_FILE` has the same exposure.
+
+## Sync to a remote host
+
+```bash
+./packages/envoy/deploy/scripts/sync-host.sh user@hostname
+```
+
+This ships only `deploy/`; the remote runs a pinned image and does not build
+the listener or Dispatch image locally. `compose/single-node.compose.yml` is not
+for such a host: its `buckets` image builds from the whole checkout.
