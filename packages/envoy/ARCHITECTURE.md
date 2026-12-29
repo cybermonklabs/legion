@@ -256,7 +256,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A document's newest version is stored whole and each older one as a delta against a later version, with a whole text at most 15 steps from any version, so nothing writes another text into a stored version.
   A save stores its version whole, and the version pass of the `worker` role turns older ones into deltas later.
-  Every reader of a version's text goes through `internal/dispatch/versions`, which refuses a rebuilt text whose SHA-256 is not the stored one (`docs/site/src/content/docs/dispatch/server/processes.md`, "Stored versions").
+  Every reader of a version's text goes through `internal/dispatch/versions`, and the SQL function it reads a delta with, `artifact_version_text`, refuses a rebuilt text whose SHA-256 is not the stored one (`docs/site/src/content/docs/dispatch/server/processes.md`, "Stored versions").
 
 - A table derived from other rows is kept in one of two ways.
   Row or statement triggers on the rows it derives from write it in the writing transaction.
