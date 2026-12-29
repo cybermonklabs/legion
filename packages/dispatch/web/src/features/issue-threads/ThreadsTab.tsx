@@ -1,14 +1,16 @@
+import { Button } from "@legion/design/ui";
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 
 import type { MyReplyRow } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
-import { borderDefault, linkHoverText, linkText } from "../../theme/shell-classes";
+import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
 import { InboxAskWrites } from "../inbox/Inbox";
 import { type InboxListRow, rowId } from "../inbox/list-row";
 import { PaneDivider } from "../inbox/PaneDivider";
 import { type PhoneMore, PhoneReadingView } from "../inbox/PhoneReadingView";
+import { PANE_SCROLLER_SELECTOR } from "../inbox/ReadingView";
 import { ThreadPane } from "../inbox/ThreadPane";
 import { ThreadShortRow } from "../inbox/ThreadShortRow";
 import {
@@ -17,10 +19,11 @@ import {
   PANE_MIN_WIDTH,
   useListWidth,
 } from "../inbox/useInboxLayout";
-import { buildIssuePath } from "../refs/page-routes";
+import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
 import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { useHeldThread } from "./held-thread";
 import type { IssueOfThreads } from "./issue-thread-rows";
-import { useIssueThread, useIssueThreads } from "./useIssueThreads";
+import { type IssueThreadOpening, useIssueThread, useIssueThreads } from "./useIssueThreads";
 
 const DIVIDER_ROOM = 32;
 
@@ -46,41 +49,109 @@ function useBox(): [
 
 const LIST_SCROLLER = "[data-issue-threads-scroller]";
 
-interface ListPlace {
-  readonly list: number;
-  readonly page: number;
+const LIST = "[data-issue-threads-list]";
+
+function focusFell(): boolean {
+  const active = document.activeElement;
+  return active === null || active === document.body || !active.isConnected;
 }
 
-function usePhonePlaces(
+function useSingleView(
   box: HTMLDivElement | null,
   phone: boolean,
-  record: string | undefined
-): () => void {
-  const listPlace = useRef<ListPlace | undefined>(undefined);
-  const placed = useRef<string | undefined>(undefined);
+  single: boolean,
+  record: string | undefined,
+  shown: boolean,
+  rowOf: (threadId: string) => string | undefined
+): { readonly land: (threadId: string) => void; readonly remember: () => void } {
+  const rowOfNow = useRef(rowOf);
   useLayoutEffect(() => {
-    if (!phone || box === null) return;
+    rowOfNow.current = rowOf;
+  });
+  const listPlace = useRef<number | undefined>(undefined);
+  const placed = useRef<string | undefined>(undefined);
+  const left = useRef<string | undefined>(undefined);
+  const landing = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (box === null) return;
+    const was = left.current;
+    left.current = record;
     if (record === undefined) {
       placed.current = undefined;
       const back = listPlace.current;
       listPlace.current = undefined;
-      if (back === undefined) return;
+      if (!single) return;
       const scroller = box.querySelector<HTMLElement>(LIST_SCROLLER);
-      if (scroller !== null) scroller.scrollTop = back.list;
-      window.scrollTo({ top: back.page });
+      if (scroller !== null && back !== undefined) scroller.scrollTop = back;
+      if (was === undefined || !focusFell()) return;
+      const id = rowOfNow.current(was);
+      const row =
+        (id === undefined
+          ? null
+          : box.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(id)}"]`)) ??
+        box.querySelector<HTMLElement>(LIST);
+      row?.focus({ preventScroll: true });
       return;
     }
-    if (placed.current === record) return;
-    placed.current = record;
-    box.scrollIntoView({ block: "start" });
-  }, [box, phone, record]);
-  return () => {
-    if (!phone || box === null) return;
-    listPlace.current = {
-      list: box.querySelector<HTMLElement>(LIST_SCROLLER)?.scrollTop ?? 0,
-      page: window.scrollY,
+    if (phone && placed.current !== record) {
+      placed.current = record;
+      box.scrollIntoView({ block: "start" });
+    }
+  }, [box, phone, record, single]);
+  useLayoutEffect(() => {
+    if (box === null || landing.current === undefined) return;
+    if (!single || landing.current !== record || !shown) return;
+    const land = (): boolean => {
+      const scroller = box.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
+      if (scroller === null) return false;
+      landing.current = undefined;
+      if (focusFell()) scroller.focus({ preventScroll: true });
+      return true;
     };
+    if (land()) return;
+    const observer = new MutationObserver(() => {
+      if (land()) observer.disconnect();
+    });
+    observer.observe(box, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [box, record, shown, single]);
+  return {
+    land: (threadId) => {
+      landing.current = single ? threadId : undefined;
+    },
+    remember: () => {
+      if (!single || box === null) return;
+      listPlace.current = box.querySelector<HTMLElement>(LIST_SCROLLER)?.scrollTop ?? 0;
+    },
   };
+}
+
+function paneNote(opened: IssueThreadOpening | undefined, looped: boolean): ReactNode {
+  const note = (body: ReactNode, failed = false) => (
+    <p
+      className={`text-sm ${failed ? dangerText : textMutedOnCanvas}`}
+      data-issue-threads-pane-note=""
+    >
+      {body}
+    </p>
+  );
+  if (looped || opened?.kind === "failed") return note("Could not load this thread.", true);
+  if (opened?.kind === "missing") return note("That thread is not on this issue.");
+  if (opened?.kind === "elsewhere") {
+    return note(
+      <>
+        That thread is not on this issue. It is on{" "}
+        <Link
+          className={`${linkText} ${linkHoverText}`}
+          to={`${buildIssuePath({ key: opened.issueKey, kind: "threads", record: opened.thread })}?${THREADS_TAB.name}=${THREADS_TAB.value}`}
+        >
+          {opened.issueKey}
+        </Link>
+        .
+      </>
+    );
+  }
+  return note("Opening the thread…");
 }
 
 function threadRow(thread: MyReplyRow): InboxListRow {
@@ -101,10 +172,16 @@ export default function ThreadsTab({
   const listed =
     record === undefined ? undefined : list.rows.find((row) => row.thread_id === record);
   const opened = useIssueThread(issue, record, listed);
+  const openedRow = opened?.kind === "row" ? opened.row : undefined;
+  const looped = useHeldThread(issueKey, record, opened);
   const [box, boxRef, width] = useBox();
   const columns = width !== undefined && width >= SPLIT_WIDTH;
   const phone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
-  const rememberList = usePhonePlaces(box, phone, record);
+  const byRow = new Map(list.rows.map((row) => [rowId(threadRow(row)), row]));
+  const single = useSingleView(box, phone, !columns, record, openedRow !== undefined, (id) => {
+    const row = list.rows.find((each) => each.thread_id === id);
+    return row === undefined ? undefined : rowId(threadRow(row));
+  });
   const [listWidth, setListWidth] = useListWidth();
   const more = useRef<PhoneMore | null>(null);
   const navigate = useNavigate();
@@ -114,7 +191,8 @@ export default function ThreadsTab({
   }, [record]);
   const open = (threadId: string | undefined, replace = columns) => {
     if (threadId !== undefined && record === undefined && !replace) {
-      rememberList();
+      single.remember();
+      single.land(threadId);
       fromList.current = true;
     }
     navigate(buildIssuePath({ key: issueKey, kind: "threads", record: threadId }), { replace });
@@ -127,14 +205,18 @@ export default function ThreadsTab({
       open(undefined, true);
     }
   };
-  const byRow = new Map(list.rows.map((row) => [rowId(threadRow(row)), row]));
-  const place = opened.row === undefined ? -1 : list.rows.indexOf(opened.row);
+  const place = openedRow === undefined ? -1 : list.rows.indexOf(openedRow);
   const step = (delta: 1 | -1) => {
     const next = place < 0 ? undefined : list.rows[place + delta];
     return next === undefined ? undefined : () => open(next.thread_id, true);
   };
   const rows = (
-    <ul aria-label="Threads" className="flex flex-col gap-0.5" data-issue-threads-list="">
+    <ul
+      aria-label="Threads"
+      className="flex flex-col gap-1"
+      data-issue-threads-list=""
+      tabIndex={-1}
+    >
       {list.rows.map((thread) => {
         const row = threadRow(thread);
         const id = rowId(row);
@@ -155,16 +237,20 @@ export default function ThreadsTab({
         );
       })}
       {list.more === undefined && !list.loadingMore ? null : (
-        <li>
-          <button
-            className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium ${borderDefault} ${linkText} ${linkHoverText}`}
+        <li className="flex flex-wrap items-center gap-2">
+          <Button
             data-issue-threads-more=""
-            disabled={list.more === undefined}
             onClick={list.more}
-            type="button"
+            pending={list.loadingMore}
+            variant="link"
           >
             {list.loadingMore ? "Loading more threads…" : "Show more threads"}
-          </button>
+          </Button>
+          {list.moreFailed ? (
+            <span className={`text-sm ${dangerText}`} role="alert">
+              Could not load more threads.
+            </span>
+          ) : null}
         </li>
       )}
     </ul>
@@ -179,12 +265,10 @@ export default function ThreadsTab({
     rows
   );
   const pane =
-    record === undefined ? null : opened.row === undefined ? (
-      <p className={`text-sm ${textMutedOnCanvas}`} data-issue-threads-pane-note="">
-        {opened.missing ? "That thread is not on this issue." : "Opening the thread…"}
-      </p>
+    record === undefined ? null : openedRow === undefined ? (
+      paneNote(opened, looped)
     ) : (
-      <ThreadPane key={opened.row.thread_id} thread={opened.row} withinIssue={issueKey} />
+      <ThreadPane key={openedRow.thread_id} thread={openedRow} withinIssue={issueKey} />
     );
   return (
     <InboxAskWrites>
@@ -211,7 +295,7 @@ export default function ThreadsTab({
               </>
             )}
           </div>
-        ) : pane === null || opened.row === undefined ? (
+        ) : pane === null || openedRow === undefined ? (
           <div className="min-h-0 flex-1 overflow-y-auto" data-issue-threads-scroller="">
             {pane ?? listBody}
           </div>
@@ -221,7 +305,7 @@ export default function ThreadsTab({
             itemControlsHost={null}
             more={more}
             onBack={back}
-            row={threadRow(opened.row)}
+            row={threadRow(openedRow)}
             selectionShown={false}
             steps={{ next: step(1), previous: step(-1) }}
           >

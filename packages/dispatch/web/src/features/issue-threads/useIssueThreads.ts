@@ -6,7 +6,7 @@ import {
 } from "@tanstack/react-query";
 import { useMemo } from "react";
 
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { myRepliesOwnerQuery } from "../../api/queries";
 import { pageRetry } from "../../api/query-client";
 import type { MyReplyRow } from "../../api/types";
@@ -64,6 +64,7 @@ export const issueAskThreadsQuery = (key: string) =>
 export interface IssueThreadList {
   readonly error: boolean;
   readonly loadingMore: boolean;
+  readonly moreFailed: boolean;
   readonly more: (() => void) | undefined;
   readonly pending: boolean;
   readonly retry: () => void;
@@ -116,10 +117,12 @@ export function useIssueThreads(issue: IssueOfThreads): IssueThreadList {
     return mergeIssueThreads(issue, streams, unread);
   }, [issue, markRows, streams]);
   const loadingMore = reads.some((read) => read.isFetchingNextPage);
+  const moreFailed = !loadingMore && reads.some((read) => read.isFetchNextPageError);
   const next = merged?.next ?? [];
   return {
     error: reads.some((read) => read.isError && read.data === undefined),
     loadingMore,
+    moreFailed,
     more:
       next.length === 0 || loadingMore
         ? undefined
@@ -144,11 +147,37 @@ function newestAt(turns: readonly { readonly created_at: string }[]): string | u
   );
 }
 
+export type IssueThreadOpening =
+  | { readonly kind: "elsewhere"; readonly issueKey: string; readonly thread: string }
+  | { readonly kind: "failed" }
+  | { readonly kind: "held"; readonly thread: string }
+  | { readonly kind: "missing" }
+  | { readonly kind: "opening" }
+  | { readonly kind: "row"; readonly row: MyReplyRow };
+
+function notFound(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 403 || error.status === 404);
+}
+
+function placed(
+  issue: IssueOfThreads,
+  found: { readonly id: string; readonly issueKey: string | null; readonly thread: string },
+  row: () => MyReplyRow
+): IssueThreadOpening {
+  if (found.issueKey === null) return { kind: "missing" };
+  if (found.issueKey !== issue.key) {
+    return { issueKey: found.issueKey, kind: "elsewhere", thread: found.thread };
+  }
+  return found.thread === found.id
+    ? { kind: "row", row: row() }
+    : { kind: "held", thread: found.thread };
+}
+
 export function useIssueThread(
   issue: IssueOfThreads,
   id: string | undefined,
   listed: MyReplyRow | undefined
-): { readonly missing: boolean; readonly row: MyReplyRow | undefined } {
+): IssueThreadOpening | undefined {
   const look = id !== undefined && listed === undefined;
   const [ask, comment, message] = useQueries({
     queries: [
@@ -157,39 +186,54 @@ export function useIssueThread(
       { ...messageQuery(issue.key, id), enabled: look, retry: false },
     ],
   });
-  if (!look) return { missing: false, row: listed };
-  if (comment.data !== undefined && comment.data.comment.reply_to === null) {
+  if (id === undefined) return undefined;
+  if (listed !== undefined) return { kind: "row", row: listed };
+  if (comment.data !== undefined) {
     const { comment: root, replies } = comment.data;
-    const at = newestAt([root, ...(replies ?? [])]) ?? root.created_at;
-    return {
-      missing: false,
-      row: issueThreadRow(issue, {
-        kind: "comment",
-        row: { comment: root, last_activity_at: at, replies },
-      }),
-    };
+    return placed(
+      issue,
+      { id, issueKey: root.issue_key, thread: root.ask_id ?? root.reply_to ?? root.id },
+      () =>
+        issueThreadRow(issue, {
+          kind: "comment",
+          row: {
+            comment: root,
+            last_activity_at: newestAt([root, ...(replies ?? [])]) ?? root.created_at,
+            replies,
+          },
+        })
+    );
   }
-  if (message.data !== undefined && message.data.message.in_reply_to === null) {
+  if (message.data !== undefined) {
     const { message: root, replies } = message.data;
-    const at = newestAt([root, ...(replies ?? [])]) ?? root.created_at;
-    return {
-      missing: false,
-      row: issueThreadRow(issue, {
-        kind: "message",
-        row: { last_activity_at: at, message: root, replies },
-      }),
-    };
+    return placed(
+      issue,
+      { id, issueKey: root.issue_key, thread: root.in_reply_to ?? root.id },
+      () =>
+        issueThreadRow(issue, {
+          kind: "message",
+          row: {
+            last_activity_at: newestAt([root, ...(replies ?? [])]) ?? root.created_at,
+            message: root,
+            replies,
+          },
+        })
+    );
   }
   if (ask.data !== undefined) {
     const { ask: root, ...thread } = ask.data;
-    const at = newestAt([root, ...(thread.replies ?? [])]) ?? root.created_at;
-    return {
-      missing: false,
-      row: issueThreadRow(issue, { kind: "ask", row: { ...root, last_activity_at: at, thread } }),
-    };
+    return placed(issue, { id, issueKey: root.issue_key, thread: root.id }, () =>
+      issueThreadRow(issue, {
+        kind: "ask",
+        row: {
+          ...root,
+          last_activity_at: newestAt([root, ...(thread.replies ?? [])]) ?? root.created_at,
+          thread,
+        },
+      })
+    );
   }
-  return {
-    missing: ask.isError && comment.isError && message.isError,
-    row: undefined,
-  };
+  const reads = [ask, comment, message];
+  if (reads.some((read) => !read.isError)) return { kind: "opening" };
+  return reads.every((read) => notFound(read.error)) ? { kind: "missing" } : { kind: "failed" };
 }
