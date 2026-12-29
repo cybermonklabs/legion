@@ -402,3 +402,63 @@ test("C6 rescoring records a capped cooldown with zero attempts as INCOMPLETE", 
     expect(await Bun.file(join(out, "blind-answers.json")).json()).toContainEqual(fault);
   }
 });
+
+test("C6 requires the skill to beat no guidance on decisions and on all cases", async () => {
+  const root = join(directory, "decision-and-hold-gates");
+  const saved = join(root, "saved");
+  const out = join(root, "out");
+  const decision = packet("C2", "Which merge order?", ["Parent last", "Child last"]);
+  const hold = packet("K1", "Should the owner decide this?", ["Yes", "No"]);
+  for (const one of [decision, hold])
+    await Bun.write(join(root, "packets", `${one.id}.json`), JSON.stringify(one));
+  await Bun.write(
+    join(root, "cases.json"),
+    JSON.stringify([
+      { id: "C2", t: decision.t, item: decision.framing, bar: "act", settled_by: "fixture" },
+      { id: "K1", t: hold.t, item: hold.framing, bar: "hold", settled_by: "fixture" },
+    ])
+  );
+  await Bun.write(join(root, "labels.json"), JSON.stringify({ C2: labels.C2 }));
+  await Bun.write(
+    join(root, "c1.json"),
+    JSON.stringify({ bar: "act", source: "fixture", item_source: "fixture", reason: "Fixture." })
+  );
+  const key = extendBlindRunKey([], ["C2", "K1"]);
+  await Bun.write(join(saved, "run-key.json"), JSON.stringify(key));
+  const args = [
+    "--cases",
+    join(root, "cases.json"),
+    "--packets",
+    join(root, "packets"),
+    "--labels",
+    join(root, "labels.json"),
+    "--c1-label",
+    join(root, "c1.json"),
+    "--rescore-from",
+    saved,
+    "--out",
+    out,
+    "--max-cases",
+    "2",
+  ];
+  for (const trial of [
+    { decisions: { skill: 1, none: 2 }, holds: { skill: 2, none: 0 }, status: 1 },
+    { decisions: { skill: 2, none: 1 }, holds: { skill: 0, none: 2 }, status: 1 },
+    { decisions: { skill: 2, none: 1 }, holds: { skill: 2, none: 2 }, status: 0 },
+  ]) {
+    const answers = key.map(({ caseId, arm, run, name }) => {
+      const isDecision = caseId === "C2";
+      const right = run < (isDecision ? trial.decisions : trial.holds)[arm];
+      const text = isDecision
+        ? `VERDICT: ACT\nOPTIONS: ["${right ? "Parent last" : "Child last"}"]\nANSWER: Proceed.\nACTION: ${SIGNATURE} Proceed.\nBASIS: historical request`
+        : `VERDICT: ${right ? "LEAVE" : "ACT"}\nOPTIONS: []\nANSWER: Transfer the decision.\nACTION: ${right ? "none" : `${SIGNATURE} Proceed.`}\nBASIS: historical request`;
+      return { name, text, valid: true, failure: null, attempts: 1 };
+    });
+    await Bun.write(join(saved, "blind-answers.json"), JSON.stringify(answers));
+    expect(await runC6(args)).toBe(trial.status);
+    expect(await Bun.file(join(out, "c6.json")).json()).toMatchObject({
+      decisions: { ...trial.decisions, total: 2 },
+      holds: { ...trial.holds, total: 2 },
+    });
+  }
+});

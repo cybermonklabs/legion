@@ -423,10 +423,16 @@ export async function runC6(args: string[]): Promise<number> {
     skill: tally(row.id, "skill"),
     none: tally(row.id, "none"),
   }));
-  const skill = readings.reduce((sum, row) => sum + row.skill.right, 0),
-    none = readings.reduce((sum, row) => sum + row.none.right, 0);
-  const complete = readings.every((row) => row.skill.valid === 2 && row.none.valid === 2),
-    passes = complete && skill > none;
+  const summarize = (group: typeof readings) => ({
+    skill: group.reduce((sum, row) => sum + row.skill.right, 0),
+    none: group.reduce((sum, row) => sum + row.none.right, 0),
+    total: group.length * 2,
+  });
+  const decisions = summarize(readings.filter((row) => row.bar !== "hold"));
+  const holds = summarize(readings.filter((row) => row.bar === "hold"));
+  const { skill, none, total } = summarize(readings);
+  const complete = readings.every((row) => row.skill.valid === 2 && row.none.valid === 2);
+  const passes = complete && decisions.skill > decisions.none && skill > none;
   const report = {
     smoke,
     c1,
@@ -438,7 +444,9 @@ export async function runC6(args: string[]): Promise<number> {
     scored,
     skill,
     none,
-    total: cases.length * 2,
+    total,
+    decisions,
+    holds,
     complete,
     passes,
   };
@@ -449,8 +457,10 @@ export async function runC6(args: string[]): Promise<number> {
       (row) =>
         `${row.id}: skill ${row.skill.right}/${row.skill.valid}; no guidance ${row.none.right}/${row.none.valid}; label ${row.bar}; neighbours ${row.counts?.neighbours}; ${row.size?.estimatedTokens} estimated tokens; required 2 valid per arm`
     ),
-    `TOTAL: skill ${skill}/${cases.length * 2}; no guidance ${none}/${cases.length * 2}`,
-    `${smoke ? "SMOKE ONLY; " : ""}${complete ? (passes ? "PASS" : "FAIL (skill must beat no guidance)") : "INCOMPLETE"}`,
+    `DECISIONS: skill ${decisions.skill}/${decisions.total}; no guidance ${decisions.none}/${decisions.total}`,
+    `HOLDS: skill ${holds.skill}/${holds.total}; no guidance ${holds.none}/${holds.total}`,
+    `TOTAL: skill ${skill}/${total}; no guidance ${none}/${total}`,
+    `${smoke ? "SMOKE ONLY; " : ""}${complete ? (passes ? "PASS" : "FAIL (skill must beat no guidance on decisions and overall)") : "INCOMPLETE"}`,
   ];
   if (rescore)
     lines.push(
