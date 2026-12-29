@@ -570,6 +570,9 @@ A project counts as private from the start of its change to private: while its n
   Each member of a batch read runs its own route's gate.
   An upload into an agent's conversation checks the session in front of the handler: a limited member who may not see it gets `404 NOT_FOUND`, as for a session that does not exist, before the file is read.
 
+- `sightUntilPrivate`: the stop of an agent's turn, whose answer says how the turn of the named session ended.
+  The gate admits every full member, whatever is private, and answers a restricted member `403 RESTRICTED_MEMBER`.
+
 - `sightOpenOnly`: `403 RESTRICTED_MEMBER` to a restricted member: the merge bot, the forward-merge read, GitHub's reads, the credential decisions but a personal token's mint and change, the revoke of a credential grant and the deployment's own writes.
   The GitHub proxy (`/api/github/rest/`) refuses a restricted member the same way.
   So do the creates whose path names no row: an issue and a project.

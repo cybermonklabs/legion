@@ -306,7 +306,6 @@ func TestUnpinnedPrivateProjectRepliesDoNotUseTheirRouteAsAuthority(t *testing.T
 	const otherSession, otherToken = "ses_other_private", "a-token-of-another-session-naming-the-private-project"
 	const nobodysPost = "6c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 	listener := newRoleRouteListener(t)
-	listener.holdTo(brokerTestSession, privateTestProject)
 	private := newPrivateProjectRig(t, testServerOptions{envoyURL: listener.server.URL})
 	other := liveNamedToken(private.caller.jkt)
 	other.Session, other.Projects = otherSession, []string{privateTestProject}

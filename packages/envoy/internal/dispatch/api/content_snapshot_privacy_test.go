@@ -271,7 +271,7 @@ func TestEveryContentSnapshotInstallsItsOwnViewer(t *testing.T) {
 	}
 	makePublic := func() {
 		accessWrite(t, rig.database, "restore snapshot control grant", func(tx pgx.Tx) error {
-			_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, revoked.key, model.ProjectPublic, model.Actor{Kind: "user", ID: brokerTestPerson}, nil)
+			_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, revoked.key, model.ProjectPublic, model.Actor{Kind: "user", ID: brokerTestPerson})
 			return err
 		})
 	}

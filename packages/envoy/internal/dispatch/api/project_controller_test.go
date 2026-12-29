@@ -747,7 +747,7 @@ func TestAControllerWriteNamesNoHiddenSession(t *testing.T) {
 		if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, privateTestProject, brokerTestPerson, by); err != nil {
 			return err
 		}
-		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, privateTestProject, model.ProjectPrivate, by, noWaitRestriction)
+		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, privateTestProject, model.ProjectPrivate, by)
 		return err
 	})
 	repeat := late(kept)
