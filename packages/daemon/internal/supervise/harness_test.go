@@ -231,11 +231,14 @@ type memStore struct {
 	writes     []string
 	failures   map[string]error
 	onPut      func(Claim)
+	lostAnswer error
 	holds      map[Hold]claim.Token
 	left       map[string]bool
 	stopIn     string
 	loseTold   bool
 	stop       func()
+	epochs     map[string]uint64
+	epochRead  func()
 }
 
 func (s *memStore) stopIfNamed(ctx context.Context, method string) error {
@@ -260,7 +263,23 @@ func newMemStore() *memStore {
 		failures:   map[string]error{},
 		holds:      map[Hold]claim.Token{},
 		left:       map[string]bool{},
+		epochs:     map[string]uint64{},
 	}
+}
+
+func (s *memStore) HighestRoleEpoch(_ context.Context, role string) (uint64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.epochRead != nil {
+		defer s.epochRead()
+	}
+	return s.epochs[role], s.failures["HighestRoleEpoch"]
+}
+
+func (s *memStore) seenEpoch(role string, epoch uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.epochs[role] = epoch
 }
 
 func (s *memStore) HoldSessions(ctx context.Context, _ string, token claim.Token, holds []Hold) ([]claim.Token, error) {
@@ -382,11 +401,17 @@ func (s *memStore) PutClaim(ctx context.Context, c Claim) (bool, error) {
 	if err := s.failures["PutClaim"]; err != nil {
 		return false, err
 	}
+	if role := string(c.Token); c.ClearedAtEpoch != 0 {
+		if highest := s.epochs[role]; c.ClearedAtEpoch < highest {
+			return false, &RowRefusedError{Rule: RuleSuperseded, Err: &SupersededError{Role: role, Epoch: c.ClearedAtEpoch, Highest: highest}}
+		}
+		s.epochs[role] = c.ClearedAtEpoch
+	}
 	if s.onPut != nil {
 		s.onPut(c)
 	}
 	c = copyClaim(c)
-	c.Pending = nil
+	c.Pending, c.ClearedAtEpoch = nil, 0
 	proposedRevision := c.WorkRevision
 	held, stored := s.claims[c.Token]
 	if stored {
@@ -431,7 +456,7 @@ func (s *memStore) PutClaim(ctx context.Context, c Claim) (bool, error) {
 	}
 	s.claims[c.Token] = c
 	s.puts = append(s.puts, c)
-	return c.Over, nil
+	return c.Over, s.lostAnswer
 }
 
 func (s *memStore) markMessage(token claim.Token, at time.Time) time.Time {
@@ -1327,10 +1352,13 @@ func (h *harness) launch() {
 	h.wantState(StateLaunching)
 }
 
+// connect registers the claim's connection and sends the shim's hello. The harness's shim numbers
+// its turn ends, as this release's shim does; a test of a shim from before numbered turn ends
+// sends its own hello.
 func (h *harness) connect() {
 	h.t.Helper()
 	h.conns.Register(h.token, h.conn)
-	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
+	h.must(StreamHello{Claim: h.token, Generation: h.generation(), TurnEnds: true})
 }
 
 func (h *harness) register() {

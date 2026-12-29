@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"reflect"
 	"slices"
@@ -129,14 +128,14 @@ func consumeDelivery(ctx context.Context, d *fakeDelivery, run consumerRun, hand
 
 func productionRun(t *testing.T, pool store.TxPool, logs *lockedBuffer, clock Clock) consumerRun {
 	t.Helper()
-	spec, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", Repositories: capturedRepositories, NakDelay: time.Second,
+	spec, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", NakDelay: time.Second,
 		Logger: slog.New(slog.NewTextHandler(logs, nil)), Clock: clock, ReadDispatchEvent: readCapturedEvent,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the production run")})
 	if err != nil {
 		t.Fatalf("normalizedSpec: %v", err)
 	}
-	return consumerRun{spec: spec, repositories: spec.Repositories, pool: testpg.ForProject(pool), maxAge: notificationStreamMaxAge, names: &issueNames{},
-		remade: &remadeFailures{}, refused: NewRecentKeys[string](DroppedSettlementsKept)}
+	return consumerRun{spec: spec, pool: testpg.ForProject(pool), maxAge: notificationStreamMaxAge, names: &issueNames{},
+		remade: &remadeFailures{}}
 }
 
 const notificationStreamMaxAge = 72 * time.Hour
@@ -190,135 +189,6 @@ func TestTheNakDelayDoublesFromNakDelayToItsCap(t *testing.T) {
 		if got := nakDelay(row.delivered, row.spec); got != row.want {
 			t.Errorf("nakDelay(%d) at NakDelay %s and cap %s = %s, want %s", row.delivered, row.spec.NakDelay, row.spec.NakDelayCap, got, row.want)
 		}
-	}
-}
-
-func TestTheGiveUpRule(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
-	consumer := dispatchConsumerName("CAPTURE")
-	const subject = "notifications.dispatch.issue.CAPTURE-3.issue.updated"
-	captured := capturedIssueUpdatedEnvelope(t)
-	feed := capturedFeed(t)
-	retained := notificationStreamMaxAge - 30*time.Second
-	for i, row := range []struct {
-		name       string
-		delivered  uint64
-		seeded     bool
-		firstAgo   time.Duration
-		ended      int
-		storedAgo  time.Duration
-		retryLater time.Duration
-		stop       bool
-		succeeds   bool
-		held       bool
-
-		handled bool
-		nak     time.Duration
-		reason  record.IntakeGiveUpReason
-	}{
-		{name: "a first failure", delivered: 1, handled: true, nak: time.Second},
-		{name: "20 deliveries over two hours", delivered: 20, seeded: true, firstAgo: 2 * time.Hour, ended: 19, handled: true, nak: 5 * time.Minute},
-		{name: "21 deliveries in 59 minutes", delivered: 21, seeded: true, firstAgo: 59 * time.Minute, ended: 20, handled: true, nak: 5 * time.Minute},
-		{name: "21 deliveries in an hour", delivered: 21, seeded: true, firstAgo: time.Hour, ended: 20, handled: true, reason: record.GiveUpBound},
-		{name: "30 deliveries in an hour", delivered: 30, seeded: true, firstAgo: time.Hour, ended: 29, handled: true, reason: record.GiveUpBound},
-		{name: "a delivery that did not end past the bound", delivered: 22, seeded: true, firstAgo: 2 * time.Hour, ended: 20, reason: record.GiveUpDidNotEnd},
-		{name: "a delivery that did not end inside the hour", delivered: 22, seeded: true, firstAgo: 30 * time.Minute, ended: 20, succeeds: true, handled: true},
-		{name: "a delivery that did not end below the count", delivered: 3, seeded: true, firstAgo: 2 * time.Hour, ended: 1, succeeds: true, handled: true},
-		{name: "a first failure the stream deletes before the next delivery", delivered: 1, storedAgo: retained, handled: true, reason: record.GiveUpRetention},
-		{name: "a wait past the stream's age", delivered: 5, seeded: true, ended: 4, retryLater: 80 * time.Hour, handled: true, reason: record.GiveUpRetention},
-		{name: "a stop at the bound", delivered: 21, seeded: true, firstAgo: time.Hour, ended: 20, stop: true, handled: true, nak: 5 * time.Minute},
-		{name: "a stop the stream deletes before the next delivery", delivered: 1, storedAgo: retained, stop: true, handled: true, reason: record.GiveUpRetention},
-		{name: "a recorder a kept review holds back past the bound", delivered: 30, seeded: true, firstAgo: 3 * time.Hour, ended: 29, held: true, handled: true,
-			nak: 5 * time.Minute},
-		{name: "a recorder a kept review holds back, which the stream deletes before the next delivery", delivered: 30, seeded: true, firstAgo: 3 * time.Hour,
-			ended: 29, storedAgo: retained, held: true, handled: true, reason: record.GiveUpRetention},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			seq := uint64(100 + i)
-			stored := now.Add(-row.storedAgo)
-			id := int64(4100 + i)
-			eventID := fmt.Sprintf("dispatch-%d", id)
-			data := feed.renumbered(t, captured, id)
-			message := record.IntakeMessage{Project: "CAPTURE", Consumer: consumer, Subject: subject, StreamSeq: seq, StoredAt: stored,
-				Payload: data, EventSource: "dispatch", EventID: eventID}
-			if row.seeded {
-				seedFailure(t, pool, message, row.ended, row.delivered-1, now.Add(-row.firstAgo))
-			}
-			var reviewID int64
-			if row.held {
-				reviewID = keepReviewRow(t, pool, message, "review-"+eventID, now)
-			}
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			calls := 0
-			handler := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
-				calls++
-				if row.stop {
-					cancel()
-				}
-				switch {
-				case row.succeeds:
-					return Result{}, nil
-				case row.retryLater > 0:
-					return Result{}, &RetryLater{After: row.retryLater, Err: errors.New("GitHub's rate limit")}
-				case row.held:
-					return Result{}, &KeptReviewHold{PullRequest: PullRequestLink{Repo: "sjawhar/legion", Number: 42}, Source: "github", EventID: "review-" + eventID,
-						Err: errors.New("GitHub answered 502"), rowID: reviewID}
-				}
-				return Result{}, errors.New("the handler fails")
-			})
-			delivery := newDelivery(t, consumer, subject, data, seq, stored).deliveredAgain(row.delivered)
-			run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(now))
-			run.spec.ReadDispatchEvent = feed.read
-			consumeDelivery(ctx, delivery, run, handler)
-
-			if handled := calls == 1; handled != row.handled {
-				t.Errorf("the handler ran %d times, want it run: %t", calls, row.handled)
-			}
-			acks, terms, naks := delivery.asked()
-			switch {
-			case row.reason != "" && (terms != 1 || acks != 0 || len(naks) != 0):
-				t.Errorf("asked %d acks, %d terms and naks %v of JetStream, want the message terminated", acks, terms, naks)
-			case row.nak != 0 && (len(naks) != 1 || naks[0] != row.nak || acks != 0 || terms != 0):
-				t.Errorf("asked %d acks, %d terms and naks %v of JetStream, want one nak of %s", acks, terms, naks, row.nak)
-			case row.succeeds && (acks != 1 || terms != 0 || len(naks) != 0):
-				t.Errorf("asked %d acks, %d terms and naks %v of JetStream, want the message acknowledged", acks, terms, naks)
-			}
-			got, found := intakeRecordOf(t, pool, consumer, seq)
-			switch {
-			case row.reason != "":
-				if !found || !got.GivenUp() || got.GiveUpReason != row.reason || !got.GivenUpAt.Equal(now) {
-					t.Fatalf("the record = %+v (found %t), want it given up at %s for %q", got, found, now, row.reason)
-				}
-			case row.succeeds:
-				if found {
-					t.Fatalf("the record = %+v, want the open failure deleted by the fact that applied", got)
-				}
-			case row.stop:
-				if !found || got.GivenUp() || got.EndedDelivery != row.ended {
-					t.Fatalf("the record = %+v (found %t), want the open failure as the deliveries before the stop left it, ended at %d", got, found, row.ended)
-				}
-			default:
-				if !found || got.GivenUp() || got.Deliveries != int(row.delivered) || got.EndedDelivery != int(row.delivered) {
-					t.Fatalf("the record = %+v (found %t), want an open failure ended at delivery %d", got, found, row.delivered)
-				}
-				if want := now.Add(-row.firstAgo); !got.FirstFailedAt.Equal(want) {
-					t.Fatalf("the first failure = %s, want %s", got.FirstFailedAt, want)
-				}
-			}
-			if row.held {
-				var marker *int64
-				if err := pool.QueryRow(context.Background(), `select held_review_id from intake_failures where consumer = $1 and stream_seq = $2`,
-					consumer, seq).Scan(&marker); err != nil {
-					t.Fatalf("read the hold: %v", err)
-				}
-				if marker == nil || *marker != reviewID {
-					t.Fatalf("the failure's hold = %v, want the kept review %d whose read failed", marker, reviewID)
-				}
-			}
-		})
 	}
 }
 
@@ -679,7 +549,7 @@ func TestAnotherProjectsIssueEventIsNoFactBeforeItsPayloadIsRead(t *testing.T) {
 		{subject: "notifications.dispatch.issue.CAPTURE.issue.updated", data: []byte(`{`), fails: true},
 		{subject: "notifications.dispatch.issue.CAPTURE.issue.updated", data: captured, fails: true, neither: true},
 	} {
-		decoded, err := decodeMessage(row.subject, "CAPTURE", capturedRepositories, nil, row.data, nil)
+		decoded, err := decodeMessage(row.subject, "CAPTURE", row.data, nil)
 		switch {
 		case !row.fails && (err != nil || decoded.Fact != nil):
 			t.Errorf("decode %s of %q = %#v, %v; want no fact and no error", row.subject, row.data, decoded.Fact, err)

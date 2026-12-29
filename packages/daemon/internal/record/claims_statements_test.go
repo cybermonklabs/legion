@@ -31,37 +31,37 @@ update issues set generation = 1 where key in ('LEGION-7', 'LEGION-8', 'LEGION-4
 insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
 	select key, generation, 1, 'owner', 'doc-' || lower(key), 'legion-legion-' || lower(key) || '-architect', now()
 	from issues where key in ('LEGION-7', 'LEGION-8', 'LEGION-41');
-insert into plan_tasks (issue, generation, task, plan_version, block_text, state, stopped_reason, running_kind, position,
+insert into plan_tasks (issue, generation, task, plan_version, block_text, state, stopped_reason, running_kind, progress,
 	step_wait, step_wait_since) values
-	('LEGION-7', 1, 'a', 1, 'Build the widget.', 'running', '', 'step', 2, '', null),
-	('LEGION-7', 1, 'b', 1, 'Document the widget.', 'running', '', 'step', 1, '', null),
-	('LEGION-8', 1, 'a', 1, 'Build the gadget.', 'stopped', 'the operator stopped it', 'step', 3, '', null),
-	('LEGION-8', 1, 'b', 1, 'Document the gadget.', 'running', '', 'step', 1, '', null),
-	('LEGION-41', 1, 'a', 1, 'Build the part.', 'running', '', 'step', 1, '', null),
-	('LEGION-41', 1, 'b', 1, 'Test the part.', 'running', '', 'step', 1, 'agent', now()),
-	('LEGION-41', 1, 'c', 1, 'Ship the part.', 'running', '', 'step', 1, '', null);
-insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
-	select t.issue, t.generation, t.task, s.position, s.role, s.type, s.agent_key, s.agent from plan_tasks t
+	('LEGION-7', 1, 'a', 1, 'Build the widget.', 'running', '', 'step', row(2, '{}'::integer[], 0), '', null),
+	('LEGION-7', 1, 'b', 1, 'Document the widget.', 'running', '', 'step', row(1, '{}'::integer[], 0), '', null),
+	('LEGION-8', 1, 'a', 1, 'Build the gadget.', 'stopped', 'the operator stopped it', 'step', row(3, '{}'::integer[], 0), '', null),
+	('LEGION-8', 1, 'b', 1, 'Document the gadget.', 'running', '', 'step', row(1, '{}'::integer[], 0), '', null),
+	('LEGION-41', 1, 'a', 1, 'Build the part.', 'running', '', 'step', row(1, '{}'::integer[], 0), '', null),
+	('LEGION-41', 1, 'b', 1, 'Test the part.', 'running', '', 'step', row(1, '{}'::integer[], 0), 'agent', now()),
+	('LEGION-41', 1, 'c', 1, 'Ship the part.', 'running', '', 'step', row(1, '{}'::integer[], 0), '', null);
+insert into retained_task_roles (issue, generation, task, member, role, type, agent_key, agent)
+	select t.issue, t.generation, t.task, row(s.position, false)::retained_member, s.role, s.type, s.agent_key, s.agent from plan_tasks t
 	cross join (values (1, 'implementer', 'implementation', 'impl', 'implementer'), (2, 'tester', 'testing', 'test', 'tester'),
 		(3, 'reviewer', 'review', 'rev', 'reviewer'), (4, 'acceptance', 'review', 'owner', '')) s (position, role, type, agent_key, agent)
 	where t.issue in ('LEGION-7', 'LEGION-8');
-insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent) values
-	('LEGION-41', 1, 'a', 1, 'implementer', 'implementation', 'impl', 'implementer'),
-	('LEGION-41', 1, 'a', 2, 'acceptance', 'review', 'owner', ''),
-	('LEGION-41', 1, 'b', 1, 'implementer', 'implementation', 'impl', 'implementer'),
-	('LEGION-41', 1, 'b', 2, 'acceptance', 'review', 'owner', ''),
-	('LEGION-41', 1, 'c', 1, 'implementer', 'implementation', '', 'implementer-2'),
-	('LEGION-41', 1, 'c', 2, 'acceptance', 'review', 'owner', '');
+insert into retained_task_roles (issue, generation, task, member, role, type, agent_key, agent) values
+	('LEGION-41', 1, 'a', row(1, false), 'implementer', 'implementation', 'impl', 'implementer'),
+	('LEGION-41', 1, 'a', row(2, false), 'acceptance', 'review', 'owner', ''),
+	('LEGION-41', 1, 'b', row(1, false), 'implementer', 'implementation', 'impl', 'implementer'),
+	('LEGION-41', 1, 'b', row(2, false), 'acceptance', 'review', 'owner', ''),
+	('LEGION-41', 1, 'c', row(1, false), 'implementer', 'implementation', '', 'implementer-2'),
+	('LEGION-41', 1, 'c', row(2, false), 'acceptance', 'review', 'owner', '');
 insert into plan_key_names (issue, name, agent_key, generation)
-	select distinct issue, agent, agent_key, generation from plan_steps where agent_key not in ('', 'owner');
-insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
+	select distinct issue, agent, agent_key, generation from retained_roles where agent_key not in ('', 'owner');
+insert into step_starts (issue, generation, task, kind, attempt.place, attempt.starts, claim, started_at, run, record, entry, branch, role)
 	select r.issue, 1, r.task, 'step', r.place, 1, 'legion-legion-' || lower(r.issue) || '-' || r.agent,
 		timestamptz '2026-12-09T10:00:00Z', r.run, jsonb_build_object('task', r.task, 'kind', 'step', 'step', r.place, 'generation', 1),
 		0, 'legion/' || r.issue, step_run_role(r.issue, 1, r.task, 'step', r.place)
 	from (values ('LEGION-7', 'a', 2, 'tester', 'open'), ('LEGION-7', 'b', 1, 'implementer', 'open'),
 		('LEGION-8', 'a', 3, 'reviewer', 'ended'), ('LEGION-8', 'b', 1, 'implementer', 'open'),
 		('LEGION-41', 'a', 1, 'implementer', 'open'), ('LEGION-41', 'c', 1, 'implementer-2', 'open')) r (issue, task, place, agent, run);
-insert into phases (issue, role, claim, handoff_commit, verdict, completed_at, step_task, step_place) values
+insert into phases (issue, role, claim, handoff_commit, verdict, completed_at, source.step_task, source.step_place) values
 	('LEGION-7', 'implementer', 'legion-legion-legion-7-implementer', 'c0ffee1', '', timestamptz '2026-12-09T11:00:00Z', 'b', 1);
 insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, phase)
 	values ('legion-legion-legion-1-architect', 'plan-delivery', 'Continue.', now(), 0, '');
@@ -192,6 +192,10 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			_, _, err := s.ClaimSession(ctx, tx, recordToken)
 			return err
 		}),
+		recordOne("internal/record Postgres.ClaimGeneration 1", scansOf(tokenScan), func(ctx context.Context, tx pgx.Tx) error {
+			_, err := s.ClaimGeneration(ctx, tx, recordToken)
+			return err
+		}),
 		recordOne("internal/record Postgres.StepAgentClaims 1", scansOf(issueAloneScan(5), architectScan(recordTreeArchitects)),
 			func(ctx context.Context, tx pgx.Tx) error {
 				_, err := s.StepAgentClaims(ctx, tx, "LEGION-7")
@@ -229,10 +233,6 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 		}),
 		recordOne("internal/record Postgres.IssueClaims 1", scansOf(issueScan(5)), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.IssueClaims(ctx, tx, "legion", "LEGION-7")
-			return err
-		}),
-		recordOne("internal/record Postgres.ProjectClaims 1", scansOf(issueScan(10)), func(ctx context.Context, tx pgx.Tx) error {
-			_, err := s.ProjectClaims(ctx, tx, "legion", []string{"LEGION-7", "LEGION-8"})
 			return err
 		}),
 		recordOne("internal/record Postgres.RecentClaimIssues 1",
@@ -406,48 +406,6 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	if want := recordInventory(t); !slices.Equal(keys, want) {
 		t.Errorf("the plan rows hold the lines\n%v\nwant the inventory's internal/record lines\n%v", keys, want)
 	}
-}
-
-func TestProjectClaimsSelectsRequestedIssuesAndProject(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := migratedStore(t)
-	if _, err := st.Pool().Exec(ctx, pgplan.ClaimsFixture); err != nil {
-		t.Fatalf("seed claims: %v", err)
-	}
-	inTx(t, st, func(tx pgx.Tx) {
-		_, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-			launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-			values ('other-41', 'other', 'LEGION-41', 'LEGION-41', 'tester', 0, '', '', 'idle', 0, 0, 0, 0);
-			update claims set step_at = '2026-01-02 03:04:05+00', turn_started_at = '2026-01-02 03:00:00+00'
-			where token = 'legion-legion-legion-41-implementer'`)
-		must(t, err)
-		got, err := NewStore().ProjectClaims(ctx, tx, "legion", []string{"LEGION-41", "LEGION-42"})
-		must(t, err)
-		slices.SortFunc(got, func(a, b TreeClaim) int { return strings.Compare(string(a.Token), string(b.Token)) })
-		want := []TreeClaim{
-			{Token: "legion-legion-legion-41-implementer", Issue: "LEGION-41", State: supervise.StateWorking},
-			{Token: "legion-legion-legion-41-implementer-2", Issue: "LEGION-41", State: supervise.StateIdle},
-			{Token: "legion-legion-legion-42-architect", Issue: "LEGION-42", State: supervise.StateIdle},
-		}
-		step := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-		turn := time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
-		if len(got) != len(want) {
-			t.Fatalf("ProjectClaims = %+v, want three claims %+v", got, want)
-		}
-		if !got[0].StepAt.Equal(step) || !got[0].TurnStartedAt.Equal(turn) {
-			t.Fatalf("ProjectClaims step times = %s, %s; want %s, %s", got[0].StepAt, got[0].TurnStartedAt, step, turn)
-		}
-		got[0].StepAt, got[0].TurnStartedAt = time.Time{}, time.Time{}
-		if !slices.Equal(got, want) {
-			t.Fatalf("ProjectClaims = %+v, want %+v", got, want)
-		}
-		empty, err := NewStore().ProjectClaims(ctx, tx, "legion", nil)
-		must(t, err)
-		if len(empty) != 0 {
-			t.Fatalf("ProjectClaims with no issues = %+v, want none", empty)
-		}
-	})
 }
 
 func TestKeptReadsAndClaimsRespectTheHoldingClaimsTree(t *testing.T) {

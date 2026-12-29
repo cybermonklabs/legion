@@ -114,7 +114,7 @@ func TestSessionLockHelpersRejectQueryOptionsAndRewritersBeforeSending(t *testin
 	t.Parallel()
 	pool, sent := tracedPool(t, "legion_pg_session_lock_options")
 	ctx := poolguard.WithTransactionTracking(context.Background())
-	conn, release, err := pool.Acquire(ctx)
+	conn, release, err := pool.AcquireUngated(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
