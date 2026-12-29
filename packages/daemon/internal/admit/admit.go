@@ -305,6 +305,9 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 }
 
 func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	if status, ok := fact.(intake.DispatchIssue); ok && status.Status == "backlog" {
+		return intake.Result{}, nil
+	}
 	op := &operation{Admission: a, fact: startFact(fact, a.now())}
 	ctx = context.WithValue(ctx, factReadsKey{}, new(int))
 	switch read := fact.(type) {

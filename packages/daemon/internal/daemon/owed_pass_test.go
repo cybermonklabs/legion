@@ -801,3 +801,47 @@ func TestATaskConfirmationOwesItsPass(t *testing.T) {
 const loadPassMsg = "admission: pass"
 
 const loadOwedFailedMsg = "admission: the owed pass failed; the pass stays owed"
+
+func TestANativeSnapshotStopOwesThePassThatGivesItsSlotAway(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newBacklogStopRig(t, true)
+	w := rig.w
+	w.owedPasses = newOwedPassTimer()
+	w.admission.UseOwedPassTimer(w.owedPasses)
+	seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		return records.PutRankState(ctx, tx, w.dispatchProject,
+			record.RankState{Unread: &record.RankUnread{Reason: record.RankReasonNoRoute, Since: time.Now()}})
+	})
+	if !backlogStopViewOf(t, w.pool, backlogStopRoot).Slot || backlogStopViewOf(t, w.pool, backlogStopWaiting).Slot {
+		t.Fatal("the running root must hold the only slot before the snapshot shows its park")
+	}
+	if due, ok := w.owedPasses.due(); ok {
+		t.Fatalf("an admission pass is already owed before the snapshot: %+v", due)
+	}
+
+	park := rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog"))
+	hint := intake.IssueHint{Issue: backlogStopRoot, Revision: park.Seq, Reload: true}
+	if err := w.taskIssues.reconcile(ctx, hint); err != nil {
+		t.Fatalf("reconcile the parked root's snapshot: %v", err)
+	}
+	stopped := backlogStopViewOf(t, w.pool, backlogStopRoot)
+	if stopped.DispatchStatus != "backlog" || stopped.LastDispatchSeq != park.Seq || stopped.StoppedBy != backlogStopRoot {
+		t.Fatalf("the snapshot left the root at %+v, want the stop from Dispatch revision %d", stopped, park.Seq)
+	}
+	due, ok := w.owedPasses.due()
+	if !ok || due.count != 1 || backlogStopViewOf(t, w.pool, backlogStopWaiting).Slot {
+		t.Fatalf("the parked snapshot owes a pass: %t, debt %+v; want one pass owed before the waiting root takes the slot", ok, due)
+	}
+
+	result, err := w.applyOwedAdmissionPass(ctx, due.eventID(w.dispatchProject, w.bootID), intake.OwedPass{Since: due.since})
+	if err != nil || result.Duplicate {
+		t.Fatalf("apply the pass owed by the snapshot: %+v, %v", result, err)
+	}
+	if backlogStopViewOf(t, w.pool, backlogStopRoot).Slot || !backlogStopViewOf(t, w.pool, backlogStopWaiting).Slot {
+		t.Fatalf("the owed pass must release %s and give its slot to %s", backlogStopRoot, backlogStopWaiting)
+	}
+	if owed, paid, _ := w.admission.OwedPasses(); owed != 1 || paid != 1 {
+		t.Fatalf("the owed pass left %d owed and %d paid, want one of each", owed, paid)
+	}
+}
