@@ -21,10 +21,13 @@ const item = {
   mode: "shadow" as const,
   state: "in_progress",
 };
+const firstVerdict = { verdict: "hold", hold_reason: "setting", evidence: [] };
 const basis = {
-  verdict_before: { verdict: "hold", hold_reason: "setting", evidence: [] },
+  verdict_before: firstVerdict,
   verdict_before_at: common.at,
-  verdict_before_hash: "a".repeat(64),
+  verdict_before_hash: new Bun.CryptoHasher("sha256")
+    .update(JSON.stringify(firstVerdict))
+    .digest("hex"),
 };
 
 for (const [type, details] of Object.entries({

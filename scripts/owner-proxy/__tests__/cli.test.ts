@@ -59,11 +59,11 @@ test("record only appends a final verdict against a persisted first verdict", as
     verdict: "hold",
     at: "2026-01-01T00:00:01Z",
   });
-  async function record() {
+  async function record(entry = verdict) {
     const child = Bun.spawn(
       [process.execPath, cli, "record", "--ledger", path, "--entry-json", "-"],
       {
-        stdin: new Blob([JSON.stringify(verdict)]),
+        stdin: new Blob([JSON.stringify(entry)]),
         stdout: "ignore",
         stderr: "ignore",
       }
@@ -74,7 +74,8 @@ test("record only appends a final verdict against a persisted first verdict", as
     expect(await record()).toBe(1);
     expect(await ledger.readDays()).toEqual([]);
     const fixed = newEntry({ ...fields, type: "verdict_before", at: "2026-01-01T00:00:00Z" });
-    await ledger.append(fixed);
+    expect(await record({ ...fixed, verdict_before_hash: "a".repeat(64) })).toBe(1);
+    expect(await record(fixed)).toBe(0);
     expect(await record()).toBe(0);
     expect(await ledger.readDays()).toEqual([fixed, verdict]);
   } finally {

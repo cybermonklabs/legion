@@ -1,10 +1,14 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { KINDS, PROJECT_KEY } from "./config.ts";
 import { markedEntry } from "./entry-format.ts";
 import { asObject } from "./json.ts";
 
 type Revision = string | number | null | Record<string, unknown>;
+
+export function hashVerdict(verdict: object): string {
+  return createHash("sha256").update(JSON.stringify(verdict)).digest("hex");
+}
 
 export interface ProxyEntry extends Record<string, unknown> {
   type: string;
@@ -139,11 +143,11 @@ export function parseEntry(value: unknown): ProxyEntry {
     if (raw.mode !== "shadow" && raw.mode !== "decide")
       throw new Error("Item entry.mode needs shadow or decide");
   }
-  if (
-    (type === "verdict_before" || (type === "verdict" && raw.verdict_before !== undefined)) &&
-    (typeof raw.verdict_before_hash !== "string" || !/^[a-f0-9]{64}$/.test(raw.verdict_before_hash))
-  ) {
-    throw new Error("entry.verdict_before_hash needs a SHA-256 hash");
+  if (type === "verdict_before" || (type === "verdict" && raw.verdict_before !== undefined)) {
+    const verdict = asObject(raw.verdict_before);
+    if (!verdict || raw.verdict_before_hash !== hashVerdict(verdict)) {
+      throw new Error("entry.verdict_before_hash must match the first verdict");
+    }
   }
   if (type === "verdict" && !["act", "hold", "cannot_judge"].includes(String(raw.verdict))) {
     throw new Error("entry.verdict needs act, hold or cannot_judge");

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { hashVerdict } from "./entry.ts";
 
 export interface Evidence {
   link: string;
@@ -10,10 +10,6 @@ export type JudgeVerdict = { evidence: Evidence[] } & (
   | { verdict: "hold"; hold_reason: string }
   | { verdict: "cannot_judge"; cannot_judge_reason: string }
 );
-
-export function hashVerdict(verdict: JudgeVerdict): string {
-  return createHash("sha256").update(JSON.stringify(verdict)).digest("hex");
-}
 
 export interface FixedVerdict {
   verdict: JudgeVerdict;

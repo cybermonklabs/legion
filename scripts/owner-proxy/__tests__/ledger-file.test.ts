@@ -129,6 +129,27 @@ test("file rejects a stale snapshot before inserting and the public writer rerea
   expect(await ledger.readDays()).toEqual([found]);
 });
 
+test("a stop written between a judgement's snapshot and insert wins the stale-token retry", async () => {
+  const path = tempPath();
+  const backend = fileBackend(path);
+  const insert = backend.insert;
+  const otherWriter = openLedger(path);
+  await otherWriter.append(found);
+  const stop = newEntry({ ...wake, type: "stop", at: `${next}T00:01:30.000Z` });
+  let attempts = 0;
+  backend.insert = async (...args) => {
+    if (++attempts === 1) await otherWriter.append(stop);
+    return insert(...args);
+  };
+  const ledger = createLedger(backend);
+  const judgement = newEntry({ ...retry, type: "judging" });
+  await expect(ledger.append(judgement, { ifLatest: found.id, ifRunning: true })).rejects.toThrow(
+    "The proxy stopped before recording the judgement"
+  );
+  expect(attempts).toBe(1);
+  expect(await ledger.readDays()).toEqual([found, stop]);
+});
+
 test("file append reports ambiguous when a written entry cannot be read back", async () => {
   const path = tempPath();
   const backend = fileBackend(path);
