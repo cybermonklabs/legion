@@ -1,9 +1,11 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { api } from "../../api/client";
+import { priorityHistoryQuery } from "../../api/queries";
 import type { PriorityAct } from "../../api/types";
+import * as activityModel from "../activity/activity-model";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PriorityMargin } from "./PriorityMargin";
 
@@ -78,22 +80,41 @@ afterEach(() => {
   for (const restore of restores.splice(0)) restore();
 });
 
+function PriorityWithWork({ work }: { work: readonly string[] }) {
+  return (
+    <>
+      <section aria-label="Work advancing this priority">
+        {work.map((key) => (
+          <p key={key}>{key}</p>
+        ))}
+      </section>
+      <PriorityMargin id="rocq-lean" />
+    </>
+  );
+}
+
 function margin(acts: PriorityAct[] = HISTORY) {
   const history = spyOn(api, "getPriorityHistory").mockResolvedValue(acts);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
+  const page = (work: readonly string[]) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <PriorityMargin id="rocq-lean" />
+        <PriorityWithWork work={work} />
       </QueryClientProvider>
     </MemoryRouter>
   );
+  const view = render(page(["CORE-4"]));
   restores.push(() => {
     view.unmount();
     client.clear();
     history.mockRestore();
   });
-  return { client, history, view };
+  return {
+    client,
+    history,
+    rereadWork: (work: readonly string[]) => view.rerender(page(work)),
+    view,
+  };
 }
 
 function entries(): { at: string; who: string; words: string }[] {
@@ -129,6 +150,52 @@ test("the margin lists the priority's own history, newest first, with each actor
   ]);
 });
 
+test("a work-list change does not recompute unchanged priority history", async () => {
+  const labels = spyOn(activityModel, "dayLabel");
+  restores.push(() => labels.mockRestore());
+  const { rereadWork } = margin();
+  await screen.findByText("retracted the relation to the issue CORE-4");
+  expect(labels).toHaveBeenCalled();
+  const calls = labels.mock.calls.length;
+  const before = entries();
+
+  rereadWork(["CORE-4", "CORE-5"]);
+
+  expect(
+    within(screen.getByRole("region", { name: "Work advancing this priority" })).getByText("CORE-5")
+  ).toBeVisible();
+  expect(labels).toHaveBeenCalledTimes(calls);
+  expect(entries()).toEqual(before);
+});
+
+test("a new history act appears without a parent work-list change", async () => {
+  const { client } = margin();
+  await screen.findByText("retracted the relation to the issue CORE-4");
+  const before = entries();
+  const newest: PriorityAct = {
+    actor: alice,
+    asserted: true,
+    at: "2026-11-13T10:00:00Z",
+    field: "title",
+    issue: "",
+    value: "Speed work completed",
+  };
+
+  await act(async () => {
+    client.setQueryData(priorityHistoryQuery("rocq-lean").queryKey, [newest, ...HISTORY]);
+  });
+
+  await screen.findByText("wrote the title “Speed work completed”");
+  expect(entries()).toEqual([
+    {
+      at: "2026-11-13T10:00:00Z",
+      who: "alice",
+      words: "wrote the title “Speed work completed”",
+    },
+    ...before,
+  ]);
+});
+
 test("the visibility a priority is written with is no entry of the margin", async () => {
   const visibility: PriorityAct = {
     actor: alice,
@@ -151,7 +218,6 @@ test("the visibility a priority is written with is no entry of the margin", asyn
   ]);
 });
 
-// If this test fails because it is brittle, delete it.
 test("the day the acts fall on heads them, once each", async () => {
   margin(
     HISTORY.map((act) => {

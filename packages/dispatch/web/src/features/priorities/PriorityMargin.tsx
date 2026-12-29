@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { priorityHistoryQuery } from "../../api/queries";
 import type { PriorityAct } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -86,7 +86,7 @@ function PriorityHistory({ id }: { id: string }): ReactNode {
   );
 }
 
-export function PriorityMargin({ id }: { id: string }): ReactNode {
+export const PriorityMargin = memo(function PriorityMargin({ id }: { id: string }): ReactNode {
   return (
     <aside
       aria-label="Margin"
@@ -96,4 +96,4 @@ export function PriorityMargin({ id }: { id: string }): ReactNode {
       <PriorityHistory id={id} />
     </aside>
   );
-}
+});
