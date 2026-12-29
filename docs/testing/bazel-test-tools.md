@@ -90,7 +90,15 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   `bazel test //bazel/go:check_go_work_sum` checks the root and worker image workspace checksums, whether `go work sync` would change any used module's `go.mod`, and whether `GOWORK=off go mod tidy -diff` would change a used module that commits a `go.sum`.
   Pull-request CI runs this medium test separately when the affected-target selection includes it.
   An edit below a file's imports does not invalidate its result.
-  It and `go` both set the proxy's variable, so a target names one of them.
+  A target names one source for Go modules.
+
+- `go_legion_release` gives listings a kept module cache through `@legion_release_modules//:modcache` (`bazel/go/module_cache.bzl`).
+  The wrapper sets `GOPROXY=off`, `CGO_ENABLED=0` and `GOMODCACHE` to the declared cache, so a listing fails without a fetch if a module is absent.
+  The tree holds what `go list -deps` of `./cmd/legion` and `./cmd/legiond` in `packages/daemon` reads on each platform in `.github/go-release-targets.json`.
+  One build action makes it over `@go_module_proxy//:proxy` and `//packages/daemon/cmd/legion:release_import_skeleton`, so an edit below a file's imports leaves it as it was, and the action fails unless each listing over the kept tree, read-only and with `GOPROXY=off`, prints what it printed over the full module cache.
+  `legion_dependencies_<os>_<arch>_test` and `legiond_test` name it.
+  A target that names it alongside `go` or `go_module_graph` fails analysis because both tools set the same module input variable.
+  A sandbox links each file of the tree into the test, and go embeds no link (`cannot embed irregular file`), so the wrapper sets `GOMODCACHE` to the directory that the tree's `legion-module-cache` file resolves to, which holds Bazel's own files; a tree without that file fails the test at once.
 
 - `go_stdlib` and `go_stdlib_cgo` give the test's go a seed that a build action compiled (`bazel/go/stdlib_cache.bzl`), for a test that compiles a temporary module.
   The action runs once per target configuration, so once per architecture, and again on a cache miss of its key, which its inputs make: the Go SDK and the action's script; for `go_stdlib` also the packages its target names and its source program, `//tools/moves/internal/splittest:testdata/split.go`; for `go_stdlib_cgo` also Zig, its lib directory and `zig-cc.sh`.
