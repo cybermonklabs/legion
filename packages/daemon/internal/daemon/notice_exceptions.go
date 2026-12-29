@@ -360,12 +360,17 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		}
 		return nil
 	}
-	err = store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	requeue := func(ctx context.Context, tx pgx.Tx) error {
 		if goOn, err := markPublish(ctx, tx); err != nil || !goOn {
 			return err
 		}
 		return queue(ctx, tx)
-	})
+	}
+	if notice.CatchUp != nil && notice.CatchUp.Kept != nil {
+		err = store.TransactKept(ctx, r.pool, "copy a catch-up with what it claims", requeue)
+	} else {
+		err = store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, requeue)
+	}
 	if err != nil {
 		return err
 	}

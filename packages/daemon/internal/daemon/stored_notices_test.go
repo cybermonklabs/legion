@@ -436,7 +436,7 @@ func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 				ends()
 			}, false},
 			{"once the answer that it is over ended it", func(c *publishedCatchUp, ends func()) {
-				c.sends(notify.Published{}, &notify.EndedError{Reason: listenerwire.ReasonExpired})
+				c.sends(notify.Published{}, &notify.EndedError{Reason: reason})
 				ends()
 			}, false},
 			{"before the answer that it is stored", func(c *publishedCatchUp, ends func()) {
@@ -444,16 +444,16 @@ func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 			}, false},
 			{"once its publish told what it named and the answer to its next send ended it", func(c *publishedCatchUp, ends func()) {
 				c.tellsAndStops()
-				c.sends(notify.Published{}, &notify.EndedError{Reason: listenerwire.ReasonExpired})
+				c.sends(notify.Published{}, &notify.EndedError{Reason: reason})
 				ends()
 			}, false},
 			{"once its publish told what it named and before the answer to its next send", func(c *publishedCatchUp, ends func()) {
 				c.tellsAndStops()
-				c.sends(notify.Published{}, &notify.EndedError{Reason: listenerwire.ReasonExpired}, ends)
+				c.sends(notify.Published{}, &notify.EndedError{Reason: reason}, ends)
 			}, false},
 			{"once its publish told what it named, the answer to its next send ended it and a later one told it again", func(c *publishedCatchUp, ends func()) {
 				c.tellsAndStops()
-				c.sends(notify.Published{}, &notify.EndedError{Reason: listenerwire.ReasonExpired})
+				c.sends(notify.Published{}, &notify.EndedError{Reason: reason})
 				c.next().sends(notify.Published{}, nil)
 				ends()
 			}, true},
@@ -547,34 +547,29 @@ func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 // catch-up by itself, which hides a decision that stays claimed by the copy.
 func TestNoCopyOfACatchUpThatNobodyReadIsSent(t *testing.T) {
 	t.Parallel()
+	timesOut := func(c *publishedCatchUp) {
+		c.sends(notify.Published{}, notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_infra_architect"})
+		if copies := c.copiesOf(c.row.ID); copies != 1 {
+			c.t.Fatalf("the send whose receipt timed out queued %d copies, want one", copies)
+		}
+	}
 	for _, reason := range []string{listenerwire.ReasonExpired, listenerwire.ReasonRecipientRefused} {
 		for order, queue := range map[string]func(c *publishedCatchUp, ended storedNoticeCase){
 			"before the stored notice": func(c *publishedCatchUp, ended storedNoticeCase) {
-				c.sends(notify.Published{}, notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_infra_architect"})
+				timesOut(c)
 				c.acknowledged(c.publish(ended))
 			},
 			"while the stored notice settles": func(c *publishedCatchUp, ended storedNoticeCase) {
 				var last uint64
-				c.losesTheAnswer()
-				c.write("queue a copy that takes over what the catch-up claims", func(ctx context.Context, tx pgx.Tx) error {
-					copied := c.notice
-					copied.Resends, copied.ResendOf = 1, c.row.ID
-					row, err := record.NewOutboxRow("INFRA-12", copied, c.clock)
-					if err != nil {
-						return err
-					}
-					id, err := c.runner.records.EnqueueID(ctx, tx, row)
-					if err != nil {
-						return err
-					}
-					if err := c.runner.records.MoveKeptClaims(ctx, tx, c.row.ID, id); err != nil {
-						return err
-					}
+				c.runner.records = claimsTakenOver{Store: c.runner.records, then: func(ctx context.Context) {
 					last = c.publish(ended)
-					return c.awaitBlockedBy(ctx, tx)
-				})
+					c.awaitBlocked(ctx, "the stored notice waiting for the claims that the copy takes over", 1)
+				}}
+				timesOut(c)
+				if last == 0 {
+					c.t.Fatal("UNKNOWN: the copy took over no claims, so the stored notice met no copy")
+				}
 				c.acknowledged(last)
-				c.finished()
 			},
 			"after the stored notice": func(c *publishedCatchUp, ended storedNoticeCase) {
 				c.losesTheAnswer()
@@ -606,6 +601,19 @@ func TestNoCopyOfACatchUpThatNobodyReadIsSent(t *testing.T) {
 			})
 		}
 	}
+}
+
+type claimsTakenOver struct {
+	record.Store
+	then func(context.Context)
+}
+
+func (s claimsTakenOver) MoveKeptClaims(ctx context.Context, tx pgx.Tx, from, to int64) error {
+	if err := s.Store.MoveKeptClaims(ctx, tx, from, to); err != nil {
+		return err
+	}
+	s.then(ctx)
+	return nil
 }
 
 // The case sets the tree by hand and leaves the issue's generation as it was, so it shows the look at
@@ -962,20 +970,22 @@ func (c *publishedCatchUp) startHolds() record.DeliveryHold {
 	return holds
 }
 
-func (c *publishedCatchUp) awaitBlockedBy(ctx context.Context, tx pgx.Tx) error {
+func (c *publishedCatchUp) awaitBlocked(ctx context.Context, what string, want int, ended ...<-chan error) {
 	c.t.Helper()
-	var holder int32
-	if err := tx.QueryRow(ctx, "select pg_backend_pid()").Scan(&holder); err != nil {
-		return err
-	}
-	testwait.Eventually(c.t, "the stored notice waiting for the claims that the copy takes over", func() bool {
-		var waits bool
-		if err := c.pool.QueryRow(ctx, "select exists (select 1 from pg_stat_activity where "+lockwaittest.Waiting+" and $1::int = any(pg_blocking_pids(pid)))", holder).Scan(&waits); err != nil {
-			c.t.Fatalf("read who waits for the copy's transaction: %v", err)
+	testwait.Eventually(c.t, what, func() bool {
+		for _, one := range ended {
+			select {
+			case err := <-one:
+				c.t.Fatalf("UNKNOWN: before %s, one of them ended with %v", what, err)
+			default:
+			}
 		}
-		return waits
+		var waiting int
+		if err := c.pool.QueryRow(ctx, "select count(*) from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&waiting); err != nil {
+			c.t.Fatalf("count the transactions that wait for a lock: %v", err)
+		}
+		return waiting+c.pool.FactGateWaiting() == want
 	})
-	return nil
 }
 
 func (c *publishedCatchUp) unsent(id int64) {
