@@ -100,6 +100,7 @@ go_test(
         "//tools/moves/internal/sealedbazel",
         "//tools/moves/internal/splittest",
         "//tools/moves/internal/testrepo",
+        "//tools/moves/internal/transform",
         "//tools/moves/internal/vcs",
         "@com_github_bazelbuild_buildtools//build",
         "@org_golang_x_mod//modfile",
