@@ -26,6 +26,9 @@ type StreamHello struct {
 	Claim        claim.Token
 	Generation   uint64
 	AgentSecrets *AgentSecretsIdentity
+	// TurnEnds is true when the shim numbers each turn end and, after this hello, sends again
+	// each end the daemon did not acknowledge. A shim from before numbered turn ends omits it.
+	TurnEnds bool
 }
 
 type StreamTurnStart struct {
@@ -33,7 +36,13 @@ type StreamTurnStart struct {
 	DeliveryID string
 }
 
-type StreamTurnEnd struct{ Claim claim.Token }
+// StreamTurnEnd is the end of the claim's turn the shim reported. Number is the shim's number of
+// that end, 0 from a shim that numbers none, and Generation is the run of the stream that sent it.
+type StreamTurnEnd struct {
+	Claim      claim.Token
+	Number     uint64
+	Generation uint64
+}
 
 type ProjectReleaseCleared struct{ Claim claim.Token }
 
@@ -48,9 +57,10 @@ type StreamToolStep struct {
 }
 
 type StreamAnswered struct {
-	Claim      claim.Token
-	Model      string
-	Generation uint64
+	Claim        claim.Token
+	Model        string
+	Generation   uint64
+	ConnSequence uint64
 }
 
 type StreamPromptResult struct {
@@ -139,24 +149,21 @@ type RecordedDeath struct {
 	Place      *wakepace.Place
 }
 
-type StallBackstop struct {
-	Claim    claim.Token
-	Bound    time.Duration
-	Deadline time.Time
-	Step     StepRecord
-}
-
-type ReviewHeadMoved struct {
-	Claim      claim.Token
+type ReportWait struct {
+	Run        string
+	Receipt    string
 	Generation uint64
-	Head       string
-	Turn       bool
 }
 
-type TurnPastBound struct {
-	Claim     claim.Token
-	Bound     time.Duration
-	TurnStart time.Time
+type ReportRetirement struct {
+	Waiting  ReportWait
+	WasBound bool
+}
+
+type ReportSettled struct {
+	Claim claim.Token
+	ReportWait
+	Retired bool
 }
 
 type PodUpdateOpen struct {
@@ -169,23 +176,11 @@ type PodUpdateOpen struct {
 
 func UpdateTask(round, reasons string, endsAt time.Time) string {
 	ends := endsAt.UTC().Format(time.RFC3339)
-	read := "When the round ends, the daemon reads the workspace on the pod's disk before it replaces the pod. " +
-		"If the read finds work that no branch or tag on origin holds, or the read fails, the daemon does not replace the pod: " +
-		"the round ends with no replacement, the pod and its disk stay, and every role keeps working in the pod on its old image and settings. " +
-		"This is also true when the pod's disk is a volume that the next pod of this issue mounts. " +
-		"If the read finds no such work, the daemon replaces the pod. It deletes the pod and the disk, unless the disk is a volume that the next pod of this issue mounts."
-	held := "The daemon holds your next task until your process runs again, or until the round ends with no replacement."
-	if runtime.Breaks(reasons) {
-		read = "This round is over a change that stops each role from working in this pod. So when the round ends, the daemon replaces the pod whatever the workspace holds. " +
-			"Before it replaces the pod, the daemon reads the workspace on the pod's disk. If the read finds work that no branch or tag on origin holds, or the read fails, the daemon tells the issue's architect what the read found. " +
-			"The daemon deletes the pod and the disk, unless the disk is a volume that the next pod of this issue mounts."
-		held = "The daemon holds your next task until your process runs again."
-	}
 	return "The daemon must replace the pod that runs this issue's roles. " +
 		fmt.Sprintf("The reasons are: %s.", reasons) +
 		fmt.Sprintf(`
 
-The round is %[1]s. The round ends at %[2]s (UTC). %[3]s The disk holds your workspace. Only your own push keeps your work. Work that you do not push before the pod goes is lost.
+The round is %[1]s. The round ends at %[2]s (UTC). The daemon does not inspect your checkout before replacement. If the replacement uses a new volume, files left only on the old volume do not move. A pod that remounts a kept volume can see files on that volume.
 
 If every role answers, the round can end before that moment. It then ends once each role's last report names no subagent and no background job that runs, and no role is in a turn. Your plugin sends that report at the end of each turn. If a role does not answer, the round still ends at %[2]s. A turn in progress does not delay that moment. A subagent or a background job that runs does not delay it either: when the daemon replaces the pod, the pod goes, whatever runs in it.
 
@@ -203,15 +198,9 @@ A service that you started with a name is not in the report. It does not delay t
 
 If your `+"`legion`"+` tool has no "ready_for_update" operation, do steps 1, 2 and 3 now. Then end your turn. The round ends at %[2]s whatever you do.
 
-These things go with the pod when the daemon replaces it:
+Replacing the pod ends the running turn, subagents, background jobs and named services. A new volume also starts without the old volume's test database and caches.
 
-- The turn that is in progress.
-- Each subagent, each background job and each named service that still runs.
-- Each commit and each file that you did not push.
-- The pod's test database.
-- The pod's caches.
-
-The daemon starts your process again on the new pod, in this same session. %[4]s Do not start new work now.`, round, ends, read, held)
+The daemon holds your next task while the round is open. After replacement, your process starts on the new pod in this same session. Do not start new work now.`, round, ends)
 }
 
 type PodUpdateEnded struct {
@@ -263,7 +252,10 @@ type RequestEnd struct {
 	Reason         string
 	Pause          int64
 	CutsTurn       bool
+	Release        bool
 	ProjectRelease bool
+	PodUID         string
+	TurnStart      *time.Time
 }
 
 type RequestFreshSession struct {
@@ -313,7 +305,12 @@ type RequestTreeClose struct {
 
 type RequestSpawnRetire struct{ Claim claim.Token }
 
-type RequestIssueClose struct{ Claim claim.Token }
+var ErrIssueCloseSuperseded = errors.New("a new process generation superseded the issue close")
+
+type RequestIssueClose struct {
+	Claim              claim.Token
+	ExpectedGeneration *uint64
+}
 
 type RequestOperatorClose struct{ Claim claim.Token }
 
@@ -323,6 +320,11 @@ type RequestRetry struct {
 	Readmission    Readmission
 	OneAttemptLeft bool
 	Start          StartWork
+	// Row is the outbox start row the retry runs, which StartedBy recorded first. A retry with a row is a
+	// queued start: a person's or the controller's stop refuses it while the stop mark holds (Claim.StopHolds).
+	// A retry with no row is asked now, after any stop, and lifts the stop (spec R36: only an older queued
+	// start, wait or retry stays refused).
+	Row int64
 }
 
 type RequestAskedRetry struct {
@@ -339,6 +341,8 @@ type SessionConflict struct {
 type RequestDeliver struct {
 	Claim                claim.Token
 	Task                 string
+	TaskLaunch           *claim.TaskLaunch
+	TaskLaunchProof      claim.TaskLaunchProof
 	Reason               string
 	MinPluginContract    int
 	OwnerStep            *OwnerStepRun
@@ -409,9 +413,7 @@ func (PromptRefused) isEvent()         {}
 func (Timer) isEvent()                 {}
 func (StalePlugin) isEvent()           {}
 func (RecordedDeath) isEvent()         {}
-func (StallBackstop) isEvent()         {}
-func (ReviewHeadMoved) isEvent()       {}
-func (TurnPastBound) isEvent()         {}
+func (ReportSettled) isEvent()         {}
 func (PodUpdateOpen) isEvent()         {}
 func (PodUpdateEnded) isEvent()        {}
 func (RoundHoldReleased) isEvent()     {}
@@ -489,9 +491,7 @@ const (
 
 	onStalePlugin   eventKind = "stale_plugin"
 	onRecordedDeath eventKind = "recorded_death"
-	onStallBackstop eventKind = "stall_backstop"
-	onReviewHead    eventKind = "review_head_moved"
-	onTurnPastBound eventKind = "turn_past_bound"
+	onReportSettled eventKind = "report_settled"
 
 	onPodUpdateOpen      eventKind = "pod_update_open"
 	onPodUpdateEnded     eventKind = "pod_update_ended"
@@ -541,12 +541,8 @@ func kindOf(ev Event) eventKind {
 		return onStalePlugin
 	case RecordedDeath:
 		return onRecordedDeath
-	case StallBackstop:
-		return onStallBackstop
-	case ReviewHeadMoved:
-		return onReviewHead
-	case TurnPastBound:
-		return onTurnPastBound
+	case ReportSettled:
+		return onReportSettled
 	case PodUpdateOpen:
 		return onPodUpdateOpen
 	case PodUpdateEnded:
@@ -707,15 +703,15 @@ var table map[key]rule
 func init() { table = build(fillTable) }
 
 func fillTable(t *builder) {
-	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting; working after an unanswered ask or a turn the agent reported, ask whether the turn is over", observe,
+	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting; working after a hello from a shim that numbers no turn end, ask whether the turn of the working row is over", observe,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking, StateReady, StateIdle}, live...)
 	t.ignore(onObservation, noProcess, processless...)
 
-	turnEnd := []ClaimState{StateIdle, StateWorking, StateLaunching, StateFailed}
+	turnEnd := []ClaimState{StateIdle, StateWorking, StateLaunching, StateFailed, StateQueued}
 	t.row(onHello, "the shim connected", helloed, []ClaimState{StateShimConnected}, StateLaunching)
-	t.row(onHello, "the shim reconnected before ready: hand it the enrollment if it lacks one", enrolledOnly, nil, StateShimConnected, StateRegistered)
+	t.row(onHello, "the shim reconnected before ready: hand it the enrollment if it lacks one", reconnectedBeforeReady, nil, StateShimConnected, StateRegistered)
 	t.row(onHello, "the shim reconnected: send what is pending", reconnected, []ClaimState{StateWorking}, prompted...)
-	t.row(onHello, "the shim reconnected mid-turn: after a restart, ask whether the turn is still running",
+	t.row(onHello, "the shim reconnected mid-turn: hand it the enrollment if it lacks one; the turn's end comes on its stream, or, from a shim that numbers no turn end on a claim built from a working row, ask whether the turn is still running",
 		reconnectedMidTurn, turnEnd, StateWorking)
 	t.ignore(onHello, "no launch has minted a boot token", StateQueued)
 	t.ignore(onHello, noProcess, gone...)
@@ -796,8 +792,10 @@ func fillTable(t *builder) {
 
 	t.row(onWakeTimer, "the wake the pacing held runs its launch now", wakeNow,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, live...)
+	t.row(onWakeTimer, "the turn of the task process start the pacing held asks the task roster to start it: that start waits with its claim queued, since the roster's pass owns it", taskStartTurn,
+		nil, StateQueued)
 	t.ignore(onWakeTimer, "no wake is waiting: a paced wake of a claim with no process is written launching before it waits, and an end, a failure and an undecided pane each leave the claim without one",
-		processless...)
+		StateFailed)
 
 	t.row(onPauseTimer, "the gate held this claim's launch while the project is paused: end the claim's session for the pause, or let the launch out if the pause is over", pauseStopDue,
 		[]ClaimState{StateQueued, StateLaunching, StateFailed}, live...)
@@ -825,7 +823,7 @@ func fillTable(t *builder) {
 	t.ignore(onRestoredResultTimer, "the claim's process was let go, which disarmed the bound with every timer (letGo)", gone...)
 
 	t.row(onStalePlugin, "the process speaks another plugin contract: relaunch it onto the current one", refreshStalePlugin,
-		[]ClaimState{StateLaunching, StateFailed}, StateRegistered, StateReady, StateWorking, StateIdle)
+		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateRegistered, StateReady, StateWorking, StateIdle)
 	t.ignore(onStalePlugin, "a claim still launching is left to its registration, which decides it the moment it arrives",
 		StateQueued, StateLaunching, StateShimConnected, StateFailed)
 
@@ -833,23 +831,8 @@ func fillTable(t *builder) {
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, live...)
 	t.ignore(onRecordedDeath, "no process is recorded, so no death of one is", processless...)
 
-	t.row(onStallBackstop, "the agent stopped stepping mid-turn: end the turn, keep the task owed, and bring the session back", backstopStall,
-		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateWorking)
-	t.ignore(onStallBackstop, "the claim is in no turn, so its record names no turn to end",
-		StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
-	t.ignore(onStallBackstop, noProcess, gone...)
-
-	t.row(onReviewHead, "the reviewer's process reads another head than its record's: start it again at the record's head", relaunchAtReviewHead,
-		[]ClaimState{StateLaunching, StateFailed, StateQueued}, prompted...)
-	t.ignore(onReviewHead, "the claim is in a turn; the end of that turn asks again", StateWorking)
-	t.ignore(onReviewHead, "a launch is under way or none is made, and the launch that starts its process reads the record's head itself", unready...)
-	t.ignore(onReviewHead, noProcess, gone...)
-
-	t.row(onTurnPastBound, "the turn stayed open past its bound: end the launch, keep the task owed, and bring the session back", turnPastBound,
-		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateWorking)
-	t.ignore(onTurnPastBound, "the claim is in no turn, so no turn of it is open past the bound",
-		StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
-	t.ignore(onTurnPastBound, noProcess, gone...)
+	t.row(onReportSettled, "a report settled: reconsider the launch that waited for it", relaunchAfterReport,
+		[]ClaimState{StateLaunching, StateFailed, StateQueued}, slices.Concat(live, processless)...)
 
 	inRound := []ClaimState{StateQueued, StateLaunching, StateShimConnected,
 		StateRegistered, StateReady, StateWorking, StateIdle}
@@ -872,8 +855,8 @@ func fillTable(t *builder) {
 	t.ignore(onSpawn, "the claim is already launched", live...)
 	t.ignore(onSpawn, failedClaim, StateFailed)
 
-	t.row(onRegister, "the agent registered", register, []ClaimState{StateRegistered, StateLaunching, StateFailed}, booting...)
-	t.row(onRegister, "the recorded session registered again", reregister, []ClaimState{StateLaunching, StateFailed, StateWorking},
+	t.row(onRegister, "the agent registered", register, []ClaimState{StateRegistered, StateLaunching, StateFailed, StateQueued}, booting...)
+	t.row(onRegister, "the recorded session registered again", reregister, []ClaimState{StateLaunching, StateFailed, StateWorking, StateQueued},
 		StateRegistered, StateReady, StateWorking, StateIdle)
 	t.ignore(onRegister, "no launch has minted a boot token", StateQueued)
 	t.ignore(onRegister, failedClaim, StateFailed)
@@ -1001,14 +984,15 @@ func observe(m *Machine, ctx context.Context, ev Event) error {
 			return err
 		}
 		m.tellAnsweredFailures(ctx)
-		if m.claim.State == StateWorking {
-			return m.askTurnOver(ctx, ev)
+		if m.restoredTurn && m.unnumberedShim && m.claim.State == StateWorking {
+			return m.askRestoredTurn(ctx, ev)
 		}
 		return m.sendPending(ctx)
 	}, TimerProbe, m.deps.Timeouts.Probe)
 }
 
-func helloed(m *Machine, ctx context.Context, _ Event) error {
+func helloed(m *Machine, ctx context.Context, ev Event) error {
+	m.unnumberedShim = !ev.(StreamHello).TurnEnds
 	m.claim.State = StateShimConnected
 	m.armRegistration()
 	if err := m.persist(ctx); err != nil {
@@ -1017,9 +1001,66 @@ func helloed(m *Machine, ctx context.Context, _ Event) error {
 	return m.ensureEnrolled(ctx)
 }
 
-func enrolledOnly(m *Machine, ctx context.Context, _ Event) error { return m.ensureEnrolled(ctx) }
+func reconnectedBeforeReady(m *Machine, ctx context.Context, ev Event) error {
+	m.unnumberedShim = !ev.(StreamHello).TurnEnds
+	return m.ensureEnrolled(ctx)
+}
 
-func reconnected(m *Machine, ctx context.Context, _ Event) error {
+// reconnectedMidTurn takes a hello on a working claim. A shim that numbers its turn ends sends
+// again, after its hello, each end the daemon did not acknowledge, so the turn's end comes on its
+// stream. A shim from before numbered turn ends sends no end again: when this daemon built the
+// claim from a working row (at its start, or again after a refused write), the turn an earlier
+// run of the machine saw start may have ended while nothing read the stream, so the daemon asks
+// the agent whether the turn still runs, at this hello and at each observation until it answers.
+// What the hello says is kept for the connection, across a rebuild of the row; letting the
+// process go forgets it.
+func reconnectedMidTurn(m *Machine, ctx context.Context, ev Event) error {
+	m.unnumberedShim = !ev.(StreamHello).TurnEnds
+	if err := m.ensureEnrolled(ctx); err != nil {
+		return err
+	}
+	if !m.unnumberedShim || !m.restoredTurn {
+		return nil
+	}
+	return m.askRestoredTurn(ctx, ev)
+}
+
+const unansweredTurnAsksWarn = 3
+
+// askRestoredTurn asks the agent of a shim that numbers no turn end whether the turn of the
+// working row the machine was built from still runs, and ends the turn when it does not.
+func (m *Machine) askRestoredTurn(ctx context.Context, ev Event) error {
+	conn, ok := m.deps.Conns.Conn(m.claim.Token)
+	if !ok {
+		return nil
+	}
+	streaming, answered := m.streaming(ctx, conn)
+	if !answered {
+		m.unansweredTurnAsks++
+		level := slog.LevelInfo
+		if m.unansweredTurnAsks >= unansweredTurnAsksWarn {
+			level = slog.LevelWarn
+		}
+		m.log.Log(ctx, level, "supervise: the agent did not say whether the turn of the working row is over, and its shim numbers no turn end; the claim stays working and the next observation asks again",
+			"unanswered", m.unansweredTurnAsks)
+		return nil
+	}
+	m.restoredTurn, m.unansweredTurnAsks = false, 0
+	if streaming {
+		return nil
+	}
+	const over = "supervise: the turn of the working row is over; the agent of a shim that numbers no turn end is in no prompt"
+	if m.awaitsResult() {
+		m.log.Info(over, "outstanding", m.outstanding)
+	} else {
+		m.log.Info(over)
+	}
+	m.forgetOutstanding()
+	return turnEnded(m, ctx, ev)
+}
+
+func reconnected(m *Machine, ctx context.Context, ev Event) error {
+	m.unnumberedShim = !ev.(StreamHello).TurnEnds
 	if m.send != nil {
 		m.helloDuringSend = true
 	}
@@ -1027,74 +1068,6 @@ func reconnected(m *Machine, ctx context.Context, _ Event) error {
 		return err
 	}
 	return m.sendPending(ctx)
-}
-
-func reconnectedMidTurn(m *Machine, ctx context.Context, ev Event) error {
-	if err := m.ensureEnrolled(ctx); err != nil {
-		return err
-	}
-	if !m.askFirst {
-		return nil
-	}
-	return m.askTurnOver(ctx, ev)
-}
-
-const unansweredAsksWarn = 3
-
-func (m *Machine) askTurnOver(ctx context.Context, ev Event) error {
-	reconcile := !m.askFirst && !m.busyTurn
-	if reconcile {
-		p := m.claim.Pending
-		if p == nil || p.Phase == "" || !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() ||
-			m.compacting != nil || m.awaitsResult() {
-			return nil
-		}
-		if _, open := m.claim.OpenTurn(); !m.turnStartRead && !open {
-			return nil
-		}
-	}
-	conn, ok := m.deps.Conns.Conn(m.claim.Token)
-	if !ok {
-		return nil
-	}
-	streaming, answered := m.streaming(ctx, conn)
-	if !answered {
-		if m.askFirst || m.busyTurn {
-			m.unansweredAsks++
-			level := slog.LevelInfo
-			if m.unansweredAsks >= unansweredAsksWarn {
-				level = slog.LevelWarn
-			}
-			unanswered := "supervise: the agent did not say whether the turn an earlier daemon saw start is over; the claim stays working and the next sweep asks again"
-			if m.busyTurn {
-				unanswered = "supervise: the agent did not say whether the turn it reported is over; the claim stays working and the next sweep asks again"
-			}
-			m.log.Log(ctx, level, unanswered, "unanswered", m.unansweredAsks)
-		}
-		return nil
-	}
-	m.unansweredAsks = 0
-	if streaming {
-		m.askFirst = false
-		return nil
-	}
-	if reconcile {
-		p := m.claim.Pending
-		m.log.Info("supervise: the agent is in no prompt; a turn that held an unread phase task is over",
-			"delivery", p.ID, "phase", string(p.Phase))
-	} else {
-		over := "supervise: the turn an earlier daemon saw start is over"
-		if m.busyTurn {
-			over = "supervise: the agent is in no prompt; the turn it reported is over"
-		}
-		if m.awaitsResult() {
-			m.log.Info(over, "outstanding", m.outstanding)
-		} else {
-			m.log.Info(over)
-		}
-	}
-	m.forgetOutstanding()
-	return turnEnded(m, ctx, ev)
 }
 
 func closed(m *Machine, ctx context.Context, _ Event) error {
@@ -1518,7 +1491,7 @@ func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 		}
 		m.compacting.inTurn, m.compacting.back = true, StateIdle
 	} else {
-		m.askFirst = false
+		m.askFirst, m.restoredTurn = false, false
 	}
 	m.log.Info("supervise: a turn started while this claim works for a compaction; the claim is left working for it",
 		"generation", m.claim.Generation, "compactionKnown", m.compacting != nil)
@@ -1545,6 +1518,7 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	m.clearTurnUndo()
 	m.endTurn()
 	m.asked = askedTask{}
+	m.restoredTurn, m.unansweredTurnAsks = false, 0
 	m.claim.LastTurnEnd = m.deps.Clock.Now()
 	m.claim.Budgets.Deaths = 0
 	m.claim.SessionRun.Ends, m.claim.SessionRun.Endings, m.claim.SessionRun.TurnFinished = 0, nil, true
@@ -1565,13 +1539,16 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	if m.resultPending() {
 		return nil
 	}
+	if p := m.claim.Pending; p != nil && p.TaskLaunch != nil {
+		m.report(m.current(), StateIdle)
+	}
 	return m.afterTurn(ctx)
 }
 
 func (m *Machine) afterTurn(ctx context.Context) error {
 	if held := m.staleRelaunch; held != nil {
 		m.staleRelaunch = nil
-		if err := m.refreshPlugin(ctx, *held, nil); err != nil {
+		if err := m.refreshPlugin(ctx, held.trigger, nil); err != nil {
 			return err
 		}
 	}
@@ -1583,12 +1560,10 @@ func (m *Machine) afterTurn(ctx context.Context) error {
 			}
 		}
 	}
-	m.reviewTurnEnded(ctx)
 	return m.sendPending(ctx)
 }
 
 func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
-	m.reviewTurnEnded(ctx)
 	p := m.claim.Pending
 	if p == nil || !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
 		return nil
@@ -1596,6 +1571,54 @@ func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
 	m.log.Info("supervise: a turn this daemon never saw begin has ended; the task it holds unread is sent now",
 		"delivery", p.ID, "phase", string(p.Phase), "generation", p.Generation)
 	return m.sendPending(ctx)
+}
+
+type takenTurnEnd struct {
+	generation, number uint64
+}
+
+func (t takenTurnEnd) took(generation, number uint64) bool {
+	return number != 0 && t.generation == generation && number <= t.number
+}
+
+func (m *Machine) turnEndGeneration(ev StreamTurnEnd) uint64 {
+	if ev.Generation != 0 {
+		return ev.Generation
+	}
+	return m.claim.Generation
+}
+
+type turnEndAcker interface {
+	AckTurnEnd(ctx context.Context, turnEnd uint64) error
+}
+
+type connGeneration interface {
+	Generation() uint64
+}
+
+func (m *Machine) takeTurnEnd(ctx context.Context, generation, number uint64) {
+	m.turnEndTaken = takenTurnEnd{generation: generation, number: number}
+	m.ackTurnEnd(ctx, generation, number)
+}
+
+func (m *Machine) ackTurnEnd(ctx context.Context, generation, number uint64) {
+	conn, ok := m.deps.Conns.Conn(m.claim.Token)
+	if !ok {
+		return
+	}
+	acker, ok := conn.(turnEndAcker)
+	if !ok {
+		return
+	}
+	if named, ok := conn.(connGeneration); ok && generation != 0 && named.Generation() != generation {
+		m.log.Info("supervise: the connection of this claim runs another run than the one that sent the turn end, so it is not told of it",
+			"turnEnd", number, "sentBy", generation, "connection", named.Generation())
+		return
+	}
+	if err := acker.AckTurnEnd(ctx, number); err != nil {
+		m.log.Info("supervise: the shim was not told that this turn end is recorded; it sends the end again when it next connects",
+			"turnEnd", number, "error", err)
+	}
 }
 
 func projectReleaseCleared(m *Machine, ctx context.Context, _ Event) error { return m.sendPending(ctx) }
@@ -1843,6 +1866,19 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 	if m.claim.State == StateRegistered {
 		never = "registered and never said it was ready"
 	}
+	if task, err := m.taskProcessHeld(ctx); task || err != nil {
+		if err == nil {
+			err = m.endTaskProcessForRecovery(ctx, endNeverReady(never))
+		}
+		if err != nil {
+			m.arm(TimerRegistration, m.deps.Timeouts.Probe, "")
+			return fmt.Errorf("retire %s, whose agent %s: %w", m.claim.Token, never, err)
+		}
+		o := m.endOutcome(runtime.OutcomeNeverRegistered, "the registration deadline")
+		m.log.Warn("supervise: the agent "+never+"; its task process ended",
+			"generation", m.claim.Generation, "incarnation", m.claim.ProcessEnded.Incarnation)
+		return m.finishTaskLaunchFailure(ctx, o)
+	}
 	return m.probe(ctx, func(ctx context.Context) error {
 		if err := m.checkLaunch(ctx); err != nil {
 			m.arm(TimerRegistration, m.deps.Timeouts.Probe, "")
@@ -1854,7 +1890,7 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 		if !fails {
 			if err := m.stopProcess(ctx, endNeverReady(never)); err != nil {
 				m.arm(TimerRegistration, m.deps.Timeouts.Probe, "")
-				return fmt.Errorf("retire %s, whose agent %s: suspend: %w", m.claim.Token, never, err)
+				return fmt.Errorf("retire %s, whose agent %s: stop: %w", m.claim.Token, never, err)
 			}
 		}
 		args := []any{"incarnation", incarnation}
@@ -1898,6 +1934,11 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 
 func spawn(m *Machine, ctx context.Context, ev Event) error {
 	spawn, start := ev.(RequestSpawn), m.claim.Start
+	if !spawn.Exempt {
+		if err := m.stopHeldStart("spawn"); err != nil {
+			return err
+		}
+	}
 	if !spawn.Unfinished {
 		start = spawn.Start
 		if err := m.startHolds(ctx, start); err != nil {
@@ -1910,7 +1951,12 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 		}
 	}
 	requested := exemptWake(ev) || !m.claim.ProjectReleased()
-	return m.revive(ctx, "spawn", exemptWake(ev), requested, spawn.Place, start, reviveSession{}, m.takingReadmission(spawn.Readmission))
+	admitted := m.takingReadmission(spawn.Readmission)
+	return m.revive(ctx, "spawn", exemptWake(ev), requested, spawn.Place, start, reviveSession{liftsStop: spawn.Exempt}, func() {
+		if admitted != nil {
+			admitted()
+		}
+	})
 }
 
 func register(m *Machine, ctx context.Context, ev Event) error {
@@ -2060,6 +2106,11 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	var start StartWork
 	if r, ok := ev.(RequestRetry); ok {
 		start = r.Start
+		if r.Row != 0 {
+			if err := m.stopHeldStart("retry"); err != nil {
+				return err
+			}
+		}
 	}
 	if err := m.startHolds(ctx, start); err != nil {
 		return err
@@ -2078,6 +2129,13 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	leftSession, refusedRun, lastRefusal := m.claim.Session, m.claim.RefusedRun(), m.claim.LastRefusal()
 	asked, direct := ev.(RequestAskedRetry)
 	session.newCodexHome = fresh && direct && (asked.By == AskedByOperator || asked.By == AskedByController)
+	retried, isRetry := ev.(RequestRetry)
+	rowless := isRetry && retried.Row == 0
+	session.liftsStop = direct || rowless
+	if rowless && m.claim.StoppedStartRow != 0 {
+		m.log.Info("supervise: a retry asked after the stop lifts the stop of this claim",
+			"lastStartRow", m.claim.LastStartRow, "stoppedStartRow", m.claim.StoppedStartRow)
+	}
 	return m.revive(ctx, "retry", exemptWake(ev), true, nil, start, session, func() {
 		if fresh {
 			m.log.Info("supervise: retrying in a new session", "why", why, "session", leftSession,
@@ -2117,12 +2175,16 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 	if err := askedBy(m, "stop", by); err != nil {
 		return err
 	}
+	kind, err := m.askedStopKind(ctx, by)
+	if err != nil {
+		return err
+	}
 	if m.claim.ProjectReleased() {
 		m.log.Info("supervise: the project release's end already stopped the claim's session; the stop ends it as stopped and reaches no runtime",
 			"by", string(by))
-		return m.ended(ctx, stopEnd, stopMade)
+		return m.ended(ctx, kind, stopMade)
 	}
-	return m.end(ctx, stopEnd)
+	return m.end(ctx, kind)
 }
 
 func treeClose(m *Machine, ctx context.Context, ev Event) error {
@@ -2142,7 +2204,10 @@ func spawnRetire(m *Machine, ctx context.Context, ev Event) error {
 	return m.end(ctx, closeEnd)
 }
 
-func issueClose(m *Machine, ctx context.Context, _ Event) error {
+func issueClose(m *Machine, ctx context.Context, event Event) error {
+	if expected := event.(RequestIssueClose).ExpectedGeneration; expected != nil && *expected != m.claim.Generation {
+		return ErrIssueCloseSuperseded
+	}
 	return m.end(ctx, closeEnd)
 }
 

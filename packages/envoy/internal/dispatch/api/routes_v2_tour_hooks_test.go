@@ -3,10 +3,7 @@
 package api
 
 import (
-	"bytes"
 	"cmp"
-	"encoding/json"
-	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -17,25 +14,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
-
-type tourStep struct {
-	Method            string
-	Pattern           string
-	Name              string
-	Setup             func(t *testing.T, tour *routeTour) tourRequest
-	SetupIsolated     func(t *testing.T) (*routeTour, tourRequest)
-	Status            int
-	Missing           []tourMissing
-	NoCredential      apicode.Code
-	ReplayMoves       []string
-	RefusesUndeclared bool
-	UndeclaredCode    apicode.Code
-}
 
 func (step tourStep) setup(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
 	t.Helper()
@@ -94,8 +75,8 @@ func tourSteps() []tourStep {
 //   - replays: each write step sent twice under one Idempotency-Key is answered the same body the
 //     second time (the same JSON value, for a route whose Replay or Reread answers the resource
 //     afresh, but the members its step names as answered as they stand, ReplayMoves), marked a
-//     replay, with no second event; a route whose answer holds a secret answers the repeat 409
-//     KEY_COMMITTED (R8).
+//     replay, with no second event; a route whose answer holds a secret and declares no recovery
+//     answers the repeat 409 KEY_COMMITTED (R8).
 //   - conditional-reads: each GET step that answers 200 is read plain, under gzip, and then again
 //     naming each read's ETag in If-None-Match (requireConditionalReads): a JSON answer carries a
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
@@ -219,7 +200,7 @@ func v2RouteTour(t *testing.T, table []apiRoute) {
 						t.Fatalf("names {%s} of %s, which names no object Dispatch stores: it keeps today's answer (ruling A)",
 							missing.Param, route.Pattern)
 					}
-					request = missing.naming(route, request)
+					request = missing.naming(t, tour, route, request)
 					response := tour.send(t, route, request, "")
 					if route.ProjectScopedCallers {
 						existing := maps.Clone(request.Path)
@@ -324,7 +305,7 @@ func v2RouteTour(t *testing.T, table []apiRoute) {
 					sameAnswer = jsonEqual(t, withoutMembers(t, again.Body.Bytes(), step.ReplayMoves),
 						string(withoutMembers(t, first.Body.Bytes(), step.ReplayMoves)))
 				}
-				if route.AnswerHoldsSecret {
+				if route.AnswerHoldsSecret && route.Replay == nil {
 					if code, _ := refusalOf(t, again); again.Code != http.StatusConflict || code != "KEY_COMMITTED" {
 						t.Fatalf("a repeat of a write whose answer holds a secret answered %d %s, want 409 KEY_COMMITTED",
 							again.Code, again.Body.String())
@@ -376,80 +357,6 @@ func v2RouteTour(t *testing.T, table []apiRoute) {
 			t.Fatal("UNKNOWN: the subtest held no /api/v2 GET route's JSON answer, so it proves nothing")
 		}
 	})
-}
-
-func (tour *routeTour) stepRoute(t *testing.T, step tourStep) apiRoute {
-	t.Helper()
-	return tour.requireMounted(t, step.Method, step.Pattern)
-}
-
-func (tour *routeTour) send(t *testing.T, route apiRoute, request tourRequest, key string) *httptest.ResponseRecorder {
-	t.Helper()
-	return tour.serve(tour.request(t, route, request, key))
-}
-
-func (tour *routeTour) request(t *testing.T, route apiRoute, request tourRequest, key string) *http.Request {
-	t.Helper()
-	target := route.Pattern
-	for _, name := range PatternWildcards(route.Pattern) {
-		value, named := request.Path[name]
-		if !named {
-			t.Fatalf("the request names no {%s} of %s", name, route.Pattern)
-		}
-		target = strings.Replace(target, "{"+name+"}", url.PathEscape(value), 1)
-		target = strings.Replace(target, "{"+name+"...}", value, 1)
-	}
-	if len(request.Query) > 0 {
-		target += "?" + request.Query.Encode()
-	}
-	var body io.Reader
-	contentType := "application/json"
-	switch sent := request.Body.(type) {
-	case nil:
-	case tourUpload:
-		upload, uploadType, err := apitest.MultipartUpload(sent.Fields, sent.Filename, sent.ContentType, sent.Content)
-		if err != nil {
-			t.Fatal(err)
-		}
-		body, contentType = upload, uploadType
-	default:
-		encoded, err := json.Marshal(sent)
-		if err != nil {
-			t.Fatalf("encode the request's body: %v", err)
-		}
-		body = bytes.NewBuffer(encoded)
-	}
-	sending := httptest.NewRequest(route.Method, target, body)
-	sending.Header.Set("Content-Type", contentType)
-	for name, values := range request.Header {
-		for _, value := range values {
-			sending.Header.Add(name, value)
-		}
-	}
-	if request.As.Login != "" {
-		sending.Header.Set("X-Dispatch-User", request.As.Login)
-	}
-	if request.As.Cookie != nil {
-		sending.AddCookie(request.As.Cookie)
-	}
-	switch {
-	case request.As.Token != "" && request.As.Broker != nil:
-		signed := request.As.Broker.caller.Signed(t, route.Method, testServerURL+target, request.As.Token)
-		sending.Header.Set("Authorization", signed.Header.Get("Authorization"))
-		sending.Header.Set("DPoP", signed.Header.Get("DPoP"))
-	case request.As.Token != "":
-		sending.Header.Set("Authorization", "Bearer "+request.As.Token)
-	}
-	if key := cmp.Or(key, request.Key); key != "" {
-		sending.Header.Set(contracts.IdempotencyKeyHeader, key)
-	}
-	return sending
-}
-
-func (tour *routeTour) serve(sending *http.Request) *httptest.ResponseRecorder {
-	response := httptest.NewRecorder()
-	tour.handler.ServeHTTP(response, sending)
-	return response
 }
 
 func refusalBody(name string, value any) func(*testing.T, *routeTour, tourRequest) tourRequest {
@@ -543,98 +450,4 @@ func refusalKeyedStatusChange(_ *testing.T, _ *routeTour, request tourRequest) t
 	request.As = tourCaller{}
 	request.Key = "tour-status-change-no-credential"
 	return request
-}
-
-type tourUpload struct {
-	Fields      map[string]string
-	Filename    string
-	ContentType string
-	Content     []byte
-}
-
-func tourPerson(login string) tourCaller { return tourCaller{Login: login} }
-
-func tourBearer(token string) tourCaller { return tourCaller{Token: token} }
-
-func keepsItsAnswer(route apiRoute, request tourRequest, param string) bool {
-	switch {
-	case param == "session_id":
-		return true
-	case param == "id" && route.Pattern == "/api/v2/me/marks/{kind}/{id}":
-		return request.Path["kind"] == "agent"
-	case param == "owner" || param == "repo":
-		return strings.HasSuffix(route.Pattern, "/app-installation") || strings.HasSuffix(route.Pattern, "/forward-merge") ||
-			strings.HasSuffix(route.Pattern, "/snippet")
-	}
-	return false
-}
-
-func withQueryValue(query url.Values, key, value string) url.Values {
-	with := url.Values{}
-	for name, values := range query {
-		with[name] = slices.Clone(values)
-	}
-	with.Add(key, value)
-	return with
-}
-
-var tourStaleDocumentToken = "sha256:" + strings.Repeat("0", 64)
-
-func withoutMembers(t *testing.T, body []byte, paths []string) json.RawMessage {
-	t.Helper()
-	if len(paths) == 0 {
-		return body
-	}
-	var value any
-	if err := json.Unmarshal(body, &value); err != nil {
-		t.Fatalf("decode the answer %s: %v", body, err)
-	}
-	for _, path := range paths {
-		value = withoutMember(value, strings.Split(path, "."))
-	}
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("encode the answer: %v", err)
-	}
-	return encoded
-}
-
-func withoutMember(value any, path []string) any {
-	switch node := value.(type) {
-	case map[string]any:
-		if len(path) == 1 {
-			delete(node, path[0])
-		} else if child, held := node[path[0]]; held {
-			node[path[0]] = withoutMember(child, path[1:])
-		}
-	case []any:
-		if path[0] == "*" && len(path) > 1 {
-			for index := range node {
-				node[index] = withoutMember(node[index], path[1:])
-			}
-		}
-	}
-	return value
-}
-
-func withUndeclaredMember(t *testing.T, body any) any {
-	t.Helper()
-	if upload, ok := body.(tourUpload); ok {
-		upload.Fields = maps.Clone(upload.Fields)
-		if upload.Fields == nil {
-			upload.Fields = map[string]string{}
-		}
-		upload.Fields["zz_undeclared"] = "1"
-		return upload
-	}
-	encoded, err := json.Marshal(body)
-	if err != nil {
-		t.Fatalf("encode the request's body: %v", err)
-	}
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(encoded, &members); err != nil {
-		t.Fatalf("the step's body %s is no JSON object to add a member to", encoded)
-	}
-	members["zz_undeclared"] = json.RawMessage(`{"deep":[1]}`)
-	return members
 }

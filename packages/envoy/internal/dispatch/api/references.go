@@ -706,13 +706,39 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 		if err != nil {
 			return model.GraphNode{}, err
 		}
-		return pinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
+		answer, err := pinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
+		if err != nil {
+			return model.GraphNode{}, err
+		}
+		pinned := answer.Pin.Text
+		answer.Pin.Text, err = s.visiblePlanMarkdown(ctx, pool, pinned)
+		if err != nil {
+			return model.GraphNode{}, err
+		}
+		if answer.Text == pinned {
+			answer.Text = answer.Pin.Text
+		} else {
+			answer.Text, err = s.visiblePlanMarkdown(ctx, pool, answer.Text)
+			if err != nil {
+				return model.GraphNode{}, err
+			}
+		}
+		return answer, nil
 	}
 	node, current, err := s.blockWithText(ctx, who, query.ID)
-	if err != nil || current {
+	if err != nil {
 		return node, err
 	}
-	return s.movedBlockNode(ctx, who, query.ID, ref, document)
+	if !current {
+		node, err = s.movedBlockNode(ctx, who, query.ID, ref, document)
+		if err != nil {
+			return node, err
+		}
+	}
+	if _, documentBlock := graphDocumentBlock(node, ""); documentBlock {
+		node.Text, err = s.visiblePlanMarkdown(ctx, pool, node.Text)
+	}
+	return node, err
 }
 
 func (s *server) blockWithText(ctx context.Context, who model.Actor, address string) (model.GraphNode, bool, error) {
@@ -1126,6 +1152,12 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 	answer := artifactReferencesRead{
 		Outgoing:     seenOutgoing(r.Context(), outgoing),
 		ReferencedBy: displaymodel.ReferencedByWithTrees(seenReferencedBy(r.Context(), referencedBy)),
+	}
+	for i := range answer.Outgoing {
+		if artifact := answer.Outgoing[i].Artifact; artifact != nil {
+			projected := visibleArtifactAttribution(r.Context(), *artifact)
+			answer.Outgoing[i].Artifact = &projected
+		}
 	}
 	registerBacklinkExcerpts(answer.ReferencedBy, wantsDisplayTrees(r))
 	WriteJSON(w, http.StatusOK, answer)

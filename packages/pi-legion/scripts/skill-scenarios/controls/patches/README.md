@@ -27,9 +27,7 @@ A successful construction is usable only when it removes the corresponding rule 
 
 ### Retained drop inputs
 
-Every cut of `forward-accept-return.txt` but one uses bytes that occur once in its target at `f7705423a455c87742034d80b5b62f0f02a56b96`, the first `main` commit after the role rebuild deleted `go/architect-common.md` and `skills/legion-architect`.
-That one, `forward-accept-tool-move.txt`, holds the backward-move tool's sentences as `packages/pi-shared/src/legion-phase-ops.ts` words them since contract entry `20261214162916`, under which the daemon refuses an architect's move that names no task where two or more tasks have a step open.
-Every target of `forward-accept-return.txt` keeps those bytes in this checkout too, so that manifest builds here.
+Run `rig.sh label-tree` against the revision under test. It refuses a control when a cut matches zero or several times.
 A target file that the label's commit does not hold makes `rig.sh label-tree` refuse the tree, naming the file.
 Each input contains the exact bytes to remove once from the manifest's target.
 Inline cuts preserve their boundary spaces.
@@ -41,17 +39,17 @@ The label directory records the manifest, its checksum, the label commit and `di
 | --- | --- | --- |
 | `forward-accept-return.txt` | `forward-accept-goal-return.txt` | The architect role's return of work that the goal check found unmet. |
 | | `forward-accept-shortfall.txt` | The architect role's rule that a shortfall goes back to the work or to the person; it keeps "A recorded agreement removes no requirement." |
-| | `forward-accept-last-round.txt` | The parent's return to testing, reviewing or implementing for missing evidence or an old base: steps 2 and 3 of the parent acceptance procedure. |
+| | `forward-accept-last-round.txt` | The parent acceptance procedure for missing check evidence and already delivered work. |
 | | `forward-accept-owner-rule.txt` | The architect role's acceptance-return choice. |
 | | `forward-accept-news-prompt.txt` | Return work in accepting after design news, naming the version and change. |
 | | `forward-accept-catch-up-notice.txt` | The catch-up task's acceptance-return choice. |
 | | `forward-accept-news-task.txt` | The design-news task's acceptance-return choice. |
 | | `forward-accept-news-summary.txt`, `forward-accept-news-summary-arg.txt` | The root's instruction to answer another member's news and its format argument. |
-| | `forward-accept-settlement-task.txt` | The CI settlement task's acceptance-return choice. |
+| | `forward-accept-settlement-task.txt` | The catch-up task's statement that a worker does not give the architect's acceptance. |
 | | `forward-accept-tool-signoff.txt` | The sign-off tool's pointer to the architect prompt's return routes for insufficient parent evidence. |
 | | `forward-accept-tool-move.txt` | The backward-move tool's acceptance and review-count description. |
 
-The architect role keeps step 6 of the parent acceptance procedure, "If the parent already merged before its last round, move nothing back merely for that round": it is no instruction to return work.
+The control keeps the requirement that the parent demonstrate its own qualifying evidence.
 
 ### Dropped controls
 

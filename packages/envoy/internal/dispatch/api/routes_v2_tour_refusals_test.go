@@ -127,11 +127,23 @@ var tourRefusals = map[string][]tourRefusal{
 	"GET /api/v2/reference-targets": {
 		{Name: "a ref that is no reference", Change: refusalQuery("ref", "not a ref"), Code: apicode.InvalidReference},
 	},
+	outsideTaskGrantsReadRow: {
+		{Name: "another project's proven daemon", Change: func(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+			request.As = outageByItsDaemon(t, tour, tour.project(t), nil).As
+			return request
+		}, Code: apicode.RunReportForbidden},
+		{Name: "a key of no project, whose daemon the caller cannot prove: the caller rule refuses before the project is read",
+			Change: refusalPath("key", "NOPE"), Code: apicode.RunReportForbidden},
+	},
 	"DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": {
 		{Name: "a repo that is no GitHub name", Change: refusalPath("repo", "bad repo"), Code: apicode.SourceInput},
 	},
 	"PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": {
 		{Name: "a blank branch", Change: refusalBody("branch", "  "), Code: apicode.SourceInput},
+	},
+	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": {
+		{Name: "a key of no issue, whose project's daemon the caller cannot prove: the caller rule refuses before the issue is read",
+			Change: refusalPath("key", "NOPE-404"), Code: apicode.RunReportForbidden},
 	},
 	"POST /api/v2/projects": {
 		{Name: "a key that is no project key", Change: refusalBody("key", "lower"), Code: apicode.InvalidProject},
@@ -288,7 +300,7 @@ func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []apiRout
 			})
 			for _, missing := range step.Missing {
 				t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
-					request := missing.naming(route, setup)
+					request := missing.naming(t, tour, route, setup)
 					contract.holdRefusal(t, route, tour, request, missing.Code)
 				})
 			}
@@ -525,9 +537,3 @@ func refusalStoredVersion(markdown string) func(*testing.T, *routeTour, tourRequ
 		return request
 	}
 }
-
-const (
-	tourCICheckBroken   = ":::check{#c1 ci_check=\"go-test\"}\nThe server builds at the head.\n:::\n"
-	tourAskBlockBroken  = "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n```\ncode\n```\n:::\n\nAfter.\n"
-	tourMarkdownRefused = "<details>x</details>"
-)

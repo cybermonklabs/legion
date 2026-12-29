@@ -89,6 +89,13 @@ Keep each GET whose read class writes state closed to a delegated token, because
 For command-plan review and reversal, use your own current sign-in in a browser, including when retrying a keyed request.
 An agent token is not a substitute, whatever scopes it holds; see the current-sign-in routes in the [HTTP API reference](/legion/dispatch/reference/api/).
 
+## Legion status scope
+
+Removing a Legion issue's `legion` label requires a person or the project's proven controller.
+With `proven_sessions` enabled, changing the parent of Legion work or moving it to `triage`, `icebox`, `backlog` or `done` generally requires the same authority.
+A proven managing architect can park an active child, resume an eligible park it made in the same session, or move work within its own Legion tree.
+The parent-status rule also covers child status and root backlog moves in listed projects. [Statuses](/legion/dispatch/issues-and-projects/#statuses)
+
 ## Project scope
 
 A write to a project's object by a broker token of project scope `named`, or of results alone, that names one project is refused where its target resolves to no project, or to nothing.

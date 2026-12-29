@@ -74,13 +74,18 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, go
 		case want.Status == http.StatusNotFound && want.Code == mount.codeName(apicode.IssueNotFound):
 			decision = decisionDaemonPerson
 		}
-		if browser, refused := mount.refusesAlicesBrowser(base); daemonRule(rule.Kind) && decision != "" && refused {
+		if browser, refused := mount.refusesAlicesBrowser(base); decision != "" && refused &&
+			(daemonRule(rule.Kind) || rule.Kind == callerIssuePlan && slices.Contains(callerIssuePlanMounts, mount.name())) {
 			return decision, want.reply().refusedAs(browser), true
 		}
 	case "none-unkeyed":
 		if keyed, ok := base("none"); ok && keyed.Status == http.StatusUnauthorized && keyed.reply() != want.reply() {
 			return decisionUnkeyed, want.reply().refusedAs(keyed.reply()), true
 		}
+	}
+	if rule.Kind == CallerResultSupersession {
+		// Supersession keeps hidden results missing and echoes keys on caller refusals.
+		return "", callerReply{}, false
 	}
 	if code := rule.refusalCode(); want.Status == http.StatusNotFound && want.Projects == "" && !code.IsZero() && new(server).heldByTheHiddenTargetCheck(mount.route) {
 		if seen, ok := public(kind.id); ok && seen.Status == http.StatusForbidden && seen.Code == mount.codeName(code) {
@@ -260,6 +265,13 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 		base, _ := run.baseOf(row)(kind.id)
 		switch {
 		case key == "":
+		case rule.Kind == CallerResultSupersession && want.code == mount.codeName(apicode.ResultSupersessionForbidden):
+			if ran != 0 || !want.namesKey || !reply.namesKey || !w.noRequestKeyRow(t, built.sentKey) || !w.noRequestKeyRow(t, key) {
+				run.fail(passGate, "%s: the supersession refusal ran its handler %d times or failed to echo the key without storing it. Router answered %s and route chain answered %s",
+					where, ran, want, reply)
+			} else {
+				run.count(passGate, "a supersession refusal echoes the key and leaves no row")
+			}
 		case ran == 0:
 			if !w.keyless(t, want, built.sentKey) || !w.keyless(t, reply, key) {
 				run.fail(passGate, "%s: the router refuses it, %s, and its refusal through the route's own chain, %s, names a key or leaves a row under the key its request sent",
@@ -347,12 +359,12 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 		}
 		if entry, check, listed := mount.handlerCheck(want); listed {
 			if admitted := check.admit(t, vary); !admitted.succeeded() {
-				run.fail(passGate, "%s: the base answered %s, which %s gives, and on a server whose state it admits it is answered %s, want a 2xx",
+				run.fail(passGate, "%s: expected %s, which %s gives, and its admission control answered %s, want a 2xx",
 					where, want, check.check, admitted)
 				return
 			}
 			run.reach(entry, w, mount)
-			run.count(passGate, "a decided check of the server's own state, answered a 2xx once that state admits the caller, "+check.check)
+			run.count(passGate, "a handler check with a successful admission control, "+check.check)
 			return
 		}
 		whose := "whose credential resolves"
@@ -474,9 +486,11 @@ func (w *callerWorld) probe(t *testing.T, mount callerMount, request *http.Reque
 
 func (w *callerWorld) keyless(t *testing.T, reply callerReply, key string) bool {
 	t.Helper()
-	if reply.namesKey {
-		return false
-	}
+	return !reply.namesKey && w.noRequestKeyRow(t, key)
+}
+
+func (w *callerWorld) noRequestKeyRow(t *testing.T, key string) bool {
+	t.Helper()
 	if key == "" {
 		return true
 	}

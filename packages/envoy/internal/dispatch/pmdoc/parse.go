@@ -360,7 +360,7 @@ func parseMarkdownSource(
 	}
 	sortNodeMarks(doc)
 	if err := validateWithin(doc, within); err != nil {
-		return nil, err
+		return nil, withTypedContentLocation(err, root, source, at.line)
 	}
 	if read != nil {
 		read(doc, root, source, rest, offsets)
@@ -970,11 +970,12 @@ func parseTypedDirective(directive *typedDirective, source []byte, footnotes map
 	}
 	_, fill := directive.Attribute(displayFillAttr)
 	opensAdmitted := len(children) > 0 && AdmitsAfterContent(directive.Name, children[0].Type)
-	return &Node{
+	directive.converted = &Node{
 		Type:     directive.Name,
 		Attrs:    directive.values,
 		Children: emptyParagraphFirst(children, fill || opensAdmitted || opensWithAParagraph(directive.Name)),
-	}, nil
+	}
+	return directive.converted, nil
 }
 
 func opensWithAParagraph(name string) bool {
