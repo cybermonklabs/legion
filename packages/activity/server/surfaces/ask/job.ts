@@ -55,6 +55,12 @@ const issueEventsProofSchema = z.strictObject({
   projects: z.array(z.string()),
   revision: z.string(),
   withdrawalSequence: z.number().int().nonnegative(),
+  wholeScope: z
+    .discriminatedUnion("kind", [
+      z.strictObject({ kind: z.literal("all"), excludedWithdrawals: z.array(z.string()) }),
+      z.strictObject({ kind: z.literal("project"), project: projectKeySchema }),
+    ])
+    .nullable(),
   issueKeys: z.array(issueKeySchema),
   witnesses: z
     .array(z.strictObject({ project: projectKeySchema, issueKey: issueKeySchema }))

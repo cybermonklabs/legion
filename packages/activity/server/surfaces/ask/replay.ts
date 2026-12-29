@@ -26,16 +26,14 @@ function hashEvent(hash: Hash, event: IssueEvent) {
 /** Record only the identities and digest of the complete copied relation. */
 export function captureIssueEvents(
   memory: Database
-): Pick<IssueTimelineReplayProof, "issueKeys" | "events"> {
+): NonNullable<IssueTimelineReplayProof["events"]> {
   const hash = createHash("sha256");
   const keys: [issueKey: string, id: string][] = [];
-  const issueKeys = new Set<string>();
   for (const event of memory.query<IssueEvent, []>("SELECT * FROM issue_events").iterate()) {
     keys.push([event.issue_key, event.id]);
-    issueKeys.add(event.issue_key);
     hashEvent(hash, event);
   }
-  return { issueKeys: [...issueKeys], events: { keys, digest: hash.digest("hex") } };
+  return { keys, digest: hash.digest("hex") };
 }
 
 function confirmsIssueEvents(
@@ -59,6 +57,13 @@ function confirmsIssueEvents(
 
 type ReplayState = "held" | "confirmed" | "unverified";
 
+export function hasIssueEventsScope(saved: IssueEventsProof): boolean {
+  return (
+    saved.events !== null &&
+    (saved.wholeScope !== null || saved.issueKeys.length > 0 || saved.projects.length > 0)
+  );
+}
+
 /** Confirm the current holds, witnesses and original event payloads in one read-only snapshot. */
 export function checkReplayEvidence(db: Database, saved: IssueEventsProof) {
   return db.transaction(() => {
@@ -67,8 +72,9 @@ export function checkReplayEvidence(db: Database, saved: IssueEventsProof) {
     let state: ReplayState = "unverified";
     if (visibility.held) state = "held";
     else if (
-      !visibility.needsRevalidation ||
-      (visibility.witnessesMatch && saved.events && confirmsIssueEvents(db, saved.events))
+      hasIssueEventsScope(saved) &&
+      (!visibility.needsRevalidation ||
+        (visibility.witnessesMatch && saved.events && confirmsIssueEvents(db, saved.events)))
     )
       state = "confirmed";
     return { generation, revision, state };

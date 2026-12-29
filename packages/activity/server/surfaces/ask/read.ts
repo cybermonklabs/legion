@@ -4,9 +4,11 @@ import type { TimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
 import type { ReadModel } from "../../model";
 import {
+  captureWholeIssueScope,
   type IssueTimelineReplayProof,
   issueTimelineProjects,
   issueTimelineReplayVisibility,
+  type WholeIssueScope,
 } from "../../model/issue-timeline";
 import { captureIssueEvents } from "./replay";
 
@@ -21,7 +23,7 @@ export type ExploreTable = {
   name: string;
   sql: string;
   params: Record<string, Value>;
-  issueScope?: { cte: string; project?: string };
+  issueScope?: { cte: string; project?: string; whole: WholeIssueScope | null };
 };
 export type IssueEventsProof = IssueTimelineReplayProof & {
   projects: string[];
@@ -76,7 +78,7 @@ export type ReadResult = {
     columns: string[];
     counts: Record<string, number>;
     sessionCoverage?: SessionCoverage;
-    /** The public witnesses and withdrawal metadata read with the copied issue events. */
+    /** The query scope, evidence identities and withdrawal metadata read in one snapshot. */
     issueEventsProof?: IssueEventsProof;
   };
 };
@@ -378,6 +380,7 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
     const issueEvents = explore?.tables.find(({ name }) => name === "issue_events");
     if (issueEvents) {
       const scope = issueEvents.issueScope;
+      const wholeScope = captureWholeIssueScope(model.db, scope?.whole);
       const projects = issueTimelineProjects(
         model.db,
         scope?.cte ?? "WITH selected AS (SELECT issue_key FROM issues)",
@@ -386,12 +389,22 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
       );
       const { held, revision, witnesses, withdrawalSequence } = issueTimelineReplayVisibility(
         model.db,
-        projects
+        projects,
+        undefined,
+        wholeScope
       );
       if (held) throw new HttpError(503, "source_unavailable", issueEventsUnavailable);
       issueEventsProof = {
         projects,
-        issueKeys: [],
+        wholeScope,
+        issueKeys: scope
+          ? model.db
+              .query<{ issue_key: string }, [Record<string, Value>]>(
+                `${scope.cte} SELECT DISTINCT issue_key FROM selected`
+              )
+              .all(issueEvents.params)
+              .map(({ issue_key }) => issue_key)
+          : [],
         revision,
         witnesses,
         withdrawalSequence,
@@ -431,7 +444,7 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
       counts[table.name] = build(memory, table.name, table.columns, table.read(model.db));
     memory.run("COMMIT");
     if (issueEventsProof && issueEvents?.issueScope)
-      Object.assign(issueEventsProof, captureIssueEvents(memory));
+      issueEventsProof.events = captureIssueEvents(memory);
     if (!explore) return { generation: request.generation, results };
     memory.run("PRAGMA query_only = ON");
     const tables = [...explore.rows, ...built];

@@ -126,9 +126,9 @@ To read the rest, page through `GET /api/timeline/transcript` with its cursor. W
 
 To stop a question, send `POST /api/ask/cancel?id=<id>` with `Content-Type: application/json`. You can read or cancel only your own questions. Each caller can run two questions at a time, and the service runs at most eight; a start beyond either limit returns 429 `ask_busy`. Questions are temporary and are lost when the service restarts. If a question is no longer available (404 `ask_not_found`), ask it again.
 
-Status, cancel and follow-up return 503 `source_unavailable` while a hold covers a saved answer's project, a copied issue's current project or a copied event's certified origin.
+Status, cancel and follow-up return 503 `source_unavailable` while a hold covers the saved query's scope or a copied event's certified origin. A count of zero has the same scope as a count with matches.
 After a certified restoration, the original answer is available when its original project witnesses match, any new project has a witness and all copied issue events are visible again.
-A 409 `answer_visibility_unverified` means Activity could not verify that answer.
+A 409 `answer_scope_unverified` means Activity could not identify what the saved answer covered. A 409 `answer_visibility_unverified` means Activity could not verify the saved evidence.
 Ask again without `previous`.
 
 Any Ask request can return 503 `busy`, `warming`, `model_building` or `unavailable` with `Retry-After` while the service is loading or under load: wait that many seconds and send it again. A `POST /api/ask` that returns 503 gave you no question to read, so send it again.

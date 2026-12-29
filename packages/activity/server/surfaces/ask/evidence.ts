@@ -774,6 +774,7 @@ FROM ${issueTimelineMarkerTable(db)} k JOIN selected USING (issue_key) WHERE k.a
       params,
       issueScope: {
         cte,
+        whole: focus.length === 0 && scope.kind !== "roots" ? scope : null,
         ...(scope.kind === "project" && { project: scope.project }),
       },
     },

@@ -86,7 +86,9 @@ function isRunning(job: AskJob) {
 function isUnavailableJob(error: unknown) {
   return (
     error instanceof ActivityReadError &&
-    (error.code === "ask_not_found" || error.code === "answer_visibility_unverified")
+    (error.code === "ask_not_found" ||
+      error.code === "answer_visibility_unverified" ||
+      error.code === "answer_scope_unverified")
   );
 }
 

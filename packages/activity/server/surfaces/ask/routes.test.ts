@@ -152,6 +152,7 @@ const issueEventsSelection = selection.replace("NEXT-2", "OPEN-1");
 const demoEventsQuestion = "Which events were recorded for DEMO-1?";
 const openEventsQuestion = "Which events were recorded for OPEN-1?";
 const mixedEventCountQuestion = "How many issue events were recorded in this selection?";
+const demoEventCountQuestion = "How many issue events were recorded for DEMO-1?";
 const demoEvent = {
   id: "stage-demo-review",
   label: "DEMO review",
@@ -166,7 +167,7 @@ const formerEvent = {
 const answerRoutes = ["status", "cancel", "previous"] as const;
 type AnswerRoute = (typeof answerRoutes)[number];
 type EventEvidence = Record<string, string | number | null>;
-type EventsProject = "DEMO" | "FORMER" | "OPEN";
+type EventsProject = "DEMO" | "FORMER" | "OPEN" | "EMPTY";
 
 async function issueEventsService({
   withdrawProject = "DEMO",
@@ -175,6 +176,7 @@ async function issueEventsService({
   demoLabel = demoEvent.label,
   includeFormerProject = withdrawProject === "FORMER",
   includeFormerPull = true,
+  selectionQuery = issueEventsSelection,
   onRows,
   beforeReplay,
 }: {
@@ -184,6 +186,7 @@ async function issueEventsService({
   demoLabel?: string;
   includeFormerProject?: boolean;
   includeFormerPull?: boolean;
+  selectionQuery?: string;
   onRows?: (rows: EventEvidence[]) => Promise<void>;
   beforeReplay?: () => Promise<void>;
 } = {}) {
@@ -200,7 +203,7 @@ async function issueEventsService({
       return {
         reports: "other",
         sql:
-          question === mixedEventCountQuestion
+          question === mixedEventCountQuestion || question === demoEventCountQuestion
             ? "SELECT count(*) AS n FROM issue_events"
             : "SELECT id, label, href FROM issue_events ORDER BY id",
       };
@@ -310,14 +313,14 @@ async function issueEventsService({
     if (route === "status") return handle(request(`/status?id=${id}`, alice));
     if (route === "cancel") return handle(request(`/cancel?id=${id}`, alice, {}));
     return handle(
-      request(`?${issueEventsSelection}`, alice, { question, mode: "exploratory", previous: id })
+      request(`?${selectionQuery}`, alice, { question, mode: "exploratory", previous: id })
     );
   }
 
   async function start(question: string, options: Pick<AskInput, "mode" | "previous"> = {}) {
     const previousChild = children.at(-1);
     const response = await handle(
-      request(`?${issueEventsSelection}`, alice, { question, mode: "exploratory", ...options })
+      request(`?${selectionQuery}`, alice, { question, mode: "exploratory", ...options })
     );
     expect(response.status).toBe(200);
     const { id } = askJobSchema.parse(await response.json());
@@ -1410,6 +1413,104 @@ test("withdrawal scope covers a saved answer that copied zero events", async () 
     const processes = fixture.children.length;
     for (const route of answerRoutes)
       await expectUnknownEvents(await fixture.replay(saved.id, route, mixedEventCountQuestion));
+    expect(fixture.children).toHaveLength(processes);
+  } finally {
+    fixture.model.close();
+  }
+});
+
+test.each(["moved", "own project", "unrelated project"] as const)(
+  "a zero-event answer checks the selected issue during a hold (%s)",
+  async (scope) => {
+    const project = scope === "own project" ? "DEMO" : "OPEN";
+    const fixture = await issueEventsService({ withdrawProject: project });
+    try {
+      fixture.omitDemoEvent();
+      await fixture.publish();
+      const saved = await fixture.completed(demoEventCountQuestion);
+      expectEventAnswer(saved, [{ n: 0 }], "Recorded events: 0.");
+      await fixture.withdraw();
+      if (scope === "moved") {
+        fixture.moveDemoToOpen();
+        await fixture.publish();
+      }
+      const { db } = fixture.model;
+      expect(db.query("SELECT project FROM issues WHERE issue_key = 'DEMO-1'").get()).toEqual({
+        project: scope === "moved" ? "OPEN" : "DEMO",
+      });
+      expect(
+        db.query("SELECT active FROM issue_timeline_project_holds WHERE project = ?").get(project)
+      ).toEqual({ active: 1 });
+      const processes = fixture.children.length;
+      for (const route of answerRoutes) {
+        if (scope !== "unrelated project") {
+          await expectUnknownEvents(await fixture.replay(saved.id, route, demoEventCountQuestion));
+        } else if (route === "previous") {
+          const followup = await fixture.completed(demoEventCountQuestion, { previous: saved.id });
+          expectEventAnswer(followup, [{ n: 0 }], "Recorded events: 0.");
+        } else {
+          expect(await readAskJob(await fixture.replay(saved.id, route))).toEqual(saved);
+        }
+      }
+      expect(fixture.children).toHaveLength(processes + (scope === "unrelated project" ? 1 : 0));
+    } finally {
+      fixture.model.close();
+    }
+  }
+);
+
+test.each([
+  { kind: "project-wide", filter: "project=EMPTY" },
+  { kind: "all projects", filter: "scope=all" },
+])("a $kind zero-event answer checks a held project with no issues", async ({ filter }) => {
+  const fixture = await issueEventsService({
+    selectionQuery: `${filter}&from=2025-02-13T00:00:00Z&to=2025-02-14T00:00:00Z`,
+  });
+  try {
+    fixture.omitDemoEvent();
+    fixture.omitOpenEvent();
+    await fixture.publish();
+    const { db } = fixture.model;
+    expect(db.query("SELECT count(*) AS n FROM issues WHERE project = 'EMPTY'").get()).toEqual({
+      n: 0,
+    });
+    const saved = await fixture.completed(mixedEventCountQuestion);
+    expectEventAnswer(saved, [{ n: 0 }], "Recorded events: 0.");
+    await fixture.publish(true, ["EMPTY"]);
+    expect(
+      db.query("SELECT active FROM issue_timeline_project_holds WHERE project = 'EMPTY'").get()
+    ).toEqual({ active: 1 });
+    const processes = fixture.children.length;
+    for (const route of answerRoutes)
+      await expectUnknownEvents(await fixture.replay(saved.id, route, mixedEventCountQuestion));
+    expect(fixture.children).toHaveLength(processes);
+    if (filter === "scope=all") {
+      const fresh = await fixture.completed(mixedEventCountQuestion);
+      expectEventAnswer(fresh, [{ n: 0 }], "Recorded events: 0.");
+    }
+  } finally {
+    fixture.model.close();
+  }
+});
+
+test("Ask refuses a saved zero-event answer with no identifiable issue or project", async () => {
+  const fixture = await issueEventsService({
+    selectionQuery: "root=EMPTY-1&from=2025-02-13T00:00:00Z&to=2025-02-14T00:00:00Z",
+    onRows: async (rows) => {
+      expect(rows).toEqual([{ n: 0 }]);
+    },
+  });
+  try {
+    const { id, exited } = await fixture.start(mixedEventCountQuestion);
+    await exited;
+    const processes = fixture.children.length;
+    for (const route of answerRoutes) {
+      const response = await fixture.replay(id, route, mixedEventCountQuestion);
+      expect(response.status).toBe(409);
+      const body = await response.text();
+      expect(errorSchema.parse(JSON.parse(body)).error.code).toBe("answer_scope_unverified");
+      expect(body).not.toContain("Recorded events:");
+    }
     expect(fixture.children).toHaveLength(processes);
   } finally {
     fixture.model.close();

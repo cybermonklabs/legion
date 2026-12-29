@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import type { Scope } from "../../shared/contract";
 import type {
   IssueTimelineCheckpoint,
   IssueTimelineRead,
@@ -45,7 +46,8 @@ export type IssueTimelineVisibility = { held: boolean; revision: string };
 /** Reads withdrawal metadata without reading any saved marker content. */
 export function issueTimelineVisibility(
   db: Database,
-  projects?: readonly string[]
+  projects?: readonly string[],
+  otherProjects?: { exceptWithdrawals: readonly string[] }
 ): IssueTimelineVisibility {
   const legacy = hasModelObject(db, "issue_timeline_visibility_hold")
     ? db
@@ -56,15 +58,20 @@ export function issueTimelineVisibility(
         .get()
     : null;
   const holds =
-    (projects === undefined || projects.length > 0) &&
+    (projects === undefined || projects.length > 0 || otherProjects !== undefined) &&
     hasModelObject(db, "issue_timeline_project_holds")
       ? db
-          .query<{ revision: string; active: number }, [string | null]>(
+          .query<{ revision: string; active: number }, [string | null, string | null]>(
             `SELECT withdrawal AS revision, active FROM issue_timeline_project_holds
              WHERE CASE WHEN ?1 IS NULL THEN active = 1
-               ELSE project IN (SELECT value FROM json_each(?1)) END ORDER BY project`
+               ELSE project IN (SELECT value FROM json_each(?1))
+                 OR (?2 IS NOT NULL AND withdrawal NOT IN (SELECT value FROM json_each(?2)))
+               END ORDER BY project`
           )
-          .all(projects === undefined ? null : JSON.stringify(projects))
+          .all(
+            projects === undefined ? null : JSON.stringify(projects),
+            otherProjects === undefined ? null : JSON.stringify(otherProjects.exceptWithdrawals)
+          )
       : [];
   return {
     held: legacy?.active === 1 || holds.some(({ active }) => active === 1),
@@ -72,9 +79,31 @@ export function issueTimelineVisibility(
   };
 }
 
+export type WholeIssueScope = Extract<Scope, { kind: "all" | "project" }>;
+type SavedWholeIssueScope =
+  | Extract<WholeIssueScope, { kind: "project" }>
+  | { kind: "all"; excludedWithdrawals: string[] };
+
+export function captureWholeIssueScope(
+  db: Database,
+  scope?: WholeIssueScope | null
+): SavedWholeIssueScope | null {
+  if (scope?.kind !== "all") return scope ?? null;
+  const excludedWithdrawals = hasModelObject(db, "issue_timeline_project_holds")
+    ? db
+        .query<{ withdrawal: string }, []>(
+          "SELECT DISTINCT withdrawal FROM issue_timeline_project_holds WHERE active = 1"
+        )
+        .all()
+        .map(({ withdrawal }) => withdrawal)
+    : [];
+  return { kind: "all", excludedWithdrawals };
+}
+
 export type IssueTimelineReplayProof = {
   revision: string;
   withdrawalSequence: number;
+  wholeScope: SavedWholeIssueScope | null;
   issueKeys: string[];
   witnesses: VisibleProject[] | null;
   events: { keys: [issueKey: string, id: string][]; digest: string } | null;
@@ -104,9 +133,11 @@ function sameWitnesses(saved: VisibleProject[] | null, current: VisibleProject[]
 export function issueTimelineReplayVisibility(
   db: Database,
   projects: readonly string[],
-  saved?: IssueTimelineReplayProof
+  saved?: IssueTimelineReplayProof,
+  wholeScope = saved?.wholeScope ?? null
 ): IssueTimelineReplayVisibility {
   const recorded = new Set(projects);
+  if (wholeScope?.kind === "project") recorded.add(wholeScope.project);
   const current = saved?.issueKeys.length
     ? db
         .query<{ project: string | null }, [string]>(
@@ -120,7 +151,11 @@ export function issueTimelineReplayVisibility(
   );
   const replayProjects = [...recorded, ...addedProjects];
   const generation = db.query<{ id: string }, []>("SELECT id FROM generation").get()?.id ?? null;
-  const scoped = issueTimelineVisibility(db, replayProjects);
+  const scoped = issueTimelineVisibility(
+    db,
+    replayProjects,
+    wholeScope?.kind === "all" ? { exceptWithdrawals: wholeScope.excludedWithdrawals } : undefined
+  );
   const withdrawalSequence = currentWithdrawalSequence(db);
   const scope =
     saved && withdrawalSequence > saved.withdrawalSequence

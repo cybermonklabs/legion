@@ -374,20 +374,25 @@ On a generation conflict, restart the list rather than joining pages from differ
 
 Ask runs each question as a job.
 `POST /api/ask`, `/api/ask/status` and `/api/ask/cancel` keep the job table in the main process.
-`POST /api/ask` refuses a period or an all-projects request with 409, starts one Ask `surfaceProcess` per question, and answers at once.
+`POST /api/ask` refuses a question that conflicts with the selected period or scope with HTTP 409.
+For a valid question it starts one Ask `surfaceProcess` and returns the job immediately.
 The child checks project, issue and session names against the snapshot before any model call, then plans, reads and answers.
 Each of its read model reads uses one generation in one transaction, and a newer generation restarts that read once.
-When a question copies issue events, the child records their identities, a digest of their fields, project witnesses and the withdrawal position in the same transaction.
+When an Ask query reads issue events, the child saves the selected issue keys and projects, including a named project or an unrestricted all-projects selection with no matches.
+In the same transaction it records the identities and field digest of the copied events, project witnesses and the withdrawal position.
 The answer byte limit applies only to the result.
 At withdrawal, the writer records the affected issue keys and exact committed origin identities in the same transaction as the project hold.
 Publication also records issue keys and committed origin identities that become covered by a hold that is still active.
 Each project and identity keeps its latest record, including after restoration.
 The writer advances the sequence in the same transaction as these records and retains them so the sequence can only advance.
-Ask checks holds for the original projects, the copied issues' current projects and withdrawals that covered their copied evidence after the original read.
+Ask checks holds for the query's projects, the selected issues' current projects and withdrawals that covered the saved scope or copied events after the original read.
+A fresh all-projects answer can use a certified publication that already excluded a held project.
+Replay also checks withdrawals that first applied after the read, including a hold on a project with no matched rows.
 A held project returns 503 `source_unavailable`.
 An Ask child revalidates the original witnesses and the digest of the original rows against one committed read-only snapshot.
-The main process checks that the snapshot and holds are still current before replay.
-Missing or changed proof returns 409 `answer_visibility_unverified` and leaves the saved job complete.
+The main process checks holds before admitting the verifier and checks them again with the current snapshot after it replies.
+An answer with no identifiable scope returns 409 `answer_scope_unverified`.
+Missing or changed restoration proof returns 409 `answer_visibility_unverified`.
 The name checks and the answer's reads are separate reads, so a publish between them can change the generation the answer reports.
 Model-written SQL runs in the child on an in-memory copy of the tables that SQLite's plan for it opens.
 `admit` in `server/surfaces/ask/read.ts` accepts it only when it compiles as a subquery and its plan uses only read opcodes; `readModel` admits it again before it runs.

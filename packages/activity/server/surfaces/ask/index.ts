@@ -29,6 +29,7 @@ import {
 import { type JobUpdate, type RunMessage, replayResultSchema, runJob, updateSchema } from "./job";
 import { checkQuestion, parseQuestion } from "./question";
 import { type IssueEventsProof, issueEventsUnavailable } from "./read";
+import { hasIssueEventsScope } from "./replay";
 
 const deadlineMs = 90_000;
 /** Bun's SQLite ignores PRAGMA hard_heap_limit, so the question's process is the memory bound. The
@@ -190,6 +191,12 @@ export function mainRoutes(deps: MainRouteDependencies) {
       throw sourceUnavailable();
     }
     if (visibility.held) throw sourceUnavailable();
+    if (!hasIssueEventsScope(proof))
+      throw new HttpError(
+        409,
+        "answer_scope_unverified",
+        "The scope of this saved answer is unknown. Start a new conversation and ask again."
+      );
     return visibility;
   }
 

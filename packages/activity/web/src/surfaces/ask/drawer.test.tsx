@@ -275,24 +275,36 @@ test("a refused question shows the server's message", async () => {
   expect(page.queryByText("Could not confirm submission.")).toBeNull();
 });
 
-test("a refused saved Ask replay lets the reader start a new conversation", async () => {
-  const message =
-    "Visibility for this saved answer is unknown. Start a new conversation and ask again.";
-  const sent = replaceFetch(({ path }, index) => {
-    if (path === "/api/ask/status")
-      return json({ error: { code: "answer_visibility_unverified", message } }, 409);
-    if (index === 0) return json({ id: firstJob, status: "reading", elapsedMs: 100 });
-    return json({ id: secondJob, status: "complete", elapsedMs: 900, answer });
-  });
-  const page = renderDrawer({ selection });
-  ask("Which issue events were recorded?");
-  expect((await page.findByRole("alert")).textContent).toBe(message);
-  fireEvent.click(page.getByRole("button", { name: "New conversation" }));
-  await page.findByRole("heading", { name: "Try a question" });
-  ask("How many issues are in scope?");
-  await page.findByText("3 issues are in the selection.");
-  expect(sent.at(-1)?.body).toEqual({ question: "How many issues are in scope?", mode: "scoped" });
-});
+test.each([
+  {
+    code: "answer_visibility_unverified",
+    message: "Visibility for this saved answer is unknown. Start a new conversation and ask again.",
+  },
+  {
+    code: "answer_scope_unverified",
+    message: "The scope of this saved answer is unknown. Start a new conversation and ask again.",
+  },
+])(
+  "a saved Ask replay refused with $code lets the reader start over",
+  async ({ code, message }) => {
+    const sent = replaceFetch(({ path }, index) => {
+      if (path === "/api/ask/status") return json({ error: { code, message } }, 409);
+      if (index === 0) return json({ id: firstJob, status: "reading", elapsedMs: 100 });
+      return json({ id: secondJob, status: "complete", elapsedMs: 900, answer });
+    });
+    const page = renderDrawer({ selection });
+    ask("Which issue events were recorded?");
+    expect((await page.findByRole("alert")).textContent).toBe(message);
+    fireEvent.click(page.getByRole("button", { name: "New conversation" }));
+    await page.findByRole("heading", { name: "Try a question" });
+    ask("How many issues are in scope?");
+    await page.findByText("3 issues are in the selection.");
+    expect(sent.at(-1)?.body).toEqual({
+      question: "How many issues are in scope?",
+      mode: "scoped",
+    });
+  }
+);
 
 // Fails if a question refused at the start is not put back in the composer.
 test.each([
