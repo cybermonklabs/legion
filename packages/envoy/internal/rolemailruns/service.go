@@ -21,6 +21,7 @@ type lease struct {
 type stored struct {
 	name, kind string
 	number     int
+	page       int
 	copy       native.RoleMailCopy
 	ended      bool
 	missed     bool

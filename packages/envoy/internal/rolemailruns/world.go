@@ -156,9 +156,10 @@ type world struct {
 }
 
 type role struct {
-	lease *lease
-	mail  []*stored
-	gapAt uint64
+	lease   *lease
+	mail    []*stored
+	gapPage map[uint64]int
+	gapAt   uint64
 
 	wanted  bool
 	forced  time.Time
@@ -186,7 +187,7 @@ type present struct {
 	gapsGiven []uint64
 
 	back, taken, carried, onWay int
-	putOff                      *hostCall
+	putOff, gapOff              *hostCall
 	lastOff                     time.Time
 
 	heard, goes   uint64
@@ -224,11 +225,14 @@ type present struct {
 	supersededOf  string
 	supersededAt  time.Time
 	notAllowedAt  time.Time
+	otherAt       time.Time
+	readAt        time.Time
 	ownAt, whoAt  time.Time
 	claimedAgain  time.Time
 
 	holdOpen, mailOpen *sent
 	unanswered, owed   map[string]time.Time
+	began              map[string]time.Time
 	steppedAt          time.Time
 	newerTold          int
 	pushedAt           time.Time
@@ -238,8 +242,12 @@ type known struct {
 	goneAt                time.Time
 	stoppedOn             int
 	stoppedAt             time.Time
+	within                time.Duration
 	beatNot               time.Time
 	waits, untaken, ready map[string]bool
+	given                 map[string]bool
+	takenAt               map[string]time.Time
+	pages                 int
 	brought               map[string][]native.RoleMailCopy
 	ends                  map[string]uint64
 	mayWait               map[string]time.Time
@@ -382,6 +390,7 @@ func (o *Outside) Call(verb, rights string, body []byte, answer func([]byte)) {
 		}
 		return
 	}
+	c.at = time.Now()
 	w.say("%s", c)
 	f := w.fault(verb, c.l)
 	w.judgeCall(c, rights)
@@ -390,6 +399,9 @@ func (o *Outside) Call(verb, rights string, body []byte, answer func([]byte)) {
 		if _, ok := open[k]; !ok {
 			open[k] = sentAt
 		}
+	}
+	if _, ok := r.began[k]; !ok {
+		r.began[k] = sentAt
 	}
 	w.lastSent[k] = sentAt
 	if !w.up {
@@ -649,10 +661,14 @@ func (o *Outside) Heartbeat(end bool, answer func(Beat, time.Duration)) {
 
 func (w *world) forget() {
 	for _, r := range w.of {
-		r.present = present{unanswered: map[string]time.Time{}, owed: map[string]time.Time{}, steppedAt: time.Now()}
+		r.gapPage = map[uint64]int{}
+		for _, m := range r.mail {
+			m.page = 0
+		}
+		r.present = present{unanswered: map[string]time.Time{}, owed: map[string]time.Time{}, began: map[string]time.Time{}, steppedAt: time.Now()}
 	}
 	w.known = known{
-		waits: map[string]bool{}, untaken: map[string]bool{}, brought: map[string][]native.RoleMailCopy{}, ready: map[string]bool{}, ends: map[string]uint64{}, mayWait: map[string]time.Time{},
+		waits: map[string]bool{}, untaken: map[string]bool{}, given: map[string]bool{}, takenAt: map[string]time.Time{}, brought: map[string][]native.RoleMailCopy{}, ready: map[string]bool{}, ends: map[string]uint64{}, mayWait: map[string]time.Time{},
 		sentAt: map[string]going{}, lastSent: map[string]time.Time{}, notUntil: map[string]time.Time{}, dead: map[string]bool{},
 	}
 }
