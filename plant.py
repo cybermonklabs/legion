@@ -1,4 +1,4 @@
-"""plant.py <dsn> <replay.json> <count.jsonl> <planted.json> <number of the fixture>: gives each search the number of word matches that production's had.
+"""plant.py <dsn> <replay.json> <count.jsonl> <planted.json> <number of the fixture> [<try>]: gives each search the number of word matches that production's had.
 The generated texts have no rare words, so a short search matches thousands of them. A search that matches more than half
 as much again as its row wants, or less than it, gets a word of its own in place of its last one, or of its last ones where
 too few texts hold the others. That word is added to the match vectors of as many texts as the row wants, chosen by chance
@@ -26,7 +26,8 @@ def texts(some, common, new):
 planted = topped = kept = 0
 for (query, project, kinds, want, mode), some in groups.items():
     have = [count[r['n']]['total_by_words'] or 0 for r in some]; held = state.get(some[0]['n'], {}).get('word'); size = some[0]['words']
-    if held: extra = max(0, want - min(have)); extra += extra // 10
+    lack = max([0] + [r['matching'] - (count[r['n']]['total'] or 0) for r in some if r['union_known']]) if len(sys.argv) > 6 and int(sys.argv[6]) >= 4 else 0  # a union that no vector reaches is filled by words, on the last tries
+    if held or lack: extra = max(want - min(have), lack, 0) if held else want + lack; extra += extra // 10
     elif min(have) < want or max(have) > (max(1.5 * want, want + 20) if want else 0) or ' OR ' in query or len(query.split()) != size: extra = want
     else:
         for r in some: state[r['n']] = dict(query=query, found=min(have), word=None)

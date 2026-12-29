@@ -96,6 +96,10 @@ for turn in range(turns + 1):
             found = re.search(r'"search_id":"([^"]*)"', body)
             out.write(json.dumps(dict(server=name, turn=turn, n=row['n'], ms=ms, status=status, sha=sha, total=total(body), search=found and found.group(1), degraded='"degraded"' in body)) + '\n')
     out.flush(); print(f'TURN {turn} done'); report(turn == turns)
+if any('exact' in held for held in shas.values()):
+    for name in [n for n, _ in servers if n not in ('main', 'exact')]:
+        unlike = [n for n, held in shas.items() if held.get(name) != held.get('exact')]; print(f"ORACLE {name}: {len(shas) - len(unlike)} of {len(shas)} rows answer as main made exact, byte for byte; others: {unlike[:30]}")
+        if unlike: print(f'PROVES NOTHING {name} answers otherwise than the oracle in {len(unlike)} rows')
 differ = [n for n, held in shas.items() if len(set(held.values())) > 1]
 print(f"SAME {len(shas) - len(differ)} of {len(shas)} rows answer the same on {', '.join(n for n, _ in servers)}; others: {differ[:30]}")
 for n in differ:
@@ -106,6 +110,7 @@ for n in differ:
         new, gone = [h for h in now if h not in was], [h for h in was if h not in now]
         print(f"DIFFER row {n} {name} against {first}: {len(new)} new hits {[h for h in new][:6]}, {len(gone)} gone {gone[:6]}, pages of {len(was)} and {len(now)}{', the same hits in another order' if not new and not gone else ''}")
 print('BAD', {str(k): v for k, v in bad.items()} or 'no failed and no degraded search')
+servers = [s for s in servers if s[0] != 'exact']  # the oracle answers, and is neither explained nor counted
 if os.environ.get('EXPLAIN'):
     by = lambda some, share: sorted(some, key=lambda r: r['matching'])[max(0, math.ceil(len(some) * share) - 1)]
     of = lambda project: [r for r in rows if r['mode'] == 'meaning' and r['project'] == project and r['kinds'] == 'all']
