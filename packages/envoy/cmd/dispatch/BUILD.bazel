@@ -1553,4 +1553,6 @@ exports_files(
     "wait_numbers_moved_two_test": "TestWaitNumbersOfMovedWritesOnTwoProcesses",
     "wait_numbers_moved_beside_previous_test": "TestWaitNumbersOfMovedWritesBesideThePreviousRelease",
     "wait_numbers_full_reported_test": "TestWaitNumbersOfTheFullLoadReported",
+    "wait_numbers_slow_edits_two_test": "TestWaitNumbersOfSlowEditsOnTwoProcesses",
+    "wait_numbers_slow_moved_two_test": "TestWaitNumbersOfSlowMovedWritesOnTwoProcesses",
 }.items()]

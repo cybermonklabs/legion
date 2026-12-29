@@ -972,6 +972,28 @@ func TestWaitNumbersOfMovedWritesBesideThePreviousRelease(t *testing.T) {
 	runWaitLoad(t, builds, load, startWaitPrevious(t, builds, "wn_old"), startWaitCurrent(t, builds, "wn_new"))
 }
 
+// TestWaitNumbersOfSlowEditsOnTwoProcesses gives one issue five writers in each process, two editors
+// and three commenters, all with the dispatch command, and each edit holds the issue's lock for 3 s.
+func TestWaitNumbersOfSlowEditsOnTwoProcesses(t *testing.T) {
+	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
+	load := waitLoadOf(t)
+	load.busyIssues, load.closingIssues, load.slowIssue = 1, 0, true
+	load.measured = max(load.measured, 2*time.Minute)
+	runWaitLoad(t, builds, load, startWaitCurrent(t, builds, "wn_a"), startWaitCurrent(t, builds, "wn_b"))
+}
+
+// TestWaitNumbersOfSlowMovedWritesOnTwoProcesses gives one of the busy issues three commenters and two
+// askers in each process, all with the dispatch command, and each write holds its lock for 3 s.
+func TestWaitNumbersOfSlowMovedWritesOnTwoProcesses(t *testing.T) {
+	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
+	load := waitMovedLoad(t)
+	load.slowIssue = true
+	load.measured = max(load.measured, 2*time.Minute)
+	runWaitLoad(t, builds, load, startWaitCurrent(t, builds, "wn_a"), startWaitCurrent(t, builds, "wn_b"))
+}
+
 // TestWaitNumbersOfTheFullLoadReported holds nothing to a limit: it shows how many writes still wait
 // with a connection.
 func TestWaitNumbersOfTheFullLoadReported(t *testing.T) {
