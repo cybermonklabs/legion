@@ -446,7 +446,9 @@ function AssistantMessage(): ReactNode {
         </p>
       ) : null}
       <ReasoningTurn.Provider value={reasoningTurn}>
-        <ToolRunParts components={{ Reasoning, Text: MarkdownText, Tool: ToolPart }} />
+        <ToolRunParts
+          components={{ data: PICTURE_PARTS, Reasoning, Text: MarkdownText, Tool: ToolPart }}
+        />
       </ReasoningTurn.Provider>
     </div>
   );
