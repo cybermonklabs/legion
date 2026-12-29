@@ -16,7 +16,7 @@ READ, WRITE, RUN = (0o755, 0o377), (0o755, 0o577), (0o755, 0o677)
 
 @dataclasses.dataclass
 class Form:
-    """`act` ends with the text that the module says. `at` is what loses the right, or gets it. `is_read` says that the act only reads,
+    """`act` ends with the text that the module says. `at` is what loses the right, or gets it, or the directory that comes and goes. `is_read` says that the act only reads,
     so a module that did it is kept where nothing changes."""
 
     act: str
@@ -43,6 +43,8 @@ FORMS = {
     "NewAlone": Form(opened("s/new", "writeNew"), "s", WRITE),
     "NewAtEnd": Form(opened("s/new", "append"), "s", WRITE),
     "NewByLink": Form(opened("link", "write"), "s", WRITE),
+    # nothing is at that path before and after, but with the directory something can be made there
+    "NewBelowNothing": Form(opened("none/new", "write"), "none", WRITE),
     "NewDirectory": Form('IO.FS.createDir "{d}/s/new"; return "well"', "s", WRITE),
     "HardLink": Form('IO.FS.hardLink "{d}/a" "{d}/s/new"; return "well"', "s", WRITE),
     "MoveIn": Form('IO.FS.rename "{d}/a" "{d}/s/new"; return "well"', "s", WRITE),
@@ -98,4 +100,8 @@ def make(tree, has_right, others=False):
         if others:
             for path in ("a", "empty", "s/a", "tool", "s", "t"):
                 (of / path).chmod((of / path).stat().st_mode & 0o700)
+        if form.at == "none":
+            if has_right:
+                (of / "none").mkdir()
+            continue
         (of / form.at).chmod(form.modes[not has_right] & (0o700 if others else 0o777))

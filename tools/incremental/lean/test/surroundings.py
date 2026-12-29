@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Changes of what a build rests on beside the text of the project's modules, each held against a build from nothing.
 
-    surroundings.py --work DIR --toolchain DIR --program NAME=COMMAND [--control NAME=COMMAND] [--lake lake] [--copy-toolchain] [CASE...]
+    surroundings.py --work DIR --toolchain DIR --program NAME=COMMAND [--control NAME=COMMAND] [--faults COMMAND] [--lake lake]
+        [--copy-toolchain] [CASE...]
 
 These are files that a compile looks for, the environment, the libraries and packages of the lakefile, files of the build
 directory that somebody else changed, a build that is killed, and sources that change while they compile. `run_edits.py` has the
@@ -18,6 +19,9 @@ After each change every program builds once more. A program is right when
 A case can also name modules that must compile in each build, since nobody can tell whether what they read is the same, and
 modules that must be kept after a change. Access rights do not bind root, so the cases about them are not judged when it runs this:
 they say UNKNOWN, and the run does not count as good.
+
+COMMAND of `--faults` is the program that `faults.py` made. Each case that names faults is done with each of them too, and has to
+find it: a case that no fault makes fail shows nothing where it passes.
 """
 
 import argparse
@@ -34,6 +38,7 @@ import tempfile
 import threading
 import time
 
+import faults
 import rights
 import toolchain
 from run_edits import LAKE, Lane, Program, built, by_module, named
@@ -248,7 +253,7 @@ class Case:
     """`changes` are pairs of what is done and how; `says` is why `leanplug` does not build all of it, `never` what compiles each
     time, `kept` what must not compile after a change, by its name, and `packages` are the directories of others whose modules are
     compared too. After the changes `unrecorded` Lake writes no records, so there only `BODIES` are compared. `rights` says that the
-    case is about access rights."""
+    case is about access rights, and `found_by` names the faults of `faults.py` with which it has to go wrong."""
 
     what: str
     files: dict
@@ -262,6 +267,7 @@ class Case:
     packages: tuple = ()
     unrecorded: tuple = ()
     rights: bool = False
+    found_by: tuple = ()
 
 
 OPENED = 'let h ← IO.FS.Handle.mk "{}" .read\n  discard <| h.{}\n'.format
@@ -942,6 +948,7 @@ class World:
 
     def __init__(self, options, number):
         self.rights_bind = rights_bind(options.work)
+        self.faults = options.of_faults
         lane = Lane(options, number)
         self.programs, self.nothing = lane.programs, lane.nothing
 
@@ -991,7 +998,7 @@ class World:
         rows = []
         fresh = [self.fresh(case, count) for count in range(len(case.changes) + 1)]
         for program in self.programs:
-            if program.name in LAKE and not case.lake:
+            if program.name in LAKE and not case.lake or program.name in self.faults and program.name not in case.found_by:
                 continue
             usual = dict(program.set)
             self.begin(program, case)
@@ -1048,13 +1055,19 @@ def main():
     parser.add_argument("--lake", nargs="+", choices=[*LAKE, "none"], default=["lake"])
     for name in ("program", "control"):
         parser.add_argument(f"--{name}", type=named, action="append", default=[], metavar="NAME=COMMAND")
+    parser.add_argument("--faults", metavar="COMMAND", help="the program of faults.py, for the cases that name a fault")
     parser.add_argument("--copy-toolchain", action="store_true")
     parser.add_argument("--wrap", default="")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--lanes", type=int, default=1)
     parser.add_argument("cases", nargs="*", metavar="CASE")
     options = parser.parse_args()
-    controls = dict(options.control)
+    if unknown := set(options.cases) - CASES.keys():
+        sys.exit(f"there is no case {sorted(unknown)}")
+    options.of_faults = {fault for name in options.cases or CASES for fault in CASES[name].found_by} if options.faults else set()
+    if unknown := options.of_faults - faults.names().keys():
+        sys.exit(f"there is no fault {sorted(unknown)}")
+    controls = dict(options.control) | {name: f"LEANPLUG_FAULT={name} {options.faults}" for name in sorted(options.of_faults)}
     options.programs = {name: [*LAKE[name], "lake", "build", "-v"] for name in options.lake if name != "none"} | dict(options.program) | controls
     work = pathlib.Path(options.work).resolve()
     if work.exists():
@@ -1062,8 +1075,6 @@ def main():
         subprocess.run(["chmod", "-R", "u+rwX", work], check=True)
         shutil.rmtree(work)
     work.mkdir(parents=True)
-    if unknown := set(options.cases) - CASES.keys():
-        sys.exit(f"there is no case {sorted(unknown)}")
     lanes = queue.SimpleQueue()
     for number in range(options.lanes):
         lanes.put(World(options, number))
@@ -1099,6 +1110,11 @@ def main():
             + ("; a control" if program in controls else "")
         )
         good &= bool(of("WRONG")) if program in controls else not (of("WRONG") or of("MORE") or of("NOT JUDGED") or of("LESS")) and bool(mine)
+    for name in options.cases or CASES:
+        for fault in CASES[name].found_by if options.faults else ():
+            if not any((case, program, came) == (name, fault, "WRONG") for case, program, _, came, _, _ in rows):
+                print(f"{name}: THE FAULT {fault} IS NOT FOUND")
+                good = False
     return 0 if good else 1
 
 
