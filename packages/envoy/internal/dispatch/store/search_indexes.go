@@ -160,7 +160,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 			err = fmt.Errorf("build the search index %s: %w", failedIndex, err)
 		}
 	}()
-	ranking, err := s.searchRanking(ctx, conn)
+	ranking, err := s.SearchRanking(ctx, conn)
 	if err != nil {
 		return nil, err
 	}
@@ -322,7 +322,7 @@ func (set SearchIndexSet) Has(name string) bool {
 }
 
 func (s *Store) MissingSearchIndexes(ctx context.Context) (SearchIndexSet, error) {
-	ranking, err := s.searchRanking(ctx, s.Pool)
+	ranking, err := s.SearchRanking(ctx, s.Pool)
 	if err != nil {
 		return 0, err
 	}
