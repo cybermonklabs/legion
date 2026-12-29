@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
@@ -1050,6 +1051,7 @@ func TestEachReportEndsOnceWhileTheKeeperEnds(t *testing.T) {
 	})
 	close(begin)
 	keeper.terminate()
+	counted := droppedReports(keeper)
 	named := linesIn(logs.String(), exceptionPublishFailedLine, nil)
 	keys := map[any]int{}
 	for _, line := range named {
@@ -1060,9 +1062,8 @@ func TestEachReportEndsOnceWhileTheKeeperEnds(t *testing.T) {
 	if after := linesIn(logs.String(), exceptionPublishFailedLine, nil); len(after) != len(named) || len(keys) != len(named) {
 		t.Errorf("%d lines name %d reports when the keeper has ended, and %d lines once their tries have too, want one for each and none later", len(named), len(keys), len(after))
 	}
-	counted := int64(0)
-	for _, sample := range keeper.dropped.Samples() {
-		counted += sample.Value
+	if after := droppedReports(keeper); after != counted {
+		t.Errorf("%d reports are counted as lost when the keeper has ended, and %d once their tries have too, want none counted later", counted, after)
 	}
 	if counted != int64(len(named)) || forgotten.Load() != counted || sent.Load()+counted != reports {
 		t.Errorf("of %d reports %d were sent, %d counted as lost, %d named and %d forgotten, want each of them sent, or counted, named and forgotten once", reports, sent.Load(), counted, len(named), forgotten.Load())
@@ -1070,6 +1071,13 @@ func TestEachReportEndsOnceWhileTheKeeperEnds(t *testing.T) {
 	if !keeper.unsent.none() {
 		t.Error("the keeper still counts a report after every one has ended")
 	}
+}
+
+func droppedReports(keeper *reportKeeper) (total int64) {
+	for _, sample := range keeper.dropped.Samples() {
+		total += sample.Value
+	}
+	return total
 }
 
 func TestAReportOfAnEndedKeeperIsNamedAndNotTried(t *testing.T) {
@@ -1143,6 +1151,52 @@ func TestAListenerThatEndsItselfNamesTheReportsItKeeps(t *testing.T) {
 	lines := linesIn(text, wakeReportLostLine, map[string]any{"role": role, "report_topic": bus.LegionWakeTopic, "cause": reportDroppedStopped})
 	if len(lines) != 1 || !strings.HasPrefix(fmt.Sprint(lines[0]["dedupe_key"]), "legion.wake.") {
 		t.Errorf("the lines that name the kept wake at the listener's end are %v, want one with its topic and its key; its log:\n%s", lines, text)
+	}
+}
+
+func TestAListenerStoppedWhileItStartsNamesTheReportsItOwes(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	admin := testnats.Connect(t, url)
+	t.Cleanup(admin.Close)
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
+		t.Fatalf("create the selection bucket whose marker the start reads: %v", err)
+	}
+	marker := testnats.StartReplyHold(t, url)
+	exceptions := testnats.StartReplyHold(t, marker.URL())
+	markerRead := marker.Hold("$JS.API.STREAM.MSG.GET.KV_" + consumernames.SessionBucket)
+	exceptionSent := exceptions.HoldFlush(bus.ExceptionTopicPrefix)
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), exceptions.URL(), "reports-startup")
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the listener's log:\n%s", listener.Output.String())
+		}
+	})
+	listener.WaitForOutput(t, `"msg":"role lane subscribed"`)
+	testwait.Receive(t, "the start's read of the marker to be withheld", markerRead.Withheld())
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+"OTHER."+legionclaim.RoleToken(wakeRowProject, "ACME-3", "reviewer"), "refused-while-starting")
+	data, err := json.Marshal(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Publish(item.Topic, data); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the answer to the flush after the refusal's exception to be withheld", exceptionSent.Withheld())
+	listener.Terminate(t)
+	listener.WaitExit(t, "SIGTERM while its start waits for the marker")
+	text := listener.Output.String()
+	if code := listener.Cmd.ProcessState.ExitCode(); code != 1 {
+		t.Errorf("exit code = %d, want 1 (-1 is a death by the signal)", code)
+	}
+	if lines := linesIn(text, shutdownSignalLine, map[string]any{"phase": "startup"}); len(lines) != 1 {
+		t.Errorf("%d lines say that the signal came during the start, want 1", len(lines))
+	}
+	lines := linesIn(text, exceptionPublishFailedLine, map[string]any{
+		"kind": reportKindDelivery, "report_topic": bus.ExceptionTopicPrefix + item.Topic, "event_id": item.EventID, "cause": reportDroppedStopped,
+	})
+	if len(lines) != 1 || !strings.HasPrefix(fmt.Sprint(lines[0]["dedupe_key"]), "envoy.exception.") {
+		t.Errorf("the lines that name the exception at the listener's end are %v, want one with its topic and its key", lines)
 	}
 }
 

@@ -1352,6 +1352,12 @@ func main() {
 	unplaceableRetryWindow := envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_UNPLACEABLE_RETRY_WINDOW", defaultUnplaceableRetryWindow)
 
 	reports := newReportKeeper(clock.Real(), newReportsDroppedCounter(met))
+	stopping, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	handOver := context.AfterFunc(stopping, func() {
+		logger.Info("received signal, shutting down", slog.String("signal", context.Cause(stopping).Error()), slog.String("phase", "startup"))
+		reports.leave(1)
+	})
 	wakeStorage := wakeStore{sharedOnly: cfg.HostListener}
 	var wakes *wakeReporter
 	if edge == nil {
@@ -1521,8 +1527,9 @@ func main() {
 		privateDone: privateDone,
 	}
 
-	stopping, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
+	if !handOver() {
+		reports.leave(1)
+	}
 	observationStopsWith(stopping)
 
 	sessionLive, _ := sessions.Windows()

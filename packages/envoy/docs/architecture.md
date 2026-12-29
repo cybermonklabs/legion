@@ -2939,6 +2939,7 @@ It begins no other then: a publish or a send that passes its checks after that i
 The drain and all of these waits share 13 s (`stopClientDrain`), however long the steps before them took.
 At their end the keeper takes its last step (`terminate`), also where the 13 s ran out: each report that is still open logs its line and counts as `stopped`, and one that is made after that is named at once and not tried.
 A listener that ends itself without the stop, for a start that fails or for `session consumer naming stops the listener`, takes that last step before it exits.
+So does one that `SIGTERM` or `SIGINT` reaches while it still starts, from the moment that the keeper exists: it logs `received signal, shutting down` with the phase `startup`, takes the last step and exits with 1 at once, since the parts that the stop ends are not all there yet.
 A report leaves the keeper's list, logs its line and counts under one lock, so whoever ends the process after the last step has lost no line.
 A try that NATS takes in the moment of the last step is named as lost although its report is stored, and of a listener that is killed only the WARN of each first failed try is left.
 A fan-out refusal whose exception is dropped so also clears the attempt record that the refusal wrote, and no later one of the same key, so an identical redelivery decides the refusal again and makes a new exception, where it would otherwise be skipped as already attempted.
