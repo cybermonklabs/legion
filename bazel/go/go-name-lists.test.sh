@@ -246,6 +246,7 @@ timed_service_part() {
 }
 
 defaults() {
+  program_srcs=
   skip='^(TestA|TestPackOne|TestPackTwo)$$'
   group1_run='^(TestA)$$'
   group1_skip=
@@ -266,11 +267,11 @@ graph() {
   {
     rule "$pkg:daemon_test" sh_test - "x86_64,deadline:1800" "$pkg:daemon_test_inner,//:bazel_pins" \
       1800 '$(rootpath :daemon_test_inner)' -test.skip "$skip"
-    rule "$pkg:daemon_test_inner" go_test on "ci-inner,manual" "$pkg:all_files,//:bazel_pins" -test.skip "$skip"
+    RULE_SRCS="$program_srcs" rule "$pkg:daemon_test_inner" go_test on "ci-inner,manual" "$pkg:all_files,//:bazel_pins" -test.skip "$skip"
     rule "$pkg:daemon_group1_test" sh_test - "deadline:1800" "$pkg:daemon_group1_test_inner" \
       1800 '$(rootpath :daemon_group1_test_inner)' -test.run "$group1_run" \
       ${group1_skip:+-test.skip} ${group1_skip:+"$group1_skip"}
-    rule "$pkg:daemon_group1_test_inner" go_test on "ci-inner,manual" "$pkg:all_files" -test.run "$group1_run" \
+    RULE_SRCS="$program_srcs" rule "$pkg:daemon_group1_test_inner" go_test on "ci-inner,manual" "$pkg:all_files" -test.run "$group1_run" \
       ${group1_skip:+-test.skip} ${group1_skip:+"$group1_skip"}
     rule "$pkg:daemon_plugin_pack_test" sh_test - "deadline:900" "$pkg:daemon_plugin_pack_test_inner,//:package.json" \
       900 "$pack_inner" -test.run "$pack_run"
@@ -1199,6 +1200,47 @@ run_check pack_subtest
 check "a plugin-pack part naming only a subtest fails rule 2: exits 1" "$(is "$status" 1)"
 check "names the test not run whole" \
   "$(contains "$out" "^$dir/agentmodels_omp_test.go declares TestPackOne, which $pkg:daemon_plugin_pack_test does not name")"
+
+echo "case: a package cut into two test programs runs each test in the program whose srcs hold its file"
+printf 'package daemon\n\nimport "testing"\n\nfunc TestF(t *testing.T) {}\n\nfunc TestG(t *testing.T) {}\n' > "$root/$dir/second_test.go"
+cut_srcs=$(cd "$root/$dir" && printf "$pkg:%s," agentmodels_omp_test.go bench_test.go daemon_test.go plain_norace_test.go)$pkg:smoke_test.go
+defaults
+program_srcs=$cut_srcs
+run_check cut_unheld
+check "exits 1 when no program compiles a file" "$(is "$status" 1)"
+check "names each test of that file" "$(is "$(grep -c "^//$dir: Test[FG] runs in no target: " <<<"$out"):$(grep -c . <<<"$out")" 2:2)"
+skip='^(TestA|TestF|TestPackOne|TestPackTwo)$$'
+group1_run='^(TestA|TestF)$$'
+second=$(RULE_SRCS="$pkg:second_test.go" rule "$pkg:daemon_second_test" go_test on - "$pkg:all_files" -test.skip "$skip")$'\n'
+extra=$second$(RULE_SRCS="$pkg:second_test.go" part daemon_second_group1_test on "$group1_run")$'\n'
+program_srcs=$cut_srcs
+run_check cut_shared_list
+check "one list serves a part of each program" "$(is "$status:$out" '0:')"
+extra=$second
+run_check cut_part_missing
+check "exits 1 when a program has no part for a test it skips" "$(is "$status" 1)"
+check "names that program and test" \
+  "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^$pkg:daemon_second_test: its -test.skip takes TestF, which no other Go test target of $dir runs")" 1:true)"
+extra=$second$(RULE_SRCS="$pkg:second_test.go" part daemon_second_group1_test on "$group1_run")$'\n'
+extra+=$(RULE_SRCS="$pkg:second_test.go" part daemon_wrong_test auto '^(TestB)$$')$'\n'
+run_check cut_wrong_program
+check "exits 1 when a part's program holds none of its tests" "$(is "$status" 1)"
+check "names the part" \
+  "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^$pkg:daemon_wrong_test: its -test.run names no test that a _test.go file of its srcs declares")" 1:true)"
+rm "$root/$dir/second_test.go"
+printf '//go:build later\n\npackage daemon\n\nimport "testing"\n\nfunc TestH(t *testing.T) {}\n\nfunc TestI(t *testing.T) {}\n' > "$root/$dir/later_test.go"
+defaults
+extra=$(
+  rule "$pkg:daemon_later_test" sh_test - - "$pkg:daemon_later_test_inner,//tools/tagged-tests:tagged-tests" \
+    --tagged '$(rootpath //tools/tagged-tests)' later "$dir" '$(rootpath :daemon_later_test_inner)' -test.skip '^(TestI)$$'
+  RULE_SRCS="$pkg:later_test.go" RULE_GOTAGS=later rule "$pkg:daemon_later_test_inner" go_test on "ci-inner,manual" "$pkg:all_files"
+  RULE_SRCS="$pkg:later_test.go" RULE_GOTAGS=later part daemon_later_part_test on '^(TestI)$$'
+)$'\n'
+program_srcs=$cut_srcs
+run_check cut_tagged
+check "a tag's own file stands outside the programs: exits 0" "$(is "$status:$out" '0:')"
+extra=
+rm "$root/$dir/later_test.go"
 
 echo "case: rule 4 fails naming a test the race wrapper skips that no part runs"
 defaults

@@ -66,13 +66,18 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
    -test.run are not compared; a tagged wrapper (--tagged) is no part, since two of them may run
    one program against different earlier builds, which only their env names, and its own -test.skip
    is not held to its parts, so a name dropped from that skip runs twice unseen; and a build is read
-   from the target's attributes and every _test.go file of its directory, not its srcs, env or data.
+   from the target's attributes and the _test.go files of its directory, not its env or data.
    A service group is compared by its own label, so a group and one of its members read as two
    servers.
 6. Each public `telemetry_containers_*_test` part reserves `resources:memory:1500` or more:
    a part whose store runs two ClickHouse replicas reserves more.
    When the package is present, the graph must contain at least one such public test, so an empty
    enumeration cannot pass.
+7. A package's tests can be cut into several test programs, each a target whose srcs hold some of
+   the package's _test.go files. A target then runs, and its lists count for, only the tests those
+   files declare (source_tests): a part's list that names no test of its own program runs nothing
+   and fails, and each test that a program's build compiles must run in a target whose program holds
+   it. A test that only a tag's build compiles is its tagged wrapper's.
 
 The targets are every go_test, sh_test, service_test and timed_service_test, standalone
 go_test_binary and by-hand sh_binary of //packages/... and //tools/... (go_test_rules), read from
@@ -943,6 +948,19 @@ class GoTest(NamedTuple):
     services: frozenset = frozenset()
 
 
+@cache
+def source_tests(package: str, sources: tuple) -> frozenset | None:
+    """The tests that a target's _test.go sources declare, or None where the sources name every
+    _test.go file of the package, or none of them, as a target with no srcs of its own does."""
+    paths = {path.name: path for path in Path(package).glob("*_test.go")}
+    held = {name for source in sources
+            if (label := absolute(source, package)).startswith(f"//{package}:")
+            and (name := label.partition(":")[2]) in paths}
+    if not held or len(held) == len(paths):
+        return None
+    return frozenset().union(*(file_test_names(paths[name])[0] for name in held))
+
+
 def absolute(label: str, package: str) -> str:
     """A label written in a BUILD file of `package` (`:name`, `name`, `//p`, `//p:name`), as
     //p:name; another repository's label as written."""
@@ -1509,6 +1527,11 @@ def main() -> str | None:
         if any(flag_value(test.args, flag) is not None for flag in ("-test.run", "-test.skip", "-test.bench"))
     } | {groups.parent.as_posix() for groups in group_files}
     declared, benchmarks = declared_by_package(needed)
+    own_tests = {label: source_tests(test.package, test.sources) for label, test in rules.items() if test.package in needed}
+
+    def holds(label: str, name: str) -> bool:
+        return own_tests[label] is None or name in own_tests[label]
+
     selections_of: dict = {}
 
     for label, test in sorted(rules.items()):
@@ -1532,7 +1555,13 @@ def main() -> str | None:
                             "the name out of the list")
         skip = flag_value(args, "-test.skip")
         selections_of[label] = {}
-        for name, found in selections(pattern, declared[package]).items():
+        named_tests = selections(pattern, declared[package])
+        if named_tests and not any(holds(label, name) for name in named_tests):
+            problems.append(f"{label}: its -test.run names no test that a _test.go file of its srcs declares, so it runs "
+                            "nothing: remove it, or make it a part of the program that holds its tests")
+        for name, found in named_tests.items():
+            if not holds(label, name):
+                continue
             if kept := [selection for selection in found if not skipped_selection(name, selection, skip)]:
                 selections_of[label][name] = kept
     whole_of = {label: {name for name, found in selected.items() if () in found}
@@ -1587,6 +1616,8 @@ def main() -> str | None:
                             "the name out of the list")
         parts = [part for part in selections_of if rules[part].package == package]
         for name, found in sorted(selections(pattern, declared[package]).items()):
+            if not holds(label, name):
+                continue
             routes = [(selection, flag_value(rules[part].args, "-test.skip")) for part in parts
                       if not (rules[part].race and name in plain_only.get(package, ()))
                       for selection in selections_of[part].get(name, ())]
@@ -1611,7 +1642,7 @@ def main() -> str | None:
                 continue
             if flag_value(rules[label].args, "-test.run") is None:
                 skip = flag_value(rules[label].args, "-test.skip")
-                covered |= select_go_names(only_plain, None, skip)
+                covered |= {name for name in select_go_names(only_plain, None, skip) if holds(label, name)}
             else:
                 covered |= whole_of.get(label, set())
         race_labels = ", ".join(sorted(label for label in race if rules[label].package == package))
@@ -1637,7 +1668,7 @@ def main() -> str | None:
             for part in parts:
                 if run_of(rules[part]) != run_of(test):
                     continue
-                for name in sorted(runs[part] & compiled_here):
+                for name in sorted(name for name in runs[part] & compiled_here if holds(label, name)):
                     left = [case_name(name, selection) for selection in selections_of[part][name]
                             if not skipped_selection(name, selection, skip)]
                     if not left or shared_registry_map_test(package, name, label, part):
@@ -1655,6 +1686,16 @@ def main() -> str | None:
                         continue
                     problems.append(f"//{package}: {name} is in the -test.run of both {first} and {second}, which "
                                     "run it in the same build, so CI runs it twice: take it out of one of the lists")
+        programs = [label for label, test in rules.items()
+                    if test.package == package and test.tag is None and label not in selections_of]
+        if not any(own_tests[label] is not None for label in programs):
+            continue
+        # What a program's -test.skip leaves out is rule 4's.
+        builds = {label: build_tests[(package, rules[label].build[0], rules[label].race)] for label in programs}
+        held = set().union(*(runs[label] for label in parts),
+                           *({name for name in builds[label] if holds(label, name)} for label in programs))
+        for name in sorted(set().union(*builds.values()) - held):
+            problems.append(f"//{package}: {name} runs in no target: the srcs of no test program hold its file")
     return given.get("--findings")
 
 
