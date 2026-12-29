@@ -124,7 +124,7 @@ func TestMarksAppliesWithdrawalsWithAnInvalidSiblingGeneration(t *testing.T) {
 				}
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("X-Goog-Generation", "42")
-				fmt.Fprintf(w, `{"engine":{"hash":%q,"release":"v1.2.3","settings":{}},"entries":[{"generation":%s,"repositoryId":123456789,"runSequence":1,"publishedAt":"2026-01-01T00:00:00Z","withdrawn":false}],"withdrawn":[%q],"retired":[]}`, engine, tc.generationJSON, lifecycleGeneration)
+				fmt.Fprintf(w, `{"engine":{"hash":%q,"release":"v1.2.3","settings":{}},"entries":[{"generation":%s,"repositoryId":123456789,"runSequence":1,"publishedAt":"2026-01-01T00:00:00Z","withdrawn":false,"raw":{"size":1,"sha256":%q}}],"withdrawn":[%q],"retired":[]}`, engine, tc.generationJSON, strings.Repeat("a", 64), lifecycleGeneration)
 			})
 			c := Consumer{Root: root, Objects: Store{Client: client}}
 			before := time.Now().UnixMilli()

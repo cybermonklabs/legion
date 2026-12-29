@@ -793,7 +793,7 @@ func (c Consumer) advanceNewest(repo string, repositoryID int64, engine, regiona
 		}
 		base := filepath.Join(dir, "bases", prior)
 		manifest, err := localManifest(base, repo, repositoryID, engine, prior)
-		if err != nil && !errors.Is(err, ErrBaseMissing) {
+		if err != nil && !errors.Is(err, ErrBaseMissing) && !errors.Is(err, errUnboundInstalledManifest) {
 			return err
 		}
 		if err == nil {

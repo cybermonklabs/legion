@@ -173,29 +173,51 @@ func (s Store) downloadDatabase(ctx context.Context, bucket string, entry Entry,
 	defer func() { err = errors.Join(err, r.Close()) }()
 	compressedHash := sha256.New()
 	bounded := &io.LimitedReader{R: r, N: ref.Size + 1}
-	compressed := io.TeeReader(bounded, compressedHash)
-	decoder, err := zstd.NewReader(compressed, zstd.WithDecoderConcurrency(1))
+	var mediaErr error
+	compressed := downloadReaderFunc(func(p []byte) (int, error) {
+		n, err := bounded.Read(p)
+		if err != nil && err != io.EOF {
+			mediaErr = err
+		}
+		return n, err
+	})
+	compressedStream := io.TeeReader(compressed, compressedHash)
+	decoder, err := zstd.NewReader(compressedStream, zstd.WithDecoderConcurrency(1))
 	if err != nil {
 		return fmt.Errorf("open compressed database: %w", err)
 	}
 	defer decoder.Close()
+	decompressed := downloadReaderFunc(func(p []byte) (int, error) {
+		n, err := decoder.Read(p)
+		if mediaErr != nil {
+			return n, fmt.Errorf("read compressed database: %w", mediaErr)
+		}
+		if err != nil && err != io.EOF {
+			return n, fmt.Errorf("%w: decompress database: %v", ErrObjectIntegrity, err)
+		}
+		return n, err
+	})
 	rawHash := sha256.New()
-	n, err := io.Copy(io.MultiWriter(dst, rawHash), io.LimitReader(decoder, entry.Raw.Size))
+	n, err := io.Copy(io.MultiWriter(dst, rawHash), io.LimitReader(decompressed, entry.Raw.Size))
 	if err != nil {
-		return fmt.Errorf("decompress database: %w", err)
+		return err
 	}
-	if err := checkStreamEnd(decoder, "raw database"); err != nil {
+	if err := checkStreamEnd(decompressed, "raw database"); err != nil {
 		return err
 	}
 	if err := compareDigest("raw database", entry.Raw, Digest{Size: n, SHA256: hex.EncodeToString(rawHash.Sum(nil))}); err != nil {
 		return err
 	}
-	if _, err := io.Copy(io.Discard, compressed); err != nil {
+	if _, err := io.Copy(io.Discard, compressedStream); err != nil {
 		return fmt.Errorf("read compressed database: %w", err)
 	}
 	gotCompressed := Digest{Size: ref.Size + 1 - bounded.N, SHA256: hex.EncodeToString(compressedHash.Sum(nil))}
 	return compareDigest("compressed database", ref.digest(), gotCompressed)
 }
+
+type downloadReaderFunc func([]byte) (int, error)
+
+func (read downloadReaderFunc) Read(p []byte) (int, error) { return read(p) }
 
 func checkStreamEnd(r io.Reader, name string) error {
 	_, err := io.CopyN(io.Discard, r, 1)

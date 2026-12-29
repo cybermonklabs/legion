@@ -32,7 +32,7 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 		return FixturePublication{}, err
 	}
 	if repo == "" {
-		repos, err := engineRepos(engineStore)
+		repos, err := engineRepos(engineStore, true)
 		if err != nil {
 			return FixturePublication{}, fmt.Errorf("enumerate sealed fixture repositories: %w", err)
 		}

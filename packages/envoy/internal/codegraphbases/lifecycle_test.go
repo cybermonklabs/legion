@@ -711,7 +711,7 @@ func TestRegisterRepairsUnreadablePriorOwnedRecord(t *testing.T) {
 			if err := c.register(checkout, lifecycleRepo, engine, lifecycleOtherGeneration); err != nil {
 				t.Fatal(err)
 			}
-			retained, err := prepareRegistrations(repo, engine)
+			retained, err := checkoutRegistrations(repo, engine)
 			if err != nil || retained[lifecycleGeneration] || !retained[lifecycleOtherGeneration] {
 				t.Errorf("owned unreadable registration still wedges GC: %v, %v", retained, err)
 			}

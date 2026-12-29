@@ -118,7 +118,7 @@ func (c Consumer) markEngine(ctx context.Context, engine string, sources Sources
 	if ok, err := storeDirectory(dir); !ok || err != nil {
 		return err
 	}
-	repos, walkErr := engineRepos(dir)
+	repos, walkErr := engineRepos(dir, false)
 	ids := make(map[string]int64, len(repos))
 	for _, repo := range repos {
 		ids[repo] = 0
@@ -348,9 +348,16 @@ func updateMarksRead(ctx context.Context, dir string, times marksRead) error {
 	}
 	defer lock.Close()
 	filename := filepath.Join(dir, "marks-read")
-	stored, err := readJSONFile[map[string]json.RawMessage](filename)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	info, err := storeRegularFile(filename)
+	if err != nil {
 		return err
+	}
+	var stored map[string]json.RawMessage
+	if info != nil {
+		stored, err = readJSONFile[map[string]json.RawMessage](filename)
+		if err != nil {
+			return err
+		}
 	}
 	previous := make(marksRead, len(stored))
 	for repository, body := range stored {

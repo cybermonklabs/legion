@@ -344,7 +344,12 @@ func readStoreJSONVersion[T any](ctx context.Context, s Store, bucket, name stri
 	if err != nil {
 		return result, 0, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
 	}
-	defer func() { err = errors.Join(err, r.Close()) }()
+	defer func() {
+		err = errors.Join(err, r.Close())
+		if errors.Is(err, storage.ErrObjectNotExist) {
+			err = fmt.Errorf("%w: interrupted read of gs://%s/%s generation %d: %v", ErrObjectIntegrity, bucket, name, r.Attrs.Generation, err)
+		}
+	}()
 	if r.Attrs.Generation <= 0 {
 		return result, 0, fmt.Errorf("read gs://%s/%s: %w: response omitted the object generation", bucket, name, ErrObjectIntegrity)
 	}
@@ -353,9 +358,6 @@ func readStoreJSONVersion[T any](ctx context.Context, s Store, bucket, name stri
 	}
 	body, err := io.ReadAll(io.LimitReader(r, maxObjectJSON+1))
 	if err != nil {
-		if errors.Is(err, storage.ErrObjectNotExist) {
-			return result, 0, fmt.Errorf("%w: interrupted read of gs://%s/%s generation %d: %v", ErrObjectIntegrity, bucket, name, r.Attrs.Generation, err)
-		}
 		return result, 0, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
 	}
 	if len(body) > maxObjectJSON {

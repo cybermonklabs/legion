@@ -85,7 +85,7 @@ func (c Consumer) register(checkout, repo, engineHash, generation string) error 
 	return nil
 }
 
-func prepareRegistrations(dir, engine string) (map[string]bool, error) {
+func checkoutRegistrations(dir, engine string) (map[string]bool, error) {
 	dir = filepath.Join(dir, "overlays")
 	info, err := os.Lstat(dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -95,7 +95,7 @@ func prepareRegistrations(dir, engine string) (map[string]bool, error) {
 		return nil, err
 	}
 	if !info.IsDir() {
-		return nil, fmt.Errorf("%w: prepare registration directory %s is not a directory", ErrObjectIntegrity, dir)
+		return nil, fmt.Errorf("%w: checkout registration directory %s is not a directory", ErrObjectIntegrity, dir)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -110,16 +110,18 @@ func prepareRegistrations(dir, engine string) (map[string]bool, error) {
 		}
 		path := filepath.Join(dir, name)
 		if !entry.Type().IsRegular() {
-			return nil, fmt.Errorf("%w: prepare registration %s is not a regular file", ErrObjectIntegrity, path)
+			return nil, fmt.Errorf("%w: checkout registration %s is not a regular file", ErrObjectIntegrity, path)
 		}
 		registration, err := readJSONFile[checkoutRegistration](path)
 		if err != nil {
-			return nil, fmt.Errorf("read prepare registration %s: %w", path, err)
+			return nil, fmt.Errorf("read checkout registration %s: %w", path, err)
 		}
+		ordinaryName := checkoutHash(registration.Checkout) + ".json"
+		prepareName := prepareRegistrationName(registration.Checkout, registration.Generation)
 		if registration.Engine != engine || !ValidGeneration(registration.Generation) ||
 			!filepath.IsAbs(registration.Checkout) || registration.LastCommand <= 0 ||
-			name != prepareRegistrationName(registration.Checkout, registration.Generation) {
-			return nil, fmt.Errorf("%w: invalid prepare registration %s", ErrObjectIntegrity, path)
+			(name != ordinaryName && name != prepareName) {
+			return nil, fmt.Errorf("%w: invalid checkout registration %s", ErrObjectIntegrity, path)
 		}
 		if registration.LastCommand >= cutoff {
 			retained[registration.Generation] = true
@@ -146,7 +148,7 @@ func (c Consumer) gcStore(ctx context.Context, engineHash string) error {
 	failures := []error{err}
 	repos := make(map[string]bool)
 	for _, engine := range engines {
-		names, err := engineRepos(filepath.Join(c.Root, engine))
+		names, err := engineRepos(filepath.Join(c.Root, engine), false)
 		failures = append(failures, err)
 		for _, repo := range names {
 			repos[repo] = true
@@ -182,7 +184,7 @@ func (c Consumer) removeRetiredStore(ctx context.Context, engine string) error {
 	}
 	defer lock.Close()
 	dir := filepath.Join(c.Root, engine)
-	repos, err := engineRepoDirs(dir)
+	repos, err := engineRepoDirs(dir, false)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -206,7 +208,7 @@ func (c Consumer) removeRetiredStore(ctx context.Context, engine string) error {
 				return nil
 			}
 		}
-		if _, err := prepareRegistrations(filepath.Join(dir, repo), engine); err != nil {
+		if _, err := checkoutRegistrations(filepath.Join(dir, repo), engine); err != nil {
 			return err
 		}
 	}
@@ -228,12 +230,12 @@ func storeEngines(root string) ([]string, error) {
 		rejectOpaqueDirectories(root, dirs.skipped, ValidEngineHash)
 }
 
-func engineRepos(engineDir string) ([]string, error) {
-	repos, err := engineRepoDirs(engineDir)
+func engineRepos(engineDir string, allowRegularRootFiles bool) ([]string, error) {
+	repos, err := engineRepoDirs(engineDir, allowRegularRootFiles)
 	return slices.DeleteFunc(repos, func(repo string) bool { return !ValidRepo(repo) }), err
 }
 
-func engineRepoDirs(engineDir string) ([]string, error) {
+func engineRepoDirs(engineDir string, allowRegularRootFiles bool) ([]string, error) {
 	hosts, err := listDirs(engineDir)
 	if err != nil {
 		return nil, err
@@ -241,7 +243,7 @@ func engineRepoDirs(engineDir string) ([]string, error) {
 	var repos []string
 	var failures []error
 	for _, entry := range hosts.skipped {
-		if entry.Type().IsRegular() && (entry.Name() == "marks-read" || entry.Name() == "marks-read.lock" ||
+		if entry.Type().IsRegular() && (allowRegularRootFiles || entry.Name() == "marks-read" || entry.Name() == "marks-read.lock" ||
 			strings.HasPrefix(entry.Name(), atomicWritePrefix)) {
 			continue
 		}
@@ -332,7 +334,7 @@ func (c Consumer) gcRepoLocked(ctx context.Context, engineHash, repo string, loc
 					}
 				}
 			} else {
-				retained, registrationErr := prepareRegistrations(dir, engine)
+				retained, registrationErr := checkoutRegistrations(dir, engine)
 				if registrationErr == nil {
 					err = errors.Join(err, collectGenerations(bases, retiredGenerations, retained))
 				} else {
