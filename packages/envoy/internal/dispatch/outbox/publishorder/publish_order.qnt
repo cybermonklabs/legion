@@ -586,6 +586,7 @@ module publish_order_small {
   val strictOrder = M::strictOrder
   val nothingLost = M::nothingLost
   val published = M::published
+  temporal everyEventPublished = M::everyEventPublished
 }
 
 /// The same with an orderly stop, for the property that every event is published in the end.
