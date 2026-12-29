@@ -36,6 +36,7 @@ import { cutCommand } from "./host-records-cut-command";
 import { Host, type Rig } from "./host-records-host";
 import { type CutSession, killedAtTheRow } from "./host-records-kill-at-the-row";
 import type { Model } from "./host-records-model";
+import { type LineSession, lineStopsNothing } from "./host-records-line-stops-nothing";
 import type { Schedule, Selection } from "./host-records-options";
 import { outageLine } from "./host-records-outage-line";
 import { oldLauncherSaves } from "./host-records-old-launcher";
@@ -756,6 +757,46 @@ export class Scenarios {
       capture: (label) => host.capture(label),
     };
   }
+  /** The held turn follows a topic that the session follows already, since a new follow would wait for the records. */
+  private async lineOf(host: Host, isTerminal: boolean): Promise<LineSession> {
+    const topic = `notifications.team.host-records-line-${randomUUID()}`;
+    await follow(this, host, topic);
+    return {
+      relay: this.relay,
+      id: host.id,
+      dir: host.dir,
+      tag,
+      prompt: (words) => host.prompt(words),
+      heldTurn: async (words) => {
+        this.model.hold(words);
+        await host.prompt(`${words} HOST-RECORDS-FOLLOW:${topic}`);
+        await until("the turn with a tool call to reach the model", () =>
+          this.model.requests.some(({ input }) => JSON.stringify(input.messages).includes(words))
+            ? true
+            : undefined
+        );
+        return () => this.model.release(words);
+      },
+      requests: async () => this.model.requests.map(({ input }) => JSON.stringify(input.messages)),
+      rows: async () =>
+        matching(await host.stored("transcript"), host.id, "").map((row) => ({
+          at: Date.parse(row.timestamp),
+          text: rowText(row),
+        })),
+      kept: async () => heldNotes(await host.stored("transcript")).join("\n"),
+      silence: (isSilent) => (isSilent ? host.control("read") : host.clearControl()),
+      asked: async () =>
+        jsonl(await host.file("events"))
+          .filter(({ operation }) => operation === "read")
+          .map(({ at }) => at),
+      cutOff: async () =>
+        jsonl(await host.stored("transcript")).filter((row) =>
+          rowText(row).startsWith("[Request interrupted")
+        ).length,
+      capture: (label) => host.capture(label),
+      ...(isTerminal ? {} : { isCard: true }),
+    };
+  }
   /** How a session behind the bridge is stopped at a row: its plugin is a process of its own, and stops before a busy Claude Code writes the row. */
   private cutSession(host: Host): CutSession {
     return {
@@ -876,6 +917,7 @@ export class Scenarios {
             "side-question",
             "terminal-save",
             "outage-line",
+            "line-stops-nothing",
             "records-silent",
             "records-damaged",
           ].includes(schedule.name)));
@@ -915,6 +957,10 @@ export class Scenarios {
           break;
         case "records-damaged":
           await damagedRecords(this.recordsOf(host));
+          break;
+        case "line-stops-nothing":
+        case `line-stops-nothing${BY_BRIDGE}`:
+          await lineStopsNothing(await this.lineOf(host, terminal));
           break;
         case "effect-before-record":
           await crashes("after-confirmRow");

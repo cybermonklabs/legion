@@ -1,3 +1,4 @@
+import { piLineStopsNothing } from "./host-records-line-stops-nothing";
 import type { Schedule } from "./host-records-options";
 import { shellCommand } from "./host-records-pi-commands";
 import {
@@ -65,6 +66,7 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
     placement: ["local"],
     run: databaseAnswersAgain,
   },
+  { case: "outage", name: "line-stops-nothing", placement: ["local"], run: piLineStopsNothing },
   {
     case: "upgrade",
     name: "legacy-takeover",

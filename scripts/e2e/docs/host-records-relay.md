@@ -94,8 +94,9 @@ Schedules that need a newer version are selected only with it, and `report.json`
   The [Claude handled helper](lib/host-records-claude-handled.md) describes `message-kinds`, `side-question`, `over-20000-records`, `two-routes`, `later-attempts` and `nats-restore`.
   The [outage step](lib/host-records-outage-line.md) describes `outage-line`, which runs in a terminal, because the notice of an outage starts a turn in a Legion pane.
 
-- `outage`: `before-admission`, `after-exposure`, `records-silent`, `records-damaged`.
-  The [unanswered records](lib/host-records-unanswered-records.md) describe the last two, which run in a terminal for the same reason.
+- `outage`: `before-admission`, `after-exposure`, `records-silent`, `records-damaged`, `line-stops-nothing`, `line-stops-nothing-by-bridge`.
+  The [unanswered records](lib/host-records-unanswered-records.md) describe `records-silent` and `records-damaged`, which run in a terminal for the same reason.
+  The [line that stops nothing](lib/host-records-line-stops-nothing.md) describes the last two, one in a terminal and one behind the bridge of a Legion pane.
 
 - `upgrade`: `legacy-takeover`, `return-and-back`, `cut-command`, `pasted-card`, `keeper-blank-line`, and with a newer Claude Code `waiting-message` and `card-in-a-turn`.
   The [return schedule](lib/host-records-return.md) goes from the base release to the head, back, and forward again.
@@ -135,8 +136,9 @@ Schedules that need a newer version are selected only with it, and `report.json`
   The [answer schedules](lib/host-records-answers.md) describe the three that begin with `answer-`.
   The [outage step](lib/host-records-outage-line.md) describes `outage-line`.
 
-- `outage`: `before-admission`, `after-exposure`, `database-stall`, `database-answers-again` (the last two with the journal in PostgreSQL).
+- `outage`: `before-admission`, `after-exposure`, `database-stall`, `database-answers-again` (these two with the journal in PostgreSQL), `line-stops-nothing`.
   `database-stall` needs a release that confirms a saved line, and is refused with exit 2 under `HOST_RECORDS_PI_UNCONFIRMED=1`; `database-answers-again` runs on both.
+  The [line that stops nothing](lib/host-records-line-stops-nothing.md) describes the last.
 
 - `upgrade`: `legacy-takeover`, `cut-command`.
   The [cut command](lib/host-records-cut-command.md) returns to the base release while a command runs, and goes forward again.
@@ -165,8 +167,8 @@ Excluded for Oh My Pi: `lost-record` (Pi stores records in the conversation jour
   The [outage step](lib/host-records-outage-line.md) describes `outage-line`.
   The [pod session](lib/host-records-codex-pod.md) describes the `pod-*` rows, in which one session id that a pod gives stands over several threads.
 
-- `outage`: `before-admission`, `after-exposure`, `records-silent`, `records-damaged`.
-  The [unanswered records](lib/host-records-unanswered-records.md) describe the last two.
+- `outage`: `before-admission`, `after-exposure`, `records-silent`, `records-damaged`, `line-stops-nothing`.
+  The [unanswered records](lib/host-records-unanswered-records.md) describe the third and the fourth, and the [line that stops nothing](lib/host-records-line-stops-nothing.md) the last.
 
 - `upgrade`: `legacy-takeover`, `return-and-back`.
 

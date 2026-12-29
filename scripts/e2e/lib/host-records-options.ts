@@ -64,6 +64,8 @@ const schedules: readonly Schedule[] = [
   { case: "outage", name: "after-exposure", placement: ["local"] },
   { case: "outage", name: "records-silent", placement: ["local"] },
   { case: "outage", name: "records-damaged", placement: ["local"] },
+  { case: "outage", name: "line-stops-nothing", placement: ["local"] },
+  { case: "outage", name: "line-stops-nothing-by-bridge", placement: ["local"] },
   { case: "upgrade", name: "legacy-takeover", placement: ["local"], base: true },
   { case: "upgrade", name: "return-and-back", placement: ["local"], base: true },
   { case: "upgrade", name: "cut-command", placement: ["local", "pod"], base: true },

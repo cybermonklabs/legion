@@ -49,6 +49,7 @@ export const codexSchedules: readonly CodexSchedule[] = [
   { host: "codex", case: "outage", name: "after-exposure", placement: ["local"] },
   { host: "codex", case: "outage", name: "records-silent", placement: ["local"] },
   { host: "codex", case: "outage", name: "records-damaged", placement: ["local"] },
+  { host: "codex", case: "outage", name: "line-stops-nothing", placement: ["local"] },
   { host: "codex", case: "upgrade", name: "legacy-takeover", placement: ["local"], base: true },
   { host: "codex", case: "upgrade", name: "return-and-back", placement: ["local"], base: true },
   { host: "codex", case: "lost-record", name: "marked-card-fork", placement: ["local"] },

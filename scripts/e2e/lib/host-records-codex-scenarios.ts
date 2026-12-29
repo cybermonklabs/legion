@@ -36,6 +36,7 @@ import {
 } from "./host-records-codex-transitions";
 import type { Rig } from "./host-records-host";
 import { type CutSession, killedAtTheRow } from "./host-records-kill-at-the-row";
+import { type LineSession, lineStopsNothing } from "./host-records-line-stops-nothing";
 import type { Schedule, Selection } from "./host-records-options";
 import { outageLine } from "./host-records-outage-line";
 import type { Relay } from "./host-records-relay-wire";
@@ -642,6 +643,44 @@ export class CodexScenarios {
       capture: (label) => host.capture(label),
     };
   }
+  private lineOf(host: CodexHost): LineSession {
+    const withATool = (words: string): string => `${words} HOST-RECORDS-TOOL:${randomUUID()}:1`;
+    return {
+      relay: this.relay,
+      id: host.id,
+      dir: host.dir,
+      tag: marker,
+      prompt: (words) => host.type(withATool(words)),
+      heldTurn: async (words) => {
+        this.model.hold(words);
+        await host.type(withATool(words));
+        await until("the turn with a tool call to reach the model", () =>
+          this.model.requests.some(({ latest }) => latest.includes(words)) ? true : undefined
+        );
+        return () => this.model.release(words);
+      },
+      requests: async () => this.model.requests.map(({ whole }) => whole),
+      rows: async () =>
+        host.shown("").map(({ row, text }) => ({ at: Date.parse(row.timestamp), text })),
+      kept: async () => host.waitingItems(),
+      silence: async (isSilent) => (isSilent ? host.control("read") : host.clearControl()),
+      asked: async () =>
+        host
+          .events()
+          .filter(({ operation }) => operation === "read")
+          .map(({ at }) => at),
+      cutOff: async () =>
+        host
+          .rollouts()
+          .reduce(
+            (sum, { rows }) =>
+              sum + rows.filter(({ row }) => row.payload?.type === "turn_aborted").length,
+            0
+          ),
+      capture: (label) => host.capture(label),
+      readsAtToolCalls: true,
+    };
+  }
   private async sideQuestion(host: CodexHost): Promise<void> {
     const asked = (id: string) =>
       this.model.requests.filter(({ latest }) => latest.includes(`HOST-RECORDS-SIDE:${id}`)).length;
@@ -732,6 +771,9 @@ export class CodexScenarios {
           break;
         case "outage/records-damaged":
           await damagedRecords(this.recordsOf(await this.started(dir)));
+          break;
+        case "outage/line-stops-nothing":
+          await lineStopsNothing(this.lineOf(await this.started(dir)));
           break;
         case "conformance/effect-before-record":
           await this.crash(await this.started(dir), "after-confirmRow");
