@@ -140,7 +140,7 @@ What stands behind it, the connection with its rights, is not written here yet.
   Else the service gives the message to the next holder again.
   It waits 10 seconds for them at most, and not at all where the rights refuse the role.
   Where the service has lost the lease and a claim since then has no answer, the library first looks for the epoch that this claim may have won.
-  A release waits for nothing else: neither a `read` without an answer nor a pause that was named for another call holds it back.
+  Behind a `read` or a claim without an answer it waits 5 seconds at most, and behind a pause that was named for another call not at all.
   On a new connection the release waits up to 5 seconds for their answers, since one that overtakes them has the same effect.
   After the answer `claim_again` it waits for nothing: the service holds that epoch no longer.
 

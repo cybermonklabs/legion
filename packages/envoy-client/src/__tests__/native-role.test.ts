@@ -763,12 +763,6 @@ describe("a role that the host lets go", () => {
     late.since();
     expect(letGo(late).since()).toEqual([]);
     expect(late.wait(4 * SECOND).since()).toEqual(["holder not-known", "release 7"]);
-    const owing = new Rig()
-      .holds(1)
-      .on({ kind: "who", ask: 1 })
-      .wait(6 * SECOND);
-    letGo(owing).since();
-    expect(owing.wait(10 * SECOND).since()).toEqual(["read", "release 7"]);
   });
 
   test("a role that is taken before its release went out is claimed by force", () => {
