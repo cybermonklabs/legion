@@ -37,6 +37,10 @@ func limitToTransactionBound(ctx context.Context, tx pgx.Tx) error {
 	return store.LimitTransactionToDeadline(ctx, tx)
 }
 
+type committer interface {
+	Commit(ctx context.Context) error
+}
+
 type commitPastBoundError struct {
 	err error
 }
