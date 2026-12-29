@@ -250,7 +250,7 @@ export function countedImages(listed: ListedImages): ListedImages {
   return counted === 0 ? {} : { imagesOmitted: counted };
 }
 
-export function listRowImages(
+export function listEventImages(
   host: unknown,
   content: unknown,
   tie: string,
@@ -258,8 +258,19 @@ export function listRowImages(
 ): ListedImages {
   const row = typeof host === "object" && host !== null ? host : undefined;
   const described = row === undefined ? undefined : describedRows.get(row);
-  if (described !== undefined) return withMade(described, 0, tie, mint, {});
+  return described === undefined
+    ? listImages(content, tie, mint)
+    : withMade(described, 0, tie, mint, {});
+}
+
+export function listRowImages(
+  host: unknown,
+  content: unknown,
+  tie: string,
+  mint: MintImageCursor | undefined
+): ListedImages {
   const listed = listImages(content, tie, mint);
+  const row = typeof host === "object" && host !== null ? host : undefined;
   const made = row === undefined ? undefined : madePictures(row);
   if (made === undefined) return listed;
   return withMade(made, Array.isArray(content) ? content.length : 0, tie, mint, listed);
