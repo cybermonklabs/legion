@@ -3137,6 +3137,8 @@ func searchAtACutAnswersMains(t *testing.T) {
 		settings           []string
 		mainRead, bothRead int
 		main               statementAnswer
+		parameters         searchParameters
+		words              bool
 	}
 	var cases []cutCase
 	var oracle []searchAtACutRead
@@ -3173,6 +3175,7 @@ func searchAtACutAnswersMains(t *testing.T) {
 			name: shape.name, statement: statement.name, unfiltered: shape.unfiltered, meaning: statement.meaning,
 			held: held, live: live, arguments: arguments, settings: settings,
 			mainRead: len(oracle), bothRead: -1,
+			parameters: parameters, words: statement.meaning && statement.ranksFirst,
 		}
 		oracle = append(oracle, searchAtACutRead{statement: mainAt8853AsOfStatement(base, statement.meaning, cut.Time(), set),
 			arguments: arguments, settings: settings, prepared: true})
@@ -3232,6 +3235,9 @@ func searchAtACutAnswersMains(t *testing.T) {
 	var checked []cutCase
 	for _, c := range cases {
 		if c.held {
+			if c.words {
+				c.arguments = append(slices.Clone(c.arguments), searchMeaningArgumentsAtACut(t, w.database, cut, c.parameters, true, w.embedder.Identity())[searchWordsParam-1])
+			}
 			lives = append(lives, searchAtACutRead{statement: c.live, arguments: c.arguments, settings: c.settings})
 			checked = append(checked, c)
 		}

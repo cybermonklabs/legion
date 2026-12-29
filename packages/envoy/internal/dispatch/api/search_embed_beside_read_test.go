@@ -194,6 +194,42 @@ func TestAFullSearchReadsItsKeywordCandidatesWhileItsQueryIsEmbedded(t *testing.
 	requireEmbeddingBesideRead(t, record, searchOutcomeOK, embeddingHeldPastTheRead)
 }
 
+func TestASearchAtACutRanksItsWordsWhileItsQueryIsEmbedded(t *testing.T) {
+	t.Parallel()
+	embedder, trace := newGatedQueryEmbedder("sextant", nil), &statementTrace{}
+	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: trace, cutStatementBound: pastTheRun})
+	database.TextVersionsReachMargin = asOfReachMargin
+	issue := createInteractionIssue(t, handler, "BESIDE", "Sextant calibration", "The sextant drifts by a degree.")
+	awaitBackgroundWrites(t, srv)
+	safeHorizon(t, srv)
+	cut := databaseCut(t, database)
+	fillTextVersionsPast(t, database, cut)
+	mark := len(trace.recorded())
+	sent := func(part string, ended bool) int {
+		return slices.IndexFunc(trace.recorded()[mark:], func(event statementTraceEvent) bool {
+			return event.ended == ended && strings.Contains(event.sql, part)
+		})
+	}
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- serveSearch(handler, searchAs(withAsOf(t, "/api/v1/search/results?q=sextant", cut), "alice", ""))
+	}()
+	testwait.Receive(t, "the search's query embedding to start", embedder.entered)
+	testwait.Until(t, "the words to be ranked while the query embedding is held", func() (string, bool) {
+		at := sent("'standing', (select", true)
+		return fmt.Sprintf("their statement ended at %d of the search's", at), at >= 0
+	})
+	if at := sent("meaning_ask_candidates", false); at >= 0 {
+		t.Errorf("the page's statement was sent at %d, before the query was embedded", at)
+	}
+	close(embedder.gate)
+	response := testwait.Receive(t, "the search at the cut", answered)
+	answer := decodeBody[displaymodel.SearchResponse](t, response)
+	if answer.Degraded != "" || len(answer.Results) == 0 || answer.Results[0].ID != issue.Key {
+		t.Errorf("the search answered %+v degraded %q, want first the issue %s, unmarked", answer.Results, answer.Degraded, issue.Key)
+	}
+}
+
 func TestAFullSearchWhoseEmbeddingFailsAfterItsReadAnswersByKeywordsFromThatRead(t *testing.T) {
 	t.Parallel()
 	response, record := embedBesideRead(t, newGatedQueryEmbedder("sextant", errors.New("the model service refused the query")), 0)

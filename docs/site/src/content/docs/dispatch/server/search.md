@@ -202,6 +202,10 @@ A search by meaning at a past time takes the embedded texts nearest first, and t
 It compares every embedded text of the kinds it searches, in one project or in all: it orders by the distance plus 0, which no vector index can serve.
 The walk of a vector index is approximate and can miss a text, and PostgreSQL would choose it wherever the estimated cost of the tests hides the difference between the walk and the sort.
 A text whose distance is not a number, as that of a zero vector, is left out, as a vector index leaves it out.
+A search by meaning at a past time with no status, author or `updated_since` ranks the texts by their words in a statement of its own (`searchAsOfWordsQuery`), which it sends while its query is embedded.
+The page's statement takes that ranking as a parameter, and reads an issue or a document only when its rank can put it on the page.
+So the search holds its connection while it waits for the embedding, as a search of the present does.
+A search that names a project its reader may not see searches by keywords alone, so that its time does not tell how many texts the project holds.
 A document whose text changed after the past time is matched by the text it held then before its issue is read at that time, because reading an issue at a past time costs more than matching a text.
 The past-time keyword statement for comments and documents alone inlines `q` too unless the caller asked for `keywords_only`, so Query Insights lists it under another statement hash than the other past-time statement.
 In a search of the present, a walk of a vector index that ends short of its limit while more rows match is replaced by an exact sort, so that it never gives fewer candidates than an exact read.

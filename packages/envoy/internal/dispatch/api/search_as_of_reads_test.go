@@ -16,12 +16,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -59,7 +62,7 @@ func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 	built := newCutReadsCorpus(t, cutReadsCounts, false)
 	at := store.TextVersions{Cut: built.cut.Time()}
 	unsorted := append(slices.Clone(searchMeaningScan), "set local enable_sort = off")
-	walked := func(project, sql string) []string {
+	walked := func(project string, ranksFirst bool, sql string) []string {
 		t.Helper()
 		bound, err := asof.Bind(sql, built.cut)
 		if err != nil {
@@ -67,7 +70,7 @@ func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 		}
 		parameters := searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit,
 			who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
-		args := searchMeaningQueryArguments(asof.WithCut(t.Context(), built.cut), parameters, queryVector(), (&fakeEmbedder{}).Identity())
+		args := searchMeaningArgumentsAtACut(t, built.database, built.cut, parameters, ranksFirst, (&fakeEmbedder{}).Identity())
 		var indexes []string
 		for _, node := range explaintest.Nodes(t, searchPlanAtTheCut(t, built.database, explaintest.Statement{SQL: bound, Args: args}, unsorted, "costs")) {
 			if strings.HasPrefix(node.Index, "embeddings_cosine") {
@@ -84,13 +87,56 @@ func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 			if project != "" {
 				sql = searchAsOfMeaningScopedQuery(at, ranksFirst, 0)
 			}
-			if got := walked(project, sql); len(got) != 0 {
+			if got := walked(project, ranksFirst, sql); len(got) != 0 {
 				t.Errorf("with no sort a search of the project %q that ranks first %t walks %v, want no vector index: the walk is approximate and can miss a text", project, ranksFirst, got)
 			}
-			if got := walked(project, strings.ReplaceAll(sql, searchComparedDistance, "x.embedding <=> $9::vector")); !slices.Equal(got, walks) {
+			if got := walked(project, ranksFirst, strings.ReplaceAll(sql, searchComparedDistance, "x.embedding <=> $9::vector")); !slices.Equal(got, walks) {
 				t.Errorf("the control, a search of the project %q that ranks first %t and orders by the distance alone, walks %v, want %v", project, ranksFirst, got, walks)
 			}
 		}
+	}
+}
+
+type wordsAhead struct {
+	*statementCounter
+	by    time.Duration
+	ahead atomic.Int64
+}
+
+func (d *wordsAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "'standing', (select") {
+		d.ahead.Add(int64(d.by))
+	}
+	return d.statementCounter.TraceQueryStart(ctx, conn, data)
+}
+
+func TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound(t *testing.T) {
+	t.Parallel()
+	built := newCutReadsCorpus(t, cutReadsCounts, false)
+	ahead := &wordsAhead{statementCounter: &statementCounter{}}
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: built.database, tracer: ahead,
+		clock:    clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(time.Duration(ahead.ahead.Load())) }),
+		embedder: &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}})
+	bound, _ := served.searchBoundsAtACut()
+	ahead.by = bound / 2
+	searchStatementSent(t, ahead.statementCounter, handler,
+		withAsOf(t, "/api/v1/search/results?"+url.Values{"q": {searchAtCutQuery}, "project": {built.project}}.Encode(), built.cut), built.cut.String(),
+		"meaning statements", func(sql string) bool { return strings.Contains(sql, "meaning_ask_candidates") }, cutRoutedPageCheck(0))
+	left := time.Duration(-1)
+	for _, sent := range ahead.sent {
+		if strings.Contains(sent.sql, "meaning_ask_candidates") {
+			break
+		}
+		if text, set := strings.CutPrefix(sent.sql, "set local statement_timeout = "); set {
+			milliseconds, err := strconv.Atoi(text)
+			if err != nil {
+				t.Fatalf("read the timeout of %q: %v", sent.sql, err)
+			}
+			left = time.Duration(milliseconds) * time.Millisecond
+		}
+	}
+	if most := bound - ahead.by; left > most || left < most/2 {
+		t.Errorf("after a ranking of the words that took %s of the %s of its search, the search's own statement may take %s, want what is left, at most %s", ahead.by, bound, left, most)
 	}
 }
 

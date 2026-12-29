@@ -196,8 +196,8 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutReadsCounts, false)
 	database, cut := built.database, built.cut
-	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), searchParameters{text: searchAtCutQuery, project: built.project, limit: searchDefaultLimit,
-		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}, queryVector(), (&fakeEmbedder{}).Identity())
+	args := searchMeaningArgumentsAtACut(t, database, cut, searchParameters{text: searchAtCutQuery, project: built.project, limit: searchDefaultLimit,
+		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}, true, (&fakeEmbedder{}).Identity())
 	liveSQL, err := asof.Bind(searchAsOfMeaningScopedQuery(store.TextVersions{Cut: cut.Time()}, true, 0), cut)
 	if err != nil {
 		t.Fatal(err)
@@ -206,7 +206,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	live, main := explaintest.Statement{SQL: liveSQL, Args: args}, explaintest.Statement{SQL: mainSQL, Args: args}
+	live, main := explaintest.Statement{SQL: liveSQL, Args: args}, explaintest.Statement{SQL: mainSQL, Args: args[:searchWordsParam-1]}
 	raw := cutWalkRawCounts(t, database, cut, live)
 	sampler := cutReadsSampler{database: database}
 	cutReadsEachCase(t, database, func(t *testing.T, c cutReadsCase) {
@@ -676,6 +676,20 @@ func (s *cutScans) one(t *testing.T, label string) displaymodel.SearchResponse {
 	return scanned[0].response
 }
 
+func searchMeaningArgumentsAtACut(t testing.TB, database *store.Store, cut asof.Cut, parameters searchParameters, ranksFirst bool, identity string) []any {
+	t.Helper()
+	ctx := asof.WithCut(t.Context(), cut)
+	arguments := searchMeaningQueryArguments(ctx, parameters, queryVector(), identity)
+	if !ranksFirst {
+		return arguments
+	}
+	var words json.RawMessage
+	if err := database.Pool.QueryRow(ctx, searchAsOfWordsQuery(store.TextVersions{Cut: cut.Time()}, parameters.kinds), searchAsOfWordsArguments(parameters)...).Scan(&words); err != nil {
+		t.Fatalf("rank the texts that hold the words of %q: %v", parameters.text, err)
+	}
+	return append(arguments, words)
+}
+
 func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, name string,
 	rawByProject map[string]map[string]map[string]int, parameters searchParameters) cutSearch {
 	t.Helper()
@@ -701,9 +715,9 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 	if err != nil {
 		t.Fatalf("bind main's statement of %s to the cut: %v", query.Encode(), err)
 	}
-	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), parameters, queryVector(), identity)
+	args := searchMeaningArgumentsAtACut(t, database, cut, parameters, parameters.ranksFirstAtACut(), identity)
 	search := cutSearch{name: name, query: query, pageSize: parameters.limit,
-		live: explaintest.Statement{SQL: live, Args: args}, main: explaintest.Statement{SQL: main, Args: args}}
+		live: explaintest.Statement{SQL: live, Args: args}, main: explaintest.Statement{SQL: main, Args: args[:searchWordsParam-1]}}
 	if _, found := rawByProject[parameters.project]; !found {
 		rawByProject[parameters.project] = cutWalkRawCounts(t, database, cut, search.live)
 	}
@@ -1317,10 +1331,32 @@ func cutRoutedStatement(t *testing.T, routed, live explaintest.Statement, offset
 	expected := slices.Clone(live.Args)
 	expected[cutArgOffset] = offset
 	for at := range expected {
+		if at == searchWordsParam-1 {
+			if sent, taken := cutWordsRead(t, routed.Args[at]), cutWordsRead(t, expected[at]); !slices.Equal(sent, taken) {
+				t.Errorf("%s: the route ranked the words' texts as %v, the head's statement takes %v", label, sent, taken)
+			}
+			continue
+		}
 		if !reflect.DeepEqual(routed.Args[at], expected[at]) {
 			t.Errorf("%s: the route sent $%d as %#v, the head's statement takes %#v", label, at+1, routed.Args[at], expected[at])
 		}
 	}
+}
+
+func cutWordsRead(t *testing.T, words any) []string {
+	t.Helper()
+	var held map[string][]json.RawMessage
+	if err := json.Unmarshal(words.(json.RawMessage), &held); err != nil {
+		t.Fatalf("decode the texts that hold the words: %v", err)
+	}
+	var rows []string
+	for name, group := range held {
+		for _, row := range group {
+			rows = append(rows, name+" "+string(row))
+		}
+	}
+	slices.Sort(rows)
+	return rows
 }
 
 func cutExpectedAbsent(t *testing.T, served *server, cut asof.Cut, page displaymodel.SearchResponse) string {
