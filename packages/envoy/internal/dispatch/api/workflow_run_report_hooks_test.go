@@ -394,7 +394,7 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 	t.Run("a live comment key cannot hide the exact report refusal", func(t *testing.T) {
 		release := make(chan struct{})
 		defer close(release)
-		rig.served.slowWrites.Store(http.MethodPost+" "+commentPath,
+		rig.served.hooks.slowWrites.Store(http.MethodPost+" "+commentPath,
 			&slowWriteArm{delay: contracts.IdempotencyRunLimit, released: release})
 		commentRequest := func() *http.Request {
 			r := worker.presenting(t, http.MethodPost, commentPath, "reporting-worker", commentBody)
@@ -450,7 +450,7 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 		release := make(chan struct{})
 		releaseComment := sync.OnceFunc(func() { close(release) })
 		defer releaseComment()
-		rig.served.slowWrites.Store(http.MethodPost+" "+commentPath,
+		rig.served.hooks.slowWrites.Store(http.MethodPost+" "+commentPath,
 			&slowWriteArm{delay: contracts.IdempotencyRunLimit, released: release})
 		comment := commentRequest()
 		go func() { commentAnswer <- rig.serve(comment) }()
