@@ -531,6 +531,7 @@ func (r timerTest) waitBehind(asBatch bool) {
 		_, err := lock.Exec(ctx, waiter)
 		result <- err
 	}()
+	reading := testwait.ReadingContext(r.t)
 	testwait.Until(r.t, "the waiter to queue on its advisory lock", func() (bool, bool) {
 		select {
 		case err := <-result:
@@ -538,7 +539,7 @@ func (r timerTest) waitBehind(asBatch bool) {
 		default:
 		}
 		var waiting bool
-		must(r.t, r.pool.QueryRow(r.ctx, `select exists(select 1 from pg_stat_activity where pid=$1 and `+lockwaittest.WaitingOn("advisory")+`)`, pid).Scan(&waiting))
+		must(r.t, r.pool.QueryRow(reading, `select exists(select 1 from pg_stat_activity where pid=$1 and `+lockwaittest.WaitingOn("advisory")+`)`, pid).Scan(&waiting))
 		return waiting, waiting
 	})
 	r.pause(time.Second)

@@ -1,6 +1,7 @@
 package advisorystore
 
 import (
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -13,7 +14,7 @@ func recordedGraph(t *testing.T) Graph {
 	t.Helper()
 	dir := os.Getenv(RecordEnv)
 	if dir == "" {
-		t.Skipf("%s is unset: the records come from the concurrent write tests run with it set, as .github/scripts/dispatch-lock-order.sh runs them", RecordEnv)
+		t.Skipf("%s is unset: the records come from the test binaries that run with it set", RecordEnv)
 	}
 	records, binaries, err := ReadRecords(dir)
 	if err != nil {
@@ -112,57 +113,112 @@ func TestAStatementOverTwoRowsOrdersThemBothWays(t *testing.T) {
 	}
 }
 
-// A create takes the owner lock of the issue it numbers, and of the document that issue owns or of
-// a new document no issue owns, which no other transaction can hold yet: those takes are classes
-// of their own, so a create's project-then-issue order meets no read mark's issue-then-project.
-func TestTheCreatedIssueAndItsDocumentAreClassesOfTheirOwn(t *testing.T) {
+// A created mark is provenance alone: a take of a key that its transaction creates is a take of
+// the key's row, so it closes the same cycle as an ordinary take of the row, whether the created
+// take is the one held or the one taken after it, and the records keep the class they recorded.
+func TestACreatedTakeIsATakeOfItsRow(t *testing.T) {
 	t.Parallel()
-	created := func(row *Row) string { return row.Name + createdSuffix }
-	records := []Record{
-		took("api/issue_create.go createIssueFrom", []string{OwnerProject.Name}, created(&OwnerIssue)),
-		took("docs/new_document.go CreateDocument", []string{OwnerProject.Name}, created(&OwnerArtifact)),
-		took("api/replies.go moveThreadReadIn", []string{OwnerIssue.Name}, OwnerProject.Name),
-		took("store/ownerlock.go LockOwners over a document and its project", []string{OwnerArtifact.Name}, OwnerProject.Name),
-	}
-	if cycles := NewGraph(records).Cycles(nil); len(cycles) != 0 {
-		t.Fatalf("the created classes give a cycle: %v", cycles)
-	}
-	for i := range records {
-		for j := range records[i].Takes {
-			records[i].Takes[j].Class = strings.TrimSuffix(records[i].Takes[j].Class, createdSuffix)
+	for _, pair := range []struct {
+		row, other *Row
+		want       []string
+	}{
+		{&OwnerIssue, &OwnerProject, []string{"owner-lock/issue", "owner-lock/project"}},
+		{&OwnerArtifact, &OwnerProject, []string{"owner-lock/artifact", "owner-lock/project"}},
+		{&DocumentRoom, &IssueRank, []string{"document-room", "issue-rank"}},
+	} {
+		created := pair.row.Name + createdSuffix
+		for _, c := range []struct {
+			endpoint string
+			records  []Record
+		}{
+			{"held", []Record{
+				took("api/planted.go:10 writeA", []string{created}, pair.other.Name),
+				took("api/planted.go:20 writeB", []string{pair.other.Name}, pair.row.Name),
+			}},
+			{"taken", []Record{
+				took("api/planted.go:10 writeA", []string{pair.other.Name}, created),
+				took("api/planted.go:20 writeB", []string{pair.row.Name}, pair.other.Name),
+			}},
+		} {
+			t.Run(created+" "+c.endpoint, func(t *testing.T) {
+				t.Parallel()
+				cycles := NewGraph(c.records).Cycles(exemptEdges())
+				if len(cycles) != 1 {
+					t.Fatalf("a %s take of %s gives %d cycles with an ordinary take of the row, want the one between %v: %v", c.endpoint, created, len(cycles), pair.want, cycles)
+				}
+				classes := slices.Sorted(slices.Values(cycles[0].Classes))
+				if !slices.Equal(classes, pair.want) {
+					t.Errorf("the cycle runs through %v, want %v", classes, pair.want)
+				}
+				text := cycles[0].String()
+				for _, site := range []string{"writeA", "writeB"} {
+					if !strings.Contains(text, site) {
+						t.Errorf("the cycle does not name %s:\n%s", site, text)
+					}
+				}
+				recorded := c.records[0].Takes[0].Class
+				if c.endpoint == "held" {
+					recorded = c.records[0].Held[0].Class
+				}
+				if recorded != created {
+					t.Errorf("the graph rewrote the recorded class %q as %q", created, recorded)
+				}
+			})
 		}
-	}
-	if cycles := NewGraph(records).Cycles(nil); len(cycles) == 0 {
-		t.Fatal("the same records with the created classes taken off give no cycle, so the annotation proves nothing")
 	}
 }
 
-// A take of a created class never waits, so it adds no edge into the class: an upload that holds
-// an issue's lock when it takes the room of a document it creates, and a create that holds the
-// room of its new spec when it takes the rank lock, close no cycle with the board PATCH, since no
-// transaction can wait for a room another one created. The same records with the room's created
-// class taken off close one through the listed cycle's exempt edge.
-func TestATakeOfACreatedClassClosesNoCycle(t *testing.T) {
+// A try never waits, so it adds no edge into what it took; what it took orders the blocking takes
+// after it in its transaction, as any held class does.
+func TestATryOrdersOnlyTheTakesAfterIt(t *testing.T) {
 	t.Parallel()
-	room := DocumentRoom.Name + createdSuffix
-	records := []Record{
-		took("api/artifacts.go storeArtifact", []string{OwnerIssue.Name}, room),
-		took("api/issue_create.go createIssueFrom", []string{room}, IssueRank.Name),
-		took("api/issue_patch.go writeIssue", []string{IssueRank.Name}, OwnerIssue.Name),
+	tried := took("api/planted.go:10 tryRank", []string{OwnerIssue.Name}, IssueRank.Name)
+	tried.Tried = true
+	g := NewGraph([]Record{
+		tried,
+		took("api/planted.go:11 afterTheTry", []string{IssueRank.Name, OwnerIssue.Name}, PriorityRank.Name),
+		took("api/planted.go:20 writeB", []string{IssueRank.Name}, OwnerIssue.Name),
+	})
+	want := []Edge{{IssueRank.Name, OwnerIssue.Name}, {IssueRank.Name, PriorityRank.Name}, {OwnerIssue.Name, PriorityRank.Name}}
+	got := slices.SortedFunc(maps.Keys(g), func(a, b Edge) int { return strings.Compare(a.String(), b.String()) })
+	if !slices.Equal(got, want) {
+		t.Fatalf("a try and the takes around it give the edges %v, want %v", got, want)
 	}
-	if cycles := NewGraph(records).Cycles(exemptEdges()); len(cycles) != 0 {
-		t.Fatalf("takes of a created room close a cycle: %v", cycles)
+	if cycles := g.Cycles(nil); len(cycles) != 0 {
+		t.Errorf("a try closed a cycle: %v", cycles)
 	}
-	for i := range records {
-		for j := range records[i].Held {
-			records[i].Held[j].Class = strings.TrimSuffix(records[i].Held[j].Class, createdSuffix)
+}
+
+// The graph names each class by its row, so the order places each row of the registry once and
+// no other class.
+func TestTheOrderPlacesEachRowOnce(t *testing.T) {
+	t.Parallel()
+	placed := map[string]int{}
+	for _, class := range Order {
+		placed[class]++
+	}
+	for _, row := range Rows {
+		if placed[row.Name] != 1 {
+			t.Errorf("Order places %s %d times, want once", row.Name, placed[row.Name])
 		}
-		for j := range records[i].Takes {
-			records[i].Takes[j].Class = strings.TrimSuffix(records[i].Takes[j].Class, createdSuffix)
-		}
+		delete(placed, row.Name)
 	}
-	if cycles := NewGraph(records).Cycles(exemptEdges()); len(cycles) == 0 {
-		t.Fatal("the same records with the created class taken off close no cycle, so the test proves nothing")
+	for class := range placed {
+		t.Errorf("Order places %s, which is no row of the registry", class)
+	}
+}
+
+// A write takes a document's room before its spec root's terms: the order check passes that order
+// and fails the other, which no known cycle exempts.
+func TestTheOrderPutsADocumentRoomBeforeSpecTerms(t *testing.T) {
+	t.Parallel()
+	roomFirst := NewGraph([]Record{took("docs/planted.go:10 carryApproval", []string{DocumentRoom.Name}, SpecTerms.Name)})
+	if problems := roomFirst.Inversions(Order, exemptEdges()); len(problems) != 0 {
+		t.Errorf("a take of %s under %s runs against the order: %v", SpecTerms.Name, DocumentRoom.Name, problems)
+	}
+	termsFirst := NewGraph([]Record{took("api/planted.go:20 reopen", []string{SpecTerms.Name}, DocumentRoom.Name)})
+	if problems := termsFirst.Inversions(Order, exemptEdges()); len(problems) != 1 {
+		t.Errorf("a take of %s under %s gives %d problems, want the one edge against the order: %v", DocumentRoom.Name, SpecTerms.Name, len(problems), problems)
 	}
 }
 

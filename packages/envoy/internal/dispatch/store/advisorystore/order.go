@@ -26,22 +26,22 @@ type Graph map[Edge][]EdgeSite
 
 const maxSites = 8
 
-// NewGraph is the graph of records. An edge from a class to itself is not judged: one statement
-// takes the keys of one row in the order of their hashes, and the dependency locks of several
-// projects are taken in hash order on purpose (api/issue_parent.go). A statement that takes
-// several classes takes their keys in the order of their hashes, so it adds edges both ways
+// NewGraph is the graph of records, whose classes are rows: a take that CreatedOwner or
+// CreatedRoom marked is a take of its row at either end of an edge, as any other take of the row
+// is, and the records keep the class they recorded. An edge from a class to itself is not judged:
+// one statement takes the keys of one row in the order of their hashes, and the dependency locks
+// of several projects are taken in hash order on purpose (api/issue_parent.go). A statement that
+// takes several classes takes their keys in the order of their hashes, so it adds edges both ways
 // between them. A try never waits, so it adds no edge into what it took, as lockdep's trylock
-// does not; a class it took orders the takes after it as any held class does. Nor does a take of a
-// created class (CreatedOwner, CreatedRoom): no other transaction can hold the key of something
-// its transaction creates, so that take never waits either, and a cycle through it could never
-// deadlock; a created class held orders the takes after it.
+// does not; a class it took orders the takes after it as any held class does.
 func NewGraph(records []Record) Graph {
 	g := Graph{}
 	add := func(from, to Taken) {
-		if from.Class == to.Class {
+		e := Edge{strings.TrimSuffix(from.Class, createdSuffix), strings.TrimSuffix(to.Class, createdSuffix)}
+		if e.From == e.To {
 			return
 		}
-		e, site := Edge{from.Class, to.Class}, EdgeSite{from.Site, to.Site}
+		site := EdgeSite{from.Site, to.Site}
 		if sites := g[e]; len(sites) < maxSites && !slices.Contains(sites, site) {
 			g[e] = append(sites, site)
 		}
@@ -51,9 +51,6 @@ func NewGraph(records []Record) Graph {
 			continue
 		}
 		for _, took := range r.Takes {
-			if strings.HasSuffix(took.Class, createdSuffix) {
-				continue
-			}
 			for _, held := range r.Held {
 				add(held, took)
 			}
@@ -433,9 +430,9 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 	return records, binaries, nil
 }
 
-// Order is the published lock order, every row of the registry and the created classes once each:
-// a transaction takes a class only after each class it holds that comes before it here, but for
-// a known cycle's exempt edges. The recorded edges decide where a class that they name stands; a
+// Order is the published lock order, every row of the registry once each: a transaction takes a
+// row only after each row it holds that comes before it here, but for a known cycle's exempt
+// edges. The recorded edges decide where a row that they name stands; a
 // row that no recorded edge names stands where the code of its writers takes it: an access write
 // takes the approval lock of the person it removes, a group's name and then that group's owner
 // before a project's owner lock (access.LockForAccessWrite, access.PutGroup), and the session
@@ -506,16 +503,13 @@ var Order = []string{
 	OwnerArtifact.Name,
 	OwnerIssue.Name,
 	OwnerProject.Name,
-	DocumentRoom.Name + createdSuffix,
 	IssueRank.Name,
-	SpecTerms.Name,
 	ConditionalEditQueue.Name,
 	ProjectCopies.Name,
 	DecisionStep.Name,
 	DecisionRestore.Name,
 	DocumentRoom.Name,
-	OwnerIssue.Name + createdSuffix,
-	OwnerArtifact.Name + createdSuffix,
+	SpecTerms.Name,
 	PriorityRank.Name,
 	SlackChannels.Name,
 	SessionOwner.Name,

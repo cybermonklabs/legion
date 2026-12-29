@@ -46,6 +46,7 @@ func statementTimeoutIn(t *testing.T, tx pgx.Tx) time.Duration {
 
 func awaitQueuedBehind(t *testing.T, holder pgx.Tx, pid uint32, answered <-chan error) {
 	t.Helper()
+	reading := testwait.ReadingContext(t)
 	testwait.Until(t, "the waiter to queue behind the held lock", func() (bool, bool) {
 		select {
 		case err := <-answered:
@@ -53,7 +54,7 @@ func awaitQueuedBehind(t *testing.T, holder pgx.Tx, pid uint32, answered <-chan 
 		default:
 		}
 		var queued bool
-		must(t, holder.QueryRow(t.Context(), `
+		must(t, holder.QueryRow(reading, `
 			select exists (select 1 from pg_locks where pid = $1 and not granted and pg_backend_pid() = any(pg_blocking_pids(pid)))
 		`, pid).Scan(&queued))
 		return queued, queued
