@@ -90,6 +90,7 @@ func shouldPing(_ context.Context, params pgxpool.ShouldPingParams) bool {
 
 func closeWhenContextEnds(config *pgxpool.Config) {
 	config.ConnConfig.BuildContextWatcherHandler = func(pgConn *pgconn.PgConn) ctxwatch.Handler {
+		pgConn.CustomData()[preparationCleanupKeepsContextKey] = struct{}{}
 		return &pgconn.DeadlineContextWatcherHandler{Conn: pgConn.Conn()}
 	}
 }

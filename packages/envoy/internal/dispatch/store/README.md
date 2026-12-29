@@ -85,15 +85,30 @@ These additional forms are admitted only for execution after the lift, not for p
 Unknown SQL, query-rewriter arguments and a connection already in a transaction are refused before sending anything and leave the session open.
 A batch failure closes the session because a lock can be granted before the statement reports an error.
 
+## A preparation that fails after its Parse
+
+pgx prepares a statement with a Parse and a Describe.
+Where the Describe fails, PostgreSQL keeps the name that the Parse made, and pgx closes it only at the connection's next `Conn.Prepare`.
+A batch prepares under the same name without that step, so a batch of the same text fails with SQLSTATE 42P05, and a later `Conn.Prepare` closes a name that is in use again, after which the text fails with 26000.
+The store's pools therefore close the name before the failed statement answers (`withFailedPreparationCleanup`), with one Close and one Sync.
+Request pools detach that cleanup under `AbortedStatementBound`.
+Pools configured with `closeWhenContextEnds` keep the statement's context and deadline, so a failed Describe cannot extend a health probe's bound.
+A connection whose name PostgreSQL does not close is retired by closing its raw transport before pgx's state, so TLS shutdown cannot add a fresh close-notify wait.
+
+The cleanup is a second `Conn.Prepare`, since that call alone clears pgx's own record of the name.
+It depends on the order inside that call: pgx closes the failed name, calls `TracePrepareStart`, and then refuses an ended context before it sends a Parse.
+The tracer returns an ended context there, so it wraps every other prepare tracer of the pool; a tracer composed around it that replaces the context would let the cleanup send a Parse.
+
 ## Wire-observed test fixtures
 
-The raw socket observers used by session-lock tests, `storetest.SentStore` and cancellation fixtures require a separately configured local PostgreSQL fixture with `sslmode=disable`.
+The raw socket observers used by session-lock and failed-preparation tests, `storetest.SentStore` and cancellation fixtures require a separately configured local PostgreSQL fixture with `sslmode=disable`.
 They refuse primary or fallback TLS settings before dialing, without changing certificate verification or authentication settings.
 The observers validate the entire original host and fallback set before dialing and pin any resolved `localhost` addresses; plaintext TCP destinations must resolve only to loopback addresses, and Unix sockets are local fixtures too.
 The cancel proxy retains the original upstream configuration separately from the pool configuration that it rewrites to reach its listener, binds each backend's protocol cancel identity to the peer that carried its connection, and forwards held cancels only to that peer under its bound.
 Its optional client-facing TLS protects the test client leg, not the upstream leg.
 The observers wrap the socket rather than `Frontend.Trace` because `pgconn.ExecBatch` writes directly to the connection.
 A post-TLS connection wrapper is unsuitable: pgx needs the concrete `*tls.Conn` for SCRAM channel binding.
+The failed-preparation TLS retirement test injects protocol faults through `BuildFrontend` without wrapping the established TLS connection.
 
 ## Migration guardrails
 
