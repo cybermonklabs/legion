@@ -88,20 +88,18 @@ const sessionSchema = z.strictObject({
 
 const gradeSchema = z.strictObject({
   commit: z.string().min(1),
-  /** When the graded commit was pushed, and when its grade ended. */
+  /** The commit's push time and, when the run was graded, its grade completion time. */
   pushedAt: timestampSchema,
-  gradedAt: timestampSchema,
+  gradedAt: timestampSchema.nullable(),
   /**
-   * The functions whose proof and link both built, each of the two counts alone, and the boot
-   * points proved; each null where the grade holds no such count, and all null when the grade
-   * registry does not admit the grade's run or its admission is not known (`reason`). A grade
-   * counts what was proved; it says nothing of a function it does not count.
+   * Checked build counts require build evidence and checked points require collector evidence.
+   * A run without a standing successful grade supplies no counts.
    */
   functions: count.nullable(),
   proofs: count.nullable(),
   links: count.nullable(),
   points: count.nullable(),
-  /** Why every count of the grade is unknown, where it is: its run's admission by the registry. */
+  /** Why the run or any count is unknown. */
   reason: z.string().min(1).nullable(),
 });
 
@@ -113,15 +111,17 @@ const gradeSchema = z.strictObject({
 export const experimentSchema = z.strictObject({
   receipt: receiptSchema.safeExtend({ window: experimentWindowSchema }),
   /**
-   * The experiment's CI grades, shown beside the merges, as the scoped grade read
-   * `events.experiment_grade_facts_scoped(project, experiment_id, since, until)` will give them;
-   * that read is reserved and not deployed or granted yet, so the grades are unknown, with
-   * `reason`, and `repositories` is empty. No grade is chosen by a repository's name or owner.
-   * `added` is the change from `from`, the last grade pushed before the window or else the
-   * first in it, to `through`, the newest grade pushed in it; null when the window holds no grade.
-   * `coversWindow` is true when `from` is before the window.
+   * CI grades of one saved experiment attempt from `events.experiment_grade_facts_scoped`.
+   * The repository list describes one measure with complete listings over the window.
+   * `grades` includes pushes at the start and excludes pushes at the end.
+   * `before` is the repository's latest standing grade in the preceding seven days when that
+   * listing is complete for the same attempt and measure.
+   * `added` compares that grade, or else the first standing grade in the window, to the latest
+   * standing grade in the window. A change needs two grades and covers the window only with `before`.
    */
   graded: z.strictObject({
+    /** Present only for a covered listing from the scoped source. */
+    scoped: z.literal(true).optional(),
     repositories: z.array(
       z.strictObject({
         repo: z.string().min(1),
@@ -138,12 +138,12 @@ export const experimentSchema = z.strictObject({
           .nullable(),
       })
     ),
-    /** Over every repository; null while the grades are unknown or a repository's count is. */
+    /** The sum across repositories for this measure, or null when a change is unknown. */
     functionsAdded: z.int().nullable(),
     pointsAdded: z.int().nullable(),
     /** True when every repository's change starts before the window. */
     coversWindow: z.boolean(),
-    /** Why the grades are unknown, where they are. */
+    /** A reason the listing is unknown or its latest refresh failed. */
     reason: z.string().min(1).nullable(),
   }),
   /**
@@ -383,8 +383,8 @@ export const experimentSchema = z.strictObject({
    * sends the newest publication's opaque `version` and the oldest publication's `publishedAt`.
    * Both fields are null when no publication is held and absent in older answers. Its `reason`
    * can name a failed refresh, rejected answers or the exact times of combined publications.
-   * `grades.observedAt` is null until the scoped grade read is available. Its `reason` is
-   * `graded.reason`.
+   * `grades.observedAt` is the observation time of the kept scoped read for the selection.
+   * `grades.reason` is `graded.reason`.
    */
   sources: z.strictObject({
     sessions: sourceSchema,

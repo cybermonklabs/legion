@@ -677,6 +677,62 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
         {graded.reason !== null && (
           <p className={textSecondaryOnSurface}>{sentence(graded.reason)}</p>
         )}
+        {graded.scoped === true &&
+          graded.repositories.map(({ repo, grades }) =>
+            grades.length === 0 ? null : (
+              <div key={repo} className="mt-3 overflow-x-auto">
+                <table className="w-full min-w-[32rem] text-sm tabular-nums">
+                  <caption className="mb-1 text-start font-medium">{repo}</caption>
+                  <thead>
+                    <tr className={`text-xs ${textMutedOnSurface}`}>
+                      <th className="text-start">Commit</th>
+                      <th className="text-start">Pushed (UTC)</th>
+                      <th className="text-start">Graded (UTC)</th>
+                      <th className="text-end">Functions</th>
+                      <th className="text-end">Proofs</th>
+                      <th className="text-end">Links</th>
+                      <th className="text-end">Points</th>
+                      <th className="ps-3 text-start">Reason</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {grades.map((grade) => (
+                      <tr
+                        key={`${grade.commit}:${grade.pushedAt}:${grade.gradedAt}`}
+                        className="border-t border-line"
+                      >
+                        <td className="font-mono text-xs">{grade.commit.slice(0, 8)}</td>
+                        <td>{clock.format(new Date(grade.pushedAt))}</td>
+                        <td>
+                          {grade.gradedAt === null
+                            ? "Unknown"
+                            : clock.format(new Date(grade.gradedAt))}
+                        </td>
+                        <td className="text-end">
+                          {grade.functions === null ? "Unknown" : count.format(grade.functions)}
+                        </td>
+                        <td className="text-end">
+                          {grade.proofs === null ? "Unknown" : count.format(grade.proofs)}
+                        </td>
+                        <td className="text-end">
+                          {grade.links === null ? "Unknown" : count.format(grade.links)}
+                        </td>
+                        <td className="text-end">
+                          {grade.points === null ? "Unknown" : count.format(grade.points)}
+                        </td>
+                        <td className={`ps-3 ${textSecondaryOnSurface}`}>{grade.reason}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )
+          )}
+        {graded.scoped === true &&
+          graded.reason === null &&
+          graded.repositories.every(({ grades }) => grades.length === 0) && (
+            <p className={textSecondaryOnSurface}>No graded runs were pushed in this window.</p>
+          )}
       </section>
 
       <section

@@ -708,13 +708,22 @@ export function readExperiment(
             ...callCoverage(costed, read),
             reason: callsReadReason(costed, read),
           }
-        : { state: "notRead", hosts: [...costed.hosts], reason: callsReadReason(costed, read, held) };
+        : {
+            state: "notRead",
+            hosts: [...costed.hosts],
+            reason: callsReadReason(costed, read, held),
+          };
   const costReason = tools.state === "costed" ? costGap(totalGap, "window") : tools.reason;
   const costTotal: Total =
     costReason === null
       ? { value: [...costs.values()].reduce((sum, value) => sum + value, 0), reason: null }
       : { value: null, reason: costReason };
-  const graded = readGraded();
+  const { graded, source: gradeSource } = readGraded(
+    db,
+    scope.ids,
+    { from: read.from + Number(trims.fromTrimNs > 0), to: read.to },
+    configuration.project
+  );
 
   // Sessions on the same hosts that belong to no experiment, over the same window.
   let others: Experiment["others"] = null;
@@ -774,7 +783,6 @@ export function readExperiment(
   }
 
   const notes: string[] = [];
-  if (graded.reason !== null) notes.push(`Graded output is unknown: ${graded.reason}.`);
   const totalParts = workTimeParts(work);
   if ((totalParts?.outsideClassifier ?? 0) > 0)
     notes.push(
@@ -851,7 +859,7 @@ export function readExperiment(
       },
       calls: surfaceSource(preparation, read.receipt.generation),
       merges: merges.source,
-      grades: { observedAt: null, reason: graded.reason },
+      grades: gradeSource,
     },
     notes,
   };

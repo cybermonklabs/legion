@@ -404,6 +404,58 @@ test("an answer that still carries a grade from an earlier saved read shows none
   });
 });
 
+test("the grade section shows the recorded counts and reasons from a scoped publication", () => {
+  const experiment = fixture();
+  const pushedAt = "2026-12-22T10:00:00.000Z";
+  const gradedAt = "2026-12-22T11:00:00.000Z";
+  const missing = "The fixture run is still awaiting a decision.";
+  experiment.sources.grades = { observedAt: gradedAt, reason: null };
+  experiment.graded = {
+    scoped: true,
+    coversWindow: true,
+    functionsAdded: null,
+    pointsAdded: null,
+    reason: null,
+    repositories: [
+      {
+        repo: "acme/oak-three",
+        before: null,
+        added: null,
+        grades: [
+          {
+            commit: "f0e1d2c3b4",
+            pushedAt,
+            gradedAt,
+            functions: 13,
+            proofs: 27,
+            links: 31,
+            points: 43,
+            reason: null,
+          },
+          {
+            commit: "a1b2c3d4e5",
+            pushedAt,
+            gradedAt: null,
+            functions: null,
+            proofs: null,
+            links: null,
+            points: null,
+            reason: missing,
+          },
+        ],
+      },
+    ],
+  };
+  const view = render(createElement(ExperimentPage, { experiment }));
+  const section = view.container.querySelector("[aria-labelledby='experiment-graded']");
+  const [known, unknown] = [...(section?.querySelectorAll("tbody tr") ?? [])].map((row) =>
+    [...row.querySelectorAll("td")].map((cell) => cell.textContent?.trim())
+  );
+  view.unmount();
+  expect(known?.slice(3, 7)).toEqual(["13", "27", "31", "43"]);
+  expect(unknown?.slice(3)).toEqual(["Unknown", "Unknown", "Unknown", "Unknown", missing]);
+});
+
 test("the grade section shows the server's reason once, also when the grade source repeats it", () => {
   const reasons = ["No scoped grade read yet", "the grades were not read: fixture batch 81 failed"];
   for (const reason of reasons) {
