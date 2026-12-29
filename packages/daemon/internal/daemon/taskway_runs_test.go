@@ -336,3 +336,11 @@ func TestAStateKeptFromTheStartIsNotToldAfterANewerOne(t *testing.T) {
 		t.Fatalf("the start told %v after the newer state, which had ended that turn", events[before:])
 	}
 }
+
+func (recordsRuns) SaveTurnEnd(context.Context, claim.Token, shimwire.LauncherTurnEnded, time.Time) (bool, error) {
+	return true, nil
+}
+
+func (keptTaskwayRuns) SaveTurnEnd(context.Context, claim.Token, shimwire.LauncherTurnEnded, time.Time) (bool, error) {
+	return true, nil
+}

@@ -52,6 +52,7 @@ func newTaskwayRuns() *taskwayRuns { return &taskwayRuns{} }
 type taskwayRunRecorder interface {
 	TaskwayRun(ctx context.Context, token claim.Token) (store.TaskwayRun, bool, error)
 	RecordTaskwayRun(ctx context.Context, run store.TaskwayRun, at time.Time) error
+	SaveTurnEnd(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded, at time.Time) (bool, error)
 }
 
 func (t *taskwayRuns) serve(agents *taskway.Agents, runs *taskway.Registry, post func(claim.Token, supervise.Event) bool,
@@ -148,8 +149,23 @@ func (t *taskwayRuns) StartTask(context.Context, claim.Token, shimwire.LauncherS
 	return shimwire.LauncherStartTaskAnswer{State: shimwire.StartTaskWait, Reason: startTaskUnwired}
 }
 
-func (t *taskwayRuns) TurnEnded(context.Context, claim.Token, shimwire.LauncherTurnEnded) error {
-	return errTurnEndsUnwired
+func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded) error {
+	t.mu.RLock()
+	recorder, now, log := t.recorder, t.now, t.log
+	t.mu.RUnlock()
+	if recorder == nil || now == nil {
+		return fmt.Errorf("%w: the end of turn %s of %s", errTurnEndsUnwired, ended.End.Turn, token)
+	}
+	saved, err := recorder.SaveTurnEnd(ctx, token, ended, now())
+	if err != nil {
+		return err
+	}
+	if saved && log != nil {
+		log.Info("taskway: a turn of an agent that the launcher runs has ended",
+			"claim", token, "generation", ended.Generation, "session", ended.Session,
+			"turn", ended.End.Turn, "number", ended.End.Number, "reason", ended.End.Reason)
+	}
+	return nil
 }
 
 // Ordered writes the run the daemon is about to order, first to the store, which a later daemon
