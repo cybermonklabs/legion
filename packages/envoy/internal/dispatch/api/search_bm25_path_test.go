@@ -94,6 +94,50 @@ func TestASearchOfAProjectReadsNarrowWhileSearchItemsHasNoStatistics(t *testing.
 	}
 }
 
+func TestTheSharedPassLimitUsesOnlyTheReadableProjectsShare(t *testing.T) {
+	t.Parallel()
+	database := pathWorld(t)
+	p := pathSearch("BIG")
+	read := func(p searchParameters) (searchBM25Path, int) {
+		t.Helper()
+		tx, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		path, limit, err := searchBM25PathFor(t.Context(), tx, p, searchEngine{ranked: "sextant"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return path, limit
+	}
+	if path, limit := read(p); path != searchBM25Narrow || limit != 0 {
+		t.Errorf("no statistics: path=%s limit=%d, want narrow and no shared pass", path, limit)
+	}
+	seedExec(t, database, "analyze scope shares", `analyze search_items`)
+	var share float64
+	if err := database.Pool.QueryRow(t.Context(), searchBM25ProjectShares, []string{"BIG"}).Scan(&share); err != nil {
+		t.Fatal(err)
+	}
+	if path, limit := read(p); path != searchBM25Wide || limit <= searchBM25PassRows {
+		t.Errorf("share %v: path=%s limit=%d, want wide and a pass deeper than %d", share, path, limit, searchBM25PassRows)
+	}
+	p.bm25PassLimits.cap = 1
+	if path, limit := read(p); path != searchBM25Wide || limit != 0 {
+		t.Errorf("limit above cap: path=%s limit=%d, want today's wide read and no shared pass", path, limit)
+	}
+	seedExec(t, database, "omit projects outside the most common values", `alter table search_items alter column project_key set statistics 1; analyze search_items`)
+	if err := database.Pool.QueryRow(t.Context(), searchBM25ProjectShares, []string{"MID"}).Scan(&share); err != nil {
+		t.Fatal(err)
+	}
+	if share != 0 {
+		t.Fatalf("MID's share is %v with one most-common value, want omitted", share)
+	}
+	if path, limit := read(pathSearch("MID")); path != searchBM25Narrow || limit != 0 {
+		t.Errorf("project outside the most-common values: path=%s limit=%d, want narrow and no shared pass", path, limit)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestASearchNarrowedByMoreThanItsProjectsReadsNarrow(t *testing.T) {
 	t.Parallel()
@@ -240,7 +284,7 @@ func TestTheProjectShareIsReadForTheSearchItemsTheReadNames(t *testing.T) {
 	if err := tx.QueryRow(ctx, "select current_schema()").Scan(&current); err != nil || current != "path_shadow" {
 		t.Fatalf("current_schema() is %q (%v), want path_shadow, which holds no search_items", current, err)
 	}
-	path, err := searchBM25PathFor(ctx, tx, pathSearch("BIG"), searchEngine{ranked: "sextant"})
+	path, _, err := searchBM25PathFor(ctx, tx, pathSearch("BIG"), searchEngine{ranked: "sextant"})
 	if err != nil {
 		t.Fatal(err)
 	}
