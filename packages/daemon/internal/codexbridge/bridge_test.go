@@ -1563,3 +1563,89 @@ func TestBridgeSealsOnlyCurrentParentObservationInZeroFenceReceipt(t *testing.T)
 		})
 	}
 }
+
+func TestClassifyStartupError(t *testing.T) {
+	for _, tc := range []struct {
+		message  string
+		category string
+	}{
+		{"Failed to create user namespace: Operation not permitted", "namespace"},
+		{"unshare(CLONE_NEWUSER): EPERM", "namespace"},
+		{"clone failed: resource temporarily unavailable", "limit"},
+		{"permission denied", "permission"},
+		{"EPERM on /dev/null", "permission"},
+		{"open: EACCES", "permission"},
+		{"No space left on device (ENOSPC)", "storage"},
+		{"write /tmp/x: no space left on device", "storage"},
+		{"context deadline exceeded", "timeout"},
+		{"operation timed out after 5s", "timeout"},
+		{"too many open files", "limit"},
+		{"ulimit -n 1024: resource temporarily unavailable", "limit"},
+		{"flock /run/codex.lock: already running", "lock"},
+		{"failed to acquire lock on state", "lock"},
+		{"session already exists", "exists"},
+		{"", "empty"},
+		{"Internal error", "other"},
+		{"something went wrong", "other"},
+		{"git clone failed: exit 128", "other"},
+		{"clock skew detected", "other"},
+		{"blocked on IO fence", "other"},
+		{"resource path not found", "other"},
+	} {
+		t.Run(tc.message+"/"+tc.category, func(t *testing.T) {
+			got := classifyStartupError(tc.message)
+			if got != tc.category {
+				t.Errorf("classifyStartupError(%q) = %q, want %q", tc.message, got, tc.category)
+			}
+		})
+	}
+
+	for _, marker := range []string{
+		"SYNTHETIC_MARKER_namespace_test: unshare failed",
+		"SYNTHETIC_MARKER_permission: permission denied on secret.key",
+		"SYNTHETIC_MARKER_other: unexpected internal state 0xDEAD",
+	} {
+		cat := classifyStartupError(marker)
+		switch cat {
+		case "namespace", "permission", "storage", "timeout", "limit", "lock", "exists", "empty", "other":
+		default:
+			t.Errorf("classifyStartupError(%q) returned unknown category %q", marker, cat)
+		}
+		if cat == marker {
+			t.Errorf("classifyStartupError leaked raw message as category: %q", marker)
+		}
+	}
+}
+
+func TestStartupRefusalRedaction(t *testing.T) {
+	const syntheticMessage = "REDACT_PROBE_7f3a: failed to unshare user namespace"
+
+	r := bridgeFixture(t, nil)
+	r.initialize()
+
+	req := r.read(r.nativeRead, "method", "thread/start")
+
+	if err := json.NewEncoder(r.native).Encode(map[string]any{
+		"id":    req["id"],
+		"error": map[string]any{"code": -32603, "message": syntheticMessage},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	err := r.wait()
+	if err == nil {
+		t.Fatal("bridge returned nil error on startup refusal; expected an error")
+	}
+
+	errText := err.Error()
+
+	if !strings.Contains(errText, "category namespace") {
+		t.Errorf("bridge error missing category; got %q", errText)
+	}
+	if strings.Contains(errText, syntheticMessage) {
+		t.Errorf("bridge error leaks raw message; got %q", errText)
+	}
+	if strings.Contains(errText, "REDACT_PROBE") {
+		t.Errorf("bridge error leaks marker prefix; got %q", errText)
+	}
+}

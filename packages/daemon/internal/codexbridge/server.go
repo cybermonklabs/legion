@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -192,7 +193,38 @@ type nativeMessage struct {
 }
 
 type nativeRPCError struct {
-	Code int `json:"code"`
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+func classifyStartupError(msg string) string {
+	lower := strings.ToLower(msg)
+	for _, e := range [...]struct{ cat, pat string }{
+		{"namespace", "namespace"},
+		{"namespace", "unshare"},
+		{"permission", "permission denied"},
+		{"permission", "eperm"},
+		{"permission", "eacces"},
+		{"storage", "no space"},
+		{"storage", "enospc"},
+		{"timeout", "timed out"},
+		{"timeout", "deadline exceeded"},
+		{"limit", "too many"},
+		{"limit", "ulimit"},
+		{"limit", "resource temporarily unavailable"},
+		{"lock", ".lock"},
+		{"lock", "acquire lock"},
+		{"lock", "already running"},
+		{"exists", "already exists"},
+	} {
+		if strings.Contains(lower, e.pat) {
+			return e.cat
+		}
+	}
+	if msg == "" {
+		return "empty"
+	}
+	return "other"
 }
 
 type nativeTurn struct {
@@ -380,7 +412,7 @@ func (b *bridge) callStartup(ctx context.Context, method string, params any) (js
 				continue
 			}
 			if m.Error != nil {
-				return nil, fmt.Errorf("Codex %s refused with error code %d", method, m.Error.Code)
+				return nil, fmt.Errorf("Codex %s refused with error code %d (category %s)", method, m.Error.Code, classifyStartupError(m.Error.Message))
 			}
 			if len(m.Result) == 0 || string(m.Result) == "null" {
 				return nil, fmt.Errorf("Codex %s returned no result", method)
