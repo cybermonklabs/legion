@@ -4,6 +4,7 @@ go_library(
     name = "changeplan",
     srcs = [
         "decisions.go",
+        "filing.go",
         "held.go",
         "operations.go",
         "planner.go",
@@ -19,6 +20,7 @@ go_library(
         "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
+        "//packages/envoy/internal/dispatch/text",
     ],
 )
 

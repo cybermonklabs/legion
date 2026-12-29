@@ -38,6 +38,36 @@ var (
 	ErrNotEnded  = errors.New("the run has not ended")
 )
 
+// Repeated is the run of the same person, kind, words and page that was started within the last
+// `within`, "" for none. It holds the person's run lock through the caller's transaction, so a
+// second Enter on the same line finds the run the first Enter made.
+func Repeated(ctx context.Context, tx pgx.Tx, run NewRun, within time.Duration) (string, error) {
+	if run.Kind == "" {
+		return "", nil
+	}
+	if err := lockPersonRuns(ctx, tx, run.Login); err != nil {
+		return "", fmt.Errorf("lock the person's runs: %w", err)
+	}
+	var chip any
+	if run.Context != nil {
+		encoded, err := json.Marshal(run.Context)
+		if err != nil {
+			return "", err
+		}
+		chip = encoded
+	}
+	var id string
+	err := tx.QueryRow(ctx, `select id::text from going_runs
+		where author_login = $1 and kind = $2 and words = $3
+		  and context is not distinct from $4::jsonb
+		  and created_at > statement_timestamp() - make_interval(secs => $5)
+		order by created_at desc limit 1`, run.Login, run.Kind, run.Words, chip, within.Seconds()).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
 func lockPersonRuns(ctx context.Context, tx pgx.Tx, login string) error {
 	return store.ExecLockWait(ctx, tx, personLock, login)
 }

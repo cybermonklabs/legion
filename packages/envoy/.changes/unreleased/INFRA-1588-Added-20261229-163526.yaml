@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The command bar files a new issue from what you typed: one Enter files it at once, with a title
+  and a short spec written from your words and what is on your page, under the page's issue unless
+  you say otherwise, carrying the label and the route the deployment names for new issues. The run
+  names the issue it filed and offers Undo, which closes it. A refused create files nothing and the
+  run says why.
+time: 2026-12-29T16:35:26Z
+custom:
+  Issue: INFRA-1588
