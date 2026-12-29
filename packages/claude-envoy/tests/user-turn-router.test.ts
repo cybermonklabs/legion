@@ -21,7 +21,7 @@ import {
 import { messageFor } from "@legion/envoy-client/errors"
 import { USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/pi-shared/accept-user-turn"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
-import { settledInRealTime } from "@legion/test-fixtures/fake-clock"
+import { settledInRealTime, turn } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until, settled as waitSettled } from "@legion/test-fixtures/wait"
 import {
@@ -165,7 +165,7 @@ function fakeMod(answers: { [N in ModCallName]?: Answer<N> } = {}): FakeMod {
 }
 
 interface Harness {
-  readonly router: Pick<UserTurnRouter, "prepare" | "idle"> & {
+  readonly router: Pick<UserTurnRouter, "answersPosted" | "prepare" | "idle"> & {
     route(rendered: RenderInboundResult): Promise<boolean | "withdrawn" | "refused" | "waits">
   }
   readonly close: () => Promise<void>
@@ -296,6 +296,7 @@ async function harness(input: {
     replies,
     replySessions,
     router: {
+      answersPosted: router.answersPosted,
       idle: router.idle,
       prepare: router.prepare,
       async route(rendered) {
@@ -1601,9 +1602,7 @@ for (const when of ["before", "while"] as const) {
       })
       if (when === "while") recognise()
       await session.state.idle()
-      const turn = Promise.withResolvers<void>()
-      setImmediate(turn.resolve)
-      await turn.promise
+      await turn()
       expect(idled).toBe(false)
       held.resolve()
       await idle
@@ -1652,9 +1651,7 @@ test("the router's idle waits for the take of a recovered Send", async () => {
       idled = true
     })
     await session.state.idle()
-    const turn = Promise.withResolvers<void>()
-    setImmediate(turn.resolve)
-    await turn.promise
+    await turn()
     expect(idled).toBe(false)
     held.resolve()
     await idle
@@ -2017,6 +2014,45 @@ test("only the exact stopped prompt refusal reaches the pane guard, and a failed
     } finally {
       await session.close()
     }
+  }
+})
+
+test("the error of a turn that Claude Code refused counts as an answer until Dispatch takes it", async () => {
+  const posting = Promise.withResolvers<void>()
+  const held = Promise.withResolvers<void>()
+  const mod = fakeMod({ "session.message": () => ({ as: "prompt", deny: HOST_STOPPED }) })
+  const session = await harness({
+    link: mod.link,
+    accept: () => accepted("do not type this"),
+    pane: {
+      verify: async () => {
+        throw new Error("the pane went into copy mode")
+      },
+      key: async () => {
+        throw new Error("no key may be sent")
+      },
+    },
+    beforeReply: () => {
+      posting.resolve()
+      return held.promise
+    },
+  })
+  try {
+    const routed = session.router.route(frame(personSends("do not type this")))
+    await waitSettled("the error to be sent", posting.promise)
+    let posted = false
+    const answers = session.router.answersPosted().then(() => {
+      posted = true
+    })
+    await turn()
+    expect(posted).toBe(false)
+    held.resolve()
+    await waitSettled("the error to be posted", answers)
+    expect(session.order).toContain("reply:the pane went into copy mode")
+    expect(await routed).toBe("refused")
+  } finally {
+    held.resolve()
+    await session.close()
   }
 })
 
@@ -2902,82 +2938,4 @@ test("a Retry that joined a message fails with it, so that its own frame comes a
   await expect(joined.settlement).rejects.toThrow("the mod went away")
   await first
   await session.close()
-})
-
-test("answerBtw: an unresolved ask does not stall idle", async () => {
-  const askHold = Promise.withResolvers<{ isAnswered: true; text: string }>()
-  const session = await harness({
-    link: fakeMod({ "model.fork": () => askHold.promise }).link,
-    recordTakes: true,
-  })
-  try {
-    await session.router.route(frame(personSends("held question", { mode: "btw" })))
-    // idle must return while ask is still pending
-    await session.close()
-    expect(session.replies).toHaveLength(0)
-    expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
-  } finally {
-    askHold.resolve({ isAnswered: true, text: "late answer" })
-  }
-})
-
-test("answerBtw: resolving ask after shutdown produces no reply, no take, no unhandled rejection", async () => {
-  const askHold = Promise.withResolvers<{ isAnswered: true; text: string }>()
-  const session = await harness({
-    link: fakeMod({ "model.fork": () => askHold.promise }).link,
-    recordTakes: true,
-  })
-  await session.router.route(frame(personSends("held question", { mode: "btw" })))
-  await session.close()
-  // Resolve the ask AFTER shutdown and idle have returned
-  askHold.resolve({ isAnswered: true, text: "late answer" })
-  // Flush microtasks so the fire-and-forget continuation runs and checks stopped()
-  await settled()
-  expect(session.replies).toHaveLength(0)
-  expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
-})
-
-test("answerBtw: rejecting ask after shutdown produces no reply, no take, no unhandled rejection", async () => {
-  const askHold = Promise.withResolvers<{ isAnswered: true; text: string }>()
-  const session = await harness({
-    link: fakeMod({ "model.fork": () => askHold.promise }).link,
-    recordTakes: true,
-  })
-  await session.router.route(frame(personSends("held question", { mode: "btw" })))
-  await session.close()
-  // Reject the ask AFTER shutdown and idle have returned
-  askHold.reject(new Error("ask failed after shutdown"))
-  // Flush microtasks so the fire-and-forget continuation runs and checks stopped()
-  await settled()
-  expect(session.replies).toHaveLength(0)
-  expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
-})
-
-test("answerBtw: a started reply is drained by idle before returning", async () => {
-  const replyStarted = Promise.withResolvers<void>()
-  const replyHold = Promise.withResolvers<void>()
-  const session = await harness({
-    link: fakeMod({
-      "model.fork": () => ({ isAnswered: true as const, text: "the answer" }),
-    }).link,
-    recordTakes: true,
-    beforeReply: async () => {
-      replyStarted.resolve()
-      await replyHold.promise
-    },
-  })
-  try {
-    await session.router.route(frame(personSends("question", { mode: "btw" })))
-    // Wait for the reply to start, so the write is tracked
-    await replyStarted.promise
-    // Release the reply, then drain
-    replyHold.resolve()
-    await session.close()
-    expect(session.replies).toHaveLength(1)
-    expect(session.replies[0]?.body).toBe("the answer")
-    expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set([MESSAGE]))
-  } finally {
-    replyHold.resolve()
-    await session.close()
-  }
 })

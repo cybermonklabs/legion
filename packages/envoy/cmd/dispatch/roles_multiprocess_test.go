@@ -2848,7 +2848,7 @@ func (r *workerAloneRig) checkDisplayTrees() {
 		{pmdoc.DisplayBody, []string{"Term statistics input zqxpl.", "Display tree message.", "Display tree broadcast."}},
 		{pmdoc.DisplayLatest, []string{
 			"Display tree question?", "Display tree option", "Display tree option detail.", "Display tree answer.",
-			"Display tree withdrawn question?", "Display tree resolution.", "Display tree document.",
+			"Display tree withdrawn question?", "Display tree resolution.",
 			"Display tree review.", "Display tree result.", "The coverage component prose.",
 		}},
 	} {
@@ -2859,6 +2859,10 @@ func (r *workerAloneRig) checkDisplayTrees() {
 				r.t.Errorf("no display tree for %q in mode %d", text, group.mode)
 			}
 		}
+	}
+	document := pmdoc.TextSum("Display tree document.")
+	if r.sqlBool(`select exists (select from text_trees where sum = $1 and version = $2)`, document[:], pmdoc.DisplayTreeVersion) {
+		r.t.Error("the fill stored a display tree of a document version")
 	}
 }
 

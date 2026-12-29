@@ -1,0 +1,31 @@
+kind: Added
+body: |-
+  GitHub's rate-limit refusals are counted and logged by one rule in Dispatch, the broker and the
+  airlock. A 429 is a refusal. A 403 is one unless its body is a documented non-rate message
+  ("Resource not accessible by integration", "Must have admin rights"), whatever its headers say.
+  A GraphQL 200 is one when its errors name a rate limit. The class is `primary` for
+  `X-RateLimit-Remaining: 0`, else `secondary` for any `Retry-After`, else the limit the body's
+  documented message names ("API rate limit exceeded" or "API rate limit already exceeded" is
+  primary; "secondary rate limit" or "abuse detection mechanism" is secondary), else `unclassified`.
+  A body that is cut off, passes the 64 KiB inspection limit or has an encoding the reader does not
+  read is classed by its headers alone and written as an inspection gap.
+  `github_api_rate_limit_refusals_total` counts each refusal by installation, App (`app`), resource
+  and class from the process's start, served at 0 for every class from a source's first observed
+  answer, beside `github_api_rate_limit_last_refusal_timestamp_seconds` and
+  `github_api_rate_limit_inspection_gaps_total`. A refusal before a scrape has read that 0 starts its
+  series above 0, which `increase()` does not count, so a check for no refusal reads the
+  `github_quota_refusal` lines. A call signed with a GitHub App's JSON Web Token is counted under
+  `installation="app-<id>"`, and a credential the process cannot name under
+  `installation="unknown"`; the window gauges keep installations alone. Each source's first answer
+  in each clock hour writes `github_quota_seen`, so a reader can tell an hour with no refusal from an
+  hour the process never saw the credential. The broker writes `github_quota_refusal` and
+  `github_quota_inspection_gap` for each 403 or 429 of a call of its own to GitHub and of each App
+  operation it relays, from the status and headers when the body was cut off or passed the relay
+  limit. `broker_mint_attempts_total` names the App (`app`) of a GitHub App mint, and serves that
+  App's `rate_limited` attempts at 0 from its first mint. The airlock's call line
+  `airlock proxy: a call to a bound host` names `class` by the same rule for a call to GitHub's
+  API, `inspection_gap` where the body was not read whole, and `class="git_transport"` for a 429
+  github.com gives git's own transport; every body reaches the command unchanged.
+time: 2026-12-24T22:48:02Z
+custom:
+  Issue: INFRA-3663

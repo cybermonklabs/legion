@@ -7,7 +7,6 @@ import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import {
   acceptLanded,
   answerBtw,
-  postThenRecordTake,
   replyWarning,
   routerWrites,
   type TellSession,
@@ -48,7 +47,6 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
   const { state, warn } = options
   const writes = routerWrites(options.taken, state, warn)
   const lost = lostAnswers((notice, sessionId) => options.tell?.(notice, sessionId))
-  let btwStopped = false
 
   return {
     async prepare(rendered, checkRecipient, startHandoff, frame) {
@@ -69,9 +67,8 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
                   options.reply(target, result, acceptingSessionId),
                 ),
               warn,
-              () => writes.take({ sessionId: acceptingSessionId, messageId: btw.id }),
-              (write) => void writes.track(write),
-              () => btwStopped,
+              writes,
+              acceptingSessionId,
             )
           },
         }
@@ -110,18 +107,20 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             void retained?.forget(delivery).catch((error: unknown) => warn(messageFor(error)))
             const said = typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL })
             if (said !== undefined) {
-              void postThenRecordTake(
-                () =>
-                  options.reply(
-                    delivery,
-                    { body: said, command_outcome: "refused" },
-                    acceptingSessionId,
-                  ),
-                () => writes.take({ sessionId: acceptingSessionId, messageId: delivery.id }),
-              ).catch((error: unknown) => {
-                warn(replyWarning(delivery.id, error))
-                lost.tell(delivery, { body: said }, acceptingSessionId, error)
-              })
+              writes
+                .answer(
+                  () =>
+                    options.reply(
+                      delivery,
+                      { body: said, command_outcome: "refused" },
+                      acceptingSessionId,
+                    ),
+                  { sessionId: acceptingSessionId, messageId: delivery.id },
+                )
+                .catch((error: unknown) => {
+                  warn(replyWarning(delivery.id, error))
+                  lost.tell(delivery, { body: said }, acceptingSessionId, error)
+                })
             }
           },
         }
@@ -147,10 +146,8 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         },
       }
     },
-    async idle() {
-      await writes.idle()
-      btwStopped = true
-    },
+    answersPosted: writes.answersPosted,
+    idle: writes.idle,
     observe() {},
   }
 }
