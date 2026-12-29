@@ -69,6 +69,11 @@ export const EVENTS: readonly OrderEvent[] = [
   ...VERBS.flatMap((verb) => FATES.map((fate) => `${verb} ${fate}` as const)),
 ];
 
+export const MAY_REFUSE_AFTER_A_CHANGE: ReadonlySet<OrderEvent> = new Set<OrderEvent>([
+  "push",
+  "the last share",
+]);
+
 export interface OrderLibrary {
   readonly RoleActor: new (options: RoleActorOptions) => RoleActor;
   readonly endTimes: (now: number, withinMs: number) => EndTimes;
@@ -146,9 +151,9 @@ export class OrderWorld {
     return isPlayed;
   }
 
-  rest(): void {
+  rest(answered: Set<string> = new Set()): void {
     if (this.#isDown && this.#overAt === undefined) this.play("connection");
-    if (this.#overAt === undefined) this.#run();
+    if (this.#overAt === undefined && this.#run(answered) === "played before") return;
     if (this.#overAt !== undefined) this.#judgeEnd(this.#overAt);
     else if (this.calls.all.length <= MOST_CALLS) this.judge.rested();
   }
@@ -547,15 +552,16 @@ export class OrderWorld {
     }
   }
 
-  #run(): void {
+  #run(answered: Set<string>): "played" | "played before" {
     const { calls } = this;
     this.#arePagesSlow = false;
     const until = this.#now + REST_MS;
     let beatAt = this.#now + HEARTBEAT_MS;
+    let isAnswered = false;
     for (let turn = 0; turn < 600 && this.#overAt === undefined; turn += 1) {
       if (calls.all.length >= MOST_CALLS) {
         this.judge.fail("calls go round without a pause");
-        return;
+        return "played";
       }
       const open = calls.all.find((flight) => calls.isHere(flight) && !flight.isLost);
       if (open !== undefined) {
@@ -568,15 +574,22 @@ export class OrderWorld {
         this.#serve(first);
         continue;
       }
+      if (!isAnswered) {
+        isAnswered = true;
+        const state = this.key();
+        if (answered.has(state)) return "played before";
+        answered.add(state);
+      }
       const arrivals = late.map(({ sentAt }) => sentAt + ARRIVES_AT_LAST_MS);
       const at = Math.min(this.#next() ?? until, beatAt, ...arrivals, until);
-      if (at >= until && this.#until === undefined) return;
+      if (at >= until && this.#until === undefined) return "played";
       this.#advance(Math.max(at, this.#now));
       if (this.#now < beatAt || this.#overAt !== undefined) continue;
       beatAt += HEARTBEAT_MS;
       this.play("beat");
       this.play("push");
     }
+    return "played";
   }
 
   #judgeEnd(overAt: number): void {
