@@ -70,6 +70,17 @@ held_ended() {
   wait "$HELD_PID" || RC=$?
 }
 
+held_over() {
+  ! kill -0 "$HELD_PID" 2>/dev/null ||
+    awk '/HOLD: the command is: /{ command = NR } /HOLD: step [^ ]+ failed /{ failed = NR } END { exit !(failed > command) }' "$tmp/held-out"
+}
+
+held_repeated() {
+  wait_for "the repeated step and the steps after it to end" held_over
+  ! kill -0 "$HELD_PID" 2>/dev/null || fail "tenfold's repeated step failed, or one after it: $(tail -n 8 "$tmp/held-out")"
+  held_ended
+}
+
 held_starts() { grep -c "^$1 " "$fake/runner-starts" || true; }
 
 part_tenfold_hold() {
@@ -224,7 +235,7 @@ grep -qF 'this identity may not create a VolumeSnapshot' "$tmp/held-out" || fail
 first=$run name=copy-$run
 line=$(wc -l <"$fake/kubectl.log")
 run_cluster next --namespace "$ns" -- repeat
-held_ended
+held_repeated
 ((RC == 0)) || fail "tenfold with --snapshot-class exited $RC: $(tail -n 8 "$tmp/held-out")"
 [ -f "$fake/snapshot.$name.json" ] || fail "down deleted the snapshot, or none was taken"
 jq -e --arg r "$first" '.spec == {volumeSnapshotClassName: "example-delete", source: {persistentVolumeClaimName: "data-postgres-0"}} and .metadata.labels["dispatch-loadtest/copy"] == $r

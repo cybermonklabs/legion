@@ -1213,8 +1213,14 @@ case $verb in
       # starts is credential_reader, in place of the loadgen command the start line names.
       # FAKE_RUNNER_EXEC_FAIL_AT_START: the pod goes away once the job runs in it, so the start is
       # the last exec of the runner that answers, and a step has nothing left but its wait.
+      # Under FAKE_PG_LOG_FOLLOW_DIES a window starts once the run's follower has let go of its
+      # postgres.log: the fake window lasts a second, less than a busy machine takes to end one.
       "sh -c name="*)
         printf '%s\n' "${cmd[*]:4}" >>"$FAKE_DIR/runner-starts"
+        if [ -n "${FAKE_PG_LOG_FOLLOW_DIES:-}" ] && [[ ${cmd[4]} == replay-mix-* ]]; then
+          until=$((SECONDS + 60))
+          while ((SECONDS < until)) && find /proc/[0-9]*/fd -maxdepth 1 -lname '*/postgres.log' 2>/dev/null | grep -q .; do sleep 0.2; done
+        fi
         if [ "${cmd[4]}" = restore-finish ] && [ "${FAKE_RC_FAIL_JOB:-}" != restore-finish ]; then
           mv -- "$FAKE_DIR/restore-loaded" "$FAKE_DIR/restore-source"
         fi
@@ -6223,7 +6229,7 @@ listener_up_before_dispatch "$from" ||
 grep -q '^ *storage: 6426Gi$' "$fake/applied.yaml" || fail "tenfold's claim is not 642.6 GiB at multiple 7 with 30% free (6426Gi): $(grep -n 'storage:' "$fake/applied.yaml")"
 grep -q '^ *storage: 20Gi$' "$fake/applied.yaml" || fail "tenfold's 2 min window at multiple 10 did not take the hub claims' floor, 20Gi: $(grep -n 'storage:' "$fake/applied.yaml")"
 grep -qF " sh /dump $restore_prefix 4" "$fake/restore-runs" || fail "tenfold's restore did not load the dump: $(cat "$fake/restore-runs" 2>/dev/null)"
-grep -qE "/work/loadgen copy -target incluster .* -multiple 0 -baseline-documents 130089 -baseline-comments 268870 -baseline-asks 13293 -max-multiple 7 -private-projects ACME,BETA -out /work/copy -copy-id [^ ]+ -write-targets-from " "$fake/runner-starts" ||
+grep -qE "/work/loadgen copy -target incluster .* -multiple 0 -baseline-documents 130089 -baseline-comments 268870 -baseline-asks 13293 -max-multiple 7 -private-projects ACME,BETA -out /work/copy -copy-id [^ ]+ -accept-dump 2026-12-19T03:00:00.123456Z -accept-dump-reason .*dump.* -write-targets-from " "$fake/runner-starts" ||
   fail "tenfold's multiply does not choose its multiple from the default counts within the claim's multiple: $(grep -- '/work/loadgen copy -target' "$fake/runner-starts")"
 grep -q '^copy-rank-copy ' "$fake/runner-starts" || fail "tenfold did not run the copy's ranking"
 grep -q '^replay-mix-tf ' "$fake/runner-starts" || fail "tenfold did not run replay-mix"

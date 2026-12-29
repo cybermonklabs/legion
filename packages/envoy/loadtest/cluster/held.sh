@@ -100,7 +100,7 @@ snapshot_take() {
     jq -n --arg n "$name" --arg c "$class" --arg r "$RUN" --arg l "$SNAPSHOT_COPY_LABEL" --arg s "$(state '.restore.snapshot // ""')" --arg d "$(state .dispatch_commit)" --arg e "${OPT[snapshot-ends]:-}" \
       '{apiVersion: "snapshot.storage.k8s.io/v1", kind: "VolumeSnapshot",
         metadata: {name: $n, labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", ($l): $r},
-          annotations: {"dispatch-loadtest/dump-snapshot": $s, "dispatch-loadtest/dispatch-commit": $d} + (if $e == "" then {} else {"dispatch-loadtest/ends": $e} end)},
+          annotations: ({"dispatch-loadtest/dump-snapshot": $s, "dispatch-loadtest/dispatch-commit": $d} + (if $e == "" then {} else {"dispatch-loadtest/ends": $e} end))},
         spec: {volumeSnapshotClassName: $c, source: {persistentVolumeClaimName: "data-postgres-0"}}}' |
       kube create -f - >/dev/null || die "snapshot: kubectl could not create the VolumeSnapshot $name"
   fi
