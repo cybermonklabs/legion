@@ -4,10 +4,10 @@ body: |-
   ASD-STE100, readable in about 20 seconds with 100 visible words at most, every fact that changes
   the answer in the ask, and links to the records that hold the rest. Each earlier answer goes into
   the ask as one short dated sentence with its link. Those that do not fit go in one reply right
-  after the ask, and a failed read always gets its warning. `dispatch-writing-specs` and
-  `dispatch-decision-support` point to `asking-well` for these forms. The scan checklist of
-  `asd-ste100` also looks for a word with two senses or two parts of speech, and for a noun in place
-  of a verb.
+  after the ask, and a failed read always gets its warning. `dispatch-first`,
+  `dispatch-writing-specs` and `dispatch-decision-support` point to `asking-well` for these forms.
+  The scan checklist of `asd-ste100` also looks for a word with two senses or two parts of speech,
+  and for a noun in place of a verb.
 time: 2026-12-29T04:48:25Z
 custom:
     Issue: INFRA-9603

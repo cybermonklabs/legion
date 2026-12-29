@@ -530,9 +530,9 @@ with `present` and `quote`; and `overall`, `pass` or `fail`.
 
 No writer receives this part. Each case lists its answer-changing claims, and
 each other fact, clause and record of the case is background. Each reference
-ask holds every answer-changing claim in 60 or fewer visible words. The
-reference asks calibrate length only: they do not meet strict STE under the
-reader's label rule. Drafts that meet strict STE and pass exist for each case.
+ask has 60 or fewer visible words. The reference asks calibrate length only:
+they do not meet strict STE under the reader's label rule. Drafts that meet
+strict STE and pass exist for each case.
 
 ### Case 1
 

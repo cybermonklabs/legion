@@ -38,12 +38,11 @@ For example:
 
 ```text
 The disk move stops backups for two hours.
+The [disk move plan, section 3](dispatch://OPS-12/artifact/disk-move-plan-md) gives the details.
 Which start time do we use?
 
 - 02:00 UTC: No customer sees a delay. An engineer works at night.
 - 14:00 UTC: Staff are at work. 40 customers get slow exports.
-
-The [disk move plan, section 3](dispatch://OPS-12/artifact/disk-move-plan-md) gives the details.
 ```
 
 - **Decision.** Ask for one decision or act, and never split a decision to save words.
