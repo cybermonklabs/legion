@@ -657,7 +657,7 @@ func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 	reached.add(all)
 	reached.add(handedOver)
 	reached.add(readAgain)
-	if none := reached.unreached(); len(none) > 0 && seeds == keptPropertyRuns && steps == keptPropertySteps && !t.Failed() {
+	if none := append(reached.unreached(), all.movesNotMade()...); len(none) > 0 && seeds == keptPropertyRuns && steps == keptPropertySteps && !t.Failed() {
 		t.Errorf("the %d seeds and the directed runs reached none of %q, so they say nothing about it", seeds, none)
 	}
 	t.Logf("%d of %d seeds reached a failed architect claim; seeds whose catch-ups met each listener mode: "+

@@ -126,7 +126,16 @@ func (c keptCounts) unreached() []string {
 			reached[keptUnreadBy(reason, what)] = c.unread[keptUnreadBy(reason, what)]
 		}
 	}
-	return slices.DeleteFunc(slices.Sorted(maps.Keys(reached)), func(what string) bool { return reached[what] > 0 })
+	return neverCounted(reached)
+}
+
+func (c keptCounts) movesNotMade() []string {
+	return neverCounted(map[string]int{"members handed over in the seeds": c.handovers, "children orphaned in the seeds": c.orphans,
+		"queued roots adopted in the seeds": c.adoptions})
+}
+
+func neverCounted(counts map[string]int) []string {
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(counts)), func(what string) bool { return counts[what] > 0 })
 }
 
 func (p *keptPublisher) settled(sent outboxPublish, mode keptPublishMode) (keptPublishMode, bool) {
