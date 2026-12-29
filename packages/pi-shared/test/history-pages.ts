@@ -33,7 +33,11 @@ export const ids = (frames: readonly AgentStreamFrame[]): string[] =>
   frames.flatMap((frame) => (frame.kind === "message" ? [frame.message.id] : []));
 
 export function publisher(): AgentStreamPublisher {
-  return new AgentStreamPublisher({ now: () => 1_000, publish: () => undefined });
+  return new AgentStreamPublisher({
+    now: () => 1_000,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  });
 }
 
 export const messagesOf = (frames: readonly AgentStreamFrame[]) =>

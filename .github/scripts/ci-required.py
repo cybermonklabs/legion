@@ -188,18 +188,20 @@ def vet_native_modules(modules, paths, status_pipe):
                 sys.exit(f'go list found no packages in {module}')
 
 
-def query_labels(packages, mode, *, cwd=None, models=()):
+def query_labels(packages, mode, *, cwd=None, models=(), extra_test=None):
     changed = packages
     packages = packages | {label[2:].partition(':')[0] for label in models}
-    if not packages:
+    patterns = [f'//{package}:*' for package in sorted(packages)]
+    if extra_test is not None:
+        patterns.append(extra_test)
+    if not patterns:
         return set()
-    patterns = ' '.join(f'//{package}:*' for package in sorted(packages))
     if mode == 'rules':
         rules = 'kind(".* rule$", $pool)'
     else:
         sizes = '^small$' if mode == 'required' else '^(medium|large|enormous)$'
         rules = f'attr(size, "{sizes}", kind(".*_test rule$", $pool))'
-    query = f'let pool = set({patterns}) in {rules} ' + r'union filter(":BUILD(\.bazel)?$", $pool)'
+    query = f'let pool = set({" ".join(patterns)}) in {rules} ' + r'union filter(":BUILD(\.bazel)?$", $pool)'
     base_bazel = os.environ.get('LEGION_TARGET_BAZEL') if cwd else None
     rows = subprocess.check_output([
         base_bazel or os.environ.get('BAZEL') or 'bazel', 'query', '--package_path=%workspace%', '--nokeep_going',
@@ -212,7 +214,8 @@ def query_labels(packages, mode, *, cwd=None, models=()):
         rule = entry.get('rule')
         label = (rule or entry['sourceFile'])['name']
         package, _, target = label.removeprefix('//').partition(':')
-        if not label.startswith('//') or package not in packages or not re.fullmatch(r'[^\s:*]+', target):
+        if (not label.startswith('//') or (package not in packages and label != extra_test)
+                or not re.fullmatch(r'[^\s:*]+', target)):
             sys.exit(f'Unexpected Bazel result: {row!r}')
         if entry['type'] == 'SOURCE_FILE' and target in ('BUILD', 'BUILD.bazel'):
             loaded.add(package)
@@ -220,7 +223,9 @@ def query_labels(packages, mode, *, cwd=None, models=()):
             labels.add(label)
         elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
             tags = [attr for attr in rule.get('attribute', []) if attr['name'] == 'tags']
-            if (package in changed or label in models) and not any('manual' in attr.get('stringListValue', []) for attr in tags):
+            if (package in changed or label in models or label == extra_test) and not any(
+                'manual' in attr.get('stringListValue', []) for attr in tags
+            ):
                 labels.add(label)
         else:
             sys.exit(f'Unexpected Bazel target: {row!r}')
@@ -266,9 +271,8 @@ def select(base, head, mode='required'):
         changed = before | packages
         models = model_targets(changed, new_tree)
         previous = base_tests(base, before, model_targets(changed, old_tree))
-    labels = query_labels(packages, mode, models=models)
-    if mode == 'larger' and workspace_changed(base, head):
-        labels.add('//bazel/go:check_go_work_sum')
+    guard = '//bazel/go:check_go_work_sum' if workspace_changed(base, head) else None
+    labels = query_labels(packages, mode, models=models, extra_test=guard)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':

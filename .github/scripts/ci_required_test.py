@@ -28,7 +28,18 @@ class RequiredTest(unittest.TestCase):
 set -eu
 printf "%s\n" "$@" > query
 case "$*" in
-    *'attr(size,'*) cat results ;;
+    *'attr(size,'*)
+        cat results
+        case "$*" in
+            *'//bazel/go:check_go_work_sum'*)
+                pattern=${*#*'attr(size, "'}
+                pattern=${pattern%%'"'*}
+                if [ -n "${WORKSPACE_GUARD_SIZE:-}" ] && printf '%s\n' "$WORKSPACE_GUARD_SIZE" | grep -Eq "$pattern"; then
+                    printf '\n%s\n' '{"type":"RULE","rule":{"name":"//bazel/go:check_go_work_sum","ruleClass":"sh_test"}}'
+                fi
+                ;;
+        esac
+        ;;
     *'kind(".* rule$", $pool)'*) cat present ;;
     *) exit 2 ;;
 esac
@@ -255,12 +266,13 @@ service_test rule //packages/envoy/sub:smoke
 
     def test_native_vet_required_even_with_zero_labels(self):
         self.write('scripts/red-at-base/go.mod')
+        self.base = self.commit()
         self.write('scripts/red-at-base/verdict/main.go')
         head = self.commit()
         rows = 'source file //scripts:BUILD\n'
         self.comparison(rows)
         log = self.stub_go()
-        self.assertEqual('//bazel/go:check_go_work_sum\n', self.select(head, rows, mode=('larger',)).stdout)
+        self.assertEqual('', self.select(head, rows, mode=('larger',)).stdout)
         self.assertFalse(log.exists())
         result = self.select(head, rows, mode=('required',))
         self.assertEqual('', result.stdout)
@@ -378,7 +390,9 @@ service_test rule //packages/envoy/sub:smoke
         result = self.select(head, rows, fails=True)
         self.assertIn("'scripts/moved' needs vet coverage", result.stderr)
         self.assertFalse(log.exists())
-        self.assertEqual('//bazel/go:check_go_work_sum\n', self.select(head, rows, mode=('larger',)).stdout)
+        guard = '//bazel/go:check_go_work_sum'
+        result = self.select(head, rows + f'sh_test rule {guard}\n', mode=('larger',))
+        self.assertEqual(f'{guard}\n', result.stdout)
 
     def test_new_nested_module_cannot_hide_existing_sources_from_tools(self):
         self.write('tools/go.mod')
@@ -397,9 +411,13 @@ service_test rule //packages/envoy/sub:smoke
         self.assertEqual('', self.select(self.base).stdout)
         self.assertFalse((self.root / 'query').exists())
 
-    def test_larger_checks_workspace_inputs_on_add_change_and_delete(self):
+    def test_workspace_inputs_select_only_the_small_guard_outside_changed_packages(self):
         inputs = ('go.work', 'go.work.sum', 'go.mod', 'go.sum', 'other/nested/go.mod', 'other/go.sum',
                   'packages/daemon/docker/worker.Dockerfile')
+        guard = '//bazel/go:check_go_work_sum'
+        rows = 'source file //:BUILD.bazel\n'
+        comparison = self.comparison(rows)
+        self.env['WORKSPACE_GUARD_SIZE'] = 'small'
         for path in (*inputs, 'other/go.work', 'other/go.mod.bak', 'other/worker.Dockerfile'):
             for operation in ('add', 'change', 'delete'):
                 with self.subTest(path=path, operation=operation):
@@ -410,9 +428,21 @@ service_test rule //packages/envoy/sub:smoke
                     self.git('add', '-A', '--', path)
                     self.git('commit', '-qm', 'fixture')
                     head = self.git('rev-parse', 'HEAD')
-                    result = self.select(head, 'source file //:BUILD.bazel\n', mode=('larger',))
+                    related = path in inputs
+                    for mode, size in (('required', '^small$'), ('larger', '^(medium|large|enormous)$')):
+                        selected = related and mode == 'required'
+                        result = self.select(head, rows, mode=(mode,))
+                        expected = [guard] if selected else []
+                        if path == 'packages/daemon/docker/worker.Dockerfile' and mode == 'required':
+                            expected += ['//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e']
+                        self.assertEqual(expected, result.stdout.splitlines())
+                        query = (self.root / 'query').read_text()
+                        self.assertEqual(related, guard in query)
+                        self.assertIn(f'attr(size, "{size}"', query)
+                        self.assertNotIn('//bazel/go:*', query)
+                        self.assertNotIn('//...', query)
+                    self.git('-C', str(comparison), 'checkout', '-q', '--detach', head)
                     self.base = head
-                    self.assertEqual(['//bazel/go:check_go_work_sum'] if path in inputs else [], result.stdout.splitlines())
 
     def test_larger_tests_have_no_vets_or_omissions(self):
         self.write('packages/envoy/internal/dispatch/api/BUILD.bazel')
