@@ -1,5 +1,15 @@
 import { expect, test } from "bun:test";
-import { A, B, bench, C, HOUR, lost, openLost, Program, SESSION } from "../../test/native/session-mail/bench";
+import {
+  A,
+  B,
+  bench,
+  C,
+  HOUR,
+  lost,
+  openLost,
+  Program,
+  SESSION,
+} from "../../test/native/session-mail/bench";
 
 test("a held fan-out copies queued messages by each list in log order", async () => {
   const { service, program, store } = bench();
@@ -166,26 +176,40 @@ test("a base above the name of a renewed list is a loss of its own, also at the 
   expect(service.gaps(SESSION)).toEqual([openLost(60_000)]);
 });
 
-test("a list that was not written on the one that fan-out had read has a gap before its first copy, and one alone", async () => {
-  const { service, program, store } = bench();
-  const first = await program.signIn();
-  const { log, records } = service.moment();
-  service.holdFanout(true);
-  service.growLog(2n);
-  await program.stored({ start: false, base: first, add: [B] });
-  const other = service.moment();
-  service.restore({ log, records });
-  await program.stored({ start: false, base: first, add: [C] });
-  service.holdFanout(false);
-  expect(await program.known()).toMatchObject({ list_seq: 2n, list_read: true, gaps: false });
-  service.restore({ log: other.log, records: other.records });
-  expect(await program.known()).toMatchObject({ list_seq: 3n, list_read: true, gaps: false });
+for (const later of [false, true]) {
+  test(`a list that was not written on the one that fan-out had read has a gap before its first copy, ${later ? "also after a further list" : "and one alone"}`, async () => {
+    const { service, program, store } = bench();
+    const first = await program.signIn();
+    const { log, records } = service.moment();
+    service.holdFanout(true);
+    service.growLog(2n);
+    const { list: base } = await program.stored({ start: false, base: first, add: [B] });
+    const other = service.moment();
+    service.restore({ log, records });
+    await program.stored({ start: false, base: first, add: [C] });
+    service.holdFanout(false);
+    expect(await program.known()).toMatchObject({ list_seq: 2n, list_read: true, gaps: false });
+    service.restore({ log: other.log, records: other.records });
+    if (later) await program.stored({ start: false, base, add: [C] });
+    expect(await program.known()).toMatchObject({ list_read: true, gaps: false });
+    store(1);
+    store(2);
+    const { gaps, copies } = await program.page();
+    expect(gaps).toEqual([lost(0)]);
+    expect(copies.map(({ seq }) => seq)).toEqual([2n, 3n]);
+    expect(program.live().map(({ kind }) => kind)).toEqual(["gap", "message", "message"]);
+  });
+}
+
+test("a list that ended by its age is no lost one for fan-out", async () => {
+  const { service, program, store, pass } = bench();
+  await program.signIn();
+  await pass(73 * HOUR);
+  await program.stored({ whole: true, add: [A] });
   store(1);
-  store(2);
-  const { gaps, copies } = await program.page();
-  expect(gaps).toEqual([lost(0)]);
-  expect(copies.map(({ seq }) => seq)).toEqual([2n, 3n]);
-  expect(program.live().map(({ kind }) => kind)).toEqual(["gap", "message", "message"]);
+  expect((await program.page()).gaps).toHaveLength(1);
+  expect(program.live().map(({ kind }) => kind)).toEqual(["message"]);
+  expect(service.gaps(SESSION)).toHaveLength(1);
 });
 
 test("a list of 72 hours that was renewed meanwhile still copies what a held fan-out reads later", async () => {

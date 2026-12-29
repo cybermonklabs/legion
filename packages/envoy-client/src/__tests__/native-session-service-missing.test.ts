@@ -1,5 +1,15 @@
 import { expect, test } from "bun:test";
-import { A, at, B, bench, C, HOUR, openLost, SESSION, TRY_AGAIN } from "../../test/native/session-mail/bench";
+import {
+  A,
+  at,
+  B,
+  bench,
+  C,
+  HOUR,
+  openLost,
+  SESSION,
+  TRY_AGAIN,
+} from "../../test/native/session-mail/bench";
 
 test("a list that fan-out has passed without reading it goes in again, with one gap", async () => {
   const { service, program } = bench();
@@ -44,7 +54,7 @@ test("a list that the log has lost before fan-out read it goes in again once fan
 });
 
 test("a list that went back into the log is read once fan-out has come to its new number", async () => {
-  const { service, program } = bench();
+  const { service, program, store } = bench();
   const first = await program.signIn();
   const { log } = service.moment();
   const { list: base } = await program.stored({ start: false, base: first, add: [B] });
@@ -55,6 +65,23 @@ test("a list that went back into the log is read once fan-out has come to its ne
   expect(await program.known()).toMatchObject({ list_seq: 3n, list_read: false });
   service.holdFanout(false);
   expect(await program.known()).toMatchObject({ list_seq: 3n, list_read: true });
+  expect(store(1)).toBe(1n);
+  expect(await program.page()).toMatchObject({ gaps: [openLost(0)], copies: [{ list_seq: 3n }] });
+});
+
+test("a list that goes back rests on the entry that the log still has, so fan-out tells nothing", async () => {
+  const { service, program, store } = bench();
+  const first = await program.signIn();
+  const { log } = service.moment();
+  service.holdFanout(true);
+  const { list: base } = await program.stored({ start: false, base: first, add: [B] });
+  await program.stored({ start: false, base, add: [C] });
+  service.restore({ log });
+  service.growLog(3n);
+  service.holdFanout(false);
+  expect(await program.known()).toMatchObject({ list_seq: 4n, list_read: true, gaps: true });
+  expect(store(1)).toBe(1n);
+  expect((await program.page()).gaps).toEqual([openLost(0)]);
 });
 
 test("the renewal after 6 hours finds a list that the log alone has lost, and no call before it", async () => {
@@ -148,6 +175,7 @@ test("while fan-out has no place in the log's new identity, no list is taken and
     expect(await program.list()).toEqual(TRY_AGAIN);
     expect(await program.list({ start: false, base, add: [B] })).toEqual(TRY_AGAIN);
     expect(await program.end(list_id)).toEqual(TRY_AGAIN);
+    expect((await program.beat()).mail?.state).toBe(log === empty ? "unknown" : "known");
     expect(service.moment().log.last).toBe(last);
     service.holdFanout(false);
     expect(await program.known()).toMatchObject({ log_id: id, list_seq: 1n, list_read: true });

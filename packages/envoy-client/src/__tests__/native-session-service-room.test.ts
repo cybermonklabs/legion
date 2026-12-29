@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { A, B, bench, HOUR, openLost, SESSION, TRY_AGAIN } from "../../test/native/session-mail/bench";
+import {
+  A,
+  B,
+  bench,
+  HOUR,
+  openLost,
+  SESSION,
+  TRY_AGAIN,
+} from "../../test/native/session-mail/bench";
 
 /** @internal A session whose mailboxes were lost `losses` times, each loss told in a gap of its own mailbox. */
 async function afterLosses(losses: number, before = 0) {
@@ -126,21 +134,48 @@ test("a lost list that joins an open gap takes no name of one that the same rece
 });
 
 test.each([
-  ["whose gap cannot be noted", { start: false, base: { log_id: "log-1", list_seq: 1n }, add: [B] }],
+  [
+    "whose gap cannot be noted",
+    { start: false, base: { log_id: "log-1", list_seq: 1n }, add: [B] },
+  ],
   ["whose start is far too high", { base: { log_id: "log-1", list_seq: 2_000_000n } }],
-] as const)("a list %s stores nothing, the time of the last writing and its presence included", async (_name, change) => {
-  const { service, program, pass } = bench();
-  service.topic(B, { later: 30_000 });
-  await program.list();
-  await program.stored({ whole: true, add: [A, B] });
-  await program.receipt({ gaps: service.gaps(SESSION) });
-  await pass(30_000);
-  service.topic(B);
+] as const)(
+  "a list %s stores nothing, the time of the last writing and its presence included",
+  async (_name, change) => {
+    const { service, program, pass } = bench();
+    service.topic(B, { later: 30_000 });
+    await program.list();
+    await program.stored({ whole: true, add: [A, B] });
+    await program.receipt({ gaps: service.gaps(SESSION) });
+    await pass(30_000);
+    service.topic(B);
+    service.settings.canNoteGaps = false;
+    const before = [service.moment(), service.presences(SESSION)];
+    expect(await program.list(change)).toEqual(TRY_AGAIN);
+    expect([service.moment(), service.presences(SESSION)]).toEqual(before);
+    service.settings.canNoteGaps = true;
+    await pass(72 * HOUR - 20_000);
+    expect(await program.known()).toMatchObject({ list_seq: null, gaps: true });
+  }
+);
+
+test("a first list whose gap cannot be noted leaves no record of the session", async () => {
+  const { service, program } = bench();
   service.settings.canNoteGaps = false;
+  const before = service.moment();
+  expect(await program.list({ whole: true, add: [A] })).toEqual(TRY_AGAIN);
+  expect(service.moment()).toEqual(before);
+});
+
+test("a start leaves its presence once it is answered, and a change that the short log refuses renews nothing", async () => {
+  const { service, program, clock, pass } = bench();
+  const base = await program.signIn();
+  expect(service.presences(SESSION)).toMatchObject({ "program-1": { at: clock.now() } });
+  const { log } = service.moment();
+  service.growLog(5n);
+  service.restore({ log });
+  await pass(HOUR);
   const before = [service.moment(), service.presences(SESSION)];
-  expect(await program.list(change)).toEqual(TRY_AGAIN);
+  expect(await program.list({ base, add: [B] })).toEqual(TRY_AGAIN);
   expect([service.moment(), service.presences(SESSION)]).toEqual(before);
-  service.settings.canNoteGaps = true;
-  await pass(72 * HOUR - 20_000);
-  expect(await program.known()).toMatchObject({ list_seq: null, gaps: true });
 });
