@@ -147,7 +147,7 @@ export function codexTakes(
       (await ask(sessionId, () => records.of(sessionId).whereShown(identity, held.thread))).value
     const isOther = held.thread !== thread
     const takesOut =
-      isOther &&
+      isOther ||
       ((await codexThreadGone(stateDirectory, held.thread, held.process)) ||
         (await read()).turn?.state === "interrupted")
     const isFound = await findInput(command, held, takesOut)
