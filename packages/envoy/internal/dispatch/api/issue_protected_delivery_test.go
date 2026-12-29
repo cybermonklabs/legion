@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const protectedDeliveryRepo = "acme/widgets"
@@ -711,4 +712,83 @@ func TestAFinalizationOwnedElsewhereDoesNotDeliverAPlannedMerge(t *testing.T) {
 		protectedDeliveryRepo, strings.Repeat("e", 40))
 	requireDeliveryCounts(t, rig.database, "with #1's merge commit not the one finalized", blocker, 1, 0, 1)
 	requireListedEligibility(t, rig.handler, "with #1's merge commit not the one finalized", dependent, false, []string{blocker})
+}
+
+func TestAConfiguredProductionCheckCanRunAfterTheChildCloses(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		close bool
+	}{
+		{name: "open_child_control"},
+		{name: "manually_closed_child", close: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent, implementer := newDeliveryRig(t)
+			child := createAtCutIssue(t, parent.handler, legionProjectOf(parent.issue.Key), "Child with a production check",
+				map[string]any{"parent": parent.issue.Key})
+			rig := taskWorkflowRig{routeTour: parent.routeTour, issue: tourIssue{Key: child}, daemon: parent.daemon}
+			const generation = 1
+			wantStatus(t, "select the child's plan with production verification",
+				rig.call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.daemon, map[string]any{
+					"source": "default", "generation": generation, "production_check_role": "tester",
+					"tasks": []map[string]any{{"id": "work", "role": "implementer", "merges": true}},
+				}), http.StatusOK)
+			const number = 1616
+			merge := fmt.Sprintf("%040d", 901616)
+			storeDeliveryHead(t, rig, child, number, "main", "open")
+			f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
+			authored := reportTaskPull(t, rig, "work", f.team, implementer, number)
+			if tc.close {
+				closeTestIssue(t, rig.handler, child)
+				if issue := readTestIssue(t, rig.handler, child); issue.Status != "done" || issue.ClosedAt == nil {
+					t.Fatalf("the manual close did not make child %s done: %+v", child, issue)
+				}
+			}
+			storeDeliveryHead(t, rig, child, number, "main", "merged")
+			snapshot := f.workflow(t)
+			work := taskAttemptIn(t, snapshot, authored)
+			wantOpen := !tc.close
+			if snapshot.Open != wantOpen || !work.Delivered ||
+				!slices.ContainsFunc(snapshot.PullRequests, func(pull report.TaskPull) bool {
+					return pull.Repository == protectedDeliveryRepo && pull.Number == number && pull.Merge == merge && pull.Protected
+				}) {
+				t.Fatalf("want delivered work on child %s with open=%t and protected merge %s. Got open=%t, work=%+v, pulls=%+v",
+					child, wantOpen, merge, snapshot.Open, work, snapshot.PullRequests)
+			}
+
+			slot := workflowstore.TaskSlot{Key: workflowstore.GeneratedProductionTaskKey(generation, work.TaskKey)}
+			if err := rig.database.Pool.QueryRow(t.Context(), `
+				select readiness_revision from workflow_task_slots where issue_key = $1 and task_key = $2`,
+				child, slot.Key).Scan(&slot.ReadinessRevision); err != nil {
+				t.Fatalf("read the configured production slot %s on %s: %v", slot.Key, child, err)
+			}
+			advertised := slices.ContainsFunc(snapshot.Tasks, func(current workflowstore.TaskSlot) bool {
+				return current.Key == slot.Key && current.Ready
+			})
+			t.Logf("child %s open=%t has protected merge %s and configured slot %s at revision %d (advertised ready=%t)",
+				child, snapshot.Open, merge, slot.Key, slot.ReadinessRevision, advertised)
+			check := takeGeneratedRolesTask(t, f, slot)
+			tester := rig.worker(t, "session-late-production")
+			binding := uuid.NewString()
+			confirmation := decodeBody[report.Confirmation](t, wantStatus(t, "confirm production on the protected merge",
+				rig.call(t, http.MethodPut, "/runs/"+check+"/launches/1"+durableReportBind, rig.daemon, map[string]any{
+					"team_run": f.team, "session": tester.Token, "binding_id": binding,
+					"repository": protectedDeliveryRepo, "pull_request": number, "revision": merge,
+					"readiness_revision": rig.launchRevision(t, check),
+				}), http.StatusOK))
+			if pin := confirmation.Placement; pin == nil || pin.Repository != protectedDeliveryRepo || pin.PullRequest != number || pin.Revision != merge {
+				t.Fatalf("production placement = %+v, want %s#%d at its protected merge %s", pin, protectedDeliveryRepo, number, merge)
+			}
+			receipt := f.reportFor(t, check, binding, tester, report.Facts{
+				Summary: "The protected merge passed its production check", Body: "{}", Commit: merge, Verdict: "pass",
+			})
+			settled := f.workflow(t)
+			if checked := taskAttemptIn(t, settled, check); !checked.PassStands || checked.Report == nil || checked.Report.ID != receipt.ID ||
+				settled.Open != wantOpen {
+				t.Fatalf("production pass %s did not stand with open=%t: got open=%t and attempt %+v",
+					receipt.ID, wantOpen, settled.Open, checked)
+			}
+		})
+	}
 }
