@@ -405,7 +405,8 @@ For each partial event index serving a shadow, keep a predicate the shadow's con
 A request runs as `dispatch_app` under the viewer that its context carries, and the server's own work runs on the system pool as the login that owns the tables.
 The two pools divide the connections of `DISPATCH_POOL_SIZE_SHARED` (`divideShared`), so that a deployment counts one shared pool.
 A process with the role `worker` alone opens a request pool of two connections too, so that its start checks the role and nothing in it can answer a reader from the owner's pool.
-A write that a token's listed project admits keeps that project in view inside its own read-committed transaction alone, so a check that it makes before that transaction must read through `readIssueWritePreflight` (`api/issue_patch_rank.go`), or it finds no row and the admitted write answers as for a missing issue.
+A write that a token's listed project admits keeps that project in view inside its own read-committed transaction, and nowhere else by itself.
+A check that it makes before that transaction reads through `readIssueWritePreflight` (`api/issue_patch_rank.go`), or under `withAdmittedReads` (`api/graph_reader.go`) where GitHub answers in between, or it finds no row and the admitted write answers as for a missing issue.
 
 On a deployment whose service login is `NOCREATEROLE`, a database administrator creates `dispatch_app` and `dispatch_row_limited` and grants `dispatch_app` to the service login (`WITH SET TRUE, INHERIT FALSE`) before the migrations run.
 Dump the database with `pg_dump --enable-row-security` as a login that does not own the tables: `pg_dump` switches row security off by default, and PostgreSQL then refuses such a login the table `issues`.
