@@ -2662,3 +2662,21 @@ fn a_unit_kept_while_another_ran_is_decided_again_by_what_that_one_then_made() {
     assert!(matches!(ends["a"], End::Ran(..)), "{ends:?}");
     assert!(ran_for(&ends["b"], &Question::Dir("d".to_owned())), "b was kept on the list from before: {ends:?}");
 }
+
+/// A circle of needs is refused before anything runs: `w` is ready at once, and a build that cannot end is no reason to
+/// compile anything.
+#[test]
+fn a_circle_of_needs_is_refused_before_anything_runs() {
+    let scratch = Scratch::new();
+    let ran = Cell::new(false);
+    let run = |name: &str| {
+        ran.set(true);
+        scratch.write(name, name);
+        with_path(done(name, Vec::new()), "text", name)
+    };
+    let units = vec![unit("w"), needs("a", &["b"]), needs("b", &["a"])];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    let error = drive(&mut scratch.engine(&mut plugin), &[], 4).unwrap_err();
+    assert!(error.to_string().contains("need each other"), "{error}");
+    assert!(!ran.get(), "a unit ran, though the build can never end");
+}

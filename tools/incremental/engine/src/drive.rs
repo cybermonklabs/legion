@@ -289,6 +289,12 @@ impl<'a, 'b> Drive<'a, 'b> {
 
     fn settle(mut self) -> Result<BTreeMap<String, End>> {
         self.list(None)?;
+        // A circle is refused before anything is given out: the work of a build that cannot end is work for nothing. Two
+        // units that make one path are not refused here. The one that is settled first keeps or runs, and the other is
+        // refused with the words of `Engine::other_maker`.
+        if let Some((unit, need)) = self.plan.circle() {
+            return Err(Error::new(format!("some units need each other: {unit} waits for {need}")));
+        }
         loop {
             while !self.is_late && self.engine.can_ask() && self.decide()? {}
             if !self.is_late {
