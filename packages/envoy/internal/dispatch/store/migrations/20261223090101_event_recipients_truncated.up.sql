@@ -44,3 +44,17 @@ create trigger event_recipients_deleted
   after delete on events
   for each row
   execute function event_recipients_deleted();
+
+create function public.control_marks_every_event() returns trigger
+language plpgsql
+set search_path = pg_catalog, public
+as $$
+begin
+  insert into public.event_recipients_written (event_id) values (new.id) on conflict do nothing;
+  return null;
+end;
+$$;
+
+create trigger control_marks_every_event
+  after insert on public.events
+  for each row execute function public.control_marks_every_event();
