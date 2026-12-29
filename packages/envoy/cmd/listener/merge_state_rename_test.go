@@ -137,3 +137,38 @@ func formerNameNotice(t *testing.T, current string) {
 		t.Fatalf("renamed discoveries=%+v", subscriptions)
 	}
 }
+
+// A rename alias names its former repository in the letter case it was configured with. A session's
+// topic that spells another installed repository, whose name matches the alias's former name only
+// without regard to letter case, keeps naming that repository, so discovery finds it.
+func TestMergeStateRenameAliasLeavesAnotherRepositoryInAnotherCaseAlone(t *testing.T) {
+	client := setupTestNATS(t)
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.WaitForCacheReady(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	topic := "notifications.github.acme.site_io.pr.1.merge_state"
+	if _, err := registry.Upsert(store.Interest{SessionID: "ses_site", MachineID: "machine-1"}, []string{topic}); err != nil {
+		t.Fatal(err)
+	}
+	renames, err := ghrename.Parse("Acme/Site.IO=acme/newrepo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	subs := &mergeStateSubscribers{renames: renames}
+	subs.set(registry)
+	subscriptions, err := subs.Subscriptions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := mergestate.PullRequest{Owner: "acme", Repo: "site_io", Number: "1", TopicOnly: true}
+	if len(subscriptions) != 1 || subscriptions[0].PullRequest != want || !slices.Equal(subscriptions[0].Sessions, []string{"ses_site"}) {
+		t.Fatalf("the subscription to %s became %+v, want %+v for ses_site", topic, subscriptions, want)
+	}
+	if got := subs.Sessions(mergestate.PullRequest{Owner: "acme", Repo: "newrepo", Number: "1"}); len(got) != 0 {
+		t.Fatalf("the renamed repository acme/newrepo#1 found the sessions %v, want none", got)
+	}
+}
