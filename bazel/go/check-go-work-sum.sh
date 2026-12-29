@@ -54,6 +54,17 @@ check_download() {
   fi
 }
 
+module='github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4'
+wrong='h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
+for workspace in "$root" "$worker"; do
+  printf '%s %s\n' "$module" "$wrong" >> "$workspace/go.work.sum"
+  for relative in "${uses[@]}"; do
+    sum=$workspace/$relative/go.sum
+    [[ -f "$sum" ]] || continue
+    sed -i "s@^github\\.com/gorilla/websocket v1\\.5\\.4-0\\.20240701034025-d67f41855da4 h1:.*@$module $wrong@" "$sum"
+  done
+done
+
 status=0
 check_download "$root" 'root workspace' || status=1
 check_download "$worker" 'worker image workspace' || status=1
