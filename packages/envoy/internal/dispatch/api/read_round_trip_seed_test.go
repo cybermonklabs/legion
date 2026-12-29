@@ -615,6 +615,7 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	unrecorded, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, identity: headerIdentity(database), settle: time.Hour, envoyURL: listener.URL})
 	served.rosters.ttl = time.Hour
 	roundTripSeedRead[askRead](t, unrecorded, "/api/v1/asks/"+askID)
+	testwait.Returns(t, "the storage of the listener's answer to end", served.readWorkers.Wait)
 	emptyRig := newReadWireRig(t, database, 2, testServerOptions{envoyURL: listener.URL})
 	emptyResponse, emptySent := emptyRig.request(t, "/api/v1/asks/"+askID, false)
 	if emptyResponse.Code != http.StatusOK {

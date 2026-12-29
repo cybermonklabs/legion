@@ -231,7 +231,7 @@ func (routes *askRoutes) resolve(ctx context.Context, s *server) {
 	if routes == nil {
 		return
 	}
-	roster, err := routes.roster.finish(ctx, s)
+	roster, err := routes.roster.finish(ctx, s, false)
 	roster = routeRosterOrUnknown(ctx, roster, err)
 	for id, reach := range routes.reaches {
 		reach.IssueRouteReach = roster.reach(reach.Route)
@@ -306,7 +306,8 @@ func (s *server) askRouteReachReader(ctx context.Context) func(*askReach) {
 			return
 		}
 		if !loaded {
-			roster = s.routeRosterOrUnknown(ctx)
+			read, err := s.sendRouteRoster(ctx).finish(ctx, s, false)
+			roster = routeRosterOrUnknown(ctx, read, err)
 			loaded = true
 		}
 		reach.IssueRouteReach = roster.reach(reach.Route)
