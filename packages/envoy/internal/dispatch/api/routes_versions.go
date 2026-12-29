@@ -358,6 +358,9 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 		row.Replay = declaration.Replay(s)
 	}
 	row.RefuseKey = declaration.RefuseKey
+	if authorize := declaration.AuthorizeStoredSuccess; authorize != nil {
+		row.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) bool { return authorize(s, w, r, stored) }
+	}
 	row.DocumentOwner = documentOwnerOf(row.Pattern)
 	if declaration.ResolvesQueryIDPrefix {
 		row.Refusals = []apicode.Refusal{refPrefixAmbiguousRefusal}
