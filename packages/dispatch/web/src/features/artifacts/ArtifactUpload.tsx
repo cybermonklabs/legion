@@ -1,6 +1,6 @@
 import { DISPATCH_FILE_PICKER_UPLOAD_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { isPictureType, pictureCaption } from "@legion/contracts/dispatch-text-rules";
-import { Button } from "@legion/design/ui";
+import { Button, Field, Input, PaletteScope } from "@legion/design/ui";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import {
   type ChangeEvent,
@@ -29,9 +29,9 @@ import {
   useFocusPlace,
   type WritePress,
 } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
+import { heldField, heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
+import { useTooltips } from "../../components/tooltips";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { calloutInfoBg, calloutInfoBorder } from "../../theme/classes";
 import {
@@ -45,7 +45,7 @@ import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/rou
 import { retriesUnderItsKey, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { endedStopped, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { STOPPED_UPLOAD_WORDS, UPLOAD_FAILED_TEXT } from "./upload-words";
+import { STOPPED_UPLOAD_WORDS, SUMMARY_HELD_TEXT, UPLOAD_FAILED_TEXT } from "./upload-words";
 
 export const CLOSED_ISSUE_UPLOAD_REFUSAL = "This issue is closed. Reopen it to upload.";
 
@@ -538,25 +538,32 @@ export function useArtifactUpload(
 
 export function ArtifactUploadRow({ upload }: { readonly upload: ArtifactUpload }): ReactNode {
   const ownRefusalId = useId();
-  if (upload.pendingFile !== null) return <ArtifactUploadStaging upload={upload} />;
+  const tooltips = useTooltips();
   return (
-    <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-2">
-      <RefusableButton
-        className="min-h-11 shrink-0"
-        look="secondary-compact"
-        onPress={upload.openPicker}
-        refusal={upload.refusal}
-        refusalShownBy={upload.refusal === null ? undefined : ownRefusalId}
-      >
-        Upload
-      </RefusableButton>
-      {upload.refusal === null ? null : (
-        <span className={`text-xs ${textMutedOnSurface}`} id={ownRefusalId}>
-          {upload.refusal}
-        </span>
+    <PaletteScope name={tooltips ? null : "page"}>
+      {upload.pendingFile !== null ? (
+        <ArtifactUploadStaging upload={upload} />
+      ) : (
+        <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-2">
+          <Button
+            data-acts-at-once=""
+            onClick={heldPress(false, upload.openPicker).onClick}
+            refused={
+              upload.refusal === null ? undefined : { id: ownRefusalId, words: upload.refusal }
+            }
+            variant="secondary-compact"
+          >
+            Upload
+          </Button>
+          {upload.refusal === null ? null : (
+            <span className={`text-xs ${textMutedOnSurface}`} id={ownRefusalId}>
+              {upload.refusal}
+            </span>
+          )}
+          <ArtifactUploadStatus upload={upload} />
+        </div>
       )}
-      <ArtifactUploadStatus upload={upload} />
-    </div>
+    </PaletteScope>
   );
 }
 
@@ -568,6 +575,7 @@ export function ArtifactUploadStaging({
   readonly upload: ArtifactUpload;
 }): ReactNode {
   const line = useRef<HTMLDivElement>(null);
+  const summaryHeldId = useId();
   const noteFocus = useFocusPlace(
     () => line.current,
     () => handBack?.() ?? null
@@ -585,14 +593,20 @@ export function ArtifactUploadStaging({
       <span className={`min-w-0 truncate text-sm ${textMutedOnSurface}`}>
         {upload.pendingFile.name}
       </span>
-      <input
-        aria-label="Summary (optional)"
-        className={`min-h-11 min-w-40 flex-1 rounded-lg border px-3 py-2 text-sm outline-none ${inputClasses(true)}`}
-        disabled={upload.summaryHeld}
-        onChange={(event) => upload.setSummary(event.target.value)}
-        placeholder="Summary (optional)"
-        value={upload.summary}
-      />
+      <div className="min-w-40 flex-1 touch-floor:min-w-11">
+        <Field
+          describedBy={upload.summaryHeld ? summaryHeldId : undefined}
+          label="Summary (optional)"
+          labelHidden
+        >
+          <Input
+            {...heldField(upload.summaryHeld)}
+            onChange={(event) => upload.setSummary(event.target.value)}
+            placeholder="Summary (optional)"
+            value={upload.summary}
+          />
+        </Field>
+      </div>
       <Button
         onClick={heldPress(upload.isPending, upload.confirm).onClick}
         pending={upload.isPending}
@@ -607,6 +621,11 @@ export function ArtifactUploadStaging({
       >
         Cancel
       </Button>
+      {upload.summaryHeld ? (
+        <p className={`w-full text-xs ${textMutedOnSurface}`} id={summaryHeldId}>
+          {SUMMARY_HELD_TEXT}
+        </p>
+      ) : null}
       {status}
     </div>
   );
