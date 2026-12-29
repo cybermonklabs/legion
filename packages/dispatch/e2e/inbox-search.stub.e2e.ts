@@ -262,7 +262,10 @@ test.describe("inbox search", () => {
     await page.goto("/?assignee=carol");
     await expect(page.getByRole("region", { name: "Credential requests" })).toBeVisible();
     await expect(rows(page)).toHaveCount(0);
-    await expect(emptyState(page)).toHaveCount(0);
+    await expect(emptyState(page)).toHaveText(/^Nothing matches these filters/);
+    await expect(
+      emptyState(page).getByRole("button", { exact: true, name: "Clear filters" })
+    ).toBeVisible();
 
     await page.goto("/?assignee=carol&q=zzzq");
     await expect(rows(page)).toHaveCount(0);

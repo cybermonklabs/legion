@@ -2,14 +2,21 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func requireSentProject(t *testing.T, sent []map[string]any, form subjectnames.SessionCopyForm, want string) {
@@ -81,6 +88,106 @@ func TestEachPostForASessionIsSentWithTheProjectOfItsEvent(t *testing.T) {
 	}
 }
 
+// TestEachAttemptGoesOutUnderItsOwnKeyWithItsProjectAndItsSmallCopy retries a post whose every whole
+// copy the listener refuses for its size.
+func TestEachAttemptGoesOutUnderItsOwnKeyWithItsProjectAndItsSmallCopy(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("a", 2*model.StandInFieldBytes)
+	for _, tc := range []struct {
+		name, retryMode string
+		keys            func(id string) [2]string
+		post            func(t *testing.T, handler http.Handler, issue string) (id, retries string)
+		state           func(t *testing.T, database *store.Store, id string, attempt int) string
+	}{
+		{name: "a mention", retryMode: "steer", keys: func(id string) [2]string {
+			return [2]string{id + ":session:s1:steer", id + ":session:s1:steer:2"}
+		}, post: func(t *testing.T, handler http.Handler, issue string) (string, string) {
+			response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+				"body": "[planner](dispatch://agent/s1) " + long,
+			}, "alice")
+			if response.Code != http.StatusCreated {
+				t.Fatalf("comment: status=%d body=%s", response.Code, response.Body.String())
+			}
+			id := decodeBody[model.Comment](t, response).ID
+			return id, "/api/v1/comments/" + id + "/deliveries"
+		}, state: func(t *testing.T, database *store.Store, id string, attempt int) string {
+			attempts := settledCommentDeliveries(t, database, id)
+			if len(attempts) != attempt {
+				t.Fatalf("the mention's attempts settled %#v, want %d", attempts, attempt)
+			}
+			return attempts[attempt-1].State
+		}},
+		{name: "a message", retryMode: "aside", keys: func(id string) [2]string {
+			return [2]string{id + ":steer", id + ":aside"}
+		}, post: func(t *testing.T, handler http.Handler, issue string) (string, string) {
+			id := requireCreatedMessage(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{
+				"body": long, "target": "session:s1", "delivery": "steer",
+			}, "alice")).ID
+			return id, "/api/v1/messages/" + id + "/deliveries"
+		}, state: func(t *testing.T, database *store.Store, id string, attempt int) string {
+			return settledMessageDelivery(t, database, id, attempt).State
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			posts := make(chan listenerwire.SendRequest, 8)
+			const session = `{"session_id":"s1","title":"planner","capabilities":["aside","btw","steer"]}`
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
+					_, _ = w.Write([]byte(session))
+				case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
+					_, _ = w.Write([]byte("[" + session + "]"))
+				case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+					var body listenerwire.SendRequest
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Payload == nil {
+						t.Errorf("the listener took a send it cannot read: %+v (%v)", body, err)
+						return
+					}
+					posts <- body
+					if !strings.Contains(*body.Payload, `"payload_omitted":true`) {
+						w.WriteHeader(http.StatusRequestEntityTooLarge)
+						_, _ = w.Write([]byte(`{"error":"the message is too large"}`))
+						return
+					}
+					_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"s1"}`))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			testcleanup.Add(t, listener.Close)
+			handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, relay: true, sessionCopyForm: true})
+			id, retries := tc.post(t, handler, createInteractionIssue(t, handler, "TEST", "A retry", "before").Key)
+			for attempt, key := range tc.keys(id) {
+				if attempt > 0 {
+					if retry := dispatchRequest(t, handler, http.MethodPost, retries, map[string]any{"delivery": tc.retryMode}, "alice"); retry.Code != http.StatusCreated {
+						t.Fatalf("retry: status=%d body=%s", retry.Code, retry.Body.String())
+					}
+				}
+				whole := testwait.Receive(t, "the attempt's whole copy", posts)
+				small := testwait.Receive(t, "the attempt's small copy", posts)
+				for _, sent := range []listenerwire.SendRequest{whole, small} {
+					if sent.IdempotencyKey != key || sent.Project != "TEST" {
+						t.Errorf("a copy of attempt %d went out under the key %q for the project %q, want %q for TEST", attempt+1, sent.IdempotencyKey, sent.Project, key)
+					}
+				}
+				if *small.Payload != model.StandInFrame(*whole.Payload) {
+					t.Errorf("the small copy of attempt %d is %s, want the whole one with its payload left out", attempt+1, *small.Payload)
+				}
+				if frame := decodeDeliveryFrame(t, map[string]any{"payload": *small.Payload}); frame.Delivery.Attempt != attempt+1 {
+					t.Errorf("the copy of attempt %d says that it is attempt %d", attempt+1, frame.Delivery.Attempt)
+				}
+				if state := tc.state(t, database, id, attempt+1); state != model.DeliveryStateSent {
+					t.Errorf("attempt %d settled %s, want it sent", attempt+1, state)
+				}
+			}
+			if len(posts) != 0 {
+				t.Errorf("the listener took %d sends more than the two of each attempt", len(posts))
+			}
+		})
+	}
+}
+
 func TestADefinitionsQuestionIsSentForNoProject(t *testing.T) {
 	t.Parallel()
 	for _, form := range []subjectnames.SessionCopyForm{false, true} {
@@ -131,12 +238,24 @@ func TestAQueuedMessageIsStoredWhereTheSwitchPlacesIt(t *testing.T) {
 				if form {
 					subject, topic = "notifications.dispatch.agent."+tc.project+".ghost", "notifications.agent."+tc.project+".ghost"
 				}
-				stored := recorder.stored()
-				if len(stored) != 1 || stored[0].subject != subject || stored[0].envelope.Topic != topic {
-					t.Fatalf("the queue holds %+v, want one copy on %s with topic %s", stored, subject, topic)
+				if retry := retryDelivery(t, handler, message.ID, "aside", "alice"); retry.Code != http.StatusCreated {
+					t.Fatalf("retry in another mode: status=%d body=%s", retry.Code, retry.Body.String())
 				}
-				if want := stored[0].envelope.DedupeKey + ":" + agent; stored[0].msgID != want {
-					t.Errorf("the copy's message id is %q, want %q, the one of its agent subject", stored[0].msgID, want)
+				if attempt := settledMessageDelivery(t, database, message.ID, 2); attempt.State != model.DeliveryStateQueued {
+					t.Fatalf("the Retry's attempt settled %#v, want it queued", attempt)
+				}
+				stored := recorder.stored()
+				if len(stored) != 2 {
+					t.Fatalf("the queue holds %+v, want one copy of each attempt", stored)
+				}
+				for index, mode := range []string{"steer", "aside"} {
+					held := stored[index]
+					if held.subject != subject || held.envelope.Topic != topic {
+						t.Errorf("attempt %d's copy is on %s with topic %s, want %s with topic %s", index+1, held.subject, held.envelope.Topic, subject, topic)
+					}
+					if want := contracts.AgentSendDedupeKey("ghost", message.ID+":"+mode) + ":" + agent; held.msgID != want {
+						t.Errorf("attempt %d's message id is %q, want %q, the one of its agent subject", index+1, held.msgID, want)
+					}
 				}
 			})
 		}
