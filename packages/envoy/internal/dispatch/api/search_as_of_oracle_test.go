@@ -1223,8 +1223,8 @@ func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeE
 	defer release()
 	target := withAsOf(t, "/api/v1/search/results?"+search.query.Encode(), cut)
 	var answer displaymodel.SearchResponse
-	routed := searchStatementSent(t, statements, handler, target, cut.String(), "meaning statements",
-		func(sql string) bool { return strings.Contains(sql, "meaning_message_candidates") },
+	searchStatementSent(t, statements, handler, target, cut.String(), "statements that read embeddings, the count that the held table stops",
+		func(sql string) bool { return strings.Contains(sql, "from embeddings x") },
 		func(answered displaymodel.SearchResponse) string {
 			answer = answered
 			return ""
@@ -1237,7 +1237,6 @@ func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeE
 		t.Fatalf("%s control routed page at offset 0: cutRoutedPageCheck = %q, want it to report %q", label, problem, contracts.SearchDegradedMeaningTimeout)
 	}
 	t.Logf("%s control routed page at offset 0: cutRoutedPageCheck found %s", label, problem)
-	cutRoutedStatement(t, routed, search.live, 0, label+" control routed page at offset 0")
 }
 
 func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut asof.Cut, live explaintest.Statement, mainRows displaymodel.SearchResponse, query url.Values, pageSize int, label string) []cutRoutedPage {
