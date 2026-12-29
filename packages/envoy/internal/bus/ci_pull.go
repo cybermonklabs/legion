@@ -120,22 +120,30 @@ func (c *Client) FetchCIFrom(ctx context.Context, stream, durable string, max in
 	return messages, err
 }
 
-// PullOwn sends one pull for up to max messages of own's consumer, which the server answers within
-// wait, and hands each to take. It returns once max came, the server ended the pull or wait ran out,
+// PullOwn sends one pull for up to most messages of own's consumer, which the server answers within
+// wait, and hands each to take. It returns once most came, the server ended the pull or wait ran out,
 // none of which is an error. A context that has ended sends no pull, since nobody would read the
 // message that it brings. It leaves what another consumer delivered as it is and waits on.
 //
 // A message with a reply address is a stored one, whatever its headers say. PullOwn reads the inbox
-// through a channel for that: nats.go's NextMsg and Fetch take an empty stored message with a Status
-// header for the server's answer, and Fetch publishes to a subject that its Nats-Consumer-Stalled
-// header names.
-func PullOwn(ctx context.Context, conn *nats.Conn, clk clock.Clock, own *natsconn.OwnDeliveries, max int, wait time.Duration, take func(*nats.Msg, *nats.MsgMetadata)) error {
+// through a channel for that: nats.go's NextMsg and Fetch take an empty stored message with Status 503
+// for the server's answer, and Fetch takes one with Status 100 for a heartbeat and publishes to the
+// subject that its Nats-Consumer-Stalled header names.
+//
+// The server ends the pull before ctx does, since a message that it sends to an inbox that is gone
+// waits out the consumer's acknowledgement wait. A pull for one message has no no_wait: with that the
+// server refuses it at once while other pulls wait for more messages than the consumer has pending.
+func PullOwn(ctx context.Context, conn *nats.Conn, clk clock.Clock, own *natsconn.OwnDeliveries, most int, wait time.Duration, take func(*nats.Msg, *nats.MsgMetadata)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if deadline, ok := ctx.Deadline(); ok {
+		left := time.Until(deadline)
+		wait = max(min(wait, left-min(pullMargin, left/2)), time.Nanosecond)
+	}
 	stream, consumer := own.Reader()
 	inbox := conn.NewInbox()
-	replies := make(chan *nats.Msg, max+pullReplyRoom)
+	replies := make(chan *nats.Msg, most+pullReplyRoom)
 	sub, err := conn.ChanSubscribe(inbox, replies)
 	if err != nil {
 		return fmt.Errorf("bus: subscribe the inbox of a pull of %s on %s: %w", consumer, stream, err)
@@ -146,8 +154,8 @@ func PullOwn(ctx context.Context, conn *nats.Conn, clk clock.Clock, own *natscon
 	request, err := json.Marshal(struct {
 		Batch   int   `json:"batch"`
 		Expires int64 `json:"expires"`
-		NoWait  bool  `json:"no_wait"`
-	}{Batch: max, Expires: wait.Nanoseconds(), NoWait: true})
+		NoWait  bool  `json:"no_wait,omitempty"`
+	}{Batch: most, Expires: wait.Nanoseconds(), NoWait: most > 1})
 	if err != nil {
 		return err
 	}
@@ -156,7 +164,7 @@ func PullOwn(ctx context.Context, conn *nats.Conn, clk clock.Clock, own *natscon
 	}
 	bounded, cancel := clk.WithTimeout(ctx, wait+pullMargin)
 	defer cancel()
-	for taken := 0; taken < max; {
+	for taken := 0; taken < most; {
 		var msg *nats.Msg
 		select {
 		case msg = <-replies:

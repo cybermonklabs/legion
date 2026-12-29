@@ -143,7 +143,7 @@ type intakeLane struct {
 type consumerNaming interface {
 	open(ctx context.Context, config jetstream.ConsumerConfig, checkExistingGap bool) (jetstream.Consumer, error)
 	info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error)
-	again(ctx context.Context, name string) (jetstream.Consumer, error)
+	again(ctx context.Context, physical string) (jetstream.Consumer, error)
 	watch(ctx context.Context) error
 	close()
 }
@@ -1222,14 +1222,14 @@ const (
 	lookupWaitMost = 5 * time.Second
 )
 
-func lookUpAgain(ctx context.Context, names consumerNaming, name string, logger *slog.Logger) (jetstream.Consumer, error) {
+func lookUpAgain(ctx context.Context, names consumerNaming, physical string, logger *slog.Logger) (jetstream.Consumer, error) {
 	for wait := lookupWait; ; wait = min(2*wait, lookupWaitMost) {
-		consumer, err := names.again(ctx, name)
+		consumer, err := names.again(ctx, physical)
 		var answer jetstream.JetStreamError
-		if err == nil || errors.As(err, &answer) {
+		if err == nil || errors.As(err, &answer) || errors.Is(err, nats.ErrConnectionClosed) {
 			return consumer, err
 		}
-		logger.Warn("intake: the lookup of a durable consumer got no answer and is tried again", "consumer", name, "wait", wait, "error", err)
+		logger.Warn("intake: the lookup of a durable consumer got no answer and is tried again", "consumer", physical, "wait", wait, "error", err)
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()

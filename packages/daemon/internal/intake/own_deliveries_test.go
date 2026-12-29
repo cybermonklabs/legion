@@ -54,11 +54,6 @@ func newOwnDeliveriesRig(t *testing.T, names consumernames.Mode) ownDeliveriesRi
 	return r
 }
 
-func (r ownDeliveriesRig) handOnNextPull(t *testing.T, reader jetstream.Consumer) *testforeigndelivery.Handed {
-	t.Helper()
-	return r.hand(t, reader, testforeigndelivery.OnNextPull)
-}
-
 func (r ownDeliveriesRig) hand(t *testing.T, reader jetstream.Consumer, hand func(testing.TB, *nats.Conn, string, string, string) *testforeigndelivery.Handed) *testforeigndelivery.Handed {
 	t.Helper()
 	return hand(t, testnats.Connect(t, r.js.Conn().ConnectedUrl()), notificationStream, reader.CachedInfo().Name, otherReader)
@@ -74,7 +69,7 @@ func TestTheIntakeLeavesWhatAnotherConsumerDelivered(t *testing.T) {
 			publishPullRequest(t, r.js, r.stream, anothers)
 			consumers := openLagConsumers(t, r.js, r.pool, r.spec)
 			lane := laneNamed(t, consumers, githubConsumerName(consumers.spec.Project))
-			handed := r.handOnNextPull(t, lane.consumer)
+			handed := r.hand(t, lane.consumer, testforeigndelivery.OnNextPull)
 			var mu sync.Mutex
 			var applied []int
 			runConsumers(t, consumers, handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
@@ -111,40 +106,16 @@ func TestTheHandoffsLeaveWhatAnotherConsumerDelivered(t *testing.T) {
 		t.Run(fmt.Sprintf("on %s names", names), func(t *testing.T) {
 			t.Parallel()
 			r := newOwnDeliveriesRig(t, names)
-			const anothers, itsOwn = "ses_of_another", "ses_of_its_own"
-			send := func(session string) {
-				t.Helper()
-				publish(t, r.js, listenerwire.LegionHandoffSubject(captureToken, session), handoffJSON(t, captureToken, session))
+			const reader, anothers, itsOwn = "the hand-overs", 1, 2
+			r.store(t, reader, anothers, nil)
+			started := r.start(t, reader, testforeigndelivery.OnNextPull)
+			started.handed.Await(t)
+			r.store(t, reader, itsOwn, nil)
+			if got := testwait.Receive(t, "a hand-over", started.applied); got != itsOwn {
+				t.Errorf("the first hand-over applied is %d, want %d: the other is another consumer's", got, itsOwn)
 			}
-			send(anothers)
-			handoffs, err := OpenHandoffs(testwait.Context(t), r.js, testpg.ForProject(r.pool), r.spec)
-			if err != nil {
-				t.Fatalf("OpenHandoffs: %v", err)
-			}
-			t.Cleanup(handoffs.Close)
-			handed := r.handOnNextPull(t, handoffs.consumer)
-			recorded := make(chan string, 4)
-			ctx, cancel := context.WithCancel(context.Background())
-			done := make(chan error, 1)
-			go func() {
-				done <- handoffs.Run(ctx, func(_ context.Context, handoff Handoff, _ []byte) (bool, error) {
-					recorded <- handoff.TargetSession
-					return false, nil
-				})
-			}()
-			t.Cleanup(func() {
-				cancel()
-				if err := testwait.Receive(t, "the hand-overs' Run to end", done); err != nil {
-					t.Errorf("Run: %v", err)
-				}
-			})
-			handed.Await(t)
-			send(itsOwn)
-			if got := testwait.Receive(t, "a hand-over", recorded); got != itsOwn {
-				t.Errorf("the first hand-over recorded is for %s, want %s: the other is another consumer's", got, itsOwn)
-			}
-			handed.RequireLeft(t)
-			handed.RequireOneLine(t, r.logs.String())
+			started.handed.RequireLeft(t)
+			started.handed.RequireOneLine(t, r.logs.String())
 		})
 	}
 }
@@ -309,8 +280,16 @@ func (n *answersToLookups) again(context.Context, string) (jetstream.Consumer, e
 
 func TestALookupWithNoAnswerIsTriedAgain(t *testing.T) {
 	t.Parallel()
-	names := &answersToLookups{left: []error{nats.ErrTimeout, nats.ErrNoResponders, jetstream.ErrConsumerNotFound}}
-	if _, err := lookUpAgain(testwait.Context(t), names, "reader", slog.New(slog.DiscardHandler)); !errors.Is(err, jetstream.ErrConsumerNotFound) || len(names.left) != 0 {
-		t.Fatalf("a lookup that got no answer twice ended with %v, %d answers unread; want the server's answer %v", err, len(names.left), jetstream.ErrConsumerNotFound)
+	for name, last := range map[string]error{
+		"until the server answers":       jetstream.ErrConsumerNotFound,
+		"until its connection is closed": nats.ErrConnectionClosed,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			names := &answersToLookups{left: []error{nats.ErrTimeout, nats.ErrNoResponders, last}}
+			if _, err := lookUpAgain(testwait.Context(t), names, "reader", slog.New(slog.DiscardHandler)); !errors.Is(err, last) || len(names.left) != 0 {
+				t.Fatalf("a lookup that got no answer twice ended with %v, %d answers unread; want %v", err, len(names.left), last)
+			}
+		})
 	}
 }

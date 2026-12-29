@@ -391,9 +391,6 @@ func TestRunnerConsumerRestartsWithoutReplacingDurable(t *testing.T) {
 		t.Fatal(err)
 	}
 	// No acknowledgement: this is the crash between the transaction and the ack.
-	if err := first.Close(); err != nil {
-		t.Fatal(err)
-	}
 	second := r.consumer(t, "acme/widgets")
 	if err := second.Bind(t.Context()); err != nil {
 		t.Fatal(err)
@@ -406,9 +403,6 @@ func TestRunnerConsumerRestartsWithoutReplacingDurable(t *testing.T) {
 		t.Fatalf("restart changed consumer list: before %v, after %v", namesBefore, names)
 	}
 	if err := second.ReadOne(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if err := second.Close(); err != nil {
 		t.Fatal(err)
 	}
 	third := r.consumer(t, "acme/widgets")
@@ -687,63 +681,71 @@ func TestRunnerConsumerSelectsMixedCaseAndDottedRepositories(t *testing.T) {
 	}
 }
 
-// An idle pull expires at the JetStream client's wait, but the reader must remain running.
+// An idle pull ends with no message, and the reader pulls again.
 func TestRunnerConsumerRunSurvivesIdlePulls(t *testing.T) {
 	r := newRunnerConsumerRig(t)
-	js, err := r.conn.JetStream(natsgo.MaxWait(250 * time.Millisecond))
+	c := r.consumer(t, "acme/widgets")
+	mergebot.SetRunnerConsumerReadWaitForTest(c, 250*time.Millisecond)
+	pulls, err := r.conn.SubscribeSync("$JS.API.CONSUMER.MSG.NEXT." + bus.Stream + "." + bus.DispatchMergeBotRunnerDurable)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := mergebot.NewRunnerConsumer(r.conn, js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
-		ProjectToken: "infra", Repositories: []string{"acme/widgets"}, AckWait: 2 * time.Second,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := c.Register("started", func(ctx context.Context, tx pgx.Tx, event mergebot.RunnerConsumerEvent) error {
-		_, err := tx.Exec(ctx, `insert into runner_consumer_writes values ($1, 'started')`, event.Runner.RunID)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(cancel)
-	done := make(chan error, 1)
-	go func() { done <- c.Run(ctx) }()
-	testwait.Until(t, "the runner durable to be created", func() (string, bool) {
-		select {
-		case err := <-done:
-			t.Fatalf("reader stopped before the idle period: %v", err)
-		default:
+	running := r.run(t, c)
+	for pull := 1; pull <= 2; pull++ {
+		if _, err := pulls.NextMsgWithContext(testnats.Context(t)); err != nil {
+			t.Fatalf("wait for pull %d of the idle reader: %v", pull, err)
 		}
-		_, err := r.js.ConsumerInfo(bus.Stream, "merge-bot-runner-events")
-		return fmt.Sprint(err), err == nil
-	})
-	testwait.Span(t, time.Second, "the NATS pull's own 250ms expiry has no signal exposed to the test")
-	select {
-	case err := <-done:
-		t.Fatalf("reader stopped when an idle pull expired: %v", err)
-	default:
 	}
 	r.publish(t, "started", "run-idle")
-	testwait.Until(t, "the reader to commit the event after idle pulls", func() (string, bool) {
-		select {
-		case err := <-done:
-			t.Fatalf("reader stopped before applying the event: %v", err)
-		default:
-		}
-		var count int
-		err := r.pool.QueryRow(t.Context(), `select count(*) from runner_consumer_writes where run_id = 'run-idle'`).Scan(&count)
-		return fmt.Sprintf("count %d, error %v", count, err), err == nil && count == 1
-	})
-	cancel()
-	if err := testwait.Receive(t, "the cancelled runner reader to stop", done); !errors.Is(err, context.Canceled) {
-		t.Fatalf("reader stopped with %v after cancellation", err)
-	}
+	r.awaitWrites(t, 1, running)
 }
 
-// A consumer leader change on a three-member cluster answers the reader's pull in flight with
-// nats.go's ErrConsumerLeadershipChanged; the reader binds again and commits the next event.
+// While one event is in flight and another waits, more pulls can wait than events. The server refuses
+// a no_wait pull then at once, which would have Run pull again and again without a pause.
+func TestRunnerConsumerWaitsBesideThePullsOfOthers(t *testing.T) {
+	t.Parallel()
+	r := newRunnerConsumerRig(t)
+	c, err := mergebot.NewRunnerConsumer(r.conn, r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
+		ProjectToken: "infra", Repositories: []string{"acme/widgets"}, AckWait: time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Bind(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r.publish(t, "started", "run-in-flight")
+	r.publish(t, "started", "run-waiting")
+	r.fetch(t)
+	others := r.conn.NewInbox()
+	if _, err := r.conn.SubscribeSync(others); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := r.conn.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+bus.DispatchMergeBotRunnerDurable, others, []byte(`{"batch":1,"expires":3600000000000}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(testnats.Context(t))
+	t.Cleanup(cancel)
+	read := make(chan error, 1)
+	go func() { read <- c.ReadOne(ctx) }()
+	testwait.Until(t, "the reader's pull to wait beside the two others", func() (int, bool) {
+		select {
+		case err := <-read:
+			t.Fatalf("the read ended beside two waiting pulls: %v", err)
+		default:
+		}
+		info, err := r.js.ConsumerInfo(bus.Stream, bus.DispatchMergeBotRunnerDurable)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.NumWaiting, info.NumWaiting == 3
+	})
+}
+
+// A consumer leader change on a three-member cluster answers the reader's pull in flight with a 409;
+// the reader binds again and commits the next event.
 // Regression test from Review11351Deep's probe.
 func TestRunnerConsumerRunKeepsReadingThroughAConsumerLeaderChange(t *testing.T) {
 	t.Parallel()
@@ -779,9 +781,8 @@ func TestRunnerConsumerRunKeepsReadingThroughAConsumerLeaderChange(t *testing.T)
 	r.awaitWrites(t, 2, running)
 }
 
-// A NATS reconnect, as a hub member's restart causes, ends the reader's pull in flight with
-// nats.go's ErrFetchDisconnected; the reader binds again and commits the next event. Regression
-// test from Review11351Deep's probe.
+// A NATS reconnect, as a hub member's restart causes, loses the reader's pull in flight; the reader
+// pulls again once that one's time ends and commits the next event.
 func TestRunnerConsumerRunKeepsReadingThroughAReconnect(t *testing.T) {
 	_, url := testnats.Start(t)
 	r := newReconnectingRunnerConsumerRig(t, []string{url}, url, testnatsstream.Settings{})

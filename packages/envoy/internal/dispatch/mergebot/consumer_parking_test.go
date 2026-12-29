@@ -69,7 +69,6 @@ func TestRunnerConsumerSharesThePoisonBoundAcrossReaders(t *testing.T) {
 				if err := c.Bind(t.Context()); err != nil {
 					t.Fatal(err)
 				}
-				t.Cleanup(func() { _ = c.Close() })
 				return c
 			}
 			all := make([]*mergebot.RunnerConsumer, readers)

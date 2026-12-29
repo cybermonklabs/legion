@@ -44,8 +44,8 @@ func (f *fixedNaming) open(ctx context.Context, config jetstream.ConsumerConfig,
 	return openConsumer(ctx, f.js, f.stream, f.pool, f.spec, f.remade, config, checkExistingGap)
 }
 
-func (f *fixedNaming) again(ctx context.Context, name string) (jetstream.Consumer, error) {
-	consumer, err := f.stream.Consumer(ctx, name)
+func (f *fixedNaming) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
+	consumer, err := f.stream.Consumer(ctx, physical)
 	eventline.APIError("fixedNaming.again", "CONSUMER.INFO", err)
 	return consumer, err
 }

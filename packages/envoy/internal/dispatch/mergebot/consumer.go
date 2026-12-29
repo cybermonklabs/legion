@@ -69,10 +69,8 @@ const (
 	poisonBound     = 3
 	applyRetryDelay = 10 * time.Second
 	handlerDeadline = 20 * time.Second
+	readWait        = 5 * time.Second
 )
-
-// readWait is how long ReadOne waits for a message where its context has no deadline.
-const readWait = 5 * time.Second
 
 // Run waits before it binds and pulls again after a failed pull: pullRetryFirst at first, doubled
 // after each failure up to pullRetryMax, and pullRetryFirst again after a message.
@@ -104,12 +102,12 @@ type RunnerConsumer struct {
 	parked         *metrics.Counter
 	logger         *slog.Logger
 	own            *natsconn.OwnDeliveries
+	readWait       time.Duration
 	handlerTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 	nakWithDelay   func(*natsgo.Msg, time.Duration, ...natsgo.AckOpt) error
 
 	mu       sync.RWMutex
 	handlers map[string][]RunnerEventHandler
-	bound    bool
 	// streamID is the identity of the stream the bound durable reads, read after the bind and checked
 	// against each message's stream before its apply (ReadOne).
 	streamID string
@@ -139,8 +137,8 @@ func NewRunnerConsumer(conn *natsgo.Conn, js natsgo.JetStreamContext, store Runn
 	return &RunnerConsumer{
 		conn: conn, js: js, store: store, projectToken: settings.ProjectToken, ackWait: settings.AckWait,
 		filters: filters, repositories: repositories, parked: settings.Parked, logger: logger,
-		own:            natsconn.NewOwnDeliveries(bus.Stream, bus.DispatchMergeBotRunnerDurable, logger, clock.Real()),
-		handlerTimeout: context.WithTimeout, nakWithDelay: (*natsgo.Msg).NakWithDelay,
+		own:      natsconn.NewOwnDeliveries(bus.Stream, bus.DispatchMergeBotRunnerDurable, logger, clock.Real()),
+		readWait: readWait, handlerTimeout: context.WithTimeout, nakWithDelay: (*natsgo.Msg).NakWithDelay,
 		handlers: make(map[string][]RunnerEventHandler),
 	}, nil
 }
@@ -203,15 +201,7 @@ func (c *RunnerConsumer) Bind(ctx context.Context) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.bound, c.streamID = true, streamID
-	return nil
-}
-
-// Close unbinds this client without deleting the durable.
-func (c *RunnerConsumer) Close() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.bound = false
+	c.streamID = streamID
 	return nil
 }
 
@@ -247,12 +237,12 @@ var errStream = errors.New("the runner durable's stream")
 // parked with its last error and acknowledged, and ReadOne answers nil.
 func (c *RunnerConsumer) ReadOne(ctx context.Context) error {
 	c.mu.RLock()
-	bound, streamID := c.bound, c.streamID
+	streamID := c.streamID
 	c.mu.RUnlock()
-	if !bound {
+	if streamID == "" {
 		return errors.New("runner durable is not bound")
 	}
-	wait := readWait
+	wait := c.readWait
 	if deadline, ok := ctx.Deadline(); ok {
 		wait = time.Until(deadline)
 	}
@@ -393,14 +383,13 @@ func storeFailure(tx pgx.Tx, err error) bool {
 
 // Run binds and reads until ctx ends, and answers ctx's error. A failed apply is retried and parked
 // by ReadOne, and Run reads on at once; a bound reader's pull that ends with no message is no
-// failure. Any other failure, of the bind or the pull or an acknowledgement, or a message of another
-// stream (a consumer leader change, a lost or reconnecting connection, a durable deleted or created
-// again with its stream), is logged once at WARN and followed by a wait and a new bind: the wait is
+// failure. Any other failure, of the bind or the pull or an acknowledgement, or a message of
+// another stream (a consumer leader change, a closed connection, a durable deleted or created again
+// with its stream), is logged once at WARN and followed by a wait and a new bind: the wait is
 // pullRetryFirst, doubled after each failure up to pullRetryMax, and pullRetryFirst again after a
-// message. A bind creates the durable when it is absent, never deletes it, and reads the stream's
-// identity again.
+// message. A pull whose connection was lost gets no message until its time ends. A bind creates the
+// durable when it is absent, never deletes it, and reads the stream's identity again.
 func (c *RunnerConsumer) Run(ctx context.Context) error {
-	defer c.Close()
 	wait, bound := pullRetryFirst, false
 	for {
 		if err := ctx.Err(); err != nil {
