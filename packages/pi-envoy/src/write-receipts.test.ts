@@ -312,6 +312,21 @@ describe("a direct post's write receipt", () => {
     expect(sent.map((mark) => mark.comment_id)).toEqual(["post-a", "post-b"]);
   });
 
+  test("a post whose row arrives during another's write is sent by the check that follows", async () => {
+    const store = Promise.withResolvers<void>();
+    const entries: unknown[] = [taggedRow("post-a")];
+    const { receipts, record, sent } = rig({ entries, flush: () => store.promise });
+    receipts.promised(SESSION, "post-a", 1);
+    receipts.promised(SESSION, "post-b", 1);
+    const writing = receipts.flush(SESSION, record);
+    await settle();
+    entries.push(taggedRow("post-b"));
+    const second = receipts.flush(SESSION, record);
+    store.resolve();
+    await Promise.all([writing, second]);
+    expect([...sent.map((mark) => mark.comment_id)].sort()).toEqual(["post-a", "post-b"]);
+  });
+
   test("a take whose own row is tagged, or a take repeated, uses up no other take's row", () => {
     const marks = [open("post-a"), open("post-b")];
     const ownRowTagged = {

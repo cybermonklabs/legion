@@ -212,20 +212,19 @@ export class WriteReceipts {
     if (record.getSessionFile() === undefined || record.flush === undefined) return;
     const marks = due.map(([, mark]) => mark);
     const before = heldPostRows(record.getEntries(), marks);
-    if (before.size === 0) return;
-    for (const [key] of due) this.#sending.add(key);
+    const ready = due.filter(([, mark]) => before.has(mark.comment_id));
+    if (ready.length === 0) return;
+    for (const [key] of ready) this.#sending.add(key);
     try {
       await record.ensureOnDisk();
       await record.flush();
       if (record.getSessionId() !== session) return;
       const after = heldPostRows(record.getEntries(), marks);
-      for (const [key, mark] of due) {
-        if (before.has(mark.comment_id) && after.has(mark.comment_id)) {
-          await this.#send(session, record, key, mark);
-        }
+      for (const [key, mark] of ready) {
+        if (after.has(mark.comment_id)) await this.#send(session, record, key, mark);
       }
     } finally {
-      for (const [key] of due) this.#sending.delete(key);
+      for (const [key] of ready) this.#sending.delete(key);
     }
   }
 
