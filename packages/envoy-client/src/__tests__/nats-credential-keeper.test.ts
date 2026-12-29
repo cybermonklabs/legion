@@ -216,19 +216,24 @@ describe("keepNatsCredential", () => {
 			await turnsUntil("second failure logged", () => logged.length >= 2);
 			expect(logged[1]).toContain("2 renewals failed since");
 
-			// Bring the broker back and advance enough for the token client's
-			// internal loop to succeed.
+			// Bring the broker back. After 2 failures with an expired 2 s
+			// token (retries=2, step=4000, left≤0), the retry fires about
+			// 4 s after the second failure's tick completed. Advance past
+			// it; turnsUntil drains the real HTTP fetch that lands the
+			// recovery. A single turn() is not enough: the fetch to the
+			// stub broker is real I/O that needs multiple event-loop turns,
+			// and advancing fake time further without settling it schedules
+			// no timer (retry() has not run yet).
 			broker.state.down = false;
-			for (let ms = 0; ms < 60_000; ms += 1_000) {
-				jest.advanceTimersByTime(1_000);
-				await turn();
-				if (logged.some((e) => e.includes("renewal recovered after"))) break;
-			}
+			jest.advanceTimersByTime(5_000);
+			await turnsUntil("recovery logged", () =>
+				logged.some((e) => e.includes("renewal recovered after")),
+			);
 			const recovery = logged.find((e) =>
 				e.includes("renewal recovered after"),
 			);
 			expect(recovery).toBeDefined();
-			expect(recovery).toContain("renewal recovered after");
+			expect(recovery).toContain("renewal recovered after 2 failure");
 
 			// Every failure was logged, never warned.
 			expect(warnings).toEqual([]);
