@@ -308,6 +308,24 @@ Check the request after the transcript disappeared.
 		return found && current.Generation == old.saved.ProcessGeneration && !current.ProcessEndedAt().IsZero()
 	})
 	updateTypedPlan(r, artifact, 2, first+"\n"+next, http.StatusOK)
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the fresh worker to receive its recovery notice", func() bool {
+		r.attach()
+		worker := r.claims[old.saved.Claim]
+		if worker == nil || worker.session == old.saved.Session {
+			return false
+		}
+		select {
+		case prompt := <-worker.prompts:
+			if prompt.TaskLaunch != nil || !strings.Contains(prompt.Message, old.saved.Session) ||
+				!strings.Contains(prompt.Message, sessionFile(old.saved.Session)) {
+				t.Fatalf("fresh worker %s received %+v before the original session's recovery notice", worker.session, prompt)
+			}
+			r.passOver(worker, prompt)
+			return true
+		default:
+			return false
+		}
+	})
 	fresh := takeKeyedSessionTask(r, client, "next", claim.RolePlanner)
 	starts := keyedSessionStarts(r, claim.RolePlanner)
 	if fresh.saved.Claim != old.saved.Claim || fresh.saved.Session == old.saved.Session ||
