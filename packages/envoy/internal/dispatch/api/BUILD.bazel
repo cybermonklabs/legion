@@ -555,6 +555,7 @@ go_test(
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
+        "//packages/envoy/roleresolution",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testwait",

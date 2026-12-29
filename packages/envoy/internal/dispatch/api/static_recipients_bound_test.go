@@ -16,8 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -25,11 +24,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 // Neither route validation, a role's name nor a follow bounds an addressee's length. A session's
@@ -162,7 +161,7 @@ func requireOneLeftOutWarning(t *testing.T, logs *logtest.Buffer, event int64, r
 type longRoles struct {
 	handler  http.Handler
 	database *store.Store
-	client   *bus.Client
+	client   *envoybustest.Client
 	issue    string
 	logs     *logtest.Buffer
 	// held resolves every role to one live holder, and unheld to none.
@@ -172,11 +171,11 @@ type longRoles struct {
 func newLongRoles(t *testing.T) *longRoles {
 	t.Helper()
 	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url})
+	client, err := envoybustest.ConnectOwningStream([]string{url})
 	if err != nil {
 		t.Fatalf("connect the bus client: %v", err)
 	}
-	testcleanup.Add(t, func() { bustest.Close(t, client) })
+	testcleanup.Add(t, func() { envoybustest.Close(t, client) })
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
 	rig := &longRoles{handler: handler, database: database, client: client, logs: &logtest.Buffer{},
 		issue: createInteractionIssue(t, handler, "TEST", "A role past the subject bound", "A spec").Key}
@@ -187,7 +186,7 @@ func newLongRoles(t *testing.T) *longRoles {
 		Logger:           slog.New(slog.NewTextHandler(rig.logs, nil)),
 	}
 	rig.unheld = rig.held
-	holders := roles.NewBuckets(client, roles.Windows{})
+	holders := roleresolution.NewBuckets(client, roleresolution.Windows{})
 	rig.unheld.RoleClaims, rig.unheld.Sessions = holders, holders
 	return rig
 }
@@ -268,10 +267,10 @@ func (rig *longRoles) publish(t *testing.T, deps outbox.Deps, events ...int64) {
 }
 
 // copies is every copy of event the stream holds on subject.
-func (rig *longRoles) copies(t *testing.T, subject string, event int64) []bus.StoredMessage {
+func (rig *longRoles) copies(t *testing.T, subject string, event int64) []envoybustest.StoredMessage {
 	t.Helper()
 	ctx := testwait.Context(t)
-	var copies []bus.StoredMessage
+	var copies []envoybustest.StoredMessage
 	for seq := uint64(1); ; {
 		stored, err := rig.client.NextStoredMessage(ctx, subject, seq)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
@@ -287,7 +286,7 @@ func (rig *longRoles) copies(t *testing.T, subject string, event int64) []bus.St
 	}
 }
 
-func (rig *longRoles) envelope(t *testing.T, stored bus.StoredMessage) contracts.Envelope {
+func (rig *longRoles) envelope(t *testing.T, stored envoybustest.StoredMessage) contracts.Envelope {
 	t.Helper()
 	var item contracts.Envelope
 	if err := json.Unmarshal(stored.Data, &item); err != nil {
@@ -310,14 +309,14 @@ func (rig *longRoles) recorded(t *testing.T, event int64, subject string) (reach
 // expireKeptCopy stores the listener's notice that role's kept copy of event expired.
 func (rig *longRoles) expireKeptCopy(t *testing.T, role string, event int64) {
 	t.Helper()
-	copies := rig.copies(t, bus.KeptRoleSubject(role), event)
+	copies := rig.copies(t, envoybustest.KeptRoleSubject(role), event)
 	if len(copies) != 1 {
 		t.Fatalf("the lane of the role of %d bytes holds %d copies of event %d, want one", len(role), len(copies), event)
 	}
 	item := rig.envelope(t, copies[0])
-	if err := rig.client.PublishKeptCopyExpiry(testwait.Context(t), bus.KeptCopyExpiry{
+	if err := rig.client.PublishKeptCopyExpiry(testwait.Context(t), envoybustest.KeptCopyExpiry{
 		EventID: item.EventID, SourceEventID: item.SourceEventID, Role: role,
-		Attempt:   bus.KeptCopyAttempt(copies[0].MsgID, item.DedupeKey, role),
+		Attempt:   envoybustest.KeptCopyAttempt(copies[0].MsgID, item.DedupeKey, role),
 		DedupeKey: item.DedupeKey, Sequence: copies[0].Sequence,
 		KeptAt: copies[0].Time.UnixMilli(), DroppedAt: copies[0].Time.Add(time.Hour).UnixMilli(),
 	}); err != nil {
@@ -429,7 +428,7 @@ func TestARolePastTheSubjectBoundGetsItsCopyAndHoldsNothingBack(t *testing.T) {
 	if reached, refused := rig.recorded(t, refused, contracts.RoleTopicPrefix+unsendable); reached || !refused {
 		t.Errorf("a role no subject can name reads reached: %t and refused: %t, want it refused for good", reached, refused)
 	}
-	if copies := rig.copies(t, bus.KeptRoleSubject(other), after); len(copies) != 1 {
+	if copies := rig.copies(t, envoybustest.KeptRoleSubject(other), after); len(copies) != 1 {
 		t.Errorf("the next role's lane has %d copies of the owner's next event, want one", len(copies))
 	}
 }
