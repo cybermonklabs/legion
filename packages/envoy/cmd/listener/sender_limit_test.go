@@ -694,7 +694,7 @@ func TestSenderLimitRoutes(t *testing.T) {
 
 func TestSenderLimitCost(t *testing.T) {
 	t.Parallel()
-	rig := newSenderLimitRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	rig := newSenderLimitRig(t, startGuardAtGiveUp(t), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	budgetsUntilTheDeadline(t, rig.deps)
 	rig.deps.clock = heldToTheGiveUp(t)
 	rig.deps.delivery.clock = heldToTheGiveUp(t)
@@ -1248,7 +1248,7 @@ func TestSenderLimitCost(t *testing.T) {
 	})
 
 	t.Run("role send answered 202 for a repeat of a kept copy after a forward the stream stored costs one", func(t *testing.T) {
-		released := newSenderLimitRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+		released := newSenderLimitRig(t, startGuardAtGiveUp(t), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 		released.deps.clock = heldToTheGiveUp(t)
 		released.deps.delivery.clock = heldToTheGiveUp(t)
 		released.limit(4, 1)
