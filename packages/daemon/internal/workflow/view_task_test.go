@@ -130,7 +130,7 @@ func TestTheProductionCheckTaskOfAViewNamesTheAncestorsRequirements(t *testing.T
 				Status: "in_progress", Rank: "V", LastDispatchSeq: 1}, phase.Implementing)
 			seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
 				Branch: "legion/LEGION-208", HeadSHA: "head", Failing: []string{}})
-			rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"})
+			takeMergeOf(t, rig, "LEGION-208", 42, "merge")
 			rig.apply("root-closed", intake.DispatchIssue{Key: "LEGION-208", Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
 
 			var looks []string

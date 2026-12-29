@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `DispatchEvent` carries `issue.stopped` (`IssueStoppedEventPayload {by, by_seq, cause}`, with
+  `cause` one of `DISPATCH_STOP_CAUSES`: `backlog` for a move into backlog, icebox or triage,
+  `label_removed` and `cancelled`): the notice Dispatch writes on each open descendant of an issue
+  whose write stops it, at any depth and in any project. `by` names the stopped issue and `by_seq`
+  the stopping event's sequence on that issue. `DISPATCH_EVENT_TYPES` lists it, and so does envoy's
+  `DispatchEventTypes`.
+time: 2026-12-28T04:48:33Z
+custom:
+    Issue: INFRA-3570
