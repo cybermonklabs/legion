@@ -570,14 +570,24 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
     "a sign-in notice that the session can neither show nor save ends no try: the message stays open, and the answer is stored once the sign-in is back",
     inRow(async () => {
       const standIn = directReplyStandIn(() => "not signed in");
+      let refused = 0;
       const session = await boot("sign-in-unkept", standIn, {
         turn: "streaming",
-        refuseEntry: (customType) => customType === REPLAY_NOTICE_ENTRY,
+        refuseEntry: (customType) => {
+          if (customType !== REPLAY_NOTICE_ENTRY) return false;
+          refused += 1;
+          return true;
+        },
       });
 
       await onPassClock(async (clock) => {
         const inbox = session.relay(9, SIDE_QUESTION);
-        await clock.steps(15 * MINUTE, 1_000);
+        await clock.steppingUntil(
+          "the notice that is not saved",
+          () => refused > 0,
+          60 * MINUTE,
+          1_000
+        );
         expect(session.replies(inbox)).toContain("progress");
         expect(session.replies(inbox)).not.toContain("nak");
 
