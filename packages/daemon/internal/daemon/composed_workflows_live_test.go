@@ -194,8 +194,17 @@ func composedReaders(t *testing.T) {
 	status, answer := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
 		GrantID: grant(), Issue: parent.Key, ArtifactID: artifact, Version: 1,
 	}, false)
-	if status != http.StatusConflict || !strings.Contains(string(answer), "PLAN_REFUSED") || !strings.Contains(string(answer), reference) {
-		t.Fatalf("unsupported declaration executed or disappeared: %d %s", status, answer)
+	if status != http.StatusConflict || !strings.Contains(string(answer), "PLAN_REFUSED") || !strings.Contains(string(answer), "one role") {
+		t.Fatalf("registering the retained steps declaration = %d %s; want a refusal requiring a role", status, answer)
+	}
+	composedCapture(t, "readers-registration-refused.json", map[string]any{"status": status, "body": json.RawMessage(answer)})
+	native := r.uploadDocument(parent.Key, "native-binding.md", ":::plan_task{#child role=\"implementer\" merges=\"true\" issue=\""+reference+"\"}\nBuild the parser.\n:::\n")
+	status, answer = r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
+		GrantID: grant(), Issue: parent.Key, ArtifactID: native, Version: 1,
+	}, false)
+	if status != http.StatusConflict || !strings.Contains(string(answer), "PLAN_REFUSED") || !strings.Contains(string(answer), child.Key) ||
+		!strings.Contains(string(answer), "separate merge") {
+		t.Fatalf("registering the native delegated task with a separate merge = %d %s; want a child-specific refusal", status, answer)
 	}
 	after := r.d.state()
 	if after.Issues[parent.Key].Phase != phase.Admitted {
@@ -204,7 +213,27 @@ func composedReaders(t *testing.T) {
 	if _, exists := after.Issues[child.Key]; exists {
 		t.Fatal("refused binding started the child")
 	}
-	composedCapture(t, "readers-registration-refused.json", map[string]any{"status": status, "body": json.RawMessage(answer)})
+	composedCapture(t, "readers-native-registration-refused.json", map[string]any{"status": status, "body": json.RawMessage(answer)})
+	const runnable = ":::plan_task{#build role=\"implementer\" needs=\"\" merges=\"false\"}\nBuild the parser.\n:::\n"
+	runnableArtifact := r.uploadDocument(parent.Key, "native-plan.md", runnable)
+	status, answer = r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
+		GrantID: grant(), Issue: parent.Key, ArtifactID: runnableArtifact, Version: 1,
+	}, false)
+	if status != http.StatusOK {
+		t.Fatalf("registering the native plan = %d %s; want HTTP 200", status, answer)
+	}
+	workflow, err := dispatch.New(r.baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(r.scratch.token, nil)).WorkflowSnapshot(t.Context(), parent.Key)
+	if err != nil {
+		t.Fatalf("reading the selected native plan: %v", err)
+	}
+	if workflow.Plan == nil || workflow.Plan.ArtifactID == nil || *workflow.Plan.ArtifactID != runnableArtifact ||
+		workflow.Plan.Version == nil || *workflow.Plan.Version != 1 || len(workflow.Plan.Tasks) != 1 {
+		t.Fatalf("Dispatch selected %+v; want one runnable task in version 1 of %s", workflow.Plan, runnableArtifact)
+	}
+	if task := workflow.Plan.Tasks[0]; task.ID != "build" || task.Role != "implementer" || len(task.Needs) != 0 {
+		t.Fatalf("Dispatch selected %+v; want build as a single implementer with no prerequisites", task)
+	}
+	composedCapture(t, "readers-native-registration.json", map[string]any{"status": status, "body": json.RawMessage(answer), "plan": workflow.Plan})
 
 	served, rendering := map[string]string{}, ""
 	for _, block := range version.Blocks {
