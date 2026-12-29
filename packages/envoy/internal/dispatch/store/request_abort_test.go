@@ -767,6 +767,54 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		}
 	})
 
+	t.Run("an ended request's commit whose hook ended with its own result rolls back on the kept connection", func(t *testing.T) {
+		proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.RelayCancelClose, nil, AbortedStatementBound)
+		pool := abortPool(t, database, proxy.Carries(1))
+		warmConnections(t, pool.pool, 1)
+		before := pool.pool.Stat().NewConnsCount()
+		hold := holdAbortRow(t, watch, 1)
+		const marker = "abort, the hook of a commit"
+		hooked := errors.New("the hook did not run")
+		request := aborttest.Serve(t, func(ctx context.Context) error {
+			tx, err := pool.Begin(WithBeforeCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				_, hooked = tx.Exec(ctx, "select id from abort_rows where id = 1 for update /* "+marker+" */")
+				return hooked
+			}))
+			if err != nil {
+				return err
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if _, err := tx.Exec(ctx, `insert into abort_rows values (6, 'written before an ended commit')`); err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
+		})
+		backend := awaitRunning(t, watch, marker, true, 1, request)[0]
+		request.End()
+		held := testwait.Receive(t, "the cancel of the hook's statement at the proxy", proxy.Held)
+		if err := hold.Rollback(ctx); err != nil {
+			t.Fatalf("let row 1 go: %v", err)
+		}
+		awaitIdle(t, watch, backend)
+		proxy.Forward(t, held)
+		err := request.Answer(t, "the commit whose hook ended with its own result")
+		if hooked != nil {
+			t.Fatalf("the hook answered %v, want its statement's own result", hooked)
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("the ended request's commit answered %v, want the request's %v", err, context.Canceled)
+		}
+		if abortRowExists(t, watch, 6) {
+			t.Error("the ended request's write is stored, want it rolled back")
+		}
+		if next := backendRunning(t, pool.pool); next != backend {
+			t.Errorf("the next statement ran on backend %d, want %d, the one the rollback kept", next, backend)
+		}
+		if after := pool.pool.Stat().NewConnsCount(); after != before {
+			t.Errorf("the pool dialed %d connections after the ended commit, want none", after-before)
+		}
+	})
+
 	t.Run("a detached write of an ended request commits", func(t *testing.T) {
 		pool := abortPool(t, database, nil)
 		waiting := make(chan struct{})

@@ -2204,7 +2204,7 @@ func (t *trackedTx) Commit(ctx context.Context) error {
 			return &BeforeCommitError{Err: err}
 		}
 	}
-	return t.Tx.Commit(ctx)
+	return Commit(ctx, t.Tx)
 }
 
 func (t *trackedTx) Rollback(ctx context.Context) error {

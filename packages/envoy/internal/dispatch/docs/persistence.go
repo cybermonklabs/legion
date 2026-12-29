@@ -164,7 +164,7 @@ func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head
 	}
 	head := persistence.Version(stored.stamp.Version)
 	if head == 0 {
-		if err := tx.Commit(ctx); err != nil {
+		if err := store.Commit(ctx, tx); err != nil {
 			return DocumentStamp{}, 0, fmt.Errorf("commit document load: %w", err)
 		}
 		return stored.stamp, stored.generation, nil
