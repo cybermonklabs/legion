@@ -930,12 +930,39 @@ OTHER_IMPORTS = {
 }
 
 
+# A host that loads the modules of the project by a loader of its own.
+LOADER = """
+import importlib.machinery, importlib.util, sys
+class Reader(importlib.machinery.SourceFileLoader):
+    def get_data(self, path):
+        return super().get_data(path)
+class Loader(importlib.machinery.SourceFileLoader):
+    def get_code(self, name):
+        reader = Reader(name, self.path)
+        return reader.source_to_code(reader.get_data(self.path), self.path)
+    def exec_module(self, module):
+        exec(self.get_code(module.__name__), vars(module))
+class Finder:
+    def find_spec(self, name, path=None, target=None):
+        if name in ("late", "imports_late"):
+            return spec_from_file_location(name, name + ".py")
+def spec_from_file_location(name, file):
+    return importlib.util.spec_from_loader(name, Loader(name, file))
+sys.meta_path.insert(0, Finder())
+"""
+
+
 @pytest.mark.parametrize("is_compiled", [False, True])
+@pytest.mark.parametrize("has_loader", [False, True])
 @pytest.mark.parametrize("way", OTHER_IMPORTS)
 def test_a_module_counts_where_no_statement_of_the_project_imports_it(
-    way: str, is_compiled: bool, root: pathlib.Path
+    way: str, has_loader: bool, is_compiled: bool, root: pathlib.Path
 ) -> None:
     code, counts = OTHER_IMPORTS[way]
+    (root / "host").mkdir()
+    (root / "host/loader.py").write_text(LOADER)
+    if has_loader:
+        code = code.replace("importlib.util.spec_from", "__import__('loader').spec_from")
     (root / "late.py").write_text("X = 1\n")
     (root / "imports_late.py").write_text("import late\n")
     if is_compiled:
@@ -944,7 +971,10 @@ def test_a_module_counts_where_no_statement_of_the_project_imports_it(
     program = f"""
         import os, sys, types
         import incremental_watch as watch
-        watch.install(own=[])
+        watch.install(own=[os.getcwd() + "/host"])
+        sys.path.append("host")
+        if {has_loader}:
+            import loader
         library = types.ModuleType("library")
         source = "import importlib\\ndef get(name): importlib.import_module(name)\\ndef call(it): it()"
         exec(compile(source, sys.prefix + "/library.py", "exec"), vars(library))

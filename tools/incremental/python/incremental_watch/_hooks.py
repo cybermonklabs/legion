@@ -139,6 +139,7 @@ _import_system: Any = importlib._bootstrap_external
 _FINDS = importlib.machinery.FileFinder.find_spec.__code__
 _path_time: Callable[[str], os.stat_result] | None = None
 NOTHING, SOMETHING = 0, -1
+_OF_LOADERS = {"create_module", "exec_module", "load_module", "get_code", "get_source", "get_data"}
 KEEPS_COUNT = "resource_tracker import main"  # in the command of such a process
 
 
@@ -207,16 +208,16 @@ def _asker(depth: int = 2) -> str:
 
 
 def behind(frame: types.FrameType) -> types.FrameType | None:
-    """The host can stand in the way of each import, as a finder of `sys.meta_path` or in the place
-    of `__import__` or `import_module`. For a frame of the host: who imports through it, or None
-    where the host does."""
+    """The host can stand in the way of each import, as a finder of `sys.meta_path`, as the loader
+    of a module, or in the place of `__import__` or `import_module`. For a frame of the host: who
+    imports through it, or None where the host does."""
     last = frame
     while frame.f_code.co_filename.startswith(own) and frame.f_back is not None:
         last, frame = frame, frame.f_back
     code, imports = last.f_code, (builtins.__import__, importlib.import_module)
     is_finder = code.co_name == "find_spec" and frame.f_code.co_filename.startswith(IMPORTS)
     is_import = any(code is getattr(one, "__code__", None) for one in imports)
-    return frame if is_finder or is_import else None
+    return frame if is_finder or is_import or code.co_name in _OF_LOADERS else None
 
 
 def _is_import_of_host(depth: int) -> bool:
