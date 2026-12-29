@@ -160,7 +160,7 @@ pub fn change_what_the_plug_in_read(
     let (world, store) = open()?;
     let used = with(world, store, &mut |engine| {
         drive(engine, &[], jobs)?;
-        made = engine.made().cloned().collect();
+        made = engine.made().collect();
         Ok(())
     })?;
     let (mut asked, mut before) = (BTreeSet::new(), Answers::new());

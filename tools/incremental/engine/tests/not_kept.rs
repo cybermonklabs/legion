@@ -133,6 +133,29 @@ fn an_output_that_was_restored_before_its_record_was_withdrawn() {
     assert!(ran_without(&ends["early"], "a doubt"), "{ends:?}");
 }
 
+/// Each of the two results is good alone, and none says that the other makes something there too.
+#[test]
+fn two_results_of_which_one_has_its_output_where_the_other_has_one() {
+    for (first, second) in [("out", "out"), ("out", "out/b"), ("out/b", "out"), ("out/b", "out/b")] {
+        let scratch = Scratch::new();
+        let run = |name: &str| {
+            scratch.write("out/b", "text");
+            with_path(done(name, Vec::new()), "text", if name == "a" { first } else { second })
+        };
+        let of =
+            |names: &[&str]| Closures::new(names.iter().map(|name| unit(name)).collect(), |_, asked| yes(asked), run);
+        for name in ["a", "b"] {
+            assert!(scratch.drive(&mut of(&[name]))[name].is_good());
+            assert_eq!(scratch.drive(&mut of(&[name]))[name], KEPT);
+        }
+        let ends = scratch.drive(&mut of(&["a", "b"]));
+        let (kept, others): (Vec<_>, Vec<_>) = ends.iter().partition(|(_, end)| **end == KEPT);
+        assert_eq!(kept.len(), 1, "{ends:?}");
+        let too = |end: &End| matches!(end, End::Failed(Why::Excluded(why), _) if why.ends_with("too"));
+        assert!(others.iter().all(|(_, end)| too(end)), "{ends:?}");
+    }
+}
+
 #[test]
 fn an_answer_for_one_asker_that_another_asks() {
     let scratch = Scratch::new();
