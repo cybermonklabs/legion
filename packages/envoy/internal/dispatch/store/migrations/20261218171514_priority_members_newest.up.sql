@@ -1,0 +1,25 @@
+-- pgmigrate:non-transactional
+-- 20261218171514_priority_members_newest.up.sql
+--
+-- The index of the hour of the newest event of the rows of `priority_members` by project, behind
+-- the newest event under each priority of GET /api/v1/priorities (priorityReadQuery's
+-- `newest_hours` and `newest_by_project` in internal/dispatch/api/priority_queries.go). The first
+-- entry of a project under a priority is that project's newest hour. The read steps from each
+-- project to the next one up under each live priority, one entry each, then takes the newest time
+-- from the rows of that hour, so it reads the rows whose newest event fell in the newest hour of
+-- their project and no other row of the priority.
+--
+-- `newest_event_hour` is null where the row's stored pair does not name its last_seq
+-- (20261218171510). Such a row is no entry of this index: 20261218171515 indexes it.
+--
+-- No key, included column or predicate of an index of this table names last_seq, last_event_at or
+-- last_event_at_seq: every event of a member issue moves them on each of its rows, and an index
+-- that names one takes an entry at each event, which leaves no such update of the row heap-only.
+--
+-- It is built `concurrently`, outside the runner's transaction, for 20261218171512's reason: a plain
+-- build holds SHARE on priority_members, which the triggers on issues and priority_tuples write in
+-- the transaction of every write of either, and blocks each of those writes until it ends. A failed
+-- build leaves an INVALID index of this name, which the runner drops with DROP INDEX CONCURRENTLY
+-- and builds again on its next attempt or boot.
+create index concurrently if not exists priority_members_newest on priority_members
+    (priority_id, project_key, newest_event_hour desc) where newest_event_hour is not null;

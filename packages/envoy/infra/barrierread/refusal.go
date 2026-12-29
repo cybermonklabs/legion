@@ -78,7 +78,12 @@ type AdmittingUser struct {
 }
 
 // Refusal is a read's refusal: the rule it applies and what it names. Error is the message the
-// command prints.
+// command prints. Users are the static users it refuses, and Pods the hub or auth pods it names.
+// Object is the one other object it names: the hub's ConfigMap or StatefulSet, a revision of the
+// StatefulSet, the auth Deployment, as <namespace>/<name>, or a ReplicaSet of it, an image, a
+// release tag or version, or the expected render's file. Commits are the commits it names: the
+// floor, a revision, a release tag's commit. Compared is GitHub's comparison it refuses. Err is the
+// error of the read it could not make.
 type Refusal struct {
 	Rule     Rule
 	Users    []AdmittingUser

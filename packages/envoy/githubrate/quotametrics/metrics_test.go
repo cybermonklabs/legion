@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -229,5 +230,60 @@ func TestASeriesNamesTheAppOfItsCredential(t *testing.T) {
 		if !strings.Contains(body, sample+"\n") {
 			t.Errorf("scrape missing %s:\n%s", sample, body)
 		}
+	}
+}
+
+// TestAWindowNamesNoApp: a window is the installation's budget, so a window filled through a token
+// whose App the counter knows serves the labels the window gauges had before Apps were known, and
+// a token of the same installation whose App the counter does not know fills the same window.
+func TestAWindowNamesNoApp(t *testing.T) {
+	reset := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
+	used := map[string]int{"Bearer ghs_minted": 250, "Bearer ghs_placeholder": 500}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		spent := used[r.Header.Get("Authorization")]
+		w.Header().Set("X-Ratelimit-Resource", "core")
+		w.Header().Set("X-Ratelimit-Limit", "5000")
+		w.Header().Set("X-Ratelimit-Used", strconv.Itoa(spent))
+		w.Header().Set("X-Ratelimit-Remaining", strconv.Itoa(5000-spent))
+		w.Header().Set("X-Ratelimit-Reset", reset)
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	t.Cleanup(server.Close)
+	counter := githubrate.NewCounter()
+	quota := counter.EnableQuotaObservation()
+	counter.RegisterInstallation("ghs_minted", "101", "4242")
+	counter.Register("ghs_placeholder", "101")
+	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
+	for _, token := range []string{"ghs_minted", "ghs_placeholder"} {
+		request, err := http.NewRequestWithContext(githubrate.WithCaller(t.Context(), "rate_reading"), http.MethodGet, server.URL+"/repos/acme/widgets", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+token)
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, response.Body)
+		_ = response.Body.Close()
+	}
+	scrape := httptest.NewRecorder()
+	quotametrics.Handler(quota).ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := scrape.Body.String()
+	const window = `{installation="101",resource="core",source="response",window_slot="0"}`
+	for _, family := range []string{"used", "remaining", "limit", "reset_timestamp_seconds", "utilization_ratio", "observed_timestamp_seconds", "latest_response_timestamp_seconds"} {
+		name := "github_api_rate_limit_" + family
+		var served []string
+		for line := range strings.Lines(body) {
+			if strings.HasPrefix(line, name+"{") {
+				served = append(served, strings.TrimSpace(line))
+			}
+		}
+		if len(served) != 1 || !strings.HasPrefix(served[0], name+window+" ") {
+			t.Errorf("%s serves %q, want one sample labelled %s", name, served, window)
+		}
+	}
+	if want := "github_api_rate_limit_used" + window + " 500\n"; !strings.Contains(body, want) {
+		t.Errorf("scrape missing %s, the higher of the two tokens' answers:\n%s", want, body)
 	}
 }

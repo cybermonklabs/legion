@@ -30,7 +30,7 @@ and tmux, plus libpq for the loopback guard, so it too builds nothing and reache
 
 load("//bazel:dispatch_release_recipe.bzl", "dispatch_release_recipe")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
-load("//packages/envoy/scripts:defs.bzl", "dispatch_release_archive")
+load("//packages/envoy/scripts:defs.bzl", "dispatch_release_member")
 load(":composed-readers.bzl", "composed_readers")
 
 _DRIVER = "//packages/daemon/internal/daemon:rig_binary"
@@ -82,7 +82,7 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
         _DRIVER,
         _LOOPBACKHOST,
         _NATS_SERVER,
-        "//:go.work",
+        "//:go_work",
         "//scripts/e2e/lib:reads_live_daemon_proof",
     ] + [_ENVOY_COMMANDS[variable] for variable in envoy] + data
     name = script[:-len(".sh")] + ("_" + part if part else "")
@@ -201,7 +201,10 @@ def live_proofs():
         deadline = _DEADLINES["medium"],
         envoy = ["LEGION_TEST_BUILD_DISPATCH"],
         tools = ["gh", "git", "jq", "tmux"],
-        data = [":composed_previous"],
+        data = [
+            ":composed_previous",
+            "//scripts/e2e/lib:target_go",
+        ],
         env = {"LEGION_E2E_COMPOSED_BUILD": _runfile(":composed_previous")},
         cli = True,
     )
@@ -243,15 +246,17 @@ def live_proofs():
         tools = ["jq", "loopback_libpq", "postgresql", "tmux"],
     )
     owner_recipe = dispatch_release_recipe("dispatch_owner_source")
-    dispatch_release_archive(
+    dispatch_release_member(
         name = "owner_source_archive",
-        archive = "@dispatch_owner_source//:source.tar",
+        member = "source.tar",
         recipe = owner_recipe,
+        source = "@dispatch_owner_source//:release",
     )
-    dispatch_release_archive(
+    dispatch_release_member(
         name = "owner_node_modules_archive",
-        archive = "@dispatch_owner_source//:node_modules.tar",
+        member = "node_modules.tar",
         recipe = owner_recipe,
+        source = "@dispatch_owner_source//:release",
     )
     owner_archive = ":owner_source_archive"
     owner_install = ":owner_node_modules_archive"

@@ -78,6 +78,7 @@ type bootConfig struct {
 	MarkWait                      time.Duration
 	UnrecordedMarkTTL             time.Duration
 	RoomQueryDeadline             clock.Deadline
+	StoreDeliveryLimit            time.Duration
 	RouteRosterTTL                time.Duration
 	CredentialCheck               time.Duration
 	ListenerTakeoverWindow        time.Duration
@@ -90,6 +91,9 @@ type bootConfig struct {
 	CIReconcileInterval           time.Duration
 	CIReconcileAtStart            bool
 	CIReconcilePassDeadline       clock.Deadline
+	DBSampleInterval              time.Duration
+	DBSizeInterval                time.Duration
+	DBSizeRetry                   time.Duration
 	IntakeTakeDeadline            clock.Deadline
 	DeliveryShortHolds            bool
 	DeliveryStandbyReports        bool

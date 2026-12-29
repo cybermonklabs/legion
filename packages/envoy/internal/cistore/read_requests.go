@@ -1,18 +1,21 @@
 package cistore
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -24,6 +27,7 @@ const (
 
 	readAskMax   = 6 * time.Hour
 	readAskRetry = time.Minute
+	rerunAskFor  = 6 * time.Hour
 )
 
 func readKey(owner, repo, number, sha string) string {
@@ -68,19 +72,15 @@ func (s *Store) requestRead(ctx context.Context, head contracts.CIHead) (bool, e
 }
 
 func (w *Writer) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, error) {
-	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
+	ctx, cancel := clock.WithShownTimeout(w.store.clock, ctx, RecordWait)
 	defer cancel()
-	watcher, err := w.store.kv().WatchKeys(ctx, readRequestKeys, jetstream.IgnoreDeletes())
+	_, entries, err := w.store.kv().HeldEntries(ctx, readRequestKeys)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("cistore: list the read requests: %w", err)
 	}
+	slices.SortFunc(entries, func(a, b nats.KeyValueEntry) int { return cmp.Compare(a.Revision(), b.Revision()) })
 	var requests []contracts.CIReadRequest
-	for entry := range watcher.Updates() {
-		if entry == nil {
-			_ = watcher.Stop()
-			go bus.DrainWatcher(watcher)
-			return requests, nil
-		}
+	for _, entry := range entries {
 		var request readRequest
 		if err := json.Unmarshal(entry.Value(), &request); err != nil ||
 			entry.Key() != readKey(request.Owner, request.Repo, request.Number, request.SHA) {
@@ -92,7 +92,7 @@ func (w *Writer) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, e
 			Created:  entry.Created(),
 		})
 	}
-	return nil, fmt.Errorf("cistore: the watch of the read requests ended before it delivered them all: %w", ctx.Err())
+	return requests, nil
 }
 
 func (w *Writer) DoneReading(ctx context.Context, head contracts.CIHead, revision uint64) error {
@@ -122,13 +122,18 @@ type owedRead struct {
 }
 
 func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) {
-	if !r.waiting {
+	first := now
+	switch {
+	case r.waiting:
+	case r.rerun && now < r.LastEventAt+rerunAskFor.Milliseconds():
+		first = r.LastEventAt + z.debounce.Milliseconds()
+	default:
 		delete(z.reads, key)
 		return
 	}
 	ask, held := z.reads[key]
 	if !held || ask.snapshot != r.snapshot {
-		ask = readAsk{snapshot: r.snapshot, nextAt: now}
+		ask = readAsk{snapshot: r.snapshot, nextAt: first}
 	}
 	if now >= ask.nextAt {
 		ask.asks++
@@ -136,7 +141,11 @@ func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) {
 		z.owedReads = append(z.owedReads, owedRead{key: key, head: r.CIHead, asks: ask.asks})
 	}
 	z.reads[key] = ask
-	z.queue.set(key, ask.nextAt)
+	at := ask.nextAt
+	if line := heldLineAt(r); now < line {
+		at = min(at, line)
+	}
+	z.queue.set(key, at)
 }
 
 func (z *summarizer) askOwedReads(ctx context.Context, logger *logging.Logger, now int64) {

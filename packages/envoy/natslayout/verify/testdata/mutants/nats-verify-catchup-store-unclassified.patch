@@ -3,8 +3,8 @@
 # must fail: TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone/refused-row
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -238,6 +238,9 @@
- // family's writer accounts, and an occupant reviewed places outside CLIENTS never sits there.
+@@ -224,6 +224,9 @@
+ 
  func classification(j *judge) {
  	for _, x := range j.arrivals {
 +		if x.From == natslayout.CatchupStoreAccount {

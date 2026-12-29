@@ -1,26 +1,22 @@
-//go:build e2e
-
 package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -87,20 +83,11 @@ func TestDeploysByGeneration(t *testing.T) {
 		}
 	})
 
-	cli, err := filepath.Abs("../../../envoy-client/bin/dispatch.ts")
-	if err != nil {
-		t.Fatal(err)
-	}
-	bun, err := hosttool.Path("bun")
-	if err != nil {
-		t.Fatalf("bun runs the dispatch command: %v", err)
-	}
+	bun, cli := e2eDispatchCLI(t)
 	current := func(t *testing.T) listedDeploy {
 		t.Helper()
 		home := t.TempDir()
-		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, bun, cli, "deploys", "--repo", "acme/widgets", "--json")
+		cmd := exec.CommandContext(testwait.Context(t), bun, cli, "deploys", "--repo", "acme/widgets", "--json")
 		cmd.Dir = home
 		cmd.Env = []string{
 			"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + home, "TMPDIR=" + home,

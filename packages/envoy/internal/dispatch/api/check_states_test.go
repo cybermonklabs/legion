@@ -63,7 +63,7 @@ var checkStatesWithCI = checkStatesTwoChecks + "\n" +
 
 var checkStatesTestSchedule = checkStatesSchedule{
 	minGap: 50 * time.Millisecond, retry: 30 * time.Second, retryMax: 10 * time.Minute,
-	batch: 20, rounds: 5,
+	batch: 20, rounds: 5, part: checkStatesProduction.part,
 }
 
 type gitHubTrap struct {
@@ -642,10 +642,13 @@ func runCheckStatesLoop(t *testing.T, run func(ctx context.Context, wake <-chan 
 		defer close(done)
 		run(ctx, wake)
 	}()
-	stop = sync.OnceFunc(func() {
-		cancel()
-		testwait.Receive(t, "the check states loop to stop", done)
-	})
+	var stopOnce sync.Once
+	stop = func() {
+		stopOnce.Do(func() {
+			cancel()
+			testwait.Receive(t, "the check states loop to stop", done)
+		})
+	}
 	testcleanup.Add(t, stop)
 	return stop
 }

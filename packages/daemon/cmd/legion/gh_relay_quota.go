@@ -57,7 +57,7 @@ func (q ghRelayQuota) installationOf(header http.Header) string {
 }
 
 func (r *ghRelay) roundTrip(request *http.Request) (*http.Response, error) {
-	response, err := r.transport.RoundTrip(request)
+	response, err := r.upstream().RoundTrip(request)
 	if err == nil && response != nil && response.StatusCode != http.StatusNotModified && !r.quota.viaAirlock &&
 		strings.EqualFold(request.URL.Hostname(), ghQuotaHost) && (request.URL.Port() == "" || request.URL.Port() == "443") {
 		at := time.Now()
