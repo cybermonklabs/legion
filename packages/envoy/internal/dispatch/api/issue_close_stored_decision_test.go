@@ -40,8 +40,6 @@ func storedCarries(t *testing.T, rig verifiedCloseRig, sha string) int64 {
 	return countRows(t, rig.database, `select count(*) from branch_commits where repo = lower($1) and sha = $2 and on_branch`, closeRepo, sha)
 }
 
-// The verified close's read stores what it learns from GitHub, so the decision over the stored
-// facts agrees with it at the first confirmation and the close is taken on its first request.
 func TestAVerifiedCloseIsConfirmedOverTheFactsItsReadStored(t *testing.T) {
 	t.Parallel()
 	rig := newDocumentCloseRig(t, "VCSA")
@@ -62,9 +60,6 @@ func TestAVerifiedCloseIsConfirmedOverTheFactsItsReadStored(t *testing.T) {
 	}
 }
 
-// A pass whose branch answer storage does not hold rests on an answer only the request holds, so
-// the decision over the stored facts never agrees with it and the verified close answers 503
-// ISSUE_CHECKS_CHANGED, leaving the issue open.
 func TestAVerifiedCloseDoesNotCommitOnABranchAnswerStorageLacks(t *testing.T) {
 	t.Parallel()
 	rig := newDocumentCloseRig(t, "VCSB")
@@ -83,9 +78,6 @@ func TestAVerifiedCloseDoesNotCommitOnABranchAnswerStorageLacks(t *testing.T) {
 	}
 }
 
-// A negative branch answer that expires between the verified close's read and its confirmation
-// makes the close read again, and the new read's GitHub answer places the newer failure on the
-// branch, so the close is refused as on main; with the answer fresh, the older pass stands.
 func TestAVerifiedCloseReadsAgainABranchAnswerThatExpiredAfterItsRead(t *testing.T) {
 	t.Parallel()
 	for _, aged := range []bool{true, false} {
@@ -132,9 +124,6 @@ func TestAVerifiedCloseReadsAgainABranchAnswerThatExpiredAfterItsRead(t *testing
 	}
 }
 
-// The read of a verified close's state confirms each stored branch answer its read looked up, as
-// main's StillCurrent did: a row that changes between the read and the confirmation makes the
-// read run again, and a row that changes at every attempt answers 503 ISSUE_CHECKS_CHANGED.
 func TestTheVerifiedCloseStateReadsAgainABranchRowThatChangesDuringTheRead(t *testing.T) {
 	t.Parallel()
 	for _, every := range []bool{true, false} {
@@ -204,9 +193,6 @@ func waitsOnACloseLock(t testing.TB, rig verifiedCloseRig) bool {
 	return waiting
 }
 
-// writeDuringTheConfirmation closes rig's issue and starts write as the close confirms its read
-// inside its transaction. It answers the close's response and whether write then waited on a lock
-// of the close's transaction rather than landing between the close's reads.
 func writeDuringTheConfirmation(t *testing.T, rig verifiedCloseRig, write func(context.Context) error) (*httptest.ResponseRecorder, bool) {
 	t.Helper()
 	written := make(chan error, 1)
@@ -237,11 +223,6 @@ func writeDuringTheConfirmation(t *testing.T, rig verifiedCloseRig, write func(c
 	return response, waited.Load()
 }
 
-// A committing close takes the delivery evidence lock exclusive before its owner locks, and holds
-// its own and its parent's owner locks and the dependency locks, so a write of what its confirmation
-// reads that starts while it confirms waits until it commits: a pull request that merged through
-// the parent's merge, a finalization of the parent's pull request, and a cancellation of the closing
-// issue's task.
 func TestTheWritersOfWhatACloseConfirmsWaitUntilItCommits(t *testing.T) {
 	t.Parallel()
 	const (
