@@ -890,7 +890,7 @@ func queryClaims(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]s
 }
 
 func (s *Store) ClaimIssue(ctx context.Context, token claim.Token) (string, error) {
-	return s.claimColumn(ctx, token, "issue")
+	return s.claimColumn(ctx, token, "tree")
 }
 
 func (s *Store) ClaimRole(ctx context.Context, token claim.Token) (claim.Role, error) {
