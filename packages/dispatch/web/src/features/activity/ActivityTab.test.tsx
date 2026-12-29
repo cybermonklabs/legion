@@ -139,6 +139,35 @@ test("Load older hands the focus on after a read of the last page that took long
   }
 });
 
+test("a failed older read says so beside Load older, until the older rows are in", async () => {
+  const user = userEvent.setup();
+  let down = true;
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, page) => {
+    if (page?.before === undefined) {
+      return Array.from({ length: 200 }, (_, index) => message(400 - index));
+    }
+    if (down) throw noAnswer();
+    return Array.from({ length: 200 }, (_, index) => message(200 - index));
+  });
+  const view = renderTab({}, new DispatchQueryClient(QUERY_DEFAULTS));
+  const words = "Could not load older activity.";
+  try {
+    const older = await screen.findByRole("button", { name: "Load older" });
+    expect(screen.queryByText(words)).toBeNull();
+    await user.click(older);
+    expect((await screen.findByText(words)).parentElement).toContainElement(older);
+
+    down = false;
+    await user.click(older);
+    await waitFor(() => expect(document.querySelectorAll("[data-event-seq]")).toHaveLength(400));
+    expect(older).toBeInTheDocument();
+    expect(screen.queryByText(words)).toBeNull();
+  } finally {
+    view.unmount();
+    getIssueEvents.mockRestore();
+  }
+});
+
 test("Retry after a failed Load older reads the older events, not the newest ones again", async () => {
   const user = userEvent.setup();
   const asked: (number | undefined)[] = [];
@@ -416,11 +445,11 @@ async function withOlderRead(
   }
 }
 
-test("Load older hands the focus to the first row it adds when no older page is left", async () => {
+test("Load older hands the focus to the last row that stood above it when no older page is left", async () => {
   await withOlderRead(async ({ land, pinOf }) => {
     await land(message(0), message(-1));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Load older" })).toBeNull());
-    expect(pinOf(0)).toHaveFocus();
+    expect(pinOf(1)).toHaveFocus();
   });
 });
 

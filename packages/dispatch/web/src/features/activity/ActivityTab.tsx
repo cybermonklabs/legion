@@ -1,24 +1,18 @@
 import { Button } from "@legion/design/ui";
 import { replaceEqualDeep, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useMemo, useRef } from "react";
+import { type ReactNode, useMemo } from "react";
 
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import { usePageRead } from "../../api/page-error";
 import type { UserState } from "../../api/types";
-import {
-  focusableIn,
-  focusNoScroll,
-  inSightWhole,
-  useFocusLossOwner,
-} from "../../components/focus-place";
 import { Timestamp } from "../../components/list/age";
 import { PageError } from "../../components/PageError";
 import { PinButton } from "../../components/PinButton";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { nextPageRead, retryPages, useReadButton } from "../../components/read-button";
 import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
-import { linkText } from "../../theme/shell-classes";
+import { dangerText, linkText } from "../../theme/shell-classes";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { AgentName, useAgentText } from "../refs/AgentName";
@@ -68,28 +62,6 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
       op: isPinnedEvent(dismissed, eventId) ? "unpin" : "pin",
     }));
 
-  const section = useRef<HTMLElement>(null);
-  const lastRowAtPress = useRef<Element | null>(null);
-  const drawnRows = () => [...(section.current?.querySelectorAll("[data-event-seq]") ?? [])];
-  const loadOlder = () => {
-    lastRowAtPress.current = drawnRows().at(-1) ?? null;
-    void log.fetchNextPage();
-  };
-  useFocusLossOwner(section, () => {
-    if (lastRowAtPress.current === null) return false;
-    const rows = drawnRows();
-    const at = rows.indexOf(lastRowAtPress.current);
-    if (at < 0) return false;
-    const clips = new Map<Element, boolean>();
-    return rows
-      .slice(at, at + 2)
-      .reverse()
-      .some((row) => {
-        const pin = focusableIn(row).at(-1);
-        return pin !== undefined && inSightWhole(pin, clips) && focusNoScroll(pin);
-      });
-  });
-
   const read = usePageRead(["events", issueKey], {
     data: log.data,
     error: log.error,
@@ -98,7 +70,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   });
   const older = useReadButton({
     reads: [nextPageRead(log)],
-    start: loadOlder,
+    start: () => void log.fetchNextPage(),
     words: { busy: "Loading…", idle: "Load older" },
   });
   if (read.kind === "loading") {
@@ -118,7 +90,6 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
       className="flex min-h-[60dvh] flex-col gap-3 pb-16"
       item="data-event-seq"
       label="Activity"
-      rootRef={section}
     >
       <RefreshFailed reads={[read]} what="the activity" />
       <ol aria-label="Issue activity" className="flex flex-col gap-1">
@@ -183,7 +154,10 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
         </p>
       ) : null}
       {log.hasNextPage ? (
-        <div className="flex items-center justify-center">
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          {log.isFetchNextPageError ? (
+            <p className={`text-sm ${dangerText}`}>Could not load older activity.</p>
+          ) : null}
           <Button onClick={older.props.onClick} pending={older.out} ref={older.props.ref}>
             {older.label}
           </Button>
