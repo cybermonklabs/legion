@@ -2019,13 +2019,15 @@ test("a read and a question that carry their kind draw their own rows, and witho
     ),
   ];
   const drawn = async (described: boolean) => {
-    const user = userEvent.setup();
+    const user = userOnFakeClock();
     answeringView(journal(described));
-    const thread = await screen.findByTestId("agent-thread");
-    const rows = await within(thread).findAllByTestId("agent-tool-call");
+    await tick(1_000);
+    const thread = screen.getByTestId("agent-thread");
+    const rows = within(thread).getAllByTestId("agent-tool-call");
     const [readRow] = rows as [HTMLElement];
     await user.click(within(readRow).getByTestId("agent-tool-header"));
-    const output = (await within(readRow).findByTestId("agent-tool-result")).textContent;
+    await tick(0);
+    const output = within(readRow).getByTestId("agent-tool-result").textContent;
     const read = rows.map((row) => ({
       kind: row.dataset.kind ?? null,
       question:
@@ -2039,23 +2041,29 @@ test("a read and a question that carry their kind draw their own rows, and witho
     cleanup();
     return { output, read };
   };
-  expect(await drawn(false)).toEqual({
-    output: "a.ts\nb.ts",
-    read: [
-      { kind: null, question: null, words: ["read", "failed"] },
-      {
-        kind: null,
-        question: expect.stringContaining("Ship it?"),
-        words: ["Question from the agent", "running"],
-      },
-    ],
-  });
-  expect(await drawn(true)).toEqual({
-    output: "a.ts\nb.ts",
-    read: [
-      { kind: "read", question: null, words: ["notes.md", "failed"] },
-      { kind: "question", question: "Ship it?Yes", words: ["Question from the agent", "running"] },
-    ],
+  await onFakeClock(async () => {
+    expect(await drawn(false)).toEqual({
+      output: "a.ts\nb.ts",
+      read: [
+        { kind: null, question: null, words: ["read", "failed"] },
+        {
+          kind: null,
+          question: expect.stringContaining("Ship it?"),
+          words: ["Question from the agent", "running"],
+        },
+      ],
+    });
+    expect(await drawn(true)).toEqual({
+      output: "a.ts\nb.ts",
+      read: [
+        { kind: "read", question: null, words: ["notes.md", "failed"] },
+        {
+          kind: "question",
+          question: "Ship it?Yes",
+          words: ["Question from the agent", "running"],
+        },
+      ],
+    });
   });
 });
 
