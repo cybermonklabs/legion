@@ -8,6 +8,7 @@ import type { Scenarios } from "./host-records-scenarios";
 
 const THAW_DELAYS_MS = [200, 700, 1_500, 2_500, 6_000];
 
+/** The one running process of `binary` that carries the run's token. */
 export function claudeProcess(run: string, binary: string): number {
   const found = readdirSync("/proc").filter((name) => {
     if (!/^\d+$/.test(name)) return false;
@@ -30,6 +31,7 @@ export function claudeProcess(run: string, binary: string): number {
   return Number(found[0]);
 }
 
+/** A Stop while the bridge has written a person's message to Claude Code, which has not echoed it. */
 export async function stopUnechoed(scenarios: Scenarios, host: Host): Promise<void> {
   const { model, relay } = scenarios;
   const watch = relay.watchTurns(host.id);
