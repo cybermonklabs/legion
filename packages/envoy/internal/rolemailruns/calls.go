@@ -18,6 +18,7 @@ type call struct {
 	process, previous string
 	body              string
 	at                time.Time
+	period, reread    int
 }
 
 func key(verb, l, copyOf string) string { return verb + " " + l + " " + copyOf }

@@ -170,10 +170,22 @@ type role struct {
 
 	turns        int
 	begun        int
-	begunAt      time.Time
+	period       int
+	reread       int
 	causes, asks int
 
 	present
+}
+
+type reading struct {
+	begun   bool
+	reached uint64
+	over    bool
+}
+
+type namedGap struct {
+	after, bound uint64
+	came         bool
 }
 
 type present struct {
@@ -186,10 +198,9 @@ type present struct {
 	worksUntil time.Time
 
 	gapsGiven []uint64
-	gapsKnown map[uint64]uint64
+	gapsKnown map[uint64]namedGap
 	gapsDue   []uint64
-	reached   uint64
-	readOver  bool
+	reading   reading
 	unhanded  map[string]time.Time
 	savedHere []uint64
 
@@ -400,7 +411,7 @@ func (o *Outside) Call(verb, rights string, body []byte, answer func([]byte)) {
 		}
 		return
 	}
-	c.at = time.Now()
+	c.at, c.period, c.reread = time.Now(), w.of[c.l].period, w.of[c.l].reread
 	w.say("%s", c)
 	f := w.fault(verb, c.l)
 	w.judgeCall(c, rights)
@@ -511,6 +522,7 @@ func (w *world) givesUp(l string, handBack bool) {
 	}
 	if w.of[l].wanted {
 		w.of[l].wanted, w.of[l].gaveUp = false, time.Now()
+		w.of[l].period++
 	}
 	w.of[l].handsBack, w.of[l].modeAt = handBack, time.Now()
 	w.of[l].told, w.of[l].askMode, w.of[l].lost, w.of[l].askUnclear = "", "", false, false
@@ -675,7 +687,7 @@ func (w *world) standing() standing { return standing{w.conn, w.reconnects} }
 
 func (w *world) forget() {
 	for _, r := range w.of {
-		r.present = present{unanswered: map[string]time.Time{}, owed: map[string]time.Time{}, unhanded: map[string]time.Time{}, gapsKnown: map[uint64]uint64{}, began: map[string]time.Time{}, steppedAt: time.Now()}
+		r.present = present{unanswered: map[string]time.Time{}, owed: map[string]time.Time{}, unhanded: map[string]time.Time{}, gapsKnown: map[uint64]namedGap{}, began: map[string]time.Time{}, steppedAt: time.Now()}
 	}
 	w.known = known{
 		waits: map[string]bool{}, untaken: map[string]bool{}, decidedAt: map[string]time.Time{}, brought: map[string][]native.RoleMailCopy{}, firstPages: map[string]int{}, heldAtStop: map[string]bool{}, ready: map[string]bool{}, ends: map[string]uint64{}, mayWait: map[string]time.Time{},

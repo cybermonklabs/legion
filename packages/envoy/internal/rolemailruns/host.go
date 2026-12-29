@@ -99,13 +99,16 @@ func (o *Outside) Gap(r Role, at uint64, number int, answer func(Answer) int) bo
 	w.say("host gets a gap of %s with %d", l, number)
 	key := gapName(l, at)
 	w.judgeGap(l, key, at)
-	bound, known := w.of[l].gapsKnown[at]
-	place := behind(bound)
+	gap, known := w.of[l].gapsKnown[at]
+	place := behind(gap.bound)
 	for _, x := range slices.Concat(w.of[l].open, w.of[l].underWay) {
 		place = max(place, x.place|1)
-		if known && x.gap == 0 && w.asked[key] == 0 && w.firstPages[x.what] < w.firstPages[key] {
-			w.of[l].gapsKnown[at] = max(w.of[l].gapsKnown[at], x.place/2)
+		if !gap.came && x.gap == 0 && w.firstPages[x.what] < w.firstPages[key] {
+			gap.bound = max(gap.bound, x.place/2)
 		}
+	}
+	if gap.came = true; known {
+		w.of[l].gapsKnown[at] = gap
 	}
 	return w.host(o, l, &hostCall{what: key, gap: at, place: place, number: number, answer: answer, mood: mood{takes: 1, off: 1}, decide: func() Answer {
 		w.of[l].savedHere = append(w.of[l].savedHere, at)

@@ -540,8 +540,19 @@ func (w *world) spin(key, what string, causes int) {
 
 func (r *role) begin() {
 	r.begun++
-	r.begunAt = time.Now()
-	r.reached, r.readOver = 0, false
+	r.period++
+	r.readsFromTheFront()
+}
+
+func (r *role) readsFromTheFront() {
+	r.reread++
+	r.reading = reading{}
+}
+
+func (r *role) readsOn(c call, page native.RoleCatchupAnswer) {
+	if c.reread == r.reread && (c.after == 0 || r.reading.begun) {
+		r.reading = reading{begun: true, reached: max(r.reading.reached, page.Next), over: r.reading.over || !page.More}
+	}
 }
 
 func (w *world) moves(l string) { w.of[l].causes++ }
@@ -559,7 +570,7 @@ func (w *world) conn0() string { return w.rights + w.rightsAt.String() }
 
 func (w *world) adopts(c call, under string) bool {
 	r := w.of[c.l]
-	return c.epoch == r.heard && under == w.conn0() && !r.noLease && !c.at.Before(r.begunAt) && !r.gaveUp.After(c.at)
+	return c.epoch == r.heard && under == w.conn0() && !r.noLease && c.period == r.period
 }
 
 func (w *world) judgeAnswer(c call, under string, a answer, newest bool) {
@@ -665,9 +676,9 @@ func (w *world) judgeAnswer(c call, under string, a answer, newest bool) {
 		if w.adopts(c, under) {
 			w.firstPage(l, a.page)
 			if _, known := r.gapsKnown[a.page.GapAt]; a.page.GapAt != 0 && !known {
-				r.gapsKnown[a.page.GapAt] = c.after
+				r.gapsKnown[a.page.GapAt] = namedGap{after: c.after, bound: c.after}
 			}
-			r.reached, r.readOver = max(r.reached, a.page.Next), r.readOver || !a.page.More
+			r.readsOn(c, a.page)
 			for _, m := range a.page.Copies {
 				w.brought[m.Copy] = append(w.brought[m.Copy], m)
 				w.ready[m.Copy] = w.ready[m.Copy] || counts
@@ -986,7 +997,7 @@ func (w *world) judgeTaken(l string, c *hostCall, a Answer) {
 		for _, m := range w.of[l].mail {
 			if m.name == c.what && c.begun != w.of[l].begun {
 				delete(w.brought, m.copy.Copy)
-				w.of[l].reached, w.of[l].readOver = 0, false
+				w.of[l].readsFromTheFront()
 				w.readsAnew(l)
 				w.moves(l)
 			}
@@ -1032,10 +1043,16 @@ func (w *world) judgeGap(l, key string, at uint64) {
 	if w.isOpen(l, key) {
 		w.fail("order", "the host gets a gap of %s beside its open call", l)
 	}
-	if r := w.of[l]; r.gapsKnown[at] > r.reached && !r.readOver {
+	r, gap := w.of[l], w.of[l].gapsKnown[at]
+	if !w.up {
+		w.fail("order", "the host gets a gap of %s while the connection is down", l)
+	}
+	if gap.bound > r.reading.reached && !r.reading.over {
 		w.fail("order", "the host gets a gap of %s, and the read has not come as far as its place", l)
 	}
-	if e := w.comesFirst(l, behind(w.of[l].gapsKnown[at]), func(m *stored) bool { return len(w.brought[m.copy.Copy]) > 0 }); e != nil {
+	if e := w.comesFirst(l, behind(gap.bound), func(m *stored) bool {
+		return len(w.brought[m.copy.Copy]) > 0 && (m.copy.Seq <= gap.after || w.firstPages[m.name] < w.firstPages[key])
+	}); e != nil {
 		w.fail("order", "the host gets a gap of %s before %s", l, e.name)
 	}
 	for _, x := range w.of[l].gapsDue {
