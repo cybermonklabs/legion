@@ -106,6 +106,12 @@ func newDriveWorld(t *testing.T) *driveWorld {
 	world.requirePersonalTokens(t)
 	world.github.serveDriveResults(world.resultIssues)
 	world.answerOutsideGrant(seed.outsideGrant, seed.outsideDaemon)
+	// Main's seed read the agents on the world's own server, so that server's roster cache held
+	// the roster the pre-check's stale roster then made stale. A cloned world's server starts
+	// with an empty cache, which would leave the pre-check only the cold-cache case: the world
+	// reads the agents through its own server to keep main's warm-cache case. The read runs
+	// before the tracer's checked mark, as main's did.
+	world.as(t, "alice", http.MethodGet, "/api/v1/agents", nil, http.StatusOK)
 	world.seedProse(t)
 	world.settle(t)
 	world.tracer.checked = world.tracer.count()
