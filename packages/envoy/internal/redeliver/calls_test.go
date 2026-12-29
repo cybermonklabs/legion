@@ -549,17 +549,20 @@ func TestACallWhosePermitComesAfterItsDeadlineIsNotSent(t *testing.T) {
 // spends 49 calls of an allowance of 50; 59 minutes later the next holder, whose clock agrees with
 // the bucket's as it starts, sends its one call, and its clock then steps five minutes ahead. By
 // the stepped clock the spent minute's calls would be free; by the bucket's they are not, and the
-// holder sends nothing more. The deliveries are near their expiry (nearExpiry), so their requests
-// may take the whole allowance, the floors of the listing and of the read-back and the reserve with
-// the rest.
+// holder sends nothing more. The deliveries are near their expiry from the first sweep, so their
+// requests may take the whole allowance, the floors of the listing and of the read-back and the
+// reserve with the rest, and GitHub still keeps them ten seconds when the holder's clock has stepped:
+// by that clock a delivery that expired would be decided with no call, and the holder would not ask
+// the allowance for one.
 func TestASweeperWhoseClockStepsAheadFreesNoCallEarly(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.webhook.SetRedeliver(func(githubtest.Attempt) int { return http.StatusServiceUnavailable })
-	for i := range 80 {
-		h.fail(fmt.Sprintf("guid-stepped-%d", i), http.StatusServiceUnavailable, nearExpiry)
-	}
 	start := h.clock.Now().Truncate(time.Minute).Add(time.Minute)
+	expires := start.Add(59*time.Minute + 5*time.Minute + 10*time.Second)
+	for i := range 80 {
+		h.fail(fmt.Sprintf("guid-stepped-%d", i), http.StatusServiceUnavailable, 72*time.Hour-expires.Sub(h.clock.Now()))
+	}
 	h.clock.Set(start.Add(10 * time.Second))
 	spender := h.sweeper()
 	spender.HourlyCalls = 49
