@@ -35,9 +35,12 @@ func TestDefaultCheckLaunchUsesTheOpeningPullRequestsExactHead(t *testing.T) {
 		explicit      bool
 		hasOpeningRow bool
 		openingHead   string
+		hidden        bool
 		wantPlacement report.Binding
 	}{
 		{name: "default check", source: "default", hasOpeningRow: true, openingHead: head,
+			wantPlacement: report.Binding{Repository: repo, PullRequest: number, Revision: head}},
+		{name: "default check of a pull hidden from the project", source: "default", hasOpeningRow: true, openingHead: head, hidden: true,
 			wantPlacement: report.Binding{Repository: repo, PullRequest: number, Revision: head}},
 		{name: "unread opening head", source: "default", hasOpeningRow: true,
 			wantPlacement: report.Binding{Repository: repo, PullRequest: number}},
@@ -55,7 +58,7 @@ func TestDefaultCheckLaunchUsesTheOpeningPullRequestsExactHead(t *testing.T) {
 			}
 			pulls := append([]dispatch.WorkflowPull{}, rows...)
 			if tc.hasOpeningRow {
-				pulls = append(pulls, dispatch.WorkflowPull{Repository: "Acme/Widgets", Number: number, Head: tc.openingHead})
+				pulls = append(pulls, dispatch.WorkflowPull{Repository: "Acme/Widgets", Number: number, Head: tc.openingHead, HiddenFromProject: tc.hidden})
 			}
 			snapshot := dispatch.WorkflowSnapshot{Plan: plan, OpeningPullRequest: opening, PullRequests: pulls}
 			attempt := attempt
@@ -175,9 +178,12 @@ func TestDefaultCheckDoesNotStartOnAReplacementPullAtTheSameHead(t *testing.T) {
 			client.confirmations, len(calls))
 	}
 	if err := json.Unmarshal([]byte(`[
-		{"repository":"acme/widgets","number":41,"head":"afc27ea4919b09d87d4eded8c9fd40ff2636f666","state":"open","repository_id":102,"pull_id":785}
+		{"repository":"acme/widgets","number":41,"head":"afc27ea4919b09d87d4eded8c9fd40ff2636f666","state":"open","repository_id":102,"pull_id":785,"hidden_from_project":true}
 	]`), &snapshot.PullRequests); err != nil {
 		t.Fatal(err)
+	}
+	if !snapshot.PullRequests[0].HiddenFromProject {
+		t.Fatal("the workflow lost the pull request's hidden_from_project mark")
 	}
 	if err := w.launchSelectedTask(ctx, snapshot, slot); !errors.Is(err, store.ErrTaskCustodyChanged) {
 		t.Fatalf("Dispatch replaced the pull during confirmation: error %v, want changed custody", err)

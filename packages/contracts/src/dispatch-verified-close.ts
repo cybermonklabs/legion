@@ -127,15 +127,17 @@ export const IssueClosedDispositionSchema = /* @__PURE__ */ lazySchema(
 export const PullRequestFinalizedPayloadSchema = /* @__PURE__ */ lazySchema(
   "PullRequestFinalizedPayloadSchema",
   () =>
-    z.object({
-      repository: key,
-      number: z.number().int().positive(),
-      head: key,
-      merge: z.string(),
-      state: z.enum(["merged", "closed"]),
-      base: key,
-      protected: z.boolean(),
-    })
+    z
+      .object({
+        repository: key,
+        number: z.number().int().positive(),
+        head: key,
+        merge: z.string(),
+        state: z.enum(["merged", "closed"]),
+        base: key,
+        protected: z.boolean(),
+      })
+      .partial()
 );
 
 /**

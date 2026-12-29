@@ -397,3 +397,30 @@ func TestADispatchAskAnswerAndReplyReadAsTheirHandOffCarriesThem(t *testing.T) {
 		t.Fatal("a person's reply under a closed ask does not hand it back; want it to")
 	}
 }
+
+func TestCutPullRequestEventsStillRequestAWorkflowReload(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"pull_request.finalized", "workflow.task.github_readiness.changed"} {
+		t.Run(kind, func(t *testing.T) {
+			for _, payload := range []string{
+				`{}`,
+				`{"state":"merged","protected":true}`,
+				`{"repository":"acme/widgets","number":42,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","merge":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","base":"main","state":"merged","protected":true}`,
+			} {
+				event := `{"id":73,"issue_key":"CAPTURE-7","seq":9,"type":"` + kind +
+					`","payload":` + payload + `,"withheld":["repository","number","head"]}`
+				subject := "notifications.dispatch.issue.CAPTURE.CAPTURE-7." + kind
+				message := newDelivery(t, "task-reader", subject, envelopeJSON(t, "dispatch-73", "dispatch", event), 1, time.Now())
+				hint, ours, err := taskIssueHint("CAPTURE", message, nil)
+				want := IssueHint{Issue: "CAPTURE-7", Revision: 9, Event: 73, Kind: kind, Reload: true}
+				if err != nil || !ours || hint != want {
+					t.Fatalf("cut event %s gives %+v, ours=%t, err=%v; want %+v", payload, hint, ours, err, want)
+				}
+				message.data = envelopeJSON(t, "dispatch-74", "dispatch", event)
+				if _, ours, err := taskIssueHint("CAPTURE", message, nil); !ours || err == nil {
+					t.Fatalf("a mismatched event ID gives ours=%t, err=%v; want a refused notification", ours, err)
+				}
+			}
+		})
+	}
+}
