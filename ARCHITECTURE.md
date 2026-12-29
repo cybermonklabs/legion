@@ -1,6 +1,6 @@
 # Legion architecture
 
-Legion runs coding agents on issues tracked in Dispatch and brings each one back as a pull request.
+Legion runs coding agents on issues tracked in Dispatch and delivers the tasks' changes in one or more pull requests.
 This file holds what the code cannot show for the repository as a whole: the design principles, the parts and why the work is split between them, what crosses between them, and how they are built and run.
 Each package under `packages/` and `plugins/` has an `ARCHITECTURE.md` of its own, which answers the same questions inside that package.
 `AGENTS.md` says how to work in the code.
@@ -40,20 +40,19 @@ A measurement outranks any line here.
 ## Components
 
 Legion has three parts, and each one writes its own kind of fact.
-The daemon decides: admission, the workflow, the issue record, process supervision and credentials.
+The daemon admits issues, reconciles ready tasks, runs workers, manages their processes and credentials, and drives the workflow of a plan that still lists steps.
 Envoy carries events and messages between sessions and holds no workflow policy.
-Dispatch records the issues, the specs, the asks and each decision a person makes.
+Dispatch records issues, specs, asks, people's decisions, selected plans, task custody, attempts, results, delivery and approvals. For a plan that lists tasks, it decides task readiness, who holds each attempt, which reports count and which work must run again. The daemon acts on those decisions.
 
 Each package below belongs to one part or is shared by several; its line names the package's own `ARCHITECTURE.md`.
 
 - `packages/daemon/ARCHITECTURE.md`: the Go daemon and the `legion` CLI.
-  Each issue tree has a root architect and each child issue its own, and the daemon starts the phase workers.
+  Each issue has its architect, and the daemon starts workers for ready tasks in the selected plan.
   They run in tmux panes or in Agent Sandbox pods: one pod per issue, and the project's controller has its own.
   Pure cores (`internal/core`) hold the rules they decide; they import only `internal/core`, read no clock or database and start no goroutine.
   One runner (`internal/corerun`) applies each event of a core once and commits its state and effects in one transaction; it holds no core's rules.
-  The workflow core reaches the engine through its adapter's own `Engine` interface (`internal/corerun/workflowcore`), and the engine takes its door to the core as a constructor argument, so the engine imports no adapter.
-  The composed step (`internal/core/daemon`) holds the one obligation table every core opens, closes and withdraws through, and times every obligation's points and notices.
-  Those points run as `core_point` outbox rows on a lane of their own, on the core's clock, so no start or notice delays them.
+  Reconciliation reads the issue's current facts from Dispatch and starts work under confirmed task custody.
+  Different issues reconcile independently. The daemon recovers its own launches from runtime records.
 
 - [`packages/envoy/ARCHITECTURE.md`](packages/envoy/ARCHITECTURE.md) covers the Go module of the Envoy listener, the Dispatch server and the secrets broker, three servers released in one image.
 
@@ -119,12 +118,13 @@ Each package below belongs to one part or is shared by several; its line names t
 
 - Deploys come only from `main`: a merge releases what it changed, and no long-lived deployment branch exists.
   `.github/workflows/release.yaml` releases the `legion` binary, which embeds the role prompts, the Oh My Pi and Claude Code plugins on npm, and the worker image with the pair of Oh My Pi plugins that `legion` links.
+  `.github/workflows/worker-image.yaml` publishes the Legion worker payload as a separate distribution image so another image can copy it onto its own base.
   `.github/workflows/release-envoy-listener.yaml` releases the Envoy image, which holds the listener, the Dispatch server with the web app's build, the broker and `agent-secrets`.
   `.github/workflows/release-envoy-infra.yaml` releases the Pulumi plugin of `packages/envoy/infra` and publishes the PostgreSQL fixture for Kubernetes load tests.
   A run whose source `release.yaml`'s `admission` job finds to be a strict ancestor of a newer main push with a non-completed run ends in that job, outside every queue; `.github/workflows/release-plan-reserve.yaml` holds `release-production` with `queue: max` while a read-only job checks that again and freezes the seven automatic-version plans and a dependency-free job reserves their exact source tags.
   Builds run concurrently outside that lock.
   Each signer's `publish` job holds a queue of its own (`release-publish-worker`, `release-publish-listener`, `release-publish-infra`) and revalidates its exact tag and public-release coverage before each versioned write it makes.
-  The worker image's commit and version tags, the Legion release, the Listener's commit indexes and the PostgreSQL fixture are written once per commit or per version, outside every queue; the worker and Listener jobs run their own exact-tag check first.
+  The worker image's commit and version tags, the Legion release and distribution image, the Listener's commit indexes and the PostgreSQL fixture are written once per commit or per version, outside every queue; the worker and Listener jobs run their own exact-tag check first.
   A skipped plugin supplies its previous public version; a superseded or deferred plugin cannot be embedded in a Legion release or worker image.
   Bare tags, drafts and prereleases reserve names but never establish that changes shipped.
   Proven workflow drift defers an automatic family; other reservation refusals fail.

@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -400,6 +402,37 @@ func TestALaneBatchTimesEachEventOnceAlsoWhenItStops(t *testing.T) {
 		fake.Advance(time.Second)
 		sender.give(sender.singles[1], nil)
 		observed("the third event's own send", 3, 1+13+24)
+		<-done
+	})
+}
+
+func TestATaskWakeGoesAloneAsItsOwnEnvelope(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		wakes := make([]contracts.Envelope, 3)
+		dests := make([]destination, len(wakes))
+		for index := range wakes {
+			wakes[index] = contracts.Envelope{
+				EventID: fmt.Sprintf("T-1-%d", index), SourceEventID: fmt.Sprint(index + 1),
+				DedupeKey: fmt.Sprintf("T-1-%d:dependency:T-9", index),
+				Topic:     contracts.LegacyDispatchIssueSubject("T-9", report.TaskDependencyChangedEvent),
+				Payload:   fmt.Sprintf(`{"id":%d,"issue_key":"T-9"}`, index+1),
+			}
+			dests[index] = destination{subject: wakes[index].Topic, id: "T-9", envelope: &wakes[index]}
+		}
+		sender := &laneStateSender{batches: make(chan laneStateBatch, 1)}
+		done := runChains(Deps{}, sender, []*chain{laneStateChainOf("T-1", dests...)})
+		want := []contracts.Envelope{wakes[0], standInEnvelope(wakes[0]), wakes[1], wakes[2]}
+		for index := range want {
+			synctest.Wait()
+			if len(sender.batches) != 0 || len(sender.plain) != index+1 || !reflect.DeepEqual(sender.plain[index], want[index]) {
+				t.Fatalf("send %d: the pass opened %d batches and sent %+v, want no batch and %+v last", index, len(sender.batches), sender.plain, want[index])
+			}
+			var answer error
+			if index == 0 {
+				answer = fmt.Errorf("%w: past the max payload", bus.ErrRefused)
+			}
+			sender.give(sender.singles[index], answer)
+		}
 		<-done
 	})
 }
