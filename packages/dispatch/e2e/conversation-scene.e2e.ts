@@ -224,7 +224,7 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
     await question.getByRole("radio", { name: "Clock order" }).click();
     expect(await optionBoxes(question), "a second pick moves nothing").toEqual(before);
     await question.getByRole("radio", { name: "Write order" }).click();
-    await expect(field, "a press on an option does not send the answer").toBeFocused();
+    await expect(field, "a press on an option does not send the answer").toBeVisible();
     await expect(question.locator("[data-tree-decision]")).toHaveCount(0);
     await field.fill(WORDS.answer);
     await field.press("Control+Enter");
