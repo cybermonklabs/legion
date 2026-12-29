@@ -130,8 +130,7 @@ def directories(temp, temporary_root=Path('/tmp')):
     yield Scan('Head external repositories', base / 'external' if base else None)
     yield Scan('Head outputs excluding *.runfiles', outputs, 'outputs')
     yield Scan('Head *.runfiles trees', outputs, 'runfiles')
-    yield Scan('Head build sandbox', base / 'sandbox' if base else None)
-    yield Scan('Bazel test sandbox', Path('/mnt/legion-bazel-sandbox'))
+    yield Scan('Head build and test sandbox', base / 'sandbox' if base else None)
 
 
 def plan(temp):
