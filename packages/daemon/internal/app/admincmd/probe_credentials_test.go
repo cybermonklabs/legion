@@ -904,10 +904,28 @@ func TestProbeCredentialsCommand(t *testing.T) {
 			requests: []string{trade, whoami, project, listener},
 		},
 		{
-			name: "whoami network interrupts a started answer", exit: 0,
+			name: "whoami answer interrupted by a reset", exit: 0,
 			interruptedDial: 1,
 			answers:         map[int]answer{2: written("HTTP/1.1 200 OK\r\n")},
-			stderr:          "legion probe-credentials: transient service=dispatch step=whoami kind=answer-interrupted network=other\n",
+			stderr:          "legion probe-credentials: transient service=dispatch step=whoami kind=answer-interrupted network=reset\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, whoami, project, listener},
+		},
+		{
+			name: "whoami answer interrupted by a closed connection", exit: 0,
+			answers:         map[int]answer{2: written("HTTP/1.1 200 OK\r\n")},
+			interruptedDial: 1, interruptedErr: &net.OpError{Op: "read", Err: net.ErrClosed},
+			stderr: "legion probe-credentials: transient service=dispatch step=whoami kind=answer-interrupted network=closed\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{trade, whoami, whoami, project, listener},
+		},
+		{
+			name: "whoami answer interrupted by another network failure", exit: 0,
+			answers:         map[int]answer{2: written("HTTP/1.1 200 OK\r\n")},
+			interruptedDial: 1, interruptedErr: &net.OpError{Op: "read", Err: syscall.ENETUNREACH},
+			stderr: "legion probe-credentials: transient service=dispatch step=whoami kind=answer-interrupted network=other\n",
 			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
 				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
 			requests: []string{trade, whoami, whoami, project, listener},

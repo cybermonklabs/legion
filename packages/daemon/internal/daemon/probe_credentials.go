@@ -238,7 +238,8 @@ type ProbeFault struct {
 	// it wanted (KindWrongShape).
 	Offset int64
 	Wanted reflect.Type
-	// Network is why a request got no answer (KindUnanswered).
+	// Network is why a request got no answer (KindUnanswered), or why an answer that had started
+	// stopped (KindAnswerInterrupted).
 	Network NetworkKind
 	// Member is the broker's token answer member that is wrong (KindWrongMember).
 	Member TokenMember
@@ -392,7 +393,8 @@ const (
 	KindHeaderUnread
 	// KindAnswerUnread is a response the HTTP client could not read.
 	KindAnswerUnread
-	// KindAnswerInterrupted is a network failure while reading a response before its body.
+	// KindAnswerInterrupted is a network failure while reading a response before its body
+	// (Network: reset, closed or other).
 	KindAnswerInterrupted
 	// KindUnanswered is a request that got no answer (Network).
 	KindUnanswered
@@ -414,7 +416,7 @@ var kinds = [...]string{
 
 func (k FaultKind) String() string { return kinds[k] }
 
-// NetworkKind is why a request got no answer.
+// NetworkKind is why a request got no answer, or why an answer that had started stopped.
 type NetworkKind int
 
 const (
@@ -424,11 +426,16 @@ const (
 	NetworkTLSCertificate
 	NetworkConnectionRefused
 	NetworkDial
+	// NetworkReset is a connection the other end reset, and NetworkClosed one closed on the
+	// probe's side: the reasons an answer that had started can stop (interruptionOf).
+	NetworkReset
+	NetworkClosed
 )
 
 var networks = [...]string{
 	NetworkNone: "none", NetworkOther: "other", NetworkDNS: "dns",
 	NetworkTLSCertificate: "tls-certificate", NetworkConnectionRefused: "connection-refused", NetworkDial: "dial",
+	NetworkReset: "reset", NetworkClosed: "closed",
 }
 
 func (n NetworkKind) String() string { return networks[n] }
@@ -446,6 +453,18 @@ func networkOf(err error) NetworkKind {
 		return NetworkConnectionRefused
 	case errors.As(err, &dial) && dial.Op == "dial":
 		return NetworkDial
+	}
+	return NetworkOther
+}
+
+// interruptionOf is why an answer that had started stopped, read by type: the other end reset the
+// connection, the probe's side closed it, or another network failure.
+func interruptionOf(err error) NetworkKind {
+	switch {
+	case errors.Is(err, syscall.ECONNRESET):
+		return NetworkReset
+	case errors.Is(err, net.ErrClosed):
+		return NetworkClosed
 	}
 	return NetworkOther
 }
@@ -770,8 +789,11 @@ func faultOf(err error) ProbeFault {
 		}
 	case errors.As(err, &failure):
 		f.Service, f.Kind = failure.service, failure.kind
-		if failure.kind == KindUnanswered || failure.kind == KindAnswerInterrupted {
+		switch failure.kind {
+		case KindUnanswered:
 			f.Network = networkOf(failure.err)
+		case KindAnswerInterrupted:
+			f.Network = interruptionOf(failure.err)
 		}
 	case errors.As(err, &refusal):
 		f.Service, f.Kind = ServiceDispatch, KindRefused

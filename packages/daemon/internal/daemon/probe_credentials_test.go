@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"os"
 	"reflect"
 	"strconv"
 	"strings"
@@ -48,6 +49,8 @@ func TestFaultOfReadsTypedFactsAndNoText(t *testing.T) {
 			ProbeFault{Service: ServiceSecretsBroker, Step: StepTrade, Kind: KindWrongMember}},
 		{"a refused connection to Dispatch", stepped(StepWhoami, &requestFailure{service: ServiceDispatch, kind: KindUnanswered, err: &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}}),
 			ProbeFault{Service: ServiceDispatch, Step: StepWhoami, Kind: KindUnanswered, Network: NetworkConnectionRefused}},
+		{"a reset after Dispatch's answer started", stepped(StepWhoami, &requestFailure{service: ServiceDispatch, kind: KindAnswerInterrupted, err: fmt.Errorf("%s: %w", echoed, &net.OpError{Op: "read", Err: os.NewSyscallError("read", syscall.ECONNRESET)})}),
+			ProbeFault{Service: ServiceDispatch, Step: StepWhoami, Kind: KindAnswerInterrupted, Network: NetworkReset}},
 		{"an unread listener answer", stepped(StepRoleLookup, &requestFailure{service: ServiceEnvoyListener, kind: KindUnread, err: errors.New(echoed)}),
 			ProbeFault{Service: ServiceEnvoyListener, Step: StepRoleLookup, Kind: KindUnread}},
 		{"a Dispatch refusal with a declared code", stepped(StepProjectRead, &dispatch.Error{Status: 404, Code: dispatch.ProjectNotFound, Message: echoed}),
