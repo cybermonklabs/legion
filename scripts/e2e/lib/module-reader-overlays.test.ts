@@ -33,7 +33,7 @@ if (!process.env.LEGION_GO_STDLIB) {
     ...options,
     env: { ...env, CGO_ENABLED: "0" },
   });
-  execFileSync("go", ["build", "encoding/json", "testing"], options);
+  execFileSync("go", ["build", "encoding/json", "testing", "testing/internal/testdeps"], options);
 }
 
 const contractID = "20261201000000";
