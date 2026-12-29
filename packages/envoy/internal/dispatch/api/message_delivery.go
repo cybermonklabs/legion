@@ -25,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/roleholder"
 )
 
+var errMessageMissing = errorf(apicode.MessageNotFound, "message not found")
+
 type createDeliveryInput struct {
 	Delivery string       `json:"delivery" required:"true"`
 	Actor    *model.Actor `json:"actor"`
@@ -250,8 +252,12 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 	}
 	ctx := r.Context()
 	message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", r.PathValue("id"))
+	if errors.Is(err, pgx.ErrNoRows) {
+		s.refuseMissingMessage(w, r, s.deps.Store.Pool, errMessageMissing)
+		return
+	}
 	if err != nil {
-		writeError(w, r, apicode.MessageNotFound, "message not found")
+		s.writeHandlerError(w, r, errMessageMissing)
 		return
 	}
 	s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, acceptReceipt{token: token})
@@ -754,6 +760,10 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	defer tx.Rollback(r.Context())
 	message, err := s.deliveredMessage(r.Context(), tx, r.PathValue("id"))
+	if errors.Is(err, errMessageMissing) {
+		s.refuseMissingMessage(w, r, tx, errMessageMissing)
+		return
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -956,7 +966,7 @@ func deliveryReplyRefusal(actor model.Actor, attempt int, body, failure bool) er
 func (s *server) deliveredMessage(ctx context.Context, q queryer, id string) (model.Message, error) {
 	message, err := s.loadMessage(ctx, q, "", id)
 	if unaddressed(err) {
-		return model.Message{}, errorf(apicode.MessageNotFound, "message not found")
+		return model.Message{}, errMessageMissing
 	}
 	if err != nil {
 		return model.Message{}, err

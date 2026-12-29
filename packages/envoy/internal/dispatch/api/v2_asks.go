@@ -448,10 +448,10 @@ func (written *writtenAskV2) writeUnchanged(w http.ResponseWriter, r *http.Reque
 	written.write(w, r, status)
 }
 
-const askHeldRead = `select exists (select 1 from asks where id = $1)`
+const askHeldSQL = `select exists (select 1 from asks where id = $1)`
 
 func (s *server) requireAskV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "ask", askHeldRead, askNotFoundV2(id))
+	return s.requireHeldV2(w, r, id, "ask", askHeldSQL, askNotFoundV2(id))
 }
 
 func missingAskV2(id string) error { return askNotFoundV2(id) }

@@ -391,6 +391,10 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				return
 			}
 			refusal, err := sightRowRefusal(r.Context(), s.deps.Store.Pool, route, r, viewer)
+			if refusal != nil && credentialProvesSession(caller) && slices.Contains(laterPostRoutes, name) {
+				s.refuseMissingMessage(w, r, s.deps.Store.Pool, refusal)
+				return
+			}
 			if err == nil {
 				err = refusal
 			}

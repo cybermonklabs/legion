@@ -31,7 +31,10 @@ var (
 
 var notAuthorRefusal = apicode.Refusal{Condition: apicode.NotTheAuthor, Code: apicode.NotAuthor}
 
-var recoveryUnreadableRefusal = apicode.Refusal{Condition: apicode.RecoveryOfALaterBuild, Code: apicode.RecoveryUnreadable}
+var (
+	recoveryUnreadableRefusal = apicode.Refusal{Condition: apicode.RecoveryOfALaterBuild, Code: apicode.RecoveryUnreadable}
+	laterPostRefusal          = apicode.Refusal{Condition: apicode.PostOfALaterBuild, Code: apicode.RecoveryUnreadable}
+)
 
 var (
 	commentInvalidRefusal     = apicode.Refusal{Condition: apicode.CommentInvalid, Code: apicode.InvalidComment}
@@ -217,23 +220,20 @@ func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what,
 	return held
 }
 
-func heldV2(ctx context.Context, q queryer, id, what, exists string, more ...any) (bool, error) {
-	held := false
-	if _, err := uuid.Parse(id); err == nil && !hidesID(ctx, id) {
-		if err := q.QueryRow(ctx, exists, append([]any{id}, more...)...).Scan(&held); err != nil {
-			return false, fmt.Errorf("read whether the %s exists: %w", what, err)
-		}
+func heldV2(ctx context.Context, q queryer, id, what, exists string, more ...any) (held bool, err error) {
+	if _, err := uuid.Parse(id); err != nil || hidesID(ctx, id) {
+		return false, nil
+	}
+	if err := q.QueryRow(ctx, exists, append([]any{id}, more...)...).Scan(&held); err != nil {
+		return false, fmt.Errorf("read whether the %s exists: %w", what, err)
 	}
 	return held, nil
 }
 
-const (
-	commentHeldRead = `select exists (select 1 from comments where id = $1)`
-	messageHeldRead = `select exists (select 1 from messages where id = $1)`
-)
+const commentHeldSQL = `select exists (select 1 from comments where id = $1)`
 
 func (s *server) requireCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "comment", commentHeldRead, missingCommentV2(id))
+	return s.requireHeldV2(w, r, id, "comment", commentHeldSQL, missingCommentV2(id))
 }
 
 func missingCommentV2(id string) error {
@@ -244,12 +244,27 @@ func (s *server) requireReadCommentV2(w http.ResponseWriter, r *http.Request, id
 	return s.requireReadV2(w, r, id, missingCommentV2(id), projectPathComment)
 }
 
-func (s *server) requireMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "message", messageHeldRead, missingMessageV2(id))
-}
+const messageHeldSQL = `select exists (select 1 from messages where id = $1)`
 
 func missingMessageV2(id string) error {
 	return errorf(apicode.MessageNotFound, "no message has the id %s", id)
+}
+
+func (s *server) requireMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
+	return s.requireHeldV2(w, r, id, "message", messageHeldSQL, missingMessageV2(id))
+}
+
+func (s *server) requireAnsweredMessageV2(w http.ResponseWriter, r *http.Request, id string, supplied *model.Actor) bool {
+	held, err := heldV2(r.Context(), s.deps.Store.Pool, id, "message", messageHeldSQL)
+	switch {
+	case err != nil:
+		s.writeHandlerError(w, r, err)
+	case !held && actsAsSession(r, supplied):
+		s.refuseMissingMessage(w, r, s.deps.Store.Pool, missingMessageV2(id))
+	case !held:
+		s.writeHandlerError(w, r, missingMessageV2(id))
+	}
+	return held
 }
 
 func (s *server) requireReadMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
@@ -644,14 +659,14 @@ func (s *server) createMessageDeliveryV2(w http.ResponseWriter, r *http.Request)
 
 func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !s.requireMessageV2(w, r, id) {
+	body := v2Body[acceptDeliveryStateInput](r)
+	if !s.requireAnsweredMessageV2(w, r, id, body.Actor) {
 		return
 	}
 	attempt, ok := s.deliveryAttemptV2(w, r, id, r.PathValue("attempt"))
 	if !ok {
 		return
 	}
-	body := v2Body[acceptDeliveryStateInput](r)
 	actor, ok := s.requireActor(w, r, body.Actor)
 	if !ok {
 		return
@@ -696,10 +711,11 @@ func (s *server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messa
 }
 
 func (s *server) replyMessageV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireMessageV2(w, r, r.PathValue("id")) {
+	body := v2Body[messageReplyInput](r)
+	if !s.requireAnsweredMessageV2(w, r, r.PathValue("id"), body.Actor) {
 		return
 	}
-	s.answerMessageDelivery(w, r, v2Body[messageReplyInput](r), v2Query[messageRepliesV2Query](r).FollowUp, nil)
+	s.answerMessageDelivery(w, r, body, v2Query[messageRepliesV2Query](r).FollowUp, nil)
 }
 
 func (s *server) listIssueMessagesV2(w http.ResponseWriter, r *http.Request) {

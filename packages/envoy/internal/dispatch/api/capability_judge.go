@@ -391,13 +391,13 @@ func (s *server) stepTargetHeld(ctx context.Context, q queryer, of projectPath, 
 		_, err := loadArtifactRowByID(ctx, q, value)
 		return heldUnlessNotFound(err)
 	case projectPathAsk:
-		return heldV2(ctx, q, value, "ask", askHeldRead)
+		return heldV2(ctx, q, value, "ask", askHeldSQL)
 	case projectPathComment:
-		return heldV2(ctx, q, value, "comment", commentHeldRead)
+		return heldV2(ctx, q, value, "comment", commentHeldSQL)
 	case projectPathMessage:
-		return heldV2(ctx, q, value, "message", messageHeldRead)
+		return heldV2(ctx, q, value, "message", messageHeldSQL)
 	case projectPathResult:
-		return heldV2(ctx, q, value, "check result", resultHeldRead)
+		return heldV2(ctx, q, value, "check result", resultHeldSQL)
 	}
 	return true, nil
 }

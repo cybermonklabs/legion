@@ -1164,7 +1164,7 @@ func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Reques
 	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBases(project, key)...)
 }
 
-const resultHeldRead = `select exists (select 1 from check_results where id = $1)`
+const resultHeldSQL = `select exists (select 1 from check_results where id = $1)`
 
 func missingResultV2(id string) error {
 	return errorf(apicode.ResultNotFound, "no check result has the id %s", id)
