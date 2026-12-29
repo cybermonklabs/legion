@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A comment that names a session Dispatch does not know shows the reference as plain words. Before, the
+  comment's own mention counted as a record of that session until its delivery failed. A page opened in
+  that time showed a link to a conversation that does not exist, and kept it until the next page load.
+  Where the session exists but has stopped, and Dispatch holds nothing else of it, an open page now makes
+  the reference a link when the mention's delivery settles.
+time: 2026-12-29T04:01:17Z
+custom:
+  Issue: INFRA-8370

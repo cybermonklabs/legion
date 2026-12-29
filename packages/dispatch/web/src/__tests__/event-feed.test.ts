@@ -45,6 +45,7 @@ import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/ty
 import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-freshness";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { useAskAnswerForm } from "../features/inbox/useAskAnswerForm";
+import { knownSessionQuery } from "../features/refs/known-sessions";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import {
   askQuery,
@@ -2011,6 +2012,21 @@ test("a document version refreshes the issue's coverage and its recorded results
   );
   expect(keys).toContain(JSON.stringify(["issue", "CORE-1", "coverage"]));
   expect(keys).toContain(JSON.stringify(["issue", "CORE-1", "results"]));
+});
+
+test("a mention's receipt asks again about the session it names only while the page holds it as unknown", () => {
+  const { queryKey } = knownSessionQuery("s-stopped");
+  const asksAgain = (known: boolean, named: string | null): boolean | undefined => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(queryKey, { known, title: undefined });
+    const receipt = event("comment.delivery", { comment_id: "comment-1", session_id: named });
+    refreshQueries(queryClient, eventRefreshTargets(receipt, "alice"));
+    return queryClient.getQueryState(queryKey)?.isInvalidated;
+  };
+  expect(asksAgain(false, "s-stopped")).toBe(true);
+  expect(asksAgain(true, "s-stopped")).toBe(false);
+  expect(asksAgain(false, "s-other")).toBe(false);
+  expect(asksAgain(false, null)).toBe(false);
 });
 
 test("an event that makes a collaborator refreshes the issue's collaborators", () => {

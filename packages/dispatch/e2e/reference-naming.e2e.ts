@@ -1,7 +1,14 @@
 /** @stack real a bare address reads as its target's current name, which is the server's own
  *  resolution of the reference, re-read after the write that names it */
 import { statusText } from "../web/src/features/project/board-model";
-import { plannerSession, reviewerSession, setLiveSessions } from "./agents";
+import {
+  boxSession,
+  plannerSession,
+  reviewerSession,
+  setLiveSessions,
+  setSessionRecord,
+  setSessionStopped,
+} from "./agents";
 import {
   createAgentMessage,
   createComment,
@@ -12,6 +19,7 @@ import {
   getArtifactBlocks,
   getArtifactText,
   getIssueArtifactText,
+  listComments,
   patchIssue,
   renameArtifact,
   userHeaders,
@@ -29,6 +37,7 @@ import {
   UNKNOWN_PERSON_REFERENCE,
 } from "./reference-surfaces";
 import { expect, type Locator, test } from "./test";
+import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
 const WORDS = "the warm one";
@@ -173,6 +182,73 @@ test("a document its issue does not hold, a component of a project with no archi
 
     await page.goto(`/issues/${host.key}/spec`);
     await expectWordsWithNoLink(documentEditor(page));
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): mentions the relay first tries through a silent bus, then settles once it answers
+test("a session whose mention is still on its way reads as its words, and becomes a link with no reload only if the listener holds that session", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const unknown = "00000000-0000-4000-8000-000000000003";
+  const stopped = "00000000-0000-4000-8000-000000000004";
+  await setLiveSessions([
+    boxSession(unknown, "Unknown"),
+    boxSession(stopped, "Stopped", { capabilities: ["steer"] }),
+  ]);
+  await setSessionRecord(unknown, "absent");
+  await setSessionStopped(stopped, true);
+  await setSessionRecord(unknown, "unreadable");
+  await setSessionRecord(stopped, "unreadable");
+  await createProject({ key: "CORE", name: "Core" });
+  const host = await createIssue({ project: "CORE", title: "Reference host" });
+  const addresses = [unknown, stopped].map((session) => `dispatch://agent/${session}`);
+  const comment = await createComment(
+    host.key,
+    { body: `The first is ${addresses[0]} and the second is ${addresses[1]} here.` },
+    referenceAgent
+  );
+  const mentionStates = async () =>
+    (await listComments(host.key))
+      .flatMap((row) => row.deliveries ?? [])
+      .map((delivery) => `${delivery.target} ${delivery.state}`)
+      .sort();
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    const traffic = watchApiRequests(page);
+    const asked = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === "/api/v1/agents/known"
+    );
+    await page.goto(`/issues/${host.key}/conversation`);
+    const card = await expandedComment(page, comment.id);
+    const linkTo = (session: string) =>
+      card.getByRole("link", { exact: true, name: `dispatch://agent/${session}` });
+    await expectQueriesSettled(page, traffic, () => asked);
+    expect(await mentionStates(), "the mentions while the bus is silent").toEqual([
+      `session:${unknown} pending`,
+      `session:${stopped} pending`,
+    ]);
+    for (const address of addresses) {
+      await expect.soft(card).toContainText(address);
+    }
+    await expect.soft(linkTo(unknown), "the unknown session, its mention pending").toHaveCount(0);
+    await expect.soft(linkTo(stopped), "the stopped session, its mention pending").toHaveCount(0);
+
+    await setSessionRecord(unknown, "absent");
+    await setSessionRecord(stopped, "present");
+    await expect
+      .poll(mentionStates, {
+        message: "the relay did not settle the mentions after the bus answered again",
+        timeout: 0,
+      })
+      .toEqual([`session:${unknown} failed`, `session:${stopped} queued`]);
+    await expect(linkTo(stopped), "the stopped session, its mention kept for it").toHaveCount(1);
+    await expect(linkTo(unknown), "the unknown session, its mention failed").toHaveCount(0);
+    await expect(card).toContainText(`dispatch://agent/${unknown}`);
   } finally {
     await alice.close();
   }

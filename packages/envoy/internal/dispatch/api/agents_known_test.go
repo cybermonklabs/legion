@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -155,7 +157,6 @@ func TestKnownSessionsCountsEachKindOfRecordOnItsOwn(t *testing.T) {
 		"a message targeted at the session":    knownConversation,
 		"a message delivery to the session":    knownDelivery,
 		"a comment delivery to the session":    knownMention,
-		"a pending mention of the session":     knownPendingMention,
 		"a file of the session's conversation": knownFile,
 		"an ask the session follows":           knownFollower,
 	} {
@@ -172,12 +173,66 @@ func TestKnownSessionsCountsEachKindOfRecordOnItsOwn(t *testing.T) {
 	for what, id := range map[string]string{
 		"an id no agent ever held":                 knownNever,
 		"a person's login that reads as a session": knownPersonOnly,
+		"a mention still on its way":               knownPendingMention,
 		"a mention given up with no answer":        knownGivenUp,
 	} {
 		t.Run(what, func(t *testing.T) {
 			response := dispatchRequest(t, handler, http.MethodGet, knownSessionsPath(id), nil, "alice")
 			if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != `{"sessions":[]}` {
 				t.Fatalf("ask about %s: status=%d body=%s, want 200 and no session", id, response.Code, response.Body.String())
+			}
+		})
+	}
+}
+
+func TestAMentionMakesItsSessionKnownOnceTheListenerAnswersForIt(t *testing.T) {
+	t.Parallel()
+	stoppedOrLive := func(t *testing.T) string { return stoppedAndLive(t).url }
+	handingOff := func(t *testing.T) string { return newStoppedAgentListener(t).URL }
+	for _, tc := range []struct {
+		name     string
+		session  string
+		listener func(*testing.T) string
+		settles  string
+		want     []knownSession
+	}{
+		{name: "a session the listener does not know", session: knownNever, listener: stoppedOrLive,
+			settles: model.DeliveryStateFailed, want: []knownSession{}},
+		{name: "a stopped session the listener keeps the mention for", session: "s1", listener: stoppedOrLive,
+			settles: model.DeliveryStateQueued, want: []knownSession{{SessionID: "s1"}}},
+		{name: "a stopped session the listener hands to its daemon", session: stoppedAgent, listener: handingOff,
+			settles: model.DeliveryStateSent, want: []knownSession{{SessionID: stoppedAgent}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			front := newListenerLog(t, tc.listener(t))
+			release := front.hold(t)
+			handler, database, _ := newTestServer(t, testServerOptions{envoyURL: front.url, relay: true, envoyTimeout: pastAnyRun})
+			issue := createInteractionIssue(t, handler, "TEST", "A mention on its way", "before")
+			target := "session:" + tc.session
+			comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
+				"body": "Over to dispatch://agent/" + tc.session + ".", "mentions": []map[string]any{{"target": target}},
+			}))
+			lookup := listenerLookupPath(target)
+			testwait.Until(t, "the mention's lookup to reach the listener", func() ([]listenerRequest, bool) {
+				requests := front.since(0)
+				return requests, slices.ContainsFunc(requests, func(request listenerRequest) bool { return request.path == lookup })
+			})
+
+			if row := commentAttemptRow(t, database, comment.ID, target, 1); row != "pending///" {
+				t.Fatalf("the mention's attempt while the listener holds its lookup = %q, want it pending with no session", row)
+			}
+			if got := askKnownSessions(t, handler, tc.session); len(got) != 0 {
+				t.Fatalf("known sessions while the mention is pending = %s, want none: nothing has answered for %s",
+					knownSessionsText(got), tc.session)
+			}
+
+			release()
+			if settled := settledCommentDeliveries(t, database, comment.ID); len(settled) != 1 || settled[0].State != tc.settles {
+				t.Fatalf("the settled mention = %#v, want one attempt %s", settled, tc.settles)
+			}
+			if got := askKnownSessions(t, handler, tc.session); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("known sessions once the mention settled = %s, want %s", knownSessionsText(got), knownSessionsText(tc.want))
 			}
 		})
 	}

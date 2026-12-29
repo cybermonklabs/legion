@@ -5,6 +5,7 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
 import { routeItem } from "../features/refs/block-reference";
+import { knownSessionQuery } from "../features/refs/known-sessions";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
 import { isArtifactDeleted } from "./client";
@@ -437,6 +438,13 @@ function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): voi
     if (event.type === "comment.edited" || event.type === "comment.deleted") {
       targets.push(itemBlockReads("comment", id));
     }
+  }
+  if (event.type === "comment.delivery" && event.payload.session_id !== null) {
+    targets.push({
+      exact: true,
+      queryKey: knownSessionQuery(event.payload.session_id).queryKey,
+      when: (data) => field(data, "known") !== true,
+    });
   }
   const root = payloadString(event, "reply_to");
   if (root !== undefined) {
