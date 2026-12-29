@@ -326,7 +326,7 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool 
 		return w.Plan == nil || a.LatestLaunch() != nil
 	}
 	slot, task := w.MatchTask(a.TaskKey)
-	if task == nil || task.TaskKey() != a.TaskKey || w.nextChangeHeld && w.FixesDefect(slot) != "" {
+	if task == nil || task.TaskKey() != a.TaskKey || w.defectRemedyHeld(slot) {
 		return false
 	}
 	dependencies, ready := w.DependencyInputs(*task)
