@@ -167,6 +167,11 @@ export function newEntry(fields: Record<string, unknown>): ProxyEntry {
   return parseEntry({ id, at: now.toISOString(), ...supplied });
 }
 
+export function graphRecordFormat(value: unknown): "legacy" | "typed" | undefined {
+  const raw = asObject(value);
+  if (raw?.kind === "graph_items") return raw.type === undefined ? "legacy" : "typed";
+}
+
 export function entrySection(entry: ProxyEntry): string {
   return entry.item === undefined ? "proxy" : entry.kind;
 }

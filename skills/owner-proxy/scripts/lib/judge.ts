@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util";
 import { effectiveMode, loadConfig, type ProxyConfig } from "./config.ts";
-import { dispatchAskTarget } from "./dispatch-ask-target.ts";
+import { dispatchAskTarget } from "./dispatch-ask.ts";
 import { field } from "./json.ts";
 import { describeDispatchItem } from "./judge-packet.ts";
 import { resumeJudge, startJudge } from "./judge-runtime.ts";

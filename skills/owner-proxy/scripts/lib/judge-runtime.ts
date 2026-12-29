@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { effectiveMode, loadConfig, type ProxyConfig } from "./config.ts";
-import { dispatchAskTarget } from "./dispatch-ask-target.ts";
+import { dispatchAskTarget } from "./dispatch-ask.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { prepareJudgePacket } from "./judge-files.ts";
 import { type JudgeJob, judgeFields, matchesWork, readWork, stopIsCurrent } from "./judge-work.ts";

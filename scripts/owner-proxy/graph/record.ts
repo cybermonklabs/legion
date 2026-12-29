@@ -1,4 +1,5 @@
 import type { DispatchGet } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
+import { graphRecordFormat } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import {
   type MarkedEntries,
   readMarkedEntries,
@@ -18,7 +19,12 @@ const CODEC = { section: SECTION, parse: parseGraphEntry, render: renderGraphEnt
 export type RecordEntries = MarkedEntries<GraphEntry>;
 
 export function readRecordEntries(markdown: string): RecordEntries {
-  return readMarkedEntries(markdown, SECTION, parseGraphEntry);
+  return readMarkedEntries(
+    markdown,
+    SECTION,
+    parseGraphEntry,
+    (raw) => graphRecordFormat(raw) !== "typed"
+  );
 }
 
 export function appendRecordEntry(deps: RecordDeps, project: string, entry: GraphEntry) {

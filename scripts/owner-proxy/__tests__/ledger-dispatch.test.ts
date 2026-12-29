@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { dispatchApiAnswer } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
-import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { newEntry, registerEntryType } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import {
   type DispatchLedgerDeps,
   openLedger,
@@ -35,6 +35,8 @@ const claim = newEntry({
   started: `${next}T00:02:00.000Z`,
 });
 
+registerEntryType("graph_fixture", (entry) => ({ graph_ref: entry.graph_ref }));
+
 function fixture(mode: "project" | "document") {
   const project = mode === "project";
   const slug = project ? daySlug : "owner-ledger-md";
@@ -62,6 +64,19 @@ function fixture(mode: "project" | "document") {
 }
 
 for (const mode of ["project", "document"] as const) {
+  test(`${mode} round-trips a registered graph entry beside an existing legacy graph row`, async () => {
+    const { docs, ledger, slug } = fixture(mode);
+    const entry = newEntry({
+      ...found,
+      type: "graph_fixture",
+      kind: "graph_items",
+      graph_ref: "notes/new.md",
+    });
+    expect(await ledger.append(entry)).toEqual(entry);
+    expect(await ledger.readDays(day, day)).toEqual([entry]);
+    expect(docs.markdown("REC", slug)).toContain(graph.trim());
+  });
+
   test(`${mode} retries a proven stale token and preserves the other writer and graph section`, async () => {
     const { docs, deps, ledger, slug } = fixture(mode);
     const send = deps.insert;
