@@ -169,6 +169,9 @@ func (kv KeyValue) WatchKeys(ctx context.Context, keys string, opts ...jetstream
 	if err := kv.check(keys, watchOverhead(kv.Bucket())); err != nil {
 		return nil, err
 	}
+	if err := kv.refusesWatch(); err != nil {
+		return nil, err
+	}
 	watcher, err := kv.watchRefused(ctx, kv.watchCreate([]string{keys}), func(ctx context.Context) (jetstream.KeyWatcher, error) {
 		return kv.watch.Watch(ctx, keys, opts...)
 	})
@@ -180,6 +183,9 @@ func (kv KeyValue) WatchFilteredKeys(ctx context.Context, keys []string, opts ..
 		if err := kv.check(key, watchOverhead(kv.Bucket())); err != nil {
 			return nil, err
 		}
+	}
+	if err := kv.refusesWatch(); err != nil {
+		return nil, err
 	}
 	watcher, err := kv.watchRefused(ctx, kv.watchCreate(keys), func(ctx context.Context) (jetstream.KeyWatcher, error) {
 		return kv.watch.WatchFiltered(ctx, keys, opts...)

@@ -864,7 +864,7 @@ func TestThePrivateProjectsReaderTakesTheOperatorMadeSetting(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(client.Close)
-			private := privateProjectsFor(config.Service{}, client, logging.New("test"), lookup)
+			private := privateProjectsFor(config.Service{}, oneConnection(client), logging.New("test"), lookup)
 			private.refresh(t.Context())
 			if projects, acts := private.current(); acts != tc.acts || len(projects) != 0 {
 				t.Errorf("over a hub with no %s the reader holds %v (a list it may act on: %t), want none and %t", bus.PrivateProjectsBucket, projects, acts, tc.acts)
