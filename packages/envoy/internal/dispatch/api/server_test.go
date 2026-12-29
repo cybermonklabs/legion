@@ -902,7 +902,7 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	rows, err := database.Pool.Query(ctx, `
 		select tablename from pg_tables
 		where schemaname = 'public'
-		  and tablename not in ('duty_holds', 'duty_lease_generations')
+		  and tablename not in ('duty_holds', 'duty_lease_generations', 'event_recipients_catch_up')
 	`)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)
@@ -955,7 +955,9 @@ func TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read public table names: %v", err)
 	}
-	tables = slices.DeleteFunc(tables, func(table string) bool { return table == "duty_holds" || table == "duty_lease_generations" })
+	tables = slices.DeleteFunc(tables, func(table string) bool {
+		return table == "duty_holds" || table == "duty_lease_generations" || table == "event_recipients_catch_up"
+	})
 	slices.Sort(tables)
 	if got := slices.Sorted(maps.Keys(before)); !slices.Equal(got, tables) {
 		t.Fatalf("fingerprinted tables = %q, want %q", got, tables)
@@ -1298,6 +1300,10 @@ type failingLoadStore struct {
 
 func (failingLoadStore) Load(context.Context, string) (persistence.LoadResult, error) {
 	return persistence.LoadResult{}, errors.New("persistence unavailable")
+}
+
+func (failingLoadStore) LoadRoom(context.Context, string) (docs.StoredLoad, error) {
+	return docs.StoredLoad{}, errors.New("persistence unavailable")
 }
 
 func (failingLoadStore) DocumentStamp(context.Context, string) (docs.DocumentStamp, error) {

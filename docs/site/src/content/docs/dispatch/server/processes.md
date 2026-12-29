@@ -94,7 +94,8 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
 Room sync takes membership from the named listener connections, not `server_processes`: a registered process can be draining or reconnecting and unable to hear, which would make queries wait out `roomQueryWait`.
 
 - **Edits.**
-  Every durable change notifies `dispatch_doc_head` (`{"r": artifact id, "v": head, "p": process id}`) and `dispatch_doc_changed` (the bare artifact id, which the earlier build reads) from inside the transaction that wrote it.
+  Every durable change that moves a document's head or replaces its history notifies `dispatch_doc_head` (`{"r": artifact id, "v": head, "p": process id, "g": history generation}`) and `dispatch_doc_changed` (the bare artifact id, which the earlier build reads) from inside the transaction that wrote it, and so does a prune's second transaction; the statement that notifies also writes the document's `doc_room_state` row, but for that second transaction, which moves neither the head nor the generation.
+  A compaction or a snapshot, which moves neither, notifies nothing.
   Every other process that holds a room of the document reads the stored rows its room does not hold from `doc_updates` and applies them as one batch.
 
 The awareness relay observes each room directly because ygo's outbound lane keeps only its latest awareness blob, which can replace another client's change before it crosses processes.
@@ -134,6 +135,10 @@ Use direct PostgreSQL connections rather than a transaction-mode pooler.
 A lease that a loop holds for a pass (`duty.Exclusive`) is a session-level advisory lock tied to one backend, while [transaction pooling](https://www.pgbouncer.org/features.html) can assign the next transaction to another backend and does not support session advisory locks or `LISTEN`.
 
 A test process given `DISPATCH_TEST_POOL_BUDGET`, which a real deployment's start refuses, opens no more connections than that budget, each pool scaled toward the smallest size that still serves its callers (`store.ScaledPoolSizes`), so that the processes a test suite starts fit a test server smaller than production's sizes need (`cmd/dispatch/connection_ceiling_test.go`).
+
+A document's prune (`PruneAfter`) holds one connection outside every pool and outside the maximum connections per process, `application_name=dispatch-prune <process id>`: its two transactions share one session-level advisory lock on the document, which a pooled connection may not carry past them, and it closes the connection when it ends.
+No production path prunes, and a process runs one prune at a time, so it holds at most one such connection, which is why it is not counted, as the test hooks' fan-out connection is not.
+The document writers that hold a document's lock on a connection of the shared pool, snapshots and history deletions, hold it for one transaction.
 
 **A connection is closed after its next response once it is 60 seconds old** (`maxConnAge`, `cmd/dispatch/conn_age.go`):
 that retires reused HTTP connections, so new processes receive traffic.
@@ -224,6 +229,16 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Deploy an encoding-changing ygo upgrade with no incompatible server running: once the new writer starts, a server that cannot decode its updates is already too old for reader-first staging to protect it.
   A two-build test of already deployed encodings does not prove that upgrade safe.
 
+- **Stored documents: the room state row and the head notification.**
+  This build writes each document's room state row (`doc_room_state`: the history generation, the head and whether the document was removed) in each transaction that moves the document's head or replaces its history, and marks it removed in the removal's; the build before reads nothing of it and writes nothing to it.
+  So while both serve, the build before's appends and rebuilds (a rebuild seeds one version past the head) leave the row's head behind the stored history's, and its prunes and history deletes leave it above, each with the generation unraised.
+  This build's readers read the stored history wherever the row's head is not the head of the stored history (`docs.ReadRoomHead` answers `Recorded` false there), and keep the bounds rule beside the generation, which catches the build before's rebuilds and history deletes, and its prunes while the head stays below a room's.
+  One case stays: the build before prunes and appends back to exactly the row's head, and the row then reads as recording the history at a generation that is no longer the history's.
+  The bounds rule cannot see it either: for a room at that head or behind it, the head is not below the room's and the rows at and below the prune's target remain, the case no bound can tell (`historyReplaced`).
+  An append of this build keeps the generation, so it does not end the case; a prune, a rebuild or a history delete of this build raises the generation and does.
+  The head notification `dispatch_doc_head` carries the generation as `g`: the build before decodes the payload with `json.Unmarshal`, which drops `g`, and this build reads a payload with no `g` as the build before's.
+  The room writers of both builds take the lock on one key, `hashtext` of the document: this build's transaction locks and the build before's session locks exclude each other.
+
 - **Stored versions.**
   Read version text only through `internal/dispatch/versions`: a delta row holds no `markdown`.
   Put each new compatibility registration in a table of its own without a foreign key to `server_processes`, as version forms and rank lock order are, because a new column or such a key would lock the registry and wait for heartbeats.
@@ -261,6 +276,13 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - `envoy-dispatch keyword-versions-restore` writes the narrowed versions whole again and deletes their marks.
   Every version is whole only once it exits 0 with `failed=0`: a version that it cannot write keeps its narrowed vector and its mark, and the run exits 1.
   Stop every process that serves before you run it: beside one it writes nothing and exits 1, since that process's pass would narrow the restored rows again.
+
+- **An event's static recipients.**
+  This build's outbox sends an event to the recipients that its write recorded, and the build before ignores those rows: while it holds the publisher hold, it chooses the recipients of every event by its lookups as it publishes.
+  This build looks up the recipients of an event only where the build before wrote it, and [the recipients' catch-up pass](/legion/dispatch/server/backfills/#the-recipients-catch-up-pass) records what that build published.
+  Each build refuses the other's answers cursor: this one with `409 ANSWERS_CURSOR_STALE`, the build before with `400 INVALID_QUERY`.
+  A consumer then reads the whole list and replaces its items and its cursor, so requests that alternate between the builds can read the whole list again and again.
+  An `after` read misses a delivery that the build before changed with no receipt or event, until the next read of the whole list.
 
 - **Owner locks.**
   Both builds must take the same owner lock before reading an issue, document or project for a write, so each decides from the other's committed changes.
