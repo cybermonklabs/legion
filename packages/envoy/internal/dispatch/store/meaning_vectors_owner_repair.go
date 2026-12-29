@@ -110,6 +110,13 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	if err != nil {
 		return false, 0, fmt.Errorf("claim meaning vector owner repair: %w", err)
 	}
+	var free bool
+	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtextextended('meaning_vectors:' || $1::text || '/' || $2::text, 0))`, kind, owner).Scan(&free); err != nil {
+		return false, 0, fmt.Errorf("try the key of meaning vector owner %s/%s: %w", kind, owner, err)
+	}
+	if !free {
+		return false, id, nil
+	}
 	if _, err := tx.Exec(ctx, `select public.meaning_vectors_repair_owner($1, $2)`, kind, owner); err != nil {
 		if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			return false, id, nil

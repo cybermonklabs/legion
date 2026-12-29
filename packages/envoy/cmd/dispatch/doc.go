@@ -719,8 +719,8 @@
 // key update ahead of the update or the delete it guards. A try (pg_try_advisory_lock, for update
 // skip locked) waits for nothing. The shutdown settlement's room lock keeps its own 100 ms
 // lock_timeout, the steps that move meaning vectors between partitions their own 500 ms lock_timeout
-// and, where an autovacuum can be in the way, 5 s (heldMeaningVectorPartition, endMeaningVectorVacuum), the text trees' partition key its
-// own 500 ms lock_timeout (withTextTreePartitionKey), their guarded drop its own 1 s lock_timeout
+// and, where an autovacuum can be in the way, 5 s, the text trees' partition key its own 500 ms
+// lock_timeout (withTextTreePartitionKey), their guarded drop its own 1 s lock_timeout
 // (guardedDropTextTreePartition) and the write counts' triggers install its own 500 ms
 // lock_timeout (store.InstallEmbeddingsWriteCountsTriggers), and a migration's lock waits run under
 // pgmigrate.LockTimeout. The write phase's owner lock (store.QueueLockOwner) waits past the

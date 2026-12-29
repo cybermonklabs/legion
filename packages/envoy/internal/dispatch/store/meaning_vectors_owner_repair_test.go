@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgerrcode"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func repairCount(t *testing.T, db *Store, sql string, args ...any) int {
@@ -295,6 +298,63 @@ func TestMeaningVectorRepairSkipsLockedSourceAndRetries(t *testing.T) {
 		from meaning_vectors v join embeddings e on e.kind=v.kind and e.id=v.id
 		where v.kind='issue' and v.id='LABL-1' and v.project_key='MVTO'`).Scan(&matches); err != nil || !matches {
 		t.Fatalf("repaired vector matches source=%t error=%v", matches, err)
+	}
+}
+
+func TestARepairLeavesTheOwnerOfAnOpenWriteForALaterPass(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := testwait.Context(t)
+	p := seedPartitionedProject(t, db, "MVRESTORE", 3)
+	p.attach(t)
+	p.record(t, "private", 1, "committed")
+	p.step(t)
+	execFixture(t, ctx, db, "delete two sources whose vectors are detached", `delete from embeddings where kind = 'issue' and id in ('MVRESTORE-1', 'MVRESTORE-2')`)
+	p.record(t, "public", 2, "cancelled")
+	p.runPass(t, meaningVectorMoveBatch)
+	if queued := p.queued(t); !slices.Equal(queued, []string{"issue/MVRESTORE-1", "issue/MVRESTORE-2"}) {
+		t.Fatalf("the way back queued %q, want the owners of both deleted sources", queued)
+	}
+	if err := observeMeaningVectorOwnerRepairs(ctx, db.Pool, 10); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := writer.Exec(ctx, `insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_at)
+		values ('issue', 'MVRESTORE-1', 'test', 'hash', array_fill(0.01::real, array[1536])::vector, 'test', now())`); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		repaired int
+		err      error
+	}
+	ended := make(chan result, 1)
+	go func() {
+		repaired, err := RepairMeaningVectorOwners(ctx, db.Pool, 10)
+		ended <- result{repaired, err}
+	}()
+	testwait.Until(t, "the repairs to end or to wait for the writer", func() (int, bool) {
+		if len(ended) != 0 {
+			return 0, true
+		}
+		return p.waitingFor(t, int(writer.Conn().PgConn().PID()))
+	})
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r := testwait.Receive(t, "the repairs beside the writer", ended)
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	if queued := p.queued(t); r.repaired != 1 || !slices.Equal(queued, []string{"issue/MVRESTORE-1"}) {
+		t.Errorf("beside a write of MVRESTORE-1 the pass repaired %d owners and left %q, want the other owner alone repaired", r.repaired, queued)
+	}
+	p.repair(t)
+	if vectors := p.rows(t, `select id from meaning_vectors where project_key = 'MVRESTORE' order by id`); !slices.Equal(vectors, []string{"MVRESTORE-1", "MVRESTORE-3"}) {
+		t.Errorf("after the writer and all repairs the vectors are %q, want those of the restored source and of the one that stayed", vectors)
 	}
 }
 
