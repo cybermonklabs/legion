@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `envoy-dispatch config check` reports an invalid merge-window Contents profile beside independent broker-reader, repository, merge-bot mode and CI-gate refusals. Serving boot keeps its first refusal, and refused configurations construct no broker-backed reader.
+time: 2026-12-29T17:48:00Z
+custom:
+  Issue: INFRA-7368

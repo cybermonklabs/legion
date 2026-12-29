@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/base64"
+	"maps"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -114,6 +115,89 @@ func TestBrokerGitHubWindowRequiresADistinctContentsProfile(t *testing.T) {
 				setting:                                     profile,
 			}, setting)
 		})
+	}
+}
+
+func TestBrokerGitHubWindowConfigCheckNamesEachIndependentRefusal(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	tokenFile := writeFile(t, "projected-token", comparisonPodToken("example-reader"))
+	const contents, distinctProfile = "DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE", "EXAMPLE_GITHUB_CONTENTS"
+	for _, row := range []struct {
+		name, want string
+		settings   map[string]string
+	}{
+		{
+			name:     "merge bot on",
+			settings: map[string]string{"DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=print", "DISPATCH_MERGE_BOT_GROUP_SIZES": comparisonTestRepo + "=4"},
+			want:     "DISPATCH_MERGE_BOT_MODES: invalid\n" + contents + ": invalid\n",
+		},
+		{
+			name:     "CI gate on",
+			settings: map[string]string{"DISPATCH_MERGE_WINDOW_CI_GATE": comparisonTestRepo},
+			want:     "DISPATCH_MERGE_WINDOW_CI_GATE: invalid\n" + contents + ": invalid\n",
+		},
+		{
+			name:     "window outside the reader's repository",
+			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "example/other"},
+			want:     contents + ": invalid\nDISPATCH_MERGE_WINDOW_REPOS: invalid\n",
+		},
+		{
+			name:     "reader's repository and service refused",
+			settings: map[string]string{"DISPATCH_GITHUB_READ_REPOSITORY": "not-a-repository", "DISPATCH_GITHUB_READ_BROKER_SERVICE": "bad/service"},
+			want:     "DISPATCH_GITHUB_READ_BROKER_SERVICE: invalid\nDISPATCH_GITHUB_READ_REPOSITORY: invalid\n" + contents + ": invalid\n",
+		},
+		{name: "every remedy applied", settings: map[string]string{contents: distinctProfile}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			settings := map[string]string{
+				"DATABASE_URL":                              "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
+				"DISPATCH_GITHUB_API_BASE":                  peer.URL,
+				"DISPATCH_GITHUB_READ_BROKER_PROFILE":       comparisonTestProfile,
+				"DISPATCH_GITHUB_READ_REPOSITORY":           comparisonTestRepo,
+				"DISPATCH_GITHUB_READ_BROKER_SERVICE":       comparisonTestService,
+				"DISPATCH_AGENT_SECRETS_URL":                peer.URL,
+				"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": tokenFile,
+				"DISPATCH_MERGE_WINDOW_REPOS":               comparisonTestRepo,
+				"DISPATCH_MERGE_WINDOW_WORKER_URL":          peer.URL,
+				contents:                                    comparisonTestProfile,
+			}
+			maps.Copy(settings, row.settings)
+			code, out, errOut := runReleaseCommand(t, settings, "config", "check")
+			boot, _, _ := collectConfig(bootEnvironment(settings), nil)
+			_, served := resolveBootConfig(bootEnvironment(settings))
+			if row.want == "" {
+				if code != 0 || out != "config check: OK\n" || errOut != "" {
+					t.Errorf("config check: exit %d, stdout %q, stderr %q; want exit 0 and only the OK line", code, out, errOut)
+				}
+				if boot.ResultsGitHubTokenSource == nil || boot.MergeWindowContentsTokens == nil || served != nil {
+					t.Errorf("reader configured = %v, Contents reader configured = %v, serving boot error = %v; want both readers and a boot",
+						boot.ResultsGitHubTokenSource != nil, boot.MergeWindowContentsTokens != nil, served)
+				}
+				return
+			}
+			if code != 1 || out != "" || errOut != row.want {
+				t.Errorf("config check: exit %d, stdout %q, stderr %q; want exit 1, no stdout and the stderr %q", code, out, errOut, row.want)
+			}
+			if boot.ResultsGitHubTokenSource != nil || boot.MergeWindowContentsTokens != nil {
+				t.Error("config collection configured a broker-backed reader from refused settings")
+			}
+			alone := maps.Clone(settings)
+			alone[contents] = distinctProfile
+			_, first := resolveBootConfig(bootEnvironment(alone))
+			if served == nil || first == nil || served.Error() != first.Error() {
+				t.Fatalf("serving boot refused with %v; want the refusal it gives with a distinct Contents profile, %v", served, first)
+			}
+			for _, private := range []string{comparisonTestProfile, distinctProfile, tokenFile, strings.TrimPrefix(peer.URL, "http://")} {
+				if strings.Contains(out+errOut+served.Error(), private) {
+					t.Errorf("config check or serving boot printed the private value %q", private)
+				}
+			}
+		})
+	}
+	if got := calls.Load(); got != 0 {
+		t.Errorf("config check and boot made %d broker, GitHub, worker or database connections, want none", got)
 	}
 }
 
