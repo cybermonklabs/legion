@@ -486,9 +486,14 @@ func (s *Scheduler) sealJobManifest(ctx context.Context, attempt *attemptRow, ow
 		return false, err
 	}
 	seal := struct {
-		JobManifest    json.RawMessage
-		BundleEvidence *BundleEvidence `json:",omitempty"`
-	}{manifest, request.BundleEvidence}
+		JobManifest             json.RawMessage
+		JobNormalizationVersion int
+		BundleEvidence          *BundleEvidence `json:",omitempty"`
+	}{
+		JobManifest:             manifest,
+		JobNormalizationVersion: JobNormalizationVersion,
+		BundleEvidence:          request.BundleEvidence,
+	}
 	if err := ownsLease(); err != nil {
 		return false, err
 	}
@@ -554,8 +559,8 @@ func (s *Scheduler) recordJobMismatch(ctx context.Context, attempt attemptRow, m
 	err = duty.WatchedLeaseTransaction(ctx, s.db, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
 			update codegraph_attempts a
-			set request = jsonb_set(jsonb_set(a.request, '{JobManifest}', coalesce(a.request->'JobManifest', $2::jsonb)),
-			                        '{JobMismatch}', $3::jsonb)
+			set request = jsonb_set(jsonb_set(jsonb_set(a.request, '{JobManifest}', coalesce(a.request->'JobManifest', $2::jsonb)),
+			                                  '{JobUID}', to_jsonb($4::text)), '{JobMismatch}', $3::jsonb)
 			from codegraph_runs r
 			where a.job_name = $1 and a.run_id = r.run_id and r.state = 'open' and a.finished_at is null
 			  and (a.request->>'JobUID' is null or a.request->>'JobUID' = $4) and not (a.request ? 'JobMismatch')

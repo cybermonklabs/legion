@@ -143,29 +143,33 @@ const (
 	KindFetchProbe JobKind = "fetch-probe"
 )
 
+// JobNormalizationVersion identifies the comparison applied to newly sealed Job specs.
+const JobNormalizationVersion = 1
+
 type JobRequest struct {
-	Kind            JobKind
-	Name            string
-	ChainID         string
-	RunID           string
-	Attempt         int
-	RunSequence     int64
-	Test            bool
-	Source          Source `json:",omitzero"`
-	Engine          Engine `json:",omitzero"`
-	Target          string
-	Predecessor     string
-	Generation      string
-	Worker          string
-	ComputeClass    string
-	ExpectedCluster string
-	List            SourceList
-	Fault           Fault
-	Bundle          *SourceBundle    `json:",omitempty"`
-	BundleEvidence  *BundleEvidence  `json:",omitempty"`
-	JobManifest     json.RawMessage  `json:",omitempty"`
-	JobUID          string           `json:",omitempty"`
-	JobMismatch     *JobSpecMismatch `json:",omitempty"`
+	Kind                    JobKind
+	Name                    string
+	ChainID                 string
+	RunID                   string
+	Attempt                 int
+	RunSequence             int64
+	Test                    bool
+	Source                  Source `json:",omitzero"`
+	Engine                  Engine `json:",omitzero"`
+	Target                  string
+	Predecessor             string
+	Generation              string
+	Worker                  string
+	ComputeClass            string
+	ExpectedCluster         string
+	List                    SourceList
+	Fault                   Fault
+	Bundle                  *SourceBundle    `json:",omitempty"`
+	BundleEvidence          *BundleEvidence  `json:",omitempty"`
+	JobManifest             json.RawMessage  `json:",omitempty"`
+	JobNormalizationVersion int              `json:",omitempty"`
+	JobUID                  string           `json:",omitempty"`
+	JobMismatch             *JobSpecMismatch `json:",omitempty"`
 }
 
 type ProbeStatus struct {

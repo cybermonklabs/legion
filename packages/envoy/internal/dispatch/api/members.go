@@ -17,12 +17,11 @@ const maxMemberPage = 100
 
 const adminRequiredText = "only an administrator of this Dispatch (DISPATCH_ADMINS), signed in as themselves rather than through an agent's credential, reads and changes its members"
 
-func refusesAllButAnAdmin(s *server, r *http.Request, _ model.Actor, _ bool) bool {
-	viewer, read := viewerFrom(r.Context())
+func refusesAllButAnAdmin(s *server, r *http.Request, actor model.Actor, human bool) bool {
 	if route, ok := mountedRoute(r.Context()); ok && route.ProjectOf == projectPathCodegraphOwner {
-		owner := s.deps.CodegraphOwnerProject
-		return !read || owner == "" || !s.adminReaches(r, viewer, owner)
+		return refusesWithoutCodegraphOwnerAdmin(s, r, actor, human)
 	}
+	viewer, read := viewerFrom(r.Context())
 	return !read || !s.adminReaches(r, viewer, "")
 }
 

@@ -80,7 +80,7 @@ func (s *server) decideCodegraphRegistrationToken(next http.HandlerFunc) http.Ha
 }
 
 func (s *server) gateCodegraphRegistration(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	admin := s.carryViewer(s.refusingGate(route, refusesAllButAnAdmin, next))
+	admin := s.carryViewer(s.refusingGate(route, refusesWithoutCodegraphOwnerAdmin, next))
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, _, ok := s.admittedCaller(w, r)
 		if !ok {
@@ -92,6 +92,12 @@ func (s *server) gateCodegraphRegistration(route apiRoute, next http.HandlerFunc
 		}
 		admin(w, r)
 	}
+}
+
+func refusesWithoutCodegraphOwnerAdmin(s *server, r *http.Request, _ model.Actor, _ bool) bool {
+	viewer, read := viewerFrom(r.Context())
+	owner := s.deps.CodegraphOwnerProject
+	return !read || owner == "" || !s.adminReaches(r, viewer, owner)
 }
 
 func (s *server) readCodegraphRegistration(w http.ResponseWriter, r *http.Request) {

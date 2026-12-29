@@ -393,7 +393,13 @@ func (b *codegraphBackend) RenderJob(request codegraphsched.JobRequest) (json.Ra
 
 func (b *codegraphBackend) sealedJob(request codegraphsched.JobRequest) (*batchv1.Job, error) {
 	if len(request.JobManifest) == 0 {
-		return b.render(request, false)
+		return nil, fmt.Errorf("cannot verify Job %s without the original sealed manifest", request.Name)
+	}
+	// Seals written before the version field used the version 1 spec comparison.
+	switch request.JobNormalizationVersion {
+	case 0, 1:
+	default:
+		return nil, fmt.Errorf("Job %s uses unsupported spec normalization version %d", request.Name, request.JobNormalizationVersion)
 	}
 	var job batchv1.Job
 	if err := json.Unmarshal(request.JobManifest, &job); err != nil {
@@ -493,10 +499,6 @@ func (b *codegraphBackend) AdoptJob(ctx context.Context, request codegraphsched.
 		return codegraphsched.Job{}, err
 	}
 	observed, err := b.verifyCodegraphJob(read, request, job, existing)
-	var mismatch *codegraphsched.JobSpecMismatch
-	if len(request.JobManifest) == 0 && errors.As(err, &mismatch) {
-		return codegraphsched.Job{}, fmt.Errorf("%w: cannot verify Job %s without the original sealed manifest", codegraphsched.ErrJobRefused, request.Name)
-	}
 	if err != nil {
 		return codegraphsched.Job{}, err
 	}
@@ -522,24 +524,18 @@ func (b *codegraphBackend) verifyCodegraphJob(ctx context.Context, request codeg
 	if err != nil {
 		return codegraphsched.Job{}, err
 	}
-	expectedAnnotation := job.Annotations[codegraphJobSpecAnnotation]
-	foundAnnotation := existing.Annotations[codegraphJobSpecAnnotation]
-	observed := existing
-	var admissionErr error
-	if foundAnnotation == expectedAnnotation {
-		observed, admissionErr = b.normalizeCodegraphAdmission(ctx, existing)
-		if admissionErr != nil {
-			observed = withoutCodegraphAdmissionMetadata(existing)
-		}
+	observed, admissionErr := b.normalizeCodegraphAdmission(ctx, existing)
+	if admissionErr != nil {
+		observed = withoutCodegraphAdmissionMetadata(existing)
 	}
 	found, err := codegraphJobSpecHash(observed)
 	if err != nil {
 		return codegraphsched.Job{}, err
 	}
-	if foundAnnotation != expectedAnnotation || found != want {
+	if found != want {
 		return codegraphsched.Job{}, &codegraphsched.JobSpecMismatch{
-			UID: string(existing.UID), ExpectedHash: expectedAnnotation,
-			ObservedHash: fmt.Sprintf("%x", found), ObservedAnnotation: foundAnnotation,
+			UID: string(existing.UID), ExpectedHash: fmt.Sprintf("%x", want), ObservedHash: fmt.Sprintf("%x", found),
+			ObservedAnnotation: existing.Annotations[codegraphJobSpecAnnotation],
 		}
 	}
 	if admissionErr != nil {
