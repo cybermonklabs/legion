@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -94,8 +95,10 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 		writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
 		return false
 	}
+	said := []string{plan.Summary}
 	for i := range plan.Rows {
 		row := &plan.Rows[i]
+		said = append(said, row.Reason)
 		before, after := row.Before, row.After
 		err := reader.releaseRow(r.Context(), row)
 		var hidden goingplan.Refusal
@@ -110,6 +113,15 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 			writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
 			return false
 		}
+	}
+	hides, err := reader.namesHidden(r.Context(), "", said)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	if slices.Contains(hides, true) {
+		writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
+		return false
 	}
 	return true
 }

@@ -95,6 +95,7 @@ func goingPlanCallAnswer(plan *goingplan.Plan) agentwire.PlanAnswer {
 
 type goingRunWithPlan struct {
 	goingrun.Run
+	Reply    string          `json:"reply,omitempty"`
 	Plan     *goingplan.Plan `json:"plan,omitempty"`
 	Undoable bool            `json:"undoable"`
 }
@@ -157,5 +158,27 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 			return goingRunWithPlan{}, false
 		}
 	}
-	return goingRunWithPlan{Run: run, Plan: plan, Undoable: undoable}, true
+	reply, err := goingrun.LastReply(ctx, pool, id)
+	if err == nil && (reply != "" || run.StopReason != nil) {
+		said := []string{reply}
+		if run.StopReason != nil {
+			said = append(said, *run.StopReason)
+		}
+		var reader *planBackend
+		var hides []bool
+		if reader, err = s.goingPlanReader(ctx, pool, caller); err == nil {
+			hides, err = reader.namesHidden(ctx, run.Words, said)
+		}
+		if err == nil && hides[0] {
+			reply = ""
+		}
+		if err == nil && len(hides) == 2 && hides[1] {
+			run.StopReason = nil
+		}
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return goingRunWithPlan{}, false
+	}
+	return goingRunWithPlan{Run: run, Reply: reply, Plan: plan, Undoable: undoable}, true
 }
