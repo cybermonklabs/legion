@@ -526,6 +526,43 @@ fn a_directory_that_the_plug_in_answers_for_has_to_be_accepted() {
     assert!(record.contains(r#"{"accepted":"plug-in: it answers for all below gone"}"#), "{record}");
 }
 
+/// The memory of some programs is no input where only they used it, and each other use of it counts.
+#[test]
+fn the_memory_of_a_program_counts_for_a_unit_in_which_another_program_used_it() {
+    let units = [
+        "reads=by:/bin/cat:cat store/x",
+        "writes=by:/bin/cp:cp a.txt store/w",
+        "other=by:/bin/cat:head -n 1 store/x",
+        "both=by:/bin/cat:cat store/x; head -n 1 store/x",
+        "script=by:/usr/bin/env:env ./script",
+        "handed=by:/bin/cp:cp a.txt store/h; cat store/h",
+    ];
+    let mut project = Project::new(&units, &["--watch"]);
+    project.scratch.write("a.txt", "one\n");
+    project.scratch.write("store/x", "one\n");
+    project.scratch.write("script", "#!/bin/sh\nread x < store/x; echo $x\n");
+    set_mode(&project, "script", 0o755);
+    project.run();
+    let again = project.run();
+    assert!(!again["reads"].starts_with("kept"), "the client did not accept the word of the plug-in: {again:?}");
+
+    project.options.extend(["--accept", "plug-in"]);
+    // The first time each file is new that a unit writes, and `handed` finds its own the second time.
+    (0..3).for_each(|_| drop(project.run()));
+    assert_eq!(project.ran(), NONE);
+    let record = project.records("reads")[0].to_string();
+    assert!(!record.contains(r#""store/x""#), "{record}");
+    assert!(record.contains(r#"{"accepted":"plug-in: it answers for what /bin/cat used of store"}"#), "{record}");
+    let record = project.records("other")[0].to_string();
+    assert!(record.contains(r#""store/x""#) && !record.contains("it answers for what"), "{record}");
+    project.scratch.write("store/x", "two\n");
+    assert_eq!(project.ran(), ["both", "other", "script"]);
+    project.scratch.write("store/w", "two\n");
+    assert_eq!(project.ran(), NONE);
+    project.scratch.write("store/h", "two\n");
+    assert_eq!(project.ran(), ["handed"]);
+}
+
 /// A project with `prog`, the program of each unit `start:`, and two other names of that file: `alias` leads to it, and
 /// `other` is the same file.
 fn with_program(units: &[&'static str]) -> Project {

@@ -124,6 +124,11 @@ pub trait Started {
     fn at_start(&mut self, _unit: &str, _files: &[PathBuf]) -> Vec<String> {
         Vec::new()
     }
+    /// What of these files, with all below them, only these programs used for a unit. Each is named as in the questions. It
+    /// has to be asked before [`Started::seen`]. There is nothing where nobody watched.
+    fn used_by(&mut self, _unit: &str, _files: &[PathBuf], _programs: &[PathBuf]) -> Vec<String> {
+        Vec::new()
+    }
     /// What its processes used outside the units, where the client accepts [`PLUG_IN`]. It is in the record of a unit only
     /// if the same family of processes did that unit.
     fn beside(&mut self) -> Vec<(Question, Answer)>;
@@ -362,6 +367,10 @@ mod watched {
 
         fn at_start(&mut self, unit: &str, files: &[PathBuf]) -> Vec<String> {
             self.process.at_start(unit, files)
+        }
+
+        fn used_by(&mut self, unit: &str, files: &[PathBuf], programs: &[PathBuf]) -> Vec<String> {
+            self.process.used_by(unit, files, programs)
         }
 
         fn seen(&mut self, unit: &str, made: &[PathBuf], parts: &[PathBuf]) -> Option<Seen> {

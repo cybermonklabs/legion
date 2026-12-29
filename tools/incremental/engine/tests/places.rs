@@ -141,7 +141,7 @@ fn a_file_that_a_unit_used_in_part_does_not_tell_it_the_place() {
         let mut ran = project.makes(name, "made", Vec::new());
         if name == "in part" {
             let files = vec![format!("{}/list", project.out())];
-            ran.parts = vec![Part { files, asked: vec![got(word.clone(), "1")], start: false }];
+            ran.parts = vec![Part { files, asked: vec![got(word.clone(), "1")], start: false, by: Vec::new() }];
         }
         ran
     };

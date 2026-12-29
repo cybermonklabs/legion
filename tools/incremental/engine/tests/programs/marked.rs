@@ -14,6 +14,8 @@
 //! and the child marks nothing) or `again` (it becomes itself again in the same process). With `never` it does not look, and with
 //! `late` it reads its file before the look and again after it. With `looks` it asks before the look where its file is, and with
 //! `looks-late` it asks after it too what lies there. For a unit `warm:` this very process reads `prog`, looks, and does nothing more.
+//!
+//! A unit `by:<program>,<program>:<line>` gives the line to a shell, and says that `store` is the memory of these programs.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write, stdin, stdout};
@@ -47,8 +49,9 @@ fn work(name: &str, how: &str, what: &str) -> Value {
             incremental::clock::settle(&[PathBuf::from(what)]);
             return json!({"file": {"path": what}});
         }
-        "shell" => {
-            let out = std::process::Command::new("/bin/sh").args(["-c", what]).output();
+        "shell" | "by" => {
+            let line = if how == "by" { what.split_once(':').expect("programs and a line").1 } else { what };
+            let out = std::process::Command::new("/bin/sh").args(["-c", line]).output();
             text(out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()))
         }
         // Reads a file and writes it in capitals beside it.
@@ -250,6 +253,10 @@ fn main() {
             if ["start", "warm"].contains(&how) {
                 let asked = json!([[{"own": ["start", "prog"]}, "yes"]]);
                 ran["parts"] = json!([{"files": ["prog"], "asked": asked, "start": true}]);
+            }
+            if how == "by" {
+                let programs = what.split(':').next().expect("the programs").split(',').collect::<Vec<_>>();
+                ran["parts"] = json!([{"files": ["store"], "asked": [], "by": programs}]);
             }
             // One that knows of something that nobody can see.
             if name == "claims" {
