@@ -591,9 +591,8 @@ const Window = 72 * time.Hour
 // The other forms of the session's copy (readOtherForms) are read apart from its topic: a probe of
 // the window's events on them (formsProbeQuery), and, only where it finds an item the read of the
 // topic did not list, a read of those events alone (formsQuery), whose items join the list in its
-// order. Where the read of the topic listed nothing, that read follows with no probe: a list that
-// holds only items of the other forms would need both. An item both reads list keeps the row of the
-// read of the topic, which also reads the session's mentions and message deliveries.
+// order. An item both reads list keeps the row of the read of the topic, which also reads the
+// session's mentions and message deliveries.
 // Readers that declare commandOutcomes also receive failed accepted commands with a recorded
 // outcome or the exact stopped receipt. Other readers omit them unless another source lists them.
 // A message that has a target, which reaches a session only through a delivery attempt to it, is
@@ -678,24 +677,22 @@ func withFormsItems(ctx context.Context, pool *store.Pool, session string, items
 	for _, item := range items {
 		listed[itemKey{item.Kind, item.ID}] = true
 	}
-	if len(items) != 0 {
-		rows, err := pool.Query(ctx, probe, probeArguments...)
-		if err != nil {
-			return nil, err
-		}
-		var key itemKey
-		unlisted := false
-		if _, err := pgx.ForEachRow(rows, []any{&key.kind, &key.id}, func() error {
-			unlisted = unlisted || !listed[key]
-			return nil
-		}); err != nil {
-			return nil, err
-		}
-		if !unlisted {
-			return items, nil
-		}
+	rows, err := pool.Query(ctx, probe, probeArguments...)
+	if err != nil {
+		return nil, err
 	}
-	rows, err := pool.Query(ctx, render, renderArguments...)
+	var key itemKey
+	unlisted := false
+	if _, err := pgx.ForEachRow(rows, []any{&key.kind, &key.id}, func() error {
+		unlisted = unlisted || !listed[key]
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if !unlisted {
+		return items, nil
+	}
+	rows, err = pool.Query(ctx, render, renderArguments...)
 	if err != nil {
 		return nil, err
 	}
