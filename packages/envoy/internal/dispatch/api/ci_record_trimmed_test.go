@@ -72,7 +72,7 @@ func (h *ciTrimHead) queued(suite uint64, name string, attempt int) ciTrimRun {
 	h.nextID++
 	return ciTrimRun{
 		Name: name, CheckRunID: h.nextID,
-		URL:    fmt.Sprintf("https://github.com/%s/%s/actions/runs/%d/job/%d?%s", ciTrimOwner, ciTrimRepo, 9000+suite, h.nextID, strings.Repeat("x", 1900)),
+		URL:    fmt.Sprintf("https://github.com/%s/%s/actions/runs/%d/job/%d?%s", ciTrimOwner, ciTrimRepo, 9000+suite, h.nextID, strings.Repeat("x", 5900)),
 		Status: "queued", AppID: contracts.GithubActionsAppID, SuiteID: strconv.FormatUint(suite, 10), RunAttempt: attempt,
 	}
 }
@@ -260,17 +260,31 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 	h.suiteCompleted(501, "failure", base.Add(6*time.Minute), 2)
 	h.compare("after the push runs")
 
-	const dispatches, lateRerun, rerunLate = 32, 10, 29
-	starts := map[int]time.Time{}
+	const lateRerun, rerunLate, lastDispatch = 10, 29, 31
+	dispatches := []int{0, 3, 4, lateRerun, 11, 17, 18, 19, rerunLate, 30, lastDispatch}
+	lateStart := base.Add(time.Duration(lateRerun+1) * 10 * time.Minute)
 	var held, all int
-	for i := range dispatches {
-		starts[i] = base.Add(time.Duration(10+i*10) * time.Minute)
-		h.dispatched(i, dispatches-1, starts[i])
+	for _, i := range dispatches {
+		start := base.Add(time.Duration(i+1) * 10 * time.Minute)
+		h.dispatched(i, lastDispatch, start)
 		if i%7 == 3 && i != lateRerun {
-			h.rerunFailed(i, dispatches-1, starts[i], starts[i].Add(9*time.Minute))
+			h.rerunFailed(i, lastDispatch, start, start.Add(9*time.Minute))
 		}
 		if i == rerunLate {
-			h.rerunFailed(lateRerun, dispatches-1, starts[lateRerun], starts[i].Add(9*time.Minute))
+			state, recorded := h.recorded()
+			for _, suiteID := range []int64{1003, 1017} {
+				attempt := state.Suites[strconv.FormatInt(suiteID, 10)].TrimmedAttempt
+				runsRemain := slices.ContainsFunc(recorded.Runs, func(run cichecks.Run) bool {
+					return run.SuiteID == suiteID
+				})
+				if attempt != 2 || runsRemain {
+					t.Errorf("ordinary rerun suite %d after compaction: trimmed attempt %d, runs remain %t, want attempt 2 and no runs", suiteID, attempt, runsRemain)
+				}
+			}
+			if got := state.Suites["1010"].TrimmedAttempt; got != 1 {
+				t.Errorf("suite 1010 before its late rerun: trimmed attempt %d, want 1", got)
+			}
+			h.rerunFailed(lateRerun, lastDispatch, lateStart, start.Add(9*time.Minute))
 		}
 		held, all = h.compare(fmt.Sprintf("after workflow run %d", i))
 	}
@@ -293,7 +307,7 @@ func TestAPartialRerunCannotHideTwoJobsThatBothFailed(t *testing.T) {
 	h.run(suite, "test", "failure", 1, firstStart, firstEnd.Add(time.Minute))
 	h.suiteCompleted(suite, "failure", base.Add(5*time.Minute), 2)
 
-	const dispatches = 36
+	const dispatches = 12
 	for i := range dispatches {
 		h.dispatched(i, dispatches-1, base.Add(time.Duration((i+1)*10)*time.Minute))
 	}
@@ -339,7 +353,7 @@ func TestATrimKeepsTheRunAReaderFallsBackToWhileANewerRunIsQueued(t *testing.T) 
 			newer.ObservedAt = base.Add(5 * time.Minute).Format(time.RFC3339)
 			h.observe(newer)
 
-			const dispatches = 36
+			const dispatches = 11
 			for i := range dispatches {
 				h.dispatched(i, dispatches-1, base.Add(time.Duration((i+1)*10)*time.Minute))
 			}
