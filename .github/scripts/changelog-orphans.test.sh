@@ -237,4 +237,17 @@ for missing in plan reserve upload; do
 done
 mv "$workflow.original" "$workflow"
 
+publisher=.github/workflows/worker-image.yaml
+cp "$publisher" "$publisher.original"
+sed 's|/notes/pi-envoy-notes$|/notes/pi-envoy-misdirected|' "$publisher.original" > "$publisher"
+grep -Fq '/notes/pi-envoy-misdirected' "$publisher"
+fold_orphans
+check 'a publisher downloading notes into the wrong directory fails the early guard' \
+  "$([ "$rc" = 1 ] && names pi_envoy 'download path' && echo true)"
+sed 's|/notes/pi-envoy-notes|/notes/pi-envoy-renamed|g' "$publisher.original" > "$publisher"
+grep -Fq '/notes/pi-envoy-renamed/release-notes.md' "$publisher"
+fold_orphans
+check 'the guard accepts a notes directory renamed at both ends' "$([ "$rc|$out" = '0|' ] && echo true)"
+mv "$publisher.original" "$publisher"
+
 exit "$failed"
