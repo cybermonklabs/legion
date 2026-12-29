@@ -1,0 +1,206 @@
+import { expect, test } from "bun:test";
+import type { FollowRecord } from "../../../skills/owner-proxy/scripts/kinds/follow/records.ts";
+import type { FollowInspection } from "../../../skills/owner-proxy/scripts/kinds/follow/types.ts";
+import {
+  type FollowRuntime,
+  followWorker,
+} from "../../../skills/owner-proxy/scripts/kinds/follow/worker.ts";
+
+const item = "https://github.com/example/deploy/actions/runs/42#environment-8";
+const decision = {
+  kind: "deployments",
+  item,
+  project: "EXAMPLE",
+  revision: { run_id: 42, run_attempt: 3 },
+  at: "2026-03-02T20:00:00.000Z",
+  outcome: "approved",
+  receipt: `${item}/receipt`,
+};
+const due = {
+  decision,
+  step: "deployment_success",
+  since: "2026-03-02T20:00:00.000Z",
+  due: "2026-03-02T22:00:00.000Z",
+  stalls: 0,
+};
+
+function fixture(observations: FollowInspection[]) {
+  const at = "2026-03-02T22:01:00.000Z";
+  const records: FollowRecord[] = [
+    { ...decision, id: "decision", at, type: "decision_observed", decision },
+    { ...decision, id: "pending", at, type: "next_due", follow: due },
+  ];
+  const runtime: FollowRuntime = {
+    read: async () => ({
+      records: [...records],
+      mode: () => "shadow",
+      now: new Date(at),
+      due: {
+        approval: 14400000,
+        answer: 14400000,
+        code_owner_review: 21600000,
+        deployment: 7200000,
+      },
+    }),
+    inspect: async () => observations.shift() ?? {},
+    append: async (fields, ifLatest) => {
+      if (
+        ifLatest &&
+        records.findLast((record) => record.item === fields.item && record.kind === fields.kind)
+          ?.id !== ifLatest
+      ) {
+        return undefined;
+      }
+      const entry = {
+        ...fields,
+        kind: String(fields.kind),
+        type: String(fields.type),
+        at,
+        id: `w${records.length}`,
+      };
+      records.push(entry);
+      return entry;
+    },
+  };
+  return { records, runtime };
+}
+
+test("an already delivered message is retained as evidence and never sent again", async () => {
+  const sends: string[] = [];
+  const delivery = "https://github.com/example/deploy/pull/9#issuecomment-8";
+  const { runtime, records } = fixture([
+    {
+      delivered: delivery,
+      action: {
+        type: "notify",
+        target: "author",
+        send: async () => {
+          sends.push("notify");
+          return delivery;
+        },
+      },
+    },
+  ]);
+  await followWorker(runtime, "pending");
+  expect(sends).toEqual([]);
+  expect(records.find((entry) => entry.type === "followed")?.delivery).toBe(delivery);
+  expect(records.at(-1)).toMatchObject({ type: "next_due", due: "2026-03-03T00:01:00.000Z" });
+});
+
+test("a durable delivery receipt prevents another notification when the current read omits it", async () => {
+  const sends: string[] = [];
+  const delivery = "https://github.com/example/deploy/pull/9#issuecomment-9";
+  const notification: FollowInspection = {
+    action: {
+      type: "notify",
+      target: "author",
+      send: async () => {
+        sends.push("notify");
+        return delivery;
+      },
+    },
+  };
+  const { runtime, records } = fixture([notification, notification]);
+  const pending = records[1];
+  if (!pending) throw new Error("Fixture has no due entry");
+  records.splice(1, 0, {
+    ...pending,
+    type: "followed",
+    id: "prior-delivery",
+    delivery,
+    stalls: 1,
+  });
+  await followWorker(runtime, "pending");
+  expect(sends).toEqual([]);
+  expect(records.findLast((record) => record.type === "followed")?.delivery).toBe(delivery);
+});
+
+test("a new attempt of the same run found on the final inspection prevents a rerun", async () => {
+  const sends: string[] = [];
+  const stalled: FollowInspection = {
+    action: {
+      type: "restart",
+      target: item,
+      send: async () => {
+        sends.push("rerun");
+        return item;
+      },
+    },
+    cause: { reason: "failed_job", evidence: item },
+  };
+  const complete = { progress: { at: "2026-03-02T22:00:30.000Z", ref: `${item}/attempts/4` } };
+  const { runtime, records } = fixture([stalled, complete]);
+  await followWorker(runtime, "pending");
+  expect(sends).toEqual([]);
+  expect(records.at(-1)).toMatchObject({ type: "followed", evidence: `${item}/attempts/4` });
+});
+
+test("two simultaneous workers can claim the observed failed attempt only once", async () => {
+  const sends: string[] = [];
+  const failed: FollowInspection = {
+    action: {
+      type: "restart",
+      target: item,
+      send: async () => {
+        sends.push("rerun");
+        return `${item}/attempts/4`;
+      },
+    },
+    cause: { reason: "failed_job", evidence: item },
+  };
+  const { runtime, records } = fixture(Array.from({ length: 4 }, () => failed));
+  await Promise.all([followWorker(runtime, "pending"), followWorker(runtime, "pending")]);
+  expect(sends).toEqual(["rerun"]);
+  expect(records.at(-1)).toMatchObject({ type: "next_due", follow: { stalls: 1 } });
+});
+
+test("an intervening stop cancels the follow claim before an action leaves", async () => {
+  const sends: string[] = [];
+  const failed: FollowInspection = {
+    action: {
+      type: "restart",
+      target: item,
+      send: async () => {
+        sends.push("rerun");
+        return item;
+      },
+    },
+  };
+  const { runtime, records } = fixture([failed, failed]);
+  const append = runtime.append;
+  runtime.append = async (...args) => {
+    const entry = await append(...args);
+    if (entry?.type === "follow_claim")
+      records.push({ id: "stop", kind: "proxy", type: "stop", at: entry.at });
+    return entry;
+  };
+  await followWorker(runtime, "pending");
+  expect(sends).toEqual([]);
+});
+
+test("a recovery worker reads back a possibly sent action after stop without sending it", async () => {
+  const sends: string[] = [];
+  const witness = `${item}/attempts/4`;
+  const { runtime, records } = fixture([
+    {
+      progress: { at: "2026-03-02T22:00:30.000Z", ref: witness },
+      action: {
+        type: "restart",
+        target: item,
+        send: async () => {
+          sends.push("rerun");
+          return witness;
+        },
+      },
+    },
+  ]);
+  const pending = records[1];
+  if (!pending) throw new Error("Fixture has no pending entry");
+  records.push(
+    { ...pending, id: "leaving", mode: "shadow", type: "follow_claim", state: "sending" },
+    { id: "stop", kind: "proxy", type: "stop", at: pending.at }
+  );
+  await followWorker(runtime, "leaving");
+  expect(sends).toEqual([]);
+  expect(records.at(-1)).toMatchObject({ type: "followed", state: "final", evidence: witness });
+});

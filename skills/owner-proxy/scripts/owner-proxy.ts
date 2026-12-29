@@ -1,3 +1,4 @@
+import { registerFollowCommand } from "./kinds/follow/command.ts";
 import { registerGitHubKinds } from "./kinds/github/register.ts";
 import { registeredKind, type WorkItem } from "./kinds/registry.ts";
 import { registerCommand, runCommand } from "./lib/cli.ts";
@@ -15,5 +16,6 @@ registerCommand("judge", (args, configPath) =>
 );
 registerCommand("record", recordCommand);
 registerLoopCommands();
+registerFollowCommand();
 
 await runCommand(Bun.argv.slice(2));

@@ -1,0 +1,266 @@
+import { expect, test } from "bun:test";
+import { createGitHubFollow } from "../../../skills/owner-proxy/scripts/kinds/follow/github.ts";
+import type { FollowDue } from "../../../skills/owner-proxy/scripts/kinds/follow/types.ts";
+import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+
+const config = {
+  owner: { github: "reviewer", email: "reviewer@example.test" },
+  github: { orgs: ["example"], teams: [], deploy_repositories: ["example/deploy"] },
+} as Partial<ProxyConfig> as ProxyConfig;
+const arrived = "2026-03-02T19:00:00Z";
+const decided = "2026-03-02T20:00:00Z";
+const completed = "2026-03-02T20:05:00Z";
+const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const otherHead = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const pull = "https://github.com/example/deploy/pull/9";
+const runUrl = "https://github.com/example/deploy/actions/runs/42";
+const jobUrl = "https://github.com/example/deploy/actions/runs/42/job/55";
+const runPath = "/repos/example/deploy/actions/runs/42";
+const jobsPath = "/repos/example/deploy/actions/runs/42/attempts/1/jobs?per_page=100";
+
+function fixture(
+  responses: Record<string, unknown>,
+  commands?: (cmd: string[]) => string | undefined
+) {
+  return createGitHubFollow(
+    async (_config, repo, path) => {
+      expect(repo).toBe("example/deploy");
+      if (!(path in responses)) throw new Error(`Unexpected GitHub read: ${path}`);
+      return Response.json(responses[path]);
+    },
+    async (cmd) => {
+      const stdout = commands?.(cmd);
+      if (stdout === undefined) throw new Error(`Unexpected gh command: ${cmd.join(" ")}`);
+      return { stdout, stderr: "", code: 0, timedOut: false };
+    }
+  );
+}
+
+function review(id: number, login: string, commit: string, state: string) {
+  return {
+    id,
+    user: { login },
+    body: "Review text",
+    state,
+    commit_id: commit,
+    submitted_at: decided,
+    html_url: `https://github.com/example/deploy/pull/9#pullrequestreview-${id}`,
+  };
+}
+
+test("finds an eligible request for changes at the observed head and follows the author's reply", async () => {
+  const adapter = fixture({
+    "/repos/example/deploy/pulls/9/reviews?per_page=100": [
+      review(60, "reviewer", head, "CHANGES_REQUESTED"),
+      review(61, "reviewer", otherHead, "APPROVED"),
+      review(62, "bystander", head, "APPROVED"),
+    ],
+    "/repos/example/deploy/pulls/9": {
+      number: 9,
+      head: { sha: head },
+      user: { login: "author" },
+      merged_at: null,
+      closed_at: null,
+    },
+    "/repos/example/deploy/issues/9/comments?per_page=100": [
+      { id: 70, user: { login: "bystander" }, created_at: "2026-03-02T20:04:00Z", body: "FYI" },
+      { id: 71, user: { login: "author" }, created_at: completed, body: "I can make that change." },
+    ],
+  });
+  const decision = await adapter.discoverGitHubDecision(
+    {
+      kind: "code_owner_reviews",
+      item: pull,
+      project: "EXAMPLE",
+      revision: head,
+      arrived,
+    },
+    config
+  );
+  expect(decision).toEqual({
+    kind: "code_owner_reviews",
+    item: "https://github.com/example/deploy/pull/9",
+    project: "EXAMPLE",
+    revision: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    at: "2026-03-02T20:00:00Z",
+    outcome: "changes_requested",
+    receipt: "https://github.com/example/deploy/pull/9#pullrequestreview-60",
+  });
+  if (!decision) throw new Error("Missing decision");
+  expect(
+    await adapter.inspectGitHub(
+      {
+        decision,
+        step: "review_changes",
+        since: decided,
+        due: "2026-03-03T02:00:00Z",
+        stalls: 0,
+      },
+      "follow-27",
+      config
+    )
+  ).toEqual({
+    progress: {
+      at: "2026-03-02T20:05:00Z",
+      ref: "https://github.com/example/deploy/pull/9#issuecomment-71",
+    },
+  });
+});
+
+const deploymentDue: FollowDue = {
+  decision: {
+    kind: "deployments",
+    item: `${runUrl}#environment-8`,
+    project: "EXAMPLE",
+    revision: {
+      run_id: 42,
+      run_attempt: 1,
+      environment_id: 8,
+      environment: "production",
+      head,
+      job_id: 55,
+      job_name: "Deploy",
+    },
+    at: decided,
+    outcome: "approved",
+    receipt: `${runUrl}#environment-8`,
+  },
+  step: "deployment_success",
+  since: decided,
+  due: "2026-03-02T22:00:00Z",
+  stalls: 0,
+};
+
+function run(runAttempt: number, status: string, conclusion: string | null = null) {
+  return {
+    id: 42,
+    run_attempt: runAttempt,
+    run_number: 18,
+    head_sha: head,
+    workflow_id: 7,
+    path: ".github/workflows/deploy.yml",
+    actor: { login: "deployer" },
+    triggering_actor: { login: "deployer" },
+    created_at: arrived,
+    run_started_at: arrived,
+    status,
+    conclusion,
+  };
+}
+
+function job(id: number, attempt: number, conclusion: string | null) {
+  return {
+    id,
+    run_id: 42,
+    run_attempt: attempt,
+    head_sha: head,
+    name: "Deploy",
+    status: conclusion ? "completed" : "in_progress",
+    conclusion,
+    started_at: decided,
+    completed_at: conclusion ? completed : null,
+  };
+}
+
+function identity(cmd: string[], login: string) {
+  if (cmd[2] !== "graphql" || !cmd.includes("owner=example") || !cmd.includes("name=deploy"))
+    return;
+  return JSON.stringify({
+    data: {
+      viewer: { login },
+      repository: { nameWithOwner: "example/deploy", viewerPermission: "WRITE" },
+    },
+  });
+}
+
+test("restarts only the failed deployment job under the checked session login and keeps its attempt receipt", async () => {
+  const posts: string[][] = [];
+  const responses = {
+    [runPath]: run(1, "completed", "failure"),
+    [jobsPath]: { total_count: 1, jobs: [job(55, 1, "failure")] },
+  };
+  const adapter = fixture(responses, (cmd) => {
+    if (!cmd.includes("POST")) return identity(cmd, "deployment-agent[bot]");
+    posts.push(cmd);
+    responses[runPath] = {
+      ...run(2, "queued"),
+      triggering_actor: { login: "deployment-agent[bot]" },
+    };
+    return "";
+  });
+  const inspection = await adapter.inspectGitHub(deploymentDue, "follow-27", config);
+  expect(inspection.cause).toEqual({
+    reason: "failed_job",
+    evidence: "https://github.com/example/deploy/actions/runs/42/job/55",
+  });
+  expect(inspection.action?.type).toBe("restart");
+  expect(posts).toEqual([]);
+  expect(await inspection.action?.send("follow-27")).toBe(
+    "https://github.com/example/deploy/actions/runs/42/attempts/2"
+  );
+  expect(posts).toEqual([
+    [
+      "gh",
+      "api",
+      "--hostname",
+      "github.com",
+      "--method",
+      "POST",
+      "repos/example/deploy/actions/jobs/55/rerun",
+    ],
+  ]);
+});
+
+test("a successful deployment job needs no restart even when a different workflow job failed", async () => {
+  const adapter = fixture({
+    [runPath]: run(1, "completed", "failure"),
+    [jobsPath]: {
+      total_count: 2,
+      jobs: [{ ...job(18, 1, "failure"), name: "Unrelated" }, job(55, 1, "success")],
+    },
+  });
+  expect(await adapter.inspectGitHub(deploymentDue, "follow-27", config)).toEqual({
+    progress: {
+      at: "2026-03-02T20:05:00Z",
+      ref: "https://github.com/example/deploy/actions/runs/42/job/55",
+    },
+  });
+});
+
+test("a prior rerun prevents another restart while the matching deployment still runs", async () => {
+  const adapter = fixture({
+    [runPath]: { ...run(2, "in_progress"), run_started_at: "2026-03-02T21:59:00Z" },
+    "/repos/example/deploy/actions/runs/42/attempts/2/jobs?per_page=100": {
+      total_count: 1,
+      jobs: [job(56, 2, null)],
+    },
+    [`/repos/example/deploy/deployments?sha=${head}&environment=production&per_page=100`]: [
+      { id: 105, sha: head, environment: "production" },
+    ],
+    "/repos/example/deploy/deployments/105/statuses?per_page=100": [
+      {
+        id: 106,
+        environment: "production",
+        state: "in_progress",
+        creator: { login: "github-actions[bot]", type: "Bot" },
+        log_url: "https://github.com/example/deploy/actions/runs/42/job/56",
+      },
+    ],
+    [jobsPath]: { total_count: 1, jobs: [job(55, 1, "failure")] },
+  });
+  expect(await adapter.inspectGitHub(deploymentDue, "follow-27", config)).toEqual({
+    delivered: "https://github.com/example/deploy/actions/runs/42/attempts/2",
+  });
+});
+
+test("the configured owner login cannot restart a failed deployment as the proxy", async () => {
+  const adapter = fixture(
+    {
+      [runPath]: run(1, "completed", "failure"),
+      [jobsPath]: { total_count: 1, jobs: [job(55, 1, "failure")] },
+    },
+    (cmd) => identity(cmd, "REVIEWER")
+  );
+  const inspection = await adapter.inspectGitHub(deploymentDue, "follow-27", config);
+  expect(inspection).toEqual({ cause: { reason: "failed_job", evidence: jobUrl } });
+});

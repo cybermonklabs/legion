@@ -1,0 +1,147 @@
+import { text } from "../dispatch/shape.ts";
+import {
+  type DispatchEvent,
+  type DispatchRow,
+  type DispatchScope,
+  type ReadPath,
+  row,
+  timeOf,
+} from "./dispatch-source.ts";
+import type { FollowCause, FollowDue, FollowStep } from "./types.ts";
+
+const nextStepWords: Partial<Record<FollowStep, { request: string; equivalent: RegExp }>> = {
+  approval_progress: {
+    request: "Please start the next phase or update the approved document.",
+    equivalent:
+      /\b(?:start|begin|move [^.!?\n]* to) the next phase\b|\bupdate the approved document\b/i,
+  },
+  document_revision: {
+    request: "Please submit a new version of the document or withdraw the request.",
+    equivalent:
+      /\b(?:submit|publish|post|write|send) (?:a|the) (?:new|revised|next) (?:document|version)\b|\bwithdraw the (?:approval )?request\b/i,
+  },
+  asker_action: {
+    request: "Please post your next action on this answer.",
+    equivalent: /\b(?:post|record|share|report|take) (?:your|the|a) next (?:action|step)\b/i,
+  },
+};
+
+export function dispatchNotificationText(
+  step: FollowStep,
+  item: string,
+  mark: string,
+  target: string
+): string {
+  const words = nextStepWords[step];
+  if (!words || !/^[\w:-]+$/.test(mark))
+    throw new Error("Invalid Dispatch follow-through operation");
+  return `${words.request}\n\n${item}\n\n[owner-proxy follow ${mark} for ${target}]`;
+}
+
+interface DeliveryObservation {
+  delivered?: string;
+  cause?: FollowCause;
+  hold?: boolean;
+}
+
+export async function dispatchDelivery(
+  read: ReadPath,
+  due: FollowDue,
+  scope: DispatchScope,
+  target: string | undefined,
+  mark: string,
+  replies: DispatchRow[],
+  events: DispatchEvent[]
+): Promise<DeliveryObservation> {
+  const words = nextStepWords[due.step];
+  if (!target || !words) return {};
+  const after = timeOf(due.since);
+  const marker = `[owner-proxy follow ${mark} for ${target}]`;
+  const addressesNextStep = (post: DispatchRow) => {
+    const body = text(post.body) ?? "";
+    const linksAsk = body
+      .match(/dispatch:\/\/[^\s<>()[\]"'`,;]+/g)
+      ?.some((ref) => ref.replace(/[.!?]+$/, "") === scope.item);
+    return (
+      (post.ask_id === scope.ask || linksAsk) &&
+      (body.split(/\r?\n/).includes(marker) || words.equivalent.test(body))
+    );
+  };
+  const candidates: { post: DispatchRow; ref: string; kind: "comment" | "message" }[] = [];
+  for (const reply of replies) {
+    if (timeOf(reply.created_at) > after && reply.deleted_at == null && addressesNextStep(reply)) {
+      candidates.push({ post: reply, ref: scope.commentRef(reply.id), kind: "comment" });
+    }
+  }
+  if (scope.issue && target.startsWith("session:")) {
+    for (const event of events) {
+      const payload = event.payload;
+      if (
+        (event.type !== "message.created" && event.type !== "message.answered") ||
+        timeOf(event.at) <= after ||
+        (!addressesNextStep(payload) && payload.body_truncated !== true)
+      )
+        continue;
+      const id = text(payload.id);
+      if (!id || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id))
+        throw new Error("Dispatch returned an invalid message ID");
+      const detail = row(await read(`${scope.path}/messages/${id}`), "message detail");
+      const message = row(detail.message, "message");
+      if (message.id !== id || message.issue_key !== scope.issue)
+        throw new Error("Dispatch returned a different message");
+      if (message.deleted_at == null && addressesNextStep(message)) {
+        candidates.push({
+          post: message,
+          ref: `dispatch://${scope.issue}/message/${id}`,
+          kind: "message",
+        });
+      }
+    }
+  }
+  let uncertainty: DeliveryObservation = {};
+  for (const { post, ref, kind } of candidates) {
+    const ownMark = text(post.body)?.split(/\r?\n/).includes(marker);
+    const state = target.startsWith("session:") ? sessionDelivery(post, target, kind) : undefined;
+    if (state === "sent") return { delivered: ref };
+    if (state === "pending" || state === "queued" || (ownMark && state === undefined)) {
+      uncertainty = { cause: { reason: "message_not_delivered", evidence: ref }, hold: true };
+    } else if (state === "failed" && !uncertainty.hold) {
+      uncertainty = { cause: { reason: "message_not_delivered", evidence: ref } };
+    }
+  }
+  return uncertainty;
+}
+
+function sessionDelivery(
+  post: DispatchRow,
+  target: string,
+  kind: "comment" | "message"
+): string | undefined {
+  const { deliveries } = post;
+  if (deliveries === null) return undefined;
+  if (!Array.isArray(deliveries)) throw new Error("Dispatch returned unreadable delivery attempts");
+  let latest: { attempt: number; state: string } | undefined;
+  for (const value of deliveries) {
+    const receipt = row(value, "delivery attempt");
+    if (receipt.session_id !== target.slice("session:".length)) continue;
+    const { attempt, state } = receipt;
+    if (
+      receipt[`${kind}_id`] !== post.id ||
+      typeof attempt !== "number" ||
+      !Number.isSafeInteger(attempt) ||
+      attempt < 1 ||
+      typeof state !== "string" ||
+      !["pending", "queued", "sent", "failed"].includes(state)
+    ) {
+      throw new Error("Dispatch returned an invalid recipient delivery attempt");
+    }
+    if (
+      (state === "sent" || (kind === "message" && receipt.accepted_at != null)) &&
+      (post.edited_at == null || timeOf(post.edited_at) <= timeOf(receipt.created_at))
+    )
+      return "sent";
+    if (!latest || attempt > latest.attempt)
+      latest = { attempt, state: state === "sent" ? "pending" : state };
+  }
+  return latest?.state;
+}

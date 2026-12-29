@@ -1,0 +1,491 @@
+import { expect, test } from "bun:test";
+import { createDispatchInspector } from "../../../skills/owner-proxy/scripts/kinds/follow/dispatch.ts";
+import type { FollowDue } from "../../../skills/owner-proxy/scripts/kinds/follow/types.ts";
+import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+
+const askId = "672a6884-ab89-4c56-8b92-190040000001";
+const artifact = "672a6884-ab89-4c56-8b92-190040000002";
+const commentId = "672a6884-ab89-4c56-8b92-190040000003";
+const asker = { kind: "session", id: "agent-asker", proven: true };
+const cover = { kind: "session", id: "agent-cover", proven: true };
+const before = "2026-12-20T10:00:00Z";
+const decided = "2026-12-20T11:00:00Z";
+const after = "2026-12-20T12:00:00Z";
+const mark = "follow-ops-17-001";
+const issueRef = "dispatch://OPS-17";
+const askRef = "dispatch://OPS-17/ask/672a6884-ab89-4c56-8b92-190040000001";
+const config = { owner: { email: "owner@example.org", github: "owner" } } as ProxyConfig;
+const question: FollowDue = {
+  decision: {
+    kind: "questions",
+    project: "OPS",
+    item: askRef,
+    revision: null,
+    at: decided,
+    outcome: "answered",
+    receipt: "70",
+  },
+  step: "asker_action",
+  since: decided,
+  due: "2026-12-20T15:00:00Z",
+  stalls: 0,
+};
+const approval: FollowDue = {
+  ...question,
+  decision: {
+    ...question.decision,
+    kind: "approvals",
+    revision: { documents: [{ artifact_id: artifact, version: 5 }] },
+    outcome: "approved",
+  },
+  step: "approval_progress",
+};
+
+const comment = {
+  id: commentId,
+  issue_key: "OPS-17",
+  artifact_id: null,
+  ask_id: askId,
+  author: cover,
+  body: "Please post your next action on this answer.",
+  created_at: after,
+  edited_at: null,
+  deleted_at: null,
+  anchor: null,
+  reply_to: null,
+  answers: null,
+  turn: null,
+  resolved: false,
+  resolved_by: null,
+  resolved_at: null,
+  deleted_by: null,
+  suggestion: null,
+  reply_block: null,
+  mentions: [{ target: "session:agent-asker", session_id: "agent-asker", delivery: "prompt" }],
+  deliveries: [
+    {
+      comment_id: commentId,
+      target: "session:agent-asker",
+      session_id: "agent-asker",
+      state: "sent",
+      attempt: 1,
+      delivery: "prompt",
+      envelope_id: "sent-envelope",
+      duplicate: false,
+      error: null,
+      resolve_error: null,
+      reply_id: null,
+      created_at: after,
+    },
+  ],
+};
+
+function issueEvent(
+  id: number,
+  seq: number,
+  type: string,
+  created_at: string,
+  payload: unknown,
+  actor = cover
+) {
+  return {
+    id,
+    seq,
+    type,
+    created_at,
+    payload,
+    actor,
+    issue_key: "OPS-17",
+    artifact_id: null,
+    project: "OPS",
+    notify: true,
+  };
+}
+
+function fixture(
+  options: {
+    kind?: "question" | "approval";
+    replies?: unknown[];
+    events?: unknown[];
+    issue?: Record<string, unknown>;
+    unreadable?: boolean;
+    projectDocument?: boolean;
+    steps?: unknown[];
+    resolution?: unknown;
+    identityFailure?: boolean;
+    message?: Record<string, unknown>;
+  } = {}
+) {
+  const operations: unknown[] = [];
+  const inspect = createDispatchInspector(
+    async (_, path) => {
+      if (path === `/api/v1/asks/${askId}`)
+        return {
+          ask: {
+            id: askId,
+            kind: options.kind ?? "question",
+            issue_key: options.projectDocument ? null : "OPS-17",
+            artifact_id: options.projectDocument ? artifact : null,
+            block_id: null,
+            author: asker,
+            anchor: null,
+            created_at: before,
+            edited_at: null,
+            state: "answered",
+            question: "Can we publish?",
+            options: [],
+            multiple: false,
+            urgency: "med",
+            answer: { user: "owner@example.org", text: "Yes", selected: [], at: decided },
+            resolution: options.resolution ?? null,
+            asked_of: null,
+            asked_of_by: null,
+            asked_of_at: null,
+          },
+          claimant: null,
+          route: null,
+          route_status: null,
+          route_holder: null,
+          route_status_reason: null,
+          replies: options.replies ?? [],
+          edits: [],
+          answers: [],
+          followers: [],
+        };
+      if (path === "/api/v2/issues/OPS-17?exclude=artifacts&include=reach,plan_needs")
+        return {
+          key: "OPS-17",
+          project: "OPS",
+          status: "in_progress",
+          assignee: "maintainer@example.org",
+          claim: null,
+          route: null,
+          blocked_by: [],
+          needs: [],
+          plan_needs: [],
+          reach: { route_status: null, holder_state: null },
+          ...options.issue,
+        };
+      if (path === `/api/v1/artifacts/${artifact}`)
+        return {
+          id: artifact,
+          issue_key: null,
+          project: "OPS",
+          session_id: null,
+          slug: "proposal-md",
+          name: "proposal.md",
+          kind: "doc",
+          primary: false,
+          created_by: asker,
+          created_at: before,
+          versions: [],
+        };
+      if (path === "/api/v2/issues/OPS-17/steps?limit=200&offset=0") {
+        return { items: options.steps ?? [], total: null, limit: 200, offset: 0 };
+      }
+      if (options.message && path === `/api/v1/issues/OPS-17/messages/${options.message.id}`) {
+        return { message: options.message, replies: [] };
+      }
+      if (
+        path.startsWith("/api/v1/issues/OPS-17/events?") ||
+        path.startsWith(`/api/v1/artifacts/${artifact}/events?`)
+      ) {
+        if (options.unreadable) return { error: "FORBIDDEN" };
+        const filters = new URL(path, "https://dispatch.example").searchParams
+          .get("exclude_types")
+          ?.split(",");
+        expect(filters).toEqual(
+          expect.arrayContaining([
+            "ask.opened",
+            "ask.answered",
+            "comment.created",
+            "artifact.approved",
+          ])
+        );
+        return options.events ?? [];
+      }
+      throw new Error(`Unexpected Dispatch read ${path}`);
+    },
+    {
+      session: () => "agent-proxy",
+      checkIdentity: async (session) => {
+        operations.push(["identity", session]);
+        if (options.identityFailure)
+          throw new Error("Dispatch says this credential belongs to the owner");
+      },
+      post: async (path, body) => {
+        operations.push(["post", path, body]);
+        return {
+          ...comment,
+          author: { kind: "session", id: "agent-proxy", proven: true },
+          ...body,
+        };
+      },
+    }
+  );
+  return { inspect, operations };
+}
+
+test("an approval follows the first forward issue status change after the decision", async () => {
+  const { inspect } = fixture({
+    kind: "approval",
+    events: [
+      issueEvent(72, 4, "issue.updated", after, {
+        key: "OPS-17",
+        status: "in_progress",
+        changed: ["status"],
+      }),
+      issueEvent(68, 2, "issue.created", before, { key: "OPS-17", status: "todo" }),
+    ],
+  });
+  expect(await inspect(approval, mark, config)).toEqual({
+    progress: { at: after, ref: "/api/v2/events/72" },
+  });
+});
+
+test("a project-document version after a changes request advances the original document", async () => {
+  const { inspect } = fixture({
+    kind: "approval",
+    projectDocument: true,
+    events: [
+      {
+        ...issueEvent(76, 7, "artifact.version", after, {
+          artifact_id: artifact,
+          name: "proposal.md",
+          version: { number: 6, named: true, summary: null, authors: [asker], created_at: after },
+        }),
+        issue_key: null,
+        artifact_id: artifact,
+      },
+    ],
+  });
+  const item =
+    "dispatch://OPS/artifact/672a6884-ab89-4c56-8b92-190040000002/ask/672a6884-ab89-4c56-8b92-190040000001";
+  const due: FollowDue = {
+    ...approval,
+    step: "document_revision",
+    decision: { ...approval.decision, item, outcome: "changes_requested" },
+  };
+  expect(await inspect(due, mark, config)).toEqual({
+    progress: { at: after, ref: "/api/v2/events/76" },
+  });
+});
+
+test("an attributed asker reply takes precedence over a reminder", async () => {
+  const { inspect } = fixture({
+    replies: [{ ...comment, author: asker, body: "I filed the change." }],
+  });
+  expect(await inspect(question, mark, config)).toEqual({
+    progress: { at: after, ref: "dispatch://OPS-17/comment/672a6884-ab89-4c56-8b92-190040000003" },
+  });
+});
+
+test("the cover's delivered request for the next action prevents another notification", async () => {
+  const { inspect, operations } = fixture({ replies: [comment] });
+  expect(await inspect(question, mark, config)).toEqual({
+    delivered: "dispatch://OPS-17/comment/672a6884-ab89-4c56-8b92-190040000003",
+  });
+  expect(operations).toEqual([]);
+});
+
+test("an unrelated comment and a delivery to somebody else leave the action due", async () => {
+  const { inspect, operations } = fixture({
+    replies: [
+      { ...comment, id: "672a6884-ab89-4c56-8b92-190040000004", body: "The lunch room has moved." },
+      {
+        ...comment,
+        deliveries: [
+          {
+            ...comment.deliveries[0],
+            session_id: "another-session",
+            target: "session:another-session",
+          },
+        ],
+      },
+    ],
+  });
+  const result = await inspect(question, mark, config);
+  expect(result).toMatchObject({
+    cause: { reason: "unresolved", evidence: askRef },
+    action: { type: "notify", target: "session:agent-asker" },
+  });
+  expect(operations).toEqual([]);
+  expect(await result.action?.send(mark)).toBe(
+    "dispatch://OPS-17/comment/672a6884-ab89-4c56-8b92-190040000003"
+  );
+  expect(operations).toEqual([
+    ["identity", "agent-proxy"],
+    [
+      "post",
+      "/api/v1/issues/OPS-17/comments",
+      expect.objectContaining({
+        ask_id: askId,
+        actor: { kind: "session", id: "agent-proxy" },
+        mentions: [{ target: "session:agent-asker" }],
+        body: expect.stringContaining("follow-ops-17-001"),
+      }),
+    ],
+  ]);
+});
+
+test("an unreadable timeline is surfaced before a notification can be offered", async () => {
+  const { inspect, operations } = fixture({ unreadable: true });
+  await expect(inspect(question, mark, config)).rejects.toThrow("Dispatch");
+  expect(operations).toEqual([]);
+});
+
+test("a queued handoff does not count as received or permit a second send while in flight", async () => {
+  const { inspect } = fixture({
+    replies: [{ ...comment, deliveries: [{ ...comment.deliveries[0], state: "queued" }] }],
+  });
+  expect(await inspect(question, mark, config)).toEqual({
+    cause: {
+      reason: "message_not_delivered",
+      evidence: "dispatch://OPS-17/comment/672a6884-ab89-4c56-8b92-190040000003",
+    },
+  });
+});
+
+test("an approval with no running issue owner addresses its assignee", async () => {
+  const { inspect } = fixture({
+    kind: "approval",
+    issue: { claim: { actor: asker, at: before }, reach: { holder_state: "gone" } },
+  });
+  expect(await inspect(approval, mark, config)).toMatchObject({
+    cause: { reason: "no_running_owner", evidence: issueRef },
+    action: { type: "notify", target: "person:maintainer@example.org" },
+  });
+});
+
+test("a workflow failure without a replacement is recorded as the cause", async () => {
+  const { inspect } = fixture({
+    steps: [
+      {
+        id: "672a6884-ab89-4c56-8b92-190040000005",
+        issue: "OPS-17",
+        generation: 1,
+        task: "release",
+        step: 2,
+        kind: "step",
+        role: "tester",
+        started_at: before,
+        ended_at: after,
+        result: "failed",
+        plan_document: null,
+      },
+    ],
+  });
+  expect(await inspect(question, mark, config)).toMatchObject({
+    cause: {
+      reason: "failed_job",
+      evidence: "/api/v2/issues/OPS-17/steps?limit=200&offset=0#/items/0",
+    },
+    action: { type: "notify" },
+  });
+});
+
+test("an asker status change in the same millisecond as the decision still counts", async () => {
+  const statusAt = "2026-12-20T11:00:00.000782Z";
+  const { inspect } = fixture({
+    events: [
+      issueEvent(
+        73,
+        5,
+        "issue.updated",
+        statusAt,
+        { key: "OPS-17", status: "testing", changed: ["status"] },
+        asker
+      ),
+    ],
+  });
+  const pending = { ...question, since: "2026-12-20T11:00:00.000781Z" };
+  expect(await inspect(pending, mark, config)).toEqual({
+    progress: { at: statusAt, ref: "/api/v2/events/73" },
+  });
+});
+
+test("the exact changes request has a withdrawal after the decision", async () => {
+  const { inspect } = fixture({
+    kind: "approval",
+    resolution: { kind: "withdrawn", actor: asker, at: after, reason: "Superseded." },
+  });
+  const due: FollowDue = {
+    ...approval,
+    step: "document_revision",
+    decision: { ...approval.decision, outcome: "changes_requested" },
+  };
+  expect(await inspect(due, mark, config)).toEqual({ progress: { at: after, ref: askRef } });
+});
+
+test("an identity refusal stops a follow-through comment before any write", async () => {
+  const { inspect, operations } = fixture({ identityFailure: true });
+  const result = await inspect(question, mark, config);
+  if (!result.action) throw new Error("Expected an action");
+  await expect(result.action.send(mark)).rejects.toThrow("belongs to the owner");
+  expect(operations).toEqual([["identity", "agent-proxy"]]);
+});
+
+test("a linked issue message from the cover counts when the exact asker accepted it", async () => {
+  const id = "672a6884-ab89-4c56-8b92-190040000006";
+  const message = {
+    id,
+    issue_key: "OPS-17",
+    target: "role:worker",
+    author: cover,
+    deleted_at: null,
+    edited_at: null,
+    created_at: after,
+    body: `Please record your next step on ${askRef}.`,
+    deliveries: [
+      {
+        message_id: id,
+        session_id: "agent-asker",
+        attempt: 1,
+        state: "queued",
+        created_at: after,
+        accepted_at: "2026-12-20T12:01:00Z",
+        accepted_as: "prompt",
+      },
+    ],
+  };
+  const { inspect } = fixture({
+    message,
+    events: [issueEvent(74, 5, "message.created", after, message)],
+  });
+  expect(await inspect(question, mark, config)).toEqual({
+    delivered: "dispatch://OPS-17/message/672a6884-ab89-4c56-8b92-190040000006",
+  });
+});
+
+test("an asker who links a commit on the very issue has acted on the answer", async () => {
+  const commit =
+    "https://github.com/example/project/commit/0123456789abcdef0123456789abcdef01234567";
+  const { inspect } = fixture({
+    events: [
+      issueEvent(
+        78,
+        5,
+        "issue.updated",
+        after,
+        {
+          key: "OPS-17",
+          status: "in_progress",
+          changed: ["external_links"],
+          external_links: [{ kind: "url", url: commit }],
+        },
+        asker
+      ),
+      issueEvent(68, 2, "issue.created", before, {
+        key: "OPS-17",
+        status: "todo",
+        external_links: [],
+      }),
+    ],
+  });
+  expect(await inspect(question, mark, config)).toEqual({
+    progress: {
+      at: after,
+      ref: "https://github.com/example/project/commit/0123456789abcdef0123456789abcdef01234567",
+    },
+  });
+});
