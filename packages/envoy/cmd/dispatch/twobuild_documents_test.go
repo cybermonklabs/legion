@@ -211,8 +211,13 @@ func pageSendsCreatable(t *testing.T, web string) bool {
 
 func createDocument(t *testing.T, p *dispatchProcess, project, title, markdown string) (string, string) {
 	t.Helper()
-	created := p.call(t, http.MethodPost, "/api/v1/issues",
+	sent := time.Now().UTC()
+	created, err := p.tryCall(http.MethodPost, "/api/v1/issues",
 		jsonBody(t, map[string]any{"project": project, "title": title, "spec": markdown, "force": true}), http.StatusCreated)
+	if err != nil {
+		t.Fatalf("%v [title %q, server pid %d, database %s, sent %s, answered %s]", err, title, p.Cmd.Process.Pid, p.database,
+			sent.Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano))
+	}
 	var issue struct {
 		Key               string `json:"key"`
 		PrimaryArtifactID string `json:"primary_artifact_id"`

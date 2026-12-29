@@ -200,7 +200,32 @@ func (binary twoBuildExecutable) start(t *testing.T, databaseURL string, options
 		env["GOMAXPROCS"] = "2"
 		options.Env = env
 	}
-	process := startDispatchProcessWith(t, databaseURL, options)
+	var process *dispatchProcess
+	t.Cleanup(func() {
+		if process == nil || !t.Failed() {
+			return
+		}
+		exited := "exited"
+		select {
+		case <-process.Exited:
+		default:
+			exited = "still running: its output may be cut"
+		}
+		root, err := twoBuildEvidenceRoot()
+		if err != nil || root == "" {
+			t.Logf("keep the output of %s (pid %d): no outputs directory: %v", binary.path, process.Cmd.Process.Pid, err)
+			return
+		}
+		name := fmt.Sprintf("twobuild-server-%s-%d.log", process.database, process.Cmd.Process.Pid)
+		data := []byte(fmt.Sprintf("test %s\nexecutable %s\nsha256 %s\ncommit %q\ncontrol %q\ndatabase %s\nport %d\npid %d\nprocess %s\n----\n%s",
+			t.Name(), binary.path, file.sha256, binary.stamp, binary.input.Control, process.database, process.port, process.Cmd.Process.Pid, exited, process.Output.String()))
+		if err := writeTwoBuildEvidenceFile(filepath.Join(root, name), data); err != nil {
+			t.Logf("keep the output of %s (pid %d): %v", binary.path, process.Cmd.Process.Pid, err)
+			return
+		}
+		t.Log(twoBuildEvidenceLine(name, data, true))
+	})
+	process = startDispatchProcessWith(t, databaseURL, options)
 	twoBuildLaunches.Store(process, twoBuildLaunch{executable: binary, file: file})
 	t.Cleanup(func() { twoBuildLaunches.Delete(process) })
 	return process
