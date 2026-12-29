@@ -253,6 +253,10 @@ func (s *Store) TextVersionsReach(ctx context.Context) (reach time.Time, reached
 // usesysid null too is no client (only client backends, WAL senders and background workers record
 // a user, and a client of another role shows its role), so it counts in neither answer.
 //
+// A step of the search index compaction is no writer, though its login may write an event: its
+// transaction writes no row, and carries SearchIndexStepApplicationName from the message that
+// begins it to its end (CompactSearchIndex). A row whose name this role cannot read counts.
+//
 // The second answer reads a hidden transaction start: a backend in a
 // transaction locks its virtual transaction id, so one that shows no xact_start yet holds that lock
 // and is not idle is in a transaction whose start this role cannot read; an idle one that holds it
@@ -270,6 +274,7 @@ select min(a.xact_start) filter (where a.backend_type = 'client backend'),
   left join in_transaction x on x.pid = a.pid
  where a.datname = current_database() and a.pid <> pg_backend_pid()
    and (a.backend_type = 'client backend' or a.backend_type is null and a.usesysid is not null)
+   and a.application_name is distinct from '` + SearchIndexStepApplicationName + `'
    and case when u.oid is null then true
             when u.rolsuper then true
             else exists (select from writers r where pg_has_role(a.usesysid, r.oid, 'MEMBER'))

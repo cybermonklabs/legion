@@ -118,6 +118,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `search-index-build`
 - `meaning-vector-index-build`
 - `index-retirement`
+- `search-index-compaction`
 - `meaning-vector-partition`
 - `text-tree-partition`
 - `merge-window-post-budget`
