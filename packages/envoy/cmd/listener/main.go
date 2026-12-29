@@ -1420,14 +1420,14 @@ func main() {
 	if err != nil {
 		start.stepFailed(logger, "core role subscription failed", err, os.LookupEnv)
 		client.Conn.Close()
-		os.Exit(1)
+		reports.leave(1)
 	}
 	met.NewGaugeFunc("envoy_role_forwards_outstanding", "Role forwards queued behind their holder or waiting for their outcome", func() int64 {
 		return int64(roleForwards.outstanding())
 	})
 
 	inactiveThreshold := inactiveThresholdFor(sessions, sessionReapInterval, sessionConsumerSweepInterval)
-	delivery, _ := openSessionDelivery(cfg, inactiveThreshold, client, logger, edge, start, os.LookupEnv, os.Exit)
+	delivery, _ := openSessionDelivery(cfg, inactiveThreshold, client, logger, edge, start, os.LookupEnv, reports.leave)
 	observeSessionConsumers(delivery.consumers)
 	delivery.checkCounters = checkCounters
 	rewrites := newSessionRewrites(sessions, clock.Real(), checkCounters.SessionConsumerRepairRewrites, logger)
@@ -1440,13 +1440,13 @@ func main() {
 	deliveryConfig.consumerGrant.setRefused(delivery.grantRefused)
 	converted := func(err error) {
 		logger.Error("session consumer naming stops the listener: "+err.Error(), slog.String("error", err.Error()))
-		os.Exit(1)
+		reports.leave(1)
 	}
 	if err := startConsumerNaming(cfg, delivery.consumers, client, met, logger, converted); err != nil {
 		logger.Error("session consumer naming refuses the start: "+err.Error(), slog.String("error", err.Error()))
 		delivery.close()
 		client.Conn.Close()
-		os.Exit(1)
+		reports.leave(1)
 	}
 	durableCtx, durableCancel := context.WithTimeout(context.Background(), bus.RequestTimeout)
 	asked, unread := ensureClickHouseDurable(durableCtx, logger.Slog(), edge, cfg.HostListener, delivery.holdsConsumerGrant, client)
@@ -1459,7 +1459,7 @@ func main() {
 		logger.Error("session relay reply subscription failed: no relayed frame could be answered", slog.String("error", err.Error()))
 		delivery.close()
 		client.Conn.Close()
-		os.Exit(1)
+		reports.leave(1)
 	}
 	relays.setLog(relayLog)
 	var sockets *relaySockets
@@ -1470,7 +1470,7 @@ func main() {
 			relays.stop(context.Background())
 			delivery.close()
 			client.Conn.Close()
-			os.Exit(1)
+			reports.leave(1)
 		}
 		sockets = newRelaySockets(socketsClient, brokerTokenAuth, logger)
 	}

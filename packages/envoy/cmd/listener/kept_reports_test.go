@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"weak"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -936,6 +938,214 @@ func TestTheListenersStopWaitsForTheReportsARoleHandoverStillOwes(t *testing.T) 
 	rig.requireNamedAtTheStop(t, a, b)
 }
 
+func TestTheListenersStopNamesALateReportThatOutlastsItsLastWait(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		answer error
+	}{
+		{"its try is answered later", nil},
+		{"its try fails later", errors.New("no answer")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newKeptRig(t, setupPublishTestClientOn(t, testnats.URL(t)))
+			item := listenerTestEnvelope(contracts.RoleTopicPrefix+"late-refusal", "late-refusal")
+			report, ok := newExceptionReport(rig.cfg, reportKindRefusal, item, string(roles.Unclaimed), "", refusalExceptionBound, nil)
+			if !ok {
+				t.Fatal("the refusal gave no report")
+			}
+			answer, tried := make(chan struct{}), make(chan struct{})
+			free := sync.OnceFunc(func() { close(answer) })
+			t.Cleanup(free)
+			report.send = func(context.Context) error { <-answer; return row.answer }
+			ends := rig.clock.Now().Add(stopClientDrain)
+			stopped := rig.stopListener(newRoleForwarder(rig.cfg), newRoleKeepGuards(), func() {
+				rig.keeper.start(context.Background(), report, func() { close(tried) })
+			})
+			rig.requireStopWaits(t, stopped, "the late report's try had no answer yet")
+			rig.clock.AwaitArmedAt(t, "the end of the drain's 13 s", ends)
+			rig.clock.Set(ends)
+			testwait.Receive(t, "the listener's stop", stopped)
+			named := func(when string) {
+				t.Helper()
+				lines := linesIn(rig.logs.String(), exceptionPublishFailedLine, map[string]any{
+					"kind": reportKindRefusal, "report_topic": bus.ExceptionTopicPrefix + item.Topic, "dedupe_key": report.key, "event_id": item.EventID,
+					"cause": reportDroppedStopped, "attempts": float64(0), "error": firstTryUnended,
+				})
+				if len(lines) != 1 {
+					t.Errorf("%s, %d lines name the late report, want 1", when, len(lines))
+				}
+				requireDropped(t, rig.keeper, map[string]int64{reportKindRefusal + "/" + reportDroppedStopped: 1})
+				if !rig.keeper.unsent.none() {
+					t.Errorf("%s, the keeper still counts a report that it has named", when)
+				}
+			}
+			named("when the stop has ended")
+			if lines := linesIn(rig.logs.String(), "a delivery, a request or a report of one still running at shutdown", nil); len(lines) != 1 {
+				t.Errorf("%d lines say that the stop left something running, want 1", len(lines))
+			}
+			free()
+			testwait.Receive(t, "the late report's try to end", tried)
+			named("when its try has ended too")
+		})
+	}
+}
+
+func TestTheKeepersLastStepWaitsForTheLineOfAReportThatEnds(t *testing.T) {
+	t.Parallel()
+	keeper := newTestReportKeeper(t, clock.Real())
+	writing, written, sent, left := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	free := sync.OnceFunc(func() { close(written) })
+	t.Cleanup(free)
+	report := &listenerReport{
+		kind: reportKindRefusal, key: id.New(), lostLine: exceptionPublishFailedLine,
+		logger: logging.NewWithWriter("test", lineHook(func() { close(writing); <-written })),
+		send:   func(context.Context) error { return bus.ErrPublishDenied },
+	}
+	go func() {
+		defer close(sent)
+		keeper.send(context.Background(), report)
+	}()
+	testwait.Receive(t, "the refused report's line to be written", writing)
+	go func() {
+		defer close(left)
+		keeper.terminate()
+	}()
+	select {
+	case <-left:
+		t.Error("the keeper's last step ended before the line of a report that it no longer lists was written, so an exit loses it")
+	case <-time.After(100 * time.Millisecond):
+	}
+	free()
+	testwait.Receive(t, "the keeper's last step", left)
+	testwait.Receive(t, "the refused report's end", sent)
+	requireDropped(t, keeper, map[string]int64{reportKindRefusal + "/" + reportDroppedRefused: 1})
+	if !keeper.unsent.none() {
+		t.Error("the keeper still counts a report that has ended")
+	}
+}
+
+func TestEachReportEndsOnceWhileTheKeeperEnds(t *testing.T) {
+	t.Parallel()
+	const reports = 192
+	logs := &lockedBuffer{}
+	keeper := newTestReportKeeper(t, clock.Real())
+	var sent, forgotten atomic.Int64
+	begin := make(chan struct{})
+	var tries sync.WaitGroup
+	for i := range reports {
+		answer := []error{nil, bus.ErrPublishDenied, errors.New("no answer")}[i%3]
+		report := &listenerReport{
+			kind: reportKindDelivery, key: "ends-once-" + strconv.Itoa(i), lostLine: exceptionPublishFailedLine, logger: logging.NewWithWriter("test", logs),
+			send: func(context.Context) error { <-begin; return answer },
+			sent: func(int) { sent.Add(1) },
+			lost: func() { forgotten.Add(1) },
+		}
+		tries.Go(func() { keeper.send(context.Background(), report) })
+	}
+	testwait.Until(t, "every report to be open", func() (int, bool) {
+		open := len(keeper.inTurn(func(*listenerReport) bool { return true }))
+		return open, open == reports
+	})
+	close(begin)
+	keeper.terminate()
+	named := linesIn(logs.String(), exceptionPublishFailedLine, nil)
+	keys := map[any]int{}
+	for _, line := range named {
+		keys[line["dedupe_key"]]++
+	}
+	tries.Wait()
+	keeper.terminate()
+	if after := linesIn(logs.String(), exceptionPublishFailedLine, nil); len(after) != len(named) || len(keys) != len(named) {
+		t.Errorf("%d lines name %d reports when the keeper has ended, and %d lines once their tries have too, want one for each and none later", len(named), len(keys), len(after))
+	}
+	counted := int64(0)
+	for _, sample := range keeper.dropped.Samples() {
+		counted += sample.Value
+	}
+	if counted != int64(len(named)) || forgotten.Load() != counted || sent.Load()+counted != reports {
+		t.Errorf("of %d reports %d were sent, %d counted as lost, %d named and %d forgotten, want each of them sent, or counted, named and forgotten once", reports, sent.Load(), counted, len(named), forgotten.Load())
+	}
+	if !keeper.unsent.none() {
+		t.Error("the keeper still counts a report after every one has ended")
+	}
+}
+
+func TestAReportOfAnEndedKeeperIsNamedAndNotTried(t *testing.T) {
+	t.Parallel()
+	const role = "legion-" + wakeRowProject + "-" + wakeRowProject + "-1-after-the-end"
+	rig := newKeptRig(t, setupPublishTestClientOn(t, testnats.URL(t)))
+	rig.keeper.terminate()
+	reportRoleWake(rig.deps, rig.cfg.logger, role, false)
+	if taken := len(rig.deps.wakes.slots); taken != 0 {
+		t.Fatalf("%d first tries are taken by a wake that is not tried", taken)
+	}
+	for range wakeReportsInFlight {
+		rig.deps.wakes.slots <- struct{}{}
+	}
+	reportRoleWake(rig.deps, rig.cfg.logger, role, false)
+	item := listenerTestEnvelope("notifications.team.after-the-end", "after-the-end")
+	rig.refuseFanout(item, "ses_a")
+	for _, row := range []struct {
+		line  string
+		where map[string]any
+	}{
+		{wakeReportLostLine, map[string]any{"role": role, "error": firstTryUnended}},
+		{wakeReportLostLine, map[string]any{"role": role, "error": errFirstTriesFull.Error()}},
+		{exceptionPublishFailedLine, map[string]any{"event_id": item.EventID, "error": firstTryUnended}},
+	} {
+		row.where["cause"], row.where["attempts"] = reportDroppedStopped, float64(0)
+		if lines := linesIn(rig.logs.String(), row.line, row.where); len(lines) != 1 {
+			t.Errorf("%d lines hold %v, want 1", len(lines), row.where)
+		}
+	}
+	requireDropped(t, rig.keeper, map[string]int64{wakeKindRole + "/" + reportDroppedStopped: 2, reportKindDelivery + "/" + reportDroppedStopped: 1})
+	if !rig.keeper.unsent.none() || rig.attempted(item, "ses_a") {
+		t.Error("the ended keeper counts a report as unsent, or the attempt of its lost exception still stands")
+	}
+	if stored := storedWakeCopies(t, rig.client, wakeKindRole, role)[bus.LegionWakeTopic]; len(stored) != 0 {
+		t.Errorf("the stream holds %v, want no copy of a wake that is not tried", stored)
+	}
+}
+
+func TestAListenerThatEndsItselfNamesTheReportsItKeeps(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	admin := testnats.Connect(t, url)
+	t.Cleanup(admin.Close)
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
+		t.Fatalf("create the selection bucket of a store that is not converted: %v", err)
+	}
+	hold := testnats.StartReplyHold(t, url)
+	listener := startListenerProcess(t, fastHealthHeldWindowsListenerBinary(t), hold.URL(), "reports-converted")
+	listener.waitHealthy(t)
+	role := legionclaim.RoleToken(wakeRowProject, "ACME-2", "reviewer")
+	held := hold.Hold(bus.LegionWakeTopic)
+	status, body := callListener(t, listener.port, http.MethodPost, "/v1/messages/publish", fmt.Sprintf(`{"topic":%q,"message":"is anyone there?"}`, contracts.RoleTopicPrefix+role))
+	if status != http.StatusNotFound {
+		t.Fatalf("the publish to %s, which no session holds: status %d, body %s; want 404", role, status, body)
+	}
+	testwait.Receive(t, "the answer to the wake's first copy to be withheld", held.Withheld())
+	hold.Cut()
+	testwait.Until(t, "the wake to be kept", func() (string, bool) {
+		text := listener.Output.String()
+		return text, len(linesIn(text, reportKeptLine, map[string]any{"role": role})) == 1
+	})
+	markTheCutoverDone(t, admin)
+	hold.Hold(bus.LegionWakeTopic)
+	hold.Restore()
+	listener.WaitExit(t, "the reconnect that reads the done marker")
+	text := listener.Output.String()
+	if code := listener.Cmd.ProcessState.ExitCode(); code != 1 || !strings.Contains(text, "session consumer naming stops the listener") {
+		t.Fatalf("the listener ended with %d, want 1 and the line of the naming's stop; its log:\n%s", code, text)
+	}
+	lines := linesIn(text, wakeReportLostLine, map[string]any{"role": role, "report_topic": bus.LegionWakeTopic, "cause": reportDroppedStopped})
+	if len(lines) != 1 || !strings.HasPrefix(fmt.Sprint(lines[0]["dedupe_key"]), "legion.wake.") {
+		t.Errorf("the lines that name the kept wake at the listener's end are %v, want one with its topic and its key; its log:\n%s", lines, text)
+	}
+}
+
 func asDispatch(d *listenerDeps, route http.HandlerFunc) http.Handler {
 	useDispatchPrincipal(d, rigDispatchPrincipal)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -971,12 +1181,16 @@ func TestTheListenersStopWaitsForARequestThatOwesAReport(t *testing.T) {
 			keep := deps.delivery.keepPublish
 			deps.delivery.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, kept bus.Keep) (bus.StoredAck, error) {
 				ack, err := keep(ctx, subject, item, msgID, kept)
-				close(stored)
-				<-release
+				if err == nil {
+					close(stored)
+					<-release
+				}
 				return ack, err
 			}
 			server := httptest.NewServer(asDispatch(deps, row.route(deps, rig.cfg.logger)))
 			t.Cleanup(server.Close)
+			goOn := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(goOn)
 			rig.server = server.Config
 			ended := make(chan string, 1)
 			go func() {
@@ -1001,20 +1215,27 @@ func TestTheListenersStopWaitsForARequestThatOwesAReport(t *testing.T) {
 			rig.clock.AwaitArmedAt(t, "the end of the stop's first 10 s", httpEnds)
 			rig.clock.Set(httpEnds)
 			rig.requireStopWaits(t, stopped, "a request had stored its message and not yet raised its wake")
-			close(release)
+			goOn()
 			testwait.Receive(t, "the listener's stop", stopped)
-			if lines := linesIn(rig.logs.String(), wakeReportLostLine, map[string]any{"role": role, "cause": reportDroppedStopped}); len(lines) != 1 {
-				t.Errorf("%d lines name the wake that the request owed, want 1", len(lines))
+			lines := linesIn(rig.logs.String(), wakeReportLostLine, map[string]any{"role": role, "report_topic": bus.LegionWakeTopic, "cause": reportDroppedStopped})
+			if len(lines) != 1 || !strings.HasPrefix(fmt.Sprint(lines[0]["dedupe_key"]), "legion.wake.") {
+				t.Errorf("the lines that name the wake which the request owed are %v, want one with its topic and its key", lines)
 			}
+			requireDropped(t, rig.keeper, map[string]int64{wakeKindRole + "/" + reportDroppedStopped: 1})
 
 			late, deps := start()
+			deps.senderLimit = newSenderLimit(4, 1, func() time.Time { return senderLimitStart })
+			if _, taken := deps.senderLimit.counts.TakeAt("ses_sender", senderLimitStart); !taken {
+				t.Fatal("the sender had no message left before the late request")
+			}
 			late.keeper.raising.CloseAdmission()
 			answer := httptest.NewRecorder()
 			asDispatch(deps, row.route(deps, late.cfg.logger)).ServeHTTP(answer, postJSON("/v1/messages/"+row.name, row.body(role+"-late")))
 			if answer.Code != http.StatusServiceUnavailable || !strings.Contains(answer.Body.String(), "nothing was stored") {
-				t.Errorf("a request after the stop's last wait began: status %d, body %s; want 503 saying that nothing was stored", answer.Code, answer.Body.String())
+				t.Errorf("a request after the stop's last wait began, of a sender with no message left: status %d, body %s; want 503 before its charge, saying that nothing was stored", answer.Code, answer.Body.String())
 			}
 			assertNothingKept(t, late.client, role+"-late")
+			requireDropped(t, late.keeper, map[string]int64{})
 		})
 	}
 }
