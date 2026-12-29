@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -284,7 +285,7 @@ func (h *groupCancelHarness) requireStarted(t *testing.T, name string) {
 	if len(started) != 1 || !groupCancelHolds(started[0], want) {
 		t.Errorf("%s logged the cancel's start as %v, want one line holding %v", name, started, want)
 	}
-	if strings.Contains(output, `msg="dispatch: merge window on"`) {
+	if h.processes[name].loggedLine(logLine("dispatch: merge window on")) {
 		t.Errorf("%s logged the merge window on", name)
 	}
 }
@@ -549,34 +550,30 @@ func groupCancelHolds(line, want map[string]string) bool {
 
 func groupCancelLines(output, msg string) []map[string]string {
 	var lines []map[string]string
-	for line := range strings.Lines(output) {
-		if !strings.HasPrefix(line, "time=") {
+	for _, line := range dispatchlog.ServerLines(output) {
+		if line.Message != msg {
 			continue
 		}
-		if fields := groupCancelLogFields(strings.TrimRight(line, "\n")); fields["msg"] == msg {
-			lines = append(lines, fields)
+		fields := map[string]string{"level": line.Level}
+		for name, value := range line.Attrs {
+			switch value := value.(type) {
+			case map[string]any:
+				for key := range value {
+					fields[name+"."+key], _ = dispatchlog.Line{Attrs: value}.Field(key)
+				}
+			case []any:
+				items := make([]string, len(value))
+				for i, item := range value {
+					items[i], _ = dispatchlog.Line{Attrs: map[string]any{"item": item}}.Field("item")
+				}
+				fields[name] = "[" + strings.Join(items, " ") + "]"
+			case nil:
+				fields[name] = "[]"
+			default:
+				fields[name], _ = line.Field(name)
+			}
 		}
+		lines = append(lines, fields)
 	}
 	return lines
-}
-
-func groupCancelLogFields(line string) map[string]string {
-	fields := map[string]string{}
-	for rest := strings.TrimSpace(line); rest != ""; rest = strings.TrimLeft(rest, " ") {
-		key, value, ok := strings.Cut(rest, "=")
-		if !ok || key == "" || strings.Contains(key, " ") {
-			break
-		}
-		if strings.HasPrefix(value, `"`) {
-			quoted, err := strconv.QuotedPrefix(value)
-			if err != nil {
-				break
-			}
-			fields[key], _ = strconv.Unquote(quoted)
-			rest = value[len(quoted):]
-			continue
-		}
-		fields[key], rest, _ = strings.Cut(value, " ")
-	}
-	return fields
 }
