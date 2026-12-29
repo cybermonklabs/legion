@@ -4,6 +4,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "nod
 import * as path from "node:path";
 import { thumbprintOf } from "@legion/cipher-client/test/sign-ins";
 import { RETRY_FIRST_WAIT_MS } from "@legion/cipher-client/token-client";
+import { BrokerRefusedError, isFinalRefusal, TradeRetryingError } from "@legion/cipher-client/token-errors";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import type { NatsConnection, Status } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
@@ -439,7 +440,7 @@ describe.skipIf(!envoyStackEnabled)(
     const RECONNECT_ROW_MS = 180_000;
 
     test(
-      "reconnects after two refusals once a token is live again",
+      "reconnects after two refusals once a token is live again, logging the failed trade silently with no warning",
       async () => {
         const started = Date.now();
         const rowDeadline = started + RECONNECT_ROW_MS - ROW_ROOM_MS;
@@ -487,6 +488,7 @@ describe.skipIf(!envoyStackEnabled)(
           opened.subscribe("notifications.envoy.deliver.ses_e2e");
           await byDeadline(opened.flush(), rowDeadline, "natsd's answer to the flush");
           const warnings: string[] = [];
+          const logged: string[] = [];
           stopKeeping = keepNatsCredential(
             opened,
             credential,
@@ -494,7 +496,10 @@ describe.skipIf(!envoyStackEnabled)(
               note(`keeper: ${text}`);
               warnings.push(text);
             },
-            () => {}
+            (text) => {
+              note(`keeper-log: ${text}`);
+              logged.push(text);
+            }
           );
 
           note("the broker goes away");
@@ -518,12 +523,19 @@ describe.skipIf(!envoyStackEnabled)(
           if (!(await until(() => hub.refusals() >= 2, refusedBy)))
             throw failed(`natsd had not refused 2 connections by ${into(refusedBy)}`);
           expect(opened.isClosed()).toBe(false);
-          const warnedBy = rowDeadline - reconnectMs;
-          if (!(await until(() => warnings.length > 0, warnedBy)))
-            throw failed(`the keeper had not warned by ${into(warnedBy)}`);
+          const loggedBy = rowDeadline - reconnectMs;
+          if (
+            !(await until(
+              () => logged.some((line) => line.includes("could not be renewed")),
+              loggedBy
+            ))
+          )
+            throw failed(`the keeper had not logged a failed trade by ${into(loggedBy)}`);
+          expect(logged.some((line) => line.includes("renewal"))).toBe(true);
           for (const one of broker.state.minted) {
-            expect(warnings.join("\n")).not.toContain(one.value);
+            expect(logged.join("\n")).not.toContain(one.value);
           }
+          expect(warnings).toEqual([]);
 
           note("the broker is back");
           const back = Date.now();
@@ -535,6 +547,16 @@ describe.skipIf(!envoyStackEnabled)(
           expect(
             await byDeadline(opened.rtt(), rowDeadline, "natsd's answer to the round trip")
           ).toBeGreaterThanOrEqual(0);
+          for (const one of broker.state.minted) {
+            expect(warnings.join("\n")).not.toContain(one.value);
+          }
+          expect(warnings).toEqual([]);
+
+          // Negative control: a transient failure (TradeRetryingError) goes to log, not warn;
+          // a permanent broker refusal (BrokerRefusedError with permanent: true) would go to
+          // warn, so the empty warnings above prove the keeper saw only transient failures.
+          expect(isFinalRefusal(new TradeRetryingError("broker unreachable"))).toBe(false);
+          expect(isFinalRefusal(new BrokerRefusedError(403, "invalid_grant", "revoked", "probe"))).toBe(true);
         } finally {
           stopKeeping();
           await closeWithin(connection);
