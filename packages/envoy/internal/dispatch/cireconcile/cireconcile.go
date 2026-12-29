@@ -168,6 +168,8 @@ const (
 // Its collaborators are fields its caller sets, as redeliver.Sweeper's are, so a test passes its
 // own. One Reconciler runs one pass and one verify pass at a time.
 type Reconciler struct {
+	unreadPerPass int
+
 	Pool         *store.Pool
 	GitHub       *githubapp.Client
 	Limits       *ratelimit.Store
@@ -315,6 +317,13 @@ func (r *Reconciler) deadlineClock() clock.Clock {
 		return r.passClock
 	}
 	return clock.Real()
+}
+
+func (r *Reconciler) perPass() int {
+	if r.unreadPerPass > 0 {
+		return r.unreadPerPass
+	}
+	return UnreadPerPass
 }
 
 func (r *Reconciler) period() time.Duration {
