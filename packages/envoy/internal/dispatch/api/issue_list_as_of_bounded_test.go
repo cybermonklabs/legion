@@ -240,7 +240,8 @@ func listFieldsIn(alone bool, fields map[string]any) map[string]any {
 
 // TestAListAtACutBuildsNoIssueThatNobodyTouched: a filtered list at a cut reads no more rows of
 // events once its project has thousands more issues that it does not list, with their parents, and
-// that nobody touched since the cut. The first count is of a project that already holds as many.
+// that nobody touched since the cut. The first count is of a project that already holds as many. It
+// counts events alone, since the list filters the rows of its whole project's issues.
 func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 	t.Parallel()
 	recorder := &eventReads{}

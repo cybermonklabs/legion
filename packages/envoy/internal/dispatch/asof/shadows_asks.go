@@ -130,11 +130,6 @@ var (
 
 var AskAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("asks", askEvents)
 
-const askBlockDocumentAt = `case
-			when s.payload->'block_artifact'->>'id' is not null then (s.payload->'block_artifact'->>'id')::uuid
-			when coalesce(s.payload->>'block_id', a.block_id) is not distinct from a.block_id then a.block_artifact_id
-		end`
-
 func asksShadow(cut string) string {
 	question, options := askWordingAt.question, askWordingAt.options
 	answer := jsonValue(`s.payload->'answer'`)
@@ -156,7 +151,7 @@ func asksShadow(cut string) string {
 		a.kind as kind,
 		` + jsonValue(`s.payload->'approval'`) + ` as approval,
 		s.payload->>'block_id' as block_id,
-		` + askBlockDocumentAt + ` as block_artifact_id,
+		coalesce((s.payload->'block_artifact'->>'id')::uuid, a.block_artifact_id) as block_artifact_id,
 		public.search_vector('', public.search_text(` + question + ` || ' ' || public.ask_search_suffix(` + options + `, ` + answer + `))) as search,
 		case when a.kind = 'approval' then (
 			select (r.payload->>'id')::uuid
