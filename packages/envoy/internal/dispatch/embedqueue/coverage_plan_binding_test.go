@@ -166,8 +166,10 @@ func TestTheCoveragePassMarksPlanTaskDocumentsOnceEveryServerServesItsBuild(t *t
 		}
 	}
 
+	after := liveProcess(t, database, configuredIdentity, time.Minute)
+	mustExec(t, database.Pool, `update server_processes set commit = 'after' where instance = $1::uuid`, after)
 	cover(t, deps)
-	marked("while a server of the release before is live", false)
+	marked("while a server of the release before is live beside this one", false)
 
 	expireProcess(t, database, before)
 	cover(t, deps)

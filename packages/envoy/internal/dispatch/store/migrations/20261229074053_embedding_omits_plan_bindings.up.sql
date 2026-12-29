@@ -19,9 +19,9 @@
 --
 -- A server of the release before runs its window arm until the roll ends, and builds windows from
 -- the raw Markdown. `embeddings_enqueue_window` therefore cuts the values from a document window
--- too. It sees one window at a time: where a task's opening line is longer than a window, the
--- windows hold that line in parts, and that server's write keeps the values until the marking
--- above.
+-- too. It sees one window at a time: a long block is cut into pieces that start about 1,000
+-- characters apart, so where a task's opening line is longer than that, a later piece holds part
+-- of it with no opening, and that server's write keeps the values until the marking above.
 --
 -- No table is rewritten and no row is read: each statement takes ROW EXCLUSIVE at most, on
 -- `embedding_issue_sources` alone.

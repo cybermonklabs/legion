@@ -16,24 +16,32 @@ const planBindingWindowsPass = "embedding-plan-binding-windows"
 // markPlanBindingDocuments marks owed their windows the documents that have a window showing a
 // plan task, so the window arm writes them again from the cut Markdown. A block holding a plan
 // task opens with it, so a document whose opening line was cut across windows shows it in the
-// first. A document indexed at no version is left alone, since the arm writes no windows for one
-// (DocumentsOwedWindows).
+// first. A document indexed at no version is left alone: its next block index marks it, and the
+// arm then writes its windows from cut text.
 const markPlanBindingDocuments = `
 	update document_block_versions v set windows_owed_at = pg_catalog.now()
 	  from (
-	    select distinct pg_catalog.split_part(e.id, '#', 1)::uuid as artifact_id
+	    select distinct pg_catalog.split_part(e.id, '#', 1) as artifact_id
 	      from embeddings e
 	     where e.kind = 'document_block'
 	       and pg_catalog.strpos(e.text_snapshot, ':::plan_task{') > 0
 	  ) held
-	 where v.artifact_id = held.artifact_id and v.windows_owed_at is null and v.version is not null`
+	 where v.artifact_id::text = held.artifact_id and v.windows_owed_at is null and v.version is not null`
 
 // markPlanBindingWindows runs markPlanBindingDocuments once for a deployment, when every live
 // server process serves build. Before that a server of the release before can still write a window
 // from raw Markdown, and embeddings_enqueue_window, which sees one window at a time, cuts nothing
 // from a window holding part of an opening line. The receipt is written first, so a second server that
-// runs the pass at the same time waits for the first one's commit and marks nothing.
-func markPlanBindingWindows(ctx context.Context, database *store.Store, build string) error {
+// runs the pass at the same time waits for the first one's commit and marks nothing. A failure is
+// logged and not answered, so it holds back no other step of the coverage pass, which calls this
+// again at its next turn.
+func markPlanBindingWindows(ctx context.Context, database *store.Store, build string) {
+	if err := markPlanBindingWindowsOnce(ctx, database, build); err != nil && ctx.Err() == nil {
+		slog.Error("dispatch embedqueue: marking the documents whose windows show a plan task failed; it runs again later", "error", err)
+	}
+}
+
+func markPlanBindingWindowsOnce(ctx context.Context, database *store.Store, build string) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the marking of plan binding windows: %w", err)

@@ -613,9 +613,7 @@ func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 	if err := recordSources(ctx, deps.Store, &recorded); err != nil {
 		return identityRun{}, err
 	}
-	if err := markPlanBindingWindows(ctx, deps.Store, deps.Build); err != nil {
-		return identityRun{}, err
-	}
+	markPlanBindingWindows(ctx, deps.Store, deps.Build)
 	// Settling runs first, so a dead row with nothing to embed is never what makes the pass
 	// send a canary.
 	steps, err := runIdentitySteps(ctx, deps, identity)
@@ -658,9 +656,7 @@ func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
 	if err := recordSources(ctx, deps.Store, &recorded); err != nil {
 		return steps, err
 	}
-	if err := markPlanBindingWindows(ctx, deps.Store, deps.Build); err != nil {
-		return steps, err
-	}
+	markPlanBindingWindows(ctx, deps.Store, deps.Build)
 	if steps.dropped > 0 || steps.readmitted > 0 || recorded > 0 {
 		slog.Info("dispatch embedqueue: coverage identity recheck",
 			"identity", identity, "foreignVectorsDropped", steps.dropped, "foreignDeadReadmitted", steps.readmitted,
