@@ -223,7 +223,7 @@ func newDocumentSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fak
 		SigningKey: testSigningKey,
 		Sessions:   rig.sessions,
 		Membership: &identity.Membership{
-			People: rig.people, Sessions: rig.sessions, SignIn: flow, Rule: identity.GroupRule{Group: "dispatch-members"},
+			People: rig.people, SignIn: flow, Rule: identity.GroupRule{Group: "dispatch-members"},
 			Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 		},
 	}
