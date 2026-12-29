@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/githubbody"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -63,10 +64,16 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 		return false, true
 	}
 	input.EventID, input.TraceID = id.New(), id.New()
-	item, copied := contracts.GithubCICopy(input, raw)
+	item, copied := contracts.GithubCICopy(input, nil)
 	if !copied {
 		return false, true
 	}
+	fields, projectErr := githubbody.ProjectCICopy(input.Event, raw)
+	if projectErr != nil {
+		failures.deliveryFailed(w, githubPublishAction, fmt.Errorf("project the CI copy: %w", projectErr), failedOn{input.Delivery, input.Event, item.Topic})
+		return true, false
+	}
+	item.Payload = fields
 	delivery := item
 	item.Topic = contracts.GitHubCICopyReferenceStreamSubject(item.Topic)
 	store, ok := publisher.(storedCIPublisher)

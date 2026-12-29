@@ -1028,6 +1028,18 @@ func connectForTest(t *testing.T, ctx context.Context, store *Store) *pgx.Conn {
 	return conn
 }
 
+// rowsReadOf answers how many rows of table the transaction tx has read so far, by a scan of the
+// table or fetched through an index: pg_stat_xact_user_tables counts a transaction's own reads
+// before any flush.
+func rowsReadOf(t testing.TB, ctx context.Context, tx pgx.Tx, table string) (read int64) {
+	t.Helper()
+	if err := tx.QueryRow(ctx, `select coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)
+		from pg_stat_xact_user_tables where relid = to_regclass('public.' || $1)`, table).Scan(&read); err != nil {
+		t.Fatalf("read how many rows of %s the transaction has read: %v", table, err)
+	}
+	return read
+}
+
 // A migration whose own text runs a session SET - one without LOCAL - leaves that setting on the
 // connection it ran on. The runner resets each connection it used before it goes back to the pool
 // (pgmigrate.ResetSession through unlockSessionKey), so no connection the pool can give carries the
@@ -1400,6 +1412,26 @@ func shippedMigrations(t testing.TB) []pgmigrate.Migration {
 		t.Fatalf("load migrations: %v", shipped.err)
 	}
 	return shipped.migrations
+}
+
+func newestBaseline(t testing.TB, migrations []pgmigrate.Migration) pgmigrate.Migration {
+	t.Helper()
+	for _, migration := range slices.Backward(migrations) {
+		if migration.Baseline != nil {
+			return migration
+		}
+	}
+	t.Fatal("the set holds no baseline")
+	return pgmigrate.Migration{}
+}
+
+func countBaselineRuns(store *Store) *int {
+	runs := new(int)
+	store.beforeBaseline = func(context.Context) error {
+		*runs++
+		return nil
+	}
+	return runs
 }
 
 // latestVersion stands for every migration of the shipped set: openMigratedTestStore(t,
