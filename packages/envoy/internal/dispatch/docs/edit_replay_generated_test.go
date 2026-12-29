@@ -8,12 +8,14 @@ import (
 	"maps"
 	"math/rand/v2"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 	"unicode"
+	"unsafe"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -333,7 +335,7 @@ func (g *generatedReplay) runWrite(t *testing.T, shape, room, artifactID, refKey
 	stepChanged := make([]bool, len(write.steps))
 	stored := true
 	for at, step := range write.steps {
-		if open := joinedLiveWrite(joined, artifactID); open == nil || (len(open.updates) == 0 && open.fork == nil) {
+		if open := joinedLiveWrite(joined, artifactID); open == nil || (len(open.updates) == 0 && !generatedReadPointHeld(t, open)) {
 			point = g.readPoint(t, artifactID)
 		}
 		describe = append(describe, fmt.Sprintf("operation %d: %s", at, step.describe))
@@ -349,14 +351,7 @@ func (g *generatedReplay) runWrite(t *testing.T, shape, room, artifactID, refKey
 			stepChanged[at] = outcome.Changed
 			changed = changed || outcome.Changed
 			lastToken = outcome.Token
-			open := joinedLiveWrite(joined, artifactID)
-			if open == nil || open.fork == nil {
-				t.Fatalf("operation %d of %s %s returned a token without its write's fork", at, shape, describe[0])
-			}
-			actual, err := treeOf(open.fork)
-			if err != nil {
-				t.Fatalf("read operation %d's document of %s %s: %v", at, shape, describe[0], err)
-			}
+			actual := generatedActualTree(t, g.service, joinedLiveWrite(joined, artifactID))
 			row.OutcomeTokenJSON = generatedTokenJSON(t, actual)
 			readBacks = append(readBacks, &replayReadBack{Applied: outcome.Applied, Unchanged: outcome.Unchanged, Written: outcome.Written, AddedAskBlocks: outcome.AddedAskBlocks})
 		}
@@ -380,14 +375,8 @@ func (g *generatedReplay) runWrite(t *testing.T, shape, room, artifactID, refKey
 				written, err = g.service.SnapshotVersion(joined, artifactID, editCostActor)
 			}
 			if err == nil {
-				open := joinedLiveWrite(joined, artifactID)
-				if open == nil || open.fork == nil {
-					t.Fatalf("the version of %s %s left no write fork to read", shape, describe[0])
-				}
-				actual, readErr := treeOf(open.fork)
-				if readErr != nil {
-					t.Fatalf("read the version's actual state of %s %s: %v", shape, describe[0], readErr)
-				}
+				actual := generatedActualTree(t, g.service, joinedLiveWrite(joined, artifactID))
+				var readErr error
 				actual, readErr = storableVersionTree(joined, tx, artifactID, actual)
 				if readErr != nil {
 					t.Fatalf("read the version's storable state of %s %s: %v", shape, describe[0], readErr)
@@ -453,6 +442,59 @@ func (g *generatedReplay) runWrite(t *testing.T, shape, room, artifactID, refKey
 	row.Tuples = generatedJSON(t, g.tuples(t, artifactID, refKey, seq, order, askNames))
 	g.write(t, row)
 	return row.Broken
+}
+
+func generatedReadPointHeld(t *testing.T, write *liveWrite) bool {
+	t.Helper()
+	state := reflect.ValueOf(write).Elem()
+	if opened := state.FieldByName("opened"); opened.IsValid() {
+		return opened.Bool()
+	}
+	fork := state.FieldByName("fork")
+	if !fork.IsValid() || fork.Type() != reflect.TypeFor[*crdt.Doc]() {
+		t.Fatal("the write exposes neither an opened read point nor a document fork")
+	}
+	return !fork.IsNil()
+}
+
+func generatedActualTree(t *testing.T, service *Service, write *liveWrite) *pmdoc.Node {
+	t.Helper()
+	if write == nil {
+		t.Fatal("the operation left no joined write to read")
+	}
+	var doc *crdt.Doc
+	if source, ok := any(service).(interface {
+		writeStateDocument(*liveWrite) (*crdt.Doc, error)
+	}); ok {
+		pointRead := reflect.ValueOf(write).Elem().FieldByName("pointRead")
+		if !pointRead.IsValid() || pointRead.Kind() != reflect.Bool {
+			t.Fatal("the write-state reader exposes no read-point flag")
+		}
+		heldPointRead := pointRead.Bool()
+		defer func() { *(*bool)(unsafe.Pointer(pointRead.UnsafeAddr())) = heldPointRead }()
+		var err error
+		doc, err = source.writeStateDocument(write)
+		if doc != nil {
+			defer doc.Destroy()
+		}
+		if err != nil {
+			t.Fatalf("read the operation's actual document: %v", err)
+		}
+	} else {
+		fork := reflect.ValueOf(write).Elem().FieldByName("fork")
+		if !fork.IsValid() || fork.Type() != reflect.TypeFor[*crdt.Doc]() || fork.IsNil() {
+			t.Fatal("the operation left no document fork to read")
+		}
+		doc = *(**crdt.Doc)(unsafe.Pointer(fork.UnsafeAddr()))
+	}
+	if doc == nil {
+		t.Fatal("the operation left no actual document to read")
+	}
+	tree, err := treeOf(doc)
+	if err != nil {
+		t.Fatalf("read the operation's actual document tree: %v", err)
+	}
+	return tree
 }
 
 func (g *generatedReplay) misplaced(t *testing.T, artifactID string, typed []generatedBrowse) bool {
