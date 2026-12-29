@@ -14,21 +14,21 @@ test("a button is a native button of type button that runs its press", () => {
 });
 
 // If this test fails because it is brittle, delete it.
-test("a compact secondary button keeps the narrow-screen target and native focus outline", () => {
+test("a compact secondary button keeps the narrow-screen target and the shared focus ring", () => {
   render(<Button variant="secondary-compact">Stop</Button>);
   const button = screen.getByRole("button", { name: "Stop" });
   expect(button.className).toBe(
-    `${CONTROL_TARGET} inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:opacity-60`
+    `${CONTROL_TARGET} inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`
   );
   expect(button.className).toContain("justify-center");
   expect(button.hasAttribute("data-design-focus")).toBe(false);
 });
 
-test("a small secondary button keeps the native focus outline", () => {
+test("a small secondary button takes the shared target and focus ring", () => {
   render(<Button variant="secondary-small">Details</Button>);
   const button = screen.getByRole("button", { name: "Details" });
   expect(button.hasAttribute("data-design-focus")).toBe(false);
-  expect(button.className).not.toContain("outline");
+  expect(button.className).toContain("focus-visible:outline-focus");
   expect(button.className).toContain(CONTROL_TARGET);
 });
 

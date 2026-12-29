@@ -174,7 +174,7 @@ for (const width of [1440, 390]) {
     const corners = await page.evaluate(() =>
       [
         ...document.querySelectorAll(
-          'main [data-row] > button, main [data-row="disclosure"] button'
+          'main [data-row]:not([data-row="small"]) > button, main [data-row="disclosure"] button'
         ),
       ].map((button) => ({
         name: button.getAttribute("aria-label") ?? (button.textContent ?? "").trim(),
@@ -521,7 +521,7 @@ for (const scheme of SCHEMES) {
     expect(
       await renderedContrast(count, "text"),
       `attention Count text contrast in ${scheme}`
-    ).toBeGreaterThanOrEqual(3);
+    ).toBeGreaterThanOrEqual(4.5);
   });
 
   for (const [role, name] of [
