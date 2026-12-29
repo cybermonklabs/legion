@@ -33,7 +33,6 @@ KNOWN_FAILURES = {
     '//packages/envoy/internal/dispatch/delivery:delivery_alone_test',
     '//packages/envoy/internal/dispatch/delivery:delivery_test_shard_13',
     '//packages/envoy/internal/dispatch/deliveryrank/integration:integration_test',
-    '//packages/pi-legion:bun_test_controller_p0_texts',
     '//scripts:delivery_rank_admission_test',
     '//scripts:delivery_rank_cross_project_test',
     '//scripts:dispatch_broker_role_test',
