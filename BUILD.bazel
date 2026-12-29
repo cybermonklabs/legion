@@ -209,25 +209,37 @@ tool_harness_test(
 )
 
 # keep
-tool_harness_test(
-    name = "ci_build_and_test_test",
-    size = "small",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        ".github/scripts",
-        "ci_build_and_test_test",
-    ],
-    data = [
-        ".github/scripts/ci-build-and-test.sh",
-        ".github/scripts/ci-failed-targets.py",
-        ".github/scripts/ci-oom-kills.sh",
-        ".github/scripts/ci_build_and_test_test.py",
-        ".github/scripts/testdata/bazel-cold-test-start.jsonl",
-        ".github/workflows/ci.yaml",
-    ],
-    tags = ["block-network"],
-    tools = ["pyyaml"],
-)
+[
+    tool_harness_test(
+        name = name,
+        size = "small",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            ".github/scripts",
+            "ci_build_and_test_test." + case,
+        ],
+        data = [
+            ".github/scripts/ci-build-and-test.sh",
+            ".github/scripts/ci-failed-targets.py",
+            ".github/scripts/ci-oom-kills.sh",
+            ".github/scripts/ci-package-parts.py",
+            ".github/scripts/ci-required.py",
+            ".github/scripts/ci_build_and_test_test.py",
+            ".github/scripts/testdata/bazel-cold-test-start.jsonl",
+            ".github/workflows/ci.yaml",
+        ],
+        tags = ["block-network"],
+        tools = [
+            "git",
+            "pyyaml",
+        ],
+    )
+    for name, case in [
+        ("ci_build_and_test_test", "RecorderTest"),
+        ("ci_package_results_test", "PackageResultsTest"),
+        ("ci_package_steps_test", "PackagePartsStepTest"),
+    ]
+]
 
 # keep
 harness_test(
