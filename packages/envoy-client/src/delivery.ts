@@ -264,9 +264,6 @@ export function createDeliveryDedupe(now: () => number = Date.now): DeliveryDedu
   return {
     claim(frame) {
       const eventId = frame?.event_id;
-      if (eventId !== undefined && (events.has(eventId) || olderEvents.has(eventId))) {
-        return undefined;
-      }
       const key = frame?.dedupe_key;
       const named = frame !== undefined && key !== undefined && dedupeKeyNamesItsEvent(frame);
       const at = now();
