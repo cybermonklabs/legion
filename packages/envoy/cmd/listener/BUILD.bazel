@@ -42,6 +42,7 @@ _DISPATCH_STORE = [
     "TestDispatchQueuesATargetedMessageForASessionNoStoreHolds",
     "TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer",
     "TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills",
+    "TestKeptRoleForwardsExposeOnlyTheReadersMentionKey",
     "TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff",
     "TestTheControllerWhoClaimsAVacantRoleReceivesItsPendingFeed",
     "TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote",
@@ -210,6 +211,47 @@ go_binary(
     name = "listener",
     embed = [":listener_lib"],
     visibility = ["//visibility:public"],
+)
+
+# keep
+genrule(
+    name = "notice_previous_sources",
+    testonly = True,
+    srcs = [
+        "relay_socket_notice.go",
+        "relay_too_large.go",
+        "testdata/notice-before-projection.patch",
+    ],
+    outs = [
+        "notice_previous/relay_socket_notice.go",
+        "notice_previous/relay_too_large.go",
+    ],
+    cmd = "work=$$(mktemp -d); trap 'rm -rf \"$$work\"' EXIT; " +
+          "cp $(location relay_socket_notice.go) $(location relay_too_large.go) \"$$work/\"; " +
+          "patch --batch --forward --fuzz=0 -p1 -d \"$$work\" < $(location testdata/notice-before-projection.patch); " +
+          "cp \"$$work/relay_socket_notice.go\" $(location notice_previous/relay_socket_notice.go); " +
+          "cp \"$$work/relay_too_large.go\" $(location notice_previous/relay_too_large.go)",
+)
+
+# keep
+go_library(
+    name = "notice_previous_lib",
+    testonly = True,
+    srcs = [
+        source
+        for source in glob(["*.go"], exclude = ["*_test.go"])
+        if source not in ["relay_socket_notice.go", "relay_too_large.go"]
+    ] + [":notice_previous_sources"],
+    importpath = "github.com/sjawhar/envoy/cmd/listener",
+    deps = native.existing_rule("listener_lib")["deps"],
+)
+
+# keep
+go_binary(
+    name = "listener_notice_previous",
+    testonly = True,
+    embed = [":notice_previous_lib"],
+    race = "off",
 )
 
 # keep
@@ -571,6 +613,7 @@ _LISTENER_TEST_DATA = glob(
     ["testdata/**"],
     exclude = ["testdata/README.md"],
 ) + [
+    ":listener_notice_previous",
     ":listener_test_alone",
     ":listener_test_armed",
     ":listener_test_fast_health_held_windows",
@@ -678,6 +721,7 @@ go_test(
         "dispatch_post_keep_test.go",
         "dispatch_principal_test.go",
         "dispatch_queued_handoff_test.go",
+        "dispatch_recipient_metadata_test.go",
         "dispatch_resolution_test.go",
         "dispatch_role_route_seams_test.go",
         "dispatch_role_route_test.go",
@@ -927,6 +971,8 @@ go_test(
         "relay_move_marks_live_test.go",
         "relay_moves_live_test.go",
         "relay_moves_test.go",
+        "relay_notice_projection_test.go",
+        "relay_notice_replacement_test.go",
         "relay_probe_receipt_test.go",
         "relay_receipt_test.go",
         "relay_restart_closed_test.go",
@@ -1171,7 +1217,10 @@ go_test(
     data = _LISTENER_TEST_DATA,  # keep
     deadline = 270,  # keep
     embed = [":listener_lib"],
-    env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
+    env = {
+        "ENVOY_NOTICE_PREVIOUS_BINARY": "$(rlocationpath :listener_notice_previous)",
+        "ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES,
+    },  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
     shards = 22,  # keep

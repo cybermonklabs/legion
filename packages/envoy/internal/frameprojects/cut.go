@@ -120,13 +120,40 @@ func (t Text) Cut(reader Reader) (shown []byte, err error) {
 	if err != nil {
 		return nil, ErrDispatchProjectUnread
 	}
-	if !actorHidden && projected == nil && !payloadActorHidden {
+	var mentionKeys map[string]string
+	mentionKeysHidden := false
+	if !reader.seesUnplaced() {
+		raw, _, err := roleframe.JSONField(roleframe.TrimBOM(t.Data), "mention_dedupe_keys")
+		if err != nil {
+			return nil, err
+		}
+		if len(raw) != 0 {
+			if err := json.Unmarshal(raw, &mentionKeys); err != nil {
+				return nil, err
+			}
+			maps.DeleteFunc(mentionKeys, func(session, _ string) bool {
+				if session == reader.Session {
+					return false
+				}
+				mentionKeysHidden = true
+				return true
+			})
+		}
+	}
+	if !actorHidden && projected == nil && !payloadActorHidden && !mentionKeysHidden {
 		return t.Data, nil
 	}
 	event["payload"] = redacted
 	return t.encode(event, func(envelope map[string]json.RawMessage) {
 		if actorHidden {
 			delete(envelope, "source_session")
+		}
+		if mentionKeysHidden {
+			if len(mentionKeys) == 0 {
+				delete(envelope, "mention_dedupe_keys")
+			} else {
+				envelope["mention_dedupe_keys"], _ = json.Marshal(mentionKeys)
+			}
 		}
 		if body := payload["body"]; followerEvent || !bytes.Equal(body, originalBody) {
 			owner := roleframe.JSONText(event["issue_key"])
@@ -319,6 +346,17 @@ func (r Reader) hideDeliveries(kind string, payload map[string]json.RawMessage) 
 		session, addressed := strings.CutPrefix(roleframe.JSONText(payload[member]), "session:")
 		if session != "" && session != r.Session && (addressed || member != "suppressed_route") {
 			delete(payload, member)
+			changed = true
+		}
+	}
+	if raw := payload["suppressed_authors"]; raw != nil {
+		var authors []string
+		if err := json.Unmarshal(raw, &authors); err != nil {
+			return false, err
+		}
+		kept := slices.DeleteFunc(authors, func(session string) bool { return session != r.Session })
+		if len(kept) != len(authors) {
+			payload["suppressed_authors"], _ = json.Marshal(kept)
 			changed = true
 		}
 	}

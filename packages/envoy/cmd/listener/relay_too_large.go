@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/roleframe"
 )
@@ -46,8 +47,21 @@ type relayTooLargePayload struct {
 	Cut            []string `json:"cut,omitempty"`
 }
 
-func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID string, frame *nats.Msg, msg bus.SessionMessage, streamID string, refusal *bus.MessageTooLargeError) error {
+func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID, storedSubject string, frame *nats.Msg, msg bus.SessionMessage, streamID string, refusal *bus.MessageTooLargeError) error {
 	room := refusal.MaxPayload - (refusal.Size - int64(len(frame.Data)))
+	// The socket can hold fewer projects than the relay, so its proof must use the stored event.
+	if m.repositories != nil && roleframe.JSONText(frameprojects.Read(msg.Data).Event["type"]) != "" {
+		original, err := storedMessageOn(ctx, m.delivery.stream, storedSubject, msg.StreamSeq)
+		if err != nil {
+			return fmt.Errorf("read the original Dispatch event for its oversized notice: %w", err)
+		}
+		msg.Data = original.Data
+		refusal = &bus.MessageTooLargeError{
+			Size:       int64(len(original.Data)) + refusal.Size - int64(len(frame.Data)),
+			Data:       int64(len(original.Data)),
+			MaxPayload: refusal.MaxPayload,
+		}
+	}
 	message := newTooLargeMessage(msg, streamID, refusal.Size, refusal.MaxPayload, contracts.NowMillis())
 	if m.edgeRefusedNotice(sessionID, streamID, msg.StreamSeq) {
 		message = message.beforeHolderEpoch()

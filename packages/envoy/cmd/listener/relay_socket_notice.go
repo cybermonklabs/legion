@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
@@ -99,12 +101,47 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg, stored string) (frameVer
 	if verdict.action != framePass {
 		return verdict, nil
 	}
-	original.Data = verdict.data(original.Data)
+	cut, safe := original, original
+	cut.Data = verdict.data(original.Data)
+	safe.Data, err = frameprojects.WithoutListenerFields(cut.Data)
+	if err != nil {
+		return frameUnread(err), err
+	}
 	if err := socket.canonicalNotice(msg, subject, original, streamID); err != nil {
-		return noticeHold(withheldNoticeNotCanonical), err
+		if cutErr := socket.canonicalNotice(msg, subject, cut, streamID); cutErr != nil {
+			if safeErr := socket.canonicalNotice(msg, subject, safe, streamID); safeErr != nil {
+				return noticeHold(withheldNoticeNotCanonical), errors.Join(err, cutErr, safeErr)
+			}
+		}
 	}
 	socket.endNoticeHolds()
-	verdict.projected = nil
+	if bytes.Equal(safe.Data, original.Data) {
+		verdict.projected = nil
+		return verdict, nil
+	}
+	limit := socket.sockets.client.PayloadLimit()
+	headerBytes := int64(bus.MessageBytes(msg) - len(msg.Data))
+	if int64(len(safe.Data))+headerBytes <= limit {
+		projected := json.RawMessage(safe.Data)
+		verdict.projected = &projected
+		return verdict, nil
+	}
+	issuedAt, _, err := roleframe.JSONField(roleframe.TrimBOM(msg.Data), "issued_at")
+	if err != nil {
+		return noticeHold(withheldNoticeNotCanonical), err
+	}
+	var at int64
+	if err := json.Unmarshal(issuedAt, &at); err != nil {
+		return noticeHold(withheldNoticeNotCanonical), err
+	}
+	projected, _, err := newTooLargeMessage(bus.SessionMessage{
+		StreamSeq: safe.Sequence, Subject: subject, Data: safe.Data,
+	}, streamID, int64(len(safe.Data))+headerBytes, limit, at).fitting(limit - headerBytes)
+	if err != nil {
+		return noticeHold(withheldNoticeNotCanonical), err
+	}
+	safeNotice := json.RawMessage(projected)
+	verdict.projected = &safeNotice
 	return verdict, nil
 }
 

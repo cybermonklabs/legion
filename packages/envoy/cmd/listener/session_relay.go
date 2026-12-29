@@ -2645,7 +2645,7 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 		}
 	}
 	out.Reply = m.noticeReply(run, frame.reply)
-	if err := m.publishTooLargeNotice(ctx, run.sessionID, out, msg, frame.streamID, tooLarge); err != nil {
+	if err := m.publishTooLargeNotice(ctx, run.sessionID, stored.Subject, out, msg, frame.streamID, tooLarge); err != nil {
 		return err
 	}
 	m.refuse(run, frame.streamID, msg, refusalTooLarge, false)

@@ -1,0 +1,99 @@
+--- a/relay_socket_notice.go
++++ b/relay_socket_notice.go
+@@ -3,7 +3,6 @@
+ import (
+ 	"bytes"
+ 	"context"
+-	"encoding/json"
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
+@@ -14,7 +13,6 @@
+ 	"github.com/nats-io/nats.go"
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/contracts"
+-	"github.com/sjawhar/envoy/internal/frameprojects"
+ 	"github.com/sjawhar/envoy/internal/roleframe"
+ )
+ 
+@@ -101,47 +99,12 @@
+ 	if verdict.action != framePass {
+ 		return verdict, nil
+ 	}
+-	cut, safe := original, original
+-	cut.Data = verdict.data(original.Data)
+-	safe.Data, err = frameprojects.WithoutListenerFields(cut.Data)
+-	if err != nil {
+-		return frameUnread(err), err
+-	}
++	original.Data = verdict.data(original.Data)
+ 	if err := socket.canonicalNotice(msg, subject, original, streamID); err != nil {
+-		if cutErr := socket.canonicalNotice(msg, subject, cut, streamID); cutErr != nil {
+-			if safeErr := socket.canonicalNotice(msg, subject, safe, streamID); safeErr != nil {
+-				return noticeHold(withheldNoticeNotCanonical), errors.Join(err, cutErr, safeErr)
+-			}
+-		}
++		return noticeHold(withheldNoticeNotCanonical), err
+ 	}
+ 	socket.endNoticeHolds()
+-	if bytes.Equal(safe.Data, original.Data) {
+-		verdict.projected = nil
+-		return verdict, nil
+-	}
+-	limit := socket.sockets.client.PayloadLimit()
+-	headerBytes := int64(bus.MessageBytes(msg) - len(msg.Data))
+-	if int64(len(safe.Data))+headerBytes <= limit {
+-		projected := json.RawMessage(safe.Data)
+-		verdict.projected = &projected
+-		return verdict, nil
+-	}
+-	issuedAt, _, err := roleframe.JSONField(roleframe.TrimBOM(msg.Data), "issued_at")
+-	if err != nil {
+-		return noticeHold(withheldNoticeNotCanonical), err
+-	}
+-	var at int64
+-	if err := json.Unmarshal(issuedAt, &at); err != nil {
+-		return noticeHold(withheldNoticeNotCanonical), err
+-	}
+-	projected, _, err := newTooLargeMessage(bus.SessionMessage{
+-		StreamSeq: safe.Sequence, Subject: subject, Data: safe.Data,
+-	}, streamID, int64(len(safe.Data))+headerBytes, limit, at).fitting(limit - headerBytes)
+-	if err != nil {
+-		return noticeHold(withheldNoticeNotCanonical), err
+-	}
+-	safeNotice := json.RawMessage(projected)
+-	verdict.projected = &safeNotice
++	verdict.projected = nil
+ 	return verdict, nil
+ }
+ 
+--- a/relay_too_large.go
++++ b/relay_too_large.go
+@@ -14,7 +14,6 @@
+ 	"github.com/nats-io/nats.go"
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/contracts"
+-	"github.com/sjawhar/envoy/internal/frameprojects"
+ 	"github.com/sjawhar/envoy/internal/id"
+ 	"github.com/sjawhar/envoy/internal/roleframe"
+ )
+@@ -49,19 +48,6 @@
+ 
+ func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID, storedSubject string, frame *nats.Msg, msg bus.SessionMessage, streamID string, refusal *bus.MessageTooLargeError) error {
+ 	room := refusal.MaxPayload - (refusal.Size - int64(len(frame.Data)))
+-	// The socket can hold fewer projects than the relay, so its proof must use the stored event.
+-	if m.repositories != nil && roleframe.JSONText(frameprojects.Read(msg.Data).Event["type"]) != "" {
+-		original, err := storedMessageOn(ctx, m.delivery.stream, storedSubject, msg.StreamSeq)
+-		if err != nil {
+-			return fmt.Errorf("read the original Dispatch event for its oversized notice: %w", err)
+-		}
+-		msg.Data = original.Data
+-		refusal = &bus.MessageTooLargeError{
+-			Size:       int64(len(original.Data)) + refusal.Size - int64(len(frame.Data)),
+-			Data:       int64(len(original.Data)),
+-			MaxPayload: refusal.MaxPayload,
+-		}
+-	}
+ 	message := newTooLargeMessage(msg, streamID, refusal.Size, refusal.MaxPayload, contracts.NowMillis())
+ 	if m.edgeRefusedNotice(sessionID, streamID, msg.StreamSeq) {
+ 		message = message.beforeHolderEpoch()
