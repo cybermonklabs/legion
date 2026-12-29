@@ -240,6 +240,7 @@ type testServerOptions struct {
 	podView                  PodReader
 	embedder                 embed.Embedder
 	answerer                 Answerer
+	planningOff              bool
 	answerModel              string
 	files                    files.Store
 	largeFileStorage         string
@@ -585,6 +586,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
 	deps.HorizonClock = options.horizonClock
+	if options.answerer != nil && !options.planningOff {
+		deps.Decider = &Decider{timeout: time.Second}
+	}
 	test, isTest := t.(*testing.T)
 	relaying := isTest && options.relay && options.notices == nil
 	var notices *noticeHub
