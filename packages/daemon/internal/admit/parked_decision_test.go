@@ -14,12 +14,17 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -530,6 +535,98 @@ func TestAReadmissionKeepsOrDropsTheApprovalAnEarlierKept(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// One pass of admission starts LEGION-900 and then LEGION-300. The start of LEGION-300's earlier run holds the approval of
+// that root, a decision of it and one whose issue has moved to LEGION-900, and confirms its task at that moment.
+func TestAPassThatStartsTwoRootsAndTheConfirmationOfAStartBothEnd(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := migratedPool(t)
+	admission := quiet(t, 2)
+	seedWaiting(t, pool, "LEGION-900", "A")
+	seedWaiting(t, pool, "LEGION-300", "B")
+	seedNoRankRoute(t, pool)
+	child := record.Issue{Key: "LEGION-301", Tree: "LEGION-300", Project: testProject, Title: "child", Phase: phase.Done, Generation: 1, Status: "done",
+		Rank: "C", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+	putIssue(t, pool, child)
+	kept := record.KeptDecisions{KeptApproval: record.KeptApproval{Step: record.DesignStepSpec, Artifact: "artifact-root", Approved: 3, Latest: 4}}
+	for _, issue := range []string{"LEGION-300", child.Key} {
+		kept.Decisions = append(kept.Decisions, record.DecisionMark{Issue: issue, Ref: "dispatch://" + issue + "/ask/ask-1", At: fixedNow,
+			Decision: record.DecisionAskAnswered, Actor: "user:alice"})
+	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		records := record.NewStore()
+		if err := records.KeepReadmittedApproval(ctx, tx, "LEGION-300", kept.KeptApproval); err != nil {
+			t.Fatalf("keep the approval: %v", err)
+		}
+		for _, decision := range kept.Decisions {
+			if err := records.AddParkedDecision(ctx, tx, decision.Parked()); err != nil {
+				t.Fatalf("keep the decision on %s: %v", decision.Issue, err)
+			}
+		}
+	})
+	claims, err := testpg.OpenStore(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	defer claims.Close()
+	project, err := claim.ProjectToken(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	architect := supervise.Claim{Token: awaitingArchitect(t, "LEGION-300"), Project: project, Tree: "LEGION-300", Issue: "LEGION-300",
+		Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateReady}
+	task := supervise.Delivery{ID: "outbox:1", Task: "a person decided", Generation: 1, QueuedAt: fixedNow, Kept: encoded}
+	if _, err := claims.PutClaimAndDelivery(ctx, architect, task); err != nil {
+		t.Fatalf("queue the start's task: %v", err)
+	}
+	task.DeliveredAt, task.ConfirmedAt = fixedNow, fixedNow
+	child.Tree = "LEGION-900"
+	putIssue(t, pool, child)
+
+	stop, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stop.Rollback(ctx) }()
+	if _, err := stop.Exec(ctx, "select 1 from readmitted_approvals where issue = 'LEGION-300' for update"); err != nil {
+		t.Fatalf("hold the approval: %v", err)
+	}
+	ended := make(chan error, 2)
+	for i, run := range []func() error{
+		func() error { return claims.PutDelivery(ctx, architect.Token, task) },
+		func() error {
+			return store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := admission.Apply(ctx, tx, intake.ControllerTick{})
+				return err
+			})
+		},
+	} {
+		go func() { ended <- run() }()
+		testwait.Eventually(t, []string{"the confirmation to wait", "the pass to wait"}[i], func() bool {
+			var blocked int
+			err := claims.Pool().QueryRow(ctx, "select count(*) from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&blocked)
+			return err == nil && blocked == i+1
+		})
+	}
+	if err := stop.Commit(ctx); err != nil {
+		t.Fatalf("let the approval go: %v", err)
+	}
+	for range 2 {
+		if err := testwait.Receive(t, "the confirmation and the pass to end", ended); err != nil {
+			t.Error(err)
+		}
+	}
+	for _, root := range []string{"LEGION-900", "LEGION-300"} {
+		if starts := architectStarts(t, pool, root); starts != 1 {
+			t.Errorf("the pass queued %d starts for the architect of %s, want one", starts, root)
+		}
 	}
 }
 
