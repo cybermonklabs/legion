@@ -1,0 +1,14 @@
+# nats-held-session-drops-added-denies: the held session grant is the builder's alone, without the denies that the hub added to the user.
+# package: ./infra/core/
+# must fail: TestTheHeldRenderReplacesOnlyWritersWithNoStopPath/protected-consumers
+--- a/packages/envoy/infra/core/permissions.go
++++ b/packages/envoy/infra/core/permissions.go
+@@ -83,7 +83,7 @@
+ 	kept := Permissions{Publish: *u.Publish, Subscribe: *u.Subscribe}
+ 	switch u.Kind {
+ 	case KindSession:
+-		return u.withDenies(natsgrant.HeldSession()), true
++		return rules(natsgrant.HeldSession()), true
+ 	case KindDaemon:
+ 		return u.withDenies(natsgrant.HeldDaemon()), true
+ 	case KindPermissions:

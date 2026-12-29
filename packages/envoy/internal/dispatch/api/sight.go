@@ -19,36 +19,36 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type sightClass int
+type SightClass int
 
 const (
-	sightUnset sightClass = iota
-	sightPath
-	sightFiltered
-	sightUntilPrivate
-	sightOpenOnly
-	sightOwn
-	sightDeployment
-	sightProjectSettings
+	SightUnset SightClass = iota
+	SightPath
+	SightFiltered
+	SightUntilPrivate
+	SightOpenOnly
+	SightOwn
+	SightDeployment
+	SightProjectSettings
 )
 
 // String is the class as a route's declaration names it, for a refusal of the table and a test's
 // message.
-func (class sightClass) String() string {
+func (class SightClass) String() string {
 	switch class {
-	case sightPath:
+	case SightPath:
 		return "sightPath"
-	case sightFiltered:
+	case SightFiltered:
 		return "sightFiltered"
-	case sightUntilPrivate:
+	case SightUntilPrivate:
 		return "sightUntilPrivate"
-	case sightOpenOnly:
+	case SightOpenOnly:
 		return "sightOpenOnly"
-	case sightOwn:
+	case SightOwn:
 		return "sightOwn"
-	case sightDeployment:
+	case SightDeployment:
 		return "sightDeployment"
-	case sightProjectSettings:
+	case SightProjectSettings:
 		return "sightProjectSettings"
 	}
 	return "sightUnset"
@@ -82,7 +82,7 @@ func holdListedProject(ctx context.Context, viewer model.Viewer, listed string) 
 
 func holdListed(lazy *lazyViewer, viewer model.Viewer, listed string) {
 	lazy.listed.Store(&listed)
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return
 	}
 	at, seen := slices.BinarySearch(viewer.Sees, listed)
@@ -100,35 +100,24 @@ func listedCredential(ctx context.Context, caller string) access.Credential {
 
 func viewerHidesRows(ctx context.Context) bool {
 	viewer, held := viewerFrom(ctx)
-	return held && !viewerSeesEveryRow(viewer)
+	return held && !access.SeesEveryRow(viewer)
 }
 
 func projectSeen(ctx context.Context) func(project string) bool {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	if !held || access.SeesEveryRow(viewer) {
 		return func(string) bool { return true }
 	}
 	return func(project string) bool { return project == "" || slices.Contains(viewer.Sees, project) }
 }
 
-func nodeSeenBy(ctx context.Context, node model.GraphNode) bool {
-	return projectSeen(ctx)(node.Project)
-}
-
-func issueKeyHiddenSQL(keyExpr, viewerParam string) string {
-	return `(case when exists (select 1 from issues held_issue where held_issue.key = ` + keyExpr + `)
-		then not ` + access.IssueProjectClause(keyExpr, viewerParam) + `
-		else exists (select 1 from projects named
-			where named.key = substring(` + keyExpr + ` from '^(.*)-[^-]*$') and not ` + access.ProjectClause("named.key", viewerParam) + `) end)`
-}
-
 func seenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]string, error) {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) || len(keys) == 0 {
+	if !held || access.SeesEveryRow(viewer) || len(keys) == 0 {
 		return keys, nil
 	}
 	rows, err := q.Query(ctx, `select k.key from unnest($1::text[]) with ordinality k(key, ordinality)
-		where not `+issueKeyHiddenSQL("k.key", "$2")+`
+		where not `+access.IssueKeyHiddenClause("k.key", "$2")+`
 		order by k.ordinality`, keys, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read which issues the caller sees: %w", err)
@@ -142,7 +131,7 @@ func seenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]strin
 
 func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	if !held || access.SeesEveryRow(viewer) {
 		return true, nil
 	}
 	var sees bool
@@ -155,6 +144,49 @@ func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
 		return false, fmt.Errorf("read whether the caller sees the ask %s: %w", id, err)
 	}
 	return sees, nil
+}
+
+func asksSeen(ctx context.Context, q store.Queryer, reader model.Viewer, ids []string) (map[string]bool, error) {
+	seen := make(map[string]bool, len(ids))
+	if len(ids) == 0 {
+		return seen, nil
+	}
+	rows, err := q.Query(ctx, `select named.id from unnest($1::text[]) named(id) join asks a on a.id = `+store.CastableUUID("named.id")+`
+		where `+access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2"), ids, access.VisibilityArgument(reader))
+	if err != nil {
+		return nil, fmt.Errorf("read which asks the caller sees: %w", err)
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which asks the caller sees: %w", err)
+	}
+	for _, id := range found {
+		seen[id] = true
+	}
+	return seen, nil
+}
+
+func seenIssues(ctx context.Context, q store.Queryer, keys []string) (map[string]bool, error) {
+	keys, err := seenIssueKeys(ctx, q, keys)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		seen[key] = true
+	}
+	return seen, nil
+}
+
+func missesProject(ctx context.Context, q store.Queryer, reader model.Viewer) (bool, error) {
+	if access.SeesEveryRow(reader) {
+		return false, nil
+	}
+	var every bool
+	if err := q.QueryRow(ctx, `select `+access.EveryProjectClause("$1"), access.VisibilityArgument(reader)).Scan(&every); err != nil {
+		return false, fmt.Errorf("read whether the caller sees every project: %w", err)
+	}
+	return !every, nil
 }
 
 func specFormAnswerFor(ctx context.Context, q store.Queryer, read string, root *string, findings []specFormFinding, list specFormList) (*string, []specFormFinding, specFormList, error) {
@@ -226,18 +258,19 @@ func hiddenIssueKeys(ctx context.Context, q store.Queryer, keys []string) (map[s
 	if err != nil {
 		return nil, err
 	}
-	hidden := make(map[string]bool, len(keys)-len(seen))
+	hidden := make(map[string]bool, len(keys))
 	for _, key := range keys {
-		if !slices.Contains(seen, key) {
-			hidden[key] = true
-		}
+		hidden[key] = true
+	}
+	for _, key := range seen {
+		delete(hidden, key)
 	}
 	return hidden, nil
 }
 
 func seenDescendants(ctx context.Context, q store.Queryer, root string, descendants []string) ([]string, error) {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) || len(descendants) == 0 {
+	if !held || access.SeesEveryRow(viewer) || len(descendants) == 0 {
 		return descendants, nil
 	}
 	rows, err := q.Query(ctx, `
@@ -262,58 +295,20 @@ func seenDescendants(ctx context.Context, q store.Queryer, root string, descenda
 	return slices.DeleteFunc(slices.Clone(descendants), func(key string) bool { return !seen[key] }), nil
 }
 
-func farEndUnseen(ctx context.Context, q store.Queryer, kind, address string) (bool, error) {
+func seenReferences(ctx context.Context, read refs.References) refs.References {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) || kind != refs.BlockNodeKind {
-		return false, nil
+	if !held || access.SeesEveryRow(viewer) {
+		return read
 	}
-	refKey, _, _ := strings.Cut(address, "#")
-	var sees bool
-	err := q.QueryRow(ctx, `select `+access.DocumentClause("a", "$2")+` from artifacts a where a.ref_key = $1`,
-		refKey, access.VisibilityArgument(viewer)).Scan(&sees)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return true, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("read whether the caller sees the document of %s: %w", address, err)
-	}
-	return !sees, nil
-}
-
-func seenReferences(ctx context.Context, q store.Queryer, read refs.References) (refs.References, error) {
-	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
-		return read, nil
-	}
-	seen := referenceSeen(ctx)
-	link := func(link model.ReferenceLink) bool { return !seen(link.Node.Project) }
-	read.Links = slices.DeleteFunc(slices.Clone(read.Links), link)
-	read.LinkedFrom = slices.DeleteFunc(slices.Clone(read.LinkedFrom), link)
-	if len(read.Members) == 0 {
-		return read, nil
-	}
-	refKeys := make([]string, len(read.Members))
-	for index, member := range read.Members {
-		refKeys[index] = member.RefKey
-	}
-	rows, err := q.Query(ctx, `select a.ref_key from artifacts a where a.ref_key = any($1) and `+access.DocumentClause("a", "$2"),
-		refKeys, access.VisibilityArgument(viewer))
-	if err != nil {
-		return refs.References{}, fmt.Errorf("read which documents of the references the caller sees: %w", err)
-	}
-	visible, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return refs.References{}, fmt.Errorf("read which documents of the references the caller sees: %w", err)
-	}
-	read.Members = slices.DeleteFunc(slices.Clone(read.Members), func(member refs.Member) bool {
-		return !slices.Contains(visible, member.RefKey)
-	})
-	return read, nil
+	noProject := func(link model.ReferenceLink) bool { return link.Node.Project == "" }
+	read.Links = slices.DeleteFunc(slices.Clone(read.Links), noProject)
+	read.LinkedFrom = slices.DeleteFunc(slices.Clone(read.LinkedFrom), noProject)
+	return read
 }
 
 func referenceSeen(ctx context.Context) func(project string) bool {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	if !held || access.SeesEveryRow(viewer) {
 		return func(string) bool { return true }
 	}
 	return func(project string) bool { return project != "" && slices.Contains(viewer.Sees, project) }
@@ -348,12 +343,9 @@ func (s *server) requestViewerOf(r *http.Request) (*http.Request, model.Viewer, 
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return r, model.Viewer{}, false, nil
 	}
-	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
-		r = s.withResolvedCaller(r)
-	}
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		return r, model.Viewer{}, false, err
+	actor, _, ok := admittedCallerOf(r)
+	if !ok {
+		return r, model.Viewer{}, false, errNoAdmittedCaller
 	}
 	r = requestWithViewer(r, actor)
 	viewer, err := s.requestViewer(r.Context())
@@ -372,15 +364,17 @@ func viewerReadRefusal(err error) error {
 
 // check's (withinProjectScope, F0's R-35), and the credential's list decides it, with what its
 func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	held := s.holdToSightClass(route, next)
+	held := s.refuseOwnerlessComment(route, s.holdToSightClass(route, next))
 	if holdsEveryCaller(route) {
 		return held
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
-			r = s.withResolvedCaller(r)
+		listed, scoped, err := s.callerProject(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
 		}
-		if listed, scoped := s.callerProject(r); scoped {
+		if scoped {
 			r, viewer, resolved, err := s.requestViewerOf(r)
 			if err != nil {
 				s.writeAuthenticationError(w, r, err)
@@ -422,10 +416,11 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				s.writeHandlerError(w, r, fmt.Errorf("%s is classed %s and its path names no row", name, sightPath))
 			}
 		}
-		notFound, noun := sightNotFound(route)
-		bearerOnly := route.Auth == authBearer
+		notFound, message := sightNotFound(route.ProjectOf, route.IDs)
+		browserLate := callerKindFactsOf(route.Caller.Kind).browserLate
 		return func(w http.ResponseWriter, r *http.Request) {
-			if presented, _ := s.credentialOf(r); bearerOnly && presented == credentialSignIn {
+			caller, human, _ := admittedCallerOf(r)
+			if browserLate && human {
 				next(w, r)
 				return
 			}
@@ -434,19 +429,12 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				s.writeAuthenticationError(w, r, err)
 				return
 			}
-			if route.PrivacyStoresReach {
-				storeName, err := s.privacyStoreOf(r)
-				if err != nil {
-					s.writeAuthenticationError(w, r, err)
-					return
-				}
-				if storeName != "" {
-					next(w, r)
-					return
-				}
+			if route.PrivacyStoresReach && s.privacyStoreOf(caller) != "" {
+				next(w, r)
+				return
 			}
-			if !resolved || viewerSeesEveryRow(viewer) || route.AdminsReach && s.adminReaches(r, viewer, r.PathValue("key")) ||
-				route.AccessAccountsReach && s.isAccessAccount(r) {
+			if !resolved || access.SeesEveryRow(viewer) || route.AdminsReach && s.adminReaches(r, viewer, r.PathValue("key")) ||
+				route.AccessAccountsReach && listsServiceAccount(caller, s.deps.AccessAccounts) {
 				next(w, r)
 				return
 			}
@@ -455,8 +443,12 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				s.writeHandlerError(w, r, err)
 				return
 			}
+			if !found && credentialProvesSession(caller) && slices.Contains(laterPostRoutes, name) {
+				s.refuseMissingMessage(w, r, s.deps.Store.Pool, errMessageMissing)
+				return
+			}
 			if !found || !sees {
-				writeError(w, r, notFound, noun+" not found")
+				writeError(w, r, notFound, message)
 				return
 			}
 			next(w, r)
@@ -511,6 +503,9 @@ func (s *server) documentSocketViewer(r *http.Request) (*http.Request, model.Vie
 	r = requestWithViewer(r, reader.actor)
 	viewer, err := s.requestViewer(r.Context())
 	if err != nil {
+		if ended := socketCheckEndOf(r); ended != nil && r.Context().Err() != nil {
+			return r, model.Viewer{}, false, socketCheckRefusal(ended)
+		}
 		return r, model.Viewer{}, false, err
 	}
 	return r.WithContext(context.WithValue(r.Context(), liveSocketReadKey{}, liveSocketRead{epoch, &viewer})), viewer, true, nil
@@ -522,13 +517,11 @@ var (
 	sightIssueStatement    = `select ` + access.IssueProjectClause("i.key", "$2") + ` from issues i where i.key = $1`
 	sightProjectStatement  = `select ` + access.ProjectClause("p.key", "$2") + ` from projects p where p.key = btrim($1, E' \t\n\r\f\v')`
 	sightArtifactStatement = `select ` + access.DocumentClause("a", "$2") + ` from artifacts a where a.id = $1`
-	sightAskStatement      = `select ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2") + ` from asks a where a.id = $1`
+	sightAskStatement      = `select ` + access.ItemOwnerClause("a.issue_key", "coalesce(a.artifact_id, a.block_artifact_id)", "$2") + ` from asks a where a.id = $1`
 	sightCommentStatement  = `select ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + ` from comments c where c.id = $1`
 	sightMessageStatement  = `select ` + access.MessageClause("m", "$2") + ` from messages m where m.id = $1`
 	sightSessionStatement  = `select ` + access.PartyClause(`array['session:' || $1::text]`, "$2")
-	sightResultStatement   = `select ` + access.IssueProjectClause("c.issue_key", "$2") +
-		` and (c.check_issue_key is null or ` + access.IssueProjectClause("c.check_issue_key", "$2") + `)
-			from check_results c where c.id = $1`
+	sightResultStatement   = `select ` + access.ResultClause("c", "$2") + ` from check_results c where c.id = $1`
 )
 
 var sightStatements = map[projectPath]sightRow{
@@ -549,15 +542,19 @@ type sightRow struct {
 	statement   string
 }
 
-func sightNotFound(route apiRoute) (apicode.Code, string) {
-	row, held := sightStatements[route.ProjectOf]
+func sightNotFound(of ProjectPath, ids *IDRoute) (apicode.Code, string) {
+	row, held := sightStatements[of]
 	if !held {
-		return apicode.NotFound, "row"
+		return apicode.NotFound, "row not found"
 	}
-	if ids := route.IDs; ids != nil && row.kind != "" && ids.Kind == row.kind && !ids.NotFound.IsZero() {
-		return ids.NotFound, row.noun
+	code, message := row.code, row.noun+" not found"
+	if ids != nil && row.kind != "" && ids.Kind == row.kind && !ids.NotFound.IsZero() {
+		code = ids.NotFound
+		if ids.NotFoundMessage != "" {
+			message = ids.NotFoundMessage
+		}
 	}
-	return row.code, row.noun
+	return code, message
 }
 
 func (s *server) sightOf(of projectPath) (sightResolver, bool) {
@@ -590,7 +587,7 @@ func sightClassRefusals(routes []apiRoute) []string {
 			refused = append(refused, name+": classed sightProjectSettings, but is not a write addressed to a project")
 		case pathHeld && !addressed:
 			refused = append(refused, name+": classed "+route.Sight.String()+", and its path names no row whose sight is read (ProjectOf)")
-		case route.Auth == authPublic && route.Sight != sightDeployment:
+		case callerKindFactsOf(route.Caller.Kind).noCredential && route.Sight != sightDeployment:
 			refused = append(refused, name+": a public route answers a caller with no credential, which sees no project's row, and states "+
 				route.Sight.String()+", where sightDeployment is the one class it may state")
 		case route.Method != http.MethodGet && route.Scope == scopeProject && !pathHeld:
@@ -601,14 +598,15 @@ func sightClassRefusals(routes []apiRoute) []string {
 		case addressed && (route.Sight == sightOpenOnly || route.Sight == sightFiltered):
 			refused = append(refused, name+": its path names a row, which "+route.Sight.String()+
 				" serves without reading whether its caller sees that row (sightPath)")
-		case route.AdminsReach && !reachRow(route, adminsReachRows):
+		case route.AdminsReach && !slices.Contains(adminsReachRows, reachPath(route)):
 			refused = append(refused, name+": AdminsReach lets a caller reach a project it does not see, "+
 				"and this route is not a project's access record (adminsReachRows)")
-		case route.AccessAccountsReach && !reachRow(route, accessAccountsReachRows):
+		case route.AccessAccountsReach && !slices.Contains(accessAccountsReachRows, reachPath(route)):
 			refused = append(refused, name+": AccessAccountsReach lets a caller reach a project it does not see, "+
 				"and this route is not a project's membership answer (accessAccountsReachRows)")
-		case route.PrivacyStoresReach && !slices.Contains(privacyStoreRoutes, name):
-			refused = append(refused, name+": PrivacyStoresReach is permitted only for a project's privacy-state and acknowledgement routes")
+		case route.PrivacyStoresReach && (route.Caller.Kind != callerPrivacyStore || !rowHeld(privacyStoresReachRows, route.Method, reachPath(route))):
+			refused = append(refused, name+": PrivacyStoresReach is permitted only on the read of a project's privacy state and the write of an acknowledgement "+
+				"(privacyStoresReachRows) whose caller kind is callerPrivacyStore")
 		}
 	}
 	return refused
@@ -617,9 +615,18 @@ func sightClassRefusals(routes []apiRoute) []string {
 var (
 	adminsReachRows         = []string{"/projects/{key}/access", "/projects/{key}/access/persons/{email}"}
 	accessAccountsReachRows = []string{"/projects/{key}/membership"}
+	privacyStoresReachRows  = map[string]string{projectPrivacyStatePattern: http.MethodGet, projectPrivacyAckPattern: http.MethodPut}
 )
 
-func reachRow(route apiRoute, paths []string) bool {
+func rowHeld(rows map[string]string, method, path string) bool {
+	held, named := rows[path]
+	return named && held == method
+}
+
+func reachPath(route apiRoute) string {
 	path, ok := strings.CutPrefix(route.Pattern, versionPrefix(route.Version))
-	return ok && route.Sight == sightPath && route.ProjectOf == projectPathProject && slices.Contains(paths, path)
+	if !ok || route.Sight != sightPath || route.ProjectOf != projectPathProject {
+		return ""
+	}
+	return path
 }

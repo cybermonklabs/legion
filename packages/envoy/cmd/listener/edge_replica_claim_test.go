@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -18,30 +17,32 @@ import (
 
 func edgeProcessCall(t *testing.T, caller *ciphertokentest.Caller, edge *listenerProcess, token, method, path, body string) (int, string) {
 	t.Helper()
+	ctx, cancel := callContext(t)
+	defer cancel()
 	origin := "http://127.0.0.1:" + strconv.Itoa(edge.port)
 	signed := caller.Signed(t, method, origin+path, token)
-	request, err := http.NewRequest(method, origin+path, strings.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, method, origin+path, strings.NewReader(body))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("%s %s: %v", method, path, err)
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", signed.Header.Get("Authorization"))
 	request.Header.Set("DPoP", signed.Header.Get("DPoP"))
-	response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
+	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
 	defer response.Body.Close()
 	answer, err := io.ReadAll(response.Body)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("%s %s: read the answer: %v", method, path, err)
 	}
 	return response.StatusCode, string(answer)
 }
 
 func TestARoleClaimOnAnotherEdgeReplicaKeepsDelivery(t *testing.T) {
 	t.Parallel()
-	binary := cmdtest.Build(t, "envoy-listener")
+	binary := heldRequestWaitListenerBinary(t)
 	uri := testnats.URL(t)
 	shared := startListenerProcess(t, binary, uri, "replica-claim-shared")
 	shared.waitHealthy(t)
@@ -112,7 +113,7 @@ func TestAnEdgeRoleClaimResumesARelayRunThatEndedForWantOfAnAdmission(t *testing
 	token := rig.personToken(sessionID, "PRIV")
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	requireStatus(t, rig.subscribe(t, token, sessionID), http.StatusOK, "the session's registration")
-	first, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	first, firstSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	requireFrames(t, standIn.collect(t, 1, 30*time.Second), first)
 
 	count := func(level, prefix string) int {
@@ -125,6 +126,8 @@ func TestAnEdgeRoleClaimResumesARelayRunThatEndedForWantOfAnAdmission(t *testing
 		return n
 	}
 
+	awaitAcked(t, rig.consumers, sessionID, firstSeq)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	rig.deps.consumers.admissions.prune(time.Now().Add(time.Hour), func(string) bool { return true })
 	rig.relays.setOwned(false)
 	testwait.Eventually(t, "the session's relay to stop", func() bool { return count("INFO", stopped)+count("WARN", stopped) > 0 })

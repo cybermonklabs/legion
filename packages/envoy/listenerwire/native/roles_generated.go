@@ -7,16 +7,23 @@ package native
 // Generated from ROLE_LEASE_READ_PROTOCOL.
 const RoleLeaseReadProtocol = 1
 
-// LeaseResult is the result a lease read answers, and leaseResults every result. Generated from
-// ROLE_LEASE_RESULTS.
+// LeaseResult is the result a lease read answers: the role's lease, held or released; no lease,
+// where nobody has claimed the role, ever or since its leases were lost, or its holder's session is
+// one the caller may not see, in a project the caller sees; not allowed, where the caller's token
+// does not see the role's project, whether or not the role has a holder; or unavailable, where the
+// lease cannot be read now, or nobody can say now whether the project is public, so the caller asks
+// again. Generated from ROLE_LEASE_RESULTS.
 type LeaseResult string
 
 const (
-	LeaseResultLease   LeaseResult = "lease"
-	LeaseResultNoLease LeaseResult = "no_lease"
+	LeaseResultLease       LeaseResult = "lease"
+	LeaseResultNoLease     LeaseResult = "no_lease"
+	LeaseResultNotAllowed  LeaseResult = "not_allowed"
+	LeaseResultUnavailable LeaseResult = "unavailable"
 )
 
-var leaseResults = []LeaseResult{LeaseResultLease, LeaseResultNoLease}
+// leaseResults is every result, in ROLE_LEASE_RESULTS's order.
+var leaseResults = []LeaseResult{LeaseResultLease, LeaseResultNoLease, LeaseResultNotAllowed, LeaseResultUnavailable}
 
 // HolderState is the state of a held lease's holder session, and holderStates every state.
 // Generated from ROLE_HOLDER_STATES.
@@ -28,15 +35,5 @@ const (
 	HolderGone         HolderState = "gone"
 )
 
+// holderStates is every state, in ROLE_HOLDER_STATES's order.
 var holderStates = []HolderState{HolderLive, HolderUnresponsive, HolderGone}
-
-// ServingSide is the side that serves a role, and servingSides every side. Generated from
-// ROLE_SERVING_SIDES.
-type ServingSide string
-
-const (
-	ServingListener    ServingSide = "listener"
-	ServingRoleService ServingSide = "role_service"
-)
-
-var servingSides = []ServingSide{ServingListener, ServingRoleService}

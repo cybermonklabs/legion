@@ -81,6 +81,7 @@ export const ENVOY_PRESENCE_LIMITS = {
   plugin_version: 256,
   machine_id: 246,
   host: 253,
+  machine_label: 253,
   dir: 4096,
   title: 1024,
   capability: 32,
@@ -137,6 +138,7 @@ export interface EnvoyPresence {
   readonly plugin_version: string;
   readonly machine_id: string;
   readonly host: string;
+  readonly machine_label?: string;
   readonly dir: string;
   readonly title: string;
   readonly capabilities: readonly string[];
@@ -158,20 +160,17 @@ export function presenceKeySubject(sid: string, clientInstanceId: string): strin
 }
 
 function decodeTmuxPlace(reader: RecordReader): EnvoyTmuxPlace {
-  reader.keys(
-    [
-      "socket",
-      "server_pid",
-      "session_name",
-      "window_id",
-      "window_index",
-      "window_name",
-      "pane_id",
-      "pane_index",
-      "zoomed",
-    ],
-    ["layout"]
-  );
+  reader.required([
+    "socket",
+    "server_pid",
+    "session_name",
+    "window_id",
+    "window_index",
+    "window_name",
+    "pane_id",
+    "pane_index",
+    "zoomed",
+  ]);
   const name = ENVOY_PRESENCE_LIMITS.tmux_name;
   const index = ENVOY_PRESENCE_LIMITS.tmux_index;
   return {
@@ -190,23 +189,20 @@ function decodeTmuxPlace(reader: RecordReader): EnvoyTmuxPlace {
   };
 }
 
-export function decodeEnvoyPresence(body: string | Uint8Array): EnvoyPresence {
-  const reader = RecordReader.parse("presence", body).keys(
-    [
-      "protocol",
-      "session_id",
-      "client_instance_id",
-      "instance_missing",
-      "plugin",
-      "plugin_version",
-      "machine_id",
-      "host",
-      "dir",
-      "title",
-      "capabilities",
-    ],
-    ["tmux_place"]
-  );
+export function readEnvoyPresence(reader: RecordReader): EnvoyPresence {
+  reader.required([
+    "protocol",
+    "session_id",
+    "client_instance_id",
+    "instance_missing",
+    "plugin",
+    "plugin_version",
+    "machine_id",
+    "host",
+    "dir",
+    "title",
+    "capabilities",
+  ]);
   reader.protocol(ENVOY_PRESENCE_PROTOCOL);
   const sid = reader.session("session_id");
   const limits = ENVOY_PRESENCE_LIMITS;
@@ -237,6 +233,9 @@ export function decodeEnvoyPresence(body: string | Uint8Array): EnvoyPresence {
     plugin_version: reader.text("plugin_version", limits.plugin_version),
     machine_id: reader.text("machine_id", limits.machine_id),
     host: reader.text("host", limits.host),
+    ...(reader.has("machine_label")
+      ? { machine_label: reader.text("machine_label", limits.machine_label, true) }
+      : {}),
     dir: reader.text("dir", limits.dir),
     title: reader.text("title", limits.title),
     capabilities: capabilities as string[],
@@ -244,6 +243,10 @@ export function decodeEnvoyPresence(body: string | Uint8Array): EnvoyPresence {
       ? { tmux_place: decodeTmuxPlace(reader.object("tmux_place")) }
       : {}),
   };
+}
+
+export function decodeEnvoyPresence(body: string | Uint8Array): EnvoyPresence {
+  return readEnvoyPresence(RecordReader.parse("presence", body));
 }
 
 export function encodeEnvoyPresence(presence: EnvoyPresence): string {
@@ -257,6 +260,7 @@ export function encodeEnvoyPresence(presence: EnvoyPresence): string {
     plugin_version: presence.plugin_version,
     machine_id: presence.machine_id,
     host: presence.host,
+    machine_label: presence.machine_label === "" ? undefined : presence.machine_label,
     dir: presence.dir,
     title: presence.title,
     capabilities: presence.capabilities,
@@ -300,11 +304,6 @@ export interface EnvoyNativePosition {
   readonly accounted_at?: string;
   readonly outcome: EnvoyPositionOutcome;
   readonly repeats: number;
-  /**
-   * The context takes live messages under this record's registration pair and mailbox stream. A
-   * write that names another of either, or that starts read_seq again at 0, leaves it out.
-   */
-  readonly activated?: true;
 }
 
 export function envoyLegacyPositionKey(sid: string): string {
@@ -383,7 +382,7 @@ export function decodeEnvoyNativePosition(body: string | Uint8Array): EnvoyNativ
       "outcome",
       "repeats",
     ],
-    ["accounted_at", "activated"]
+    ["accounted_at"]
   );
   reader.protocol(ENVOY_POSITION_PROTOCOL);
   const mailbox = reader.matching(
@@ -408,33 +407,24 @@ export function decodeEnvoyNativePosition(body: string | Uint8Array): EnvoyNativ
       "source_stream_id is empty exactly when source_seq is 0, for a context that has handled no copy yet"
     );
   }
-  const registrationSeq = reader.integer("registration_seq");
-  const readSeq = reader.integer("read_seq");
-  const activated = reader.has("activated") ? reader.boolean("activated") : undefined;
-  if (activated === false) reader.fail("activated is not true");
-  if (activated && readSeq === 0) reader.fail("activated is true with a read_seq of 0");
-  if (activated && registrationSeq === 0) {
-    reader.fail("activated is true with a registration_seq of 0");
-  }
   return {
     protocol: ENVOY_POSITION_PROTOCOL,
     mailbox_stream_id: reader.streamIdentity("mailbox_stream_id"),
     mailbox_subject: mailbox,
     mailbox_seq: reader.integer("mailbox_seq"),
-    registration_seq: registrationSeq,
+    registration_seq: reader.integer("registration_seq"),
     registration_stream: reader.matching(
       "registration_stream",
       isDigestHex,
       "a SHA-256 digest of 64 lowercase hexadecimal characters"
     ),
-    read_seq: readSeq,
+    read_seq: reader.integer("read_seq"),
     source_stream_id: sourceStreamId,
     source_seq: sourceSeq,
     accounted_seq: accountedSeq,
     ...(accountedAt === undefined ? {} : { accounted_at: accountedAt }),
     outcome,
     repeats: reader.integer("repeats"),
-    ...(activated === undefined ? {} : { activated }),
   };
 }
 
@@ -453,7 +443,6 @@ export function encodeEnvoyNativePosition(position: EnvoyNativePosition): string
     accounted_at: position.accounted_at === "" ? undefined : position.accounted_at,
     outcome: position.outcome,
     repeats: position.repeats,
-    activated: position.activated,
   });
   decodeEnvoyNativePosition(text);
   return text;
@@ -534,7 +523,7 @@ export function parseEnvoyTransitionReason(reason: string): string | undefined {
   return isRandomId(transfer) ? transfer : undefined;
 }
 
-export function isFollowedSubject(subject: string): boolean {
+function isFollowedSubject(subject: string): boolean {
   if (!subject.startsWith("notifications.") || utf8Bytes(subject) > SUBJECT_MAX_BYTES) return false;
   if (BLANK_OR_CONTROL.test(subject)) return false;
   const tokens = subject.split(".");

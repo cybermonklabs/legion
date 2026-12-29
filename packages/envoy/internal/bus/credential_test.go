@@ -14,12 +14,11 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natscred"
 )
 
 func seedFile(t *testing.T, contents string) string {
@@ -115,35 +114,6 @@ func TestAClientWithNoSeedIsRefusedByAServerThatRequiresOne(t *testing.T) {
 	}
 }
 
-type fixedToken string
-
-func (f fixedToken) Read() (string, error) { return string(f), nil }
-
-// A client made WithServiceToken presents the CONNECT user it names and, as the password, the
-// token its reader answers, to a server that admits only that user with that password, and reads
-// none of the four credential variables, though its environment names a seed that is no seed
-// beside a service token file that is not there.
-func TestAServiceTokenPresentsItsUserAndItsReadersToken(t *testing.T) {
-	t.Parallel()
-	const token = "the-platform-token"
-	_, uri := testnats.StartConfig(t, "authorization {\n  users = [{user: \""+natscred.CatchupStoreUser+"\", password: \""+token+"\"}]\n}\n", nil, false)
-	environment := &recordedEnvironment{values: map[string]string{bus.NkeySeedEnvVar: "not a seed", bus.ServiceTokenFileEnvVar: filepath.Join(t.TempDir(), "missing")}}
-	conn, err := bus.Dial("service-token", []string{uri}, environment.lookup, bus.WithServiceToken(natscred.CatchupStoreUser, fixedToken(token)))
-	if err != nil {
-		t.Fatalf("Dial as %s with the reader's token: %v", natscred.CatchupStoreUser, err)
-	}
-	t.Cleanup(conn.Close)
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
-		t.Fatalf("flush the connection the server admitted: %v", err)
-	}
-	asked := environment.names()
-	for _, name := range []string{"NATS_NKEY_SEED_FILE", bus.NkeySeedEnvVar, bus.ServiceTokenFileEnvVar, bus.ServiceGoogleAudienceEnvVar} {
-		if slices.Contains(asked, name) {
-			t.Errorf("Dial with a service token read %s (it read %v)", name, asked)
-		}
-	}
-}
-
 type recordedEnvironment struct {
 	values map[string]string
 	mu     sync.Mutex
@@ -167,6 +137,7 @@ func (e *recordedEnvironment) names() []string {
 type keptConnections chan *nats.Conn
 
 func (k keptConnections) Keep(_ context.Context, nc *nats.Conn) { k <- nc }
+func (k keptConnections) Failed(error)                          {}
 
 // A connection Dial is given its credential for (WithCredential) presents that credential to a
 // server that admits only its nkey user, and reads none of the four credential variables: its
@@ -197,7 +168,7 @@ func TestAGivenCredentialIsPresentedAndNoCredentialVariableIsRead(t *testing.T) 
 		t.Fatalf("Dial with a given credential: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the connection the server admitted: %v", err)
 	}
 	if beside := testwait.Receive(t, "the keeper's run beside the connection", kept); beside != conn {
@@ -211,6 +182,16 @@ func TestAGivenCredentialIsPresentedAndNoCredentialVariableIsRead(t *testing.T) 
 	}
 	if !slices.Contains(asked, bus.SOCKS5ProxyEnvVar) {
 		t.Errorf("Dial with a given credential never read %s (it read %v)", bus.SOCKS5ProxyEnvVar, asked)
+	}
+
+	for name, connect := range map[string]func([]string, ...bus.ConnectOption) (*bus.Client, error){"Connect": bus.Connect, "ConnectOwningStream": bus.ConnectOwningStream} {
+		client, err := connect([]string{uri}, bus.WithEnvironment(environment.lookup), bus.WithCredential(given, kept))
+		if err == nil {
+			client.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "keeper") {
+			t.Errorf("%s with a keeper, which it would never tell of a refusal = %v, want a refusal that names the keeper", name, err)
+		}
 	}
 
 	remote := &recordedEnvironment{values: unusable}

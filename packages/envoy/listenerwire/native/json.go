@@ -9,7 +9,7 @@ import (
 
 const notWrittenText = "not the one text of what it holds"
 
-func CheckJSONText(raw []byte) error {
+func checkJSONText(raw []byte) error {
 	if !utf8.Valid(raw) {
 		return errors.New("not UTF-8")
 	}
@@ -55,37 +55,19 @@ func escapedUnit(raw []byte, at int) (rune, bool) {
 	return unit, true
 }
 
-func IsJSONNull(raw json.RawMessage) bool {
+func isJSONNull(raw json.RawMessage) bool {
 	return string(bytes.TrimSpace(raw)) == "null"
 }
 
-func WholeNumber(raw json.RawMessage, max uint64) (uint64, bool) {
+func wholeNumber(raw json.RawMessage, max uint64) (uint64, bool) {
 	var number uint64
-	if IsJSONNull(raw) || json.Unmarshal(raw, &number) != nil || number > max {
+	if isJSONNull(raw) || json.Unmarshal(raw, &number) != nil || number > max {
 		return 0, false
 	}
 	return number, true
 }
 
-// jsonObject is raw as one JSON object's members, and false for any other JSON value.
-func jsonObject(raw json.RawMessage) (map[string]json.RawMessage, bool) {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil || fields == nil {
-		return nil, false
-	}
-	return fields, true
-}
-
-// jsonString is raw as a JSON string's text, and false for any other JSON value.
-func jsonString(raw json.RawMessage) (string, bool) {
-	var text string
-	if IsJSONNull(raw) || json.Unmarshal(raw, &text) != nil {
-		return "", false
-	}
-	return text, true
-}
-
-func AppendJSONString(dst []byte, s string) []byte {
+func appendJSONString(dst []byte, s string) []byte {
 	const hexDigits = "0123456789abcdef"
 	dst = append(dst, '"')
 	for i := range len(s) {

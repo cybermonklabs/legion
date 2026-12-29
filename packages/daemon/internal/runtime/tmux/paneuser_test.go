@@ -147,7 +147,12 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 			t.Fatalf("Spawn under a pane user: %v", err)
 		}
 		command := f.paneCommand(t)
-		marker, after, cut := strings.Cut(command, " && ")
+		generation, launch, cut := strings.Cut(command, " && ")
+		wantGeneration := "export LEGION_GENERATION=" + strconv.FormatUint(spec.Generation, 10)
+		if !cut || generation != wantGeneration {
+			t.Fatalf("the pane's command begins %q, want %q", generation, wantGeneration)
+		}
+		marker, after, cut := strings.Cut(launch, " && ")
 		if !cut || !strings.HasPrefix(marker, f.tmuxPath+" set-option -w -t \"$TMUX_PANE\" @legion_owner ") {
 			t.Fatalf("the pane's command begins %q, want the ownership marker run by the daemon's own tmux", command)
 		}

@@ -18,33 +18,16 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// clickHouseDurables are the durables ClickHouse's reader pulls, each with the stream it reads.
 var clickHouseDurables = []struct{ stream, name string }{{bus.Stream, bus.ClickHouseDurable}, {topology.CIEventsStream, topology.ClickHouseCIDurable}}
 
-// dispatchDeliver is the deliver subject of the drive's Dispatch durable: under nats.go's inbox
-// root, which JETSTREAM exports to CLIENTS as _INBOX.> at the first hold and _INBOX.notifications.>
-// at the containment cut.
 const dispatchDeliver = "_INBOX.notifications.layout_dispatch"
 
-// clickHouseDrive is one drive of ClickHouse's reader on a step's render: its rig, the reader's
-// connection, and each message the reader's _INBOX.> subscription received, up to the confirmation
-// of its last acknowledgement, that is not its own.
 type clickHouseDrive struct {
 	r       *stepRig
 	reader  *rigClient
 	foreign []*natsgo.Msg
 }
 
-// driveClickHouseReader is TestClickHouseReceivesOnlyItsOwnReplies' drive on step's render. With
-// each of ClickHouse's durables holding a message, the reader, subscribed to every reply inbox,
-// pulls one message from each while a listener-grant client creates its durable and pulls a
-// message and a Dispatch-grant client's push durable delivers a message to its inbox; then it
-// acknowledges both, each acknowledgement confirmed on its own inbox, and each durable's
-// acknowledgement floor moves. The reader is the user calloutd admits, or the static user seated
-// where seated is not nil, connected with clickHouseInbox. A message is the reader's own when it
-// answers on clickHouseInbox or is a delivery whose acknowledgement subject names one of its
-// durables. The server sends a connection its messages in order, so another client's reply, sent
-// before the last confirmation, comes before it.
 func driveClickHouseReader(t *testing.T, step natslayout.Step, seated *rigStatic) clickHouseDrive {
 	t.Helper()
 	sides, added := storeSides(t, natsLayout(t, step), bus.Stream, topology.CIEventsStream)
@@ -136,7 +119,6 @@ func driveClickHouseReader(t *testing.T, step natslayout.Step, seated *rigStatic
 	return clickHouseDrive{r: r, reader: reader, foreign: foreign}
 }
 
-// described is each message as its subject and its reply subject, for a failure to name.
 func described(msgs []*natsgo.Msg) []string {
 	var lines []string
 	for _, m := range msgs {
@@ -173,9 +155,6 @@ func TestClickHouseReceivesOnlyItsOwnRepliesAtTheContainmentCut(t *testing.T) {
 	})
 }
 
-// inGlobal is text with users added to its authorization block, outside every account, where the
-// server holds them in $G. A step's render, whose authorization block holds the callout alone, gets
-// a users list there first.
 func inGlobal(t *testing.T, text string, users ...*rigStatic) string {
 	t.Helper()
 	const block, list = "authorization {\n", "authorization {\n  users: [\n"

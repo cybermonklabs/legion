@@ -8,8 +8,8 @@
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/family-layout-dispatch/default-legacy
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -328,7 +328,7 @@
- 	// client's deliveries.
+@@ -299,7 +299,7 @@
+ 	}
  	if step == StepContainment {
  		var watched []string
 -		for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.PrivateProjectsBucket, bus.WebhookRedeliveryBucket} {

@@ -50,7 +50,6 @@ func TestAPendingStartIsNotLoweredToAnOlderResumeRecord(t *testing.T) {
 	waitForAckFloor(t, consumers, session, acked)
 	held := publishStored(t, owner, agent, "held")
 	requireNext(t, pull, held, "the message the session holds unacked")
-	pull.Stop()
 	waitForAckPending(t, consumers, session, 1)
 	waitForStoredState(t, owner, session)
 

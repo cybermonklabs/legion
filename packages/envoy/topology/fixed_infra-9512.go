@@ -1,276 +1,104 @@
 package topology
 
 import (
-	"time"
+	"fmt"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// The names of the mark stores, which the fixed settings below declare and Declared does not
-// provision.
-const (
-	// SessionMarksBucket holds fan-out's mark.<sid> records, the held.<sid> key of each session an
-	// owner holds, the keys fanout-identity, ends-identity, reconcile-gen and fanout-fence, and the
-	// hold's hold.barrier and the role service's roles-fence.
-	SessionMarksBucket = native.MarksBucket
-	// SessionEndsBucket holds the owners' end keys end.<owner>.<sid>, the operator's end keys
-	// end.<owner>.<sid>.op, and the hold's hold.barrier.
-	SessionEndsBucket = native.EndsBucket
-)
+// SessionMarksBucket holds the mark of each suspended session, mark.<owner>.<session>, and each
+// owner's complete.<owner>.
+const SessionMarksBucket = native.MarksBucket
 
-// MarkStandingMax is M, the most marks standing at once: ten times the live sessions of the
-// marked-mail problem's table.
-const MarkStandingMax = 21_700
+const roleAnswersBucket = "envoy_role_succession"
 
-// MarkWindowMinutes is W, the longest an end key or an ended record stays, in minutes: twice the
-// end-key keep of 96 hours from fan-out's answer, plus the 24 hours within which that answer comes
-// while a writer hold of ENVOY_MAILBOXES may stand, 216 hours.
-const MarkWindowMinutes = 12_960
+// SessionMarksMaxKeys is the most mark keys at once: ten times today's live sessions with a mark that
+// stands, and as many ends, which stay for native.MarkEndedTTL.
+const SessionMarksMaxKeys = 2 * 21_700
 
-// MarkTombstoneKeepMinutes is the tombstone keep, in minutes: a markcopy.<sid> tombstone stays 96
-// hours from its record's deletion, the end-key keep's span.
-const MarkTombstoneKeepMinutes = 5_760
+const sessionMarksMaxBytes = 240 << 20
 
-// RestoredRecordWindow is the restored-record window: a partition's owner closes the window of its
-// marks-repair.<partition> report this long after the report's window_start.
-const RestoredRecordWindow = 60 * time.Minute
-
-// RepairReportPoll is how often the read-only follow-up to a repair reads marks-repair again, so
-// that follow-up waits at most RestoredRecordWindow plus RepairReportPoll, 61 minutes, for the
-// repair's report to close.
-const RepairReportPoll = time.Minute
-
-// MarkCompareAndSetHeaderBytes is the header block of a compare-and-set write to a file-store
-// bucket at the largest sequence a file store keeps, 70 bytes: NATS/1.0 and CRLF, a
-// Nats-Expected-Last-Subject-Sequence line naming 2^62 - 1, 19 digits, and a CRLF. nats-server's
-// file store holds flags in a sequence's two top bits (server/filestore.go:9424-9426 at v2.15.4),
-// so it stores no sequence of 20 digits, and a compare-and-set that a bucket stores names a
-// sequence that bucket stores.
-const MarkCompareAndSetHeaderBytes = len("NATS/1.0\r\n") + len("Nats-Expected-Last-Subject-Sequence: 4611686018427387903\r\n") + len("\r\n")
-
-// MarkOwnerEndKeyHeaderBytes is the header block of an owner's put of its end key, 59 bytes:
-// NATS/1.0 and CRLF, a Nats-Msg-Id line of 32 hexadecimal characters, and a CRLF.
-const MarkOwnerEndKeyHeaderBytes = len("NATS/1.0\r\n") + len("Nats-Msg-Id: 0123456789abcdef0123456789abcdef\r\n") + len("\r\n")
-
-// markRecordWriteHeaderBytes is the header block of fan-out's compare-and-set write to
-// SessionMarksBucket, 116 bytes: MarkCompareAndSetHeaderBytes and the Nats-Expected-Stream line
-// naming the bucket's stream, which bus.Client.PublishIfLastSubjectSequence sets beside it.
-const markRecordWriteHeaderBytes = MarkCompareAndSetHeaderBytes + len(nats.ExpectedStreamHdr+": KV_"+SessionMarksBucket+"\r\n")
-
-const (
-	markPartitionMaxDigits = len("4294967295")
-	markSequenceMaxDigits  = len("4611686018427387903")
-
-	markFanoutWriteHeaderMaxBytes = len("NATS/1.0\r\n") +
-		len("Nats-Batch-Id: \r\n") + 64 +
-		len("Nats-Batch-Sequence: \r\n") + markSequenceMaxDigits +
-		len("Nats-Expected-Stream: KV_"+native.FanoutBucket+"\r\n") +
-		len("Nats-Expected-Last-Subject-Sequence: \r\n") + markSequenceMaxDigits +
-		len("Nats-Expected-Last-Subject-Sequence-Subject: $KV."+native.FanoutBucket+".owner.\r\n") + markPartitionMaxDigits +
-		len("Nats-Batch-Commit: 1\r\n") +
-		len("\r\n")
-
-	sessionMarksMaxValueBytes = max(
-		native.MarkRecordMaxBytes,
-		native.HeldMaxBytes,
-		native.FanoutIdentityRecordMaxBytes,
-		native.IdentityRecordMaxBytes,
-		native.ReconcileGenMaxBytes,
-		native.FanoutFenceMaxBytes,
-	)
-)
-
-// SessionMarksFixedSettings declares SessionMarksBucket without capacity, as the stream its bucket
-// is: the stream nats.go makes for a bucket of one version per key on file storage at three
-// replicas with no age limit (bucketStream), which discards new writes and answers direct gets, as
-// the fenced record reads and Dispatch's suspension read need. Deletes are allowed, since fan-out
-// removes a key only by STREAM.MSG.DELETE of its one message, while purges and roll-ups are refused,
-// with no atomic batch and no per-message TTL. Its MaxValueSize is the largest value of its keys,
-// native.MarkRecordMaxBytes among them, the header block of fan-out's compare-and-set
-// (markRecordWriteHeaderBytes) and the Nats-Request-Info line FANOUT's import adds
-// (RequestInfoHeaderMaxBytes): nats-server holds a message's header block and value together to its
-// stream's MaxMsgSize, so the largest record fan-out writes is stored. It is not a row of Declared:
-// its byte limit is capacity sized by SessionMarksNeedBytes from population inputs not yet
-// measured, so production provisions none of it until the provisioning table's owner adds a row
-// derived from this value. Each call returns fresh values, which a caller may change.
-func SessionMarksFixedSettings() Store {
-	marks := markBucketStream(SessionMarksBucket, int32(sessionMarksMaxValueBytes+markRecordWriteHeaderBytes+RequestInfoHeaderMaxBytes))
-	return Store{
-		Stream: &marks,
-		Owner:  "INFRA-9512",
-		Source: "dispatch://INFRA-9512/spec#b-m-stores (component 6: discard new, history 1, no age limit, deny_delete false, deny_purge true, roll-ups off, allow_atomic false, and allow_direct true for the fenced record reads and Dispatch's suspension read); MaxValueSize is the largest value of the mark records (listenerwire/native), the header of fan-out's compare-and-set and the longest Nats-Request-Info line its import adds (dispatch://INFRA-9512/comment/f2aaeb98-80ba-42e1-8251-8f263efb557e); capacity is the provisioning table's row, from SessionMarksNeedBytes",
+// SessionMarks declares SessionMarksBucket under identity, a new random envoy_stream_id at each making of
+// the store, with the fixed reader of each owner in owners. The caller gives the identity and the owners,
+// so Declared does not hold it. It keeps one version of each key with no age limit, and refuses a write
+// once it is full: a mark, whose agent then stays awake, or an end, which its writer tries again. Its
+// limit is twice what SessionMarksMaxKeys marks take, each at its largest. A write may name a time to
+// live, which an end does. Purges and roll-ups are refused, so a write to one key removes no other. It has
+// no backup: after a loss it starts empty under a new identity, and the owners write their marks again.
+func SessionMarks(identity string, owners ...string) (Store, error) {
+	if _, err := native.EncodeComplete(native.Complete{Store: identity}); err != nil {
+		return Store{}, fmt.Errorf("topology: the store of marks under identity %q: %w", identity, err)
 	}
-}
-
-// SessionEndsFixedSettings declares SessionEndsBucket without capacity, with the settings of
-// SessionMarksFixedSettings, direct gets among them, since the operator's end command reads
-// end.<owner>.<sid>.op by a direct get. Its MaxValueSize is native.MarkEndMaxBytes, the larger
-// header block of the end keys' two writers, the operator's compare-and-set
-// (MarkCompareAndSetHeaderBytes) above the owner's Nats-Msg-Id (MarkOwnerEndKeyHeaderBytes), and the
-// longest Nats-Request-Info line their imports add (RequestInfoHeaderMaxBytes). It is not a row of
-// Declared: its byte limit is capacity sized by SessionEndsNeedBytes from population inputs not yet
-// measured, so production provisions none of it until the provisioning table's owner adds a row
-// derived from this value. Each call returns fresh values, which a caller may change.
-func SessionEndsFixedSettings() Store {
-	ends := markBucketStream(SessionEndsBucket, int32(native.MarkEndMaxBytes+max(MarkCompareAndSetHeaderBytes, MarkOwnerEndKeyHeaderBytes)+RequestInfoHeaderMaxBytes))
-	return Store{
-		Stream: &ends,
-		Owner:  "INFRA-9512",
-		Source: "dispatch://INFRA-9512/spec#b-m-stores (component 6: discard new, history 1, no age limit, deny_delete false, deny_purge true, roll-ups off, allow_atomic false); allow_direct true for the operator's direct get of an end key; MaxValueSize is native.MarkEndMaxBytes, the larger of its writers' header blocks and the longest Nats-Request-Info line their imports add (dispatch://INFRA-9512/comment/f2aaeb98-80ba-42e1-8251-8f263efb557e); capacity is the provisioning table's row, from SessionEndsNeedBytes",
-	}
-}
-
-func markBucketStream(bucket string, maxValueBytes int32) nats.StreamConfig {
-	stream := bucketStream(&nats.KeyValueConfig{
-		Bucket:       bucket,
-		History:      1,
-		MaxValueSize: maxValueBytes,
-		Storage:      nats.FileStorage,
-		Replicas:     3,
+	marks := bucketStream(&nats.KeyValueConfig{
+		Bucket:   SessionMarksBucket,
+		History:  1,
+		MaxBytes: sessionMarksMaxBytes,
+		Storage:  nats.FileStorage,
+		Replicas: 3,
 	})
-	stream.DenyDelete = false
-	stream.DenyPurge = true
-	stream.AllowRollup = false
-	return stream
+	marks.DenyDelete = false
+	marks.DenyPurge = true
+	marks.AllowRollup = false
+	marks.AllowMsgTTL = true
+	marks.Metadata = map[string]string{consumernames.StreamIdentityMetadataKey: identity}
+	store := Store{
+		Stream: &marks,
+		Owner:  "dispatch://INFRA-9512",
+		Source: "dispatch://INFRA-9512/spec#b-m-stores: no age limit, no backup, Nats-TTL for an end, no purge and no roll-up; dispatch://INFRA-9512/comment/2709b98f-f122-4f00-8800-0502d860c4c2 for the size; a delete is allowed for the barrier of a hold",
+	}
+	for _, owner := range owners {
+		readers, err := OwnerReaders(identity, owner)
+		if err != nil {
+			return Store{}, err
+		}
+		store.Consumers = append(store.Consumers, readers[0].Consumer)
+	}
+	return store, nil
 }
 
-func markEndedSessions(live, starts uint64) uint64 {
-	return live + MarkStandingMax + MarkWindowMinutes*starts
+// OwnerReader is the fixed reader of one owner in one stream.
+type OwnerReader struct {
+	Stream   string
+	Consumer Consumer
 }
 
-// MarkRecordsMaxCount is R = M + D, the most mark.<sid> records at once, one for each session, for
-// live sessions live when the window opens and starts session starts a minute. D = L + M + W × S
-// is the sessions that can hold an ended record within W: each session live when the window opens,
-// each session marked then, which has no presence and so is not live, and each session that starts
-// within the window. S is ten times the highest average session start rate over any 24-hour
-// window, rounded up to a whole start a minute: W is 9 whole days, and each day holds at most
-// 1,440 × S starts, so W × S, 12,960 × S, bounds the starts D counts.
-func MarkRecordsMaxCount(live, starts uint64) uint64 {
-	return MarkStandingMax + markEndedSessions(live, starts)
-}
+// OwnerReaderName is the durable name of each of owner's three readers.
+func OwnerReaderName(owner string) string { return "marks-" + owner }
 
-// MarkTombstonesMaxCount is T = L + M + (W + the tombstone keep) × S, the most markcopy.<sid>
-// tombstones at once, for live sessions live when the window opens and starts session starts a
-// minute. S is ten times the highest average session start rate over any 24-hour window, rounded
-// up to a whole start a minute: W and the tombstone keep are 13 whole days, and each day holds at
-// most 1,440 × S starts, so 18,720 × S bounds the starts T counts.
-func MarkTombstonesMaxCount(live, starts uint64) uint64 {
-	return live + MarkStandingMax + (MarkWindowMinutes+MarkTombstoneKeepMinutes)*starts
-}
-
-// EndKeysMaxCount is 2 × O × D, the most end keys at once: an owner key end.<owner>.<sid> and an
-// operator key end.<owner>.<sid>.op for each of owners owners and each session D counts, for live
-// sessions live when the window opens and starts session starts a minute. S is ten times the
-// highest average session start rate over any 24-hour window, rounded up to a whole start a minute:
-// W is 9 whole days, and each day holds at most 1,440 × S starts, so 12,960 × S bounds the starts
-// D counts.
-func EndKeysMaxCount(live, starts, owners uint64) uint64 {
-	return 2 * owners * markEndedSessions(live, starts)
-}
-
-func sessionMarksKeyBytes(key, value int) uint64 {
-	return uint64(StoredRecordBytes(len("$KV."+SessionMarksBucket+".")+key, MarkCompareAndSetHeaderBytes, value))
-}
-
-// SessionMarksRecordBytes is the bytes SessionMarksBucket's stream stores for one mark.<sid> record
-// at its bound: the longest key, fan-out's compare-and-set header block and
-// native.MarkRecordMaxBytes, as StoredRecordBytes counts them. SessionMarksNeedBytes counts each
-// record at this size.
-func SessionMarksRecordBytes() uint64 {
-	return sessionMarksKeyBytes(len(native.MarkRecordKeyPrefix)+native.NativeSessionIDMaxBytes, native.MarkRecordMaxBytes)
-}
-
-const sessionEndsOwnerKeyMaxBytes = len("$KV."+SessionEndsBucket+"."+native.EndKeyPrefix) + native.MarkOwnerMaxBytes + len(".") + native.NativeSessionIDMaxBytes
-
-// SessionEndsOwnerKeyBytes is the bytes SessionEndsBucket's stream stores for one owner's end key
-// end.<owner>.<sid> at its bound: the longest key, the owner's Nats-Msg-Id header block and
-// native.MarkEndMaxBytes. SessionEndsNeedBytes counts each owner key at this size.
-func SessionEndsOwnerKeyBytes() uint64 {
-	return uint64(StoredRecordBytes(sessionEndsOwnerKeyMaxBytes, MarkOwnerEndKeyHeaderBytes, native.MarkEndMaxBytes))
-}
-
-// SessionEndsOperatorKeyBytes is the bytes SessionEndsBucket's stream stores for one operator's
-// end key end.<owner>.<sid>.op at its bound: the longest key, the operator's compare-and-set
-// header block and native.MarkEndMaxBytes. SessionEndsNeedBytes counts each operator key at this
-// size.
-func SessionEndsOperatorKeyBytes() uint64 {
-	return uint64(StoredRecordBytes(sessionEndsOwnerKeyMaxBytes+len(native.EndOperatorSuffix), MarkCompareAndSetHeaderBytes, native.MarkEndMaxBytes))
-}
-
-func fanoutMarkKeyBytes(key, value int) uint64 {
-	return uint64(StoredRecordBytes(len("$KV."+native.FanoutBucket+".")+key, markFanoutWriteHeaderMaxBytes, value))
-}
-
-// SessionMarksNeedBytes is the most bytes SessionMarksBucket holds, for live sessions live when the
-// window opens and starts session starts a minute: its terms alone, with no free room, each key at
-// its stored size at its bound (StoredRecordBytes), its subject at the longest session id
-// (native.NativeSessionIDMaxBytes), the header block of fan-out's compare-and-set
-// (MarkCompareAndSetHeaderBytes) and its largest value, times its count. Those are
-// MarkRecordsMaxCount mark.<sid> records at native.MarkRecordMaxBytes, a held.<sid> key for each
-// record and tombstone, one each of fanout-identity, ends-identity, reconcile-gen and fanout-fence,
-// and the hold's hold.barrier and the role service's roles-fence, which no mark record bounds, each
-// at the bucket's largest value. A caller passes starts (S) rounded up to the next whole session
-// start a minute.
-func SessionMarksNeedBytes(live, starts uint64) uint64 {
-	records := MarkRecordsMaxCount(live, starts)
-	held := records + MarkTombstonesMaxCount(live, starts)
-	return records*SessionMarksRecordBytes() +
-		held*sessionMarksKeyBytes(len(native.HeldKeyPrefix)+native.NativeSessionIDMaxBytes, native.HeldMaxBytes) +
-		sessionMarksKeyBytes(len(native.FanoutIdentityKey), native.FanoutIdentityRecordMaxBytes) +
-		sessionMarksKeyBytes(len(native.EndsIdentityKey), native.IdentityRecordMaxBytes) +
-		sessionMarksKeyBytes(len(native.ReconcileGenKey), native.ReconcileGenMaxBytes) +
-		sessionMarksKeyBytes(len(native.FanoutFenceKey), native.FanoutFenceMaxBytes) +
-		sessionMarksKeyBytes(len("hold.barrier"), sessionMarksMaxValueBytes) +
-		sessionMarksKeyBytes(len("roles-fence"), sessionMarksMaxValueBytes)
-}
-
-// SessionEndsNeedBytes is the most bytes SessionEndsBucket holds, for live sessions live when the
-// window opens, starts session starts a minute and owners owners: its terms alone, with no free
-// room, each key at its stored size at its bound (StoredRecordBytes) under the longest owner token
-// (native.MarkOwnerMaxBytes) and session id, with native.MarkEndMaxBytes of value. Those are the
-// EndKeysMaxCount end keys, half of them owner keys end.<owner>.<sid> under the owner's
-// Nats-Msg-Id (MarkOwnerEndKeyHeaderBytes) and half operator keys end.<owner>.<sid>.op under the
-// operator's compare-and-set (MarkCompareAndSetHeaderBytes), and the hold's hold.barrier at the
-// bucket's largest value under a compare-and-set. A caller passes starts (S) rounded up to the next
-// whole session start a minute.
-func SessionEndsNeedBytes(live, starts, owners uint64) uint64 {
-	each := owners * markEndedSessions(live, starts)
-	return each*SessionEndsOwnerKeyBytes() +
-		each*SessionEndsOperatorKeyBytes() +
-		uint64(StoredRecordBytes(len("$KV."+SessionEndsBucket+".hold.barrier"), MarkCompareAndSetHeaderBytes, native.MarkEndMaxBytes))
-}
-
-// FanoutMarkTermsBytes is the most bytes the mark core's keys take in envoy_fanout, for live
-// sessions live when the window opens, starts session starts a minute, owners owners and partitions
-// partitions: its terms alone, each key at its stored size at its bound, its subject at the longest
-// owner token, session id and partition, the largest header block of a partition owner's state
-// batch message (its batch id at nats-server's 64-byte bound, its batch sequence, the stream and
-// last sequence it expects, the owner key whose sequence it expects and the commit), its largest
-// value (StoredRecordBytes), times its count. Those are a markcopy.<sid> copy of each of
-// MarkRecordsMaxCount records at native.MarkCopyMaxBytes (V); MarkTombstonesMaxCount tombstones,
-// markcopy.<sid> values of at most V too; a markheld.<sid> key for each record and tombstone;
-// 2 × EndKeysMaxCount answered keys, answered.<owner>.<sid> and answered.<owner>.<sid>.op, since a
-// new identity can start each end key's keep again once; one marks-repair.<partition> for each
-// partition and one marks-repair; and one each of marks-identity, ends-identity, marks-reconciled
-// and wake-key. The purge markers of removed keys are not in it. A caller passes starts (S)
-// rounded up to the next whole session start a minute.
-func FanoutMarkTermsBytes(live, starts, owners uint64, partitions uint32) uint64 {
-	records := MarkRecordsMaxCount(live, starts)
-	tombstones := MarkTombstonesMaxCount(live, starts)
-	answered := 2 * EndKeysMaxCount(live, starts, owners)
-	copyKey := len(native.MarkCopyKeyPrefix) + native.NativeSessionIDMaxBytes
-	heldKey := len(native.MarkHeldKeyPrefix) + native.NativeSessionIDMaxBytes
-	answeredKey := len(native.AnsweredKeyPrefix) + native.MarkOwnerMaxBytes + len(".") + native.NativeSessionIDMaxBytes + len(native.EndOperatorSuffix)
-	return records*fanoutMarkKeyBytes(copyKey, native.MarkCopyMaxBytes) +
-		tombstones*fanoutMarkKeyBytes(copyKey, native.MarkCopyMaxBytes) +
-		(records+tombstones)*fanoutMarkKeyBytes(heldKey, native.MarkHeldMaxBytes) +
-		answered*fanoutMarkKeyBytes(answeredKey, native.EndAnsweredMaxBytes) +
-		uint64(partitions)*fanoutMarkKeyBytes(len(native.MarksRepairKeyPrefix)+markPartitionMaxDigits, native.MarksRepairPartitionMaxBytes) +
-		fanoutMarkKeyBytes(len(native.MarksRepairKey), native.MarksRepairMaxBytes) +
-		fanoutMarkKeyBytes(len(native.MarksIdentityKey), native.IdentityRecordMaxBytes) +
-		fanoutMarkKeyBytes(len(native.EndsIdentityKey), native.IdentityRecordMaxBytes) +
-		fanoutMarkKeyBytes(len(native.MarksReconciledKey), native.MarksReconciledMaxBytes) +
-		fanoutMarkKeyBytes(len(native.WakeKeyKey), native.WakeKeyValueMaxBytes)
+// OwnerReaders declares the three fixed readers of owner: its own keys in the store of marks, fan-out's
+// answers and the role service's. Provisioning makes them, and the owner resets and reads them by name.
+// Each is filtered to this owner's keys, since another owner's name and titles can be private. The owner
+// may not read the state of the store, so its reader there carries the store's identity: whoever makes
+// the store under a new identity makes this reader with it.
+func OwnerReaders(identity, owner string) ([]OwnerReader, error) {
+	if _, err := native.CompleteKey(owner); err != nil {
+		return nil, fmt.Errorf("topology: the readers of owner %q: %w", owner, err)
+	}
+	reader := func(bucket string, metadata map[string]string, keys ...string) OwnerReader {
+		filters := make([]string, len(keys))
+		for i, key := range keys {
+			filters[i] = "$KV." + bucket + "." + key
+		}
+		return OwnerReader{Stream: "KV_" + bucket, Consumer: Consumer{
+			Config: nats.ConsumerConfig{
+				Durable:        OwnerReaderName(owner),
+				DeliverPolicy:  nats.DeliverAllPolicy,
+				AckPolicy:      nats.AckNonePolicy,
+				ReplayPolicy:   nats.ReplayInstantPolicy,
+				FilterSubjects: filters,
+				Metadata:       metadata,
+			},
+			Owner:  "dispatch://INFRA-9512",
+			Source: "dispatch://INFRA-9512/spec, \"The rules\", rules 6 and 11",
+		}}
+	}
+	return []OwnerReader{
+		reader(SessionMarksBucket, map[string]string{consumernames.StreamIdentityMetadataKey: identity},
+			native.MarkKindMark+"."+owner+".*", native.MarkKindComplete+"."+owner),
+		reader(native.FanoutBucket, nil, native.MarkKindMail+"."+owner+".*"),
+		reader(roleAnswersBucket, nil, native.MarkKindRoles+"."+owner+".*"),
+	}, nil
 }

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"time"
 )
 
 type RoleChainRequest struct {
@@ -14,10 +13,9 @@ type RoleChainRequest struct {
 }
 
 type RoleChainRow struct {
-	Successor    string
-	Predecessor  string
-	EffectiveEnd time.Time
-	State        string
+	Successor   string
+	Predecessor string
+	State       string
 }
 
 type RoleChainAnswer struct {
@@ -48,10 +46,10 @@ var roleChainOutcomeFields = map[string][]string{
 	RoleChainOutcomeRefused:     {"reason"},
 }
 
-const roleChainRowBlank = `{"successor":"","predecessor":"","effective_end":"","state":""}`
+const roleChainRowBlank = `{"successor":"","predecessor":"","state":""}`
 
 func (r *recordReader) roleChainContinuation() string {
-	if r.failed() != nil || IsJSONNull(r.fields["continuation"]) {
+	if r.failed() != nil || isJSONNull(r.fields["continuation"]) {
 		return ""
 	}
 	return r.matching("continuation", roleChainContinuationPattern.MatchString, "a continuation")
@@ -61,7 +59,7 @@ func appendRoleChainContinuation(out []byte, continuation string) []byte {
 	if continuation == "" {
 		return append(out, "null"...)
 	}
-	return AppendJSONString(out, continuation)
+	return appendJSONString(out, continuation)
 }
 
 func DecodeRoleChainRequest(raw []byte) (RoleChainRequest, error) {
@@ -96,8 +94,8 @@ func EncodeRoleChainRequest(req RoleChainRequest) ([]byte, error) {
 		return nil, fmt.Errorf("native: role chain request: kind %q", req.Kind)
 	}
 	out := strconv.AppendInt([]byte(`{"protocol":`), RoleChainProtocol, 10)
-	out = AppendJSONString(append(out, `,"kind":`...), req.Kind)
-	out = AppendJSONString(append(out, `,"session":`...), req.Session)
+	out = appendJSONString(append(out, `,"kind":`...), req.Kind)
+	out = appendJSONString(append(out, `,"session":`...), req.Session)
 	out = append(appendRoleChainContinuation(append(out, `,"continuation":`...), req.Continuation), '}')
 	if _, err := DecodeRoleChainRequest(out); err != nil {
 		return nil, err
@@ -107,16 +105,7 @@ func EncodeRoleChainRequest(req RoleChainRequest) ([]byte, error) {
 
 func (r *recordReader) roleChainRow(i int, value []byte) RoleChainRow {
 	row := r.object("row "+strconv.Itoa(i), value)
-	out := RoleChainRow{Successor: row.session("successor"), Predecessor: row.session("predecessor")}
-	var end string
-	if row.decode("effective_end", &end, "a Nats-Time-Stamp") {
-		var ok bool
-		if out.EffectiveEnd, ok = ParseNatsTimeStamp(end); !ok {
-			row.fail("effective_end is not a Nats-Time-Stamp")
-		}
-	}
-	out.State = row.matching("state", func(state string) bool { return slices.Contains(roleChainStates, state) }, "a state")
-	return out
+	return RoleChainRow{Successor: row.session("successor"), Predecessor: row.session("predecessor"), State: row.word("state", roleChainStates)}
 }
 
 func checkRoleChainPage(r *recordReader, a RoleChainAnswer, req RoleChainRequest) {
@@ -148,15 +137,23 @@ func checkRoleChainPage(r *recordReader, a RoleChainAnswer, req RoleChainRequest
 	}
 }
 
+func checkRoleChainAnswered(req RoleChainRequest) error {
+	if req == (RoleChainRequest{}) {
+		return nil
+	}
+	if _, err := EncodeRoleChainRequest(req); err != nil {
+		return fmt.Errorf("native: role chain answer: the request it answers: %w", err)
+	}
+	return nil
+}
+
 func DecodeRoleChainAnswer(raw []byte, req RoleChainRequest) (RoleChainAnswer, error) {
+	if err := checkRoleChainAnswered(req); err != nil {
+		return RoleChainAnswer{}, err
+	}
 	r := readRecord("role chain answer", raw, RoleChainAnswerMaxBytes)
-	if protocol := r.integer("protocol", JSONSequenceMax); r.failed() == nil && protocol != RoleChainProtocol {
-		r.fail("unknown protocol version %d", protocol)
-	}
-	var answer RoleChainAnswer
-	if r.decode("outcome", &answer.Outcome, "a string") && !slices.Contains(roleChainOutcomes, answer.Outcome) {
-		r.fail("unknown outcome %q", answer.Outcome)
-	}
+	r.protocol(RoleChainProtocol)
+	answer := RoleChainAnswer{Outcome: r.word("outcome", roleChainOutcomes)}
 	if r.failed() == nil {
 		switch answer.Outcome {
 		case RoleChainOutcomePage:
@@ -174,9 +171,7 @@ func DecodeRoleChainAnswer(raw []byte, req RoleChainRequest) (RoleChainAnswer, e
 				r.fail("a restart answers no continued request")
 			}
 		case RoleChainOutcomeUnavailable:
-			if answer.RetryAfterMs = r.integer("retry_after_ms", JSONSequenceMax); r.failed() == nil && answer.RetryAfterMs < 1 {
-				r.fail("retry_after_ms is 0")
-			}
+			answer.RetryAfterMs = r.integerWithin("retry_after_ms", 1, JSONSequenceMax)
 		case RoleChainOutcomeRefused:
 			r.decode("reason", &answer.Reason, "a string")
 		}
@@ -187,16 +182,11 @@ func DecodeRoleChainAnswer(raw []byte, req RoleChainRequest) (RoleChainAnswer, e
 	return answer, nil
 }
 
-func appendRoleChainRow(out []byte, row RoleChainRow) ([]byte, error) {
-	end, err := FormatNatsTimeStamp(row.EffectiveEnd)
-	if err != nil {
-		return nil, err
-	}
-	out = AppendJSONString(append(out, `{"successor":`...), row.Successor)
-	out = AppendJSONString(append(out, `,"predecessor":`...), row.Predecessor)
-	out = AppendJSONString(append(out, `,"effective_end":`...), end)
-	out = AppendJSONString(append(out, `,"state":`...), row.State)
-	return append(out, '}'), nil
+func appendRoleChainRow(out []byte, row RoleChainRow) []byte {
+	out = appendJSONString(append(out, `{"successor":`...), row.Successor)
+	out = appendJSONString(append(out, `,"predecessor":`...), row.Predecessor)
+	out = appendJSONString(append(out, `,"state":`...), row.State)
+	return append(out, '}')
 }
 
 func EncodeRoleChainAnswer(a RoleChainAnswer, req RoleChainRequest) ([]byte, error) {
@@ -208,7 +198,7 @@ func EncodeRoleChainAnswer(a RoleChainAnswer, req RoleChainRequest) ([]byte, err
 		field string
 		given bool
 	}{
-		{"rows", len(a.Rows) != 0},
+		{"rows", a.Rows != nil},
 		{"continuation", a.Continuation != ""},
 		{"retry_after_ms", a.RetryAfterMs != 0},
 		{"reason", a.Reason != ""},
@@ -218,7 +208,7 @@ func EncodeRoleChainAnswer(a RoleChainAnswer, req RoleChainRequest) ([]byte, err
 		}
 	}
 	out := strconv.AppendInt([]byte(`{"protocol":`), RoleChainProtocol, 10)
-	out = AppendJSONString(append(out, `,"outcome":`...), a.Outcome)
+	out = appendJSONString(append(out, `,"outcome":`...), a.Outcome)
 	switch a.Outcome {
 	case RoleChainOutcomePage:
 		out = append(out, `,"rows":[`...)
@@ -226,10 +216,7 @@ func EncodeRoleChainAnswer(a RoleChainAnswer, req RoleChainRequest) ([]byte, err
 			if i > 0 {
 				out = append(out, ',')
 			}
-			var err error
-			if out, err = appendRoleChainRow(out, row); err != nil {
-				return nil, err
-			}
+			out = appendRoleChainRow(out, row)
 		}
 		out = appendRoleChainContinuation(append(out, `],"continuation":`...), a.Continuation)
 	case RoleChainOutcomeUnavailable:
@@ -238,7 +225,7 @@ func EncodeRoleChainAnswer(a RoleChainAnswer, req RoleChainRequest) ([]byte, err
 		if !slices.Contains(roleChainRefusalReasons, a.Reason) {
 			return nil, fmt.Errorf("native: role chain answer: unknown refusal %q", a.Reason)
 		}
-		out = AppendJSONString(append(out, `,"reason":`...), a.Reason)
+		out = appendJSONString(append(out, `,"reason":`...), a.Reason)
 	}
 	out = append(out, '}')
 	if _, err := DecodeRoleChainAnswer(out, req); err != nil {
@@ -254,24 +241,9 @@ func RoleChainRowBytes(row RoleChainRow) (int, error) {
 	if !slices.Contains(roleChainStates, row.State) {
 		return 0, fmt.Errorf("native: role chain row: unknown state %q", row.State)
 	}
-	end, err := FormatNatsTimeStamp(row.EffectiveEnd)
-	if err != nil {
-		return 0, err
-	}
-	return len(roleChainRowBlank) + len(row.Successor) + len(row.Predecessor) + len(end) + len(row.State), nil
+	return len(roleChainRowBlank) + len(row.Successor) + len(row.Predecessor) + len(row.State), nil
 }
 
 func RoleChainPageTake(rowBytes []int) int {
-	used, taken := RoleChainPageMetadataMaxBytes, 0
-	for _, bytes := range rowBytes {
-		next := used + bytes
-		if taken > 0 {
-			next++
-		}
-		if next > RoleChainAnswerMaxBytes {
-			break
-		}
-		used, taken = next, taken+1
-	}
-	return taken
+	return pageTake(rowBytes, RoleChainPageMetadataMaxBytes, RoleChainAnswerMaxBytes, len(rowBytes))
 }

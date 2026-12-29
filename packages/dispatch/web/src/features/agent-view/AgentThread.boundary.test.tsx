@@ -205,6 +205,88 @@ test("a tool call's arguments that grow in place past their box are named once t
   }
 });
 
+const RUN_TESTS = "Run the unit tests";
+
+function toolCallPart(toolCallId: string, title?: string) {
+  return {
+    argsText: '{"command":"bun test"}',
+    toolCallId,
+    toolName: "bash",
+    type: "tool-call" as const,
+    ...(title === undefined ? {} : { title }),
+  };
+}
+
+function toolResult(seq: number, toolCallId: string, isError: boolean): AgentStreamFrame {
+  return {
+    kind: "tool-result",
+    result: { at: 10 + seq, isError, output: "1 pass", toolCallId, toolName: "bash" },
+    seq,
+    v: 1,
+  };
+}
+
+function toolRows(): HTMLElement[] {
+  const frames: AgentStreamFrame[] = [
+    {
+      kind: "message",
+      message: {
+        at: 10,
+        id: "a10",
+        parts: [
+          toolCallPart("done", RUN_TESTS),
+          toolCallPart("failed", RUN_TESTS),
+          toolCallPart("running", RUN_TESTS),
+          toolCallPart("untitled"),
+        ],
+        role: "assistant",
+        streaming: false,
+      },
+      seq: 1,
+      v: 1,
+    },
+    toolResult(2, "done", false),
+    toolResult(3, "failed", true),
+    toolResult(4, "untitled", false),
+  ];
+  render(<Harness messages={toThreadMessages(applyFrames(EMPTY_CONVERSATION, frames))} />);
+  return screen.getAllByTestId("agent-tool-call").map((card) => within(card).getByRole("button"));
+}
+
+test("a tool call's row reads its name, then the publisher's title for it, then how it ended", () => {
+  expect(toolRows().map((row) => [...row.children].map((part) => part.textContent))).toEqual([
+    ["bash", RUN_TESTS, "done", ""],
+    ["bash", RUN_TESTS, "failed", ""],
+    ["bash", RUN_TESTS, "running…", ""],
+    ["bash", "done", ""],
+  ]);
+});
+
+test("a tool call's name and title each cut with an ellipsis and keep their whole text", () => {
+  const [row] = toolRows();
+  const [name, title] = [...(row?.children ?? [])];
+  expect(name).toHaveAttribute("title", "bash");
+  expect(name).toHaveClass("truncate", "max-w-1/2", "shrink-0", "font-semibold");
+  expect(title).toHaveAttribute("title", RUN_TESTS);
+  expect(title).toHaveClass("truncate", "min-w-0");
+  expect(title).not.toHaveClass("font-semibold");
+  expect(title).not.toHaveClass("font-mono");
+});
+
+test("a tool call's state word never shrinks, whether it says done, failed or running…", () => {
+  const states = toolRows().map((row) => row.children[row.children.length - 2]);
+  expect(states.map((state) => state?.textContent)).toEqual(["done", "failed", "running…", "done"]);
+  for (const state of states) expect(state).toHaveClass("shrink-0");
+});
+
+test("a tool call with no title lets its name use the whole row and cut with an ellipsis", () => {
+  const name = toolRows().at(-1)?.children[0];
+  expect(name).toHaveAttribute("title", "bash");
+  expect(name).toHaveClass("truncate", "min-w-0", "font-semibold");
+  expect(name).not.toHaveClass("max-w-1/2");
+  expect(name).not.toHaveClass("shrink-0");
+});
+
 function eventTurn(id: string, body: string): KeyedMessage {
   return {
     content: [

@@ -10,7 +10,6 @@ import {
   type PublicationIdKind,
   positionPublicationId,
   publicationDigest,
-  SEQUENCE_MAX,
 } from "./envoy-native-digest";
 import {
   buildFanoutCopyHeader,
@@ -19,10 +18,7 @@ import {
   FANOUT_COPY_HEADER_BASE_BYTES,
   FANOUT_COPY_TTL,
   fanoutCopyHeaderMaxBytes,
-  formatMailboxPredecessor,
   headerBlockBytes,
-  MAILBOX_PREDECESSOR_HEADER,
-  MAILBOX_PREDECESSOR_TIME_MAX_MS,
   NATS_TTL_HEADER,
   type NativeHeaders,
   parseSessionContextsHeader,
@@ -54,7 +50,7 @@ type CopyHeaderVectorInput = {
   readonly fence_partition?: string;
   readonly fence_seq?: string;
   readonly nonce?: string;
-  readonly predecessor?: string;
+  readonly expected_last_subject_sequence?: string;
 };
 
 const fixture = JSON.parse(
@@ -159,7 +155,7 @@ function buildCopyHeader(vector: (typeof fixture.copy_headers)[number]): NativeH
     originProject: input.origin_project,
     mailboxSubject: input.mailbox_subject,
     mailboxStreamId: input.mailbox_stream_id,
-    predecessor: BigInt(input.predecessor as string),
+    expectedLastSubjectSequence: BigInt(input.expected_last_subject_sequence as string),
   });
 }
 
@@ -278,20 +274,11 @@ describe("the copy header", () => {
   for (const vector of fixture.copy_headers.filter((candidate) => candidate.at_bound)) {
     test(`${vector.name} is exactly its writer's stated bound`, () => {
       const headers = buildCopyHeader(vector);
+      const size = headerBlockBytes(headers);
       if (vector.writer === "role") {
-        expect(headerBlockBytes(headers)).toBe(ROLE_COPY_HEADER_MAX_BYTES);
+        expect(size).toBe(ROLE_COPY_HEADER_MAX_BYTES);
         return;
       }
-      const size = headerBlockBytes([
-        ...headers,
-        [
-          MAILBOX_PREDECESSOR_HEADER,
-          formatMailboxPredecessor({
-            seq: SEQUENCE_MAX,
-            unixMs: BigInt(MAILBOX_PREDECESSOR_TIME_MAX_MS),
-          }),
-        ],
-      ]);
       const cap = vector.input.context_cap as number;
       expect(headers).toContainEqual([NATS_TTL_HEADER, FANOUT_COPY_TTL]);
       expect(vector.input.session_contexts?.length).toBe(cap);

@@ -49,7 +49,6 @@ export const ENVOY_CONTEXT_REFUSALS = [
   "authority_mismatch",
   "retired",
   "unknown",
-  "registration_moved",
 ] as const;
 export type EnvoyContextRefusalWord = (typeof ENVOY_CONTEXT_REFUSALS)[number];
 
@@ -63,7 +62,7 @@ export const ENVOY_CONTEXT_COMMIT_ANSWER_MAX_BYTES = 293;
 export const ENVOY_CONTEXT_BINDING_MAX_BYTES = 517;
 export const ENVOY_CONTEXT_CHALLENGE_MAX_BYTES = 632;
 export const ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES = 524_288;
-export const ENVOY_CONTEXT_MANIFEST_MAX_BYTES = 43_196;
+export const ENVOY_CONTEXT_MANIFEST_MAX_BYTES = 43_144;
 export const ENVOY_CONTEXT_PART_ANSWER_MAX_BYTES = 81;
 export const ENVOY_CONTEXT_REFUSAL_MAX_BYTES = 120;
 export const ENVOY_CONTEXT_MAX_TOPICS = 256;
@@ -106,7 +105,6 @@ export interface EnvoyContextManifest {
   readonly kind: EnvoyContextChangeKind;
   readonly topics: readonly EnvoyContextManifestTopic[];
   readonly parts: number;
-  readonly expects_change?: string;
   readonly acknowledges?: EnvoyContextBinding;
 }
 
@@ -197,13 +195,6 @@ export function envoyContextTopicKey(sid: string, ctx: string, topic: string): s
   return `${envoyContextCkey(sid, ctx)}.${ENVOY_CONTEXT_TOPIC_KEY_TOKEN}.${topic}`;
 }
 
-export function envoyContextHoldKey(sid: string, ctx: string): string {
-  return `${envoyContextCkey(sid, ctx)}.hold`;
-}
-
-export function envoyContextBudgetKey(sid: string, ctx: string): string {
-  return `${envoyContextCkey(sid, ctx)}.budget`;
-}
 export function envoyContextAuthorityKey(sid: string, ctx: string, part: number): string {
   const n = partToken(part);
   return `${envoyContextCkey(sid, ctx)}.${ENVOY_CONTEXT_AUTHORITY_KEY_TOKEN}.${n}`;
@@ -239,13 +230,6 @@ export function contextTopicKeySubject(sid: string, ctx: string, topic: string):
   return keySubject(envoyContextTopicKey(sid, ctx, topic));
 }
 
-export function contextHoldKeySubject(sid: string, ctx: string): string {
-  return keySubject(envoyContextHoldKey(sid, ctx));
-}
-
-export function contextBudgetKeySubject(sid: string, ctx: string): string {
-  return keySubject(envoyContextBudgetKey(sid, ctx));
-}
 export function contextAuthorityKeySubject(sid: string, ctx: string, part: number): string {
   return keySubject(envoyContextAuthorityKey(sid, ctx, part));
 }
@@ -283,37 +267,7 @@ const COMMIT_ANSWER_FIELDS = [
   "registration_stream",
   "watermark",
 ] as const;
-const WATERMARK = "context watermark";
 const WATERMARK_FIELDS = ["seq", "at"] as const;
-
-export function decodeEnvoyContextWatermark(body: string | Uint8Array): EnvoyContextWatermark {
-  const reader = RecordReader.parse(WATERMARK, body).keys(WATERMARK_FIELDS);
-  return { seq: reader.integer("seq"), at: reader.time("at") };
-}
-
-export function encodeEnvoyContextWatermark(watermark: EnvoyContextWatermark): string {
-  const text = `{"seq":${jsonNumber(watermark.seq)},"at":${jsonText(watermark.at)}}`;
-  decodeEnvoyContextWatermark(text);
-  return text;
-}
-
-// Decode the member's original text so nesting does not bypass its decoder's checks.
-function nestedPiece<Piece>(
-  reader: RecordReader,
-  text: string,
-  name: string,
-  decode: (body: string) => Piece
-): Piece {
-  const value =
-    jsonMembers(text)
-      .filter((member) => member.name === name)
-      .at(-1)?.value ?? "";
-  try {
-    return decode(value);
-  } catch (error) {
-    reader.fail(`${name}: ${(error as Error).message}`);
-  }
-}
 
 export function decodeEnvoyContextCommitAnswer(
   body: string | Uint8Array
@@ -330,11 +284,8 @@ export function decodeEnvoyContextCommitAnswer(
     registration_seq: reader.integer("registration_seq", JSON_SEQUENCE_MAX, 1),
     registration_stream: reader.matching("registration_stream", isDigestHex, DIGEST),
   };
-  const text = bodyText(COMMIT_ANSWER, body);
-  return {
-    ...answer,
-    watermark: nestedPiece(reader, text, "watermark", decodeEnvoyContextWatermark),
-  };
+  const watermark = reader.object("watermark").keys(WATERMARK_FIELDS);
+  return { ...answer, watermark: { seq: watermark.integer("seq"), at: watermark.time("at") } };
 }
 
 export function encodeEnvoyContextCommitAnswer(answer: EnvoyContextCommitAnswer): string {
@@ -342,7 +293,7 @@ export function encodeEnvoyContextCommitAnswer(answer: EnvoyContextCommitAnswer)
     `{"v":${ENVOY_CONTEXT_CHANGE_VERSION},"change":${jsonText(answer.change)},` +
     `"seq":${jsonNumber(answer.seq)},"registration_seq":${jsonNumber(answer.registration_seq)},` +
     `"registration_stream":${jsonText(answer.registration_stream)},` +
-    `"watermark":${encodeEnvoyContextWatermark(answer.watermark)}}`;
+    `"watermark":{"seq":${jsonNumber(answer.watermark.seq)},"at":${jsonText(answer.watermark.at)}}}`;
   decodeEnvoyContextCommitAnswer(text);
   return text;
 }
@@ -442,7 +393,7 @@ const MANIFEST_TOPIC_FIELDS = ["t", "f"] as const;
 export function decodeEnvoyContextManifest(body: string | Uint8Array): EnvoyContextManifest {
   const reader = RecordReader.parse(MANIFEST, body, ENVOY_CONTEXT_MANIFEST_MAX_BYTES).keys(
     MANIFEST_FIELDS,
-    ["expects_change", "acknowledges"]
+    ["acknowledges"]
   );
   reader.version(ENVOY_CONTEXT_CHANGE_VERSION);
   const values = reader.array("topics");
@@ -461,31 +412,15 @@ export function decodeEnvoyContextManifest(body: string | Uint8Array): EnvoyCont
   const change = reader.matching("change", isRandomId, CHANGE_ID);
   const kind = reader.oneOf("kind", ENVOY_CONTEXT_CHANGE_KINDS);
   const parts = reader.integer("parts");
-  const result: EnvoyContextManifest = { change, kind, topics, parts };
+  if (!reader.has("acknowledges")) return { change, kind, topics, parts };
   const text = bodyText(MANIFEST, body);
-  const fields = jsonMembers(text);
-  for (const name of ["expects_change", "acknowledges"] as const) {
-    if (!reader.has(name)) continue;
-    if (fields.filter((field) => field.name === name).length > 1) {
-      reader.fail(`repeated member ${name}`);
-    }
-    if (kind !== "registration") {
-      reader.fail(`${name} is on a manifest of kind ${kind}, not registration`);
-    }
+  if (jsonMembers(text).filter(({ name }) => name === "acknowledges").length > 1) {
+    reader.fail("repeated member acknowledges");
   }
-  const expects = reader.has("expects_change")
-    ? {
-        expects_change: reader.matching(
-          "expects_change",
-          (value) => value === "" || isRandomId(value),
-          CHANGE_ID
-        ),
-      }
-    : {};
-  const acknowledged = reader.has("acknowledges")
-    ? { acknowledges: nestedBinding(reader, text, "acknowledges") }
-    : {};
-  return { ...result, ...expects, ...acknowledged };
+  if (kind !== "registration") {
+    reader.fail(`acknowledges is on a manifest of kind ${kind}, not registration`);
+  }
+  return { change, kind, topics, parts, acknowledges: nestedBinding(reader, text, "acknowledges") };
 }
 
 export function encodeEnvoyContextManifest(manifest: EnvoyContextManifest): string {
@@ -495,10 +430,6 @@ export function encodeEnvoyContextManifest(manifest: EnvoyContextManifest): stri
   const topics = manifest.topics
     .map((topic) => `{"t":${jsonText(topic.t)},"f":${JSON.stringify(topic.f)}}`)
     .join(",");
-  const expects =
-    manifest.expects_change === undefined
-      ? ""
-      : `,"expects_change":${jsonText(manifest.expects_change)}`;
   const acknowledges =
     manifest.acknowledges === undefined
       ? ""
@@ -506,7 +437,7 @@ export function encodeEnvoyContextManifest(manifest: EnvoyContextManifest): stri
   const text =
     `{"v":${ENVOY_CONTEXT_CHANGE_VERSION},"change":${jsonText(manifest.change)},` +
     `"kind":${jsonText(manifest.kind)},"topics":[${topics}],"parts":${jsonNumber(manifest.parts)}` +
-    `${expects}${acknowledges}}`;
+    `${acknowledges}}`;
   decodeEnvoyContextManifest(text);
   return text;
 }
@@ -594,23 +525,9 @@ const BINDING_FIELDS = [
   "reason",
   "at",
 ] as const;
-const RETIREMENT = "context retirement pair";
 const RETIREMENT_FIELDS = ["seq", "stream"] as const;
 
-export function decodeEnvoyContextRetirementPair(
-  body: string | Uint8Array
-): EnvoyContextRetirementPair {
-  const reader = RecordReader.parse(RETIREMENT, body).keys(RETIREMENT_FIELDS);
-  return { seq: reader.integer("seq"), stream: reader.streamIdentity("stream") };
-}
-
-export function encodeEnvoyContextRetirementPair(pair: EnvoyContextRetirementPair): string {
-  const text = `{"seq":${jsonNumber(pair.seq)},"stream":${jsonText(pair.stream)}}`;
-  decodeEnvoyContextRetirementPair(text);
-  return text;
-}
-
-function readBinding(reader: RecordReader, text: string): EnvoyContextBinding {
+function readBinding(reader: RecordReader): EnvoyContextBinding {
   reader.keys(BINDING_FIELDS, ["retirement"]);
   const context = reader.matching("context", isDigestHex, DIGEST);
   const generation = reader.streamIdentity("generation");
@@ -621,7 +538,8 @@ function readBinding(reader: RecordReader, text: string): EnvoyContextBinding {
   let retirement: EnvoyContextRetirementPair | undefined;
   if (reason === "retired") {
     if (!reader.has("retirement")) reader.fail("a retired binding names no retirement");
-    retirement = nestedPiece(reader, text, "retirement", decodeEnvoyContextRetirementPair);
+    const pair = reader.object("retirement").keys(RETIREMENT_FIELDS);
+    retirement = { seq: pair.integer("seq"), stream: pair.streamIdentity("stream") };
   } else if (reader.has("retirement")) {
     reader.fail("an unknown binding names a retirement");
   }
@@ -642,7 +560,7 @@ function bindingText(binding: EnvoyContextBinding): string {
   const retirement =
     binding.retirement === undefined
       ? ""
-      : `,"retirement":${encodeEnvoyContextRetirementPair(binding.retirement)}`;
+      : `,"retirement":{"seq":${jsonNumber(binding.retirement.seq)},"stream":${jsonText(binding.retirement.stream)}}`;
   return (
     `{"context":${jsonText(binding.context)},"generation":${jsonText(binding.generation)},` +
     `"revision":${jsonNumber(binding.revision)},"state":${jsonText(binding.state)},` +
@@ -692,7 +610,7 @@ function scanJsonValue(text: string, at: number): { end: number; repeated?: stri
   }
 }
 
-export function jsonMembers(text: string): { name: string; value: string }[] {
+function jsonMembers(text: string): { name: string; value: string }[] {
   const members: { name: string; value: string }[] = [];
   let i = skipJsonSpace(text, skipJsonSpace(text, 0) + 1);
   if (text[i] === "}") return members;
@@ -725,9 +643,8 @@ function nestedBinding(reader: RecordReader, text: string, name: string): EnvoyC
 
 export function decodeEnvoyContextBinding(body: string | Uint8Array): EnvoyContextBinding {
   const reader = RecordReader.parse(BINDING, body, ENVOY_CONTEXT_BINDING_MAX_BYTES);
-  const text = bodyText(BINDING, body);
-  refuseRepeatedMember(reader, text);
-  return readBinding(reader, text);
+  refuseRepeatedMember(reader, bodyText(BINDING, body));
+  return readBinding(reader);
 }
 
 export function encodeEnvoyContextBinding(binding: EnvoyContextBinding): string {

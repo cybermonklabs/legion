@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -27,7 +30,6 @@ func TestCreateOnly(t *testing.T) {
 	_, url := testnats.Start(t)
 	fixture := createOnlyFixture{url: url}
 	t.Run("MakesAMissingStoreExactlyAsDeclared", fixture.makesMissingStore)
-	t.Run("MakesAMissingAtomicStoreExactlyAsDeclared", fixture.makesMissingAtomicStore)
 	t.Run("ReportsAHeldStoresDifferencesAndChangesNothing", fixture.reportsDifferences)
 	t.Run("ComparesAConsumersLimitOfUnacknowledgedDeliveriesWithItsRow", fixture.comparesAckLimit)
 	t.Run("ReadsAgainAStoreACreateFindsHeld", fixture.readsAgain)
@@ -55,14 +57,9 @@ func createOnlyRow(stream, subject string) topology.Store {
 	}
 }
 
-func (f *createOnlyFixture) makesMissingStore(t *testing.T) { f.makesMissing(t, false) }
-
-func (f *createOnlyFixture) makesMissingAtomicStore(t *testing.T) { f.makesMissing(t, true) }
-
-func (f *createOnlyFixture) makesMissing(t *testing.T, allowAtomic bool) {
+func (f *createOnlyFixture) makesMissingStore(t *testing.T) {
 	t.Parallel()
 	conn, row := f.connect(t)
-	row.AllowAtomic = allowAtomic
 	changes, differences, err := reconcile.CreateOnly(testwait.Context(t), conn, row)
 	if err != nil || len(differences) != 0 || len(changes) != 2 {
 		t.Fatalf("CreateOnly made %v and found %v (%v), want the stream and its consumer made", changes, differences, err)
@@ -163,19 +160,34 @@ func (f *createOnlyFixture) comparesAckLimit(t *testing.T) {
 type laggingMember struct {
 	reconcile.Requester
 	missing map[string]string
+	always  bool
 }
 
 func (l *laggingMember) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
 	if answer, ok := l.missing[subject]; ok {
-		delete(l.missing, subject)
+		if !l.always {
+			delete(l.missing, subject)
+		}
 		return &nats.Msg{Subject: subject, Data: []byte(answer)}, nil
 	}
 	return l.Requester.RequestWithContext(ctx, subject, data)
 }
 
-func (f *createOnlyFixture) readsAgain(t *testing.T) {
-	t.Parallel()
-	conn, row := f.connect(t)
+const (
+	streamNotFound   = `{"error":{"code":404,"err_code":10059,"description":"stream not found"}}`
+	consumerNotFound = `{"error":{"code":404,"err_code":10014,"description":"consumer not found"}}`
+)
+
+func streamInfoSubject(store topology.Store) string {
+	return "$JS.API.STREAM.INFO." + store.Name()
+}
+
+func consumerInfoSubject(store topology.Store) string {
+	return "$JS.API.CONSUMER.INFO." + store.Name() + "." + store.Consumers[0].Config.Durable
+}
+
+func holdAtOtherSettings(t *testing.T, conn *nats.Conn, row topology.Store) {
+	t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
@@ -190,9 +202,15 @@ func (f *createOnlyFixture) readsAgain(t *testing.T) {
 	if _, err := js.AddConsumer(held.Name, &consumer, testnats.MaxWait(t)); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func (f *createOnlyFixture) readsAgain(t *testing.T) {
+	t.Parallel()
+	conn, row := f.connect(t)
+	holdAtOtherSettings(t, conn, row)
 	lagging := &laggingMember{Requester: conn, missing: map[string]string{
-		"$JS.API.STREAM.INFO." + held.Name:                            `{"error":{"code":404,"err_code":10059,"description":"stream not found"}}`,
-		"$JS.API.CONSUMER.INFO." + held.Name + "." + consumer.Durable: `{"error":{"code":404,"err_code":10014,"description":"consumer not found"}}`,
+		streamInfoSubject(row):   streamNotFound,
+		consumerInfoSubject(row): consumerNotFound,
 	}}
 	changes, differences, err := reconcile.CreateOnly(testwait.Context(t), lagging, row)
 	if err != nil || len(changes) != 0 {
@@ -207,6 +225,45 @@ func (f *createOnlyFixture) readsAgain(t *testing.T) {
 	}
 	if !fields["/max_bytes"] || !fields["create-only-reader/ack_wait"] || len(differences) != 2 {
 		t.Fatalf("CreateOnly found %v, want the held stream's max_bytes and the held consumer's ack_wait", differences)
+	}
+}
+
+// A store the hub holds that a lagging member answers "not found" at both reads, the first and the
+// one after the create the hub refused because the store exists, ends CreateOnly with an error that
+// holds no answer, and each read writes the line of its "not found" answer, the second's included.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestASecondReadThatFindsNoStoreWritesItsLine(t *testing.T) {
+	_, url := testnats.Start(t)
+	fixture := createOnlyFixture{url: url}
+	for _, row := range []struct {
+		name, answer, family string
+		subject              func(topology.Store) string
+		code                 float64
+	}{
+		{"the stream", streamNotFound, "STREAM.INFO", streamInfoSubject, 10059},
+		{"the consumer", consumerNotFound, "CONSUMER.INFO", consumerInfoSubject, 10014},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			conn, store := fixture.connect(t)
+			holdAtOtherSettings(t, conn, store)
+			lines := eventlinetest.Install(t, eventline.Listener, "replica-a", time.Hour)
+			lagging := &laggingMember{Requester: conn, missing: map[string]string{row.subject(store): row.answer}, always: true}
+			changes, _, err := reconcile.CreateOnly(testwait.Context(t), lagging, store)
+			var answer *reconcile.APIError
+			if err == nil || errors.As(err, &answer) || len(changes) != 0 {
+				t.Fatalf("CreateOnly, whose second read of %s found none, made %v and ended with %v, want nothing made and an error that holds no answer", row.name, changes, err)
+			}
+			var codes []float64
+			for _, line := range lines.Entries(t) {
+				if line["event"] == "envoy.jetstream_api_error" && line["family"] == row.family && line["caller"] == "CreateOnly" {
+					codes = append(codes, line["code"].(float64))
+				}
+			}
+			if want := []float64{row.code, row.code}; !slices.Equal(codes, want) {
+				t.Fatalf("CreateOnly wrote the %s lines with the codes %v, want %v: the first read's and the second's", row.family, codes, want)
+			}
+		})
 	}
 }
 
@@ -226,9 +283,9 @@ func (a *answeredCreate) RequestWithContext(ctx context.Context, subject string,
 func (f *createOnlyFixture) namesUnansweredCreate(t *testing.T) {
 	t.Parallel()
 	lost := errors.New("the request was lost with its connection")
-	errorAnswer := func(code int, errCode uint16, description string) func(string) (*nats.Msg, error) {
+	answered := func(body string) func(string) (*nats.Msg, error) {
 		return func(subject string) (*nats.Msg, error) {
-			return &nats.Msg{Subject: subject, Data: fmt.Appendf(nil, `{"error":{"code":%d,"err_code":%d,"description":%q}}`, code, errCode, description)}, nil
+			return &nats.Msg{Subject: subject, Data: []byte(body)}, nil
 		}
 	}
 	for _, row := range []struct {
@@ -239,12 +296,11 @@ func (f *createOnlyFixture) namesUnansweredCreate(t *testing.T) {
 		errCode    uint16
 	}{
 		{name: "no answer", answer: func(string) (*nats.Msg, error) { return nil, lost }, unanswered: true, holds: lost},
-		{name: "an answer that is no JSON", answer: func(subject string) (*nats.Msg, error) {
-			return &nats.Msg{Subject: subject, Data: []byte("not JSON")}, nil
-		}, unanswered: true},
-		{name: "temporarily unavailable", answer: errorAnswer(503, reconcile.ErrCodeTemporarilyUnavailable, "JetStream system temporarily unavailable"),
-			unanswered: true, errCode: reconcile.ErrCodeTemporarilyUnavailable},
-		{name: "an error answer", answer: errorAnswer(503, 10023, "insufficient resources"), errCode: 10023},
+		{name: "an answer that is no JSON", answer: answered("not JSON"), unanswered: true},
+		{name: "temporarily unavailable", answer: answered(temporarilyUnavailable), unanswered: true, errCode: reconcile.ErrCodeTemporarilyUnavailable},
+		{name: "peer offline", answer: answered(peerOffline), unanswered: true, errCode: reconcile.ErrCodeNoSuitablePeers},
+		{name: "insufficient storage", answer: answered(insufficientStorage), errCode: reconcile.ErrCodeNoSuitablePeers},
+		{name: "an error answer", answer: answered(`{"error":{"code":503,"err_code":10023,"description":"insufficient resources"}}`), errCode: 10023},
 		{name: "no responders", answer: func(string) (*nats.Msg, error) { return nil, nats.ErrNoResponders }, holds: nats.ErrNoResponders},
 		{name: "a denied publish", answer: func(subject string) (*nats.Msg, error) {
 			return nil, fmt.Errorf("bus: request to %q: %w", subject, bus.ErrPublishDenied)

@@ -534,15 +534,6 @@ func (s *promptShell) allInputRead() {
 	}
 }
 
-func processState(t *testing.T, pid int) string {
-	t.Helper()
-	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+2:]))[0]
-}
-
 func catches(t *testing.T, pid int, sig syscall.Signal) bool {
 	t.Helper()
 	return signalMaskHas(t, pid, "SigCgt", sig)

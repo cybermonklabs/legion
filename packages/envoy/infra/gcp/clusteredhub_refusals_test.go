@@ -148,6 +148,21 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		{"too much memory per CPU", func(a *A) { a.NatsCpu, a.NatsMemory = str("500m"), str("8Gi") }, "natsCpu",
 			[]string{`natsCpu "500m" and natsMemory "8Gi"`, "between 1 and 6.5 GiB of memory per CPU"}},
 
+		{"48 GiB at 5 CPUs with no compute class", func(a *A) { a.NatsCpu, a.NatsMemory = str("5"), str("48Gi") }, "natsCpu",
+			[]string{`natsCpu "5" and natsMemory "48Gi"`, "between 1 and 6.5 GiB of memory per CPU"}},
+		{"too little memory per CPU on a compute class", func(a *A) {
+			a.NatsComputeClassName, a.NatsCpu, a.NatsMemory = str("example-class"), str("4"), str("2Gi")
+		}, "natsMemory", []string{`natsCpu "4" and natsMemory "2Gi"`, "at least 1 GiB of memory per CPU"}},
+		{"a natsMemory above Autopilot's ceiling on a compute class", func(a *A) {
+			a.NatsComputeClassName, a.NatsCpu, a.NatsMemory = str("example-class"), str("5"), str("110Gi")
+		}, "natsMemory", []string{`natsMemory "110Gi" must be at most 112448Mi`}},
+		{"an empty compute class", func(a *A) { a.NatsComputeClassName = str("") }, "natsComputeClassName", []string{`natsComputeClassName ""`}},
+		{"a compute class that GKE builds in", func(a *A) { a.NatsComputeClassName = str("Balanced") }, "natsComputeClassName",
+			[]string{`natsComputeClassName "Balanced" must be a DNS subdomain`}},
+		{"a compute class longer than a node label's value", func(a *A) {
+			a.NatsComputeClassName = str(strings.Repeat("a", 40) + "." + strings.Repeat("b", 40))
+		}, "natsComputeClassName", []string{"at most 63 characters"}},
+
 		{"an empty priority class", func(a *A) { a.PriorityClassName = str("") }, "priorityClassName", []string{"priorityClassName is empty"}},
 		{"a priority class with an uppercase letter", func(a *A) { a.PriorityClassName = str("Envoy") }, "priorityClassName", []string{"DNS subdomain"}},
 		{"a system priority class", func(a *A) { a.PriorityClassName = str("system-cluster-critical") }, "priorityClassName", []string{"system- prefix"}},
@@ -227,7 +242,10 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			[]string{"@sha256:"}},
 		{"an empty machine id", func(a *A) { listener(a).MachineID = str("") }, "tailnet.listener.machineId", []string{"tailnet.listener.machineId is empty"}},
 		{"a machine id holding the escape character", func(a *A) { listener(a).MachineID = str("envoy%2Ehub") }, "tailnet.listener.machineId", []string{"holds '%'"}},
-		{"a dotted machine id, which names the listener's NATS user", func(a *A) { listener(a).MachineID = str("envoy.hub") }, "tailnet.listener",
+		{"a dotted machine id, which names the listener's NATS user", func(a *A) {
+			listener(a).MachineID = str("envoy.hub")
+			a.ProtectedConsumers.ListenerMachineIDs = append(a.ProtectedConsumers.ListenerMachineIDs, "envoy.hub")
+		}, "tailnet.listener",
 			[]string{`listener "envoy.hub": name must match ^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`}},
 		{"a machine id taking a user's durable", func(a *A) { listener(a).MachineID = str("example host a") }, "users[0].machineId",
 			[]string{"users[0]: machineId gives the same durable name as the hub's own listener"}},
@@ -325,17 +343,6 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			[]string{"users[0].githubWebhook is set beside machineId"}},
 		{"a session user with no nkey", func(a *A) { a.SessionUser.NKey = "" }, "sessionUser", []string{"sessionUser.nkey is required"}},
 		{"a session user named as a user", func(a *A) { a.SessionUser.Name = "example-host-a" }, "sessionUser", []string{"name repeats users[0]"}},
-		{"a catch-up with no identity", func(a *A) { withCatchup(a).Identity = "" }, "catchup.identity", []string{"catchup.identity is required"}},
-		{"a catch-up identity of two tokens", func(a *A) { withCatchup(a).Identity = "catchup.rig" }, "catchup.identity",
-			[]string{`catchup.identity "catchup.rig" must be one NATS subject token`}},
-		{"a catch-up identity one byte past the role chain's 1,973", func(a *A) { withCatchup(a).Identity = strings.Repeat("a", 1974) }, "catchup.identity",
-			[]string{"must be one NATS subject token of at most 1973 bytes"}},
-		{"a catch-up identity holding a no-break space", func(a *A) { withCatchup(a).Identity = "catchup\u00a0rig" }, "catchup.identity",
-			[]string{`catchup.identity "catchup\u00a0rig" must be one NATS subject token`}},
-		{"a catch-up identity holding a vertical tab", func(a *A) { withCatchup(a).Identity = "catchup\vrig" }, "catchup.identity",
-			[]string{`catchup.identity "catchup\vrig" must be one NATS subject token`}},
-		{"a catch-up identity holding a control character", func(a *A) { withCatchup(a).Identity = "catchup\x7frig" }, "catchup.identity",
-			[]string{`catchup.identity "catchup\x7frig" must be one NATS subject token`}},
 		{"a user named after the listener's machine id", func(a *A) { a.Users[1].Name = "envoy-hub" }, "tailnet.listener",
 			[]string{`listener "envoy-hub": name repeats users[1]`}},
 	})
@@ -350,7 +357,13 @@ func clusteredSeedRows() []clusteredSeedRow {
 	type A = gcp.ClusteredNatsHubArgs
 	str := pulumi.StringRef
 	digest := "@sha256:" + strings.Repeat("0", 64)
-	return append([]clusteredSeedRow{
+	return []clusteredSeedRow{
+		{"protected projects", "protectedConsumers.projects[0]", "protectedConsumers.projects", func(a *A, s string) {
+			a.ProtectedConsumers = &gcp.ProtectedConsumersArgs{Projects: []string{s}, ListenerMachineIDs: []string{"envoy-hub"}}
+		}},
+		{"protected machine ids", "protectedConsumers.listenerMachineIds[0]", "protectedConsumers.listenerMachineIds", func(a *A, s string) {
+			a.ProtectedConsumers = &gcp.ProtectedConsumersArgs{Projects: []string{"INFRA"}, ListenerMachineIDs: []string{strings.ToLower(s)}}
+		}},
 		{"namespace", "namespace", "namespace", func(a *A, s string) { a.Namespace = s }},
 		{"name", "name", "name", func(a *A, s string) { a.Name = strings.ToLower(s) }},
 		{"serviceName", "serviceName", "serviceName", func(a *A, s string) { a.ServiceName = "nats-" + s }},
@@ -361,6 +374,7 @@ func clusteredSeedRows() []clusteredSeedRow {
 		{"natsCpu", "natsCpu", "natsCpu", func(a *A, s string) { a.NatsCpu = str(s) }},
 		{"natsMemory", "natsMemory", "natsMemory", func(a *A, s string) { a.NatsMemory = str(s + "Gi") }},
 		{"priorityClassName", "priorityClassName", "priorityClassName", func(a *A, s string) { a.PriorityClassName = str("envoy-" + strings.ToLower(s)) }},
+		{"natsComputeClassName", "natsComputeClassName", "natsComputeClassName", func(a *A, s string) { a.NatsComputeClassName = str(strings.ToLower(s)) }},
 		{"notificationsRetention", "notificationsRetention", "notificationsRetention", func(a *A, s string) { a.NotificationsRetention = str("interest-" + s) }},
 		{"clientNamespaces", "clientNamespaces[1]", "clientNamespaces", func(a *A, s string) { a.ClientNamespaces[1] = strings.ToLower(s) }},
 		{"monitorNamespaces", "monitorNamespaces[0]", "monitorNamespaces", func(a *A, s string) { a.MonitorNamespaces = []string{splitSeed(s, "-")} }},
@@ -465,7 +479,7 @@ func clusteredSeedRows() []clusteredSeedRow {
 		{"the session user's nkey", "sessionUser", "sessionUser", func(a *A, s string) { a.SessionUser.NKey = s }},
 		{"tailnet.listener.nkey", "tailnet.listener", "tailnet.listener", func(a *A, s string) { listener(a).NKey = s }},
 		{"listener.nkey", "listener", "listener", func(a *A, s string) { ownListener(a).NKey = s }},
-	}, catchupSeedRows()...)
+	}
 }
 
 func TestClusteredNatsHubRefusesASeedInAnyPlainInput(t *testing.T) {

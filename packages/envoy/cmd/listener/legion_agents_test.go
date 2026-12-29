@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/pace"
 )
 
 type legionListener struct {
@@ -178,6 +180,91 @@ func TestLegionAgentBatchRouteRecordsEveryEntry(t *testing.T) {
 	if got := legionIDs(t, l.want(t, http.StatusOK, http.MethodGet, "/v1/legion/agents/roles/legion-infra-infra-449-reviewer", "")); !slices.Equal(got, []string{"ses-other"}) {
 		t.Fatalf("INFRA-449's reviewers = %v", got)
 	}
+
+	const mixed = `{"entries":[
+		{
+			"session_id":"ses-history",
+			"legion_project":"sjawharlegion",
+			"issue":"LEGION-7",
+			"role":"tester",
+			"role_token":"legion-sjawharlegion-legion-7-tester",
+			"title":"Legion tester · LEGION-7",
+			"harness":"omp",
+			"started_at":"2026-10-20T09:00:00.000Z"
+		},
+		{
+			"session_id":"ses-claude",
+			"legion_project":"sjawharlegion",
+			"issue":"LEGION-7",
+			"role":"reviewer",
+			"role_token":"legion-sjawharlegion-legion-7-reviewer",
+			"title":"Legion reviewer · LEGION-7",
+			"harness":"claude",
+			"started_at":"2026-10-20T09:05:00.000Z"
+		},
+		{
+			"session_id":"019a2e51-f158-78d3-8cce-c93ee37ddc8e",
+			"legion_project":"sjawharlegion",
+			"issue":"LEGION-7",
+			"role":"implementer",
+			"role_token":"legion-sjawharlegion-legion-7-implementer-2",
+			"title":"Legion implementer · LEGION-7",
+			"harness":"codex",
+			"started_at":"2026-10-26T12:00:00.000Z"
+		}
+	]}`
+
+	t.Run("refuses_unsupported_harness_without_writes", func(t *testing.T) {
+		lastSequence := func() uint64 {
+			t.Helper()
+			info, err := l.deps.client.JS().StreamInfo("KV_"+bus.LegionAgentBucket, natsgo.Context(testwait.Context(t)))
+			if err != nil {
+				t.Fatalf("read the legion agent registry stream: %v", err)
+			}
+			return info.State.LastSeq
+		}
+		before := lastSequence()
+		if before == 0 {
+			t.Fatal("the registry stream has no sequence after the accepted batch")
+		}
+		bad := strings.Replace(mixed, `"harness":"codex"`, `"harness":"unsupported-harness"`, 1)
+		body := l.want(t, http.StatusBadRequest, http.MethodPut, "/v1/legion/agents", bad)
+		refusal := decodeLegion[struct{ Error string }](t, body)
+		if !strings.Contains(refusal.Error, "entries[2]:") || !strings.Contains(refusal.Error, `harness "unsupported-harness"`) {
+			t.Errorf("batch refusal = %s, want it to identify entries[2] and its unsupported harness", body)
+		}
+		if after := lastSequence(); after != before {
+			t.Fatalf("the refused batch advanced the registry stream from %d to %d", before, after)
+		}
+	})
+
+	t.Run("preserves_mixed_harness_entries", func(t *testing.T) {
+		type batch struct{ Entries []legionAnswer }
+		want := decodeLegion[batch](t, mixed)
+		stored := decodeLegion[batch](t, l.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents", mixed))
+		if len(stored.Entries) != len(want.Entries) {
+			t.Fatalf("batch answer = %#v, want %d entries", stored.Entries, len(want.Entries))
+		}
+
+		listed := decodeLegion[batch](t, l.want(t, http.StatusOK, http.MethodGet, "/v1/legion/agents?issue=LEGION-7", ""))
+		if len(listed.Entries) != len(want.Entries) {
+			t.Fatalf("LEGION-7 registry = %#v, want %d entries", listed.Entries, len(want.Entries))
+		}
+		bySession := make(map[string]legionAnswer, len(listed.Entries))
+		for _, entry := range listed.Entries {
+			bySession[entry.SessionID] = entry
+		}
+		for i, expected := range want.Entries {
+			entry := stored.Entries[i]
+			expected.RecordedAt = entry.RecordedAt
+			if entry.RecordedAt == "" || entry != expected {
+				t.Fatalf("batch entry %d = %#v, want %#v with a recording time", i, entry, expected)
+			}
+			if got := bySession[entry.SessionID]; got != entry {
+				t.Fatalf("registry entry for %s = %#v, want the batch answer %#v", entry.SessionID, got, entry)
+			}
+		}
+	})
 }
 
 // If this test fails because it is brittle, delete it.
@@ -434,7 +521,7 @@ func TestABatchFailureAnswersItsOwnStatusWithWhatItWrote(t *testing.T) {
 	}
 }
 
-func listenerGrant(deny ...string) string {
+func listenerGrantConfig(deny ...string) string {
 	quoted := make([]string, len(deny))
 	for i, subject := range deny {
 		quoted[i] = strconv.Quote(subject)
@@ -449,7 +536,7 @@ authorization {
 func TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503(t *testing.T) {
 	t.Parallel()
 	bucket := "KV_" + bus.LegionAgentBucket
-	server, uri := testnats.StartConfig(t, listenerGrant(
+	server, uri := testnats.StartConfig(t, listenerGrantConfig(
 		"$JS.API.STREAM.*."+bucket, "$JS.API.STREAM.*.*."+bucket,
 		"$JS.API.CONSUMER.*."+bucket, "$JS.API.CONSUMER.*."+bucket+".>",
 		"$JS.API.DIRECT.GET."+bucket+".>", "$KV."+bus.LegionAgentBucket+".>",
@@ -482,7 +569,7 @@ func TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503(t *testing
 		t.Fatalf("%d ERROR records name the failed open, want 1:\n%s", count, listener.Output.String())
 	}
 
-	server.Restart(t, listenerGrant())
+	server.Restart(t, listenerGrantConfig())
 	testwait.Until(t, "the registry PUT to answer 200 after the grant and reconnect", func() (string, bool) {
 		status, answer := callListenerWithinTest(t, ctx, listener.port, http.MethodPut, "/v1/legion/agents/sessions/ses-tester", entry)
 		return fmt.Sprintf("%d %s", status, answer), status == http.StatusOK
@@ -493,63 +580,30 @@ func TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503(t *testing
 	}
 }
 
-func unavailableConn(t testing.TB) *natsgo.Conn {
-	t.Helper()
-	conn, err := natsgo.Connect(natsgo.DefaultURL, natsgo.InProcessServer(unavailableRefusalBus{}), natsgo.RetryOnFailedConnect(true))
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(conn.Close)
-	if !conn.IsReconnecting() {
-		t.Fatalf("the connection must be reconnecting, got %s", conn.Status())
-	}
-	return conn
-}
-
-func wantUnavailable(t testing.TB, registry *legionAgentRegistry) string {
-	t.Helper()
-	recorder := httptest.NewRecorder()
-	if _, ok := registry.serving(recorder); ok || recorder.Code != http.StatusServiceUnavailable {
-		t.Fatalf("the registry answered %d %s, want it to answer 503", recorder.Code, recorder.Body.String())
-	}
-	return recorder.Body.String()
-}
-
-func wantServing(t *testing.T, registry *legionAgentRegistry, want *legionagents.Store) {
-	t.Helper()
-	recorder := httptest.NewRecorder()
-	served, ok := registry.serving(recorder)
-	if !ok || recorder.Code != http.StatusOK || recorder.Body.Len() != 0 {
-		t.Fatalf("the registry answered %d %s, want it to serve and write nothing", recorder.Code, recorder.Body.String())
-	}
-	if served != want {
-		t.Fatalf("the registry serves another store than the one its last successful open returned")
-	}
-}
-
 func TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt(t *testing.T) {
 	t.Parallel()
-	opened := new(legionagents.Store)
-	var registry *legionAgentRegistry
+	l := newLegionListener(t, setupPublishTestClient(t))
+	store := l.deps.legionAgents.store()
 	var opens atomic.Int32
 	logs := &lockedBuffer{}
 	testwait.Bubble(t, func(t testing.TB) {
 		fourthOpen := make(chan struct{})
 		var failing atomic.Bool
 		failing.Store(true)
-		registry = startLegionAgentRegistry(unavailableConn(t), logging.NewWithWriter("test", logs), func(context.Context, *natsgo.Conn) (*legionagents.Store, error) {
+		registry := startLegionAgentRegistry(l.deps.client.Conn, logging.NewWithWriter("test", logs), func(context.Context, *natsgo.Conn) (*legionagents.Store, error) {
 			if opens.Add(1) == 4 {
 				close(fourthOpen)
 			}
 			if failing.Load() {
 				return nil, errors.New("nats: timeout")
 			}
-			return opened, nil
-		}, unwantedMove(t), 10*time.Millisecond, 40*time.Millisecond)
+			return store, nil
+		}, 10*time.Millisecond, 40*time.Millisecond)
 		defer registry.close(context.Background())
+		l.deps.legionAgents = registry
 
 		testwait.Receive(t, "the registry to reach its fourth open without a reconnect", fourthOpen)
-		body := wantUnavailable(t, registry)
+		body := l.want(t, http.StatusServiceUnavailable, http.MethodGet, "/v1/legion/agents?issue=INFRA-448", "")
 		if !strings.Contains(body, "envoy: the legion agent registry is unavailable: could not open the legion_agents bucket (a missing grant is the usual cause): nats: timeout") {
 			t.Fatalf("the 503 = %s, want it to name the failed open", body)
 		}
@@ -557,7 +611,11 @@ func TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt(t *tes
 		failing.Store(false)
 		testwait.Receive(t, "the registry to open on its own retry and stop retrying", registry.retried)
 	})
-	wantServing(t, registry, opened)
+	if served := l.deps.legionAgents.store(); served != store {
+		t.Fatalf("the registry serves another store than the one its last successful open returned")
+	}
+	l.want(t, http.StatusOK, http.MethodGet, "/v1/legion/agents?issue=INFRA-448", "")
+	l.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents/sessions/ses-tester", legionEntry("ses-tester", "INFRA-448", "tester", "2026-10-26T03:15:00Z"))
 
 	count := func(level, msg string) int {
 		n := 0
@@ -579,11 +637,30 @@ func TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt(t *tes
 
 func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest(t *testing.T) {
 	t.Parallel()
-	latestStore := new(legionagents.Store)
-	var registry *legionAgentRegistry
+	l := newLegionListener(t, setupPublishTestClient(t))
+	closed, err := natsgo.Connect(testnats.URL(t))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	closed.Close()
+	latest, err := natsgo.Connect(testnats.URL(t))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(latest.Close)
+
+	firstStore := l.deps.legionAgents.store()
+	latestStore, err := legionagents.Open(testwait.Context(t), latest, legionagents.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("open the registry bucket on the latest connection: %v", err)
+	}
+	moveErr := firstStore.Reopen(testwait.Context(t), closed)
+	if moveErr == nil {
+		t.Fatalf("the registry bucket moved to a closed connection")
+	}
+	moveCause := moveErr.Error()
 	testwait.Bubble(t, func(t testing.TB) {
-		first, closed, latest := unavailableConn(t), unavailableConn(t), unavailableConn(t)
-		firstStore := new(legionagents.Store)
+		var registry *legionAgentRegistry
 		started := make(chan struct{})
 		thirdOpen := make(chan struct{})
 		released := make(chan struct{})
@@ -591,15 +668,7 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 		var opens atomic.Int32
 		var openedOn atomic.Pointer[natsgo.Conn]
 		logs := &lockedBuffer{}
-		var moves atomic.Int32
-		move := func(store *legionagents.Store, _ context.Context, conn *natsgo.Conn) error {
-			moves.Add(1)
-			if store != firstStore || conn != closed {
-				t.Errorf("the registry moved a store to a connection the test did not replace it with")
-			}
-			return natsgo.ErrConnectionClosed
-		}
-		registry = startLegionAgentRegistry(first, logging.NewWithWriter("test", logs), func(ctx context.Context, conn *natsgo.Conn) (*legionagents.Store, error) {
+		registry = startLegionAgentRegistry(l.deps.client.Conn, logging.NewWithWriter("test", logs), func(ctx context.Context, conn *natsgo.Conn) (*legionagents.Store, error) {
 			switch opens.Add(1) {
 			case 1:
 				return nil, errors.New("nats: timeout")
@@ -617,26 +686,49 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 			}
 			openedOn.Store(conn)
 			switch conn {
-			case first:
+			case l.deps.client.Conn:
 				return firstStore, nil
 			case latest:
 				return latestStore, nil
 			default:
 				return nil, natsgo.ErrConnectionClosed
 			}
-		}, move, 10*time.Millisecond, 40*time.Millisecond)
+		}, 10*time.Millisecond, 40*time.Millisecond)
 		close(started)
 		defer registry.close(context.Background())
 		defer release()
+		l.deps.legionAgents = registry
 
 		testwait.Receive(t, "the retry to start its open after the failed move", thirdOpen)
-		if output := logs.String(); strings.Count(output, "legion agent registry did not move to the new NATS connection") != 1 {
-			t.Fatalf("the log holds %d failed moves, want 1:\n%s", strings.Count(output, "legion agent registry did not move to the new NATS connection"), output)
+		moves, failed := 0, 0
+		for line := range strings.SplitSeq(logs.String(), "\n") {
+			var record map[string]any
+			if json.Unmarshal([]byte(line), &record) != nil {
+				continue
+			}
+			if msg, _ := record["msg"].(string); strings.HasPrefix(msg, "legion agent registry did not move to the new NATS connection") {
+				moves++
+				if record["level"] == "ERROR" {
+					failed++
+				}
+			}
 		}
-		body := wantUnavailable(t, registry)
-		if want := "it opened the legion_agents bucket, then could not move it to the new NATS connection: " + natsgo.ErrConnectionClosed.Error(); !strings.Contains(body, want) ||
-			strings.Contains(body, "could not open the") {
-			t.Fatalf("the 503 = %s, want it to name the failed move, %q", body, want)
+		if moves != 1 || failed != 1 {
+			t.Fatalf("the log holds %d records of a failed move, %d of them ERROR, want one ERROR record:\n%s", moves, failed, logs.String())
+		}
+		if registry.store() != nil {
+			t.Fatalf("the registry serves a store after its move to the new connection failed")
+		}
+		body := l.want(t, http.StatusServiceUnavailable, http.MethodGet, "/v1/legion/agents?issue=INFRA-448", "")
+		var answer struct {
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(body), &answer); err != nil {
+			t.Fatalf("the 503's body %s does not decode: %v", body, err)
+		}
+		_, cause, named := strings.Cut(answer.Error, "it opened the legion_agents bucket, then could not move it to the new NATS connection: ")
+		if !named || cause != moveCause || !strings.HasPrefix(cause, "open legion agent ") || strings.Contains(answer.Error, "could not open the") {
+			t.Fatalf("the 503 = %s, want it to name the failed move and its cause %q", body, moveCause)
 		}
 		release()
 
@@ -647,11 +739,61 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 		if openedOn.Load() != latest {
 			t.Fatalf("the registry serves a store opened on another connection, want the latest")
 		}
-		if n := moves.Load(); n != 1 {
-			t.Fatalf("the registry moved a store %d times, want the one move onto the replaced connection", n)
-		}
 	})
-	wantServing(t, registry, latestStore)
+	if served := l.deps.legionAgents.store(); served != latestStore {
+		t.Fatalf("the registry serves another store than the one its last successful open returned")
+	}
+	l.want(t, http.StatusOK, http.MethodGet, "/v1/legion/agents?issue=INFRA-448", "")
+	l.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents/sessions/ses-tester", legionEntry("ses-tester", "INFRA-448", "tester", "2026-10-26T03:15:00Z"))
+}
+
+func TestTheAgentRegistryNamesAMissingBucketAgainEachMinute(t *testing.T) {
+	t.Parallel()
+	const watched = 5 * time.Minute
+	for _, row := range []struct {
+		name    string
+		cause   error
+		repeats bool
+	}{
+		{"a missing bucket", natsgo.ErrBucketNotFound, true},
+		{"a refused open, which is no missing bucket", natsgo.ErrPermissionViolation, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				logs := &lockedBuffer{}
+				start := time.Now()
+				var named []time.Duration
+				lines := func() int { return strings.Count(logs.String(), "legion agent registry unavailable") }
+				registry := startLegionAgentRegistry(nil, logging.NewWithWriter("test", logs), func(context.Context, *natsgo.Conn) (*legionagents.Store, error) {
+					return nil, row.cause
+				}, legionAgentRetryFirstWait, legionAgentRetryMaxWait)
+				defer registry.stop()
+				for written := 0; time.Since(start) <= watched; synctest.Sleep(time.Second) {
+					if got := lines(); got > written {
+						written = got
+						named = append(named, time.Since(start))
+					}
+				}
+				if !row.repeats {
+					if !slices.Equal(named, []time.Duration{0}) {
+						t.Fatalf("the registry named the refusal at %v, want once, at its first open", named)
+					}
+					return
+				}
+				last := time.Duration(0)
+				for _, at := range append(named, watched) {
+					if at-last > pace.MissingStoreLine {
+						t.Fatalf("the registry named the missing bucket at %v over %s, want no two lines further apart than %s", named, watched, pace.MissingStoreLine)
+					}
+					last = at
+				}
+				if most := int(2*watched/pace.MissingStoreLine) + 1; len(named) == 0 || named[0] != 0 || len(named) > most {
+					t.Fatalf("the registry named the missing bucket at %v, want its first line at its first open and at most %d lines", named, most)
+				}
+			})
+		})
+	}
 }
 
 func TestClosingALegionAgentRegistryDoesNotWaitForAnOpenUnderWay(t *testing.T) {
@@ -667,7 +809,7 @@ func TestClosingALegionAgentRegistryDoesNotWaitForAnOpenUnderWay(t *testing.T) {
 				<-release
 			}
 			return nil, errors.New("nats: timeout")
-		}, unwantedMove(t), 10*time.Millisecond, 40*time.Millisecond)
+		}, 10*time.Millisecond, 40*time.Millisecond)
 		defer registry.stop()
 		defer unblock()
 		testwait.Receive(t, "the retry to start its second open", inOpen)
@@ -681,11 +823,4 @@ func TestClosingALegionAgentRegistryDoesNotWaitForAnOpenUnderWay(t *testing.T) {
 			t.Fatalf("the registry opened %d times, want no open after close", n)
 		}
 	})
-}
-
-func unwantedMove(t testing.TB) func(*legionagents.Store, context.Context, *natsgo.Conn) error {
-	return func(*legionagents.Store, context.Context, *natsgo.Conn) error {
-		t.Errorf("the registry moved its store with no connection event")
-		return nil
-	}
 }

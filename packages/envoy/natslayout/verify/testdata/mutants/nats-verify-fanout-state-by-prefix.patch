@@ -5,12 +5,12 @@
 # must fail: TestTheVerifierRefuses/fanout-keys-by-wildcard
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -1103,14 +1103,13 @@
- // wildcard, the verb's own wildcard included. Each is judged by the server's relation, so $JS.>,
- // $JS.*.API.> and > meet the API as $JS.API.> does.
+@@ -991,14 +991,13 @@
+ }
+ 
  func crossesFanoutState(subject string, fromHolder bool) bool {
--	if natsgrant.SubjectsOverlap(subject, kvKeys+topology.FanoutStateBucket+".>") {
-+	if strings.HasPrefix(subject, kvKeys+topology.FanoutStateBucket+".") {
+-	if natsgrant.SubjectsOverlap(subject, kvKeys+native.FanoutBucket+".>") {
++	if strings.HasPrefix(subject, kvKeys+native.FanoutBucket+".") {
  		return true
  	}
 -	api, ok := natsgrant.SubjectsMeet(subject, jsAPI+">")

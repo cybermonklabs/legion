@@ -99,8 +99,13 @@ func (r fakeWaitRequests) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOp
 }
 
 func untilGiveUp(t *testing.T) time.Duration {
+	t.Helper()
 	if end, bounded := testwait.GiveUpAt(t); bounded {
-		return time.Until(end)
+		left := time.Until(end)
+		if left <= 0 {
+			t.Fatalf("the test's give-up (%s) has already passed: no request wait left", end.Format(time.RFC3339Nano))
+		}
+		return left
 	}
 	return 24 * time.Hour
 }
@@ -164,21 +169,14 @@ func lookupsUntilTheGuard(t *testing.T, fake *clocktest.Fake, relay *testnats.Un
 	sentAt, limit := start, firstReadLimit
 	for sends := 1; ; sends++ {
 		end := sentAt.Add(limit)
-		if !end.Before(guard) {
-			// A read limit no earlier than the guard arms no timer of its own on the fake: the
-			// guard's timer ends the lookup.
-			if !untilOrEnded(t, fmt.Sprintf("lookup %d, which the relay drops and the hang guard ends", sends), opened.ended, func() bool {
-				return relay.Sent() >= sends
-			}) {
-				return
-			}
-			break
-		}
 		sent := untilOrEnded(t, fmt.Sprintf("lookup %d, which the relay drops, with its read limit armed %s after it was sent", sends, limit), opened.ended, func() bool {
 			return relay.Sent() >= sends && slices.ContainsFunc(fake.Armed(), end.Equal)
 		})
 		if !sent {
 			return
+		}
+		if !end.Before(guard) {
+			break
 		}
 		fake.Set(end)
 		sentAt, limit = end, min(2*limit, RequestTimeout)
@@ -450,7 +448,7 @@ func TestAnUnansweredHandleOpenIsSentAgainAndTheStartGoesOn(t *testing.T) {
 
 	relay.Arm(1)
 	opened := runCall(func() (KeyValue, error) {
-		return wrapKeyValue(startReads(context.Background(), fake), conn, kv, true, startSendsAgain)
+		return wrapKeyValue(startReads(context.Background(), fake), conn, kv, true, startSendsAgain, openOrCreate)
 	})
 	awaitSent(t, relay, 1, "the first handle open, which the relay drops")
 	moveTo(t, fake, start.Add(firstReadLimit), "the lost open's read limit")
@@ -477,7 +475,7 @@ func TestAnAnsweredHandleOpenIsSentOnce(t *testing.T) {
 	conn, _, kv := unansweredKeyValue(t, relay, fake)
 
 	relay.Arm(0)
-	if _, err := wrapKeyValue(startReads(context.Background(), fake), conn, kv, true, startSendsAgain); err != nil {
+	if _, err := wrapKeyValue(startReads(context.Background(), fake), conn, kv, true, startSendsAgain, openOrCreate); err != nil {
 		t.Fatalf("a start whose handle open the server answered = %v, want it to go on", err)
 	}
 

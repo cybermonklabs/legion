@@ -49,30 +49,30 @@ type gateLink struct {
 // errNoConnection is what a gate made with no connection answers, since it has no server to pass.
 var errNoConnection = fmt.Errorf("%w: the gate has no connection to the hub to check", natsversion.ErrHubUnread)
 
-// NewHubGate is the gate of service over clients, its connections to the hub: each check reads the
-// connection a client holds then (Client.Connection), so a gate follows the replacement a client
-// dials after a close. A service with more than one connection to the hub passes each one, and
-// serves only while the server every one of them is on passes.
-func NewHubGate(service natsversion.Service, clients ...*Client) *HubGate {
+// NewHubGate is the gate of service, whose connections to the hub connections answer, each a
+// Client's Connection, which the client replaces after a close, or a connection Dial returned. A
+// service with more than one connection to the hub passes each one, and serves only while the
+// server every one of them is on passes.
+func NewHubGate(service natsversion.Service, connections ...func() *nats.Conn) *HubGate {
 	return newHubGate(func(ctx context.Context, read func(context.Context) (natsversion.HubBuild, error)) error {
 		return natsversion.HubRefusal(ctx, service, read)
-	}, clients)
+	}, connections)
 }
 
 // NewHubGateForTest is NewHubGate checking rule in place of the hub's own rule, which is unset
 // until a release hold or the first fixed build, for a test of a service on the hub. t keeps it
 // out of a service's own code.
-func NewHubGateForTest(t testing.TB, service natsversion.Service, rule natsversion.HubRule, clients ...*Client) *HubGate {
+func NewHubGateForTest(t testing.TB, service natsversion.Service, rule natsversion.HubRule, connections ...func() *nats.Conn) *HubGate {
 	t.Helper()
 	return newHubGate(func(ctx context.Context, read func(context.Context) (natsversion.HubBuild, error)) error {
 		return rule.Refusal(ctx, service, read)
-	}, clients)
+	}, connections)
 }
 
-func newHubGate(refusal func(context.Context, func(context.Context) (natsversion.HubBuild, error)) error, clients []*Client) *HubGate {
+func newHubGate(refusal func(context.Context, func(context.Context) (natsversion.HubBuild, error)) error, connections []func() *nats.Conn) *HubGate {
 	g := &HubGate{refusal: refusal}
-	for _, client := range clients {
-		g.links = append(g.links, &gateLink{connection: client.Connection})
+	for _, connection := range connections {
+		g.links = append(g.links, &gateLink{connection: connection})
 	}
 	return g
 }
@@ -132,9 +132,6 @@ func connectedHubBuild(ctx context.Context, conn *nats.Conn) (natsversion.HubBui
 			if info == nil {
 				return natsversion.HubBuild{}, id, fmt.Errorf("the server %s sent no INFO the bus could read before TLS when it was dialled", id)
 			}
-			if info.unread {
-				return natsversion.HubBuild{}, id, fmt.Errorf("the server %s sent an INFO whose version or git_commit the bus cannot read", id)
-			}
 			return natsversion.HubBuild{Version: info.Version, GitCommit: info.GitCommit}, id, nil
 		}
 		if conn.IsClosed() {
@@ -149,18 +146,15 @@ func connectedHubBuild(ctx context.Context, conn *nats.Conn) (natsversion.HubBui
 }
 
 // serverINFO is what a HubGate reads of the INFO a server sends first: its id, which
-// nats.go reports for the connection, and its build. unread marks an INFO that names its server
-// but whose build does not decode.
+// nats.go reports for the connection, and its build.
 type serverINFO struct {
 	ID        string `json:"server_id"`
 	Version   string `json:"version"`
 	GitCommit string `json:"git_commit"`
-	unread    bool
 }
 
 // serverINFO is the INFO of the server whose id is id from the latest socket the dialer holds of
-// that server, or nil for none. A latest socket whose INFO named the server but no build it could
-// read answers that, never an earlier socket's build of the same server.
+// that server, or nil for none.
 func (d *severableDialer) serverINFO(id string) *serverINFO {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -211,14 +205,9 @@ func (f *firstLine) add(read []byte) *serverINFO {
 		return nil
 	}
 	var info serverINFO
-	if err := json.Unmarshal(line[len(infoPrefix):], &info); err != nil {
-		var server struct {
-			ID string `json:"server_id"`
-		}
-		if json.Unmarshal(line[len(infoPrefix):], &server) != nil || server.ID == "" {
-			return nil
-		}
-		return &serverINFO{ID: server.ID, unread: true}
+	err := json.Unmarshal(line[len(infoPrefix):], &info)
+	if err != nil {
+		return nil
 	}
 	return &info
 }

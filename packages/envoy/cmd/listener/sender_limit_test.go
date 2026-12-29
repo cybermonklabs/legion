@@ -1171,7 +1171,7 @@ func TestSenderLimitCost(t *testing.T) {
 		lost.requireCount(t, sender, false)
 	})
 
-	t.Run("role send whose receipt times out answers 503 maybe_stored and costs one", func(t *testing.T) {
+	t.Run("role send whose window ends with its forward unacknowledged answers 503 maybe_stored and costs one", func(t *testing.T) {
 		frozen, server := newSenderLimitRigOnServer(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 		frozen.deps.clock = heldToTheGiveUp(t)
 		frozen.limit(4, 1)
@@ -1222,7 +1222,7 @@ func TestSenderLimitCost(t *testing.T) {
 		frozen.requireCount(t, sender, false)
 	})
 
-	t.Run("role send answered 403 by a later holder after a forward the stream stored costs one", func(t *testing.T) {
+	t.Run("role send a later holder cannot take after a forward the stream stored answers 503 maybe_stored and costs one", func(t *testing.T) {
 		moved := newSenderLimitRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 		moved.deps.clock = heldToTheGiveUp(t)
 		moved.limit(4, 1)
@@ -1238,7 +1238,11 @@ func TestSenderLimitCost(t *testing.T) {
 		if stored := moved.storedOn(t, contracts.LegacyAgentSubject(first)); stored != 1 {
 			t.Fatalf("the stream holds %d forwards for %s, want the one whose acknowledgement was lost", stored, first)
 		}
-		answer.requireStatus(t, "the steer the next holder cannot take", http.StatusForbidden)
+		answer.requireStatus(t, "the steer the next holder cannot take", http.StatusServiceUnavailable)
+		var refusal listenerwire.APIError
+		if err := json.Unmarshal([]byte(answer.raw), &refusal); err != nil || refusal.Code != listenerwire.CodeMaybeStored {
+			t.Fatalf("the steer the next holder cannot take answered %s (%v), want code %q: the first holder's subject holds it", answer.raw, err, listenerwire.CodeMaybeStored)
+		}
 		answer.requireNamed(t, "the steer the stream stored for the first holder", sender)
 		moved.requireCount(t, sender, false)
 	})
@@ -1402,4 +1406,42 @@ func TestSenderLimitSenders(t *testing.T) {
 		requireUncounted(t, "Dispatch's message", messages)
 		rig.requireCount(t, sender, true)
 	})
+}
+
+// The limit is each listener pod's own (senderLimit). Two listeners of one machine, each with deps
+// of its own under the same limit, as two pods of a deployment that both serve every route, each
+// give one sender the whole burst and refuse its next message: with two pods the sender sends
+// twice the burst. A pod that restarts, fresh deps for the same machine, gives the burst again,
+// while the pod that did not restart still refuses. Every rig registers its routes as the machine
+// test-machine (newSessionConsumerRigOn), and its clock stands still, so no count refills by itself.
+func TestSenderLimitCountsPerPod(t *testing.T) {
+	t.Parallel()
+	const perMinute, burst, sender = 4, 2, "ses_sender_limit_per_pod"
+	const refusedFor = 60 / perMinute
+	pod := func() *senderLimitRig {
+		t.Helper()
+		rig := newSenderLimitRig(t)
+		rig.limit(perMinute, burst)
+		return rig
+	}
+	topic := "notifications.team.sender-limit-per-pod-" + id.New()
+	refused := func(which string, rig *senderLimitRig) {
+		t.Helper()
+		rig.publishFrom(t, sender, topic, nil).requireRefused(t, which+": the message past the burst", sender, perMinute, burst, refusedFor)
+	}
+	givesTheBurst := func(which string, rig *senderLimitRig) {
+		t.Helper()
+		for i := range burst {
+			rig.publishFrom(t, sender, topic, nil).requireStatus(t, fmt.Sprintf("%s: message %d of the burst", which, i+1), http.StatusOK)
+		}
+		refused(which, rig)
+	}
+
+	first, second := pod(), pod()
+	givesTheBurst("the first pod", first)
+	givesTheBurst("the second pod", second)
+
+	restarted := pod()
+	givesTheBurst("the first pod, restarted", restarted)
+	refused("the second pod, which did not restart", second)
 }

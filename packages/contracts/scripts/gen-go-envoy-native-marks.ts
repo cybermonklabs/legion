@@ -1,183 +1,46 @@
 import * as marks from "../src/envoy-native-marks";
 import {
-  ANSWERED_KEY_PREFIX,
-  END_ANSWERED_MAX_BYTES,
-  ENDS_IDENTITY_KEY,
+  ANSWER_MAX_BYTES,
+  ANSWER_REFUSAL_REASONS,
+  ANSWER_STATES,
+  COMPLETE_MAX_BYTES,
   FANOUT_BUCKET,
-  FANOUT_FENCE_KEY,
-  FANOUT_IDENTITY_KEY,
-  FANOUT_IDENTITY_RECORD_MAX_BYTES,
-  HELD_KEY_PREFIX,
-  HELD_MAX_BYTES,
-  IDENTITY_RECORD_MAX_BYTES,
-  LANE_MESSAGE_KINDS,
-  LANE_MESSAGE_MAX_BYTES,
-  MARK_ACTOR_MAX_BYTES,
-  MARK_ACTOR_PATTERN,
-  MARK_COPY_KEY_PREFIX,
-  MARK_COPY_MAX_BYTES,
-  MARK_END_CASES,
-  MARK_END_KEY_PREFIX,
-  MARK_END_MAX_BYTES,
-  MARK_END_OPERATOR_SUFFIX,
-  MARK_ENDS_BUCKET,
-  MARK_FANOUT_RECORDS,
-  MARK_HELD_CHANGES,
-  MARK_HELD_KEY_PREFIX,
-  MARK_HELD_MAX_BYTES,
+  MARK_COMPLETE_KEY_KIND,
+  MARK_END_REASONS,
+  MARK_ENDED_TTL_SECONDS,
   MARK_HOST_MAX_BYTES,
-  MARK_KEYED_END_CASES,
+  MARK_MAX_BYTES,
   MARK_OWNER_MAX_BYTES,
   MARK_OWNER_PATTERN,
-  MARK_PRIOR_ENDS_MAX,
   MARK_PROJECTS_MAX,
-  MARK_RECORD_KEY_PREFIX,
-  MARK_RECORD_MAX_BYTES,
-  MARK_REFUSAL_REASONS,
-  MARK_RESTORED_BUCKETS,
-  MARK_SOURCE_MAX_BYTES,
+  MARK_SESSION_KEY_KINDS,
+  MARK_STATES,
   MARK_TITLE_MAX_BYTES,
-  MARK_UNKEYED_END_CASES,
-  MARK_WIRE_TYPES,
-  MARK_WIRE_VERSION,
   MARKS_BUCKET,
-  MARKS_FANOUT_FENCE_MAX_BYTES,
-  MARKS_IDENTITY_KEY,
-  MARKS_RECONCILED_KEY,
-  MARKS_RECONCILED_MAX_BYTES,
-  MARKS_REPAIR_KEY,
-  MARKS_REPAIR_KEY_PREFIX,
-  MARKS_REPAIR_MAX_BYTES,
-  MARKS_REPAIR_PARTITION_MAX_BYTES,
-  MOVE_BACK_ERROR_MAX_BYTES,
-  MOVE_BACK_OPS,
-  MOVE_BACK_REPLY_MAX_BYTES,
-  MOVE_BACK_REQUEST_MAX_BYTES,
-  MOVE_BACK_RETIRE_RESULTS,
-  MOVE_BACK_RUN_ID_MAX_BYTES,
-  MOVE_BACK_RUN_ID_PATTERN,
-  RECONCILE_GEN_KEY,
-  RECONCILE_GEN_MAX_BYTES,
-  WAKE_KEY_BYTES,
-  WAKE_KEY_KEY,
-  WAKE_KEY_VALUE_MAX_BYTES,
+  PROJECTS_MAX_BYTES,
 } from "../src/envoy-native-marks";
-import { goNamedValues, goRegexp, goWord } from "./gen-go-words";
+import { goRegexp, goWordList } from "./gen-go-words";
 
-type Names<T> = Partial<Record<keyof typeof marks, T>>;
-
-/** Each closed list: the prefix of its words' Go names, the Go list, whether the list declares
- *  its words or names the words another list declared, and its words. */
-const WORDS = {
-  MARK_END_CASES: ["MarkEndCase", "markEndCases", true, MARK_END_CASES],
-  MARK_KEYED_END_CASES: ["MarkEndCase", "markKeyedEndCases", false, MARK_KEYED_END_CASES],
-  MARK_UNKEYED_END_CASES: ["MarkEndCase", "markUnkeyedEndCases", false, MARK_UNKEYED_END_CASES],
-  MARK_REFUSAL_REASONS: ["MarkRefusal", "markRefusalReasons", true, MARK_REFUSAL_REASONS],
-  LANE_MESSAGE_KINDS: ["LaneKind", "laneMessageKinds", true, LANE_MESSAGE_KINDS],
-  MARK_FANOUT_RECORDS: ["MarkFanoutRecord", "markFanoutRecords", true, MARK_FANOUT_RECORDS],
-  MARK_HELD_CHANGES: ["MarkHeldChange", "markHeldChanges", true, MARK_HELD_CHANGES],
-  MARK_RESTORED_BUCKETS: ["", "markRestoredBuckets", false, MARK_RESTORED_BUCKETS],
-  MOVE_BACK_OPS: ["MoveBackOp", "moveBackOps", true, MOVE_BACK_OPS],
-  MOVE_BACK_RETIRE_RESULTS: [
-    "MoveBackRetire",
-    "moveBackRetireResults",
-    true,
-    MOVE_BACK_RETIRE_RESULTS,
-  ],
-} as const satisfies Names<readonly [string, string, boolean, readonly string[]]>;
-
-const KEYS = {
-  MARKS_BUCKET: ["MarksBucket", MARKS_BUCKET],
-  MARK_ENDS_BUCKET: ["EndsBucket", MARK_ENDS_BUCKET],
-  FANOUT_BUCKET: ["FanoutBucket", FANOUT_BUCKET],
-  MARK_RECORD_KEY_PREFIX: ["MarkRecordKeyPrefix", MARK_RECORD_KEY_PREFIX],
-  MARK_COPY_KEY_PREFIX: ["MarkCopyKeyPrefix", MARK_COPY_KEY_PREFIX],
-  MARK_HELD_KEY_PREFIX: ["MarkHeldKeyPrefix", MARK_HELD_KEY_PREFIX],
-  HELD_KEY_PREFIX: ["HeldKeyPrefix", HELD_KEY_PREFIX],
-  MARK_END_KEY_PREFIX: ["EndKeyPrefix", MARK_END_KEY_PREFIX],
-  MARK_END_OPERATOR_SUFFIX: ["EndOperatorSuffix", MARK_END_OPERATOR_SUFFIX],
-  ANSWERED_KEY_PREFIX: ["AnsweredKeyPrefix", ANSWERED_KEY_PREFIX],
-  MARKS_REPAIR_KEY_PREFIX: ["MarksRepairKeyPrefix", MARKS_REPAIR_KEY_PREFIX],
-  MARKS_REPAIR_KEY: ["MarksRepairKey", MARKS_REPAIR_KEY],
-  MARKS_IDENTITY_KEY: ["MarksIdentityKey", MARKS_IDENTITY_KEY],
-  FANOUT_IDENTITY_KEY: ["FanoutIdentityKey", FANOUT_IDENTITY_KEY],
-  ENDS_IDENTITY_KEY: ["EndsIdentityKey", ENDS_IDENTITY_KEY],
-  RECONCILE_GEN_KEY: ["ReconcileGenKey", RECONCILE_GEN_KEY],
-  FANOUT_FENCE_KEY: ["FanoutFenceKey", FANOUT_FENCE_KEY],
-  WAKE_KEY_KEY: ["WakeKeyKey", WAKE_KEY_KEY],
-  MARKS_RECONCILED_KEY: ["MarksReconciledKey", MARKS_RECONCILED_KEY],
-} as const satisfies Names<readonly [string, string]>;
-
-const BOUNDS = {
-  MARK_OWNER_MAX_BYTES: ["MarkOwnerMaxBytes", MARK_OWNER_MAX_BYTES],
-  MARK_ACTOR_MAX_BYTES: ["MarkActorMaxBytes", MARK_ACTOR_MAX_BYTES],
-  MARK_HOST_MAX_BYTES: ["MarkHostMaxBytes", MARK_HOST_MAX_BYTES],
-  MARK_TITLE_MAX_BYTES: ["MarkTitleMaxBytes", MARK_TITLE_MAX_BYTES],
-  MARK_PROJECTS_MAX: ["MarkProjectsMax", MARK_PROJECTS_MAX],
-  MARK_PRIOR_ENDS_MAX: ["MarkPriorEndsMax", MARK_PRIOR_ENDS_MAX],
-  MOVE_BACK_RUN_ID_MAX_BYTES: ["MoveBackRunIDMaxBytes", MOVE_BACK_RUN_ID_MAX_BYTES],
-  MOVE_BACK_ERROR_MAX_BYTES: ["MoveBackErrorMaxBytes", MOVE_BACK_ERROR_MAX_BYTES],
-  WAKE_KEY_BYTES: ["WakeKeyBytes", WAKE_KEY_BYTES],
-} as const satisfies Names<readonly [string, number]>;
-
-const PATTERNS = {
-  MARK_OWNER_PATTERN: ["markOwnerPattern", MARK_OWNER_PATTERN],
-  MARK_ACTOR_PATTERN: ["markActorPattern", MARK_ACTOR_PATTERN],
-  MOVE_BACK_RUN_ID_PATTERN: ["moveBackRunIDPattern", MOVE_BACK_RUN_ID_PATTERN],
-} as const satisfies Names<readonly [string, RegExp]>;
-
-const MAX_BYTES = {
-  MARK_SOURCE_MAX_BYTES: ["MarkSourceMaxBytes", MARK_SOURCE_MAX_BYTES],
-  MARK_RECORD_MAX_BYTES: ["MarkRecordMaxBytes", MARK_RECORD_MAX_BYTES],
-  MARK_COPY_MAX_BYTES: ["MarkCopyMaxBytes", MARK_COPY_MAX_BYTES],
-  MARK_END_MAX_BYTES: ["MarkEndMaxBytes", MARK_END_MAX_BYTES],
-  END_ANSWERED_MAX_BYTES: ["EndAnsweredMaxBytes", END_ANSWERED_MAX_BYTES],
-  LANE_MESSAGE_MAX_BYTES: ["LaneMessageMaxBytes", LANE_MESSAGE_MAX_BYTES],
-  MARK_HELD_MAX_BYTES: ["MarkHeldMaxBytes", MARK_HELD_MAX_BYTES],
-  HELD_MAX_BYTES: ["HeldMaxBytes", HELD_MAX_BYTES],
-  IDENTITY_RECORD_MAX_BYTES: ["IdentityRecordMaxBytes", IDENTITY_RECORD_MAX_BYTES],
-  FANOUT_IDENTITY_RECORD_MAX_BYTES: [
-    "FanoutIdentityRecordMaxBytes",
-    FANOUT_IDENTITY_RECORD_MAX_BYTES,
-  ],
-  MARKS_RECONCILED_MAX_BYTES: ["MarksReconciledMaxBytes", MARKS_RECONCILED_MAX_BYTES],
-  RECONCILE_GEN_MAX_BYTES: ["ReconcileGenMaxBytes", RECONCILE_GEN_MAX_BYTES],
-  MARKS_FANOUT_FENCE_MAX_BYTES: ["FanoutFenceMaxBytes", MARKS_FANOUT_FENCE_MAX_BYTES],
-  WAKE_KEY_VALUE_MAX_BYTES: ["WakeKeyValueMaxBytes", WAKE_KEY_VALUE_MAX_BYTES],
-  MARKS_REPAIR_PARTITION_MAX_BYTES: [
-    "MarksRepairPartitionMaxBytes",
-    MARKS_REPAIR_PARTITION_MAX_BYTES,
-  ],
-  MARKS_REPAIR_MAX_BYTES: ["MarksRepairMaxBytes", MARKS_REPAIR_MAX_BYTES],
-  MOVE_BACK_REQUEST_MAX_BYTES: ["MoveBackRequestMaxBytes", MOVE_BACK_REQUEST_MAX_BYTES],
-  MOVE_BACK_REPLY_MAX_BYTES: ["MoveBackReplyMaxBytes", MOVE_BACK_REPLY_MAX_BYTES],
-} as const satisfies Names<readonly [string, number]>;
-
-const RENDERED = new Set<string>([
-  "MARK_WIRE_VERSION",
-  "MARK_WIRE_TYPES",
-  ...Object.keys(WORDS),
-  ...Object.keys(KEYS),
-  ...Object.keys(BOUNDS),
-  ...Object.keys(PATTERNS),
-  ...Object.keys(MAX_BYTES),
+const RENDERED = new Set([
+  "MARKS_BUCKET",
+  "FANOUT_BUCKET",
+  "MARK_SESSION_KEY_KINDS",
+  "MARK_COMPLETE_KEY_KIND",
+  "MARK_STATES",
+  "MARK_END_REASONS",
+  "ANSWER_STATES",
+  "ANSWER_REFUSAL_REASONS",
+  "MARK_ENDED_TTL_SECONDS",
+  "MARK_OWNER_MAX_BYTES",
+  "MARK_OWNER_PATTERN",
+  "MARK_HOST_MAX_BYTES",
+  "MARK_TITLE_MAX_BYTES",
+  "MARK_PROJECTS_MAX",
+  "MARK_MAX_BYTES",
+  "COMPLETE_MAX_BYTES",
+  "ANSWER_MAX_BYTES",
+  "PROJECTS_MAX_BYTES",
 ]);
-
-function constants(names: Record<string, readonly [string, string | number]>): string {
-  return Object.values(names)
-    .map(([go, value]) => `\t${go} = ${JSON.stringify(value)}`)
-    .join("\n");
-}
-
-function words(list: keyof typeof WORDS): string {
-  const [prefix, variable, declares, values] = WORDS[list];
-  const names = values.map((value) =>
-    prefix === "" ? JSON.stringify(value) : `${prefix}${goWord(value)}`
-  );
-  const named = declares ? `const (\n${goNamedValues(prefix, values)}\n)\n\n` : "";
-  return `${named}// ${variable} is every word of ${list}, in its order.
-var ${variable} = []string{${names.join(", ")}}`;
-}
 
 export function renderEnvoyNativeMarksGo(): string {
   for (const name of Object.keys(marks)) {
@@ -192,74 +55,55 @@ package native
 
 import "regexp"
 
-// MarkWireVersion is the version of every mark record that carries v. Generated from
-// MARK_WIRE_VERSION.
-const MarkWireVersion = ${MARK_WIRE_VERSION}
-
-// MarkWireTypes is every type of the mark's records, by name, each a table of the shared vectors.
-// Generated from MARK_WIRE_TYPES.
-var MarkWireTypes = []string{${MARK_WIRE_TYPES.map((type) => JSON.stringify(type)).join(", ")}}
-
-// The cases of an end: (a) and (b), an owner's and an operator's end key, which hold no other;
-// (c), the session's own retirement of the mark's contexts; (m), the move back's retire, neither of
-// which has a key. Generated from MARK_END_CASES, MARK_KEYED_END_CASES and MARK_UNKEYED_END_CASES.
-${words("MARK_END_CASES")}
-
-${words("MARK_KEYED_END_CASES")}
-
-${words("MARK_UNKEYED_END_CASES")}
-
-// The reasons fan-out refuses a mark. Generated from MARK_REFUSAL_REASONS.
-${words("MARK_REFUSAL_REASONS")}
-
-// The kinds of message fan-out stores on an owner lane, each the first part of its Nats-Msg-Id.
-// Generated from LANE_MESSAGE_KINDS.
-${words("LANE_MESSAGE_KINDS")}
-
-// What a reconcile after a new identity of envoy_fanout alone found of the session's record.
-// Generated from MARK_FANOUT_RECORDS.
-${words("MARK_FANOUT_RECORDS")}
-
-// Which store's identity changed for a held session: envoy_session_marks, envoy_fanout or both.
-// Generated from MARK_HELD_CHANGES.
-${words("MARK_HELD_CHANGES")}
-
-// The buckets of the mark and the keys in them: a prefix with a session, an owner or a partition
-// after it, or a literal key; an operator's end key is an owner's with EndOperatorSuffix. Generated
-// from the buckets and keys of src/envoy-native-marks.ts.
+// The bucket of the marks, and fan-out's own, which holds its answers and the projects among its
+// other keys. Generated from MARKS_BUCKET and FANOUT_BUCKET.
 const (
-${constants(KEYS)}
+	MarksBucket = ${JSON.stringify(MARKS_BUCKET)}
+	FanoutBucket = ${JSON.stringify(FANOUT_BUCKET)}
 )
 
-// The buckets a restore wake names. Generated from MARK_RESTORED_BUCKETS.
-${words("MARK_RESTORED_BUCKETS")}
+// The kinds of a key that names an owner and a session. Generated from MARK_SESSION_KEY_KINDS.
+${goWordList("MarkKind", "markSessionKeyKinds", "kind", "MARK_SESSION_KEY_KINDS", MARK_SESSION_KEY_KINDS)}
 
-// The move back's operations and the results of retire. Generated from MOVE_BACK_OPS and
-// MOVE_BACK_RETIRE_RESULTS.
-${words("MOVE_BACK_OPS")}
+// MarkKindComplete is the kind of the key that names an owner alone. Generated from
+// MARK_COMPLETE_KEY_KIND.
+const MarkKindComplete = ${JSON.stringify(MARK_COMPLETE_KEY_KIND)}
 
-${words("MOVE_BACK_RETIRE_RESULTS")}
+// The states of a mark. Generated from MARK_STATES.
+${goWordList("MarkState", "markStates", "state", "MARK_STATES", MARK_STATES)}
 
-// The bounds of the mark's fields: an owner token's, an actor's and a run id's bytes, the display
-// fields' and an error's UTF-8 bytes, the most project keys and earlier ends, and the random bytes
-// of wake-key. Generated from the bounds of src/envoy-native-marks.ts.
+// The reasons of an end. Generated from MARK_END_REASONS.
+${goWordList("MarkEnd", "markEndReasons", "reason", "MARK_END_REASONS", MARK_END_REASONS)}
+
+// The states of an answer. Generated from ANSWER_STATES.
+${goWordList("AnswerState", "answerStates", "state", "ANSWER_STATES", ANSWER_STATES)}
+
+// The reasons of a refusal. Generated from ANSWER_REFUSAL_REASONS.
+${goWordList("AnswerRefusal", "answerRefusalReasons", "reason", "ANSWER_REFUSAL_REASONS", ANSWER_REFUSAL_REASONS)}
+
+// MarkEndedTTLSeconds is how long an end stays in the store. Generated from MARK_ENDED_TTL_SECONDS.
+const MarkEndedTTLSeconds = ${MARK_ENDED_TTL_SECONDS}
+
+// The bounds of the fields: an owner token's bytes, the UTF-8 bytes of a machine's label and of a
+// title, and the most project keys. Generated from MARK_OWNER_MAX_BYTES, MARK_HOST_MAX_BYTES,
+// MARK_TITLE_MAX_BYTES and MARK_PROJECTS_MAX.
 const (
-${constants(BOUNDS)}
+	MarkOwnerMaxBytes = ${MARK_OWNER_MAX_BYTES}
+	MarkHostMaxBytes = ${MARK_HOST_MAX_BYTES}
+	MarkTitleMaxBytes = ${MARK_TITLE_MAX_BYTES}
+	MarkProjectsMax = ${MARK_PROJECTS_MAX}
 )
 
-// An owner token, an actor UID and a run id, each 1 to its bound's bytes of its characters.
-// Generated from MARK_OWNER_PATTERN, MARK_ACTOR_PATTERN and MOVE_BACK_RUN_ID_PATTERN.
-var (
-${Object.values(PATTERNS)
-  .map(([go, pattern]) => `\t${go} = ${goRegexp(pattern)}`)
-  .join("\n")}
-)
-
-// The encoded size of each type's largest committed vector, every text at its longest encoding.
-// MarkCopyMaxBytes, V, is MarkRecordMaxBytes, 96 bytes of the copy's own, a prior at a tombstone's
-// size and pending at its bound. Generated from the *_MAX_BYTES of src/envoy-native-marks.ts.
+// The encoded size of each value with every field at its bound. Generated from MARK_MAX_BYTES,
+// COMPLETE_MAX_BYTES, ANSWER_MAX_BYTES and PROJECTS_MAX_BYTES.
 const (
-${constants(MAX_BYTES)}
+	MarkMaxBytes = ${MARK_MAX_BYTES}
+	CompleteMaxBytes = ${COMPLETE_MAX_BYTES}
+	AnswerMaxBytes = ${ANSWER_MAX_BYTES}
+	ProjectsMaxBytes = ${PROJECTS_MAX_BYTES}
 )
+
+// markOwnerPattern is an owner token. Generated from MARK_OWNER_PATTERN.
+var markOwnerPattern = ${goRegexp(MARK_OWNER_PATTERN)}
 `;
 }

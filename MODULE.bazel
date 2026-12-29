@@ -6,6 +6,17 @@ bazel_dep(name = "rules_shell", version = "0.10.0")
 bazel_dep(name = "rules_go", version = "0.65.0")
 bazel_dep(name = "gazelle", version = "0.54.0")
 bazel_dep(name = "hermetic_cc_toolchain", version = "4.3.0")
+single_version_override(
+    module_name = "gazelle",
+    patch_strip = 1,
+    patches = ["//bazel/patches:gazelle-order-importpaths.patch"],
+)
+
+single_version_override(
+    module_name = "hermetic_cc_toolchain",
+    patch_strip = 1,
+    patches = ["//bazel/patches:hermetic_cc_toolchain-zig-0.17.1.patch"],
+)
 
 zig_toolchains = use_extension("@hermetic_cc_toolchain//toolchain:ext.bzl", "toolchains")
 use_repo(zig_toolchains, "zig_sdk")
@@ -20,6 +31,7 @@ single_version_override(
     patch_strip = 1,
     patches = [
         "//patches:rules_go-action-memory.patch",
+        "//patches:rules_go-stripped-archives.patch",
         "//patches:rules_go-case-cap.patch",
         "//patches:rules_go-sdk-test-srcs.patch",
         "//patches:rules_go-nogo-facts-decoder.patch",
@@ -33,6 +45,9 @@ single_version_override(
         "//patches:rules_go-test-archive-nogo.patch",
         "//patches:rules_go-sdk-license.patch",
         "//bazel/patches:rules_go-test-binary.patch",
+        "//bazel/patches:rules_go-control-patch-config.patch",
+        "//bazel/patches:rules_go-nogo-types-in-facts.patch",
+        "//bazel/patches:rules_go-local-test-tags.patch",
     ],
     version = "0.65.0",
 )
@@ -45,6 +60,7 @@ single_version_override(
         "//bazel/patches:rules_itest-processstate-race.patch",
         "//bazel/patches:rules_itest-hold-service-ports.patch",
         "//bazel/patches:rules_itest-service-test-binary.patch",
+        "//bazel/patches:rules_itest-share-svcinit.patch",
     ],
 )
 
@@ -81,30 +97,60 @@ go_module_proxy_repository = use_repo_rule("//bazel/go:module_proxy.bzl", "go_mo
 
 go_module_proxy_repository(
     name = "go_module_proxy",
-    srcs = [
-        "@@//:go_work",
-        "@@//bazel/tools:nats-server-modules/v2.10.29/go.mod",
-        "@@//bazel/tools:nats-server-modules/v2.10.29/go.sum",
-    ],
+    kind = "workspace",
 )
 
 go_module_proxy_repository(
     name = "go_module_proxy_served",
-    srcs = [
-        "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.mod",
-        "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.sum",
-    ],
+    kind = "served",
 )
 
 go_module_proxy_repository(
     name = "go_module_proxy_go_licenses",
-    srcs = ["@@//tools:pinned_go_licenses"],
+    kind = "go_licenses",
 )
 
 go_module_proxy_repository(
     name = "go_module_proxy_graph",
-    srcs = ["@@//:go_work"],
-    graph = True,
+    kind = "graph",
+)
+
+pinned_go_module_proxy = use_repo_rule("//bazel/go:module_proxy.bzl", "pinned_go_module_proxy")
+
+pinned_go_module_proxy(
+    name = "nats_config_reloader_proxy",
+    srcs = [
+        "//tools:pinned/nats-server-config-reloader/go.mod",
+        "//tools:pinned/nats-server-config-reloader/go.sum",
+    ],
+)
+
+pinned_go_module_proxy(
+    name = "go_jsonschema_proxy",
+    srcs = [
+        "//tools:pinned/go-jsonschema/go.mod",
+        "//tools:pinned/go-jsonschema/go.sum",
+    ],
+)
+
+pmdoc_module_pins = [
+    "//packages/envoy:go.mod",
+    "//packages/envoy:go.sum",
+]
+
+pinned_go_module_proxy(
+    name = "pmdoc_head_proxy",
+    srcs = pmdoc_module_pins,
+)
+
+baseline_history_repository = use_repo_rule(
+    "//packages/envoy/internal/dispatch/store/cmd/baseline:history_fixture.bzl",
+    "baseline_history_repository",
+)
+
+baseline_history_repository(
+    name = "baseline_history_inputs",
+    pins = "//packages/envoy/internal/dispatch/store/cmd/baseline:history_pins.json",
 )
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
@@ -134,8 +180,23 @@ go_deps.gazelle_override(
 )
 go_deps.module_override(
     patch_strip = 1,
-    patches = ["//patches:pg_query_go-parser-headers.patch"],
+    patches = ["//patches:onepassword-sdk-go-linux-cgo-linkopts.patch"],
+    path = "github.com/1password/onepassword-sdk-go",
+)
+go_deps.module_override(
+    patch_strip = 1,
+    patches = [
+        "//patches:pg_query_go-parser-headers.patch",
+        "//patches:pg_query_go-protobuf-without-native.patch",
+    ],
     path = "github.com/pganalyze/pg_query_go/v6",
+)
+# The upstream native parser tests need HuJSON; no workspace package imports it.
+go_deps.module(
+    indirect = True,
+    path = "github.com/tailscale/hujson",
+    sum = "h1:SJy1Pu0eH1C29XwJucQo73FrleVK6t4kYz4NVhp34Yw=",
+    version = "v0.0.0-20221223112325-20486734a56a",
 )
 use_repo(
     go_deps,
@@ -158,15 +219,15 @@ use_repo(
     "com_github_aws_smithy_go",
     "com_github_bazelbuild_buildtools",
     "com_github_blang_semver",
+    "com_github_coder_acp_go_sdk",
     "com_github_coreos_go_oidc_v3",
+    "com_github_distribution_reference",
     "com_github_docker_docker",
-    "com_github_docker_go_connections",
     "com_github_go_jose_go_jose_v4",
     "com_github_go_logr_logr",
     "com_github_go_logr_stdr",
     "com_github_google_go_github_v93",
     "com_github_google_pprof",
-    "com_github_google_shlex",
     "com_github_google_uuid",
     "com_github_googleapis_enterprise_certificate_proxy",
     "com_github_googleapis_gax_go_v2",
@@ -207,6 +268,7 @@ use_repo(
     "com_github_stretchr_testify",
     "com_github_swaggest_jsonschema_go",
     "com_github_swaggest_openapi_go",
+    "com_github_synadia_io_orbit_go_jetstreamext",
     "com_github_testcontainers_testcontainers_go",
     "com_github_testcontainers_testcontainers_go_modules_nats",
     "com_github_wasilibs_go_pgquery",
@@ -225,12 +287,18 @@ use_repo(
     "io_k8s_api",
     "io_k8s_apimachinery",
     "io_k8s_client_go",
+    "io_k8s_streaming",
     "io_opentelemetry_go_otel",
+    "io_opentelemetry_go_otel_exporters_otlp_otlptrace_otlptracehttp",
+    "io_opentelemetry_go_otel_sdk",
+    "io_opentelemetry_go_otel_trace",
+    "io_opentelemetry_go_proto_otlp",
     "org_golang_google_api",
     "org_golang_google_grpc",
     "org_golang_google_protobuf",
     "org_golang_x_crypto",
     "org_golang_x_exp",
+    "org_golang_x_image",
     "org_golang_x_mod",
     "org_golang_x_net",
     "org_golang_x_oauth2",
@@ -304,9 +372,17 @@ use_repo(
     "pgbouncer_x86_64",
     "postgresql16_aarch64",
     "postgresql16_x86_64",
+    "postgresql17_aarch64",
+    "postgresql17_textsearch_aarch64",
+    "postgresql17_textsearch_x86_64",
+    "postgresql17_x86_64",
     "postgresql_aarch64",
     "postgresql_x86_64",
 )
+
+postgres_snapshot_host = use_repo_rule("//bazel/postgres:snapshot_host.bzl", "postgres_snapshot_host")
+
+postgres_snapshot_host(name = "postgres_snapshot_host")
 
 prepush_strace_source = use_repo_rule("//bazel/tools:prepush_strace.bzl", "prepush_strace_source")
 
@@ -326,7 +402,11 @@ use_repo(webkit, "playwright_webkit_linux_amd64")
 
 bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 
-bun_checkout(name = "bun_checkout")
+bun_checkout(
+    name = "bun_checkout",
+    # Extracting the pinned archive is cheaper than checking every output blob in the remote cache.
+    remote_cache_store = False,
+)
 
 bun_checkout(
     name = "codegraph_plugin_checkout",
@@ -338,15 +418,22 @@ bun_checkout(
     install = "@codegraph_cli_deps//:package.json",
 )
 
-proof_sdk_fetch_repository = use_repo_rule("//bazel/bun:proof_sdk_offline.bzl", "proof_sdk_fetch_repository")
+proof_sdk_offline_repository = use_repo_rule("//bazel/bun:proof_sdk_offline.bzl", "proof_sdk_offline_repository")
 
-proof_sdk_fetch_repository(name = "proof_sdk_offline_fetch")
+proof_sdk_offline_repository(name = "proof_sdk_offline_fetch")
 
 quality_npm_cache = use_repo_rule("//tools/quality/internal/tools:npm_cache.bzl", "npm_cache")
 
 quality_npm_cache(name = "quality_npm_cache")
 
 deb_package = use_repo_rule("//bazel/deb:repositories.bzl", "deb_package")
+
+deb_package(
+    name = "dispatch_script_shells",
+    executables = {"bash": "usr/bin/bash"},
+    lock = "//bazel/deb:dispatch-script-shells.lock.json",
+    static_executables = ["usr/bin/busybox"],
+)
 
 deb_package(
     name = "bubblewrap",
@@ -405,19 +492,21 @@ change_base(
 )
 
 change_base(
-    name = "dispatch_migrations_base",
-    paths = ["packages/envoy/internal/dispatch/store/migrations/"],
-)
-
-change_base(
     name = "envoy_migrations_base",
     names = ["*.up.sql"],
     paths = [
         "packages/envoy/internal/broker/store/migrations/",
+        "packages/envoy/internal/cipher/logindb/migrations/",
         "packages/envoy/internal/cipher/store/migrations/",
         "packages/envoy/internal/dispatch/store/migrations/",
         "packages/envoy/internal/dispatch/telemetry/schema/",
     ],
+)
+
+change_base(
+    name = "login_level_records_base",
+    archive = True,
+    paths = ["packages/envoy/natslevel/records/"],
 )
 
 change_base(
@@ -426,6 +515,7 @@ change_base(
     paths = [
         "packages/envoy/checknames/",
         "packages/envoy/cievidence/",
+        "packages/envoy/commitid/",
         "packages/envoy/dispatchbody/lineending/",
         "packages/envoy/go.mod",
         "packages/envoy/go.sum",
@@ -441,10 +531,12 @@ change_base(
         "packages/envoy/internal/fold/",
         "packages/envoy/internal/id/",
         "packages/envoy/internal/logtest/",
+        "packages/envoy/internal/prtext/",
         "packages/envoy/internal/stacktest/",
         "packages/envoy/internal/testwait/",
         "packages/envoy/internal/weborigin/",
         "packages/envoy/listenerwire/",
+        "packages/envoy/logtest/",
         "packages/envoy/testcheckout/",
         "packages/envoy/testwait/",
     ],
@@ -456,6 +548,12 @@ change_base(
         "packages/envoy/go.mod",
         "packages/envoy/go.sum",
     ],
+)
+
+pinned_go_module_proxy(
+    name = "pmdoc_base_proxy",
+    base_module = "packages/envoy",
+    base_state = "@pmdoc_base_modules//:state",
 )
 
 change_base(
@@ -474,6 +572,25 @@ moves_since_base(name = "moves_since_base")
 registry_inputs = use_repo_rule("//tools/moves/registry:inputs.bzl", "registry_inputs")
 
 registry_inputs(name = "registry_inputs")
+
+registry_head_bazel = use_repo_rule("//tools/moves/registry:head_bazel.bzl", "registry_head_bazel")
+
+registry_head_bazel(name = "registry_head_bazel")
+
+default_registry = use_repo_rule("//tools/moves/cmd/legion-carry:default_registry.bzl", "default_registry")
+
+default_registry(
+    name = "legion_carry_default_registry",
+    bazel_version = "//:.bazelversion",
+)
+
+native_clock_inputs = use_repo_rule("//tools/moves/cmd/legion-carry:native_clock.bzl", "native_clock_inputs")
+
+native_clock_inputs(name = "native_clock_inputs")
+
+native_clock_carried_tree = use_repo_rule("//tools/moves/cmd/legion-carry:native_clock_carried.bzl", "native_clock_carried_tree")
+
+native_clock_carried_tree(name = "native_clock_carried")
 
 alpine_tools = use_repo_rule("//bazel/tools:alpine_tools.bzl", "alpine_tools")
 
@@ -501,10 +618,7 @@ deb_package(
 
 dispatch_build_pins = use_repo_rule("//bazel:dispatch_pins.bzl", "dispatch_build_pins")
 
-dispatch_build_pins(
-    name = "dispatch_build_pins",
-    pins = "//packages/envoy/scripts:dispatch-build-pins.txt",
-)
+dispatch_build_pins(name = "dispatch_build_pins")
 
 dispatch_release_sources = use_extension("//bazel:dispatch_release_sources.bzl", "dispatch_release_sources")
 dispatch_release_sources.release(
@@ -512,24 +626,8 @@ dispatch_release_sources.release(
     pin = "BASE_COMMIT",
 )
 dispatch_release_sources.release(
-    name = "dispatch_first_rollout_release_source",
-    pin = "FIRST_ROLLOUT_COMMIT",
-)
-dispatch_release_sources.release(
-    name = "dispatch_include_parent_release_source",
-    pin = "INCLUDE_PARENT_COMMIT",
-)
-dispatch_release_sources.release(
     name = "dispatch_previous_release_source",
     pin = "PREVIOUS_RELEASE_COMMIT",
-)
-dispatch_release_sources.release(
-    name = "dispatch_rank_first_release_source",
-    pin = "RANK_FIRST_COMMIT",
-)
-dispatch_release_sources.release(
-    name = "dispatch_retry_rollback_release_source",
-    pin = "RETRY_ROLLBACK_COMMIT",
 )
 dispatch_release_sources.release(
     name = "dispatch_rollback_floor_release_source",
@@ -552,13 +650,10 @@ use_repo(
     dispatch_release_sources,
     "dispatch_base_release_source",
     "dispatch_composed_source",
-    "dispatch_first_rollout_release_source",
-    "dispatch_include_parent_release_source",
     "dispatch_issue_create_source",
     "dispatch_owner_source",
     "dispatch_previous_release_source",
-    "dispatch_rank_first_release_source",
-    "dispatch_retry_rollback_release_source",
+    "dispatch_release_recipes",
     "dispatch_rollback_floor_release_source",
 )
 
@@ -566,6 +661,43 @@ workspace_packages_repository = use_repo_rule("//bazel/go:workspace_packages_rep
 
 workspace_packages_repository(name = "legion_workspace_packages")
 
+vet_tags_repository = use_repo_rule("//bazel/go:vet_tags_repository.bzl", "vet_tags_repository")
+
+vet_tags_repository(name = "legion_vet_tags")
+
 owner_order = use_repo_rule("//packages/daemon/internal/daemon:owner_order.bzl", "owner_order")
 
 owner_order(name = "owner_order")
+
+pmdoc_comparison_proxy = use_repo_rule("//packages/envoy/internal/dispatch/pmdoc/gen:differential.bzl", "pmdoc_comparison_proxy")
+
+pmdoc_comparison_proxy(
+    name = "pmdoc_comparison_proxy",
+    base_state = "@pmdoc_base_modules//:state",
+    head_pins = pmdoc_module_pins,
+)
+
+bounded_http_archive = use_repo_rule("//bazel:bounded_http_archive.bzl", "bounded_http_archive")
+
+bounded_http_archive(
+    name = "legion_served_36267ca7",
+    build_file_content = """
+filegroup(
+    name = "envoy",
+    srcs = glob(["packages/envoy/**"]),
+    visibility = ["//visibility:public"],
+)
+""",
+    sha256 = "8462a5f26667d5c9db61c1e480a71375d76a580e67a30ddb2eca3b4757bf417c",
+    strip_prefix = "legion-36267ca7f326fe9dc622d65c27a76e24c028df27",
+    url = "https://github.com/cybermonklabs/legion/archive/36267ca7f326fe9dc622d65c27a76e24c028df27.tar.gz",
+)
+
+go_module_cache_repository = use_repo_rule("//bazel/go:module_cache.bzl", "go_module_cache_repository")
+
+go_module_cache_repository(
+    name = "legion_release_modules",
+    build_file = "//bazel/go:legion_release_modules.BUILD",
+    platform_key = "legion",
+    platform_manifest = "//:.github/go-release-targets.json",
+)

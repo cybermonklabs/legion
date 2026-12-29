@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -44,6 +46,19 @@ func issuesTourSteps() []tourStep {
 		tour.issueDocument(t, issue.Key, "verification.md", tourChecks)
 		return tourRequest{Path: map[string]string{"key": issue.Key}, Body: resultBody("k1", "pass", headCommit, nil), As: alice}
 	}
+	carriesResult := func(t *testing.T, tour *routeTour) tourRequest {
+		issue := tour.issue(t)
+		tour.result(t, issue)
+		repo := "example-org/" + strings.ToLower(issue.Key)
+		storeHead(t, tour.database, repo, 70, formerB, "open", issue.Key, time.Now())
+		seedExec(t, tour.database, "the prior pull request head", `
+			insert into pull_request_former_heads (repo, number, head_sha, event_at)
+			values ($1, 70, $2, now())
+		`, repo, headCommit)
+		return tourRequest{Path: map[string]string{"key": issue.Key}, As: alice, Body: map[string]any{
+			"check": "k1", "commit": formerB, "carried_from": headCommit, "reason": "The pass still holds.",
+		}}
+	}
 	return []tourStep{
 		{
 			Method: http.MethodGet, Pattern: "/issues", Status: http.StatusOK,
@@ -82,6 +97,32 @@ func issuesTourSteps() []tourStep {
 			},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/issues", Name: "a first page that keeps a continuation", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project := tour.projectOf(t, tour.issue(t))
+				tour.issueIn(t, project)
+				return tourRequest{Query: url.Values{"project": {project}, "limit": {"1"}, "continuation": {"true"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues", Name: "a later page by its page_token", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project := tour.projectOf(t, tour.issue(t))
+				tour.issueIn(t, project)
+				first := tourRequest{Query: url.Values{"project": {project}, "limit": {"1"}, "continuation": {"true"}}, As: alice}
+				token, _ := tour.continuedPageToken(t, "/issues", first)
+				return tourRequest{Query: url.Values{"project": {project}, "limit": {"1"}, "page_token": {token}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues", Name: "include=steps", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.writeStep(t, issue, uuid.NewString(), tourStepStart())
+				return tourRequest{Query: url.Values{"project": {tour.projectOf(t, issue)}, "include": {"steps"}}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodPost, Pattern: "/issues", Status: http.StatusCreated,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{Body: map[string]any{"project": tour.project(t), "title": "An issue the tour creates"}, As: alice}
@@ -106,6 +147,46 @@ func issuesTourSteps() []tourStep {
 				return tourRequest{Path: map[string]string{"key": tour.projectOf(t, tour.issue(t))}, As: alice}
 			},
 			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/issues", Name: "a first page that keeps a continuation", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project := tour.projectOf(t, tour.issue(t))
+				tour.issueIn(t, project)
+				return tourRequest{
+					Path:  map[string]string{"key": project},
+					Query: url.Values{"limit": {"1"}, "continuation": {"true"}},
+					As:    alice,
+				}
+			},
+			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/issues", Name: "a later page by its page_token", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project := tour.projectOf(t, tour.issue(t))
+				tour.issueIn(t, project)
+				first := tourRequest{
+					Path:  map[string]string{"key": project},
+					Query: url.Values{"limit": {"1"}, "continuation": {"true"}},
+					As:    alice,
+				}
+				token, _ := tour.continuedPageToken(t, "/projects/{key}/issues", first)
+				return tourRequest{
+					Path:  map[string]string{"key": project},
+					Query: url.Values{"limit": {"1"}, "page_token": {token}},
+					As:    alice,
+				}
+			},
+			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/issues", Name: "include=steps", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.writeStep(t, issue, uuid.NewString(), tourStepStart())
+				return tourRequest{Path: map[string]string{"key": tour.projectOf(t, issue)}, Query: url.Values{"include": {"steps"}}, As: alice}
+			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/labels", Status: http.StatusOK,
@@ -259,6 +340,16 @@ func issuesTourSteps() []tourStep {
 			Setup: withChecks(url.Values{"at": {headCommit}}), Missing: issueMissing,
 		},
 		{
+			Method: http.MethodPost, Pattern: "/issues/{key}/result-carries", Status: http.StatusCreated,
+			Setup: carriesResult, Missing: issueMissing,
+			RefusesUndeclared: true, UndeclaredCode: apicode.ResultInput,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/issues/{key}/result-carries/dry-run", Status: http.StatusOK,
+			Setup: carriesResult, Missing: issueMissing,
+			RefusesUndeclared: true, UndeclaredCode: apicode.ResultInput,
+		},
+		{
 			Method: http.MethodPost, Pattern: "/issues/{key}/results", Status: http.StatusCreated,
 			Setup: recordsResult, Missing: issueMissing,
 		},
@@ -276,7 +367,7 @@ func issuesTourSteps() []tourStep {
 			Missing: issueMissing,
 		},
 		{
-			Method: http.MethodDelete, Pattern: "/issues/{key}/subscribers/{session_id}", Status: http.StatusNoContent,
+			Method: http.MethodDelete, Pattern: "/issues/{key}/subscribers/{session_id}", Status: http.StatusAccepted,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := tour.issue(t)
 				return tourRequest{Path: map[string]string{"key": issue.Key, "session_id": tour.subscribeToIssue(t, issue.Key)}, As: alice}
@@ -293,12 +384,31 @@ func issuesTourSteps() []tourStep {
 			},
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.ResultNotFound}},
 		},
+		{
+			Method: http.MethodPut, Pattern: "/results/{id}/supersession", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				repo := tour.architectureRepo(t)
+				project, _, _ := strings.Cut(issue.Key, "-")
+				setDefaultRepository(t, tour.handler, project, repo)
+				tour.github.answer(http.MethodGet, "/repos/"+repo+"/commits/"+shaOne, func(w http.ResponseWriter, _ *http.Request) {
+					WriteJSON(w, http.StatusOK, map[string]string{"sha": shaOne})
+				})
+				tour.issueDocument(t, issue.Key, "verification.md", tourChecks)
+				earlier := recordBranchResultAsPerson(t, tour.handler, issue.Key, "bob",
+					resultBody("k1", "pass", shaOne, map[string]any{"run_branch": "main"}))
+				later := recordBranchResultAsPerson(t, tour.handler, issue.Key, "bob",
+					resultBody("k1", "pass", shaOne, map[string]any{"run_branch": "main", "observed": "The replay also passed."}))
+				return tourRequest{
+					Path: map[string]string{"id": later.ID},
+					Body: supersessionBody(earlier.ID, "A clean environment confirmed the outcome."),
+					As:   alice,
+				}
+			},
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.ResultNotFound}},
+		},
 	}
 }
-
-const tourChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\n" +
-	"The tour records a result against [the link text](https://example.com) of a check.\n" +
-	":::\n"
 
 func (tour *routeTour) projectOf(t *testing.T, issue tourIssue) string {
 	t.Helper()
@@ -307,6 +417,30 @@ func (tour *routeTour) projectOf(t *testing.T, issue tourIssue) string {
 		t.Fatalf("read the project of %s: %v", issue.Key, err)
 	}
 	return project
+}
+
+func (tour *routeTour) issueIn(t *testing.T, project string) tourIssue {
+	t.Helper()
+	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": project, "title": "A second toured issue", "spec": "# Spec\n\nAnother passage the tour reads.", "force": true,
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create issue in %s: %d %s", project, created.Code, created.Body.String())
+	}
+	issue := decodeBody[tourIssue](t, created)
+	awaitSettled(t, tour.database, issue.Document)
+	return issue
+}
+
+func (tour *routeTour) continuedPageToken(t *testing.T, pattern string, first tourRequest) (string, uuid.UUID) {
+	t.Helper()
+	route := tour.requireMounted(t, http.MethodGet, pattern)
+	resp := tour.send(t, route, first, "")
+	if resp.Code != http.StatusOK {
+		t.Fatalf("first page of %s: answered %d %s, want 200", pattern, resp.Code, resp.Body.String())
+	}
+	_, token := nextLinkOf(t, resp)
+	return token.Encode(), token.ID
 }
 
 func (tour *routeTour) legionState(t *testing.T, issue tourIssue) {
@@ -419,7 +553,10 @@ func TestAProjectsIssuesAreTheIssuesItsProjectFilterLists(t *testing.T) {
 				t.Fatalf("the project's list answered %s, and the list filtered by project %s", ofProject, byFilter)
 			}
 			listed := map[string]bool{}
-			for _, issue := range decodeAnswer[page[displaymodel.IssueSummary]](t, ofProject).Items {
+			for _, issue := range decodeAnswer[issueListPageV2](t, ofProject).Items {
+				if issue.LastEventID == nil {
+					t.Errorf("the project's list item %s has null last_event_id, want its newest event id", issue.Key)
+				}
 				listed[issue.Key] = true
 			}
 			if listed[elsewhere.Key] {
@@ -626,49 +763,9 @@ func TestAnEqualKeepOrRetractionFromAnotherCallerIsAChange(t *testing.T) {
 	})
 }
 
-func TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith(t *testing.T) {
-	t.Parallel()
-	handler, _, _, _ := readThroughGitHub(t, "acme/widgets")
-	inRepository := issueInRepository(t, handler, "CMPR", "acme/widgets", "In a repository, no pull request")
-	uploadDocument(t, handler, "/api/v1/issues/"+inRepository.Key, "verification.md", twoChecks)
-	inNone := createInteractionIssue(t, handler, "CMPN", "In no repository", "A spec\n")
-	uploadDocument(t, handler, "/api/v1/issues/"+inNone.Key, "verification.md", twoChecks)
-
-	type check struct {
-		BlockID         string `json:"block_id"`
-		ComparedNothing string `json:"compared_nothing"`
-	}
-	v2Reason := func(t *testing.T, key, blockID string) string {
-		t.Helper()
-		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"/checks", nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET /api/v2/issues/%s/checks: %d %s", key, response.Code, response.Body.String())
-		}
-		for _, read := range decodeBody[page[check]](t, response).Items {
-			if read.BlockID == blockID {
-				return read.ComparedNothing
-			}
-		}
-		t.Fatalf("the /api/v2 checks of %s hold no %s: %s", key, blockID, response.Body.String())
-		return ""
-	}
-	for _, row := range []struct {
-		name, key, blockID, v2 string
-	}{
-		{"a before_merge check of an issue holding no pull request", inRepository.Key, "k1", reasonNoPullRequest},
-		{"a before_merge check of an issue in no repository", inNone.Key, "k1", reasonNoRepository},
-		{"an after_merge check of an issue in no repository", inNone.Key, "k2", reasonNoRepository},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			if got := v2Reason(t, row.key, row.blockID); got != row.v2 {
-				t.Errorf("/api/v2 names compared_nothing %q, want %q", got, row.v2)
-			}
-			if got := checkOf(t, readResults(t, handler, row.key), row.blockID).ComparedNothing; got != model.ReasonNoPullRequestOrBranch {
-				t.Errorf("/api/v1 names compared_nothing %q, want %q", got, model.ReasonNoPullRequestOrBranch)
-			}
-		})
-	}
-}
+const tourChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\n" +
+	"The tour records a result against [the link text](https://example.com) of a check.\n" +
+	":::\n"
 
 func decodeAnswer[T any](t *testing.T, body []byte) T {
 	t.Helper()

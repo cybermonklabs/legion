@@ -1,7 +1,6 @@
 /** @stack real each row writes the header's issue, its questions and its approval requests through
  *  the server and reads back what the header's controls write: the title, the status, the priority,
  *  the pin and an approval */
-import { statusGlyph } from "../web/src/components/status-glyph";
 import { ACTION_WORDS } from "../web/src/features/issue-page/approval-chip-box";
 import { CONTROL_LABELS, STATE_LINES } from "../web/src/features/issue-page/page-words";
 import { COPY_FALLBACK_ATTRIBUTE } from "../web/src/lib/clipboard";
@@ -21,6 +20,7 @@ import {
   reviewArtifact,
   setGatedSteps,
 } from "./api";
+import { setDefaultFont } from "./default-font";
 import { pickFromList } from "./filters";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import {
@@ -31,7 +31,7 @@ import {
   resizeTo,
   scrollOffsets,
 } from "./frames";
-import { closeDetails, gotoIssue, openDetails, phase } from "./issue-page";
+import { closeDetails, filterRow, gotoIssue, openDetails, phase } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { liveUpdateTakesTheParentLink } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
@@ -273,8 +273,8 @@ test("the header shows issue properties and opens its controls @phone", async ({
       ).toBe("in_progress");
       await expect(
         header.locator('label:has(> select[aria-label="Status"]) svg[data-status-glyph]'),
-        `the status draws another shape, or none, at ${width} px`
-      ).toHaveAttribute("data-status-glyph", statusGlyph("in_progress"));
+        `the status draws another status's rings icon, or none, at ${width} px`
+      ).toHaveAttribute("data-status-glyph", "in_progress");
 
       await expect(
         page.locator("[data-issue-page] h1"),
@@ -1061,6 +1061,78 @@ test("the press that ends a title edit reaches the control under it @phone", asy
   });
 });
 
+test("the header's Details, the view row's Keys and Details' Add are shared buttons in the page's colours", async ({
+  browser,
+}) => {
+  await phase(browser, seedHeader, async (page, seeded) => {
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expectHeaderDrawn(page);
+      await openDetails(page);
+      for (const button of [
+        issueHeader(page).getByTestId("issue-details-control"),
+        filterRow(page).getByRole("button", { exact: true, name: CONTROL_LABELS.keys }),
+        details(page).getByRole("button", { exact: true, name: CONTROL_LABELS.add }),
+      ]) {
+        await expect(button, "a button without the shared button's palette mark").toHaveAttribute(
+          "data-palette",
+          "page"
+        );
+        const { drawn, page: own } = await button.evaluate((element) => {
+          const probe = document.createElement("span");
+          probe.style.cssText =
+            "color: var(--color-page-muted); background: var(--color-page-paper); border: 1px solid var(--color-page-line)";
+          document.body.append(probe);
+          const look = (one: Element) => {
+            const { backgroundColor, borderTopColor, color } = getComputedStyle(one);
+            return { backgroundColor, borderTopColor, color };
+          };
+          const looks = { drawn: look(element), page: look(probe) };
+          probe.remove();
+          return looks;
+        });
+        expect(drawn, `a button without the page's colours in ${colorScheme}`).toEqual(own);
+      }
+    }
+  });
+});
+
+for (const font of [16, 24]) {
+  test(`a press at a side edge of the title's open editor moves the caret to that end of the line, with the browser's font at ${font} px`, async ({
+    browser,
+  }) => {
+    await phase(browser, seedHeader, async (page, seeded) => {
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expectHeaderDrawn(page);
+      await setDefaultFont(page, font);
+      const heading = issueHeader(page).getByRole("heading", { level: 1 });
+      const title = await heading.innerText();
+      const frame = await heading.boundingBox();
+      const key = await identityBand(page)
+        .getByText(HEADER_PROJECT, { exact: true })
+        .first()
+        .boundingBox();
+      if (frame === null || key === null) throw new Error("the header is not drawn");
+      expect(frame.x + 1 + font / 4, "the title does not start below its key").toBeCloseTo(key.x);
+      const middle = frame.y + frame.height / 2;
+
+      await editTitleButton(page).click();
+      const editor = issueHeader(page).getByRole("textbox", { name: "Issue title" });
+      await expect(editor).toBeFocused();
+      const caret = () => editor.evaluate((box: HTMLTextAreaElement) => box.selectionStart);
+      await page.keyboard.press("Home");
+      await expect.poll(caret).toBe(0);
+      await page.mouse.click(frame.x + frame.width - 1.5, middle);
+      await expect(editor, "a press at the right edge closed the editor").toBeFocused();
+      await expect.poll(caret, "the press at the right edge left the caret").toBe(title.length);
+      await page.mouse.click(frame.x + 1.5, middle);
+      await expect(editor, "a press at the left edge closed the editor").toBeFocused();
+      await expect.poll(caret, "the press at the left edge left the caret").toBe(0);
+    });
+  });
+}
+
 // SLOW(>=2s): 6.5 s (one worker on the two CPUs of an issue pod, at 16b96e0b): two loads, a
 // If this test fails because it is brittle, delete it.
 test("the title is clamped again after a key ends an edit whose words the reader dragged", async ({
@@ -1125,6 +1197,30 @@ test("the header's keys and the palette reach their controls", async ({ browser 
   await phase(browser, seedHeader, async (page, seeded) => {
     const key = seeded.key;
     await page.setViewportSize({ height: 900, width: 1280 });
+    const issuePath = `/api/v1/issues/${key}`;
+    const refused = `**${issuePath}`;
+    const refusal = { code: "ISSUE_INPUT", error: "Dispatch refused the priority" };
+    await page.route(refused, async (route) => {
+      if (route.request().method() !== "PATCH") {
+        await route.continue();
+        return;
+      }
+      await route.fulfill({ json: refusal, status: 400 });
+    });
+    const priorityResponse = () =>
+      page.waitForResponse(
+        (response) =>
+          response.request().method() === "PATCH" && new URL(response.url()).pathname === issuePath
+      );
+    const expectRefusedPriority = async (value: 2 | 3) => {
+      const response = await priorityResponse();
+      const request = response.request().postDataJSON();
+      expect(request).toEqual({ priority: value });
+      expect(response.status(), `the P${value} write bypassed the refusal`).toBe(400);
+      const answer = await response.json();
+      expect(answer).toEqual(refusal);
+      return { request, status: response.status(), answer };
+    };
     await gotoIssue(page, `/issues/${key}/conversation`);
     await expectHeaderDrawn(page);
     await expectOpeningLanded(page);
@@ -1147,36 +1243,45 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     await expect.poll(() => onBody(page)).toBe(true);
     expect(patched, "a key that focuses a control wrote the issue").toEqual([]);
 
-    const refused = `**/api/v1/issues/${key}`;
-    await page.route(refused, async (route) => {
-      if (route.request().method() !== "PATCH") {
-        await route.continue();
-        return;
-      }
-      await route.fulfill({
-        body: JSON.stringify({ code: "ISSUE_INPUT", error: "Dispatch refused the priority" }),
-        contentType: "application/json",
-        status: 400,
-      });
-    });
-    await page.keyboard.press("2");
     const failure = header
       .getByRole("alert")
       .filter({ hasText: `Could not update the priority of ${key}.` });
-    await expect(failure).toHaveCount(1);
+    const [keyboardRefusal] = await Promise.all([
+      expectRefusedPriority(2),
+      page.keyboard.press("2").then(() => expect(failure).toHaveCount(1)),
+    ]);
+    await expect(failure).toBeVisible();
     await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible();
-    const pickerRefused = page.waitForResponse(
-      (response) =>
-        response.request().method() === "PATCH" &&
-        new URL(response.url()).pathname === `/api/v1/issues/${key}` &&
-        response.status() === 400
-    );
-    await pickFromList(priority, "P3");
-    await pickerRefused;
+    const keyboardAlert = await failure.ariaSnapshot();
+    const [pickerRefusal] = await Promise.all([
+      expectRefusedPriority(3),
+      pickFromList(priority, "P3"),
+    ]);
     await expect(failure).toHaveCount(1);
+    await expect(failure).toBeVisible();
     await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible();
+    const pickerAlert = await failure.ariaSnapshot();
     await expect.poll(() => getIssue(key)).toMatchObject({ priority: 1 });
     await page.unroute(refused);
+    const [retried] = await Promise.all([
+      priorityResponse(),
+      failure.getByRole("button", { name: "Retry" }).click(),
+    ]);
+    expect(retried.request().postDataJSON()).toEqual({ priority: 3 });
+    expect(retried.ok(), "Retry did not save the refused priority").toBe(true);
+    await expect(failure).toHaveCount(0);
+    await expect(priority).toHaveText("P3");
+    await expect.poll(() => getIssue(key)).toMatchObject({ priority: 3 });
+    await test.info().attach("priority refusal and retry", {
+      body: JSON.stringify({
+        method: retried.request().method(),
+        path: new URL(retried.url()).pathname,
+        keyboard: { ...keyboardRefusal, alert: keyboardAlert },
+        picker: { ...pickerRefusal, alert: pickerAlert },
+        retry: { request: retried.request().postDataJSON(), status: retried.status() },
+      }),
+      contentType: "application/json",
+    });
     await gotoIssue(page, `/issues/${key}/conversation`);
     await expectHeaderDrawn(page);
     await expectOpeningLanded(page);

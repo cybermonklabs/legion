@@ -1,9 +1,5 @@
 //go:build natslive
 
-// The lane message id vectors, packages/contracts/fixtures/envoy-native/lane-message-id.json, which
-// the TypeScript twin runs too (src/envoy-native-lane-message-id.test.ts). The file sits behind the
-// natslive tag because the contracts' checks name the envoy-go natslive run as their proof.
-
 package native_test
 
 import (
@@ -61,8 +57,6 @@ func readLaneMessageIDVectors(t *testing.T) laneMessageIDVectors {
 	return vectors
 }
 
-// Each builder writes its vector's id, which parses back to its form and nonce, and the builders
-// cover every form; each refuses each nonce that is not 32 lowercase hexadecimal digits.
 func TestLaneMessageIDBuilderVectors(t *testing.T) {
 	t.Parallel()
 	vectors := readLaneMessageIDVectors(t)
@@ -96,7 +90,6 @@ func TestLaneMessageIDBuilderVectors(t *testing.T) {
 	}
 }
 
-// ParseLaneMessageID answers each id's form and nonce, and refuses every other id.
 func TestParseLaneMessageIDVectors(t *testing.T) {
 	t.Parallel()
 	for _, row := range readLaneMessageIDVectors(t).Parse {
@@ -113,8 +106,6 @@ func TestParseLaneMessageIDVectors(t *testing.T) {
 	}
 }
 
-// Each Nats-Msg-Id is allowed on its lane subject exactly when its vector says, and every writer's
-// id, one that parses, is refused on a subject of neither lane.
 func TestLaneMessageIDAllowedVectors(t *testing.T) {
 	t.Parallel()
 	vectors := readLaneMessageIDVectors(t)

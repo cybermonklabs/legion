@@ -283,46 +283,22 @@
   },
   {
     "sessionID": "ses_a",
-    "topic": "notifications.envoy.mark.owner.owner-a.ses_a",
+    "topic": "notifications.envoy.list.ses_a",
     "want": true
   },
   {
     "sessionID": "ses_a",
-    "topic": "notifications.envoy.mark.owner.owner-a.ses_a",
-    "want": true,
-    "roles": ["legion-ACME-controller", "reviewer"]
-  },
-  {
-    "sessionID": "owner-a",
-    "topic": "notifications.envoy.ownerwake.owner-a",
+    "topic": "notifications.envoy.list.ses_b",
     "want": true
   },
   {
     "sessionID": "ses_a",
-    "topic": "notifications.envoy.ownerwake.owner-a",
-    "want": true,
-    "roles": ["legion-ACME-controller", "reviewer"]
-  },
-  {
-    "sessionID": "ses_a",
-    "topic": "notifications.envoy.mark.>",
+    "topic": "notifications.envoy.list.*",
     "want": true
   },
   {
     "sessionID": "ses_a",
-    "topic": "notifications.envoy.mark.>",
-    "want": true,
-    "roles": ["legion-ACME-controller", "reviewer"]
-  },
-  {
-    "sessionID": "ses_a",
-    "topic": "notifications.envoy.ownerwake.>",
+    "topic": "notifications.envoy.list.>",
     "want": true
-  },
-  {
-    "sessionID": "ses_a",
-    "topic": "notifications.envoy.ownerwake.>",
-    "want": true,
-    "roles": ["legion-ACME-controller", "reviewer"]
   }
 ]

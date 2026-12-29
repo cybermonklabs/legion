@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
@@ -6,6 +7,7 @@ import { meQuery, projectsQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
 import { heldPress } from "../../components/held-press";
+import { useRelativeTimeTick } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { ScrollingText } from "../../components/ScrollingText";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
@@ -20,15 +22,12 @@ import {
   borderDefault,
   card,
   dangerText,
-  primaryButtonBg,
-  primaryButtonHoverBg,
   surfaceMutedBg,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useDispatchSignIn } from "../credentials/logic/capabilities";
-import { useRelativeTimeTick } from "../refs/Timestamp";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { refusedNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { signedInLogin } from "../writes/write-store";
@@ -41,10 +40,11 @@ import {
   WRITING_SCOPES,
   type WritingTokenScope,
 } from "./agent-token-scopes";
-import { settingsSubmitButton } from "./classes";
 import { ACT_AS_YOU, SET_P0 } from "./dispatch-scope-choices";
 
 const agentTokensQueryKey = ["agent-tokens"] as const;
+
+const CALLER_UNREAD = "Could not check which projects the new token needs.";
 
 /** A mint Dispatch made and lost the answer to: the label it was pressed with, the tokens already
  *  listed under any label when it was pressed (`before`), and whether the token list has been read
@@ -301,8 +301,9 @@ export function AgentTokensSection(): ReactNode {
     replacement !== null ||
     revokeToken.isPending ||
     createToken.isPending ||
-    !me.isSuccess ||
+    me.isPending ||
     (needsProjectRead && projects.isFetching);
+  const replaceRefused = me.isError ? CALLER_UNREAD : undefined;
   const copyToken = () => {
     if (shownToken === undefined) {
       return;
@@ -328,6 +329,13 @@ export function AgentTokensSection(): ReactNode {
     revoking: revokeToken.isPending,
   };
   const edited = tokens.data?.find((token) => token.id === editing);
+  const callerRefusal = me.isError ? (
+    <QueryError
+      message={CALLER_UNREAD}
+      onRetry={() => void me.refetch()}
+      retrying={me.isFetching}
+    />
+  ) : null;
   const mintError = createToken.error instanceof ApiError ? createToken.error : null;
   const projectRefusalMessage =
     mintError?.code === "PROJECTS_REQUIRED"
@@ -358,13 +366,9 @@ export function AgentTokensSection(): ReactNode {
             Create a token for an agent you run. Its writes are attributed to you.
           </p>
         </div>
-        <button
-          className={`shrink-0 ${settingsSubmitButton}`}
-          onClick={() => setNewTokenOpen(true)}
-          type="button"
-        >
+        <Button onClick={() => setNewTokenOpen(true)} variant="primary">
           New token
-        </button>
+        </Button>
       </div>
 
       {shownToken === undefined ? null : (
@@ -385,13 +389,9 @@ export function AgentTokensSection(): ReactNode {
             >
               {shownToken.token}
             </code>
-            <button
-              className={`min-h-11 rounded-md px-4 py-2 font-medium ${primaryButtonBg} ${primaryButtonHoverBg}`}
-              onClick={copyToken}
-              type="button"
-            >
+            <Button onClick={copyToken} variant="primary">
               Copy token
-            </button>
+            </Button>
           </div>
           {copyStatus === "idle" ? null : (
             <p
@@ -509,15 +509,18 @@ export function AgentTokensSection(): ReactNode {
               Select a project and make a new token. Revoke the old token once the new one works.
             </p>
           ) : replaceable.length === 1 && candidates.length === 1 ? (
-            <button
-              className={settingsSubmitButton}
-              {...heldPress(replacing, () => {
-                if (replaceable[0] !== undefined) void replaceLost(replaceable[0]);
-              })}
-              type="button"
+            <Button
+              onClick={
+                heldPress(replacing, () => {
+                  if (replaceable[0] !== undefined) void replaceLost(replaceable[0]);
+                }).onClick
+              }
+              pending={replacing}
+              refused={replaceRefused}
+              variant="primary"
             >
               Revoke it and mint another
-            </button>
+            </Button>
           ) : (
             <>
               <p className={`text-sm ${textSecondaryOnCanvas}`}>
@@ -531,21 +534,33 @@ export function AgentTokensSection(): ReactNode {
                   revoking them.
                 </p>
               ) : null}
-              <ul className="space-y-2">
-                {replaceable.map((token) => (
-                  <li key={token.id}>
-                    <button
-                      className={settingsSubmitButton}
-                      {...heldPress(replacing, () => void replaceLost(token))}
-                      type="button"
+              <ul className="space-y-2 xl:any-pointer-coarse:space-y-4">
+                {replaceable.map((token) => {
+                  const made = new Date(token.created_at).toLocaleString();
+                  return (
+                    <li
+                      className="flex flex-wrap items-center gap-x-2 gap-y-1 xl:any-pointer-coarse:gap-y-2"
+                      key={token.id}
                     >
-                      Revoke the one created {new Date(token.created_at).toLocaleString()}
-                    </button>
-                  </li>
-                ))}
+                      <Button
+                        aria-label={`Revoke the one created ${made}`}
+                        onClick={heldPress(replacing, () => void replaceLost(token)).onClick}
+                        pending={replacing}
+                        refused={replaceRefused}
+                        variant="primary"
+                      >
+                        Revoke the one created
+                      </Button>
+                      <span aria-hidden="true" className={`text-sm ${textPrimaryOnCanvas}`}>
+                        {made}
+                      </span>
+                    </li>
+                  );
+                })}
               </ul>
             </>
           )}
+          {newTokenOpen || replaceable.length === 0 ? null : callerRefusal}
         </div>
       )}
       {/* A refused mint stands in its dialog while the dialog is open, and here once it is not. */}
@@ -562,17 +577,7 @@ export function AgentTokensSection(): ReactNode {
           onMint={mint}
           projectError={projects.isError}
           projectKeys={projectKeys}
-          refusal={
-            me.isError ? (
-              <QueryError
-                message="Could not check which projects the new token needs."
-                onRetry={() => void me.refetch()}
-                retrying={me.isFetching}
-              />
-            ) : (
-              mintRefusal
-            )
-          }
+          refusal={callerRefusal ?? mintRefusal}
         />
       ) : null}
       {edited === undefined ? null : (

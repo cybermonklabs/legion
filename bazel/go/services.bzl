@@ -9,6 +9,7 @@ their test in a rules_itest service_test.
 load("//bazel/seaweedfs:collection.bzl", "FILER_COLLECTION")
 
 _POSTGRES_URL = "postgres://postgres:ci@127.0.0.1:$${@@%s}/postgres?sslmode=disable"
+_POSTGRES17_URL = "postgres://dispatch_test:ci@127.0.0.1:$${@@//bazel/postgres:server17}/postgres?sslmode=disable"
 
 NATS_JETSTREAM_POOL = ["server_jetstream_%d" % i for i in range(1, 9)]
 
@@ -31,9 +32,31 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres17": struct(
+        label = "//bazel/postgres:server17",
+        env = {
+            "BROKER_TEST_DATABASE_URL": _POSTGRES17_URL,
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES17_URL,
+            "LEGION_TEST_PG_DSN": _POSTGRES17_URL,
+        },
+        data = [],
+    ),
+    "postgres_dispatch": struct(
+        label = "//bazel/postgres:server_dispatch",
+        env = {
+            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch",
+            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch",
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_dispatch",
+        },
+        data = [],
+    ),
     "postgres_autovacuum": struct(
         label = "//bazel/postgres:server_autovacuum",
-        env = {"DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_autovacuum"},
+        env = {
+            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_autovacuum",
+        },
         data = [],
     ),
     "postgres_bun": struct(
@@ -45,10 +68,20 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_large": struct(
+        label = "//bazel/postgres:server_large",
+        env = {
+            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_large",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_large",
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_large",
+        },
+        data = [],
+    ),
     "postgres_pg_stat": struct(
         label = "//bazel/postgres:server_pg_stat",
         env = {
             "DISPATCH_PG_STAT_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_pg_stat",
+            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
         },
         data = [],
     ),
@@ -128,6 +161,15 @@ SERVICES = {
         },
         data = [],
     ),
+    "clickhouse_migrated_in_memory": struct(
+        label = "//bazel/clickhouse:server_migrated_in_memory",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_migrated_in_memory.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_migrated_in_memory.http}",
+        },
+        data = [],
+    ),
     "clickhouse_volume_migrated": struct(
         label = "//bazel/clickhouse:server_volume_migrated",
         env = {
@@ -137,12 +179,30 @@ SERVICES = {
         },
         data = [],
     ),
+    "clickhouse_volume_timeline": struct(
+        label = "//bazel/clickhouse:server_volume_timeline",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_timeline.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_timeline.http}",
+        },
+        data = [],
+    ),
     "clickhouse_ci_wait_volume": struct(
         label = "//bazel/clickhouse:server_volume_ci_wait_volume",
         env = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_ci_wait_volume.native}",
             "TELEMETRY_CLICKHOUSE_STATE": "migrated, CI volume filled",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_ci_wait_volume.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_github_use_volume": struct(
+        label = "//bazel/clickhouse:server_volume_github_use",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_github_use.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated, GitHub-use volume filled",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_github_use.http}",
         },
         data = [],
     ),
@@ -285,12 +345,11 @@ def service_test_tags(tags):
     (bazel/tools/test-docker.sh), where svcinit's ports for its servers are.
 
     An owner tagged no-sandbox keeps it, and stays external whatever cacheable
-    says, since its tests write outside the sandbox's writable paths. svcinit holds each port it
-    assigned until the server binds it (bazel/patches' rules_itest-hold-service-ports.patch), so its
-    servers on the host's loopback collide with no other test's. It is for a test whose servers
-    are its own while it still builds or runs host programs from the checkout (a chain that builds
-    a binary with the host's go, or runs the host's Claude Code under the runner's HOME): once
-    those reads are declared inputs, the test drops no-sandbox and runs in the sandbox."""
+    says, since its tests write outside the sandbox's writable paths. On Linux, svcinit keeps its
+    assigned ports reserved until it exits (bazel/patches/rules_itest-hold-service-ports.patch).
+    This tag is for a test that starts its own servers and needs access to the checkout or
+    another path outside its sandbox. The test declares the managed programs that it runs.
+    Once its files are declared inputs and its writes fit the sandbox, it drops no-sandbox."""
     kept = without(tags, SANDBOX_EXITS + ["block-network"])
     if "no-sandbox" in tags:
         return kept + ([] if "external" in kept else ["external"]) + ["no-sandbox"]

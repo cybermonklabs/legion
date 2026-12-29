@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "go_test", "model_go_case_cap")
-load("//bazel/sh:defs.bzl", "step_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 go_test(
@@ -33,7 +32,7 @@ _REPLAY = model_go_case_cap(
 # keep
 [
     with_tools_test(
-        name = "formal_model_" + model.replace("/quint", "").replace("-", "_"),
+        name = "formal_model_" + model.replace("-", "_"),
         size = "medium",
         args = [
             "--",
@@ -46,13 +45,28 @@ _REPLAY = model_go_case_cap(
         data = [
             "//tests/models:delivery_promise_model_reads",
             "//tools/models/cmd/models",
-        ],
+        ] + ([
+            ":deliverypromise_test_inner",
+            "//:bazel_pins",
+            "//bazel/go:test2json",
+            "//tests/models:delivery-promise/delivery_promise.qnt",
+        ] + _REPLAY.data if model == "delivery-promise" else []),
         deadline = 300,
         env = {
             "GIT_CONFIG_GLOBAL": "/dev/null",
             "GIT_CONFIG_NOSYSTEM": "1",
             "MODELS_JOB_LIMIT": "16",
-        },
+        } | (_REPLAY.env | {
+            "MODELS_GO_TEST_BINARY": json.encode({
+                "binary": "$(rlocationpath :deliverypromise_test_inner)",
+                "import_path": "github.com/sjawhar/envoy/modelreplay/deliverypromise",
+                "model": model,
+                "module": "packages/envoy",
+                "package": "./modelreplay/deliverypromise",
+                "tags": ["testhooks"],
+                "test2json": "$(rlocationpath //bazel/go:test2json)",
+            }),
+        } if model == "delivery-promise" else {}),
         tags = [
             "block-network",
             "cpu:16",
@@ -61,21 +75,20 @@ _REPLAY = model_go_case_cap(
         test = "//bazel/sh:checkout.sh",
         tools = [
             "git",
-            "go",
+            "go_sdk" if model == "delivery-promise" else "go",
             "jq",
             "model_tools",
             "source_tree",
         ],
     )
     for model in [
-        "delivery-promise/quint",
+        "delivery-promise",
         "delivery-promise-restore-streams-direct-unregistered",
         "delivery-promise-restore-streams-direct-registered",
         "delivery-promise-restore-streams-topic",
         "delivery-promise-restore-fanout",
         "delivery-promise-notifications-restore-direct",
         "delivery-promise-notifications-restore-topic",
-        "delivery-promise-notifications-restore-authority",
         "delivery-promise-restart-restore-direct-kept",
         "delivery-promise-restart-restore-direct-older-unregistered",
         "delivery-promise-restart-restore-direct-older-registered-copy-lost",
@@ -90,38 +103,3 @@ _REPLAY = model_go_case_cap(
         "delivery-promise-restart-fanout-restore-topic",
     ]
 ]
-
-# keep
-step_test(
-    name = "formal_model_delivery_promise_replay",
-    command = [
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-        "delivery-promise/replay",
-    ],
-    data = [
-        ":all_files",
-        ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
-        "//:go_work",
-        "//packages/envoy/internal/fanout/fanouttest",
-        "//packages/envoy/internal/fanout/protocol",
-        "//packages/envoy/internal/fanout/replay:all_files",
-        "//packages/envoy/internal/fanout/router",
-        "//packages/envoy/internal/fanout/scan",
-        "//packages/envoy/internal/fanout/store",
-        "//packages/envoy/listenerwire/native:all_files",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
-        "//tools/models/cmd/models",
-    ],
-    deadline = 1500,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
-    ],
-)

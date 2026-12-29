@@ -6,7 +6,9 @@ import type {
   CheckResultRecorded,
   IssuePullRequestAttributionEventPayload,
 } from "@legion/contracts";
-import { connect } from "nats";
+import { pullRequestIdOf } from "@legion/dispatch-e2e/fake-github-ids";
+import { jetstreamManager } from "@nats-io/jetstream";
+import { connect } from "@nats-io/transport-node";
 import {
   awaitDeliveryIntake,
   type DispatchRun,
@@ -16,8 +18,10 @@ import {
   type Json,
   note,
   psql,
+  psqlTarget,
   publishPullRequestEnvelope,
   publishRoleHolders,
+  reportCase,
   runDispatchCommand,
 } from "./lib/dispatch-results-rig";
 
@@ -42,13 +46,16 @@ const headWaitMs = 30_000;
 const intakeBindWaitMs = 60_000;
 const pollMs = 250;
 
-const attributionRuleVersion = 18;
-
 const person = "alice";
 const session = "verification-results-e2e";
 const repo = "acme/verification-live";
 const hiddenRepo = "acme/verification-hidden";
 const sweepRepo = "acme/verification-sweep";
+const repositoryIds: Readonly<Record<string, number>> = {
+  [hiddenRepo]: 257_001,
+  [repo]: 256_001,
+  [sweepRepo]: 258_001,
+};
 
 const heldCommits = {
   comparedHeadA: "a1".repeat(20),
@@ -161,16 +168,35 @@ async function record(key: string, input: Json): Promise<CheckResultRecorded> {
   })) as CheckResultRecorded;
 }
 
-async function publishPullRequest(
-  payload: Record<string, string>,
-  eventID?: string
-): Promise<string> {
+const baseCommit = "ba5e".repeat(10);
+
+function repositoryId(repository: string): number {
+  const id = repositoryIds[repository];
+  if (id === undefined) throw new Error(`the fixture names no GitHub id for ${repository}`);
+  return id;
+}
+
+function pullRequestEnvelope(payload: Record<string, string>): Record<string, string> {
+  const repository = payload.repo ?? repo;
+  const number = payload.number;
+  if (number === undefined || number === "")
+    throw new Error("the fixture names no pull request number");
+  const id = repositoryId(repository);
+  return {
+    base_sha: baseCommit,
+    ...payload,
+    pull_repository_id: String(id),
+    pull_request_id: String(pullRequestIdOf(id, Number(number))),
+  };
+}
+
+async function publishPullRequest(payload: Record<string, string>): Promise<string> {
+  const envelope = pullRequestEnvelope(payload);
   return publishPullRequestEnvelope(
     nats,
-    payload.repo ?? repo,
-    payload,
-    "verification-results-pr",
-    eventID
+    envelope.repo ?? repo,
+    envelope,
+    "verification-results-pr"
   );
 }
 
@@ -245,6 +271,13 @@ async function awaitStoredHead(number: number, want: string): Promise<string> {
   return seen;
 }
 
+async function judgedRule(number: number): Promise<string> {
+  return awaitSQL(
+    `select attribution_rule from pull_request_heads where repo = '${repo}' and number = ${number}`,
+    (value) => value !== ""
+  );
+}
+
 async function attributionMoves(key: string): Promise<string[]> {
   const events = (await asSession("GET", issuePath(key, "/events?limit=200"))) as {
     type: string;
@@ -297,6 +330,7 @@ async function runCase(
     failure = error instanceof Error ? error.message : String(error);
   }
   results.push({ name, ok: failure === undefined });
+  reportCase(name);
   console.log(failure === undefined ? `ok ${name}` : `FAIL ${name}: ${failure}`);
 }
 
@@ -351,26 +385,29 @@ async function seedRepositories(
       [repo]: {
         actions: "read",
         branch_commits: {
-          main: [
-            commits.comparedOnMain,
-            commits.mainHead,
-            commits.comparedLandingMerge,
-          ],
+          main: [commits.comparedOnMain, commits.mainHead, commits.comparedLandingMerge],
           [commits.comparedLandingHead]: [commits.comparedMergeCommit],
           [commits.comparedOnMain]: [commits.comparedLandingMerge],
         },
         commits: Object.values(heldCommits),
         commit_pulls: githubCommitPulls,
         contents: "read",
+        database_id: repositoryId(repo),
         default_branch: "main",
         installation_id: 256,
         pull_requests: "read",
         pulls: githubPulls,
       },
-      [hiddenRepo]: { contents: "read", installation_id: 257, installation_missing: true },
+      [hiddenRepo]: {
+        contents: "read",
+        database_id: repositoryId(hiddenRepo),
+        installation_id: 257,
+        installation_missing: true,
+      },
       [sweepRepo]: {
         actions: "read",
         contents: "read",
+        database_id: repositoryId(sweepRepo),
         default_branch: "main",
         installation_id: 258,
         pull_requests: "read",
@@ -528,6 +565,10 @@ A default-branch result is compared with the default branch alone.
       surface: "api",
     });
   }
+  await awaitSQL(
+    `select count(*) from pull_request_heads where repo = ${sqlText(repo)} and number between 21 and 24`,
+    (stored) => stored === "4"
+  );
   const atOwnHead = await awaitCommitStands(
     basesIssue,
     "before",
@@ -881,8 +922,15 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
       url: `https://github.com/${repo}/pull/${envelope.number}`,
     });
   }
+  const rule = await judgedRule(envelopes[0].number);
+  note(
+    `the live intake judged #${envelopes[0].number} under attribution rule ${rule}, the rule each judgement of this server stamps`
+  );
+  if (!/^[1-9][0-9]*$/.test(rule) || rule === "1") {
+    return `#${envelopes[0].number} holds attribution rule ${rule}, no rule newer than the rule 1 of the rows the reconcile re-judges below`;
+  }
   for (const envelope of envelopes) {
-    const wanted = `${envelope.want} (open at ${envelope.head.slice(0, 12)}, rule ${attributionRuleVersion})`;
+    const wanted = `${envelope.want} (open at ${envelope.head.slice(0, 12)}, rule ${rule})`;
     const stored = await awaitStoredHead(envelope.number, wanted);
     note(`#${envelope.number} on ${envelope.head_ref}, titled ${JSON.stringify(envelope.title)}`);
     note(`  is stored as ${stored}`);
@@ -966,7 +1014,7 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
     note(`#${row.number} is stored ${row.state}, credited to ${parent} by title_body under rule 1`);
   }
   for (const row of stored) {
-    const wanted = `${child} by title_body (${row.state} at ${row.head.slice(0, 12)}, rule ${attributionRuleVersion})`;
+    const wanted = `${child} by title_body (${row.state} at ${row.head.slice(0, 12)}, rule ${rule})`;
     const seen = await awaitStoredHead(row.number, wanted);
     note(`the reconcile re-judged #${row.number}: ${seen}`);
     if (seen !== wanted) return `#${row.number} reads ${seen} after the reconcile, want ${wanted}`;
@@ -988,6 +1036,16 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
     return `${child} records ${childMoves.join("; ")}, want ${wantedChild.join("; ")}`;
   }
 
+  const pushedPull = githubPulls["41"];
+  requireProof(pushedPull !== undefined, "PR41 has its seeded GitHub record before the push");
+  const pushedAt = new Date().toISOString();
+  await seedRepositories({
+    "41": {
+      ...pushedPull,
+      head_sha: commits.attributionBranchMoved,
+      updated_at: pushedAt,
+    },
+  });
   await publishPullRequest({
     action: "synchronize",
     base_ref: "main",
@@ -1000,10 +1058,10 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
     number: "41",
     repo,
     title: `${parent} and ${child}: the child's pull request`,
-    updated_at: new Date().toISOString(),
+    updated_at: pushedAt,
     url: `https://github.com/${repo}/pull/41`,
   });
-  const wantedHead = `${child} by branch (open at ${commits.attributionBranchMoved.slice(0, 12)}, rule ${attributionRuleVersion})`;
+  const wantedHead = `${child} by branch (open at ${commits.attributionBranchMoved.slice(0, 12)}, rule ${rule})`;
   const movedHead = await awaitStoredHead(41, wantedHead);
   note(`#41 after the push is stored as ${movedHead}`);
   if (movedHead !== wantedHead) return `#41 after the push is stored as ${movedHead}`;
@@ -1064,8 +1122,12 @@ async function awaitSQL(statement: string, holds: (value: string) => boolean): P
   return value;
 }
 
+const takeDeliveryLease = "pg_advisory_lock(1280266064, hashtext('delivery-reconcile'))";
+
 async function withoutDeliveryReconcile(body: () => Promise<void>): Promise<void> {
-  const child = Bun.spawn(["psql", databaseUrl, "-X", "-qAt", "-v", "ON_ERROR_STOP=1"], {
+  const { url, env } = psqlTarget(databaseUrl);
+  const child = Bun.spawn(["psql", url, "-X", "-qAt", "-v", "ON_ERROR_STOP=1"], {
+    env,
     stderr: "pipe",
     stdin: "pipe",
     stdout: "pipe",
@@ -1075,7 +1137,7 @@ async function withoutDeliveryReconcile(body: () => Promise<void>): Promise<void
   const reader = child.stdout.getReader();
   try {
     child.stdin.write(
-      `set statement_timeout = '30s'; select pg_advisory_lock(1280266064, hashtext('delivery-reconcile')); select 'proof-lease-held';\n`
+      `set statement_timeout = '30s'; select ${takeDeliveryLease}; select 'proof-lease-held';\n`
     );
     let answer = "";
     while (!answer.includes("proof-lease-held")) {
@@ -1168,9 +1230,9 @@ async function deliverProof(
   action = "edited",
   repository = repo
 ): Promise<void> {
-  const envelope = proofEnvelope(number, pull, action, repository);
+  const envelope = pullRequestEnvelope(proofEnvelope(number, pull, action, repository));
   note(`envelope ${id}: ${JSON.stringify(envelope)}`);
-  await publishPullRequest(envelope, id);
+  await publishPullRequestEnvelope(nats, repository, envelope, "verification-results-pr", id);
   await awaitSQL(
     `select count(*) from applied_deliveries where delivery_id = ${sqlText(id)} and effect = 'pull_request_head'`,
     (value) => value === "1"
@@ -1310,7 +1372,7 @@ async function recordProof(key: string, check: string, sha: string): Promise<voi
 }
 
 let deliveryConfigured = false;
-async function enableProofDelivery(): Promise<void> {
+async function enableProofDelivery(number: number, pull: FakePullRequest): Promise<void> {
   if (deliveryConfigured) return;
   await asPerson("PUT", "/api/v2/settings/delivery", {
     deploy_repo: sweepRepo,
@@ -1319,6 +1381,12 @@ async function enableProofDelivery(): Promise<void> {
     pr_checks_workflow_path: ".github/workflows/checks.yml",
     population_authors: ["octocat"],
   });
+  const deadline = Date.now() + headWaitMs;
+  const intakeHandledOne = "select last_event_at is not null from delivery_settings";
+  for (let sent = 1; (await sql(intakeHandledOne)) !== "t"; sent += 1) {
+    requireProof(Date.now() < deadline, "the intake handled no event under the saved settings");
+    await deliverProof(number, pull, `proof-${number}-settings-${sent}`);
+  }
   deliveryConfigured = true;
 }
 
@@ -1363,6 +1431,8 @@ async function deliveryRow(number: number): Promise<Json> {
   return JSON.parse(raw) as Json;
 }
 
+const MERGED_ENVELOPE_PATH = "delivery merged-envelope completePullRequest";
+
 async function deliveryProof(
   number: number,
   pull: FakePullRequest,
@@ -1370,7 +1440,7 @@ async function deliveryProof(
   want: string | null,
   observe: (path: string, body: () => Promise<void>) => Promise<void>
 ): Promise<void> {
-  await enableProofDelivery();
+  await enableProofDelivery(number, pull);
   const merged: FakePullRequest = {
     ...pull,
     merged: true,
@@ -1395,13 +1465,15 @@ async function deliveryProof(
       );
     }
   };
-  await observe("delivery merged-envelope completePullRequest", async () => {
-    await deliverProof(number, merged, `proof-${number}-merge`, "closed");
-    await awaitSQL(
-      `select count(*) from applied_deliveries where delivery_id = 'proof-${number}-merge' and effect = 'pull_request'`,
-      (value) => value === "1"
-    );
-    await assertDelivery();
+  await observe(MERGED_ENVELOPE_PATH, async () => {
+    await withoutDeliveryReconcile(async () => {
+      await deliverProof(number, merged, `proof-${number}-merge`, "closed");
+      await awaitSQL(
+        `select count(*) from applied_deliveries where delivery_id = 'proof-${number}-merge' and effect = 'pull_request'`,
+        (value) => value === "1"
+      );
+      await assertDelivery();
+    });
   });
   for (const path of [
     "partial completion",
@@ -1418,7 +1490,8 @@ async function deliveryProof(
             `${column} = ${path === "bulk stored inputs" ? sqlTexts(values) : "null"}`
         )
         .join(", ");
-      await sql(`update delivery_pull_requests set issue_key = ${sqlText(oldOwner)},
+      await sql(`select ${takeDeliveryLease};
+        update delivery_pull_requests set issue_key = ${sqlText(oldOwner)},
         ${assignments}, partial = ${path === "partial completion"}, attribution_inputs_stale = false,
         attribution_checked_at = null
         where repo = ${sqlText(repo)} and number = ${number}`);
@@ -1518,7 +1591,50 @@ await runCase("k-explicit-trailer-ownership", async () => {
         merged: true,
       });
     } catch (error) {
-      failures.push(`${path}: ${error instanceof Error ? error.message : error}`);
+      const failure = `${path}: ${error instanceof Error ? error.message : error}`;
+      note(`failed path ${failure}`);
+      failures.push(failure);
+      if (path === MERGED_ENVELOPE_PATH) {
+        for (const snapshot of [
+          async () => {
+            note(
+              `failed merge state ${await sql(`select jsonb_build_object(
+                'observed_at', clock_timestamp(),
+                'effects', (select coalesce(jsonb_agg(to_jsonb(a)), '[]'::jsonb) from applied_deliveries a where delivery_id = 'proof-${number}-merge'),
+                'head', (select to_jsonb(h) from pull_request_heads h where repo = ${sqlText(repo)} and number = ${number}),
+                'delivery', (select to_jsonb(d) from delivery_pull_requests d where repo = ${sqlText(repo)} and number = ${number}),
+                'settings', (select jsonb_build_object('last_event_at', last_event_at, 'last_reconcile_at', last_reconcile_at, 'last_error', last_error) from delivery_settings where singleton),
+                'owed', (select coalesce(jsonb_agg(jsonb_build_object('attempts', attempts, 'last_error', last_error, 'next_attempt_at', next_attempt_at)), '[]'::jsonb) from delivery_owed_envelopes where delivery_guid = 'proof-${number}-merge')
+              )`)}`
+            );
+          },
+          async () => {
+            const response = await fetch(new URL("/__fixture/requests", githubUrl));
+            note(`failed merge GitHub ${response.status} ${await response.text()}`);
+          },
+          async () => {
+            const manager = await jetstreamManager(nats);
+            const consumer = await manager.consumers.info("ENVOY_NOTIFICATIONS", "delivery-events");
+            note(
+              `failed merge consumer ${JSON.stringify({
+                ack_floor: consumer.ack_floor,
+                delivered: consumer.delivered,
+                num_ack_pending: consumer.num_ack_pending,
+                num_pending: consumer.num_pending,
+                num_redelivered: consumer.num_redelivered,
+                push_bound: consumer.push_bound,
+              })}`
+            );
+          },
+        ]) {
+          try {
+            await snapshot();
+          } catch (snapshotError) {
+            note(`merge snapshot failed: ${String(snapshotError)}`);
+          }
+        }
+        throw error;
+      }
     }
   });
   return failures.length === 0 ? undefined : failures.join("; ");

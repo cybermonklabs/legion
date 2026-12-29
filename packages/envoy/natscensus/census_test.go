@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// captured is the answer nats-server v2.15.4 gave to one census request, as testdata holds it.
 func captured(t *testing.T, file string) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", file))
@@ -17,7 +16,6 @@ func captured(t *testing.T, file string) []byte {
 	return raw
 }
 
-// rewritten is raw, a captured answer, with edit applied to its decoded data object.
 func rewritten(t *testing.T, raw []byte, edit func(data map[string]any)) []byte {
 	t.Helper()
 	var answer map[string]any

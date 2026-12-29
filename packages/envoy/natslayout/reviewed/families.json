@@ -1,5 +1,13 @@
 [
   {
+    "pattern": "notifications.envoy.brokerwake.>",
+    "writers": ["broker-wake"],
+    "except": [],
+    "class": "never-joins",
+    "writer_accounts": { "first-hold": ["BROKER_WAKE"], "containment": ["BROKER_WAKE"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
+  },
+  {
     "pattern": "notifications.envoy.mailbox.>",
     "writers": ["fanout", "role-storage"],
     "except": ["notifications.envoy.mailbox.hold.barrier"],
@@ -229,30 +237,6 @@
     "except": [],
     "class": "never-joins",
     "writer_accounts": { "first-hold": ["CATCHUP_STORE"], "containment": ["CATCHUP_STORE"] },
-    "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
-  },
-  {
-    "pattern": "notifications.envoy.control.fanout.>",
-    "writers": ["fanout"],
-    "except": [],
-    "class": "never-joins",
-    "writer_accounts": { "first-hold": ["FANOUT"], "containment": ["FANOUT"] },
-    "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
-  },
-  {
-    "pattern": "notifications.envoy.control.fanout.fence.0",
-    "writers": ["fanout"],
-    "except": [],
-    "class": "never-joins",
-    "writer_accounts": { "first-hold": ["FANOUT"], "containment": ["FANOUT"] },
-    "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
-  },
-  {
-    "pattern": "notifications.envoy.control.fanout.pass",
-    "writers": ["fanout"],
-    "except": [],
-    "class": "never-joins",
-    "writer_accounts": { "first-hold": ["FANOUT"], "containment": ["FANOUT"] },
     "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
   },
   {

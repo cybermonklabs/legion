@@ -2,14 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
-import {
-  type CoveredCopyState,
-  currentHistorySeq,
-  gapDigest,
-  gapLossRecordKey,
-  gapRangeDigest,
-  SEQUENCE_MAX,
-} from "./envoy-native-digest";
+import { gapLossRecordKey, SEQUENCE_MAX } from "./envoy-native-digest";
 import {
   buildFanoutMarkerHeader,
   buildServiceFrame,
@@ -21,30 +14,23 @@ import {
   encodeStoredReadPage,
   FANOUT_COPY_HEADER_BASE_BYTES,
   FANOUT_COPY_TTL,
-  FANOUT_MAX_PARTITIONS,
   FANOUT_MSG_ID_PREFIX,
   type FanoutMarkerInput,
   type FanoutMarkerKind,
   type FrameRefusal,
   fanoutCopyHeaderMaxBytes,
   fanoutMarkerId,
-  formatMailboxPredecessor,
   formatNatsTimeStamp,
   headerBlockBytes,
   isGapContextHeader,
   isGapLossHeader,
   JETSTREAM_HEADER_MAX_BYTES,
-  MAILBOX_PREDECESSOR_HEADER,
-  MAILBOX_PREDECESSOR_TIME_MAX_MS,
   mailboxMaxMsgSize,
   NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES,
   PROJECT_KEY_MAX_BYTES,
-  parseMailboxPredecessor,
   parseNatsTimeStamp,
   REPUBLISH_HEADER_GROWTH_BYTES,
   ROLE_COPY_HEADER_MAX_BYTES,
-  ROLE_SERVICE_FRAME_HEADER_MAX_BYTES,
-  ROLE_SERVICE_FRAME_MAX_BYTES,
   republishedFrameMaxBytes,
   SESSION_CONTEXTS_HEADER,
   SESSION_CONTEXTS_MAX_IDS,
@@ -64,7 +50,7 @@ import {
   mailboxFenceSubject,
   sessionMailboxSubject,
 } from "./envoy-native-subjects";
-import { NATS_MAX_CONTROL_LINE_BYTES, SUBJECT_MAX_BYTES } from "./subject";
+import { SUBJECT_MAX_BYTES } from "./subject";
 
 function read<T>(name: string): T {
   return JSON.parse(
@@ -77,22 +63,16 @@ type StoredVector = { subject: string; sequence: string; stored_at_ns: string; h
 type BuildVector = {
   name: string;
   input: {
-    kind: "catchup" | "role";
     stored: StoredVector;
     read_stream_id: string;
-    request_id?: string;
-    last_sequence?: string;
+    request_id: string;
+    last_sequence: string;
     retention_gap?: boolean;
     withheld?: boolean;
-    retention_gap_item?: boolean;
-    holder?: string;
-    holder_generation?: string;
-    holder_epoch?: string;
   };
   headers?: Pair[];
   refused?: FrameRefusal;
 };
-type GapVector = { name: string; role_mailbox_subject: string; mailbox_stream_id: string };
 type FanoutMarkerVector = {
   kind: string;
   mailbox_subject: string;
@@ -109,7 +89,6 @@ type FanoutMarkerVector = {
   gap_loss?: string;
   fence_partition: string;
   fence_seq: string;
-  expected_seq?: string;
   nonce?: string;
 };
 type DecodeVector = {
@@ -123,27 +102,11 @@ type DecodeVector = {
 const frames = read<{
   builds: BuildVector[];
   decodes: DecodeVector[];
-  same_gap_digest: string[][];
-  distinct_gap_digests: string[][];
-  gap_digests: (GapVector & { covered_seq: string; digest: string })[];
-  range_digests: (GapVector & { from: string; through: string; digest?: string; refused?: true })[];
-  current_history: (GapVector & {
-    covered: {
-      seq: string;
-      copy: CoveredCopyState;
-      recovered_through?: string;
-      lost_marker_seq?: string;
-    };
-    current_seq?: string;
-    digest?: string;
-    refused?: true;
-  })[];
   catchup_gaps: { name: string; gap: string; decoded?: unknown; refused?: true }[];
   gap_marker_headers: { name: string; header: string; value: string; ok: boolean }[];
   gap_marker_decodes: DecodeVector[];
   gap_loss_record_keys: { name: string; loss: string; key?: string; refused?: true }[];
   session_service_frame_header_base_bytes: number;
-  role_service_frame_header_max_bytes: number;
   service_frame_header_bounds: { context_cap: number; service_frame_header_max_bytes: number }[];
   fanout_markers: {
     name: string;
@@ -169,14 +132,6 @@ const frames = read<{
   }[];
   withheld_gap_builds: BuildVector[];
   withheld_gap_decodes: DecodeVector[];
-  retention_gap_item_builds: BuildVector[];
-  mailbox_predecessors: {
-    name: string;
-    value: string;
-    seq?: string;
-    unix_ms?: string;
-    refused?: true;
-  }[];
 }>("frames.json");
 
 const budgets = read<{
@@ -191,14 +146,6 @@ const budgets = read<{
   }[];
   republish_header_growth_bytes: number;
   session_service_frame_header_base_bytes: number;
-  role_service_frame_header_max_bytes: number;
-  role_service_frame_max_bytes: number;
-  role_service_frame_terms: {
-    header_block_bytes: number;
-    body_bytes: number;
-    control_line_bytes: number;
-    payload_crlf_bytes: number;
-  };
   jetstream_header_max_bytes: number;
   stored_read_page_metadata_max_bytes: number;
   header_blocks: {
@@ -250,33 +197,19 @@ function asVector(value: unknown): unknown {
   );
 }
 
-function serviceFrameInput(vector: BuildVector): ServiceFrameInput {
-  const { input } = vector;
-  const stored = {
-    subject: input.stored.subject,
-    sequence: BigInt(input.stored.sequence),
-    storedAtNs: BigInt(input.stored.stored_at_ns),
-    headers: input.stored.headers,
-  };
-  if (input.kind === "catchup") {
-    return {
-      kind: "catchup",
-      stored,
-      readStreamId: input.read_stream_id,
-      requestId: input.request_id as string,
-      lastSequence: BigInt(input.last_sequence as string),
-      retentionGap: input.retention_gap === true,
-      withheld: input.withheld === true,
-      retentionGapItem: input.retention_gap_item === true,
-    };
-  }
+function serviceFrameInput({ input }: BuildVector): ServiceFrameInput {
   return {
-    kind: "role",
-    stored,
+    stored: {
+      subject: input.stored.subject,
+      sequence: BigInt(input.stored.sequence),
+      storedAtNs: BigInt(input.stored.stored_at_ns),
+      headers: input.stored.headers,
+    },
     readStreamId: input.read_stream_id,
-    holder: input.holder as string,
-    holderGeneration: BigInt(input.holder_generation as string),
-    holderEpoch: BigInt(input.holder_epoch as string),
+    requestId: input.request_id,
+    lastSequence: BigInt(input.last_sequence),
+    retentionGap: input.retention_gap === true,
+    withheld: input.withheld === true,
   };
 }
 
@@ -298,7 +231,6 @@ function fanoutMarkerInput(vector: FanoutMarkerVector): FanoutMarkerInput {
     gapLoss: vector.gap_loss,
     fencePartition: BigInt(vector.fence_partition),
     fenceSeq: BigInt(vector.fence_seq),
-    expectedSeq: seq(vector.expected_seq),
     nonce: vector.nonce,
   };
 }
@@ -335,32 +267,16 @@ function checkDecodeVector(vector: DecodeVector): void {
   }
 }
 
-function gapDigestOf(name: string): string {
-  const vector = frames.decodes.find((candidate) => candidate.name === name);
-  const result = decodeFrame(vector?.headers ?? [], NO_BODY);
-  if (
-    !result.ok ||
-    result.value.item.type !== "gap" ||
-    result.value.item.gap.digest === undefined
-  ) {
-    throw new Error(`${name} decodes to no role gap`);
-  }
-  return result.value.item.gap.digest;
-}
-
 function base64Bytes(text: string): Uint8Array {
   return Uint8Array.from(atob(text), (character) => character.charCodeAt(0));
 }
 
 const least = {
-  builds: 24,
-  decodes: 94,
-  gap_digests: 5,
-  range_digests: 8,
-  current_history: 9,
+  builds: 14,
+  decodes: 70,
   catchup_gaps: 17,
   gap_marker_headers: 14,
-  gap_marker_decodes: 32,
+  gap_marker_decodes: 23,
   gap_loss_record_keys: 5,
   fanout_markers: 8,
   fanout_marker_ids: 38,
@@ -368,8 +284,7 @@ const least = {
   fanout_marker_refusals: 37,
   fanout_marker_frame_refusals: 3,
   withheld_gap_builds: 4,
-  withheld_gap_decodes: 15,
-  retention_gap_item_builds: 5,
+  withheld_gap_decodes: 13,
 } as const;
 
 for (const [section, count] of Object.entries(least)) {
@@ -393,13 +308,8 @@ describe("buildServiceFrame", () => {
       );
       expect(headers).toContainEqual(["Envoy-Mailbox-Stream-Id", vector.input.read_stream_id]);
       const decoded = decodeFrame(headers, NO_BODY);
-      expect(decoded.ok).toBe(true);
-      if (decoded.ok && vector.input.kind === "role") {
-        const stored = vector.input.stored.headers.find(
-          ([name]) => name === "Envoy-Role-Predecessor"
-        );
-        expect(decoded.value.last_sequence.toString()).toBe(stored?.[1] as string);
-      }
+      if (!decoded.ok) throw new Error(`refused: ${JSON.stringify(decoded.refusal)}`);
+      expect(decoded.value.last_sequence).toBe(BigInt(vector.input.last_sequence));
     });
   }
 
@@ -407,7 +317,6 @@ describe("buildServiceFrame", () => {
     expect(SESSION_SERVICE_FRAME_HEADER_BASE_BYTES).toBe(
       frames.session_service_frame_header_base_bytes
     );
-    expect(ROLE_SERVICE_FRAME_HEADER_MAX_BYTES).toBe(frames.role_service_frame_header_max_bytes);
     for (const bound of frames.service_frame_header_bounds) {
       expect(serviceFrameHeaderMaxBytes(bound.context_cap)).toBe(
         bound.service_frame_header_max_bytes
@@ -417,8 +326,6 @@ describe("buildServiceFrame", () => {
     const built = frames.builds.flatMap((vector) =>
       vector.headers === undefined ? [] : [vector.headers]
     );
-    const role = built.filter((headers) => contextIdsOf(headers) === 0);
-    expect(Math.max(...role.map(headerBlockBytes))).toBe(ROLE_SERVICE_FRAME_HEADER_MAX_BYTES);
     const sessionBase = built
       .filter((headers) => contextIdsOf(headers) > 0)
       .map((headers) => headers.filter(([name]) => name !== SESSION_CONTEXTS_HEADER));
@@ -436,7 +343,6 @@ describe("buildServiceFrame", () => {
           (65 * 64 - 1) +
           2
       );
-      expect(serviceFrameHeaderMaxBytes(64)).toBeGreaterThan(ROLE_SERVICE_FRAME_HEADER_MAX_BYTES);
     }
   });
 });
@@ -445,63 +351,6 @@ describe("decodeFrame", () => {
   for (const vector of frames.decodes) {
     test(`${vector.name}: ${vector.refused ? `refused, ${vector.refused.reason} ${vector.refused.header}` : "decoded"}`, () => {
       checkDecodeVector(vector);
-    });
-  }
-});
-
-describe("Envoy-Mailbox-Predecessor", () => {
-  for (const vector of frames.mailbox_predecessors) {
-    test(`${vector.name} is ${vector.refused ? "refused" : "read and written back"}`, () => {
-      const parsed = parseMailboxPredecessor(vector.value);
-      if (vector.refused) {
-        expect(parsed).toBeUndefined();
-        return;
-      }
-      expect(parsed).toEqual({
-        seq: BigInt(vector.seq ?? ""),
-        unixMs: BigInt(vector.unix_ms ?? ""),
-      });
-      if (parsed !== undefined) expect(formatMailboxPredecessor(parsed)).toBe(vector.value);
-    });
-  }
-
-  test("its longest line is 63 bytes, and the writer refuses what the parser refuses", () => {
-    const longest = formatMailboxPredecessor({
-      seq: SEQUENCE_MAX,
-      unixMs: BigInt(MAILBOX_PREDECESSOR_TIME_MAX_MS),
-    });
-    expect(`${MAILBOX_PREDECESSOR_HEADER}: ${longest}\r\n`.length).toBe(63);
-    expect(() => formatMailboxPredecessor({ seq: 0n, unixMs: 0n })).toThrow(RangeError);
-    expect(() => formatMailboxPredecessor({ seq: SEQUENCE_MAX + 1n, unixMs: 0n })).toThrow(
-      RangeError
-    );
-    expect(() => formatMailboxPredecessor({ seq: 1n, unixMs: -1n })).toThrow(RangeError);
-    expect(() =>
-      formatMailboxPredecessor({ seq: 1n, unixMs: BigInt(MAILBOX_PREDECESSOR_TIME_MAX_MS) + 1n })
-    ).toThrow(RangeError);
-  });
-
-  for (const name of [
-    "a republished frame of a session copy, carrying the stored copy's Nats-TTL: 72h",
-    "a republished registration marker",
-    "a republished term marker",
-    "a republished stream_replaced gap marker",
-  ]) {
-    test(`${name} decodes as the same frame with the header and without it, as a write on a subject that holds no message is stored`, () => {
-      const vector = frames.decodes.find((candidate) => candidate.name === name);
-      if (vector?.frame === undefined) throw new Error(`no decode vector named ${name}`);
-      const sequence = vector.headers.find(([header]) => header === "Nats-Sequence")?.[1];
-      if (sequence === undefined) throw new Error(`${name} carries no Nats-Sequence`);
-      expect(vector.headers.map(([header]) => header)).not.toContain(MAILBOX_PREDECESSOR_HEADER);
-      for (const headers of [
-        vector.headers,
-        [...vector.headers, [MAILBOX_PREDECESSOR_HEADER, `${BigInt(sequence) - 1n} 1797048000123`]],
-      ] as const) {
-        const result = decodeFrame(headers, NO_BODY);
-        expect(result.ok).toBe(true);
-        if (!result.ok) return;
-        expect(asVector(result.value)).toEqual(vector.frame);
-      }
     });
   }
 });
@@ -536,23 +385,14 @@ describe("buildFanoutMarkerHeader", () => {
       const headers = buildFanoutMarkerHeader(input);
       expect(headers).toEqual(vector.headers);
       expect(fanoutMarkerId(input)).toBe(vector.id);
-      const condition: [string, string][] =
-        input.kind === "term"
-          ? [
-              ["Nats-Expected-Last-Subject-Sequence", vector.input.expected_seq ?? "0"],
-              ["Nats-Expected-Last-Subject-Sequence-Subject", vector.input.mailbox_subject],
-            ]
-          : [
-              ["Nats-Expected-Last-Subject-Sequence", vector.input.fence_seq],
-              [
-                "Nats-Expected-Last-Subject-Sequence-Subject",
-                mailboxFenceSubject(Number(vector.input.fence_partition)),
-              ],
-            ];
       expect(headers.slice(0, 4)).toEqual([
         ["Nats-TTL", FANOUT_COPY_TTL],
         ["Nats-Msg-Id", msgIdOf(vector.id, vector.input.nonce)],
-        ...condition,
+        ["Nats-Expected-Last-Subject-Sequence", vector.input.fence_seq],
+        [
+          "Nats-Expected-Last-Subject-Sequence-Subject",
+          mailboxFenceSubject(Number(vector.input.fence_partition)),
+        ],
       ]);
       expect(copyHeaderFits(headerBlockBytes(headers), 1)).toBe(true);
 
@@ -569,8 +409,8 @@ describe("buildFanoutMarkerHeader", () => {
             seq: input.sourceSeq as bigint,
           },
         });
-      } else if (input.kind === "rebuild_complete" || input.kind === "term") {
-        expect(item).toEqual({ type: "marker", marker: input.kind });
+      } else if (input.kind === "rebuild_complete") {
+        expect(item).toEqual({ type: "marker", marker: "rebuild_complete" });
       } else if (input.kind === "context_unknown") {
         expect(item).toEqual({
           type: "gap",
@@ -587,7 +427,6 @@ describe("buildFanoutMarkerHeader", () => {
       new Set([
         "registration",
         "rebuild_complete",
-        "term",
         "retention",
         "stream_replaced",
         "repository_withheld",
@@ -636,10 +475,10 @@ describe("TestRegistrationMarkerIDVectors", () => {
     });
   }
 
-  test("two markers share an id exactly when they differ only in fence, expected sequence, mailbox stream identity and nonce", () => {
+  test("two markers share an id exactly when they differ only in fence, mailbox stream identity and nonce", () => {
     const ids = new Map<string, string>();
     for (const vector of frames.fanout_marker_ids) {
-      const { fence_partition, fence_seq, expected_seq, mailbox_stream_id, nonce, ...read } =
+      const { fence_partition, fence_seq, mailbox_stream_id, nonce, ...read } =
         markerIdInput(vector);
       const key = JSON.stringify(read);
       expect({ name: vector.name, id: ids.get(key) ?? vector.id }).toEqual({
@@ -696,17 +535,7 @@ describe("TestTheLargestContextUnknownMarkerFitsTheMailboxLimit", () => {
       ["Envoy-Gap-Context", "e".repeat(64)],
       ["Envoy-Gap-Loss", "d".repeat(64)],
     ]);
-    const stored = [
-      ...headers,
-      [
-        MAILBOX_PREDECESSOR_HEADER,
-        formatMailboxPredecessor({
-          seq: SEQUENCE_MAX - 1n,
-          unixMs: BigInt(MAILBOX_PREDECESSOR_TIME_MAX_MS),
-        }),
-      ],
-    ] as const;
-    const bytes = headerBlockBytes(stored);
+    const bytes = headerBlockBytes(headers);
     const sourceLimit = NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES;
     expect(bytes).toBeLessThanOrEqual(copyHeaderMaxBytes(1));
     expect(bytes + sourceLimit).toBeLessThanOrEqual(mailboxMaxMsgSize(sourceLimit, 1));
@@ -714,7 +543,7 @@ describe("TestTheLargestContextUnknownMarkerFitsTheMailboxLimit", () => {
     const sequence = SEQUENCE_MAX;
     const storedAtNs = 2n ** 63n - 1n;
     const republished = [
-      ...stored,
+      ...headers,
       ["Nats-Stream", "ENVOY_MAILBOXES"],
       ["Nats-Subject", mailboxSubject],
       ["Nats-Sequence", sequence.toString()],
@@ -731,8 +560,7 @@ describe("TestTheLargestContextUnknownMarkerFitsTheMailboxLimit", () => {
       republishedFrameMaxBytes(sourceLimit, 1)
     );
     const frame = buildServiceFrame({
-      kind: "catchup",
-      stored: { subject: mailboxSubject, sequence, storedAtNs, headers: stored },
+      stored: { subject: mailboxSubject, sequence, storedAtNs, headers },
       readStreamId: "s".repeat(64),
       requestId: "b".repeat(32),
       lastSequence: sequence - 1n,
@@ -743,84 +571,6 @@ describe("TestTheLargestContextUnknownMarkerFitsTheMailboxLimit", () => {
       ["Envoy-Gap-Loss", "d".repeat(64)],
     ]);
     expect(headerBlockBytes(frame.value)).toBeLessThanOrEqual(serviceFrameHeaderMaxBytes(1));
-  });
-});
-
-describe("GapDigest", () => {
-  for (const names of frames.same_gap_digest) {
-    test(`one message under two gap kinds has one digest: ${names.join(", ")}`, () => {
-      expect(new Set(names.map(gapDigestOf)).size).toBe(1);
-    });
-  }
-
-  for (const names of frames.distinct_gap_digests) {
-    test(`gaps of different messages and descriptors have different digests: ${names.length} gaps`, () => {
-      expect(new Set(names.map(gapDigestOf)).size).toBe(names.length);
-    });
-  }
-
-  for (const vector of frames.gap_digests) {
-    test(`${vector.name} has its committed scalar digest`, () => {
-      expect(
-        gapDigest(vector.role_mailbox_subject, vector.mailbox_stream_id, BigInt(vector.covered_seq))
-      ).toBe(vector.digest);
-    });
-  }
-
-  for (const vector of frames.range_digests) {
-    test(`${vector.name} ${vector.refused ? "is refused" : "has its committed range digest"}`, () => {
-      const digest = () =>
-        gapRangeDigest(
-          vector.role_mailbox_subject,
-          vector.mailbox_stream_id,
-          BigInt(vector.from),
-          BigInt(vector.through)
-        );
-      if (vector.refused) {
-        expect(digest).toThrow(RangeError);
-      } else {
-        expect(digest()).toBe(vector.digest as string);
-      }
-    });
-  }
-
-  for (const vector of frames.current_history) {
-    test(vector.name, () => {
-      const { covered } = vector;
-      const seq = () =>
-        currentHistorySeq({
-          seq: BigInt(covered.seq),
-          copy: covered.copy,
-          ...(covered.recovered_through === undefined
-            ? {}
-            : { recoveredThrough: BigInt(covered.recovered_through) }),
-          ...(covered.lost_marker_seq === undefined
-            ? {}
-            : { lostMarkerSeq: BigInt(covered.lost_marker_seq) }),
-        });
-      if (vector.refused) {
-        expect(seq).toThrow(RangeError);
-        return;
-      }
-      expect(seq().toString()).toBe(vector.current_seq as string);
-      expect(gapDigest(vector.role_mailbox_subject, vector.mailbox_stream_id, seq())).toBe(
-        vector.digest as string
-      );
-    });
-  }
-
-  test("every gap digest differs from every other and from every publication digest", () => {
-    const digest = read<{ publication_digests: { digest: string }[] }>("digest.json");
-    const gaps = [
-      ...frames.gap_digests.map((vector) => vector.digest),
-      ...frames.range_digests.flatMap((vector) =>
-        vector.digest === undefined ? [] : [vector.digest]
-      ),
-    ];
-    expect(new Set(gaps).size).toBe(gaps.length);
-    for (const publication of digest.publication_digests) {
-      expect(gaps).not.toContain(publication.digest);
-    }
   });
 });
 
@@ -938,7 +688,6 @@ describe("TestWithheldGapItemVectors", () => {
 
   test("the largest withheld gap keeps the service-frame header bound", () => {
     const frame = buildServiceFrame({
-      kind: "catchup",
       stored: {
         subject: sessionMailboxSubject(
           "s".repeat(ENVOY_NATIVE_SESSION_ID_MAX_BYTES),
@@ -952,57 +701,6 @@ describe("TestWithheldGapItemVectors", () => {
       requestId: "b".repeat(32),
       lastSequence: SEQUENCE_MAX - 1n,
       withheld: true,
-    });
-    if (!frame.ok) throw new Error(`refused: ${JSON.stringify(frame.refusal)}`);
-    expect(headerBlockBytes(frame.value)).toBeLessThanOrEqual(serviceFrameHeaderMaxBytes(1));
-  });
-});
-
-describe("TestRetentionGapItemVectors", () => {
-  for (const vector of frames.retention_gap_item_builds) {
-    test(`${vector.name}: ${vector.refused ? "refused" : "built byte for byte"}`, () => {
-      const result = buildServiceFrame(serviceFrameInput(vector));
-      if (vector.refused !== undefined) {
-        expect(result).toEqual({ ok: false, refusal: vector.refused });
-        return;
-      }
-      expect(result).toEqual({ ok: true, value: vector.headers ?? [] });
-      const headers = vector.headers as Pair[];
-      expect(headers.map(([name]) => name).filter((name) => name.startsWith("Envoy-"))).toEqual([
-        "Envoy-Mailbox-Stream-Id",
-        "Envoy-Frame",
-        "Envoy-Frame-Request",
-        "Envoy-Marker",
-        "Envoy-Gap-Kind",
-      ]);
-      expect(headers.slice(-2)).toEqual([
-        ["Envoy-Marker", "gap"],
-        ["Envoy-Gap-Kind", "retention"],
-      ]);
-      expect(headerBlockBytes(headers)).toBeLessThanOrEqual(serviceFrameHeaderMaxBytes(1));
-      const decoded = decodeFrame(headers, NO_BODY);
-      if (!decoded.ok) throw new Error(`refused: ${JSON.stringify(decoded.refusal)}`);
-      expect(decoded.value.item).toEqual({ type: "gap", gap: { kind: "retention" } });
-      expect(decoded.value).not.toHaveProperty("gap_before");
-    });
-  }
-
-  test("the largest retention gap item keeps the service-frame header bound", () => {
-    const frame = buildServiceFrame({
-      kind: "catchup",
-      stored: {
-        subject: sessionMailboxSubject(
-          "s".repeat(ENVOY_NATIVE_SESSION_ID_MAX_BYTES),
-          "f".repeat(64)
-        ),
-        sequence: SEQUENCE_MAX,
-        storedAtNs: 2n ** 63n - 1n,
-        headers: [],
-      },
-      readStreamId: "s".repeat(64),
-      requestId: "b".repeat(32),
-      lastSequence: SEQUENCE_MAX - 1n,
-      retentionGapItem: true,
     });
     if (!frame.ok) throw new Error(`refused: ${JSON.stringify(frame.refusal)}`);
     expect(headerBlockBytes(frame.value)).toBeLessThanOrEqual(serviceFrameHeaderMaxBytes(1));
@@ -1048,12 +746,6 @@ describe("Nats-Time-Stamp", () => {
   });
 });
 
-describe("FANOUT_MAX_PARTITIONS", () => {
-  test("is 256, the largest partition count a readiness entry shows ownership at", () => {
-    expect(FANOUT_MAX_PARTITIONS).toBe(256);
-  });
-});
-
 describe("the stage budgets", () => {
   test("hold the committed bounds, every header block under JetStream's header limit", () => {
     expect(FANOUT_COPY_HEADER_BASE_BYTES).toBe(budgets.fanout_copy_header_base_bytes);
@@ -1063,7 +755,6 @@ describe("the stage budgets", () => {
     expect(SESSION_SERVICE_FRAME_HEADER_BASE_BYTES).toBe(
       budgets.session_service_frame_header_base_bytes
     );
-    expect(ROLE_SERVICE_FRAME_HEADER_MAX_BYTES).toBe(budgets.role_service_frame_header_max_bytes);
     expect(JETSTREAM_HEADER_MAX_BYTES).toBe(budgets.jetstream_header_max_bytes);
     expect(STORED_READ_PAGE_METADATA_MAX_BYTES).toBe(budgets.stored_read_page_metadata_max_bytes);
     expect(budgets.copy_header_bounds.map((bound) => bound.context_cap)).toContain(
@@ -1084,25 +775,6 @@ describe("the stage budgets", () => {
     expect(
       fanoutCopyHeaderMaxBytes(SESSION_CONTEXTS_MAX_IDS) + 65 + REPUBLISH_HEADER_GROWTH_BYTES
     ).toBeGreaterThan(JETSTREAM_HEADER_MAX_BYTES);
-  });
-
-  test("hold the largest role service frame as the sum of its derivation's terms", () => {
-    const terms = budgets.role_service_frame_terms;
-    expect({ bound: ROLE_SERVICE_FRAME_MAX_BYTES, terms }).toEqual({
-      bound: budgets.role_service_frame_max_bytes,
-      terms: {
-        header_block_bytes: ROLE_SERVICE_FRAME_HEADER_MAX_BYTES,
-        body_bytes: NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES,
-        control_line_bytes: NATS_MAX_CONTROL_LINE_BYTES,
-        payload_crlf_bytes: "\r\n".length,
-      },
-    });
-    expect(
-      terms.header_block_bytes +
-        terms.body_bytes +
-        terms.control_line_bytes +
-        terms.payload_crlf_bytes
-    ).toBe(ROLE_SERVICE_FRAME_MAX_BYTES);
   });
 
   for (const block of budgets.header_blocks) {

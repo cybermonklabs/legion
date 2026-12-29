@@ -15,15 +15,11 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-// The held render's two more static users of no stop path beside the rig's daemon and session
-// user, each an explicit permissions user whose grant holds JetStream requests and
-// acknowledgements: a daemon configured through explicit permissions and one that publishes >.
 const (
 	rigExplicitDaemon = "layout-explicit-daemon"
 	rigOperator       = "layout-operator"
 )
 
-// heldRigHub is the rig's hub at no step with rigExplicitDaemon and rigOperator among its users.
 func heldRigHub(t *testing.T) *rigHub {
 	t.Helper()
 	h := newRigHub(t, natslayout.StepNone)
@@ -35,14 +31,11 @@ func heldRigHub(t *testing.T) *rigHub {
 	return h
 }
 
-// heldStore is the notification stream on the server of a held render's test, made by the test's
-// admin, holding one message, which each consumer it makes delivers.
 type heldStore struct {
 	js     jetstream.JetStream
 	stream jetstream.Stream
 }
 
-// newHeldStore makes the notification stream on the admin's connection and stores one message.
 func newHeldStore(t *testing.T, admin *rigClient) *heldStore {
 	t.Helper()
 	js := rigJetStream(t, admin.Conn)
@@ -53,8 +46,6 @@ func newHeldStore(t *testing.T, admin *rigClient) *heldStore {
 	return &heldStore{js: js, stream: stream}
 }
 
-// pending makes the durable pull consumer durable of the stream and fetches its one message
-// without acknowledging it, returning the consumer and the message's acknowledgement subject.
 func (s *heldStore) pending(t *testing.T, durable string) (jetstream.Consumer, string) {
 	t.Helper()
 	consumer, err := s.js.CreateConsumer(rigContext(t), bus.Stream, jetstream.ConsumerConfig{Durable: durable, AckPolicy: jetstream.AckExplicitPolicy, AckWait: time.Hour})
@@ -66,7 +57,6 @@ func (s *heldStore) pending(t *testing.T, durable string) (jetstream.Consumer, s
 	return consumer, msg.Reply()
 }
 
-// ackPending is the number of messages consumer holds delivered and not acknowledged.
 func ackPending(t *testing.T, consumer jetstream.Consumer) int {
 	t.Helper()
 	info, err := consumer.Info(rigContext(t))
@@ -74,24 +64,16 @@ func ackPending(t *testing.T, consumer jetstream.Consumer) int {
 	return info.NumAckPending
 }
 
-// consumerCreate is the body of a request that creates the durable pull consumer durable of the
-// notification stream.
 func consumerCreate(durable string) []byte {
 	return fmt.Appendf(nil, `{"stream_name":%q,"config":{"durable_name":%q,"ack_policy":"explicit"}}`, bus.Stream, durable)
 }
 
-// The JetStream requests the held writers make: the daemon's consumer create, the stream's info
-// the user publishing > reads, and the consumer delete the explicit daemon's grant adds.
 var (
 	heldDaemonCreate = "$JS.API.CONSUMER.CREATE." + bus.Stream + ".held-daemon-created"
 	heldStreamInfo   = "$JS.API.STREAM.INFO." + bus.Stream
 	heldDelete       = "$JS.API.CONSUMER.DELETE." + bus.Stream + "." + explicitDaemonDurable
 )
 
-// The github_rate subjects the two daemons publish their GitHub API use on, under Daemon()'s
-// notifications.envoy.github_rate.>, which the notification stream stores: the static daemon an
-// installation's subject, the one in the daemon row of natslayout/reviewed's supported operations,
-// and the explicit daemon a subject of a program with no scope.
 var (
 	heldDaemonRate   = "notifications.envoy.github_rate.acme._"
 	heldExplicitRate = "notifications.envoy.github_rate._none.explicit-daemon"

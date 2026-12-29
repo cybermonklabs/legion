@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -27,6 +28,9 @@ func (w *workflowRuntime) waitHolds(ctx context.Context, c supervise.Claim, d su
 }
 
 func (w *workflowRuntime) waitTaskCurrent(ctx context.Context, c supervise.Claim, id string) (bool, error) {
+	if c.Role == claim.RoleArchitect && strings.HasPrefix(id, personWaitPrefix) {
+		return currentPersonDelivery(ctx, w.dispatch, c.Issue, id, w.clockNow())
+	}
 	var current bool
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -52,10 +56,17 @@ func (r *outbox) startWaits(ctx context.Context, issue record.Issue, token claim
 }
 
 func (r *outbox) waitTimeCurrent(ctx context.Context, issue string, token claim.Token, id string) (bool, error) {
+	if strings.HasPrefix(id, personWaitPrefix) {
+		architect, err := claim.NewToken(r.project, issue, claim.RoleArchitect)
+		if err != nil || token != architect {
+			return false, err
+		}
+		return currentPersonDelivery(ctx, r.dispatch, issue, id, r.now())
+	}
 	var current bool
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		run, found, err := r.records.RunOfWait(ctx, tx, issue, id)
-		if err != nil || !found || run.Wait == nil || run.Claim != token || run.Wait.EndCause != "its time came" {
+		if err != nil || !found || run.Wait == nil || run.Claim != token || !record.WaitEndWakes(run.Wait.EndCause) {
 			return err
 		}
 		standing, err := r.records.Issue(ctx, tx, issue)

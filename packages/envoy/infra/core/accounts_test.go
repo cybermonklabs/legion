@@ -25,7 +25,6 @@ import (
 
 var updateStepGoldens = flag.Bool("update-step-goldens", false, "rewrite the step renders' goldens in testdata")
 
-// stepRenderInput is defaultRenderInput rendering step, with its edge listener's machine id.
 func stepRenderInput(t *testing.T, step natslayout.Step) core.Authorization {
 	t.Helper()
 	a := defaultRenderInput(t)
@@ -33,7 +32,6 @@ func stepRenderInput(t *testing.T, step natslayout.Step) core.Authorization {
 	return a
 }
 
-// renderedStep is a's render of its step, which the test requires to succeed.
 func renderedStep(t *testing.T, a core.Authorization) string {
 	t.Helper()
 	text, err := a.Render(hubHeader)
@@ -41,8 +39,6 @@ func renderedStep(t *testing.T, a core.Authorization) string {
 	return text
 }
 
-// unverifiedRender is a's render of l through the seam that skips the verifier and the render's
-// check, which the test requires to succeed.
 func unverifiedRender(t *testing.T, a core.Authorization, l natslayout.Layout) string {
 	t.Helper()
 	text, err := core.UnverifiedRender(a, hubHeader, l)
@@ -50,26 +46,19 @@ func unverifiedRender(t *testing.T, a core.Authorization, l natslayout.Layout) s
 	return text
 }
 
-// renderedImport is one import of a rendered account as nats-server reads it: a service or a
-// stream, the account it imports from, the exporter's subject, and the subject it arrives on in the
-// importing account, the "to" mapping or the subject itself.
 type renderedImport struct {
 	service       bool
 	from, subject string
 	local, prefix string
 }
 
-// renderedAccount is one account of a rendered accounts block.
 type renderedAccount struct {
-	jetStream bool
-	imports   []renderedImport
-	// serviceExports are the account's service exports by subject, each with its response type.
+	jetStream      bool
+	imports        []renderedImport
 	serviceExports map[string]string
 	users          int
 }
 
-// renderedAccounts parses text with nats-server's configuration parser and returns each account of
-// its accounts block, by name.
 func renderedAccounts(t *testing.T, text string) map[string]renderedAccount {
 	t.Helper()
 	parsed, err := conf.Parse(text)
@@ -114,9 +103,6 @@ func renderedAccounts(t *testing.T, text string) map[string]renderedAccount {
 	return out
 }
 
-// requireRenderRefusal requires err to be a core.InputError naming accountLayout that joins the
-// verifier's refusals, one of them of rule and subject, and no refusal of the render's own check: so
-// the verifier refused the layout the text would be written from.
 func requireRenderRefusal(t *testing.T, err error, rule verify.Rule, subject string) {
 	t.Helper()
 	require.Error(t, err, "the render passed")
@@ -135,25 +121,17 @@ func requireRenderRefusal(t *testing.T, err error, rule verify.Rule, subject str
 		"no %s refusal of %s among %v", rule, subject, refusals)
 }
 
-// controlReads are Dispatch's two reads of the control store, written here as literals.
 var controlReads = []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}
 
-// catchupDispatchRows are catch-up's three rows of example-dispatch's grant, its unfollow and
-// followers endpoints and the served marker's direct get, written here as literals.
-var catchupDispatchRows = []string{
-	"envoy.catchup.v1.unfollow.dispatch.example-dispatch",
-	"envoy.catchup.v1.follows.dispatch.example-dispatch",
-	"$JS.API.DIRECT.GET.KV_envoy_context_records.$KV.envoy_context_records.served",
-}
-
-// With no layout step the render is default-render-main.golden but the barrier deny, Dispatch's
-// two reads of the control store and catch-up's three Dispatch rows: the render of
-// defaultRenderInput differs from that frozen text only by the two barrier entries each deny list
-// built on the listener grant holds and by the five rows, the two reads and then catch-up's three,
-// which end the publish allow list of the user built on natsgrant.Dispatch and no other user's. It
-// declares no account and carries no step tag, and no rendered grant takes a flow-control entry.
-// no-roll: the render with the five rows and without them carries the same pod-template
-// annotations, so the rows roll no pod.
+// With no layout step the render is default-render-main.golden but the barrier deny, Dispatch's two
+// reads of the control store, its reply prefix and the callout's timeout: the render of
+// defaultRenderInput differs from that frozen text only by the entries of its publish denies that
+// name a barrier, by the two reads, which end the publish allow list of the user built on
+// natsgrant.Dispatch and no other user's, by that user's subscribe of its reply prefix, and by the
+// line `timeout: 2` of its authorization block. It declares no account and carries no step tag, and
+// no rendered grant takes a flow-control entry. no-roll: the render with the two reads and that
+// subscribe and the render without them carry the same pod-template annotations, so they roll no
+// pod.
 func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *testing.T) {
 	t.Parallel()
 	a := defaultRenderInput(t)
@@ -163,23 +141,23 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 	main := golden(t, defaultRenderGolden)
 	require.NotEqual(t, main, text, "the head renders main's text: the barrier deny is missing")
 
-	barriers := `"` + bus.NotificationsHoldBarrier + `", "` + bus.MailboxHoldBarrier + `"`
-	withoutBarriers := strings.ReplaceAll(text, `, "deny": [`+barriers+"]", "")
-	withoutBarriers = strings.ReplaceAll(withoutBarriers, "["+barriers+", ", "[")
-	withoutBarriers = strings.ReplaceAll(withoutBarriers, ", "+barriers, "")
-	dispatchRows := slices.Concat(controlReads, catchupDispatchRows)
-	rows := `, "` + strings.Join(dispatchRows, `", "`) + `"]`
-	require.Equal(t, 1, strings.Count(withoutBarriers, rows), "the render's lists that end in the control store's two reads and catch-up's three rows")
-	requireSameText(t, main, strings.Replace(withoutBarriers, rows, "]", 1))
+	barriers := []string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}
+	withoutBarriers := text
+	for _, barrier := range barriers {
+		withoutBarriers = strings.ReplaceAll(withoutBarriers, `, "`+barrier+`"`, "")
+	}
+	reads := `, "` + strings.Join(controlReads, `", "`) + `"]`
+	require.Equal(t, 1, strings.Count(withoutBarriers, reads), "the render's lists that end in the two reads")
+	replies := `, "` + natsgrant.DispatchReplyPrefix("example-dispatch") + `.>"`
+	require.Equal(t, 1, strings.Count(withoutBarriers, replies), "the render's subscribes of Dispatch's reply prefix")
+	requireSameText(t, main, strings.Replace(strings.NewReplacer(reads, "]", replies, "").Replace(withoutBarriers), "  timeout: 2\n", "", 1))
 	users, err := core.ConfUsers([]byte(text))
 	require.NoError(t, err)
 	for _, u := range users {
-		if u.Publish != nil && len(u.Publish.Deny) > 0 {
-			require.Subset(t, u.Publish.Deny, []string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}, "%s's publish deny lacks a barrier", u.Name)
-		}
-		for _, row := range dispatchRows {
-			holds := u.Publish != nil && slices.Contains(u.Publish.Allow, row)
-			require.Equal(t, u.Name == "example-dispatch", holds, "%s's publish allow holds %s", u.Name, row)
+		require.Empty(t, core.AdmittedSubjects(u.Publish, barriers), "%s may publish a barrier", u.Name)
+		for _, read := range controlReads {
+			holds := u.Publish != nil && slices.Contains(u.Publish.Allow, read)
+			require.Equal(t, u.Name == "example-dispatch", holds, "%s's publish allow holds %s", u.Name, read)
 		}
 	}
 
@@ -195,14 +173,17 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 		at := slices.IndexFunc(without.Users, func(u core.User) bool { return u.Name == "example-dispatch" })
 		require.GreaterOrEqual(t, at, 0, "defaultRenderInput holds no Dispatch user")
 		publish := *without.Users[at].Publish
-		publish.Allow = slices.DeleteFunc(slices.Clone(publish.Allow), func(s string) bool { return slices.Contains(dispatchRows, s) })
-		require.Len(t, publish.Allow, len(without.Users[at].Publish.Allow)-len(dispatchRows), "Dispatch's user holds the five rows")
-		without.Users[at].Publish = &publish
+		publish.Allow = slices.DeleteFunc(slices.Clone(publish.Allow), func(s string) bool { return slices.Contains(controlReads, s) })
+		require.Len(t, publish.Allow, len(without.Users[at].Publish.Allow)-len(controlReads), "Dispatch's user holds the two reads")
+		subscribe := *without.Users[at].Subscribe
+		subscribe.Allow = slices.DeleteFunc(slices.Clone(subscribe.Allow), func(s string) bool { return s == natsgrant.DispatchReplyPrefix("example-dispatch")+".>" })
+		require.Len(t, subscribe.Allow, len(without.Users[at].Subscribe.Allow)-1, "Dispatch's user subscribes its reply prefix")
+		without.Users[at].Publish, without.Users[at].Subscribe = &publish, &subscribe
 		with, err := core.PodTemplateAnnotations(defaultRenderInput(t))
 		require.NoError(t, err)
 		bare, err := core.PodTemplateAnnotations(without)
 		require.NoError(t, err)
-		require.Equal(t, bare, with, "the pod-template annotations with the five rows and without them")
+		require.Equal(t, bare, with, "the pod-template annotations with the reads and the reply prefix and without them")
 	})
 }
 
@@ -248,9 +229,6 @@ func TestEachStepRendersItsGolden(t *testing.T) {
 	}
 }
 
-// requireImportsAreDeclared requires each service import text renders to be l's in the same
-// account and order, from the same account, of the same subject, arriving on its LocalSubject: a
-// same-name import's own subject, an alias's alias.
 func requireImportsAreDeclared(t *testing.T, l natslayout.Layout, text string) {
 	t.Helper()
 	accounts := renderedAccounts(t, text)
@@ -296,10 +274,6 @@ func TestEveryRenderedServiceImportIsSameNameOrADeclaredAlias(t *testing.T) {
 	})
 }
 
-// fixtureFlowControlLayout is a two-account fixture layout: STORE holds the context records and
-// exports both flow-control forms to JETSTREAM, which holds a stream and imports them as a listed
-// disjoint pair, with the deny every client takes of both forms. It declares every fixture
-// context-source row, of which only the two flow-control forms cross.
 func fixtureFlowControlLayout() natslayout.Layout {
 	first, second := contextFlowFirstRow.Local, contextFlowSecondRow.Local
 	rows := contextInputs()
@@ -374,9 +348,6 @@ func TestNoMessageReachesTwoServiceImports(t *testing.T) {
 	})
 }
 
-// staticUserKinds are the reviewed kinds whose operations defaultRenderInput's static users run,
-// by the user's name: the listener's own user, a listener's host user and a host's run the
-// listener's, the webhook listener's user the webhook listener's, and so on.
 var staticUserKinds = map[string]string{
 	"example-listener":      natsgrant.KindListener,
 	"example-listener-host": natsgrant.KindListener,
@@ -419,8 +390,6 @@ func TestEveryStoreOperationOfTheStaticUsersCrossesIntoCLIENTS(t *testing.T) {
 	require.NotZero(t, judged, "no reviewed operation of a static user")
 }
 
-// mutatedLayoutRow is one mutation of a step's declaration with the fixture context-source rows
-// that renderLayout must refuse, naming rule and subject.
 type mutatedLayoutRow struct {
 	name    string
 	step    natslayout.Step
@@ -429,21 +398,6 @@ type mutatedLayoutRow struct {
 	subject string
 }
 
-// layoutServiceImport adds to's service import of subject from from, under alias unless it is "",
-// with from's export of it to to.
-func layoutServiceImport(t *testing.T, l *natslayout.Layout, to, from, subject, alias string) {
-	t.Helper()
-	exporter := layoutAccount(t, l, from)
-	if i := slices.IndexFunc(exporter.ServiceExports, func(e natslayout.ServiceExport) bool { return e.Subject == subject }); i >= 0 {
-		exporter.ServiceExports[i].To = append(exporter.ServiceExports[i].To, to)
-	} else {
-		exporter.ServiceExports = append(exporter.ServiceExports, natslayout.ServiceExport{Subject: subject, To: []string{to}})
-	}
-	importer := layoutAccount(t, l, to)
-	importer.ServiceImports = append(importer.ServiceImports, natslayout.ServiceImport{Subject: subject, From: from, Alias: alias})
-}
-
-// layoutServiceImportOf is account's service import of subject.
 func layoutServiceImportOf(t *testing.T, l *natslayout.Layout, account, subject string) *natslayout.ServiceImport {
 	t.Helper()
 	a := layoutAccount(t, l, account)
@@ -452,7 +406,6 @@ func layoutServiceImportOf(t *testing.T, l *natslayout.Layout, account, subject 
 	return &a.ServiceImports[i]
 }
 
-// layoutServiceExportOf is account's service export of subject.
 func layoutServiceExportOf(t *testing.T, l *natslayout.Layout, account, subject string) *natslayout.ServiceExport {
 	t.Helper()
 	a := layoutAccount(t, l, account)
@@ -469,8 +422,6 @@ func mutatedLayoutRows() []mutatedLayoutRow {
 			layoutStreamImport(t, l, jetStream, clients, subject, local)
 		}
 	}
-	// dispatchAllows adds subject to the publish allow of the input's Dispatch user, built on
-	// natsgrant.Dispatch.
 	dispatchAllows := func(subject string) func(t *testing.T, _ *natslayout.Layout, a *core.Authorization) {
 		return func(t *testing.T, _ *natslayout.Layout, a *core.Authorization) {
 			k := slices.IndexFunc(a.Users, func(u core.User) bool { return u.Name == "example-dispatch" })

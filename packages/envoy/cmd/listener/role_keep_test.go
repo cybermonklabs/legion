@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type keptPublishAnswer struct {
@@ -356,7 +357,7 @@ func TestAPublishPastTheMaxPayloadToAnUnheldRoleIs413WhateverItsKeep(t *testing.
 
 func TestABandMessageToAnUnheldRoleIsKeptAndReachesItsNextHolderAsTheNotice(t *testing.T) {
 	t.Parallel()
-	rig, _ := newRelayRigOnFakeClock(t)
+	rig, _ := newRelayRigOnFakeClockWith(t, answeredPublishes(t))
 	withPublishRoute(t, rig.deps)
 	const sender, firstLine = "ses_band_keep_sender", "a kept message\n"
 	maxPayload := int(rig.harness.client.Conn.MaxPayload())
@@ -401,6 +402,7 @@ func TestABandMessageToAnUnheldRoleIsKeptAndReachesItsNextHolderAsTheNotice(t *t
 		t.Fatalf("read the forward at stream sequence %d: %v", frame.seq, err)
 	}
 	overhead := len(frame.msg.Data) - len(text)
+	stored.Header.Del(native.HeaderOriginSubject)
 	forwardRoom := maxPayload - bus.MessageBytes(&natsgo.Msg{Header: stored.Header})
 	frameRoom := maxPayload - (bus.MessageBytes(frame.msg) - len(frame.msg.Data))
 	answer(fits, frame, fitsHolder)
@@ -491,7 +493,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		if err != nil {
 			t.Fatalf("a keep whose first two publishes were refused as in process: %v; want it kept by the third", err)
 		}
-		msgID := bus.KeptMsgID(item.DedupeKey, role)
+		msgID := bus.KeptMsgID(bus.MsgIDKey(item).String(), role)
 		if !slices.Equal(ids, []string{msgID, msgID, msgID}) {
 			t.Fatalf("the keep published under %v, want %s three times: the in-process refusal is retried under the id it refused", ids, msgID)
 		}
@@ -816,20 +818,17 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 				t.Fatalf("subscribe to the exception lanes: %v", err)
 			}
 			t.Cleanup(func() { _ = probe.Unsubscribe() })
-			delivered := make(chan contracts.Envelope, 8)
+			handled := make(chan string, 8)
 			consumer := "listener-kept-" + id.New()
 			durable, err := startListenerSubscription(t.Context(), harness.client, consumer, func(message *natsgo.Msg) {
-				var item contracts.Envelope
-				if err := json.Unmarshal(message.Data, &item); err == nil {
-					delivered <- item
-				}
-				_ = message.Ack()
+				handled <- message.Subject
+				harness.handler(message)
 			}, nil)
 			if err != nil {
 				t.Fatalf("start the durable subscription: %v", err)
 			}
 			t.Cleanup(func() { _ = durable.Unsubscribe() })
-			if err := harness.client.Conn.Flush(); err != nil {
+			if err := harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the probes: %v", err)
 			}
 
@@ -851,17 +850,29 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 					t.Fatalf("the lapsed claim after the delivery = %q, %v; want %s still holding it", held, err, tc.holder)
 				}
 			}
-			ctx := testwait.Context(t)
-			info := testwait.Until(t, "the durable to have nothing pending and nothing unacknowledged once the copy is kept", func() (*natsgo.ConsumerInfo, bool) {
-				info, err := harness.client.JS().ConsumerInfo(bus.Stream, consumer, natsgo.Context(ctx))
+			ctx := natsgo.Context(testwait.Context(t))
+			stored, err := harness.client.JS().GetLastMsg(bus.Stream, bus.KeptRoleSubject(tc.role), ctx)
+			if err != nil {
+				t.Fatalf("read the kept copy: %v", err)
+			}
+			info := testwait.Until(t, "the durable to acknowledge the kept copy and hold nothing unacknowledged", func() (*natsgo.ConsumerInfo, bool) {
+				info, err := harness.client.JS().ConsumerInfo(bus.Stream, consumer, ctx)
 				if err != nil {
 					t.Fatalf("read the durable: %v", err)
 				}
-				return info, info.NumPending == 0 && info.NumAckPending == 0
+				return info, info.AckFloor.Stream >= stored.Sequence && info.NumAckPending == 0
 			})
 			select {
-			case back := <-delivered:
-				t.Fatalf("the durable delivered event %s on %s: a kept copy is on no consumer's filter (the durable's state: %+v)", back.EventID, back.Topic, info)
+			case subject := <-handled:
+				if subject != bus.KeptRoleSubject(tc.role) {
+					t.Fatalf("the durable delivered %s, want the kept copy's own subject %s alone", subject, bus.KeptRoleSubject(tc.role))
+				}
+			default:
+				t.Fatalf("the durable delivered nothing, so this test no longer reaches the moment it is about (the durable's state: %+v)", info)
+			}
+			select {
+			case subject := <-handled:
+				t.Fatalf("the durable delivered %s as well: the kept copy is the one message this lane stored (the durable's state: %+v)", subject, info)
 			default:
 			}
 			scrape := httptest.NewRecorder()
@@ -1173,7 +1184,7 @@ func TestAKeptCopyReachesTheHolderThatClaimedTheRoleUnderTheKeep(t *testing.T) {
 	}
 
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-under-claim-1")
-	if !keepRoleLaneMessage(cfg, role, item, roleKeptUnclaimed, "") {
+	if !keepRoleLaneMessage(cfg, role, item, item.Topic, roleKeptUnclaimed, "") {
 		t.Fatalf("keep the role message; the listener log says why:\n%s", harness.logs.String())
 	}
 	forwarded := testwait.Receive(t, "the copy kept for "+holder+", which held the role already, to reach it", forwards)
@@ -1207,7 +1218,7 @@ func TestTheRoleLaneKeepsAMessageForAClaimTheRestartGraceRetained(t *testing.T) 
 		t.Fatalf("subscribe to the role topic's exception lane: %v", err)
 	}
 	t.Cleanup(func() { _ = probe.Unsubscribe() })
-	if err := harness.client.Conn.Flush(); err != nil {
+	if err := harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the probe: %v", err)
 	}
 
@@ -1234,15 +1245,10 @@ func TestAPublishToTheListenersKeptLaneIsRefused(t *testing.T) {
 		return recorder
 	}
 	laneRefusal := publish(bus.KeptRoleSubject(role)).Body.String()
-	forged, err := bus.KeptSessionSubject("INFRA", "ses_kept_lane_forged")
-	if err != nil {
-		t.Fatalf("the kept session subject of ses_kept_lane_forged: %v", err)
-	}
 	for _, subject := range []string{
 		bus.KeptRoleSubject(role),
 		bus.KeptRoleCursorSubject(role),
 		bus.KeptDaemonSubject("INFRA", role),
-		forged,
 	} {
 		t.Run(subject, func(t *testing.T) {
 			t.Parallel()

@@ -5,9 +5,9 @@
 # must fail: TestTheRenderCheckRefusesEachDeliveryFault/stream-prefixed-into-family
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
-@@ -549,17 +549,11 @@
+@@ -486,17 +486,11 @@
+ }
  
- // streamImports judges a's stream imports by the protected stream-import refusal.
  func (c *deliveryCheck) streamImports(a textAccount) {
 -	families := c.in.capturedFamilies(a.name)
  	for _, s := range a.streams {

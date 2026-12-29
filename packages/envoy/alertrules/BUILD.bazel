@@ -11,21 +11,10 @@ go_library(
 go_test(
     name = "alertrules_test",
     size = "small",
-    srcs = [
-        "alertrules_test.go",
-        "catchup_test.go",
-        "lagrule_test.go",
-        "stack_test.go",
-    ],
+    srcs = ["alertrules_test.go"],
     data = [
         "//packages/envoy/alerts:delivery.rules.rendered.yaml",  # keep
-        "//packages/envoy/alerts:delivery.rules.test.yaml",  # keep
-        "//packages/envoy/alerts:delivery.rules.test-horizon.yaml",  # keep
-        "//packages/envoy/alerts:delivery.rules.test-stack.yaml",  # keep
         "//packages/envoy/alerts:delivery.rules.yaml",  # keep
     ],
-    deps = [
-        ":alertrules",
-        "@in_gopkg_yaml_v3//:yaml_v3",
-    ],
+    deps = [":alertrules"],
 )

@@ -7,12 +7,12 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func resumeFirstCreate(t *testing.T, observer *bus.Client, resuming func() bool) *atomic.Int32 {
+func resumeFirstCreate(t *testing.T, observer *envoybustest.Client, resuming func() bool) *atomic.Int32 {
 	t.Helper()
 	creates := &atomic.Int32{}
 	tuning := tuningFor(t)

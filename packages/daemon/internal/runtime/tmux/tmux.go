@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -91,6 +92,7 @@ type Runtime struct {
 	stopGrace               time.Duration
 	probeInterval           time.Duration
 	commandTimeout          time.Duration
+	pipeDrainDelay          time.Duration
 	conns                   runtime.Conns
 	paneEnv                 map[string]string
 	environ                 []string
@@ -136,6 +138,7 @@ type trackedProcess struct {
 }
 
 func New(opts Options) (*Runtime, error) {
+	brokerOnly := opts.DispatchTokenBroker && opts.DispatchURL != "" && runtime.TmuxDispatchUsesOnlyBroker(slices.Collect(maps.Keys(opts.Launchers)))
 	switch {
 	case opts.Project == "":
 		return nil, errors.New("tmux runtime: no project")
@@ -153,7 +156,7 @@ func New(opts Options) (*Runtime, error) {
 		return nil, errors.New("tmux runtime: the stop grace and probe interval must be positive")
 	case opts.Conns == nil:
 		return nil, errors.New("tmux runtime: no connection directory")
-	case (opts.DispatchURL == "") != (opts.DispatchTokenFile == ""):
+	case (opts.DispatchURL == "") != (opts.DispatchTokenFile == "") && !brokerOnly:
 		return nil, errors.New("tmux runtime: the Dispatch URL and token file must be configured together")
 	case opts.DispatchTokenFile != "" && !filepath.IsAbs(opts.DispatchTokenFile):
 		return nil, errors.New("tmux runtime: the Dispatch token file's path is not absolute")
@@ -196,7 +199,7 @@ func New(opts Options) (*Runtime, error) {
 			return nil, err
 		}
 	}
-	if err := CheckOperatorNames(environ, opts.PaneUser.Account(), opts.PaneEnv, providerKeys, opts.DispatchTokenFile != "", opts.DispatchTokenBroker); err != nil {
+	if err := CheckOperatorNames(environ, opts.PaneUser.Account(), opts.PaneEnv, providerKeys, opts.DispatchURL != "", opts.DispatchTokenBroker); err != nil {
 		return nil, err
 	}
 	var broker *paneBroker
@@ -324,6 +327,9 @@ func (r *Runtime) runTmux(ctx context.Context, argv []string) (result, error) {
 	cmd := exec.CommandContext(bounded, r.tmuxPath, argv[1:]...)
 	cmd.Env = r.environ
 	cmd.WaitDelay = pipeDrainDelay
+	if r.pipeDrainDelay > 0 {
+		cmd.WaitDelay = r.pipeDrainDelay
+	}
 	killed := procgroup.KilledByContext(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -436,7 +442,72 @@ func (r *Runtime) displacedObservation(loc runtime.Locator) runtime.Observation 
 	}
 }
 
-func (r *Runtime) Suspend(ctx context.Context, loc runtime.Locator) error {
+func (r *Runtime) TrackTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
+	_, _, err := r.taskScopeConn(ctx, loc, generation)
+	return err
+}
+
+func (r *Runtime) taskScopeConn(ctx context.Context, loc runtime.Locator, generation uint64) (runtime.Conn, runtime.TaskScopeConn, error) {
+	conn, ok := r.conns.Conn(loc.Claim)
+	if !ok {
+		return nil, nil, fmt.Errorf("task scope of %s has no worker connection", loc.Claim)
+	}
+	peer, ok := conn.(runtime.TaskScopeConn)
+	if !ok {
+		return nil, nil, fmt.Errorf("task scope of %s has no process witness", loc.Claim)
+	}
+	pid, gen, err := peer.TaskScopePeer()
+	if err != nil {
+		return nil, nil, err
+	}
+	if gen != generation {
+		return nil, nil, fmt.Errorf("task scope of %s: the worker connection is from another generation", loc.Claim)
+	}
+	if err := r.VerifyTaskScopePeer(ctx, loc, pid); err != nil {
+		return nil, nil, err
+	}
+	return conn, peer, nil
+}
+
+func (r *Runtime) VerifyTaskScopePeer(ctx context.Context, loc runtime.Locator, pid int) error {
+	pane, inc, err := r.paneOf(loc)
+	if err != nil {
+		return err
+	}
+	verified, err := r.verifyPane(ctx, pane, inc)
+	if err != nil {
+		return err
+	}
+	if !verified.verified() {
+		return fmt.Errorf("task scope of %s: %s", loc.Claim, describeVerdict(pane, inc, verified))
+	}
+	shimPID, _, err := r.paneShim(inc)
+	if err != nil {
+		return err
+	}
+	if pid != shimPID {
+		return fmt.Errorf("task scope of %s: the worker connection is from another process", loc.Claim)
+	}
+	return nil
+}
+
+func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
+	conn, peer, err := r.taskScopeConn(ctx, loc, generation)
+	if err != nil {
+		return err
+	}
+	if err := conn.Shutdown(ctx); err != nil {
+		return err
+	}
+	stopping, cancel := context.WithTimeout(ctx, r.stopGrace)
+	defer cancel()
+	if !peer.TaskScopeEnded(stopping) {
+		return fmt.Errorf("stop task %s generation %d: the shim did not prove its process scope ended", loc.Claim, generation)
+	}
+	return nil
+}
+
+func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 	return r.stop(ctx, loc)
 }
 

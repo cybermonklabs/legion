@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -83,6 +84,10 @@ type Watcher struct {
 	applied         uint64
 	appliedChanged  chan struct{}
 	streamReads     uint64
+	waitSince       time.Time
+	incompleteSince time.Time
+	incompleteRuns  int
+	incompleteErr   error
 
 	completedOnce   bool
 	following       bool
@@ -111,7 +116,7 @@ func New(name string, kv bus.KeyValue, cache Cache, options ...Option) *Watcher 
 		staleBound:      defaultStaleBound,
 		probeInterval:   streamProbeInterval,
 		scanIdle:        ScanIdleTimeout,
-		rereadWait:      rereadDelay,
+		rereadWait:      RereadDelay,
 		ready:           make(chan struct{}),
 		completeChanged: make(chan struct{}),
 		first:           kv,
@@ -269,6 +274,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	started := time.Now()
 	sent := w.now()
 	state, err := kv.ReadStreamState(run)
+	eventline.APIError("Watcher.watch", "STREAM.INFO", err)
 	if err != nil {
 		return err
 	}
@@ -338,6 +344,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	idle := make(chan struct{}, 1)
 	idleSince := w.now()
 	w.armIdle(w.scanIdle, idle)
+	w.waitSince = time.Time{}
 	read := Read{Epoch: w.epoch, Recreated: recreated, MaxAge: state.MaxAge, Stream: stream, LastSeq: state.LastSeq, StreamRead: streamRead}
 	w.mu.Unlock()
 	w.cache.BeginRead(read)
@@ -382,8 +389,8 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 				scanning = false
 				settle = w.endScan(generation, read, scan, started, true, idle)
 			case settle != 0 && w.idleExpired(generation, last, idle):
+				w.expireWait(generation, read, settle)
 				settle = 0
-				w.readAgainLater(generation, unsettledCause)
 				w.readEnded(generation)
 			}
 			continue
@@ -428,7 +435,9 @@ func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started ti
 	}
 	var settle uint64
 	if timedOut {
-		w.readAgainLater(generation, timedOutCause)
+		w.mu.Lock()
+		w.readAgainLater(generation, w.rereadDelay(false), timedOutCause)
+		w.mu.Unlock()
 	} else {
 		w.tellScanEnded(generation, read)
 		settle = w.completeRead(generation, read, idle)
@@ -466,6 +475,7 @@ func (w *Watcher) reportEnd(err error) {
 func (w *Watcher) recordEnd(generation uint64, err error) {
 	w.watcher = nil
 	w.clearIdleArm()
+	w.waitSince = time.Time{}
 	w.clearScheduledArm()
 	w.err = err
 	w.stopFollowing()

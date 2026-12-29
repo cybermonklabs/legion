@@ -2,6 +2,7 @@ package agentloop
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"sync/atomic"
 
@@ -16,6 +17,19 @@ type AnthropicSDK interface {
 	Options(effort string) provider.ProviderOption
 	CacheMark() provider.ProviderOption
 	IsCacheMark(option provider.ProviderOption) bool
+	ToolChanges(removed, added []string) provider.ProviderOption
+	Content() AnthropicContent
+}
+
+// AnthropicContent is the content blocks of one Messages API stream, built from the stream's
+// events as they come: each block is the provider's own JSON, the content_block its start event
+// carried with what its deltas carried put in (the text, the thinking, the signature, the tool
+// input as the model wrote it, the citations, a compaction's content), every other byte of it as
+// the provider sent it. It is an alias of an interface literal so that agentloop/anthropicsdk,
+// which imports no part of agentloop, can name the type its Content returns.
+type AnthropicContent = interface {
+	Add(event json.RawMessage) error
+	Blocks() []json.RawMessage
 }
 
 type ResponsesSDK interface {

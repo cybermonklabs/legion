@@ -75,7 +75,7 @@ each issue's pod (every role of it alike) and the image probe's.
   — but a mount there would still land on what that init container writes, so it is refused here rather than left to fail in a pod).
   `legion config check` runs the same check.
   `PI_CONFIG_FILES` and `OTEL_RESOURCE_ATTRIBUTES` are composed here rather than refused, and a launch spec may set neither (`Env sets <name>, which the runtime sets itself`).
-  A role's own overlays and its unit's arms' follow the operator's in `PI_CONFIG_FILES` (below), and a kept pod's entries replace them all ("What a role started in a kept pod is told", below).
+  A kept pod uses its recorded overlays, subject to the mount checks below.
   For `OTEL_RESOURCE_ATTRIBUTES` the operator sets the attributes their deployment's spend is billed under (`acme.project=widgets`), and each launch carries them with its own `legion.issue` and `legion.role` after them, last, since the agent's OpenTelemetry detector assigns last-wins.
   A spend row names an arm (`legion.arms`, below), an issue or a role where the collector keeps it.
   The project controller's pod serves no issue and carries the role alone, and the image probe's container, which runs no role either, keeps the operator's value as the operator wrote it.
@@ -98,7 +98,7 @@ each issue's pod (every role of it alike) and the image probe's.
   `legion config check` names both accounts on a line of its own when it is set (`controller service account: the controller's pod runs as <account> (runtime.kubernetes.pod.controller_service_account); every other pod runs as <account> (runtime.kubernetes.pod.service_account)`), and while `runtime.kubernetes.repository_cache.bucket` is set it names the cache's account too (`…; every other pod but a repository cache's runs as <account> (runtime.kubernetes.pod.service_account); a repository cache's pod runs as <account> (runtime.kubernetes.repository_cache.service_account)`).
 
 - **A change of `runtime.kubernetes.pod.service_account`** reaches a running pod only by replacing it ([Pinning a release that drops what a running pod still uses](pinning-a-release-that-drops-what-a-running-pod-still-uses.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)):
-  An update round replaces each issue pod a claim names.
+  An issue pod keeps the old account until it ends: move the issue to `backlog` and then to `todo` for a new pod.
   The next controller launch replaces its pod where `controller_service_account` is unset.
   A cache pass after startup or a new issue pod of that repository replaces its cache pod when the cache serves no stream.
   If `runtime.kubernetes.repository_cache.bucket` is set, the cache uses `runtime.kubernetes.repository_cache.service_account`, so a change to the pod service account leaves it alone ([The repository cache](the-repository-cache.md#the-repository-cache), "The bucket").
@@ -119,14 +119,14 @@ each issue's pod (every role of it alike) and the image probe's.
   A refused value with an `@`, a `?` or a `#` is named without its userinfo, query and fragment.
   A query or a fragment loads: an agent's links then fall back to `dispatch://` references.
   Beside the `dispatch` command's token files (`DISPATCH_BROKER_TOKEN_FILE` and `DISPATCH_BROKER_DPOP_KEY_FILE`), the origin of `DISPATCH_PUBLIC_URL` is also the one each proof names when the command's `DISPATCH_URL` is a Kubernetes Service name (a host that ends in `.svc.cluster.local`), and any other `DISPATCH_URL` off that origin stops the command at start ([the token files](../../packages/envoy-client/README.md#the-dispatch-commands-token-files)).
-  The controller's `slack_post` refuses a reply linking an address inside the cluster.
+  An agent's `slack_post` refuses a post linking an address inside the cluster.
   Like every `pod.env` variable, it reaches an agent with the start command of its next generation, so set it in the same restart that installs this release, which relaunches the controller once.
-  To hand a later change to a running agent, start its next generation with `legion claims suspend` and then `legion claims resume`, which resumes its session.
-  `legion claims stop` is not a second way to do that:
+  To hand a later change to a running agent, start its next generation with `legion claims stop` and then `legion claims retry`, which resumes its session; the stop cuts off a turn that runs, so stop the agent between turns.
+  The stop alone does not start that generation:
   it ends the agent's process and retires its claim, and for a phase worker no pass the daemon makes on its own starts that claim again, not even the one that refills a slot whose worker holds no task.
   The stop leaves the issue where it stood, in its phase, and the stop frees no slot: an admission slot the issue held stays held, with no worker in it;
   an issue still waiting for a slot leaves the waiting line, because the next admission pass ends the start it was owed, unless a relaunch of that worker queued before the stop is still waiting to run.
-  A retired claim is no claim failure, so the stop writes no workflow fact and the issue's architect is not told.
+  A stop is no claim failure, so the stop writes no workflow fact and the issue's architect is not told.
   What starts a stopped phase worker again is the workflow's own next start of its role:
   a backward move into its phase, the admission pass's return of a parent from `awaiting_children` into its phase once no Dispatch child under it is open, the first run of a re-admitted tree (the root's promotion, or the admission pass that finds the tree running when its design gate opened first), or a production check's look after the issue's merge;
   the retry of a held issue is a fifth, and it starts the worker only after something else has held the issue, since the stop holds nothing.
@@ -135,11 +135,11 @@ each issue's pod (every role of it alike) and the image probe's.
 - **The daemon's alert topic.**
   `LEGION_ALERT_TOPIC` in the daemon's environment names a Pub/Sub topic by its full name, `projects/<project>/topics/<topic>`, and the daemon publishes each of its alerts there beside its `legion alert` log line ([Alerts](https://cybermonklabs.github.io/legion/legion/running-legion/#alerts) says what an alert is, what the message carries and what a malformed value does).
   The daemon publishes as its own Google identity, through Application Default Credentials: in the cluster, the Workload Identity principal of the daemon pod's ServiceAccount, which needs `roles/pubsub.publisher` on the topic.
-  The daemon never tells the controller an alert or a watched workflow's run.
+  The daemon never tells the controller an alert.
   With the variable unset, it logs each alert as undelivered (`legion alert has no recipient: no alert topic is set`), so set the variable before upgrading.
   Upgrade the daemon before the worker plugin so the daemon can accept root architect stall reports.
   If you roll back, roll back the worker plugin before the daemon.
-  A rollback past the release that records each launch's role profile deletes the queued `architect-escalation` and `stall-stopped` notices, which the release before refuses ([its way back](../rollbacks/20261205230000_launch_profile.md#rolling-back-the-release-that-records-each-launchs-role-profile)).
+  A rollback past the release that records each launch's role profile deletes the queued `architect-escalation` and `stall-stopped` notices, which the release before refuses.
 
 - **The Legion machine-user sign-in.**
   `legion model-token` is a model `apiKey` command that signs a pod in to Cognito with its projected service-account token and prints the access token;
@@ -155,7 +155,7 @@ each issue's pod (every role of it alike) and the image probe's.
   Pods started after that use it; a running pod keeps the files it started with until it restarts, since both are mounted by `subPath`, which the kubelet never refreshes.
   Those lines are Oh My Pi's model roles, not Legion's: every session of Legion's own roles runs on `modelRoles.default`, and `review` is the model of the `@review` subagents, so no line of `overlay.yml` moves one Legion role alone.
   To give one Legion role a model of its own (the reviewer on another model family than the implementer, say), name under that role in `role_config_files` an overlay that sets its own `modelRoles.default`: that role's `PI_CONFIG_FILES` names it after the operator's overlays, so its `default` outranks theirs for that role alone.
-  The file must be in an operator mount, and an issue pod made before that mount has drifted: a role's overlays are drift that drains, so the pod opens no update round for it and no launch replaces it, its roles keep running in it on the overlays it holds, and the role stays on its old model until the pod's idle release, when the issue's next pod mounts the file; the controller's pod alone is replaced for it, at the restart where the controller runs and otherwise at its next launch (`role_config_files` and "Rolling it out", below).
+  The file must be in an operator mount, and an issue pod made before that mount has drifted: a role's overlays are drift that drains, so the pod opens no update round for it and no launch replaces it, its roles keep running in it on the overlays it holds, and the role stays on its old model until the pod is next made, when the issue's next pod mounts the file; the controller's pod alone is replaced for it, at the restart where the controller runs and otherwise at its next launch (`role_config_files` and "Rolling it out", below).
   `modelRoles.default` is the model of every Legion role that names none of its own, whose launch names `--model @default`.
   A role runs on the `model` that its plan block or repository file names (`--model <model>`), in place of the `default` line.
   Where the deployment's `plan_guidance` file names the models that its recent issues' reviewer and implementer ran on, measure them again once issues have run on a role's new model, and write that sentence again: Legion reads no model from that file.
@@ -204,7 +204,7 @@ each issue's pod (every role of it alike) and the image probe's.
 - **The order those wakes go out in** is the daemon's: each paced wake waits in one of two queues in front of that bucket (`Pacer`, `internal/wakepace/pacer.go`).
   The first queue holds the wake of a role that has an Envoy message waiting, the relaunch of a role whose own process died, and the merger's start after an architect signs off an issue.
   The relaunch after an end from outside the pod charges no death, so it waits in the second queue, as the relaunch of a role whose pod was replaced under it does.
-  The second holds every other paced wake: a resume by rule, the relaunch of a role whose pod was replaced under it, a stale-plugin relaunch, the catch-up that a start writes in place of a launch, and a later start of the merger in `merging`, such as one for a CI settlement.
+  The second holds every other paced wake: the relaunch of a role whose pod was replaced under it, a stale-plugin relaunch, the catch-up that a start writes in place of a launch, and a later start of the merger in `merging`, such as one for a CI settlement.
   At each turn of the bucket the pacing lets out the wake at the head of the first queue, except that while both queues hold wakes the turn after three first-queue wakes in a row goes to the head of the second, so the second queue keeps one turn in four.
   No two wakes are let out in one turn, so the queues change the order of a wave and never its rate.
   An issue's numeric priority gives no wake a preference.
@@ -221,12 +221,12 @@ each issue's pod (every role of it alike) and the image probe's.
     The log's `joinedAt` names the original join.
     `turnsWaited` counts from that join within one daemon boot, or from the kept place's return after a restart.
 
-  - When the controller or operator suspends or stops a waiting launch, the claim keeps the launch's queue position.
+  - When the controller or operator stops a waiting launch, the claim keeps the launch's queue position.
     It saves the queue, the original join's boot ID, sequence and time, and its turn counter.
-    After a resume, retry or fresh session, the claim's next launch returns before later joins of that queue.
+    After a retry or fresh session, the claim's next launch returns before later joins of that queue.
     A kept first-queue position survives the clearing of a charged death.
     A current first-queue reason, including sign-off, promotes a kept second-queue position.
-    A let-out that wins the race with the suspension or stop spends the position.
+    A let-out that wins the race with the stop spends the position.
 
     The claim stores the kept place until its next let-out, an unpaced launch run, or a ready agent.
     After a daemon restart, it returns ahead of places joined in its queue by later boots; other launches are restored in the existing order of their owed work.
@@ -244,7 +244,7 @@ each issue's pod (every role of it alike) and the image probe's.
 
   - A launch that begins to wait writes `supervise: this launch waits for its turn in the wake pacing`, naming its `queue`, `turnsAhead`, the `due` moment it was given, the `passes` a first-queue join made over waiting second-queue wakes, and both queues' lengths (`messageQueue`, `otherQueue`).
     A launch that wrote its join line and is dropped rather than run writes `supervise: the launch waiting for its turn in the wake pacing was dropped`, once, with the `due` moment it was given and its `cause`.
-    The `cause` is the refusal a turn's lifecycle check met, or else the kind of the event whose decision dropped it, such as `request_suspend`, `request_spawn` or `timer:pause`, or else the name of the locked section that dropped it outside an event, such as `EntryGiven`.
+    The `cause` is the refusal a turn's lifecycle check met, or else the kind of the event whose decision dropped it, such as `request_spawn` or `timer:pause`, or else the name of the locked section that dropped it outside an event, such as `EntryGiven`.
 
   - The line `supervise: wake ran` names the `queue` that a paced wake came from, `message` for the first and `other` for the second, and `turnsWaited`, the turns from its join in this boot to its let-out.
     A wake the first queue let out names its current `reason` (`sign-off`, `message` or `death`) when one stands; a wake of the second queue names none.
@@ -279,7 +279,7 @@ each issue's pod (every role of it alike) and the image probe's.
   A sign-off an earlier release made is read by the upgrade from the store's records alone: owed where they prove it outstanding, nothing where they prove a move into `merging` used it, and unproved where they prove neither (`step_starts.sign_off_unproved`, which names why).
   The merger's start of an unproved sign-off carries no sign-off mark, so the sign-off gives it no priority; a waiting message or a charged death still puts its launch in the first queue, with that reason.
   The daemon names such a start once its move into `merging` commits, at Warn: `workflow: the merger's start has no proved sign-off priority: ...`, with `issue`, `generation`, `claim`, `reason` and `sinceBoot`, the count of such starts since the daemon booted.
-  Each boot logs how many unproved sign-offs still stand (`sign-offs an earlier release made that the records prove neither owed nor used; ...`, with `count`, zero included), and a sign-off this release records in the same run ends one.
+  Each boot logs how many unproved sign-offs still stand (`sign-offs an earlier release made that the records prove neither owed nor used; ...`, with `count`, zero included), and a sign-off that this release writes in the same run ends one.
 
 - **`role_config_files`** gives one role Oh My Pi overlays no other role gets:
   a top-level `legion.yaml` key mapping a role (an issue role, or `controller` under `controller: daemon`) to absolute paths of overlays in the operator's mounts.
@@ -314,9 +314,9 @@ each issue's pod (every role of it alike) and the image probe's.
   a pod made with the settings overlays record tells its roles the recorded files under that mount, and a pod made before the record tells none of them until it is replaced ("A kept pod with no record" below).
   A ConfigMap or Secret volume whose `items` list each file, mounted as a directory or by `sub_path`, is one whose files the template shows ("Which files a kept pod holds" below).
 
-- Both runtimes name a role's own files right after the operator's overlays, so each outranks them, and Legion names no overlay of its own anywhere in the list: it writes none.
-  Such a role's `PI_CONFIG_FILES` in a pod its launch builds is therefore the `pod.env` value, then its own files in order, and in a pod a launch keeps it is the entries that pod was made with and holds ("What a role started in a kept pod is told" below);
-  the overlays reach the role with its start command, so its pod's containers and volumes are the ones they would be without the key, and a role the key leaves out is told what it would be told without the key.
+- Both runtimes list a role's own files after the operator's overlays, so the role's files take precedence.
+  The launcher sends the role's settings at startup.
+  Configuring role files leaves the pod's containers and volumes the same and leaves other roles' configured files alone.
   The loader refuses, at `legion config check` too, an unknown role, an empty list, a relative path, a path named twice or one `pod.env`'s `PI_CONFIG_FILES` already names, a role `worker_backends` puts on `claude`, and a file under no `volume_mounts` mount (or, under a whole ConfigMap or Secret volume that lists `items`, a file no item writes), since a pod sees only the image and the operator's mounts.
   Whether the ConfigMap holds the key is the cluster's:
   the image probe is passed `--role-config-files <role>=<files>` for each named role and, in its pod, which mounts what every pod mounts, reads each file of that role's `PI_CONFIG_FILES` (an empty entry skipped, as Oh My Pi skips it), then runs `omp config get retry.modelFallback --json` on each of the role's own files alone and on the whole list.
@@ -331,7 +331,7 @@ each issue's pod (every role of it alike) and the image probe's.
 - **Rolling it out:** a pod created before the operator added the overlay's volume and mount (or moved or dropped a mount around it, or changed that volume's ConfigMap, Secret or `items`) has drifted, its detail `role_config_files.<role> <file> (unset), now volume <name> from ConfigMap <name>
   items [...]`.
   A role's overlays are drift that drains, so an issue pod opens no update round for it and no launch replaces it:
-  a role started in it is told the entries that pod was made with and holds ("What a role started in a kept pod is told" below), so a change of the volume's `items` takes no file the pod holds away from it, and the issue's next pod, made after the pod's idle release, mounts the new file ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+  a role started in it is told the entries that pod was made with and holds ("What a role started in a kept pod is told" below), so a change of the volume's `items` takes no file the pod holds away from it, and the issue's next pod mounts the new file ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
   The controller's pod, which no round covers, holds the mount as a moved address: at the restart, a running controller whose `role_config_files` names the file is reported `StaleAddress` at the boot's re-adoption and relaunched at once, uncharged, so its running turn is lost and it resumes its session in a new pod, and a controller pod with no role running is replaced at the first launch into it.
   So name a new file for the controller when it is not mid-turn; no issue role loses a turn to it.
   **Who can read the files:** only loading is per role.
@@ -341,20 +341,20 @@ each issue's pod (every role of it alike) and the image probe's.
   a deployment that turns fallback on only for some roles, as here, reports the row open, and records that with `capabilities.decided.model-fallback: "<reason>"`.
 
 - **What a role started in a kept pod is told.**
-  When the daemon makes an issue pod or the controller's pod, it records on the pod template that the pod's Sandbox stores, as the annotation `legion.dev/settings-overlays`, the `PI_CONFIG_FILES` entries of each role of the pod
-  — the operator's (`pod.env`), then the role's own (`role_config_files`), in order —
-  and one list of the files of every arm the project declares (`settingsOverlaysAnnotation`, `internal/runtime/sandbox/manifest.go`).
-  A launch that builds the pod tells its role every entry the configuration names, as it always did, and writes that record;
-  a launch that keeps a pod writes none.
-  A launch that keeps a pod with a record tells its role the recorded entries, in the recorded order, then the files of its unit's arms, and leaves out each one that the test in "Which files a kept pod holds" (below) leaves out;
-  that list replaces the `pod.env` value, so a role told none of them is told an empty `PI_CONFIG_FILES`, or no such variable where `pod.env` sets none.
-  It has to be:
-  Oh My Pi refuses to start on an entry whose file is not there, so a role told the configuration's current list could name a file its pod was made too early to hold, and would never start.
+  The daemon records each role's operator and role files and every project's arm files in the pod template's `legion.dev/settings-overlays` annotation when it creates the pod.
+  A kept pod's launch leaves that annotation unchanged.
+  It uses the recorded entries in order, followed by the unit's arm files the pod holds, subject to the mount checks below.
+  The current configuration may name files under mounts that the pod was created too early to have.
+  Passing those paths would prevent Oh My Pi from starting because it refuses a missing overlay.
+  The daemon then sends the worker settings file with each Oh My Pi issue role's launch, including a relaunch in a kept pod whose image predates the setting.
+  The launcher stages the file in the role's private generation directory.
+  When no configured entry survives filtering, the worker settings file is the only entry.
+  The controller can still receive an empty list.
   Three things follow until the pod is replaced, as an issue pod is at its idle release, when the issue's next pod is made from the configuration as it then reads.
   An entry of `pod.env` or `role_config_files` that the configuration added after the pod was made does not reach the pod, even where the pod holds a file at its path.
   A recorded entry that the operator drops from the configuration keeps reaching it.
   A recorded entry under a mount whose files the template does not show is told even after its key left the ConfigMap or Secret, and Oh My Pi then refuses to start, as it did before the record existed.
-  To take a broken overlay out of a kept issue pod before its idle release, have the project's controller replace the pod with `replace_pod`, which replaces it only over a clean read of its workspace ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+  To take a broken overlay out of a kept issue pod before it is next made, have the project's controller replace the pod with `replace_pod`, which replaces it only over a clean read of its workspace ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
   The controller's own pod, which no round covers, keeps the entries until a launch replaces it, which its next launch that installs nothing does once the operator's volumes or mounts change ("Turning it on" below).
 
 - **Which files a kept pod holds.**
@@ -435,9 +435,10 @@ each issue's pod (every role of it alike) and the image probe's.
   An operator's spawn whose tree has no issue record reads no random source and records no draw, so a failing random source refuses nothing; the tree runs without memory and no record is invented.
 
 - **What a memory-group role is given.**
-  In a pod its launch builds, its `PI_CONFIG_FILES` is the `pod.env` value, then its own files (`role_config_files`), then the project's memory overlays, which outrank both;
-  in a pod a launch keeps, it is the entries that pod was made with and holds, then the memory overlays that pod holds ("What a role started in a kept pod is told" above);
-  its system prompt, the file its one `--append-system-prompt` names, ends with the memory instructions, after the deployment's own.
+  Memory overlays follow the operator and role files.
+  In a kept pod, the launcher includes only the configured overlays the pod has.
+  The runtime's worker settings file follows the memory overlays.
+  The system prompt, the file `--append-system-prompt` names, ends with the memory instructions, after the deployment's own.
   The controller is in no memory group whatever the mode says, since a memory group is a tree's and the controller runs in none;
   a role of a tree drawn `none` is told exactly what it was told before the block existed; and a block with no `instructions` appends nothing.
   The launch follows the record, not the mode:
@@ -453,7 +454,7 @@ each issue's pod (every role of it alike) and the image probe's.
   No update round covers the controller's pod (`roundCovers`), so under `controller: daemon` the controller's next launch that installs nothing replaces that pod.
   A daemon boot keeps the pod, and a launch that installs a stale-plugin pair keeps it unless its image moved ([Pinning a release that drops what a running pod still uses](pinning-a-release-that-drops-what-a-running-pod-still-uses.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)).
   An entry that moves the mount of a file the controller's own `role_config_files` names is the exception: the boot's re-adoption reports that pod stale and its relaunch replaces it, as any launch into it does (`movedInPod`, `internal/runtime/sandbox/addresses.go`).
-  A role of a memory-group tree started into a pod the launch keeps is told each memory overlay that pod holds, by the test its own files take ("Which files a kept pod holds" above), and starts and works without the rest until the pod's idle release, when the issue's next pod mounts them;
+  A role of a memory-group tree started into a pod the launch keeps is told each memory overlay that pod holds, by the test its own files take ("Which files a kept pod holds" above), and starts and works without the rest until the pod is next made, when the issue's next pod mounts them;
   a launch told only some or none of them runs outside the `memory` arm, which its one line names in `notCarried` ("The line a kept launch writes for what it leaves out" above).
 
 - **What is refused, and where the group shows.**
@@ -558,10 +559,12 @@ each issue's pod (every role of it alike) and the image probe's.
   A unit whose recorded arm the file no longer names runs as a unit in no experiment does, and its row stays, so naming the arm again gives the unit the arm it was drawn into.
 
 - **What a role of a drawn unit is given.**
-  In a pod its launch builds, its `PI_CONFIG_FILES` is the `pod.env` value, then its own files (`role_config_files`), then the `config_files` of each arm its unit was drawn into whose experiment reaches its role (`roles`), in the order the project's file declares the experiments, which outrank both;
-  in a pod a launch keeps, it is the entries that pod was made with and holds, then the files of those arms that the pod holds ("What a role started in a kept pod is told" above).
+  An arm's `config_files` follow the operator and role files in the order the project declares its experiments.
+  A kept pod receives the configured overlays it has.
+  The runtime lists the worker settings file last.
   Its system prompt, the file its one `--append-system-prompt` names, ends with each such arm's `instructions`, in that same order, after the deployment's own.
-  The daemon reads every declared arm's `instructions` at boot, refuses a file it cannot read or that holds nothing, and keeps its own copy under the state directory, so no pod reads the operator's file; it reads each file into that copy again before every launch, so an edit reaches the next launch with no restart and replaces no pod, where the file is in a directory mount rather than a `subPath` one.
+  The daemon reads every declared arm's `instructions` at boot, refuses a file it cannot read or that holds nothing, and keeps its own copy under the state directory, so no pod reads the operator's file;
+  it reads each file into that copy again before every launch, so an edit reaches the next launch with no restart and replaces no pod, where the file is in a directory mount rather than a `subPath` one.
   The controller is in no experiment whatever the modes say, since a unit is a tree or an issue and the controller runs in neither.
   An arm's overlays take part in everything `role_config_files` takes part in:
   the mount check at load (a file under no `pod.volume_mounts` mount is refused, naming `projects.<KEY>.experiments.<NAME>.variants.<ARM>.config_files`), the image probe's per-role value, the pod drift, and what a kept pod's role is told.
@@ -576,7 +579,7 @@ each issue's pod (every role of it alike) and the image probe's.
   A daemon boot keeps the pod, and a launch that installs a stale-plugin pair keeps it unless its image moved ([Pinning a release that drops what a running pod still uses](pinning-a-release-that-drops-what-a-running-pod-still-uses.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)).
   An entry that moves the mount of a file the controller's own `role_config_files` names is the exception: the boot's re-adoption reports that pod stale and its relaunch replaces it, as any launch into it does (`movedInPod`, `internal/runtime/sandbox/addresses.go`).
   The drift is reported `projects.<KEY>.experiments.<NAME>.variants.<ARM>.config_files <file>`, naming the key the operator wrote, and it is handled as an overlay of `role_config_files` is ("Rolling it out" above):
-  a role's overlays are drift that drains, so no update round opens and no launch replaces the pod, and a role started in a kept issue pod is told the arm's files only where that pod holds them, so the pod keeps working without them until its idle release, when the issue's next pod mounts them ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+  a role's overlays are drift that drains, so no update round opens and no launch replaces the pod, and a role started in a kept issue pod is told the arm's files only where that pod holds them, so the pod keeps working without them until it is next made, when the issue's next pod mounts them ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
   Until then a unit drawn into the arm runs in neither arm, as the kept-pod degrade below says.
   An arm that names no file drifts no pod, since nothing new is mounted for it — which is a second reason the control arm names none.
 
@@ -592,7 +595,7 @@ each issue's pod (every role of it alike) and the image probe's.
   The `plan-length` example above mounts a whole ConfigMap with no `items`, whose files a kept pod's template does not show: a pod made with the record tells its roles the arm's files that the record lists, and a pod made before the record tells none of them ("A kept pod with no record" above).
 
 - **Where an arm shows.**
-  Every issue of `GET /legion/v1/state` carries `assignments`, one `{experiment, variant, mode, drawnAt}` per answer that applies to it, in the order the project declares the experiments: the `memory` block's experiment first, unless `experiments.memory` declares it instead, then the `experiments` key's own in the file's order, then any the file no longer names (daemon API contract 141, [Rolling back the upgrade](../rollbacks/sections/rolling-back-the-upgrade.md#rolling-back-the-upgrade)).
+  Every issue of `GET /legion/v1/state` carries `assignments`, one `{experiment, variant, mode, drawnAt}` per answer that applies to it, in the order the project declares the experiments: the `memory` block's experiment first, unless `experiments.memory` declares it instead, then the `experiments` key's own in the file's order, then any the file no longer names (daemon API contract 141).
   From daemon API contract 220 an answer of an experiment that sets how its issues are done also carries `plan`, the group its arm set at the draw, which the issue runs on whatever the file says later; a caller below 220 is served the answers without it.
   `settings.projects.<KEY>.experiments` carries the `experiments` key's declaration itself, and `settings.projects.<KEY>.memory` the block's.
   `legion state` prints one line per declared experiment, counting the issues that hold each arm; every project declares the `memory` experiment — one that writes neither the `memory` block nor `experiments.memory` declares it at mode `off`, and one that writes `experiments.memory` declares it at that key's own mode — so there is always a line, and `memory: none` is what a deployment reads until a tree is drawn.
@@ -605,20 +608,28 @@ each issue's pod (every role of it alike) and the image probe's.
   the broker refuses a token that lives longer than an hour from its issue (`TOKEN_TOO_LONG_LIVED`).
   The daemon logs in with that token at boot, on a background context, and again halfway through each credential's life and whenever the broker refuses it, reading the file each time so it presents the kubelet's current token;
   no person approves any of it, a restart included, so the block names no approver and a file that sets `operator` is refused at load naming the key.
-  The broker logs the daemon in only while its `BROKER_SERVICE_LOGINS` names the daemon's ServiceAccount for `legion-daemon` (the broker's operate page, "What to run"), and keeps each account's one launcher credential across logins.
-  The daemon keeps one key for its process's life, in memory only, and proves it again at each renewal, so a renewal changes only the credential's expiry and an enrollment in flight never waits for one;
-  a restart brings a new key, which the next login moves the credential to, so the pods the daemon enrolled before the restart stay its own.
-  Each login is logged (`agent-secrets: logged in with the daemon's ServiceAccount
+  The broker logs the daemon in only while `BROKER_SERVICE_LOGINS` lists its ServiceAccount and token issuer for the service `launcher_service` names, `legion-daemon` by default.
+  The daemon reads `launcher_service` at startup, so restart it after changing that setting.
+  The daemon holds its key in memory and reuses it while it holds the credential.
+  The first login after a process restart uses a new key.
+  A login with a pod-bound token reuses the credential for the same ServiceAccount and pod UID, the pod's unique identifier.
+  That login updates the existing row with the current key and service.
+  A replacement daemon pod gets a separate credential even when it uses the same ServiceAccount.
+  Each login is logged with the `service` it asked for (`agent-secrets: logged in with the daemon's ServiceAccount
   token`, or `agent-secrets: the token login failed; retrying` with the class the failure was sorted into, the schedule that class takes and the cause), and `GET /legion/v1/state`'s `agentSecretsLogin` reads its `state`:
   `none` before the first login finishes, `issued` while a credential that has not expired is held (a renewal that failed beside it included), or `failed` (daemon API contract 22).
   Pod enrollment fails closed and retries until a login succeeds.
-  After a login given no HTTP answer, or a 408, a 429 or a 5xx from the broker or its front door, the daemon waits 2 s before the next, doubling each time to at most 10 s, so it logs in again within about 10 s of the broker serving; after a 429, at least its `Retry-After`, at most 5 minutes; after a 503, at least its `Retry-After`, at most a minute.
+
+- For an off-cluster daemon, put a ServiceAccount token in `token_file`.
+  Use a dedicated ServiceAccount that no running daemon uses and that `BROKER_SERVICE_LOGINS` lists for the service `launcher_service` names.
+  Mint a token with `kubectl create token <account> -n <namespace> --audience <broker-audience> --duration 1h`.
+  A token with no pod binding reuses the account's unbound login credential.
+
+- After a login given no HTTP answer, or a 408, a 429 or a 5xx from the broker or its front door, the daemon waits 2 s before the next, doubling each time to at most 10 s, so it logs in again within about 10 s of the broker serving; after a 429, at least its `Retry-After`, at most 5 minutes; after a 503, at least its `Retry-After`, at most a minute.
   Every other transport failure — a refused or reset connection, a timeout, an unreachable network, a resolver that failed for any other reason — is the broker out of reach too, and takes that same short wait.
   After a login the broker refused (any other 4xx), one a fault on the daemon's own side ended (a TLS handshake that failed or a TLS alert, or a host name that does not resolve), or a token file it could not read, it waits 30 s, doubling each time to at most 5 minutes, because no wait of seconds changes any of those: its trust store, its broker URL or its resolver has to change.
   On both schedules it waits whether or not it still holds a credential, and a successful login resets both waits.
   One line is logged per failed login: its class (`broker-unavailable`, `daemon-side-fault`, `broker-refusal` or `login-not-made`), the schedule that class takes (`short` or `long`), the wait before the next login, and the cause.
-  Running the daemon off the cluster (the Stage 4a live proof), `token_file` holds a token the operator mints, at most an hour long, for a ServiceAccount of the proof's own that `BROKER_SERVICE_LOGINS` lists for `legion-daemon` and no running daemon uses, with `kubectl create token <account> -n <namespace> --audience <the broker's audience> --duration 1h`:
-  each account holds one credential, so a proof logging in as a running daemon's account would take that daemon's credential.
 
 - A broker that cannot read the discovery document or the key set of the token's issuer answers each route that checks a token of that issuer `503 ISSUER_UNAVAILABLE` with `Retry-After`: the token is not refused, only not checked yet.
   The daemon then sends nothing to the route that answered so before that wait, read as at most a minute, has passed: its token login, a pod's enrollment or its renewal, a session's registration and a release each keep their own route's wait, and a call whose RPC bound ends before the wait is not sent and is retried as any transient failure is, the pod keeping its key.
@@ -629,7 +640,7 @@ each issue's pod (every role of it alike) and the image probe's.
   A token the broker refuses as expired anyway, its clock further ahead than that minute, is dropped with the pod's key kept (the supervisor logs `the broker found the pod token expired; keeping the key for a fresh token`), and the next observation reads a fresh one the same way.
   A shim from a worker image older than that frame forwards it to Oh My Pi, which refuses it;
   the daemon then logs `supervise: agent-secrets: the shim did not read its projected token again; waiting for its next hello` and enrolls on the shim's next hello:
-  one its dropped connection redials with, or the claim's next generation, which an operator starts with `legion claims suspend` and then `legion claims resume` once the login reads `issued`.
+  one its dropped connection redials with, or the claim's next generation, which an operator starts with `legion claims stop` and then `legion claims retry` once the login reads `issued`.
   `provider_keys` may not name an `AGENT_SECRETS_*` variable;
   `audience` (default `cipher`) and `token_expiry_seconds` (default 3600, at most 3600, the cluster's admission cap) shape the one projected token every pod carries for the broker, alone in its volume beside the operator's middleman token.
 
@@ -637,7 +648,7 @@ each issue's pod (every role of it alike) and the image probe's.
   the shim generates the pod's key there before it dials, its `hello2` carries the key's thumbprint and the token, and the daemon enrolls the pod under its own won credential once the agent has registered
   — naming the pod UID it recorded at spawn and the role's claim token, which every later generation and replacement pod of the role states again, so the broker files the pod's requests under that claim and the role's next pod reads, cancels and is granted them (the enrollment names no approver;
   each secret's owner and tier tags pick the approver for the pod's later credential requests at request time)
-  — hands the enrollment id back to the shim, and revokes it wherever it lets the pod go (a death, the registration deadline, a suspension, a stop, the tree's close).
+  — hands the enrollment id back to the shim, and revokes it wherever it lets the pod go (a death, the registration deadline, a stop, the tree's close).
   That person decides each of those requests on the secrets broker's own page, `<broker>/approve/<record>`, signed in to the broker itself: the agent's output names that page, their Dispatch Inbox links it, and Dispatch decides no secret request at all.
   A broker that is not given its four `BROKER_SIGNIN_*` settings does not start, so a pin move that drops them stops at its first new pod while the old pods go on serving.
   The shim's renewer, `agent-secrets renew --pod-token-file <the projected token>`, sends the pod's current token with every renewal, and the broker refuses a renewal whose token names another pod UID or service account than the enrollment's (`POD_IDENTITY_MISMATCH`, which the renewer retries until the lease ends, as it does every refusal but `POD_TOKEN_REQUIRED` and `ENROLLMENT_NOT_LIVE`).
@@ -648,12 +659,20 @@ each issue's pod (every role of it alike) and the image probe's.
   Every deploy order keeps every pod renewing:
   an older broker ignores the token, and this one accepts a renewal without it from a pod no enrollment of which has sent one.
   That is liveness, not exposure: a grant lasts until its session ends, so replace every old-image issue pod before or right after the broker deploys (the operate page names the steps).
-  The broker ends a pod enrollment only for the launcher credential that made it.
-  The daemon's token login keeps its account's one credential across restarts, so it ends every pod it enrolled;
-  an enrollment another credential made (a service login a person approved through a code before token logins) is refused `NOT_ENROLLING_CREDENTIAL`, and the daemon logs `supervise: agent-secrets: enrollment revocation refused; its lease ends it once its pod stops renewing`:
-  it ends one lease after its pod's renewer stops, or at once when someone revokes that login on Dispatch's machine-login page by its **Credential** id (the broker's operate page, "The renew token check", gives the query that finds it), never by its machine name.
 
-- The session a pod is enrolled under is the one its agent registered, and the daemon holds every name of that session to the first claim of its project that recorded it, whatever that claim's state since: live, suspended, failed or retired.
+- The broker lets a launcher credential end the pod enrollments it made.
+  A replacement daemon can also end an earlier daemon pod's enrollments when it logs in with the same ServiceAccount and service and the broker still authorizes it to launch the enrolled pod's account.
+  If the replacement logs in under a different `launcher_service`, it cannot end enrollments the earlier daemon pod made under the old service.
+  The broker refuses such a request with `NOT_ENROLLING_CREDENTIAL`, and the daemon logs `supervise: agent-secrets: enrollment revocation refused; its lease ends it once its pod stops renewing`.
+  The enrollment ends one lease after its pod stops renewing or immediately when an authorized user revokes its login by **Credential** id on Dispatch's machine-login page.
+  Use the query in [The renew token check](../site/src/content/docs/broker/operate.md#the-renew-token-check) to match the enrollment ID in the log to its `credential_id`.
+  Revoking that credential also ends every other session it enrolled.
+
+An issue pod's slots share a memory volume limited to 1 MiB times the pod's slot count.
+Each slot sees only its own key directory.
+If the volume fills, a new key write can fail for any slot without deleting the keys already stored.
+
+- The session a pod is enrolled under is the one its agent registered, and the daemon holds every name of that session to the first claim of its project that recorded it, whatever that claim's state since: queued, starting, running or failed to start.
   A session's names are the keys anything resumes or enrolls it by: its id, which the broker enrolls and a Claude Code relaunch resumes; the base name of its file, which holds the file's path too, since an Oh My Pi relaunch resumes the path and the tmux runtime a file of the same name in another folder; the id an Oh My Pi file name `<timestamp>_<id>.jsonl` gives, by which the tmux runtime resumes any `*_<id>.jsonl`; and the id a Claude Code transcript `<uuid>.jsonl` is named for.
   A registration under a name another claim recorded is refused `409` (`session <name> is recorded for another claim of this daemon; …`) before anything of it is recorded or enrolled, and the daemon's log names the claim that holds it;
   a relaunch whose record names one is refused before anything starts, as a launch failure;
@@ -665,61 +684,60 @@ each issue's pod (every role of it alike) and the image probe's.
   At every boot the daemon holds again each name a claim records that no row holds, which a daemon rolled back to a release before the hold leaves: such a daemon runs on the table without writing it.
 
 - At each boot the daemon also finds every claim that records a name it does not hold.
-  A name two claims recorded is held for neither, and a name a rolled-back daemon let a claim take from another stays the first claim's: at each boot the daemon logs each at Error with the claims whose current session records it, suspends with the operator's suspend each of them it can, and names at Warn each it leaves as it was, being queued, launching uncertainly, failed or retired.
-  A name no row can hold, a session id or a file's name past 255 bytes or a session file that is not a clean path, which only a daemon from before the hold could record, is logged the same way (`a session name this daemon cannot hold`), with no statement to settle it, and every claim whose current session records it is suspended and takes nothing under it until it has a new session.
-  A name only an abandoned session records suspends nothing, since nothing resumes or enrolls an abandoned session; the boot logs it at Warn.
-  The daemon sends no clean stop of the Envoy session of a claim that records a name it does not hold, when the boot suspends it or its process dies, since the listener's registration under that session id can be the live process of the claim that holds the name.
+  A name two claims recorded is held for neither, and a name a rolled-back daemon let a claim take from another stays the first claim's: at each boot the daemon logs each at Error with the claims whose current session records it, fails each of them it can as a launch the hold refuses (`launch_refused`), with a sentence that names the name, and names at Warn each it leaves as it was, being queued or failed.
+  A name no row can hold, a session id or a file's name past 255 bytes or a session file that is not a clean path, which only a daemon from before the hold could record, is logged the same way (`a session name this daemon cannot hold`), with no statement to settle it, and every claim whose current session records it fails and takes nothing under it until it has a new session.
+  A name only an abandoned session records fails nothing, since nothing resumes or enrolls an abandoned session; the boot logs it at Warn.
+  The daemon sends no clean stop of the Envoy session of a claim that records a name it does not hold, when the boot fails it or its process dies, since the listener's registration under that session id can be the live process of the claim that holds the name.
 
-- A boot suspension that fails for a reason other than the claim's state, such as a stop the runtime refuses, is logged at Error (`… failed; it is left as it is …`) naming the claim, and the boot goes on, so the steps below can run.
+- A boot failure of such a claim that does not land for a reason other than the claim's state, such as a stop the runtime refuses, is logged at Error (`… failed; it is left as it is …`) naming the claim, and the boot goes on, so the steps below can run.
   The claim is then contained: its hold refuses every relaunch, resume and new enrollment of it; the enrollment its process holds is revoked once the broker confirms the revocation, the claim keeping it recorded and asking again at each observation until then, and, where the broker refuses the revocation for good, recorded no longer and logged at Error while the process renews it until it stops; and the daemon publishes nothing to its Envoy role, the controller's role among them for the daemon's own controller, and sends that process no task and no compaction; the next boot asks again.
   A stop the runtime refused leaves the process running, and the daemon writes nothing.
-  A write the store refused after the stop leaves the process stopped and the claim as the store holds it, in the daemon's memory too, so the claim is not suspended.
+  A write the store refused after the stop leaves the process stopped and the claim as the store holds it, in the daemon's memory too, so the claim is not failed.
   The daemon logs that refusal at Error (`supervise: a claim write the store refused`) and reads the claim again from the store.
-  The daemon withholds its messages from a claim's role whatever the claim's state, a retired or failed claim included, since its unheld session may still be a live process the daemon no longer manages; that stays so until the Envoy listener withholds the role itself, which it does not yet do.
+  The daemon withholds its messages from a claim's role whatever the claim's state, a queued or failed claim included, since its unheld session may still be a live process the daemon no longer manages; that stays so until the Envoy listener withholds the role itself, which it does not yet do.
   A process that runs on does so under the session until it is stopped, and the listener still gives it the role its session claimed: the daemon could free the role, but the process claims a free role again at its next heartbeat, so a message another session sends to that role reaches the session's subscriber until the session ends.
   Once no process registers the session id, the listener frees the role at the role reaper's first pass after the session's record is gone and the role claim's last renewal is a live window old.
   The record leaves the session bucket at the bucket's maximum age (`ENVOY_SESSION_MAX_AGE`; five minutes on a bucket the listener created with it unset), or reads gone at the gone horizon (`ENVOY_SESSION_GONE_HORIZON`, an hour) where the maximum age is longer, whichever comes first; the renewal lapses one live window (`ENVOY_SESSION_LIVE_WINDOW`, five minutes) after the last one, and the reaper runs every `ENVOY_ROLE_CLAIM_REAP_INTERVAL`, five minutes by default.
   So the role is free at most `max(min(ENVOY_SESSION_MAX_AGE, ENVOY_SESSION_GONE_HORIZON), ENVOY_SESSION_LIVE_WINDOW) + ENVOY_ROLE_CLAIM_REAP_INTERVAL` after the last registration: ten minutes with the defaults, about 65 minutes where the bucket keeps records past the gone horizon, and later when the listener restarts in that time (a claim it restores is kept one live window after its start) or a reaper pass cannot read the claim's holder.
   That bound holds only while no other live process registers the same session id: where the name is held for another claim whose live process runs under that id, as after a rollback, the listener keeps the role with that session while it lives, and the role's messages reach that process.
   The same holds the other way: while the rightful holder's process and a contained claim's process both run under that one session id, both register with Envoy as that one session, so a message the daemon publishes to the rightful holder's role can reach the contained process too, until the contained process stops.
-  This is so for every claim the boot names whose session id another claim's live process runs under, whether the boot suspended it or could not.
+  This is so for every claim the boot names whose session id another claim's live process runs under, whether the boot failed it or could not.
 
 - The daemon withholds its own messages from the role of a claim that records a session it does not hold only while the claim records that session: a claim recording no session holds what it records, so clearing the session opens the claim's role topic.
-  So `legion claims forget-session` of a claim recording a session it does not hold first asks the listener which session holds the claim's role (`GET /v1/roles/<token>`), and is refused `409` while the listener names that session as the holder in any state (live, unresponsive, or gone while its claim still stands), or while the listener gives no answer; the refusal names the claim that holds the session id, when that claim is known.
-  `legion claims retry --fresh-session` asks the same: it is refused `409` unless the route suspended the claim first, which it does to a claim running an agent and to one stored working with its process gone; then it answers `200`, the forget's refusal in its `phaseNotRestarted`.
-  That suspend stops the claim's process with no clean stop of its session, so a retry of a claim running its agent under a session it does not hold is refused the first time; ask again once the listener frees the role, within the bound above.
+  So a fresh session (`legion claims retry --fresh-session`) of a claim recording a session it does not hold first asks the listener which session holds the claim's role (`GET /v1/roles/<token>`), and its forget is refused while the listener names that session as the holder in any state (live, unresponsive, or gone while its claim still stands), or while the listener gives no answer; the refusal names the claim that holds the session id, when that claim is known.
+  The fresh session answers that refusal `409` unless the route stopped the claim first, which it does to a claim running an agent and to one stored working with its process gone; then it answers `200`, the forget's refusal in its `phaseNotRestarted`.
+  That stop ends the claim's process with no clean stop of its session, so a retry of a claim running its agent under a session it does not hold is refused the first time; ask again once the listener frees the role, within the bound above.
 
 - The remedy for a refused forget is to stop the process registered under the session.
-  Where that is a process of the claim holding the session id, suspend that claim with `legion claims suspend --claim <token>`, which stops its process through the daemon (a pod or pane stopped by hand is relaunched under the same id).
-  Where the claim holding the session is suspended, retired or failed, no process of it runs under the session, and the process under it may be the contained claim's own: only the wait ends it.
-  Wait until the listener answers `404` with no holder for the contained claim's role (reason `unclaimed`) or names another session, forget, and resume the contained claim.
-  Resume the claim you suspended only once `GET /v1/roles/<contained claim>` names the contained claim's new session: a holder resumed before then can take the contained claim's role from a transcript the two claims share, since a resumed process claims the role its transcript last claimed while it holds none.
-  The wait is the bound above, counted from the stopped process's last registration, so the answer of `GET /v1/roles/<token>`, not the clock, says when to forget.
+  Where that is a process of the claim holding the session id, stop that claim with `legion claims stop --claim <token>`, which stops its process through the daemon (a pod or pane stopped by hand is relaunched under the same id).
+  Where the claim holding the session is queued or failed, no process of it runs under the session, and the process under it may be the contained claim's own: only the wait ends it.
+  Wait until the listener answers `404` with no holder for the contained claim's role (reason `unclaimed`) or names another session, then retry the contained claim with `--fresh-session`.
+  Retry the claim you stopped only once `GET /v1/roles/<contained claim>` names the contained claim's new session: a holder started before then can take the contained claim's role from a transcript the two claims share, since a resumed process claims the role its transcript last claimed while it holds none.
+  The wait is the bound above, counted from the stopped process's last registration, so the answer of `GET /v1/roles/<token>`, not the clock, says when to ask for that fresh session.
   Stopping the contained claim's pod or pane by hand has the daemon send no clean stop of its session, because the claim records a name it does not hold, so the registration under that id lapses within the bound above.
-  A refusal because the listener refuses the lookup itself the same way every time (a wrong bearer's `401` or `403`, a claim record it cannot decode, an answer that does not decode) is a fault no suspend fixes: fix the listener or the daemon's Envoy bearer.
-  The daemon's own retries of a claim in a new session, the workflow's and the controller keeper's, meet the same refusals: the keeper logs the wait for the role once at Warn, with the claim to suspend and the bound, and a refused lookup once at Error with the listener's status, and a workflow start logs them as a waiting row and as a failing one.
+  A refusal because the listener refuses the lookup itself the same way every time (a wrong bearer's `401` or `403`, a claim record it cannot decode, an answer that does not decode) is a fault no stop fixes: fix the listener or the daemon's Envoy bearer.
+  The daemon's own retries of a claim in a new session, the workflow's and the controller keeper's, meet the same refusals: the keeper logs the wait for the role once at Warn, with the claim to stop and the bound, and a refused lookup once at Error with the listener's status, and a workflow start logs them as a waiting row and as a failing one.
   A pod-session registration a daemon before the hold wrote for it (`exchange_audience`) is renewed by no daemon after, and the broker keeps it `oauthstore.PodSessionRetention`, 24 hours, past its last write.
-  Once the line's statement makes such a claim the holder of its session, Dispatch is shown it as its role's holder at the next boot, or once the claim is suspended and resumed, since the statement writes no claim and the publication follows claim writes.
-  Only a boot whose time runs out on the suspensions fails.
+  Once the line's statement makes such a claim the holder of its session, Dispatch is shown it as its role's holder at the next boot, or once the claim is retried, since the statement writes no claim and the publication follows claim writes.
+  Only a boot whose time runs out on the failures fails.
 
 - An operator settles what the boot names; each `legion claims` command below also takes `--operator-token-file`.
-  For each claim in an Error line's `claims` that is not the rightful holder, the operator gives it a new session with `legion claims forget-session --claim <token> --session <session>`, as its state allows.
-  A suspended claim is then resumed with `legion claims resume --claim <token>`; a queued one launches by itself; a failed one is retried with `legion claims retry --claim <token>`, except a failed controller, which the controller keeper retries whatever failed it; and a retired one gets the forget alone, since it was stopped on purpose.
-  A resume asked before the forget is refused `409`, naming the forget to run, and the claim stays suspended and is charged nothing: a relaunch that resumed its session would be refused at every try until the claim failed.
-  A claim working or launching under a held suspension takes no forget until the suspension lands, at its turn's end or its registration deadline, and a claim launching uncertainly takes none until its launch settles.
-  A claim whose suspension failed is still live and takes no forget either: suspend it with `legion claims suspend --claim <token>` once its runtime answers, or stop its pod or pane by hand, then give it a new session or record it as the holder as below.
-  A forget of a claim whose session another claim's live process runs under is refused while the listener names that session as the claim's role holder; suspend that other claim first, as the refusal says (above).
+  For each claim in an Error line's `claims` that is not the rightful holder, the operator gives it a new session and starts it in that session with `legion claims retry --fresh-session --claim <token>`, as its state allows.
+  A queued one, a claim a stop ended among them, starts again when the desired state wants it, so give it a fresh session only where it should run again, since the fresh session starts it; a failed controller is retried by the controller keeper whatever failed it.
+  A queued claim whose launch is in flight takes no fresh session until its launch settles.
+  A claim whose failure did not land is still live and takes no forget either: stop it with `legion claims stop --claim <token>` once its runtime answers, or stop its pod or pane by hand, then give it a new session or record it as the holder as below.
+  A forget of a claim whose session another claim's live process runs under is refused while the listener names that session as the claim's role holder; stop that other claim first, as the refusal says (above).
   A claim named only in a line's `abandoned` needs nothing: its current session is its own, and nothing resumes or enrolls the abandoned one.
-  For each name held for no claim, whether the claims the line names were suspended or left as they were, the operator first checks which of the line's `claims` is the rightful holder, then records it with the statement the line gives (`update claim_sessions set claim = '<token>' where project = E'<project>' and kind = E'<kind>' and name = E'<name>' and claim = '' and '<token>' in (<the line's claims>)`, with `<token>` replaced in both places), then starts that claim as its state asks.
+  For each name held for no claim, whether the claims the line names were failed or left as they were, the operator first checks which of the line's `claims` is the rightful holder, then records it with the statement the line gives (`update claim_sessions set claim = '<token>' where project = E'<project>' and kind = E'<kind>' and name = E'<name>' and claim = '' and '<token>' in (<the line's claims>)`, with `<token>` replaced in both places), then starts that claim as its state asks.
   The line writes each value as an escape string literal (`E'…'`, its backslashes and quotes doubled), which reads the same whatever `standard_conforming_strings` the operator's session sets; a plain literal would read a name with a backslash before a quote differently with that setting off, and could move other names.
   The statement moves only a name held for no claim, and only to one of the line's claims: a token that names none of them answers `UPDATE 0`, and once a run has recorded a holder, a second run, with that token or another, answers `UPDATE 0` too, since a name that names a claim stays that claim's, and that claim's daemon keeps the answer it was given.
   So a first run that names the wrong one of the line's claims is not undone by running the statement again: that claim now holds the name.
-  To undo it, in this order: suspend the claim the first run named (`legion claims suspend --claim <wrong token>`); give it a new session with `legion claims forget-session`, while it still holds the name, which also empties its daemon of the hold it was answered with; move the name with `update claim_sessions set claim = '<rightful token>' where project = '<project>' and kind = '<kind>' and name = '<name>' and claim = '<wrong token>'`; then resume the rightful claim, and the wrong one, which starts in its new session.
-  Moving the name before the forget leaves the wrong claim's daemon answering the hold it cached, so the wrong claim would resume the session the rightful one resumes.
+  To undo it, in this order: stop the claim the first run named (`legion claims stop --claim <wrong token>`); give it a new session with `legion claims retry --fresh-session --claim <wrong token>`, while it still holds the name, which also empties its daemon of the hold it was answered with and starts it in that new session; move the name with `update claim_sessions set claim = '<rightful token>' where project = '<project>' and kind = '<kind>' and name = '<name>' and claim = '<wrong token>'`; then retry the rightful claim.
+  Moving the name before the fresh session leaves the wrong claim's daemon answering the hold it cached, so the wrong claim would resume the session the rightful one resumes.
   A name held for another claim stays that claim's; the line gives no statement for it.
 
 - A session id, and a session file's name, are at most 255 bytes, and a session file is a clean path, as `filepath.Clean` writes it (no `.` part, no `..` part but at the start of a relative path, and no doubled or trailing `/`): a registration of either is refused `400`.
-  A claim a daemon from before the hold recorded under such a name takes nothing under it: its relaunch, resume and new enrollment are refused `409`, its process's enrollment is revoked and it is sent no task and no compaction, and the boot names and suspends it (above).
+  A claim a daemon from before the hold recorded under such a name takes nothing under it: its relaunch, resume and new enrollment are refused `409`, its process's enrollment is revoked and it is sent no task and no compaction, and the boot names and fails it (above).
 
 - One claim holds at most 2,048 names, 10 times what the busiest claim in production could hold.
   A registration that would take a claim past it is refused `409` (`this claim holds the most session names one claim may (2048) …`), recording nothing.
@@ -738,7 +756,7 @@ each issue's pod (every role of it alike) and the image probe's.
   When the broker answers none of three attempts, a second and then two apart, with a `200`, the release is refused `503`, a `429` and a `404` or `405` from a broker of an older build among them, or `502` when its last answer is a refusal for good (any other `4xx`);
   neither frees anything, and the daemon logs each failed attempt at Warn with its reason (`supervise: the secrets broker did not release a claim's session names; they stay held`).
 
-- The session the claim last abandoned is freed with the rest and marked released on the claim, so the boot holds none of its names again; a claim `forget-session` just gave a new session is freed once the broker's carry of the old one ends, with no second switch.
+- The session the claim last abandoned is freed with the rest and marked released on the claim, so the boot holds none of its names again; a claim that a fresh session just started in a new session is freed once the broker's carry of the old one ends, with no second switch.
   The delete of the names and that mark are one transaction: a claim write the database refuses frees nothing, and the release answers `500` with the database's error; run it again.
   A commit whose answer was lost may have freed the names all the same; the machine forgets them from its cache either way, so the claim's next registration of one asks the store, and a run again settles what is left.
   A daemon with no `agent_secrets` block asks no broker: its release frees with no check and says so (`this daemon has no secrets broker configured, so no broker was asked`).
@@ -757,11 +775,12 @@ each issue's pod (every role of it alike) and the image probe's.
   The broker refuses another registrar's registration of a bound name, for any pod, whether the holder's registrations of the name are live, lapsed, released or swept (`409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR`, naming the name and the registrar that holds it), so it keeps one project's names from another project's daemon while each daemon logs in as an account of its own.
   Until your broker runs that release with `BROKER_POD_REGISTRARS` set, leave `exchange_audience` unset: without it no pod carries the exchange token a trade needs, and the daemon registers no pod session.
 
-- The broker keys a pod's grants on the account its daemon logs in as, the one `BROKER_SERVICE_LOGINS` names for `legion-daemon` (below), beside the pod's own account.
+- The broker keys a pod's grants on the account its daemon logs in as, the one `BROKER_SERVICE_LOGINS` names for the block's `launcher_service` (below), beside the pod's own account.
   So it keeps one project's session grants from another project's pods only while each project's daemon logs in as an account of its own.
   Changing a daemon's login ServiceAccount strands every carried grant of its sessions: the daemon's next enrollment of a session spells the new account, which matches none of the rows enrolled under the old one, so their grants are swept at the carry window's end and the sessions ask again.
 
-- The daemon logs in as the service `legion-daemon`, and its pods run as the ServiceAccount `runtime.kubernetes.pod.service_account` names (`default` when unset, above), the daemon-launched controller's pod as `runtime.kubernetes.pod.controller_service_account` where the file names one.
+- The daemon logs in as the service `launcher_service` names, `legion-daemon` by default, and its pods run as the ServiceAccount `runtime.kubernetes.pod.service_account` names (`default` when unset, above), the daemon-launched controller's pod as `runtime.kubernetes.pod.controller_service_account` where the file names one.
+  A daemon that logs in as a service other than the one `BROKER_SERVICES` binds its pods' account to enrolls those pods only while the broker's `BROKER_SERVICE_ENROLLERS` holds the pair `<launcher_service>=<the pods' service>`.
   A broker configured with that account for `legion-daemon`, such as `BROKER_SERVICES=legion-daemon=system:serviceaccount:legion:<the account the pods run as>`, gives a secret tagged `owner=legion-daemon` to every such pod at once and to no other session (the broker's concepts page, "Owner and tier").
   When the daemon's pods run as several accounts, as they do while a change of `service_account` moves them or where the controller's own is another, the setting names each in a `legion-daemon=` entry of its own.
   The broker refuses to start with a namespace's `default` account in `BROKER_SERVICES`, since every pod there that names no account runs as it, so pods that receive service-owned secrets name a dedicated account.
@@ -774,7 +793,11 @@ each issue's pod (every role of it alike) and the image probe's.
 
 - **Turning the block on, changing it, and turning it off.**
   An older worker image is refused at the image probe: the block's pod variables are daemon API contract 8.
-  A pod's agent-secrets volumes are fixed when it is created, so turning the block on, or changing its `audience` or `token_expiry_seconds`, reports every running workflow role stale at the restart that brings the change, and each issue pod is replaced with its roles moving into the new one together ([A pod whose address moved](a-pod-whose-address-moved.md#a-pod-whose-address-moved)).
+  A pod's agent-secrets volumes are fixed when it is created, so turning the block on, or changing its `audience` or `token_expiry_seconds`, reaches an issue at its next pod.
+  No update round opens for the change alone: a running issue pod keeps the token it was made with, and a role started in a pod made before the block was on runs without `agent-secrets` (`enrollsIn`).
+  A role whose launch needs an exchange identity that its pod lacks is the exception: that launch waits, and its wait opens the pod's update round where the pod's enrollment differs from the block, since that breaks the pod ([The daemon's own Dispatch credential](the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker)).
+  To give an issue the new setting, have its roles push their work, move the issue to `backlog`, and move it to `todo` once its old pod is gone ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+  Under `controller: daemon` the controller's next launch replaces the controller's pod (`movedInPod`).
   Turning the block off revokes no enrollment.
   It moves the environment alone (`AGENT_SECRETS_URL`, now unset), so each role's next generation starts in the pod it ran in, which still mounts the broker's token, which the kubelet keeps refreshing, and the role's key directory, holding its last key and enrollment id.
   The pod keeps both until it is replaced, at the latest when its issue closes.
@@ -782,8 +805,11 @@ each issue's pod (every role of it alike) and the image probe's.
   Anything in that role's namespaces that knows the broker's URL can renew it, though:
   the role's key directory is bound there and in no sibling's, the broker's projected token is mounted in the pod, the broker accepts a renewal on the key's proof and that pod's current token, and `agent-secrets renew`, which the image ships, needs only that URL, the key directory and the token file.
   So the enrollment can stay live until the pod is replaced, at the latest when its issue closes, plus one lease (`BROKER_LEASE_SECONDS`).
-  To end it at once, anyone signed in to Dispatch revokes the daemon's login on Dispatch's machine-login page (`/credentials/machine`), the row `legion-daemon on <namespace>/<account>` whose **Approved by** reads `No one:` and the daemon's ServiceAccount, which ends every session it enrolled;
-  the daemon logs in again with its token under a new credential, which enrolls the pods it launches next, and a pod already running stays without secrets until it is replaced (`docs/site/src/content/docs/broker/guides/revoke-a-session.md`, "End a machine's login").
+  To end the enrollments at once, an authorized user opens Dispatch's machine-login page (`/credentials/machine`) and finds the daemon's token logins by **Approved by**, which shows `No one:` followed by the daemon's ServiceAccount.
+  Check for rows from earlier daemon pods, including rows that show a previous `launcher_service` or say `expired, sessions still running`.
+  Revoke each login you intend to retire by its **Credential** id, since each revocation ends only the sessions that login enrolled.
+  If you revoke the daemon's current login, its next successful token login uses a new credential for the pods it launches.
+  A pod whose enrollment ended stays without secrets until it is replaced (see [End a machine's login](../site/src/content/docs/broker/guides/revoke-a-session.md#end-a-machines-login)).
 
 - **Moving the daemon's pods to another ServiceAccount under the secrets broker.**
   The broker holds each session name for the principal that claimed it, and a pod's principal is the account its projected token proves, so a role whose next pod runs as the new account is refused its own session name (`403 SESSION_HELD`):
@@ -813,7 +839,9 @@ each issue's pod (every role of it alike) and the image probe's.
   Nor may it equal `runtime.kubernetes.sandbox.microvm.metadata.workload_pool` while that `metadata` is set and an issue pod runs in a microVM: the cluster projects one volume per audience, so the broker's token and the pool's would be one ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms) lists this refusal with the loader's others).
   Set, the volume's name, its mount path and the two variables are Legion's: a `runtime.kubernetes.pod.env` that sets either variable, a `runtime.kubernetes.pod.volumes` entry named `agent-secrets-exchange`, or a `volume_mounts` path at, under or above `/var/run/legion/agent-secrets-exchange` is refused at boot and by `legion config check`, naming the entry, and a launch spec that sets either variable is refused as one setting any variable the runtime sets itself.
   Unset, no pod carries the token, no role is told either variable, and the name, the path and both variables stay the operator's (the variables a launch spec's too), so a deployment that never sets it runs exactly as before the key existed.
-  The token is a volume of the pod, fixed when the pod is created, so turning the key on, or moving its audience, reads as drift of every enrolled issue pod (`agent-secrets-exchange`), which its update round replaces; until then a role started in such a pod is told no identity, so its sessions keep the credential they had rather than fail every trade on a file that is not there.
+  The token is a volume of the pod, fixed when the pod is created, so turning the key on, or moving its audience, reads as drift of every enrolled issue pod (`agent-secrets-exchange`), and each such pod stays as it was made until it is next made; until then a role started in such a pod is told no identity, so its sessions keep the credential they had rather than fail every trade on a file that is not there.
+  A launch that needs the identity is the exception: it is refused and waits.
+  Its wait opens the pod's update round, except where the missing identity only drains (`exchange_identity_served`), as with both `dispatch_token_transition_file` and `envoy_token_file` set, and the pod has no other difference that opens a round ([The daemon's own Dispatch credential](the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker)).
   Turning the key off replaces no pod: the next generation of each role is told no identity, though its pod still mounts the token until it is replaced.
 
   - With the key set, the daemon also registers each role's session for the pod it runs in, which the broker's exchange requires of a pod whose account's exchange entry fixes no session: it posts the pod's own token for the broker's audience (the one the shim's hello carries, or the one the shim reads again), the session name and the thumbprint of the role's own key (the one its shim's hello names) to the broker's `POST /v1/oauth/exchange/pod-sessions`, under its own ServiceAccount token as the bearer, the credential that route's class checks.
@@ -871,13 +899,19 @@ each issue's pod (every role of it alike) and the image probe's.
   The pod checks, the image probe, the pod events and the settings answer never print a `provider_keys` variable that holds a run of 8 hex digits, a run of 10 letters and digits that holds a digit, or a run of 16 letters and digits, read in any case, as an upper-case token pasted in its place does: the pod checks name it `a variable that holds a token's run`, the image probe and the pod events `a provider_keys variable that holds a token's run`, and the settings answer `provider_keys entry <n>`.
 
 - **Settings order.**
-  Oh My Pi reads `PI_CONFIG_FILES` in order, each overlay outranking the ones before it and all of them outranking a repository's `.omp/config.yml`.
-  Legion writes no overlay at all: the list a role reads is the operator's own overlays, then that role's own (`role_config_files`), then the overlays of each arm its unit was drawn into (the project's memory overlays, `projects.<KEY>.memory.config_files`, where its tree was drawn into the memory group), composed by the runtime that starts the role, and the shim passes it through untouched.
-  In a pod a launch keeps, the list is the entries that pod was made with and holds ("What a role started in a kept pod is told" above).
-  So nothing of Legion's holds a repository's settings off — they reach a pod's agent as they reach any agent session, under the operator's overlay — and nothing of Legion's turns a pinned binary's own defaults off either: background work (`async.enabled`, `bash.autoBackground.enabled`) is on for every role, as it is for `--mode rpc`.
+  Oh My Pi reads `PI_CONFIG_FILES` in order.
+  Later files take precedence over earlier files and all overlay files take precedence over a repository's `.omp/config.yml`.
+  The list starts with the operator's files, then the role's own files, then the unit's experiment or memory overlays.
+  For Oh My Pi issue roles, the runtime stages a worker settings file and lists it last, even on a launch in a kept pod.
+  The file sets `bash.autoBackground.enabled` and `eval.autoBackground.enabled` to `true`, overriding any earlier values.
+  The shim passes the list through.
+  The controller and Claude Code launches receive no worker settings file.
+  Oh My Pi's defaults still govern other unset keys, including `async.enabled`.
   The pod sets `PI_CONFIG_DIR=.omp` and `OMP_SESSION_STORAGE=file` on the agent where the pod leaves them unset, which an operator's pod may not set, since they decide where Oh My Pi keeps the session a resume reads.
-  `OMP_CONFIG_ROOT` decides it too, and outranks `PI_CONFIG_DIR`: an operator's pod may not set it either, but the pod does not set it, so a repository's `.env` that sets it moves the config root (read from Oh My Pi's source, `env.ts` and `dirs.ts`; not run).
-  Legion's runtime sets `OMP_SESSION_EXCLUSIVE=1` on every launch that resumes a recorded Oh My Pi session ([Resume](session-store.md#resume)), and an operator's pod may not set it either, since it holds that resume to the session the daemon recorded.
+  `OMP_CONFIG_ROOT` decides it too, and outranks `PI_CONFIG_DIR`:
+  an operator's pod may not set it either, but the pod does not set it, so a repository's `.env` that sets it moves the config root (read from Oh My Pi's source, `env.ts` and `dirs.ts`; not run).
+  Leave `OMP_SESSION_EXCLUSIVE` out of `runtime.kubernetes.pod.env` and `provider_keys`.
+  Legion manages the variable when it [starts Oh My Pi sessions](session-store.md#resume).
 
 - **Model roles.**
   Legion's shipped agents dispatch by role alias:

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -65,6 +66,22 @@ func Check(field, body string) error {
 	if doc == nil && len(blocks) == 0 {
 		return nil
 	}
+	return checkDecisionBlocks(field, body, doc)
+}
+
+// CheckDecisionBlocks checks decision semantics without imposing source bounds.
+func CheckDecisionBlocks(field, body string) error {
+	if !strings.Contains(body, ":::") {
+		return nil
+	}
+	_, doc := split(body)
+	return checkDecisionBlocks(field, body, doc)
+}
+
+func checkDecisionBlocks(field, body string, doc *pmdoc.Node) error {
+	if !strings.Contains(body, ":::") {
+		return nil
+	}
 	if card, holds := decisionCard(body, doc); holds {
 		return &DecisionBlock{Field: field, Position: card.Position, Type: card.Type}
 	}
@@ -99,7 +116,7 @@ func readerCopy(body string) (string, bool) {
 	if firstLoneCarriageReturn(body) < 0 {
 		return body, marked
 	}
-	return pmdoc.LineFeeds(body), true
+	return lineending.ToLF(body), true
 }
 
 func firstLoneCarriageReturn(body string) int {

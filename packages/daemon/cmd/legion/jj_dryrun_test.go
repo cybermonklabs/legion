@@ -90,8 +90,8 @@ func TestTheDryRunParserPlacesEveryCapturedLine(t *testing.T) {
 				}
 				fallthrough
 			case form == "conflicted-bookmark", form == "two-remotes" && len(blocks) == 0:
-				if err == nil || !strings.Contains(err.Error(), "neither a block of changes nor `Nothing changed.`") {
-					t.Errorf("parseJJDryRun of jj's refusal = %q, %v, want the error that the output has neither a block nor `Nothing changed.`", got, err)
+				if err == nil || !strings.Contains(err.Error(), "no block of changes") {
+					t.Errorf("parseJJDryRun of jj's refusal = %q, %v, want the error that the output has no block and no line that ends a dry run", got, err)
 				}
 				return
 			}
@@ -101,7 +101,7 @@ func TestTheDryRunParserPlacesEveryCapturedLine(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parseJJDryRun: %v\nof:\n%s", err, stderr)
 			}
-			if ended := "\n" + stderr; len(blocks) == 0 && !strings.Contains(ended, "\nNothing changed.\n") && !strings.Contains(ended, "\nDry-run requested, not pushing.\n") {
+			if lines := strings.Split(stderr, "\n"); len(blocks) == 0 && !slices.Contains(lines, "Nothing changed.") && !slices.Contains(lines, "Dry-run requested, not pushing.") {
 				t.Fatalf("the fixture holds neither a line in a block nor `Nothing changed.` nor `Dry-run requested, not pushing.`:\n%s", stderr)
 			}
 			if want := capturedSends(t, blocks); !slices.Equal(got, want) {
@@ -124,6 +124,28 @@ func TestTheDryRunParserNamesABlockWithNoLine(t *testing.T) {
 			got, err := parseJJDryRun(tc.stderr)
 			if err == nil || !strings.Contains(err.Error(), heading) {
 				t.Errorf("parseJJDryRun = %q, %v, want an error naming %q, of:\n%s", got, err, heading, tc.stderr)
+			}
+		})
+	}
+}
+
+func TestTheDryRunParserRefusesALineOfChangesOutsideABlock(t *testing.T) {
+	t.Parallel()
+	const heading, end = "Changes to push to origin:", "\nDry-run requested, not pushing.\n"
+	for _, tc := range []struct{ name, stderr, want string }{
+		{name: "two spaces", stderr: "  bookmark: x [add to abc123]" + end, want: "bookmark: x [add to abc123]"},
+		{name: "no indent", stderr: "bookmark: x [add to abc123]" + end, want: "bookmark: x [add to abc123]"},
+		{name: "a tab", stderr: "\tbookmark: x [add to abc123]" + end, want: "bookmark: x [add to abc123]"},
+		{name: "one space", stderr: " bookmark: x [add to abc123]" + end, want: "bookmark: x [add to abc123]"},
+		{name: "the old form", stderr: "Add bookmark x to abc123" + end, want: "Add bookmark x to abc123"},
+		{name: "an action no jj prints", stderr: "bookmark: x [create at abc123]" + end, want: "bookmark: x [create at abc123]"},
+		{name: "after a block that a warning closed", stderr: heading + "\n  bookmark: x [add to abc123]\nWarning: w\n  bookmark: y [add to def456]" + end, want: "bookmark: y [add to def456]"},
+		{name: "after a block, with a tab", stderr: heading + "\n  bookmark: x [add to abc123]\n\tbookmark: y [add to def456]" + end, want: "bookmark: y [add to def456]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseJJDryRun(tc.stderr)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("parseJJDryRun = %q, %v, want an error naming %q, of:\n%s", got, err, tc.want, tc.stderr)
 			}
 		})
 	}

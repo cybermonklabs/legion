@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -116,13 +115,6 @@ func StartProcess(t testing.TB, binary, helper string, env ...string) (*Process,
 	return startProcess(t, helper, binary, []string{"-test.run=^" + helper + "$", "-test.count=1", "-test.v", helperTimeoutArg(t)}, env)
 }
 
-func withoutShard(environ []string) []string {
-	return slices.DeleteFunc(environ, func(entry string) bool {
-		key, _, _ := strings.Cut(entry, "=")
-		return key == "TEST_TOTAL_SHARDS" || key == "TEST_SHARD_INDEX" || key == "TEST_SHARD_STATUS_FILE"
-	})
-}
-
 func startProcess(t testing.TB, name, binary string, args, env []string) (*Process, string) {
 	t.Helper()
 	program := binary
@@ -142,7 +134,7 @@ func startProcess(t testing.TB, name, binary string, args, env []string) (*Proce
 	}
 
 	cmd := exec.Command(program, args...)
-	cmd.Env = append(withoutShard(os.Environ()), env...)
+	cmd.Env = append(os.Environ(), env...)
 	cmd.Stdin = inR
 	cmd.Stdout = outW
 	cmd.Stderr = outW
@@ -370,7 +362,7 @@ func ServeHub() error {
 	if err != nil {
 		return fmt.Errorf("the hub's address %q: %w", address, err)
 	}
-	opts, err := serverOptions(filepath.Join(dir, "nats.conf"), []string{"-js"}, filepath.Join(dir, "store"), host, nil)
+	opts, err := serverOptions(filepath.Join(dir, "nats.conf"), []string{"-js"}, filepath.Join(dir, "store"), host)
 	if err != nil {
 		return fmt.Errorf("read the hub's configuration: %w", err)
 	}
@@ -383,11 +375,16 @@ func ServeHub() error {
 	}
 	log := &logCapture{}
 	srv.SetLoggerV2(log, opts.Debug, opts.Trace, false)
+	returned := make(chan struct{})
 	defer func() {
+		<-returned
 		srv.Shutdown()
 		srv.WaitForShutdown()
 	}()
-	go srv.Start()
+	go func() {
+		defer close(returned)
+		srv.Start()
+	}()
 	for ready := false; !ready; {
 		ready = srv.ReadyForConnections(hubReadyProbe)
 		if log.fatalLogged() {

@@ -227,14 +227,13 @@ func settleSequences() []sequence {
 			start: gated,
 			steps: []step{
 				{NewSettle(300), with(gated, func(s *State) {
-					s.Tasks[0].State, s.Tasks[0].Wait = TaskPassed, ""
+					s.Tasks[0].State, s.Tasks[0].Wait = TaskDone, ""
 					s.OpenRuns = nil
-					s.LastEffect = 3
+					s.LastEffect = 2
 				}), []Effect{
 					finished(1, "c", 1, Reviewer, Reviewing, "reviewed", ""),
 					stepEnd(2, StepRecord{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Result: ResultPassed,
 						Record: "rec-c-review", Commit: "c1"}),
-					{ID: 3, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "c", Position: 1, Entry: 1}},
 				}},
 			},
 		},

@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -22,6 +24,27 @@ import (
 type prioritiesReadForm struct {
 	name, called string
 	summary      bool
+}
+
+func storedPrioritiesText(summary bool) string {
+	if summary {
+		return prioritySummaryQuery
+	}
+	return priorityReadQuery
+}
+
+func readStoredPriorities(t *testing.T, reader http.Handler, trace *speedTrace, target string, summary bool) []byte {
+	t.Helper()
+	trace.take()
+	response := listRead(t, reader, target, listReadOptions{counted: true})
+	if response.Code != http.StatusOK {
+		t.Fatalf("read %s: status=%d body=%.300s", target, response.Code, response.Body.String())
+	}
+	statements, _ := trace.take()
+	if len(statements) == 0 || statements[len(statements)-1].sql != storedPrioritiesText(summary) {
+		t.Fatalf("read %s did not end with its statement over the stored membership, of the %d the trace saw", target, len(statements))
+	}
+	return response.Body.Bytes()
 }
 
 var prioritiesReadForms = []prioritiesReadForm{
@@ -59,6 +82,7 @@ type prioritiesReadServer struct {
 	handler http.Handler
 	store   *store.Store
 	trace   *speedTrace
+	calls   map[int64]int64
 }
 
 func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritiesReadPlan) prioritiesReadServer {
@@ -70,7 +94,7 @@ func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritie
 		config.ConnConfig.RuntimeParams["pg_stat_statements.track_planning"] = "on"
 	})
 	trace := &speedTrace{}
-	handler, served, _, server := newRegisteredTestServer(t, testServerOptions{store: held, tracer: trace, identity: headerIdentity(database)})
+	handler, served, _, _ := newRegisteredTestServer(t, testServerOptions{store: held, tracer: trace, identity: headerIdentity(database)})
 	requireReadCorpusJITOff(t, served, "the one connection the reads under "+plan.called+" run on")
 	var mode string
 	if err := served.Pool.QueryRow(context.Background(), "show plan_cache_mode").Scan(&mode); err != nil {
@@ -79,8 +103,7 @@ func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritie
 	if mode != plan.mode {
 		t.Fatalf("the connection of %s runs plan_cache_mode = %s, want %s", plan.called, mode, plan.mode)
 	}
-	requirePriorityMembersRead(t, server, true, true, "the corpus under "+plan.called)
-	return prioritiesReadServer{plan: plan, handler: handler, store: served, trace: trace}
+	return prioritiesReadServer{plan: plan, handler: handler, store: served, trace: trace, calls: map[int64]int64{}}
 }
 
 func (s prioritiesReadServer) counted(t *testing.T, target string) (*httptest.ResponseRecorder, []speedStatement, int) {
@@ -110,6 +133,10 @@ func (s prioritiesReadServer) read(t *testing.T, target string) time.Duration {
 
 func (s prioritiesReadServer) warm(t *testing.T, target string) (*httptest.ResponseRecorder, prioritiesRequest) {
 	t.Helper()
+	clear(s.calls)
+	for id, calls := range prioritiesReadCalls(t, s.store) {
+		s.calls[id] = calls
+	}
 	s.read(t, target)
 	response, sent, roundTrips := s.counted(t, target)
 	for range prioritiesReadWarmReads - 1 {
@@ -177,9 +204,14 @@ func (s prioritiesReadServer) requirePlansRun(t *testing.T, statements []priorit
 	for _, statement := range statements {
 		var generic, custom int64
 		var parameters int
-		if err := s.store.Pool.QueryRow(ctx,
+		err := s.store.Pool.QueryRow(ctx,
 			`select generic_plans, custom_plans, cardinality(parameter_types) from pg_prepared_statements where statement = $1`,
-			statement.sql).Scan(&generic, &custom, &parameters); err != nil {
+			statement.sql).Scan(&generic, &custom, &parameters)
+		if errors.Is(err, pgx.ErrNoRows) {
+			s.requireUnnamedPlansRun(t, statement, runs)
+			continue
+		}
+		if err != nil {
 			t.Fatalf("read how the connection of %s planned %s: %v", s.plan.called, statement.name, err)
 		}
 		ran, other := custom, generic
@@ -193,6 +225,21 @@ func (s prioritiesReadServer) requirePlansRun(t *testing.T, statements []priorit
 	}
 }
 
+func (s prioritiesReadServer) requireUnnamedPlansRun(t *testing.T, statement prioritiesReadStatement, runs int) {
+	t.Helper()
+	if len(statement.arguments) == 0 {
+		t.Fatalf("the connection of %s holds no prepared statement of %s, which the read sent with no value bound, so plan_cache_mode does not decide its plan", s.plan.called, statement.name)
+	}
+	var mode string
+	if err := s.store.Pool.QueryRow(context.Background(), "show plan_cache_mode").Scan(&mode); err != nil || mode != s.plan.mode {
+		t.Fatalf("the connection of %s ran %s unnamed under plan_cache_mode %q (%v), want %s", s.plan.called, statement.name, mode, err, s.plan.mode)
+	}
+	ids := prioritiesReadQueryIDs(t, s.store, []prioritiesReadStatement{statement})
+	if calls := prioritiesReadStatementTimes(t, s.store, ids)[ids[0]].calls - s.calls[ids[0]]; calls < int64(runs) {
+		t.Fatalf("the connection of %s ran %s unnamed %d times since its first read, want at least %d: the read did not send it every time, or its runs count under another query id than EXPLAIN names", s.plan.called, statement.name, calls, runs)
+	}
+}
+
 type prioritiesStatementPlan struct {
 	milliseconds, planning float64
 	hit, read              float64
@@ -201,6 +248,7 @@ type prioritiesStatementPlan struct {
 	walkBuffers            float64
 	eventProbes            float64
 	parts                  []prioritiesPlanPart
+	indexOnlyScans         []prioritiesIndexOnlyScan
 	text                   string
 }
 
@@ -208,6 +256,11 @@ type prioritiesPlanPart struct {
 	name, node            string
 	loops                 float64
 	milliseconds, buffers float64
+}
+
+type prioritiesIndexOnlyScan struct {
+	part, index string
+	heapFetches int64
 }
 
 func (p prioritiesStatementPlan) partsRead() string {
@@ -273,14 +326,15 @@ func (s prioritiesReadServer) explain(t *testing.T, statement prioritiesReadStat
 		milliseconds: plans[0].ExecutionTime, planning: plans[0].Planning,
 		hit: top.SharedHitBlocks, read: top.SharedReadBlocks,
 	}
-	var visit func(node prioritiesPlanNode)
-	visit = func(node prioritiesPlanNode) {
+	var visit func(node prioritiesPlanNode, part string)
+	visit = func(node prioritiesPlanNode, part string) {
 		if node.SubplanName == newestEventWalkCTE {
 			reading.walks++
 			reading.walkMilliseconds += node.TotalTime * node.Loops
 			reading.walkBuffers += node.SharedHitBlocks + node.SharedReadBlocks
 		}
 		if node.SubplanName != "" {
+			part = node.SubplanName
 			reading.parts = append(reading.parts, prioritiesPlanPart{
 				name: node.SubplanName, node: node.NodeType, loops: node.Loops,
 				milliseconds: node.TotalTime * node.Loops, buffers: node.SharedHitBlocks + node.SharedReadBlocks,
@@ -289,11 +343,16 @@ func (s prioritiesReadServer) explain(t *testing.T, statement prioritiesReadStat
 		if node.IndexName == newestEventIndex {
 			reading.eventProbes += node.Loops
 		}
+		if node.NodeType == "Index Only Scan" {
+			reading.indexOnlyScans = append(reading.indexOnlyScans, prioritiesIndexOnlyScan{
+				part: part, index: node.IndexName, heapFetches: node.HeapFetches,
+			})
+		}
 		for _, child := range node.Plans {
-			visit(child)
+			visit(child, part)
 		}
 	}
-	visit(top)
+	visit(top, statement.name)
 	var text strings.Builder
 	top.render(&text, 0)
 	reading.text = text.String()
@@ -330,6 +389,7 @@ type prioritiesPlanNode struct {
 	RemovedByJoin    float64              `json:"Rows Removed by Join Filter"`
 	SharedHitBlocks  float64              `json:"Shared Hit Blocks"`
 	SharedReadBlocks float64              `json:"Shared Read Blocks"`
+	HeapFetches      int64                `json:"Heap Fetches"`
 	TempReadBlocks   float64              `json:"Temp Read Blocks"`
 	TempWritten      float64              `json:"Temp Written Blocks"`
 	Plans            []prioritiesPlanNode `json:"Plans"`
@@ -382,6 +442,105 @@ func (node prioritiesPlanNode) render(to *strings.Builder, depth int) {
 	for _, child := range node.Plans {
 		child.render(to, depth+1)
 	}
+}
+
+type prioritiesStatementTime struct {
+	calls              int64
+	executing, planned float64
+}
+
+func requirePgStatStatements(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	var libraries string
+	if err := database.Pool.QueryRow(ctx, "select current_setting('shared_preload_libraries')").Scan(&libraries); err != nil {
+		t.Fatalf("read shared_preload_libraries: %v", err)
+	}
+	if !strings.Contains(libraries, "pg_stat_statements") {
+		t.Fatalf("cannot read pg_stat_statements: the server does not preload it (shared_preload_libraries = %q)", libraries)
+	}
+	if _, err := database.Pool.Exec(ctx, "create extension if not exists pg_stat_statements"); err != nil {
+		t.Fatalf("cannot read pg_stat_statements: create the extension, which the server preloads: %v", err)
+	}
+}
+
+func prioritiesReadCalls(t *testing.T, database *store.Store) map[int64]int64 {
+	t.Helper()
+	requirePgStatStatements(t, database)
+	rows, err := database.Pool.Query(context.Background(), `
+		select queryid, sum(calls)::bigint
+		from pg_stat_statements
+		where dbid = (select oid from pg_database where datname = current_database()) and toplevel and queryid is not null
+		group by queryid`)
+	if err != nil {
+		t.Fatalf("read pg_stat_statements: %v", err)
+	}
+	defer rows.Close()
+	calls := map[int64]int64{}
+	for rows.Next() {
+		var id, counted int64
+		if err := rows.Scan(&id, &counted); err != nil {
+			t.Fatalf("read a row of pg_stat_statements: %v", err)
+		}
+		calls[id] = counted
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read pg_stat_statements: %v", err)
+	}
+	return calls
+}
+
+func prioritiesReadQueryIDs(t *testing.T, database *store.Store, statements []prioritiesReadStatement) []int64 {
+	t.Helper()
+	ctx := context.Background()
+	requirePgStatStatements(t, database)
+	connection, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("cannot read the database's time of the read: take a connection: %v", err)
+	}
+	defer connection.Release()
+	ids := make([]int64, 0, len(statements))
+	for _, statement := range statements {
+		results, err := connection.Conn().PgConn().Exec(ctx, "explain (generic_plan, verbose, format json) "+statement.sql).ReadAll()
+		if err != nil || len(results) != 1 || len(results[0].Rows) != 1 {
+			t.Fatalf("cannot read the database's time of %s: explain it for its query id: %d results, %v", statement.name, len(results), err)
+		}
+		raw := results[0].Rows[0][0]
+		var plans []struct {
+			QueryID *int64 `json:"Query Identifier"`
+		}
+		if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 || plans[0].QueryID == nil {
+			t.Fatalf("cannot read the database's time of %s: EXPLAIN (VERBOSE) names no query id for it (%v): %.300s", statement.name, err, raw)
+		}
+		ids = append(ids, *plans[0].QueryID)
+	}
+	return ids
+}
+
+func prioritiesReadStatementTimes(t *testing.T, database *store.Store, ids []int64) map[int64]prioritiesStatementTime {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select queryid, sum(calls)::bigint, sum(total_exec_time)::float8, sum(total_plan_time)::float8
+		from pg_stat_statements
+		where dbid = (select oid from pg_database where datname = current_database()) and toplevel and queryid = any($1::bigint[])
+		group by queryid`, ids)
+	if err != nil {
+		t.Fatalf("cannot read the database's time of the read: read pg_stat_statements: %v", err)
+	}
+	defer rows.Close()
+	times := make(map[int64]prioritiesStatementTime, len(ids))
+	for rows.Next() {
+		var id int64
+		var counted prioritiesStatementTime
+		if err := rows.Scan(&id, &counted.calls, &counted.executing, &counted.planned); err != nil {
+			t.Fatalf("cannot read the database's time of the read: read a row of pg_stat_statements: %v", err)
+		}
+		times[id] = counted
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("cannot read the database's time of the read: read pg_stat_statements: %v", err)
+	}
+	return times
 }
 
 func readMilliseconds(d time.Duration) float64 {

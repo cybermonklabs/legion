@@ -1,5 +1,5 @@
 {
-  "description": "Raw header blocks stored at an operator's .op end key, as a stream message get's hdrs answers them, fed as they stand to listenerwire.CheckOperatorEndKey: Nats-Expected-Last-Subject-Sequence alone, held once, the header of the operator's compare-and-set put. A row with no refused field is accepted.",
+  "description": "Raw header blocks stored at an operator's .op end key, as a stream message get's hdrs answers them, fed as they stand to listenerwire.CheckOperatorEndKey: Nats-Expected-Last-Subject-Sequence alone, held once, with nonempty ASCII decimal digits whose mathematical value is 0 through 4611686018427387903, including leading zeroes. A row with no refused field is accepted.",
   "rows": [
     {
       "name": "the operator's compare-and-set put at 0",
@@ -8,6 +8,140 @@
     {
       "name": "the operator's compare-and-set put at a revision",
       "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 42\r\n\r\n"
+    },
+    {
+      "name": "the operator's compare-and-set put at padded zero",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 0000\r\n\r\n"
+    },
+    {
+      "name": "the operator's compare-and-set put at a padded revision",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 00042\r\n\r\n"
+    },
+    {
+      "name": "the largest file-store sequence",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 4611686018427387903\r\n\r\n"
+    },
+    {
+      "name": "zero with more than nineteen digits",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 0000000000000000000000000000000000000000000000000000000000000000\r\n\r\n"
+    },
+    {
+      "name": "a revision with many leading zeroes",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 000000000000000000000000000000000000000000000000000000000000000042\r\n\r\n"
+    },
+    {
+      "name": "the largest file-store sequence with many leading zeroes",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 00000000000000000000000000000000000000000000000000000000000000004611686018427387903\r\n\r\n"
+    },
+    {
+      "name": "an empty expected revision disables the server's compare-and-set",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: \r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a nondecimal expected revision",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: abc\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a negative expected revision",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: -1\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "an explicitly positive expected revision",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: +1\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a leading space before the expected revision",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence:  1\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a trailing space after the expected revision",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 1 \r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a leading tab before the expected revision",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: \t1\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a trailing tab after the expected revision",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 1\t\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "whitespace inside the expected revision",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 4 2\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "non-ASCII decimal digits",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: \u0664\u0662\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a decimal point in the expected revision",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 4.2\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "an exponent in the expected revision",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 4e2\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "the first sequence reserved by file storage",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 4611686018427387904\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "the first sequence reserved by file storage with leading zeroes",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 0004611686018427387904\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "the largest int64 is outside the file-store sequence domain",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 9223372036854775807\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "an int64 overflow",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 9223372036854775808\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "the largest uint64 is outside the file-store sequence domain",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 18446744073709551615\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a uint64 overflow that aliases zero",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 18446744073709551616\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a uint64 overflow that aliases one",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 18446744073709551617\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "an expected revision too large for uint64",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 9999999999999999999999999999999999999999999999999999999999999999\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a lowercase expected-revision key",
+      "block": "NATS/1.0\r\nnats-expected-last-subject-sequence: 0\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a differently cased expected-revision key",
+      "block": "NATS/1.0\r\nNats-Expected-Last-Subject-sequence: 0\r\n\r\n",
+      "refused": true
     },
     {
       "name": "a direct get's answer aimed at the key with its four headers",

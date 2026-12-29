@@ -3,8 +3,6 @@ import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
 import {
   copyId,
   fanoutMarkerDigest,
-  gapDigest,
-  gapRangeDigest,
   isPublicationDigestHeader,
   PUBLICATION_DIGEST_HEADER,
   type PublicationId,
@@ -18,7 +16,6 @@ import {
   ENVOY_ROLE_MAILBOX_PREFIX,
   ENVOY_SESSION_MAILBOX_PREFIX,
   isContextId,
-  isNativeSessionId,
   isSubjectToken,
   parseSessionMailboxSubject,
 } from "./envoy-native-subjects";
@@ -30,14 +27,15 @@ import {
   isRandomId,
   isWellFormedText,
   isWholeNumber,
+  JSON_SEQUENCE_MAX,
+  pageTake,
   RANDOM_ID_HEX_LENGTH,
   readNativeJson,
   wholeNumberText,
 } from "./envoy-native-text";
-import { NATS_MAX_CONTROL_LINE_BYTES, SUBJECT_MAX_BYTES } from "./subject";
+import { SUBJECT_MAX_BYTES } from "./subject";
 
 export const ENVOY_MAILBOXES_STREAM = "ENVOY_MAILBOXES";
-export const ENVOY_CONTROL_STREAM = "ENVOY_CONTROL";
 
 export const NATS_STREAM_HEADER = "Nats-Stream";
 export const NATS_SUBJECT_HEADER = "Nats-Subject";
@@ -53,9 +51,10 @@ export const NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_SUBJECT_HEADER =
 export const ORIGIN_SUBJECT_HEADER = "Envoy-Origin-Subject";
 export const ORIGIN_PROJECT_HEADER = "Envoy-Origin-Project";
 export const MAILBOX_STREAM_ID_HEADER = "Envoy-Mailbox-Stream-Id";
-export const MAILBOX_PREDECESSOR_HEADER = "Envoy-Mailbox-Predecessor";
 export const SOURCE_STREAM_ID_HEADER = "Envoy-Source-Stream-Id";
 export const SOURCE_SEQ_HEADER = "Envoy-Source-Seq";
+/** No frame has this header, `GAP_SEQ_HEADER`, `GAP_FROM_HEADER` or `GAP_THROUGH_HEADER`. The decoder
+ *  refuses each by its name, since it passes over an `Envoy-` header that it does not know. */
 export const ROLE_PREDECESSOR_HEADER = "Envoy-Role-Predecessor";
 export const FRAME_HEADER = "Envoy-Frame";
 export const FRAME_REQUEST_HEADER = "Envoy-Frame-Request";
@@ -70,27 +69,16 @@ export const GAP_LOSS_HEADER = "Envoy-Gap-Loss";
 export const SESSION_CONTEXTS_HEADER = "Envoy-Session-Contexts";
 
 export const FANOUT_COPY_TTL = "72h";
-/**
- * The largest partition count fan-out runs, above the 128 at which its benchmark stops. A
- * readiness entry whose `partitions` is above it, or whose `owner_phases` holds more than one
- * entry past it (the router's slot), shows no ownership, and fan-out refuses a larger count at its
- * start; a larger count is selected only once this declaration and both services' specs raise it.
- */
-export const FANOUT_MAX_PARTITIONS = 256;
-export const FANOUT_HOLD_SECONDS_SERIES = "envoy_fanout_hold_seconds";
-export const FANOUT_HOLD_OLDEST_AGE_SERIES = "envoy_fanout_hold_oldest_age_seconds";
 export const ROLE_COPY_TTL = "never";
 export const FANOUT_MSG_ID_PREFIX = "envoy-fanout:";
 export const ROLE_COPY_MSG_ID_PREFIX = "role-copy:";
 
-export const FRAME_KINDS = ["republished", "catchup", "role"] as const;
+export const FRAME_KINDS = ["republished", "catchup"] as const;
 export type FrameKind = (typeof FRAME_KINDS)[number];
-export const SERVICE_FRAME_KINDS = ["catchup", "role"] as const;
-export type ServiceFrameKind = (typeof SERVICE_FRAME_KINDS)[number];
-export const MAILBOX_KINDS = ["session", "role"] as const;
+export const MAILBOX_KINDS = ["session"] as const;
 export type MailboxKind = (typeof MAILBOX_KINDS)[number];
 export const FRAME_ITEM_TYPES = ["copy", "marker", "gap"] as const;
-export const MARKER_KINDS = ["registration", "rebuild_complete", "term", "gap"] as const;
+export const MARKER_KINDS = ["registration", "rebuild_complete", "gap"] as const;
 export type MarkerKind = (typeof MARKER_KINDS)[number];
 export const SESSION_GAP_KINDS = [
   "retention",
@@ -98,15 +86,12 @@ export const SESSION_GAP_KINDS = [
   "repository_withheld",
   "context_unknown",
 ] as const;
-export const ROLE_GAP_KINDS = ["expired", "lost", "retention"] as const;
 export const CATCHUP_GAP_KINDS = ["retention", "stream_replaced", "expired", "lost"] as const;
 export const SESSION_FRAME_GAP_KINDS = ["retention", "withheld"] as const;
 export type GapKind =
   | (typeof SESSION_GAP_KINDS)[number]
-  | (typeof ROLE_GAP_KINDS)[number]
   | (typeof CATCHUP_GAP_KINDS)[number]
   | (typeof SESSION_FRAME_GAP_KINDS)[number];
-export const GAP_FORMS = ["scalar", "range"] as const;
 export const FRAME_REFUSAL_REASONS = [
   "missing_header",
   "forbidden_header",
@@ -119,7 +104,7 @@ export type FrameRefusalReason = (typeof FRAME_REFUSAL_REASONS)[number];
 export const STREAM_ID_MAX_BYTES = 64;
 export const PROJECT_KEY_MAX_BYTES = 10;
 export const JETSTREAM_HEADER_MAX_BYTES = 65535;
-export const JSON_SEQUENCE_MAX = 2 ** 53 - 1;
+export { JSON_SEQUENCE_MAX };
 
 export const STREAM_ID_PATTERN = new RegExp(`^[A-Za-z0-9._-]{1,${STREAM_ID_MAX_BYTES}}$`);
 const DECIMAL = /^(0|[1-9][0-9]*)$/;
@@ -153,23 +138,22 @@ export function isGapLossHeader(value: string): boolean {
   return isDigestHex(value);
 }
 
-function isOriginProject(value: string): boolean {
+export function isOriginProject(value: string): boolean {
   return value === "" || PROJECT_KEY_PATTERN.test(value);
 }
 
-function isOriginSubject(value: string): boolean {
+export function isOriginSubject(value: string): boolean {
   return (
     value !== "" && utf8Bytes(value) <= SUBJECT_MAX_BYTES && value.split(".").every(isSubjectToken)
   );
 }
 
-function mailboxKindOf(subject: string): MailboxKind | undefined {
-  if (parseSessionMailboxSubject(subject) !== undefined) return "session";
+function isRoleMailboxSubject(subject: string): boolean {
   if (!subject.startsWith(ENVOY_ROLE_MAILBOX_PREFIX) || utf8Bytes(subject) > SUBJECT_MAX_BYTES) {
-    return undefined;
+    return false;
   }
   const tokens = subject.slice(ENVOY_ROLE_MAILBOX_PREFIX.length).split(".");
-  return tokens.length === 2 && tokens.every(isSubjectToken) ? "role" : undefined;
+  return tokens.length === 2 && tokens.every(isSubjectToken);
 }
 
 export function formatSequence(seq: bigint): string {
@@ -181,33 +165,6 @@ export function parseSequence(value: string): bigint | undefined {
   if (!DECIMAL.test(value) || value.length > DIGITS_U64) return undefined;
   const seq = BigInt(value);
   return seq <= SEQUENCE_MAX ? seq : undefined;
-}
-
-export const MAILBOX_PREDECESSOR_TIME_MAX_MS = Number(INT64_MAX / 1_000_000n);
-
-export const MAILBOX_PREDECESSOR_PATTERN = /^([1-9][0-9]{0,19}) (0|[1-9][0-9]{0,12})$/;
-
-export interface MailboxPredecessor {
-  readonly seq: bigint;
-  readonly unixMs: bigint;
-}
-
-export function formatMailboxPredecessor(predecessor: MailboxPredecessor): string {
-  const { seq, unixMs } = predecessor;
-  if (seq < 1n || seq > SEQUENCE_MAX) throw new RangeError(`${seq} is no predecessor's sequence`);
-  if (unixMs < 0n || unixMs > BigInt(MAILBOX_PREDECESSOR_TIME_MAX_MS)) {
-    throw new RangeError(`${unixMs} ms is no stored time`);
-  }
-  return `${seq} ${unixMs}`;
-}
-
-export function parseMailboxPredecessor(value: string): MailboxPredecessor | undefined {
-  const match = MAILBOX_PREDECESSOR_PATTERN.exec(value);
-  if (match === null) return undefined;
-  const seq = BigInt(match[1] as string);
-  const unixMs = BigInt(match[2] as string);
-  if (seq > SEQUENCE_MAX || unixMs > BigInt(MAILBOX_PREDECESSOR_TIME_MAX_MS)) return undefined;
-  return { seq, unixMs };
 }
 
 export function formatNatsTimeStamp(ns: bigint): string {
@@ -287,11 +244,6 @@ const SESSION_COPY_ENVOY_BYTES =
   headerLineBytes(ORIGIN_PROJECT_HEADER, PROJECT_KEY_MAX_BYTES) +
   headerLineBytes(SOURCE_STREAM_ID_HEADER, STREAM_ID_MAX_BYTES) +
   headerLineBytes(SOURCE_SEQ_HEADER, DIGITS_U64);
-const ROLE_COPY_ENVOY_BYTES =
-  headerLineBytes(PUBLICATION_DIGEST_HEADER, DIGEST_HEX_LENGTH) +
-  headerLineBytes(ORIGIN_SUBJECT_HEADER, SUBJECT_MAX_BYTES) +
-  headerLineBytes(ORIGIN_PROJECT_HEADER, PROJECT_KEY_MAX_BYTES) +
-  headerLineBytes(ROLE_PREDECESSOR_HEADER, DIGITS_U64);
 
 export const FANOUT_COPY_HEADER_BASE_BYTES =
   HEADER_PREAMBLE.length +
@@ -307,10 +259,6 @@ export const FANOUT_COPY_HEADER_BASE_BYTES =
   ) +
   headerLineBytes(MAILBOX_STREAM_ID_HEADER, STREAM_ID_MAX_BYTES) +
   SESSION_COPY_ENVOY_BYTES +
-  headerLineBytes(
-    MAILBOX_PREDECESSOR_HEADER,
-    DIGITS_U64 + 1 + String(MAILBOX_PREDECESSOR_TIME_MAX_MS).length
-  ) +
   LINE_END.length;
 
 export const ROLE_COPY_HEADER_MAX_BYTES =
@@ -319,7 +267,9 @@ export const ROLE_COPY_HEADER_MAX_BYTES =
   headerLineBytes(NATS_MSG_ID_HEADER, ROLE_COPY_MSG_ID_PREFIX.length + DIGEST_HEX_LENGTH) +
   headerLineBytes(NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER, DIGITS_U64) +
   headerLineBytes(MAILBOX_STREAM_ID_HEADER, STREAM_ID_MAX_BYTES) +
-  ROLE_COPY_ENVOY_BYTES +
+  headerLineBytes(PUBLICATION_DIGEST_HEADER, DIGEST_HEX_LENGTH) +
+  headerLineBytes(ORIGIN_SUBJECT_HEADER, SUBJECT_MAX_BYTES) +
+  headerLineBytes(ORIGIN_PROJECT_HEADER, PROJECT_KEY_MAX_BYTES) +
   LINE_END.length;
 
 function republishLinesBytes(subjectBytes: number): number {
@@ -347,42 +297,16 @@ function sessionContextsLineBytes(ids: number): number {
   );
 }
 
-const ROLE_HOLDER_MAX_BYTES = ENVOY_NATIVE_SESSION_ID_MAX_BYTES;
-
-function serviceFrameHeaderMax(
-  kind: ServiceFrameKind,
-  mailboxSubjectBytes: number,
-  copyEnvoyBytes: number
-): number {
-  const request =
-    kind === "catchup"
-      ? RANDOM_ID_HEX_LENGTH
-      : ROLE_HOLDER_MAX_BYTES + 1 + DIGITS_U64 + 1 + DIGITS_U64;
-  return (
-    HEADER_PREAMBLE.length +
-    republishLinesBytes(mailboxSubjectBytes) +
-    headerLineBytes(MAILBOX_STREAM_ID_HEADER, STREAM_ID_MAX_BYTES) +
-    headerLineBytes(FRAME_HEADER, kind.length) +
-    headerLineBytes(FRAME_REQUEST_HEADER, request) +
-    copyEnvoyBytes +
-    LINE_END.length
-  );
-}
-
-const SESSION_RETENTION_GAP_BYTES =
+export const SESSION_SERVICE_FRAME_HEADER_BASE_BYTES =
+  HEADER_PREAMBLE.length +
+  republishLinesBytes(SESSION_MAILBOX_SUBJECT_MAX_BYTES) +
+  headerLineBytes(MAILBOX_STREAM_ID_HEADER, STREAM_ID_MAX_BYTES) +
+  headerLineBytes(FRAME_HEADER, "catchup".length) +
+  headerLineBytes(FRAME_REQUEST_HEADER, RANDOM_ID_HEX_LENGTH) +
+  SESSION_COPY_ENVOY_BYTES +
   headerLineBytes(GAP_KIND_HEADER, "retention".length) +
-  headerLineBytes(GAP_FIRST_SEQ_HEADER, DIGITS_U64);
-
-export const SESSION_SERVICE_FRAME_HEADER_BASE_BYTES = serviceFrameHeaderMax(
-  "catchup",
-  SESSION_MAILBOX_SUBJECT_MAX_BYTES,
-  SESSION_COPY_ENVOY_BYTES + SESSION_RETENTION_GAP_BYTES
-);
-
-export const ROLE_SERVICE_FRAME_HEADER_MAX_BYTES = Math.max(
-  serviceFrameHeaderMax("catchup", SUBJECT_MAX_BYTES, ROLE_COPY_ENVOY_BYTES),
-  serviceFrameHeaderMax("role", SUBJECT_MAX_BYTES, ROLE_COPY_ENVOY_BYTES)
-);
+  headerLineBytes(GAP_FIRST_SEQ_HEADER, DIGITS_U64) +
+  LINE_END.length;
 
 export const SESSION_CONTEXTS_MAX_IDS = Math.floor(
   (JETSTREAM_HEADER_MAX_BYTES -
@@ -421,13 +345,10 @@ export function copyHeaderFits(bytes: number, contextCap: number): boolean {
 
 export function serviceFrameHeaderMaxBytes(contextCap: number): number {
   checkContextCap(contextCap);
-  return Math.max(
-    SESSION_SERVICE_FRAME_HEADER_BASE_BYTES + sessionContextsLineBytes(contextCap),
-    ROLE_SERVICE_FRAME_HEADER_MAX_BYTES
-  );
+  return SESSION_SERVICE_FRAME_HEADER_BASE_BYTES + sessionContextsLineBytes(contextCap);
 }
 
-export const NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES = 83_183 + 4_608;
+export const NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES = 82_589 + 4_608;
 
 function checkSourceLimit(sourceLimit: number): void {
   if (!Number.isSafeInteger(sourceLimit) || sourceLimit < 1) {
@@ -463,12 +384,6 @@ export function serviceFrameMaxBytes(sourceLimit: number, contextCap: number): n
     sourceLimit
   );
 }
-
-export const ROLE_SERVICE_FRAME_MAX_BYTES =
-  ROLE_SERVICE_FRAME_HEADER_MAX_BYTES +
-  NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES +
-  NATS_MAX_CONTROL_LINE_BYTES +
-  LINE_END.length;
 
 export function sessionContextsHeaderValue(
   contexts: readonly string[],
@@ -526,7 +441,7 @@ export interface RoleCopyInput {
   readonly originProject: string;
   readonly mailboxSubject: string;
   readonly mailboxStreamId: string;
-  readonly predecessor: bigint;
+  readonly expectedLastSubjectSequence: bigint;
 }
 
 function checkCopyCommon(originSubject: string, originProject: string, mailboxStreamId: string) {
@@ -588,7 +503,6 @@ export function buildFanoutCopyHeader(input: FanoutCopyInput): NativeHeaders {
 export type FanoutMarkerKind =
   | "registration"
   | "rebuild_complete"
-  | "term"
   | (typeof SESSION_GAP_KINDS)[number];
 
 export interface FanoutMarkerInput {
@@ -607,7 +521,6 @@ export interface FanoutMarkerInput {
   readonly gapLoss?: string;
   readonly fencePartition: bigint;
   readonly fenceSeq: bigint;
-  readonly expectedSeq?: bigint;
   readonly nonce?: string;
 }
 
@@ -639,18 +552,6 @@ function checkFanoutMarker(input: FanoutMarkerInput): void {
   const rebuild = (input.recoveryId ?? "") !== "";
   const gap = gapStreamId !== "" || gapFirstSeq !== 0n;
   const loss = gapContext !== "" || gapLoss !== "";
-  const fenced = input.fencePartition !== 0n || input.fenceSeq !== 0n;
-  if (input.kind === "term") {
-    if (registration || rebuild || gap || loss || fenced) {
-      throw new TypeError(
-        "a term marker names no registration record, recovery, gap, loss or fence: its one condition is its own mailbox subject's last sequence"
-      );
-    }
-    return;
-  }
-  if ((input.expectedSeq ?? 0n) !== 0n) {
-    throw new TypeError("only a term marker names an expected sequence of its own mailbox subject");
-  }
   if (input.kind === "registration") {
     if (
       !isStreamId(sourceStreamId) ||
@@ -710,13 +611,11 @@ export function fanoutMarkerId(input: FanoutMarkerInput): string {
     );
   }
   const kindInputs =
-    input.kind === "term"
-      ? []
-      : input.kind === "rebuild_complete"
-        ? [input.recoveryId as string]
-        : input.kind === "context_unknown"
-          ? [{ digest: input.gapLoss as string }]
-          : [input.gapStreamId as string, input.gapFirstSeq as bigint];
+    input.kind === "rebuild_complete"
+      ? [input.recoveryId as string]
+      : input.kind === "context_unknown"
+        ? [{ digest: input.gapLoss as string }]
+        : [input.gapStreamId as string, input.gapFirstSeq as bigint];
   return fanoutMarkerDigest(input.kind, kindInputs, input.mailboxSubject);
 }
 
@@ -728,18 +627,8 @@ export function buildFanoutMarkerHeader(input: FanoutMarkerInput): NativeHeaders
   if (input.nonce !== undefined && !isRandomId(input.nonce)) {
     throw new TypeError("a retry nonce is 32 lowercase hex characters");
   }
-  if (input.kind === "term" && input.nonce === undefined) {
-    throw new TypeError("each publish of a term marker carries a nonce of its own");
-  }
   const gapKind = isSessionGapKind(input.kind) ? input.kind : undefined;
   const headers = fanoutWriterHeaders(id, input.nonce, input.fencePartition, input.fenceSeq);
-  if (input.kind === "term") {
-    headers[2] = [
-      NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER,
-      formatSequence(input.expectedSeq ?? 0n),
-    ];
-    headers[3] = [NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_SUBJECT_HEADER, input.mailboxSubject];
-  }
   headers.push(
     [MAILBOX_STREAM_ID_HEADER, input.mailboxStreamId],
     [MARKER_HEADER, gapKind === undefined ? input.kind : "gap"]
@@ -763,49 +652,33 @@ export function buildFanoutMarkerHeader(input: FanoutMarkerInput): NativeHeaders
 
 export function buildRoleCopyHeader(input: RoleCopyInput): NativeHeaders {
   checkCopyCommon(input.originSubject, input.originProject, input.mailboxStreamId);
-  if (mailboxKindOf(input.mailboxSubject) !== "role") {
+  if (!isRoleMailboxSubject(input.mailboxSubject)) {
     throw new TypeError("a role copy goes to a role mailbox");
   }
   const digest = publicationDigest(input.sender, input.publicationId, input.originSubject);
-  const predecessor = formatSequence(input.predecessor);
   return [
     [NATS_TTL_HEADER, ROLE_COPY_TTL],
     [NATS_MSG_ID_HEADER, `${ROLE_COPY_MSG_ID_PREFIX}${digest}`],
-    [NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER, predecessor],
+    [NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER, formatSequence(input.expectedLastSubjectSequence)],
     [PUBLICATION_DIGEST_HEADER, digest],
     [ORIGIN_SUBJECT_HEADER, input.originSubject],
     [ORIGIN_PROJECT_HEADER, input.originProject],
     [MAILBOX_STREAM_ID_HEADER, input.mailboxStreamId],
-    [ROLE_PREDECESSOR_HEADER, predecessor],
   ];
 }
 
-interface CopyOrigin {
+export interface FrameCopy {
   readonly publication_digest: string;
   readonly origin_subject: string;
   readonly origin_project: string;
+  readonly source_stream_id: string;
+  readonly source_seq: bigint;
+  readonly session_contexts: readonly string[];
 }
-
-export type FrameCopy =
-  | (CopyOrigin & {
-      readonly source_stream_id: string;
-      readonly source_seq: bigint;
-      readonly session_contexts: readonly string[];
-    })
-  | (CopyOrigin & {
-      readonly source_stream_id?: never;
-      readonly source_seq?: never;
-      readonly session_contexts?: never;
-    });
 
 export interface FrameGap {
   readonly kind: GapKind;
-  readonly form?: (typeof GAP_FORMS)[number];
   readonly first_seq?: bigint;
-  readonly covered_seq?: bigint;
-  readonly from?: bigint;
-  readonly through?: bigint;
-  readonly digest?: string;
   readonly context?: string;
   readonly loss?: string;
 }
@@ -822,28 +695,20 @@ export type FrameItem =
       readonly marker: "registration";
       readonly marker_source: MarkerSource;
     }
-  | { readonly type: "marker"; readonly marker: "rebuild_complete" | "term" }
+  | { readonly type: "marker"; readonly marker: "rebuild_complete" }
   | { readonly type: "gap"; readonly gap: FrameGap };
-
-export interface RoleFrameRequest {
-  readonly holder: string;
-  readonly holder_generation: bigint;
-  readonly holder_epoch: bigint;
-}
 
 export interface NativeFrame {
   readonly kind: FrameKind;
   readonly mailbox: MailboxKind;
   readonly subject: string;
-  readonly mailbox_session?: string;
-  readonly mailbox_context?: string;
+  readonly mailbox_session: string;
+  readonly mailbox_context: string;
   readonly sequence: bigint;
   readonly stored_at_ns: bigint;
   readonly last_sequence: bigint;
   readonly mailbox_stream_id: string;
   readonly catchup_request_id?: string;
-  readonly role_request?: RoleFrameRequest;
-  readonly role_predecessor?: bigint;
   readonly gap_before?: FrameGap;
   readonly item: FrameItem;
 }
@@ -940,18 +805,6 @@ function requiredValue(map: Map<string, string>, name: string, valid: (value: st
   return value;
 }
 
-function parseRoleRequest(value: string): RoleFrameRequest | undefined {
-  const parts = value.split(".");
-  if (parts.length !== 3) return undefined;
-  const [holder, generation, epoch] = parts as [string, string, string];
-  const holderGeneration = parseSequence(generation);
-  const holderEpoch = parseSequence(epoch);
-  if (!isNativeSessionId(holder) || holderGeneration === undefined || holderEpoch === undefined) {
-    return undefined;
-  }
-  return { holder, holder_generation: holderGeneration, holder_epoch: holderEpoch };
-}
-
 function readSessionContexts(value: string, subject: string): readonly string[] {
   const contexts = parseSessionContextsHeader(value, SESSION_CONTEXTS_MAX_IDS);
   const mailbox = parseSessionMailboxSubject(subject);
@@ -977,14 +830,7 @@ function readWithheld(map: Map<string, string>, sequence: bigint, body: Uint8Arr
   return { type: "gap", gap: { kind: "withheld", first_seq: firstSeq } };
 }
 
-function readItem(
-  map: Map<string, string>,
-  mailbox: MailboxKind,
-  subject: string,
-  sequence: bigint,
-  streamId: string,
-  gapBefore: boolean
-): FrameItem {
+function readItem(map: Map<string, string>, subject: string, gapBefore: boolean): FrameItem {
   const marker = map.get(MARKER_HEADER);
   if (marker === undefined) {
     forbid(
@@ -993,15 +839,9 @@ function readItem(
         ? [GAP_SEQ_HEADER, GAP_FROM_HEADER, GAP_THROUGH_HEADER, ...LOSS_HEADERS]
         : GAP_HEADERS
     );
-    const origin: CopyOrigin = {
-      publication_digest: requiredValue(map, PUBLICATION_DIGEST_HEADER, isPublicationDigestHeader),
-      origin_subject: requiredValue(map, ORIGIN_SUBJECT_HEADER, isOriginSubject),
-      origin_project: requiredValue(map, ORIGIN_PROJECT_HEADER, isOriginProject),
-    };
-    if (mailbox === "role") {
-      forbid(map, [SOURCE_STREAM_ID_HEADER, SOURCE_SEQ_HEADER, SESSION_CONTEXTS_HEADER]);
-      return { type: "copy", copy: origin };
-    }
+    const digest = requiredValue(map, PUBLICATION_DIGEST_HEADER, isPublicationDigestHeader);
+    const originSubject = requiredValue(map, ORIGIN_SUBJECT_HEADER, isOriginSubject);
+    const originProject = requiredValue(map, ORIGIN_PROJECT_HEADER, isOriginProject);
     const sourceStreamId = requiredValue(map, SOURCE_STREAM_ID_HEADER, isStreamId);
     const sourceSeq = requiredSequence(map, SOURCE_SEQ_HEADER);
     if (sourceSeq < 1n) refuse("invalid_header", SOURCE_SEQ_HEADER);
@@ -1009,28 +849,20 @@ function readItem(
     return {
       type: "copy",
       copy: {
-        ...origin,
+        publication_digest: digest,
+        origin_subject: originSubject,
+        origin_project: originProject,
         source_stream_id: sourceStreamId,
         source_seq: sourceSeq,
         session_contexts: contexts,
       },
     };
   }
-  if (
-    !(MARKER_KINDS as readonly string[]).includes(marker) ||
-    (mailbox === "role" && marker !== "gap")
-  ) {
+  if (!(MARKER_KINDS as readonly string[]).includes(marker)) {
     refuse("invalid_header", MARKER_HEADER);
   }
   forbid(map, marker === "registration" ? REGISTRATION_FORBIDDEN_HEADERS : COPY_ONLY_HEADERS);
-  if (mailbox === "role") {
-    const digest = map.get(PUBLICATION_DIGEST_HEADER);
-    if (digest !== undefined && !isPublicationDigestHeader(digest)) {
-      refuse("invalid_header", PUBLICATION_DIGEST_HEADER);
-    }
-  } else {
-    forbid(map, [PUBLICATION_DIGEST_HEADER]);
-  }
+  forbid(map, [PUBLICATION_DIGEST_HEADER]);
   if (marker === "registration") {
     forbid(map, GAP_HEADERS);
     const sourceStreamId = requiredValue(map, SOURCE_STREAM_ID_HEADER, isStreamId);
@@ -1038,56 +870,20 @@ function readItem(
     if (seq < 1n) refuse("invalid_header", SOURCE_SEQ_HEADER);
     return { type: "marker", marker, marker_source: { stream_id: sourceStreamId, seq } };
   }
-  if (marker === "rebuild_complete" || marker === "term") {
+  if (marker === "rebuild_complete") {
     forbid(map, GAP_HEADERS);
     return { type: "marker", marker };
   }
-  const kinds: readonly string[] = mailbox === "session" ? SESSION_GAP_KINDS : ROLE_GAP_KINDS;
+  const kinds: readonly string[] = SESSION_GAP_KINDS;
   const kind = requiredValue(map, GAP_KIND_HEADER, (value) => kinds.includes(value)) as GapKind;
-  if (mailbox === "session") {
-    forbid(map, [GAP_SEQ_HEADER, GAP_FROM_HEADER, GAP_THROUGH_HEADER]);
-    if (kind !== "context_unknown") {
-      forbid(map, LOSS_HEADERS);
-      return { type: "gap", gap: { kind } };
-    }
-    const context = requiredValue(map, GAP_CONTEXT_HEADER, isGapContextHeader);
-    const loss = requiredValue(map, GAP_LOSS_HEADER, isGapLossHeader);
-    return { type: "gap", gap: { kind, context, loss } };
+  forbid(map, [GAP_SEQ_HEADER, GAP_FROM_HEADER, GAP_THROUGH_HEADER]);
+  if (kind !== "context_unknown") {
+    forbid(map, LOSS_HEADERS);
+    return { type: "gap", gap: { kind } };
   }
-  forbid(map, LOSS_HEADERS);
-  if (kind === "lost") {
-    forbid(map, [GAP_SEQ_HEADER, GAP_FROM_HEADER, GAP_THROUGH_HEADER]);
-    return { type: "gap", gap: scalarGap(kind, subject, streamId, sequence) };
-  }
-  if (kind === "retention" && (map.has(GAP_FROM_HEADER) || map.has(GAP_THROUGH_HEADER))) {
-    forbid(map, [GAP_SEQ_HEADER]);
-    const from = requiredSequence(map, GAP_FROM_HEADER);
-    const through = requiredSequence(map, GAP_THROUGH_HEADER);
-    if (from >= through) refuse("invalid_header", GAP_THROUGH_HEADER);
-    return {
-      type: "gap",
-      gap: {
-        kind,
-        form: "range",
-        from,
-        through,
-        digest: gapRangeDigest(subject, streamId, from, through),
-      },
-    };
-  }
-  forbid(map, [GAP_FROM_HEADER, GAP_THROUGH_HEADER]);
-  const covered = requiredSequence(map, GAP_SEQ_HEADER);
-  if (covered < 1n || covered > sequence) refuse("invalid_header", GAP_SEQ_HEADER);
-  return { type: "gap", gap: scalarGap(kind, subject, streamId, covered) };
-}
-
-function scalarGap(kind: GapKind, subject: string, streamId: string, covered: bigint): FrameGap {
-  return {
-    kind,
-    form: "scalar",
-    covered_seq: covered,
-    digest: gapDigest(subject, streamId, covered),
-  };
+  const context = requiredValue(map, GAP_CONTEXT_HEADER, isGapContextHeader);
+  const loss = requiredValue(map, GAP_LOSS_HEADER, isGapLossHeader);
+  return { type: "gap", gap: { kind, context, loss } };
 }
 
 function decode(headers: NativeHeaders, body: Uint8Array): NativeFrame {
@@ -1098,8 +894,8 @@ function decode(headers: NativeHeaders, body: Uint8Array): NativeFrame {
   if (frame === undefined) {
     kind = "republished";
     forbid(map, [FRAME_REQUEST_HEADER]);
-  } else if ((SERVICE_FRAME_KINDS as readonly string[]).includes(frame)) {
-    kind = frame as ServiceFrameKind;
+  } else if (frame === "catchup") {
+    kind = frame;
     forbid(map, REPUBLISH_KEPT);
   } else {
     refuse("invalid_header", FRAME_HEADER);
@@ -1112,14 +908,8 @@ function decode(headers: NativeHeaders, body: Uint8Array): NativeFrame {
   if (unknown !== undefined) refuse("forbidden_header", unknown);
 
   const subject = required(map, NATS_SUBJECT_HEADER);
-  const mailbox = mailboxKindOf(subject);
-  if (
-    mailbox === undefined ||
-    (kind === "republished" && mailbox !== "session") ||
-    (kind === "role" && mailbox !== "role")
-  ) {
-    refuse("invalid_header", NATS_SUBJECT_HEADER);
-  }
+  const owner = parseSessionMailboxSubject(subject);
+  if (owner === undefined) refuse("invalid_header", NATS_SUBJECT_HEADER);
   const sequence = requiredSequence(map, NATS_SEQUENCE_HEADER);
   if (sequence < 1n) refuse("invalid_header", NATS_SEQUENCE_HEADER);
   const storedAt = parseNatsTimeStamp(required(map, NATS_TIME_STAMP_HEADER));
@@ -1127,48 +917,31 @@ function decode(headers: NativeHeaders, body: Uint8Array): NativeFrame {
   const lastSequence = requiredSequence(map, NATS_LAST_SEQUENCE_HEADER);
   if (lastSequence >= sequence) refuse("invalid_header", NATS_LAST_SEQUENCE_HEADER);
   const streamId = requiredValue(map, MAILBOX_STREAM_ID_HEADER, isStreamId);
-  let catchupRequestId: string | undefined;
-  let roleRequest: RoleFrameRequest | undefined;
-  if (kind === "catchup") {
-    catchupRequestId = requiredValue(map, FRAME_REQUEST_HEADER, isRandomId);
-  } else if (kind === "role") {
-    roleRequest = parseRoleRequest(required(map, FRAME_REQUEST_HEADER));
-    if (roleRequest === undefined) refuse("invalid_header", FRAME_REQUEST_HEADER);
-  }
-  let rolePredecessor: bigint | undefined;
-  if (mailbox === "role") {
-    rolePredecessor = requiredSequence(map, ROLE_PREDECESSOR_HEADER);
-    if (rolePredecessor >= sequence) refuse("invalid_header", ROLE_PREDECESSOR_HEADER);
-  } else {
-    forbid(map, [ROLE_PREDECESSOR_HEADER]);
-  }
-  const sessionCatchup = kind === "catchup" && mailbox === "session";
+  const catchup = kind === "catchup";
+  const catchupRequestId = catchup
+    ? requiredValue(map, FRAME_REQUEST_HEADER, isRandomId)
+    : undefined;
+  forbid(map, [ROLE_PREDECESSOR_HEADER]);
   let gapBefore: FrameGap | undefined;
   let item: FrameItem;
-  if (sessionCatchup && map.get(GAP_KIND_HEADER) === "withheld") {
+  if (catchup && map.get(GAP_KIND_HEADER) === "withheld") {
     item = readWithheld(map, sequence, body);
   } else {
-    gapBefore =
-      sessionCatchup && !map.has(MARKER_HEADER) ? readGapBefore(map, sequence) : undefined;
+    gapBefore = catchup && !map.has(MARKER_HEADER) ? readGapBefore(map, sequence) : undefined;
     if (gapBefore === undefined) forbid(map, [GAP_FIRST_SEQ_HEADER]);
-    item = readItem(map, mailbox, subject, sequence, streamId, gapBefore !== undefined);
+    item = readItem(map, subject, gapBefore !== undefined);
   }
-  if (kind === "role" && lastSequence !== rolePredecessor) {
-    refuse("invalid_header", NATS_LAST_SEQUENCE_HEADER);
-  }
-  const owner = mailbox === "session" ? parseSessionMailboxSubject(subject) : undefined;
   return {
     kind,
-    mailbox,
+    mailbox: "session",
     subject,
-    ...(owner === undefined ? {} : { mailbox_session: owner.sid, mailbox_context: owner.ctx }),
+    mailbox_session: owner.sid,
+    mailbox_context: owner.ctx,
     sequence,
     stored_at_ns: storedAt,
     last_sequence: lastSequence,
     mailbox_stream_id: streamId,
     ...(catchupRequestId === undefined ? {} : { catchup_request_id: catchupRequestId }),
-    ...(roleRequest === undefined ? {} : { role_request: roleRequest }),
-    ...(rolePredecessor === undefined ? {} : { role_predecessor: rolePredecessor }),
     ...(gapBefore === undefined ? {} : { gap_before: gapBefore }),
     item,
   };
@@ -1194,55 +967,34 @@ export interface StoredCopy {
   readonly headers: NativeHeaders;
 }
 
-export type ServiceFrameInput =
-  | {
-      readonly kind: "catchup";
-      readonly stored: StoredCopy;
-      readonly readStreamId: string;
-      readonly requestId: string;
-      readonly lastSequence: bigint;
-      readonly retentionGap?: boolean;
-      readonly withheld?: boolean;
-      readonly retentionGapItem?: boolean;
-    }
-  | {
-      readonly kind: "role";
-      readonly stored: StoredCopy;
-      readonly readStreamId: string;
-      readonly holder: string;
-      readonly holderGeneration: bigint;
-      readonly holderEpoch: bigint;
-    };
+export interface ServiceFrameInput {
+  readonly stored: StoredCopy;
+  readonly readStreamId: string;
+  readonly requestId: string;
+  readonly lastSequence: bigint;
+  readonly retentionGap?: boolean;
+  readonly withheld?: boolean;
+}
 
 const NO_BODY = new Uint8Array(0);
 
 export function buildServiceFrame(input: ServiceFrameInput): FrameResult<NativeHeaders> {
   return attempt(() => {
     const stored = headerMap(input.stored.headers);
-    let lastSequence: bigint;
-    let request: string;
-    if (input.kind === "catchup") {
-      lastSequence = input.lastSequence;
-      request = input.requestId;
-    } else {
-      lastSequence = requiredSequence(stored, ROLE_PREDECESSOR_HEADER);
-      request = `${input.holder}.${formatSequence(input.holderGeneration)}.${formatSequence(input.holderEpoch)}`;
-    }
-    const withheld = input.kind === "catchup" && input.withheld === true;
-    const gapItem = input.kind === "catchup" && input.retentionGapItem === true;
+    const withheld = input.withheld === true;
     const sequence = formatSequence(input.stored.sequence);
     const headers: [string, string][] = [
       [NATS_STREAM_HEADER, ENVOY_MAILBOXES_STREAM],
       [NATS_SUBJECT_HEADER, input.stored.subject],
       [NATS_SEQUENCE_HEADER, sequence],
       [NATS_TIME_STAMP_HEADER, formatNatsTimeStamp(input.stored.storedAtNs)],
-      [NATS_LAST_SEQUENCE_HEADER, formatSequence(lastSequence)],
+      [NATS_LAST_SEQUENCE_HEADER, formatSequence(input.lastSequence)],
       [MAILBOX_STREAM_ID_HEADER, input.readStreamId],
-      [FRAME_HEADER, input.kind],
-      [FRAME_REQUEST_HEADER, request],
+      [FRAME_HEADER, "catchup"],
+      [FRAME_REQUEST_HEADER, input.requestId],
     ];
-    if (withheld || gapItem) {
-      if (mailboxKindOf(input.stored.subject) !== "session") {
+    if (withheld) {
+      if (parseSessionMailboxSubject(input.stored.subject) === undefined) {
         refuse("invalid_header", NATS_SUBJECT_HEADER);
       }
       forbid(stored, [MARKER_HEADER]);
@@ -1252,8 +1004,7 @@ export function buildServiceFrame(input: ServiceFrameInput): FrameResult<NativeH
         if (value !== undefined) headers.push([name, value]);
       }
     }
-    if (gapItem) headers.push([MARKER_HEADER, "gap"], [GAP_KIND_HEADER, "retention"]);
-    if (input.kind === "catchup" && input.retentionGap === true) {
+    if (input.retentionGap === true) {
       headers.push([GAP_KIND_HEADER, "retention"], [GAP_FIRST_SEQ_HEADER, sequence]);
     }
     if (withheld) headers.push([GAP_KIND_HEADER, "withheld"], [GAP_FIRST_SEQ_HEADER, sequence]);
@@ -1283,13 +1034,6 @@ export function decodeCatchupGap(text: string): CatchupGap | null | undefined {
   }
   if (!isWholeNumber(firstSeq, JSON_SEQUENCE_MAX) || firstSeq < 1) return undefined;
   return { kind: kind as CatchupGap["kind"], first_seq: BigInt(firstSeq) };
-}
-
-export function encodeCatchupGap(gap: CatchupGap | null): string {
-  if (gap === null) return "null";
-  if (!CATCHUP_GAP_KINDS.includes(gap.kind))
-    throw new TypeError(`${gap.kind} is no catch-up gap kind`);
-  return `{"kind":${jsonString(gap.kind)},"first_seq":${wholeNumberText(gap.first_seq, JSON_SEQUENCE_MAX)}}`;
 }
 
 export const RESTORED_THROUGH_FIELD = "restored_through" as const;
@@ -1357,86 +1101,14 @@ export function encodeStoredReadPage(page: StoredReadPage): string {
   if (page.messages.length > STORED_READ_PAGE_MAX_ITEMS) {
     throw new RangeError(`a page holds at most ${STORED_READ_PAGE_MAX_ITEMS} messages`);
   }
-  return `{"stream_id":${jsonString(page.stream_id)},"messages":[${page.messages.map(encodeItem).join(",")}],"next_seq":${wholeNumberText(page.next_seq, JSON_SEQUENCE_MAX)},"gap":${encodeCatchupGap(page.gap)},"bound_ended":${page.bound_ended},"max_wait_ms":${STORED_READ_MAX_WAIT_MS}}`;
-}
-
-type PageFields<K extends string> = { readonly [P in K]?: unknown };
-
-function pageObject<K extends string>(what: string, value: unknown): PageFields<K> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError(`${what} is not a JSON object`);
+  if (page.gap !== null && !CATCHUP_GAP_KINDS.includes(page.gap.kind)) {
+    throw new TypeError(`${page.gap.kind} is no catch-up gap kind`);
   }
-  return value as PageFields<K>;
-}
-
-function canonicalBase64(what: string, text: string): Uint8Array {
-  let bytes: Uint8Array;
-  try {
-    bytes = Uint8Array.from(atob(text), (character) => character.charCodeAt(0));
-  } catch {
-    throw new TypeError(`${what} is not standard base64`);
-  }
-  if (base64(bytes, BASE64_ALPHABET, true) !== text)
-    throw new TypeError(`${what} is not canonical base64`);
-  return bytes;
-}
-
-export function decodeStoredReadPage(text: string): StoredReadPage {
-  const page = pageObject<
-    "stream_id" | "messages" | "next_seq" | "gap" | "bound_ended" | "max_wait_ms"
-  >("a stored-read page", readNativeJson(text));
-  const streamId = page.stream_id;
-  if (typeof streamId !== "string" || !isStreamId(streamId)) {
-    throw new TypeError("the page's stream_id is no stream id");
-  }
-  const messages = page.messages;
-  if (!Array.isArray(messages) || messages.length > STORED_READ_PAGE_MAX_ITEMS) {
-    throw new TypeError(
-      `the page's messages is not a list of at most ${STORED_READ_PAGE_MAX_ITEMS}`
-    );
-  }
-  const items = messages.map((entry, i): StoredReadItem => {
-    const what = `the page's messages[${i}]`;
-    const item = pageObject<"seq" | "subject" | "stored_at" | "envelope">(what, entry);
-    if (!isWholeNumber(item.seq, JSON_SEQUENCE_MAX))
-      throw new TypeError(`${what} seq is not a sequence`);
-    const subject = item.subject;
-    if (typeof subject !== "string" || subject === "" || utf8Bytes(subject) > SUBJECT_MAX_BYTES) {
-      throw new TypeError(`${what} subject is not a subject`);
-    }
-    const stamp = item.stored_at;
-    const storedAt = typeof stamp === "string" ? parseNatsTimeStamp(stamp) : undefined;
-    if (storedAt === undefined || formatNatsTimeStamp(storedAt) !== stamp) {
-      throw new TypeError(`${what} stored_at is not a Nats-Time-Stamp`);
-    }
-    const envelope = item.envelope;
-    if (typeof envelope !== "string") throw new TypeError(`${what} envelope is not base64`);
-    return {
-      seq: BigInt(item.seq),
-      subject,
-      stored_at_ns: storedAt,
-      envelope: canonicalBase64(`${what} envelope`, envelope),
-    };
-  });
-  if (!isWholeNumber(page.next_seq, JSON_SEQUENCE_MAX)) {
-    throw new TypeError("the page's next_seq is not a sequence");
-  }
-  if (!("gap" in page)) throw new TypeError("the page has no gap");
-  const gap = decodeCatchupGap(JSON.stringify(page.gap));
-  if (gap === undefined) throw new TypeError("the page's gap is not a catch-up gap or null");
-  if (typeof page.bound_ended !== "boolean") {
-    throw new TypeError("the page's bound_ended is not true or false");
-  }
-  if (page.max_wait_ms !== STORED_READ_MAX_WAIT_MS) {
-    throw new TypeError(`the page's max_wait_ms is not ${STORED_READ_MAX_WAIT_MS}`);
-  }
-  return {
-    stream_id: streamId,
-    messages: items,
-    next_seq: BigInt(page.next_seq),
-    gap,
-    bound_ended: page.bound_ended,
-  };
+  const gap =
+    page.gap === null
+      ? "null"
+      : `{"kind":${jsonString(page.gap.kind)},"first_seq":${wholeNumberText(page.gap.first_seq, JSON_SEQUENCE_MAX)}}`;
+  return `{"stream_id":${jsonString(page.stream_id)},"messages":[${page.messages.map(encodeItem).join(",")}],"next_seq":${wholeNumberText(page.next_seq, JSON_SEQUENCE_MAX)},"gap":${gap},"bound_ended":${page.bound_ended},"max_wait_ms":${STORED_READ_MAX_WAIT_MS}}`;
 }
 
 export function storedReadItemBytes(item: StoredReadItem): number {
@@ -1492,14 +1164,5 @@ export function storedReadPageTake(
   if (!Number.isSafeInteger(maxItems) || maxItems < 1 || maxItems > STORED_READ_PAGE_MAX_ITEMS) {
     throw new RangeError(`max ${maxItems} is not from 1 to ${STORED_READ_PAGE_MAX_ITEMS}`);
   }
-  let used = STORED_READ_PAGE_METADATA_MAX_BYTES;
-  let taken = 0;
-  for (const bytes of itemBytes) {
-    if (taken === maxItems) break;
-    const next = used + bytes + (taken === 0 ? 0 : 1);
-    if (next > budgetBytes) break;
-    used = next;
-    taken += 1;
-  }
-  return taken;
+  return pageTake(itemBytes, STORED_READ_PAGE_METADATA_MAX_BYTES, budgetBytes, maxItems);
 }

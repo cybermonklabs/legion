@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"reflect"
 	"runtime"
 	"testing"
@@ -9,12 +10,21 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
+
+type BatchSender interface {
+	Sender
+	BatchRefusals(items []contracts.Envelope) (refusals []error, window error)
+	PublishBatchAsync(ctx context.Context, items []contracts.Envelope) BatchSends
+	Stop()
+}
 
 const ReconnectRecheck = reconnectRecheck
 
+const LeaderReadTry = leaderReadTry
+
 const (
-	PublishBound         = publishBound
 	ConnectRetryWait     = connectRetryWait
 	RecoveryFirstBackoff = recoveryFirstBackoff
 	RecoveryMaxBackoff   = recoveryMaxBackoff
@@ -49,12 +59,6 @@ func CallOnDialClock[T any](t *testing.T, dialClock *clocktest.Fake, what string
 	return callOnDialClock(t, dialClock, what, call)
 }
 
-// AskedBounds is askedBounds, a client's fake clock that counts the bounds asked of it, for a test
-// outside the package whose publish asks two bounds that end together.
-type AskedBounds = askedBounds
-
-func NewAskedBounds(start time.Time) *AskedBounds { return newAskedBounds(start) }
-
 func Answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 	return answered(t, options...)
 }
@@ -76,6 +80,10 @@ func (c *Client) ReconnectWorkDone() bool {
 var RequestOutcomeForTest = requestOutcome
 
 var ExpectedStreamMismatch = expectedStreamMismatch
+
+var UnreadableCount = unreadableCount
+
+const UnreadableSubjectLine = unreadableSubjectLine
 
 func WithBeforeRequestFlush(before func()) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.beforeRequestFlush = before })

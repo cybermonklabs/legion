@@ -19,7 +19,7 @@ func init() {
 		"", "/agents", "/agents/states", "/agents/{session_id}/messages", "/artifacts/{id}/blocks/{block_id}",
 		"/artifacts/{id}/events", "/artifacts/{id}/reviews", "/artifacts/{id}/subscribers", "/artifacts/{id}/versions/{number}",
 		"/block-links", "/broadcasts", "/broadcasts/{id}", "/credential-requests", "/credential-grants", "/deploys", "/machine-logins",
-		"/handoffs/{id}", "/issues", "/issues/{key}/collaborators", "/issues/{key}/coverage",
+		"/handoffs/{id}", "/issues/{key}/collaborators", "/issues/{key}/coverage",
 		"/reference-reads",
 		"/issues/{key}/decisions", "/issues/{key}/references", "/issues/{key}/steps", "/issues/{key}/subscribers", "/lenses",
 		"/me/agent-tokens", "/me/answers", "/me/asks/by-session", "/me/asks/waiting-count", "/me/github-account",
@@ -43,7 +43,6 @@ func init() {
 	copyRead("/comments/{id}/body", "/comments/{id}/blocks", "/comments/$comment/body")
 	copyRead("/comments/{id}/corrections", "/comments/{id}/history", "/comments/$correctedComment/corrections")
 	copyRead("/dashboard-builds", "/dashboard/builds", "/dashboard-builds")
-	copyRead("/deploy-runs/{id}", "/delivery/runs/{id}", "/deploy-runs/$pipelineRun")
 	copyRead("/events", "/events/log", "/events?after=0")
 	copyRead("/going-actions", strings.TrimPrefix(goingCataloguePath, "/api/v1"), "/going-actions")
 	copyRead("/issues/{key}", "/issues/{key}", "/issues/$issue?include=design_gates,reach,legion")
@@ -70,7 +69,6 @@ func init() {
 	copyRead("/nodes", "/people/{login}/nodes", "/nodes?person=$person")
 	copyRead("/priorities/{id}/acts", "/priorities/{id}/history", "/priorities/$priority/acts")
 	copyRead("/search-coverage", "/search/coverage", "/search-coverage")
-	copyRead("/projects/{key}/issues", "/issues", "/projects/$project/issues")
 	copyRead("/projects/{key}/near-copy-checks", "/near-copy-checks", "/projects/$project/near-copy-checks")
 	copyRead("/references", "/references", "/references?to=$issueRef&after=0")
 	copyRead("/related-check-stats", "/related-checks", "/related-check-stats")
@@ -94,12 +92,13 @@ func init() {
 		readRowDrives["GET /api/v2"+pattern] = rowDrive{target: "/api/v2" + target, statement: statementOf(sql)}
 	}
 	read("/agents/{session_id}/artifacts", "/agents/$session/artifacts", `\bfrom\s+artifacts\s+where\b`)
+	read("/agents/{session_id}/unsubscribe-requests", "/agents/$session/unsubscribe-requests", `\bfrom\s+events\b`)
 	read("/artifacts/{id}/versions", "/artifacts/$notes/versions", `\bfrom\s+artifact_versions\s+v\s+where\b`)
 	read("/asks", "/asks?project=$project&include=thread&limit=10", `\bfrom\s+asks\s+a\b`)
 	asks := readRowDrives["GET /api/v2/asks"]
 	asks.volatile = []volatileMember{{"as_of", readTime}}
 	readRowDrives["GET /api/v2/asks"] = asks
-	read("/asks/{id}", "/asks/$ask?include=thread", `\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*any\b`)
+	read("/asks/{id}", "/asks/$ask?include=thread", `\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*\$1\b`)
 	read("/events/pages", "/events/pages?issue=$issue", `\bfrom\s+events\s+e\b`)
 	read("/issues/{key}/artifacts", "/issues/$issue/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
 	read("/issues/{key}/comments", "/issues/$issue/comments", `\bfrom\s+comment_watermarks\b`)
@@ -112,6 +111,18 @@ func init() {
 	read("/projects/{key}/artifacts", "/projects/$project/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
 	read("/issues/{key}/role-holder-session-set", "/issues/$issue/role-holder-session-set", `\bleft\s+join\s+issue_role_session_holders\b`)
 	read("/lens-kinds", "/lens-kinds", `\bfrom\s+graph_nodes\s+catalogued\b`)
+	continued := `\binsert\s+into\s+issue_continuations\b.*\binsert\s+into\s+issue_continuation_keys\b`
+	read("/issues", "/issues?project=$project&continuation=true&limit=1", continued)
+	read("/projects/{key}/issues", "/projects/$project/issues?continuation=true&limit=1", continued)
+	plainPage := statementOf(`^\s*select\s+i\.key\s+from\s+issues\s+i\s+where\b.*\blimit\s+\$4\s+offset\s+\$5\b`)
+	for pattern, target := range map[string]string{
+		"/issues":                "/issues?project=$project&limit=1",
+		"/projects/{key}/issues": "/projects/$project/issues?limit=1",
+	} {
+		drive := readRowDrives["GET /api/v2"+pattern]
+		drive.plain = &rowDrive{target: "/api/v2" + target, statement: plainPage}
+		readRowDrives["GET /api/v2"+pattern] = drive
+	}
 	read("/going-runs/{id}", "/going-runs/$goingRun", `\bfrom\s+going_runs\s+r\s+where\b`)
 	read("/going-runs/{id}/events", "/going-runs/$goingRun/events", `\bfrom\s+going_run_events\b`)
 	readRowDrives["GET /api/v2/going-runs/{id}/plan"] = rowDrive{
@@ -132,7 +143,7 @@ func init() {
 		{"/definitions/{id}/stream", "/definitions/$definition/stream", `\bfrom\s+definitions\s+where\s+id\b`},
 		{"/me/definitions", "/me/definitions", `\bfrom\s+definitions\s+where\s+person\b`},
 		{"/words", "/words?reader=$person", `\bfrom\s+word_questions\s+q\b`},
-		{"/ci-verification", "/ci-verification?issue=$issue&owner=acme&repo=widgets&number=17&sha=" + strings.Repeat("a", 40), `\brepo_chain\b`},
+		{"/ci-verification", "/ci-verification?issue=$issue&owner=$githubOwner&repo=$githubRepo&number=17&sha=" + strings.Repeat("a", 40), `\brepo_chain\b`},
 		{"/server-processes", "/server-processes", `\bfrom\s+server_processes\s+where\s+heartbeat_at\b`},
 		{"/issues/{key}/attestations", "/issues/$issue/attestations", `\bt\.from_kind\s+in\s+\('attestation',\s*'pull_request_attestation',\s*'attestation_run'\)`},
 	} {
@@ -144,14 +155,9 @@ func init() {
 		fromMemory: "the drive's store of the dashboard builds' files is a fake that holds its one map in memory",
 	}
 
-	for _, pattern := range []string{"/agents/pods", "/delivery/timeline", "/delivery/measures", "/delivery/pipeline"} {
-		drive := getWriteDrives["GET /api/v1"+pattern]
-		drive.target = strings.Replace(drive.target, "/api/v1", "/api/v2", 1)
-		getWriteDrives["GET /api/v2"+pattern] = drive
-	}
-	going := getWriteDrives["GET /api/v1/going/requests/{id}/stream"]
-	going.target = "/api/v2/going-requests/$going/stream"
-	getWriteDrives["GET /api/v2/going-requests/{id}/stream"] = going
+	pods := getWriteDrives["GET /api/v1/agents/pods"]
+	pods.target = strings.Replace(pods.target, "/api/v1", "/api/v2", 1)
+	getWriteDrives["GET /api/v2/agents/pods"] = pods
 	for _, pattern := range []string{"/credential-grants", "/credential-requests"} {
 		key := "GET /api/v2" + pattern
 		drive := readRowDrives[key]

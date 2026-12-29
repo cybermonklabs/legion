@@ -12,6 +12,7 @@ shift 5
 [ "$#" -gt 0 ] || { echo "forced-order-run.sh: no packages to run" >&2; exit 2; }
 events_dir=${TEST_UNDECLARED_OUTPUTS_DIR:-$TEST_TMPDIR}
 mkdir -p "$events_dir"
+events_dir=$(mktemp -d "$events_dir/go-test-events.XXXXXX")
 
 shards=${TEST_TOTAL_SHARDS:-1}
 shard=${TEST_SHARD_INDEX:-0}
@@ -23,11 +24,9 @@ if (( shards > 1 )); then
   touch "${TEST_SHARD_STATUS_FILE:?Bazel sets TEST_SHARD_STATUS_FILE}"
 fi
 
-prefix=${FORCED_ORDER_PREFIX:-TestForcedOrder}
-
 list_tests() (
   cd "$root/$module/$1" || exit
-  "$2" -test.list "^${prefix}" | awk -v p="^${prefix}[[:alnum:]_]*$" '$0 ~ p'
+  "$2" -test.list '^TestForcedOrder' | awk '/^TestForcedOrder[[:alnum:]_]*$/'
 )
 
 run_case() {
@@ -61,14 +60,14 @@ for package; do
   binary=$binaries/${path##*/}.test
   listing=$(list_tests "$path" "$binary")
   if [[ -z $listing ]]; then
-    echo "FAIL $import_prefix/$path (no ${prefix} test listed)" >&2
+    echo "FAIL $import_prefix/$path (no TestForcedOrder test listed)" >&2
     exit 1
   fi
   while IFS= read -r name; do
     if [[ -n $matrix ]]; then
       if [[ $name == "$matrix" ]]; then
         matrix_found=1
-      elif (( shard != 0 )); then
+      elif (( shard != 0 )) || [[ -n ${FORCED_ORDER_INTAKE_R3_TREATMENT:-} ]]; then
         continue
       fi
       run_case "$path" "$binary" "$name" || failed=1
@@ -92,4 +91,5 @@ if (( ran == 0 )) || [[ -n $matrix && $matrix_found == 0 ]]; then
   echo "FAIL $import_prefix (shard $shard of $shards did not schedule its cases)" >&2
   exit 1
 fi
+"$root/packages/envoy/scripts/go-test-report.sh" "$failed" "$events_dir"/*.jsonl || failed=1
 exit "$failed"

@@ -6,9 +6,11 @@ body: |-
   equal to that `name_tag`, as the auth callout writes it, and no `svc`), and
   `ParseStoredHeaderBlock`, `CheckStoredHeaderBlock`, `CheckOwnerEndKey` and `CheckOperatorEndKey`
   judge a stored message's raw header block, refusing any byte past its first empty line and the
-  four headers of a direct get's answer. `bus.Client.StoredHeaderBlock` reads that raw block from a
-  stream's leader (`bus.ErrNoMessage` for a sequence the stream holds no message at), and
-  `testnats.PublishHeaderBlock` publishes a message with a raw header block. Nothing calls them yet.
+  four headers of a direct get's answer. An operator end key requires a nonempty ASCII decimal
+  expected revision from 0 through 2^62 - 1; leading zeroes remain valid.
+  `bus.Client.StoredHeaderBlock` reads that raw block from a stream's leader (`bus.ErrNoMessage`
+  for a sequence the stream holds no message at), and `testnats.PublishHeaderBlock` publishes a
+  message with a raw header block. Nothing calls them yet.
 time: 2026-12-24T13:06:05Z
 custom:
   Issue: INFRA-9901

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { isMainThread } from "node:worker_threads";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
@@ -19,6 +20,7 @@ import {
 } from "@legion/pi-shared/daemon-client";
 import { currentSessionID } from "@legion/pi-shared/dispatch-session-id";
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record";
+import { hostAgentRegistry } from "@legion/pi-shared/host-agent-registry";
 import { matchInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
 import {
   ENVOY_PLUGIN_INTERFACE_VERSION,
@@ -26,7 +28,7 @@ import {
   LEGION_PLUGIN_LOADED_KEY,
   readEnvoyPluginInterface,
 } from "@legion/pi-shared/interface";
-import { mintClaimGrant } from "@legion/pi-shared/legion-phase-ops";
+import { replayPendingTaskReports } from "@legion/pi-shared/legion-phase-ops";
 import {
   createPhaseReminder,
   type EnvoyPublish,
@@ -57,22 +59,17 @@ import {
   sessionActivity,
   sessionActivityRequest,
 } from "@legion/pi-shared/session-activity";
-import { stallLimits, stallSweepMs } from "@legion/pi-shared/stall-limits";
-import {
-  createStallWatchdog,
-  type StallWatchdog,
-  type StallWatchdogProcesses,
-} from "@legion/pi-shared/stall-watchdog";
+import { integerSetting, stallLimits } from "@legion/pi-shared/stall-limits";
 import { clearStartupTurn } from "@legion/pi-shared/startup-turn";
 import { subagentSessionCheck } from "@legion/pi-shared/subagent-session";
 import { markUpdateAnswered } from "@legion/pi-shared/update-answered";
-import * as host from "@oh-my-pi/pi-coding-agent";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
 import {
   hasPreparedTrialPolicy,
   hasTrialJournalEntry,
   type LaunchTrialPrompt,
+  latestVendorBaseRecord,
   readLaunchTrialPrompt,
   systemPromptArmsVariable,
   type TrialPromptLineage,
@@ -90,21 +87,32 @@ import {
   createCapabilitySchedule,
 } from "../src/capability-schedule";
 import { createClaimSession } from "../src/claim-session";
-import { classifySession, type LegionSessionKind, requiredEnvironment } from "../src/classify";
+import { classifySession, requiredEnvironment } from "../src/classify";
+import { controllerProcess } from "../src/controller-process";
 import { createControllerSession } from "../src/controller-session";
+import { firstReflection, hasMemoryArm, reflectionContext } from "../src/first-reflection";
 import { ompHostStop, quitOmpHost } from "../src/host-stop";
 import { createModelFallback } from "../src/model-fallback";
 import { RepositorySkills } from "../src/repository-skills";
 import { SkillCollections, sessionSkills } from "../src/role-skills";
 import { sessionActivityPeriodMs } from "../src/session-activity-period";
 import { applySessionTitle, legionSessionTitle } from "../src/session-title";
-import { controllerProcess, daemonLaunchedController } from "../src/slack-channels";
-import { createStallAborter } from "../src/stall-abort";
-import { createStallTeller } from "../src/stall-evidence";
-import { createStallExits } from "../src/stall-exits";
-import { createStallProcesses, type StallProcessesDeps } from "../src/stall-recovery";
+import {
+  createStallNoticeObserver,
+  createStallTeller,
+  readStallProcesses,
+  STALL_NOTICE_SWEEP_MS,
+  type StallNoticeObserver,
+  stallCallLimits,
+  stallProcessTree,
+} from "../src/stall-evidence";
 import { createLegionTool } from "../src/tools";
 import { createTurnOutcomeReporter } from "../src/turn-outcome";
+import {
+  createVendorBaseTrial,
+  type TrialExposure,
+  vendorBaseTrialVariable,
+} from "../src/vendor-base-trial";
 import {
   branchHoldsWorkspaceRecreatedNotice,
   type WorkspaceRecreatedNotice,
@@ -129,13 +137,6 @@ let quitHost: (code: number) => Promise<void> | undefined = quitOmpHost;
 export function setLegionBootstrapExitForTests(hook?: (code: number) => never): void {
   exitProcess = hook ?? nativeExit;
   quitHost = hook === undefined ? quitOmpHost : () => undefined;
-}
-
-let stallProcessHost: (deps: StallProcessesDeps) => StallWatchdogProcesses = createStallProcesses;
-export function setLegionStallProcessesForTests(
-  host: ((deps: StallProcessesDeps) => StallWatchdogProcesses) | undefined
-): void {
-  stallProcessHost = host ?? createStallProcesses;
 }
 
 let capabilityHost: () => CapabilityHost = ompCapabilityHost;
@@ -205,9 +206,6 @@ export default function legionExtension(pi: PiApi): void {
       return {};
     }
   });
-  if (daemonLaunchedController(process.env)) {
-    legionRoleClaimBridge().slackRoleOwned = true;
-  }
   if (controllerProcess(process.env)) {
     legionRoleClaimBridge().controllerProcess = true;
   }
@@ -230,7 +228,7 @@ export default function legionExtension(pi: PiApi): void {
     paneContext === undefined
       ? undefined
       : claimSession.capability(paneContext.sessionManager.getSessionId());
-  const limits = stallLimits(process.env, logger, process.env.LEGION_ROLE);
+  const limits = stallLimits(process.env, logger);
   let noticePublisher: Promise<EnvoyPublish | undefined> | undefined;
   const publisher = (): Promise<EnvoyPublish | undefined> => {
     noticePublisher ??= sessionEnvoySettings(sessionConfigFile("omp", process.env), process.env, {
@@ -283,8 +281,18 @@ export default function legionExtension(pi: PiApi): void {
     options: { readonly turnEnd: boolean }
   ): Promise<void> => {
     if (!options.turnEnd && betweenTurnsOpen) return;
-    const claim = claimSession.capability(context.sessionManager.getSessionId());
-    if (claim === undefined) return;
+    const sessionID = context.sessionManager.getSessionId();
+    const claim = claimSession.capability(sessionID);
+    if (claim === undefined) {
+      const registered = claimSession.registered();
+      if (options.turnEnd && registered !== undefined) {
+        logger.warn(
+          "legion: skipped this session's activity report because the claim is registered to a different session",
+          { issue: registered.issue, session: sessionID, claimSession: registered.sessionID }
+        );
+      }
+      return;
+    }
     const report = sessionActivity(
       asyncJobKinds(context.getAsyncJobSnapshot?.() ?? null),
       phaseReminder.phaseWake()
@@ -358,6 +366,14 @@ export default function legionExtension(pi: PiApi): void {
     exitProcess: (code) => exitProcess(code),
     hostStop: ompHostStop,
     startShutdown: () => quitHost(1),
+    replayTaskReports: (sessionID, signal) => {
+      void replayPendingTaskReports({
+        session: sessionID,
+        dispatch: () => sessionDispatchClient(sessionID),
+        signal,
+        warn: (message) => logger.warn(message),
+      });
+    },
   });
   const controllerSession = createControllerSession({
     daemon: roleDaemon,
@@ -376,12 +392,14 @@ export default function legionExtension(pi: PiApi): void {
     },
   });
 
-  const sessionDispatchClient = async (): Promise<DispatchClient | undefined> => {
+  const sessionDispatchClient = async (
+    session: string | (() => string) = currentSessionID
+  ): Promise<DispatchClient | undefined> => {
     const config = activeDispatchSettings(
       (
         await sessionDispatchSettings(sessionConfigFile("omp", process.env), process.env, {
           cwd: process.cwd(),
-          session: currentSessionID,
+          session,
         })
       ).dispatch
     );
@@ -392,90 +410,50 @@ export default function legionExtension(pi: PiApi): void {
         });
   };
 
-  let stallWatch: StallWatchdog | undefined;
-  const stallSweep = (): void => {
-    void stallWatch?.sweep();
-  };
-  const armStallWatch = (session: LegionSessionKind): void => {
-    const stateDir = requiredEnvironment(process.env, "LEGION_STATE_DIR");
-    stallWatch = createStallWatchdog({
-      now: Date.now,
-      limits,
-      isIdle: () => paneContext?.isIdle?.() ?? false,
-      processes: stallProcessHost({
-        sessionFile: () => {
-          const file = paneContext?.sessionManager.getSessionFile();
-          return file?.endsWith(".jsonl") === true ? file : undefined;
-        },
-        openCalls: () => stallWatch?.openCalls() ?? [],
-        backgroundJobs: () => paneContext?.getAsyncJobSnapshot?.()?.running ?? [],
-        log: logger,
-      }),
-      teller: createStallTeller({
-        now: Date.now,
-        session: () => session,
-        claim: paneClaim,
-        project: process.env.LEGION_PROJECT,
-        readOwed: (input, signal) => roleDaemon().owed(input, { signal }),
-        publisher,
-        reportStopped: async (claim, report) => {
-          const daemon = roleDaemon();
-          const grantId = await mintClaimGrant(daemon, claim);
-          await daemon.stallStopped({ grantId, ...report });
-        },
-        appendEntry: (customType, data) => pi.appendEntry(customType, data),
-        log: logger,
-      }),
-      aborter: createStallAborter({
-        context: () => paneContext,
-        sendMessage: (message, options) => pi.sendMessage(message, options),
-      }),
-      exits:
-        session.kind === "controller"
-          ? undefined
-          : {
-              counter: createStallExits({ stateDir, session, now: Date.now, log: logger }),
-              exitProcess: (code) => exitProcess(code),
-            },
-      log: logger,
-    });
-  };
-
   const subagentEvent = (context: SessionContext): boolean => context.agent?.kind === "sub";
-
-  pi.on("tool_call", async (event, context) => {
-    if (subagentEvent(context)) return;
-    stallWatch?.callRequested(event);
-    if (
-      limits.callBoundMs > 0 &&
-      controllerSession.isClaimedSession(context.sessionManager.getSessionId())
-    ) {
-      return { deadlineMs: limits.callBoundMs };
+  let stallNotice: StallNoticeObserver | undefined;
+  const stallNoticeFor = (context: SessionContext) => {
+    if (subagentEvent(context) || !reminderSession(context)) return undefined;
+    if (context.sessionManager.getSessionId() !== paneContext?.sessionManager.getSessionId()) {
+      return undefined;
     }
+    return stallNotice;
+  };
+  let controllerDeadlineMs: number | undefined;
+  pi.on("tool_call", async (event, context) => {
+    stallNoticeFor(context)?.callRequested(event);
+    if (
+      subagentEvent(context) ||
+      !controllerSession.isClaimedSession(context.sessionManager.getSessionId())
+    ) {
+      return;
+    }
+    controllerDeadlineMs ??= integerSetting(
+      process.env,
+      logger,
+      "LEGION_STALL_CALL_BOUND_MS",
+      3_600_000,
+      0
+    );
+    if (controllerDeadlineMs > 0) return { deadlineMs: controllerDeadlineMs };
   });
   pi.on("tool_execution_start", async (event, context) => {
-    if (subagentEvent(context)) return;
-    stallWatch?.executionStarted(event);
+    stallNoticeFor(context)?.executionStarted(event);
   });
   pi.on("tool_execution_end", async (event, context) => {
-    if (subagentEvent(context)) return;
-    stallWatch?.executionEnded(event);
+    stallNoticeFor(context)?.executionEnded(event);
   });
   pi.on("tool_result", async (event, context) => {
-    if (subagentEvent(context)) return;
-    stallWatch?.resultDelivered(event);
+    stallNoticeFor(context)?.executionEnded(event);
   });
   pi.on("turn_end", async (_event, context) => {
-    if (subagentEvent(context)) return;
-    stallWatch?.turnEnded();
+    stallNoticeFor(context)?.turnEnded();
   });
+
   const pendingAtEnd = new WeakSet<AgentEndEvent>();
   pi.on("agent_end", async (event, context) => {
+    stallNoticeFor(context)?.turnEnded();
     if (context.hasPendingMessages?.() === true) pendingAtEnd.add(event);
-  });
-  pi.on("agent_end", async (_event, context) => {
-    if (subagentEvent(context)) return;
-    stallWatch?.turnEnded();
   });
 
   const titleSession = async (context: SessionContext): Promise<void> => {
@@ -495,6 +473,11 @@ export default function legionExtension(pi: PiApi): void {
   let trialRootID: string | undefined;
   let trialHost: { sessionID: string; lineage: TrialPromptLineage } | undefined;
   let pendingChildTrial: { sessionID: string; records: readonly unknown[] } | undefined;
+  const childTrialLookups = new Set<{
+    readonly sessionID: string;
+    readonly cancel: AbortController;
+    requested: boolean;
+  }>();
   let priorPreparedChildSession: string | undefined;
 
   const attachTrialHost = (context: SessionContext): void => {
@@ -502,11 +485,38 @@ export default function legionExtension(pi: PiApi): void {
     if (trialHost?.sessionID === sessionID) return;
     trialHost?.lineage.forget(trialHost.sessionID);
     trialHost = undefined;
-    const roster = host.AgentRegistry?.global();
+    const roster = hostAgentRegistry?.global();
     if (!roster || !sessionID) return;
     const lineage = trialLineageFor(roster);
     lineage.attach(sessionID);
     trialHost = { sessionID, lineage };
+  };
+
+  const journalTrialRecords = (context: SessionContext, records: readonly unknown[]): void => {
+    const entries = context.sessionManager.getBranch?.() ?? [];
+    for (const record of records) {
+      if (!hasTrialJournalEntry(entries, record)) pi.appendEntry("experiments", record);
+    }
+  };
+
+  const unverifiedChildTrial = (rootSessionId: string | undefined): readonly unknown[] => [
+    {
+      v: 1,
+      live: {
+        issueKey: null,
+        ancestry: "unverified",
+        ...(rootSessionId ? { rootSessionId } : {}),
+      },
+    },
+  ];
+
+  const closeChildTrialLookups = (sessionID?: string): void => {
+    for (const lookup of childTrialLookups) {
+      if (sessionID === undefined || lookup.sessionID !== sessionID || !lookup.requested) {
+        lookup.cancel.abort();
+        childTrialLookups.delete(lookup);
+      }
+    }
   };
 
   pi.on("session_start", async (_event, context) => {
@@ -523,10 +533,34 @@ export default function legionExtension(pi: PiApi): void {
       logger.error(refusal);
       exitProcess(1);
     }
-    armStallWatch(session);
-    context.setInterval(stallSweep, stallSweepMs(limits));
     registerLegionTool();
     await activateLegionTool();
+    if (session.kind === "phase-worker") {
+      const callLimits = stallCallLimits(process.env, logger, process.env.LEGION_ROLE);
+      if (callLimits.callBoundMs !== 0) {
+        const observer = createStallNoticeObserver({
+          now: Date.now,
+          limits: callLimits,
+          isIdle: () => paneClaim() === undefined || paneContext?.isIdle?.() === true,
+          tree: async () => stallProcessTree(await readStallProcesses()),
+          teller: createStallTeller({
+            now: Date.now,
+            session: () => session,
+            claim: paneClaim,
+            project: process.env.LEGION_PROJECT,
+            readOwed: (input, signal) => roleDaemon().owed(input, { signal }),
+            publisher,
+            appendEntry: (customType, data) => pi.appendEntry(customType, data),
+            log: logger,
+          }),
+          log: logger,
+        });
+        stallNotice = observer;
+        context.setInterval(() => {
+          void observer.sweep();
+        }, STALL_NOTICE_SWEEP_MS);
+      }
+    }
     if (session.kind === "controller") {
       await controllerSession.handleSessionStart(context);
     } else {
@@ -600,6 +634,7 @@ export default function legionExtension(pi: PiApi): void {
   pi.on("before_agent_start", async (event, context) => {
     pendingChildTrial = undefined;
     const sessionID = context.sessionManager.getSessionId();
+    closeChildTrialLookups(sessionID);
     const base = event.systemPrompt;
     const marker = "Live instruction trial claim is active.";
     const ordinary = () =>
@@ -621,25 +656,39 @@ export default function legionExtension(pi: PiApi): void {
       const passages = rootTrial.arms.map(({ live }) => live.intendedText).filter(Boolean);
       return { systemPrompt: [...base, ...passages, marker], replaceSystemPromptPrefix: true };
     }
-    const roster = host.AgentRegistry?.global();
+    const roster = hostAgentRegistry?.global();
     if (!roster) return ordinary();
     const lineage = trialLineageFor(roster);
-    const answer = await lineage.resolveChild(sessionID);
+    const lookup = { sessionID, cancel: new AbortController(), requested: false };
+    childTrialLookups.add(lookup);
+    const answer = await lineage.resolveChild(sessionID, 1_000, {
+      signal: lookup.cancel.signal,
+      onReply: (reply) => {
+        childTrialLookups.delete(lookup);
+        if (reply.kind === "no-trial" || context.sessionManager.getSessionId() !== sessionID) {
+          return;
+        }
+        const records = unverifiedChildTrial(reply.rootSessionID ?? lineage.soleRootSessionID());
+        if (!lookup.requested) {
+          pendingChildTrial = { sessionID, records };
+          return;
+        }
+        try {
+          journalTrialRecords(context, records);
+        } catch (error) {
+          logger.warn("legion: could not journal a Task child's late trial answer", {
+            error: messageFor(error),
+          });
+        }
+      },
+    });
+    if (answer || isMainThread || lookup.cancel.signal.aborted) childTrialLookups.delete(lookup);
     if (!answer || answer.kind === "no-trial") return ordinary();
     if (answer.kind === "unverified") {
       const rootSessionId = answer.rootSessionID ?? lineage.soleRootSessionID();
       pendingChildTrial = {
         sessionID,
-        records: [
-          {
-            v: 1,
-            live: {
-              issueKey: null,
-              ancestry: "unverified",
-              ...(rootSessionId ? { rootSessionId } : {}),
-            },
-          },
-        ],
+        records: unverifiedChildTrial(rootSessionId),
       };
       return ordinary();
     }
@@ -659,6 +708,93 @@ export default function legionExtension(pi: PiApi): void {
     return { systemPrompt, replaceSystemPromptPrefix: true };
   });
 
+  const hostLineage = () => {
+    const roster = hostAgentRegistry?.global();
+    return roster ? trialLineageFor(roster) : undefined;
+  };
+  const vendorBaseTrial = createVendorBaseTrial({
+    configPath: process.env[vendorBaseTrialVariable],
+    now: Date.now,
+    assigneeOf: async (issueKey) => {
+      try {
+        const client = await sessionDispatchClient();
+        if (!client) {
+          return (await hostLineage()?.assigneeOf(issueKey)) ?? undefined;
+        }
+        const details = await client.getIssue(issueKey);
+        const read = details ? Reflect.get(details, "assignee") : undefined;
+        return typeof read === "string" ? read : undefined;
+      } catch (error) {
+        const known = await hostLineage()?.assigneeOf(issueKey);
+        if (known === undefined) throw error;
+        return known ?? undefined;
+      }
+    },
+    onAssigned: (issueKey, assignee) => {
+      hostLineage()?.registerAssignee(issueKey, assignee);
+    },
+    importModule: async (modulePath) => await import(modulePath),
+  });
+  const vendorBaseInput = async (context: SessionContext) => {
+    const sessionID = context.sessionManager.getSessionId();
+    const subagent = context.agent?.kind === "sub";
+    const lineage = hostLineage();
+    let issueKey: string | undefined;
+    if (!subagent) {
+      issueKey = claimSession.capability(sessionID)?.issue;
+      if (issueKey) lineage?.registerIssue(sessionID, issueKey);
+    } else {
+      issueKey = await lineage?.issueOf(sessionID);
+    }
+    const current = context.models?.current();
+    let tools: readonly string[] | undefined;
+    try {
+      tools = pi.getActiveTools();
+    } catch {}
+    return {
+      subagent,
+      issueKey,
+      model: current && {
+        provider: current.provider,
+        id: current.id,
+        ...(current.api ? { api: current.api } : {}),
+        ...(typeof current.maxTokens === "number" ? { maxTokens: current.maxTokens } : {}),
+      },
+      ...(tools ? { tools } : {}),
+    };
+  };
+  const journalVendorBase = (context: SessionContext, exposure: TrialExposure) => {
+    const record = {
+      v: 1,
+      live: { ...exposure, surface: "system_prompt", transform: "vendor-base" },
+    };
+    const latest = latestVendorBaseRecord(context.sessionManager.getBranch?.() ?? []);
+    if (latest !== undefined && Bun.deepEquals(latest, record)) return;
+    pi.appendEntry("experiments", record);
+  };
+  pi.on("before_agent_start", async (event, context) => {
+    if (!vendorBaseTrial.enabled || !event.systemPrompt) return undefined;
+    const sessionID = context.sessionManager.getSessionId();
+    const { blocks, exposure } = await vendorBaseTrial.blocks({
+      ...(await vendorBaseInput(context)),
+      blocks: event.systemPrompt,
+    });
+    if (context.sessionManager.getSessionId() !== sessionID) return undefined;
+    journalVendorBase(context, exposure);
+    return blocks ? { systemPrompt: blocks, replaceSystemPromptPrefix: true } : undefined;
+  });
+
+  const memoryArm = hasMemoryArm(process.env.OTEL_RESOURCE_ATTRIBUTES);
+  if (memoryArm) {
+    const reflect = firstReflection();
+    pi.on("before_agent_start", async (event, context) => {
+      if (event.reason !== "prompt" || subagentEvent(context) || !reminderSession(context)) {
+        return undefined;
+      }
+      return reflect(event.prompt, context);
+    });
+  }
+
   let resentNoticeId: string | undefined;
   pi.on("before_agent_start", async (_event, context) => {
     if (recreatedNotice === undefined) return undefined;
@@ -673,6 +809,7 @@ export default function legionExtension(pi: PiApi): void {
     turnOutcomes.runStarted(context.sessionManager.getSessionId());
     controllerSession.handleAgentStart(context);
     if (!subagentEvent(context)) {
+      stallNoticeFor(context)?.turnEnded();
       if (reminderSession(context)) phaseReminder.turnStarted();
       claimSession.firstTurnStarted();
       sessionRuns.set(context.sessionManager.getSessionId(), {});
@@ -680,17 +817,23 @@ export default function legionExtension(pi: PiApi): void {
     if (await modelFallbackSession(context)) modelFallback.runStarted();
   });
   pi.on("session_shutdown", async (_event, context) => {
+    if (!subagentEvent(context)) stallNotice?.turnEnded();
     trialHost?.lineage.forget(trialHost.sessionID);
     trialHost = undefined;
+    closeChildTrialLookups();
+    pendingChildTrial = undefined;
     claimSession.stop();
     controllerSession.stop();
     clearStartupTurn(context.sessionManager.getSessionId());
-    stallWatch?.sessionChanged();
   });
   pi.on("context", async (event) => {
-    if (resentNoticeId === undefined) return;
-    const messages = withoutRepeatedWorkspaceRecreatedNotice(event.messages, resentNoticeId);
-    return messages === undefined ? undefined : { messages };
+    const reflection = reflectionContext(event.messages, memoryArm);
+    if (resentNoticeId === undefined) return reflection;
+    const messages = withoutRepeatedWorkspaceRecreatedNotice(
+      reflection?.messages ?? event.messages,
+      resentNoticeId
+    );
+    return messages === undefined ? reflection : { messages };
   });
 
   pi.on("assistant_message", async (event, context) => {
@@ -704,14 +847,16 @@ export default function legionExtension(pi: PiApi): void {
   });
 
   const afterSessionChange = async (context: SessionContext): Promise<void> => {
+    closeChildTrialLookups();
+    pendingChildTrial = undefined;
     if (await checkSubagentSession(context)) return;
+    stallNotice?.turnEnded();
     if (trialRootID !== undefined && trialRootID !== context.sessionManager.getSessionId()) {
       trialRootID = undefined;
     }
     attachTrialHost(context);
     paneContext = context;
     phaseReminder.sessionChanged();
-    stallWatch?.sessionChanged();
     if (classifySession(process.env).kind === "controller") await titleSession(context);
     await controllerSession.reclaimAfterSessionChange(context);
   };
@@ -749,7 +894,17 @@ export default function legionExtension(pi: PiApi): void {
   });
 
   pi.on("message_end", async (event, context) => {
-    if (!subagentEvent(context)) stallWatch?.assistantMessage(event.message);
+    const message = event.message;
+    if (
+      typeof message === "object" &&
+      message !== null &&
+      "role" in message &&
+      message.role === "assistant" &&
+      "stopReason" in message &&
+      message.stopReason === "aborted"
+    ) {
+      stallNoticeFor(context)?.turnEnded();
+    }
     if (!reminderSession(context)) return;
     if (assistantRanTool(event.message)) phaseReminder.apply({ kind: "tool-call" });
   });
@@ -781,13 +936,24 @@ export default function legionExtension(pi: PiApi): void {
   pi.on("before_provider_request", async (_event, context) => {
     const sessionID = context.sessionManager.getSessionId();
     turnOutcomes.requestSent(sessionID);
+    for (const lookup of childTrialLookups) {
+      if (lookup.sessionID === sessionID) lookup.requested = true;
+    }
     if (pendingChildTrial?.sessionID === sessionID) {
-      const entries = context.sessionManager.getBranch?.() ?? [];
-      for (const record of pendingChildTrial.records) {
-        if (!hasTrialJournalEntry(entries, record)) pi.appendEntry("experiments", record);
-      }
+      journalTrialRecords(context, pendingChildTrial.records);
     }
     return undefined;
+  });
+  pi.on("before_provider_request", async (event, context) => {
+    if (!vendorBaseTrial.enabled || event.payload === undefined) return undefined;
+    const sessionID = context.sessionManager.getSessionId();
+    const { payload, failure } = await vendorBaseTrial.payload({
+      ...(await vendorBaseInput(context)),
+      payload: event.payload,
+    });
+    if (context.sessionManager.getSessionId() !== sessionID) return undefined;
+    if (failure) journalVendorBase(context, failure);
+    return payload;
   });
   pi.on("agent_end", async (event, context) => {
     const pendingMessages = pendingAtEnd.has(event);

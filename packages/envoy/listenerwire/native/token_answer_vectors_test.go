@@ -1,58 +1,54 @@
 //go:build natslive
 
-// The token answer vectors, packages/contracts/fixtures/envoy-native/token-answer.json, which
-// src/envoy-native-token.test.ts runs too.
-
 package native_test
 
 import (
+	"encoding/json"
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// Each valid answer decodes to its fields and encodes back to its exact text, and an answer with a
-// session names the context id it gives that session, which is the one context.json gives the
-// same session, scope, read_only, projects, owner and binding generation, whatever its
-// approve_only; each refused answer is refused, an unsorted project list, a project named twice, a
-// field twice, a missing or malformed approve_only, a missing binding_generation, an owner of ""
-// and every text but the encoder's among them; and the encoder refuses an answer the decoder
-// refuses.
+type tokenAnswerVector struct {
+	Name    string `json:"name"`
+	Answer  string `json:"answer"`
+	Decoded *struct {
+		Scope             string   `json:"scope"`
+		ReadOnly          bool     `json:"read_only"`
+		ApproveOnly       bool     `json:"approve_only"`
+		Projects          []string `json:"projects"`
+		Owner             string   `json:"owner"`
+		BindingGeneration uint64   `json:"binding_generation"`
+		OnBehalfOf        string   `json:"on_behalf_of"`
+	} `json:"decoded"`
+	SID     string `json:"sid"`
+	Ctx     string `json:"ctx"`
+	Refused bool   `json:"refused"`
+}
+
+func (v tokenAnswerVector) want(t *testing.T) native.TokenAnswer {
+	t.Helper()
+	if v.Decoded == nil {
+		t.Fatal("the vector is neither decoded nor refused")
+	}
+	return native.TokenAnswer(*v.Decoded)
+}
+
 func TestTokenAnswerVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {
-		Answers []struct {
-			Name    string `json:"name"`
-			Answer  string `json:"answer"`
-			Decoded *struct {
-				AdmissionProfile        string   `json:"admission_profile"`
-				AdmissionProfileVersion string   `json:"admission_profile_version"`
-				Scope                   string   `json:"scope"`
-				ReadOnly                bool     `json:"read_only"`
-				ApproveOnly             bool     `json:"approve_only"`
-				Projects                []string `json:"projects"`
-				Owner                   string   `json:"owner"`
-				BindingGeneration       uint64   `json:"binding_generation"`
-			} `json:"decoded"`
-			SID     string `json:"sid"`
-			Ctx     string `json:"ctx"`
-			Refused bool   `json:"refused"`
-		} `json:"answers"`
+		Answers []tokenAnswerVector `json:"answers"`
 	}
 	var contexts struct {
 		Vectors []contextVector `json:"vectors"`
 	}
 	readVectors(t, "token-answer", &vectors)
 	readVectors(t, "context", &contexts)
-	atLeast(t, "token answers", len(vectors.Answers), 67)
-	withSession := 0
 	for _, vector := range vectors.Answers {
-		if vector.SID != "" {
-			withSession++
-		}
 		t.Run(vector.Name, func(t *testing.T) {
 			answer, err := native.DecodeTokenAnswer([]byte(vector.Answer))
 			if vector.Refused {
@@ -64,20 +60,7 @@ func TestTokenAnswerVectors(t *testing.T) {
 			if err != nil {
 				t.Fatalf("DecodeTokenAnswer: %v", err)
 			}
-			if vector.Decoded == nil {
-				t.Fatal("the vector is neither decoded nor refused")
-			}
-			want := native.TokenAnswer{
-				AdmissionProfile:        vector.Decoded.AdmissionProfile,
-				AdmissionProfileVersion: vector.Decoded.AdmissionProfileVersion,
-				Scope:                   vector.Decoded.Scope,
-				ReadOnly:                vector.Decoded.ReadOnly,
-				ApproveOnly:             vector.Decoded.ApproveOnly,
-				Projects:                vector.Decoded.Projects,
-				Owner:                   vector.Decoded.Owner,
-				BindingGeneration:       vector.Decoded.BindingGeneration,
-			}
-			if !reflect.DeepEqual(answer, want) {
+			if want := vector.want(t); !reflect.DeepEqual(answer, want) {
 				t.Fatalf("answer = %+v, want %+v", answer, want)
 			}
 			encoded, err := native.EncodeTokenAnswer(answer)
@@ -89,7 +72,7 @@ func TestTokenAnswerVectors(t *testing.T) {
 			}
 			found := false
 			for _, row := range contexts.Vectors {
-				if row.SID == vector.SID && row.Scope == answer.Scope && row.ReadOnly == answer.ReadOnly && slices.Equal(row.Projects, answer.Projects) && row.Owner == answer.Owner && row.BindingGeneration.String() == strconv.FormatUint(answer.BindingGeneration, 10) {
+				if row.SID == vector.SID && row.Scope == answer.Scope && row.ReadOnly == answer.ReadOnly && slices.Equal(row.Projects, answer.Projects) && row.Owner == answer.Owner && row.BindingGeneration.String() == strconv.FormatUint(answer.BindingGeneration, 10) && row.OnBehalfOf == answer.OnBehalfOf {
 					found = true
 					if row.Ctx != vector.Ctx {
 						t.Fatalf("context.json gives %s, the vector %s", row.Ctx, vector.Ctx)
@@ -104,8 +87,7 @@ func TestTokenAnswerVectors(t *testing.T) {
 			}
 		})
 	}
-	atLeast(t, "token answers with a session", withSession, 8)
-	answer := native.TokenAnswer{AdmissionProfile: "native", AdmissionProfileVersion: "1", Scope: "projects", Projects: []string{"INFRA", "LEGION"}}
+	answer := native.TokenAnswer{Scope: "projects", Projects: []string{"INFRA", "LEGION"}, OnBehalfOf: "person:alex@example.com"}
 	for name, projects := range map[string][]string{
 		"projects out of bytewise order": {"LEGION", "INFRA"},
 		"a project named twice":          {"INFRA", "INFRA"},
@@ -131,5 +113,53 @@ func TestTokenAnswerVectors(t *testing.T) {
 	bad.BindingGeneration = native.JSONSequenceMax + 1
 	if raw, err := native.EncodeTokenAnswer(bad); err == nil {
 		t.Errorf("EncodeTokenAnswer of binding generation 2^53 = %s, want a refusal", raw)
+	}
+	for _, text := range []string{"", "person:alex example", "person:al\u00e9x@example.com", "person:\xff", "person:" + strings.Repeat("a", 506)} {
+		bad = answer
+		bad.OnBehalfOf = text
+		raw, err := native.EncodeTokenAnswer(bad)
+		if err == nil {
+			t.Errorf("EncodeTokenAnswer of on_behalf_of %q = %s, want a refusal", text, raw)
+		} else if text != "" && strings.Contains(err.Error(), text) {
+			t.Errorf("the refusal %q quotes the on_behalf_of that it refuses", err)
+		}
+	}
+}
+
+func TestTheAuthorityInAnAnswerToASignInIsReadByItsValues(t *testing.T) {
+	t.Parallel()
+	var vectors struct {
+		Answers []tokenAnswerVector `json:"sign_in_answers"`
+	}
+	readVectors(t, "token-answer", &vectors)
+	for _, vector := range vectors.Answers {
+		t.Run(vector.Name, func(t *testing.T) {
+			var answer struct {
+				Authority json.RawMessage `json:"authority"`
+			}
+			var authority native.TokenAnswer
+			err := json.Unmarshal([]byte(vector.Answer), &answer)
+			if err == nil {
+				err = json.Unmarshal(answer.Authority, &authority)
+			}
+			if vector.Refused {
+				if err == nil {
+					t.Fatalf("taken as %+v, want refused", authority)
+				}
+				return
+			}
+			if want := vector.want(t); err != nil || !reflect.DeepEqual(authority, want) {
+				t.Fatalf("authority = %+v, %v; want %+v", authority, err, want)
+			}
+			if ctx, err := authority.ContextID(vector.SID); err != nil || ctx != vector.Ctx {
+				t.Fatalf("ContextID(%q) = %q, %v; want %q", vector.SID, ctx, err, vector.Ctx)
+			}
+			if !strings.HasPrefix(vector.Name, "a name with") {
+				return
+			}
+			if written, err := json.Marshal(authority); err != nil || string(written) != string(answer.Authority) {
+				t.Fatalf("Go's JSON writer writes %s, %v; the vector holds %s", written, err, answer.Authority)
+			}
+		})
 	}
 }

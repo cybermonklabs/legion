@@ -37,11 +37,10 @@ import (
 // (api.ReleaseOutcomes, store.ProjectReleaseEndedByBoot and api.ReleasedClaimEnds), each a `z.enum`
 // in `packages/contracts/src/legion-api.ts`, which refuses a word it does not name, so a new word
 // needs its own entry. `GET /legion/v1/state` gains `projectRelease`, that same body for the
-// project's newest release, absent while none was recorded. The daemon omits it for a caller whose
-// contract is below this entry's number, including a caller placed by a pod's claims below
-// shapedAnswersContract (podContracts). The band (withoutProjectRelease) composes with the older
-// bands: a caller at or above repositoriesLiveContract but below this entry is served the `live`
-// repositories block and no `projectRelease`. The release's four enumerated fields on the state are
+// project's newest release, absent while none was recorded. The daemon omits it for a caller
+// that states a contract below this entry's number. The band (withoutProjectRelease) composes
+// with the older bands. A caller at or above repositoriesLiveContract but below this entry is
+// served the `live` repositories block without `projectRelease`. The four enumerated fields are
 // `projectRelease.endedBy`, `projectRelease.result.sandboxes.*.kind`, `….outcome` and
 // `projectRelease.result.claims.*.ended`. Each value arrives with its key in this entry, so its
 // band holds back all four fields without a separate value strip. The role of each asked claim of
@@ -102,7 +101,7 @@ func init() {
 }
 
 var (
-	projectReleaseSuspender = valuesFrom(projectReleaseContract, supervise.SuspendedByProjectRelease)
+	projectReleaseSuspender = valuesFrom(projectReleaseContract, "project_release")
 
 	releaseEnders = valuesFrom(projectReleaseContract, store.ProjectReleaseEndedByBoot)
 
@@ -115,14 +114,12 @@ var (
 		runtime.ProjectSandboxProbe, runtime.ProjectSandboxUnknown)
 
 	releaseClaimEnds = valuesFrom(projectReleaseContract,
-		ReleasedClaimEnd(supervise.StateQueued), ReleasedClaimEnd(supervise.StateLaunchUncertain),
+		ReleasedClaimEnd(supervise.StateQueued), "launch_uncertain",
 		ReleasedClaimEnd(supervise.StateLaunching), ReleasedClaimEnd(supervise.StateShimConnected),
 		ReleasedClaimEnd(supervise.StateRegistered), ReleasedClaimEnd(supervise.StateReady),
 		ReleasedClaimEnd(supervise.StateWorking), ReleasedClaimEnd(supervise.StateIdle),
-		ReleasedClaimEnd(supervise.StateFailed), ReleasedClaimEnd(supervise.StateRetired),
-		ReleasedClaimEnd(supervise.SuspendedByUnknown), ReleasedClaimEnd(supervise.SuspendedByOperator),
-		ReleasedClaimEnd(supervise.SuspendedByController), ReleasedClaimEnd(supervise.SuspendedByDaemon),
-		ReleasedClaimEnd(supervise.SuspendedByExit), ReleasedClaimEnd(supervise.SuspendedByReleased),
-		ReleasedClaimEnd(supervise.SuspendedByProjectRelease),
+		ReleasedClaimEnd(supervise.StateFailed), "retired",
+		"unknown", "operator", "controller", "daemon", "exit", "released",
+		ReleasedClaimStopped,
 		ReleasedClaimUnrecorded)
 )

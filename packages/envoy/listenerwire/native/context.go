@@ -18,11 +18,12 @@ type ContextAuthority struct {
 	projects          []string
 	owner             string
 	bindingGeneration uint64
+	onBehalfOf        string
 	made              bool
 }
 
-func NewContextAuthority(scope string, readOnly bool, projects []string, owner string, bindingGeneration uint64) ContextAuthority {
-	return ContextAuthority{scope: scope, readOnly: readOnly, projects: slices.Clone(projects), owner: owner, bindingGeneration: bindingGeneration, made: true}
+func NewContextAuthority(scope string, readOnly bool, projects []string, owner string, bindingGeneration uint64, onBehalfOf string) ContextAuthority {
+	return ContextAuthority{scope: scope, readOnly: readOnly, projects: slices.Clone(projects), owner: owner, bindingGeneration: bindingGeneration, onBehalfOf: onBehalfOf, made: true}
 }
 
 func (a ContextAuthority) Scope() string { return a.scope }
@@ -35,8 +36,17 @@ func (a ContextAuthority) Owner() string { return a.owner }
 
 func (a ContextAuthority) BindingGeneration() uint64 { return a.bindingGeneration }
 
+func (a ContextAuthority) OnBehalfOf() string { return a.onBehalfOf }
+
 func ValidContextOwner(owner string) bool {
 	return contextOwnerPattern.MatchString(owner)
+}
+
+var onBehalfOfRule = "1 to " + strconv.Itoa(TokenAnswerOnBehalfOfMaxBytes) + " bytes of visible ASCII"
+
+// ValidOnBehalfOf reports whether text has the form of who stands behind a session or a service.
+func ValidOnBehalfOf(text string) bool {
+	return len(text) <= TokenAnswerOnBehalfOfMaxBytes && visibleASCII.MatchString(text)
 }
 
 func ContextID(sid string, a ContextAuthority) (string, error) {
@@ -49,16 +59,26 @@ func ContextID(sid string, a ContextAuthority) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// Check refuses a binding generation past JSONSequenceMax because TypeScript cannot hold it
-// exactly.
+// Check refuses an unconstructed authority, invalid UTF-8, an invalid owner or on_behalf_of, or a
+// binding generation that TypeScript cannot hold exactly. Its error names the rule and never the
+// text of a member, since on_behalf_of is personal data and errors are logged.
 func (a ContextAuthority) Check() error {
 	switch {
 	case !a.made:
 		return errors.New("native: a context authority that NewContextAuthority did not make names no owner and binding generation")
 	case a.owner != "" && !ValidContextOwner(a.owner):
-		return fmt.Errorf("native: a context names an owner that is not 1 to %d bytes of [a-z0-9-]: %q", ContextOwnerMaxBytes, a.owner)
+		return fmt.Errorf("native: a context names an owner that is not 1 to %d bytes of [a-z0-9-]", ContextOwnerMaxBytes)
 	case a.bindingGeneration > JSONSequenceMax:
 		return fmt.Errorf("native: a context names binding generation %d, past %d", a.bindingGeneration, uint64(JSONSequenceMax))
+	case !ValidOnBehalfOf(a.onBehalfOf):
+		return fmt.Errorf("native: a context names an on_behalf_of that is not %s", onBehalfOfRule)
+	case !utf8.ValidString(a.scope):
+		return errors.New("native: a context names a scope that is not UTF-8")
+	}
+	for _, project := range a.projects {
+		if !utf8.ValidString(project) {
+			return errors.New("native: a context names a project that is not UTF-8")
+		}
 	}
 	return nil
 }
@@ -67,19 +87,15 @@ func ContextText(sid string, a ContextAuthority) ([]byte, error) {
 	if err := a.Check(); err != nil {
 		return nil, err
 	}
-	for _, texts := range [2][]string{{sid, a.scope}, a.projects} {
-		for _, text := range texts {
-			if !utf8.ValidString(text) {
-				return nil, fmt.Errorf("native: a context names text that is not UTF-8: %q", text)
-			}
-		}
+	if !utf8.ValidString(sid) {
+		return nil, fmt.Errorf("native: a context names text that is not UTF-8: %q", sid)
 	}
 	text := []byte{'['}
-	text = AppendJSONString(text, ContextDomain)
+	text = appendJSONString(text, ContextDomain)
 	text = append(text, ',')
-	text = AppendJSONString(text, sid)
+	text = appendJSONString(text, sid)
 	text = append(text, ',')
-	text = AppendJSONString(text, a.scope)
+	text = appendJSONString(text, a.scope)
 	text = append(text, ',')
 	text = strconv.AppendBool(text, a.readOnly)
 	text = append(text, ',', '[')
@@ -87,11 +103,13 @@ func ContextText(sid string, a ContextAuthority) ([]byte, error) {
 		if i > 0 {
 			text = append(text, ',')
 		}
-		text = AppendJSONString(text, project)
+		text = appendJSONString(text, project)
 	}
 	text = append(text, ']', ',')
-	text = AppendJSONString(text, a.owner)
+	text = appendJSONString(text, a.owner)
 	text = append(text, ',')
 	text = strconv.AppendUint(text, a.bindingGeneration, 10)
+	text = append(text, ',')
+	text = appendJSONString(text, a.onBehalfOf)
 	return append(text, ']'), nil
 }

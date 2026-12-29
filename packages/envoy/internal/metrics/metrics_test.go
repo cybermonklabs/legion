@@ -86,6 +86,44 @@ func TestADeclaredCounterReadsZeroBeforeItsFirstIncrement(t *testing.T) {
 	}
 }
 
+func TestACounterSuppliesItsDeclaredAndCountedSeriesToAGauge(t *testing.T) {
+	t.Parallel()
+	registry := New()
+	counter := registry.NewCounter("envoy_test_counts_total", "Events the test counts")
+	registry.NewGaugeSetFunc("envoy_test_counts", "Events the test counts", counter.Samples)
+	requireSamples := func(want ...string) {
+		t.Helper()
+		var got []string
+		for line := range strings.Lines(scrape(t, registry)) {
+			if strings.HasPrefix(line, "envoy_test_counts{") {
+				got = append(got, strings.TrimSpace(line))
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("the counter-backed gauge serves %q; want %q", got, want)
+		}
+	}
+	requireSamples()
+	labels := [][2]string{{"stream", "notifications"}, {"writer", "session"}}
+	counter.Declare(labels...)
+	labels[1][1] = "caller-reused-the-label-slice"
+	requireSamples(`envoy_test_counts{stream="notifications",writer="session"} 0`)
+	counter.Inc([2]string{"stream", "notifications"}, [2]string{"writer", "session"})
+	counter.Add(2, [2]string{"stream", "notifications"}, [2]string{"writer", "role"})
+	requireSamples(
+		`envoy_test_counts{stream="notifications",writer="role"} 2`,
+		`envoy_test_counts{stream="notifications",writer="session"} 1`)
+	counter.Declare([2]string{"stream", "notifications"}, [2]string{"writer", "session"})
+	counter.Inc([2]string{"stream", "notifications"}, [2]string{"writer", "role"})
+	requireSamples(
+		`envoy_test_counts{stream="notifications",writer="role"} 3`,
+		`envoy_test_counts{stream="notifications",writer="session"} 1`)
+	var unset *Counter
+	if samples := unset.Samples(); len(samples) != 0 {
+		t.Fatalf("an unset counter supplies %+v; want no gauge samples", samples)
+	}
+}
+
 func TestAFloatGaugeWritesNaNAsNaN(t *testing.T) {
 	var value atomic.Uint64
 	r := New()
@@ -357,45 +395,4 @@ func TestADeclaredSeriesRendersAtZeroBeforeItsFirstRise(t *testing.T) {
 	}
 	var unset *Counter
 	unset.Declare(declared...)
-}
-
-func TestADeclaredHistogramReadsZeroBeforeItsFirstObservation(t *testing.T) {
-	t.Parallel()
-	r := New()
-	held := r.NewHistogram("envoy_test_held_seconds", "Seconds the test holds", []float64{1, 10})
-	held.Declare()
-	labelled := r.NewHistogram("envoy_test_kept_seconds", "Seconds the test keeps by kind", []float64{1})
-	labelled.Declare([2]string{"kind", "repair"})
-	r.NewHistogram("envoy_test_undeclared_seconds", "Seconds the test never declares", []float64{1})
-	const help = "# HELP envoy_test_held_seconds Seconds the test holds\n" +
-		"# TYPE envoy_test_held_seconds histogram\n"
-	const labelledHelp = "# HELP envoy_test_kept_seconds Seconds the test keeps by kind\n" +
-		"# TYPE envoy_test_kept_seconds histogram\n"
-	const labelledZero = labelledHelp +
-		`envoy_test_kept_seconds_bucket{kind="repair",le="1"} 0` + "\n" +
-		`envoy_test_kept_seconds_bucket{kind="repair",le="+Inf"} 0` + "\n" +
-		`envoy_test_kept_seconds_sum{kind="repair"} 0` + "\n" +
-		`envoy_test_kept_seconds_count{kind="repair"} 0` + "\n"
-	const undeclared = "# HELP envoy_test_undeclared_seconds Seconds the test never declares\n" +
-		"# TYPE envoy_test_undeclared_seconds histogram\n"
-	if body, want := scrape(t, r), help+
-		`envoy_test_held_seconds_bucket{le="1"} 0`+"\n"+
-		`envoy_test_held_seconds_bucket{le="10"} 0`+"\n"+
-		`envoy_test_held_seconds_bucket{le="+Inf"} 0`+"\n"+
-		"envoy_test_held_seconds_sum 0\n"+
-		"envoy_test_held_seconds_count 0\n"+
-		labelledZero+undeclared; body != want {
-		t.Fatalf("before any observation the scrape reads\n%s\nwant\n%s", body, want)
-	}
-	held.Observe(5)
-	held.Declare()
-	if body, want := scrape(t, r), help+
-		`envoy_test_held_seconds_bucket{le="1"} 0`+"\n"+
-		`envoy_test_held_seconds_bucket{le="10"} 1`+"\n"+
-		`envoy_test_held_seconds_bucket{le="+Inf"} 1`+"\n"+
-		"envoy_test_held_seconds_sum 5\n"+
-		"envoy_test_held_seconds_count 1\n"+
-		labelledZero+undeclared; body != want {
-		t.Fatalf("after one observation and a second Declare the scrape reads\n%s\nwant\n%s", body, want)
-	}
 }

@@ -371,12 +371,15 @@ func TestNatsHubRefusesAMachineIdItsDurableCannotCarry(t *testing.T) {
 		args := exampleArgs()
 		args.Users[0].MachineID = pulumi.StringRef("example host a")
 		args.Users[2].DispatchMachineID = pulumi.StringRef("example dispatch host")
+		args.Users[3].ListenerMachineID = pulumi.StringRef("example listener host")
+		args.ProtectedConsumers.ListenerMachineIDs = []string{"example-hub", "example dispatch host", "example listener host"}
 		require.NoError(t, gcp.ResolveNatsHub(args))
 	})
 	t.Run("a fully qualified host name is accepted", func(t *testing.T) {
 		args := exampleArgs()
 		args.Users[0].MachineID = pulumi.StringRef("host-a.example.internal")
 		args.Users[3].ListenerMachineID = pulumi.StringRef("listener.example.internal")
+		args.ProtectedConsumers.ListenerMachineIDs = append(args.ProtectedConsumers.ListenerMachineIDs, "listener.example.internal")
 		require.NoError(t, gcp.ResolveNatsHub(args))
 	})
 }
@@ -463,14 +466,18 @@ func TestNatsHubTakesGitHubWebhookBesideAListenerMachineIdAlone(t *testing.T) {
 		require.Contains(t, publish.Allow, "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS", "the webhook listener's user creates the CI events stream when it is absent")
 		require.Contains(t, publish.Allow, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>", "the webhook listener's user creates ClickHouse's durable when it is absent")
 		require.NotContains(t, publish.Allow, "$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS", "the webhook listener's user changes nothing of the CI events stream")
-		require.Equal(t, []string{"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, publish.Deny,
-			"the webhook listener's user may publish notifications.github.> and notifications.ci.>, and not Dispatch's lane or a stream barrier")
+		for _, denied := range []string{"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"} {
+			require.Contains(t, publish.Deny, denied, "Dispatch's lane or a stream barrier")
+		}
+		for _, lane := range []string{"notifications.github.>", "notifications.ci.>"} {
+			require.NotContains(t, publish.Deny, lane, "a lane the webhook listener's user publishes")
+		}
 	})
 	t.Run("unset beside listenerMachineId", func(t *testing.T) {
 		doc, _, err := gcp.CloudConfigOf(exampleArgs())
 		require.NoError(t, err)
 		publish := renderedPublish(t, fileOf(t, doc, "/etc/nats/nats-server.conf"), keyD)
-		require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, publish.Deny)
+		require.Subset(t, publish.Deny, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"})
 	})
 }
 
@@ -513,6 +520,12 @@ func TestNatsHubRefusesASeedInAnyPlainInput(t *testing.T) {
 	lower := strings.ToLower(seed)
 	digest := "@sha256:" + strings.Repeat("0", 64)
 	requireSeedRefusals(t, seed, []seedRefusal{
+		{"a seed in protected projects", "protectedConsumers.projects[0]", "protectedConsumers.projects", func(a *gcp.NatsHubArgs) {
+			a.ProtectedConsumers = &gcp.ProtectedConsumersArgs{Projects: []string{seed}, ListenerMachineIDs: []string{"example-hub"}}
+		}},
+		{"a seed in protected machine ids", "protectedConsumers.listenerMachineIds[0]", "protectedConsumers.listenerMachineIds", func(a *gcp.NatsHubArgs) {
+			a.ProtectedConsumers = &gcp.ProtectedConsumersArgs{Projects: []string{"INFRA"}, ListenerMachineIDs: []string{lower}}
+		}},
 		{"a seed as the hostname", "hostname", "hostname", func(a *gcp.NatsHubArgs) { a.Hostname = seed }},
 		{"a seed in a tag", "tags[0]", "tags", func(a *gcp.NatsHubArgs) { a.Tags = []string{"tag:" + seed} }},
 		{"a seed inside the zone", "zone", "zone", func(a *gcp.NatsHubArgs) { a.Zone = inside }},
@@ -608,8 +621,6 @@ func TestNatsHubPassesOnCoresSeedRefusalOfUsers(t *testing.T) {
 		{"a seed percent-encoded in a subscribe deny entry", func(a *gcp.NatsHubArgs) {
 			a.Users[1].Permissions.Subscribe.Deny = []string{percentEncoded(seed)}
 		}, `users[1] "example-operator": subscribe.deny[0] holds an nkey seed (not echoed)`, "users"},
-		// The seed goes before the four denies, which stay, so the hub's protected-subject
-		// refusal passes the user and core's seed refusal is the one left.
 		{"a lowercase seed in a publish deny entry", func(a *gcp.NatsHubArgs) {
 			a.Users[1].Permissions.Publish.Deny = append([]string{"notifications." + lower}, a.Users[1].Permissions.Publish.Deny...)
 		}, `users[1] "example-operator": publish.deny[0] holds an nkey seed (not echoed)`, "users"},
@@ -778,8 +789,6 @@ func TestTheHubRefusesAUserThatAdmitsAProtectedSubject(t *testing.T) {
 		}
 		return kept
 	}
-	// The four written out by hand, apart from core.RequiredDenySubjects: the subjects each refusal
-	// is held to, and the role-lease row's denies, beside no role-lease key.
 	four := []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "$JS.FC.KV_envoy_context_records.>", "$JS.FC._.*.KV_envoy_context_records.>"}
 	roleLeaseKeys := []string{"$KV.envoy_role_leases.dropped.rebuilt.>", "$KV.envoy_role_leases.hold.barrier", "$KV.envoy_role_leases.accounts.moved"}
 	require.Equal(t, roleLeaseKeys, core.AdmittedSubjects(&core.Rules{Allow: []string{">"}, Deny: four}, roleLeaseKeys),

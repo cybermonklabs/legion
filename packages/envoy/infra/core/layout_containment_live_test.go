@@ -1,9 +1,11 @@
 package core_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"slices"
 	"strconv"
@@ -17,6 +19,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -46,6 +50,187 @@ func TestTheContainmentRenderKeepsDispatchsInboxSubscribe(t *testing.T) {
 	got := answered(t, dispatch.Conn, "$JS.API.STREAM.INFO."+bus.Stream, nil)
 	require.Len(t, got, 1, "Dispatch's request got no reply on its inbox")
 	require.Contains(t, string(got[0].Data), `"config"`)
+}
+
+// At the containment cut Dispatch's user is in CLIENTS and every stream it uses is in another
+// account, so each answer to the outbox's own connection comes back as the response of a service
+// import. Each arrives under the outbox's inbox, where a watcher in CLIENTS sees it: a fast batch's
+// flow acknowledgements and its commit, a role forward's acknowledgement, and the five reads that
+// decide what the outbox sends.
+func TestTheContainmentRenderAnswersDispatchsOutboxOnItsInbox(t *testing.T) {
+	t.Parallel()
+	r := startOutboxInboxRig(t, nil)
+	const events = 200
+	topic, agent := "notifications.dispatch.issue.T-1.comment.created", "notifications.agent.s1"
+	answers, err := r.watcher.SubscribeSync(r.inbox + ".>")
+	require.NoError(t, err)
+	require.NoError(t, r.watcher.Flush())
+	arrives := func(what string, is func(*natsgo.Msg) bool) {
+		t.Helper()
+		for {
+			msg, err := answers.NextMsg(testwait.UntilGiveUp(t))
+			require.NoError(t, err, "%s did not arrive under %s", what, r.inbox)
+			if is(msg) {
+				return
+			}
+		}
+	}
+	names := func(subject string) func(*natsgo.Msg) bool {
+		return func(msg *natsgo.Msg) bool {
+			return msg.Header.Get(jetstream.SubjectHeader) == subject || strings.Contains(string(msg.Data), strconv.Quote(subject))
+		}
+	}
+
+	outbox, err := bus.DialReplyPath([]string{r.url}, r.inbox, func(time.Duration) {}, bus.WithName("dispatch-outbox"),
+		bus.WithEnvironment(testnats.SeedOnly(r.seed)))
+	require.NoError(t, err)
+	t.Cleanup(outbox.Close)
+	require.True(t, outbox.Connected(), "the outbox's connection is not confirmed: %+v", outbox.Status())
+	window := outbox.WindowUntil(nil)
+	batches, sendsBatches := window.(interface {
+		PublishBatchAsync(context.Context, []contracts.Envelope) bus.BatchSends
+	})
+	require.True(t, sendsBatches, "the outbox's window sends no fast batch")
+
+	items := make([]contracts.Envelope, events)
+	for i := range items {
+		id := fmt.Sprintf("containment-%03d", i)
+		items[i] = contracts.Envelope{
+			EventID: id, DedupeKey: id, Source: "dispatch", SourceEventID: id, Topic: topic, Payload: `{}`,
+		}
+	}
+	outcome := testwait.Receive(t, "the batch's outcome", batches.PublishBatchAsync(rigContext(t), items).Outcome)
+	require.NoError(t, outcome.Err)
+	require.Equal(t, events, outcome.Stored)
+	flow := 0
+	arrives("the batch's commit", func(msg *natsgo.Msg) bool {
+		var answer struct {
+			Type  string `json:"type"`
+			Batch string `json:"batch"`
+			Count int    `json:"count"`
+		}
+		if json.Unmarshal(msg.Data, &answer) == nil && answer.Type == "ack" {
+			flow++
+		}
+		return answer.Batch != "" && answer.Count == events
+	})
+	require.Greater(t, flow, 1, "a batch of %d has a flow acknowledgement after its first message's", events)
+
+	forward := contracts.Envelope{EventID: "forward", DedupeKey: "forward", Source: "dispatch", SourceEventID: "forward",
+		Topic: contracts.RoleTopicPrefix + "reviewer", Payload: `{}`}
+	require.NoError(t, testwait.Receive(t, "the role forward's answer", window.Request(agent, forward,
+		bus.RequestOptions{MsgID: bus.ForwardMsgID(forward.DedupeKey, agent), Timeout: testwait.UntilGiveUp(t)})))
+	arrives("the role forward's acknowledgement", func(msg *natsgo.Msg) bool {
+		var ack natsgo.PubAck
+		return json.Unmarshal(msg.Data, &ack) == nil && ack.Stream == bus.Stream && ack.Sequence == events+1
+	})
+
+	ctx := rigContext(t)
+	_, err = outbox.StreamID(ctx)
+	require.ErrorIs(t, err, bus.ErrNoStreamID, "the rig's stream carries no identity")
+	arrives("the stream identity read's answer", names(bus.Stream))
+	stored, err := outbox.NextStoredMessage(ctx, topic, 1)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, stored.Sequence)
+	arrives("the kept-lane read's answer", names(topic))
+	cursor := bus.KeptRoleCursorSubject("reviewer")
+	written := storeOn(t, r.sides[bus.Stream].Conn, cursor, `{}`)
+	read, err := outbox.ReadKeptRoleCursor(ctx, "reviewer")
+	require.NoError(t, err)
+	require.Equal(t, written, read.Sequence)
+	arrives("the kept-lane cursor read's answer", names(cursor))
+	for _, bucket := range outboxBuckets {
+		key := subjectIn(kvStream(bucket), "reviewer")
+		storeOn(t, r.sides[kvStream(bucket)].Conn, key, "s1")
+		reader, err := outbox.OpenKeyReader(ctx, bucket)
+		require.NoError(t, err)
+		entry, err := reader.Get("reviewer")
+		require.NoError(t, err)
+		require.Equal(t, "s1", string(entry.Value()))
+		arrives("the "+bucket+" read's answer", names(key))
+	}
+}
+
+// A push consumer on the notification stream that delivers to a subject under the outbox's inbox
+// reaches a subscription of the stream's own account and none in CLIENTS, where the outbox listens.
+// The control adds the stream import that would carry the inbox there, and the delivery arrives.
+func TestNoPushConsumerReachesDispatchsOutboxInbox(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		mutate  func(t *testing.T, l *natslayout.Layout, inbox string)
+		reaches int
+	}{
+		{"as rendered", nil, 0},
+		{"control: a stream import of the inbox", func(t *testing.T, l *natslayout.Layout, inbox string) {
+			layoutStreamImport(t, l, natslayout.ClientsAccount, holderOf(t, *l, bus.Stream), inbox+".>", natslayout.SameName())
+		}, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := startOutboxInboxRig(t, row.mutate)
+			deliver := r.inbox + ".push"
+			outside, err := r.watcher.SubscribeSync(deliver)
+			require.NoError(t, err)
+			require.NoError(t, r.watcher.Flush())
+			side := r.sides[bus.Stream]
+			inside, err := side.SubscribeSync(deliver)
+			require.NoError(t, err)
+			require.NoError(t, side.Flush())
+			storeOn(t, side.Conn, "notifications.agent.s1", "pushed")
+			_, err = rigJetStream(t, side.Conn).CreatePushConsumer(rigContext(t), bus.Stream, jetstream.ConsumerConfig{
+				Name: "outbox-inbox", DeliverSubject: deliver, AckPolicy: jetstream.AckNonePolicy,
+			})
+			require.NoError(t, err)
+			msg, err := inside.NextMsg(testwait.UntilGiveUp(t))
+			require.NoError(t, err, "the consumer delivered nothing in its own account")
+			require.Equal(t, "pushed", string(msg.Data))
+			testwait.Span(t, noAnswer, pushWhy)
+			reached, _, err := outside.Pending()
+			require.NoError(t, err)
+			require.Equal(t, row.reaches, reached, "deliveries to %s in %s", deliver, natslayout.ClientsAccount)
+		})
+	}
+}
+
+var outboxBuckets = []string{bus.RoleClaimBucket, bus.SessionBucket}
+
+type outboxInboxRig struct {
+	inbox, url, seed string
+	sides            map[string]*rigClient
+	watcher          *rigClient
+}
+
+func startOutboxInboxRig(t *testing.T, mutate func(t *testing.T, l *natslayout.Layout, inbox string)) *outboxInboxRig {
+	t.Helper()
+	h := newRigHub(t, natslayout.StepContainment)
+	l := h.layout(t, nil)
+	r := &outboxInboxRig{inbox: natsgrant.DispatchOutboxInbox(rigDispatch), seed: h.seeds[rigDispatch], sides: map[string]*rigClient{}}
+	if mutate != nil {
+		mutate(t, &l, r.inbox)
+	}
+	subjects := map[string][]string{bus.Stream: bus.StreamCarriedSubjects()}
+	for _, bucket := range outboxBuckets {
+		subjects[kvStream(bucket)] = []string{subjectIn(kvStream(bucket), ">")}
+	}
+	sides, added := storeSides(t, l, slices.Sorted(maps.Keys(subjects))...)
+	side := sides[bus.Stream]
+	side.grant.Subscribe = append(slices.Clone(side.grant.Subscribe), r.inbox+".>")
+	watcher := &rigStatic{name: "fixture-outbox-watcher", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{
+		Publish: []string{"layout.none"}, Subscribe: []string{r.inbox + ".>"},
+	}}
+	s := startRigServer(t, "layout-outbox-inbox", "", withStatic(t, h.text(t, l), append(added, watcher)...))
+	r.url = s.url
+	for stream, user := range sides {
+		r.sides[stream] = static(t, s.url, user.name, user.seed)
+		_, err := rigJetStream(t, r.sides[stream].Conn).CreateStream(rigContext(t), jetstream.StreamConfig{
+			Name: stream, Subjects: subjects[stream], Storage: jetstream.MemoryStorage, AllowDirect: true,
+			MaxMsgsPerSubject: 1000, AllowBatchPublish: stream == bus.Stream,
+		})
+		require.NoError(t, err)
+	}
+	r.watcher = connectStatic(t, s.url, watcher)
+	return r
 }
 
 // Each store account's operator user, admitted in a hold, completes its own account's held
@@ -92,22 +277,11 @@ func TestEachStoreAccountsOperatorUserReachesOnlyItsAccount(t *testing.T) {
 	}
 }
 
-// rigCluster is three servers in this process, each started from the same render and routed to
-// the others, with JetStream clustered across them.
 type rigCluster struct {
 	names   []string
 	servers []*rigServer
 }
 
-// startRigCluster starts three servers from text, each with routes to all three, itself included,
-// which nats-server skips: clustered JetStream refuses to start a server with no configured route
-// (jetstream_cluster.go enableJetStreamClustering), so the first member needs the others' too. The
-// routes are listed in sorted order: a reload sorts the running server's route list in place
-// (reload.go imposeOrder) while its route goroutines read it, a data race in nats-server that a
-// list already in that order never triggers. It returns once each server's system account holds
-// every server's subscription to the census's two requests, which needs a route to each other
-// server: a census sent before a route carries a server's interest goes unanswered by that server,
-// and the census rightly refuses.
 func startRigCluster(t *testing.T, text string) *rigCluster {
 	t.Helper()
 	c := &rigCluster{}
@@ -145,7 +319,6 @@ func startRigCluster(t *testing.T, text string) *rigCluster {
 	return c
 }
 
-// freePort is a port on host no listener holds now.
 func freePort(t *testing.T, host string) int {
 	t.Helper()
 	l, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
@@ -162,8 +335,6 @@ func (c *rigCluster) urls() []string {
 	return urls
 }
 
-// awaitMetaLeader waits until one of c's servers leads JetStream's meta group and every one is
-// current with it, before which a stream create is refused.
 func (c *rigCluster) awaitMetaLeader(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "one JetStream meta leader that every server follows", func() (int, bool) {
@@ -180,17 +351,8 @@ func (c *rigCluster) awaitMetaLeader(t *testing.T) {
 	})
 }
 
-// censusWait is how long each request of the tests' censuses gathers answers.
 const censusWait = 250 * time.Millisecond
 
-// censusOf reads the census on census, a hold census connection, of c's servers and accounts, and
-// reads it again while its only refusal is a declared server that did not answer
-// (natscensus.ErrServerSilent): a server on a node still starting under load can answer later than
-// censusWait, which the deployment's census, waiting bus.RequestTimeout, would not miss. Each
-// refused read is logged. Every other refusal and error fails at once, and a census that never
-// comes whole fails with its last refusal, at testwait's give-up or as the give-up ends a read.
-// natscensus's TestAMissingDeclaredServerRefuses and TestAServerStoppedDuringItsPassRefusesAsSilent
-// hold the refusal of a silent server.
 func censusOf(t *testing.T, census *rigClient, servers, accounts []string) natscensus.Census {
 	t.Helper()
 	var got natscensus.Census
@@ -209,7 +371,6 @@ func censusOf(t *testing.T, census *rigClient, servers, accounts []string) natsc
 	return got
 }
 
-// connectionOf is the census's record of the connection conn's server holds as cid.
 func connectionOf(t *testing.T, census natscensus.Census, server string, conn *rigClient) natscensus.Connection {
 	t.Helper()
 	cid, err := conn.GetClientID()
@@ -223,7 +384,6 @@ func connectionOf(t *testing.T, census natscensus.Census, server string, conn *r
 	return natscensus.Connection{}
 }
 
-// accountNames are l's declared accounts.
 func accountNames(l natslayout.Layout) []string {
 	var names []string
 	for _, a := range l.Accounts {
@@ -337,7 +497,6 @@ func TestTheCensusReadsTheDefaultRender(t *testing.T) {
 	require.Equal(t, "session/s1", s.AuthorizedUser)
 }
 
-// keyOf is the public key of the rig's static user name.
 func keyOf(t *testing.T, h *rigHub, name string) string {
 	t.Helper()
 	for _, u := range h.auth.Users {
@@ -349,8 +508,6 @@ func keyOf(t *testing.T, h *rigHub, name string) string {
 	return ""
 }
 
-// succeeded is the success flag of a JetStream API answer to an operation that has one, such as a
-// delete or a step-down.
 func succeeded(t *testing.T, msg *natsgo.Msg) bool {
 	t.Helper()
 	var answer struct {
@@ -360,7 +517,6 @@ func succeeded(t *testing.T, msg *natsgo.Msg) bool {
 	return answer.Success
 }
 
-// streamInfoName is the name of the stream whose info data answers.
 func streamInfoName(t *testing.T, data []byte) string {
 	t.Helper()
 	var info struct {
@@ -460,7 +616,6 @@ func TestTheIntakeReceiverReachesItsStoresFromINTAKEAlone(t *testing.T) {
 	}
 }
 
-// answerOf is the first answer to conn's request on subject with body, which the test requires.
 func answerOf(t *testing.T, conn *natsgo.Conn, subject string, body []byte) string {
 	t.Helper()
 	msg, err := conn.Request(subject, body, testwait.UntilGiveUp(t))
@@ -468,7 +623,6 @@ func answerOf(t *testing.T, conn *natsgo.Conn, subject string, body []byte) stri
 	return string(msg.Data)
 }
 
-// accountStreams is the stream count of the account info answer data holds.
 func accountStreams(t *testing.T, data []byte) int {
 	t.Helper()
 	var info struct {

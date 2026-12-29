@@ -1,7 +1,7 @@
 diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -557,6 +557,9 @@
+@@ -480,6 +480,9 @@
        } else if (q == 0) all {
          clients' = clients.set(c, { ...k, rseq: items.length(), reading: false, gapFlag: false, accAt: now, live: [] }),
          fate' = f,
@@ -11,7 +11,7 @@ diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/d
        } else all {
          clients' = clients.set(c, handle(k, c, q)),
          fate' = outcome(f, c, q),
-@@ -639,7 +642,7 @@
+@@ -562,7 +565,7 @@
        startNEnabled,
        clients' = clients
          .set("O", { ...client("O"), st: "stopped", reading: false, live: [] })

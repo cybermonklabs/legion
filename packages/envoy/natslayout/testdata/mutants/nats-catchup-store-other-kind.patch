@@ -9,9 +9,9 @@
 @@ -519,7 +519,7 @@
  	p = append(p,
  		place(natsgrant.KindOperator, natscred.HoldCensusUser, SystemAccount),
- 		place(natsgrant.KindCatchupStore, natscred.CatchupStoreUser, CatchupStoreAccount),
+ 		place(natsgrant.KindCatchupStore, natscred.ServiceUser, CatchupStoreAccount),
 -		place(natsgrant.KindCatchupCensus, natscred.ServiceUser, ServingAccount),
 +		place(natsgrant.KindCatchupCensus, natscred.ServiceUser, CatchupStoreAccount),
- 		place(natsgrant.KindCatchupAnswer, natscred.CatchupAnswerUser, ServingAccount),
+ 		place(natsgrant.KindCatchupAnswer, natscred.ServiceUser, ServingAccount),
  		place(natsgrant.KindFanout, natscred.ServiceUser, FanoutAccount),
  		place(natsgrant.KindIntakeReceiver, natscred.ServiceUser, IntakeAccount),

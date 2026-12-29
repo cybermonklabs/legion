@@ -10,12 +10,15 @@ the module's own files, one per line, each as the whole go flag that selects it:
 and `-tags=` for the set with no tag. No line is ever empty, since a shell's command
 substitution drops trailing empty lines and with them a last set with no tag:
 
-    cd packages/envoy && flags=$(python3 ../../bazel/go/go_build_tags.py . darwin arm64)
-    tool=$(go env GOTOOLDIR)/vet rc=0
-    while IFS= read -r flag; do
-      GOOS=darwin GOARCH=arm64 GO_VET_TOOL="$tool" go vet -vettool=../../bazel/go/go-vet-tool.sh "$flag" ./... || rc=1
-    done <<< "$flags"
-    [ "$rc" -eq 0 ]
+    (
+        cd packages/envoy || exit
+        flags=$(python3 ../../bazel/go/go_build_tags.py . darwin arm64) || exit
+        rc=0
+        while IFS= read -r flag; do
+            GOOS=darwin GOARCH=arm64 go vet "$flag" ./... || rc=1
+        done <<< "$flags"
+        [ "$rc" -eq 0 ]
+    )
 
 The first set is every tag a build constraint of the module names, less each tag the module
 names only as `!tag` whose absence still compiles every file the whole set compiles. Then, for
@@ -28,11 +31,11 @@ the fewer sets there are, the fewer times a change's importers compile. Whether 
 is never decided here: `go list -find`, run with the module's own toolchain for the target
 platform and the set, says so, so Go's own constraint grammar, file-name suffixes and
 toolchain names decide every answer. This script only reads which names a constraint uses
-(constraint_names) and which of those are tags (is_tag). The vets that loop over the sets it
-prints, so that a tag a file is built under is a set they vet, are the go_vet_darwin targets of
-bazel/go/defs.bzl (in packages/daemon, packages/envoy and packages/envoy/infra), its
-go_code_rules_vet target (//packages/envoy:code_rules_vet, for linux).
-The Darwin targets run cmd/vet, and the code-rule vet runs cmd/code-rules through go-vet-tool.sh.
+(constraint_names) and which of those are tags (is_tag). For each vet with derived tags,
+bazel/go/vet.bzl adds a `<name>_tag_sets` test. It uses bazel/go/vet-tag-sets.sh to run this
+script with `--covers`, which checks the sets bazel/go/vet_tags_repository.bzl derives from the
+packages' declared tags and the files' build constraints against the files `go list -find`
+selects. go_name_lists.py imports compiled_files, compiled, go and decode_stream.
 """
 
 import itertools
@@ -137,7 +140,22 @@ def constraint_lines(path: Path) -> list:
     a byte-order mark aside, each line trimmed, line comments and block comments passed over, and
     the first text that is no comment ending the header."""
     lines, in_block = [], False
-    for raw in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+    # A line ends at a line feed, as the Go scanner ends one, with a carriage return before it
+    # part of the ending; str.splitlines() would also break at U+2028, U+2029, U+0085, a form feed
+    # and a vertical tab, which Go reads inside a line, so a comment holding one would read as two
+    # lines here and one in Go.
+    # The bytes are read and decoded here, not read in text mode: Python's text mode turns a
+    # lone carriage return into a line feed before any split sees it, and the go command keeps one
+    # inside its line. A byte-order mark is dropped, as go/build drops one.
+    # The decode is strict, as the checker's is (bazel/go/vet_tag_matrix.py): the go command
+    # refuses source that is not UTF-8, and a replacement character could change what this reads.
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError as broken:
+        raise SystemExit(f"go_build_tags.py: {path} is no UTF-8 Go source ({broken}), so its "
+                         f"build constraint cannot be read; the go command refuses such a file too")
+    text = text[1:] if text.startswith("\ufeff") else text
+    for raw in [line[:-1] if line.endswith("\r") else line for line in text.split("\n")]:
         line = raw.strip()
         if not in_block:
             found = CONSTRAINT_LINE.match(line)
@@ -236,8 +254,15 @@ def compiled(module: Path, goos: str, goarch: str, tags: list, dirs: list, *, ca
     out = go(module, ["list", "-e", "-find", f"-json=Dir,{','.join(LISTED)}",
                       "-tags", ",".join(tags), *patterns],
              GOOS=goos, GOARCH=goarch, GOPROXY="off", **env)
-    files = {str((Path(package["Dir"]) / name).resolve())
-             for package in decode_stream(out) for field in LISTED for name in package.get(field) or []}
+    files = set()
+    for package in decode_stream(out):
+        names = [name for field in LISTED for name in package.get(field) or []]
+        if not names:
+            continue
+        directory = Path(package["Dir"]).resolve()
+        for name in names:
+            path = directory / name
+            files.add(str(path.resolve() if path.is_symlink() else path))
     if cache is not None:
         cache[key] = files
     return files
@@ -367,8 +392,53 @@ def compiled_files(module: Path, goos: str, goarch: str, dirs: list, **env) -> s
     return covered
 
 
+def covers(module: Path, goos: str, goarch: str, sets: list) -> tuple:
+    """What a vet's configured tag `sets` miss, for goos/goarch: (the files no set of theirs
+    compiles that some choice of tags does, each with the tags its constraint names; the tags the
+    sets name that no file's constraint does).
+
+    A vet reads nogo's findings for the packages its tag sets build, so a file no set builds is a
+    file no vet reads. A file's own tags alone decide whether a choice compiles it, so only a file
+    that no set reaches is asked about again, over its own tags; a cover of the whole module
+    (_cover) answers the same with several times as many listings. A tag no constraint names is a
+    set's own rot, which costs a build of the module and reads nothing new."""
+    files = _module_files(module)
+    known = platforms(module)
+    own = {path: sorted(name for name in constraint_names(path) if is_tag(name, known)) for path in files}
+    configured = [sorted(tag for tag in chosen.split(",") if tag) for chosen in sets]
+    dirs = sorted({path.parent for path in files})
+    reached: set = set()
+    for tags in configured:
+        reached |= compiled(module, goos, goarch, tags, dirs)
+    left = {path: tags for path, tags in own.items() if tags and str(path.resolve()) not in reached}
+    left_dirs = sorted({path.parent for path in left})
+    cache: dict = {}
+    missing = {str(path): tags for path, tags in left.items()
+               if _first_set(module, goos, goarch, path, tags, configured, left_dirs, base=[], cache=cache)
+               is not None}
+    surplus = sorted(set().union(*configured) - set().union(*own.values()))
+    return missing, surplus
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 4:
-        raise SystemExit("usage: go_build_tags.py <module directory> <GOOS> <GOARCH>")
-    for chosen in tag_sets(Path(sys.argv[1]), sys.argv[2], sys.argv[3]):
-        print(tags_flag(chosen))
+    if len(sys.argv) > 4 and sys.argv[4] == "--covers":
+        gone, extra = covers(Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[5:])
+        for path, tags in sorted(gone.items()):
+            print(f"go_build_tags.py: no tag set of this vet builds {path}, whose build constraint "
+                  f"names {', '.join(tags) or 'no tag'}", file=sys.stderr)
+        for tag in extra:
+            print(f"go_build_tags.py: this vet's tag sets name {tag}, which no build constraint of "
+                  f"the module names", file=sys.stderr)
+        if gone or extra:
+            print("go_build_tags.py: these tag sets cover the module's files:", file=sys.stderr)
+            for chosen in tag_sets(Path(sys.argv[1]), sys.argv[2], sys.argv[3]):
+                print(f"  {','.join(chosen)}", file=sys.stderr)
+            raise SystemExit(1)
+        print(f"go_build_tags.py: the vet's {len(sys.argv) - 5} tag sets build every file that some "
+              f"choice of tags builds")
+    elif len(sys.argv) == 4:
+        for chosen in tag_sets(Path(sys.argv[1]), sys.argv[2], sys.argv[3]):
+            print(tags_flag(chosen))
+    else:
+        raise SystemExit("usage: go_build_tags.py <module directory> <GOOS> <GOARCH> "
+                         "[--covers <tag set>...]")

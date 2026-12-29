@@ -5,14 +5,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
-// The registry answers testdata/registry holds, as testdata/README.md records them: the image
-// index testenvoy.PinnedImage names, and its linux/amd64 image.
 const (
 	capturedIndex    = "ghcr.io/cybermonklabs/legion/envoy@sha256:ac00a0034882625f315cd1339aa8a5cda6fec901fd9fc1b11a3009dbd60402e4"
 	capturedImage    = "ghcr.io/cybermonklabs/legion/envoy@sha256:bb8a13a0f323ccec7519b68cbcc1961f45d69b5d7c50777cd7df507ed25db21b"
@@ -20,7 +19,6 @@ const (
 	capturedRevision = "6cece6d2631cdcae657df24b08c873a9acc6e08d"
 )
 
-// captured is the testdata file name holds, its bytes as the capture wrote them.
 func captured(t *testing.T, name string) []byte {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("testdata", name))
@@ -28,7 +26,6 @@ func captured(t *testing.T, name string) []byte {
 	return body
 }
 
-// capturedFailure is a captured read that failed, by the file that holds its stderr.
 type capturedFailure struct {
 	file, stderr string
 }
@@ -37,7 +34,6 @@ func (f capturedFailure) Error() string {
 	return "exit status 1: " + f.stderr
 }
 
-// requireCapturedFailure holds err to the failure of the captured read whose stderr file holds.
 func requireCapturedFailure(t *testing.T, err error, file string) {
 	t.Helper()
 	var failure capturedFailure
@@ -45,10 +41,6 @@ func requireCapturedFailure(t *testing.T, err error, file string) {
 	require.Equal(t, file, failure.file)
 }
 
-// capturedTools answers each command the production Release runs from the captured answers: the
-// docker calls daemon-release-gate.sh's read_pin makes, with the formats it spells, and gh api's
-// compare and tag reads. It fails each captured read that failed with its capturedFailure, and
-// any other command.
 func capturedTools(t *testing.T) func(ctx context.Context, name string, args ...string) ([]byte, error) {
 	answers := map[string]string{
 		"docker buildx imagetools inspect " + capturedIndex + " --format {{json .Manifest.MediaType}}": "registry/index-mediatype.out",
@@ -84,7 +76,8 @@ func capturedTools(t *testing.T) func(ctx context.Context, name string, args ...
 
 // The production Release reads, from the registry's own answers, the revision each platform of an
 // image index names, the unknown/unknown attestations left out, and a single image's revision; a
-// reference the registry does not hold is an error.
+// reference the registry does not hold is an error. An index that names a platform that is no
+// os/architecture is refused before any call that would carry the platform.
 func TestTheRegistryParserReadsEachPlatformsRevision(t *testing.T) {
 	rel := toolRelease{run: capturedTools(t)}
 	ctx := context.Background()
@@ -98,6 +91,38 @@ func TestTheRegistryParserReadsEachPlatformsRevision(t *testing.T) {
 
 	_, err = rel.Revisions(ctx, capturedMissing)
 	requireCapturedFailure(t, err, "registry/missing-mediatype.err")
+
+	for _, row := range []struct {
+		platform string
+		read     bool
+	}{
+		{"linux/amd64", true},
+		{"linux/arm/v7", true},
+		{"linux", false},
+		{"Linux/amd64", false},
+		{"linux/arm/v7/x", false},
+		{`linux/amd64").Config}}`, false},
+	} {
+		calls := 0
+		rel := toolRelease{run: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			calls++
+			switch args[len(args)-1] {
+			case mediaTypeFormat:
+				return []byte(`"application/vnd.oci.image.index.v1+json"`), nil
+			case platformsFormat:
+				return []byte(row.platform + " "), nil
+			}
+			return []byte(`{"` + imageRevisionLabel + `":"` + capturedRevision + `"}`), nil
+		}}
+		revisions, err := rel.Revisions(ctx, capturedIndex)
+		if row.read {
+			require.NoError(t, err, row.platform)
+			require.Equal(t, []string{capturedRevision}, revisions, row.platform)
+			continue
+		}
+		require.ErrorContains(t, err, strconv.Quote(row.platform))
+		require.Equal(t, 2, calls, "%s: the tool calls before the refusal", row.platform)
+	}
 }
 
 // The production Release reads GitHub's comparison of two commits, as gh api's jq prints it, as
@@ -128,7 +153,6 @@ func TestTheReadsParseGitHubsCompareAndTagAnswers(t *testing.T) {
 	_, err = rel.TagCommit(ctx, "envoy-infra-v0.0.0-missing")
 	requireCapturedFailure(t, err, "github/tag-missing.err")
 
-	// Controls: an answer of another status, and one that says ahead while behind, are errors.
 	odd := toolRelease{run: func(context.Context, string, ...string) ([]byte, error) {
 		return []byte(`{"behind_by":2,"status":"ahead"}`), nil
 	}}

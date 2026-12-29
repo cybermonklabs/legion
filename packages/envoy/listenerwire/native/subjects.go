@@ -17,6 +17,12 @@ func ValidSubjectToken(token string) bool {
 	})
 }
 
+// ValidRole reports whether role is one subject token of at most RoleMaxBytes bytes, a role that
+// some project's mailbox subject can name.
+func ValidRole(role string) bool {
+	return len(role) <= RoleMaxBytes && ValidSubjectToken(role)
+}
+
 func ValidNativeSessionID(sid string) bool {
 	return len(sid) <= NativeSessionIDMaxBytes && sessionIDPattern.MatchString(sid)
 }
@@ -87,7 +93,7 @@ func SessionLiveSubject(sid, ctx string) (string, error) {
 	return underContext(SessionLivePrefix, sid, ctx)
 }
 
-func repositoryToken(part string) (string, error) {
+func repositoryToken(part string, lowerASCII bool) (string, error) {
 	if !utf8.ValidString(part) {
 		return "", fmt.Errorf("native: repository part %q is not UTF-8", part)
 	}
@@ -95,7 +101,7 @@ func repositoryToken(part string) (string, error) {
 		switch {
 		case strings.ContainsRune(subjectSegmentReplaced, r):
 			return '_'
-		case 'A' <= r && r <= 'Z':
+		case lowerASCII && 'A' <= r && r <= 'Z':
 			return r + ('a' - 'A')
 		}
 		return r
@@ -107,62 +113,15 @@ func repositoryToken(part string) (string, error) {
 }
 
 func RepositoryAuthoritySubject(owner, repo string) (string, error) {
-	ownerToken, err := repositoryToken(owner)
+	ownerToken, err := repositoryToken(owner, true)
 	if err != nil {
 		return "", err
 	}
-	repoToken, err := repositoryToken(repo)
+	repoToken, err := repositoryToken(repo, true)
 	if err != nil {
 		return "", err
 	}
 	return bounded(AuthorityRecordPrefix + ownerToken + "." + repoToken)
-}
-
-func validPullRequestNumber(n string) bool {
-	return n != "" && n[0] != '0' && strings.Trim(n, "0123456789") == ""
-}
-
-func githubSegment(part string) (string, error) {
-	token := strings.Map(func(r rune) rune {
-		if strings.ContainsRune(subjectSegmentReplaced, r) {
-			return '_'
-		}
-		return r
-	}, part)
-	if !ValidSubjectToken(token) {
-		return "", fmt.Errorf("native: repository part %q is not one subject token", part)
-	}
-	return token, nil
-}
-
-func MergeStateSubject(owner, repo, pullRequest, sid string) (string, error) {
-	ownerToken, err := githubSegment(owner)
-	if err != nil {
-		return "", err
-	}
-	repoToken, err := githubSegment(repo)
-	if err != nil {
-		return "", err
-	}
-	if !validPullRequestNumber(pullRequest) {
-		return "", fmt.Errorf("native: %q is not a pull request number", pullRequest)
-	}
-	if err := checkNativeSessionID(sid); err != nil {
-		return "", err
-	}
-	return bounded(GithubMergeStatePrefix + sid + "." + ownerToken + "." + repoToken + "." + pullRequest)
-}
-
-func ParseMergeStateSubject(subject string) (owner, repo, pullRequest, sid string, ok bool) {
-	rest, ok := strings.CutPrefix(subject, GithubMergeStatePrefix)
-	if !ok {
-		return "", "", "", "", false
-	}
-	tokens := strings.Split(rest, ".")
-	if len(tokens) != 4 || !ValidNativeSessionID(tokens[0]) || !ValidSubjectToken(tokens[1]) || !ValidSubjectToken(tokens[2]) || !validPullRequestNumber(tokens[3]) {
-		return "", "", "", "", false
-	}
-	return tokens[1], tokens[2], tokens[3], tokens[0], true
 }
 
 func ContextSubject(sid, ctx string) (string, error) {
@@ -184,8 +143,21 @@ func SessionServiceSubject(verb, sid, ctx string) (string, error) {
 	return bounded(subject)
 }
 
-func RoleCatchupSubject(sid, ctx string) (string, error) {
-	return underContext(RoleServicePrefix+"catchup.session.", sid, ctx)
+// RoleCallSubject is the subject of a session's call to the role service: a RoleCallVerb of a session
+// that holds a role or claims one.
+func RoleCallSubject(verb, sid, ctx string) (string, error) {
+	if !slices.Contains(roleCallVerbs, verb) {
+		return "", fmt.Errorf("native: %q is not a role call", verb)
+	}
+	return underContext(RoleServicePrefix+verb+".session.", sid, ctx)
+}
+
+// RoleHoldersSubject is the subject on which Dispatch, signed in as identity, reads every held role.
+func RoleHoldersSubject(identity string) (string, error) {
+	if !ValidSubjectToken(identity) {
+		return "", fmt.Errorf("native: identity %q is not one subject token", identity)
+	}
+	return bounded(RoleHoldersPrefix + identity)
 }
 
 const roleChainPrefix = RoleServicePrefix + RoleChainVerb + "."
@@ -209,7 +181,7 @@ func RoleChainSubject(caller, identity string) (string, error) {
 }
 
 func RoleChainReplyPrefix(caller, identity string) (string, error) {
-	return underRoleChain(callerInboxPrefix, caller, identity)
+	return underRoleChain(inboxRoot, caller, identity)
 }
 
 func ParseRoleChainSubject(subject string) (caller, identity string, ok bool) {
@@ -226,6 +198,17 @@ func ParseRoleChainSubject(subject string) (caller, identity string, ok bool) {
 
 func SessionReplyPrefix(sid, ctx string) (string, error) {
 	return underContext(SessionInboxPrefix, sid, ctx)
+}
+
+// SessionServiceReplyPrefix is the prefix of the replies that a session's context takes from the read
+// service, whose requests SessionServiceSubject names. The read service may publish none of the
+// context's other replies.
+func SessionServiceReplyPrefix(sid, ctx string) (string, error) {
+	prefix, err := SessionReplyPrefix(sid, ctx)
+	if err != nil {
+		return "", err
+	}
+	return prefix + "." + CatchupReplyToken, nil
 }
 
 func CopyFenceSubject(partition uint64) string {
@@ -320,13 +303,11 @@ func Families() []string {
 		DeadLetterPrefix + ">",
 		AgentInputCutSubject,
 		CatchupVisibilitySubject,
-		CatchupWitnessSubject,
 		RetirePrefix + ">",
-		MarkOwnerPrefix + ">",
-		OwnerWakePrefix + ">",
 	}
 }
 
+// BrokerWakeSubject is the secrets broker's wake of session sid; only the broker publishes it.
 func BrokerWakeSubject(sid string) (string, error) {
 	if err := checkNativeSessionID(sid); err != nil {
 		return "", err
@@ -342,14 +323,18 @@ func ParseBrokerWakeSubject(subject string) (sid string, ok bool) {
 	return sid, true
 }
 
-func NoticeSubject(project, sid string) (string, error) {
+func underProjectSession(prefix, project, sid string) (string, error) {
 	if project != noProject && !projectKeyPattern.MatchString(project) {
 		return "", fmt.Errorf("native: %q is not a project key", project)
 	}
 	if err := checkNativeSessionID(sid); err != nil {
 		return "", err
 	}
-	return NoticePrefix + project + "." + sid, nil
+	return prefix + project + "." + sid, nil
+}
+
+func NoticeSubject(project, sid string) (string, error) {
+	return underProjectSession(NoticePrefix, project, sid)
 }
 
 func ParseNoticeSubject(subject string) (project, sid string, ok bool) {
@@ -362,4 +347,57 @@ func ParseNoticeSubject(subject string) (project, sid string, ok bool) {
 		return "", "", false
 	}
 	return project, sid, true
+}
+
+// DispatchAgentSubject is Dispatch's copy for session sid under project.
+func DispatchAgentSubject(project, sid string) (string, error) {
+	return underProjectSession(DispatchAgentPrefix, project, sid)
+}
+
+func ParseDispatchAgentSubject(subject string) (project, sid string, ok bool) {
+	rest, ok := strings.CutPrefix(subject, DispatchAgentPrefix)
+	if !ok {
+		return "", "", false
+	}
+	project, sid, ok = strings.Cut(rest, ".")
+	if !ok || (project != noProject && !projectKeyPattern.MatchString(project)) || !ValidNativeSessionID(sid) {
+		return "", "", false
+	}
+	return project, sid, true
+}
+
+func validPullRequestNumber(n string) bool {
+	return n != "" && n[0] != '0' && strings.Trim(n, "0123456789") == ""
+}
+
+// MergeStateSubject is the subject of the merge-state copy for session sid of pull request
+// pullRequest of owner/repo.
+func MergeStateSubject(owner, repo, pullRequest, sid string) (string, error) {
+	ownerToken, err := repositoryToken(owner, false)
+	if err != nil {
+		return "", err
+	}
+	repoToken, err := repositoryToken(repo, false)
+	if err != nil {
+		return "", err
+	}
+	if !validPullRequestNumber(pullRequest) {
+		return "", fmt.Errorf("native: %q is not a pull request number", pullRequest)
+	}
+	if err := checkNativeSessionID(sid); err != nil {
+		return "", err
+	}
+	return bounded(GithubMergeStatePrefix + sid + "." + ownerToken + "." + repoToken + "." + pullRequest)
+}
+
+func ParseMergeStateSubject(subject string) (owner, repo, pullRequest, sid string, ok bool) {
+	rest, ok := strings.CutPrefix(subject, GithubMergeStatePrefix)
+	if !ok || len(subject) > SubjectMaxBytes {
+		return "", "", "", "", false
+	}
+	tokens := strings.Split(rest, ".")
+	if len(tokens) != 4 || !ValidNativeSessionID(tokens[0]) || !ValidSubjectToken(tokens[1]) || !ValidSubjectToken(tokens[2]) || !validPullRequestNumber(tokens[3]) {
+		return "", "", "", "", false
+	}
+	return tokens[1], tokens[2], tokens[3], tokens[0], true
 }

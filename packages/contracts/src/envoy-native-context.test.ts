@@ -15,8 +15,7 @@ const fixture = JSON.parse(
   refused: Row[];
 };
 
-test("each context id is its vector's, sorted bytewise and changed by read_only, the session, the owner and the generation", () => {
-  expect(fixture.vectors.length).toBeGreaterThanOrEqual(13);
+test("each context id is its vector's, sorted bytewise and changed by read_only, the session, the owner, the generation and on_behalf_of", () => {
   for (const row of fixture.vectors) {
     expect({ name: row.name, ctx: contextId(row.sid, row) }).toEqual({
       name: row.name,
@@ -26,13 +25,16 @@ test("each context id is its vector's, sorted bytewise and changed by read_only,
   }
 });
 
-test("a context id refuses each refused vector's owner or generation", () => {
-  expect(fixture.refused.length).toBeGreaterThanOrEqual(5);
+test("a context id refuses each refused vector's owner, generation or on_behalf_of, and quotes neither text", () => {
   for (const row of fixture.refused) {
-    expect({ name: row.name, refused: refuses(() => contextId(row.sid, row)) }).toEqual({
+    const refusal = refusalOf(() => contextId(row.sid, row));
+    expect({ name: row.name, refused: refusal !== undefined }).toEqual({
       name: row.name,
       refused: true,
     });
+    for (const text of [row.owner, row.on_behalf_of]) {
+      if (text !== "") expect(refusal).not.toContain(text);
+    }
   }
 });
 
@@ -54,6 +56,9 @@ test("an authority whose members are getters gets its vector's context id", () =
       get binding_generation() {
         return row.binding_generation;
       }
+      get on_behalf_of() {
+        return row.on_behalf_of;
+      }
     })();
     expect({ name: row.name, ctx: contextId(row.sid, authority) }).toEqual({
       name: row.name,
@@ -69,6 +74,7 @@ test("a context id refuses a generation that is no whole number, and text with n
     projects: [],
     owner: "",
     binding_generation: 0,
+    on_behalf_of: "person:alex@example.com",
   };
   expect(() => contextId("ses_a", { ...authority, binding_generation: 1.5 })).toThrow();
   expect(() => contextId("ses_a", { ...authority, binding_generation: Number.NaN })).toThrow();
@@ -76,11 +82,11 @@ test("a context id refuses a generation that is no whole number, and text with n
   expect(() => contextId("ses_\udc00", authority)).toThrow();
 });
 
-function refuses(call: () => unknown): boolean {
+function refusalOf(call: () => unknown): string | undefined {
   try {
     call();
-    return false;
-  } catch {
-    return true;
+    return undefined;
+  } catch (error) {
+    return (error as Error).message;
   }
 }

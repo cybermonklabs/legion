@@ -5,9 +5,9 @@ import (
 	"math/bits"
 )
 
-const PresenceMaxBytes = 22200
+const PresenceMaxBytes = 22725
 
-const PositionMaxBytes = 2576
+const PositionMaxBytes = 2559
 
 const TransferMaxBytes = TransferActivatedMaxBytes
 

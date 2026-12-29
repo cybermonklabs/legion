@@ -10,17 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func awaitFollowing(t *testing.T, r *SessionRegistry, what string) {
-	t.Helper()
-	testwait.Until(t, what, func() (bool, bool) {
-		following := r.watcher.Following()
-		return following, following
-	})
-}
-
 func windowedRead(t *testing.T, r *SessionRegistry) (*kvwatchtest.WindowWatch, *kvwatchtest.ReadWait) {
 	t.Helper()
-	awaitFollowing(t, r, "this listener's first read to complete")
+	awaitFollowing(t, "this listener's first read to complete", r.watch())
 	r.watcher.End(testwait.Context(t))
 	kv := r.watcher.KV()
 	window := kvwatchtest.NewWindowWatch(kv.WatchHandle())
@@ -39,7 +31,7 @@ func listedOnceComplete(t *testing.T, r *SessionRegistry, window *kvwatchtest.Wi
 	if endedUnfollowing(t, r, waits) {
 		window.LetThrough()
 	}
-	awaitFollowing(t, r, "the read to complete")
+	awaitFollowing(t, "the read to complete", r.watch())
 	if err := r.Servable(); err != nil {
 		t.Fatalf("the copy cannot be served once its read completed: %v", err)
 	}
@@ -60,16 +52,8 @@ func endedUnfollowing(t *testing.T, r *SessionRegistry, waits *kvwatchtest.ReadW
 func TestASessionAnotherListenerRegisteredAsTheFirstReadStartsIsListedOnceTheReadCompletes(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open session registry: %v", err)
-	}
-	other, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open the other listener's session registry: %v", err)
-	}
-	t.Cleanup(other.StopWatch)
-	awaitFollowing(t, other, "the other listener's first read to complete")
+	r, other := givenUpRegistry(t, client), givenUpRegistry(t, client)
+	awaitFollowing(t, "the other listener's first read to complete", other.watch())
 	window, waits := windowedRead(t, r)
 	if err := other.Put("ses_elsewhere", SessionEntry{SelfSubscribed: true, MachineID: "other-machine", Dir: "/test/ses_elsewhere", Title: "Registered Elsewhere"}); err != nil {
 		t.Fatalf("register the session through the other listener: %v", err)

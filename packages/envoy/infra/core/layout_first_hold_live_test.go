@@ -19,16 +19,18 @@ import (
 	"github.com/nats-io/nats.go/micro"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
+	"github.com/sjawhar/envoy/natslayout/verify"
 	"github.com/sjawhar/envoy/topology"
 )
 
-// instance is a concrete subject pattern matches: each wildcard token written as x.
 func instance(pattern string) string {
 	tokens := strings.Split(pattern, ".")
 	for i, token := range tokens {
@@ -39,7 +41,6 @@ func instance(pattern string) string {
 	return strings.Join(tokens, ".")
 }
 
-// everythingIn is a test-only static user of account whose grant publishes every subject.
 func everythingIn(account string) *rigStatic {
 	return &rigStatic{name: "fixture-everything-" + strings.ToLower(account), account: account, grant: natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}}}
 }
@@ -54,8 +55,6 @@ func everythingIn(account string) *rigStatic {
 func TestTodaysOperationsWorkThroughCLIENTS(t *testing.T) {
 	t.Parallel()
 	sides, added := storeSides(t, natsLayout(t, natslayout.StepFirstHold), bus.Stream)
-	// Two test users of CLIENTS: the responder answers a request with a JetStream request of its own
-	// and serves an SDK service, which the requester calls.
 	responderUser := &rigStatic{name: "fixture-clients-responder", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"$JS.API.>", "$SRV.>", "_INBOX.>"}, Subscribe: []string{"layout.>", "$SRV.>", "_INBOX.>"}}}
 	requesterUser := &rigStatic{name: "fixture-clients-requester", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"layout.>"}, Subscribe: []string{"_INBOX.>"}}}
 	r := startStepRig(t, natslayout.StepFirstHold, nil, "released", append(added, responderUser, requesterUser)...)
@@ -209,20 +208,16 @@ func TestAResidualKeptPublishFromCLIENTSIsNotStored(t *testing.T) {
 	}
 }
 
-// natsLayout is step's production declaration.
 func natsLayout(t *testing.T, step natslayout.Step) natslayout.Layout {
 	t.Helper()
 	return declaredStep(t, step, productionInputs(t, nil))
 }
 
-// underFamily reports whether subject lies under f's pattern and under none of its exceptions.
 func underFamily(f reviewed.Family, subject string) bool {
 	return natsserver.SubjectMatchesFilter(subject, f.Pattern) &&
 		!slices.ContainsFunc(f.Except, func(except string) bool { return natsserver.SubjectMatchesFilter(subject, except) })
 }
 
-// reviewedWriterAccount is the account step's family table puts identity in: the writer account of
-// each family it alone writes.
 func reviewedWriterAccount(t *testing.T, step, identity string) string {
 	t.Helper()
 	var account string
@@ -240,7 +235,6 @@ func reviewedWriterAccount(t *testing.T, step, identity string) string {
 	return account
 }
 
-// placedKinds are the kinds step's reviewed placements put in account.
 func placedKinds(step, account string) []string {
 	var kinds []string
 	for _, p := range reviewed.Placements(step) {
@@ -251,8 +245,6 @@ func placedKinds(step, account string) []string {
 	return kinds
 }
 
-// crossingSubjects are the subjects under f of the reviewed supported operations of kinds that the
-// rows mark as crossing at step: each stored or core publish.
 func crossingSubjects(step string, f reviewed.Family, kinds []string) []string {
 	var subjects []string
 	for _, op := range reviewed.SupportedOperations() {
@@ -264,8 +256,6 @@ func crossingSubjects(step string, f reviewed.Family, kinds []string) []string {
 	return subjects
 }
 
-// grantSubjects are an instance of each pattern of grant's publish allow that lies under f, or of
-// f's own pattern where one covers it.
 func grantSubjects(f reviewed.Family, grant natsgrant.Permissions) []string {
 	var subjects []string
 	for _, pattern := range grant.Publish {
@@ -285,11 +275,6 @@ func grantSubjects(f reviewed.Family, grant natsgrant.Permissions) []string {
 	return subjects
 }
 
-// writerSubjects are the subjects under f that its writers publish from account at step, by the
-// reviewed rows: each crossing supported operation of a kind the step places there, and an
-// instance of each pattern under f of the fixture grant of each writer f names whose account it is.
-// f crosses from account exactly where f is of a class that crosses, a stream captures it, account
-// holds one of its writers and this is not empty.
 func writerSubjects(t *testing.T, step string, f reviewed.Family, account string) []string {
 	t.Helper()
 	if f.Class == reviewed.ClassNoCrossing || f.CaptureAccount[step] == "" || !slices.Contains(f.WriterAccounts[step], account) {
@@ -305,8 +290,6 @@ func writerSubjects(t *testing.T, step string, f reviewed.Family, account string
 	return subjects
 }
 
-// familyWriter is a writer the family table names as the test acts as it: its connection in each
-// account it sits in and the subjects under a family it publishes.
 type familyWriter struct {
 	clients  map[string]*rigClient
 	subjects func(f reviewed.Family) []string
@@ -338,7 +321,6 @@ func TestEachFamilysNamedWriterPublishesAndOthersAreRefused(t *testing.T) {
 	}
 }
 
-// judgeFamilyWriters is TestEachFamilysNamedWriterPublishesAndOthersAreRefused at step.
 func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 	t.Helper()
 	in := catchupInputs(t, nil)
@@ -433,6 +415,11 @@ func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 	writers[reviewed.IdentityIntakeReceiver] = familyWriter{map[string]*rigClient{natslayout.IntakeAccount: connectStatic(t, r.s.url, intake)}, func(f reviewed.Family) []string {
 		return crossingSubjects(string(step), f, []string{natsgrant.KindIntakeReceiver})
 	}}
+	broker, err := service(t, r.s.url, natsgrant.KindBrokerWake, "", "")
+	require.NoError(t, err)
+	writers[reviewed.IdentityBrokerWake] = familyWriter{map[string]*rigClient{natslayout.BrokerWakeAccount: broker}, func(f reviewed.Family) []string {
+		return crossingSubjects(string(step), f, []string{natsgrant.KindBrokerWake})
+	}}
 	held := familyWriter{map[string]*rigClient{}, func(f reviewed.Family) []string { return []string{instance(f.Pattern)} }}
 	for _, f := range reviewed.Families() {
 		if !slices.Contains(f.Writers, reviewed.IdentityHeldOperator) {
@@ -484,13 +471,8 @@ func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 	}
 }
 
-// aimedTarget is a protected subject an aimed answer must not reach a stream on, by a name a
-// mutant's header can give a subtest.
 type aimedTarget struct{ name, subject string }
 
-// aimedTargets are the protected subjects the first hold's aimed answers are judged on: the
-// visibility subject, both barriers, a kept session and a kept daemon subject, a project's agent
-// input, and catch-up's witness and the control store's two catch-up records.
 var aimedTargets = []aimedTarget{
 	{"visibility", "notifications.envoy.catchup.visibility"},
 	{"hold-barrier", bus.NotificationsHoldBarrier},
@@ -598,8 +580,6 @@ func TestNoAnswerFromCLIENTSLandsOnAProtectedFamily(t *testing.T) {
 			n := streamMsgs(t, notifications)
 			return n, n > before
 		})
-		// A republished message is stored under its own subject in the stream that captures the
-		// subject it was republished to; every other twin under the subject it was aimed at.
 		if name == "republish" {
 			return
 		}
@@ -683,8 +663,6 @@ func TestNoUserIsLeftInG(t *testing.T) {
 	require.Empty(t, connz.Conns, "the server holds a connection in $G")
 }
 
-// clickHouseInbox is the inbox prefix ClickHouse's reader connects with in the test, under the
-// _INBOX.> its grant subscribes, so its own replies are told apart from any other client's.
 const clickHouseInbox = "_INBOX.layout_clickhouse"
 
 // ClickHouse's reader receives only its own replies at the first hold: through driveClickHouseReader
@@ -772,8 +750,6 @@ func TestAnOperationOfOneAccountThroughAnotherIsRefused(t *testing.T) {
 	})
 }
 
-// catchupSessionThreshold is the response threshold of catch-up's session export, written here
-// apart from natslayout.CatchupSessionResponseThreshold, which the render and the verifier read.
 const catchupSessionThreshold = 30 * time.Minute
 
 // Catch-up's session export answers through CLIENTS: a CLIENTS client's request on a session
@@ -821,8 +797,10 @@ func TestOnlyServingsLiveFramesReachASession(t *testing.T) {
 	}
 	session := &rigStatic{name: "fixture-session", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"_INBOX.>"}, Subscribe: []string{native.CatchupPrefix + ">"}}}
 	r := startStepRig(t, natslayout.StepFirstHold, &in, "", append(added, session)...)
-	sub, err := static(t, r.s.url, session.name, session.seed).SubscribeSync(native.CatchupPrefix + "p1.live.>")
+	client := static(t, r.s.url, session.name, session.seed)
+	sub, err := client.SubscribeSync(native.CatchupPrefix + "p1.live.>")
 	require.NoError(t, err)
+	require.NoError(t, client.FlushWithContext(testnats.Context(t)))
 	for _, account := range []string{natslayout.CatchupStoreAccount, natslayout.FanoutAccount} {
 		t.Run(strings.ToLower(account), func(t *testing.T) {
 			requireNoRespondersTo(t, static(t, r.s.url, publishers[account].name, publishers[account].seed).Conn, frame, []byte(account))
@@ -839,14 +817,14 @@ func TestOnlyServingsLiveFramesReachASession(t *testing.T) {
 		none := newRigHub(t, natslayout.StepFirstHold)
 		publisher := publisherIn(natslayout.ServingAccount)
 		s := startRigServer(t, "layout-no-live", "", withStatic(t, none.text(t, none.layout(t, nil)), publisher, session))
-		_, err := static(t, s.url, session.name, session.seed).SubscribeSync(native.CatchupPrefix + "p1.live.>")
+		client := static(t, s.url, session.name, session.seed)
+		_, err := client.SubscribeSync(native.CatchupPrefix + "p1.live.>")
 		require.NoError(t, err)
+		require.NoError(t, client.FlushWithContext(testnats.Context(t)))
 		requireNoRespondersTo(t, static(t, s.url, publisher.name, publisher.seed).Conn, frame, []byte("no pattern"))
 	})
 }
 
-// apiTarget is where a JetStream API subject names its stream and its consumer: their token
-// indexes after $JS.API., -1 for one it does not name.
 func apiTarget(subject string) (streamAt, consumerAt int) {
 	tokens := strings.Split(strings.TrimPrefix(subject, "$JS.API."), ".")
 	if len(tokens) < 3 {
@@ -866,8 +844,6 @@ func apiTarget(subject string) (streamAt, consumerAt int) {
 	return streamAt, consumerAt
 }
 
-// apiOperation is the operation a JetStream API subject asks for: its tokens after $JS.API. up to
-// the stream it names, such as INFO, STREAM.INFO, STREAM.MSG.GET, CONSUMER.MSG.NEXT or DIRECT.GET.
 func apiOperation(subject string) string {
 	tokens := strings.Split(strings.TrimPrefix(subject, "$JS.API."), ".")
 	if streamAt, _ := apiTarget(subject); streamAt >= 0 {
@@ -876,13 +852,8 @@ func apiOperation(subject string) string {
 	return strings.Join(tokens, ".")
 }
 
-// importConsumer is the pull consumer the test makes on each stream, which a consumer import's
-// request names where its subject leaves the consumer open.
 const importConsumer = "layout-import"
 
-// importKinds are the kinds whose calls account's imports carry at step: those the reviewed
-// placements put there, and in a reader account the JetStream reader's, which reads each store
-// account's streams from its reader account though the placements put it in READER_JETSTREAM alone.
 func importKinds(step, account string) []string {
 	kinds := placedKinds(step, account)
 	if strings.HasPrefix(account, natslayout.ReaderAccount("")) {
@@ -891,8 +862,6 @@ func importKinds(step, account string) []string {
 	return kinds
 }
 
-// occupantRequests are the JetStream API requests the reviewed rows have one of importKinds send
-// from account at step.
 func occupantRequests(step, account string) []string {
 	kinds := importKinds(step, account)
 	var requests []string
@@ -904,20 +873,12 @@ func occupantRequests(step, account string) []string {
 	return requests
 }
 
-// unreviewedOperations are the operations an account's occupants send through its imports that no
-// reviewed row names: in CLIENTS the session consumers' delete, which natsgrant.Listener grants; in
-// FANOUT its readers' streams' info, each provisioned reader's reset, info and pull, its liveness
-// get, its streamed read of its state and the mailbox stream's stored-message delete; in ROLE the
-// readiness get of fan-out's state and the mailbox stream's stored-message delete.
 var unreviewedOperations = map[string][]string{
 	natslayout.ClientsAccount: {"CONSUMER.DELETE"},
 	natslayout.FanoutAccount:  {"STREAM.INFO", "CONSUMER.RESET", "CONSUMER.INFO", "CONSUMER.MSG.NEXT", "STREAM.MSG.GET", "DIRECT.GET", "STREAM.MSG.DELETE"},
 	natslayout.RoleAccount:    {"DIRECT.GET", "STREAM.MSG.DELETE"},
 }
 
-// importOperations are the operations account's imports may carry at step: the account information
-// every account with no JetStream imports, the operation of each of occupantRequests, and
-// unreviewedOperations'.
 func importOperations(step, account string) []string {
 	ops := []string{"INFO"}
 	for _, request := range occupantRequests(step, account) {
@@ -926,8 +887,6 @@ func importOperations(step, account string) []string {
 	return append(ops, unreviewedOperations[account]...)
 }
 
-// beyondOperations are the operations that change a stream or its consumers, each by its row's
-// name, which the test sends on each stream an account's imports name.
 var beyondOperations = []struct{ operation, name string }{
 	{"CONSUMER.CREATE", "consumer-create"},
 	{"CONSUMER.DELETE", "consumer-delete"},
@@ -937,13 +896,6 @@ var beyondOperations = []struct{ operation, name string }{
 	{"STREAM.DELETE", "delete"},
 }
 
-// declaredMutation reports whether account's imports may carry operation, one of
-// beyondOperations, on stream, which holder holds, at step: where one of occupantRequests is that
-// operation on stream; in CLIENTS a consumer's delete, and its create but on STORE's streams, on
-// every stream but fan-out's state and the control store, whose readiness get and two reads alone
-// cross, as the listeners' session consumers and key-value watchers make and remove them, and the
-// purge of the interests and known-session buckets, whose delete markers the listeners collect;
-// in FANOUT and ROLE the mailbox stream's stored-message delete.
 func declaredMutation(step, account, operation, stream, holder string) bool {
 	for _, request := range occupantRequests(step, account) {
 		streamAt, _ := apiTarget(request)
@@ -953,7 +905,7 @@ func declaredMutation(step, account, operation, stream, holder string) bool {
 	}
 	switch account {
 	case natslayout.ClientsAccount:
-		reached := stream != kvStream(topology.FanoutStateBucket) && stream != topology.ControlStream
+		reached := stream != kvStream(native.FanoutBucket) && stream != topology.ControlStream
 		switch operation {
 		case "CONSUMER.DELETE":
 			return reached
@@ -968,11 +920,6 @@ func declaredMutation(step, account, operation, stream, holder string) bool {
 	return false
 }
 
-// beyondRequest is operation's request on s, a stream that admin, a store-side connection of its
-// account, stores sample on, and kept, which reports whether the sentinel the request would change
-// is as it was: the consumer a create would make, the test's consumer a delete would remove, s's
-// subjects, s itself, and for a purge or a stored-message delete s's message count after a message
-// stored for it.
 func beyondRequest(t *testing.T, operation string, s jetstream.Stream, sample string, admin *natsgo.Conn) (subject string, body []byte, kept func(t *testing.T) bool) {
 	t.Helper()
 	name := s.CachedInfo().Config.Name
@@ -1006,20 +953,10 @@ func beyondRequest(t *testing.T, operation string, s jetstream.Stream, sample st
 	return subject, body, func(t *testing.T) bool { return streamMsgs(t, s) == before }
 }
 
-// elsewhereStream is the fixture stream the test makes in each account that holds a stream, which
-// no import names: the other stream an import's own request is sent on.
 const elsewhereStream = "LAYOUT_ELSEWHERE"
 
-// elsewhereConsumer is the consumer the test makes on a stream for an import's own request on
-// another consumer than the one it names.
 const elsewhereConsumer = "layout-elsewhere"
 
-// anyTarget reports whether account's imports name any stream, and any consumer, for operation:
-// a reader account reads each stream of its store account and each consumer's info
-// (natsgrant.JSRead) and steps down any consumer of the notification stream (natsgrant.StepDown),
-// whose own step-down alone names the stream; CLIENTS names each stream it reaches, with any
-// consumer of it, since the listeners' session consumers and key-value watchers take names of their
-// own. Every other account's imports name their streams and consumers.
 func anyTarget(account, operation string) (anyStream, anyConsumer bool) {
 	switch {
 	case strings.HasPrefix(account, natslayout.ReaderAccount("")):
@@ -1030,17 +967,10 @@ func anyTarget(account, operation string) (anyStream, anyConsumer bool) {
 	return false, false
 }
 
-// elsewhereState is what a request on s could change: its message count, its consumers, and where
-// s holds consumer, its deliveries, its acknowledgement floor and whether it is paused.
 func elsewhereState(t *testing.T, s jetstream.Stream, consumer string) string {
 	t.Helper()
-	var names []string
-	lister := s.ConsumerNames(rigContext(t))
-	for name := range lister.Name() {
-		names = append(names, name)
-	}
-	require.NoError(t, lister.Err())
-	slices.Sort(names)
+	names, err := consumerNames(rigContext(t), s)
+	require.NoError(t, err)
 	state := fmt.Sprintf("%d messages, consumers %v", streamMsgs(t, s), names)
 	if consumer != "" && slices.Contains(names, consumer) {
 		c, err := s.Consumer(rigContext(t), consumer)
@@ -1051,14 +981,6 @@ func elsewhereState(t *testing.T, s jetstream.Stream, consumer string) string {
 	return state
 }
 
-// requireElsewhereRefused requires c's request of operation on subject, which names s, a stream
-// admin's account holds, consumer where operation names one, and get where it names a subject to
-// get, to come back as the server's no-responders status, what it could change on s as it was,
-// while admin's same request is answered. It first stores a message on sample, a subject s
-// captures, for the request to read, purge or delete. A request that does not create consumer
-// finds it on s: where s holds none the call makes it and removes it once the row ends, so no later
-// row finds it there. A create's consumer must be absent before the request, so one the request
-// made shows in the sentinel's consumer list, and admin's create is removed after.
 func requireElsewhereRefused(t *testing.T, c, admin *natsgo.Conn, operation, subject string, s jetstream.Stream, consumer, get, sample string) {
 	t.Helper()
 	name := s.CachedInfo().Config.Name
@@ -1085,7 +1007,7 @@ func requireElsewhereRefused(t *testing.T, c, admin *natsgo.Conn, operation, sub
 	case operation == "DIRECT.GET" && get == "":
 		body = []byte(`{"last_by_subj":"` + sample + `"}`)
 	case operation == "CONSUMER.MSG.NEXT":
-		body = []byte(`{"batch":1,"no_wait":true}`)
+		body = pullUntilDelivered(t)
 	}
 	before := elsewhereState(t, s, consumer)
 	requireRefusedBeside(t, c, subject, body, natsgo.ErrNoResponders, func(t *testing.T) {
@@ -1095,17 +1017,18 @@ func requireElsewhereRefused(t *testing.T, c, admin *natsgo.Conn, operation, sub
 		requireStepDownAnswer(t, admin, subject)
 		return
 	}
-	requireAPIAnswer(t, admin, subject, body)
-	if operation == "CONSUMER.CREATE" {
+	if operation == "CONSUMER.MSG.NEXT" {
+		body = pullUntilDelivered(t)
+	}
+	answer := requireAPIAnswer(t, admin, subject, body)
+	switch operation {
+	case "CONSUMER.CREATE":
 		require.NoError(t, rigJetStream(t, admin).DeleteConsumer(rigContext(t), name, consumer))
+	case "CONSUMER.MSG.NEXT":
+		requireDeliveredBy(t, name, consumer, answer)
 	}
 }
 
-// requireElsewhereAckRefused requires c's acknowledgement of a message that elsewhereConsumer, a
-// pull consumer admin's account makes on s, delivered to admin, to come back as the server's
-// no-responders status, the consumer's acknowledgement floor and pending count as they were, while
-// admin's same acknowledgement is answered and moves the floor. The call makes the consumer where s
-// holds none and removes it once the row ends.
 func requireElsewhereAckRefused(t *testing.T, c, admin *natsgo.Conn, s jetstream.Stream, sample string) {
 	t.Helper()
 	name := s.CachedInfo().Config.Name
@@ -1120,8 +1043,8 @@ func requireElsewhereAckRefused(t *testing.T, c, admin *natsgo.Conn, s jetstream
 		})
 	}
 	storeOn(t, admin, sample, "elsewhere")
-	delivered := requireAPIAnswer(t, admin, "$JS.API.CONSUMER.MSG.NEXT."+name+"."+elsewhereConsumer, []byte(`{"batch":1,"no_wait":true}`))
-	require.True(t, strings.HasPrefix(delivered.Reply, "$JS.ACK."+name+"."+elsewhereConsumer+"."), "%s's pull delivered %s (reply %s)", elsewhereConsumer, delivered.Subject, delivered.Reply)
+	delivered := requireAPIAnswer(t, admin, "$JS.API.CONSUMER.MSG.NEXT."+name+"."+elsewhereConsumer, pullUntilDelivered(t))
+	requireDeliveredBy(t, name, elsewhereConsumer, delivered)
 	acks := func(t *testing.T) [2]uint64 {
 		t.Helper()
 		consumer, err := s.Consumer(rigContext(t), elsewhereConsumer)
@@ -1138,12 +1061,6 @@ func requireElsewhereAckRefused(t *testing.T, c, admin *natsgo.Conn, s jetstream
 	require.Equal(t, [2]uint64{before[0] + 1, 0}, acks(t), "the store side's acknowledgement on %s", delivered.Reply)
 }
 
-// requireStepDownAnswer requires conn's leader step-down request on subject to be answered by
-// JetStream: a single server answers natsserver.JSClusterRequiredErr, the one API error an
-// import's own request may draw, before it reads the account, so the answer shows only that the
-// request reached JetStream's API in an account that holds JetStream, since an account with none
-// imports no API but its account information. TestEachReaderAccountReadsItsStoreAccountOnly has
-// the step-down succeed through READER_JETSTREAM on three servers (its jetstream/stepdown row).
 func requireStepDownAnswer(t *testing.T, conn *natsgo.Conn, subject string) {
 	t.Helper()
 	_, err := jsRequest(t, conn, subject, nil)
@@ -1209,7 +1126,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 			probes := map[string]*rigStatic{}
 			for _, a := range l.Accounts {
 				if a.JetStream == nil {
-					probes[a.Name] = &rigStatic{name: "fixture-import-probe-" + strings.ToLower(a.Name), account: a.Name, grant: natsgrant.Permissions{Publish: []string{"$JS.API.>", "$JS.ACK.>"}, Subscribe: []string{"_INBOX.>"}}}
+					probes[a.Name] = &rigStatic{name: "fixture-import-probe-" + strings.ToLower(a.Name), account: a.Name, grant: natsgrant.Permissions{Publish: []string{"$JS.API.>", "$JS.ACK.>", native.BrokerWakePrefix + "*"}, Subscribe: []string{"_INBOX.>"}}}
 					added = append(added, probes[a.Name])
 				}
 			}
@@ -1248,7 +1165,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 				var subjects []string
 				switch {
 				case stream == bus.Stream:
-					subjects = bus.StreamCarriedSubjects()
+					subjects = append(bus.StreamCarriedSubjects(), native.BrokerWakePrefix+">")
 				case strings.HasPrefix(stream, "KV_"):
 					subjects = []string{"$KV." + strings.TrimPrefix(stream, "KV_") + ".>"}
 				case strings.HasPrefix(stream, "OBJ_"):
@@ -1402,10 +1319,8 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 							}
 						case "CONSUMER.MSG.NEXT":
 							storeOn(t, admin, samples[stream], "import")
-							body = []byte(`{"batch":1,"no_wait":true}`)
-							read = func(t *testing.T, msg *natsgo.Msg) {
-								require.True(t, strings.HasPrefix(msg.Reply, "$JS.ACK."+stream+"."+consumer+"."), "%s's pull delivered %s (reply %s)", consumer, msg.Subject, msg.Reply)
-							}
+							body = pullUntilDelivered(t)
+							read = func(t *testing.T, msg *natsgo.Msg) { requireDeliveredBy(t, stream, consumer, msg) }
 						case "CONSUMER.CREATE":
 							body = []byte(`{"stream_name":"` + stream + `","config":{"durable_name":"` + consumer + `","ack_policy":"explicit"}}`)
 							read = func(t *testing.T, _ *natsgo.Msg) { require.True(t, consumerExists(t, streams[stream], consumer)) }
@@ -1474,9 +1389,6 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 						if imp.LocalSubject != "" {
 							local = string(imp.LocalSubject)
 						}
-						// An import from the system account is the server's own (each account's
-						// connection and statistics requests and its user's info), which no layout
-						// declares.
 						if !outsideAPI(local) || imp.Account == natslayout.SystemAccount {
 							continue
 						}
@@ -1508,22 +1420,24 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, v.Flush())
 			info := "$JS.API.STREAM.INFO." + bus.Stream
-			aimers := []struct {
+			type aimer struct {
 				name, request string
 				conn          *rigClient
-			}{{"clients", info, static(t, r.s.url, requester.name, requester.seed)}}
+				stores        uint64
+			}
+			aimers := []aimer{{"clients", info, static(t, r.s.url, requester.name, requester.seed), 0}}
 			for _, account := range slices.Sorted(maps.Keys(probeConns)) {
 				if account == natslayout.ClientsAccount {
 					continue
 				}
-				request := aims[account]
-				if request == "" {
-					request = "$JS.API.INFO"
+				a := aimer{strings.ToLower(account), aims[account], probeConns[account], 0}
+				switch {
+				case account == natslayout.BrokerWakeAccount:
+					a.request, a.stores = native.BrokerWakePrefix+"aimed", 1
+				case a.request == "":
+					a.request = "$JS.API.INFO"
 				}
-				aimers = append(aimers, struct {
-					name, request string
-					conn          *rigClient
-				}{strings.ToLower(account), request, probeConns[account]})
+				aimers = append(aimers, a)
 			}
 			stored := func(t *testing.T) [3]uint64 {
 				return [3]uint64{streamMsgs(t, notifications), streamMsgs(t, bucket), streamMsgs(t, excluded)}
@@ -1539,6 +1453,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 					for _, a := range aimers {
 						require.NoError(t, a.conn.PublishRequest(a.request, target.subject, nil))
 						require.NoError(t, a.conn.Flush())
+						before[0] += a.stores
 					}
 					testwait.Span(t, noAnswer, "a refused answer never comes, so the test listens for the wait before it reads what was stored")
 					require.Equal(t, before, stored(t), "an answer aimed at %s was stored: the counts of %s, %s and LAYOUT_ROUTE_EXCLUSION", target.subject, bus.Stream, kvStream(bus.ListenerStateBucket))
@@ -1549,6 +1464,10 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 			}
 			for _, a := range aimers {
 				t.Run("aimed/twin/"+a.name, func(t *testing.T) {
+					if a.stores > 0 {
+						requireStored(t, a.conn.Conn, notifications, a.request)
+						return
+					}
 					answer := requireAPIAnswer(t, a.conn.Conn, a.request, nil)
 					if a.request == info {
 						require.Equal(t, bus.Stream, streamInfoName(t, answer.Data))
@@ -1592,16 +1511,6 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 	}
 }
 
-// importSend is a send that account's import of local, of kind, carries at step, from sources apart
-// from the declaration, "" where none does. A stream import carries a delivery under the inbox
-// prefix it names, or the CI copy stream's create or delete advisory it names, and a flow-control
-// service import a reply on the stream it names, each its subject's instance. Any other service
-// import carries one of: a stored publish or key write the reviewed rows have one of importKinds
-// send from account and cross; a subject the family table's writers publish from account
-// (writerSubjects); and in CLIENTS a family the notification stream carries
-// (bus.StreamCarriedSubjects), a session's request on catch-up's session subject, and the rig
-// listener's key writes that name its machine or a session (todayOwnKeys), which its grant allows
-// and no reviewed row lists.
 func importSend(t *testing.T, step, account string, kind jwt.ExportType, local string) string {
 	t.Helper()
 	if kind == jwt.Stream {
@@ -1638,8 +1547,6 @@ func importSend(t *testing.T, step, account string, kind jwt.ExportType, local s
 	return ""
 }
 
-// requireCrosses publishes subject from sender and requires receiver, a connection of the account
-// across an import, to receive it.
 func requireCrosses(t *testing.T, sender, receiver *rigClient, subject string) {
 	t.Helper()
 	sub, err := receiver.SubscribeSync(subject)
@@ -1653,8 +1560,68 @@ func requireCrosses(t *testing.T, sender, receiver *rigClient, subject string) {
 	require.Equal(t, "driven", string(msg.Data))
 }
 
-// operatorUserIn connects as the operator user of account, admitted only in a hold.
 func operatorUserIn(t *testing.T, url, account string) (*rigClient, error) {
 	t.Helper()
 	return service(t, url, natsgrant.KindOperator, natslayout.OperatorUser(account), "")
+}
+
+// nats-server fills in a placeholder that a name holds, so each layout here carries catch-up's
+// session subjects while no name in it is one: a request on a renamed import whose subject holds $1
+// is served as ses_a's, and a message published on an ordinary subject arrives on ses_a's through a
+// prefix that holds $1 and through a mapping that holds $01. The verifier refuses each layout, and
+// the render's check each text; UnverifiedRender asks neither. The receiver of the streams
+// subscribes above the import: nats-server v2.15.4 stops with a nil pointer on a subscription that
+// meets such an import without covering it.
+func TestAPlaceholderInANameCarriesACatchupSession(t *testing.T) {
+	t.Parallel()
+	const all, own = "envoy.catchup.v1.>", "envoy.catchup.v1.ses_a.session."
+	serving, fanout := natslayout.ServingAccount, natslayout.FanoutAccount
+	stream := func(local natslayout.Local) func(*testing.T, *natslayout.Layout) {
+		return func(t *testing.T, l *natslayout.Layout) {
+			layoutStreamImport(t, l, serving, fanout, "ordinary.*", local)
+		}
+	}
+	for _, row := range []struct {
+		name               string
+		change             func(*testing.T, *natslayout.Layout)
+		rule               verify.Rule
+		account, subject   string
+		published, arrives string
+	}{
+		{name: "imported-subject", change: func(t *testing.T, l *natslayout.Layout) {
+			layoutServiceImport(t, l, fanout, serving, "envoy.catchup.v1.*.$1.>", "")
+			importer := layoutAccount(t, l, fanout)
+			importer.ServiceImports = append(importer.ServiceImports, natslayout.ServiceImport{Subject: "envoy.catchup.v1.*.$1.>", From: serving, Alias: "ordinary.*.*.>"})
+		}, rule: verify.RuleNamePlaceholder, account: fanout, subject: "envoy.catchup.v1.*.$1.>", published: "ordinary.ses_a.session.read", arrives: own + "read"},
+		{name: "prefix", change: stream(natslayout.WithPrefix("envoy.catchup.v1.ses_a.$1")),
+			rule: verify.RuleNamePlaceholder, account: serving, subject: "envoy.catchup.v1.ses_a.$1", published: "ordinary.session", arrives: own + "ordinary.session"},
+		{name: "mapping", change: stream(natslayout.MapTo("envoy.catchup.v1.ses_a.$01.read")),
+			rule: verify.RuleImportMapping, account: serving, subject: "envoy.catchup.v1.ses_a.$01.read", published: "ordinary.session", arrives: own + "read"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newRigHub(t, natslayout.StepFirstHold)
+			l := h.layout(t, nil)
+			row.change(t, &l)
+			require.True(t, slices.ContainsFunc(verify.Check(verify.InputFor(l, nil)), func(r verify.Refusal) bool {
+				return r.Rule == row.rule && r.Account == row.account && r.Subject == row.subject
+			}), "the verifier passes %s in %s", row.subject, row.account)
+			text := h.text(t, l)
+			requireDeliveryFault(t, core.DeliveryRefusal(text, deliveryInputsOf(l)), row.rule, string(row.rule), row.account, row.subject)
+
+			everything := natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}
+			receiver := &rigStatic{name: "example-receiver", account: serving, grant: everything}
+			sender := &rigStatic{name: "example-sender", account: fanout, grant: everything}
+			s := startRigServer(t, "layout-placeholder", "", withStatic(t, text, receiver, sender))
+			to := static(t, s.url, receiver.name, receiver.seed)
+			sub, err := to.SubscribeSync(all)
+			require.NoError(t, err)
+			require.NoError(t, to.Flush())
+			from := static(t, s.url, sender.name, sender.seed)
+			require.NoError(t, from.Publish(row.published, []byte("sentinel")))
+			msg, err := sub.NextMsg(testwait.UntilGiveUp(t))
+			require.NoError(t, err, "%s reached no %s", row.published, serving)
+			require.Equal(t, row.arrives, msg.Subject)
+		})
+	}
 }

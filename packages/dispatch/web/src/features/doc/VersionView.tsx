@@ -6,20 +6,21 @@ import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
+import { useLinkOpener } from "../refs/link-open";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReadTogether, usePageReadsPending } from "../refs/reference-reads-together";
 import { watchPicturePath } from "../refs/reference-target";
 import type { DocumentOwner } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
-import { textSourceOf } from "../refs/text-references";
+import { documentSourceOf } from "../refs/text-references";
 import { useKeymap } from "../shell/keymap";
 import { AskBlockCard } from "./AskBlockCard";
 import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
 import { CHANGED_TEXT_SENTENCE } from "./changed-text";
 import { colorForLogin } from "./connection";
 import { defineKey, useDocumentDefine } from "./document-define";
-import { DocumentReferences, useReferenceClick } from "./document-references";
+import { DocumentReferences } from "./document-references";
 import { createDoc, type EditorHandle } from "./editor";
 import type { Highlight } from "./highlight";
 import { embedHighlight } from "./highlight";
@@ -79,11 +80,8 @@ export function VersionView({
     | DocumentJSON
     | undefined;
   const markdown = isText(versionQuery.data) ? versionQuery.data.markdown : undefined;
-  const textSource = useMemo(
-    () => textSourceOf("artifact", artifactId, issueKey),
-    [artifactId, issueKey]
-  );
-  const followReference = useReferenceClick();
+  const textSource = useMemo(() => documentSourceOf(artifactId, issueKey), [artifactId, issueKey]);
+  const openLink = useLinkOpener();
 
   const highlightBy = highlight?.by;
   const highlightId = highlight?.id;
@@ -128,6 +126,7 @@ export function VersionView({
         blockSchema: compiledBlockSchema,
         heatMapMode: "hidden",
         onAskBlockHosts: setAskBlockHosts,
+        openLink,
         onDefine: definable ? define : undefined,
         user: { color: colorForLogin(login), name: login },
         watchPicture: (route, onPicture) => watchPicturePath(queryClient, route, onPicture),
@@ -180,7 +179,18 @@ export function VersionView({
       ydoc?.destroy();
       setEditorHandle(undefined);
     };
-  }, [baseline, createEditor, define, definable, highlighted, login, markdown, queryClient, tree]);
+  }, [
+    baseline,
+    createEditor,
+    define,
+    definable,
+    highlighted,
+    login,
+    markdown,
+    openLink,
+    queryClient,
+    tree,
+  ]);
 
   usePageReadsPending(versionQuery.isPending);
 
@@ -207,14 +217,7 @@ export function VersionView({
         <p role="alert">This version could not be rendered: {renderError}</p>
       )}
       {definition}
-      {/* biome-ignore lint/a11y/useKeyWithClickEvents: dispatch:// link clicks bubble here; the
-      editor already handles keyboard activation of its own links. */}
-      <article
-        aria-label="Document"
-        className="dispatch-doc"
-        data-read-only="true"
-        onClick={followReference}
-      >
+      <article aria-label="Document" className="dispatch-doc" data-read-only="true">
         <div ref={root} />
         {}
         <ReadTogether waiting={renderError === undefined}>

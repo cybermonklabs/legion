@@ -55,14 +55,8 @@ export type ProjectRoute =
 
 export type DispatchRoute = IssueRoute | ProjectRoute;
 
-export const PROJECT_TABS = [
-  "architecture",
-  "issues",
-  "documents",
-  "delivery",
-  "pipeline",
-  "access",
-] as const;
+export const PROJECT_TABS = ["architecture", "issues", "documents", "access"] as const;
+const RETIRED_PROJECT_TABS: readonly string[] = ["delivery", "pipeline"];
 export type ProjectTab = (typeof PROJECT_TABS)[number];
 export type ProjectDocumentRoute = Extract<ProjectRoute, { kind: "document" }>;
 
@@ -82,7 +76,7 @@ export const ISSUE_TABS = [
   "dashboard",
   "collaborators",
 ] as const;
-export type IssueTab = (typeof ISSUE_TABS)[number];
+export type IssueTab = Exclude<(typeof ISSUE_TABS)[number], "steps"> | "threads";
 
 export const ISSUE_DOCUMENT_SEGMENTS = ["artifacts", "artifact"] as const;
 
@@ -119,14 +113,17 @@ export function issueTabForRoute(
   route: IssueRoute,
   artifact: Pick<Artifact, "kind" | "primary"> | undefined
 ): IssueTab {
+  if (route.kind === "steps") {
+    return "plan";
+  }
   if (isPlainIssueRoute(route)) {
     return route.kind;
   }
   if (route.kind === "conversation") {
     return "conversation";
   }
-  if (route.kind === "dashboard") {
-    return "dashboard";
+  if (route.kind === "dashboard" || route.kind === "threads") {
+    return route.kind;
   }
   if (route.kind === "artifact") {
     return isPrimaryDocumentArtifactRoute(route, artifact) ? "spec" : "artifacts";
@@ -249,8 +246,18 @@ export function parseIssuePath(pathname: string, search = ""): IssueRoute | unde
   };
 }
 
-export function unknownToShell(pathname: string, newPage = false): boolean {
-  return !newPage && parseIssuePath(pathname)?.kind === "threads";
+export const THREADS_TAB = { name: "threads", value: "1" } as const;
+
+export function threadsTabOn(search: string): boolean {
+  return new URLSearchParams(search).get(THREADS_TAB.name) === THREADS_TAB.value;
+}
+
+export function threadsTabRoute(pathname: string, search: string): boolean {
+  return threadsTabOn(search) && parseIssuePath(pathname)?.kind === "threads";
+}
+
+export function unknownToShell(pathname: string, newPage = false, search = ""): boolean {
+  return !newPage && !threadsTabOn(search) && parseIssuePath(pathname)?.kind === "threads";
 }
 
 export function parseProjectPath(pathname: string, search = ""): ProjectRoute | undefined {
@@ -300,6 +307,15 @@ export function routeProjectOf(pathname: string): string | undefined {
     parseProjectPath(pathname)?.project ??
     (issueKey === undefined ? undefined : issueProject(issueKey))
   );
+}
+
+export function retiredProjectTabRedirect(pathname: string): string | undefined {
+  const match = pathname.match(projectPathPattern);
+  const project = match?.[1];
+  if (project === undefined || !RETIRED_PROJECT_TABS.includes(match?.[2] ?? "")) {
+    return undefined;
+  }
+  return buildProjectPath({ kind: "issues", project });
 }
 
 export function buildIssuePath(route: IssueRoute): string {

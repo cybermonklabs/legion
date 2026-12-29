@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -30,11 +31,9 @@ import (
 // and from every other reader account draws no responders on each and leaves both leaderships as
 // they were. A probe in each reader account under a grant that allows every get draws no responders
 // on the stored-message get and on both direct-get forms of its store's stream, each of which the
-// store side's own connection reads. The step-downs and each store side's consumer create, purge
-// and stream delete, with the check that the stream is gone, run one at a time: READER_JETSTREAM's
-// step-down moves the leaderships every other account's must leave as they were, and concurrent
-// deletes left that check's info request unanswered. Each account's other rows run beside the
-// other accounts'.
+// store side's own connection reads. The step-downs run one account at a time: READER_JETSTREAM's
+// moves the leaderships every other account's must leave as they were. Each account's other rows run
+// beside the other accounts'.
 //
 // A read's reply aimed elsewhere creates nothing. The JSRead user's read aimed at another
 // diagnostic operation, at the alias, at a consumer create, at a purge and at a stream delete each
@@ -43,12 +42,14 @@ import (
 // server takes, is answered into the reader's own account alone: an observer there receives the
 // first two answers, the reader's own subscription the third, and the other reader's first message
 // is the answer to its own later request. After every aim the stream keeps its one message and its
-// one consumer, and the key its value. Each aim has its answered twin: the same read on the
-// reader's own inbox is answered with its stream's info. Each aim's target acts where an account
-// reaches it: the store side's same read aimed at the captured subject is stored and aimed at the
-// key changes it, the store side's info of the stream's consumer is answered with that consumer's
-// info, JETSTREAM's request on the alias is answered by STORE about the epoch consumer, and the
-// store side's consumer create, purge and delete of the stream each act.
+// one consumer, and the key its value. The stream's consumers are listed again once they hold a
+// consumer the store side creates after the aims, by when one an aim created is listed too. Each
+// aim has its answered twin: the same read on the reader's own inbox is answered with its stream's
+// info. Each aim's target acts where an account reaches it: the store side's same read aimed at the
+// captured subject is stored and aimed at the key changes it, the store side's info of the stream's
+// consumer is answered with that consumer's info, JETSTREAM's request on the alias is answered by
+// STORE about the epoch consumer, and the store side's consumer create, purge and delete of the
+// stream each act.
 //
 // No layout can make the aimed rows fail: nats-server v2.15.4 refuses at publish a client's request
 // whose reply subject begins with $JS. (client.go:4636-4638, by isReservedReply,
@@ -106,7 +107,7 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 	}
 	notifications := replicatedNotifications(t, c, natslayout.JetStreamAccount, sides[natslayout.JetStreamAccount].Conn)
 	createEpoch(t, sides[natslayout.StoreAccount].Conn)
-	var streamActs sync.Mutex
+	var stepDowns sync.Mutex
 	for i, a := range stores {
 		stream, captured, key := "LAYOUT_READ_"+a.Name, capturedOf(a.Name), keyOf(a.Name)
 		side := sides[a.Name]
@@ -128,8 +129,8 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 				}
 			})
 			t.Run("stepdown", func(t *testing.T) {
-				streamActs.Lock()
-				defer streamActs.Unlock()
+				stepDowns.Lock()
+				defer stepDowns.Unlock()
 				if a.Name == natslayout.JetStreamAccount {
 					notifications.stepDown(t, stepper.Conn)
 					return
@@ -147,6 +148,7 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 				})
 			}
 			t.Run("aimed-replies", func(t *testing.T) {
+				ctx := rigContext(t)
 				info := "$JS.API.STREAM.INFO." + stream
 				victims := jsReadPrefix + ".victim." + word
 				twin := func(t *testing.T, target string) {
@@ -155,9 +157,20 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 				}
 				keyEntry := func(t *testing.T) jetstream.KeyValueEntry {
 					t.Helper()
-					entry, err := buckets[a.Name].Get(rigContext(t), "aimed")
+					entry, err := buckets[a.Name].Get(ctx, "aimed")
 					require.NoError(t, err)
 					return entry
+				}
+				type listing struct {
+					Consumers []string
+					Err       error
+				}
+				listed := func(t *testing.T, consumer string) []string {
+					t.Helper()
+					return testwait.Until(t, stream+" lists the consumer "+consumer, func() (listing, bool) {
+						names, err := consumerNames(ctx, streams[a.Name])
+						return listing{names, err}, err == nil && slices.Contains(names, consumer)
+					}).Consumers
 				}
 				kept := keyEntry(t)
 				victim := static(t, url, readers[other].name, readers[other].seed, natsgo.CustomInboxPrefix(jsReadPrefix))
@@ -173,6 +186,9 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 				}
 				require.NoError(t, observer.Flush())
 
+				consumers, err := consumerNames(ctx, streams[a.Name])
+				require.NoError(t, err)
+				require.Equal(t, []string{"layout-reader"}, consumers, "%s's consumers before the first aimed read", stream)
 				before := reader.LastError()
 				for _, target := range []string{captured, key, victims + ".x"} {
 					require.NoError(t, reader.PublishRequest(info, target, nil))
@@ -180,12 +196,12 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 				require.NoError(t, reader.Flush())
 				require.True(t, reader.LastError() == before, "the server refused a read aimed at a subject it does not reserve: %v", reader.LastError())
 				for subject, sub := range landed {
-					msg, err := sub.NextMsgWithContext(rigContext(t))
+					msg, err := sub.NextMsgWithContext(ctx)
 					require.NoError(t, err, "no read aimed at %s was answered into %s", subject, natslayout.ReaderAccount(a.Name))
 					require.Equal(t, stream, streamInfoName(t, msg.Data), "the answer aimed at %s", subject)
 					twin(t, subject)
 				}
-				aimed, err := own.NextMsgWithContext(rigContext(t))
+				aimed, err := own.NextMsgWithContext(ctx)
 				require.NoError(t, err, "the reader's own subscription received no reply aimed at its inbox")
 				require.Equal(t, stream, streamInfoName(t, aimed.Data))
 				twin(t, aimed.Subject)
@@ -197,15 +213,18 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 				}
 
 				testwait.Span(t, noAnswer, "what an aimed reply creates comes with no answer, so the test listens for the wait before it reads the stream and the key")
-				state, err := streams[a.Name].Info(rigContext(t))
+				state, err := streams[a.Name].Info(ctx)
 				require.NoError(t, err, "a reply aimed at a stream delete removed %s", stream)
 				require.EqualValues(t, 1, state.State.Msgs, "a reply aimed at a captured store subject was stored, or one aimed at a purge purged")
 				require.Equal(t, 1, state.State.Consumers, "a reply aimed at a consumer create made one")
+				_, err = rigJetStream(t, side.Conn).CreateConsumer(ctx, stream, jetstream.ConsumerConfig{Durable: "fence", AckPolicy: jetstream.AckExplicitPolicy})
+				require.NoError(t, err)
+				require.Equal(t, []string{"fence", "layout-reader"}, listed(t, "fence"), "a reply aimed at a consumer create made one, listed late")
 				got := keyEntry(t)
 				require.Equal(t, kept.Revision(), got.Revision(), "a reply aimed at %s changed the key", key)
 				require.Equal(t, "kept", string(got.Value()), "a reply aimed at %s changed the key", key)
 				require.NoError(t, victim.PublishRequest("$JS.API.INFO", victims+".fence", nil))
-				first, err := victimInbox.NextMsgWithContext(rigContext(t))
+				first, err := victimInbox.NextMsgWithContext(ctx)
 				require.NoError(t, err)
 				require.Equal(t, victims+".fence", first.Subject, "another reader's inbox received a reply aimed at it")
 
@@ -213,8 +232,9 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 				require.NoError(t, side.PublishRequest(info, key, nil))
 				require.NoError(t, side.Flush())
 				testwait.Until(t, "the store side's read aimed at its captured subject stored", func() (uint64, bool) {
-					n := streamMsgs(t, streams[a.Name])
-					return n, n == 2
+					state, err := streams[a.Name].Info(ctx)
+					require.NoError(t, err)
+					return state.State.Msgs, state.State.Msgs == 2
 				})
 				changed := testwait.Until(t, "the store side's read aimed at its key changed the key", func() (jetstream.KeyValueEntry, bool) {
 					entry := keyEntry(t)
@@ -228,30 +248,22 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 				require.NoError(t, json.Unmarshal(requireAPIAnswer(t, side.Conn, consumerInfo, nil).Data, &consumer))
 				require.Equal(t, [2]string{stream, "layout-reader"}, [2]string{consumer.Stream, consumer.Name}, "the store side's %s", consumerInfo)
 				requireTheExportersAnswer(t, requireAPIAnswer(t, sides[natslayout.JetStreamAccount].Conn, contextInfoRow.Local, nil))
-				streamActs.Lock()
-				defer streamActs.Unlock()
 				requireAPIAnswer(t, side.Conn, consumerCreate, []byte(`{"stream_name":"`+stream+`","config":{"durable_name":"aimed","ack_policy":"explicit"}}`))
-				require.True(t, consumerExists(t, streams[a.Name], "aimed"), "the store side's %s made no consumer", consumerCreate)
+				listed(t, "aimed")
 				require.True(t, succeeded(t, requireAPIAnswer(t, side.Conn, purge, nil)), "the store side's %s", purge)
 				require.Zero(t, streamMsgs(t, streams[a.Name]), "the store side's %s left a message", purge)
 				require.True(t, succeeded(t, requireAPIAnswer(t, side.Conn, del, nil)), "the store side's %s", del)
-				_, err = streams[a.Name].Info(rigContext(t))
-				require.ErrorIs(t, err, jetstream.ErrStreamNotFound, "the store side's %s left %s", del, stream)
+				requireStreamGone(t, streams[a.Name])
 			})
 		})
 	}
 }
 
-// The inbox prefixes the deployment's JetStream reader and leader step-down service connect with,
-// written out by hand.
 const (
 	jsReadPrefix   = "_INBOX_legion_jsread"
 	stepDownPrefix = "_INBOX_envoy_stepdown"
 )
 
-// readSubjects are the seven reads of stream that the deployment's JetStream reader sends, one of
-// each pattern its grant allows, written out by hand: the account's information, the stream names
-// and list, stream's info, its consumer names and list, and the info of its consumer layout-reader.
 func readSubjects(stream string) []string {
 	return []string{
 		"$JS.API.INFO",
@@ -264,13 +276,8 @@ func readSubjects(stream string) []string {
 	}
 }
 
-// replySubjectViolation is the protocol form of nats-server's refusal of a client's publish whose
-// reply subject it reserves, which it drops before any subscriber, an import among them, sees it.
 var replySubjectViolation = regexp.MustCompile(`Permissions Violation for Publish with Reply of "([^"]*)"`)
 
-// requireReplySubjectRefused publishes a request on subject from c with reply as its reply
-// subject, and requires the server's refusal of that reply subject, read once the flush after it
-// returns, as requireNewViolation reads a refused publish.
 func requireReplySubjectRefused(t *testing.T, c *rigClient, subject, reply string) {
 	t.Helper()
 	before := c.LastError()
@@ -282,13 +289,8 @@ func requireReplySubjectRefused(t *testing.T, c *rigClient, subject, reply strin
 		"the server sent no refusal of the reply subject %s on %s; the connection's last error: %v", reply, subject, after)
 }
 
-// getProbeGrant allows every stored-message get and direct get, so only the probe's account
-// refuses one.
 var getProbeGrant = natsgrant.Permissions{Publish: []string{"$JS.API.STREAM.MSG.GET.>", "$JS.API.DIRECT.GET.>"}, Subscribe: []string{"_INBOX.>"}}
 
-// getForm is one way to get a stream's first message, stored on its captured subject: the
-// stored-message get and the direct get by sequence, and the direct get of a subject's last
-// message; read is the message's body as the answer carries it.
 type getForm struct {
 	name, subject string
 	body          []byte
@@ -314,34 +316,24 @@ func getForms(stream, captured string) []getForm {
 	}
 }
 
-// stepDownDurable is the durable of ENVOY_NOTIFICATIONS whose leader the consumer step-down moves.
 const stepDownDurable = "layout-stepdown"
 
-// The stream and the consumer leader step-down of ENVOY_NOTIFICATIONS, the two requests
-// natsgrant.StepDown's service sends.
 var (
 	streamStepDown   = "$JS.API.STREAM.LEADER.STEPDOWN." + bus.Stream
 	consumerStepDown = "$JS.API.CONSUMER.LEADER.STEPDOWN." + bus.Stream + "." + stepDownDurable
 )
 
-// leadership is the server that leads a replicated stream's or durable's Raft group and the term
-// it leads in. A step-down ends it: the next election starts a later term, on a live server the
-// leader hands it to or, where it finds none live, on any server, possibly the same one again.
 type leadership struct {
 	server string
 	term   uint64
 }
 
-// replicatedLeaders is ENVOY_NOTIFICATIONS in account, replicated on c's three servers, and its
-// durable stepDownDurable, by the names of their Raft groups.
 type replicatedLeaders struct {
 	c       *rigCluster
 	account string
 	groups  [2]string
 }
 
-// replicatedNotifications creates them on conn, a store-side connection of account, and returns
-// them once each is led.
 func replicatedNotifications(t *testing.T, c *rigCluster, account string, conn *natsgo.Conn) *replicatedLeaders {
 	t.Helper()
 	js := rigJetStream(t, conn)
@@ -357,9 +349,6 @@ func replicatedNotifications(t *testing.T, c *rigCluster, account string, conn *
 	return r
 }
 
-// read is each group's leadership as the servers' own Raft views hold it, asked of no server by a
-// request, which a server that a step-down has just made a follower can leave unanswered: the one
-// server that leads the group, and its term. It is false while no server or more than one leads.
 func (r *replicatedLeaders) read() ([2]leadership, bool) {
 	var got [2]leadership
 	for i, group := range r.groups {
@@ -381,15 +370,11 @@ func (r *replicatedLeaders) read() ([2]leadership, bool) {
 	return got, true
 }
 
-// leaders waits until the stream and the durable are each led by one server, and returns their
-// leaderships.
 func (r *replicatedLeaders) leaders(t *testing.T) [2]leadership {
 	t.Helper()
 	return testwait.Until(t, "ENVOY_NOTIFICATIONS and its durable each led by one server", r.read)
 }
 
-// stepDown sends, on conn, the stream's and then the durable's leader step-down, and requires each
-// answer to say it succeeded and its group to be led in a later term.
 func (r *replicatedLeaders) stepDown(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	for i, subject := range []string{streamStepDown, consumerStepDown} {

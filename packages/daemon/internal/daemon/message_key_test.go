@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestPostMessageSendsTheRowsKeyOnEveryTry(t *testing.T) {
+func TestPostCommentSendsTheRowsKeyOnEveryTry(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
 	var keys []string
@@ -76,7 +76,8 @@ func TestMessageKeyAnswersSettleOnlyWhenTheySaySo(t *testing.T) {
 		{name: "committed without echo", status: 409, code: "KEY_COMMITTED"},
 		{name: "in flight", status: 409, code: "KEY_IN_FLIGHT", echo: true},
 		{name: "reused", status: 422, code: "KEY_REUSED", echo: true},
-		{name: "route absent", status: 404, code: "NOT_FOUND", message: "no route for POST", permanent: true},
+		{name: "route absent", status: 404, code: "NO_ROUTE", message: "no route for POST /api/v2/issues/LEGION-1/notice-comments"},
+		{name: "handler not found", status: 404, code: "ISSUE_NOT_FOUND", message: "issue not found", permanent: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

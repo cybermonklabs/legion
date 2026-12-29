@@ -1,10 +1,14 @@
 // Package topology declares JetStream stores of Envoy's hub, each with its consumers and the
-// source of its settings (Declared). No serving program makes these stores for itself but the
-// webhook listener, which creates the CI events stream and ClickHouse's durable when the hub lacks
-// them. Each call to Declared returns fresh values that callers may change.
+// source of its settings (Declared). A serving program makes four of them for itself where the
+// hub lacks them and its ENVOY_STREAMS_OPERATOR_MADE is unset: the listener its state bucket, the
+// webhook listener the CI events stream with ClickHouse's durable and the merge-state bucket, and
+// Dispatch the webhook redelivery bucket. Each call to Declared returns fresh values that callers
+// may change.
 //
 // The hub grant is built from this table; keep the stream declarations independent of bus and
 // natsgrant.
+//
+// It also holds the form of the entries that keep the hub's servers from restarting (StopsRestarts).
 package topology
 
 import (
@@ -42,7 +46,20 @@ const (
 	CICopiesSubjects    = cievidence.CopiesSubjects
 	CIReceiptsStream    = cievidence.ReceiptsStream
 	CIReceiptsSubjects  = cievidence.ReceiptsSubjects
+	// MergeStateBucket holds the merge-state reads owed to pull requests with a subscribed session
+	// (internal/mergestate). It has no age: its records must outlive the expiring CI observations.
+	MergeStateBucket = "envoy_merge_state"
+	// WebhookRedeliveryBucket holds the cursor and records of Dispatch's sweep of the GitHub App
+	// webhook's failed deliveries (internal/dispatch/redeliver), for GitHub's three-day horizon.
+	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
+	// PresenceBucket holds each session instance's presence under the key <sid>.<instance>, removed
+	// at the one-hour gone horizon by the bucket's age. No program of this module opens it.
+	PresenceBucket = "envoy_presence"
 )
+
+// ListenerStateMaxAge is how long ListenerStateBucket keeps a record after its last write. The
+// listener opens the bucket with it too (cmd/listener), whichever of the two makes the bucket.
+const ListenerStateMaxAge = 20 * time.Minute
 
 const measureSubjects = "envoy-measure.>"
 
@@ -58,12 +75,6 @@ type Store struct {
 	Owner     string
 	Source    string
 	Limit     *ByteLimit
-	// AllowAtomic is whether the row's stream takes atomic batch publishes (allow_atomic), which
-	// nats.go's StreamConfig cannot state, so a create of the store sends it beside Config.
-	AllowAtomic bool
-	// AllowMsgTTL is whether a bucket row's stream takes per-message TTLs, which nats.go's
-	// KeyValueConfig cannot state; Config renders it into the bucket's stream.
-	AllowMsgTTL bool
 }
 
 type Consumer struct {
@@ -152,7 +163,7 @@ func Declared() []Store {
 			Bucket: &nats.KeyValueConfig{
 				Bucket:   ListenerStateBucket,
 				History:  1,
-				TTL:      20 * time.Minute,
+				TTL:      ListenerStateMaxAge,
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},
@@ -224,6 +235,32 @@ func Declared() []Store {
 		intake[0],
 		intake[1],
 		{
+			Bucket: &nats.KeyValueConfig{
+				Bucket:   MergeStateBucket,
+				History:  1,
+				Storage:  nats.FileStorage,
+				Replicas: 3,
+			},
+			Owner:  "dispatch://INFRA-8494",
+			Source: "internal/mergestate/bound.go, Open: file storage, no age, and an age the hub holds set back to none",
+		},
+		{
+			Bucket: &nats.KeyValueConfig{
+				Bucket:   WebhookRedeliveryBucket,
+				History:  1,
+				TTL:      72 * time.Hour,
+				Storage:  nats.FileStorage,
+				Replicas: 3,
+			},
+			Owner:  "dispatch://INFRA-7173",
+			Source: "internal/dispatch/redeliver/sweep.go, OpenState and its retention of 72 hours",
+		},
+		{
+			Stream: presenceStream(),
+			Owner:  "dispatch://INFRA-7053",
+			Source: `dispatch://INFRA-7053/spec@v74, R9 ("The bucket removes presence at the one-hour gone horizon") and "Presence, positions and the legacy bridge": the bucket's name, its key form <sid>.<instance>, and its refusal of rollup headers and subject delete markers; the row's place here, dispatch://INFRA-7055/comment/03a97980-779e-4722-a9ec-273edaee8370`,
+		},
+		{
 			Stream: &nats.StreamConfig{
 				Name:       CICopiesStream,
 				Subjects:   []string{CICopiesSubjects},
@@ -286,6 +323,12 @@ func Declared() []Store {
 	}
 }
 
+func presenceStream() *nats.StreamConfig {
+	stream := bucketStream(&nats.KeyValueConfig{Bucket: PresenceBucket, History: 1, TTL: time.Hour, Storage: nats.FileStorage, Replicas: 3})
+	stream.AllowRollup = false
+	return &stream
+}
+
 func (s Store) Name() string {
 	if s.Bucket != nil {
 		return "KV_" + s.Bucket.Bucket
@@ -298,9 +341,7 @@ func (s Store) Name() string {
 
 func (s Store) Config() nats.StreamConfig {
 	if s.Bucket != nil {
-		config := bucketStream(s.Bucket)
-		config.AllowMsgTTL = s.AllowMsgTTL
-		return config
+		return bucketStream(s.Bucket)
 	}
 	if s.Object != nil {
 		return objectStream(s.Object)

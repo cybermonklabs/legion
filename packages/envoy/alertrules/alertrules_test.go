@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"flag"
 	"maps"
-	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,12 +12,11 @@ import (
 	"github.com/sjawhar/envoy/alertrules"
 )
 
-var update = flag.Bool("update", false, "write ../alerts/delivery.rules.rendered.yaml and ../alerts/delivery.rules.test-stack.yaml from fresh renders of ../alerts/delivery.rules.yaml with its production values, and envoy_marks_fanout_lag's generated groups of ../alerts/delivery.rules.test.yaml")
+var update = flag.Bool("update", false, "write ../alerts/delivery.rules.rendered.yaml from a fresh render of ../alerts/delivery.rules.yaml with its production values")
 
 var (
-	rulesFile     = filepath.Join("..", "alerts", "delivery.rules.yaml")
-	renderedFile  = filepath.Join("..", "alerts", "delivery.rules.rendered.yaml")
-	testStackFile = filepath.Join("..", "alerts", "delivery.rules.test-stack.yaml")
+	rulesFile    = filepath.Join("..", "alerts", "delivery.rules.yaml")
+	renderedFile = filepath.Join("..", "alerts", "delivery.rules.rendered.yaml")
 )
 
 const twoRules = `rules:
@@ -223,71 +221,6 @@ func TestTheRenderWritesTheOwnerAnnotation(t *testing.T) {
 	}
 }
 
-// A Values entry for a rule's for renders that duration, in seconds, in place of the file's, beside
-// the rule's thresholds, and a rule with no such entry renders the file's for. A for that is
-// negative, not a number, infinite or finer than a millisecond is refused, naming its rule, and so
-// is a parameter named for, the key that sets a rule's for.
-func TestTheRenderTakesEachRulesFor(t *testing.T) {
-	t.Parallel()
-	f, err := alertrules.Parse([]byte(twoRules))
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	for _, row := range []struct {
-		name   string
-		values alertrules.Values
-		fors   []string
-		exprs  []string
-	}{
-		{"no entry renders each rule's committed for", nil, []string{"5m", "0s"}, []string{"sum(first_total) > 10 and sum(first_total) < 1000", "max(second_seconds) > 2.5"}},
-		{"30 seconds for the first rule", alertrules.Values{"first": {alertrules.For: 30}}, []string{"30s", "0s"}, []string{"sum(first_total) > 10 and sum(first_total) < 1000", "max(second_seconds) > 2.5"}},
-		{"an hour for the second rule beside its threshold", alertrules.Values{"second": {alertrules.For: 3600, "count": 7}}, []string{"5m", "1h"}, []string{"sum(first_total) > 10 and sum(first_total) < 1000", "max(second_seconds) > 7"}},
-		{"hours, minutes, seconds and milliseconds", alertrules.Values{"first": {alertrules.For: 3723.5}}, []string{"1h2m3s500ms", "0s"}, []string{"sum(first_total) > 10 and sum(first_total) < 1000", "max(second_seconds) > 2.5"}},
-		{"zero", alertrules.Values{"first": {alertrules.For: 0}}, []string{"0s", "0s"}, []string{"sum(first_total) > 10 and sum(first_total) < 1000", "max(second_seconds) > 2.5"}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			got, err := f.Render(row.values)
-			if err != nil {
-				t.Fatalf("render: %v", err)
-			}
-			requireRender(t, f, got, row.exprs...)
-			for i, r := range got.Rules {
-				if r.For != row.fors[i] {
-					t.Errorf("rule %q renders the for %q, and wants %q", r.Alert, r.For, row.fors[i])
-				}
-			}
-			written, err := got.Marshal()
-			if err != nil {
-				t.Fatalf("marshal: %v", err)
-			}
-			if want := "for: " + row.fors[0] + "\n"; !bytes.Contains(written, []byte(want)) {
-				t.Errorf("the rules file does not write %q:\n%s", want, written)
-			}
-		})
-	}
-	for _, row := range []struct {
-		name    string
-		seconds float64
-	}{
-		{"a negative for", -30},
-		{"a for that is not a number", math.NaN()},
-		{"an infinite for", math.Inf(1)},
-		{"a for finer than a millisecond", 0.0005},
-	} {
-		t.Run("refuses "+row.name, func(t *testing.T) {
-			t.Parallel()
-			_, err := f.Render(alertrules.Values{"first": {alertrules.For: row.seconds}})
-			requireRefused(t, err, "first", "for", "whole number of milliseconds")
-		})
-	}
-	t.Run("refuses a parameter named for", func(t *testing.T) {
-		t.Parallel()
-		_, err := alertrules.Parse([]byte(strings.NewReplacer("${ceiling}", "${for}", "      ceiling:\n", "      for:\n").Replace(twoRules)))
-		requireRefused(t, err, `"for"`, "first", "alertrules.For")
-	})
-}
-
 // A file outside the schema is refused, naming what is wrong: a key the schema does not have, a
 // field left out, a value left out, two rules of one name, and a file with no rule.
 func TestAFileOutsideTheSchemaIsRefused(t *testing.T) {
@@ -339,48 +272,35 @@ func TestAFileOfMoreThanOneDocumentIsRefused(t *testing.T) {
 	})
 }
 
-// Each committed render of the rules file is byte for byte a fresh render with the production
-// values: delivery.rules.rendered.yaml with the stack placeholders as written, and
-// delivery.rules.test-stack.yaml with the rule tests' fixed stack. A change to the rules file that
-// does not commit both renders fails here. With -update the test writes them instead.
+// The committed render of the rules file, delivery.rules.rendered.yaml, is byte for byte a fresh
+// render with the production values, so a change to the rules file that does not commit its render
+// fails here. With -update the test writes the committed render instead.
 func TestTheCommittedRenderIsAFreshRender(t *testing.T) {
 	t.Parallel()
 	f, err := alertrules.Load(rulesFile)
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	production, err := f.Render(nil)
+	g, err := f.Render(nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
-	stack, err := f.RenderForStack(nil, testStack)
+	fresh, err := g.Marshal()
 	if err != nil {
-		t.Fatalf("render for the test stack: %v", err)
+		t.Fatalf("marshal: %v", err)
 	}
-	for _, row := range []struct {
-		path  string
-		group alertrules.Group
-	}{
-		{renderedFile, production},
-		{testStackFile, stack},
-	} {
-		fresh, err := row.group.Marshal()
-		if err != nil {
-			t.Fatalf("marshal %s: %v", row.path, err)
+	if *update {
+		if err := os.WriteFile(renderedFile, fresh, 0o644); err != nil {
+			t.Fatalf("write %s: %v", renderedFile, err)
 		}
-		if *update {
-			if err := os.WriteFile(row.path, fresh, 0o644); err != nil {
-				t.Fatalf("write %s: %v", row.path, err)
-			}
-			continue
-		}
-		committed, err := os.ReadFile(row.path)
-		if err != nil {
-			t.Fatalf("read %s (go test -run '^TestTheCommittedRenderIsAFreshRender$' ./alertrules/ -update writes it, from packages/envoy): %v", row.path, err)
-		}
-		if !bytes.Equal(committed, fresh) {
-			t.Errorf("%s is not a fresh render of %s: commit the render with the change (go test -run '^TestTheCommittedRenderIsAFreshRender$' ./alertrules/ -update writes it, from packages/envoy)\n--- committed\n%s--- fresh\n%s",
-				row.path, rulesFile, committed, fresh)
-		}
+		return
+	}
+	committed, err := os.ReadFile(renderedFile)
+	if err != nil {
+		t.Fatalf("read %s (go test -run '^TestTheCommittedRenderIsAFreshRender$' ./alertrules/ -update writes it, from packages/envoy): %v", renderedFile, err)
+	}
+	if !bytes.Equal(committed, fresh) {
+		t.Fatalf("%s is not a fresh render of %s: commit the render with the change (go test -run '^TestTheCommittedRenderIsAFreshRender$' ./alertrules/ -update writes it, from packages/envoy)\n--- committed\n%s--- fresh\n%s",
+			renderedFile, rulesFile, committed, fresh)
 	}
 }

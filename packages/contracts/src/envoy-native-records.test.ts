@@ -68,13 +68,15 @@ interface PredecessorKey {
   subject: string;
 }
 
-const presence = vectors<{ valid: Valid[]; refused: Refused[] }>("presence");
+const presence = vectors<{
+  valid: Valid[];
+  unknown_fields: Omit<Valid, "key">[];
+  refused: Refused[];
+}>("presence");
 
 const position = vectors<{
   legacy: Valid[];
   native: Valid[];
-  native_longest: Valid;
-  native_orders: { name: string; value: string; canonical: string }[];
   refused: Refused[];
   registration_stream_refused: Refused[];
   registration_streams: { name: string; identity: string; registration_stream: string }[];
@@ -89,11 +91,11 @@ const position = vectors<{
 
 test("the shared record vectors hold every section", () => {
   expect(presence.valid.length).toBeGreaterThanOrEqual(4);
+  expect(presence.unknown_fields.length).toBeGreaterThanOrEqual(4);
   expect(presence.refused.length).toBeGreaterThanOrEqual(22);
   expect(position.legacy.length).toBeGreaterThanOrEqual(2);
-  expect(position.native.length).toBeGreaterThanOrEqual(10);
-  expect(position.native_orders.length).toBeGreaterThanOrEqual(1);
-  expect(position.refused.length).toBeGreaterThanOrEqual(38);
+  expect(position.native.length).toBeGreaterThanOrEqual(9);
+  expect(position.refused.length).toBeGreaterThanOrEqual(33);
   expect(position.registration_stream_refused.length).toBeGreaterThanOrEqual(3);
   expect(position.registration_streams.length).toBeGreaterThanOrEqual(4);
   expect(position.registration_stream_identity_refused.length).toBeGreaterThanOrEqual(4);
@@ -127,6 +129,17 @@ test("each presence decodes to its record under its key, and a missing instance 
   }
 });
 
+test("a field that a presence or its tmux place does not name is ignored", () => {
+  for (const row of presence.unknown_fields) {
+    for (const body of [row.value, textBytes(row.value)]) {
+      expect<unknown>({ name: row.name, decoded: decodeEnvoyPresence(body) }).toEqual({
+        name: row.name,
+        decoded: row.record,
+      });
+    }
+  }
+});
+
 test("each position decodes to its record, every sequence in its own field", () => {
   for (const row of position.legacy) {
     for (const body of [row.value, textBytes(row.value)]) {
@@ -137,7 +150,7 @@ test("each position decodes to its record, every sequence in its own field", () 
     }
     expect(envoyLegacyPositionKey(row.sid ?? "")).toBe(row.key);
   }
-  for (const row of [...position.native, position.native_longest]) {
+  for (const row of position.native) {
     for (const body of [row.value, textBytes(row.value)]) {
       expect<unknown>({ name: row.name, decoded: decodeEnvoyNativePosition(body) }).toEqual({
         name: row.name,
@@ -309,22 +322,15 @@ test("each presence and native position encodes back to the exact bytes Go's enc
       encoded: encodeEnvoyPresence(decodeEnvoyPresence(row.value)),
     }).toEqual({ name: row.name, encoded: row.value });
   }
-  for (const row of [...position.native, position.native_longest]) {
+  for (const row of position.native) {
     expect({
       name: row.name,
       encoded: encodeEnvoyNativePosition(decodeEnvoyNativePosition(row.value)),
     }).toEqual({ name: row.name, encoded: row.value });
   }
-  for (const { name, value, canonical } of position.native_orders) {
-    expect(value).not.toBe(canonical);
-    expect({
-      name,
-      encoded: encodeEnvoyNativePosition(decodeEnvoyNativePosition(value)),
-    }).toEqual({ name, encoded: canonical });
-  }
 });
 
-test("an empty layout and an empty accounted_at are left out, as Go's omitempty leaves them out", () => {
+test("an empty machine_label, layout and accounted_at are left out, as Go's omitempty leaves them out", () => {
   const placed = presence.valid.find(
     (row) => row.value.includes('"tmux_place"') && !row.value.includes('"layout"')
   );
@@ -335,7 +341,11 @@ test("an empty layout and an empty accounted_at are left out, as Go's omitempty 
   const decoded = decodeEnvoyPresence(placed.value);
   if (decoded.tmux_place === undefined) throw new Error(`${placed.name} holds no tmux place`);
   expect(
-    encodeEnvoyPresence({ ...decoded, tmux_place: { ...decoded.tmux_place, layout: "" } })
+    encodeEnvoyPresence({
+      ...decoded,
+      machine_label: "",
+      tmux_place: { ...decoded.tmux_place, layout: "" },
+    })
   ).toBe(placed.value);
   expect(
     encodeEnvoyNativePosition({
@@ -359,6 +369,7 @@ test("each encoder refuses what its decoder refuses", () => {
     ["a form feed in a window name", { ...record, tmux_place: { ...place, window_name: "a\fb" } }],
     ["a C1 control character in the dir", { ...record, dir: "/home/agent/\u0085legion" }],
     ["a lone surrogate in the title", { ...record, title: "a\ud800" }],
+    ["a machine label past its bound", { ...record, machine_label: "b".repeat(254) }],
     ["a session id holding a line separator", { ...record, session_id: "ses_\u2028a" }],
     ["a named instance that claims none", { ...record, instance_missing: true }],
     ["a capability that is no capability word", { ...record, capabilities: ["Aside"] }],

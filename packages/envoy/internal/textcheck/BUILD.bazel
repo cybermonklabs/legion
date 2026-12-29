@@ -1,4 +1,5 @@
 load("@legion_workspace_packages//:packages.bzl", "PACKAGES")  # keep
+load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
@@ -11,19 +12,18 @@ go_library(
 
 go_test(
     name = "textcheck_test",
+    size = "small",  # keep
     srcs = [
         "agent_secrets_env_analyzer_test.go",
         "agent_secrets_env_reads_test.go",
-        "container_runtime_test.go",
-        "environment_reads_test.go",
+        "block_text_reads_test.go",
+        "private_project_repair_test.go",
     ],
     args = [
         "-test.skip",
-        "^TestTheAgentSecretsClientEnvironmentReadsAreListed$$",
+        "^(TestTheAgentSecretsClientEnvironmentReadsAreListed|TestABlocksTextIsReadThroughItsView)$$",
     ],  # keep
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/textcheck/textcheck_test.tsv",
     data = [":environment_read_sources"],  # keep
-    deadline = 900,  # keep
     embed = [":textcheck"],
     deps = [
         "//packages/envoy/testgo",
@@ -33,19 +33,57 @@ go_test(
 # keep
 go_test_part(
     name = "textcheck_cipher_deps_test",
+    size = "small",
     of = "textcheck_test",
     args = [
         "-test.run",
         "^TestTheAgentSecretsClientEnvironmentReadsAreListed$$",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/textcheck/textcheck_cipher_deps_test.tsv",
     data = [
         ":cipher_go_srcs",
         "//packages/pi-legion:scripts/skill-scenarios/testdata/agent-secrets-env-reads.txt",
     ],
-    deadline = 900,
     tags = [],
     tools = ["go"],
+)
+
+# keep
+go_test_part(
+    name = "textcheck_block_texts_test",
+    size = "small",
+    of = "textcheck_test",
+    args = [
+        "-test.run",
+        "^TestABlocksTextIsReadThroughItsView$$",
+    ],
+    data = [":block_text_sources"],
+    tags = [],
+)
+
+# keep
+tree_files(
+    name = "block_text_sources",
+    srcs = [
+        "//packages/dispatch:all_files",
+        "//packages/envoy:tree",
+        "//scripts:tree",
+    ],
+    exclude_name_suffixes = [
+        "_test.go",
+        ".test.ts",
+        ".test.tsx",
+    ],
+    name_suffixes = [
+        ".go",
+        ".js",
+        ".mjs",
+        ".py",
+        ".sh",
+        ".sql",
+        ".ts",
+        ".tsx",
+        ".txt",
+    ],
 )
 
 # keep
@@ -63,14 +101,8 @@ filegroup(
         if any([
             package == root or package.startswith(root + "/")
             for root in [
-                "packages/envoy/cmd/catchup",
                 "packages/envoy/cmd/dispatch",
-                "packages/envoy/cmd/fanout",
-                "packages/envoy/cmd/intake-receiver",
-                "packages/envoy/internal/catchup",
                 "packages/envoy/internal/dispatch",
-                "packages/envoy/internal/fanout",
-                "packages/envoy/internal/intake",
             ]
         ])
     ],

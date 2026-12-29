@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-// renderKinds are the kinds of defaultRenderInput's users as a hub builds each. No builder kind
-// makes an edge listener's user or the auth service's, so each is an explicit permissions user.
 var renderKinds = map[string]core.UserKind{
 	"example-listener":      core.KindListener,
 	"example-listener-host": core.KindListenerHost,
@@ -29,7 +27,6 @@ var renderKinds = map[string]core.UserKind{
 	"example-auth":          core.KindPermissions,
 }
 
-// kindedRenderInput is defaultRenderInput with each user's kind (renderKinds).
 func kindedRenderInput(t *testing.T) core.Authorization {
 	t.Helper()
 	a := defaultRenderInput(t)
@@ -42,16 +39,10 @@ func kindedRenderInput(t *testing.T) core.Authorization {
 	return a
 }
 
-// ackWriterGrant is the grant of an explicit permissions writer whose publish allow reaches the
-// acknowledgements alone, never the JetStream API: it acknowledges its own consumer's messages.
 func ackWriterGrant() natsgrant.Permissions {
 	return natsgrant.Permissions{Publish: []string{"$JS.ACK.ENVOY_NOTIFICATIONS.example-acker.>"}, Subscribe: []string{"_INBOX.>"}}
 }
 
-// heldRenderInput is kindedRenderInput with four more explicit permissions users of no stop path
-// whose grants hold a JetStream request or an acknowledgement: a daemon configured through
-// explicit permissions, the measuring job's, one that publishes >, and one that publishes only
-// acknowledgements.
 func heldRenderInput(t *testing.T) core.Authorization {
 	t.Helper()
 	a := kindedRenderInput(t)
@@ -70,7 +61,6 @@ func heldRenderInput(t *testing.T) core.Authorization {
 	return a
 }
 
-// renderedGrants are the grants a's render gives its users, as nats-server reads them, by name.
 func renderedGrants(t *testing.T, a core.Authorization) map[string]natsgrant.Permissions {
 	t.Helper()
 	text, err := a.Render(hubHeader)
@@ -97,7 +87,9 @@ func renderedGrants(t *testing.T, a core.Authorization) map[string]natsgrant.Per
 // and renders without Held. Row clickhouse: a hub with a keyed clickHouse user renders with Held,
 // and the user keeps the event store's reader's grant, the one Cipher answers the reader's callout
 // kind with in every phase. Row clickhouse-input: the same reader marked by the clickHouse input
-// alone (core.User.ClickHouse), with no rules and no kind of its own, keeps the same grant.
+// alone (core.User.ClickHouse), with no rules and no kind of its own, keeps the same grant. Row
+// protected-consumers: each user's held grant keeps every deny that its release grant holds, those of
+// a hub's protected consumers among them.
 func TestTheHeldRenderReplacesOnlyWritersWithNoStopPath(t *testing.T) {
 	t.Parallel()
 	a := heldRenderInput(t)
@@ -136,6 +128,25 @@ func TestTheHeldRenderReplacesOnlyWritersWithNoStopPath(t *testing.T) {
 			require.Equal(t, row.want(given), held[row.user], "%s's grant in the held render", row.user)
 		})
 	}
+	t.Run("protected-consumers", func(t *testing.T) {
+		t.Parallel()
+		inventory, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{"gke"})
+		require.NoError(t, err)
+		a := heldRenderInput(t)
+		for i, u := range a.Users {
+			grant := core.WithProtectedConsumerDenies(core.Permissions{Publish: *u.Publish, Subscribe: *u.Subscribe}, inventory, natsgrant.ConsumerOwner{})
+			grant.Subscribe.Deny = append(grant.Subscribe.Deny, "fixture.denied."+u.Name)
+			a.Users[i].Publish, a.Users[i].Subscribe = &grant.Publish, &grant.Subscribe
+		}
+		release := renderedGrants(t, a)
+		require.Greater(t, len(release["example-daemon"].PublishDeny), len(natsgrant.Daemon().PublishDeny), "the inventory adds the daemon no deny")
+		a.Held = true
+		held := renderedGrants(t, a)
+		for name, grant := range release {
+			require.Subset(t, held[name].PublishDeny, grant.PublishDeny, "%s's publish denies in the held render", name)
+			require.Subset(t, held[name].SubscribeDeny, grant.SubscribeDeny, "%s's subscribe denies in the held render", name)
+		}
+	})
 	t.Run("unknown-kind", func(t *testing.T) {
 		t.Parallel()
 		a := heldRenderInput(t)
@@ -231,8 +242,7 @@ func TestTheHeldRenderRollsThePods(t *testing.T) {
 		return a
 	}
 	type row struct {
-		a core.Authorization
-		// denyChanges is whether the held grants add a deny.
+		a           core.Authorization
 		denyChanges bool
 	}
 	ackWriter := markerAlone(t)

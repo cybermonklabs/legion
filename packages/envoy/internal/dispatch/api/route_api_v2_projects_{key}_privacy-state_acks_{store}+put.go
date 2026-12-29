@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: projectPrivacyAckPattern, Auth: authAny,
+		Method: http.MethodPut, Pattern: "/projects/{key}/privacy-state/acks/{store}", Caller: callerRule{Kind: callerPrivacyStore},
 		Sight: sightPath, PrivacyStoresReach: true,
 		Description: "Record a listed store's acknowledgement at the project's open privacy revision. " +
 			"Send held when access is held, or none when the store holds no data for the project. " +
@@ -19,6 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope:   scopeProject, ProjectOf: projectPathProject,
 		Resource: "acks", Kind: kindItem, Key: "{store}",
 		NoRequestKey: true,
+		GoingExempt:  "a listed store acknowledges the project's privacy revision itself, which no agent's command does",
 		Refusals:     []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, privacyStoreRefusal, privacyRevisionRefusal},
 	}
 })

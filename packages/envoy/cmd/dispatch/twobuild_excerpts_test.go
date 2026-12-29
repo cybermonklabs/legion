@@ -869,6 +869,14 @@ func largeListTail(items int) string {
 	return b.String()
 }
 
+func startExcerptPair(t *testing.T, prev, curr *excerptSide) {
+	t.Helper()
+	prev.launch(t)
+	curr.launch(t)
+	waitTwoBuildHealthy(t, prev.process)
+	waitTwoBuildHealthy(t, curr.process)
+}
+
 func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -880,8 +888,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	prev := newExcerptSide(t, "previous build ("+shortCommit(prevBuild.commit)+")", prevBuild.executable(), prevBuild.path("web"))
 	curr := newExcerptSide(t, "current build", currBinary, "")
 	dispatchSlots.reserve(t, 2)
-	prev.start(t)
-	curr.start(t)
+	startExcerptPair(t, prev, curr)
 
 	targetProject := uniqueProjectKey(t, "EXT")
 	holderProject := uniqueProjectKey(t, "EXH")
@@ -1404,12 +1411,10 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantBlockID:     true,
 	})
 
-	prev.stop(t)
-	curr.stop(t)
+	stop(t, prev.process, curr.process)
 	writeBackoffOneHour(t, prev.name, prev.database, behindPrev.ID, 2)
 	writeBackoffOneHour(t, curr.name, curr.database, behindCurr.ID, 2)
-	prev.start(t)
-	curr.start(t)
+	startExcerptPair(t, prev, curr)
 	prev.process.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
 	curr.process.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
 
@@ -1468,10 +1473,10 @@ func compareBothBuildsOnShared(
 	t.Helper()
 	withHiddenDocuments(t, citingRefKey, func() {
 		t.Run(stage, func(group *testing.T) {
-			for _, target := range targets {
+			for index, target := range targets {
 				query := url.Values{"to": {"dispatch://" + target}, "kind": {"mentions"}}
 				for _, login := range []string{dispatchTestLogin, excerptHiddenReader} {
-					group.Run(target+"/"+login, func(t *testing.T) {
+					group.Run(fmt.Sprintf("target %d/%s", index+1, login), func(t *testing.T) {
 						t.Parallel()
 						prevAns := readBothReferencesRoutes(t, stage+" / "+prevName+" / "+target, prev, login, query)
 						currAns := readBothReferencesRoutes(t, stage+" / "+currName+" / "+target, curr, login, query)
@@ -1772,11 +1777,11 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 
 	var v7MDShared, v7MDTwin string
 	if err := builds.database.Pool.QueryRow(ctx,
-		`select markdown from artifact_versions where artifact_id = $1::uuid and number = 7`, rollDoc.ID).Scan(&v7MDShared); err != nil {
+		`select case when markdown is not null then markdown else artifact_version_text(artifact_id, number) end from artifact_versions where artifact_id = $1::uuid and number = 7`, rollDoc.ID).Scan(&v7MDShared); err != nil {
 		t.Fatalf("read stored v7 markdown on shared database: %v", err)
 	}
 	if err := twin.database.Pool.QueryRow(ctx,
-		`select markdown from artifact_versions where artifact_id = $1::uuid and number = 7`, twinDoc.ID).Scan(&v7MDTwin); err != nil {
+		`select case when markdown is not null then markdown else artifact_version_text(artifact_id, number) end from artifact_versions where artifact_id = $1::uuid and number = 7`, twinDoc.ID).Scan(&v7MDTwin); err != nil {
 		t.Fatalf("read stored v7 markdown on twin database: %v", err)
 	}
 	releaseShared = holdExcerptWorkerLeases(t, "shared database", builds.database, prev, curr)
@@ -1876,11 +1881,17 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	}
 
 	blocksFor := func(sharedDocID, twinDocID string) func() (map[string]orderedBlock, map[string]orderedBlock) {
-		return sync.OnceValues(func() (map[string]orderedBlock, map[string]orderedBlock) {
-			sharedBlocks, _ := readDocumentBlocks(t, rolledBack.process, sharedDocID)
-			twinBlocks, _ := readDocumentBlocks(t, twin.process, twinDocID)
+		var (
+			blocksOnce               sync.Once
+			sharedBlocks, twinBlocks map[string]orderedBlock
+		)
+		return func() (map[string]orderedBlock, map[string]orderedBlock) {
+			blocksOnce.Do(func() {
+				sharedBlocks, _ = readDocumentBlocks(t, rolledBack.process, sharedDocID)
+				twinBlocks, _ = readDocumentBlocks(t, twin.process, twinDocID)
+			})
 			return sharedBlocks, twinBlocks
-		})
+		}
 	}
 
 	compareRollbackAgainstTwin := func(stage string, wantCuts map[string]string) {
@@ -2066,7 +2077,7 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 		uploadExcerptDoc(t, s.side.process, holderKey, docName, v2MD)
 		var v2Stored string
 		if err := s.side.database.Pool.QueryRow(ctx,
-			`select markdown from artifact_versions where artifact_id = $1::uuid and number = 2`, s.docID).Scan(&v2Stored); err != nil {
+			`select case when markdown is not null then markdown else artifact_version_text(artifact_id, number) end from artifact_versions where artifact_id = $1::uuid and number = 2`, s.docID).Scan(&v2Stored); err != nil {
 			t.Fatalf("%s: read stored version 2 markdown of %s: %v", s.side.name, docName, err)
 		}
 		uploadExcerptDoc(t, s.side.process, holderKey, docName, v2Stored)

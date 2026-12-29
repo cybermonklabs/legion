@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -35,11 +34,6 @@ func TestTheWakeReportsWireShape(t *testing.T) {
 			name:   "a role message",
 			report: wakeReport{Kind: wakeKindRole, Role: "legion-legion-legion-208-implementer", At: 1762070400000},
 			want:   map[string]any{"kind": "role_message", "role": "legion-legion-legion-208-implementer", "at": float64(1762070400000)},
-		},
-		{
-			name:   "a swept kept role message",
-			report: wakeReport{Kind: wakeKindRole, Role: "legion-legion-legion-208-implementer", At: 1762070400000, Kept: true},
-			want:   map[string]any{"kind": "role_message", "role": "legion-legion-legion-208-implementer", "at": float64(1762070400000), "kept": true},
 		},
 		{
 			name:   "an agent message",
@@ -133,14 +127,14 @@ func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 				now := time.Now()
 				report.At = now.UnixMilli()
 				key = followedWakeID(report.Session, report.Topic, now)
-				stored = storeKeyedWake(context.Background(), reportClock, client, logger, report, key, project)
+				stored = wakeStore{}.storeKeyedWake(context.Background(), reportClock, client, logger, report, key, project)
 				return
 			case wakeKindAgent:
-				key = agentWakeID(report.Session, id.New())
+				key = agentWakeID(report.Session, bus.MsgIDKey(contracts.Envelope{DedupeKey: id.New()}))
 			default:
 				key = freshWakeID()
 			}
-			publishWakeReport(context.Background(), reportClock, client, logger, report, key, project)
+			wakeStore{}.publishWakeReport(context.Background(), reportClock, client, logger, report, key, project)
 		})
 		if stored != nil {
 			t.Fatalf("store the followed-topic wake: %v", stored)
@@ -184,7 +178,7 @@ func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 		if payload["kind"] != report.Kind {
 			t.Errorf("the %s report's payload says kind %v", report.Kind, payload["kind"])
 		}
-		if item.EventID != rolenotice.KeyedEventID(key) || item.DedupeKey != key || message.Header.Get(nats.MsgIdHdr) != key {
+		if item.EventID != id.Keyed(key) || item.DedupeKey != key || message.Header.Get(nats.MsgIdHdr) != key {
 			t.Errorf("the %s report's event ID %q, dedupe key %q and message ID %q, want IDs derived from %q",
 				report.Kind, item.EventID, item.DedupeKey, message.Header.Get(nats.MsgIdHdr), key)
 		}
@@ -210,8 +204,9 @@ func TestAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T) {
 	reported := make(chan struct{})
 	go func() {
 		defer close(reported)
-		publishWakeReport(lifetime, reportClock, client, logging.NewWithWriter("test", logs),
-			wakeReport{Kind: wakeKindAgent, Session: "session-released"}, agentWakeID("session-released", id.New()), wakeProject{})
+		wakeStore{}.publishWakeReport(lifetime, reportClock, client, logging.NewWithWriter("test", logs),
+			wakeReport{Kind: wakeKindAgent, Session: "session-released"},
+			agentWakeID("session-released", bus.MsgIDKey(contracts.Envelope{DedupeKey: id.New()})), wakeProject{})
 	}()
 
 	testwait.Next(t, "the report's first attempt to fail and say it is retried", logs.Stream(), func(line string) bool {
@@ -265,8 +260,9 @@ func TestAWakeReportTheGrantRefusesIsGivenUpAtOnce(t *testing.T) {
 	t.Cleanup(stopListener)
 	started := time.Now()
 	testwait.Returns(t, "the refused report to be given up", func() {
-		publishWakeReport(lifetime, clocktest.New(time.Unix(0, 0)), client, logging.NewWithWriter("test", logs),
-			wakeReport{Kind: wakeKindAgent, Session: "session-denied"}, agentWakeID("session-denied", id.New()), wakeProject{})
+		wakeStore{}.publishWakeReport(lifetime, clocktest.New(time.Unix(0, 0)), client, logging.NewWithWriter("test", logs),
+			wakeReport{Kind: wakeKindAgent, Session: "session-denied"},
+			agentWakeID("session-denied", bus.MsgIDKey(contracts.Envelope{DedupeKey: id.New()})), wakeProject{})
 	})
 	elapsed := time.Since(started)
 	output := logs.String()
@@ -302,12 +298,12 @@ func TestWakeReportsEndWithTheListenerAndAreCappedInFlight(t *testing.T) {
 	logger := logging.NewWithWriter("test", logs)
 
 	for i := range wakeReportsInFlight {
-		reportAgentWake(deps, logger, fmt.Sprintf("session-%d", i), id.New(), legionEntryRead{})
+		reportAgentWake(deps, logger, fmt.Sprintf("session-%d", i), bus.MsgIDKey(contracts.Envelope{DedupeKey: id.New()}), legionEntryRead{})
 	}
 	if got := len(reporter.slots); got != wakeReportsInFlight {
 		t.Fatalf("%d reports are in flight after %d were raised, want every slot taken", got, wakeReportsInFlight)
 	}
-	reportAgentWake(deps, logger, "one-too-many", id.New(), legionEntryRead{})
+	reportAgentWake(deps, logger, "one-too-many", bus.MsgIDKey(contracts.Envelope{DedupeKey: id.New()}), legionEntryRead{})
 	if got := len(reporter.slots); got != wakeReportsInFlight {
 		t.Fatalf("a report past the cap left %d in flight, want it dropped at %d", got, wakeReportsInFlight)
 	}
@@ -517,7 +513,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 		handler := jetStreamDeliveryHandler(cfg)
 		released := make(chan struct{})
 		delivered := make(chan uint64, consumerMaxDeliver)
-		run := startEnvelopeDeliveryThrough(t, rig.harness, func(msg *nats.Msg) {
+		run := startEnvelopeDeliveryThrough(t, rig.harness, func(ctx context.Context, msg *nats.Msg) {
 			meta, err := msg.Metadata()
 			if err != nil {
 				t.Errorf("read the delivery's metadata: %v", err)
@@ -526,11 +522,11 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 			if meta.NumDelivered > 1 {
 				select {
 				case <-released:
-				case <-t.Context().Done():
+				case <-ctx.Done():
 					return
 				}
 			}
-			handler(msg)
+			handler(ctx, msg)
 			delivered <- meta.NumDelivered
 		}, consumerOf, item)
 		endHeldAttempt(t, attemptClock, withheld, func() bool { return len(delivered) > 0 })
@@ -562,7 +558,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 		item := listenerTestEnvelope(contracts.LegacyAgentSubject(target), "wake-row-refused-"+target)
 		sentBackUntilStored(t, rig.cfg(), target, item, wakeKindAgent, target)
 		requireOneWakeOnEachSubject(t, "the durable's agent wake sent back once", storedWakeCopies(t, client, wakeKindAgent, target),
-			wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, item.DedupeKey)}, wakeRowProjectSubject)
+			wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, bus.MsgIDKey(item))}, wakeRowProjectSubject)
 	})
 
 	t.Run("followed_wake.go reportFollowedWakes: the durable sends its message back until its project copy is stored", func(t *testing.T) {

@@ -1,53 +1,140 @@
+import { goBlankPattern } from "../src/go-blank";
+
+type OldForm = { form: string | null; read?: string | boolean };
+
 type Property = {
+  $ref?: string;
   type?: string;
   enum?: (string | boolean)[];
   minimum?: number;
+  maximum?: number;
   minLength?: number;
+  pattern?: string;
   required?: string[];
   properties?: Record<string, Property>;
   items?: Property;
   additionalProperties?: Property | boolean;
   "x-go-type"?: string;
+  "x-old-forms"?: OldForm[];
+  "x-time"?: string;
 };
+
+const TEXT_PATTERN = goBlankPattern.source.replace(/^\^\[(.+)\]\*\$$/u, "[^$1]");
+
+/** The schema with each `$ref` to its `$defs` written out, so a renderer reads one shape. */
+export function readEnvelopeSchema(
+  schema: Property & { $defs?: Record<string, Property> }
+): Property {
+  const { $defs = {}, ...root } = schema;
+  const read = (prop: Property): Property => {
+    const { $ref, ...own } = prop;
+    const shared = $ref === undefined ? {} : $defs[$ref.replace("#/$defs/", "")];
+    if (!shared) throw new Error(`the envelope schema defines no ${$ref}`);
+    const all: Property = { ...shared, ...own };
+    if (all.pattern !== undefined && all.pattern !== TEXT_PATTERN) {
+      throw new Error(
+        `an envelope pattern is not the one of text that is not blank: ${TEXT_PATTERN}`
+      );
+    }
+    if (all.properties) {
+      all.properties = Object.fromEntries(
+        Object.entries(all.properties).map(([key, child]) => [key, read(child)])
+      );
+    }
+    if (all.items) all.items = read(all.items);
+    if (typeof all.additionalProperties === "object") {
+      all.additionalProperties = read(all.additionalProperties);
+    }
+    return all;
+  };
+  return read(root);
+}
+
+function integerBounds(prop: Property): { minimum: number; maximum: number } {
+  const { minimum, maximum } = prop;
+  if (minimum === undefined || maximum === undefined) {
+    throw new Error(`an envelope integer states no bounds: ${JSON.stringify(prop)}`);
+  }
+  return { minimum, maximum };
+}
+
+export function integerRule(prop: Pick<Property, "minimum" | "maximum" | "x-time">): string {
+  const unit = prop["x-time"] === undefined ? "" : ` of ${prop["x-time"]},`;
+  return `must be a whole number${unit} from ${prop.minimum} to ${prop.maximum}`;
+}
 
 function zodFormat(prop: Property): string {
   return `z.number().refine(Number.isInteger).min(${prop.minimum})`;
 }
 
+function zodString(prop: Property): string {
+  const { minLength = 0, pattern } = prop;
+  if (pattern === undefined && minLength > 0) throw new Error("an envelope text has no pattern");
+  return `z.string()${pattern === undefined ? "" : ".regex(TEXT)"}${
+    minLength > 1 ? `.regex(/^.{${minLength}}/su)` : ""
+  }`;
+}
+
+function zodEnum(prop: Property, values: (string | boolean)[]): string {
+  const oldForms = prop["x-old-forms"] ?? [];
+  if (values.every((item) => typeof item === "string") && !oldForms.length) {
+    return `z.enum(${JSON.stringify(values)})`;
+  }
+  const taken = `z.literal(${JSON.stringify([...values, ...oldForms.map(({ form }) => form)])})`;
+  if (!oldForms.length) return taken;
+  const reads = oldForms
+    .map(
+      ({ form, read }) =>
+        `value === ${JSON.stringify(form)} ? ${read === undefined ? "undefined" : JSON.stringify(read)} : `
+    )
+    .join("");
+  return `${taken}.transform((value) => ${reads}value)`;
+}
+
 function zod(prop: Property, root = false): string {
-  let value: string;
-  if (prop.enum) {
-    value = prop.enum.every((item) => typeof item === "string")
-      ? `z.enum(${JSON.stringify(prop.enum)})`
-      : `z.literal(${JSON.stringify(prop.enum)})`;
-  } else if (prop.type === "object") {
+  if (prop.enum) return zodEnum(prop, prop.enum);
+  if (prop.type === "object") {
     if (prop.properties) {
       const required = new Set(prop.required);
-      value = `z.object({${Object.entries(prop.properties)
+      return `z.object({${Object.entries(prop.properties)
         .map(
           ([key, child]) =>
             `${key}: ${root && key === "format" ? zodFormat(child) : zod(child)}${required.has(key) ? "" : ".optional()"}`
         )
         .join(",\n")}})`;
-    } else if (typeof prop.additionalProperties === "object") {
-      value = `z.record(z.string(), ${zod(prop.additionalProperties)})`;
-    } else throw new Error("envelope object has no shape");
-  } else if (prop.type === "array" && prop.items) value = `z.array(${zod(prop.items)})`;
-  else if (prop.type === "string")
-    value = `z.string()${prop.minLength === undefined ? "" : `.min(${prop.minLength})`}`;
-  else if (prop.type === "integer")
-    value = `z.number().int()${prop.minimum === undefined ? "" : `.min(${prop.minimum})`}`;
-  else throw new Error(`unsupported envelope property ${JSON.stringify(prop)}`);
-  return value;
+    }
+    if (typeof prop.additionalProperties === "object") {
+      return `z.record(z.string(), ${zod(prop.additionalProperties)})`;
+    }
+    throw new Error("envelope object has no shape");
+  }
+  if (prop.type === "array" && prop.items) return `z.array(${zod(prop.items)})`;
+  if (prop.type === "string") return zodString(prop);
+  if (prop.type === "integer") {
+    const { minimum, maximum } = integerBounds(prop);
+    if (prop["x-time"] === undefined) return `z.number().int().min(${minimum}).max(${maximum})`;
+    const why = JSON.stringify(integerRule(prop));
+    return `z.number().int(${why}).min(${minimum}, ${why}).max(${maximum}, ${why})`;
+  }
+  throw new Error(`unsupported envelope property ${JSON.stringify(prop)}`);
 }
 
 export function renderEnvelopeTypescript(schema: Property): string {
+  const absent = Object.entries(schema.properties ?? {})
+    .filter(([, prop]) => prop["x-old-forms"]?.some(({ read }) => read === undefined))
+    .map(([key]) => `  if (envelope.${key} === undefined) delete envelope.${key};\n`)
+    .join("");
   return `// Code generated by scripts/gen-go.ts from schemas/envelope.schema.json. DO NOT EDIT.
 // biome-ignore-all format: Schema expressions retain their source order.
 import { z } from "zod";
+import { checkGoDepth } from "./envoy-native-text";
+import { lazySchema } from "./lazy-schema";
 
+const TEXT = /${TEXT_PATTERN}/u;
 export const EXPECTS_REPLY_VALUES = ${JSON.stringify(schema.properties?.expects_reply?.enum)} as const;
-export const EnvelopeSchema = ${zod(schema, true)};
+export const ENVELOPE_SOURCES = ${JSON.stringify(schema.properties?.source?.enum)} as const;
+export const ENVELOPE_URGENCIES = ${JSON.stringify(schema.properties?.urgency?.enum)} as const;
+export const EnvelopeSchema = /* @__PURE__ */ lazySchema("EnvelopeSchema", () => ${zod(schema, true)});
 export type Envelope = z.infer<typeof EnvelopeSchema>;
 
 export class UnsupportedEnvelopeFormatError extends Error {
@@ -58,6 +145,7 @@ export class UnsupportedEnvelopeFormatError extends Error {
 }
 
 export function decodeEnvelope(body: string): Envelope & { format: number } {
+  checkGoDepth(body);
   const value: unknown = JSON.parse(body);
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new TypeError("envelope must be an object");
@@ -67,117 +155,65 @@ export function decodeEnvelope(body: string): Envelope & { format: number } {
     throw new TypeError("envelope format must be a JSON integer of at least 1");
   }
   if (format > 1) throw new UnsupportedEnvelopeFormatError(format);
-  return { ...EnvelopeSchema.parse(value), format };
+  const envelope = { ...EnvelopeSchema.parse(value), format };
+${absent}  return envelope;
 }
 `;
 }
 
-function goShape(prop: Property): string {
-  const fields = [`kind: ${JSON.stringify(prop.type ?? "enum")}`];
-  if (prop.minLength !== undefined) fields.push(`minLength: ${prop.minLength}`);
-  if (prop.minimum !== undefined) fields.push(`bounded: true`, `minimum: ${prop.minimum}`);
-  if (prop.required)
-    fields.push(`required: []string{${prop.required.map((key) => JSON.stringify(key)).join(",")}}`);
-  if (prop.enum)
+function goShape(prop: Property, key?: string, required = false): string {
+  const fields: string[] = [];
+  if (key !== undefined) fields.push(`key: ${JSON.stringify(key)}`);
+  if (required) fields.push("required: true");
+  fields.push(`kind: ${JSON.stringify(prop.type ?? "enum")}`);
+  if (prop.pattern !== undefined) fields.push("text: true");
+  if ((prop.minLength ?? 0) > 1) fields.push(`minLength: ${prop.minLength}`);
+  if (prop.type === "integer") {
+    const { minimum, maximum } = integerBounds(prop);
     fields.push(
-      `values: []string{${prop.enum.map((value) => JSON.stringify(prop.type === "string" ? value : JSON.stringify(value))).join(",")}}`
+      `minimum: ${minimum}, maximum: ${maximum}, rule: ${JSON.stringify(integerRule(prop))}`
     );
-  if (prop.properties)
-    fields.push(
-      `properties: map[string]envelopeShape{${Object.entries(prop.properties)
-        .map(([key, value]) => `${JSON.stringify(key)}: {${goShape(value)}},`)
-        .join("\n")}}`
-    );
-  if (prop.items) fields.push(`items: &envelopeShape{${goShape(prop.items)}}`);
-  if (typeof prop.additionalProperties === "object")
-    fields.push(`items: &envelopeShape{${goShape(prop.additionalProperties)}}`);
-  return fields.join(",\n");
-}
-
-type ShapeReading = {
-  method: string;
-  enumValue: string;
-  integerValue: string;
-  objectValue: string;
-  recordKeyCheck: string;
-};
-
-const legacyReading: ShapeReading = {
-  method: "holds",
-  enumValue: `
-  // Go readers retain the reply field's deployed legacy and null forms.
-  var text string
-  if string(raw) != "null" && json.Unmarshal(raw, &text) == nil { raw = []byte(strconv.Quote(text)) }
-  if string(raw) == "null" || string(raw) == "\\"none\\"" { return true }
-  for _, value := range s.values { if string(raw) == value { return true } }
-  return false`,
-  integerValue: `
-  _, err := strconv.ParseInt(string(raw), 10, 64)
-  return err == nil`,
-  objectValue: `
-  var fields map[string]json.RawMessage
-  if json.Unmarshal(raw, &fields) != nil || fields == nil { return false }
-  return s.holdsFields(fields)`,
-  recordKeyCheck: "",
-};
-
-const schemaReading: ShapeReading = {
-  method: "admits",
-  enumValue: `
-  var text string
-  if json.Unmarshal(raw, &text) == nil { raw = []byte(strconv.Quote(text)) }
-  for _, value := range s.values { if string(raw) == value { return true } }
-  return false`,
-  integerValue: `
-  var value float64
-  if json.Unmarshal(raw, &value) != nil || math.Trunc(value) != value || math.Abs(value) > JSONSequenceMax { return false }
-  return !s.bounded || value >= s.minimum`,
-  objectValue: `
-  fields, ok := jsObjectMembers(raw)
-  return ok && s.admitsFields(fields)`,
-  recordKeyCheck: ` && key != "__proto__"`,
-};
-
-function renderShapeReading(reading: ShapeReading): string {
-  const { method, enumValue, integerValue, objectValue, recordKeyCheck } = reading;
-  return `
-func (s envelopeShape) ${method}(raw json.RawMessage) bool {
- raw = bytes.TrimSpace(raw)
- if s.kind == "enum" {${enumValue}
- }
- if len(raw) == 0 || string(raw) == "null" { return false }
- switch s.kind {
- case "string":
-  var value string
-  if json.Unmarshal(raw, &value) != nil || len(value) < s.minLength { return false }
-  if len(s.values) > 0 {
-   for _, allowed := range s.values { if allowed == value { return true } }
-   return false
   }
-  return true
- case "integer":${integerValue}
- case "array":
-  var values []json.RawMessage
-  if json.Unmarshal(raw, &values) != nil || values == nil { return false }
-  for _, value := range values { if !s.items.${method}(value) { return false } }
-  return true
- case "object":${objectValue}
- }
- return false
-}
-
-func (s envelopeShape) ${method}Fields(fields map[string]json.RawMessage) bool {
- for _, key := range s.required { if _, ok := fields[key]; !ok { return false } }
- for key, value := range fields {
-  if shape, ok := s.properties[key]; ok { if !shape.${method}(value) { return false } } else if s.items != nil${recordKeyCheck} && !s.items.${method}(value) { return false }
- }
- return true
-}
-`;
+  if (prop.enum) {
+    fields.push(
+      `values: []string{${prop.enum.map((value) => JSON.stringify(JSON.stringify(value))).join(",")}}`
+    );
+  }
+  if (prop["x-old-forms"]) {
+    fields.push(
+      `oldForms: map[string]string{${prop["x-old-forms"]
+        .map(
+          ({ form, read }) =>
+            `${JSON.stringify(JSON.stringify(form))}: ${JSON.stringify(read === undefined ? "" : JSON.stringify(read))}`
+        )
+        .join(",")}}`
+    );
+  }
+  if (prop.properties) {
+    const needed = new Set(prop.required);
+    fields.push(
+      `fields: []envelopeShape{\n${Object.entries(prop.properties)
+        .filter(([name]) => key !== undefined || name !== "format")
+        .map(([name, child]) => `{${goShape(child, name, needed.has(name))}},`)
+        .join("\n")}\n}`
+    );
+  }
+  if (prop.items) fields.push(`items: &envelopeShape{${goShape(prop.items)}}`);
+  if (typeof prop.additionalProperties === "object") {
+    fields.push(`items: &envelopeShape{${goShape(prop.additionalProperties)}}`);
+  }
+  return fields.join(", ");
 }
 
 export function renderEnvelopeDecoderGo(schema: Property): string {
+  const sources = (schema.properties?.source?.enum ?? []).map((source) => JSON.stringify(source));
+  if (sources.length === 0) throw new Error("the envelope schema names no source");
   return `
+// EnvelopeSources is every source an envelope may carry, as the envelope's schema lists them.
+func EnvelopeSources() []string {
+ return []string{${sources.join(", ")}}
+}
+
 // EnvelopeFormat is a JSON integer of at least one; zero represents an omitted field in a typed envelope.
 type EnvelopeFormat float64
 
@@ -205,51 +241,23 @@ type ignoredEnvelopeFormat struct{}
 func (*ignoredEnvelopeFormat) UnmarshalJSON([]byte) error { return nil }
 
 // UnsupportedEnvelopeFormatError means the body waits for a reader of Format, not a dead letter.
-type UnsupportedEnvelopeFormatError struct { Format float64 }
-func (e *UnsupportedEnvelopeFormatError) Error() string { return fmt.Sprintf("unsupported envelope format %v", e.Format) }
+type UnsupportedEnvelopeFormatError = native.UnsupportedEnvelopeFormatError
 
-// DecodeEnvelope reads format before validating a supported body's remaining fields. Unknown keys are ignored.
+// DecodeEnvelope is the envelope whose fields native.ReadEnvelope reads from body, so a stored
+// message means the same to it, to StatedSender and to the TypeScript readers.
 func DecodeEnvelope(body []byte) (Envelope, error) {
- var fields map[string]json.RawMessage
- if err := json.Unmarshal(body, &fields); err != nil || fields == nil { return Envelope{}, fmt.Errorf("envelope must be a JSON object") }
- format := EnvelopeFormat(1)
- if raw, present := fields["format"]; present {
-  if err := json.Unmarshal(raw, &format); err != nil { return Envelope{}, err }
-  // format has its own rule, EnvelopeFormat's, which takes any JSON spelling of a whole number
-  // such as 1.0; the shape judges the remaining fields, whose integers are decimal.
-  delete(fields, "format")
+ fields, err := native.ReadEnvelope(body)
+ if err != nil { return Envelope{}, err }
+ item := Envelope{Format: 1}
+ for key, raw := range fields {
+  if err := json.Unmarshal(raw, item.field(key)); err != nil { return Envelope{}, fmt.Errorf("envelope %s: %w", key, err) }
  }
- if format > 1 { return Envelope{}, &UnsupportedEnvelopeFormatError{Format: float64(format)} }
- if !envelopeWireShape.holdsFields(fields) { return Envelope{}, fmt.Errorf("malformed envelope") }
- var item Envelope
- if err := json.Unmarshal(body, &item); err != nil { return Envelope{}, err }
- item.Format = format
- if err := item.Validate(); err != nil { return Envelope{}, err }
  return item, nil
 }
-${renderEnvelopeShapeGo(schema)}
-${renderShapeReading(legacyReading)}
 `;
 }
 
-function renderEnvelopeShapeGo(schema: Property): string {
-  return `
-type envelopeShape struct {
- kind string
- minLength int
- bounded bool
- minimum float64
- required []string
- properties map[string]envelopeShape
- items *envelopeShape
- values []string
-}
-
-var envelopeWireShape = envelopeShape{${goShape(schema)}}
-`;
-}
-
-export function renderStatedEnvelopeGo(schema: Property): string {
+export function renderEnvelopeReaderGo(schema: Property): string {
   return `// Code generated by packages/contracts/scripts/gen-go.ts (gen-envelope.ts) from
 // schemas/envelope.schema.json. DO NOT EDIT.
 
@@ -258,46 +266,195 @@ package native
 import (
  "bytes"
  "encoding/json"
+ "errors"
+ "fmt"
+ "maps"
  "math"
+ "math/bits"
+ "slices"
  "strconv"
+ "strings"
  "unicode/utf16"
  "unicode/utf8"
 )
-${renderEnvelopeShapeGo(schema)}
-// statedEnvelopeFields is body's fields where body is a supported envelope as the TypeScript
-// EnvelopeSchema reads it, and nil for any other body. Fan-out and the role service hash the
-// sender it yields, so both languages take one reading: it builds no typed envelope, since
-// listenerwire.Envelope's Validate and case-folded field names read zero, white space, legacy
-// replies and unknown keys otherwise than the schema does.
-func statedEnvelopeFields(body []byte) map[string]json.RawMessage {
- if !utf8.Valid(body) { return nil }
- var fields map[string]json.RawMessage
- if json.Unmarshal(body, &fields) != nil || fields == nil { return nil }
- if raw, present := fields["format"]; present {
-  var format float64
-  if json.Unmarshal(raw, &format) != nil || format != 1 { return nil }
- }
- if !envelopeWireShape.admitsFields(fields) { return nil }
- return fields
+
+type envelopeShape struct {
+ key string
+ required bool
+ kind string
+ text bool
+ minLength int
+ minimum, maximum float64
+ rule string
+ values []string
+ oldForms map[string]string
+ fields []envelopeShape
+ items *envelopeShape
 }
+
+var envelopeWireShape = envelopeShape{${goShape(schema)}}
+
+// UnsupportedEnvelopeFormatError means the body waits for a reader of Format, not a dead letter.
+type UnsupportedEnvelopeFormatError struct { Format float64 }
+
+func (e *UnsupportedEnvelopeFormatError) Error() string { return fmt.Sprintf("unsupported envelope format %v", e.Format) }
+
+// ReadEnvelope is the declared fields of body, an envelope of format 1, by their exact keys, the last
+// of a repeated key counting. Each value is in the one form a sender writes: an integer in plain
+// decimal, an old form as the value it stands for, and an object without the keys its schema does
+// not declare. It reads and refuses what the TypeScript EnvelopeSchema does. It judges format first,
+// so a body of a higher format is an UnsupportedEnvelopeFormatError whatever else it holds.
+func ReadEnvelope(body []byte) (map[string]json.RawMessage, error) {
+ if !utf8.Valid(body) { return nil, errors.New("malformed envelope: it is not UTF-8") }
+ if !json.Valid(body) { return nil, errors.New("malformed envelope: it is not JSON") }
+ members, ok := jsObjectMembers(body)
+ if !ok { return nil, errors.New("malformed envelope: it is no JSON object") }
+ if raw, present := members["format"]; present {
+  format, ok := jsNumber(raw.value)
+  if !ok || format < 1 || math.Trunc(format) != format {
+   return nil, errors.New("malformed envelope: format is no whole number of at least 1")
+  }
+  if format > 1 { return nil, &UnsupportedEnvelopeFormatError{Format: format} }
+ }
+ fields, problem := envelopeWireShape.readFields(members)
+ if problem != "" { return nil, fmt.Errorf("malformed envelope: %s", problem) }
+ return fields, nil
+}
+
+func (s envelopeShape) readFields(members map[string]jsMember) (map[string]json.RawMessage, string) {
+ fields := make(map[string]json.RawMessage, len(members))
+ for _, field := range s.fields {
+  member, present := members[field.key]
+  if !present {
+   if field.required { return nil, field.key + " is missing" }
+   continue
+  }
+  value, problem := field.read(member.value)
+  if problem != "" { return nil, field.key + problem }
+  if len(value) > 0 { fields[field.key] = value }
+ }
+ return fields, ""
+}
+
+func (s envelopeShape) read(raw json.RawMessage) (json.RawMessage, string) {
+ raw = bytes.TrimSpace(raw)
+ if s.kind == "enum" { return s.readWord(raw) }
+ if string(raw) == "null" { return nil, " is null" }
+ switch s.kind {
+ case "string":
+  var value string
+  if json.Unmarshal(raw, &value) != nil { return nil, " is no string" }
+  if s.text && strings.TrimSpace(value) == "" { return nil, " is blank" }
+  if utf8.RuneCountInString(value) < s.minLength { return nil, " is shorter than " + strconv.Itoa(s.minLength) + " characters" }
+  if len(s.values) > 0 { return s.readWord(raw) }
+  return raw, ""
+ case "integer":
+  value, ok := jsNumber(raw)
+  if !ok || math.Trunc(value) != value || value < s.minimum || value > s.maximum {
+   return nil, " " + s.rule
+  }
+  return strconv.AppendInt(nil, int64(value), 10), ""
+ case "array":
+  var values []json.RawMessage
+  if json.Unmarshal(raw, &values) != nil { return nil, " is no list" }
+  for i, value := range values {
+   read, problem := s.items.read(value)
+   if problem != "" { return nil, "[" + strconv.Itoa(i) + "]" + problem }
+   values[i] = read
+  }
+  return joinJSON('[', values, ']'), ""
+ }
+ members, ok := jsObjectMembers(raw)
+ if !ok { return nil, " is no object" }
+ if s.items != nil { return s.readRecord(members) }
+ fields, problem := s.readFields(members)
+ if problem != "" { return nil, "." + problem }
+ pairs := make([]json.RawMessage, 0, len(fields))
+ for _, field := range s.fields {
+  if value, present := fields[field.key]; present { pairs = append(pairs, slices.Concat(strconv.AppendQuote(nil, field.key), []byte{':'}, value)) }
+ }
+ return joinJSON('{', pairs, '}'), ""
+}
+
+func (s envelopeShape) readWord(raw json.RawMessage) (json.RawMessage, string) {
+ word := string(raw)
+ if len(raw) > 0 && raw[0] == '"' { word = strconv.Quote(jsString(raw)) }
+ if slices.Contains(s.values, word) { return json.RawMessage(word), "" }
+ if read, old := s.oldForms[word]; old { return json.RawMessage(read), "" }
+ return nil, " is none of " + strings.Join(s.values, ", ")
+}
+
+func (s envelopeShape) readRecord(members map[string]jsMember) (json.RawMessage, string) {
+ pairs := make([]json.RawMessage, 0, len(members))
+ for _, key := range slices.Sorted(maps.Keys(members)) {
+  if key == "__proto__" { continue }
+  value, problem := s.items.read(members[key].value)
+  if problem != "" { return nil, " holds a value that" + problem }
+  pairs = append(pairs, slices.Concat(members[key].key, []byte{':'}, value))
+ }
+ return joinJSON('{', pairs, '}'), ""
+}
+
+func joinJSON(first byte, parts []json.RawMessage, last byte) json.RawMessage {
+ joined := json.RawMessage{first}
+ for i, part := range parts {
+  if i > 0 { joined = append(joined, ',') }
+  joined = append(joined, part...)
+ }
+ return append(joined, last)
+}
+
+type jsMember struct { key, value json.RawMessage }
 
 // jsObjectMembers is the JSON object raw's members as JSON.parse keeps them: the last value of each
 // key, a key being its UTF-16 text (jsString). A map that encoding/json fills would merge two keys
 // that differ only in a lone surrogate, which it reads as U+FFFD, where a record that zod reads
 // checks both.
-func jsObjectMembers(raw json.RawMessage) (map[string]json.RawMessage, bool) {
+func jsObjectMembers(raw json.RawMessage) (map[string]jsMember, bool) {
  decoder := json.NewDecoder(bytes.NewReader(raw))
  if token, err := decoder.Token(); err != nil || token != json.Delim('{') { return nil, false }
- members := map[string]json.RawMessage{}
+ members := map[string]jsMember{}
  for decoder.More() {
   start := decoder.InputOffset()
   if _, err := decoder.Token(); err != nil { return nil, false }
   key := raw[start:decoder.InputOffset()]
+  key = key[bytes.IndexByte(key, '"'):]
   var value json.RawMessage
   if decoder.Decode(&value) != nil { return nil, false }
-  members[jsString(key[bytes.IndexByte(key, '"'):])] = value
+  members[jsString(key)] = jsMember{key: key, value: value}
  }
  return members, true
+}
+
+func jsNumber(raw json.RawMessage) (float64, bool) {
+ if len(raw) == 0 || raw[0] != '-' && (raw[0] < '0' || raw[0] > '9') { return 0, false }
+ number, exponent, _ := strings.Cut(strings.ToLower(string(raw)), "e")
+ unsigned := strings.TrimPrefix(number, "-")
+ whole, fraction, _ := strings.Cut(unsigned, ".")
+ digits := strings.TrimLeft(whole+fraction, "0")
+ shift := decimalShift(len(digits), len(fraction), exponent)
+ value, err := strconv.ParseFloat(number[:len(number)-len(unsigned)]+"0."+digits+"e"+strconv.Itoa(shift), 64)
+ return value, err == nil
+}
+
+func decimalShift(digits, fraction int, exponent string) int {
+ const pastEveryDouble = 400
+ right, left := uint64(digits), uint64(fraction)
+ if stated, negative := strings.CutPrefix(exponent, "-"); negative {
+  left = addExponent(left, stated)
+ } else {
+  right = addExponent(right, strings.TrimPrefix(stated, "+"))
+ }
+ shift := int(min(max(right, left)-min(right, left), pastEveryDouble))
+ if right < left { return -shift }
+ return shift
+}
+
+func addExponent(length uint64, stated string) uint64 {
+ exponent, _ := strconv.ParseUint(stated, 10, 64)
+ sum, carry := bits.Add64(length, exponent, 0)
+ if carry != 0 { return math.MaxUint64 }
+ return sum
 }
 
 // jsString is the JSON string token as JSON.parse reads it, written as WTF-8: a lone surrogate
@@ -334,6 +491,5 @@ func jsString(token []byte) string {
  }
  return string(text)
 }
-${renderShapeReading(schemaReading)}
 `;
 }

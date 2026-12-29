@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { type ReactNode, useRef, useState } from "react";
 
 import { SearchBox } from "../../components/SearchBox";
@@ -21,7 +22,6 @@ const SCOPE_LABELS: Record<KeymapScope, string> = {
   architecture: "Architecture",
   ask: "Ask card",
   board: "Board",
-  delivery: "Delivery",
   dialog: "Dialog",
   document: "Document",
   global: "Global",
@@ -42,7 +42,6 @@ const SCOPE_ORDER: readonly KeymapScope[] = [
   "agents",
   "agent-live",
   "answers",
-  "delivery",
   "dialog",
 ];
 
@@ -199,13 +198,9 @@ export function ShortcutHelp({
               ref={filterRef}
               value={filter}
             />
-            <button
-              className={`min-h-11 rounded-lg px-3 text-sm font-medium ${textMutedOnSurface}`}
-              onClick={onClose}
-              type="button"
-            >
+            <Button onClick={onClose} variant="ghost">
               Close
-            </button>
+            </Button>
           </div>
           <div className="overflow-y-auto p-3" ref={list}>
             {shown.length === 0 && writing.length === 0 ? (

@@ -1,4 +1,10 @@
 package topology
 
-// ControlPrefix is the prefix of every subject the control store captures (ControlSubjects).
-const ControlPrefix = "notifications.envoy.control."
+// The control store: its stream, and the subjects it captures under one prefix.
+const (
+	ControlStream = "ENVOY_CONTROL"
+	ControlPrefix = "notifications.envoy.control."
+)
+
+// ControlSubjects are the subjects the control store captures.
+var ControlSubjects = []string{ControlPrefix + ">"}

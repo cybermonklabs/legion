@@ -9,15 +9,16 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-// accountLayoutArgs is a clustered hub with the auth service's user and its callout, the hub a
-// layout step can be rendered on.
 func accountLayoutArgs() *gcp.ClusteredNatsHubArgs {
 	args := withoutTailnet(clusteredArgs())
 	args.Users = append(args.Users, authServiceUser())
 	args.AuthCallout = authCallout()
+	operator := args.Users[1].Permissions
+	operator.Publish.Deny = append(operator.Publish.Deny, bus.CatchupSessionSubjects)
 	return args
 }
 
@@ -33,6 +34,7 @@ func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 	require.NotContains(t, unset.AuthConf, "accounts {")
 	require.NotContains(t, unset.AuthConf, natslayout.StepTagPrefix)
 
+	require.NotContains(t, unset.PodAnnotations, natslayout.StepAnnotation)
 	args := accountLayoutArgs()
 	args.AccountLayout = string(natslayout.StepFirstHold)
 	step, err := gcp.ResolveClusteredNatsHub(args)
@@ -47,7 +49,8 @@ func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 	for _, u := range users {
 		require.Equal(t, natslayout.ClientsAccount, u.Account, "%s sits outside CLIENTS", u.Name)
 	}
-	require.NotEqual(t, unset.PodAnnotations[core.AuthCalloutAnnotation], step.PodAnnotations[core.AuthCalloutAnnotation], "a step change rolls no pod")
+	require.NotEqual(t, unset.PodAnnotations[core.AuthCalloutAnnotation], step.PodAnnotations[core.AuthCalloutAnnotation], "a step change must change the callout pod-roll digest, so the pods roll")
+	require.Equal(t, string(natslayout.StepFirstHold), step.PodAnnotations[natslayout.StepAnnotation])
 
 	for _, row := range []struct {
 		name, input, message string
@@ -71,23 +74,6 @@ func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 			requireInputError(t, err, row.input)
 			require.True(t, strings.Contains(err.Error(), row.message), "%v", err)
 		})
-	}
-}
-
-// A hub with catchup set renders under no account layout and is refused at every step, naming both
-// inputs: catch-up's component does not ask the layout gate whether its workload may start beside
-// an accounts block.
-func TestACatchupBesideAnAccountLayoutIsRefusedNamingBoth(t *testing.T) {
-	t.Parallel()
-	args := accountLayoutArgs()
-	withCatchup(args)
-	_, err := gcp.ResolveClusteredNatsHub(args)
-	require.NoError(t, err)
-	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
-		args.AccountLayout = string(step)
-		_, err := gcp.ResolveClusteredNatsHub(args)
-		requireInputError(t, err, "accountLayout")
-		require.ErrorContains(t, err, "catchup", "at %s", step)
 	}
 }
 

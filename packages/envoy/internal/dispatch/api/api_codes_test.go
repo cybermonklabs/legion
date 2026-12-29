@@ -1,13 +1,255 @@
 package api
 
 import (
+	"bufio"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
+
+var v1CodeExceptions = map[string]string{
+	"AGENT_HISTORY_NO_ANSWER 409": bothVersionRowCode,
+	"AGENT_NO_ANSWER 409":         bothVersionRowCode,
+	"API_V1_ENDED 410":            "R3.4's end code, new",
+	"ORIGIN_REFUSED 403":          "R3.2's code for the cookie-origin guard, new",
+	"HOST_MISMATCH 421":           "a routes code of c8a44f97, which answers every path in dev sign-in mode, unchanged",
+	"INTERRUPT_INPUT 400":         bothVersionRowCode,
+	"QUERY_KEY_UNKNOWN 400":       bothVersionRowCode,
+	"STATE_INVALID 400":           bothVersionRowCode,
+	"STEP_NOT_FOUND 404":          bothVersionRowCode,
+	"NOTHING_TO_AGE 404":          "the GitHub timestamp test hook found no durable record",
+	"WEB_BUILD_REQUIRED 400":      "the live socket's new pre-upgrade refusal of a signed-in page without a build",
+
+	"STATUS_WRITE_INPUT 400": bothVersionRowCode,
+	"WRITE_ID_TAKEN 409":     bothVersionRowCode,
+
+	"ISSUE_CREATE_SCOPE_REQUIRED 403": "new default-off issue-creation permission refusal",
+}
+
+const bothVersionRowCode = "only a both-version routeRow's /api/v1 mount answers it, which none of c8a44f97's routes is " +
+	"(R2 of dispatch://INFRA-4071/spec: a new row is served in both versions by one declaration)"
+
+func v1Pair(code apicode.Code) string {
+	if code.StatusFromCall() {
+		return code.V1Name() + " *"
+	}
+	return code.V1Name() + " " + strconv.Itoa(code.V1Status())
+}
+
+func v1PairFile(pair string) string {
+	return strings.ToLower(strings.NewReplacer(" ", "-", "*", "call").Replace(pair)) + ".txt"
+}
+
+func readV1Codes(t *testing.T, dir string) (listed, exceptions map[string]string) {
+	t.Helper()
+	file, err := os.Open(filepath.Join(dir, "v1-codes.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	listed = map[string]string{}
+	lines := bufio.NewScanner(file)
+	for lines.Scan() {
+		line := strings.TrimSpace(lines.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		pair, _, _ := strings.Cut(line, " #")
+		fields := strings.Fields(pair)
+		if len(fields) != 2 {
+			t.Fatalf("v1-codes.txt line %q is not CODE STATUS", line)
+		}
+		listed[fields[0]+" "+fields[1]] = "v1-codes.txt"
+	}
+	if err := lines.Err(); err != nil {
+		t.Fatal(err)
+	}
+	exceptions = maps.Clone(v1CodeExceptions)
+	for _, sub := range []string{"v1-codes", "v1-code-exceptions"} {
+		entries, err := os.ReadDir(filepath.Join(dir, sub))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			name := sub + "/" + entry.Name()
+			data, err := os.ReadFile(filepath.Join(dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pair, why, _ := strings.Cut(string(data), "\n")
+			why = strings.Join(strings.Fields(why), " ")
+			if fields := strings.Fields(pair); len(fields) != 2 || fields[0]+" "+fields[1] != pair {
+				t.Fatalf("%s's first line %q is not CODE STATUS", name, pair)
+			}
+			if want := v1PairFile(pair); entry.Name() != want {
+				t.Fatalf("%s holds %q, whose file is %s/%s", name, pair, sub, want)
+			}
+			switch {
+			case sub == "v1-codes" && why != "":
+				t.Fatalf("%s holds more than its pair %q", name, pair)
+			case sub == "v1-codes":
+				listed[pair] = name
+			case why == "":
+				t.Fatalf("%s does not say why /api/v1 answers %q", name, pair)
+			default:
+				exceptions[pair] = name + ": " + why
+			}
+		}
+	}
+	return listed, exceptions
+}
+
+func v1CodeMismatches(codes []apicode.Code, listed, exceptions map[string]string) []string {
+	var mismatches []string
+	rendered := map[string]bool{}
+	for _, code := range codes {
+		if !code.InV1() {
+			continue
+		}
+		pair := v1Pair(code)
+		rendered[pair] = true
+		if _, excepted := exceptions[pair]; !excepted && listed[pair] == "" {
+			mismatches = append(mismatches, fmt.Sprintf("%s (%s) renders %q under /api/v1, which c8a44f97 never answered: list it in testdata/v1-codes/%[4]s, or say why in testdata/v1-code-exceptions/%[4]s",
+				code, code.Name(), pair, v1PairFile(pair)))
+		}
+	}
+	for pair, file := range listed {
+		if !rendered[pair] {
+			mismatches = append(mismatches, fmt.Sprintf("%s lists %q, which no constant renders under /api/v1", file, pair))
+		}
+	}
+	for pair, why := range exceptions {
+		if !rendered[pair] {
+			mismatches = append(mismatches, fmt.Sprintf("the exception %q (%s) is no constant's v1 pair", pair, why))
+		}
+		if file := listed[pair]; file != "" {
+			mismatches = append(mismatches, fmt.Sprintf("the exception %q (%s) is a pair %s lists", pair, why, file))
+		}
+	}
+	slices.Sort(mismatches)
+	return mismatches
+}
+
+// Every constant that renders under /api/v1 renders a pair c8a44f97 wrote, or a later merge on
+// main added, or a file of testdata/v1-codes/ lists, or one of the named exceptions, and every pair
+// the record lists is still some constant's. A v2-only code renders nothing under /api/v1.
+func TestV1CodesAreTheCodesOfC8a44f97(t *testing.T) {
+	t.Parallel()
+	listed, exceptions := readV1Codes(t, "testdata")
+	for _, mismatch := range v1CodeMismatches(apicode.All(), listed, exceptions) {
+		t.Error(mismatch)
+	}
+	for _, code := range []apicode.Code{apicode.NoRoute, apicode.PositionInvalid, apicode.AskNotFound} {
+		if code.InV1() {
+			t.Errorf("%s renders under /api/v1, which never answered it", code)
+		}
+	}
+
+	t.Run("a pair the list lost and a pair no constant renders fail it", func(t *testing.T) {
+		short := map[string]string{"NOT_A_CODE 499": "v1-codes.txt"}
+		for pair, file := range listed {
+			if pair != v1Pair(apicode.IssueNotFound) {
+				short[pair] = file
+			}
+		}
+		mismatches := v1CodeMismatches(apicode.All(), short, exceptions)
+		lost := fmt.Sprintf("renders %q under /api/v1", v1Pair(apicode.IssueNotFound))
+		if len(mismatches) != 2 || !slices.ContainsFunc(mismatches, func(m string) bool { return strings.Contains(m, lost) }) ||
+			!slices.Contains(mismatches, `v1-codes.txt lists "NOT_A_CODE 499", which no constant renders under /api/v1`) {
+			t.Fatalf("the list without ISSUE_NOT_FOUND 404 and with NOT_A_CODE 499: mismatches %q, want those two", mismatches)
+		}
+	})
+
+	scratchRecord := func(t *testing.T, drop string, files map[string]string) string {
+		t.Helper()
+		record, err := os.ReadFile(filepath.Join("testdata", "v1-codes.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var kept strings.Builder
+		for line := range strings.SplitAfterSeq(string(record), "\n") {
+			if drop == "" || strings.TrimSpace(line) != drop {
+				kept.WriteString(line)
+			}
+		}
+		copied := map[string]string{"v1-codes.txt": kept.String()}
+		for _, sub := range []string{"v1-codes", "v1-code-exceptions"} {
+			entries, err := os.ReadDir(filepath.Join("testdata", sub))
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				t.Fatal(err)
+			}
+			for _, entry := range entries {
+				data, err := os.ReadFile(filepath.Join("testdata", sub, entry.Name()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if pair, _, _ := strings.Cut(string(data), "\n"); drop == "" || pair != drop {
+					copied[sub+"/"+entry.Name()] = string(data)
+				}
+			}
+		}
+		maps.Copy(copied, files)
+		dir := t.TempDir()
+		for name, content := range copied {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	issueNotFound := v1Pair(apicode.IssueNotFound)
+	issueNotFoundFile := v1PairFile(issueNotFound)
+
+	t.Run("a pair file no constant renders fails it", func(t *testing.T) {
+		listed, exceptions := readV1Codes(t, scratchRecord(t, "", map[string]string{"v1-codes/not_a_code-499.txt": "NOT_A_CODE 499\n"}))
+		mismatches := v1CodeMismatches(apicode.All(), listed, exceptions)
+		if want := `v1-codes/not_a_code-499.txt lists "NOT_A_CODE 499", which no constant renders under /api/v1`; !slices.Equal(mismatches, []string{want}) {
+			t.Fatalf("the record beside v1-codes/not_a_code-499.txt: mismatches %q, want %q", mismatches, want)
+		}
+	})
+
+	t.Run("an exception file of a pair the record lists fails it", func(t *testing.T) {
+		listed, exceptions := readV1Codes(t, scratchRecord(t, "", map[string]string{
+			"v1-code-exceptions/" + issueNotFoundFile: issueNotFound + "\na scratch exception\n",
+		}))
+		mismatches := v1CodeMismatches(apicode.All(), listed, exceptions)
+		if len(mismatches) != 1 || !strings.Contains(mismatches[0], fmt.Sprintf("%q", issueNotFound)) || !strings.Contains(mismatches[0], "v1-codes.txt lists") {
+			t.Fatalf("the record beside an exception file of %s: mismatches %q, want one naming the pair and the record", issueNotFound, mismatches)
+		}
+	})
+
+	t.Run("a rendered pair in neither directory nor the record fails it", func(t *testing.T) {
+		for _, held := range []map[string]string{
+			{"v1-codes/" + issueNotFoundFile: issueNotFound + "\n"},
+			{"v1-code-exceptions/" + issueNotFoundFile: issueNotFound + "\na scratch exception\n"},
+		} {
+			listed, exceptions := readV1Codes(t, scratchRecord(t, issueNotFound, held))
+			if mismatches := v1CodeMismatches(apicode.All(), listed, exceptions); len(mismatches) != 0 {
+				t.Errorf("the record without %s, beside %v: mismatches %q, want none", issueNotFound, slices.Sorted(maps.Keys(held)), mismatches)
+			}
+		}
+		listed, exceptions := readV1Codes(t, scratchRecord(t, issueNotFound, map[string]string{}))
+		mismatches := v1CodeMismatches(apicode.All(), listed, exceptions)
+		if lost := fmt.Sprintf("renders %q under /api/v1", issueNotFound); len(mismatches) != 1 || !strings.Contains(mismatches[0], lost) {
+			t.Fatalf("the record without %s and no file of it: mismatches %q, want one naming it", issueNotFound, mismatches)
+		}
+	})
+}
 
 type writtenRefusal struct {
 	status int

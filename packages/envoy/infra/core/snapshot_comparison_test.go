@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
@@ -27,7 +28,6 @@ func TestTheSnapshotComparisonRefusesAnAdmittingUser(t *testing.T) {
 	t.Parallel()
 	const key = "UCNPQVMRWOOJWCD7XDVLH6MEOVFBMTV4LAQSKZYROSETYJVFAWDMNKVA"
 	roleLeaseKeys := []string{"$KV.envoy_role_leases.dropped.rebuilt.>", "$KV.envoy_role_leases.hold.barrier", "$KV.envoy_role_leases.accounts.moved"}
-	// deployed is a stack whose one user, u, has the auth.conf entry publish under its key.
 	deployed := func(t *testing.T, u snapshotUser, publish core.Rules) snapshotStack {
 		t.Helper()
 		a := core.Authorization{Users: []core.User{{
@@ -52,7 +52,6 @@ func TestTheSnapshotComparisonRefusesAnAdmittingUser(t *testing.T) {
 		publish := core.Rules{Allow: []string{">"}, Deny: deny}
 		return deployed(t, handWritten(publish), publish)
 	}
-	// admits is the one refusal of stack 0's user 0, which admits subjects.
 	admits := func(subjects ...string) []snapshotFinding {
 		return []snapshotFinding{{Stack: 0, Fault: snapshotAdmitsRequired, Entry: 0, Subjects: subjects}}
 	}
@@ -82,8 +81,6 @@ func TestTheSnapshotComparisonRefusesAnAdmittingUser(t *testing.T) {
   users: [
     # example-unknown
     {"nkey": "UDOLL5K64CAO7IWO3XJTHILQNTX2L4MQ7IWIAATEEPU42KK2I4QTPOT4", ` + narrow + `}
-    # example-password
-    {user: example-password, password: placeholder, ` + narrow + `}
   ]
 }
 `})
@@ -94,7 +91,9 @@ func TestTheSnapshotComparisonRefusesAnAdmittingUser(t *testing.T) {
 		head, ok := core.KindGrant(core.KindDispatch, built.DispatchMachineID, false)
 		require.True(t, ok)
 		barriers := requiredDenies[:2]
-		today := core.Rules{Allow: head.Publish.Allow, Deny: slices.DeleteFunc(slices.Clone(head.Publish.Deny), func(d string) bool { return slices.Contains(barriers, d) })}
+		today := core.Rules{Allow: head.Publish.Allow, Deny: slices.DeleteFunc(slices.Clone(head.Publish.Deny), func(d string) bool {
+			return slices.ContainsFunc(barriers, func(barrier string) bool { return natsserver.SubjectMatchesFilter(barrier, d) })
+		})}
 		require.Equal(t, barriers, core.AdmittedRequiredDenySubjects(&today), "the deployed entry admits both barriers")
 		refusals, _ := compareSnapshotStack(0, deployed(t, built, today))
 		require.Empty(t, refusals, "a builder-key user was judged from its deployed entry")

@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync/atomic"
@@ -14,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -184,13 +184,12 @@ func TestOnFreshNamesTheSweepGivesUpAFailingMessageOfEachDurable(t *testing.T) {
 	spec := freshSpec(t, &lockedBuffer{}, js)
 	alwaysFails := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errAlwaysFails })
 	stop := startConsume(t, js, spec, pool, alwaysFails)
-	notice := keptNoticeNamed(t, "expired")
-	ready := envelopeJSON(t, "listener-ready-sweep", "envoy", fmt.Sprintf(`{"kind":%q,"at":%d}`, ListenerWakeReady, time.Now().UnixMilli()))
+	notice := expiredKeptNotice()
+	ready := envelopeJSON(t, "listener-ready-sweep", "envoy", fmt.Sprintf(`{"kind":%q,"session":"session-sweep","at":%d}`, ListenerWakeAgent, time.Now().UnixMilli()))
 	failing := map[string]uint64{
 		dispatchConsumerName(spec.Project): publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t)).Sequence,
-		githubConsumerName(spec.Project):   publish(t, js, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1)).Sequence,
 		WakeConsumerName(spec.Project):     publish(t, js, legionWakeSubject, ready).Sequence,
-		keptConsumerName(spec.Project):     publishKeptNotice(t, js, keptNoticeOn(t, notice, spec.Project), notice.NatsMsgID, []byte(notice.Body)).Sequence,
+		keptConsumerName(spec.Project):     publishKeptNotice(t, js, keptNoticeOn(t, notice, spec.Project), notice.id, []byte(notice.body)).Sequence,
 	}
 	for logical, seq := range failing {
 		waitOpenFailures(t, pool, logical, seq)
@@ -234,24 +233,42 @@ func TestTheSweepGivesUpWithinFiveMinutesOfTheConsumerMovingPast(t *testing.T) {
 
 func TestAFilterChangeDeliversAPendingMessageAgainAndLeavesNoOpenFailure(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	js, stream := testJetStream(t)
-	spec := consumerSpec(&lockedBuffer{})
-	spec.NakDelay = time.Second
-	consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
-	if err != nil {
-		t.Fatalf("OpenConsumers: %v", err)
+	for _, scoped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("scoped_nats_intake=%t", scoped), func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			js := testnats.JetStream(t)
+			stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"}})
+			spec := consumerSpec(&lockedBuffer{})
+			spec.NakDelay = time.Second
+			spec.Scoped = scoped
+			subject, envelope := capturedProjectEnvelope(t)
+			var event envoyEnvelope
+			if err := json.Unmarshal(envelope, &event); err != nil {
+				t.Fatal(err)
+			}
+			spec.ReadDispatchProjectEvent = func(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
+				return json.RawMessage(event.Payload), project == "ACME" && id == 5, nil
+			}
+			consumers := openIntake(t, js, pool, spec)
+			if err := consumers.SetRankProjects(t.Context(), []string{"ACME"}); err != nil {
+				t.Fatal(err)
+			}
+			defer runConsumers(t, consumers, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errAlwaysFails }))()
+			sent := publish(t, js, subject, envelope)
+			lane := dispatchConsumerName(spec.Project)
+			if scoped {
+				lane = "legion-go-CAPTURE-project"
+			}
+			waitOpenFailures(t, pool, lane, sent.Sequence)
+			if err := consumers.SetRankProjects(t.Context(), nil); err != nil {
+				t.Fatalf("SetRankProjects: %v", err)
+			}
+			assertAcknowledgedThrough(t, stream, lane, sent)
+			testwait.Eventually(t, "the open failure deleted", func() bool {
+				_, found := intakeRecordOf(t, pool, lane, sent.Sequence)
+				return !found
+			})
+		})
 	}
-	defer runConsumers(t, consumers, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errAlwaysFails }))()
-	sent := publish(t, js, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-opened.json"))
-	github := githubConsumerName(spec.Project)
-	waitOpenFailures(t, pool, github, sent.Sequence)
-	if err := consumers.SetRepositories(context.Background(), []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}); err != nil {
-		t.Fatalf("SetRepositories: %v", err)
-	}
-	assertAcknowledgedThrough(t, stream, github, sent)
-	testwait.Eventually(t, "the open failure deleted", func() bool {
-		_, found := intakeRecordOf(t, pool, github, sent.Sequence)
-		return !found
-	})
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 )
@@ -110,11 +111,7 @@ func authorizationRequestTags(t *testing.T, private bool, step natslayout.Step) 
 	opts, err := natsserver.ProcessConfigFile(configPath)
 	require.NoError(t, err)
 	opts.NoSigs, opts.Host, opts.Port = true, "127.0.0.1", natsserver.RANDOM_PORT
-	server, err := natsserver.NewServer(opts)
-	require.NoError(t, err)
-	go server.Start()
-	t.Cleanup(server.Shutdown)
-	require.True(t, server.ReadyForConnections(10*time.Second), "nats-server did not start")
+	server, _ := testnats.StartOptions(t, opts)
 
 	service, err := testnats.ConnectSeed(t, server.ClientURL(), serviceSeed)
 	require.NoError(t, err, "the auth service's user, in auth_users, connects without a callout")
@@ -122,20 +119,14 @@ func authorizationRequestTags(t *testing.T, private bool, step natslayout.Step) 
 	requests := make(chan *jwt.AuthorizationRequestClaims, 1)
 	_, err = service.Subscribe("$SYS.REQ.USER.AUTH", refuseEachClient(curve, issuer, requests, t.Errorf))
 	require.NoError(t, err)
-	require.NoError(t, service.Flush())
+	require.NoError(t, service.FlushWithContext(testnats.Context(t)))
 
 	client, err := natsgo.Connect(server.ClientURL(), natsgo.Token("example-client-token"), natsgo.NoReconnect(), natsgo.Timeout(5*time.Second))
 	if err == nil {
 		client.Close()
 	}
 	require.Error(t, err, "the stub refuses every client")
-	select {
-	case claims := <-requests:
-		return claims.Server.Tags
-	case <-time.After(10 * time.Second):
-		t.Fatal("the server sent the auth service no authorization request for the client")
-		return nil
-	}
+	return testwait.Receive(t, "the authorization request the server sends the auth service for the client", requests).Server.Tags
 }
 
 func refuseEachClient(curve, issuer nkeys.KeyPair, requests chan<- *jwt.AuthorizationRequestClaims, report func(format string, args ...any)) natsgo.MsgHandler {

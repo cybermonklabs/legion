@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// The four subjects every static user must be refused, written out apart from
-// core.RequiredDenySubjects: both stream barriers, then both forms of the context records' flow
-// control.
 var requiredDenies = []string{
 	"notifications.envoy.hold.barrier",
 	"notifications.envoy.mailbox.hold.barrier",
@@ -19,7 +16,6 @@ var requiredDenies = []string{
 	"$JS.FC._.*.KV_envoy_context_records.>",
 }
 
-// without is requiredDenies less subject.
 func without(subject string) []string {
 	return slices.DeleteFunc(slices.Clone(requiredDenies), func(entry string) bool { return entry == subject })
 }

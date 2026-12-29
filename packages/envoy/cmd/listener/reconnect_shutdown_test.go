@@ -5,19 +5,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -30,6 +30,8 @@ type listenerRelay struct {
 	target   string
 	relayed  string
 	ctx      context.Context
+	done     chan struct{}
+	closing  sync.Once
 	severed  atomic.Bool
 
 	mu          sync.Mutex
@@ -39,15 +41,32 @@ type listenerRelay struct {
 	hookTrigger []byte
 	hookAfter   int
 	links       []*listenerRelayLink
-	heldBy      *listenerRelayLink
+	refuseUntil time.Time
+	gate        chan struct{}
+	cuts        map[string]chan struct{}
+	latency     time.Duration
+	counted     map[string]bool
+	requests    []listenerRelayRequest
 
 	swallowed chan struct{}
+	writeGate atomic.Pointer[listenerWriteGate]
+}
+
+type listenerWriteGate struct {
+	connection string
+	marker     []byte
+	reached    chan struct{}
+	release    chan struct{}
 }
 
 type listenerRelayLink struct {
 	client, server net.Conn
 	held           []byte
 	seen           []byte
+	frames         listenerRelayFrames
+	nameMu         sync.Mutex
+	name           string
+	connect        []byte
 }
 
 func startListenerRelay(t *testing.T, uri string) *listenerRelay {
@@ -67,6 +86,7 @@ func startListenerRelay(t *testing.T, uri string) *listenerRelay {
 		target:    server.Host,
 		relayed:   relayed.String(),
 		ctx:       testwait.Context(t),
+		done:      make(chan struct{}),
 		swallowed: make(chan struct{}, 1),
 	}
 	t.Cleanup(relay.close)
@@ -92,6 +112,11 @@ func (r *listenerRelay) relay(client net.Conn) {
 		return
 	}
 	link := &listenerRelayLink{client: client}
+	if time.Now().Before(r.refuseUntil) {
+		r.mu.Unlock()
+		_ = client.Close()
+		return
+	}
 	r.links = append(r.links, link)
 	r.mu.Unlock()
 	server, err := (&net.Dialer{}).DialContext(r.ctx, "tcp", r.target)
@@ -102,17 +127,78 @@ func (r *listenerRelay) relay(client net.Conn) {
 	r.mu.Lock()
 	link.server = server
 	r.mu.Unlock()
-	go func() {
-		_, _ = io.Copy(client, server)
-		_ = client.Close()
-	}()
+	go r.toClient(link, client, server)
 	defer func() { _ = server.Close() }()
 
 	buffer := make([]byte, 32*1024)
 	for {
+		r.pass(link)
 		n, err := client.Read(buffer)
+		if n > 0 {
+			if name, learned := link.named(buffer[:n]); learned && r.cutGate(name) != nil {
+				return
+			}
+		}
 		if n > 0 && !r.shouldSwallow(link, buffer[:n]) {
+			r.pass(link)
+			r.sent(link, buffer[:n])
 			if _, writeErr := server.Write(buffer[:n]); writeErr != nil {
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (r *listenerRelay) toClient(link *listenerRelayLink, client, server net.Conn) {
+	type chunk struct {
+		data []byte
+		due  time.Time
+	}
+	chunks := make(chan chunk, 1024)
+	go func() {
+		defer func() { _ = client.Close() }()
+		failed := false
+		for c := range chunks {
+			if failed {
+				continue
+			}
+			if wait := time.Until(c.due); wait > 0 {
+				select {
+				case <-time.After(wait):
+				case <-r.done:
+				}
+			}
+			r.pass(link)
+			if gate := r.writeGate.Load(); gate != nil &&
+				link.connection() == gate.connection && bytes.Contains(c.data, gate.marker) &&
+				r.writeGate.CompareAndSwap(gate, nil) {
+				close(gate.reached)
+				select {
+				case <-gate.release:
+				case <-r.done:
+					return
+				}
+			}
+			if _, err := client.Write(c.data); err != nil {
+				failed = true
+			}
+		}
+	}()
+	defer close(chunks)
+	buffer := make([]byte, 32*1024)
+	for {
+		r.pass(link)
+		n, err := server.Read(buffer)
+		if n > 0 {
+			r.mu.Lock()
+			latency := r.latency
+			r.mu.Unlock()
+			select {
+			case chunks <- chunk{data: bytes.Clone(buffer[:n]), due: time.Now().Add(latency)}:
+			case <-r.done:
 				return
 			}
 		}
@@ -147,9 +233,6 @@ func (r *listenerRelay) shouldSwallow(link *listenerRelayLink, data []byte) bool
 	}
 	link.held = link.seen[end-len(r.trigger):]
 	link.seen = nil
-	if r.heldBy == nil {
-		r.heldBy = link
-	}
 	select {
 	case r.swallowed <- struct{}{}:
 	default:
@@ -165,29 +248,9 @@ func (r *listenerRelay) arm(trigger string, occurrence int) {
 	if occurrence == 0 {
 		r.trigger = nil
 	}
-	r.heldBy = nil
 	for _, link := range r.links {
 		link.seen = nil
 	}
-}
-
-func (r *listenerRelay) watchDurable(consumer string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.trigger = []byte("PUB $JS.API.CONSUMER.INFO." + bus.Stream + "." + consumer + " ")
-}
-
-func (r *listenerRelay) holdNextBind(t *testing.T) {
-	t.Helper()
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, link := range r.links {
-		if seen := bytes.Count(link.seen, r.trigger); seen >= 3 {
-			r.holdAfter = seen + 1 + seen%2
-			return
-		}
-	}
-	t.Fatal("relay did not see the startup lookup and the first durable bind's two lookups")
 }
 
 func (r *listenerRelay) pause(trigger string, occurrence int, hook func()) {
@@ -199,6 +262,19 @@ func (r *listenerRelay) pause(trigger string, occurrence int, hook func()) {
 	for _, link := range r.links {
 		link.seen = nil
 	}
+}
+
+func (r *listenerRelay) sent(link *listenerRelayLink, data []byte) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	link.frames.read(data, func(subject string, body []byte) {
+		if r.counted == nil {
+			return
+		}
+		if key := listenerRelayRequestKey(subject, body); r.counted[key] {
+			r.requests = append(r.requests, listenerRelayRequest{subject: subject, key: key})
+		}
+	})
 }
 
 func (r *listenerRelay) drop() {
@@ -215,22 +291,30 @@ func (r *listenerRelay) drop() {
 	r.links = nil
 }
 
-func (r *listenerRelay) heldRequest() (natsgo.Msg, bool) {
+func (r *listenerRelay) freeze() func() {
+	r.mu.Lock()
+	if r.gate == nil {
+		r.gate = make(chan struct{})
+	}
+	gate := r.gate
+	r.mu.Unlock()
+	return sync.OnceFunc(func() {
+		r.mu.Lock()
+		owned := r.gate == gate
+		if owned {
+			r.gate = nil
+		}
+		r.mu.Unlock()
+		if owned {
+			close(gate)
+		}
+	})
+}
+
+func (r *listenerRelay) delay(d time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.heldBy == nil {
-		return natsgo.Msg{}, false
-	}
-	header, rest, complete := bytes.Cut(r.heldBy.held, []byte("\r\n"))
-	fields := strings.Fields(string(header))
-	if !complete || len(fields) != 4 || fields[0] != "PUB" {
-		return natsgo.Msg{}, false
-	}
-	size, err := strconv.Atoi(fields[3])
-	if err != nil || size < 0 || size > len(rest)-2 || !bytes.HasPrefix(rest[size:], []byte("\r\n")) {
-		return natsgo.Msg{}, false
-	}
-	return natsgo.Msg{Subject: fields[1], Reply: fields[2], Data: rest[:size]}, true
+	r.latency = d
 }
 
 func (r *listenerRelay) holds(fragment string) (held int, found bool) {
@@ -243,33 +327,243 @@ func (r *listenerRelay) holds(fragment string) (held int, found bool) {
 	return held, found
 }
 
-func (r *listenerRelay) release(t *testing.T, publisher *natsgo.Conn) {
-	t.Helper()
-	request, ok := r.heldRequest()
-	if !ok {
-		t.Fatal("relay did not capture a complete NATS PUB request with a reply inbox")
+func (r *listenerRelay) holdClientWrite(connection, marker string) (<-chan struct{}, func()) {
+	gate := &listenerWriteGate{connection: connection, marker: []byte(marker), reached: make(chan struct{}), release: make(chan struct{})}
+	r.writeGate.Store(gate)
+	return gate.reached, sync.OnceFunc(func() {
+		r.writeGate.CompareAndSwap(gate, nil)
+		close(gate.release)
+	})
+}
+
+func (r *listenerRelay) cut(d time.Duration) {
+	r.mu.Lock()
+	r.refuseUntil = time.Now().Add(d)
+	r.mu.Unlock()
+	r.drop()
+}
+
+func (r *listenerRelay) cutConnection(name string) (heal func()) {
+	r.mu.Lock()
+	if r.cuts == nil {
+		r.cuts = map[string]chan struct{}{}
 	}
-	if err := publisher.PublishRequest(request.Subject, request.Reply, request.Data); err != nil {
-		t.Fatalf("replay held request for %s: %v", request.Subject, err)
+	gate, cutting := r.cuts[name]
+	if !cutting {
+		gate = make(chan struct{})
+		r.cuts[name] = gate
 	}
-	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
-	defer cancel()
-	if err := publisher.FlushWithContext(ctx); err != nil {
-		t.Fatalf("flush the replay of the held request for %s: %v", request.Subject, err)
+	r.mu.Unlock()
+	return sync.OnceFunc(func() {
+		r.mu.Lock()
+		owned := r.cuts[name] == gate
+		if owned {
+			delete(r.cuts, name)
+		}
+		r.mu.Unlock()
+		if owned {
+			close(gate)
+		}
+	})
+}
+
+func (r *listenerRelay) countRequests(keys ...string) (stop func() []listenerRelayRequest) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.counted = make(map[string]bool, len(keys))
+	for _, key := range keys {
+		r.counted[key] = true
+	}
+	r.requests = nil
+	return func() []listenerRelayRequest {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		counted := r.requests
+		r.counted, r.requests = nil, nil
+		return counted
 	}
 }
 
-func (r *listenerRelay) cut() {
+func (r *listenerRelay) pass(link *listenerRelayLink) {
+	for _, gate := range []chan struct{}{r.frozen(), r.cutGate(link.connection())} {
+		if gate == nil {
+			continue
+		}
+		select {
+		case <-gate:
+		case <-r.done:
+			return
+		}
+	}
+}
+
+func (r *listenerRelay) frozen() chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.gate
+}
+
+func (r *listenerRelay) cutGate(name string) chan struct{} {
+	if name == "" {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.cuts[name]
+}
+
+func (l *listenerRelayLink) named(data []byte) (string, bool) {
+	l.nameMu.Lock()
+	defer l.nameMu.Unlock()
+	if l.name != "" {
+		return l.name, false
+	}
+	l.connect = append(l.connect, data...)
+	match := listenerRelayConnectName.FindSubmatch(l.connect)
+	if match == nil {
+		return "", false
+	}
+	l.name, l.connect = string(match[1]), nil
+	return l.name, true
+}
+
+func (l *listenerRelayLink) connection() string {
+	l.nameMu.Lock()
+	defer l.nameMu.Unlock()
+	return l.name
+}
+
+var listenerRelayConnectName = regexp.MustCompile(`"name":"([^"]*)"`)
+
+func (r *listenerRelay) sever() {
 	r.severed.Store(true)
 	r.drop()
 }
 
 func (r *listenerRelay) close() {
-	_ = r.listener.Close()
-	r.cut()
+	r.closing.Do(func() {
+		close(r.done)
+		_ = r.listener.Close()
+	})
+	r.sever()
 }
 
-func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testing.T) {
+type listenerRelayRequest struct {
+	subject, key string
+}
+
+// String is the request's subject, and the key its body names where the subject does not.
+func (q listenerRelayRequest) String() string {
+	if strings.Contains(q.subject, q.key) {
+		return q.subject
+	}
+	return q.subject + " (last_by_subj " + q.key + ")"
+}
+
+func listenerRelayRequestKey(subject string, body []byte) string {
+	if strings.HasPrefix(subject, "$KV.") {
+		return subject
+	}
+	if stream, direct := strings.CutPrefix(subject, "$JS.API.DIRECT.GET."); direct {
+		if _, key, named := strings.Cut(stream, "."); named {
+			return key
+		}
+	}
+	if !listenerRelayKeyInBody(subject) {
+		return ""
+	}
+	var request struct {
+		LastBySubject string `json:"last_by_subj"`
+	}
+	if json.Unmarshal(body, &request) != nil {
+		return ""
+	}
+	return request.LastBySubject
+}
+
+func listenerRelayKeyInBody(subject string) bool {
+	if strings.HasPrefix(subject, "$JS.API.STREAM.MSG.GET.") {
+		return true
+	}
+	stream, direct := strings.CutPrefix(subject, "$JS.API.DIRECT.GET.")
+	return direct && !strings.Contains(stream, ".")
+}
+
+type listenerRelayFrames struct {
+	line    []byte
+	subject string
+	headers int
+	rest    int
+	keep    bool
+	payload []byte
+}
+
+func (f *listenerRelayFrames) read(data []byte, sent func(subject string, body []byte)) {
+	for len(data) > 0 {
+		if f.rest > 0 {
+			n := min(f.rest, len(data))
+			if f.keep {
+				f.payload = append(f.payload, data[:n]...)
+			}
+			f.rest -= n
+			data = data[n:]
+			if f.rest == 0 {
+				sent(f.subject, f.body())
+				f.subject, f.payload = "", nil
+			}
+			continue
+		}
+		end := bytes.IndexByte(data, '\n')
+		if end < 0 {
+			f.line = append(f.line, data...)
+			return
+		}
+		f.line = append(f.line, data[:end]...)
+		data = data[end+1:]
+		f.control(string(bytes.TrimSuffix(f.line, []byte("\r"))))
+		f.line = f.line[:0]
+	}
+}
+
+func (f *listenerRelayFrames) control(line string) {
+	fields := strings.Fields(line)
+	if len(fields) < 3 {
+		return
+	}
+	var headers, total int
+	var err error
+	switch strings.ToUpper(fields[0]) {
+	case "PUB":
+		total, err = strconv.Atoi(fields[len(fields)-1])
+	case "HPUB":
+		if len(fields) < 4 {
+			return
+		}
+		if headers, err = strconv.Atoi(fields[len(fields)-2]); err == nil {
+			total, err = strconv.Atoi(fields[len(fields)-1])
+		}
+	default:
+		return
+	}
+	if err != nil {
+		return
+	}
+	f.subject, f.headers, f.rest, f.keep = fields[1], headers, total+len("\r\n"), listenerRelayKeyInBody(fields[1])
+}
+
+func (f *listenerRelayFrames) body() []byte {
+	end := len(f.payload) - len("\r\n")
+	if !f.keep || f.headers > end {
+		return nil
+	}
+	return f.payload[f.headers:end]
+}
+
+// During the first roll onto the lease, a reconnect can interrupt the new pod's read of the durable
+// while it waits out a pre-lease build's binding. The reconnect must leave the wait to go on, keep
+// the role lane forwarding, log no error, and then a SIGTERM is an ordered shutdown that leaves the
+// old build's binding alone.
+func TestListenerReconnectWhileWaitingOutABindingShutsDownAfterForwardingRoles(t *testing.T) {
 	t.Parallel()
 	const (
 		machineID = "reconnect-bind-sigterm"
@@ -278,34 +572,16 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 		messages  = 2
 	)
 	uri := testnats.URL(t)
-	proxy := testnats.StartProxy(t, uri)
-	relay := startListenerRelay(t, proxy.URL())
-	old, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("connect the old task: %v", err)
-	}
-	t.Cleanup(old.Close)
-	consumer := "listener-" + machineID
-	durable, err := startListenerSubscription(t.Context(), old, consumer, func(*natsgo.Msg) {}, nil)
-	if err != nil {
-		t.Fatalf("bind the durable as the old task: %v", err)
-	}
-	ctx := testwait.Context(t)
-	testwait.Until(t, "the old task's durable to become push-bound", func() (string, bool) {
-		info, err := old.JS().ConsumerInfo(bus.Stream, consumer, natsgo.Context(ctx))
-		if err != nil {
-			return err.Error(), false
-		}
-		return "consumer is not push-bound", info.PushBound
-	})
-	relay.watchDurable(consumer)
-	listener := startListenerProcess(t, heldRequestWaitListenerBinary(t), relay.relayed, machineID)
+	relay := startListenerRelay(t, uri)
+	_, durable := durableHeldElsewhere(t, uri, "listener-"+machineID)
+	listener := startListenerProcess(t, promptListenerBinary(t), relay.relayed, machineID)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", listener.Output.String())
 		}
 	})
-	listener.WaitForOutput(t, "subscribe failed, retrying")
+	listener.WaitForOutput(t, "durable is push-bound by a subscriber without the lease; waiting for its binding to end")
+	ctx := testwait.Context(t)
 
 	holder, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {
@@ -326,35 +602,21 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 		t.Fatalf("subscribe as %s: %v", holderID, err)
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	flushCtx, release := clock.WithShownDeadline(ctx)
-	defer release()
+	flushCtx := testnats.Context(t)
 	if err := holder.Conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the subscription as %s: %v", holderID, err)
 	}
 
-	relay.holdNextBind(t)
-	testwait.Receive(t, "the listener's durable bind to reach the controlled relay", relay.swallowed)
-	testwait.Until(t, "the relay to capture the complete durable lookup", func() (string, bool) {
-		_, ok := relay.heldRequest()
-		return "incomplete NATS PUB request", ok
-	})
+	relay.arm("$JS.API.CONSUMER.INFO.", 2)
+	testwait.Receive(t, "the listener's durable read to reach the controlled relay", relay.swallowed)
 	relay.drop()
 	listener.WaitForOutput(t, `envoy nats reconnected name="envoy-listener `, "envoy nats reconnected name=envoy-role-lane ")
-	const leftToBind = "envoy nats resubscribe left to the bind in flight"
-	output := testwait.Until(t, "the restore to report the bind in flight", func() (string, bool) {
-		output := listener.Output.String()
-		return output, strings.Contains(output, leftToBind) ||
-			strings.Contains(output, "envoy nats resubscribe failed") ||
-			strings.Contains(output, `envoy nats resubscribing name="envoy-listener `)
-	})
-	if !strings.Contains(output, " INFO "+leftToBind+` name="envoy-listener `) {
-		t.Fatalf("the restore did not report the bind in flight at INFO:\n%s", output)
-	}
+	output := listener.Output.String()
 	if line := firstErrorLine(output); line != "" {
-		t.Fatalf("the reconnect with a bind in flight logged ERROR: %s", line)
+		t.Fatalf("the reconnect during the wait logged ERROR: %s", line)
 	}
-	if strings.Contains(output, "durable bound") {
-		t.Fatalf("the durable bound before the role messages proved the reconnect window:\n%s", output)
+	if strings.Contains(output, "durable receiving") {
+		t.Fatalf("the listener received the durable the old build holds:\n%s", output)
 	}
 
 	publisher := testnats.Connect(t, uri)
@@ -393,20 +655,8 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 		}
 	}
 
-	const recoveryAttempt = `envoy nats recovery attempt name="envoy-listener `
-	attempts := strings.Count(listener.Output.String(), recoveryAttempt)
-	testwait.Until(t, "the next main client recovery attempt to finish its restore", func() (string, bool) {
-		out := listener.Output.String()
-		if strings.Count(out, recoveryAttempt) <= attempts {
-			return out, false
-		}
-		tail := out[strings.LastIndex(out, recoveryAttempt):]
-		return out, strings.Contains(tail, leftToBind+` name="envoy-listener `) || firstErrorLine(out) != ""
-	})
-	proxy.Withhold("$JS.API.CONSUMER.INFO."+bus.Stream+"."+consumer, "")
 	listener.Terminate(t)
-	relay.release(t, publisher)
-	listener.WaitExit(t, "SIGTERM with the bind held until after the signal")
+	listener.WaitExit(t, "SIGTERM during the wait for the binding")
 	output = listener.Output.String()
 	for _, line := range []string{"received signal, shutting down", "envoy-listener shutdown complete"} {
 		if !strings.Contains(output, line) {
@@ -420,7 +670,7 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 		t.Fatalf("the ordered SIGTERM shutdown did not drain the main client:\n%s", output)
 	}
 	if !durable.IsValid() {
-		t.Fatal("the old task's durable subscription was lost when the replacement stopped")
+		t.Fatal("the old build's durable subscription was lost when the new pod stopped")
 	}
 }
 

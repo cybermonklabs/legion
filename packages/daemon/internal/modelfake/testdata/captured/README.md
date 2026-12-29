@@ -17,7 +17,7 @@ AUDIENCE=<the audience of a Google service account's identity token, "How a call
   ./capture.sh
 ```
 
-Both values are in theorem-labs/agent-infra `model-gateway/README.md`, under those section titles.
+Both values are in the gateway operator's guide, under those section titles.
 Each file holds the body of the answer exactly as the gateway sent it, but for two values.
 The `safety_identifier` of each Responses answer, which names the gateway's account at OpenAI, reads `example-safety-identifier` (`redact_account` in `capture.sh`).
 Each `encrypted_content` and `encrypted_index` of `anthropic-web-search.json` holds, inside its base64, a protobuf header with a UUID in plain text; nobody has said what it names, so it reads `00000000-0000-4000-8000-000000000000`, the same length, and each blob stays well formed (`redact_blob_uuids`).
@@ -35,6 +35,7 @@ Its `tool_choice` is `auto`: the gateway refuses `any` and `tool` for this model
 
 `anthropic-tool-use-forced.json` is that refusal: the request of `anthropic-tool-use.sse` with `tool_choice` `any` (`requests/anthropic-tool-use-forced.json`), answered 400 with Anthropic's `invalid_request_error` inside LiteLLM's message.
 The same request answered 400 with the same message for `claude-opus-5-5`, and 200 for `claude-fable-5` and `claude-haiku-5-5`, between 09:05:55Z and 09:05:59Z; the stand-in refuses a forced choice for the two families that refused it.
+On 2026-12-25 that request, not streamed and with `max_tokens` 64, answered 400 with the same message for `claude-opus-5-6` and `claude-sonnet-5-6`, so the stand-in refuses a forced choice for them too.
 
 `anthropic-thinking.sse` is a turn with signed thinking, then text, streamed (`requests/anthropic-thinking.json`): adaptive thinking, summarized for display, at effort `max`, as agentloop's `anthropicsdk` asks for it.
 At effort `high` and with `{"type":"enabled"}`, the model answered the same kind of question with text alone.

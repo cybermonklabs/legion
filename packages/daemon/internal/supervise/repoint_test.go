@@ -49,28 +49,6 @@ func TestEveryReplacementOfARunningProcessStopsItBeforeItsStartChargingNothing(t
 			h := controllerUp(t)
 			return h, func() { h.must(profileStale(h)) }
 		}},
-		{"a reviewer's moved head", func(t *testing.T) (*harness, func()) {
-			h, recorded := newReviewerHarness(t, "head-1")
-			h.reach(StateIdle)
-			recorded.set("head-2")
-			h.specs.setReviewHead("head-2")
-			return h, func() { h.must(ReviewHeadMoved{Claim: h.token, Generation: h.generation(), Head: "head-2"}) }
-		}},
-		{"the stall backstop", func(t *testing.T) (*harness, func()) {
-			h := newHarness(t)
-			h.workingOnATask("implement the plan")
-			h.advance(time.Minute)
-			h.stepped("bash", "toolu_turn1_0", toolArgs, false)
-			last := h.clock.Now()
-			h.advance(backstopBound + time.Minute)
-			return h, func() { h.must(h.backstop(last)) }
-		}},
-		{"a controller turn past its bound", func(t *testing.T) (*harness, func()) {
-			h := controllerUp(t)
-			start := h.inATurn()
-			h.advance(turnBound + time.Minute)
-			return h, func() { h.must(TurnPastBound{Claim: h.token, Bound: turnBound, TurnStart: start}) }
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, raise := tc.up(t)
@@ -86,7 +64,7 @@ func TestEveryReplacementOfARunningProcessStopsItBeforeItsStartChargingNothing(t
 			stopped, resumed, resumes := -1, -1, 0
 			for i, call := range calls {
 				switch call.Method {
-				case "Suspend":
+				case "Stop":
 					if stopped < 0 && call.Locator == running {
 						stopped = i
 					}
@@ -110,7 +88,7 @@ func TestAStopFirstReplacementWhoseStopTheRuntimeRefusesGoesStraightOnToItsStart
 	h.reach(StateIdle)
 	running := h.locator()
 	refused := errors.New("its launcher is not connected and dials a stream this daemon has moved from")
-	h.rt.FailSuspend(refused)
+	h.rt.FailStop(refused)
 	before := len(h.rt.Calls())
 
 	h.observe(runtime.StaleAddress)
@@ -120,7 +98,7 @@ func TestAStopFirstReplacementWhoseStopTheRuntimeRefusesGoesStraightOnToItsStart
 	var stops, resumes []fake.Call
 	for _, call := range h.rt.Calls()[before:] {
 		switch call.Method {
-		case "Suspend":
+		case "Stop":
 			stops = append(stops, call)
 		case "Resume":
 			if len(stops) == 0 {
@@ -150,9 +128,9 @@ func TestAStaleAddressWhileLaunchingRelaunchesAgainChargingNothing(t *testing.T)
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
-	h.wantState(StateSuspended)
-	h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestEnd{Claim: testToken})
+	h.wantState(StateQueued)
+	h.must(RequestSpawn{Claim: testToken, Exempt: true})
 	h.wantState(StateLaunching)
 
 	h.observe(runtime.StaleAddress)
@@ -205,34 +183,6 @@ func TestAStaleAddressMidTurnInterruptsTheTaskChargingNothing(t *testing.T) {
 	}
 }
 
-func TestAStaleAddressWithAHeldSuspensionSuspendsTheClaimChargingNothing(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
-	h.must(StreamTurnStart{Claim: testToken})
-	loc := h.locator()
-	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
-	}
-	if claim := h.claim(); !claim.SuspensionHeld {
-		t.Fatalf("claim %+v after a mid-turn suspend, want a held suspension", claim)
-	}
-
-	h.observe(runtime.StaleAddress)
-
-	h.wantState(StateSuspended)
-	h.wantBudgets(Budgets{})
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != loc {
-		t.Fatalf("suspended %+v, want the stale process %+v", suspend.Locator, loc)
-	}
-	h.wantCalls("Spawn", 1)
-	h.wantCalls("Resume", 0)
-	if claim := h.claim(); claim.SuspensionHeld {
-		t.Fatalf("claim %+v after the stale observation, want the held suspension ended", claim)
-	}
-}
-
 func profileStale(h *harness) RuntimeObservation {
 	return RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.StaleAddress, At: h.clock.Now(),
 		AfterTurn: true, Detail: "LEGION_ROLE_PROFILE legacy, now rebuilt"}}
@@ -251,7 +201,7 @@ func TestAStaleRoleProfileMidTurnRelaunchesOnlyAfterTheTurnEnds(t *testing.T) {
 
 	h.wantState(StateWorking)
 	h.wantCalls("Resume", 0)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	if p := h.pending(); p.Interrupted || p.ConfirmedAt.IsZero() {
 		t.Fatalf("pending while the turn runs = %+v, want the task the turn confirmed, untouched", p)
 	}
@@ -295,10 +245,66 @@ func TestAStaleRoleProfileHeldForATurnIsDroppedWithItsProcess(t *testing.T) {
 		t.Fatal("no relaunch is held for the turn")
 	}
 
-	h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestStop{Claim: testToken, By: AskedByOperator})
 
 	if h.m.turnRepoint != nil {
 		t.Errorf("the relaunch still waits for a turn of a process the claim no longer runs: %+v", *h.m.turnRepoint)
 	}
 	h.wantCalls("Resume", 0)
+}
+
+func TestAProcessReplacementLogsAClaimThatRecordsNoProcess(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, line string
+		act        func(h *harness, m *Machine) error
+	}{
+		{
+			name: "the replacement of a process at a stale address",
+			line: "the process is alive at a stale address",
+			act: func(h *harness, m *Machine) error {
+				return h.insideDecision(m, func() error {
+					return m.repoint(h.ctx, runtime.Observation{Kind: runtime.StaleAddress,
+						At: h.clock.Now(), Detail: "the worker stream moved"})
+				})
+			},
+		},
+		{
+			name: "the replacement of a process the daemon displaced",
+			line: "the process was displaced through no fault of its own",
+			act: func(h *harness, m *Machine) error {
+				return h.insideDecision(m, func() error {
+					return m.displaced(h.ctx, runtime.Observation{Kind: runtime.Gone, Displaced: true,
+						At: h.clock.Now(), Detail: "the daemon replaced the pod"})
+				})
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newBareHarness(t)
+			stepped := h.clock.Now().Add(-time.Hour)
+			working := queuedClaim()
+			working.State, working.Locator = StateWorking, nil
+			working.Step = StepRecord{At: stepped, TurnStartedAt: stepped, Tool: "bash",
+				CallID: "toolu_turn1_0", StartedAt: stepped}
+			m := h.machineFor(working)
+
+			if err := tc.act(h, m); err != nil {
+				t.Fatalf("the recovery over a claim that records no process = %v, want it to run", err)
+			}
+
+			if lines := h.logs.lines(tc.line, noProcessRecorded); len(lines) != 1 {
+				t.Fatalf("the lines of this recovery naming the claim's process = %v, want the one saying %q", lines, noProcessRecorded)
+			}
+		})
+	}
+}
+
+func (h *harness) insideDecision(m *Machine, step func() error) error {
+	h.t.Helper()
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "insideDecision"
+	return step()
 }

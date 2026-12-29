@@ -16,6 +16,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -58,7 +59,8 @@ func Check(ctx context.Context, conn Requester, stores []topology.Store) ([]Diff
 	var differences []Difference
 	for _, store := range stores {
 		name := store.Name()
-		held, found, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
+		held, found, code, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
+		eventline.APIErrorCode("Check", "STREAM.INFO", code)
 		if err != nil {
 			return differences, fmt.Errorf("read %s: %w", named(name, ""), err)
 		}
@@ -76,7 +78,8 @@ func Check(ctx context.Context, conn Requester, stores []topology.Store) ([]Diff
 		differences = append(differences, stream.differences(name, "")...)
 		for _, consumer := range store.Consumers {
 			durable := consumer.Config.Durable
-			held, found, err := readConfig(ctx, conn, consumerInfoSubject(name, durable), errCodeConsumerNotFound)
+			held, found, code, err := readConfig(ctx, conn, consumerInfoSubject(name, durable), errCodeConsumerNotFound)
+			eventline.APIErrorCode("Check", "CONSUMER.INFO", code)
 			if err != nil {
 				return differences, fmt.Errorf("read %s: %w", named(name, durable), err)
 			}
@@ -118,17 +121,7 @@ func compareStream(store topology.Store, held rawConfig) (comparison[nats.Stream
 	if err != nil {
 		return comparison[nats.StreamConfig]{}, err
 	}
-	rules := streamRules
-	if store.AllowAtomic || declared.AllowMsgTTL {
-		rules = maps.Clone(rules)
-	}
-	if store.AllowAtomic {
-		rules["allow_atomic"] = serverDefault(`true`)
-	}
-	if declared.AllowMsgTTL {
-		rules["allow_msg_ttl"] = serverDefault(`true`)
-	}
-	keys, err := keyDifferences(rules, held, declared.Metadata)
+	keys, err := keyDifferences(streamRules, held, declared.Metadata)
 	if err != nil {
 		return comparison[nats.StreamConfig]{}, err
 	}

@@ -5,15 +5,9 @@ import { Link } from "react-router-dom";
 import { api, apiErrorMessage } from "../../api/client";
 import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, UserState } from "../../api/types";
-import { StatusGlyph } from "../../components/StatusGlyph";
-import { statusGlyph, statusTone } from "../../components/status-glyph";
-import {
-  pageAvatar,
-  pageFailedText,
-  pageHeaderControl,
-  pageLabelChip,
-  pageRowHoverBg,
-} from "../../theme/classes";
+import { PriorityDetails } from "../../components/list/priority";
+import { StatusDetails } from "../../components/list/status";
+import { pageAvatar, pageFailedText, pageRowHoverBg } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { useWaitingRequests } from "../dashboard/useWaitingItems";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
@@ -27,7 +21,6 @@ import {
 } from "../issue/IssueComponentsLine";
 import { IssueLabels } from "../issue/IssueLabels";
 import { issuePriority } from "../issue/issue-priority";
-import { PrioritySource } from "../issue/PrioritySource";
 import { stateForIssue } from "../issue/pins";
 import { RepoControl, type RepoControlFailure } from "../issue/RepoControl";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
@@ -64,7 +57,7 @@ import {
   PropertySection,
   Row,
   SMALL_GLYPH,
-  STATUS_ROW_SHAPE,
+  STATUS_ROW_GLYPH,
   useListPages,
 } from "./details-leaves";
 import { DetailsFocusedNode, DetailsHistory, DetailsPeople } from "./details-more";
@@ -76,13 +69,14 @@ import { type IssueField, IssueFieldForms } from "./IssueFieldForms";
 import { IssuePins } from "./IssuePins";
 import { IssueRouteControl } from "./IssueRouteControl";
 import { useMarginDrawer, useMarginDrawsSlot } from "./margin-slot";
-import { NoTooltips } from "./NoTooltips";
+import { NoTooltips, PAGE_WORDS } from "./NoTooltips";
+import { PageButton } from "./PageButton";
 import { authorText, pageChrome } from "./page-structure";
 import {
+  ANSWER_LINES,
   CONTROL_LABELS,
   DUE_DATE_REFUSALS,
   FILE_WORDS,
-  issueStatusWord,
   PROGRESS_NOUNS,
 } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
@@ -305,12 +299,10 @@ export function IssueMarginPanel({
   );
   const referencesValue = useRef<HTMLDivElement>(null);
   const referencesControl = useRef<HTMLButtonElement>(null);
-  const referencesHeading = useRef<HTMLButtonElement>(null);
   const referencesRetry = useRetryHandOff(() =>
     firstUsable(
       referencesValue.current?.querySelector<HTMLElement>("a[href]"),
-      referencesControl.current,
-      referencesHeading.current
+      referencesControl.current
     )
   );
   const approvalWaits = useWaitingRequests(issue.key).length > 0;
@@ -342,26 +334,15 @@ export function IssueMarginPanel({
         name="development"
         sections={sections}
       >
-        <Row glyph={<StatusGlyph glyph={STATUS_ROW_SHAPE} />} label={PROPERTY_LABELS.status}>
-          <span
-            className={`inline-flex items-center gap-1 rounded-full border border-current px-2 text-xs leading-[18px] font-semibold ${statusTone(status)}`}
-            {...pageChrome}
-          >
-            <StatusGlyph glyph={statusGlyph(status)} />
-            {issueStatusWord(status)}
-          </span>
+        <Row glyph={STATUS_ROW_GLYPH} label={PROPERTY_LABELS.status}>
+          <StatusDetails status={status} words={PAGE_WORDS} />
         </Row>
         {}
         <Row glyph={UPRIGHT_BAR} label={PROPERTY_LABELS.priority}>
           {worksAt.level === null ? (
             none
           ) : (
-            <>
-              <span className="font-semibold" {...authorText}>
-                P{worksAt.level}
-              </span>
-              <PrioritySource from={worksAt.from} />
-            </>
+            <PriorityDetails priority={worksAt} words={PAGE_WORDS} />
           )}
         </Row>
         <Row glyph="●" label={PROPERTY_LABELS.assignee}>
@@ -382,7 +363,7 @@ export function IssueMarginPanel({
         <Row glyph="#" label={PROPERTY_LABELS.labels} row="labels">
           {labels.length === 0 ? none : null}
           <IssueLabels
-            chipClassName={`rounded-md border px-[7px] text-xs leading-[18px] font-medium ${pageLabelChip}`}
+            chip="details"
             disabled={isClosed}
             externalLinks={issue.external_links ?? []}
             issueKey={issue.key}
@@ -409,16 +390,13 @@ export function IssueMarginPanel({
         {}
         <Row glyph="↑" label={PROPERTY_LABELS.parent} row="parent" valueRef={parentValue}>
           {isClosed || editingField === "parent" ? null : (
-            <button
-              className={pageHeaderControl}
+            <PageButton
               onClick={() => onEditingField("parent")}
               ref={parentControl}
-              type="button"
-              {...pageChrome}
               {...detailsOpener}
             >
               {issue.parent === null ? CONTROL_LABELS.set_parent : CONTROL_LABELS.edit_parent}
-            </button>
+            </PageButton>
           )}
           {issue.parent === null ? (
             none
@@ -601,7 +579,7 @@ export function IssueMarginPanel({
                   : apiErrorMessage(fieldFailure.error, "Could not update this issue."))
               }
               onRetry={isClosed ? undefined : writes.drafts.retry}
-              refused={writes.updateIssue.isPending}
+              refused={writes.updateIssue.isPending ? ANSWER_LINES.saving_field : undefined}
               {...routeRetry}
             />
           ) : null}
@@ -654,12 +632,7 @@ export function IssueMarginPanel({
         </Row>
         <DetailsPeople issue={issue} state={state} />
       </PropertySection>
-      <PropertySection
-        drawerBox={drawerBox}
-        headingRef={referencesHeading}
-        name="references"
-        sections={sections}
-      >
+      <PropertySection drawerBox={drawerBox} name="references" sections={sections}>
         {}
         <Row glyph={LINED_SQUARE} label={PROPERTY_LABELS.approval}>
           <div className="contents" data-node-words="">
@@ -676,24 +649,17 @@ export function IssueMarginPanel({
         </Row>
         <Row valueRef={referencesValue} wide>
           {}
-          {issue.referenced_by_count === 0 ? (
-            <span
-              className={`inline-flex min-h-11 items-center text-sm md:min-h-0 ${pageQuietText}`}
-            >
-              {referencedByControlName(0)}
-            </span>
-          ) : (
-            <button
-              aria-controls={referencesPanelId}
-              aria-expanded={referencesOpen}
-              className={`inline-flex min-h-11 items-center text-left text-sm font-medium md:min-h-0 ${ROW_LINK} ${pageInkText}`}
-              onClick={() => setReferencesOpen((open) => !open)}
-              ref={referencesControl}
-              type="button"
-            >
-              {referencedByControlName(referencesListed)}
-            </button>
-          )}
+          {/* biome-ignore lint/plugin/native-control: main's native control; the design Button takes no className, so it cannot draw this control unchanged */}
+          <button
+            aria-controls={referencesPanelId}
+            aria-expanded={referencesOpen}
+            className={`inline-flex min-h-11 items-center text-left text-sm font-medium md:min-h-0 ${ROW_LINK} ${pageInkText}`}
+            onClick={() => setReferencesOpen((open) => !open)}
+            ref={referencesControl}
+            type="button"
+          >
+            {referencedByControlName(referencesListed)}
+          </button>
           {}
           {referencesOpen && readingReferences ? (
             <ReferencedBy

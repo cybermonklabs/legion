@@ -3,16 +3,16 @@
 # must fail: TestTheHeldRenderRefusesEachHeldWritersRequests/listener
 --- a/packages/envoy/infra/core/permissions.go
 +++ b/packages/envoy/infra/core/permissions.go
-@@ -128,7 +128,7 @@
- 		return rules(natsgrant.HeldSession()), true
+@@ -86,7 +86,7 @@
+ 		return u.withDenies(natsgrant.HeldSession()), true
  	case KindDaemon:
- 		return rules(natsgrant.HeldDaemon()), true
+ 		return u.withDenies(natsgrant.HeldDaemon()), true
 -	case KindPermissions:
 +	case KindPermissions, KindListener:
  		if !slices.ContainsFunc(u.Publish.Allow, overlapsJetStream) {
  			return kept, true
  		}
-@@ -136,7 +136,7 @@
+@@ -94,7 +94,7 @@
  			Publish: u.Publish.Allow, PublishDeny: u.Publish.Deny,
  			Subscribe: u.Subscribe.Allow, SubscribeDeny: u.Subscribe.Deny,
  		})), true

@@ -3,7 +3,7 @@
 # must fail: TestAMissingDeclaredServerRefuses
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
-@@ -255,7 +255,7 @@
+@@ -264,7 +264,7 @@
  		if loud {
  			return nil, err
  		}

@@ -1,9 +1,6 @@
 package gcp
 
 import (
-	"testing"
-	"time"
-
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
@@ -44,7 +41,15 @@ func NatsHubAuthConf(args *NatsHubArgs) (string, error) {
 // listenerMachineID whose seed's public key is listenerNKey, and session, with no callout, for the
 // tests of each user's kind and of how the refusal names the hub's own users.
 func HubAuthorization(users []NATSUserArgs, listenerMachineID, listenerNKey string, session *SessionUserArgs) (core.Authorization, error) {
-	return authorization(users, &listenerUser{path: "listener", machineID: listenerMachineID, nkey: listenerNKey}, session, nil, false, nil)
+	protected := &ProtectedConsumersArgs{Projects: []string{"INFRA"}, ListenerMachineIDs: []string{listenerMachineID}}
+	for _, user := range users {
+		for _, id := range []*string{user.ListenerMachineID, user.DispatchMachineID} {
+			if id != nil {
+				protected.ListenerMachineIDs = append(protected.ListenerMachineIDs, *id)
+			}
+		}
+	}
+	return authorization(users, &listenerUser{path: "listener", machineID: listenerMachineID, nkey: listenerNKey}, session, nil, false, nil, protected)
 }
 
 // RefuseProtectedSubjects is both hubs' refusal of a user of auth whose publish rules admit a
@@ -57,18 +62,19 @@ func RefuseProtectedSubjects(auth core.Authorization, listenerPath string) error
 // AuthorizationRefusal is both hubs' naming of a refusal of their authorization's render.
 var AuthorizationRefusal = authorizationRefusal
 
+// ClusteredNatsHubSettings are a clustered hub's resolved settings. PodAnnotations are the
+// pod-template annotations the hub's authorization calls for.
 type ClusteredNatsHubSettings struct {
-	Name, Namespace, ServiceName, ServiceURL string
-	NatsImage, ReloaderImage, ExporterImage  string
-	NatsReplicas, StreamMaxBytes             int
-	DiskSizeGb, MaxFileStoreGb               int
-	NatsCPU, NatsMemory                      string
-	StorageClassName, PriorityClassName      string
-	ClientNamespaces                         []string
-	MonitorNamespaces                        []string
-	MetricsNamespaces                        []string
-	AuthConf                                 string
-	// PodAnnotations are the pod-template annotations the hub's authorization calls for.
+	Name, Namespace, ServiceName, ServiceURL    string
+	NatsImage, ReloaderImage, ExporterImage     string
+	NatsReplicas, StreamMaxBytes                int
+	DiskSizeGb, MaxFileStoreGb                  int
+	NatsCPU, NatsMemory                         string
+	StorageClassName, PriorityClassName         string
+	ClientNamespaces                            []string
+	MonitorNamespaces                           []string
+	MetricsNamespaces                           []string
+	AuthConf                                    string
 	PodAnnotations                              map[string]string
 	PodSelector                                 map[string]string
 	Tailnet                                     *ClusteredHubTailnetSettings
@@ -152,26 +158,17 @@ var RefuseClusteredHubSecret = refuseClusteredHubSecret
 
 var ProtectClusteredHubStatefulSet = protectClusteredHubStatefulSet
 
-type ClusteredHubMargin struct {
-	LivenessPeriodSeconds, LivenessTimeoutSeconds, LivenessFailureThreshold int
-	TerminationGracePeriodSeconds                                           int
-	WriteDeadline                                                           time.Duration
-	Debug, Trace                                                            bool
-}
-
-func RenderClusteredHubMargin(t *testing.T, edit func(*ClusteredHubMargin)) {
-	t.Helper()
-	saved := clusteredHubMarginSettings
-	m := ClusteredHubMargin{
-		saved.livenessPeriodSeconds, saved.livenessTimeoutSeconds, saved.livenessFailureThreshold,
-		saved.terminationGracePeriodSeconds, saved.writeDeadline, saved.debug, saved.trace,
+// RegisterClusteredHubChart registers the hub's chart through newClusteredHubChart, the seam
+// newClusteredHubKubernetes registers it through, from the values args resolve to once edit has
+// changed them, for the test of the chart's JetStream domain check.
+func RegisterClusteredHubChart(ctx *pulumi.Context, args *ClusteredNatsHubArgs, edit func(values pulumi.Map), opts ...pulumi.ResourceOption) error {
+	s, err := newClusteredHubSettings(args)
+	if err != nil {
+		return err
 	}
-	edit(&m)
-	clusteredHubMarginSettings = clusteredHubMargin{
-		m.LivenessPeriodSeconds, m.LivenessTimeoutSeconds, m.LivenessFailureThreshold,
-		m.TerminationGracePeriodSeconds, m.WriteDeadline, m.Debug, m.Trace,
-	}
-	t.Cleanup(func() { clusteredHubMarginSettings = saved })
+	values := clusteredHubChartValues(s)
+	edit(values)
+	return newClusteredHubChart(ctx, s, values, opts...)
 }
 
 const (
@@ -180,8 +177,8 @@ const (
 	ClusteredHubListenerGraceSeconds    = clusteredHubListenerGraceSeconds
 )
 
-// DispatchConnectionsPerPod is the most connections one app pod opens (dispatchConnectionsPerPod),
-// for the connection budget's tests outside the package, which count every pod at it.
+// DispatchConnectionsPerPod is the default connection demand of an app pod running all roles
+// (dispatchConnectionsPerPod), for the connection budget's tests outside the package.
 const DispatchConnectionsPerPod = dispatchConnectionsPerPod
 
 type DispatchSettings struct {
@@ -214,6 +211,7 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 	if err != nil {
 		return DispatchSettings{}, err
 	}
+	budget := s.connectionBudgets[s.hostname]
 	settings := DispatchSettings{
 		DatabaseVersion:        s.databaseVersion,
 		DatabaseName:           s.databaseName,
@@ -232,13 +230,51 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 		ServerURL:              s.serverURL(),
 		SignInDomain:           s.signIn.domain,
 		SignInWorkspaceDomains: s.signInWorkspaceDomains,
-		ConnectionBudget:       s.connectionBudget.budget,
-		ConnectionProcesses:    s.connectionBudget.processes,
+		ConnectionBudget:       budget.budget,
+		ConnectionProcesses:    budget.processes,
 
 		GitHubLinkClientSecretName: s.githubLinkClientSecretName,
 		GitHubLinkClientSecretKey:  s.githubLinkClientSecretKey,
 	}
 	return settings, nil
+}
+
+type DispatchRoleConnectionTerm = dispatchRoleConnectionTerm
+
+func DispatchRoleConnections(args *DispatchArgs) ([]DispatchRoleConnectionTerm, int, error) {
+	s, err := newDispatchSettings(args)
+	if err != nil {
+		return nil, 0, err
+	}
+	var previous map[string]int
+	if args.ConnectionBudget != nil {
+		previous = args.ConnectionBudget.PreviousReplicas
+	}
+	var terms []dispatchRoleConnectionTerm
+	var total int
+	for w := range dispatchWorkloads(s, previous) {
+		terms = append(terms, w.term)
+		total += int(w.term.held().Int64())
+	}
+	return terms, total, nil
+}
+
+type DispatchPoolSetting struct {
+	Setting string
+	Set     func(*DispatchPoolSizesArgs, *int)
+}
+
+func DispatchPoolSettings() []DispatchPoolSetting {
+	var settings []DispatchPoolSetting
+	for _, row := range &dispatchPoolTable {
+		if row.configurable {
+			settings = append(settings, DispatchPoolSetting{
+				Setting: row.setting,
+				Set:     func(sizes *DispatchPoolSizesArgs, value *int) { *row.field(sizes) = value },
+			})
+		}
+	}
+	return settings
 }
 
 func DispatchKubeconfig(endpoint, ca, name string) string {
@@ -254,3 +290,5 @@ func ResolveEventStore(args *EventStoreArgs) error {
 	_, err := newEventStoreSettings(args)
 	return err
 }
+
+var ClusteredHubChartTransform = clusteredHubChartTransform

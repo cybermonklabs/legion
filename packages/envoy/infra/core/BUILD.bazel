@@ -2,8 +2,8 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 
 # gazelle:build_tags natslive
 
-# The layout's live tests are layoutlive_test's alone (below), never core_test's.
 # gazelle:exclude layout_barrier_grants_live_test.go
+# gazelle:exclude layout_broker_wake_live_test.go
 # gazelle:exclude layout_ci_copy_advisories_live_test.go
 # gazelle:exclude layout_clickhouse_live_test.go
 # gazelle:exclude layout_containment_live_test.go
@@ -25,8 +25,23 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 
 # keep
 exports_files(
-    ["testdata/authorization-callout.golden"],
-    visibility = ["//packages/envoy/scripts:__pkg__"],
+    glob(
+        ["testdata/authorization-*.golden"],
+        exclude = ["testdata/authorization-login-level-*.golden"],
+    ),
+    visibility = [
+        "//packages/envoy/natslayout:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    glob(["testdata/authorization-login-level-*.golden"]),
+    visibility = [
+        "//packages/envoy/internal/cipher/natscallout:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+    ],
 )
 
 go_library(
@@ -34,10 +49,12 @@ go_library(
     srcs = [
         "accounts.go",
         "chart_domain.go",
+        "closed_clients.go",
         "consumer_names.go",
         "deny_render.go",
         "input_error.go",
         "listener_env.go",
+        "login_level.go",
         "machine_id.go",
         "nats_auth.go",
         "nats_callout.go",
@@ -56,6 +73,7 @@ go_library(
         "//packages/envoy/natslayout",
         "//packages/envoy/natslayout/reviewed",
         "//packages/envoy/natslayout/verify",
+        "//packages/envoy/natslevel",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_server_v2//conf",
         "@com_github_nats_io_nats_server_v2//server",
@@ -73,6 +91,8 @@ go_test(
         "chart_domain_test.go",
         "ci_lane_grants_test.go",
         "clickhouse_permissions_test.go",
+        "closed_clients_render_test.go",
+        "closed_clients_test.go",
         "consumer_names_test.go",
         "default_render_test.go",
         "deny_render_test.go",
@@ -87,6 +107,7 @@ go_test(
         "lanes_test.go",
         "layout_helpers_test.go",
         "listener_env_test.go",
+        "login_level_test.go",
         "machine_id_test.go",
         "main_test.go",
         "nats_auth_clickhouse_test.go",
@@ -103,8 +124,10 @@ go_test(
         "nats_ping_test.go",
         "nats_release_live_test.go",
         "nats_server_tags_test.go",
+        "nats_timeout_test.go",
         "nkey_test.go",
         "permissions_live_test.go",
+        "permissions_protected_test.go",
         "permissions_test.go",
         "protected_test.go",
         "pyfmt_test.go",
@@ -141,6 +164,7 @@ go_test(
         "//packages/envoy/natslayout",
         "//packages/envoy/natslayout/reviewed",
         "//packages/envoy/natslayout/verify",
+        "//packages/envoy/natslevel",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/topology",
@@ -165,6 +189,7 @@ go_tagged_test(
         "//bazel/tools:nats_server_2_15_4",
         "//packages/envoy/cmd/dispatch",
         "//packages/envoy/cmd/listener",
+        "//packages/envoy/cmd/listener:listener_test_paced_relay",
         "@ci_nats_2_15_4_alpine",
     ],
     deadline = 60,
@@ -179,16 +204,25 @@ go_tagged_test(
                 "command": "envoy-dispatch",
             },
             {
-                "binaries": [{
-                    "flags": [],
-                    "path": "$(rlocationpath //packages/envoy/cmd/listener)",
-                }],
+                "binaries": [
+                    {
+                        "flags": [],
+                        "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+                    },
+                    {
+                        "flags": [
+                            "-ldflags",
+                            "-X main.relayPauseFirstBuild=250ms -X main.relayReceiptWaitBuild=500ms",
+                        ],
+                        "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_paced_relay)",
+                    },
+                ],
                 "command": "envoy-listener",
             },
         ]),
         "TESTNATS_SERVER_2_15_4": "$(rlocationpath //bazel/tools:nats_server_2_15_4)",
     },
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     tag = "natslive",
     tags = ["resources:memory:2100"],
 )
@@ -204,6 +238,8 @@ _LAYOUTLIVE_PARTS = {
         "TestTheHoldCensusSeesEveryAccount",
         "TestTheHoldCensusSeesEveryContainmentAccount",
     ],
+    "layoutlive_imports_test": ["TestEachImportCarriesOnlyItsDeclaredOperation"],
+    "layoutlive_operations_test": ["TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS"],
     "layoutlive_push_test": [
         "TestARefusedPlacementLetsAPushConsumerLand",
         "TestNoAimedEphemeralReachesAnotherAccount",
@@ -212,11 +248,6 @@ _LAYOUTLIVE_PARTS = {
     "layoutlive_reader_test": ["TestEachReaderAccountReadsItsStoreAccountOnly"],
 }
 
-# The layout's live tests: servers in the test process started from core's own render of each
-# step, through the seam that skips the verifier (export_test.go), with Cipher's real decisions in
-# front of them from the calloutd Bazel built. Gazelle would write their files into core_test and
-# core_natslive_test, so they are excluded above and this rule is written by hand; main_test.go and
-# export_test.go are both targets', so each binary holds one TestMain and the seam.
 # keep
 go_test(
     name = "layoutlive_test",
@@ -225,6 +256,7 @@ go_test(
         "export_test.go",
         "held_helpers_test.go",
         "layout_barrier_grants_live_test.go",
+        "layout_broker_wake_live_test.go",
         "layout_ci_copy_advisories_live_test.go",
         "layout_clickhouse_live_test.go",
         "layout_containment_live_test.go",
@@ -262,10 +294,13 @@ go_test(
     })},  # keep
     race = "on",  # keep
     shared_inner = True,
+    tags = ["cpu:2"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
@@ -276,6 +311,7 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/natslayout/reviewed",
+        "//packages/envoy/natslayout/verify",
         "//packages/envoy/topology",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_nats_io_jwt_v2//:jwt",
@@ -298,6 +334,7 @@ go_test(
             anchored(tests),
         ],
         shared = True,
+        tags = ["cpu:4" if name == "layoutlive_push_test" else "cpu:2"],
     )
     for name, tests in _LAYOUTLIVE_PARTS.items()
 ]

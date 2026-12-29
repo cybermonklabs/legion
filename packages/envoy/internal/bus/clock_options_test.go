@@ -112,16 +112,34 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 			})
 		}},
 		{name: "EnsureKeyValue", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
-			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
+			client := testServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
 			return runCall(func() (struct{}, error) {
 				_, err := EnsureKeyValue(t.Context(), client.Connection(), js, &nats.KeyValueConfig{Bucket: "clocked"})
 				return struct{}{}, err
 			})
 		}},
 		{name: "SetKeyValueMaxAge", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
-			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
+			client := testServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
 			return runCall(func() (struct{}, error) {
 				_, err := SetKeyValueMaxAge(t.Context(), client.Connection(), js, "clocked", time.Hour)
+				return struct{}{}, err
+			})
+		}},
+		{name: "CreateMissingCopiedBucket with no guard set", guard: 36 * time.Second, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
+			client, err := Connect([]string{testnats.URL(t)}, WithName(t.Name()), WithClock(fake), WithLogger(captureLogs().logger))
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(func() { closeClient(t, client) })
+			return runCall(func() (struct{}, error) {
+				_, err := CreateMissingCopiedBucket(withWaitClock(t.Context(), fake), client.Connection(), js, KnownSessionBucket, 1)
+				return struct{}{}, err
+			})
+		}},
+		{name: "CreateMissingCopiedBucket with a guard set", guard: stepGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
+			client := testServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(stepGuard))
+			return runCall(func() (struct{}, error) {
+				_, err := CreateMissingCopiedBucket(withWaitClock(t.Context(), fake), client.Connection(), js, KnownSessionBucket, 1)
 				return struct{}{}, err
 			})
 		}},
@@ -256,7 +274,7 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 				if row.freezes {
 					client, server = ownServerClient(t, options...)
 				} else {
-					client = sharedServerClient(t, options...)
+					client = testServerClient(t, options...)
 				}
 				lifeOf(client.Connection())
 				fake.AwaitArmedAt(t, "the connection's life check", start.Add(lifeCheckEvery))
@@ -293,16 +311,16 @@ func TestAPublishsBoundRunsOnItsClientsClock(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			start := time.Now()
-			fake := newAskedBounds(start)
+			fake := clocktest.New(start)
 			client, server := ownServerClient(t, WithClock(fake))
 			if !client.UsesCoreTransport(item.Topic) {
 				t.Fatalf("control: %s does not travel over core NATS", item.Topic)
 			}
 			cutUntilDisconnected(t, client, server)
 			ended := runCall(func() (struct{}, error) { return struct{}{}, row.publish(client) })
-			end := start.Add(publishBound)
-			fake.AwaitAskedAt(t, "the publish's bounds", end, row.bounds)
-			endsOnlyAt(t, fake.Fake, end, "the publish's bound", ended.done)
+			end := start.Add(PublishBound)
+			fake.AwaitArmedCountAt(t, "the publish's bound", end, row.bounds)
+			endsOnlyAt(t, fake, end, "the publish's bound", ended.done)
 			_, err := ended.await(t, "the publish that its bound ended")
 			if !errors.Is(err, ErrReconnecting) || !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("the publish ended with %v, want ErrReconnecting with its deadline passed", err)
@@ -311,55 +329,11 @@ func TestAPublishsBoundRunsOnItsClientsClock(t *testing.T) {
 	}
 }
 
-// askedBounds is a client's fake clock that holds when each bound asked of it with WithTimeout
-// ends, until the bound's caller cancels it. A bound that ends no earlier than the deadline of the
-// same fake it runs under arms no timer of its own (clocktest), so the fake's armed timers leave it
-// out.
-type askedBounds struct {
-	*clocktest.Fake
-	mu   sync.Mutex
-	held map[*time.Time]struct{}
-}
-
-func newAskedBounds(start time.Time) *askedBounds {
-	return &askedBounds{Fake: clocktest.New(start), held: map[*time.Time]struct{}{}}
-}
-
-func (c *askedBounds) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
-	end := c.Now().Add(d)
-	ctx, cancel := c.Fake.WithTimeout(ctx, d)
-	c.mu.Lock()
-	c.held[&end] = struct{}{}
-	c.mu.Unlock()
-	return ctx, func() {
-		c.mu.Lock()
-		delete(c.held, &end)
-		c.mu.Unlock()
-		cancel()
-	}
-}
-
-// AwaitAskedAt waits until n of the bounds the clock holds end at end.
-func (c *askedBounds) AwaitAskedAt(t testing.TB, what string, end time.Time, n int) {
-	t.Helper()
-	testwait.Until(t, fmt.Sprintf("%s asked %d times for %s", what, n, end.Format(time.RFC3339Nano)), func() (int, bool) {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		asked := 0
-		for at := range c.held {
-			if at.Equal(end) {
-				asked++
-			}
-		}
-		return asked, asked >= n
-	})
-}
-
 func TestARecoverysBackOffRunsOnItsClientsClock(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
 	fake := clocktest.New(start)
-	client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger))
+	client := testServerClient(t, WithClock(fake), WithLogger(captureLogs().logger))
 	runs := make(chan int32, 4)
 	var count atomic.Int32
 	client.AddReconnectHook(func(context.Context, *nats.Conn) error {
@@ -439,7 +413,7 @@ func TestAConnectionsLifeCheckRunsOnItsClientsClock(t *testing.T) {
 	start := time.Now()
 	fake := clocktest.New(start)
 	t.Cleanup(func() { fake.Advance(2 * lifeCheckEvery) })
-	client := sharedServerClient(t, WithClock(fake))
+	client := testServerClient(t, WithClock(fake))
 	life := lifeOf(client.Connection())
 	checked := make(chan struct{}, 4)
 	hook := func() { checked <- struct{}{} }
@@ -472,7 +446,7 @@ func ownServerClient(t *testing.T, options ...ConnectOption) (*Client, *testnats
 	return serverClient(t, uri, options...), server
 }
 
-func sharedServerClient(t *testing.T, options ...ConnectOption) *Client {
+func testServerClient(t *testing.T, options ...ConnectOption) *Client {
 	t.Helper()
 	return serverClient(t, testnats.URL(t), options...)
 }
@@ -488,11 +462,15 @@ func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 }
 
 func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
+	t.Helper()
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
 		return options
 	}
 	left := time.Until(end)
+	if left <= 0 {
+		t.Fatalf("the test's give-up (%s) has already passed: no request wait left", end.Format(time.RFC3339Nano))
+	}
 	return append([]ConnectOption{WithStartHangGuard(left), WithRequestWait(left)}, options...)
 }
 

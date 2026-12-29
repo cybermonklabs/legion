@@ -8,6 +8,7 @@ import {
   deliveryFor,
   messageStream,
   ompRoot,
+  pluginCall,
   type Request,
   serveStandin,
   spawnRpc,
@@ -41,7 +42,20 @@ const Placement = z.object({ message: z.literal("Subagent run placed"), where: z
 
 const cleanup: Cleanup = [];
 afterEach(async () => {
-  for (const step of cleanup.splice(0).reverse()) await step();
+  const failures: unknown[] = [];
+  for (const step of cleanup.splice(0).reverse()) {
+    try {
+      await step();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, `${failures.length} cleanup steps failed`, {
+      cause: failures[0],
+    });
+  }
 });
 
 function text(reply: string): Block {
@@ -140,7 +154,7 @@ test.skipIf(omp === undefined && !onActions)(
           if (firstTurns.size === SUBAGENTS) allInFlight.resolve();
           await allInFlight.promise;
           return reply([
-            call("envoy_send", {
+            pluginCall(request, "envoy_send", {
               session_id: TARGET_SESSION,
               message: `${subagentMark(turn)} reports in.`,
             }),
@@ -183,6 +197,7 @@ test.skipIf(omp === undefined && !onActions)(
       "  maxConcurrency: 16",
       "tools:",
       "  xdev: false",
+      "  commands: false",
     ]);
 
     const frames: object[] = [];

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -5,13 +7,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -23,32 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
-
-func writeLoadPlan(t *testing.T, steps []any) string {
-	t.Helper()
-	var plan bytes.Buffer
-	encoder := json.NewEncoder(&plan)
-	for _, step := range steps {
-		if err := encoder.Encode(step); err != nil {
-			t.Fatalf("encode a plan step: %v", err)
-		}
-	}
-	path := filepath.Join(t.TempDir(), "load-plan.jsonl")
-	if err := os.WriteFile(path, plan.Bytes(), 0o600); err != nil {
-		t.Fatalf("write the plan: %v", err)
-	}
-	return path
-}
-
-func loadPlanDocument(project, id string) []any {
-	return []any{
-		map[string]string{"sql": `insert into projects (key, name, default_assignee) values ('` + project + `', 'Card', 'card-questions@example.test')`},
-		map[string]string{"sql": `insert into issues (key, project_key, number, title, created_by, rank)
-			values ('` + project + `-1', '` + project + `', 1, 'The pager', '{"kind":"user","id":"alice"}', 'U')`},
-		map[string]string{"sql": `insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
-			values ('` + id + `', '` + project + `-1', '` + project + `', 'spec-md', 'spec.md', 'doc', false, '{"kind":"user","id":"alice"}')`},
-	}
-}
 
 //nolint:paralleltest // the command installs pmdoc's process-wide block schema from the store.
 func TestLoadCardCorpusWritesEachVersionThroughTheAccessorInOneTransaction(t *testing.T) {

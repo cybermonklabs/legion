@@ -1,5 +1,3 @@
-//go:build unix
-
 package testdb
 
 import (
@@ -145,6 +143,25 @@ func (c *slotsChild) wait(t *testing.T, what string) error {
 
 func ownerOf(pid int) string {
 	return fmt.Sprintf("%d %s\n", pid, filepath.Base(os.Args[0]))
+}
+
+func TestSlotDirectorySeparatesCopiesOfAPostgresSnapshot(t *testing.T) {
+	t.Parallel()
+	native, err := slotDirName("+42", "")
+	if err != nil || native != "42" {
+		t.Fatalf("native slot directory = %q, %v; want 42", native, err)
+	}
+	keys := make(map[string]bool, 2)
+	for _, data := range []string{"/tmp/first/pg-5432", "/tmp/second/pg-5432"} {
+		key, err := slotDirName("42", data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if key == native || keys[key] || !filepath.IsLocal(key) || filepath.Base(key) != key {
+			t.Fatalf("snapshot directory %q got a shared or unsafe slot key %q", data, key)
+		}
+		keys[key] = true
+	}
 }
 
 // If this test fails because it is brittle, delete it.

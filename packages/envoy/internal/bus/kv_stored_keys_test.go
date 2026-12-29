@@ -196,6 +196,15 @@ func TestHeldEntriesListsAKeyDeletedAndWrittenAgainDuringTheRead(t *testing.T) {
 		t.Fatalf("HeldEntries = %v, want %v: both keys, %s with the put that wrote it again during the read, which the bucket holds at revision %d after HeldEntries returned",
 			got, want, flapping, held.Revision())
 	}
+	for _, entry := range entries {
+		stored, err := kv.Get(entry.Key())
+		if err != nil {
+			t.Fatalf("read %s: %v", entry.Key(), err)
+		}
+		if got, want := entry.Created().UnixMicro(), stored.Created().UnixMicro(); got != want {
+			t.Errorf("HeldEntries says %s was stored at %d, want %d in microseconds, whether its watch or the leader answered it", entry.Key(), got, want)
+		}
+	}
 }
 
 type deleteThenRewrite struct {
@@ -383,6 +392,97 @@ func (e watchedEntry) Created() time.Time              { return time.Time{} }
 func (e watchedEntry) Delta() uint64                   { return 0 }
 func (e watchedEntry) Operation() jetstream.KeyValueOp { return e.op }
 
+// A bucket of more keys than one STREAM.INFO answer holds, 100,000 (JSMaxSubjectDetails), is
+// listed whole by a real server, and not only when it holds still. The known-session bucket is
+// sized for about 100,000 records over its 30 days, and its live sessions rewrite their records
+// all the time, so its list pages while it is written to. Here one key is replaced between the
+// first page and the second, so the stream's last sequence moves between them, and then the
+// subject of the first key is purged between the first page and the second, which shifts every
+// later subject back by one and would carry a page asked at the count of subjects taken so far
+// one subject past the boundary. Each change is made inside the read of the list's second page,
+// before that page is asked, so it falls between the two pages on every run. The scripted pages
+// of TestStoredKeysListsEveryKeyTheStoreHoldsWhateverChangesBetweenItsPages never send a page's
+// request to a server; this test does, so a request that left out its offset fails here.
+func TestStoredKeysListsABucketPastOnePageWhileItChanges(t *testing.T) {
+	t.Parallel()
+	const bucket = "kv_stored_keys_pages"
+	const count = 100_050
+	_, kv := leaderReadBucket(t, bucket)
+	ctx := testwait.Context(t)
+	js := kv.Streams()
+	prefix := subjectsPrefix(bucket)
+	key := func(i int) string { return fmt.Sprintf("k%06d", i) }
+	for i := range count {
+		if _, err := js.PublishAsync(prefix+key(i), []byte("1")); err != nil {
+			t.Fatalf("store key %d: %v", i, err)
+		}
+		if i%2000 == 1999 || i == count-1 {
+			testwait.Receive(t, fmt.Sprintf("the stores up to key %d to be acknowledged", i), js.PublishAsyncComplete())
+		}
+	}
+	stream, err := js.Stream(ctx, "KV_"+bucket)
+	if err != nil {
+		t.Fatalf("read the bucket's stream: %v", err)
+	}
+	info, err := stream.Info(ctx)
+	if err != nil {
+		t.Fatalf("read the bucket's stream state: %v", err)
+	}
+	through := info.State.LastSeq
+	holdsEvery := func(t *testing.T, keys []string, from int) {
+		t.Helper()
+		listed := map[string]bool{}
+		for _, k := range keys {
+			listed[k] = true
+		}
+		for i := from; i < count; i++ {
+			if !listed[key(i)] {
+				t.Fatalf("StoredKeys listed %d keys and not %s, which the bucket holds throughout", len(keys), key(i))
+			}
+		}
+	}
+
+	t.Run("while a key is replaced between pages", func(t *testing.T) {
+		asks := 0
+		keys, err := storedKeys(prefix, through, func(offset int) (subjectsPage, error) {
+			if asks == 1 {
+				if _, err := kv.Put(key(count-1), []byte("2")); err != nil {
+					return subjectsPage{}, fmt.Errorf("replace %s: %w", key(count-1), err)
+				}
+			}
+			asks++
+			return kv.subjectsPageAt(ctx, ">", offset)
+		})
+		if err != nil {
+			t.Fatalf("StoredKeys of %d keys with one replaced after the first page = %v", count, err)
+		}
+		if asks < 2 {
+			t.Fatalf("the list asked %d times, want a second page, asked after the replacement", asks)
+		}
+		holdsEvery(t, keys, 0)
+	})
+
+	t.Run("while a key before the page boundary is removed between pages", func(t *testing.T) {
+		asks := 0
+		keys, err := storedKeys(prefix, through, func(offset int) (subjectsPage, error) {
+			if asks == 1 {
+				if err := stream.Purge(ctx, jetstream.WithPurgeSubject(prefix+key(0))); err != nil {
+					return subjectsPage{}, fmt.Errorf("purge %s: %w", key(0), err)
+				}
+			}
+			asks++
+			return kv.subjectsPageAt(ctx, ">", offset)
+		})
+		if err != nil {
+			t.Fatalf("StoredKeys of %d keys with the first one removed after the first page = %v", count, err)
+		}
+		holdsEvery(t, keys, 1)
+		if asks < 3 {
+			t.Fatalf("the list asked %d times, want a step back past the removed subject", asks)
+		}
+	})
+}
+
 func TestStoredKeysListsEveryKeyTheStoreHoldsWhateverChangesBetweenItsPages(t *testing.T) {
 	t.Parallel()
 	const prefix = "$KV.b."
@@ -451,7 +551,6 @@ func TestStoredKeysListsEveryKeyTheStoreHoldsWhateverChangesBetweenItsPages(t *t
 		})
 	}
 
-	created := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
 	pages := func(t *testing.T, byOffset map[int]answer) func(int) (subjectsPage, error) {
 		return func(offset int) (subjectsPage, error) {
 			scripted, ok := byOffset[offset]
@@ -496,30 +595,6 @@ func TestStoredKeysListsEveryKeyTheStoreHoldsWhateverChangesBetweenItsPages(t *t
 			name:  "a page from the leader of a clustered stream",
 			pages: map[int]answer{0: {total: 1, first: 1, last: 3, msgs: 3, subjects: []string{"a"}, leader: "n2", others: []string{"n1", "n3"}}},
 			want:  []string{"a"},
-		},
-		{
-			name: "two pages of one stream",
-			pages: map[int]answer{
-				0: {total: 3, first: 1, last: 3, msgs: 3, subjects: []string{"a", "b"}, created: created, id: "stream-1"},
-				1: {total: 3, first: 1, last: 4, msgs: 3, subjects: []string{"b", "c"}, created: created, id: "stream-1"},
-			},
-			want: []string{"a", "b", "c"},
-		},
-		{
-			name: "a second page of a stream created later",
-			pages: map[int]answer{
-				0: {total: 3, first: 1, last: 3, msgs: 3, subjects: []string{"a", "b"}, created: created, id: "stream-1"},
-				1: {total: 3, first: 1, last: 3, msgs: 3, subjects: []string{"b", "c"}, created: created.Add(time.Second), id: "stream-1"},
-			},
-			fails: ErrIncompleteKeyList,
-		},
-		{
-			name: "a second page of a stream of another identity",
-			pages: map[int]answer{
-				0: {total: 3, first: 1, last: 3, msgs: 3, subjects: []string{"a", "b"}, created: created, id: "stream-1"},
-				1: {total: 3, first: 1, last: 3, msgs: 3, subjects: []string{"b", "c"}, created: created, id: "stream-2"},
-			},
-			fails: ErrIncompleteKeyList,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -596,8 +671,6 @@ type answer struct {
 	leader            string
 	leaderless        bool
 	others            []string
-	created           time.Time
-	id                string
 }
 
 func (a answer) page(t *testing.T, prefix string) subjectsPage {
@@ -621,19 +694,12 @@ func (a answer) page(t *testing.T, prefix string) subjectsPage {
 	if peers != nil {
 		cluster["replicas"] = peers
 	}
-	body := map[string]any{
+	data, err := json.Marshal(map[string]any{
 		"type":    "io.nats.jetstream.api.v1.stream_info_response",
 		"total":   a.total,
 		"state":   map[string]any{"first_seq": a.first, "last_seq": a.last, "messages": a.msgs, "subjects": subjects},
 		"cluster": cluster,
-	}
-	if !a.created.IsZero() {
-		body["created"] = a.created
-	}
-	if a.id != "" {
-		body["config"] = map[string]any{"metadata": map[string]string{StreamIDMetadataKey: a.id}}
-	}
-	data, err := json.Marshal(body)
+	})
 	if err != nil {
 		t.Fatalf("render the scripted answer: %v", err)
 	}

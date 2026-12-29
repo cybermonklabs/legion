@@ -1,7 +1,10 @@
 # A Dispatch unit test runs in random order
 
 `packages/dispatch/bunfig.toml` sets `[test] randomize = true`.
-Bun reads that file only from the directory it starts in, and `bun run <script>` starts in the package's directory, so the file reaches `bun run test`, `test:web`, `test:web:cold` and `test:repeat` from any directory, and with them CI's `//packages/dispatch:bun_test` target and the weekly repeated run.
+Bun reads that file only from the directory where it starts.
+`bun run <script>` starts in the package's directory.
+The file therefore reaches `bun run test`, `test:web`, `test:web:cold` and `test:repeat` from any directory.
+CI's `//packages/dispatch:bun_test` suite, the separate `//packages/dispatch:bun_test_web_sign_out` target and the weekly repeated run read the same configuration.
 It also reaches a `bun test <file>` started in `packages/dispatch`, but not one started from the repository root or from a subdirectory.
 Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each command runs there.
 
@@ -80,6 +83,8 @@ Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each com
 
 - A row that reads a Markdown body or a lazily loaded part in the commit that mounts it first waits for it (`warmMarkdownRenderer()` from `web/src/features/refs/markdown-engine.ts`, or a `findBy*` query), because the earlier row that loaded it may run after it.
   A lazily loaded part is anything that renders from a module that `import()` or `lazy()` loads, not the Markdown engine alone.
+  The parts of the panels (`web/src/components/panel-parts.ts`) are the exception: `web/src/__tests__/setup.ts` loads them before the first row, so a row reads a panel in the commit that opens it.
+  A row about the time before they come takes them out first (`resetPanelParts`, as `WaitingPanel.test.tsx` does) and loads them again after.
   A row whose wait can end before such a load does warms the module before it mounts:
   a `waitFor` or `findBy*` on a held clock (`jest.useFakeTimers()`) spends its budget in fake time, and a load can outlast a `timeout` a row sets below the suite's budget (`web/src/__tests__/setup.ts`).
   The web-cold lane holds each lazy load 1 s, and the engine's loads come one after another, 2 to 3 s in all:

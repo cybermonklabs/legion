@@ -147,10 +147,31 @@ var (
 	discoveryRetryFirstBuild   string
 )
 
-var listenerDiscoveryOptions = []oidc.LazyOption{
-	oidc.WithDiscoveryRetrySpacing(listenerBuildDuration("discoveryRetrySpacingBuild", discoveryRetrySpacingBuild, 0)),
-	oidc.WithDiscoveryRetryFirst(listenerBuildDuration("discoveryRetryFirstBuild", discoveryRetryFirstBuild, 0)),
+var identityGiveUpBuild string
+
+func listenerIdentityWaitArm(value string) oidc.WaitArm {
+	if value == "" {
+		return nil
+	}
+	giveUp, err := clock.ParseDeadline(value)
+	if err != nil {
+		panic("main.identityGiveUpBuild: " + err.Error())
+	}
+	return func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+		return giveUp.WithTimeout(clock.Real(), ctx, bound)
+	}
 }
+
+var listenerDiscoveryOptions = func() []oidc.LazyOption {
+	options := []oidc.LazyOption{
+		oidc.WithDiscoveryRetrySpacing(listenerBuildDuration("discoveryRetrySpacingBuild", discoveryRetrySpacingBuild, 0)),
+		oidc.WithDiscoveryRetryFirst(listenerBuildDuration("discoveryRetryFirstBuild", discoveryRetryFirstBuild, 0)),
+	}
+	if arm := listenerIdentityWaitArm(identityGiveUpBuild); arm != nil {
+		options = append(options, oidc.WithWaitArm(arm))
+	}
+	return options
+}()
 
 func identityCheck(r *http.Request, clk clock.Clock, verifier *oidc.LazyVerifier, verify func(context.Context, string) (oidc.Claims, error), raw string) (oidc.Claims, error) {
 	budget, release := verifier.WaitWithin(r.Context(), clk, identityBudget)
@@ -369,7 +390,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				r = r.WithContext(withProofSpend(r.Context(), spend))
 				w = &proofReleasingWriter{ResponseWriter: w, r: r, spend: spend, logger: auth.logger}
 			}
-			caller, err := auth.brokers.verify(r)
+			verified, err := auth.brokers.verify(r)
 			if err != nil {
 				if reason := brokerTokenReason(err); viaTrustedProxy && brokerTokenRefused(reason) {
 					auth.recordProxyRefusal(r, routeOf(r), reason)
@@ -377,6 +398,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				refuseBrokerToken(w, auth.logger, r, auth.brokers, auth.refusals, err)
 				return
 			}
+			caller := verified.Caller
 			if caller.Held {
 				refuseHeldBrokerToken(w, auth.logger, r, auth.refusals, caller)
 				return
@@ -389,7 +411,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				auth.refusals.writeJSON(w, r, refusedDelegationOnly, http.StatusForbidden, delegationOnlyRefusal())
 				return
 			}
-			ctx := withBrokerCaller(r.Context(), caller)
+			ctx := withBrokerTokenExpires(withBrokerCaller(r.Context(), caller), verified.Expires())
 			if len(auth.edgeProjects) > 0 {
 				if err := EdgeAdmits(auth.edgeProjects, caller); err != nil {
 					auth.logger.Warn("listener: edge listener refused a broker token",
@@ -536,7 +558,7 @@ func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Re
 	switch {
 	case errors.Is(err, errBrokerTokensStarting):
 		w.Header().Set("Retry-After", "1")
-		refusals.writeError(w, r, refusedTokensOpening, http.StatusServiceUnavailable, "service starting")
+		refusals.writeError(w, r, refusedTokensOpening, http.StatusServiceUnavailable, listenerwire.ServiceStarting)
 	case errors.Is(err, ciphertoken.ErrStandingLapsed):
 		refuseLapsedBrokerToken(w, r, refusals)
 	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):

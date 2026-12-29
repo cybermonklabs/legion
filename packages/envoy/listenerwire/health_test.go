@@ -3,17 +3,16 @@ package listenerwire_test
 import (
 	"encoding/json"
 	"reflect"
-	"strconv"
 	"testing"
 
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestTheHealthAnswerKeepsItsWireFields(t *testing.T) {
 	t.Parallel()
-	completedAt, age, read, unread, cutover := "2026-11-19T00:00:00Z", 0.5, true, false, ""
+	failing, completedAt, age, read, unread, cutover := int64(0), "2026-11-19T00:00:00Z", 0.5, true, false, ""
 	full := listenerwire.Health{
+		ActiveInstance:       "pod-a",
 		Bucket:               "envoy_sessions",
 		CICache:              "not_applicable",
 		ConsumerNames:        "UNKNOWN",
@@ -22,14 +21,15 @@ func TestTheHealthAnswerKeepsItsWireFields(t *testing.T) {
 		Error:                "durable consumer unavailable: refused",
 		Google:               &unread,
 		Key:                  "envoy.bucket",
+		Lease:                "unavailable: missing NATS grant for KV bucket envoy_listener",
 		MissingBuckets:       []string{"envoy_known_sessions"},
 		DurableLag:           &listenerwire.DurableLag{NumAckPending: 2, NumPending: 3},
 		OIDC:                 &read,
-		OwnerPhases:          []listenerwire.FanoutOwnerPhase{{Slot: "0", Phase: "active"}},
-		Partitions:           1,
 		Reason:               "cutover not done",
+		Receive:              "preparing the durable",
+		ReceiveFailingMS:     &failing,
+		Role:                 listenerwire.RoleStandby,
 		RoleClaimRepair:      &listenerwire.RoleClaimRepair{CompletedAt: &completedAt, AgeSeconds: &age, BoundSeconds: 120, PutBack: 4, TookOut: 5},
-		Service:              "envoy-fanout",
 		SessionCache:         &listenerwire.SessionCache{SessionGoneHorizon: "1h0m0s", SessionMaxAge: "2h0m0s"},
 		Status:               listenerwire.HealthDegraded,
 	}
@@ -38,6 +38,7 @@ func TestTheHealthAnswerKeepsItsWireFields(t *testing.T) {
 		t.Fatalf("encode the answer: %v", err)
 	}
 	contract := map[string]string{
+		"active_instance":        `"pod-a"`,
 		"bucket":                 `"envoy_sessions"`,
 		"ci_cache":               `"not_applicable"`,
 		"consumer_names":         `"UNKNOWN"`,
@@ -46,15 +47,16 @@ func TestTheHealthAnswerKeepsItsWireFields(t *testing.T) {
 		"error":                  `"durable consumer unavailable: refused"`,
 		"google":                 `false`,
 		"key":                    `"envoy.bucket"`,
+		"lease":                  `"unavailable: missing NATS grant for KV bucket envoy_listener"`,
 		"missing_buckets":        `["envoy_known_sessions"]`,
 		"num_ack_pending":        `2`,
 		"num_pending":            `3`,
 		"oidc":                   `true`,
-		"owner_phases":           `[{"slot":"0","phase":"active"}]`,
-		"partitions":             `1`,
 		"reason":                 `"cutover not done"`,
+		"receive":                `"preparing the durable"`,
+		"receive_failing_ms":     `0`,
+		"role":                   `"standby"`,
 		"role_claim_repair":      `{"completed_at":"2026-11-19T00:00:00Z","age_seconds":0.5,"bound_seconds":120,"put_back":4,"took_out":5}`,
-		"service":                `"envoy-fanout"`,
 		"session_cache_ready":    `false`,
 		"session_cache_size":     `0`,
 		"session_gone_horizon":   `"1h0m0s"`,
@@ -94,27 +96,5 @@ func assertHealthFields(t *testing.T, raw []byte, contract map[string]string) {
 		if got, present := fields[key]; !present || !reflect.DeepEqual(got, want) {
 			t.Errorf("%s = %#v (present %t), want %#v", key, got, present, want)
 		}
-	}
-}
-
-// The contracts' largest partition count, native.FanoutMaxPartitions, is 256, and the largest
-// readiness body at it, with the router's slot and every slot in fan-out's longest phase, encodes to
-// exactly the bytes ReadinessHealthMaxBytes states.
-func TestTheReadinessBodyMaximumIsStatedAtFanoutMaxPartitions(t *testing.T) {
-	t.Parallel()
-	if native.FanoutMaxPartitions != 256 {
-		t.Fatalf("native.FanoutMaxPartitions = %d, want 256", native.FanoutMaxPartitions)
-	}
-	body := listenerwire.Health{Partitions: native.FanoutMaxPartitions, Service: listenerwire.FanoutReadinessService, Status: listenerwire.HealthHealthy}
-	for p := range native.FanoutMaxPartitions {
-		body.OwnerPhases = append(body.OwnerPhases, listenerwire.FanoutOwnerPhase{Slot: strconv.Itoa(p), Phase: "acquiring"})
-	}
-	body.OwnerPhases = append(body.OwnerPhases, listenerwire.FanoutOwnerPhase{Slot: listenerwire.FanoutRouterSlot, Phase: "acquiring"})
-	encoded, err := json.Marshal(body)
-	if err != nil {
-		t.Fatalf("encode the largest readiness body: %v", err)
-	}
-	if stated := listenerwire.ReadinessHealthMaxBytes(native.FanoutMaxPartitions, true); len(encoded) != stated {
-		t.Errorf("the largest readiness body at %d partitions with the router encodes to %d bytes, where ReadinessHealthMaxBytes states %d", native.FanoutMaxPartitions, len(encoded), stated)
 	}
 }

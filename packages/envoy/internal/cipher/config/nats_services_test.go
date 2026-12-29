@@ -116,7 +116,9 @@ func TestParseNATSServicesReadsEachEntry(t *testing.T) {
 	listener, daemon := "listener/dev-stack/*="+listenerAccount, "daemon/-/-="+daemonAccount
 	measure, dispatch := "measure/-/*=google:"+measureAccount, "dispatch/example-dispatch/*=system:serviceaccount:dispatch:dispatch"
 	webhook := "webhook-listener/example-webhook/*=" + webhookListenerAccount
-	services, err := ParseNATSServices(listener+"\n "+daemon+" "+measure+" "+dispatch+" "+webhook, noIssuers)
+	broker := "broker-wake/-/*=system:serviceaccount:example-ns:broker"
+	otherBroker := "broker-wake/-/*=system:serviceaccount:example-ns:other-broker"
+	services, err := ParseNATSServices(listener+"\n "+daemon+" "+measure+" "+dispatch+" "+webhook+" "+broker+" "+otherBroker, noIssuers)
 	require.NoError(t, err)
 	require.Equal(t, []NATSService{
 		{Kind: NATSListener, MachineID: "dev-stack", Account: inCluster(listenerAccount), AllProjects: true, Text: listener},
@@ -124,6 +126,8 @@ func TestParseNATSServicesReadsEachEntry(t *testing.T) {
 		{Kind: NATSMeasure, Account: identity.Account{Kind: google.Kind, Address: measureAccount}, AllProjects: true, Text: measure},
 		{Kind: NATSDispatch, MachineID: "example-dispatch", Account: inCluster("system:serviceaccount:dispatch:dispatch"), AllProjects: true, Text: dispatch},
 		{Kind: NATSWebhookListener, MachineID: "example-webhook", Account: inCluster(webhookListenerAccount), AllProjects: true, Text: webhook},
+		{Kind: "broker-wake", Account: inCluster("system:serviceaccount:example-ns:broker"), AllProjects: true, Text: broker},
+		{Kind: "broker-wake", Account: inCluster("system:serviceaccount:example-ns:other-broker"), AllProjects: true, Text: otherBroker},
 	}, services)
 	none, err := ParseNATSServices("  ", noIssuers)
 	require.NoError(t, err)
@@ -149,6 +153,17 @@ func TestEdgeListenersAreTheEdgeListenerEntries(t *testing.T) {
 		{Account: identity.Account{Kind: google.Kind, Address: "example-edge@example-project.iam.gserviceaccount.com"}, Projects: []string{"OTHER"}},
 	}, NATSCallout{Services: services}.EdgeListeners())
 	require.Empty(t, NATSCallout{}.EdgeListeners())
+}
+
+func TestSessionMoversAreTheSessionMoveEntries(t *testing.T) {
+	const mover, other = "system:serviceaccount:example-ns:example-session-move", "example-session-move@example-project.iam.gserviceaccount.com"
+	services, err := ParseNATSServices("session-move/-/*="+mover+"=second daemon/-/-="+daemonAccount+" session-move/-/*=google:"+other, issuersOf(t, twoIssuers))
+	require.NoError(t, err)
+	require.Equal(t, []api.SessionMover{
+		{Account: inCluster(mover), Issuers: []string{"second"}},
+		{Account: identity.Account{Kind: google.Kind, Address: other}},
+	}, NATSCallout{Services: services}.SessionMovers())
+	require.Empty(t, NATSCallout{}.SessionMovers())
 }
 
 // If this test fails because it is brittle, delete it.
@@ -177,6 +192,13 @@ func TestParseNATSServicesRefusals(t *testing.T) {
 		"a machine id whose durable name is too long": "listener/" + strings.Repeat("a", 250) + "/*=" + listenerAccount,
 		"an edge machine id holding the escape":       "edge-listener/a%2Eb/PRIV=" + edgeAccount,
 		"a scope that is neither":                     "daemon/-/PROJ=" + daemonAccount,
+		"a broker wake with a machine id":             "broker-wake/host-a/*=" + daemonAccount,
+		"a broker wake with an empty machine id":      "broker-wake//*=" + daemonAccount,
+		"a broker wake with exchange scope":           "broker-wake/-/-=" + daemonAccount,
+		"a broker wake with project scope":            "broker-wake/-/PROJ=" + daemonAccount,
+		"a broker wake with empty scope":              "broker-wake/-/=" + daemonAccount,
+		"a broker wake with too few parts":            "broker-wake/-=" + daemonAccount,
+		"a broker wake with too many parts":           "broker-wake/-/*/extra=" + daemonAccount,
 		"no account":                                  "daemon/-/-",
 		"too few parts":                               "daemon/-=" + daemonAccount,
 		"an account of neither form":                  "daemon/-/-=example-daemon",
@@ -256,7 +278,6 @@ func TestParseNATSServicesReadsTheJSReadKind(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-jsread"
 	for raw, why := range map[string]string{
@@ -267,8 +288,6 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
-	_, err := ParseNATSServices("relay/-/*="+account, noIssuers)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, catchup-store, catchup-answer, operator or probe")
 }
 
 // If this test fails because it is brittle, delete it.
@@ -341,6 +360,65 @@ func TestParseNATSServicesRefusesInvalidCaptureReadEntries(t *testing.T) {
 			_, err := ParseNATSServices(tc.raw, noIssuers)
 			require.ErrorContains(t, err, tc.why)
 		})
+	}
+}
+
+func TestParseNATSServicesReadsTheSessionMoveKind(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-session-move"
+	const raw = "session-move/-/*=" + account
+	services, err := ParseNATSServices(raw, noIssuers)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{{Kind: "session-move", Account: inCluster(account), AllProjects: true, Text: raw}}, services)
+	require.Equal(t, "session-move/"+account, services[0].Name())
+	require.Contains(t, NATSServiceKinds(), NATSServiceKind("session-move"))
+
+	named, err := ParseNATSServices(raw+"=second", issuersOf(t, twoIssuers))
+	require.NoError(t, err)
+	require.Equal(t, []string{"second"}, named[0].Issuers)
+}
+
+func TestParseNATSServicesRefusesInvalidSessionMoveEntries(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-session-move"
+	const entry = "session-move/-/*=" + account
+	for _, tc := range []struct{ name, raw, why string }{
+		{"machine ID", "session-move/host-a/*=" + account, "names a machine id, which a session-move's grant does not take"},
+		{"exchange scope", "session-move/-/-=" + account, "holds the move tool to its exchange projects"},
+		{"project scope", "session-move/-/EXAMPLE=" + account, "must be <kind>/<machine id or ->/<scope>=<account>"},
+		{"one account twice", entry + " jsread/-/*=" + account, "one account connects as one service for each CONNECT user"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseNATSServices(tc.raw, noIssuers)
+			require.ErrorContains(t, err, tc.why)
+		})
+	}
+}
+
+func TestParseNATSServicesReadsTheAuditKinds(t *testing.T) {
+	const reader, pods = "system:serviceaccount:example-ns:audit-reader", "system:serviceaccount:example-ns:example-worker"
+	services, err := ParseNATSServices("audit-read/-/*="+reader+
+		" jsread/-/*="+pods+" capture-read/-/*="+pods+" audit-drill/-/*="+pods+" audit-drill-control/-/*="+pods, noIssuers)
+	require.NoError(t, err)
+	var named []string
+	for _, service := range services {
+		named = append(named, service.Name()+" as "+service.User())
+	}
+	require.Equal(t, []string{
+		"audit-read/" + reader + " as service",
+		"jsread/" + pods + " as service",
+		"capture-read/" + pods + " as capture-read",
+		"audit-drill/" + pods + " as audit-drill",
+		"audit-drill-control/" + pods + " as audit-drill-control",
+	}, named)
+	for _, kind := range []string{"audit-read", "audit-drill", "audit-drill-control"} {
+		for entry, why := range map[string]string{
+			"/host-a/*=" + pods:             "names a machine id",
+			"/-/-=" + pods:                  "write *",
+			"/-/EXAMPLE=" + pods:            "scope * or - where allowed",
+			"/-/*=google:" + measureAccount: "must name a Kubernetes ServiceAccount",
+		} {
+			_, err := ParseNATSServices(kind+entry, noIssuers)
+			require.ErrorContains(t, err, why, "ParseNATSServices(%q)", kind+entry)
+		}
 	}
 }
 

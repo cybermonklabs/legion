@@ -1,0 +1,22 @@
+kind: Fixed
+body: |-
+  In a Codex session's live view, a call now says `failed`, not `done`, when Codex records its
+  failure in one of the two ways the live view reads: the completed item of a command call such as
+  `exec_command` or of an MCP call has the status failed, or declined for a command; or a code-mode
+  `exec` or `wait` result opens with the status `Script failed`. The live view reads that status
+  only on the result of a code-mode call, so a result of another tool that opens with the same
+  words still says `done`. Codex can write a command's item after the call's result, and the live
+  view then draws that result again as failed. A call stays failed when a later result of it
+  arrives, and a page of earlier turns shows each call as the live view did. A result drawn again
+  after its row has left the newest rows keeps its place, so no earlier turn drops out of the
+  pages. Limits: a command whose failed item comes after 512 or more later results that did not
+  fail, counted from the command's last result, still says `done`, and so does any other failed
+  call, such as a failed `apply_patch`, `view_image` or dynamic tool call, because the live view
+  reads no other record of a failure. The failure shows on the call's result, so a call whose
+  result Codex never writes, as when Codex stops before the call ends, still says `running…`. A
+  rollout in Codex's legacy history mode holds no command, MCP or dynamic tool item, so a failed
+  command or MCP call there says `done`, and a dynamic tool named `wait` whose result opens with
+  `Script failed` says `failed`.
+time: 2026-12-28T22:11:23Z
+custom:
+  Issue: LINUX-2501

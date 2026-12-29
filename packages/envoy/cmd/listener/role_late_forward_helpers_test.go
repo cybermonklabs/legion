@@ -16,6 +16,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -63,6 +64,7 @@ func (rig *crashRig) depsOn(url, machine string) *listenerDeps {
 	rig.t.Cleanup(delivery.close)
 	awaitConsumerDeletesAtEnd(rig.t, delivery)
 	cfg.consumerGrant = answeredBy(delivery.holdsConsumerGrant)
+	holdDeliveryBounds(&cfg)
 	cfg = wireTestRoleForwarder(rig.t, cfg)
 	return holdRouteBounds(&listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions,
 		consumers: delivery, delivery: &cfg, confirmed: newConfirmedRecord(rig.t)})
@@ -159,11 +161,11 @@ func heldLateForwardAnswer(t *testing.T, rig *crashRig, a, b, role, message stri
 func withdrawalMarks(t *testing.T, rig *crashRig, role, eventID string) int {
 	t.Helper()
 	return countStoredMatching(t, rig, bus.KeptRoleSubject(role), func(stored bus.StoredMessage) bool {
-		frame, err := readRoleFrame(stored.Data)
+		frame, err := roleframe.Read(stored.Data)
 		if err != nil {
 			return false
 		}
-		item := frame.envelope()
+		item := frame.Envelope()
 		return (eventID == "" || item.EventID == eventID) && isWithdrawnFrame(item.DedupeKey, stored.MsgID, role)
 	})
 }
@@ -218,12 +220,10 @@ func heardOnce(t *testing.T, standIn *sessionStandIn, who, message, eventID stri
 	return got[0]
 }
 
-func heardUnderItsEventID(t *testing.T, standIn *sessionStandIn, who, message string, first relayedFrame) {
+func heardNothingMore(t *testing.T, standIn *sessionStandIn, who, message string) {
 	t.Helper()
-	extra := framesOf(crashDrain(standIn, 2*time.Second), message)
-	if first.item.EventID == "" || len(extra) > 1 || (len(extra) == 1 && extra[0].item.EventID != first.item.EventID) {
-		t.Fatalf("%s was handed the message under %v after %s, want at most one frame more, under %s, which its host drops",
-			who, frameEvents(extra), first.item.EventID, first.item.EventID)
+	if extra := framesOf(crashDrain(standIn, 2*time.Second), message); len(extra) != 0 {
+		t.Fatalf("%s was handed the message again under %v, want no frame more", who, frameEvents(extra))
 	}
 }
 
@@ -240,10 +240,9 @@ type sendCost struct {
 	frameReads, laneReads, lanePublishes atomic.Int64
 }
 
-func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
+func watchSendCost(t *testing.T, rig *crashRig, role string) *sendCost {
 	t.Helper()
 	cost := &sendCost{}
-	agent := strconv.Quote(contracts.LegacyAgentSubject(holder))
 	lane := bus.KeptRoleSubject(role)
 	quotedLane := strconv.Quote(lane)
 	quotedPrefix, _ := json.Marshal(bus.KeptTopicPrefix + ">")
@@ -251,7 +250,7 @@ func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
 		switch {
 		case strings.Contains(string(msg.Data), quotedLane), strings.Contains(string(msg.Data), string(quotedPrefix)):
 			cost.laneReads.Add(1)
-		case strings.Contains(string(msg.Data), agent):
+		case readsOneSequence(msg.Data):
 			cost.frameReads.Add(1)
 		}
 	})
@@ -268,6 +267,15 @@ func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
 		t.Fatal(err)
 	}
 	return cost
+}
+
+func readsOneSequence(request []byte) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(request, &fields) != nil {
+		return false
+	}
+	_, exact := fields["seq"]
+	return exact && len(fields) == 1
 }
 
 func (c *sendCost) counts(t *testing.T, rig *crashRig) (frameReads, laneReads, lanePublishes int64) {

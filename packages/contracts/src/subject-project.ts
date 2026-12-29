@@ -1,37 +1,34 @@
+import { utf8Bytes } from "./dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
 import {
   AGENT_INPUT_CUT_SUBJECT,
+  DISPATCH_AGENT_PREFIX,
   ENVOY_AUTHORITY_INDEX_SUBJECT,
   ENVOY_AUTHORITY_PASS_SUBJECT,
   ENVOY_AUTHORITY_RECORD_PREFIX,
   ENVOY_BROKER_WAKE_PREFIX,
   ENVOY_CATCHUP_VISIBILITY_SUBJECT,
-  ENVOY_CATCHUP_WITNESS_SUBJECT,
   ENVOY_CONTEXT_PREFIX,
   ENVOY_COPY_FENCE_PREFIX,
   ENVOY_DEAD_LETTER_PREFIX,
   ENVOY_MAILBOX_FENCE_PREFIX,
-  ENVOY_MARK_OWNER_PREFIX,
-  ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   ENVOY_NOTICE_PREFIX,
-  ENVOY_OWNER_WAKE_PREFIX,
   ENVOY_RETIRE_PREFIX,
   ENVOY_ROLE_MAILBOX_PREFIX,
-  ENVOY_SESSION_ID_PATTERN,
   ENVOY_SESSION_MAILBOX_PREFIX,
   ENVOY_TRANSFERS_BUCKET,
   GITHUB_MERGE_STATE_PREFIX,
+  isNativeSessionId,
   legionTokenProject,
-  PULL_REQUEST_NUMBER_PATTERN,
-  SUBJECT_TOKEN_PATTERN,
+  parseMergeStateSubject,
 } from "./envoy-native-subjects";
 import { DISPATCH_KEY_PATTERN } from "./legion-roles";
 import {
   AGENT_TOPIC_PREFIX,
   DISPATCH_ISSUE_TOPIC_PREFIX,
-  GITHUB_TOPIC_PREFIX,
   NO_PROJECT,
   ROLE_TOPIC_PREFIX,
+  SUBJECT_MAX_BYTES,
 } from "./subject";
 
 const NOTIFICATIONS = "notifications.";
@@ -65,27 +62,10 @@ function roleLaneProject(rest: readonly string[]): string {
   return rest.length >= 2 ? projectOfToken(rest[0]) : roleProject(rest[0] ?? "");
 }
 
-// Use the parser's constants without importing native delivery functions into the barrel.
-function mergeStateRepository(subject: string): string | undefined {
-  if (!subject.startsWith(GITHUB_MERGE_STATE_PREFIX)) return undefined;
-  const [sid = "", owner = "", repo = "", pullRequest = "", ...extra] = subject
-    .slice(GITHUB_MERGE_STATE_PREFIX.length)
-    .split(".");
-  return extra.length === 0 &&
-    sid.length <= ENVOY_NATIVE_SESSION_ID_MAX_BYTES &&
-    ENVOY_SESSION_ID_PATTERN.test(sid) &&
-    SUBJECT_TOKEN_PATTERN.test(owner) &&
-    SUBJECT_TOKEN_PATTERN.test(repo) &&
-    PULL_REQUEST_NUMBER_PATTERN.test(pullRequest)
-    ? `${owner}/${repo}`
-    : undefined;
-}
-
-function githubRepository(rest: readonly string[]): string {
-  const copy = mergeStateRepository(`${GITHUB_TOPIC_PREFIX}${rest.join(".")}`);
-  if (copy !== undefined) return copy;
-  if (rest.length < 2 || (rest[0] === "_" && rest[1] === "_")) return "";
-  return `${rest[0]}/${rest[1]}`;
+function githubRepository([owner, repo]: readonly string[]): string {
+  return owner === undefined || repo === undefined || (owner === "_" && repo === "_")
+    ? ""
+    : `${owner}/${repo}`;
 }
 
 export interface SubjectProject {
@@ -118,6 +98,10 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
     family: "notifications.dispatch.record.>",
     read: (rest) => ({ project: projectOfToken(rest[0]) }),
   },
+  {
+    family: `${DISPATCH_AGENT_PREFIX}>`,
+    read: (rest) => ({ project: projectOfToken(rest[0]) }),
+  },
   { family: "notifications.dispatch.server.>", read: none },
   {
     family: "notifications.agent.>",
@@ -127,6 +111,10 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   {
     family: "notifications.legion.>",
     read: (rest) => ({ project: rest.length >= 2 ? projectOfLegionToken(rest[0]) : NO_PROJECT }),
+  },
+  {
+    family: `${GITHUB_MERGE_STATE_PREFIX}>`,
+    read: (rest) => ({ project: "", repo: githubRepository(rest.slice(1)) }),
   },
   {
     family: "notifications.github.>",
@@ -145,15 +133,10 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
         : { project: NO_PROJECT };
     },
   },
-  // The listener's kept role messages and their drain cursors, each a role lane's, and the stored
-  // notices to a project's daemon and to a session, each named under its project as the token
-  // after its kind (`notifications.envoy.kept.daemon.<PROJECT>.<role>`,
-  // `notifications.envoy.kept.session.<PROJECT>.<session>`): the project is that token alone,
-  // never read from the role or the session, and a name without both tokens names none.
   {
     family: "notifications.envoy.kept.>",
     read: (rest) => {
-      if ((rest[0] === "daemon" || rest[0] === "session") && rest.length >= 3) {
+      if (rest[0] === "daemon" && rest.length >= 3) {
         return { project: projectOfToken(rest[1]) };
       }
       const start = rest[0] === "for" && rest.length >= 4 ? 2 : 0;
@@ -187,10 +170,7 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   { family: `${ENVOY_DEAD_LETTER_PREFIX}>`, read: none },
   { family: AGENT_INPUT_CUT_SUBJECT, read: none },
   { family: ENVOY_CATCHUP_VISIBILITY_SUBJECT, read: none },
-  { family: ENVOY_CATCHUP_WITNESS_SUBJECT, read: none },
   { family: `${ENVOY_RETIRE_PREFIX}>`, read: none },
-  { family: `${ENVOY_MARK_OWNER_PREFIX}>`, read: none },
-  { family: `${ENVOY_OWNER_WAKE_PREFIX}>`, read: none },
   { family: `$KV.${ENVOY_TRANSFERS_BUCKET}.>`, read: none },
 ];
 
@@ -216,6 +196,63 @@ export function subjectProject(subject: string): SubjectProject {
   }
   if (!subject.startsWith(NOTIFICATIONS)) return { project: "", repo: "", ok: false };
   return { project: NO_PROJECT, repo: "", ok: true };
+}
+
+/** The four forms that carry a copy for one session. */
+export type PerSessionFormKind = "dispatch" | "merge_state" | "broker_wake" | "notice";
+
+function projectSession(subject: string, prefix: string): string | undefined {
+  const [project = "", session, ...extra] = subject.slice(prefix.length).split(".");
+  return extra.length === 0 && (project === NO_PROJECT || PROJECT_KEY_PATTERN.test(project))
+    ? session
+    : undefined;
+}
+
+const PER_SESSION_FORMS: readonly {
+  readonly kind: PerSessionFormKind;
+  readonly prefix: string;
+  readonly session: (subject: string) => string | undefined;
+}[] = [
+  {
+    kind: "dispatch",
+    prefix: DISPATCH_AGENT_PREFIX,
+    session: (subject) => projectSession(subject, DISPATCH_AGENT_PREFIX),
+  },
+  {
+    kind: "merge_state",
+    prefix: GITHUB_MERGE_STATE_PREFIX,
+    session: (subject) => parseMergeStateSubject(subject)?.sid,
+  },
+  {
+    kind: "broker_wake",
+    prefix: ENVOY_BROKER_WAKE_PREFIX,
+    session: (subject) => subject.slice(ENVOY_BROKER_WAKE_PREFIX.length),
+  },
+  {
+    kind: "notice",
+    prefix: ENVOY_NOTICE_PREFIX,
+    session: (subject) => projectSession(subject, ENVOY_NOTICE_PREFIX),
+  },
+];
+
+/**
+ * Which of the four per-session forms `subject` is and the session it names; undefined for every
+ * other subject, including one under a form's prefix that is not well formed.
+ */
+export function perSessionForm(
+  subject: string
+): { kind: PerSessionFormKind; session: string } | undefined {
+  const form = PER_SESSION_FORMS.find((candidate) => subject.startsWith(candidate.prefix));
+  if (form === undefined || utf8Bytes(subject) > SUBJECT_MAX_BYTES) return undefined;
+  const session = form.session(subject);
+  return session !== undefined && isNativeSessionId(session)
+    ? { kind: form.kind, session }
+    : undefined;
+}
+
+/** Well formed or not: a subject that `perSessionForm` answers nothing for is no session's. */
+export function underPerSessionFormPrefix(subject: string): boolean {
+  return PER_SESSION_FORMS.some((form) => subject.startsWith(form.prefix));
 }
 
 function keptLane(topic: string): { kind: string; rest: string[] } | undefined {

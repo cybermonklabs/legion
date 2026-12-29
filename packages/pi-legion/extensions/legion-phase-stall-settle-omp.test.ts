@@ -3,7 +3,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import type { LegionOwed } from "@legion/contracts/legion-api";
 import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
-import { call, type Request } from "@legion/pi-shared/test/omp-harness";
+import { call, pluginCall, type Request } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { span } from "@legion/test-fixtures/wait";
@@ -63,7 +63,11 @@ test.skipIf(skip)(
     const selfChecks = pane.selfChecks();
     expect(selfChecks).toHaveLength(1);
     expect(userText(selfChecks[0] as Request)).toContain("WAITING or PROCEEDING");
-    expect(pane.askReads()).toEqual(["arming", "turn-end", "self-check"]);
+    expect(pane.askReads()).toEqual([
+      { gap: 0, kind: "arming" },
+      { gap: 1, kind: "turn-end" },
+      { gap: 1, kind: "self-check" },
+    ]);
   },
   COLD_PANE_GUARD_MS
 );
@@ -107,7 +111,12 @@ test.skipIf(skip)(
     const selfChecks = pane.selfChecks();
     expect(selfChecks).toHaveLength(1);
     expect(userText(selfChecks[0] as Request)).toContain(heldQuestion);
-    expect(pane.askReads()).toEqual(["arming", "turn-end", "self-check", "turn-end"]);
+    expect(pane.askReads()).toEqual([
+      { gap: 0, kind: "arming" },
+      { gap: 1, kind: "turn-end" },
+      { gap: 1, kind: "self-check" },
+      { gap: 2, kind: "turn-end" },
+    ]);
   },
   COLD_PANE_GUARD_MS
 );
@@ -191,8 +200,8 @@ test.skipIf(skip)(
     const pane = await stallPane(
       setup(),
       [
-        [
-          call("legion", {
+        (request) => [
+          pluginCall(request, "legion", {
             op: "declare_wait",
             waiting_on: "the check result",
             wake_at: "2030-01-01T13:00:00Z",

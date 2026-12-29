@@ -54,16 +54,13 @@ func TestApplyMakesTheListenerStateBucketAsItsListenerOpensIt(t *testing.T) {
 			t.Fatalf("watch %s: %v", subject, err)
 		}
 	}
-	if err := watch.FlushWithContext(ctx); err != nil {
+	if err := watch.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("start the stream write watch: %v", err)
 	}
-	if _, err := bus.EnsureKeyValue(ctx, conn, js, &natsgo.KeyValueConfig{
-		Bucket: bus.ListenerStateBucket, History: 1, TTL: 20 * time.Minute,
-		Storage: natsgo.FileStorage, Replicas: 3,
-	}); err != nil {
+	if _, err := openListenerState(ctx, conn, 3, untilGiveUp(t)); err != nil {
 		t.Fatalf("open the bucket as the listener does: %v", err)
 	}
-	if err := watch.FlushWithContext(ctx); err != nil {
+	if err := watch.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the stream write watch: %v", err)
 	}
 	select {

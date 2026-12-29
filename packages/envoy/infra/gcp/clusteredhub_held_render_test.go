@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// heldRenderArgs is a clustered hub serving clusteredArgs' users, session user and listener, with
-// a daemon user beside them.
 func heldRenderArgs() *gcp.ClusteredNatsHubArgs {
 	args := clusteredArgs()
 	args.Users = append(args.Users, gcp.NATSUserArgs{Name: "example-daemon", NKey: "UBHS7ZOUV24G5LDHYM4H4PBRLBEYK62JIFJVBMFBRCY63D3XC45MCRKF", Daemon: true})
@@ -49,6 +47,11 @@ func TestTheClusteredHubHeldRenderRollsThePods(t *testing.T) {
 	releaseUsers, heldUsers := users(releaseConf), users(heldConf)
 	require.Equal(t, natsgrant.HeldSession().Publish, heldUsers["example-sessions"].Publish.Allow)
 	require.Equal(t, natsgrant.HeldDaemon().Publish, heldUsers["example-daemon"].Publish.Allow)
+	require.Greater(t, len(releaseUsers["example-daemon"].Publish.Deny), len(natsgrant.Daemon().PublishDeny), "the hub's protected consumers add the daemon no deny")
+	for name, user := range releaseUsers {
+		require.Subset(t, heldUsers[name].Publish.Deny, user.Publish.Deny, "%s's publish denies in the held render", name)
+		require.Subset(t, heldUsers[name].Subscribe.Deny, user.Subscribe.Deny, "%s's subscribe denies in the held render", name)
+	}
 	operator := releaseUsers["example-operator"]
 	want := natsgrant.HeldAPI(natsgrant.Permissions{
 		Publish: operator.Publish.Allow, PublishDeny: operator.Publish.Deny,

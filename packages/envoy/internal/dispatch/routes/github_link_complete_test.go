@@ -14,8 +14,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -51,6 +53,10 @@ func (g *linkGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			<-g.release
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		if form.Get("grant_type") == "refresh_token" {
+			_, _ = io.WriteString(w, `{"error":"bad_refresh_token"}`)
+			return
+		}
 		_, _ = fmt.Fprintf(w, `{"access_token":%q,"expires_in":28800,"refresh_token":"ghr_linkrows_refresh_not_a_secret",`+
 			`"refresh_token_expires_in":15897600,"scope":"","token_type":"bearer"}`, linkGitHubAccess)
 	case r.Method == http.MethodGet && r.URL.Path == "/user":
@@ -83,6 +89,7 @@ type linkCompletionRig struct {
 	handler     http.Handler
 	cookies     []*http.Cookie
 	sessions    *memorySessionStore
+	database    *store.Store
 	connections *store.GitHubConnections
 	github      *linkGitHub
 }
@@ -118,12 +125,13 @@ func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool
 	if err != nil {
 		t.Fatalf("build context: %v", err)
 	}
-	handler, background := New(ctx)
+	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	return linkCompletionRig{
 		handler:     handler,
 		cookies:     signedInAt(t, linkGeneration),
 		sessions:    sessions,
+		database:    database,
 		connections: store.NewGitHubConnections(database.Pool, testSigningKey),
 		github:      github,
 	}
@@ -157,10 +165,11 @@ func (r linkCompletionRig) startAt(t *testing.T, origin string, cookies []*http.
 	}
 	response := httptest.NewRecorder()
 	r.handler.ServeHTTP(response, request)
-	location, err := url.Parse(response.Header().Get("Location"))
+	_, host, _ := strings.Cut(origin, "://")
+	location := onwardAddress(t, response, host)
 	cookie := flowCookieOf(response)
-	if response.Code != http.StatusSeeOther || err != nil || cookie == nil {
-		t.Fatalf("the link start at %s: %d %s", origin, response.Code, response.Body.String())
+	if cookie == nil {
+		t.Fatalf("the link start at %s sets no flow cookie", origin)
 	}
 	return startedFlow{cookie: cookie, state: location.Query().Get("state"), challenge: location.Query().Get("code_challenge")}
 }

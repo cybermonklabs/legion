@@ -2,34 +2,26 @@ package native
 
 import "strings"
 
-// The publisher-source lane table: which publisher a copy may name as its envelope's source, by
-// the subject on which the copy was first published. The TypeScript twin is
-// packages/contracts/src/publisher-source.ts, and
-// packages/contracts/fixtures/envoy-native/publisher-source.json holds both to the same answers.
+// PublisherSourceTableVersion goes up by one with each change of a row: the shared vectors name the
+// version they were written for.
+const PublisherSourceTableVersion = 6
 
-// PublisherSourceTableVersion is the table's version: each change of a row raises it by one, and
-// the shared vectors name the version they were written for.
-const PublisherSourceTableVersion = 1
-
-// ForgedSourceReason is the reason a forged source, one the table refuses on its subject, is
-// withheld and counted under.
+// ForgedSourceReason identifies a source refused on its first-published subject.
 const ForgedSourceReason = "forged_source"
 
-// senderClaimedSource is the source a session writes as its own claim: a session's grant alone
-// decides where it may publish, so the table holds no lane for it.
 const senderClaimedSource = "agent"
 
-// publisherSourceLanes is each publisher's row: the subject prefixes on which a copy may name it as
-// its source.
 var publisherSourceLanes = map[string][]string{
-	"dispatch": {"notifications.dispatch.", "envoy.roles.v1.send.dispatch."},
-	"github":   {"notifications.github.", "notifications.ci."},
+	"dispatch":        {"notifications.dispatch.", "envoy.roles.v1.send.dispatch."},
+	"github":          {"notifications.github.", "notifications.ci."},
+	"dispatch-repair": {"notifications.github."},
+	"envoy":           {"notifications.envoy.brokerwake.", "notifications.envoy.notice.", "notifications.github."},
+	"slack":           {"notifications.slack."},
+	"whatsapp":        {"notifications.whatsapp."},
+	"ghostwispr":      {"notifications.ghostwispr."},
 }
 
-// PublisherSourceAllowed reports whether a copy whose envelope names source, "" for an envelope
-// that names none, may stand on originSubject, the subject on which it was first published: agent
-// and no source pass on every subject, every other source only on a prefix of its row, and a source
-// with no row on none.
+// PublisherSourceAllowed reports whether source may appear on originSubject.
 func PublisherSourceAllowed(source, originSubject string) bool {
 	if source == "" || source == senderClaimedSource {
 		return true

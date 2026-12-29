@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A Stop of a Claude Code turn in a tmux pane no longer asks the Claude Code mod for its
+  state before it arms the stop and sends Esc: it uses the state the session already
+  watches. In one run the mod answered that call after 1.2 seconds, and the Esc waited for
+  that answer.
+time: 2026-12-28T21:38:24.46444349Z
+custom:
+    Issue: LINUX-2501

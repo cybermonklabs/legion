@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -149,7 +150,7 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 		marks.readmission = readmissionIn(ctx, s.issue.Key)
 	}
 	start := startRequest(s, role, worker, task, entry, marks, e.cfg.TaskPluginFloor)
-	start.StartAt = startAtOf(s, role)
+	start.StartAt = retainedNextChangeStartAt(s, role)
 	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue, start, e.now(), move, s.plan)
 }
 
@@ -166,12 +167,13 @@ func readmissionIn(ctx context.Context, issue string) *record.Readmission {
 	return nil
 }
 
-func startAtOf(s TaskScope, role claim.Role) *record.StartAt {
+func retainedNextChangeStartAt(s TaskScope, role claim.Role) *record.StartAt {
 	issue := s.issue
-	if !record.OnNextChange(issue) || (s.walk.Branch != "" && s.walk.Branch != claim.IssueBranch(issue.Key)) {
+	if !record.OnNextChange(issue) || !issue.NextChangeStart.Merged() ||
+		(s.walk.Branch != "" && s.walk.Branch != claim.IssueBranch(issue.Key)) {
 		return nil
 	}
-	var implementationRole bool
+	implementationRole := false
 	if role != claim.RoleImplementer {
 		step, ok := record.StepAt(s.walk.Steps, s.walk.Place)
 		implementationRole = ok && step.Role == string(role) && step.Type == plan.TypeImplementation
@@ -179,11 +181,15 @@ func startAtOf(s TaskScope, role claim.Role) *record.StartAt {
 			return nil
 		}
 	}
-	at := nextChangeStartAt(issue)
-	if at != nil {
-		at.ImplementationRole = implementationRole
+	base := issue.NextChangeStart.Base
+	if base == "" {
+		base = issue.DefaultBranch
 	}
-	return at
+	if base == "" {
+		return nil
+	}
+	return &record.StartAt{Bookmark: claim.IssueBranch(issue.Key), Base: base,
+		MergedHead: issue.NextChangeStart.Head, ImplementationRole: implementationRole}
 }
 
 func startRequest(s TaskScope, role claim.Role, worker claim.Token, task string, entry int64, marks startMarks, floor int) record.SuperviseRequest {

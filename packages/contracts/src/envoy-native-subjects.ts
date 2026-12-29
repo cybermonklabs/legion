@@ -20,7 +20,6 @@ export const ENVOY_MAILBOX_FENCE_PREFIX = "notifications.envoy.mailbox.fence." a
 export const ENVOY_SESSION_LIVE_PREFIX = "envoy.live.session." as const;
 export const ENVOY_AUTHORITY_RECORD_PREFIX = "notifications.envoy.authority.repository." as const;
 export const ENVOY_AUTHORITY_PASS_SUBJECT = "notifications.envoy.authority.pass" as const;
-export const ENVOY_CONTROL_PASS_SUBJECT = "notifications.envoy.control.fanout.pass" as const;
 export const ENVOY_AUTHORITY_INDEX_SUBJECT = "notifications.envoy.authority.index" as const;
 export const ENVOY_CONTEXT_PREFIX = "notifications.envoy.context." as const;
 export const ENVOY_CONTEXT_SYNC_TOKEN = "sync" as const;
@@ -28,24 +27,39 @@ export const ENVOY_CONTEXT_SYNC_SUBJECT =
   `${ENVOY_CONTEXT_PREFIX}${ENVOY_CONTEXT_SYNC_TOKEN}` as const;
 export const ENVOY_RETIRE_PREFIX = "notifications.envoy.retire." as const;
 export const ENVOY_COPY_FENCE_PREFIX = "notifications.envoy.fanout.owner." as const;
-export const ENVOY_MARK_OWNER_PREFIX = "notifications.envoy.mark.owner." as const;
-export const ENVOY_OWNER_WAKE_PREFIX = "notifications.envoy.ownerwake." as const;
 export const ENVOY_DEAD_LETTER_PREFIX = "notifications.envoy.deadletter." as const;
 export const ENVOY_ROLE_DEAD_LETTER_PREFIX = `${ENVOY_DEAD_LETTER_PREFIX}r.` as const;
 export const ENVOY_CATCHUP_PREFIX = "envoy.catchup.v1." as const;
+export const ENVOY_CATCHUP_REPLY_TOKEN = "catchup" as const;
+export const ENVOY_HEARTBEAT_VERB = "heartbeat" as const;
 export const ENVOY_ROLE_SERVICE_PREFIX = "envoy.roles.v1." as const;
 export const ENVOY_ROLE_CHAIN_VERB = "successors" as const;
-export const ENVOY_ROLE_CHAIN_CALLERS = ["catchup", "fanout"] as const;
+export const ENVOY_ROLE_CHAIN_CALLERS = ["catchup", "listener"] as const;
 export type RoleChainCaller = (typeof ENVOY_ROLE_CHAIN_CALLERS)[number];
-export const ENVOY_SESSION_INBOX_PREFIX = "_INBOX_envoy.session." as const;
-export const ENVOY_DAEMON_INBOX_PREFIX = "_INBOX_envoy.daemon." as const;
-export const ENVOY_CALLER_INBOX_PREFIX = "_INBOX_envoy." as const;
+/** The role service's verbs of a session that holds a role or claims one. */
+export const ENVOY_ROLE_CALL_VERBS = [
+  "claim",
+  "read",
+  "catchup",
+  "receipt",
+  "refuse",
+  "release",
+] as const;
+export type RoleCallVerb = (typeof ENVOY_ROLE_CALL_VERBS)[number];
+export const ENVOY_ROLE_HOLDERS_PREFIX = `${ENVOY_ROLE_SERVICE_PREFIX}holders.dispatch.` as const;
+export const ENVOY_INBOX_ROOT = "_INBOX_envoy." as const;
+export const ENVOY_SESSION_INBOX_PREFIX = `${ENVOY_INBOX_ROOT}session.` as const;
+export const ENVOY_DAEMON_INBOX_PREFIX = `${ENVOY_INBOX_ROOT}daemon.` as const;
 export const AGENT_INPUT_CUT_SUBJECT = "notifications.envoy.agentinput.cut" as const;
-export const ENVOY_CATCHUP_VISIBILITY_SUBJECT =
-  "notifications.envoy.control.catchup.visibility" as const;
-export const ENVOY_CATCHUP_WITNESS_SUBJECT = "notifications.envoy.control.catchup.witness" as const;
+export const ENVOY_CATCHUP_VISIBILITY_SUBJECT = "notifications.envoy.catchup.visibility" as const;
+/** The secrets broker's wake of one session; only the broker publishes it. */
 export const ENVOY_BROKER_WAKE_PREFIX = "notifications.envoy.brokerwake." as const;
+/** The listener's notice to a session: the dead letter of a role copy the legacy listener keeps. */
 export const ENVOY_NOTICE_PREFIX = "notifications.envoy.notice." as const;
+/** Dispatch's copy for one session. */
+export const DISPATCH_AGENT_PREFIX = "notifications.dispatch.agent." as const;
+/** Its owner and name tokens are each `_`, so no follow of a repository's events holds the copy. */
+export const GITHUB_MERGE_STATE_PREFIX = `${GITHUB_TOPIC_PREFIX}_._.merge_state.` as const;
 export const ENVOY_PRESENCE_BUCKET = "envoy_presence" as const;
 export const ENVOY_POSITIONS_BUCKET = "envoy_session_positions" as const;
 export const ENVOY_TRANSFERS_BUCKET = "envoy_transfers" as const;
@@ -67,7 +81,7 @@ export const ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES = 64;
 
 const CONTEXT_TOKEN_BYTES = 1 + DIGEST_HEX_LENGTH;
 const SESSION_SERVICE_TOKEN = ".session.";
-const ROLE_CATCHUP_VERB = "catchup";
+const ROLE_CALL_VERB_MAX_BYTES = Math.max(...ENVOY_ROLE_CALL_VERBS.map((verb) => verb.length));
 const ROLE_CHAIN_PREFIX = `${ENVOY_ROLE_SERVICE_PREFIX}${ENVOY_ROLE_CHAIN_VERB}.`;
 const PRESENCE_INSTANCE_TOKEN_MAX_BYTES = Math.ceil((ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES * 8) / 6);
 
@@ -81,7 +95,7 @@ const SESSION_SUBJECT_MAX_OVERHEAD = Math.max(
     SESSION_SERVICE_TOKEN.length +
     CONTEXT_TOKEN_BYTES,
   ENVOY_ROLE_SERVICE_PREFIX.length +
-    ROLE_CATCHUP_VERB.length +
+    ROLE_CALL_VERB_MAX_BYTES +
     SESSION_SERVICE_TOKEN.length +
     CONTEXT_TOKEN_BYTES,
   `$KV.${ENVOY_TRANSFERS_BUCKET}.`.length,
@@ -138,10 +152,7 @@ const ROLE_CHAIN_CALLER_MAX_BYTES = Math.max(
 const ROLE_CHAIN_SUBJECT_MAX_OVERHEAD = ROLE_CHAIN_PREFIX.length + ROLE_CHAIN_CALLER_MAX_BYTES + 1;
 
 const ROLE_CHAIN_REPLY_MAX_OVERHEAD =
-  ENVOY_CALLER_INBOX_PREFIX.length +
-  ROLE_CHAIN_CALLER_MAX_BYTES +
-  1 +
-  ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES;
+  ENVOY_INBOX_ROOT.length + ROLE_CHAIN_CALLER_MAX_BYTES + 1 + ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES;
 
 export const ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES = Math.min(
   largestSessionIdWithin(SUBJECT_MAX_BYTES, (id) => id + ROLE_CHAIN_REPLY_MAX_OVERHEAD),
@@ -164,10 +175,19 @@ export const ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES = Math.min(
   )
 );
 
-export const SUBJECT_TOKEN_PATTERN = new RegExp(`^[^.*>\\p{Cc}\\p{Cs}${GO_SPACE_CLASS}]+$`, "u");
+/** The most UTF-8 bytes a role holds: the longest role whose mailbox subject fits SUBJECT_MAX_BYTES. */
+export const ENVOY_ROLE_MAX_BYTES =
+  SUBJECT_MAX_BYTES - `${ENVOY_ROLE_MAILBOX_PREFIX}${NO_PROJECT}.`.length;
+
+const SUBJECT_TOKEN_PATTERN = new RegExp(`^[^.*>\\p{Cc}\\p{Cs}${GO_SPACE_CLASS}]+$`, "u");
 
 export function isSubjectToken(token: string): boolean {
   return SUBJECT_TOKEN_PATTERN.test(token);
+}
+
+/** Whether `role` is one subject token of at most ENVOY_ROLE_MAX_BYTES, a role some project's mailbox subject can name. */
+export function isRole(role: string): boolean {
+  return utf8Bytes(role) <= ENVOY_ROLE_MAX_BYTES && isSubjectToken(role);
 }
 
 export function isNativeSessionId(sid: string): boolean {
@@ -262,13 +282,19 @@ export function sessionLiveSubject(sid: string, ctx: string): string {
   return `${ENVOY_SESSION_LIVE_PREFIX}${sessionAndContext(sid, ctx)}`;
 }
 
+function repositoryToken(part: string, lowerASCII: boolean): string {
+  const sanitized = sanitizeSubjectSegment(part);
+  const token = lowerASCII
+    ? sanitized.replace(/[A-Z]/g, (letter) => letter.toLowerCase())
+    : sanitized;
+  if (!isSubjectToken(token)) refuse("not a repository part of one subject token", part);
+  return token;
+}
+
 export function repositoryAuthoritySubject(owner: string, repo: string): string {
-  const key = [owner, repo].map((part) => {
-    const token = sanitizeSubjectSegment(part).replace(/[A-Z]/g, (letter) => letter.toLowerCase());
-    if (!isSubjectToken(token)) refuse("not a repository part of one subject token", part);
-    return token;
-  });
-  return bounded(`${ENVOY_AUTHORITY_RECORD_PREFIX}${key.join(".")}`);
+  return bounded(
+    `${ENVOY_AUTHORITY_RECORD_PREFIX}${repositoryToken(owner, true)}.${repositoryToken(repo, true)}`
+  );
 }
 
 export function contextSubject(sid: string, ctx: string): string {
@@ -286,8 +312,15 @@ export function sessionServiceSubject(verb: string, sid: string, ctx: string): s
   );
 }
 
-export function roleCatchupSubject(sid: string, ctx: string): string {
-  return `${ENVOY_ROLE_SERVICE_PREFIX}${ROLE_CATCHUP_VERB}${SESSION_SERVICE_TOKEN}${sessionAndContext(sid, ctx)}`;
+export function roleCallSubject(verb: RoleCallVerb, sid: string, ctx: string): string {
+  if (!ENVOY_ROLE_CALL_VERBS.includes(verb)) refuse("not a role call", verb);
+  return `${ENVOY_ROLE_SERVICE_PREFIX}${verb}${SESSION_SERVICE_TOKEN}${sessionAndContext(sid, ctx)}`;
+}
+
+/** The subject on which Dispatch, signed in as `identity`, reads every held role. */
+export function roleHoldersSubject(identity: string): string {
+  if (!isSubjectToken(identity)) refuse("not an identity of one subject token", identity);
+  return bounded(`${ENVOY_ROLE_HOLDERS_PREFIX}${identity}`);
 }
 
 function isRoleChainCaller(caller: string): caller is RoleChainCaller {
@@ -314,7 +347,7 @@ export function roleChainSubject(caller: string, identity: string): string {
 }
 
 export function roleChainReplyPrefix(caller: string, identity: string): string {
-  return `${ENVOY_CALLER_INBOX_PREFIX}${callerAndIdentity(caller, identity)}`;
+  return `${ENVOY_INBOX_ROOT}${callerAndIdentity(caller, identity)}`;
 }
 
 export function parseRoleChainSubject(
@@ -329,6 +362,10 @@ export function parseRoleChainSubject(
 
 export function sessionReplyPrefix(sid: string, ctx: string): string {
   return `${ENVOY_SESSION_INBOX_PREFIX}${sessionAndContext(sid, ctx)}`;
+}
+
+export function sessionServiceReplyPrefix(sid: string, ctx: string): string {
+  return `${sessionReplyPrefix(sid, ctx)}.${ENVOY_CATCHUP_REPLY_TOKEN}`;
 }
 
 export function copyFenceSubject(partition: number | bigint): string {
@@ -355,44 +392,41 @@ export function brokerWakeSubject(sid: string): string {
   return `${ENVOY_BROKER_WAKE_PREFIX}${nativeSessionId(sid)}`;
 }
 
-export function noticeSubject(project: string, sid: string): string {
+function underProjectSession(prefix: string, project: string, sid: string): string {
   if (project !== NO_PROJECT && !PROJECT_KEY_PATTERN.test(project)) {
     refuse("not a project key", project);
   }
-  return `${ENVOY_NOTICE_PREFIX}${project}.${nativeSessionId(sid)}`;
+  return `${prefix}${project}.${nativeSessionId(sid)}`;
 }
 
-export function daemonReadSubject(token: string): string {
-  return `${ENVOY_CATCHUP_PREFIX}read.daemon.${legionToken(token)}`;
+export function noticeSubject(project: string, sid: string): string {
+  return underProjectSession(ENVOY_NOTICE_PREFIX, project, sid);
 }
 
-export function daemonReplyPrefix(token: string): string {
-  return `${ENVOY_DAEMON_INBOX_PREFIX}${legionToken(token)}`;
+export function dispatchAgentSubject(project: string, sid: string): string {
+  return underProjectSession(DISPATCH_AGENT_PREFIX, project, sid);
 }
 
-export const GITHUB_MERGE_STATE_PREFIX = `${GITHUB_TOPIC_PREFIX}_._.merge_state.` as const;
+const PULL_REQUEST_NUMBER_PATTERN = /^[1-9][0-9]*$/;
 
-export const PULL_REQUEST_NUMBER_PATTERN = /^[1-9][0-9]*$/;
-
+/** The owner and name are written as `githubSubject` writes them. */
 export function mergeStateSubject(
   owner: string,
   repo: string,
   pullRequest: string,
   sid: string
 ): string {
-  const parts = [owner, repo].map((part) => {
-    const token = sanitizeSubjectSegment(part);
-    if (!isSubjectToken(token)) refuse("not a repository part of one subject token", part);
-    return token;
-  });
+  const ownerToken = repositoryToken(owner, false);
+  const repoToken = repositoryToken(repo, false);
   if (!PULL_REQUEST_NUMBER_PATTERN.test(pullRequest)) {
     refuse("not a pull request number", pullRequest);
   }
   return bounded(
-    `${GITHUB_MERGE_STATE_PREFIX}${nativeSessionId(sid)}.${parts.join(".")}.${pullRequest}`
+    `${GITHUB_MERGE_STATE_PREFIX}${nativeSessionId(sid)}.${ownerToken}.${repoToken}.${pullRequest}`
   );
 }
 
+/** A merge-state copy's subject read back, the owner and name as the subject writes them. */
 export interface MergeStateCopy {
   readonly owner: string;
   readonly repo: string;
@@ -400,10 +434,10 @@ export interface MergeStateCopy {
   readonly sid: string;
 }
 
-// The project reader shares these constants instead of importing this function, so the barrel
-// does not bundle native delivery code.
 export function parseMergeStateSubject(subject: string): MergeStateCopy | undefined {
-  if (!subject.startsWith(GITHUB_MERGE_STATE_PREFIX)) return undefined;
+  if (!subject.startsWith(GITHUB_MERGE_STATE_PREFIX) || utf8Bytes(subject) > SUBJECT_MAX_BYTES) {
+    return undefined;
+  }
   const [sid = "", owner = "", repo = "", pullRequest = "", ...extra] = subject
     .slice(GITHUB_MERGE_STATE_PREFIX.length)
     .split(".");
@@ -414,6 +448,14 @@ export function parseMergeStateSubject(subject: string): MergeStateCopy | undefi
     PULL_REQUEST_NUMBER_PATTERN.test(pullRequest)
     ? { owner, repo, pullRequest, sid }
     : undefined;
+}
+
+export function daemonReadSubject(token: string): string {
+  return `${ENVOY_CATCHUP_PREFIX}read.daemon.${legionToken(token)}`;
+}
+
+export function daemonReplyPrefix(token: string): string {
+  return `${ENVOY_DAEMON_INBOX_PREFIX}${legionToken(token)}`;
 }
 
 export function envoyNativeFamilies(): string[] {
@@ -429,10 +471,7 @@ export function envoyNativeFamilies(): string[] {
     `${ENVOY_DEAD_LETTER_PREFIX}>`,
     AGENT_INPUT_CUT_SUBJECT,
     ENVOY_CATCHUP_VISIBILITY_SUBJECT,
-    ENVOY_CATCHUP_WITNESS_SUBJECT,
     `${ENVOY_RETIRE_PREFIX}>`,
-    `${ENVOY_MARK_OWNER_PREFIX}>`,
-    `${ENVOY_OWNER_WAKE_PREFIX}>`,
   ];
 }
 

@@ -7,6 +7,7 @@ import {
   type PublishInput,
   type PublishResult,
 } from "@legion/envoy-client/transport";
+import { settled } from "@legion/test-fixtures/wait";
 import {
   createLegionDaemonClient,
   type OwedInput,
@@ -199,6 +200,15 @@ interface Rig {
   readonly taskReads: TaskInput[];
 }
 
+const forgetOf = (input: TaskInput): string | undefined =>
+  "forget" in input ? input.forget : undefined;
+
+const carriedOf = (input: TaskInput): string | undefined =>
+  "carried" in input ? input.carried : undefined;
+
+const listed = (values: readonly (string | undefined)[]): string[] =>
+  values.filter((value) => value !== undefined);
+
 function rig(options: {
   readonly sendReminder?: (
     reminder: string,
@@ -209,6 +219,7 @@ function rig(options: {
   readonly retainsCards?: boolean;
   readonly publish?: EnvoyPublish;
   readonly owed?: (input: OwedInput, signal: AbortSignal) => Promise<LegionOwed>;
+  readonly observeOwedWait?: (waitId: string | undefined) => void;
   readonly restore?: PhaseStallEntry;
   readonly reportNews?: (input: WaitNewsInput, signal: AbortSignal) => Promise<LegionWaitNews>;
   readonly task?: (input: TaskInput, signal: AbortSignal) => Promise<LegionClaimTask>;
@@ -241,6 +252,7 @@ function rig(options: {
       asked += 1;
       return options.owed === undefined ? Promise.resolve(OWES) : options.owed(input, signal);
     },
+    ...(options.observeOwedWait === undefined ? {} : { observeOwedWait: options.observeOwedWait }),
     readTask: (input, signal) => {
       taskReads.push(input);
       return options.task === undefined ? Promise.resolve(NO_TASK) : options.task(input, signal);
@@ -1054,7 +1066,7 @@ test("a notice accepted after its run ended acknowledges nothing of the next run
   expect(await reminder.settle(said("Pushed."))).toBeString();
   expect(await reminder.settle(said("Still here."))).toBeUndefined();
   const delivered = fireLast(timers);
-  await reached.promise;
+  await settled("the architect notice to reach its publisher", reached.promise);
   const firstKey = published[0]?.idempotencyKey;
   expect(firstKey).toMatch(/^[0-9a-f-]{36}$/);
 
@@ -1094,7 +1106,7 @@ test("a notice whose publisher was still being built when the run ended tells no
   expect(await reminder.settle(said("Pushed."))).toBeString();
   expect(await reminder.settle(said("Still here."))).toBeUndefined();
   const delivered = fireLast(timers);
-  await building.promise;
+  await settled("the architect notice to start building its publisher", building.promise);
 
   reminder.apply({ kind: "tool-call" });
   built.resolve();
@@ -1273,38 +1285,53 @@ test("a notice whose key another sender's message holds is sent again under a ne
   expect(published[1]?.idempotencyKey).not.toBe(published[0]?.idempotencyKey);
 });
 
-test("a notice no session held the architect role for is published again by the run's next reminder, under the same key", async () => {
-  let attempt = 0;
-  const { reminder, timers, entries, published, warnings } = rig({
-    publish: async () => {
-      attempt += 1;
-      if (attempt > 1) return {};
-      throw new EnvoyApiError({
-        method: "POST",
-        url: "http://listener.test/v1/messages/publish",
-        status: 404,
-        responseBody: JSON.stringify({
-          error: "no holder for role architect",
-          reason: "unclaimed",
-        }),
-      });
-    },
-  });
+test.each([
+  ["", undefined],
+  [" after a first try that may be stored", { error: "may be stored", code: "maybe_stored" }],
+])(
+  "a notice no session held the architect role for%s is published again by the run's next reminder, under the same key",
+  async (_name, first) => {
+    let attempt = 0;
+    const { reminder, timers, entries, published, warnings } = rig({
+      publish: async () => {
+        attempt += 1;
+        if (attempt > 1) return {};
+        const refusal = new EnvoyApiError({
+          method: "POST",
+          url: "http://listener.test/v1/messages/publish",
+          status: 404,
+          responseBody: JSON.stringify({
+            error: "no holder for role architect",
+            reason: "unclaimed",
+          }),
+        });
+        if (first === undefined) throw refusal;
+        const earlier = new EnvoyApiError({
+          method: "POST",
+          url: "http://listener.test/v1/messages/publish",
+          status: 503,
+          responseBody: JSON.stringify(first),
+        });
+        earlier.cause = refusal;
+        throw earlier;
+      },
+    });
 
-  expect(await reminder.settle(said("Pushed."))).toBeString();
-  expect(await reminder.settle(said("Still here."))).toBeUndefined();
-  await fireLast(timers);
-  expect(published).toHaveLength(1);
-  expect(warnings).toEqual([]);
-  const refused = entries.at(-1);
-  expect(refused).toMatchObject({ count: 2, reported: false });
+    expect(await reminder.settle(said("Pushed."))).toBeString();
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(published).toHaveLength(1);
+    expect(warnings).toEqual([]);
+    const refused = entries.at(-1);
+    expect(refused).toMatchObject({ count: 2, reported: false });
 
-  expect(await reminder.settle(said("Still here."))).toBeUndefined();
-  await fireLast(timers);
-  expect(published).toHaveLength(2);
-  expect(published[1]?.idempotencyKey).toBe(refused?.reportKey);
-  expect(entries.at(-1)).toMatchObject({ count: 3, reported: true });
-});
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(published).toHaveLength(2);
+    expect(published[1]?.idempotencyKey).toBe(refused?.reportKey);
+    expect(entries.at(-1)).toMatchObject({ count: 3, reported: true });
+  }
+);
 
 test("a reminder the host failed to deliver is not counted, and the next is armed", async () => {
   let deliveries = 0;
@@ -1348,7 +1375,7 @@ test("a failed delivery arms nothing once a turn has started meanwhile", async (
   expect(await reminder.settle(said("Pushed."))).toBeString();
   expect(await reminder.settle(said("Still here."))).toBeUndefined();
   const delivered = fireLast(timers);
-  await writing.promise;
+  await settled("the reminder's delivery to reach sendReminder", writing.promise);
   reminder.turnStarted();
   write.reject(new Error("the bridge closed the socket"));
   await delivered;
@@ -1560,6 +1587,35 @@ test("an old news response cannot cancel a replacement declaration", async () =>
   expect(timers.map((timer) => timer.delayMs)).toEqual([WAKE_DELAY_MS]);
 });
 
+test("only the adopted owed reply records wait authority", async () => {
+  const reading = Promise.withResolvers<void>();
+  const delayed = Promise.withResolvers<LegionOwed>();
+  const observations: Array<string | undefined> = [];
+  const replacement = { ...DECLARED_WAIT, id: "wait-b" };
+  let owedReply = delayed.promise;
+  const { reminder } = rig({
+    owed: () => {
+      reading.resolve();
+      return owedReply;
+    },
+    observeOwedWait: (waitId) => {
+      observations.push(waitId);
+    },
+    now: () => DECLARED_NOW,
+  });
+  const settling = reminder.settle(said("Waiting for CI."));
+  await reading.promise;
+  reminder.waitDeclared(replacement.id);
+  delayed.resolve({ ...OWES, wait: DECLARED_WAIT });
+  await settling;
+  expect(observations).toEqual([]);
+  owedReply = Promise.resolve({ ...OWES, wait: replacement });
+  await reminder.armResumeReminder();
+  owedReply = Promise.resolve(OWES);
+  await reminder.armResumeReminder();
+  expect(observations).toEqual([replacement.id, undefined]);
+});
+
 // If this test fails because it is brittle, delete it.
 test("a restored wait the daemon has ended arms the resume reminder, and one it still holds arms only its wake", async () => {
   const restore: PhaseStallEntry = {
@@ -1757,7 +1813,7 @@ test("a reply a turn overtook is sent nowhere, and a pending delivery's is named
     const reading = Promise.withResolvers<void>();
     const { reminder, timers, sent, taskReads } = rig({
       task: (input) => {
-        if (input.forget !== undefined) return Promise.resolve({ task: "" });
+        if (forgetOf(input) !== undefined) return Promise.resolve({ task: "" });
         reading.resolve();
         return answer.promise;
       },
@@ -1778,7 +1834,7 @@ test("a reply a turn overtook is sent nowhere, and a pending delivery's is named
       label
     ).toEqual([]);
     expect(
-      taskReads.flatMap((input) => (input.forget === undefined ? [] : [input.forget])),
+      listed(taskReads.map(forgetOf)),
       label
     ).toEqual([...forgets]);
   }
@@ -1798,7 +1854,7 @@ test("a failed send of a pending delivery's task names it back to the daemon to 
     await reminder.armResumeReminder();
     await fireLast(timers);
     expect(
-      taskReads.flatMap((input) => (input.forget === undefined ? [] : [input.forget])),
+      listed(taskReads.map(forgetOf)),
       label
     ).toEqual([...forgets]);
     expect(
@@ -2230,9 +2286,9 @@ test("the turn that carries a sent task's text names its delivery to the daemon,
   expect(sent).toEqual([recordedTask(TASK)]);
   reminder.turnStarted();
   await reminder.inputStarted("Continue with the review.");
-  expect(taskReads.map((input) => input.carried)).toEqual([undefined]);
+  expect(taskReads.map(carriedOf)).toEqual([undefined]);
   await reminder.inputStarted(recordedTask(TASK));
-  expect(taskReads.map((input) => input.carried)).toEqual([undefined, "outbox:42"]);
+  expect(taskReads.map(carriedOf)).toEqual([undefined, "outbox:42"]);
   await reminder.inputStarted(recordedTask(TASK));
   expect(taskReads).toHaveLength(2);
 
@@ -2255,9 +2311,9 @@ test("a card Oh My Pi reports failed late keeps the hold, arms a timer that read
       sendReminder: (text, failed) => omp(text, failed),
     });
     const named = (word: "carried" | "forget") =>
-      taskReads.flatMap((input) => (input[word] === undefined ? [] : [input[word]]));
+      listed(taskReads.map((input) => (word === "forget" ? forgetOf(input) : carriedOf(input))));
     const asks = () =>
-      taskReads.filter((input) => input.forget === undefined && input.carried === undefined);
+      taskReads.filter((input) => forgetOf(input) === undefined && carriedOf(input) === undefined);
     await reminder.armResumeReminder();
     await fireLast(timers);
     if (fails) answer.reject(new Error("the session began to dispose"));
@@ -2306,7 +2362,7 @@ test("a pending delivery's card no turn started with asks again at the interval 
     if (turnStarts) reminder.turnStarted();
     await fireLast(timers);
     expect(
-      taskReads.flatMap((input) => (input.forget === undefined ? [] : [input.forget])),
+      listed(taskReads.map(forgetOf)),
       label
     ).toEqual([]);
     expect(
@@ -2323,7 +2379,7 @@ test("a pending delivery's card no turn started with asks again at the interval 
       reminder.turnStarted();
       await drained();
       expect(
-        taskReads.flatMap((input) => (input.carried === undefined ? [] : [input.carried])),
+        listed(taskReads.map(carriedOf)),
         label
       ).toEqual(seen ? ["outbox:42"] : []);
     }
@@ -2341,9 +2397,9 @@ test("a send's late rejection and its post-send timer share one retry, in either
       task: async () => ({ task: TASK, deliveryId: "outbox:42" }),
       sendReminder: (text, failed) => omp(text, failed),
     });
-    const forgets = () => taskReads.filter((input) => input.forget !== undefined);
+    const forgets = () => taskReads.filter((input) => forgetOf(input) !== undefined);
     const asks = () =>
-      taskReads.filter((input) => input.forget === undefined && input.carried === undefined);
+      taskReads.filter((input) => forgetOf(input) === undefined && carriedOf(input) === undefined);
     await reminder.armResumeReminder();
     await fireLast(timers);
     expect(

@@ -12,7 +12,6 @@ import (
 
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -27,23 +26,22 @@ import (
 
 func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) {
 	t.Parallel()
-	open := func(t *testing.T, url string) (*listenerDeps, *listenerRelay, *clocktest.Fake, *clocktest.Fake) {
+	open := func(t *testing.T, url string) (*listenerDeps, *listenerRelay, *clocktest.Fake) {
 		t.Helper()
 		relay := startListenerRelay(t, url)
 		fake := clocktest.New(time.Unix(0, 0))
-		acks := clocktest.New(time.Unix(0, 0))
-		client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(acks))
+		client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(fake))
 		if err != nil {
 			t.Fatalf("connect the listener through the relay: %v", err)
 		}
 		t.Cleanup(client.Close)
 		bustest.Fixture(client.Conn)
-		return budgetRouteDeps(t, client, fake), relay, fake, acks
+		return budgetRouteDeps(t, client, fake), relay, fake
 	}
 	t.Run("the publish went out and was never acknowledged: 503 maybe_stored, ErrStoreUnconfirmed", func(t *testing.T) {
 		t.Parallel()
 		uri := testnats.URL(t)
-		state, relay, fake, _ := open(t, uri)
+		state, relay, fake := open(t, uri)
 		const target = "ses_maybe_stored_target"
 		if err := state.sessions.Put(target, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Delivery: session.DeliveryConsumer}); err != nil {
 			t.Fatalf("register %s: %v", target, err)
@@ -58,9 +56,7 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		}); err != nil {
 			t.Fatalf("subscribe %s's relay subject: %v", target, err)
 		}
-		ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
-		defer cancel()
-		if err := plugin.FlushWithContext(ctx); err != nil {
+		if err := plugin.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the relay subscription: %v", err)
 		}
 		relay.arm(contracts.LegacyAgentSubject(target)+" ", 1)
@@ -84,12 +80,12 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 
 	t.Run("control: a 503 that sent nothing carries no code and is no ErrStoreUnconfirmed", func(t *testing.T) {
 		t.Parallel()
-		state, relay, fake, acks := open(t, testnats.URL(t))
+		state, relay, fake := open(t, testnats.URL(t))
 		const target = "ses_maybe_stored_control"
 		if err := state.sessions.Put(target, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 			t.Fatalf("register %s: %v", target, err)
 		}
-		relay.cut()
+		relay.sever()
 		testwait.Until(t, "the listener's connection to wait for a reconnect after the link is cut", func() (natsgo.Status, bool) {
 			status := state.client.Connection().Status()
 			return status, status == natsgo.RECONNECTING
@@ -98,9 +94,9 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		status, body, err := sendThroughDispatch(t, state, sendHandler(state, logging.New("test")), target, func() {
 			deadline := started.Add(sendRequestBudget)
 			fake.AwaitArmedAt(t, "the send request budget", deadline)
-			bound := acks.AwaitArmed(t, "the publish acknowledgement bound during reconnect", 1)[0].Sub(acks.Now())
-			if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(deadline) || !started.Add(bound).After(deadline) {
-				t.Fatalf("armed route deadlines = %v and a publish acknowledgement bound of %s, want the route deadline %v alone, ending before that bound", armed, bound, deadline)
+			armed := fake.AwaitArmed(t, "the route budget and publish acknowledgement bound during reconnect", 2)
+			if len(armed) != 2 || !armed[0].Equal(deadline) || !armed[1].After(deadline) {
+				t.Fatalf("armed deadlines = %v, want the route deadline %v followed by the publish acknowledgement bound", armed, deadline)
 			}
 			fake.Set(deadline)
 		})
@@ -170,6 +166,7 @@ func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T
 		})
 		return err
 	}
+	denied := fmt.Errorf("%w: nats: Permissions Violation for Publish", bus.ErrPublishDenied)
 	unread := func(resent bool) error {
 		item := contracts.MessageEnvelope(contracts.Message{Text: "resent"}, "notifications.team.resent-unread", bus.PublishDedupePrefix+uuid.NewString())
 		reader := &standInReader{stored: &bus.StoredMessage{Sequence: 8, Subject: item.Topic}}
@@ -184,11 +181,15 @@ func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T
 		maybe bool
 	}{
 		{"an unacknowledged send whose resend met a full stream", fmt.Errorf("%w: %w", bus.ErrUnacknowledged, fmt.Errorf("%w: maximum bytes exceeded", bus.ErrStreamFull)), true},
-		{"a kept role-route send whose keep went unacknowledged", fmt.Errorf("the kept lane of role r did not store the message: %w", fmt.Errorf("keep the role r message on its kept lane under k: %w", unacknowledged)), true},
+		{"a kept role-route send whose keep went unacknowledged", fmt.Errorf("keep the message for role r's next holder: %w", fmt.Errorf("keep the role r message on its kept lane under k: %w", unacknowledged)), true},
 		{"a publish refused in process until its request ended", inProcessUntilEnded(), true},
 		{"a resend the stream answered a duplicate whose copy could not be read", unread(true), true},
+		{"a kept role-route send denied after a try that went unacknowledged", fmt.Errorf("keep the message for role r's next holder: %w", fmt.Errorf("%w: %w", bus.ErrUnacknowledged, denied)), true},
+		{"a publish denied while an earlier attempt was in process", fmt.Errorf("%w: %w", errEarlierAttemptInProcess, denied), true},
 		{"control: a full stream that sent nothing", fmt.Errorf("%w: maximum bytes exceeded", bus.ErrStreamFull), false},
-		{"control: a keep that stored nothing", fmt.Errorf("the kept lane of role r did not store the message: %w", errors.New("nats: no responders")), false},
+		{"control: a keep that stored nothing", fmt.Errorf("keep the message for role r's next holder: %w", errors.New("nats: no responders")), false},
+		{"a kept role-route send denied after the stream knew the message", fmt.Errorf("keep the message for role r's next holder: %w", fmt.Errorf("%w: %w", errStoredCopyUnread, denied)), false},
+		{"a keep in process until its request ended, after the stream knew the message", fmt.Errorf("%w: %w", errStoredCopyUnread, errEarlierAttemptInProcess), true},
 		{"control: a first send's duplicate whose copy could not be read", unread(false), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
