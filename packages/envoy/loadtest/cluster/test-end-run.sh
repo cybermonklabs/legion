@@ -54,7 +54,7 @@ kube_read() { kube "$@"; }'
 
 part_end_run() {
 
-local run other_id=lt-20261229t010203-abcd root=$tmp/root-end-run store=$tmp/end-run.json objects others left at doc bad image
+local run other_id=lt-20261229t010203-abcd root=$tmp/root-end-run store=$tmp/end-run.json objects others left at doc bad image stopped stop_at
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$root
 export "${dsn_sentinel_env[@]}"
@@ -146,10 +146,36 @@ end_run "$end_run_store" --at "$at"
   fail "end-run did not wait until its time for a Job that it never saw: exit $RC, sleeps $(tr '\n' ' ' <"$fake/sleep.log"): $(cat "$tmp/out")"
 pass "end-run started before its Job waits for it until its time"
 
+fill "$(jq -c '. + [{kind: "Job", metadata: {name: "own7-scratch-sql-0a1b2c3d", labels: {"dispatch-loadtest/run": "own7", "dispatch-loadtest/role": "scratch-sql"}}},
+  {kind: "Job", metadata: {name: "own7", labels: {"dispatch-loadtest/run": "own7"}}, status: {conditions: [{type: "Failed", status: "True"}]}}]' <<<'[]')"
+end_run "$end_run_store" --at "$at"
+{ ((RC == 0)) && [ "$(cat "$store.deletes")" = "$((clock_start + 180)) job/own7-scratch-sql-0a1b2c3d" ] && [ "$(names)" = "$(printf '%s\nJob/own7\n' "$others_names" | sort)" ]; } ||
+  fail "end-run of a run lost while its instance was made did not wait and delete its tool Job at its time: exit $RC, deleted $(cat "$store.deletes" 2>/dev/null): $(cat "$tmp/out")"
+pass "end-run of a run that is lost while its instance is made waits for its time and deletes the scratch tool's Job then"
+
+STORE=$store LOADTEST_CLUSTER_ROOT=$tmp/root-end-run-pod CLUSTER_TEST_OVERRIDE='sleep() { touch "$STORE.napping"; command sleep 30; }' \
+  bash "$tmp/cluster-override.sh" end-run --namespace "$ns" --job own7 --at "$(date -u -d "+1 hour" +%Y-%m-%dT%H:%M:%SZ)" >"$tmp/out" 2>&1 &
+stopped=$!
+until [ -e "$store.napping" ] || ! kill -0 "$stopped" 2>/dev/null; do "$real_sleep" 0.1; done
+stop_at=$EPOCHSECONDS
+kill -TERM "$stopped"
+wait "$stopped" && RC=0 || RC=$?
+{ ((RC == 143)) && ((EPOCHSECONDS - stop_at < 10)); } || fail "a stopped end-run pod ended $((EPOCHSECONDS - stop_at)) s after its stop with status $RC: $(cat "$tmp/out")"
+pass "an end-run pod that is stopped, as an eviction does, ends at once, so its successor alone ends the run"
+
 fill "$(jq -c '. + [{kind: "Service", metadata: {name: "own7-stray", labels: {}}}]' <<<"$objects")"
 end_run "$end_run_store" --at "$at"
 { ((RC != 0)) && grep -qF 'carry no run label, so nothing deleted them: service/own7-stray' "$tmp/out"; } || fail "end-run passed over a part of the run without its label: exit $RC: $(cat "$tmp/out")"
 pass "end-run fails, naming it, where a part named as the run's carries no run label"
+
+# shellcheck disable=SC2016 # expanded by cluster.sh's shell when the override runs
+bad='now() { printf 1800000000; }; scratch_clone() { printf "clone ends %s\n" "$3"; exit 0; }
+main() { declare -gA OPT=([delete-after]=$1); prepare_m1_clone copy1 p1; }'
+for want in "2027-01-15T14:00:00Z 2027-01-15T14:00:00Z" "2027-01-16T19:00:00Z 2027-01-15T20:00:00Z"; do
+  run_cluster_override "$bad" "${want% *}"
+  grep -qxF "clone ends ${want#* }" "$tmp/out" || fail "the 1x clone of a copy that ends at ${want% *} does not end at ${want#* }: $(cat "$tmp/out")"
+done
+pass "prepare's 1x clone ends after 12 hours or with its copy, whichever comes first"
 
 image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'a%.0s' {1..64})
 at=$(date -u -d "+5 hours" +%Y-%m-%dT%H:%M:%SZ)

@@ -972,9 +972,10 @@ prepare_search_build_wait() {
 }
 
 prepare_m1_clone() {
-  local started line
-  started=$(utc_ms)
-  scratch_clone "$1" "$2-m1" "$(hold_at $(($(now) + PREPARE_M1_HOURS * 3600)))"
+  local started line end copy_end
+  started=$(utc_ms) end=$(($(now) + PREPARE_M1_HOURS * 3600))
+  copy_end=$(date -u -d "${OPT[delete-after]}" +%s) || die "prepare: reading --delete-after '${OPT[delete-after]}' failed"
+  scratch_clone "$1" "$2-m1" "$(hold_at $((end < copy_end ? end : copy_end)))"
   PREPARE_M1=$SCRATCH_SQL_NAME line=$RUN_DIR/instance-$SCRATCH_SQL_NAME.json
   PREPARE_M1_ADDRESS=$(jq -er '.address | strings' "$line") && PREPARE_M1_SECRET=$(jq -er '.secret | strings' "$line") ||
     die "prepare: reading the 1x clone $PREPARE_M1's address and login Secret from $line failed"
