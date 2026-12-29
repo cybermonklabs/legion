@@ -29,6 +29,12 @@ func TestDeliveryStateMigrationsRetryEventWritersWithoutBlockingReaders(t *testi
 			before := migrationBefore(t, row.version)
 			database := openMigratedTestStore(t, before)
 			set := migrationsThrough(t, row.version)
+			if row.version == 20261229093646 {
+				name := "migrations/" + row.name
+				file := *set[name]
+				file.Data = []byte("alter table events add column migration_lock_control boolean;\n" + string(file.Data))
+				set[name] = &file
+			}
 			fake := underLocking(database, 0)
 			logs := captureLogs(t)
 			var original string
