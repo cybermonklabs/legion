@@ -101,7 +101,7 @@ func guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, removed, re
 	}
 	for _, slot := range workflow.Tasks {
 		id, dropping := removed[slot.Key]
-		if !dropping || slot.Cancelled {
+		if !dropping || slot.Cancelled || (!slot.Ready && !slot.LaunchReady) {
 			continue
 		}
 		var reported *workflowstore.TaskAttempt
