@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -182,14 +181,13 @@ func TestASessionMovesLockSentWithAPlainExecIsCutAtTheRolesDefault(t *testing.T)
 	}
 }
 
-// The Inbox's mark-all transaction bounds every statement at inboxReadStatementTimeout
-// (boundInboxStatements), its owner-lock waits included (store.QueueLockWait,
-// store.LiftDefaultStatementTimeout): the helper lifts only the role's default and keeps a bound
-// the transaction set of its own. With the test server's inboxStatementBound well below the role's
-// default, a held issue owner lock ends the mark-all's request with SQLSTATE 57014 at that bound
-// while the holder still holds the lock, and a holder let go before a longer bound lets the same
-// request succeed and mark the thread. The test records, inside public.owner_lock, the
-// statement_timeout that request's owner lock runs under, and wants exactly the Inbox's own.
+// The Inbox's mark-all transaction bounds its SQL statements at inboxReadStatementTimeout
+// (boundInboxStatements), while waiting for a busy owner goes through BeginInTurn's queue and does
+// not end at that statement bound. With inboxStatementBound well below the role's default, a held
+// issue owner lets the request wait past the statement bound and store its mark once released; a
+// SQL statement blocked by a table lock ends at the Inbox's bound with SQLSTATE 57014 and marks
+// nothing; and a table lock released before a longer bound lets the request succeed with its update
+// running under that bound.
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault), and each statement of the mark-all that is to succeed has to end inside longerBound, two thirds of the role's 30 s (store.RoleStatementTimeout), a wall-clock bound parallel tests' load could push past.
 func TestTheInboxsLockWaitsKeepItsOwnBound(t *testing.T) {
@@ -198,92 +196,81 @@ func TestTheInboxsLockWaitsKeepItsOwnBound(t *testing.T) {
 		shortBound  = 200 * time.Millisecond
 		longerBound = store.RoleStatementTimeout * 2 / 3
 	)
-	t.Run("ends at the Inbox's own bound while the owner lock is held", func(t *testing.T) {
+	t.Run("an owner wait outlasts the statement bound and stores the mark once", func(t *testing.T) {
 		handler, database, _ := newTestServer(t, testServerOptions{
-			settle:              time.Hour,
-			inboxStatementBound: shortBound,
+			settle: time.Hour, inboxStatementBound: shortBound,
 		})
-		issue := createInteractionIssue(t, handler, "INBX", "Inbox kept bound", "A spec")
-		seedUnreadThread(t, handler, "/api/v1/issues/"+issue.Key+"/comments", "Still bounded?")
+		issue := createInteractionIssue(t, handler, "INBX", "Inbox waits", "A spec")
+		thread := seedUnreadThread(t, handler, "/api/v1/issues/"+issue.Key+"/comments", "Still unread?")
 		through := databaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano)
-
-		holder, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the holder's transaction: %v", err)
-		}
-		defer func() { _ = holder.Rollback(ctx) }()
-		if err := store.LockOwner(ctx, holder, store.IssueOwner(issue.Key)); err != nil {
+		bounds := storetest.RecordStatementTimeouts(t, database, "user_threads", "update")
+		holder := beginGateHold(t, database, "the marked issue")
+		if err := store.LockOwner(ctx, holder.tx, store.IssueOwner(issue.Key)); err != nil {
 			t.Fatalf("hold %s's owner lock: %v", issue.Key, err)
 		}
-
-		request := newDispatchRequest(t, http.MethodPost, "/api/v1/me/inbox/read", map[string]any{"read_through": through}, "alice")
-		response := httptest.NewRecorder()
-		logged := captureLog(t)
+		answered := serveRequest(t, handler, http.MethodPost, "/api/v1/me/inbox/read",
+			map[string]any{"read_through": through}, "alice")
+		awaitMarkTurnPlaces(t, database, holder.tx, 1, 0, answered)
 		began := time.Now()
-		handler.ServeHTTP(response, request.WithContext(testwait.Context(t)))
-		elapsed := time.Since(began)
-		logText := logged.String()
-		if response.Code != http.StatusInternalServerError ||
-			!strings.Contains(logText, "error.sqlstate=57014") || !strings.Contains(logText, "site=api.(*server).markInboxReadUnder:") {
-			t.Fatalf("mark-all answered %d %s after %s, want 500 from SQLSTATE 57014 at its own %s bound:\n%s",
-				response.Code, response.Body.String(), elapsed, shortBound, logText)
+		testwait.Quiet(t, "the mark's answer while its owner is held past the statement bound", answered, shortBound*2,
+			"the queue wait has no length limit; only waiting longer than the statement bound can show it does not end the request")
+		t.Logf("the owner stayed held for %s after the writer queued, longer than the %s statement bound", time.Since(began), shortBound)
+		holder.release()
+		response := awaitResponse(t, answered)
+		if response.Code != http.StatusOK || markedBy(t, response) != 1 {
+			t.Fatalf("the mark after the owner was released answered %d %s, want 200 marking one thread", response.Code, response.Body.String())
 		}
-		if elapsed < shortBound {
-			t.Fatalf("mark-all failed after %s, before its own %s bound:\n%s", elapsed, shortBound, logText)
+		if got, _ := readThrough(t, database, thread); got.IsZero() {
+			t.Fatal("the mark was not stored")
+		}
+		if ran := bounds(database.Pool); !slices.Equal(ran, []time.Duration{shortBound}) {
+			t.Fatalf("the stored mark's updates ran under statement_timeout %v, want once at %s", ran, shortBound)
 		}
 	})
-	t.Run("succeeds when the holder lets go before the bound", func(t *testing.T) {
-		database := storetest.Open(t)
-		if _, err := database.Pool.Exec(ctx, `
-			create table shared_owner_locks ();
-			alter function public.owner_lock(text, integer, text[], double precision, double precision) rename to owner_lock_itself;
-			create function public.owner_lock(lock_mode text, lock_namespace integer, lock_keys text[],
-				legacy_window_secs double precision, mark_window_secs double precision)
-			returns table (locked_key text, legacy_fleet boolean) language plpgsql as $$
-			begin
-				if lock_mode = 'shared' then
-					insert into shared_owner_locks default values;
-				end if;
-				return query select * from public.owner_lock_itself(lock_mode, lock_namespace, lock_keys, legacy_window_secs, mark_window_secs);
-			end $$
-		`); err != nil {
-			t.Fatalf("record each shared owner lock where it is taken: %v", err)
+	t.Run("a SQL statement waiting for a table ends at the Inbox bound", func(t *testing.T) {
+		handler, database, _ := newTestServer(t, testServerOptions{
+			settle: time.Hour, inboxStatementBound: shortBound,
+		})
+		issue := createInteractionIssue(t, handler, "INBX", "Inbox statement bound", "A spec")
+		thread := seedUnreadThread(t, handler, "/api/v1/issues/"+issue.Key+"/comments", "Still bounded?")
+		before, _ := readThrough(t, database, thread)
+		through := databaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano)
+		holder := holdGateThread(t, database)
+		logged := captureLog(t)
+		began := time.Now()
+		response := postInboxRead(t, handler, "alice", map[string]any{"read_through": through})
+		elapsed := time.Since(began)
+		if response.Code != http.StatusInternalServerError || !strings.Contains(logged.String(), "error.sqlstate=57014") {
+			t.Fatalf("mark-all answered %d %s after %s, want 500 from SQLSTATE 57014 at its %s statement bound:\n%s",
+				response.Code, response.Body.String(), elapsed, shortBound, logged.String())
 		}
-		bounds := storetest.RecordStatementTimeouts(t, database, "shared_owner_locks", "insert")
-		handler, _, _ := newTestServer(t, testServerOptions{
-			store:               database,
-			settle:              time.Hour,
-			inboxStatementBound: longerBound,
+		if elapsed < shortBound {
+			t.Fatalf("mark-all failed after %s, before its %s statement bound", elapsed, shortBound)
+		}
+		holder.release()
+		if after, _ := readThrough(t, database, thread); !after.Equal(before) {
+			t.Fatalf("the failed statement moved the mark from %s to %s", before, after)
+		}
+	})
+	t.Run("succeeds when the table holder lets go before the bound", func(t *testing.T) {
+		handler, database, _ := newTestServer(t, testServerOptions{
+			settle: time.Hour, inboxStatementBound: longerBound,
 		})
 		issue := createInteractionIssue(t, handler, "INBX", "Inbox released", "A spec")
 		seedUnreadThread(t, handler, "/api/v1/issues/"+issue.Key+"/comments", "Released in time?")
 		through := databaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano)
-
-		holder, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the holder's transaction: %v", err)
-		}
-		defer func() { _ = holder.Rollback(ctx) }()
-		if err := store.LockOwner(ctx, holder, store.IssueOwner(issue.Key)); err != nil {
-			t.Fatalf("hold %s's owner lock: %v", issue.Key, err)
-		}
-
-		answered := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
-			answered <- postInboxRead(t, handler, "alice", map[string]any{"read_through": through})
-		}()
-		if early, answeredEarly, _ := storetest.AwaitOwnerLockWaiter(t, database, "the Mark all read", answered); answeredEarly {
-			t.Fatalf("mark-all answered %d %s while this test held %s's owner lock", early.Code, early.Body.String(), issue.Key)
-		}
-		if err := holder.Commit(ctx); err != nil {
-			t.Fatalf("let %s's owner lock go: %v", issue.Key, err)
-		}
+		bounds := storetest.RecordStatementTimeouts(t, database, "user_threads", "update")
+		holder := holdGateThread(t, database)
+		answered := serveRequest(t, handler, http.MethodPost, "/api/v1/me/inbox/read",
+			map[string]any{"read_through": through}, "alice")
+		storetest.WaitForStatementBehind(t, database, holder.tx, inboxReadLockThreads+" nowait")
+		holder.release()
 		if response := awaitResponse(t, answered); response.Code != http.StatusOK || markedBy(t, response) != 1 {
-			t.Fatalf("mark-all once the holder let go: status=%d body=%s, want 200 marking the 1 thread",
+			t.Fatalf("mark-all once the table holder let go: status=%d body=%s, want 200 marking one thread",
 				response.Code, response.Body.String())
 		}
 		if ran := bounds(database.Pool); !slices.Equal(ran, []time.Duration{longerBound}) {
-			t.Fatalf("the mark-all's shared owner locks ran under statement_timeout %v, want one at the Inbox's own %s", ran, longerBound)
+			t.Fatalf("the mark-all's update ran under statement_timeout %v, want once at %s", ran, longerBound)
 		}
 	})
 }
