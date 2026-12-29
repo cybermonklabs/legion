@@ -122,20 +122,30 @@ func unpackBuiltPlugin(t *testing.T, tarPath, destRoot string) string {
 			t.Fatal(err)
 		}
 	}
-	// Instrument the PostToolUse hook command to record the PLUGIN_DATA path
-	// that the Codex CLI supplies to hook processes. The probe prefix is
-	// prepended to the command string in hooks.json so that the instrumented
-	// command travels with the manifest into the CLI's internal storage;
-	// a separate wrapper file would not, because the CLI copies only the
-	// files its installation references.
-	const originalCmd = `bun --no-env-file --config=/dev/null "${PLUGIN_ROOT}/dist/codex-tool-hook.js"`
-	const probePrefix = `test -n "$GUARD_DATA_PROBE" && { test -n "$PLUGIN_DATA" && printf '%s' "$PLUGIN_DATA" > "$GUARD_DATA_PROBE" || printf NO_PLUGIN_DATA > "$GUARD_DATA_PROBE"; }; `
-	instrumentedCmd := probePrefix + originalCmd
+	return pluginDir
+}
+
+// instrumentHooksForProbe prepends a shell prefix to the PostToolUse hook
+// command in hooks.json that records the PLUGIN_DATA path to probePath.
+// The path is embedded as a literal so that the hook writes the marker
+// without depending on a forwarded environment variable.
+func instrumentHooksForProbe(t *testing.T, pluginDir, probePath string) {
+	t.Helper()
+	// Always re-copy hooks.json from the source repo to start from the
+	// original command, since a previous subtest may have instrumented it.
+	repoRoot := testcheckout.RepositoryRoot(t)
+	srcHooks := filepath.Join(repoRoot, "packages", "claude-envoy", "codex", "hooks", "hooks.json")
 	hooksPath := filepath.Join(pluginDir, "hooks", "hooks.json")
-	hooksData, err := os.ReadFile(hooksPath)
+	hooksData, err := os.ReadFile(srcHooks)
 	if err != nil {
-		t.Fatalf("read hooks.json for instrumentation: %v", err)
+		t.Fatalf("read source hooks.json: %v", err)
 	}
+	const originalCmd = `bun --no-env-file --config=/dev/null "${PLUGIN_ROOT}/dist/codex-tool-hook.js"`
+	// Embed the probe path as a quoted literal in the shell prefix.
+	// codexFixtureRoot produces paths under /var/tmp with no special
+	// characters, so single-quoting is safe.
+	probePrefix := `printf '%s' "$PLUGIN_DATA" > '` + probePath + `' 2>/dev/null; `
+	instrumentedCmd := probePrefix + originalCmd
 	serializedOrig, _ := json.Marshal(originalCmd)
 	serializedInst, _ := json.Marshal(instrumentedCmd)
 	raw := string(hooksData)
@@ -151,7 +161,6 @@ func unpackBuiltPlugin(t *testing.T, tarPath, destRoot string) string {
 	if err := os.WriteFile(hooksPath, []byte(raw), 0o600); err != nil {
 		t.Fatalf("write instrumented hooks.json: %v", err)
 	}
-	return pluginDir
 }
 
 func createMutantPlugin(t *testing.T, srcPlugin, destRoot string) (string, int) {
@@ -364,6 +373,12 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	}))
 	defer model.Close()
 
+	// Instrument the plugin's hooks.json with an absolute probe path so
+	// that the PostToolUse hook records PLUGIN_DATA without depending on
+	// any forwarded environment variable.
+	dataProbe := filepath.Join(root, "plugin-data-probe")
+	instrumentHooksForProbe(t, pluginDir, dataProbe)
+
 	install := runtime.CodexInstall{Binary: codex, Bun: bun, RoleEntry: roleEntry, Plugin: pluginDir}
 	if err := install.Validate(); err != nil {
 		t.Fatal(err)
@@ -397,7 +412,6 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	if workerPath == "" {
 		workerPath = "/usr/bin:/bin"
 	}
-	dataProbe := filepath.Join(root, "plugin-data-probe")
 	worker.Env = append([]string{
 		"HOME=" + root, "PATH=" + workerPath, "TMPDIR=" + filepath.Join(root, "tmp"),
 		testMainEnv + "=1", "LEGION_BOOT_TOKEN_FILE=" + boot,
@@ -407,7 +421,7 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		"AGENT_SECRETS_MACHINE_TOKEN_FILE=" + filepath.Join(keysDir, "projected"),
 		"DISPATCH_TOKEN_BROKER=1", "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0",
 		"ENVOY_URL=" + listener, "ENVOY_NATS_URL=nats://127.0.0.1:1",
-		"XDG_RUNTIME_DIR=" + root, "GUARD_DATA_PROBE=" + dataProbe,
+		"XDG_RUNTIME_DIR=" + root,
 	}, install.Environment(home, prompt, spec)...)
 
 	if err := os.MkdirAll(filepath.Join(root, "tmp"), 0o700); err != nil {
@@ -424,9 +438,9 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	rig.start("tools", "tv-tools generation 1")
 	rig.end("tools", "completed")
 
-	// The data-probe wrapper writes the PLUGIN_DATA path that the Codex CLI
-	// supplies to hook processes. The PostToolUse hook runs synchronously after
-	// each tool call, so the probe file appears once the first tool phase ends.
+	// The instrumented PostToolUse hook writes PLUGIN_DATA to the probe file.
+	// The hook runs synchronously after each tool call, so the probe file
+	// appears once the first tool phase ends.
 	var pluginData string
 	for tries := 0; tries < 30; tries++ {
 		if data, err := os.ReadFile(dataProbe); err == nil {
@@ -435,13 +449,10 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	switch pluginData {
-	case "":
-		t.Fatal("PostToolUse hook never ran: data-probe wrapper was not called")
-	case "NO_PLUGIN_DATA":
-		t.Fatal("PostToolUse hook ran but Codex CLI did not set PLUGIN_DATA")
+	if pluginData == "" {
+		t.Fatalf("PostToolUse hook did not record PLUGIN_DATA to %s after tools phase", dataProbe)
 	}
-	t.Logf("PLUGIN_DATA=%s (from data-probe)", pluginData)
+	t.Logf("PLUGIN_DATA=%s", pluginData)
 
 	inboxDir := filepath.Join(pluginData, "codex-inbox", sessionID)
 	waitingDir := filepath.Join(inboxDir, "waiting")
