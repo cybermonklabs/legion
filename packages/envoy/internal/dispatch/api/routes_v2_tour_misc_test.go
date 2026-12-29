@@ -495,3 +495,5 @@ func (tour *routeTour) searchRecord(t *testing.T) (string, displaymodel.SearchRe
 	awaitBackgroundWrites(t, tour.served)
 	return answer.SearchID, answer.Items[0]
 }
+
+const tourDeployCommit = "0123456789abcdef0123456789abcdef01234567"
