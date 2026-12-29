@@ -20,6 +20,8 @@ export const kbdHint = `${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 export const borderDefault = "border-line";
 export const borderStrong = "border-line-strong";
 export const focusVisibleRing = "focus-visible:ring-focus";
+export const pressClearance = "xl:any-pointer-coarse:gap-y-5";
+export const pressClearanceAbove = "xl:any-pointer-coarse:pt-2.5";
 export const listFocusRing = `outline-none focus-visible:ring-2 ${focusVisibleRing}`;
 export const workspaceDropTarget = {
   border: "border-focus",
