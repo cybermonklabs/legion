@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { B, bench, C, HOUR, SESSION } from "../../test/native/session-mail/bench";
+import { B, bench, C, digest, HOUR, SESSION } from "../../test/native/session-mail/bench";
 
 const seqs = (copies: readonly { readonly log_seq: bigint }[]) =>
   copies.map(({ log_seq }) => log_seq);
@@ -137,4 +137,17 @@ test("a list that waits for the log keeps the number above which it has to stand
   service.growLog(7n);
   expect(await program.known()).toMatchObject({ list_seq: 8n, list_read: true });
   expect(service.list(SESSION)?.topics).toHaveLength(2);
+});
+
+test("a log of a new identity is no reason to copy again what fan-out had read: the gap tells of lost copies", async () => {
+  const { service, program, store } = bench();
+  await program.signIn();
+  const { mailboxes } = service.moment();
+  store(1);
+  const { log } = service.moment();
+  service.restore({ log, mailboxes }, { log: "log-2", mailboxes: "mailbox-2" });
+  store(2);
+  const { copies, gaps } = await program.page();
+  expect(copies.map(({ message_id }) => message_id)).toEqual([digest(2)]);
+  expect(gaps).toHaveLength(1);
 });
