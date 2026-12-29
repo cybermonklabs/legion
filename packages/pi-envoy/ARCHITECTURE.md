@@ -38,7 +38,8 @@ claude-envoy is the same design for Claude Code.
 
 - On a host that exposes `sendMessageConfirmed` and `appendEntryConfirmed`, every card and host record waits for confirmed storage before answering `done`, and storage outages keep frames pending with `progress` rather than failing or giving up while the host holds acting model requests and tells the person which store does not answer.
   The save of an entry that Oh My Pi repeats by itself stays Oh My Pi's, and the plugin's one hold covers the saves and reads that the plugin asks for.
-  The plugin tells the agent nothing of a store that does not answer, since Oh My Pi says it.
+  Oh My Pi tells of its store only while a request waits behind a card that it took, so the plugin tells the agent itself of a message that waits for the records before that, and of a start that cannot open them, and says nothing while such a card is out.
+  That line is an ordinary message, which holds no request, and it waits for an idle host as every notice does, since a running turn would run one more model turn for it.
   The records' first entry of a journal is saved before its first card, since the first confirmation of a journal can wait for other sessions' writes, and a card holds the model's requests while it waits.
   Oh My Pi waits for the plugin's event handlers, so a handler waits for a written message to settle only on a host that confirms nothing, which lists the message at once, and never on a confirming host, whose store can be out.
   Older hosts without those calls use the same projection and repeat matcher in unconfirmed mode and do not advertise durable gap confirmation.

@@ -39,6 +39,7 @@ import {
   RECORDED_STREAM,
   type RecordedHostOptions,
   sessionMail,
+  untoldOutage,
 } from "../test/confirmed-host";
 import {
   onPassClock,
@@ -293,6 +294,131 @@ describe("a delivery is answered after what it did is saved", () => {
         ).toEqual(["words outage-1", "words outage-2", "words outage-3"]);
       });
     })
+  );
+
+  test(
+    "an agent whose message waits for the records more than a minute reads why, and the line is saved once the store answers",
+    inRow(async () => {
+      const journal = new ConfirmedJournal();
+      const host = await bootRecordedHost("outage-told", journal);
+
+      await onPassClock(async (clock) => {
+        journal.fail(new Error("EIO: the session store does not answer"));
+        const inbox = host.relay(1, sessionMail("held"));
+        await clock.steps(MINUTE, 1_000);
+        expect(host.shown("Envoy inbound")).toEqual([]);
+
+        await clock.steps(10 * MINUTE, 5_000);
+        expect(host.shown("").map(({ content }) => content)).toEqual([
+          expect.stringContaining("EIO: the session store does not answer"),
+        ]);
+        expect(journal.reopened().cards("Envoy inbound")).toEqual([]);
+
+        journal.fail(undefined);
+        await clock.steps(MINUTE, 1_000);
+        expect(host.settled(inbox)).toEqual(["done"]);
+        const shown = host.shown("").map(({ content }) => content);
+        expect(shown.slice(0, 3)).toEqual([
+          expect.stringContaining("Envoy inbound unavailable"),
+          expect.stringContaining("Envoy inbound restored"),
+          expect.stringContaining("words held"),
+        ]);
+        expect(journal.reopened().cards("Envoy inbound unavailable")).toHaveLength(1);
+      });
+    })
+  );
+
+  test(
+    "an agent at work hears that a person's message waits for the records once its turn has ended",
+    inRow(async () => {
+      const journal = new ConfirmedJournal();
+      const host = await bootRecordedHost("outage-told-working", journal);
+      await host.startTurn();
+
+      await onPassClock(async (clock) => {
+        journal.fail(new Error("EIO: the session store does not answer"));
+        host.relay(1, personMail());
+        await clock.steps(5 * MINUTE, 5_000);
+        expect(host.shown("Envoy inbound")).toEqual([]);
+
+        await host.abortTurn();
+        await clock.steps(1_000, 250);
+        expect(host.shown("Envoy inbound unavailable")).toHaveLength(1);
+      });
+    })
+  );
+
+  test(
+    "while Oh My Pi waits for the store with a card that it took, the plugin says nothing of its own",
+    inRow(async () => {
+      const journal = new ConfirmedJournal();
+      const host = await bootRecordedHost("outage-taken", journal);
+      await settlement(host, host.relay(1, sessionMail("before")));
+
+      await onPassClock(async (clock) => {
+        journal.fail(new Error("EIO: the session store does not answer"));
+        const inbox = host.relay(2, sessionMail("taken"));
+        await clock.steps(5 * MINUTE, 5_000);
+        expect(journal.cards("words taken")).toHaveLength(1);
+        expect(host.settled(inbox)).toEqual([]);
+
+        journal.fail(undefined);
+        await clock.steps(MINUTE, 1_000);
+        expect(host.settled(inbox)).toEqual(["done"]);
+        expect(host.shown("Envoy inbound")).toEqual([]);
+      });
+    })
+  );
+
+  test.each([
+    [
+      "refuses",
+      () => Promise.reject(new Error("EIO: the session store does not answer")),
+      "EIO: the session store does not answer",
+    ],
+    ["never answers", () => Promise.withResolvers<never>().promise, "the store has not answered"],
+  ] as const)(
+    "a start whose store %s tells the agent why, once, and takes its mail once the store answers",
+    (label, answer, reason) =>
+      inRow(async () => {
+        const before = new ConfirmedJournal();
+        const earlier = await bootRecordedHost(`outage-before-${label}`, before);
+        await settlement(earlier, earlier.relay(1, sessionMail("earlier")));
+        await earlier.kill();
+
+        const journal = before.reopened();
+        const confirm = journal.confirm.bind(journal);
+        let isDown = true;
+        let isAsked = false;
+        journal.confirm = (reference) => {
+          if (!isDown) return confirm(reference);
+          isAsked = true;
+          return answer();
+        };
+        await onPassClock(async (clock) => {
+          const booting = bootRecordedHost(`outage-start-${label}`, journal);
+          await clock.wait("the start to ask its store", () => isAsked);
+          const host = await clock.stepping("the start", booting, 2 * MINUTE, 1_000);
+          const beats = async (count: number): Promise<void> => {
+            for (let beat = 0; beat < count; beat += 1) {
+              await clock.steps(15_000, 1_000);
+              await host.beat();
+            }
+          };
+          await beats(20);
+          expect(host.shown("Envoy inbound").map(({ content }) => content)).toEqual([
+            expect.stringContaining(reason),
+          ]);
+
+          isDown = false;
+          await beats(15);
+          expect(host.shown("Envoy inbound restored")).toHaveLength(1);
+          const inbox = host.relay(2, sessionMail("after"));
+          await clock.wait("the message's answer", () => host.settled(inbox).length > 0);
+          expect(host.settled(inbox)).toEqual(["done"]);
+          expect(host.shown("words after")).toHaveLength(1);
+        });
+      })()
   );
 
   test(
@@ -3226,7 +3352,12 @@ describe("showCard under confirmed request durability", () => {
       getLeafId: () => journal.branch().at(-1)?.id ?? null,
       getSessionId: () => journal.sessionId,
     } as unknown as SessionContext["sessionManager"];
-    const runtime = createRecordRuntime({ host, manager, log: () => undefined });
+    const runtime = createRecordRuntime({
+      host,
+      manager,
+      log: () => undefined,
+      outage: untoldOutage(),
+    });
     try {
       const withdrawn = {
         sessionId: journal.sessionId,

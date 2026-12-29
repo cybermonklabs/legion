@@ -8,6 +8,7 @@ import {
   earlierRow,
   RECORDED_MESSAGE,
   RECORDED_SESSION,
+  untoldOutage,
 } from "../test/confirmed-host";
 import type { RecordHost } from "./host-records";
 import { createRecordRuntime, type RecordRuntime } from "./record-runtime";
@@ -40,6 +41,7 @@ function runtimeOver(journal: ConfirmedJournal): RecordRuntime {
     host: { appendEntryConfirmed, sendMessageConfirmed } as unknown as RecordHost,
     manager,
     log: () => undefined,
+    outage: untoldOutage(),
   });
   open.push(runtime);
   return runtime;

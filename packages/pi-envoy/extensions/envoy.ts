@@ -137,6 +137,7 @@ import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
 import { decideDelivery, type HandledIdentity, wordsKey } from "@legion/envoy-client/host/identity";
 import { decideCommand } from "@legion/envoy-client/host/legacy-takeover";
 import type { CommandPayload, DeliveryWork, RecordView } from "@legion/envoy-client/host/records";
+import { type RecordsOutage, recordsOutage } from "@legion/envoy-client/host/records-outage";
 import { type SavedFollows, savedFollows } from "@legion/envoy-client/host/saved-follows";
 import type { InboundSubscription } from "@legion/envoy-client/inbound-connection";
 import {
@@ -999,6 +1000,7 @@ interface EnvoyExtensionState {
   shortRegistry: { sessionID: string; keys: Map<string, string> } | undefined;
   relay: Relay | undefined;
   stoppedRelay: Relay | undefined;
+  openingRecords: RecordRuntime | undefined;
   listenerAdvertisedSubagentDirect: boolean;
   passFailure: { readonly sessionID: string; readonly text: string } | undefined;
   unsubscribeRuntime: (() => void) | undefined;
@@ -1042,6 +1044,7 @@ function newEnvoyExtensionState(): EnvoyExtensionState {
     shortRegistry: undefined,
     relay: undefined,
     stoppedRelay: undefined,
+    openingRecords: undefined,
     listenerAdvertisedSubagentDirect: false,
     passFailure: undefined,
     unsubscribeRuntime: undefined,
@@ -5047,7 +5050,9 @@ function installDelivery(
     const open: OpenFrame = { frame, answered: answered.promise };
     owner.frames.add(open);
     try {
-      await routeRelayed(owner, open);
+      const routed = routeRelayed(owner, open);
+      owner.records.waits(routed.then(() => answered.promise));
+      await routed;
     } catch (error) {
       owner.frames.delete(open);
       throw error;
@@ -5325,6 +5330,8 @@ function installDelivery(
 
   const closeRelay = (): void => {
     if (vars.shuttingDown) stopAnswers();
+    vars.openingRecords?.close();
+    vars.openingRecords = undefined;
     const owner = vars.relay;
     if (owner === undefined) return;
     vars.relay = undefined;
@@ -7333,6 +7340,7 @@ function installReconcile(
     heldSessions,
     sessionBack,
     unwritten,
+    sendNotice,
     followed,
     pendingSubagentRemovals,
     childTopicHeld,
@@ -7368,6 +7376,18 @@ function installReconcile(
     later.releaseSubagentInterests(...args);
   const carriesSession: EnvoyExtensionLater["carriesSession"] = (...args) =>
     later.carriesSession(...args);
+  const outages = new Map<string, RecordsOutage>();
+  const outageOf = (session: string): RecordsOutage => {
+    let outage = outages.get(session);
+    if (outage === undefined) {
+      outage = recordsOutage({
+        show: (text) => sendNotice(text),
+        stopping: () => vars.shuttingDown || !later.sessionOpen(session),
+      });
+      outages.set(session, outage);
+    }
+    return outage;
+  };
   let heartbeatRegistered = false;
   const ensureHeartbeat = (context: SessionContext): void => {
     if (heartbeatRegistered) return;
@@ -7906,7 +7926,9 @@ function installReconcile(
         host: pi,
         manager: context.sessionManager,
         log: (message, detail) => logger.warn(message, detail),
+        outage: outageOf(host),
       });
+      vars.openingRecords = records;
       const opened = await records.open();
       if (opened.kind !== "found") {
         records.close();
@@ -7920,6 +7942,7 @@ function installReconcile(
         records.close();
         throw error;
       }
+      vars.openingRecords = undefined;
       vars.relay = createRelay(host, records, opened.value, ledger);
       void records.confirmLateRows().catch(() => undefined);
       void vars.relay.tellUntold();

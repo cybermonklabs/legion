@@ -9,6 +9,8 @@ body: |-
   the plugin waits until the session's store holds them, keeps messages open while the store does not
   answer, and confirms a told loss to the listener. On an older release the records say that they are
   not confirmed.
+  An agent whose message, or whose start, has waited more than a minute for the records gets one
+  notice with the reason, and one more when they answer again.
   A card for a session that Oh My Pi has left goes back to the stream and shows only in that session.
   A session started with `/new` follows none of the topics of the one it replaces, and a resumed
   session follows its own again. A role's topics last until the posts stored before its end have come.

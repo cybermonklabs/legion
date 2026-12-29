@@ -224,6 +224,10 @@ While the session store does not answer, the frame stays pending with `progress`
 or given up; on a confirming host, Oh My Pi holds model requests that would act on an unconfirmed
 message, tells the person which store does not answer, keeps their prompt to send once the store
 answers, and lets an abort end the turn.
+Once a message has waited more than a minute for the records without such a card, or a start has
+failed to open them for that long, the agent gets one notice, `Envoy inbound unavailable`, with the
+reason, and one more when the records answer again. Neither starts a turn, and an agent at work gets
+them when its turn has ended.
 It answers `nak` when the host leaves the frame unwritten and unsettled outside a store outage.
 When the relay closes, it answers `nak` for each open frame at once, except where a confirming host
 took a card and has not said what became of it: such a frame waits for that, at most 30 seconds or
