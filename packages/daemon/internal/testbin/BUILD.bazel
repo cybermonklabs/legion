@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "fileurl.go",
         "gh.go",
+        "gh_launch.go",
         "natives.go",
         "omp.go",
         "omp_worker_settings.go",

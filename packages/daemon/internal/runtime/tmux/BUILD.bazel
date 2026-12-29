@@ -126,6 +126,7 @@ go_test(
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
     tools = [
+        "gh",
         "omp",
         "tmux",
     ],  # keep

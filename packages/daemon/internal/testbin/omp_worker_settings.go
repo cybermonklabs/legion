@@ -28,13 +28,7 @@ type OMPSettingsProbe struct {
 func NewOMPSettingsProbe(t *testing.T, runfileEnv string, scratchVariables ...string) *OMPSettingsProbe {
 	t.Helper()
 	omp := OMP(t)
-	legion := os.Getenv("LEGION_TEST_BUILT_LEGION")
-	if legion == "" {
-		legion = binary(t, runfileEnv, "compiled Legion")
-		if !filepath.IsAbs(legion) {
-			legion = filepath.Join(os.Getenv("TEST_SRCDIR"), filepath.FromSlash(legion))
-		}
-	}
+	legion := BuiltLegion(t, runfileEnv)
 	dir := OMPDir(t)
 	home := filepath.Join(dir, "home")
 	OMPHome(t, omp, home)
