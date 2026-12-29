@@ -1799,3 +1799,61 @@ test("a suggestion opened in the Threads tab shows its replacement in its root t
     await alice.close();
   }
 });
+
+// SLOW(>=2s): it opens the Threads tab four times and the Conversation tab twice.
+test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Conversation tab shows, and Unpin there takes it out", async ({
+  browser,
+}) => {
+  const seeded = await seedHandoffs();
+  const question = "Ship the atomic checkpoint writer today, after the nightly build?";
+  const ask = await createAsk(seeded.key, { question }, asSession());
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const panel = page.locator("#issue-threads-panel");
+    const pinIn = async (path: string) => {
+      await page.goto(path);
+      await panel.getByRole("button", { exact: true, name: "Pin" }).click();
+      await expect(panel.getByRole("button", { exact: true, name: "Unpin" })).toHaveAttribute(
+        "aria-pressed",
+        "true"
+      );
+    };
+    await pinIn(threadsAt(seeded.key, seeded.note));
+    await pinIn(threadsAt(seeded.key, ask.id));
+    await pinIn(`${threadsAt(seeded.key, seeded.second)}&section=agents`);
+
+    const pinned = async () => {
+      await page.goto(`/issues/${seeded.key}/conversation`);
+      const margin = page.getByTestId("margin-sheet");
+      await margin.getByRole("tab", { exact: true, name: "Pinned" }).click();
+      return margin.getByRole("article");
+    };
+    let cards = await pinned();
+    await expect(
+      page
+        .locator(`[data-turn="handoff:${seeded.second}"]`)
+        .getByRole("button", { exact: true, name: "Unpin" })
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(cards).toHaveCount(2);
+    await expect(
+      cards.filter({ hasText: "The mirror's clock setting needs a better name." })
+    ).toHaveCount(1);
+    await expect(cards.filter({ hasText: question })).toHaveCount(1);
+
+    await page.goto(threadsAt(seeded.key, seeded.note));
+    await panel.getByRole("button", { exact: true, name: "Unpin" }).click();
+    await expect(panel.getByRole("button", { exact: true, name: "Pin" })).toHaveAttribute(
+      "aria-pressed",
+      "false"
+    );
+    cards = await pinned();
+    await expect(cards).toHaveCount(1);
+    await expect(
+      cards.filter({ hasText: "The mirror's clock setting needs a better name." })
+    ).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});

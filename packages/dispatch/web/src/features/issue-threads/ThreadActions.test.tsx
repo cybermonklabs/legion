@@ -7,7 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { test } from "../../__tests__/unmounting-test";
 import { ApiError, api } from "../../api/client";
-import { issueQuery } from "../../api/queries";
+import { issueQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Comment,
@@ -18,10 +18,11 @@ import type {
 } from "../../api/types";
 import type { ThreadTurn } from "../inbox/ThreadBody";
 import { ThreadPane } from "../inbox/ThreadPane";
+import { resetPinState } from "../issue/pin-write";
 import commentBody from "../issue-page/threads/fixtures/comment-head.json";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { commentQuery } from "../refs/reference-target";
-import { useThreadActions } from "./ThreadActions";
+import { ConversationPin, useThreadActions } from "./ThreadActions";
 
 const ISSUE = "CORE-1";
 const READ = commentBody as unknown as CommentRead;
@@ -46,6 +47,7 @@ beforeAll(async () => {
 
 afterEach(() => {
   cleanup();
+  resetPinState();
   jest.restoreAllMocks();
 });
 
@@ -68,6 +70,7 @@ function seeded(root: Comment, issue?: Partial<IssueDetails>): DispatchQueryClie
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  client.setQueryData(userStateQuery().queryKey, {});
   client.setQueryData(commentQuery(root.id).queryKey, { ...READ, comment: root });
   if (issue !== undefined) client.setQueryData(issueQuery(ISSUE).queryKey, issue as IssueDetails);
   return client;
@@ -169,18 +172,71 @@ test("a failed Resolve says why beside the button and Retry sends it again", asy
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 });
 
-test("a reply, a thread of a closed issue and a message thread offer no action", () => {
+test("a reply offers no action, and the root of a closed issue's thread or of a message thread offers only Pin", () => {
   const reply = { ...ROOT, id: "reply-1", reply_to: ROOT.id };
   drawActions(seeded(ROOT), turnOf(reply));
   expect(screen.getByTestId("actions").textContent).toBe("");
   cleanup();
 
   drawActions(seeded(ROOT, { closed_at: "2026-11-26T12:00:00Z" }));
-  expect(screen.getByTestId("actions").textContent).toBe("");
+  expect(screen.getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual([
+    "Pin",
+  ]);
   cleanup();
 
-  drawActions(seeded(ROOT), turnOf(ROOT), { kind: "message", thread_id: "m-1" } as MyReplyRow);
-  expect(screen.getByTestId("actions").textContent).toBe("none");
+  drawActions(seeded(ROOT), { ...turnOf(ROOT), id: "m-1", kind: "message" }, {
+    kind: "message",
+    thread_id: "m-1",
+  } as MyReplyRow);
+  expect(screen.getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual([
+    "Pin",
+  ]);
+});
+
+test("Pin on a thread's root pins that thread on the issue, and the pinned thread offers Unpin", async () => {
+  const user = userEvent.setup();
+  const client = seeded(ROOT, { closed_at: null });
+  spyOn(api, "getMyState").mockResolvedValue({});
+  const put = spyOn(api, "putIssueState").mockImplementation(async (_key, state) => ({
+    dismissed: state.dismissed ?? null,
+    last_read_seq: 0,
+    pinned: false,
+    seq: state.seq ?? 0,
+  }));
+  drawActions(client);
+  await user.click(screen.getByRole("button", { name: "Pin" }));
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+  expect(put.mock.calls[0]?.[0]).toBe(ISSUE);
+  expect(put.mock.calls[0]?.[1].dismissed).toEqual([`pinned_items:comment:${ROOT.id}`]);
+  expect(await screen.findByRole("button", { name: "Unpin" })).toBeInTheDocument();
+});
+
+test("Pin on a handoff or an ask pins that item on the issue", async () => {
+  const user = userEvent.setup();
+  const client = seeded(ROOT);
+  spyOn(api, "getMyState").mockResolvedValue({});
+  const put = spyOn(api, "putIssueState").mockImplementation(async (_key, state) => ({
+    dismissed: state.dismissed ?? null,
+    last_read_seq: 0,
+    pinned: false,
+    seq: state.seq ?? 0,
+  }));
+  render(
+    <QueryClientProvider client={client}>
+      <ConversationPin id="handoff-1" issueKey={ISSUE} kind="handoff" />
+      <ConversationPin id="ask-1" issueKey={ISSUE} kind="ask" />
+    </QueryClientProvider>
+  );
+  const [handoff, ask] = screen.getAllByRole("button", { name: "Pin" });
+  if (handoff === undefined || ask === undefined) throw new Error("a Pin is missing");
+  await user.click(handoff);
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+  await user.click(ask);
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(2));
+  expect(put.mock.calls.map((call) => call[1].dismissed)).toEqual([
+    ["pinned_items:handoff:handoff-1"],
+    ["pinned_items:ask:ask-1"],
+  ]);
 });
 
 function PaneWithActions({ thread }: { readonly thread: MyReplyThreadRow }): ReactNode {

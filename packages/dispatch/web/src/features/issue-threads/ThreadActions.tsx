@@ -2,15 +2,50 @@ import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
-import { issueQuery, myRepliesKey } from "../../api/queries";
+import { issueQuery, myRepliesKey, userStateQuery } from "../../api/queries";
 import type { MyReplyRow } from "../../api/types";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { dangerText } from "../../theme/shell-classes";
+import { TurnPin } from "../conversation/ConversationCards";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { PaneFrame } from "../inbox/PaneDocument";
 import type { ThreadTurn, TurnActions } from "../inbox/ThreadBody";
+import { writePin } from "../issue/pin-write";
+import {
+  type ConversationPinKind,
+  conversationItemId,
+  isPinnedConversation,
+  stateForIssue,
+} from "../issue/pins";
 import { type CommentAction, useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { commentQuery } from "../refs/reference-target";
+
+function usePin(issueKey: string, pinId: string | undefined): readonly [boolean, () => void] {
+  const queryClient = useQueryClient();
+  const dismissed = stateForIssue(useQuery(userStateQuery()).data, issueKey).dismissed;
+  const pinned = pinId !== undefined && isPinnedConversation(dismissed ?? [], pinId);
+  const toggle = useCallback(() => {
+    if (pinId === undefined) return;
+    writePin(queryClient, issueKey, (now) => ({
+      id: pinId,
+      op: isPinnedConversation(now, pinId) ? "unpin" : "pin",
+    }));
+  }, [issueKey, pinId, queryClient]);
+  return [pinned, toggle];
+}
+
+export function ConversationPin({
+  id,
+  issueKey,
+  kind,
+}: {
+  readonly id: string;
+  readonly issueKey: string;
+  readonly kind: ConversationPinKind;
+}): ReactNode {
+  const [pinned, toggle] = usePin(issueKey, conversationItemId(kind, id));
+  return <TurnPin onPin={toggle} pinned={pinned} />;
+}
 
 export function useThreadActions(
   issueKey: string,
@@ -18,6 +53,13 @@ export function useThreadActions(
 ): TurnActions | undefined {
   const queryClient = useQueryClient();
   const id = thread?.kind === "comment" ? thread.thread_id : undefined;
+  const pinKind =
+    thread?.kind === "comment" || thread?.kind === "message" ? thread.kind : undefined;
+  const pinId =
+    pinKind === undefined || thread === undefined
+      ? undefined
+      : conversationItemId(pinKind, thread.thread_id);
+  const [pinned, togglePin] = usePin(issueKey, pinId);
   const read = useQuery({ ...commentQuery(id), enabled: false });
   const issue = useQuery({ ...issueQuery(issueKey), enabled: false });
   const closed = issue.data !== undefined && issue.data.closed_at !== null;
@@ -41,7 +83,9 @@ export function useThreadActions(
     root !== undefined && queue.actionFailure?.id === root.id ? queue.actionFailure : undefined;
   const actions = useCallback(
     (turn: ThreadTurn): ReactNode => {
-      if (root === undefined || closed || turn.id !== root.id) return null;
+      if (pinId === undefined || turn.id !== thread?.thread_id) return null;
+      const pin = <TurnPin onPin={togglePin} pinned={pinned} />;
+      if (root === undefined || closed || turn.id !== root.id) return pin;
       const act = (kind: CommentAction) => latest.current.mutateItem({ id: root.id, kind });
       const suggestion = root.suggestion;
       const decided = suggestion !== null && suggestion.accepted !== null;
@@ -52,6 +96,7 @@ export function useThreadActions(
         root.anchor?.orphaned !== true;
       return (
         <>
+          {pin}
           {actionable ? (
             <>
               {root.anchor === null ? null : (
@@ -97,9 +142,9 @@ export function useThreadActions(
         </>
       );
     },
-    [closed, failure, pending, root]
+    [closed, failure, pending, pinId, pinned, root, thread?.thread_id, togglePin]
   );
-  return id === undefined ? undefined : actions;
+  return pinId === undefined ? undefined : actions;
 }
 
 export function NewThreadPane({
