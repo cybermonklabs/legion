@@ -43,6 +43,7 @@ class ProjectsManifestTest(unittest.TestCase):
             "DAEMON_RELEASE_GATE_PROJECTS_RENDERER": str(self.scratch / "render-projects"),
             "GATE_TEST_CALLS": str(self.calls),
             "GATE_TEST_DEPLOYMENT_HEAD": DEPLOYMENT_HEAD,
+            "GATE_TEST_CANDIDATE_HEAD": CANDIDATE_HEAD,
             "GATE_TEST_RENDER_REVISION": DEPLOYMENT_HEAD,
         }
         stack_files = {
@@ -68,13 +69,13 @@ case "$*" in
     'api repos/{DEPLOYMENT}/commits/HEAD --jq .sha')
         printf '%s\\n' "$GATE_TEST_DEPLOYMENT_HEAD"
         ;;
-    'api repos/{DEPLOYMENT}/commits/{CANDIDATE_HEAD} --jq .sha')
-        printf '%s\\n' '{CANDIDATE_HEAD}'
+    "api repos/{DEPLOYMENT}/commits/$GATE_TEST_CANDIDATE_HEAD --jq .sha")
+        printf '%s\\n' "${{GATE_TEST_CANDIDATE_ANSWER:-$GATE_TEST_CANDIDATE_HEAD}}"
         ;;
-    'api repos/{DEPLOYMENT}/git/trees/{DEPLOYMENT_HEAD}?recursive=1')
+    "api repos/{DEPLOYMENT}/git/trees/$GATE_TEST_DEPLOYMENT_HEAD?recursive=1")
         cat "$(dirname "$0")/listener-tree.json"
         ;;
-    'api repos/{DEPLOYMENT}/tarball/{DEPLOYMENT_HEAD}')
+    "api repos/{DEPLOYMENT}/tarball/$GATE_TEST_DEPLOYMENT_HEAD")
         cat "$(dirname "$0")/listener-repo.tgz"
         ;;
     'api repos/cybermonklabs/legion/compare/{COMMIT}...{REVISION} --jq {{status,behind_by}}'|\\
@@ -200,7 +201,7 @@ cat "$(dirname "$0")/trusted.json"
 
     def test_gate_refuses_an_unidentified_deployment_revision(self):
         self.projects({"key": "EXAMPLE", "image": IMAGE})
-        for answer in ("", "main"):
+        for answer in ("", "main", "b" * 39, "b" * 41, "b" * 63, "b" * 65, "B" * 64, "g" * 64):
             with self.subTest(answer=answer):
                 self.environment["GATE_TEST_DEPLOYMENT_HEAD"] = answer
                 result = self.run_gate()
@@ -337,18 +338,25 @@ cat "$(dirname "$0")/trusted.json"
         self.assertIn("built as https://github.com/example-org/previous-source", result.stdout)
         self.assertNotIn("/contents/", self.calls.read_text(encoding="utf-8"))
 
-    def listener_graph(self):
+    def listener_graph(self, algorithm="sha1"):
         files = {"envoy/go.mod": b"module example.invalid/envoy\n", "envoy/main.go": b"package main\n"}
-        tree = []
+        tree, objects = [], []
         with tarfile.open(self.scratch / "listener-repo.tgz", "w:gz") as archive:
             for name, contents in files.items():
                 member = tarfile.TarInfo(f"deployment/{name}")
                 member.size = len(contents)
                 archive.addfile(member, io.BytesIO(contents))
                 git_blob = f"blob {len(contents)}\0".encode() + contents
-                tree.append({"path": name, "type": "blob", "sha": hashlib.sha1(git_blob).hexdigest()})
+                blob = hashlib.new(algorithm, git_blob).hexdigest()
+                tree.append({"path": name, "type": "blob", "mode": "100644", "sha": blob})
+                objects.append(b"100644 " + name.split("/")[-1].encode() + b"\0" + bytes.fromhex(blob))
+        directory = b"".join(objects)
+        directory_id = hashlib.new(algorithm, f"tree {len(directory)}\0".encode() + directory).hexdigest()
+        root = b"40000 envoy\0" + bytes.fromhex(directory_id)
+        root_id = hashlib.new(algorithm, f"tree {len(root)}\0".encode() + root).hexdigest()
+        tree.insert(0, {"path": "envoy", "type": "tree", "mode": "040000", "sha": directory_id})
         (self.scratch / "listener-tree.json").write_text(
-            json.dumps({"truncated": False, "tree": tree}), encoding="utf-8"
+            json.dumps({"sha": root_id, "truncated": False, "tree": tree}), encoding="utf-8"
         )
 
     def test_listeners_with_canonical_sources_do_not_need_a_project_census(self):
@@ -359,6 +367,99 @@ cat "$(dirname "$0")/trusted.json"
         self.verdict(result, 0, "GATE OPEN")
         self.assertIn("PASS: dispatch-server", result.stdout)
         self.assertIn("PASS: envoy-infra runs envoy-infra 3.0.0 ", result.stdout)
+
+    def test_sha256_deployment_manifest_reaches_its_daemon_pin(self):
+        head = "b" * 64
+        self.environment["GATE_TEST_DEPLOYMENT_HEAD"] = head
+        self.projects({"key": "EXAMPLE", "image": IMAGE}, revision=head)
+        result = self.run_gate()
+        self.verdict(result, 0, "GATE OPEN")
+        self.assertIn("PASS: EXAMPLE", result.stdout)
+
+    def test_listeners_read_a_sha256_deployment_tree(self):
+        head = "b" * 64
+        self.environment["GATE_TEST_DEPLOYMENT_HEAD"] = head
+        self.listener_graph("sha256")
+        result = self.run_gate("--listeners")
+        self.verdict(result, 0, "GATE OPEN")
+        self.assertIn(f"NO VM HUB: envoy/ at {head}", result.stdout)
+        requests = self.calls.read_text(encoding="utf-8")
+        self.assertIn(f"/git/trees/{head}?recursive=1", requests)
+        self.assertIn(f"/tarball/{head}", requests)
+        self.assertEqual(requests.count("/git/trees/"), 1, requests)
+
+    def test_listeners_refuse_a_tree_that_names_its_objects_in_two_formats(self):
+        for algorithm, changed in (
+            ("sha1", "root"), ("sha1", "directory"), ("sha1", "blob"), ("sha1", "unread blob"),
+            ("sha256", "root"), ("sha256", "directory"), ("sha256", "blob"), ("sha256", "unread blob"),
+        ):
+            with self.subTest(algorithm=algorithm, changed=changed):
+                self.listener_graph(algorithm)
+                path = self.scratch / "listener-tree.json"
+                tree = json.loads(path.read_text(encoding="utf-8"))
+                other = "e" * (64 if algorithm == "sha1" else 40)
+                if changed == "root":
+                    tree["sha"] = other
+                elif changed == "unread blob":
+                    tree["tree"].append({"path": "README.md", "type": "blob", "sha": other})
+                else:
+                    tree["tree"][0 if changed == "directory" else 1]["sha"] = other
+                path.write_text(json.dumps(tree), encoding="utf-8")
+                result = self.run_gate("--listeners")
+                self.verdict(result, 3, "UNKNOWN")
+                self.assertIn("UNKNOWN: envoy:", result.stdout)
+                self.assertNotIn("NO VM HUB:", result.stdout)
+
+    def test_listeners_refuse_a_tree_with_no_observed_object_format(self):
+        for changed in ("missing root", "missing blob", "short root", "long root", "uppercase blob", "nonhex blob"):
+            with self.subTest(changed=changed):
+                self.listener_graph()
+                path = self.scratch / "listener-tree.json"
+                tree = json.loads(path.read_text(encoding="utf-8"))
+                if changed == "missing root":
+                    del tree["sha"]
+                elif changed == "missing blob":
+                    del tree["tree"][1]["sha"]
+                elif changed == "short root":
+                    tree["sha"] = "e" * 63
+                elif changed == "long root":
+                    tree["sha"] = "e" * 65
+                elif changed == "uppercase blob":
+                    tree["tree"][1]["sha"] = "E" * 40
+                else:
+                    tree["tree"][1]["sha"] = "g" * 40
+                path.write_text(json.dumps(tree), encoding="utf-8")
+                result = self.run_gate("--listeners")
+                self.verdict(result, 3, "UNKNOWN")
+                self.assertIn("UNKNOWN: envoy:", result.stdout)
+                self.assertNotIn("NO VM HUB:", result.stdout)
+
+    def test_listeners_refuse_an_archive_with_changed_source(self):
+        for algorithm in ("sha1", "sha256"):
+            with self.subTest(algorithm=algorithm):
+                self.listener_graph(algorithm)
+                with tarfile.open(self.scratch / "listener-repo.tgz", "w:gz") as archive:
+                    for name, contents in {
+                        "envoy/go.mod": b"module example.invalid/envoy\n",
+                        "envoy/main.go": b"package main\nvar changed = true\n",
+                    }.items():
+                        member = tarfile.TarInfo(f"deployment/{name}")
+                        member.size = len(contents)
+                        archive.addfile(member, io.BytesIO(contents))
+                result = self.run_gate("--listeners")
+                self.verdict(result, 3, "UNKNOWN")
+                self.assertIn("UNKNOWN: envoy:", result.stdout)
+                self.assertNotIn("NO VM HUB:", result.stdout)
+
+    def test_a_manifest_at_another_revision_than_the_deployment_refuses(self):
+        for revision in (CANDIDATE_HEAD, "c" * 64, DEPLOYMENT_HEAD + "\n", DEPLOYMENT_HEAD + "\0"):
+            with self.subTest(revision=revision):
+                self.projects({"key": "EXAMPLE", "image": IMAGE}, trusted=False, revision=revision)
+                result = self.run_gate()
+                self.verdict(result, 3, "UNKNOWN")
+                self.assertIn("revision", result.stdout)
+                requests = self.calls.read_text(encoding="utf-8") if self.calls.exists() else ""
+                self.assertNotIn("imagetools", requests)
 
     def test_listeners_refuse_a_deployment_that_pins_no_envoy_infra(self):
         self.listener_graph()
@@ -425,9 +526,31 @@ cat "$(dirname "$0")/trusted.json"
                 self.assertNotIn("PASS: EXAMPLE", result.stdout)
 
     def test_direct_gate_checks_an_explicit_candidate_revision(self):
-        self.projects({"key": "EXAMPLE", "image": IMAGE}, revision=CANDIDATE_HEAD)
-        result = self.run_gate("--deployment-ref", CANDIDATE_HEAD)
-        self.verdict(result, 0, "GATE OPEN")
+        for head in (CANDIDATE_HEAD, "c" * 64):
+            with self.subTest(head=head):
+                self.environment["GATE_TEST_CANDIDATE_HEAD"] = head
+                self.projects({"key": "EXAMPLE", "image": IMAGE}, revision=head)
+                result = self.run_gate("--deployment-ref", head)
+                self.verdict(result, 0, "GATE OPEN")
+
+    def test_direct_gate_refuses_a_malformed_candidate_revision(self):
+        self.projects({"key": "EXAMPLE", "image": IMAGE})
+        for head in ("c" * 39, "c" * 41, "c" * 63, "c" * 65, "C" * 64, "g" * 64):
+            with self.subTest(head=head):
+                result = self.run_gate("--deployment-ref", head)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("--deployment-ref", result.stderr)
+                self.assertFalse(self.calls.exists())
+
+    def test_direct_gate_refuses_a_different_candidate_answer(self):
+        for head in (CANDIDATE_HEAD, "c" * 64):
+            with self.subTest(head=head):
+                self.environment["GATE_TEST_CANDIDATE_HEAD"] = head
+                self.environment["GATE_TEST_CANDIDATE_ANSWER"] = "e" * len(head)
+                self.projects({"key": "EXAMPLE", "image": IMAGE}, revision=head)
+                result = self.run_gate("--deployment-ref", head)
+                self.verdict(result, 3, "UNKNOWN")
+                self.assertNotIn("imagetools", self.calls.read_text(encoding="utf-8"))
 
     def running(self, *images, deployment=True, ready=True):
         if deployment:

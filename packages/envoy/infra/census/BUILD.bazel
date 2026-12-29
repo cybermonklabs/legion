@@ -19,6 +19,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/commitid",
         "//packages/envoy/infra/internal/kubeclient",
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipherclient",
