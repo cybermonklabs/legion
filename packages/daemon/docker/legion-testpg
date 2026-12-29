@@ -223,7 +223,7 @@ target_absent() (
 	esac
 	leaf=${1##*/}
 	case $leaf in "" | . | ..) exit 1 ;; esac
-	CDPATH='' cd "${parent:-/}" 2> /dev/null || exit 1
+	CDPATH='' cd -P "${parent:-/}" 2> /dev/null || exit 1
 	diagnostic=$(LC_ALL=C find "./$leaf" -maxdepth 0 -print 2>&1) && exit 1
 	[ "$?" -eq 1 ] && [ "$diagnostic" = "find: './$leaf': No such file or directory" ]
 )
@@ -236,7 +236,7 @@ target_absent() (
 # A scan that did not read every link names an unknown holder, so it never reads as no holder.
 holders() {
 	# Each substitution ends in a sentinel, so a final newline of the physical path survives it.
-	target=$(cd "$1" 2> /dev/null && pwd -P && echo .) || {
+	target=$(CDPATH='' cd -P "$1" 2> /dev/null && pwd -P && echo .) || {
 		if target_absent "$1"; then
 			return 1
 		fi
@@ -454,7 +454,7 @@ reset_locked() {
 	else
 		held="the server answered but the list of its databases failed, so it read none"
 	fi
-	here=$(cd "$data" 2> /dev/null && pwd -P) || here=
+	here=$(CDPATH='' cd -P "$data" 2> /dev/null && pwd -P) || here=
 	postmaster=$(head -n 1 "$data/postmaster.pid" 2> /dev/null) || postmaster=
 	case $postmaster in
 	'' | *[!0-9]*) ;;
