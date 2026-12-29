@@ -1319,6 +1319,19 @@ const UNARMED_WRITES: Record<
       await answer();
     },
   },
+  "after a second write, made from the page past the bound of the first, whose control had gone": {
+    from: "Actions",
+    key: "2",
+    lands: "the page",
+    happens: async ({ answer, user }) => {
+      takeAway("Actions");
+      await answer();
+      await tick(ACTION_BOUND_MS + 5_000, 5_000);
+      await user.keyboard("2");
+      await tick(100, 100);
+      await answer();
+    },
+  },
   "after its control had gone and the reader pressed beside its place": {
     lands: "the page",
     happens: async ({ answer }) => {
@@ -1415,6 +1428,22 @@ const UNARMED_WRITES: Record<
       await answer();
     },
   },
+  "after the reader typed in a box, went to a button and back, and a write that had waited then started":
+    {
+      lands: "the page",
+      happens: async ({ answer, user }) => {
+        focusOn("Later");
+        await user.keyboard("{Enter}");
+        const box = screen.getByRole("textbox", { name: "Title" });
+        act(() => box.focus());
+        await user.keyboard("more");
+        await user.click(screen.getByRole("button", { name: "Actions" }));
+        act(() => box.focus());
+        await tick(LATER_MS, 100);
+        await answer();
+        await answer();
+      },
+    },
   "after a write that waited, sent with Enter from a box": {
     lands: "Retry",
     happens: async ({ answer, user }) => {
