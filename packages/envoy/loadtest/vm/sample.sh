@@ -25,8 +25,8 @@ this script on ssh's standard input to each VM, so that a VM needs nothing insta
 
 Each round prints one reading of each ROLE's cgroup v2 files and one of the machine from /proc:
 "role R", "container C", then its usage_usec, throttled_usec, cpu_max, memory_current,
-inactive_file and memory_max lines, then "end". A file it cannot read is an "error" line of that
-reading, never a dropped reading.
+inactive_file and memory_max lines, then "end". The machine's reading has no memory_max line. A file
+it cannot read is an "error" line of that reading, never a dropped reading.
 
   -i SECONDS   the pause between rounds (default 5)
   -n ROUNDS    stop after ROUNDS rounds; 0, the default, never stops

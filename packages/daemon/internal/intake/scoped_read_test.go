@@ -153,14 +153,14 @@ func TestScopedReadFindsTheLastMessageOnItsFilterAtTheStreamLeader(t *testing.T)
 	}
 }
 
-// The daemon's STREAM.INFO reads stay behind two functions, one for the stream and one for the count of a
-// filter's messages, so a later server-derived read replaces one call.
 func TestTheIntakeReadsTheStreamsInfoOnlyInItsTwoFunctions(t *testing.T) {
 	t.Parallel()
 	dir := testcheckout.Dir(t)
 	sites := streamReadSites(t, dir, nil)
-	if len(sites.inside) != len(streamInfoReaders) {
-		t.Fatalf("UNKNOWN: the walk found %v in %v, want one stream read in each", sites.inside, streamInfoReaders)
+	for _, reader := range streamInfoReaders {
+		if sites.inside[reader] != 1 {
+			t.Fatalf("UNKNOWN: the walk found %v, want one stream read in each of %v", sites.inside, streamInfoReaders)
+		}
 	}
 	if len(sites.outside) != 0 {
 		t.Fatalf("intake code reads stream info outside %v: %v", streamInfoReaders, sites.outside)
@@ -195,9 +195,12 @@ var plantedStreamLiteral = func(ctx context.Context, js jetstream.JetStream) {
 	}
 }
 
-var streamInfoReaders = []string{"readNotificationStream", "holdsNone"}
+var streamInfoReaders = []string{"readNotificationStream", "readNotificationStreamInfo"}
 
-type streamReads struct{ inside, outside []string }
+type streamReads struct {
+	inside  map[string]int
+	outside []string
+}
 
 func streamReadSites(t *testing.T, dir string, overlay map[string][]byte) streamReads {
 	t.Helper()
@@ -213,7 +216,7 @@ func streamReadSites(t *testing.T, dir string, overlay map[string][]byte) stream
 		t.Fatalf("UNKNOWN: cannot load the intake package's types: %d packages", len(loaded))
 	}
 	pkg := loaded[0]
-	var sites streamReads
+	sites := streamReads{inside: make(map[string]int)}
 	for _, file := range pkg.Syntax {
 		for _, decl := range file.Decls {
 			fn, isFunc := decl.(*ast.FuncDecl)
@@ -234,7 +237,7 @@ func streamReadSites(t *testing.T, dir string, overlay map[string][]byte) stream
 				at := pkg.Fset.Position(call.Pos())
 				site := fmt.Sprintf("%s:%d %s", filepath.Base(at.Filename), at.Line, method.FullName())
 				if inside {
-					sites.inside = append(sites.inside, site)
+					sites.inside[fn.Name.Name]++
 				} else {
 					sites.outside = append(sites.outside, site)
 				}

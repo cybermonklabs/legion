@@ -180,6 +180,7 @@ go_test(
         "scoped_read_test.go",
         "status_change_test.go",
         "status_changed_test.go",
+        "stream_info_test.go",
         "task_closed_period_test.go",
         "task_parked_reopen_test.go",
         "task_reopen_anchor_test.go",

@@ -329,8 +329,12 @@ func readNotificationStream(ctx context.Context, js jetstream.JetStream) (jetstr
 	return stream, err
 }
 
+func readNotificationStreamInfo(ctx context.Context, stream jetstream.Stream, opts ...jetstream.StreamInfoOpt) (*jetstream.StreamInfo, error) {
+	return stream.Info(ctx, opts...)
+}
+
 func holdsNone(ctx context.Context, stream jetstream.Stream, filter string) error {
-	info, err := stream.Info(ctx, jetstream.WithSubjectFilter(filter))
+	info, err := readNotificationStreamInfo(ctx, stream, jetstream.WithSubjectFilter(filter))
 	eventline.APIError("holdsNone", "STREAM.INFO", err)
 	if err != nil {
 		return fmt.Errorf("count the messages on %s: %w", filter, err)

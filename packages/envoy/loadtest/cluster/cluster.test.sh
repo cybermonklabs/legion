@@ -468,40 +468,12 @@ EOF
   printf 'PASS: the vendored NATS chart renders offline, and a changed chart or wrong Helm is refused\n'
 )
 
-parser_flags() {
-  awk '
-    /^[A-Za-z_][A-Za-z0-9_]*\(\) *\{ *$/ { fn = $1; sub(/\(\).*/, "", fn); next }
-    /^}/ { fn = ""; next }
-    /^[A-Za-z_][A-Za-z0-9_]*\(\) / || /^[[:space:]]*#/ { next }
-    fn != "" && fn != "main" && fn !~ /^cmd_/ { next }
-    match($0, /^[[:space:]]*parse "[^"]*" "[^"]*"/) {
-      n = split(substr($0, RSTART, RLENGTH), words, /[[:space:]"]+/)
-      for (i = 1; i <= n; i++) if (words[i] != "" && words[i] != "parse") print "--" words[i]
-      next
-    }
-    match($0, /^[[:space:]]*[-A-Za-z0-9_.*"'\'']+([[:space:]]*\|[[:space:]]*[-A-Za-z0-9_.*"'\'']+)*\)/) {
-      n = split(substr($0, RSTART, RLENGTH - 1), alts, /\|/)
-      for (i = 1; i <= n; i++) {
-        gsub(/[[:space:]]/, "", alts[i])
-        if (alts[i] ~ /^--?[A-Za-z][-A-Za-z0-9]*$/) print alts[i]
-      }
-    }
-    {
-      line = $0
-      while (match(line, /==? --?[A-Za-z][-A-Za-z0-9]* \]/)) {
-        flag = substr(line, RSTART, RLENGTH)
-        sub(/^==? /, "", flag)
-        sub(/ \]$/, "", flag)
-        print flag
-        line = substr(line, RSTART + RLENGTH)
-      }
-    }
-  ' "$@" | sort -u
-}
-
 part_help() (
-  local here tmp script flag status flags want
+  local here tmp script flag status flags want named
   here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+  # shellcheck source=packages/envoy/loadtest/parser-flags.sh
+  # shellcheck disable=SC1091
+  source "$here/../parser-flags.sh"
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/cluster-help.XXXXXX")
   trap 'rm -rf -- "$tmp"' EXIT
   help_fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
@@ -534,16 +506,15 @@ EOF
     done
     printf 'PASS: %s --help and -h print a help that names each flag its parser accepts, before any kubectl call\n' "$script"
   done
-  want=$(awk '
-    /^cmd_[a-z]/ { name = $1; sub(/^cmd_/, "", name); sub(/\(\).*/, "", name); gsub(/_/, "-", name) }
-    name != "" && /^ *parse "/ {
-      if ($0 !~ /^ *parse "([^"]* )?run[ "]/) out = out (out == "" ? "" : " and ") name
-      name = ""
-    }
-    END { print "every subcommand but " out " takes it" }
-  ' "$here/cluster.sh")
-  "$here/cluster.sh" --help | grep -A1 -- '^ *--run ID ' | grep -qF -- "$want" ||
-    help_fail "cluster.sh --help: the entry of --run does not say: $want"
+  awk '
+    /^cmd_[a-z]/ { name = $1; sub(/^cmd_/, "", name); sub(/\(\).*/, "", name); gsub(/_/, "-", name); print name >all }
+    name != "" && /^ *parse "/ { if ($0 !~ /^ *parse "([^"]* )?run[ "]/) print name >without; name = "" }
+  ' all="$tmp/all" without="$tmp/without" "$here/cluster.sh"
+  want=$(sort -u "$tmp/without")
+  named=$("$here/cluster.sh" --help | awk '/^ *--run ID /{ print; on = 1; next } on && !/^ {12}/{ exit } on' |
+    tr -cs 'a-z-' '\n' | grep -xF -f "$tmp/all" | sort -u)
+  [ "$named" = "$want" ] ||
+    help_fail "cluster.sh --help: the entry of --run names these subcommands: ${named//$'\n'/ }; the ones that do not take it: ${want//$'\n'/ }"
   printf 'PASS: cluster.sh --help names the subcommands that take no --run\n'
 )
 

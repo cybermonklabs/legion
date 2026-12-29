@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  Keep report commit-ID validation and shared review SQL below their callers'
+  dependency boundaries, and require the repaired intake and dependency guards
+  in package CI again.
+time: 2026-12-29T12:00:00Z

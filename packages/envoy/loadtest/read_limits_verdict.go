@@ -23,7 +23,8 @@ gives each line's share of the baseline day in a "# requests_per_day=<decimal>" 
 A route is driven at ten times its baseline, each line's weight its requests_per_day, or at 1 request
 a second where that gives fewer than 1,000 requests in 30 minutes: its lines' weights then sum to
 8640, split by their requests_per_day (equally where they are 0), to six decimal places.
-read-limits.sh --rate FILE prints the --requests of such a mix.
+read-limits.sh --rate FILE prints the --requests of such a mix. It adds up the lines of one route by
+the "# route=<METHOD> <pattern>" comment before each line, and prints a wrong rate without them.
 
 -routes-v1 and -routes-v2 hold what the tested build's "envoy-dispatch routes" and "envoy-dispatch
 routes --version 2" print. The command matches each line's sent, scheduled and dropped counts to

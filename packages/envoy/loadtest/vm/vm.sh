@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # vm.sh: the Dispatch load test on the separate deployment of INFRA-988 -- the virtual machines
 # its deployment file names and a Cloud SQL instance of its own (dispatch://INFRA-1051) --
-# driven from a Legion worker pod over ssh. cluster/cluster.sh is the model: the same
-# subcommands, the same flag parsing and refusals, the same run directory; only the deployment
-# changes, from a Kubernetes namespace to a set of virtual machines and a managed instance.
+# driven from a Legion worker pod over ssh. cluster/cluster.sh is the model: the same flag
+# parsing and refusals and the same run directory, for the subcommands below, on a set of virtual
+# machines and a managed instance in place of a Kubernetes namespace.
 #
 #   vm.sh -h | --help
 #       Print this help. It reaches no machine and needs no --config.
@@ -98,11 +98,11 @@
 # Once a step's load has started, one reader reaches it, `loadgen run` on the load machine, and
 # everything a step keeps of that port is what it reads through the tunnel: the CPU profile of
 # the window and the three state snapshots at that window's end (run.go step.profile), and the
-# 5 s sampler's goroutines, pool acquire waiters and heap while the step runs (sample.go:325,
-# :453 and :508). This driver reads nothing of that port from the load's start to its end,
-# which leaves the window one owner (README.md, VM deployment, says what a reader of
-# the driver's own cost). Its one read of the port is the tunnel's probe below, made before any
-# load is sent. So step opens a tunnel for the life of the load --
+# 5 s sampler's goroutines and pool acquire waiters while the step runs. The sampler reads no heap,
+# because step passes no -heap-samples to loadgen run. This driver reads nothing of that port from
+# the load's start to its end, which leaves the window one owner (README.md, VM deployment, says
+# what a reader of the driver's own cost). Its one read of the port is the tunnel's probe below,
+# made before any load is sent. So step opens a tunnel for the life of the load --
 # `ssh -N -L <ports.pprof_tunnel>:127.0.0.1:<ports.pprof> <the machine Dispatch runs on>`, run
 # on the load machine -- and gives loadgen
 # `-pprof http://127.0.0.1:<ports.pprof_tunnel>`. The step proves that tunnel answers
@@ -273,8 +273,9 @@
 # not RUNNING removes the step's directory, says which machine stopped, and ends the step with
 # status 3, which series reports and stops on.
 #
-# Needs ssh, ssh-keygen, curl, jq, psql, nc (on the machines), tar, gzip, git and loadgen. Every
-# subcommand needs --config; none creates, resizes or removes a machine or the instance.
+# Needs ssh, ssh-keygen, curl, jq, psql, nc (on the machines), tar, gzip, git and loadgen, and up
+# also needs fixturebuckets in loadgen's directory (stack.sh setup builds both). Every subcommand
+# needs --config; none creates, resizes or removes a machine or the instance.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)

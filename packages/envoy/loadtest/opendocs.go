@@ -128,6 +128,25 @@ func openDocsDriveRun(args []string) error {
 	return openDocsDriveRunWith(ctx, args, openDocsDriveDeps{stdout: os.Stdout, stderr: os.Stderr})
 }
 
+const openDocsDriveHelp = `open-docs.json holds the flags of the drive (rate_per_minute is -updates-per-minute, and
+rate_chosen_by_drive is always true), and the fields below. A time that the drive did not reach is
+null.
+  mix_file, mix_sha256        the reading file, and its sha256
+  seeding_started, seeded_at  the start and the end of the seed, or of the pick of -docs' documents
+  started                     the first dial
+  holding_at                  the first time that every socket was synced
+  ended                       when every socket had closed
+  documents                   each document seeded or picked: id, row (its row of the reading file,
+                              from 0), target_bytes (the row's size), stored_bytes (null when it was
+                              not read) and sockets (how many the drive opens to it)
+  sockets                     each connection that opened: doc (the document's id), caller, process
+                              (X-Dispatch-Process of the upgrade's answer), opened and closed
+  connects, connect_failures  the connections that opened, and the dials that failed, by reason:
+                              "http <status>" for a refused upgrade, else "dial"
+  closes                      the connections that the drive did not end, by close code or reason
+  updates                     sent; acknowledged and refused, as the room answered; and not_sent, the
+                              updates due and not sent, by reason`
+
 func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDriveDeps) error {
 	fs := newCommandFlagSet("open-docs", flag.ExitOnError)
 	baseURL := fs.String("url", "", "Dispatch's base URL, http://host:port (required)")

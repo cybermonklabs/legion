@@ -21,7 +21,7 @@ const presenceReadLimit = 256
 
 type presenceReads interface {
 	StreamPresence(ctx context.Context) (bus.StreamPresence, error)
-	StoredMessageExists(ctx context.Context, seq uint64) (bool, error)
+	ReadSequencePresence(ctx context.Context, binding bus.SequenceBinding, targets []bus.SequenceTarget) []bus.SequenceResult
 }
 
 type streamPresenceReads struct {
@@ -33,8 +33,8 @@ func (r streamPresenceReads) StreamPresence(ctx context.Context) (bus.StreamPres
 	return r.consumers.StreamPresence(ctx)
 }
 
-func (r streamPresenceReads) StoredMessageExists(ctx context.Context, seq uint64) (bool, error) {
-	return r.client.StoredMessageExists(ctx, seq)
+func (r streamPresenceReads) ReadSequencePresence(ctx context.Context, binding bus.SequenceBinding, targets []bus.SequenceTarget) []bus.SequenceResult {
+	return r.client.ReadSequencePresence(ctx, binding, targets)
 }
 
 type presenceObserver struct {
@@ -94,25 +94,37 @@ func (o *presenceObserver) cycle(ctx context.Context) {
 		_, present := o.present[seq]
 		return present
 	})
-	read := 0
-	for _, seq := range queue[:min(len(queue), presenceReadLimit)] {
-		exists, err := o.reads.StoredMessageExists(ctx, seq)
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			o.logger.Warn("presence observer could not read an owed message; it and the owed messages after it wait for the next cycle",
-				slog.Uint64("stream_seq", seq), slog.Int("waiting", len(queue)-read), slog.String("error", err.Error()))
-			break
-		}
-		read++
-		if exists {
-			o.present[seq] = struct{}{}
-			continue
-		}
-		o.relays.presenceRemoved(state.StreamID, seq)
+	if len(queue) == 0 {
+		o.relays.outcomes().presenceBacklog(0)
+		return
 	}
-	o.relays.outcomes().presenceBacklog(len(queue) - read)
+	targets := make([]bus.SequenceTarget, min(len(queue), presenceReadLimit))
+	for i := range targets {
+		targets[i].Sequence = queue[i]
+	}
+	results := o.reads.ReadSequencePresence(ctx, bus.SequenceBinding{StreamID: state.StreamID}, targets)
+	waiting := len(queue)
+	var unresolved *bus.SequenceResult
+	for i := range results {
+		result := &results[i]
+		switch result.Presence {
+		case bus.SequencePresent:
+			o.present[result.Sequence] = struct{}{}
+			waiting--
+		case bus.SequenceAbsent:
+			o.relays.presenceRemoved(state.StreamID, result.Sequence)
+			waiting--
+		default:
+			if unresolved == nil {
+				unresolved = result
+			}
+		}
+	}
+	o.relays.outcomes().presenceBacklog(waiting)
+	if unresolved != nil && ctx.Err() == nil {
+		o.logger.Warn("presence observer could not resolve an owed message; unresolved messages wait for the next cycle",
+			slog.Uint64("stream_seq", unresolved.Sequence), slog.Int("waiting", waiting), slog.String("error", unresolved.Err.Error()))
+	}
 }
 
 func (m *sessionRelays) presenceSweep(streamID string, firstSeq uint64) []uint64 {

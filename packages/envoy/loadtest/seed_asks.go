@@ -25,7 +25,7 @@ func runSeedAsks(args []string) error {
 	fs := newCommandFlagSet("seed-asks", flag.ExitOnError)
 	var ef endpointFlags
 	ef.register(fs)
-	censusPath := fs.String("census", "", "counts-only ask census JSON")
+	censusPath := fs.String("census", "", "counts-only ask census JSON (required without -verify)")
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
 	preview := fs.Bool("plan-only", false, "print the plan without contacting Dispatch")
 	requireReferences := fs.Bool("require-references", false, "refuse in plan-only mode a census that a seed cannot store: unmeasured references, or a question over the create's cap")

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"flag"
 	"slices"
 	"strings"
@@ -12,7 +13,7 @@ func TestLoadgenHelpListsEveryCommand(t *testing.T) {
 	t.Parallel()
 	for _, arg := range []string{"--help", "-h", "help"} {
 		var stdout, stderr bytes.Buffer
-		code, _ := runLoadgen([]string{arg}, &stdout, &stderr)
+		code := runLoadgen([]string{arg}, &stdout, &stderr)
 		if code != 0 || stderr.Len() != 0 || !strings.HasPrefix(stdout.String(), "usage: loadgen ") {
 			t.Errorf("loadgen %s: exit %d, stdout %q, stderr %q; want exit 0 and the usage on stdout alone", arg, code, &stdout, &stderr)
 			continue
@@ -36,22 +37,27 @@ func TestEachLoadgenCommandsHelpDescribesEachOfItsFlags(t *testing.T) {
 	for _, cmd := range loadgenCommands {
 		for _, help := range []string{"-h", "--help"} {
 			var stdout, stderr bytes.Buffer
-			code, fs := runLoadgen([]string{cmd.name, help}, &stdout, &stderr)
-			if code != 0 || stderr.Len() != 0 || fs == nil {
-				t.Errorf("loadgen %s %s: exit %d, flag set returned %t, stdout %q, stderr %q; want exit 0 and the help on stdout alone",
-					cmd.name, help, code, fs != nil, &stdout, &stderr)
+			if code := runLoadgen([]string{cmd.name, help}, &stdout, &stderr); code != 0 || stderr.Len() != 0 {
+				t.Errorf("loadgen %s %s: exit %d, stdout %q, stderr %q; want exit 0 and the help on stdout alone",
+					cmd.name, help, code, &stdout, &stderr)
 				continue
 			}
-			checkCommandHelp(t, cmd.name+" "+help, fs, stdout.String())
+			var asked commandHelp
+			if err := cmd.run([]string{help}); !errors.As(err, &asked) {
+				t.Errorf("loadgen %s %s: the command returned %v, want a help request with its flags", cmd.name, help, err)
+				continue
+			}
+			checkCommandHelp(t, cmd.name, help, asked.flags, stdout.String())
 		}
 	}
 }
 
-func checkCommandHelp(t *testing.T, asked string, fs *flag.FlagSet, stdout string) {
+func checkCommandHelp(t *testing.T, name, help string, fs *flag.FlagSet, stdout string) {
 	t.Helper()
+	asked := name + " " + help
 	header, _, _ := strings.Cut(stdout, "\n  -")
 	first, description, _ := strings.Cut(header, "\n")
-	if want := "usage: loadgen " + fs.Name(); first != want && !strings.HasPrefix(first, want+" ") {
+	if want := "usage: loadgen " + name; first != want && !strings.HasPrefix(first, want+" ") {
 		t.Errorf("loadgen %s: first line %q, want %q and its synopsis", asked, first, want)
 	}
 	if strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(description), "flags:")) == "" {
@@ -96,7 +102,15 @@ func TestTheTablesHelpDefinesEveryColumnOfEveryTable(t *testing.T) {
 		}
 	}
 
-	documented, definitions := tablesHelpDefinitions(tablesColumnsHelp)
+	var stdout, stderr bytes.Buffer
+	if code := runLoadgen([]string{"tables", "--help"}, &stdout, &stderr); code != 0 || stderr.Len() != 0 {
+		t.Fatalf("loadgen tables --help: exit %d, stderr %q; want exit 0 and nothing on stderr", code, &stderr)
+	}
+	_, afterFlags, ok := strings.Cut(stdout.String(), "\nflags:\n")
+	if !ok {
+		t.Fatalf("loadgen tables --help has no flags section: %q", &stdout)
+	}
+	documented, definitions := tablesHelpDefinitions(afterFlags)
 	if !slices.Equal(documented, rendered) {
 		t.Errorf("loadgen tables --help documents the tables\n%q\nwant the ones TABLES.md holds, in its order\n%q", documented, rendered)
 	}
@@ -144,7 +158,7 @@ func tablesHelpDefinitions(help string) (titles []string, definitions map[string
 func TestReadLimitsVerdictExitsTwoWithoutAVerdict(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
-	if code, _ := runLoadgen([]string{"read-limits-verdict"}, &stdout, &stderr); code != 2 || stderr.Len() != 0 {
+	if code := runLoadgen([]string{"read-limits-verdict"}, &stdout, &stderr); code != 2 || stderr.Len() != 0 {
 		t.Errorf("loadgen read-limits-verdict with no inputs: exit %d, stderr %q; want its own exit 2 and no second message", code, &stderr)
 	}
 }
@@ -153,7 +167,7 @@ func TestAMissingOrUnknownLoadgenCommandPrintsTheUsageOnStderr(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{nil, {"no-such-command"}} {
 		var stdout, stderr bytes.Buffer
-		code, _ := runLoadgen(args, &stdout, &stderr)
+		code := runLoadgen(args, &stdout, &stderr)
 		if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "usage: loadgen <command> [flags]") {
 			t.Errorf("loadgen %q: exit %d, stdout %q, stderr %q; want exit 2 and the usage on stderr alone", args, code, &stdout, &stderr)
 		}

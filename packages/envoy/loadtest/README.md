@@ -78,7 +78,6 @@ Every process listens on `127.0.0.1`.
 A hash of the root's physical path picks its block of ports below the machine's ephemeral range, so two roots on one machine almost always differ, and no outgoing connection takes a stack port before its process binds it.
 `start` refuses a port another process holds; `setup` records the ports in `$LOADTEST_ROOT/stack.json`, and `stack.sh status` prints them.
 Every stack process starts under `env -i`, so the caller's `DISPATCH_URL`, `ENVOY_URL`, `AWS_*` and `HOME` never reach it; its `HOME` is `$LOADTEST_ROOT/home`, which keeps Dispatch's signing key across steps.
-`stack.sh` stops each process by the pid in `$LOADTEST_ROOT/run/<name>.pid`, never by name.
 
 ## Local stack
 
@@ -106,7 +105,7 @@ A run goes `stack.sh setup`, `start`, `seed`, then `reset` and the load for each
 
 2. `loadgen seed-refs`: 1,000 cited documents with 19,471 versions sized from [refs-sample-2026-10-27.json](refs-sample-2026-10-27.json), and 310 `references.md` documents citing them.
 
-3. `loadgen seed-finish`: waits for the outbox and Dispatch's block-index backfill, deletes the reference writes' idempotency keys, runs `vacuum analyze` and installs [commit-trigger.sql](commit-trigger.sql), which records each marked event in `public.loadtest_event_commits`.
+3. `loadgen seed-finish`: waits for the outbox and Dispatch's block-index backfill, deletes every idempotency key (`request_keys`), runs `vacuum analyze` and installs [commit-trigger.sql](commit-trigger.sql), which records each marked event in `public.loadtest_event_commits`.
 
 4. Dispatch stops, `seed.meta.json` is written, and the database becomes the template.
 
@@ -115,7 +114,7 @@ On a 2-vCPU machine, `loadgen seed` with its block-index wait takes 14 to 27 min
 A kept seed is reused after a check of its migration ledger; `--force` seeds again.
 Options add to it:
 
-- `--corpus dispatch-seed` first fills the database with `cmd/dispatch-seed` at ten times production's rows, from the Dispatch build's own tree, and adds the list seed (`loadgen seed-lists`) and the people's agent tokens in `tokens.json`.
+- `--corpus dispatch-seed` first fills the database with `cmd/dispatch-seed` at ten times production's rows, from the Dispatch build's own tree, and adds the list seed (`loadgen seed-lists`) and the people's agent tokens in `tokens.json`; `LOADTEST_CORPUS_DUMP_OUT` and `_IN` keep that database and use it again (`stack.sh --help`).
 
 - `--corpus issue-lists` writes the issue list's corpus (`loadgen seed-issue-lists`) into `issue-list-corpus.json`, then the tokens (`loadgen seed-tokens`); reseed with `--force` when `LOADTEST_ISSUE_LIST_PROFILE` changes.
 
@@ -168,7 +167,8 @@ So interleave at least five runs of each build on one quiet machine in one sessi
 
 ### The guard
 
-`loadgen run`, `seed` and the reference commands read every endpoint and token from `stack.json`, and refuse an endpoint flag that differs unless `-allow-foreign` is given; then every endpoint comes from its own flag.
+`loadgen run`, `seed` and the reference commands read every endpoint and token from `stack.json`, and refuse an endpoint flag that differs unless `-allow-foreign` is given; then every endpoint and token comes from its own flag.
+On any other stack, a command that uses people's tokens needs `-tokens` or `-tokens-out`.
 Before its first write, `loadgen` checks that NATS names the stack, that Dispatch accepts the stack's token, and that the listener accepts its token and refuses another.
 No credential is taken on a command line, which every user of the machine can read: each comes from a file of mode 600.
 
@@ -250,6 +250,7 @@ A line with an encoding is a form of the issue list, read to its last byte by a 
 `trees` asks for display trees (`Dispatch-Trees: 1`).
 `whole`, on a form of `GET /api/v1/issues`, checks each body's keys and count, and has the mix take its lines in turn, not at random; with `readers=<n>` and weight 0, n slow readers send the line through the window's last 5 minutes, at 1 MB a second each.
 The ask, comment, document and reference placeholders need a seed made with `--asks-census`.
+`{roster_middle}` and `{roster_end}` page the agents list from 45 s and about 415 s before each request.
 `GET-IF` sends the reader's last ETag, and its 304s are answers; the validators are primed before the load, unmeasured.
 `loadgen issue-list-forms` prints each line as the client renders it.
 
@@ -309,10 +310,10 @@ sleep $(($(date -d "$start" +%s) + 120 - $(date +%s)))
 ### Restarts
 
 `restart-step.sh` gives each session a resume point, kills the listener in the middle of the window, publishes a backlog to every session while it is down (`loadgen backlog`), and starts it again with the same binary, arguments and environment.
-`loadgen restart-report` then says how long after the restart every session had its backlog, and fails a relay frame a session would be shown twice because it carries no dedupe identity.
+`loadgen restart-report` times each session's last received backlog frame from the restart, and fails a relay frame a session would be shown twice because it carries no dedupe identity.
 The step itself fails by design, since its listener exits; the script accepts that failure alone.
 
-`run-step.sh` can also restart Dispatch at a moment of the window, with dashboard sockets that reconnect as the dashboard does (some an hour behind, after `seed --min-events`) and refetch, and comments that mention live sessions through a slow listener.
+`run-step.sh` can also restart Dispatch at a moment of the window, with dashboard sockets that reconnect as the dashboard does (some an hour behind, after `seed --min-events`) and can refetch, and comments that mention live sessions through a slow listener.
 
 ### The series
 
@@ -368,7 +369,7 @@ It needs the `tokens.json` the `--corpus` seeds mint.
 Runs too large for an issue pod run in a Job on the build cluster, from a pushed commit of the public repository:
 
 - `job/lists-job.yaml` runs `job/lists-run.sh`: the ten-times corpus, the roster front at 22,890 sessions, a probed step of [routes-INFRA-7293.txt](routes-INFRA-7293.txt), and `loadgen accesslog -judge`.
-  It exits 0 when every route meets the limits, 3 when one does not, 4 when the harness failed.
+  It exits 0 when every route meets the limits, 3 when one does not, 4 when the step was set aside or the harness or its log collection failed.
 
 - `job/issue-list-job.yaml` runs `job/issue-list-run.sh` in one mode a run: the issue list's load at the base or the head, its lists at ten times the data, its query plans and its other heavy checks; `job/v2-tenfold-start-state.sh` is a `--before-window` script, and `job/v1-evidence-build.sh` builds a source tree with a fixed clock for the `v1-same` mode's evidence.
 
@@ -407,7 +408,7 @@ Each table of `TABLES.md` has a row per step; "cores" are CPU-seconds a second; 
 | Resources | Each process's cores and memory, connections, pool waiters and the pod's throttling. |
 | Pools and admission | Dispatch's pool metrics, empty on the local stack for a Dispatch that serves `/metrics` on its HTTP port rather than `LOADTEST_METRICS_PORT`. |
 | Session delivery, listener and NATS | Consumers, relay frames and duplicates. |
-| Commit-order lock | Dispatch's advisory lock that orders event commits: held and waited on. |
+| Commit-order lock | An advisory lock that this tree's Dispatch does not take, so 0. |
 | Delivery from sending, and live socket frames | Delivery from the client's send, and the dashboard streams' frames. |
 | Ungranted locks, Transaction ids, Transaction-id holds | Postgres lock waits, transaction ids a second, and how long Dispatch holds one. |
 | Live reconnects, Restart, Comment mentions | The restart scenario. |
@@ -424,7 +425,7 @@ Percentiles are the lower nearest rank; `server-latency` and `accesslog` take th
 
 ## Replay
 
-`loadgen run -source replay` replaces the read generator with a bundle's logged writes: the LINUX project's write log of 2026-10-26, 22:55:00Z to 23:34:00Z, re-sent at its offsets as the dispatch CLI sends each write, with read actions before each write at a stated assumption, since no read was logged.
+`loadgen run -source replay` sends a bundle's logged writes in place of all generated load: the LINUX project's write log of 2026-10-26, 22:55:00Z to 23:34:00Z, re-sent at its offsets as the dispatch CLI sends each write, with read actions before each write at a stated assumption, since no read was logged.
 It runs on a database that holds the restored replay seed, whose `public.loadtest_replay_ids` maps each logged id to its local one.
 
 [The replay manifest](replay-2026-10-26.json) names the bundle's and the seed dump's parts, each a file artifact of a Dispatch issue, with their sizes and SHA-256, and names no issue.
@@ -432,7 +433,7 @@ Set `LOADTEST_REPLAY_ISSUE` to that issue (search Dispatch for `linux-replay-202
 
 ```bash
 LOADTEST_REPLAY_ISSUE=<issue> packages/envoy/loadtest/run-step.sh replay-f0.05 --replay --rate 0.05 --manifest <finished-seed manifest>
-packages/envoy/loadtest/stack.sh loadgen replay-plan -replay-inputs "$LOADTEST_ROOT/replay/bundle" -replay-rate 0.05
+packages/envoy/loadtest/stack.sh loadgen replay-plan -replay-inputs "${LOADTEST_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest}/replay/bundle" -replay-rate 0.05
 ```
 
 A replay step runs `stack.sh setup`, `start`, `replay-get` (download, verify, unpack the bundle, restore the dump into `dispatch_replay_seed`), `replay-prepare` (this build's template, once a build: migrate, wait for the backfill and a quiet Dispatch, `vacuum analyze`), `reset --replay`, then `loadgen run -source replay` and `loadgen tables`.
@@ -476,7 +477,7 @@ The copy takes no production credential, and no credential is an argument of a p
 
 - An image of the Dispatch commit (`ghcr.io/cybermonklabs/legion/envoy:<full sha>` or `envoy:test-<full sha>`); `gh workflow run release.yaml --ref main -f source_commit=<full sha>` publishes one.
 
-- The commits `up` builds the stored-order checker and `browsertype` from, in this checkout's git store, or prebuilt binaries in `LOADTEST_CLUSTER_LOADGEN`, `LOADTEST_CLUSTER_CHECKER` and `LOADTEST_CLUSTER_FIXTUREBUCKETS`.
+- The Dispatch commit, and those `up` builds the stored-order checker and `browsertype` from, in this checkout's git store; `LOADTEST_CLUSTER_LOADGEN`, `_CHECKER` and `_FIXTUREBUCKETS` may name those binaries prebuilt.
 
 - For the replay, the local stack's three variables; the worker downloads, and the copy never reaches production.
 
@@ -488,12 +489,12 @@ Its heartbeat renews it every 60 s while a command of the run lives or a hold la
 ### Running it
 
 ```bash
-packages/envoy/loadtest/cluster/cluster.sh all --namespace "$ns" --storage-class "$storage_class" \
+LOADTEST_REPLAY_ISSUE=<issue> packages/envoy/loadtest/cluster/cluster.sh all --namespace "$ns" --storage-class "$storage_class" \
   --dispatch-commit "$sha" --pg-major "$pg_major" --production-repo "$deployment_repo" --profile quick
 ```
 
 `all` runs `up`, `seed`, the series (1x to 10x and the reads-only `10x-reads`), the refinement under `full`, the hour `10x-hour`, `replay-prepare` and replay `r16`, Postgres at 4 vCPUs with `1x-db4` and replay `r4`, `collect` and `down`.
-A manifest whose seed is missing, failed or too old skips the replays, so give a finished seed's manifest.
+A manifest that names a seed, as the default does, needs `LOADTEST_REPLAY_ISSUE`; a null, failed or too old seed skips the replays, so give a finished one.
 Every exit runs `down` unless the run is kept, held for a time that `cluster.sh hold` extends.
 A full run takes hours: start it with `setsid`, its output in a file.
 
@@ -516,15 +517,15 @@ It needs a copy brought up with a `browsertype` commit, and typed steps stay out
 
 `loadgen open-docs` holds a multiple of production's peak of open documents on one Dispatch, each at its row's size with its row's sockets, every socket typing once a minute.
 The peak is [open-docs-2026-11-30.json](open-docs-2026-11-30.json), which `loadgen` carries and `loadgen open-docs-day` makes from a production day.
-`loadgen open-docs-series` turns a run into each Dispatch process's working set and the documents open every 15 s, and `loadgen open-docs-judge` fails an ended process, a missing reading, a working set at 80% of its limit, a socket with no access line, or documents under 95% of the target.
-A Dispatch process holds at most 1,000 rooms and 1,000 document connections, so at most a multiple of 20.
+`loadgen open-docs-series` turns a run into each Dispatch process's working set and the documents open every 15 s, and `loadgen open-docs-judge` fails an ended process (a day's inferred rollout passes), a missing reading, a working set at 80% of its limit, a socket with no access line, or documents under 95% of the target.
+By default (`DISPATCH_MAX_LIVE_ROOMS`, `DISPATCH_MAX_DOC_CONNECTIONS`) a Dispatch process holds at most 1,000 rooms and 1,000 document connections, so at most a multiple of 20.
 `cluster.sh open-docs` runs the drive in the Job of [cluster/manifests/drive.yaml](cluster/manifests/drive.yaml), and `step` and `replay` can run it beside their load; elsewhere, sample `cgroup.jsonl` from 15 s before the drive until its end.
 [testdata/opendocs](testdata/opendocs/README.md) holds the capture fixtures.
 
 ### What a run writes
 
 The run directory is `${LOADTEST_CLUSTER_ROOT:-$TMPDIR/dispatch-loadtest-cluster}/<run id>/` on the worker: `state.json` (mode 600), the binaries, `cgroup.jsonl` (each container's CPU and memory every 5 s), `steps/<name>/`, `TABLES.md`, `STORED-ORDER.md`, `curves/` and `upload/`.
-A step directory adds to a local step's files `copy-meta.json`, `reset.json`, `cgroup.json`, `pg-disk.json`, Postgres's write-out counters before and after, the stored-order output, `CODEPATHS.md` (Dispatch's CPU and memory by code path), and `step-failed.json` when it failed.
+A step directory adds to a local step's files `copy-meta.json`, `reset.json`, `cgroup.json`, `pg-disk.json`, Postgres's write-out counters before and after, the stored-order output, `CODEPATHS.md` (Dispatch's CPU and memory by code path; from `replay` or `collect`), and `step-failed.json` when it failed.
 
 `loadgen curves` (`-series cluster`, or `loop` for the VM deployment) writes `CURVES.md`, `curves.csv`, `KNEES.md`, `refine.txt` and, with an hour, `TREND.md`.
 A step passes when each criterion of its series holds:
@@ -535,7 +536,7 @@ A step passes when each criterion of its series holds:
 (e) Dispatch's pool waiters p50 0, measured;
 (f) no failed step, and a `cgroup.json` holding Dispatch;
 and in the loop series (g) no loop session's notification lost and (h) the Cloud SQL instance's mean cores < 0.9 × its vCPUs.
-A knee is a failing step after a passing one, and refinement steps narrow its bracket.
+A knee is a failing step after a passing one, whose bracket refinement steps narrow, or a first step that fails.
 A failed step is not judged, a set-aside step is neither pass nor fail, and in the loop series a step whose generator held 0.7 or more of its processors, or recorded none, is void: it measures the generator.
 
 The copy has no cloud-sql-proxy, Postgres in a pod with JIT off on a claim whose IOPS differ from Cloud SQL's, a database of Dispatch alone, NATS without auth, header identity, a listener identity minted by its own issuer, and the synthetic seed.
@@ -545,7 +546,7 @@ A kept run may still be in use: confirm with its issue's holder first.
 
 ## VM deployment
 
-`vm/vm.sh` runs the spec loop's load on the virtual machines a deployment file names and a Cloud SQL instance of their own, from a Legion worker pod over ssh, with `cluster.sh`'s subcommands and run directory.
+`vm/vm.sh` runs the spec loop's load on the virtual machines a deployment file names and a Cloud SQL instance of their own, from a Legion worker pod over ssh: `up`, `check`, `seed`, `reset`, `step`, `series`, `collect` and `down`, with `cluster.sh`'s run directory.
 It creates, resizes and removes no machine and no instance.
 [vm/deployment.example.json](vm/deployment.example.json) shows every key: the machines and their containers, the load machine, image digests, the database and template, credential sources, load parameters and the production addresses that must be unreachable.
 Keep the filled file outside the repository, readable by its owner alone.
@@ -577,7 +578,7 @@ The run directory is `${LOADTEST_VM_ROOT:-$TMPDIR/dispatch-loadtest-vm}/<run id>
 
 - Each step records the instance's CPU and memory (`loadgen cloudsql-cpu`), its slowest statements and lock waits (`loadgen pg-statements`), and the database's size (`loadgen pg-size`).
 
-The worker needs `ssh`, `ssh-keygen`, `curl`, `jq`, `psql`, `tar`, `gzip`, `git` and `loadgen`, and the machines need `nc`.
+The worker needs `ssh`, `ssh-keygen`, `curl`, `jq`, `psql`, `tar`, `gzip`, `git`, `loadgen` and, beside it, `fixturebuckets`, and the machines need `nc`.
 
 ## Command help
 
@@ -608,9 +609,9 @@ bash loadtest/cluster/cluster.test.sh --parts
 bash loadtest/cluster/cluster.test.sh <part>
 bash loadtest/vm/vm.test.sh --parts
 bash loadtest/vm/vm.test.sh <part>
+bash loadtest/job/lists-run.test.sh
 ```
 
-The shell tests fake `kubectl`, `gh`, `ssh`, `docker`, Postgres, NATS and the rest, and need no cluster, machine or network; each part runs alone.
+The shell tests fake their outside tools and need no cluster, machine or network; each part runs alone.
 Of `cluster.test.sh`'s parts, `render` uses the real `helm`, `module-archives` the real `git` and `go`, and `stored-order-overlays` those two and `python3`; `stack.test.sh`'s `nats-module` case uses the real `go`.
-The Postgres tests take a database of the server `DISPATCH_TEST_DATABASE_URL` names and skip without it; Bazel's `loadtest_postgres_test` sets `LOADTEST_PG_TESTS=required`, so they fail instead.
-`help_test.go` holds every `loadgen` command to a help that describes it and each of its flags.
+Outside CI the Postgres tests skip without their server: `LEGION_TEST_PG_DSN` for the durable-probe and marker-trigger tests, `DISPATCH_TEST_DATABASE_URL` for the rest; Bazel's `loadtest_postgres_test` makes the durable-probe test fail instead.

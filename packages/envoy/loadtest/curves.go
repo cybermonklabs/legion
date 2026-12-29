@@ -657,7 +657,7 @@ var curveTables = []curveTable{
 	},
 	{
 		title: "Commit-order lock",
-		about: "The commit-order lock probe (summary.json `commit_order_lock`), every 20 ms from 20 s into the window.",
+		about: "The commit-order lock probe (summary.json `commit_order_lock`), every second from 20 s into the window.",
 		cols: []curveCol{
 			{"commit_order_lock_waiters_p50", "lock waiters p50", 0, false, lockFigure(func(l lockSummary) float64 { return l.Waiters.P50 })},
 			{"commit_order_lock_waiters_max", "lock waiters max", 0, false, lockFigure(func(l lockSummary) float64 { return l.Waiters.Max })},

@@ -718,17 +718,22 @@ func (row *latencyRow) cells(withSchedule bool) []string {
 const serverLatencyHelp = `Each judged route passes at p95 <= 300 ms, p99 <= 1,000 ms and at most one error in 1,000 requests.
 An error is a 5xx or an answer cut short, and with --window a 429 too. Under the table one line gives
 how many requests waited 100 ms or more for a pooled connection (db_wait_ms), and the longest wait.
-A judged route with no request line fails, and one malformed request line fails the run.
+A judged route with no request line in the window fails, and one malformed request line in it fails
+the run.
 
 --scheduled holds each listed route that is judged to the generator's schedule as well. It passes only
 with at least one scheduled request, 200s for at least 95% of its scheduled requests, no 304 (the run
-sends no If-None-Match) and a request line for each request sent. A mix line that matches no listed
-route, or more than one, fails the run. A step set aside takes no verdict.
+sends no If-None-Match) and at least as many request lines as requests sent. That last check only
+counts: a second line of one request can hide the missing line of another. With --window each sent
+request is matched to its own line by sequence number. A mix line that matches no listed route, or
+more than one, fails the run. A step set aside takes no verdict.
 
 --window takes the step's whole dispatch.log, also the lines written after the window closed. It
 judges no request that Dispatch matched to no route, and ends the report with the JSON data block that
-read-limits-verdict reads. A second line of one request or a line of another step stops it with no
-report; a sent request with no line leaves the report but no verdict.`
+read-limits-verdict reads. A second line of one request, or matched lines of two steps, stops it with
+no report; a sent request with no line leaves the report but no verdict. The first matched line gives
+the step, so a log that is wholly another step's is not refused here: read-limits-verdict refuses it
+against summary.json.`
 
 func runServerLatency(args []string) error {
 	return serverLatency(args, os.Stdout, os.Stderr)

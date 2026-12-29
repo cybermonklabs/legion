@@ -83,8 +83,8 @@ func backlogMsgID(p backlogPlan) string {
 func runBacklog(args []string) error {
 	fs := newCommandFlagSet("backlog", flag.ExitOnError)
 	stack := fs.String("stack", "", "stack.json path (default $LOADTEST_ROOT/stack.json)")
-	natsURL := fs.String("nats", "", "NATS URL (default: the stack's)")
-	sessions := fs.Int("sessions", 0, "number of sessions to publish to (ses-lg-0000 ...)")
+	natsURL := fs.String("nats", "", "the stack's own NATS URL, which is the default; any other is refused")
+	sessions := fs.Int("sessions", 0, "number of sessions to publish to (ses-lg-0000 ...; required)")
 	per := fs.Int("per", 1, "envelopes per session")
 	over := fs.Duration("over", 25*time.Second, "spread the publishes evenly over this time")
 	idBase := fs.Int64("id-base", backlogIDBase, "event id of the first envelope")

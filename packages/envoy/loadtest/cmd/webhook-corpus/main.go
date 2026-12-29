@@ -71,7 +71,7 @@ func generateFlags(cfg *generateConfig) *flag.FlagSet {
 	flags.Uint64Var(&cfg.seed, "seed", 0, "the seed of the order, the delivery ids and the padding (required)")
 	flags.StringVar(&cfg.out, "out", "", "the corpus's directory, new or empty (required)")
 	flags.StringVar(&cfg.payloads, "payloads", "scripts/fixtures/github/recorded", "the scrubbed recorded GitHub payloads")
-	flags.StringVar(&cfg.slack, "slack", "scripts/fixtures/slack", "Slack's published callback, the source of each Slack kind")
+	flags.StringVar(&cfg.slack, "slack", "scripts/fixtures/slack", "the directory of Slack's published callback, event_callback.json, the source of each Slack kind")
 	flags.StringVar(&cfg.schemas, "schemas", "loadtest/cmd/webhook-corpus/schemas", "octokit/webhooks' schemas at "+octokitCommit)
 	return flags
 }

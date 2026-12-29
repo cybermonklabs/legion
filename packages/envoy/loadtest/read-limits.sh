@@ -9,9 +9,9 @@
 #     run the judged step against Dispatch built at <commit> of this checkout.
 #     --subscribers-commit C  judge the four subscriber routes when <commit> includes C; without it, or
 #                             with an empty C, they are driven and reported only.
-#     --duration W            the step's window, a whole number of s, m or h (default 30m). A window
-#                             under 30 minutes gets no verdict from read-limits-verdict; server-latency
-#                             still judges each route.
+#     --duration W            the step's window, a whole number of s, m or h (default 30m). A window of
+#                             any other length gets no verdict from read-limits-verdict;
+#                             server-latency still judges each route.
 #     --dry-run               print the commands without starting the stack.
 #   read-limits.sh --list-routes MIX
 #     print the access-log patterns that MIX's "# route=" lines name.
@@ -35,7 +35,8 @@
 # It writes $LOADTEST_ROOT/read-limits-<commit>-<UTC time>/: judged/ (the step directory, with
 # preflight.log and window-requests.txt), server-latency.md, pg-statements.csv, the build's route
 # indexes and verdict.md, which it prints. It exits 0 when every judged route passes, 1 when one
-# fails and 2 without a verdict.
+# fails and 2 without a verdict. It also exits 1, and writes no verdict.md, when it stops before the
+# step: on a bad argument or commit, or a failed setup, start or seed of the stack.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)

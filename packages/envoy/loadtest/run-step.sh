@@ -33,7 +33,7 @@
 #                        f the highest factor of --schedule, 1 without one).
 #   --rng-seed N         the seed of the event, request and editor schedules (default 1).
 #   --xact-interval D    the interval of the transaction-id hold sampler (default 10ms); 0 turns it off.
-#   --heap-samples       read Dispatch's heap profile every 15 s inside the window (below); no value.
+#   --heap-samples       read Dispatch's heap profile every 15 s of the step (below); no value.
 #   --out DIR            the step directory (default $LOADTEST_ROOT/runs/<name>), where loadgen run
 #                        writes; it must not exist, or be empty.
 #   --schedule S         the load over the window, <factor>x:<duration>,... (below).
@@ -118,8 +118,9 @@
 #
 # Every flag takes a value but --replay, --heap-samples and --probe, which take none. --heap-samples
 # passes -heap-samples to `loadgen run`: the sampler then reads Dispatch's heap profile every 15 s
-# inside the window. It is off by default, since Dispatch writes that profile itself, so the read is
-# charged to the CPU the step measures; without it the heap columns of the tables show -.
+# from the warm-up to the end of the grace, and the tables count the reads inside the window. It is
+# off by default, since Dispatch writes that profile itself, so the read is charged to the CPU the
+# step measures; without it the heap columns of the tables show -.
 #
 # A --replay step replays the LINUX bundle (README.md, Replay) instead: stack.sh setup
 # (incremental; with --dispatch-commit, envoy-dispatch from that commit, a rev that names no commit

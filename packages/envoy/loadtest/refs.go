@@ -436,7 +436,7 @@ func runRefsFetch(args []string) error {
 	fs := newCommandFlagSet("refs-fetch", flag.ExitOnError)
 	var f refsFlags
 	f.register(fs)
-	out := fs.String("out", "", "output TSV: key, status, ETag, body sha256, bytes")
+	out := fs.String("out", "", "output TSV: key, status, ETag, body sha256, bytes (required)")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}

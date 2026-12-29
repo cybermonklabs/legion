@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore/reviewbasis"
+	"github.com/sjawhar/envoy/internal/dispatch/store/reviewbasis"
 )
 
 // An approval ask's fixed options: the labels a human's answer is matched against, and the ones

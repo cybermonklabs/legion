@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"flag"
 	"strings"
 	"testing"
@@ -11,10 +12,15 @@ func TestBrowsertypeHelpDescribesEachFlagOnStdout(t *testing.T) {
 	t.Parallel()
 	for _, help := range []string{"-h", "--help"} {
 		var stdout, stderr bytes.Buffer
-		code, flags := run([]string{help}, &stdout, &stderr)
-		if code != 0 || stderr.Len() != 0 || flags == nil || !strings.HasPrefix(stdout.String(), "Usage: browsertype ") {
-			t.Errorf("browsertype %s: exit %d, flag set returned %t, stdout %q, stderr %q; want exit 0 and the usage on stdout alone",
-				help, code, flags != nil, &stdout, &stderr)
+		code := run([]string{help}, &stdout, &stderr)
+		if code != 0 || stderr.Len() != 0 || !strings.HasPrefix(stdout.String(), "Usage: browsertype ") {
+			t.Errorf("browsertype %s: exit %d, stdout %q, stderr %q; want exit 0 and the usage on stdout alone", help, code, &stdout, &stderr)
+			continue
+		}
+		_, err := parseFlags([]string{help})
+		var asked helpRequest
+		if !errors.As(err, &asked) {
+			t.Errorf("browsertype %s: parseFlags returned %v, want a help request with its flags", help, err)
 			continue
 		}
 		header, _, _ := strings.Cut(stdout.String(), "\n  -")
@@ -22,7 +28,7 @@ func TestBrowsertypeHelpDescribesEachFlagOnStdout(t *testing.T) {
 			t.Errorf("browsertype %s: no description under the first line: %q", help, header)
 		}
 		stanzas := strings.Split(stdout.String(), "\n  -")[1:]
-		flags.VisitAll(func(f *flag.Flag) {
+		asked.flags.VisitAll(func(f *flag.Flag) {
 			if strings.TrimSpace(f.Usage) == "" {
 				t.Errorf("browsertype -%s has no description", f.Name)
 				return

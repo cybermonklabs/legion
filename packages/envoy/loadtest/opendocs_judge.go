@@ -89,6 +89,25 @@ type openDocsJudgeSeries struct {
 	processes []openDocsJudgeProcess
 }
 
+const openDocsJudgeHelp = `open-docs-judge.json holds verdict (pass or fail) and clauses, each with id, value, unit (count or
+ratio), limit, comparison and state (pass, fail or not_judged). By id, the value and what passes:
+  open_docs.cadence              the cadences that are not 15 s: 0 in a run; a day's always passes
+  open_docs.processes.ended      the processes whose ended is not running, nor rollout in a day: 0
+  open_docs.limits.missing       the readings with a working set and no limit: 0
+  open_docs.readings.missing     the memory readings missing: 0
+  open_docs.memory.<process>     its highest working set over its limit: below 0.8
+  open_docs.drive.lines_missing  the drive's sockets with no access line: 0
+  open_docs.reached              the highest count by the end of the warm-up, over the target: at
+                                 least 0.95
+  open_docs.documents.min_share  the lowest count in the measured window, over the target: at
+                                 least 0.95
+  open_docs.documents.absent     the document readings absent from that window: 0
+Without a drive (a day), drive.lines_missing and reached are not_judged, and so is the memory of a
+process that has no reading with a limit. Any other null value fails: there was nothing to judge.
+A day's running and rollout are inferred from its samples (loadgen open-docs-series --help), so a
+pass does not confirm a rollout. A day's readings stop at its process's last sample, so
+readings.missing does not count the ones lost after it.`
+
 func openDocsJudgeRun(args []string) error {
 	return openDocsJudgeRunWith(args, os.Stdout)
 }

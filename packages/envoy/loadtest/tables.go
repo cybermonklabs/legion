@@ -611,7 +611,7 @@ func failedReadsNote(md *markdown, marked bool, what, keys string) {
 
 func commitOrderLockTable(md *markdown, steps []stepData) {
 	md.line("\n## Commit-order lock\n")
-	md.line("Sampled every 20 ms from 20 s into the window to its end.\n")
+	md.line("Sampled once a second from 20 s into the window to its end.\n")
 	columns := []string{"step", "time held", "waiters p50 / max", "hold ms p50 / p90 / p99", "holds seen", "what the holder was doing (share of held samples)"}
 	md.header(columns...)
 	marked := false
@@ -914,7 +914,7 @@ func roomsTable(md *markdown, steps []stepData) {
 
 func routesTable(md *markdown, steps []stepData) {
 	md.line("\n## Requests by route\n")
-	md.line("p50 / p99 ms (failures, non-2xx or transport, / count; then the refusals among the failures, by code, when there were any).\n")
+	md.line("p50 / p99 ms (failures / count; then the refusals among the failures, by code, when there were any). A failure is a status outside 2xx, a transport error or an issue-list form's body that ended early; a tolerated answer, such as a 304 to a conditional read, is none.\n")
 	cells := []string{"route"}
 	routes := map[string]bool{}
 	for _, s := range steps {
@@ -1109,7 +1109,7 @@ func scaled(st stat, d float64) stat {
 
 func reconnectsTable(md *markdown, steps []stepData) {
 	md.line("\n## Live reconnects\n")
-	md.line("The reconnects of the resuming dashboard live sockets (-live-resume) whose dial started in the window, by the resume they subscribed with: all, last_id (the last event id received), stale (the event %d rows below the newest, at the restart), no_id (none). Replayed: the frames at or below the event log's max(id) read just before the dial. A reconnect whose events_start says `replay_complete: false` refetches the dashboard's routes once.\n", staleBacklog)
+	md.line("The reconnects of the resuming dashboard live sockets (-live-resume) whose dial started in the window, by the resume they subscribed with: all, last_id (the last event id received), stale (the event %d rows below the newest, at the restart), no_id (none). Replayed: the frames at or below the event log's max(id) read just before the dial. A reconnect whose events_start says `replay_complete: false` refetches eligible unconditional dashboard routes once when the mix has them.\n", staleBacklog)
 	cells := []string{"step", "kind", "reconnects (complete)", "after restart", "failed attempts", "gap s p50 / max",
 		"events_start ms p50 / max", "replayed frames per reconnect p50 / max", "replayed KiB per reconnect p50 / max",
 		"replayed KiB total", "replay ms p50 / max", "refetches", "refetch requests (failures)", "refetch KiB", "refetch ms p50 / p99"}
@@ -1341,7 +1341,7 @@ func goroutineSummary(step, dump string) string {
 		}
 	}
 	section("waiting for a shared-pool connection (puddle Acquire)", acq, 15)
-	section("in events.(*Broker).Append (waiting for or holding the commit-order lock)", lock, 8)
+	section("in events.(*Broker).Append", lock, 8)
 	b.WriteString("\n## other request/document goroutines (top)\n")
 	section("", other, 15)
 	return b.String()

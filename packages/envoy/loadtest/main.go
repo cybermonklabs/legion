@@ -96,7 +96,8 @@ func init() {
 			name:     "roster-front",
 			synopsis: "[flags]",
 			description: "the front of the stack's listener that pads GET /v1/sessions with synthetic\n" +
-				"sessions up to -pad and passes every other request through",
+				"sessions up to -pad, each with a heartbeat every 90 s, and passes every other\n" +
+				"request through",
 			run: runRosterFront,
 		},
 		{
@@ -201,7 +202,8 @@ func init() {
 			name:     "seed-finish",
 			synopsis: "(-pg <postgres url> | -pg-file <path>) [-timeout 15m] [-url <dispatch url> -token-file <path> [-embed-timeout 8h] [-embed-progress <path>]]",
 			description: "after seed: wait for the outbox, the block-index backfill and, with -url, for\n" +
-				"meaning search to embed the seed; vacuum, install the commit-time trigger",
+				"meaning search to embed the seed; delete every row of request_keys (all\n" +
+				"idempotency keys); vacuum, install the commit-time trigger",
 			run: runSeedFinish,
 		},
 		{
@@ -229,7 +231,10 @@ func init() {
 			synopsis:    "<step dir> <cgroup.jsonl>",
 			description: "reduce a cluster sampler's cgroup.jsonl to a step directory's cgroup.json",
 			detail: "writes <step dir>/cgroup.json from the samples in the window of <step dir>/meta.json, and fills\n" +
-				"the CPU fields of <step dir>/summary.json's replay block from the dispatch role's samples",
+				"the CPU fields of <step dir>/summary.json's replay block from the dispatch role's samples.\n" +
+				"In <step dir>/step-failed.json it replaces the sampler_gap reasons: one for each role with\n" +
+				"no good sample in the window, or with over 30 s of it without one. Such a reason marks the\n" +
+				"step failed; the command still exits 0.",
 			run: runCgroupMerge,
 		},
 		{
@@ -276,10 +281,12 @@ func init() {
 		{
 			name:     "step-check",
 			synopsis: "<step dir>",
-			description: "one step directory judged against acceptance A3 of dispatch://INFRA-988: every\n" +
-				"offered rate of R5 and the unit sessions within 5% of the step's own targets,\n" +
-				"no proposal past 30 unit sessions at once, every measurement of R6 present and\n" +
-				"a pass or a fail for each criterion of R8; exit 1 on a failed clause",
+			description: "one step directory judged against acceptance A3 of dispatch://INFRA-988: the\n" +
+				"step's own targets within 5% of the fixed rates of R5 (the loop's times the\n" +
+				"step's factor), every offered rate of R5 and the unit sessions within 5% of\n" +
+				"those targets, no proposal past 30 unit sessions at once, every measurement of\n" +
+				"R6 present and a pass for each criterion of R8 that applies to the load; exit 1\n" +
+				"on a failed clause or a step set aside",
 			run: runStepCheck,
 		},
 		{
@@ -294,7 +301,7 @@ func init() {
 		},
 		{
 			name:        "codepaths",
-			synopsis:    "-step <step dir> -out <dir> [flags]",
+			synopsis:    "-out <dir> [-step <step dir>] [flags]",
 			description: "CODEPATHS.md and codepaths.json: a replay step's CPU and memory by code path beside the outage",
 			run:         runCodepaths,
 		},
@@ -302,12 +309,19 @@ func init() {
 			name:        "backlog",
 			synopsis:    "[flags]",
 			description: "publish envelopes to the sessions' agent subjects (restart-step.sh); writes a JSON summary",
-			run:         runBacklog,
+			detail: "Publishes -per envelopes to each of the first -sessions sessions, each session's first before\n" +
+				"any second. The summary holds their ids (id_from to id_to) and counts them: published, which\n" +
+				"the stream acknowledged (publish_duplicates of them as repeats), publish_errors, which failed,\n" +
+				"and publish_pending, with no acknowledgement within -ack-wait. When some failed or were not\n" +
+				"acknowledged, stderr gets the two counts and the first error, and the command still exits 0.\n" +
+				"It exits 1 when the stream acknowledged none.",
+			run: runBacklog,
 		},
 		{
 			name:        "restart-report",
 			synopsis:    "[flags]",
 			description: "the backlog and duplicate report of one restart run (restart-step.sh)",
+			detail:      restartReportHelp,
 			run:         runRestartReport,
 		},
 		{
@@ -336,7 +350,8 @@ func init() {
 			synopsis: "-from <t> -to <t> -out DIR [flags]",
 			description: "a production day's document-socket lines (Cloud Logging) and pod memory (Cloud\n" +
 				"Monitoring) as series.json and peak.json, and with -dispatch-url the reading file",
-			run: openDocsDayRun,
+			detail: openDocsDayHelp,
+			run:    openDocsDayRun,
 		},
 		{
 			name:     "open-docs",
@@ -344,7 +359,8 @@ func init() {
 			description: "hold a whole-number multiple of the reading file's documents open on a Dispatch,\n" +
 				"each of its row's size with its row's sockets, typing, for a warm-up and a\n" +
 				"measured time; writes open-docs.json",
-			run: openDocsDriveRun,
+			detail: openDocsDriveHelp,
+			run:    openDocsDriveRun,
 		},
 		{
 			name: "open-docs-series",
@@ -353,16 +369,18 @@ func init() {
 			description: "one run of open-docs as series.json: each 15 s, each Dispatch process's working set\n" +
 				"and memory.max (cgroup.jsonl), and the documents open by the run's access lines,\n" +
 				"every one and the drive's own; checks each socket of open-docs.json has its line",
-			run: openDocsSeriesRun,
+			detail: openDocsSeriesHelp,
+			run:    openDocsSeriesRun,
 		},
 		{
 			name:     "open-docs-judge",
 			synopsis: "-series F [-target N] [-measured-from t -measured-to t] [-count drive|all] [-out DIR]",
 			description: "judge one series.json, a run's or a day's, and exit 1 naming each miss: a Dispatch\n" +
-				"process that ended, a limit or a reading missing, a working set at 80% of its\n" +
-				"limit, a drive socket with no line, documents below 95% of the target; with -out\n" +
-				"writes judge.txt and open-docs-judge.json",
-			run: openDocsJudgeRun,
+				"process that ended (a day's inferred rollout passes), a limit or a reading\n" +
+				"missing, a working set at 80% of its limit, a drive socket with no line, documents\n" +
+				"below 95% of the target; with -out writes judge.txt and open-docs-judge.json",
+			detail: openDocsJudgeHelp,
+			run:    openDocsJudgeRun,
 		},
 		{
 			name:        "trigger-sql",
@@ -410,6 +428,7 @@ func init() {
 			name:        "replay-check-seed",
 			synopsis:    "[flags]",
 			description: "compare a replay seed's documents with the bundle; exit 1 on a difference",
+			detail:      replayCheckSeedHelp,
 			run:         runReplayCheckSeed,
 		},
 		{
@@ -419,10 +438,12 @@ func init() {
 			run:         runReplayChecksum,
 		},
 		{
-			name:        "replay-logical-dump",
-			synopsis:    "[flags]",
-			description: "write a replay seed's documents and comments with every uuid and timestamp masked",
-			run:         runReplayLogicalDump,
+			name:     "replay-logical-dump",
+			synopsis: "[flags]",
+			description: "write a replay seed's issues, documents, asks and comments as JSON lines, with the\n" +
+				"uuids and timestamps of some fields masked (its --help names them)",
+			detail: replayLogicalDumpHelp,
+			run:    runReplayLogicalDump,
 		},
 		{
 			name:     "replay-plan",
@@ -435,25 +456,24 @@ func init() {
 }
 
 func main() {
-	code, _ := runLoadgen(os.Args[1:], os.Stdout, os.Stderr)
-	os.Exit(code)
+	os.Exit(runLoadgen(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-func runLoadgen(args []string, stdout, stderr io.Writer) (int, *flag.FlagSet) {
+func runLoadgen(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		printLoadgenUsage(stderr)
-		return 2, nil
+		return 2
 	}
 	switch args[0] {
 	case "-h", "--help", "help":
 		printLoadgenUsage(stdout)
-		return 0, nil
+		return 0
 	}
 	cmd := loadgenCommandNamed(args[0])
 	if cmd == nil {
 		_, _ = fmt.Fprintf(stderr, "loadgen: unknown command %q\n\n", args[0])
 		printLoadgenUsage(stderr)
-		return 2, nil
+		return 2
 	}
 	err := cmd.run(args[1:])
 	var help commandHelp
@@ -461,18 +481,18 @@ func runLoadgen(args []string, stdout, stderr io.Writer) (int, *flag.FlagSet) {
 	var status commandExit
 	switch {
 	case err == nil:
-		return 0, nil
+		return 0
 	case errors.As(err, &help):
 		help.flags.SetOutput(stdout)
 		help.flags.Usage()
-		return 0, help.flags
+		return 0
 	case errors.As(err, &exit):
-		return 2, nil
+		return 2
 	case errors.As(err, &status):
-		return int(status), nil
+		return int(status)
 	}
 	_, _ = fmt.Fprintf(stderr, "loadgen %s: %v\n", cmd.name, err)
-	return 1, nil
+	return 1
 }
 
 func loadgenCommandNamed(name string) *loadgenCommand {

@@ -149,7 +149,7 @@ type replayFlags struct {
 
 func registerReplayFlags(fs *flag.FlagSet) *replayFlags {
 	return &replayFlags{
-		inputs:   fs.String("replay-inputs", "", "replay bundle directory (required with -source replay)"),
+		inputs:   fs.String("replay-inputs", "", "replay bundle directory (required by replay-plan, and by run with -source replay)"),
 		rate:     fs.Float64("replay-rate", 0.05, "rate factor F: the share of issues replayed, whole (0 < F <= 1)"),
 		reads:    fs.Float64("replay-reads", 1, "read actions before each write (a fraction is a Bernoulli draw)"),
 		mix:      fs.String("replay-read-mix", defaultReplayReadMix, "read action mix kind=weight,... over "+strings.Join(replayReadKinds, ", ")),

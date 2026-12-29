@@ -111,10 +111,11 @@
 #       runs it); then each
 #       phase's step directories, and the results (curves/, TABLES.md,
 #       STORED-ORDER.md, each step's CODEPATHS.md and codepaths.json), as zstd tar parts under
-#       24 MiB in <run>/upload/; with --upload-issue, each part goes to that Dispatch issue. A
-#       failure is reported, the rest still runs, and collect exits 1. It reads the run's
-#       directory on this pod and touches nothing of the copy, so --run may name a run the lock
-#       does not.
+#       24 MiB in <run>/upload/; with --upload-issue, each part goes to that Dispatch issue. When
+#       a table, the curves or a codepaths report fails, collect says so, runs the rest and exits
+#       1. When a pack or an upload fails, it stops there: the later phases and the results are
+#       not packed. It reads the run's directory on this pod and touches nothing of the copy, so
+#       --run may name a run the lock does not.
 #   cluster.sh status --namespace NS          the lock, the run, its hold, its daemons and its pods.
 #   cluster.sh down --namespace NS [--run ID] deletes everything labelled with the run id and the
 #       lock, removes the run's hold, and waits until nothing of the run is left. A lock of
@@ -123,14 +124,16 @@
 #   cluster.sh hold --namespace NS [--for DURATION]   holds the run that is up for DURATION
 #       (default 2h), starting its daemons again when they stopped: while the hold lasts its
 #       heartbeat renews the lock with no command of the run running, so no other worker's up
-#       calls it stale. Refused when no run is up.
+#       calls it stale. Without --run it is refused when no run is up. With --run and no lock it
+#       does not check that the run is up: it starts the daemons and says that the run is held.
 #   cluster.sh all --namespace NS <up's flags> --profile quick|full [--manifest FILE]
 #                  [--upload-issue KEY] [--keep [--keep-for DURATION]]
 #       up, seed, the series, the refinement (full only), soak, replay-prepare, replay r16,
 #       db-size 4 15Gi, step 1x-db4, replay r4, collect, down; any exit runs down unless --keep.
 #       quick: 2 min steps, a 5 min hour, replays over 0-5m; full: 10 and 60 min, replays over
 #       0-39m. A manifest whose seed is null or fails its check skips the replay phases, one
-#       line each. all runs no browser typing; with --browsertype-commit and --keep, the run
+#       line each. A seed too old for the build fails replay-prepare, then skips both replays.
+#       all runs no browser typing; with --browsertype-commit and --keep, the run
 #       stays up for typing steps and replays named by the caller, held (--keep-for, default 2h,
 #       valid only with --keep) so it does not go stale while they are typed; cluster.sh hold
 #       extends that hold.
@@ -213,7 +216,8 @@
 # The stored-order check (INFRA-707's oracle): after each step's and each replay's loadgen run,
 # while Dispatch still runs, the runner runs the checker's `stored-order --since <meta.json
 # window_start>`, with the copy's DATABASE_URL on its standard input (never on a command line),
-# within STORED_ORDER_SECONDS. A step that typed runs it twice inside that bound: first over the
+# within LOADTEST_STORED_ORDER_SECONDS (a whole number of seconds, default 7200). A step that typed
+# runs it twice inside that bound: first over the
 # typed documents alone (one --artifact of each), into <step>/stored-order-typed.txt and
 # stored-order-typed.json, so their result stands even when the run that follows times out; then
 # over every document, into <step>/stored-order.txt and <step>/stored-order.json (the checker's
@@ -240,8 +244,8 @@
 # reads a person from (manifests/dispatch.yaml's DISPATCH_IDENTITY), since Dispatch admits only
 # a person into a document room (sjawhar/legion#2541). browsertype is given no token of the
 # copy: its peers are the people the header names, and all it holds of the step is the document
-# list under /work/typing, removed when typing stops. (The runner does hold the copy's tokens:
-# loadgen run is given them on its command line.) A
+# list under /work/typing, removed when typing stops. (The runner does hold the copy's tokens, in
+# files of mode 600: loadgen run is given the paths of the files on its command line.) A
 # replay's documents are the artifacts with the most agent
 # writes (artifact.version events the replay sends) in the bundle's window.jsonl over the
 # sub-window, mapped to the copy's ids through public.loadtest_replay_ids; a load step's are the K
