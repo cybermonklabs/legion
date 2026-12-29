@@ -67,7 +67,90 @@ func prewarmStep(t *testing.T, perWindowMS []int64, tailS int, tailMS int64) str
 			t.Fatal(err)
 		}
 	}
+	writeArrivals(t, dir, int(end.Sub(prewarmWindowStart)/time.Second), func(int) int { return 30 })
 	return dir
+}
+
+func writeArrivals(t *testing.T, dir string, seconds int, offered func(second int) int) {
+	t.Helper()
+	var f arrivalsFile
+	for s := range seconds {
+		f.Window = append(f.Window, arrivalSecond{Second: s, RequestsScheduled: offered(s), RequestsSent: offered(s)})
+	}
+	if err := writeIndentedJSON(filepath.Join(dir, "arrivals.json"), f); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPrewarmReportNeedsLoadOfferedThroughTheRestartAndTheRecovery(t *testing.T) {
+	windows := slices.Concat([]int64{5000}, slices.Repeat([]int64{700}, 11))
+	seconds := int(prewarmReadyAt.Add(12*time.Minute).Sub(prewarmWindowStart) / time.Second)
+	restart := int(prewarmRestartAt.Sub(prewarmWindowStart) / time.Second)
+	at := func(second int) string { return stampUTC(prewarmWindowStart.Add(time.Duration(second) * time.Second)) }
+	for _, c := range []struct {
+		name    string
+		length  int
+		offered func(second int) int
+		names   string
+	}{
+		{"offered to the end", seconds, func(int) int { return 30 }, ""},
+		{"offered requests dropped at the in-flight cap", seconds, func(int) int { return 30 }, ""},
+		{"a pause of nine seconds", seconds, func(s int) int { return map[bool]int{false: 30}[s >= 400 && s < 409] }, ""},
+		{"silent before the restart alone", seconds, func(s int) int { return map[bool]int{false: 30}[s < restart] }, at(0)},
+		{"the driver ends early and its last requests are answered", seconds, func(s int) int { return map[bool]int{true: 30}[s < 600] }, at(600)},
+		{"the driver's record ends early", 600, func(int) int { return 30 }, at(600)},
+		{"nothing offered while the database restarts", seconds, func(s int) int { return map[bool]int{false: 30}[s >= restart+5 && s < restart+60] }, at(restart + 5)},
+		{"no record of what was offered", 0, nil, "arrivals.json"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			step := prewarmStep(t, windows, 0, 0)
+			if c.offered == nil {
+				if err := os.Remove(filepath.Join(step, "arrivals.json")); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeArrivals(t, step, c.length, c.offered)
+			}
+			if c.name == "offered requests dropped at the in-flight cap" {
+				var f arrivalsFile
+				if err := readJSONFile(filepath.Join(step, "arrivals.json"), &f); err != nil {
+					t.Fatal(err)
+				}
+				for i := restart; i < restart+90; i++ {
+					f.Window[i].RequestsSent = 0
+				}
+				if err := writeIndentedJSON(filepath.Join(step, "arrivals.json"), f); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := prewarmReportCommand(t.Context(), []string{"-step", step, "-name", "a", "-restart-at", prewarmRestartAt.Format(time.RFC3339),
+				"-accepting-at", prewarmReadyAt.Format(time.RFC3339), "-ready-at", prewarmReadyAt.Format(time.RFC3339),
+				"-walkable", walkableFile(t, prewarmServerStarted, &prewarmReadyAt)}, cloudsqlTestTokens, loggingPacing{}); err != nil {
+				t.Fatal(err)
+			}
+			b, err := os.ReadFile(filepath.Join(step, "prewarm-a.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var said struct {
+				Unmeasured string `json:"unmeasured"`
+			}
+			if err := json.Unmarshal(b, &said); err != nil {
+				t.Fatal(err)
+			}
+			r := readPrewarmReport(t, filepath.Join(step, "prewarm-a.json"))
+			if c.names == "" {
+				if said.Unmeasured != "" || r.ReadyToBackWithinLimitS == nil {
+					t.Errorf("the step says unmeasured %q, back after %v s, want it measured and back", said.Unmeasured, orNull(r.ReadyToBackWithinLimitS))
+				}
+				return
+			}
+			if !strings.Contains(said.Unmeasured, c.names) || r.ReadyToBackWithinLimitS != nil || r.SearchCheck.Passed {
+				t.Errorf("the step says unmeasured %q, back after %v s, its check passed %t; want it unmeasured naming %s, and neither",
+					said.Unmeasured, orNull(r.ReadyToBackWithinLimitS), r.SearchCheck.Passed, c.names)
+			}
+		})
+	}
 }
 
 func readPrewarmReport(t *testing.T, path string) prewarmReport {

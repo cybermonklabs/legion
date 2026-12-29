@@ -160,7 +160,7 @@ func TestCampaignReadsTheRoomBeforeEachStart(t *testing.T) {
 		}
 		switch held := testClaimsUnderWay(tc.cluster); {
 		case first == "":
-			first, tc.cluster.storage = name, held+438*testGiB
+			first, tc.cluster.storage = name, held+552*testGiB
 		case second == "":
 			second, heldAtSecond, quotaAtSecond = name, held, tc.cluster.storage
 			tc.cluster.storage = quota
@@ -179,7 +179,7 @@ func TestCampaignReadsTheRoomBeforeEachStart(t *testing.T) {
 		t.Fatalf("large-48's first run was made at %s, not beside alone-32's at %s: this scenario holds no second start that reads the quota that alone-32's start changed", next, made)
 	}
 	if heldAtSecond+60*testGiB != quotaAtSecond {
-		t.Errorf("with large-48's first run made, the namespace's hub claims held %.0f GiB beside two 30 GiB private recall reservations of the %.0f GiB quota that alone-32's start left, want its store to take the 378 GiB left after those reservations and no more",
+		t.Errorf("with large-48's first run made, the namespace's hub claims held %.0f GiB beside two 30 GiB private recall reservations of the %.0f GiB quota that alone-32's start left, want its store to take the 492 GiB left after those reservations and no more",
 			heldAtSecond/testGiB, quotaAtSecond/testGiB)
 	}
 	for _, want := range []struct {
@@ -188,8 +188,8 @@ func TestCampaignReadsTheRoomBeforeEachStart(t *testing.T) {
 		step4 float64
 		cut   bool
 	}{
-		{one, 504 * testGiB, 9600, false},
-		{two, 378 * testGiB, 3600, true},
+		{one, 615 * testGiB, 9600, false},
+		{two, 492 * testGiB, 3600, true},
 	} {
 		j := want.j
 		if j.Store == nil {

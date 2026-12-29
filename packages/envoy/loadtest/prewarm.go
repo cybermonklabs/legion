@@ -20,40 +20,49 @@ import (
 const readyLogText = "database system is ready to accept connections"
 
 type prewarmReport struct {
-	Name                    string             `json:"name"`
-	Family                  routeFamily        `json:"family"`
-	RestartRequestedAt      time.Time          `json:"restart_requested_at"`
-	AcceptingAt             time.Time          `json:"accepting_at"`
-	RestartToAcceptingS     float64            `json:"restart_to_accepting_s"`
-	ReadyAt                 time.Time          `json:"ready_at"`
-	ReadySource             string             `json:"ready_source"`
-	ReadyLog                *prewarmReadyLog   `json:"ready_log"`
-	RestartToReadyS         float64            `json:"restart_to_ready_s"`
-	StepEnd                 time.Time          `json:"step_end"`
-	WindowS                 float64            `json:"window_s"`
-	LimitS                  float64            `json:"limit_s"`
-	HoldWindows             int                `json:"hold_windows"`
-	RecoverWithinS          float64            `json:"recover_within_s"`
-	Rule                    string             `json:"rule"`
-	Windows                 []prewarmWindow    `json:"windows"`
-	BackWithinLimitAt       *time.Time         `json:"back_within_limit_at"`
-	ReadyToBackWithinLimitS *float64           `json:"ready_to_back_within_limit_s"`
-	NotBackReason           *string            `json:"not_back_reason"`
-	WalkableAt              *time.Time         `json:"walkable_at"`
-	SecondsFromStart        *float64           `json:"seconds_from_start"`
-	AcceptingToWalkableS    *float64           `json:"accepting_to_walkable_s"`
-	GraphsByMinute          []prewarmMinute    `json:"graphs_by_minute"`
-	GraphsStillCold         []walkableGraph    `json:"graphs_still_cold"`
-	UntilWalkable           *untilWalkable     `json:"until_walkable,omitempty"`
-	ToPrewarmEnd            *prewarmToEnd      `json:"to_prewarm_end,omitempty"`
-	SearchCheck             prewarmSearchCheck `json:"search_check"`
-	BaseBuild               bool               `json:"base_build"`
+	Name                    string                 `json:"name"`
+	Family                  routeFamily            `json:"family"`
+	RestartRequestedAt      time.Time              `json:"restart_requested_at"`
+	AcceptingAt             time.Time              `json:"accepting_at"`
+	RestartToAcceptingS     float64                `json:"restart_to_accepting_s"`
+	ReadyAt                 time.Time              `json:"ready_at"`
+	ReadySource             string                 `json:"ready_source"`
+	ReadyLog                *prewarmReadyLog       `json:"ready_log"`
+	RestartToReadyS         float64                `json:"restart_to_ready_s"`
+	StepEnd                 time.Time              `json:"step_end"`
+	WindowS                 float64                `json:"window_s"`
+	LimitS                  float64                `json:"limit_s"`
+	HoldWindows             int                    `json:"hold_windows"`
+	RecoverWithinS          float64                `json:"recover_within_s"`
+	Rule                    string                 `json:"rule"`
+	Windows                 []prewarmWindow        `json:"windows"`
+	BackWithinLimitAt       *time.Time             `json:"back_within_limit_at"`
+	ReadyToBackWithinLimitS *float64               `json:"ready_to_back_within_limit_s"`
+	NotBackReason           *string                `json:"not_back_reason"`
+	WalkableAt              *time.Time             `json:"walkable_at"`
+	SecondsFromStart        *float64               `json:"seconds_from_start"`
+	AcceptingToWalkableS    *float64               `json:"accepting_to_walkable_s"`
+	GraphsByMinute          []prewarmMinute        `json:"graphs_by_minute"`
+	GraphsStillCold         []walkableGraph        `json:"graphs_still_cold"`
+	UntilWalkable           *untilWalkable         `json:"until_walkable,omitempty"`
+	ToPrewarmEnd            *prewarmToEnd          `json:"to_prewarm_end,omitempty"`
+	SearchCheck             prewarmSearchCheck     `json:"search_check"`
+	BaseBuild               bool                   `json:"base_build"`
+	Offered                 []prewarmOfferedMinute `json:"offered"`
+	Unmeasured              string                 `json:"unmeasured,omitempty"`
 }
 
 type prewarmMinute struct {
 	Minute int `json:"minute"`
 	walkableReading
 	Carried bool `json:"carried"`
+}
+
+type prewarmOfferedMinute struct {
+	Start     time.Time `json:"start"`
+	End       time.Time `json:"end"`
+	Scheduled int       `json:"scheduled"`
+	Sent      int       `json:"sent"`
 }
 
 type untilWalkable struct {
@@ -184,6 +193,10 @@ in all hold, and -walkable is refused. Where no window is back before the step e
 null and the report says why. The search's own check passes with no search answer 5xx from
 -accepting-at to the step's end and, but for a base build, walkable_at at most `+strconv.Itoa(prewarmSearchMaxS)+` s after
 -accepting-at.
+The driver's arrivals.json must record offered requests from the step's first planned second to the end of the read recovery.
+Its offered field records each minute's scheduled and sent counts, including offers dropped at the driver's in-flight cap.
+Ten consecutive seconds without an offered request, or a missing record, make the result unmeasured.
+An unmeasured result names the first missing time and records neither recovery nor a passing search check.
 
 JSON fields:
   name, family, restart_requested_at, accepting_at, restart_to_accepting_s, ready_at, ready_source
@@ -365,6 +378,12 @@ JSON fields:
 		report.NotBackReason = &reason
 	}
 	report.SearchCheck = prewarmSearchCheckOf(lines, acceptingAt, we, report.AcceptingToWalkableS, *baseBuild)
+	report.Offered, report.Unmeasured = prewarmOfferedLoad(*step, ws, we)
+	if report.Unmeasured != "" {
+		report.BackWithinLimitAt, report.ReadyToBackWithinLimitS = nil, nil
+		report.NotBackReason = &report.Unmeasured
+		report.SearchCheck.Passed, report.SearchCheck.Why = false, report.Unmeasured
+	}
 
 	if *out == "" {
 		*out = filepath.Join(*step, "prewarm-"+*name+".json")
@@ -380,6 +399,48 @@ JSON fields:
 	}
 	newLogger("prewarm-report").Printf("wrote %s: accepting %.0f s after the restart; the search p95 was %s; the search's check %s", *out, report.RestartToAcceptingS, verdict, report.SearchCheck.Why)
 	return nil
+}
+
+func prewarmOfferedLoad(step string, ws, end time.Time) ([]prewarmOfferedMinute, string) {
+	file := filepath.Join(step, "arrivals.json")
+	f, found, err := readStepFile[arrivalsFile](file, "offered requests", "a driver arrivals record", true)
+	if err != nil {
+		return nil, err.Error()
+	}
+	if !found {
+		return nil, "arrivals.json is missing: no record shows requests offered through the restart and recovery"
+	}
+	counts := make(map[int]arrivalSecond, len(f.Window))
+	for _, s := range f.Window {
+		counts[s.Second] = s
+	}
+	var minutes []prewarmOfferedMinute
+	var silentAt *time.Time
+	for from := ws; from.Before(end); from = from.Add(time.Minute) {
+		to := minTime(from.Add(time.Minute), end)
+		m := prewarmOfferedMinute{Start: from, End: to}
+		for s := int(from.Sub(ws) / time.Second); ws.Add(time.Duration(s) * time.Second).Before(to); s++ {
+			row, ok := counts[s]
+			if !ok {
+				return minutes, fmt.Sprintf("arrivals.json has no offered-request reading from %s through %s", stampUTC(ws.Add(time.Duration(s)*time.Second)), stampUTC(to))
+			}
+			m.Scheduled += row.RequestsScheduled
+			m.Sent += row.RequestsSent
+			at := ws.Add(time.Duration(s) * time.Second)
+			if row.RequestsScheduled > 0 {
+				silentAt = nil
+			} else {
+				if silentAt == nil {
+					silentAt = &at
+				}
+				if at.Add(time.Second).Sub(*silentAt) >= 10*time.Second {
+					return minutes, fmt.Sprintf("no requests offered from %s through %s in arrivals.json", stampUTC(*silentAt), stampUTC(at.Add(time.Second)))
+				}
+			}
+		}
+		minutes = append(minutes, m)
+	}
+	return minutes, ""
 }
 
 const prewarmEndFile = "prewarm-end-<name>.json"
