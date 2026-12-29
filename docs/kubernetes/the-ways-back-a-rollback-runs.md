@@ -77,7 +77,6 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
    Use `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1`, as [Reaching the daemon's database by hand](reaching-the-daemons-database-by-hand.md#reaching-the-daemons-database-by-hand) says.
    Run them separately unless their procedure requires a grouped transaction.
    The saved-workspace ways back require one transaction for their selected group blocks, not separate executions.
-   The headers of `20261225183748_issue_stopped_by` and `20261225041905_issue_stopped_by` each require one transaction for every printed way back from the first through their own, as each header says.
    Complete any prerequisite ways back before that group, as their headers require.
    Keep the other ways back in their printed order.
    A way back that holds `<PROJECT>` runs once for each project that rolls back, with `<PROJECT>` that project's key: `project` in its `legion.yaml`, the part of each of its issue keys before the hyphen, such as `LEGION`.
