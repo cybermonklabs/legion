@@ -378,6 +378,8 @@ func TestTheListenerAnswersTheRepeatOfAnAnsweredMessage(t *testing.T) {
 	rig := newToldRig(t, answerSettings{repeatWait: answerRepeatWait})
 	seq := rig.store(t, rig.inbox())
 	frame := firstFrame(t, rig)
+	rig.awaitStartJudged(t)
+	before := rig.stored(t)
 	rig.failWrites(1)
 	rig.standIn.reply(frame, bus.RelayReplyDone)
 	rig.awaitFailed(t, 1)
@@ -385,7 +387,7 @@ func TestTheListenerAnswersTheRepeatOfAnAnsweredMessage(t *testing.T) {
 	if got, want := rig.acknowledged(t), []string{fmt.Sprintf("message %d as delivery 2", seq)}; !slices.Equal(got, want) {
 		t.Errorf("the listener acknowledged %q, want %q", got, want)
 	}
-	if writes := rig.stored(t); writes != 1 {
+	if writes := rig.stored(t) - before; writes != 1 {
 		t.Errorf("the session's record was written %d times, want once, at the repeat", writes)
 	}
 	if delivered := rig.consumer(t).Delivered.Consumer; delivered != 2 {
@@ -455,8 +457,9 @@ func TestAnAnswerThatIsNotTheFirstAfterANoticeWaitsForNoWrite(t *testing.T) {
 			rig.pass(t, walkedAge)
 			rig.requireOwed(t, "before the session reads it", seq)
 			rig.listen(t, answerSettings{})
+			frame := path.taken(t, rig, seq)
 			rig.failWrites(math.MaxInt64)
-			rig.standIn.reply(path.taken(t, rig, seq), bus.RelayReplyDone)
+			rig.standIn.reply(frame, bus.RelayReplyDone)
 			if !testwait.Holds(answerSoon, testwait.Poll, func() bool { return rig.consumer(t).NumAckPending == 0 }) {
 				t.Fatalf("%s after the answer, with a store that takes no write, the message at %d is still not acknowledged", answerSoon, seq)
 			}
@@ -587,6 +590,7 @@ func TestAHeldAcknowledgementNeedsNoWriteOnceAnotherAnswerRemovedTheMark(t *test
 	t.Parallel()
 	rig := newToldRig(t, answerSettings{repeatWait: answerRepeatWait})
 	first := answerPaths[0].handOver(t, rig)
+	before := rig.stored(t)
 	rig.failWrites(1)
 	rig.standIn.reply(first, bus.RelayReplyDone)
 	rig.awaitFailed(t, 1)
@@ -597,7 +601,7 @@ func TestAHeldAcknowledgementNeedsNoWriteOnceAnotherAnswerRemovedTheMark(t *test
 	if got := rig.acknowledged(t); !slices.Equal(got, want) {
 		t.Errorf("the listener acknowledged %q, want %q", got, want)
 	}
-	if writes := rig.stored(t); writes != 1 {
+	if writes := rig.stored(t) - before; writes != 1 {
 		t.Errorf("the session's record was written %d times, want once, at the second answer", writes)
 	}
 	rig.requireConsumerKept(t)
