@@ -28,6 +28,7 @@ export function Menu<Payload = unknown>({
   defaultOpen = false,
   onOpenChange,
   held = false,
+  modal = false,
   restoreFocusTo,
   ...props
 }: MenuProps<Payload>) {
@@ -38,6 +39,7 @@ export function Menu<Payload = unknown>({
     <MenuContext.Provider value={{ held, finalFocus }}>
       <BaseMenu.Root
         {...props}
+        modal={modal}
         open={open}
         onOpenChange={(next, details) => {
           if (held && next) {
