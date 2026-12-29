@@ -173,7 +173,7 @@ systemd, Docker and `jq`. Its create command writes:
 
 - `/etc/envoy/listener.env`, the container's environment;
 - `/etc/envoy/watchdog.json`, the image, network and health check to recreate the container with;
-- `/usr/local/bin/envoy-watchdog`, the script;
+- `/usr/local/bin/envoy-watchdog`, the script, which recreates the container with the 30-second stop timeout Pulumi gives it (`stopTimeout`), above the listener's 28-second stop budget;
 - `/etc/systemd/system/envoy-watchdog.service` and `envoy-watchdog.timer`.
 
 Deleting it stops and disables the timer and removes those files.

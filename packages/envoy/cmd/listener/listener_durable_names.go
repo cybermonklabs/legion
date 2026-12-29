@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -21,6 +22,7 @@ type durableServer struct{ client *bus.Client }
 
 func (s durableServer) Info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
 	info, err := s.client.JS().ConsumerInfo(bus.Stream, name, nats.Context(ctx))
+	eventline.APIError("durableServer.Info", "CONSUMER.INFO", err)
 	if errors.Is(err, nats.ErrConsumerNotFound) {
 		return nil, fmt.Errorf("%w: %w", consumernames.ErrNotFound, err)
 	}
@@ -32,6 +34,7 @@ func (s durableServer) Info(ctx context.Context, name string) (*jetstream.Consum
 
 func (s durableServer) Delete(ctx context.Context, name string) (bool, error) {
 	err := s.client.JS().DeleteConsumer(bus.Stream, name, nats.Context(ctx))
+	eventline.APIError("durableServer.Delete", "CONSUMER.DELETE", err)
 	if errors.Is(err, nats.ErrConsumerNotFound) {
 		return false, nil
 	}
@@ -59,6 +62,7 @@ func durableNames(client *bus.Client, durable string) *consumernames.Names {
 		Floor:  func(info *jetstream.ConsumerInfo) uint64 { return info.AckFloor.Stream },
 		StreamID: func(ctx context.Context) (string, error) {
 			info, err := client.JS().StreamInfo(bus.Stream, nats.Context(ctx))
+			eventline.APIError("durableNames", "STREAM.INFO", err)
 			if err != nil {
 				return "", err
 			}
@@ -123,7 +127,9 @@ func durableInfo(ctx context.Context, client *bus.Client, durable string) (*nats
 		}
 		return natsInfo(info)
 	}
-	return client.JS().ConsumerInfo(bus.Stream, durable, nats.Context(ctx))
+	info, err := client.JS().ConsumerInfo(bus.Stream, durable, nats.Context(ctx))
+	eventline.APIError("durableInfo", "CONSUMER.INFO", err)
+	return info, err
 }
 
 func durableInfoWithTime(ctx context.Context, client *bus.Client, durable string) (*nats.ConsumerInfo, time.Time, error) {
@@ -201,6 +207,7 @@ func ensureFreshDurable(ctx context.Context, client *bus.Client, durable string,
 				config.DeliverPolicy, config.OptStartSeq = nats.DeliverByStartSequencePolicy, start.Seq
 			}
 			info, err := client.JS().AddConsumer(bus.Stream, &config, nats.Context(ctx))
+			eventline.APIError("ensureFreshDurable", "CONSUMER.CREATE", err)
 			var api *nats.APIError
 			switch {
 			case err == nil:
@@ -215,6 +222,7 @@ func ensureFreshDurable(ctx context.Context, client *bus.Client, durable string,
 		},
 		First: func(ctx context.Context) (consumernames.Start, error) {
 			info, err := client.JS().StreamInfo(bus.Stream, nats.Context(ctx))
+			eventline.APIError("ensureFreshDurable", "STREAM.INFO", err)
 			if err != nil {
 				return consumernames.Start{}, err
 			}
