@@ -37,8 +37,16 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		}
 		return e.recordChildUnderLiveTree(ctx, tx, fact)
 	}
-	if e.TaskRootStatusWaitsForHistory(*issue, fact) ||
-		e.NeedsTaskRootReopen(*issue) && fact.Status != record.DoneStatus && !intake.TaskRootReopened(ctx, fact.Key, fact.Seq) {
+	proof := intake.TaskIndependentRootProofOf(ctx, fact.Key, fact.Seq)
+	if proof != nil {
+		if proof.Project != issue.Project || proof.Tree != issue.Tree || proof.Generation != issue.Generation ||
+			!claim.IsTreeRoot(issue.Key, issue.Tree) || proof.Close.Event != 0 &&
+			(issue.ClosedOnChecksAt == nil || !proof.ClosedAt.Equal(*issue.ClosedOnChecksAt)) {
+			return intake.Result{}, fmt.Errorf("the independent root %s changed before its proven reopen", fact.Key)
+		}
+	}
+	if proof == nil && (e.TaskRootStatusWaitsForHistory(*issue, fact) ||
+		e.NeedsTaskRootReopen(*issue) && fact.Status != record.DoneStatus && !intake.TaskRootReopened(ctx, fact.Key, fact.Seq)) {
 		return intake.Result{}, nil
 	}
 	listedMove := fact
@@ -63,6 +71,13 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if err := e.tellReparented(ctx, tx, issue, fact); err != nil {
 			return intake.Result{}, err
 		}
+	}
+	if proof != nil {
+		if fact.LinksKnown {
+			_, err := e.takeLinks(ctx, tx, *issue, fact.Links)
+			return intake.Result{}, err
+		}
+		return intake.Result{}, nil
 	}
 	if consumed, err := e.rejectStaleHandover(ctx, tx, *issue, fact); err != nil || consumed {
 		return intake.Result{}, err
@@ -124,6 +139,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if err := e.WriteIssue(ctx, tx, *issue); err != nil {
 			return intake.Result{}, err
 		}
+	}
+	if _, independent := independentStopOf(ctx, issue.Key); independent {
+		return intake.Result{}, e.stopIndependentRoot(ctx, tx, *issue, fact)
 	}
 	if left, err := e.labelRemoved(ctx, tx, *issue, fact); err != nil || left {
 		return intake.Result{}, err
@@ -492,6 +510,9 @@ func (e *Engine) observedIssue(ctx context.Context, tx pgx.Tx, issue record.Issu
 }
 
 func (e *Engine) keepStatus(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
+	if stop, _ := independentStopOf(ctx, issue.Key); stop.partial {
+		return nil
+	}
 	observed, err := e.observedIssue(ctx, tx, issue, fact)
 	if err != nil {
 		return err

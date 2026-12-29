@@ -3,6 +3,11 @@ body: |-
   When a person sets a running issue under another running issue, the daemon again says once, on the issue and to the architect of the other issue's tree, that the issue stays a tree of its own.
   Such an issue also stops, or starts again, when the same edit or a later one parks it or sets it to `todo`.
   Linked roots keep their close history and first authorized move to `todo` when a parent changes or is removed.
+  Reordered observations replay a recorded independent root's original authorized `todo` before advancing its cursor, and retry exact closed-period recovery without losing retained check results or own-write attribution.
+  Partial-history stops preserve resumed descendants' receipts and release untouched work once, even beneath a separate tree or an already-held root; validated replay keeps session authority and source-fence behavior.
+  A session's park of a root no longer ends the run of a descendant that already took that stop and resumed.
+  A managing parent's park of a linked root releases its work even when the rest of the root's history cannot be read yet.
+  A missed authorized `todo` that reopens a closed child is applied before a later stop, keeping the child stopped and its earlier failed check results.
 time: 2026-12-29T06:40:00Z
 custom:
   Issue: INFRA-8526

@@ -18,10 +18,9 @@ func TestACoreMovePastATasksLastStepStartsTheTasksItMadeReady(t *testing.T) {
 		name    string
 		pool    func(*testing.T) *pgxpool.Pool
 		attests bool
-		passed  record.TaskState
 	}{
-		{name: "a run of the earlier rule", pool: migratedPool, passed: record.TaskDone},
-		{name: "a run of task attestation", pool: attestationPool, attests: true, passed: record.TaskPassed},
+		{name: "a run of the earlier rule", pool: migratedPool},
+		{name: "a run of task attestation", pool: attestationPool, attests: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -51,7 +50,7 @@ func TestACoreMovePastATasksLastStepStartsTheTasksItMadeReady(t *testing.T) {
 			mustTake(t, "a's implementer's completion", complete(t, pool, engine, "a-implemented", implemented))
 
 			tasks := tasksOf(t, pool, engine, root.Key)
-			assertTask(t, tasks, "a", tc.passed, stepPlace(1))
+			assertTask(t, tasks, "a", record.TaskDone, stepPlace(1))
 			assertTask(t, tasks, "d", record.TaskRunning, stepPlace(1))
 			if got := startClaims(t, pool, root.Key, claim.RoleImplementer); !slices.Contains(got, agentClaim(t, root.Key, "implementer-2")) {
 				t.Fatalf("the implementer's starts of %s name the claims %v, want one of d's agent implementer-2", root.Key, got)

@@ -61,7 +61,7 @@ func TestAnUpdateStreamWhoseAckTheDropLostWaitsForReconnectBeforeReadingBack(t *
 	held := hold.Hold(jsAPI("STREAM.UPDATE", name))
 	answered := make(chan error, 1)
 	go func() {
-		_, err := updateStream(ctx, client.logger, reads, info, describe, func(again *nats.StreamInfo) bool { return again.Config.Description == description })
+		_, err := updateStream(ctx, client.logger, reads, info, servedSettings{}, describe, func(again *nats.StreamInfo) bool { return again.Config.Description == description })
 		answered <- err
 	}()
 	testwait.Receive(t, "the hold to withhold the update's answer", held.Withheld())

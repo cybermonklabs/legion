@@ -74,6 +74,32 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			keys[summary.Key] = struct{}{}
 		}
 		fact := intake.ListedIssue(summary)
+		independent := recordedIndependentRoot(issue, w.dispatchProject)
+		linked := fact.AdmissionBound() && issue != nil && issue.Project == w.dispatchProject &&
+			(issue.Parent != nil || fact.Parent != "") && awaitsFirstHandout(*issue)
+		if w.taskIssues != nil && fact.Status != record.DoneStatus && (independent || linked) && issue.Behind(fact.Seq) {
+			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
+			snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, fact.Key)
+			if err == nil && (snapshot.Issue != fact.Key || snapshot.Project != w.dispatchProject || snapshot.Revision < fact.Seq) {
+				err = fmt.Errorf("Dispatch workflow does not cover the listing of %s at revision %d", fact.Key, fact.Seq)
+			}
+			var handled bool
+			switch {
+			case err != nil:
+			case independent:
+				handled, err = w.taskIssues.catchUpIndependentRoot(ctx, snapshot, snapshot.Revision)
+			default:
+				handled, err = w.recoverListedRootStop(ctx, snapshot)
+			}
+			if err != nil {
+				w.log.Warn("could not settle the independent root before applying its listing", "issue", fact.Key, "error", err)
+				w.taskIssues.deferRead(hint)
+				continue
+			}
+			if handled {
+				continue
+			}
+		}
 		if records[fact.Key] == nil && fact.LabelledTriageRoot() {
 			handover, handed, err := w.listedPersonHandover(ctx, fact)
 			if err != nil {
@@ -131,6 +157,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			if !recoverClose && recorded.TaskRootNeedsHistory(fact.Seq) {
 				closed, err := intake.ReadUnobservedTaskClose(ctx, w.dispatch.EventsPage, fact.Key, recorded.LastDispatchSeq, fact.Seq)
 				if errors.Is(err, intake.ErrTaskRootMembershipChanged) {
+					w.taskIssues.deferRead(hint)
 					continue
 				}
 				if err != nil {
@@ -388,6 +415,20 @@ func (w *workflowRuntime) readTaskGrantChecks(ctx context.Context) (context.Cont
 		return ctx, err
 	}
 	return w.admission.ReadTaskGrantChecks(ctx, reservations)
+}
+
+func (w *workflowRuntime) recoverListedRootStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot) (bool, error) {
+	if !snapshot.Open {
+		return true, nil
+	}
+	if err := w.taskIssues.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &missedStopScan{linked: true}); err != nil {
+		return false, err
+	}
+	current, err := w.recordOf(ctx, snapshot.Issue)
+	if err != nil {
+		return false, err
+	}
+	return current == nil || !awaitsFirstHandout(*current), nil
 }
 
 func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact intake.DispatchIssue) (bool, error) {

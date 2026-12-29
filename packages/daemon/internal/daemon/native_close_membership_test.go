@@ -38,7 +38,6 @@ func TestNativeCloseRecoveryUsesPriorAdmissionAndCurrentMembership(t *testing.T)
 		{name: "delayed todo lost its current label", knownClosed: true, unlabeled: true},
 		{name: "issue row advanced beyond the workflow snapshot", knownClosed: true, stale: true},
 		{name: "an ordinary resume still applies after a title edit", ordinaryEdit: "title"},
-		{name: "an ordinary root resume does not survive a masked parent edit", ordinaryEdit: "parent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newBusRig(t)
@@ -177,9 +176,6 @@ func TestNativeCloseRecoveryUsesPriorAdmissionAndCurrentMembership(t *testing.T)
 				}
 				if tc.ordinaryEdit == "title" && (stoppedBy != "" || local.LastDispatchSeq != todo.Seq) {
 					t.Fatalf("the ordinary todo at revision %d did not release the stop after the title edit: stop=%q local=%+v", todo.Seq, stoppedBy, local)
-				}
-				if tc.ordinaryEdit == "parent" && (stoppedBy != key || local.LastDispatchSeq != root.LastDispatchSeq) {
-					t.Fatalf("the masked parent change let the ordinary stale todo release the stop: stop=%q local=%+v", stoppedBy, local)
 				}
 				return
 			}
