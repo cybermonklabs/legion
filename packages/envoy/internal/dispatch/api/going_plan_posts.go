@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"net/http"
 	"net/url"
 	"slices"
@@ -214,8 +215,17 @@ func (b *planBackend) peopleTold(ctx context.Context, issue string, logins []str
 	if len(logins) == 0 {
 		return nil, nil
 	}
-	rows, err := b.q.Query(ctx, `select email from people where email = any($1::text[]) and email <> $2`,
-		logins, model.CanonicalLogin(b.writer.actor.ID))
+	// The comment route tells a mentioned person only when that person sees the issue's project,
+	// so the row names the same people it will reach and no others.
+	read, err := b.issue(ctx, issue)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := b.q.Query(ctx, `select person.email from people person
+		join projects project on project.key = $3::text
+		where person.email = any($1::text[]) and person.email <> $2
+		  and `+accessrule.PersonSeesProjectSQL("person.email", "person.member_kind", "project"),
+		logins, model.CanonicalLogin(b.writer.actor.ID), read.Project)
 	if err != nil {
 		return nil, fmt.Errorf("read which mentioned people are known: %w", err)
 	}
@@ -223,11 +233,7 @@ func (b *planBackend) peopleTold(ctx context.Context, issue string, logins []str
 	if err != nil {
 		return nil, fmt.Errorf("read which mentioned people are known: %w", err)
 	}
-	if b.viewer.Restricted && issue != "" {
-		read, err := b.issue(ctx, issue)
-		if err != nil {
-			return nil, err
-		}
+	if b.viewer.Restricted {
 		if known, err = projectNamedPeople(ctx, b.q, b.viewer, read.Project, known); err != nil {
 			return nil, err
 		}

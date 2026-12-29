@@ -419,7 +419,9 @@ func (b *planBackend) freshRowNames(ctx context.Context, row *goingplan.Row) err
 		after["to"] = names[session]
 	case goingtools.Text:
 		body, _ := after["body"].(string)
-		if _, named := after["reaches"]; !named || body == "" {
+		// A comment that reached nobody when it was planned can reach somebody by the time it is
+		// approved, so the names are read again whether or not the saved row holds any.
+		if body == "" {
 			return nil
 		}
 		reaches, err := b.commentReaches(ctx, row.Issue, body)

@@ -224,9 +224,11 @@ type planner struct {
 	describedOnly    bool
 	searched         bool
 	gone             []string
-	agentsLeft       []string
-	agentsLater      []target
-	agentsCapped     int
+	// unasked holds the lines of gone that name something the bar was unsure the person asked for.
+	unasked      map[string]bool
+	agentsLeft   []string
+	agentsLater  []target
+	agentsCapped int
 }
 
 func (p *planner) plan() (*agentwire.PlanProposal, error) {

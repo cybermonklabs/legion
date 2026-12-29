@@ -180,6 +180,36 @@ func TestTheSameWordsToSeveralAgentsAreOneBroadcastRow(t *testing.T) {
 	}
 }
 
+// A comment row says whom the comment reaches, read again at each read of the plan: a person who
+// was unknown to Dispatch when the plan was made and is known by the time it is approved is named,
+// and a person the comment route will not tell, because they cannot see the issue's project, is
+// not named at all.
+func TestACommentRowNamesWhomTheRouteWillTellWhenThePlanIsRead(t *testing.T) {
+	t.Parallel()
+	url, _ := sessionsListener(t, `[]`)
+	w := newCookieCommandWitnessWith(t, storetest.Open(t), testServerOptions{envoyURL: url})
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry ramp repair")
+	seedExec(t, w.db, "a restricted person who sees another project only",
+		`insert into people (email, name, member_kind) values ('dana@example.com', 'Dana', 'restricted')
+		on conflict (email) do update set member_kind = 'restricted'`)
+	body := "[@Erin](dispatch://person/erin@example.com) and [@Dana](dispatch://person/dana@example.com), read this."
+	path, _ := w.propose(t, "comment on it", agentwire.PlanChange{Tool: "dispatch_comment",
+		Arguments: commandJSON(t, map[string]string{"issue": issue, "body": body})})
+	plan := w.readPlan(t, path)
+	var shown struct{ Reaches []string }
+	if json.Unmarshal(plan.Rows[0].After, &shown) != nil || len(shown.Reaches) != 0 {
+		t.Fatalf("the comment reaches %q; want nobody: Erin is unknown and Dana cannot see %s", shown.Reaches, commandWitnessProject)
+	}
+	seedExec(t, w.db, "Erin joins Dispatch after the plan was made",
+		`insert into people (email, name, member_kind) values ('erin@example.com', 'Erin', 'full')
+		on conflict (email) do update set member_kind = 'full'`)
+	again := w.readPlan(t, path).Rows[0]
+	if json.Unmarshal(again.After, &shown) != nil ||
+		!slices.Equal(shown.Reaches, []string{"person:erin@example.com"}) {
+		t.Fatalf("the comment reaches %q; want person:erin@example.com alone; the row is class %q with %s", shown.Reaches, again.Class, again.After)
+	}
+}
+
 // The plan refreshes the listener's answer before it opens its transaction, so a row is named from
 // what the listener says now and not from a stored answer that has run out, and nothing inside the
 // transaction waits for the listener.

@@ -68,7 +68,8 @@ var actions = []action{
 		missing:  "I found no agent to message",
 		targets:  (*planner).agentTargets,
 		name:     func(t target) string { return "the message to " + agentName(t) },
-		pick:     "Does `request` ask to send a message to agent `agents.%s`? Compare its title, its role and the issues it works on with the words of the request, such as the planner, the agent on this or the triage agent.",
+		pick: "Does `request` ask to send a message to agent `agents.%s`? Compare its title, its role and the issues it works on with the words of the request, such as the planner, the agent on this or the triage agent. " +
+			"Answer no when `request` asks for a role, a title or a kind of agent that this agent is not: being the only agent on the issue does not make it that one.",
 		values: func(t target) map[string]agentloop.Question {
 			return map[string]agentloop.Question{"delivery": choice(map[string]string{
 				"aside": "A note, an answer or a request beside the agent's current work, for it to take in when it can. Choose this also when `request` does not say how.",
@@ -847,7 +848,7 @@ func (p *planner) settle(asked intent, picked []chosen, found answers, bodies ma
 			if concerns(c, issueKeys(left[name])) {
 				id := "gone:" + c.id() + ":" + name
 				weighed[id] = pair{c.id(), name}
-				questions[id] = noul("Does item `items.%s` report, follow from or rely on `left_out.%s`, a part of `request` that the plan leaves out, so that it does not happen, by its own words or by what `request` asks it to say? Answer yes when you are not sure.", c.id(), name)
+				questions[id] = noul("Read the words of item `items.%s`. Do they report, point at or rely on `left_out.%s`, a part of `request` that the plan leaves out, so that the words would say something that did not happen? Answer no when the words stand on their own, even where `request` asked for both at once. Answer yes when you are not sure whether the words report it.", c.id(), name)
 			}
 		}
 	}
@@ -872,7 +873,7 @@ func (p *planner) settle(asked intent, picked []chosen, found answers, bodies ma
 				}
 			}
 			if len(near) != 0 {
-				questions["gone:"+c.id()] = noul("Does item `items.%s` report, follow from or rely on any of %s, the parts of `request` that the plan leaves out, so that they do not happen, by its own words or by what `request` asks it to say? Answer yes when you are not sure.", c.id(), strings.Join(near, ", "))
+				questions["gone:"+c.id()] = noul("Read the words of item `items.%s`. Do they report, point at or rely on any of %s, the parts of `request` that the plan leaves out, so that the words would say something that did not happen? Answer no when the words stand on their own, even where `request` asked for both at once. Answer yes when you are not sure whether the words report it.", c.id(), strings.Join(near, ", "))
 			}
 		}
 		answered, err := p.decideAll(state, questions)
