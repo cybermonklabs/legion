@@ -109,15 +109,7 @@ func newRoleRouteRig(t *testing.T, configureRelay ...func(*sessionRelays)) *role
 	deliveryLog := startListenerDelivery(t, warm, configureRelay...)
 	useDispatchPrincipal(cold, rigDispatchPrincipal)
 
-	broker := ciphertokentest.NewStubBroker(t)
-	accountFile := filepath.Join(t.TempDir(), "listener-account-token")
-	if err := os.WriteFile(accountFile, []byte("listener-account-token\n"), 0o600); err != nil {
-		t.Fatalf("write the listener's own account token: %v", err)
-	}
-	tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: broker.Server.URL, AccountTokenFile: accountFile, Origin: listenerBrokerOrigin})
-	if err := tokens.open(t.Context(), cold.client.Conn, 1); err != nil {
-		t.Fatalf("open the spent-proof bucket: %v", err)
-	}
+	tokens, broker := stubBrokerTokens(t, cold.client)
 	issuer := newClusterIssuer(t)
 	routes := http.NewServeMux()
 	registerV1Routes(routes, cold, rigMachineID, listenerRigLogger(t, "cold listener"))
