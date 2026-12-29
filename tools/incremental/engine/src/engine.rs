@@ -867,8 +867,9 @@ impl<'a> Engine<'a> {
         self.store.refresh()?;
         units.iter().for_each(|unit| drop(self.held.remove(*unit)));
         self.begin_looks()?;
+        // An output that can't be read now is not there: all units are decided again, as for one that is gone.
         let is_there = |kept: &Kept| match kept {
-            Kept::Path(path, content) => self.world.has(path, content),
+            Kept::Path(path, content) => matches!(self.world.has(path, content), Ok(true)),
             Kept::Text(_) => true,
         };
         let outputs_are = self.settled.values().flat_map(|one| one.outputs.values()).all(is_there);
