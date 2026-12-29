@@ -109,6 +109,7 @@ type codeFlow struct {
 type tokenFailure struct {
 	status  int
 	code    string
+	answer  map[string]string
 	drop    bool
 	cut     cutAnswer
 	stalled chan struct{}
@@ -373,6 +374,12 @@ func (i *Issuer) FailToken(status int, code string) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.codeFlow.token = tokenFailure{status: status, code: code}
+}
+
+func (i *Issuer) RefuseToken(status int, answer map[string]string) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.codeFlow.token = tokenFailure{status: status, answer: answer}
 }
 
 func (i *Issuer) DropToken() {
@@ -705,9 +712,13 @@ func (i *Issuer) handleDeviceAuthorization(w http.ResponseWriter, r *http.Reques
 }
 
 func tokenError(w http.ResponseWriter, status int, code string) {
+	tokenRefusal(w, status, map[string]string{"error": code})
+}
+
+func tokenRefusal(w http.ResponseWriter, status int, answer map[string]string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
+	_ = json.NewEncoder(w).Encode(answer)
 }
 
 func wait(r *http.Request, c clock.Clock, delay time.Duration) bool {
