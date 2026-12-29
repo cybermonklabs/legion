@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // DemoteStatement turns the whole row $1 (its artifact_versions id) into a delta on version $2:
@@ -97,9 +98,9 @@ const sweepBatch = 500
 //  3. claims up to limits.Documents owed marks, oldest first, and for each claimed document,
 //     while limits.Rows and limits.TextBytes are not spent, reads its rows, computes the deltas
 //     of the changes plan answers outside any transaction, and writes them in one transaction
-//     under the document's room lock (pg_try_advisory_xact_lock(hashtext(id)), the key of
-//     docs.lockDocumentRoom), which it skips the document for when another transaction holds it
-//     or a version was written since its rows were read. The transaction reads each changed
+//     under the document's room lock (advisorystore.LockDocumentRoom, tried for that transaction,
+//     the key of docs.lockDocumentRoom), which it skips the document for when another transaction
+//     holds it or a version was written since its rows were read. The transaction reads each changed
 //     version back through artifact_version_text and checks every member it wrote against its
 //     top, and deletes the mark, where its stamp is the one claimed, once the document has no
 //     change left. An error rolls back that document alone, whose claim then lapses after
@@ -513,9 +514,9 @@ func writeDocument(ctx context.Context, db DB, mark ownedMark, newest int, taken
 		return documentOutcome{}, fmt.Errorf("begin the version pass's write of document %s: %w", mark.artifactID, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var locked bool
 	var highest int
-	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext($1))`, mark.artifactID).Scan(&locked); err != nil {
+	locked, err := advisorystore.LockDocumentRoom(mark.artifactID, advisorystore.Tried, advisorystore.Transaction).Try(ctx, tx)
+	if err != nil {
 		return documentOutcome{}, fmt.Errorf("lock the room of document %s: %w", mark.artifactID, err)
 	}
 	if !locked {
