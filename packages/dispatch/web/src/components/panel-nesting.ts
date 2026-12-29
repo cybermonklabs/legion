@@ -1,4 +1,12 @@
-import { createContext, type RefObject } from "react";
+import {
+  createContext,
+  type RefObject,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 export type HoldPanel = (panel: HTMLElement) => () => void;
 
@@ -74,4 +82,35 @@ export function closeUnderDialogs(
     stop();
     openPanels.delete(panel);
   };
+}
+
+export function usePanelNesting(
+  panel: HTMLElement | null,
+  anchorRef: RefObject<HTMLElement | null>,
+  closeUnderDialog: () => void
+): { readonly hold: HoldPanel; readonly inner: ReadonlySet<HTMLElement> } {
+  const enclosing = useContext(EnclosingPanel);
+  const [inner] = useState(() => new Set<HTMLElement>());
+  const close = useRef(closeUnderDialog);
+  close.current = closeUnderDialog;
+  const hold = useCallback<HoldPanel>(
+    (held) => {
+      inner.add(held);
+      const release = enclosing?.(held);
+      return () => {
+        inner.delete(held);
+        release?.();
+      };
+    },
+    [enclosing, inner]
+  );
+  useLayoutEffect(() => (panel === null ? undefined : enclosing?.(panel)), [enclosing, panel]);
+  useLayoutEffect(
+    () =>
+      panel === null
+        ? undefined
+        : closeUnderDialogs(panel, anchorRef, inner, () => close.current()),
+    [anchorRef, inner, panel]
+  );
+  return { hold, inner };
 }
