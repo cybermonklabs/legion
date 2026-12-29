@@ -3,22 +3,29 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A version written by a build that creates merges lists the attribute when this build reads it.
@@ -136,8 +143,8 @@ func theBuildBefore(t *testing.T, database *store.Store, element pmdoc.Element) 
 // and writes no version of that plan. The build at N-1, whose manifest declares no parent, answers
 // the plan's version 409 DOC_NEWER_CONTENT: the version declares schema version N, the one that
 // reads parent, and that build refuses the declaration before it parses the version
-// (pmdoc.AdmitDeclared), naming the declaration and the version it reads. The test changes the
-// manifest, a package variable, so it stays serial.
+// (pmdoc.AdmitDeclared), naming parent, the attribute it does not know, and then the declaration
+// and the version it reads. The test changes the manifest, a package variable, so it stays serial.
 //
 //nolint:paralleltest // it changes pmdoc's schema manifest, a package variable, for the whole process.
 func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
@@ -216,7 +223,7 @@ func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
 	older, _ := versionBlocksProcess(t, database)
 	newerContent := dispatchRequest(t, older, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true", nil, "alice")
 	expectRefusal(t, "a build of the release before reading version 1 of the plan", newerContent, http.StatusConflict, "DOC_NEWER_CONTENT",
-		fmt.Sprintf("the version declares schema version %d, and this build reads schema version %d and below", n, n-1))
+		fmt.Sprintf(`typed block "plan_task" does not declare attribute "parent"; the version declares schema version %d, and this build reads schema version %d and below`, n, n-1))
 
 	requireCommittedFixture(t, versionBlocksFixtures, "plan-with-parent.json", read.Body.Bytes(), sameVersionRead)
 	requireCommittedFixture(t, versionBlocksFixtures, "older-build-newer-content.json", newerContent.Body.Bytes(), func(fixture, answer []byte) bool {
@@ -237,9 +244,9 @@ func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
 // version that puts owner into a plan that holds none, and writes no version of that plan. The
 // build at N-1, whose manifest declares no owner, answers the plan's version 409
 // DOC_NEWER_CONTENT: the version declares schema version N, the one that reads owner, and that
-// build refuses the declaration before it parses the version (pmdoc.AdmitDeclared), naming the
-// declaration and the version it reads. The test changes the manifest, a package variable, so it
-// stays serial.
+// build refuses the declaration before it parses the version (pmdoc.AdmitDeclared), naming owner,
+// the attribute it does not know, and then the declaration and the version it reads. The test
+// changes the manifest, a package variable, so it stays serial.
 //
 //nolint:paralleltest // it changes pmdoc's schema manifest, a package variable, for the whole process.
 func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
@@ -316,7 +323,7 @@ func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
 	older, _ := versionBlocksProcess(t, database)
 	newerContent := dispatchRequest(t, older, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true", nil, "alice")
 	expectRefusal(t, "a build of the release before reading version 1 of the plan", newerContent, http.StatusConflict, "DOC_NEWER_CONTENT",
-		fmt.Sprintf("the version declares schema version %d, and this build reads schema version %d and below", n, n-1))
+		fmt.Sprintf(`typed block "plan_task" does not declare attribute "owner"; the version declares schema version %d, and this build reads schema version %d and below`, n, n-1))
 
 	requireCommittedFixture(t, versionBlocksFixtures, "plan-with-owner.json", read.Body.Bytes(), sameVersionRead)
 }
@@ -492,4 +499,55 @@ func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
 			t.Errorf("GET %s, at the build before the raise, lists the task's attributes %v, want %v", target, got, want)
 		}
 	}
+}
+
+var versionBlocksFixtures = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-version-blocks")
+
+const paragraphsOnlyManifest = 19
+
+func versionBlocksProcess(t *testing.T, database *store.Store) (http.Handler, func()) {
+	t.Helper()
+	service := docs.New(docs.Deps{Store: database, Origins: testOrigins, Settle: 20 * time.Millisecond})
+	deps, err := NewDeps(DepsInput{
+		Store:       database,
+		Identity:    headerIdentity(database),
+		AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Docs:        service,
+		ServerURL:   testServerURL,
+	})
+	if err != nil {
+		t.Fatalf("new API dependencies: %v", err)
+	}
+	lifetime, end := context.WithCancel(t.Context())
+	mux := http.NewServeMux()
+	background := Register(mux, lifetime, deps)
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			end()
+			background.Wait()
+			if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
+				t.Errorf("shut down the process's document service: %v", err)
+			}
+		})
+	}
+	testcleanup.Add(t, stop)
+	return mux, stop
+}
+
+func blocksBesideTheirTokens(blocks []model.ArtifactBlock) []model.ArtifactBlock {
+	stripped := make([]model.ArtifactBlock, len(blocks))
+	for index, block := range blocks {
+		block.Token = ""
+		stripped[index] = block
+	}
+	return stripped
+}
+
+func sameVersionRead(fixture, answer []byte) bool {
+	var held, served versionBlocksAnswer
+	if json.Unmarshal(fixture, &held) != nil || json.Unmarshal(answer, &served) != nil || held.Blocks == nil || served.Blocks == nil {
+		return false
+	}
+	return held.Markdown == served.Markdown && reflect.DeepEqual(blocksBesideTheirTokens(*held.Blocks), blocksBesideTheirTokens(*served.Blocks))
 }

@@ -40,9 +40,13 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_HORIZON_STALL_AFTER", &boot.HorizonStallAfter},
 		{"DISPATCH_TEST_HORIZON_WARN_EVERY", &boot.HorizonWarnEvery},
 		{"DISPATCH_TEST_EDIT_NOTICE_QUIET", &boot.EditNoticeQuiet},
+		{"DISPATCH_TEST_DB_SAMPLE_INTERVAL", &boot.DBSampleInterval},
+		{"DISPATCH_TEST_DB_SIZE_INTERVAL", &boot.DBSizeInterval},
+		{"DISPATCH_TEST_DB_SIZE_RETRY", &boot.DBSizeRetry},
 		{migrateTestRetryBudgetSetting, &boot.MigrateTestRetryBudget},
 		// kept for one release: decisions-step
 		{"DISPATCH_TEST_DECISIONS_STEP_INTERVAL", &boot.DecisionsStepInterval},
+		{"DISPATCH_TEST_VERSION_PASS_INTERVAL", &boot.VersionPassInterval},
 		{"DISPATCH_TEST_REDELIVERY_INTERVAL", &boot.RedeliveryInterval},
 		{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", &boot.DeliveryReconcileInterval},
 		{"DISPATCH_TEST_CI_RECONCILE_INTERVAL", &boot.CIReconcileInterval},
@@ -67,6 +71,10 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_POOL_IDLE", &boot.PoolIdle},
 	} {
 		problems.invalid(setting.name, testHookDuration(env, setting.name, boot.TestHooksEnabled, setting.target))
+	}
+	if boot.DBSizeRetry > time.Minute {
+		problems.invalid("DISPATCH_TEST_DB_SIZE_RETRY", fmt.Errorf("DISPATCH_TEST_DB_SIZE_RETRY=%q (expected at most 1m0s: a test shortens the retry without changing the daily size interval)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_DB_SIZE_RETRY"))))
 	}
 	if boot.HNSWFreezeInterval > time.Hour {
 		problems.invalid("DISPATCH_TEST_HNSW_FREEZE_INTERVAL", fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_INTERVAL=%q (expected at most 1h)",
