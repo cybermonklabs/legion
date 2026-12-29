@@ -1078,10 +1078,10 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 	owner, record := weak.Make(s), weak.Make(state)
 	now := s.clock.Now()
 	due := now.Add(delay)
-	if latest := state.unsettledSince.Add(s.longestUnsettled()); !state.unsettledSince.IsZero() && latest.Before(due) {
+	if latest := state.unsettledSince.Add(s.longestUnsettled()); !store.Fault("no-longest-wait") && !state.unsettledSince.IsZero() && latest.Before(due) {
 		due = latest
 	}
-	if due.Before(state.settleNotBefore) {
+	if due.Before(state.settleNotBefore) && !store.Fault("an-edit-brings-the-next-try-forward") {
 		due = state.settleNotBefore
 	}
 	timer := s.clock.AfterFunc(due.Sub(now), func() {
@@ -1248,7 +1248,9 @@ func (s *Service) retrySettleLocked(room string, state *roomState, generation ui
 	default:
 		s.log().Error("dispatch: settle document", "room", room, "error", LoggedError(err))
 	}
-	state.unsettledSince = time.Time{}
+	if !store.Fault("an-error-keeps-the-old-time-of-the-first-edit") {
+		state.unsettledSince = time.Time{}
+	}
 	if !counted {
 		return
 	}
@@ -1401,7 +1403,7 @@ type settleOutcome struct {
 }
 
 func (s *Service) settleRoom(room string, generation uint64) {
-	s.followUpSettlement(room, s.settleRoomWithin(context.Background(), room, generation, false))
+	s.followUpSettlement(room, s.settleRoomWithin(context.WithValue(context.Background(), faultTimerKey{}, true), room, generation, false))
 }
 
 func (s *Service) followUpSettlement(room string, outcome settleOutcome) {

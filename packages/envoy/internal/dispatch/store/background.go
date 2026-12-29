@@ -244,10 +244,15 @@ func (w *turnWriter) awaitStep(ctx context.Context, elsewhere turnLock) (inLine 
 		if left > 0 {
 			return false, w.pauseStep(ctx, elsewhere, left)
 		}
+		if Fault("a-settlement-without-a-slot-holds-up-writes") {
+			w.queue.takeNumber(w.turn)
+		}
 		if err := w.admit(ctx, true); err != nil {
 			return false, err
 		}
-		w.queue.takeNumber(w.turn)
+		if !Fault("a-settlement-without-a-slot-holds-up-writes") {
+			w.queue.takeNumber(w.turn)
+		}
 	}
 	left, ends := w.roundLeft()
 	var expired <-chan time.Time

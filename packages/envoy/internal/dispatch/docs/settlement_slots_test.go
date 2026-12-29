@@ -441,23 +441,36 @@ func TestABusyIssueLeavesPlacesForTheSettlementsOfOthers(t *testing.T) {
 
 func TestADocumentWrittenEveryThreeSecondsOnABusyIssueIsSettled(t *testing.T) {
 	t.Parallel()
-	const between, writes = 3 * time.Second, 60
+	const between, giveWay = 3 * time.Second, time.Minute
 	database := storetest.Open(t)
 	fake := clocktest.New(time.Now())
 	service := newSlotService(t, database, fake)
-	service.settlementLimits.giveWay = time.Minute
+	service.settlementLimits.giveWay = giveWay
 	document := oweDocument(t, service, 1)
 	service.settle = 0
 	before, _, _ := latestDocumentVersion(t, database, document)
 	defer keepIssueBusy(t, database, "DOC-1")()
-	for write := range writes {
-		writeThroughLedger(t, service, document, model.Actor{Kind: "user", ID: "alice"}, fmt.Sprintf("write%d\n", write), withoutVersion)
-		if after, _, _ := latestDocumentVersion(t, database, document); after > before {
+	writes := 0
+	writtenAndSettled := func() bool {
+		writeThroughLedger(t, service, document, model.Actor{Kind: "user", ID: "alice"}, fmt.Sprintf("write%d\n", writes), withoutVersion)
+		writes++
+		after, _, _ := latestDocumentVersion(t, database, document)
+		return after > before
+	}
+	for began := fake.Now(); fake.Now().Sub(began) <= giveWay; fake.Advance(between) {
+		if writtenAndSettled() {
 			return
 		}
-		fake.Advance(between)
 	}
-	t.Fatalf("the document has no version after %d writes, one every %v, on an issue that always has a writer", writes, between)
+	if waits := waitingSettlement(service, document); waits != nil {
+		if left := giveWay - fake.Now().Sub(waits.slot.place.since); left > 0 {
+			t.Fatalf("after %d writes, one every %v, the document's settlement lets each write of the busy issue go first for %v more, want it to keep its place", writes, between, left)
+		}
+	}
+	testwait.Until(t, "the document to be settled while writes to it and to its issue go on", func() (int, bool) {
+		settled := writtenAndSettled()
+		return writes, settled
+	})
 }
 
 func TestAnOvertakenSettlementLeavesItsPlaceToTheDocumentsNextOne(t *testing.T) {

@@ -83,7 +83,7 @@ func (s *Service) limitSettlement(parent context.Context) (context.Context, *set
 		}),
 		context.AfterFunc(s.accepting, func() { l.leave(errSettlementsStopped) }),
 	}
-	if wait := settlementWaitOf(parent); wait != nil && wait.left > 0 {
+	if wait := settlementWaitOf(parent); wait != nil && wait.left > 0 && !store.Fault("a-close-waits-without-limit") {
 		timer := s.clock.AfterFunc(wait.left, func() { l.leave(errSettlementWaited) })
 		l.released = append(l.released, timer.Stop)
 	}
@@ -132,10 +132,16 @@ func (l *settlementLimit) armLocked(after time.Duration, cause error) {
 }
 
 func (l *settlementLimit) grown(limit time.Duration) time.Duration {
+	if store.Fault("the-deadline-does-not-grow") {
+		return limit
+	}
 	return limit + time.Duration(l.blocks)*l.limits.perBlock
 }
 
 func (l *settlementLimit) longer(limit time.Duration) time.Duration {
+	if store.Fault("the-same-time-each-try") {
+		return limit
+	}
 	return limit << min(l.stops, settlementStopsDoubled)
 }
 
@@ -197,7 +203,7 @@ func (l *settlementLimit) changes() error {
 		return l.cause
 	}
 	l.changed = true
-	if l.phase < settlementChanges {
+	if l.phase < settlementChanges && !store.Fault("the-deadline-holds-after-a-change") {
 		l.phase = settlementChanges
 		l.armLocked(l.limits.finish, errSettlementFinish)
 	}
@@ -211,7 +217,9 @@ func (l *settlementLimit) writes() error {
 		return l.cause
 	}
 	l.phase = settlementWrites
-	l.armLocked(l.longer(l.grown(l.limits.write)), errSettlementWrite)
+	if !store.Fault("the-deadline-holds-in-the-last-write") {
+		l.armLocked(l.longer(l.grown(l.limits.write)), errSettlementWrite)
+	}
 	return nil
 }
 

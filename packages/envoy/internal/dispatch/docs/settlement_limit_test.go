@@ -802,30 +802,32 @@ func TestADocumentWhoseDatabaseStopsAnsweringLoadsAgainWithEachEditOnce(t *testi
 		t.Fatalf("open the transaction that keeps the database from answering: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = silent.Rollback(context.Background()) })
-	l.service.afterSettleReconcile = func(string) {
-		if _, err := silent.Exec(context.Background(), `lock table doc_updates in share mode`); err != nil {
-			t.Errorf("keep the database from answering: %v", err)
-		}
-		send("unanswered")
-	}
 	answers := func() []HoldVerdict {
 		verdicts, err := l.service.HoldVerdicts(l.document)
 		if err != nil {
-			t.Fatalf("read the answers to the browser: %v", err)
+			t.Errorf("read the answers to the browser: %v", err)
 		}
 		return verdicts
 	}
 	answered := len(answers())
+	typed := make(chan struct{})
+	l.service.afterSettleReconcile = func(string) {
+		defer close(typed)
+		if _, err := silent.Exec(context.Background(), `lock table doc_updates in share mode`); err != nil {
+			t.Errorf("keep the database from answering: %v", err)
+		}
+		send("unanswered")
+		if !testwait.HeldBeforeGiveUp(t, func() bool { return len(answers()) > answered }) {
+			t.Errorf("no answer to the browser's edit is due: %+v, %d before it", answers(), answered)
+		}
+	}
 	live := l.service.srv.GetDoc(l.document)
 	settled := make(chan struct{})
 	go func() {
 		defer close(settled)
 		settleNow(l.service, l.document)
 	}()
-	testwait.Until(t, "the answer to the edit that the store does not hold to be due", func() (int, bool) {
-		due := len(answers())
-		return due, due > answered
-	})
+	testwait.Receive(t, "the settlement to change the document, and the browser's edit after it", typed)
 	if t.Failed() {
 		t.FailNow()
 	}

@@ -136,10 +136,11 @@ func (st *settlement) run(ctx context.Context, mayLoad bool) settleOutcome {
 	if err != nil {
 		return st.stoppedShort(err)
 	}
-	if !st.mayGoEarly() && next.After(s.clock.Now()) {
+	fromPage := st.parent.Value(settlementLoadKeyForFault{}) != nil && store.Fault("a-page-that-leaves-brings-the-next-try-forward")
+	if !st.mayGoEarly() && !fromPage && !store.Fault("an-edit-brings-the-next-try-forward") && next.After(s.clock.Now()) {
 		return settleOutcome{next: settleLater, at: next}
 	}
-	st.steady = stops > 0
+	st.steady = stops > 0 && !store.Fault("an-edit-ends-a-try-after-a-stop")
 	st.limit.stoppedBefore(stops)
 	if step, outcome := st.take(ctx, mayLoad); step != settleOn {
 		return outcome
@@ -159,7 +160,12 @@ func (st *settlement) inTurn(ctx context.Context) settleOutcome {
 		GiveWay:  st.giveWay(),
 		Hold:     st.limit.hold(),
 		Admit:    st.admit,
-		GiveBack: st.giveBack,
+		GiveBack: func() {
+			if !store.Fault("a-slot-is-kept-before-10-s") {
+				st.giveBack()
+			}
+		},
+		OutsidePlaces: store.Fault("settlements-wait-outside-the-8"),
 		Options:  pgx.TxOptions{BeginQuery: wholeVersionBeginQuery},
 		Opening:  st.open,
 		Work: func(ctx context.Context, tx pgx.Tx) error {
@@ -239,6 +245,9 @@ func (st *settlement) stoppedShort(err error) settleOutcome {
 	switch {
 	case cause != nil && changed:
 		err = fmt.Errorf("%w: %w", cause, err)
+		if store.Fault("the-document-stays-open-after-the-second-limit") {
+			return settleOutcome{next: settleRetry, err: err, generation: st.countedGeneration()}
+		}
 		s.failRoom(st.room, err)
 		return settleOutcome{next: settleRoomFailed, err: err}
 	case errors.Is(cause, errSettlementOvertaken) || errors.Is(err, errSettlementOvertaken):
@@ -249,6 +258,9 @@ func (st *settlement) stoppedShort(err error) settleOutcome {
 	switch {
 	case endedByTime(cause, err, changed):
 		next = settleStopped
+		if store.Fault("a-stop-counts-as-a-failure") {
+			next = settleRetry
+		}
 	case cause != nil || st.parent.Err() != nil:
 		next = settleOutOfBudget
 	case st.documentRemoved(st.parent):
