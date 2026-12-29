@@ -13,14 +13,15 @@ type requestTraceKey struct{}
 type requestTraceStatementKey struct{}
 
 type requestTraceStatement struct {
-	sql              string
-	before, after    byte
-	conn             *pgx.Conn
-	connection       int
-	failed           bool
-	code             string
-	traced           bool
-	callerResolution bool
+	sql               string
+	before, after     byte
+	conn              *pgx.Conn
+	connection        int
+	failed            bool
+	code              string
+	traced            bool
+	callerResolution  bool
+	callerTransaction bool
 }
 
 type requestTrace struct {

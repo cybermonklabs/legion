@@ -25,9 +25,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -457,11 +457,24 @@ func TestAnIdempotencyKeyOnACapabilityCheckStoresNothing(t *testing.T) {
 	}
 }
 
-var sessionTieStatement = sync.OnceValue(func() string {
-	var sent statementRecorder
-	_ = access.TieSession(context.Background(), &sent, "", "")
-	return normalizedStatement(sent.sql)
-})
+var sessionTieLockStatement = normalizedStatement(`
+	with person_locked as (
+		select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2))
+	)
+	select pg_advisory_xact_lock(hashtext('dispatch-session-tie'), hashtext($1)) from person_locked`)
+
+var sessionTieWriteStatement = normalizedStatement(`
+	with written as (
+		insert into session_owners (session_id, login, first_at)
+		select $1, $2, greatest(clock_timestamp(), max(first_at) + interval '1 microsecond')
+		from (
+			select login, first_at from public.session_owners
+			where session_id = $1 order by first_at desc fetch first row with ties
+		) newest
+		having not coalesce(bool_and(login = $2), false)
+		returning 1
+	)
+	select ` + events.AnnounceSessionAccess + ` from written`)
 
 var sessionMoveStatement = sync.OnceValue(func() string {
 	var sent statementRecorder
@@ -508,7 +521,7 @@ func (*statementRecorder) SendBatch(context.Context, *pgx.Batch) pgx.BatchResult
 
 func checkBegins(statements []requestTraceStatement) int {
 	return slices.IndexFunc(statements, func(statement requestTraceStatement) bool {
-		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(statement.sql)), "begin")
+		return !statement.callerTransaction && strings.HasPrefix(strings.ToLower(strings.TrimSpace(statement.sql)), "begin")
 	})
 }
 
@@ -604,8 +617,6 @@ func (caller capabilityCaller) permits(statement storetest.SentStatement) bool {
 	switch {
 	case sql == callerSessionStatement:
 		return caller.cookie && bound(0, caller.person)
-	case sql == sessionTieStatement():
-		return caller.tieSession && bound(0, caller.session) && bound(1, caller.person) && bound(2, accessrule.SessionOwnerLock)
 	case sql == sessionMoveStatement():
 		return caller.pod && bound(0, caller.session)
 	case sql == callerProofStatement:
@@ -617,6 +628,55 @@ func (caller capabilityCaller) permits(statement storetest.SentStatement) bool {
 		return caller.recordPerson && bound(0, caller.person)
 	default:
 		return false
+	}
+}
+
+func (caller capabilityCaller) markSessionTie(statements []requestTraceStatement, sent []storetest.SentStatement) {
+	if !caller.tieSession || caller.session == "" || caller.person == "" {
+		return
+	}
+	expected := []string{
+		"begin isolation level read committed",
+		normalizedStatement(store.SaveStatementTimeout),
+		normalizedStatement(store.LiftDefaultStatementTimeout),
+		sessionTieLockStatement,
+		normalizedStatement(store.RestoreStatementTimeout),
+		sessionTieWriteStatement,
+		"commit",
+	}
+	i := checkBegins(statements)
+	if i < 0 || i+len(expected) > len(statements) {
+		return
+	}
+	for j, sql := range expected {
+		statement := statements[i+j]
+		before, after := byte('T'), byte('T')
+		if j == 0 {
+			before = 'I'
+		} else if j == len(expected)-1 {
+			after = 'I'
+		}
+		if normalizedStatement(statement.sql) != sql || statement.connection != statements[i].connection ||
+			!statement.traced || statement.failed || statement.before != before || statement.after != after {
+			return
+		}
+		if j == 3 || j == 5 {
+			session, sessionOK := sent[i+j].Text(0)
+			person, personOK := sent[i+j].Text(1)
+			if !sessionOK || !personOK || session != caller.session || person != caller.person {
+				return
+			}
+		}
+		if j == 3 {
+			lock, ok := sent[i+j].Text(2)
+			if !ok || lock != accessrule.SessionOwnerLock {
+				return
+			}
+		}
+	}
+	for j := range expected {
+		statements[i+j].callerResolution = true
+		statements[i+j].callerTransaction = true
 	}
 }
 

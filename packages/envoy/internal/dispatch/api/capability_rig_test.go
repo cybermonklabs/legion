@@ -402,6 +402,7 @@ func (rig capabilityRig) tracedSend(t *testing.T, class credentialClass, body ma
 	}
 	status := trace.read()
 	var statements []requestTraceStatement
+	var sentStatements []storetest.SentStatement
 	completed, matched := 0, 0
 	connections := map[int]*pgx.Conn{}
 	statusConnections := map[*pgx.Conn]int{}
@@ -431,6 +432,7 @@ func (rig capabilityRig) tracedSend(t *testing.T, class credentialClass, body ma
 			}
 			statement.callerResolution = caller.permits(sent)
 			statements = append(statements, statement)
+			sentStatements = append(sentStatements, sent)
 		}
 	}
 	if executed := len(wire.sent.Statements()) - firstStatement; completed != executed {
@@ -439,6 +441,7 @@ func (rig capabilityRig) tracedSend(t *testing.T, class credentialClass, body ma
 	if matched != len(status) {
 		t.Errorf("the check's wire stream accounts for %d of %d status observations: %+v", matched, len(status), status)
 	}
+	caller.markSessionTie(statements, sentStatements)
 	requireCapabilityReadOnlyTransaction(t, statements)
 	if caller.cookie && !slices.ContainsFunc(statements[:checkBegins(statements)], func(statement requestTraceStatement) bool {
 		return normalizedStatement(statement.sql) == callerSessionStatement && statement.callerResolution
@@ -670,8 +673,8 @@ func requireCapabilityReadOnlyTransaction(t *testing.T, statements []requestTrac
 		}
 	}
 	for _, statement := range statements[:begun] {
-		if statement.before != 'I' || statement.after != 'I' || !statement.callerResolution {
-			t.Errorf("before its transaction the check ran %q (connection %d, transaction status %c -> %c), which is no idle statement bound to the actual caller's credential rows",
+		if !statement.callerResolution || !statement.callerTransaction && (statement.before != 'I' || statement.after != 'I') {
+			t.Errorf("before its transaction the check ran %q (connection %d, transaction status %c -> %c), which is no statement bound to the actual caller's credential rows",
 				statement.sql, statement.connection, statement.before, statement.after)
 		}
 	}
