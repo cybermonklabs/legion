@@ -22,20 +22,33 @@ func (c *Client) checkSessionCopy(msg *nats.Msg) error {
 	return tooLargeLeaving(native.OriginHeaderRoomBytes, int64(MessageBytes(msg)), c.payloadLimit())
 }
 
+func windowSendTooLarge(msg *nats.Msg, laterCopy bool, limit int64) error {
+	room := int64(0)
+	if !laterCopy && leavesOriginRoom(msg.Subject) {
+		room = native.OriginHeaderRoomBytes
+	}
+	return tooLargeLeaving(room, int64(MessageBytes(msg)), limit)
+}
+
 func leavesOriginRoom(subject string) bool {
 	_, perSession := contracts.PerSessionFormOf(subject)
 	return perSession || strings.HasPrefix(subject, contracts.AgentTopicPrefix) || strings.HasPrefix(subject, KeptRoleSubjectPrefix)
 }
 
 func (c *Client) payloadLimit() int64 {
-	limit, answered := readPayloadLimit(context.Background(), c.Connection())
+	limit, _ := c.payloadLimitOf(c.Connection())
+	return limit
+}
+
+func (c *Client) payloadLimitOf(conn *nats.Conn) (limit int64, answered bool) {
+	limit, answered = readPayloadLimit(context.Background(), conn)
 	if !answered {
 		limit = c.maxPayload.Load()
 	}
 	if c.maxPayloadCap > 0 && limit > c.maxPayloadCap {
-		return c.maxPayloadCap
+		limit = c.maxPayloadCap
 	}
-	return limit
+	return limit, answered
 }
 
 func (c *Client) PayloadLimit() int64 { return c.payloadLimit() }

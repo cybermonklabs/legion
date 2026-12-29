@@ -1,18 +1,22 @@
 import { expect, spyOn, test } from "bun:test"
 import { mkdir, open, readdir, readFile, rm, stat } from "node:fs/promises"
 import { legacyAgentSubject } from "@legion/contracts"
+import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import {
   createEnvoyClient,
   type Interest,
   type SubscribeResult,
 } from "@legion/envoy-client/transport"
 import { settled } from "@legion/test-fixtures/wait"
+import type { ModCallArguments } from "../hooks/mod-protocol"
 import {
   type ChannelNotification,
   type ChannelSession,
+  claudeSessionNotifier,
   executeEnvoyTool,
   startChannelSession,
 } from "../src/envoy-channel-server"
+import { modSession } from "../src/mod-session"
 import { type ReplayStateFile, replayStateFile, writeReplayState } from "../src/replay-state"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import {
@@ -609,6 +613,76 @@ test("a followed topic reaching a private stream subject is followed and never r
     for (const topic of refused) expect(registered).not.toContain(topic)
   } finally {
     await session.shutdown()
+  }
+})
+
+test("a notice of a new stream that only Claude Code's memory holds leaves the old stream saved, so the process after a kill tells it", async () => {
+  const directory = scratchState()
+  const message = peerMessage(SESSION, "new-stream")
+  const start = async (stream: string) => {
+    const written: string[] = []
+    const reading = new AbortController()
+    const claude = modSession({
+      link: {
+        connected: () => true,
+        request: async (_: unknown, args: unknown) => {
+          const { message } = args as ModCallArguments["session.message"]
+          const uuid = `row-${written.push((message as { text: string }).text)}`
+          return { as: "row", uuid, waits: true } as never
+        },
+      },
+      warn: () => undefined,
+    })
+    const nats = new FakeNats()
+    const session = await startChannelSession(
+      sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+        connection: nats,
+        client: recordingClient([], {
+          subscribe: async () => ({
+            ...noInterest(SESSION),
+            delivery: consumerDelivery(SESSION, { streamID: stream }),
+          }),
+        }),
+        notifier: claudeSessionNotifier({
+          claude,
+          configDir: directory,
+          environment: {},
+          sessionId: () => SESSION,
+          signal: reading.signal,
+        }),
+      }),
+    )
+    return {
+      nats,
+      told: () => written.filter((text) => text.includes("stream was recreated")).length,
+      shown: () => written.some((text) => text.includes("peer message new-stream")),
+      stop: async () => {
+        reading.abort()
+        await session.shutdown()
+      },
+    }
+  }
+  const old = { ledger: [], consumer: { resume: { stream_id: "stream-1", seq: 9 }, follows: {} } }
+  await writeReplayState(replayStateFile(directory, SESSION), old)
+  const frame = { subject: DIRECT, seq: 1, raw: message.raw, streamID: "stream-2" }
+
+  const killed = await start("stream-1")
+  killed.nats.emitRelay(SESSION, { ...frame, reply: "_INBOX.killed" })
+  await waitFor(async () => killed.shown(), "the message in the running turn")
+  expect(killed.told()).toBe(1)
+  expect(killed.nats.repliesOn("_INBOX.killed")).not.toContain("done")
+  const atKill = await stateOf(directory, SESSION)
+  expect(atKill.consumer?.resume).toEqual(old.consumer.resume)
+  await killed.stop()
+  await writeReplayState(replayStateFile(directory, SESSION), atKill)
+
+  const next = await start("stream-2")
+  try {
+    next.nats.emitRelay(SESSION, { ...frame, reply: "_INBOX.next", delivered: 2 })
+    await waitFor(async () => next.shown(), "the message again")
+    expect(next.told()).toBe(1)
+  } finally {
+    await next.stop()
   }
 })
 
