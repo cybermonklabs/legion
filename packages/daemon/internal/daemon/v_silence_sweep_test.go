@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,10 +112,12 @@ func TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline(t *testing.T) {
 	})
 
 	rig.clock.advance(podUpdateSilence + time.Minute)
+	now := rig.clock.Now()
 	if c := rig.storedClaimOf(quiet, implementer); (c.State != supervise.StateReady && c.State != supervise.StateIdle) || supervise.HoldsTask(c.Pending) ||
-		!workflow.PastBound(c.Step.LastStep(), rig.s.cfg.WorkerSilence, rig.clock.Now()) {
-		t.Fatalf("the implementer as the store holds it = %s holding %+v, its last step at %s, want it between turns holding no task, past the former silence deadline of %s at %s",
-			c.State, c.Pending, c.Step.LastStep(), rig.s.cfg.WorkerSilence, rig.clock.Now())
+		c.Step.At.IsZero() && c.Step.TurnStartedAt.IsZero() ||
+		!c.Step.At.Add(podUpdateSilence).Before(now) || !c.Step.TurnStartedAt.Add(podUpdateSilence).Before(now) {
+		t.Fatalf("the implementer as the store holds it = %s holding %+v, its last step at %s in a turn begun at %s, want it between turns holding no task, past the former silence deadline of %s at %s",
+			c.State, c.Pending, c.Step.At, c.Step.TurnStartedAt, podUpdateSilence, now)
 	}
 	rig.orphanSweepPasses()
 	if queued := rig.superviseRequestsOf(""); len(queued) != 0 {
@@ -148,15 +151,16 @@ func TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline(t *testing.T) {
 	if c := rig.claimOf(planned, planner); c.Pending == nil || c.Pending.ID != later || c.Pending.ConfirmedAt.IsZero() {
 		t.Fatalf("the turn the plugin started left the planner holding %+v, want %s confirmed by it", c.Pending, later)
 	}
-	if status, body := rig.complete(planned, planner, "planned"); status != http.StatusOK {
-		t.Fatalf("the planner's completion in that turn = %d %s, want 200", status, body)
+	status, body := rig.complete(planned, planner, "planned")
+	if status != http.StatusConflict || !strings.Contains(body, "HANDOFF_NO_RUN") || !strings.Contains(body, "this claim does not serve an imported launch") {
+		t.Fatalf("the planner's positional completion in that turn = %d %s, want 409 HANDOFF_NO_RUN: its claim serves no imported launch", status, body)
 	}
-	if moved := readIssue(t, rig.pool, planned); moved == nil || moved.Phase != phase.Implementing {
-		t.Fatalf("%s after the planner's completion = %+v, want it moved on to implementing", planned, moved)
+	if stood := readIssue(t, rig.pool, planned); stood == nil || stood.Phase != phase.Planning {
+		t.Fatalf("%s after the refused completion = %+v, want it still planning: the refusal records nothing", planned, stood)
 	}
 	rig.handle(planned, planner, supervise.StreamTurnEnd{Claim: plannerToken})
-	if c := rig.claimOf(planned, planner); c.Pending != nil || c.State == supervise.StateWorking {
-		t.Fatalf("the planner once its turn ended = %s holding %+v, want the task retired at the turn's end", c.State, c.Pending)
+	if c := rig.claimOf(planned, planner); c.State == supervise.StateWorking || c.Pending == nil || c.Pending.ID != later || c.Pending.ConfirmedAt.IsZero() {
+		t.Fatalf("the planner once its turn ended = %s holding %+v, want it between turns, %s still held as the task its turn took", c.State, c.Pending, later)
 	}
 	rig.sent(planned, planner)
 	if got := rig.prompts(planned, planner); len(got) != 2 {
@@ -197,7 +201,6 @@ func (r *fleetRig) daemonWorkflow() *workflow.Engine {
 		Pool: r.pool, Handlers: []intake.Handler{engine}, Completions: completionRunner(r.pool, engine), Record: r.records,
 		Grants: r.grants, Log: quietLogger(), Dispatch: r.handoffs, ClaimTasks: engine, Now: r.clock.Now,
 	}).Handler
-	r.s.cfg.WorkerSilence = podUpdateSilence
 	r.s.olderPluginTasks = (&workflowRuntime{pool: r.pool, records: r.records, dispatchProject: "LEGION", log: quietLogger(),
 		engine: engine, handlers: []intake.Handler{engine}}).olderPluginTasks
 	return engine

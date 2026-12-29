@@ -31,7 +31,7 @@ func (s *server) mayQueueForUnknownSession(
 
 func (s *server) queueForUnknownSession(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery, key string,
-	wanted contracts.ExpectsReply, failure string,
+	wanted contracts.ExpectsReply, failure string, beforePublish func(context.Context) error,
 ) (sendOutcome, error) {
 	frame, err := s.sessionAudienceFrame(ctx, pending.frame, "")
 	if err != nil {
@@ -43,6 +43,11 @@ func (s *server) queueForUnknownSession(
 	))
 	if err := envelope.Validate(); err != nil {
 		return sendOutcome{failure: queueFailure(failure, err)}, nil
+	}
+	if beforePublish != nil {
+		if err := beforePublish(ctx); err != nil {
+			return sendOutcome{beforeSendErr: err}, nil
+		}
 	}
 	duplicate, err := s.publishQueuedMessage(ctx, envelope)
 	if err != nil {

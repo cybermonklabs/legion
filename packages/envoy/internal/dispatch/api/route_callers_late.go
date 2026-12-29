@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -208,6 +210,43 @@ func (s *server) gateProjectController(route apiRoute, next http.HandlerFunc) ht
 	}
 }
 
+// gateIssueCloser applies the verified caller rule or the reasoned cancellation's stored authority.
+func (s *server) gateIssueCloser(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	rule, keyPath := route.Caller, route.Caller.Kind.facts().path
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, _, ok := s.admittedCaller(w, r)
+		if !ok {
+			return
+		}
+		person := caller.Credential.IsPerson()
+		if !person && !credentialProvesSession(caller) {
+			s.refuseCaller(w, r, rule)
+			return
+		}
+		writer, err := s.requestWriter(r, nil)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
+		key := r.PathValue(keyPath)
+		project := legionProjectOf(key)
+		input := v2Body[issueCloseInput](r)
+		if !person && !writer.provesProjectDaemon(project) &&
+			(input.Reason == nil || !provesManagingCloseSession(writer, project)) {
+			s.refuseCaller(w, r, rule)
+			return
+		}
+		admission := admittedIssueClose{writer: writer}
+		if input.Reason != nil {
+			admission.request = s.prepareIssueClose(w, r, key, input, writer)
+			if admission.request == nil {
+				return
+			}
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), admittedIssueCloseKey{}, admission)))
+	}
+}
+
 func (s *server) gateProjectDaemon(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, keyPath := route.Caller, route.Caller.Kind.facts().path
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -251,15 +290,95 @@ func (s *server) gateRunReport(route apiRoute, next http.HandlerFunc) http.Handl
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		switch {
-		case !writer.provesReportSession():
+		if !writer.provesReportSession() {
 			s.writeHandlerError(w, r, errReportSession)
-		case rule.Kind == callerReportDaemon && !writer.provesProjectDaemon(legionProjectOf(r.PathValue(keyPath))):
-			s.refuseCaller(w, r, rule)
-		default:
-			next(w, r)
+			return
 		}
+		if keyPath != "" && !writer.provesProjectDaemon(legionProjectOf(r.PathValue(keyPath))) {
+			executes, err := s.executesOutsideTask(r, route, writer)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if !executes {
+				s.refuseCaller(w, r, rule)
+				return
+			}
+		}
+		next(w, r)
 	}
+}
+
+func (s *server) gateResultSupersession(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	id := route.Caller.Kind.facts().path
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, human, ok := s.admittedCaller(w, r)
+		if !ok || !s.requireResultV2(w, r, r.PathValue(id)) {
+			return
+		}
+		if !human && (!credentialProvesSession(caller) || !caller.Proven) {
+			echoSupersessionRefusalKey(w, r)
+			s.refuseCaller(w, r, route.Caller)
+			return
+		}
+		if !human && v2Body[checkResultSupersessionInput](r).AttestLegacyBranches {
+			echoSupersessionRefusalKey(w, r)
+			writeError(w, r, apicode.ResultSupersessionForbidden, "only a signed-in person can attest to missing historical run branches")
+			return
+		}
+		next(w, r)
+	}
+}
+
+func echoSupersessionRefusalKey(w http.ResponseWriter, r *http.Request) {
+	if key, present, err := requestKeyHeader(r); present && err == nil {
+		w.Header().Set(contracts.IdempotencyKeyHeader, key)
+	}
+}
+
+// executesOutsideTask reports whether a caller that is not the path issue's own daemon is
+// the proven daemon of the project that executes the task work the request names. A team of
+// another project takes a task by naming a team issue of its own project, then confirms,
+// retires and releases the attempt recorded with its project. The router admits that daemon
+// on those routes alone; the native handler still decides the team's authority in its own
+// transaction. Every other caller, including a proven session that is no daemon, stays
+// refused before anything is read.
+func (s *server) executesOutsideTask(r *http.Request, route apiRoute, writer issueWriter) (bool, error) {
+	ctx, issue, project := r.Context(), r.PathValue("key"), writer.callerProject
+	if project == "" || !writer.provesProjectDaemon(project) || hidesIssue(ctx, issue) {
+		return false, nil
+	}
+	switch kind := route.Caller.Kind; {
+	case kind == callerReportDaemon && route.Resource == "take":
+		decoded, read := decodedV2(r)
+		if !read || !decoded.bodyRead {
+			return false, nil
+		}
+		take, ok := decoded.body.(report.TaskTake)
+		return ok && take.TeamIssue != "" && take.TeamIssue != issue && legionProjectOf(take.TeamIssue) == project, nil
+	case kind == callerReportDaemon && route.Resource == "launches" &&
+		(route.Method == http.MethodPut || route.Method == http.MethodDelete):
+		target, err := runReportTargetOf(r)
+		if err != nil {
+			return false, nil
+		}
+		pool, err := s.readyPool()
+		if err != nil {
+			return false, err
+		}
+		executing, _, err := taskRunAuthority(ctx, pool, target.issue, target.run)
+		return err == nil && executing == project, err
+	case kind == callerTaskRelease:
+		pool, err := s.readyPool()
+		if err != nil {
+			return false, err
+		}
+		var held bool
+		err = pool.QueryRow(ctx, `select exists (select 1 from workflow_task_attempts
+			where issue_key = $1 and team_project = $2)`, issue, project).Scan(&held)
+		return held, err
+	}
+	return false, nil
 }
 
 func (s *server) gateUploadActor(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
