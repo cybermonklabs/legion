@@ -109,7 +109,6 @@ func ArchitectStartTask(start ArchitectStart) string {
 		fmt.Fprintf(&task, "%s is open again. Record the next change on this issue and leave completed tasks as they stand.", start.Root.Key)
 		if len(start.CarriedRequests) != 0 {
 			task.WriteString(" Read the requested scope on the issue, including any reason the requester recorded for reopening it. The change carries these requests:")
-			task.WriteString(bulleted(reasonLines(start.CarriedRequests)))
 		}
 		if len(start.RetainedChecks) != 0 {
 			task.WriteString("\nDispatch kept these failed checks after the previous close:")
