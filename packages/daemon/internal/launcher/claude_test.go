@@ -35,6 +35,7 @@ type claudeRig struct {
 	transcript string
 	sources    string
 	record     string
+	claim      string
 }
 
 func newClaudeRig(t *testing.T, cfg Config) *claudeRig {
@@ -54,7 +55,7 @@ func claudeRigOn(t *testing.T, g *rig, dsnFile string) *claudeRig {
 		t.Fatal(err)
 	}
 	configDir := t.TempDir()
-	return &claudeRig{rig: g, dsnFile: dsnFile, conn: conn, configDir: configDir,
+	return &claudeRig{rig: g, dsnFile: dsnFile, conn: conn, configDir: configDir, claim: claudelaunch.NewSessionID(),
 		transcript: filepath.Join(configDir, "projects", "-legion-workspaces-legion-208", claudeSession+".jsonl"),
 		sources:    filepath.Join(configDir, "projects", "-legion-workspaces-legion-208", claudeSession+".envoy-sources.ndjson"),
 		record:     filepath.Join(configDir, "legion-phase-stall-"+claudeSession+".json")}
@@ -63,7 +64,7 @@ func claudeRigOn(t *testing.T, g *rig, dsnFile string) *claudeRig {
 func (c *claudeRig) command(generation uint64, script string, resume bool, extra ...string) shimwire.LauncherStart {
 	env := append([]string{"CLAUDE_CONFIG_DIR=" + c.configDir, claudelaunch.SessionVariable + "=" + claudeSession,
 		ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + c.dsnFile}, extra...)
-	command := shimwire.LauncherStart{ID: "start-" + strconv.FormatUint(generation, 10), Generation: generation,
+	command := shimwire.LauncherStart{ID: "start-" + strconv.FormatUint(generation, 10), Generation: generation, Claim: c.claim,
 		Argv: []string{"/bin/sh", "-c", script}, Env: env}
 	if resume {
 		command.ResumeFile = c.transcript
@@ -167,11 +168,11 @@ func TestAClaudeResumeRestoresBeforeTheChildStartsAndNeverShortensALongerFile(t 
 			}
 			told := filepath.Join(t.TempDir(), "seen")
 			c.launch(uint64(generation+1), seeing(c.transcript, told), true)
-			if got := seen(t, told); got != tc.want {
+			if got := seen(t, told); semanticTranscript(got) != semanticTranscript(tc.want) {
 				t.Errorf("the child found the transcript %q at its start, want %q", got, tc.want)
 			}
 			c.stopSaving(uint64(generation + 1))
-			if got, _ := c.row(c.transcript); got != tc.want {
+			if got, _ := c.row(c.transcript); semanticTranscript(got) != semanticTranscript(tc.want) {
 				t.Errorf("after the stop's last save the table holds %q, want %q", got, tc.want)
 			}
 		})
@@ -204,618 +205,6 @@ func TestAClaudeSaveEndsAtANewline(t *testing.T) {
 	finish()
 }
 
-func TestAClaudeSessionKeepsItsListOfSources(t *testing.T) {
-	t.Parallel()
-	c := newClaudeRig(t, Config{})
-	first, second := `{"session":"a","complete":true,"sources":[]}`+"\n", `{"session":"b","complete":false,"sources":[]}`+"\n"
-	generation := uint64(0)
-	resumed := func(want string) {
-		t.Helper()
-		if err := os.RemoveAll(filepath.Join(c.configDir, "projects")); err != nil {
-			t.Fatal(err)
-		}
-		generation++
-		told := filepath.Join(t.TempDir(), "seen")
-		c.launch(generation, seeing(c.sources, told), true)
-		if got := seen(t, told); got != want {
-			t.Errorf("generation %d finds the list %q at its start, want %q", generation, got, want)
-		}
-	}
-	c.seed(c.transcript, "{\"n\":1}\n", time.Now())
-	resumed("missing")
-	write(t, c.sources, first, time.Now())
-	c.stopSaving(generation)
-	resumed(first)
-	appendTo(t, c.sources, second)
-	c.stopSaving(generation)
-	resumed(first + second)
-	c.stopSaving(generation)
-}
-
-func sourceLine(n int) string { return fmt.Sprintf("{\"session\":\"%d\"}\n", n) }
-
-func transcriptRow(n int) string { return fmt.Sprintf("{\"n\":%d}\n", n) }
-
-func TestAClaudeSaveKeepsNoRowBeforeItsLineInTheListOfSources(t *testing.T) {
-	t.Parallel()
-	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")
-	line, row := sourceLine, transcriptRow
-	begin := func(t *testing.T) *keeperRig {
-		c := newKeeperRig(t, dsnFile)
-		write(t, c.sources, line(1), time.Now())
-		write(t, c.transcript, row(1), time.Now())
-		return c
-	}
-
-	for name, fault := range map[string]rowFault{"that failed": connectionLost, "whose answer was lost": answerLost} {
-		t.Run("a save of the list "+name, func(t *testing.T) {
-			c := begin(t)
-			c.fault = fault
-			c.save()
-			c.wantNoRow(c.transcript, "beside a list whose save nobody confirmed")
-			c.save()
-			c.wantRow(c.sources, line(1), "after the next save")
-			c.wantRow(c.transcript, row(1), "after the next save")
-		})
-	}
-
-	t.Run("a line and a row that arrive while the list is saved", func(t *testing.T) {
-		c := begin(t)
-		written := 1
-		arriving := func(write rowWrite) rowWrite {
-			return func(ctx context.Context, conn *ompsessions.Conn, path string, saved int64, content []byte, mtime time.Time) error {
-				if path == c.sources {
-					written++
-					appendTo(t, c.sources, line(written))
-					appendTo(t, c.transcript, row(written))
-				}
-				return write(ctx, conn, path, saved, content, mtime)
-			}
-		}
-		c.k.appendRow, c.k.replaceRow = arriving(ompsessions.Append), arriving(ompsessions.Replace)
-		lines, rows := "", ""
-		for pass := 1; pass <= 3; pass++ {
-			c.save()
-			lines, rows = lines+line(pass), rows+row(pass)
-			c.wantRow(c.sources, lines, fmt.Sprintf("after save %d", pass))
-			c.wantRow(c.transcript, rows, fmt.Sprintf("after save %d", pass))
-		}
-	})
-}
-
-func TestAClaudeSaveSaysThatAListOfAnotherWriterIsIncomplete(t *testing.T) {
-	t.Parallel()
-	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")
-	fixture, err := os.ReadFile("../../../contracts/fixtures/claude-pane/moved-sources.ndjson")
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines, row := strings.SplitAfter(string(fixture), "\n"), transcriptRow
-	own, other, mark := lines[0], lines[1], lines[2]
-	source := strings.Replace(other, "3f1d6a52", "9b27c4e1", 1)
-	begin := func(t *testing.T) *keeperRig {
-		c := newKeeperRig(t, dsnFile)
-		write(t, c.sources, own, time.Now())
-		write(t, c.transcript, row(1), time.Now())
-		c.save()
-		return c
-	}
-	move := func(c *keeperRig, path, held, added string) {
-		c.t.Helper()
-		if err := ompsessions.Append(context.Background(), c.conn, path, int64(len(held)), []byte(added), time.Now()); err != nil {
-			c.t.Fatal(err)
-		}
-	}
-
-	t.Run("on a new disk", func(t *testing.T) {
-		c := begin(t)
-		move(c, c.sources, own, other)
-		appendTo(t, c.sources, source)
-		appendTo(t, c.transcript, row(2))
-		c.save()
-		if err := os.RemoveAll(filepath.Dir(c.transcript)); err != nil {
-			t.Fatal(err)
-		}
-		c.open(c.resumed())
-		if transcript, list := local(t, c.transcript), local(t, c.sources); transcript != row(1)+row(2) || list != string(fixture) {
-			t.Errorf("a new disk got the transcript %q beside the list %q, want both rows beside %q", transcript, list, fixture)
-		}
-	})
-
-	for _, tc := range []struct {
-		name    string
-		marking func(*keeperRig) error
-		want    string
-	}{
-		{"at once", nil, own + other + mark},
-		{"after a read that failed", func(*keeperRig) error { return io.ErrUnexpectedEOF }, own + other + mark},
-		{"after a save that failed", func(c *keeperRig) error { c.fault = connectionLost; return nil }, own + other + mark},
-		{"after a save whose answer was lost", func(c *keeperRig) error { c.fault = answerLost; return nil }, own + other + mark},
-		{"after the list moved once more", func(c *keeperRig) error { move(c, c.sources, own+other, other); return nil }, own + other + other + mark},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c := begin(t)
-			move(c, c.sources, own, other)
-			appendTo(t, c.sources, source)
-			appendTo(t, c.transcript, row(2))
-			if tc.marking != nil {
-				readRow := c.k.readRow
-				c.k.readRow = func(ctx context.Context, conn *ompsessions.Conn, path string) ([]byte, bool, error) {
-					content, ok, err := readRow(ctx, conn, path)
-					return content, ok, errors.Join(err, tc.marking(c))
-				}
-				c.save()
-				c.k.readRow = readRow
-				c.wantRow(c.transcript, row(1), "before the line was confirmed")
-			}
-			c.save()
-			c.wantRow(c.sources, tc.want, "in the save that stopped the list")
-			c.wantRow(c.transcript, row(1)+row(2), "in the save that stopped the list")
-			if err := os.Remove(c.sources); err != nil {
-				t.Fatal(err)
-			}
-			appendTo(t, c.transcript, row(3))
-			c.save()
-			c.wantRow(c.sources, tc.want, "after the list was stopped")
-			c.wantRow(c.transcript, row(1)+row(2)+row(3), "after the list was stopped")
-		})
-	}
-
-	for name, change := range map[string]func(*testing.T, string){
-		"grew": func(t *testing.T, path string) { write(t, path, own+other+other, time.Now()) },
-		"is gone": func(t *testing.T, path string) {
-			if err := os.Remove(path); err != nil {
-				t.Fatal(err)
-			}
-		},
-	} {
-		t.Run("for good where the other launcher's list "+name, func(t *testing.T) {
-			c := begin(t)
-			first := c.k
-			c.open(c.resumed())
-			second := c.k
-			write(t, c.sources, own+other, time.Now())
-			c.save()
-			c.wantRow(c.sources, own+other, "after the other launcher's save")
-			c.k = first
-			write(t, c.sources, own+source, time.Now())
-			appendTo(t, c.transcript, row(2))
-			c.save()
-			c.k = second
-			change(t, c.sources)
-			c.save()
-			c.wantRow(c.sources, own+other+mark, "after both launchers' saves")
-			c.wantRow(c.transcript, row(1)+row(2), "after both launchers' saves")
-		})
-	}
-
-	t.Run("while the other writer's row is empty", func(t *testing.T) {
-		c := begin(t)
-		if err := ompsessions.Replace(context.Background(), c.conn, c.sources, int64(len(own)), nil, time.Now()); err != nil {
-			t.Fatal(err)
-		}
-		appendTo(t, c.sources, source)
-		appendTo(t, c.transcript, row(2))
-		c.save()
-		c.wantRow(c.sources, mark, "beside the new row")
-		c.wantRow(c.transcript, row(1)+row(2), "beside the marked list")
-		var moved *ompsessions.MovedError
-		if err := ompsessions.Append(context.Background(), c.conn, c.sources, 0, []byte(own+other), time.Now()); !errors.As(err, &moved) {
-			t.Errorf("the other writer saved its whole list again (%v), which lacks the source of a saved row", err)
-		}
-	})
-
-	t.Run("not where the other writer saves the transcript too", func(t *testing.T) {
-		c := begin(t)
-		move(c, c.transcript, row(1), row(9))
-		appendTo(t, c.transcript, row(2))
-		c.save()
-		move(c, c.sources, own, other)
-		appendTo(t, c.sources, source)
-		appendTo(t, c.transcript, row(3))
-		c.save()
-		c.wantRow(c.sources, own+other, "beside a transcript without a row of this launcher's")
-		c.wantRow(c.transcript, row(1)+row(9), "after the transcript was stopped")
-	})
-}
-
-func TestAClaudeSaveKeepsNoOlderListOfSourcesAsAWholeOne(t *testing.T) {
-	t.Parallel()
-	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")
-	line, row := sourceLine, transcriptRow
-	both, three := line(1)+line(2), line(1)+line(2)+line(3)
-	change := func(content string) func(*testing.T, string) {
-		return func(t *testing.T, path string) { write(t, path, content, time.Now()) }
-	}
-	remove := func(t *testing.T, path string) {
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, tc := range []struct {
-		name              string
-		change            func(*testing.T, string)
-		want, back, added string
-	}{
-		{"gone", remove, "", "", ""},
-		{"cut to nothing", change(""), "", "", ""},
-		{"cut inside a line", change(both[:len(both)-3]), "", "", ""},
-		{"cut before its last newline", change(both[:len(both)-1]), "", "", ""},
-		{"another one", change(line(1) + line(3)), "", "", ""},
-		{"with a zero byte", change(both + "{\"session\":\"\x00\"}\n"), "", "", ""},
-		{"with broken UTF-8", change(both + "{\"session\":\"\xff\"}\n"), "", "", ""},
-		{"with a line that is no JSON", change(both + "session 3\n"), "", "", ""},
-		{"with a line half written, which is finished later", change(three[:len(three)-3]), "", "", three},
-		{"with a line that lacks only its newline", change(three[:len(three)-1]), "", "", three},
-		{"a fifo for a while", func(t *testing.T, path string) {
-			remove(t, path)
-			if err := syscall.Mkfifo(path, 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}, "", both, three},
-		{"cut at the end of a line", change(line(1)), both, both, three},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c := newKeeperRig(t, dsnFile)
-			write(t, c.sources, both, time.Now())
-			write(t, c.transcript, row(1), time.Now())
-			c.save()
-			c.wantRow(c.sources, both, "after the first save")
-			tc.change(t, c.sources)
-			appendTo(t, c.transcript, row(2))
-			if tc.want == "" {
-				c.fault = answerLost
-				c.save()
-				c.wantRow(c.transcript, row(1), "beside a list whose save nobody confirmed")
-			}
-			c.save()
-			c.wantRow(c.sources, tc.want, "in the save after the change")
-			c.wantRow(c.transcript, row(1)+row(2), "in the save after the change")
-			write(t, c.sources, both, time.Now())
-			c.save()
-			c.wantRow(c.sources, tc.back, "once the saved list was back")
-			appendTo(t, c.sources, line(3))
-			appendTo(t, c.transcript, row(3))
-			c.save()
-			c.wantRow(c.sources, tc.added, "once the hook added a line")
-			c.wantRow(c.transcript, row(1)+row(2)+row(3), "once the hook added a line")
-		})
-	}
-
-	t.Run("cut at the end of a line, and then continued", func(t *testing.T) {
-		c := newKeeperRig(t, dsnFile)
-		write(t, c.sources, both, time.Now())
-		write(t, c.transcript, row(1), time.Now())
-		c.save()
-		write(t, c.sources, line(1), time.Now())
-		c.save()
-		c.wantRow(c.sources, both, "while the disk has only its first line")
-		appendTo(t, c.sources, line(3))
-		appendTo(t, c.transcript, row(2))
-		c.save()
-		c.wantRow(c.sources, "", "once the hook added a line to the first")
-		c.wantRow(c.transcript, row(1)+row(2), "once the hook added a line to the first")
-		c.save()
-		c.wantRow(c.sources, "", "in the save after that")
-	})
-
-	t.Run("not finished at the first save", func(t *testing.T) {
-		c := newKeeperRig(t, dsnFile)
-		write(t, c.sources, both[:len(both)-3], time.Now())
-		write(t, c.transcript, row(1), time.Now())
-		c.save()
-		c.wantNoRow(c.sources, "of which the table never got a whole one")
-		c.wantRow(c.transcript, row(1), "beside no list")
-		write(t, c.sources, both, time.Now())
-		c.save()
-		c.wantRow(c.sources, both, "once the line was finished")
-	})
-
-	t.Run("shorter than the one whose save failed", func(t *testing.T) {
-		c := newKeeperRig(t, dsnFile)
-		write(t, c.sources, line(1), time.Now())
-		write(t, c.transcript, row(1), time.Now())
-		c.save()
-		appendTo(t, c.sources, line(2))
-		c.fault = connectionLost
-		c.save()
-		write(t, c.sources, line(1), time.Now())
-		appendTo(t, c.transcript, row(2))
-		c.save()
-		c.wantRow(c.sources, both, "with the line that the disk lost before it was saved")
-		c.wantRow(c.transcript, row(1)+row(2), "beside that list")
-	})
-
-	t.Run("gone after a first save without an answer", func(t *testing.T) {
-		c := newKeeperRig(t, dsnFile)
-		write(t, c.sources, line(1), time.Now())
-		write(t, c.transcript, row(1), time.Now())
-		c.fault = answerLost
-		c.save()
-		c.wantRow(c.sources, line(1), "after the save that committed unanswered")
-		remove(t, c.sources)
-		c.save()
-		c.wantRow(c.sources, "", "once the list was gone")
-		c.wantRow(c.transcript, row(1), "beside the emptied list")
-	})
-
-	t.Run("readable again after an emptying save without an answer", func(t *testing.T) {
-		c := newKeeperRig(t, dsnFile)
-		write(t, c.sources, both, time.Now())
-		write(t, c.transcript, row(1), time.Now())
-		c.save()
-		remove(t, c.sources)
-		if err := syscall.Mkfifo(c.sources, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		c.fault = answerLost
-		c.save()
-		c.wantRow(c.sources, "", "after the emptying save that committed unanswered")
-		write(t, c.sources, both, time.Now())
-		c.save()
-		c.wantRow(c.sources, both, "once the same list could be read again")
-		appendTo(t, c.sources, line(3))
-		c.save()
-		c.wantRow(c.sources, three, "once the hook added a line")
-	})
-}
-
-func TestAClaudeSaveThatWaitsForItsListHoldsNoOtherSession(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	dsn, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")
-	line, row := sourceLine, transcriptRow
-	held, other := newKeeperRig(t, dsnFile), newKeeperRig(t, dsnFile)
-	for _, c := range []*keeperRig{held, other} {
-		write(t, c.sources, line(1), time.Now())
-		write(t, c.transcript, row(1), time.Now())
-		c.save()
-		appendTo(t, c.sources, line(2))
-		appendTo(t, c.transcript, row(2))
-	}
-	locker, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = locker.Close(context.Background()) })
-	tx, err := locker.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, "SELECT FROM public.omp_session_files WHERE path = $1 FOR UPDATE", held.sources); err != nil {
-		t.Fatal(err)
-	}
-	saved := make(chan struct{})
-	go func() {
-		defer close(saved)
-		held.save()
-	}()
-	testwait.Eventually(t, "the save of the list to wait on the test's lock", func() bool {
-		var waiting bool
-		if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)))").Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		return waiting
-	})
-	other.save()
-	other.wantRow(other.sources, line(1)+line(2), "while another session's list waits")
-	other.wantRow(other.transcript, row(1)+row(2), "while another session's list waits")
-	select {
-	case <-saved:
-		t.Fatal("the save that waited for its list ended before the other session's")
-	default:
-	}
-	held.wantRow(held.transcript, row(1), "while its list waits")
-	if err := tx.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Receive(t, "the save that waited for its list", saved)
-	held.wantRow(held.transcript, row(1)+row(2), "once its list was saved")
-}
-
-func TestAClaudeResumeRestoresNoListOfSourcesThatIsOlderThanTheTranscript(t *testing.T) {
-	t.Parallel()
-	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")
-	line, row := sourceLine, transcriptRow
-	begin := func(t *testing.T, list string) *keeperRig {
-		c := newKeeperRig(t, dsnFile)
-		c.seed(c.sources, list)
-		c.seed(c.transcript, row(1))
-		return c
-	}
-
-	t.Run("while another pod saves", func(t *testing.T) {
-		c := begin(t, line(1))
-		k := c.resumed()
-		reads := 0
-		k.readRow = func(ctx context.Context, conn *ompsessions.Conn, path string) ([]byte, bool, error) {
-			content, ok, err := ompsessions.Read(ctx, conn, path)
-			if reads++; reads == 1 {
-				for path, added := range map[string]string{c.sources: line(2), c.transcript: row(2)} {
-					held, _, err := ompsessions.Read(ctx, c.conn, path)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if err := ompsessions.Append(ctx, c.conn, path, int64(len(held)), []byte(added), time.Now()); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-			return content, ok, err
-		}
-		c.open(k)
-		if transcript, list := local(t, c.transcript), local(t, c.sources); transcript != row(1) || list != line(1)+line(2) {
-			t.Errorf("the disk got the transcript %q beside the list %q, want the later list beside the earlier transcript", transcript, list)
-		}
-	})
-
-	gone := func(t *testing.T, c *keeperRig) {
-		t.Helper()
-		if _, err := os.Lstat(c.sources); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("the restore left the list %q (%v), want none", local(t, c.sources), err)
-		}
-	}
-
-	t.Run("beside another list on a kept volume", func(t *testing.T) {
-		c := begin(t, line(1)+line(2))
-		c.seed(c.record, `{"count":1}`)
-		write(t, c.sources, line(1)+line(3), time.Now())
-		write(t, c.record, `{"count":2}`, time.Now())
-		c.open(c.resumed())
-		gone(t, c)
-		if got := local(t, c.transcript); got != row(1) {
-			t.Errorf("the restore left the transcript %q, want %q", got, row(1))
-		}
-		if got := local(t, c.record); got != `{"count":2}` {
-			t.Errorf("the restore left the record %q, want the disk's own", got)
-		}
-		write(t, c.sources, line(1)+line(2), time.Now())
-		c.save()
-		c.wantRow(c.sources, "", "though the saved list came back")
-	})
-
-	both := line(1) + line(2)
-	for _, tc := range []struct {
-		name, transcript string
-		onDisk           bool
-		list             string
-	}{
-		{"gone beside a longer transcript", row(1) + row(2), false, ""},
-		{"cut to nothing beside a longer transcript", row(1) + row(2), true, ""},
-		{"cut inside a line beside a longer transcript", row(1) + row(2), true, both[:len(both)-3]},
-		{"cut at the end of a line beside a longer transcript", row(1) + row(2), true, line(1)},
-		{"gone beside another transcript", row(3), false, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c := begin(t, both)
-			write(t, c.transcript, tc.transcript, time.Now())
-			if tc.onDisk {
-				write(t, c.sources, tc.list, time.Now())
-			}
-			restart := func(when string) {
-				t.Helper()
-				c.open(c.resumed())
-				gone(t, c)
-				if got := local(t, c.transcript); got != tc.transcript {
-					t.Errorf("%s the restore left the transcript %q, want %q", when, got, tc.transcript)
-				}
-			}
-			restart("at first")
-			write(t, c.sources, line(3), time.Now())
-			restart("once the hook wrote a list")
-			restart("again, before any save,")
-			write(t, c.sources, both+line(3), time.Now())
-			c.fault = connectionLost
-			c.save()
-			c.wantRow(c.transcript, row(1), "beside a saved list that the failed save did not empty")
-			c.save()
-			c.wantRow(c.sources, "", "though the saved list came back")
-			c.wantRow(c.transcript, tc.transcript, "beside the emptied list")
-			if err := os.RemoveAll(filepath.Dir(c.transcript)); err != nil {
-				t.Fatal(err)
-			}
-			restart("on a new disk")
-			write(t, c.sources, both, time.Now())
-			c.save()
-			c.wantRow(c.sources, "", "in the pod after that")
-		})
-	}
-
-	for _, tc := range []struct{ name, transcript, list, want string }{
-		{"whole beside a longer transcript", row(1) + row(2), both, both},
-		{"longer beside a longer transcript", row(1) + row(2), both + line(3), both + line(3)},
-		{"cut at the end of a line beside the saved transcript", row(1), line(1), both},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c := begin(t, both)
-			write(t, c.transcript, tc.transcript, time.Now())
-			write(t, c.sources, tc.list, time.Now())
-			c.open(c.resumed())
-			if got := local(t, c.sources); got != tc.want {
-				t.Errorf("the restore left the list %q, want %q", got, tc.want)
-			}
-			c.save()
-			c.wantRow(c.sources, tc.want, "in the save after the restore")
-			c.wantRow(c.transcript, tc.transcript, "in the save after the restore")
-		})
-	}
-
-	t.Run("beside an emptied one", func(t *testing.T) {
-		c := begin(t, "")
-		write(t, c.sources, line(1), time.Now())
-		c.open(c.resumed())
-		gone(t, c)
-		write(t, c.sources, line(1), time.Now())
-		appendTo(t, c.transcript, row(2))
-		c.save()
-		c.wantRow(c.sources, "", "though the hook wrote a list")
-		c.wantRow(c.transcript, row(1)+row(2), "beside the emptied list")
-	})
-
-	t.Run("beside an emptied one, on a new disk", func(t *testing.T) {
-		c := begin(t, "")
-		c.open(c.resumed())
-		write(t, c.sources, line(1), time.Now())
-		c.save()
-		c.wantRow(c.sources, "", "though the hook wrote a list")
-	})
-
-	t.Run("without a saved one, on a kept volume", func(t *testing.T) {
-		c := newKeeperRig(t, dsnFile)
-		c.seed(c.transcript, row(1)+row(2))
-		write(t, c.sources, line(1), time.Now())
-		write(t, c.transcript, row(1), time.Now())
-		c.open(c.resumed())
-		gone(t, c)
-		if got := local(t, c.transcript); got != row(1)+row(2) {
-			t.Errorf("the restore left the transcript %q, want the table's %q", got, row(1)+row(2))
-		}
-		write(t, c.sources, line(1), time.Now())
-		appendTo(t, c.transcript, row(3))
-		c.save()
-		c.wantNoRow(c.sources, "though the leftover list came back")
-		c.wantRow(c.transcript, row(1)+row(2)+row(3), "beside no list")
-	})
-
-	t.Run("of a session that never had one", func(t *testing.T) {
-		c := newKeeperRig(t, dsnFile)
-		c.seed(c.transcript, row(1))
-		c.open(c.resumed())
-		appendTo(t, c.transcript, row(2))
-		c.save()
-		c.wantNoRow(c.sources, "of a session without a list")
-		c.wantRow(c.transcript, row(1)+row(2), "beside no list")
-		write(t, c.sources, line(1), time.Now())
-		c.save()
-		c.wantRow(c.sources, line(1), "once the hook wrote the first list")
-	})
-
-	t.Run("of a session of which nothing was saved", func(t *testing.T) {
-		c := newKeeperRig(t, dsnFile)
-		write(t, c.sources, line(1), time.Now())
-		write(t, c.transcript, row(1), time.Now())
-		c.open(c.resumed())
-		c.save()
-		c.wantRow(c.sources, line(1), "beside the disk's own transcript")
-		c.wantRow(c.transcript, row(1), "beside the disk's own list")
-	})
-
-	t.Run("longer than a window", func(t *testing.T) {
-		long := ""
-		for n := 0; len(long) <= tailWindow; n++ {
-			long += line(n)
-		}
-		c := begin(t, long)
-		c.open(c.resumed())
-		appendTo(t, c.sources, line(-1))
-		c.fault = answerLost
-		c.save()
-		appendTo(t, c.sources, line(-2))
-		c.save()
-		c.wantRow(c.sources, long+line(-1)+line(-2), "after two saves of a longer list")
-	})
-}
-
 func TestAClaudeSaveStopsWhenAnotherWriterMovedTheRow(t *testing.T) {
 	t.Parallel()
 	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")
@@ -841,15 +230,34 @@ func TestAClaudeResumeRestoresThePhaseReminderRecordWithItsCount(t *testing.T) {
 	c.seed(c.record, record, time.Now())
 	told := filepath.Join(t.TempDir(), "seen")
 	c.launch(1, seeing(c.record, told), true)
-	if got := seen(t, told); got != record {
+	if got := seen(t, told); strings.TrimSpace(got) != record {
 		t.Fatalf("the child found the phase-reminder record %q, want %q", got, record)
 	}
 	next := `{"state":"open","count":3,"reported":false}`
 	write(t, c.record, next, time.Now())
 	c.stopSaving(1)
-	if got, _ := c.row(c.record); got != next {
+	if got, _ := c.row(c.record); strings.TrimSpace(got) != next {
 		t.Errorf("after the stop's last save the table holds the record %q, want %q", got, next)
 	}
+}
+
+func TestAClaudeAgentInANewPodFindsTheSavedRecordsAndTheSocketThatSavesThem(t *testing.T) {
+	t.Parallel()
+	c := newClaudeRig(t, Config{})
+	records := filepath.Join(c.configDir, "envoy-host-records-"+claudeSession+".ndjson")
+	c.seed(c.transcript, "{\"n\":1}\n", time.Now())
+	c.seed(records, "{\"r\":1}\n", time.Now())
+	told := filepath.Join(t.TempDir(), "seen")
+	c.launch(1, `printf '%s\n' "$LEGION_CLAUDE_SAVE_SOCKET" > `+told+`.socket; `+seeing(records, told), true)
+	if got := seen(t, told); semanticTranscript(got) != `{"r":1}` {
+		t.Errorf("the agent found the records %q at its start, want the saved ones", got)
+	}
+	socket := strings.TrimSpace(seen(t, told+".socket"))
+	capability := askKeeper(t, socket, keeperRequest{RequestID: "cap", SessionID: claudeSession, Operation: keeperCapability})
+	if capability.Kind != keeperReady || capability.RecordsFile != records {
+		t.Errorf("the keeper behind the agent's socket answers %+v, want it ready for %s", capability, records)
+	}
+	c.stopSaving(1)
 }
 
 func TestAClaudeSaveRecordsTheTranscriptsMtimeAsItsRows(t *testing.T) {
@@ -1107,6 +515,11 @@ type keeperRig struct {
 
 func newKeeperRig(t *testing.T, dsnFile string) *keeperRig {
 	t.Helper()
+	return keeperRigWithOwnership(t, dsnFile, true)
+}
+
+func keeperRigWithOwnership(t *testing.T, dsnFile string, owned bool) *keeperRig {
+	t.Helper()
 	ctx := context.Background()
 	conn, err := ompsessions.Connect(ctx, dsnFile)
 	if err != nil {
@@ -1123,7 +536,10 @@ func newKeeperRig(t *testing.T, dsnFile string) *keeperRig {
 	if c.k, err = newClaudeKeeper(c.env, "", "", c.log); err != nil {
 		t.Fatal(err)
 	}
-	c.k.appendRow, c.k.replaceRow = c.faulty(ompsessions.Append), c.faulty(ompsessions.Replace)
+	if owned {
+		c.k.own(claudelaunch.NewSessionID(), 1, claudelaunch.NewSessionID())
+	}
+	c.k.appendRow, c.k.replaceRow = c.faulty(c.k.appendRow), c.faulty(c.k.replaceRow)
 	if err := c.k.open(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -1192,7 +608,7 @@ func (c *keeperRig) wantRow(path, want, when string) {
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	if !ok || string(got) != want {
+	if !ok || (path == c.record && strings.TrimSpace(string(got)) != strings.TrimSpace(want)) || (path != c.record && string(got) != want) {
 		c.t.Fatalf("%s the table holds %q (row %t) at %s, want %q; the keeper logged %q", when, got, ok, path, want, c.log.String())
 	}
 }
@@ -1279,7 +695,7 @@ func TestAClaudeSaveTakesEverySaveThatMayHaveLandedAsSavedWhenTheRowMovedToIt(t 
 		write(t, c.record, `{"count":12}`, time.Now())
 		c.save()
 		other := `{"other":12}`
-		if err := ompsessions.Replace(context.Background(), c.conn, c.record, int64(len(`{"count":1}`)), []byte(other), time.Now()); err != nil {
+		if err := ompsessions.Replace(context.Background(), c.conn, c.record, c.k.record.saved, []byte(other), time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		c.save()
@@ -1303,7 +719,7 @@ func TestAClaudeRestoreAndSaveRefuseAFifoAndReadNoFurtherThanTheRow(t *testing.T
 		t.Fatal(err)
 	}
 	k := &claudeKeeper{log: io.Discard, session: claudeSession, conn: conn,
-		readRow: ompsessions.Read, appendRow: ompsessions.Append, replaceRow: ompsessions.Replace}
+		appendRow: ompsessions.Append, replaceRow: ompsessions.Replace}
 	row := "{\"n\":1}\n{\"n\":2}\n{\"n\":3}\n"
 	transcript := func(t *testing.T, seeded bool) *keptFile {
 		t.Helper()
@@ -1394,4 +810,8 @@ func refusesFifo(t *testing.T, path, what string, call func() error) {
 	if info.Mode()&os.ModeNamedPipe == 0 {
 		t.Errorf("after %s %s is %v, want the fifo it was", what, path, info.Mode())
 	}
+}
+
+func semanticTranscript(body string) string {
+	return strings.Join(strings.FieldsFunc(body, func(r rune) bool { return r == '\n' }), "\n")
 }

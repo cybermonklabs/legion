@@ -3,9 +3,13 @@ body: |-
   A pod's launcher keeps one more file of a Claude Code session in the session table:
   `<session-id>.envoy-sources.ndjson`, the list that claude-envoy writes beside the transcript, of the
   other sessions whose words it holds. A resume in a new pod gets it back with the transcript, so
-  the session still says where its transcript comes from. Where the disk has lost a line of that
-  list, the table keeps an empty one for good, and where another launcher saved the list too, it gets
-  a line that says so: in both cases the session says `incomplete` in a new pod.
+  the session still says where its transcript comes from. An owned keeper retains known source
+  entries and adds a permanent incomplete entry when the list loses evidence, before saving more
+  transcript bytes. Transcript writes and receipts also check the confirmed source-row length in
+  their own transaction. Restores retain a newly extended local list, and a transcript replaced
+  during its source save waits for the next matching snapshot. Source-file reads are bounded.
+  An unfenced keeper saves and restores no list and removes stale local evidence when restoring
+  the transcript.
   `legion claude-bridge` also tells Claude Code, under tmux and in a pod, which session it started
   (`LEGION_CLAUDE_BRIDGE_SESSION`), and claude-envoy reads that.
 time: 2026-12-29T03:00:00Z

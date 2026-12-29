@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export GOMAXPROCS=4 GOMEMLIMIT=5GiB GOFLAGS=-p=2
+roots='TestKeeperSourceReconciliationKeepsValidPrefixesAndSeparateLossEntries|TestKeeperSourceBoundRetainsTheKnownPrefix|TestKeeperSourceLinesDoNotChangeTheirInputAcrossFencePadding|TestKeeperTranscriptWritesAndReceiptsRequireTheConfirmedSourceLength|TestKeeperSourceRepairDropsOnlyTheInvalidTailAndKeepsItsLossEntrySeparate'
+go -C packages/daemon test ./internal/ompsessions -vet=off -count=1 -v -timeout=4m -run "^($roots)\$"
+roots='TestClaudeKeeperSettlesALostWholeListBeforeSavingBesideACut|TestClaudeKeeperDefersATranscriptReplacedWhileItsListIsSaved|TestClaudeKeeperRestoreRetainsSourceGrowthAfterItsLocalSnapshot|TestClaudeKeeperSourceReceiptWaitsForARestoredDatabaseToSettleItsList|TestClaudeKeeperSourceReadsStopAtTheBoundAndKeepKnownEntries|TestClaudeKeeperUnfencedRestoreRemovesOnlyTheLocalList|TestClaudeKeeperSourceRestoreRefusesANonregularFile|TestClaudeKeeperMissingListResumeRemainsIncomplete|TestClaudeKeeperMovedSourcesMatchTheSharedIncompleteFixture|TestTheKeeperWalkSeesMissingSourceEvidence'
+go -C packages/daemon test ./internal/launcher -vet=off -count=1 -v -timeout=5m -run "^($roots)\$"
