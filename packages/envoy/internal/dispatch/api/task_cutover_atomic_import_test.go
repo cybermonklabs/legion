@@ -653,7 +653,7 @@ func TestKeyedImportedPlanTextReplayChecksTheCurrentHolder(t *testing.T) {
 	}), importID, planID, 1)
 	const oldSession, newSession = "session-architect", "session-architect-replacement"
 	key := uuid.NewString()
-	put := func(session, requestKey string) *httptest.ResponseRecorder {
+	put := func(session, requestKey, invocation string) *httptest.ResponseRecorder {
 		t.Helper()
 		request := rig.requestFor(t, http.MethodPut, "/plans/"+planID, rig.daemon, map[string]any{
 			"source": "owner", "plan_group": "owner", "generation": 1, "tasks": []any{},
@@ -663,15 +663,25 @@ func TestKeyedImportedPlanTextReplayChecksTheCurrentHolder(t *testing.T) {
 		if requestKey != "" {
 			request.Header.Set(contracts.IdempotencyKeyHeader, requestKey)
 		}
+		if invocation != "" {
+			request.Header.Set(contracts.DispatchInvocationIDHeader, invocation)
+			request.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
+		}
 		return rig.serve(request)
 	}
-	first := decodeBody[model.PlanRecord](t, wantStatus(t, "select edited text with a key", put(oldSession, key), http.StatusOK))
+	first := decodeBody[model.PlanRecord](t, wantStatus(t, "select edited text with a key", put(oldSession, key, ""), http.StatusOK))
 	if first.Version == nil || *first.Version != 2 || len(first.Attempts) != 1 || first.Attempts[0].Attempt != attemptID {
 		t.Fatalf("the first keyed write did not return the expected selected revision and running custody: %+v", first)
 	}
-	again := decodeBody[model.PlanRecord](t, wantStatus(t, "authorized holder can replay with the same key", put(oldSession, key), http.StatusOK))
+	again := decodeBody[model.PlanRecord](t, wantStatus(t, "authorized holder can replay with the same key", put(oldSession, key, ""), http.StatusOK))
 	if !reflect.DeepEqual(again, first) {
 		t.Fatalf("same holder got %+v from the keyed retry, want %+v", again, first)
+	}
+	const invocation = "plan-text-edit"
+	stepped := wantStatus(t, "the holder sends the edit as a step", put(oldSession, key, invocation), http.StatusOK)
+	repeated := wantStatus(t, "the holder repeats the step", put(oldSession, key, invocation), http.StatusOK)
+	if replayed(stepped) || !replayed(repeated) || !reflect.DeepEqual(decodeBody[model.PlanRecord](t, repeated), first) {
+		t.Fatalf("the step answered %s and its repeat %s with headers %v, want one stored step of the selection %+v", stepped.Body, repeated.Body, repeated.Header(), first)
 	}
 	before, err := currentTaskArchitect(t.Context(), rig.database.Pool, issue)
 	if err != nil || before != oldSession {
@@ -685,11 +695,14 @@ func TestKeyedImportedPlanTextReplayChecksTheCurrentHolder(t *testing.T) {
 	if got := readCustody(); err != nil || after != newSession || after == before || got == nil || got.Attempt != custody.Attempt {
 		t.Fatalf("failed to replace the proven holder while keeping its attempt: before %q, after %q (%v), slot %+v", before, after, err, got)
 	}
-	wantStatus(t, "the old holder cannot replay without a key", put(oldSession, ""), http.StatusForbidden)
+	wantStatus(t, "the old holder cannot replay without a key", put(oldSession, "", ""), http.StatusForbidden)
 	t.Run("a keyed receipt cannot bypass the replaced holder", func(t *testing.T) {
-		wantStatus(t, "the old holder cannot replay with its original key", put(oldSession, key), http.StatusForbidden)
+		wantStatus(t, "the old holder cannot replay with its original key", put(oldSession, key, ""), http.StatusForbidden)
 	})
-	wantStatus(t, "the replacement holder can obtain the exact selection", put(newSession, ""), http.StatusOK)
+	t.Run("a stored step cannot bypass the replaced holder", func(t *testing.T) {
+		wantStatus(t, "the old holder cannot replay its step", put(oldSession, key, invocation), http.StatusForbidden)
+	})
+	wantStatus(t, "the replacement holder can obtain the exact selection", put(newSession, "", ""), http.StatusOK)
 }
 
 func TestOrdinaryPlanWritesStillUseKeyedReplay(t *testing.T) {

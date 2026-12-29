@@ -32,6 +32,7 @@ type API interface {
 	SettleVersion(ctx context.Context, artifactID string, actor model.Actor) (VersionResult, error)
 	SetFormGate(gate FormGate)
 	SettleIssueDocuments(ctx context.Context, issueKey string) error
+	PrepareIssueClose(ctx context.Context, issueKey string, deferred []CloseSnapshot) ([]model.Ask, error)
 	WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, markUnindexed bool) ([]BlockRef, error)
 	MarkReopenOwedAskDocuments(ctx context.Context, issueKey string) error
 	ClosedIssueVersions(ctx context.Context, issueKey string) ([]ClosedIssueVersion, error)

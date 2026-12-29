@@ -22,6 +22,7 @@ depends_on:
   dispatch-going: build
   dispatch-graph: build
   dispatch-identity: build
+  dispatch-invocations: build
   dispatch-issues: build
   dispatch-legion: build
   dispatch-lib: build

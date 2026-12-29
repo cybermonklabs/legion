@@ -1080,6 +1080,7 @@ type IssueEventPayload struct {
 	Issue
 	ReferenceChangesPayload
 	Changed                  []string                `json:"changed,omitzero"`
+	Reason                   *string                 `json:"reason,omitempty"`
 	Ancestors                []string                `json:"ancestors,omitzero"`
 	ThreadLogins             []string                `json:"thread_logins,omitzero"`
 	Forced                   *ForcedCreate           `json:"forced,omitempty"`
@@ -1093,6 +1094,7 @@ type IssueEventPayload struct {
 	Cause                    *IssueEventCause        `json:"cause,omitempty"`
 	OpeningGitHubReference   *OpeningGitHubReference `json:"opening_github_reference,omitempty"`
 	Close                    *IssueCloseMark         `json:"close,omitempty"`
+	FinalClosedAt            bool                    `json:"-"`
 }
 
 // OpeningGitHubReference records the native import's original repository, number and verified kind.
@@ -1117,6 +1119,11 @@ type IssueCloseMark struct {
 // IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between
 // equal neighbours appended on an issue of their run.
 const IssueEventCauseRank = "rank"
+
+// IssueEventCauseStatus is the kind of the cause of an event of an issue that a state write of
+// another issue moved. The event's Reason was given on that other issue, so a reader who may not
+// see it gets neither.
+const IssueEventCauseStatus = "status"
 
 //carry:part issues_model.go
 
@@ -1155,6 +1162,9 @@ func (p IssueEventPayload) WithOwnerClosedAt(closedAt *time.Time) any {
 	p.ClosedAt = closedAt
 	return p
 }
+
+// TakesOwnerClosedAt marks a supplemental closed snapshot that must use the row's final stamp.
+func (p IssueEventPayload) TakesOwnerClosedAt() bool { return p.FinalClosedAt }
 
 func (p IssueEventPayload) WithEligibility(unmet []string) any {
 	p.IssueEligibility = NewIssueEligibility(unmet)

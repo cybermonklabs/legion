@@ -1177,6 +1177,7 @@ linters:
             - "**/dispatchwire/events/graph.go"
             - "**/dispatchwire/identity/**"
             - "**/dispatchwire/events/identity.go"
+            - "**/dispatchwire/invocations/**"
             - "**/dispatchwire/issues/**"
             - "**/dispatchwire/events/issues.go"
             - "**/dispatchwire/legion/**"

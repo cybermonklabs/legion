@@ -186,6 +186,26 @@ The three share one module, which pins their dependency versions, and one image;
 - A route is one route file in package `api`, whose declaration states its policy; its module's defaults fill each policy field the declaration leaves at its zero value.
   A new route is a `/api/v2` row file, and only a test hook is a new `/api/v1` file.
 
+- A named invocation binds one authenticated key owner's opaque id to a digest and a generation in Postgres.
+  Its logical step keys address generation-scoped rows in the existing keyed-write engine, never the owner's plain-key rows.
+  The invocation's shared logical expiry makes those rows unreachable together, while each physical row retains its own lifetime so an admitted late handler and its owed delivery can finish.
+  The invocation read is a read-only projection: it claims and resumes nothing and exposes no stored answer.
+
+- An issue-state PUT prepares the complete status plan, pending documents, decision withdrawals, comments and optional reason before applying the plan in one joined ledger transaction.
+  The completed recovery point commits with those writes, so a retry returns the final answer without repeating the status or reason.
+  Every project's closes wait on the dependency lock, so a close reads its checks before it takes the lock, and judges a refusal again under it.
+  It reads the proven-sessions setting of each project it writes under that setting's shared lock, before any other lock as a PATCH does, so a change of the setting waits for the write and one value judges the whole plan.
+  Legacy status-change and PATCH callers retain their own transaction boundaries.
+  A reason belongs to the issue it was given on: the event of each other issue that the write moves names that issue in `cause`, and a reader who may not see it gets neither.
+  An event with no reason names none, because the event store's public view leaves out each event whose cause is a status write on a private issue.
+  The view decides by the cause and not by the reason, since the outbox sends a copy without a long reason when an event is too large.
+  Each path that knows its reader applies that rule: the API's event reads, the listener and `envoy-dispatch issue-records` through one redactor (`contracts.DispatchEventProjection`), and the event store's public view, which that redactor does not reach, in its own SQL.
+  A login that reads the event stream itself gets the payload whole, since a cut before the publish would take the reason from a session that may see both issues.
+
+- Invocation advertising is deployment configuration, not a handler feature gate.
+  Static OpenAPI declares false; the served document takes the setting before encoding and validator generation.
+  The deployment enables it only after every serving replica handles invocations.
+
 - A write that changes a comment, a message, an ask or a check result answers a row its caller may not read as it answers an id no row holds, and a token held to one project with that project's refusal.
   The route declares `HidesRow`, which the gates before the handler and the kept answer of an `Idempotency-Key` read.
   The handler asks for itself whether its caller reads the row (`requireCallerReads`), before any rule about what the row holds, because the gates let some callers past a row they may not read.

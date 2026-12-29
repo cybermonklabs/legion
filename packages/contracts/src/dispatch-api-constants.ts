@@ -452,11 +452,12 @@ export const REFERENCE_TARGETS_MAX = 256;
 
 /**
  * The request header that names one write's intent: the same on every retry of that write, and
- * different for every new press. Dispatch accepts it, optionally, on every `POST` and `PATCH`
- * route (`PUT` and `DELETE` are idempotent already, except the `DELETE` of a subscriber: without
- * a key each call stores an unsubscribe request of its own, so a caller that repeats one uses
- * `/api/v2` and a key): a repeat with the same key and the same request, once the first has
- * finished, is answered with the first's stored status and body and
+ * different for every new press. Dispatch accepts it, optionally, on `POST` and `PATCH` routes
+ * and on `/api/v2`'s `PUT` and `DELETE`, unless the route declares `NoRequestKey`. `/api/v1`
+ * keeps `PUT` and `DELETE` unkeyed, since they are idempotent already, except the `DELETE` of a
+ * subscriber: without a key each call, on either version, stores an unsubscribe request of its own,
+ * so a caller that repeats one uses `/api/v2` and a key. A repeat with the same key and request,
+ * once the first has finished, is answered with the first's stored status and body and
  * `IDEMPOTENCY_REPLAYED_HEADER`, and runs nothing again; the same key with a different request is
  * `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first is still running (within
  * `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
@@ -496,8 +497,18 @@ export const REFERENCE_TARGETS_MAX = 256;
  * holds no part of it and ends nothing, and a stored refusal is replayed as it was. A write
  * without the header is run as it always was, with no replay (the IETF `Idempotency-Key` draft;
  * Google AIP-155).
+ * `/api/v2` accepts a bare key or an RFC 9651 String containing the same key alphabet.
+ * Replies echo this request's spelling; storage and fingerprints use the decoded text.
+ * `/api/v1` retains its existing quote and whitespace normalization.
  */
 export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
+
+/** The invocation a write belongs to: opaque, case-sensitive text of 1 to 128 key characters. */
+export const DISPATCH_INVOCATION_ID_HEADER = "Dispatch-Invocation-Id";
+
+/** The caller's SHA-256 of the invocation's inputs, exactly 64 ASCII hex characters,
+ * preserved and compared byte-for-byte, including letter case. */
+export const DISPATCH_INVOCATION_DIGEST_HEADER = "Dispatch-Invocation-Digest";
 
 /** The response header (`?1`, a structured-field boolean) on an answer Dispatch replayed from
  *  the first request under the key rather than ran again. */
@@ -924,11 +935,12 @@ export const DISPATCH_DELEGATION_ONLY_TOKEN = "DELEGATION_ONLY_TOKEN";
  * read that holds no past answer, except `GET /api/v1/whoami`, `GET /api/v2/me` and the
  * caller-introspection routes. A route that answers `as_of` answers such a token as of its cut,
  * whatever `as_of` the request sends. `GET /api/v1/whoami` and `GET /api/v2/me` name the cut;
- * caller-introspection routes, currently `GET /api/v2/openapi`, answer with no cut. No `/api/v2`
- * route answers `as_of`. Dispatch refuses the request before the handler runs and names the cut
- * rather than answering with the present. Outside the read class and the caller-introspection
- * routes, it refuses the same token with `DISPATCH_READ_ONLY_TOKEN`, except on `GET /ws/live` and
- * `GET /ws/doc/{room}` as above.
+ * caller-introspection routes, currently `GET /api/v2/openapi` and
+ * `GET /api/v2/me/invocations/{id}`, answer with no cut. No `/api/v2` route answers `as_of`.
+ * Dispatch refuses the request before the handler runs and names the cut rather than answering
+ * with the present. Outside the read class and the caller-introspection routes, it refuses the
+ * same token with `DISPATCH_READ_ONLY_TOKEN`, except on `GET /ws/live` and `GET /ws/doc/{room}`
+ * as above.
  */
 export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
 

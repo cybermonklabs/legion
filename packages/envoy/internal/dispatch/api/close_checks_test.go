@@ -395,7 +395,7 @@ func TestEveryCloseRouteMeetsTheChecks(t *testing.T) {
 
 					answer := route.write(t, rig, as, issue, "done", false)
 					closeCheckRefusal(t, answer, http.StatusConflict, closeCheckNotPassing, "k1 (no, no_result)")
-					if route.cascade {
+					if route.cascade && !route.state {
 						closeCheckNoChanges(t, answer)
 					}
 					closeCheckStatus(t, rig.database, issue, "in_progress", false)

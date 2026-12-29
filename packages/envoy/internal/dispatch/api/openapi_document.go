@@ -60,7 +60,7 @@ func openAPIDocument(version apiVersion) (*openAPIEmitter, *openapi31.Spec, erro
 	return openAPIDocumentFor(version, openAPIRoutes(version))
 }
 
-func renderV2OpenAPIDocument(routes []apiRoute) ([]byte, error) {
+func renderV2OpenAPIDocument(routes []apiRoute, invocationsDeclared bool) ([]byte, error) {
 	emitter, spec, err := openAPIDocumentFor(apiV2, routes)
 	if err != nil {
 		return nil, fmt.Errorf("emit the /api/v2 OpenAPI document: %w", err)
@@ -69,6 +69,7 @@ func renderV2OpenAPIDocument(routes []apiRoute) ([]byte, error) {
 		sort.Strings(failures)
 		return nil, fmt.Errorf("emit the /api/v2 OpenAPI document:\n\t%s", strings.Join(slices.Compact(failures), "\n\t"))
 	}
+	spec.WithMapOfAnythingItem("x-dispatch-invocations", invocationsDeclared)
 	return encodeOpenAPISpec(apiV2, spec)
 }
 
@@ -87,6 +88,7 @@ func openAPIDocumentFor(version apiVersion, routes []apiRoute) (*openAPIEmitter,
 	spec.Info.WithTitle("Dispatch HTTP API")
 	switch version {
 	case apiV2:
+		spec.WithMapOfAnythingItem("x-dispatch-invocations", false)
 		spec.Info.WithVersion("2")
 		spec.Info.WithDescription(
 			"Generated from the /api/v2 rows of Dispatch's route declarations (one file per route in " +

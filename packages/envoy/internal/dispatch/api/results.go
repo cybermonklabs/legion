@@ -661,7 +661,7 @@ type resultsView struct {
 }
 
 func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
-	body, reader, err := s.discoverIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, view)
+	body, reader, err := s.discoverIssueChecks(ctx, issueKey, at, readOnly, gate, trees, view, nil)
 	if reader != nil {
 		if flushErr := delivery.RequestCIWholeReads(ctx, s.deps.Store.Pool, reader.wholeReads); flushErr != nil {
 			return issueCheckResults{}, nil, flushErr
@@ -673,7 +673,10 @@ func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, r
 	return body, reader, nil
 }
 
-func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
+func (s *server) discoverIssueChecks(
+	ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader,
+	view resultsView, projection *issueStateVerification,
+) (issueCheckResults, *comparisonReader, error) {
 	if gate == nil && githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
@@ -698,7 +701,7 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	if atCut {
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
 	} else {
-		checks, err = checkBlocksOf(ctx, s.deps.Store.Pool, s.deps.Docs, artifact, trees)
+		checks, err = preparedCheckBlocks(ctx, s.deps.Store.Pool, s.deps.Docs, artifact, trees, projection)
 	}
 	if err != nil {
 		return issueCheckResults{}, nil, err
@@ -732,6 +735,9 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 			defer func() { <-s.resultsReads }()
 		}
 		reader = newComparisonReader(s, at, readOnly, map[string]repositoryAnswer{issueKey: repo})
+		if err := seedPreparedCheckWords(reader, projection, checks); err != nil {
+			return issueCheckResults{}, reader, err
+		}
 		if gate != nil {
 			reader.gateHeads = gate.heads
 		}
