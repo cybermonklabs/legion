@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  Tests that only read our own code or compared it with a list written by hand are gone, among
-  them the list of every check constraint and the two guards on the numbers of the event log. A
-  correct change no longer has to edit those lists. Each case that checks what the product does
-  stays. `AGENTS.md` asks a reviewer about the three faults that no caller would notice.
-time: 2026-12-28T05:25:00Z
-custom:
-  Issue: INFRA-7178

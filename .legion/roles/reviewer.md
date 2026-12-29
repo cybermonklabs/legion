@@ -16,13 +16,16 @@
 
   1. You have read the change and have no open finding.
   2. It has no conflict with `main`.
-  3. It compiles together with today's `main`: one green run of the vets of each Go module it changes (for Envoy `//packages/envoy:go_vet_linux` and `:go_vet_darwin`), or of the type check of the web code.
+  3. It compiles together with today's `main`: one green run of the vets of each Go module it changes (for Envoy `//packages/envoy:go_vet_linux`, `:go_vet_darwin` and `:code_rules_vet`), or of the type check of the web code.
   4. The tests of the packages that it changes pass at this head. A test that `main` alone breaks too does not count. A new head that only merges `main` keeps the runs of point 4, unless that merge changed those packages.
 
   Do not wait for `ci`, and check no selection, no whole build and no list of older heads: all of that runs beside the merge. Whoever breaks `main` repairs it at once or takes the change back. In this repository these terms replace the CI rules of step 5, "Check evidence at this head", of the shared reviewer role: a failed, queued or running `ci` job blocks no approval and needs no declared wait.
 
 - **Heavy runs outside the pod and CI:** Run `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
   Use `"$LEGION_REMOTE_TEST" --help` for other modes instead of writing a Job runner.
+
+- **Where test evidence ran:** Ask that a pull request's test evidence names where each run happened.
+  Where a test is sensitive to its environment and a reading is in dispute, a run of [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md), `"$LEGION_REMOTE_TEST"` or `ci` settles it.
 
 - **Architecture records.** `ARCHITECTURE.md` records what the code cannot show: the component's purpose, boundaries and what crosses them, invariants, decisions behind them, and how to build and run it.
   - A change to any of those updates the package's `ARCHITECTURE.md` in the same pull request.

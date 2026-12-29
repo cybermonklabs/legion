@@ -14,6 +14,8 @@ of its own below it, and what those packages' Go targets read besides (`go_tree_
 The checksum check uses `go_import_tree`: Go sources including tests, and every `go.mod`.
 Unlike `go_tree`, it includes nested modules so their `go.mod` files still mark module boundaries.
 
+The sleep list test reads `//:go_sleeps_tree`, the `go_sleeps.txt` files beside BUILD files.
+
 Every package calls all_files() (bazel/go/all_files.bzl), through these rules or in its BUILD
 file. A consumer that reads a directory tree declares workspace_sources() at that tree's root; it
 joins the package filegroups directly without a target on each intermediate package.
@@ -48,6 +50,8 @@ resolved, and fails when the largest process of the inner's tree passes the cap,
 test passed (race_memory_attributes). With services, the servers are svcinit's children, outside
 that tree. The cap is per target, as tools are: a part takes none from its base.
 
+go_analysis_test runs the tests of one analyzer package.
+
 Each public go_test runs its `<name>_inner` through wrapper.sh. The inner is an
 executable, not a Bazel test target.
 Bazel applies a test's args, env, env_inherit, size, timeout,
@@ -66,7 +70,7 @@ of its own (each wrapper names the inner in its args).
   Go's alarm starts inside (*M).Run, so later by
   what a TestMain does before it; every TestMain runs its tests through testwait.Run
   (packages/envoy/testwait/run.go), which first shortens the alarm to the budget's end
-  (LEGION_DEADLINE_END). So the alarm,
+  (LEGION_DEADLINE_END), and a check holds every TestMain of the repository to that. So the alarm,
   which prints every goroutine's stack, comes about 5 s before deadline.sh's TERM, and a wait of
   testwait gives up 30 s before the alarm. The TERM reaches every process of the run: the inner
   ignores it (rules_go does when TEST_TIMEOUT is set) while the processes the test started stop,
@@ -242,6 +246,12 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
         shard_check_tags = shard_check_tags,
         shards = shards,
     )
+
+def go_analysis_test(name, tools = [], **kwargs):
+    """Use the declared Go SDK for analyzer tests with fixture packages."""
+    if native.glob(["testdata/**"], allow_empty = True) and "go" not in tools:
+        tools = tools + ["go"]
+    go_test(name = name, tools = tools, **kwargs)
 
 _PUBLIC_ATTRS = ["env", "env_inherit", "size", "timeout", "shard_count", "flaky", "local", "visibility"]
 _SHARED_ATTRS = ["env", "visibility"]

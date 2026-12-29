@@ -25,6 +25,7 @@ single_version_override(
     patch_strip = 1,
     patches = [
         "//patches:rules_go-action-memory.patch",
+        "//patches:rules_go-stripped-archives.patch",
         "//patches:rules_go-case-cap.patch",
         "//patches:rules_go-sdk-test-srcs.patch",
         "//patches:rules_go-nogo-facts-decoder.patch",
@@ -556,11 +557,19 @@ change_base(
     paths = ["packages/test-fixtures/sleep-rule/bun-sleep-allowlist.json"],
 )
 
+testsleep_base = use_repo_rule("//packages/envoy/internal/lint/testsleep:base.bzl", "testsleep_base")
+
+testsleep_base(name = "testsleep_base")
+
+moves_since_base = use_repo_rule("//packages/envoy/internal/lint/testsleep:moves.bzl", "moves_since_base")
+
+moves_since_base(name = "moves_since_base")
+
 registry_inputs = use_repo_rule("//tools/moves/registry:inputs.bzl", "registry_inputs")
 
 registry_inputs(name = "registry_inputs")
 
-registry_head_bazel = use_repo_rule("//tools/moves/registry:inputs.bzl", "registry_head_bazel")
+registry_head_bazel = use_repo_rule("//tools/moves/registry:head_bazel.bzl", "registry_head_bazel")
 
 registry_head_bazel(name = "registry_head_bazel")
 
