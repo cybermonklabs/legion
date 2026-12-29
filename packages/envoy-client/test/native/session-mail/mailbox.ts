@@ -6,8 +6,9 @@ import type {
   SessionReceiptRequest,
   SessionRefuseRequest,
 } from "@legion/contracts/envoy-native";
+import { maySee } from "./copies";
 import { sameGap } from "./gaps";
-import { type Ledger, maySee } from "./ledger";
+import type { Ledger } from "./ledger";
 
 const bytes = new TextEncoder();
 

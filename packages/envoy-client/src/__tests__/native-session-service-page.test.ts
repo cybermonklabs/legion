@@ -33,10 +33,14 @@ describe("the page", () => {
       { seq: 1n, kind: "message", handled_elsewhere: "no", before: 0n },
       { seq: 3n, kind: "too_large", before: 2n },
     ]);
-    expect(first).toMatchObject({ more: true, through: new Map([[SESSION, at(3, 4)]]) });
+    expect(first).toEqual(
+      expect.objectContaining({ more: true, through: new Map([[SESSION, at(3, 4)]]) })
+    );
     const second = await program.page({ after: 3 });
     expect(second.copies).toMatchObject([{ kind: "project_removed", origin_project: "GONE" }]);
-    expect(second).toMatchObject({ more: false, through: new Map([[SESSION, at(5, 6)]]) });
+    expect(second).toEqual(
+      expect.objectContaining({ more: false, through: new Map([[SESSION, at(5, 6)]]) })
+    );
     const wider = new Program(service, clock, "program-1", rightsTo("ACME", "OTHER"));
     await wider.stored({ start: false, base: { log_id, list_seq } });
     service.settings.pageSize = 100;
@@ -60,12 +64,9 @@ describe("the page", () => {
     await program.signIn();
     for (const n of [1, 2, 3]) store(n);
     service.hold(2n, 3_000);
-    expect(await program.page()).toMatchObject({
-      copies: [{ seq: 1n }],
-      more: false,
-      retry_after_ms: 3_000,
-      through: new Map([[SESSION, at(1, 2)]]),
-    });
+    const page = await program.page();
+    expect(page).toMatchObject({ copies: [{ seq: 1n }], more: false, retry_after_ms: 3_000 });
+    expect(page.through).toEqual(new Map([[SESSION, at(1, 2)]]));
     service.hold(2n);
     expect(numbers(await program.page({ after: 1 }))).toEqual([2, 3]);
   });
@@ -91,11 +92,9 @@ describe("the page", () => {
     await program.signIn();
     for (const n of [1, 2, 3]) store(n);
     service.loseCopy(SESSION, 2n);
-    expect(await program.page()).toMatchObject({
-      gaps: [lost(0, 2)],
-      copies: [{ seq: 1n }, { seq: 3n }],
-      through: new Map([[SESSION, at(3, 4)]]),
-    });
+    const page = await program.page();
+    expect(page).toMatchObject({ gaps: [lost(0, 2)], copies: [{ seq: 1n }, { seq: 3n }] });
+    expect(page.through).toEqual(new Map([[SESSION, at(3, 4)]]));
     expect((await program.page()).gaps).toEqual([lost(0, 2)]);
     service.findCopy(SESSION, 2n);
     expect(numbers(await program.page())).toEqual([1, 2, 3]);
@@ -151,11 +150,13 @@ describe("the page", () => {
     await pass(40 * HOUR);
     expect(await program.known()).toMatchObject({ list_seq: 1n, gaps: false });
     await pass(33 * HOUR);
-    expect(await program.page()).toMatchObject({
-      gaps: [openLost(113 * HOUR, 2)],
-      copies: [],
-      through: new Map([[SESSION, at(2, 3)]]),
-    });
+    expect(await program.page()).toEqual(
+      expect.objectContaining({
+        gaps: [openLost(113 * HOUR, 2)],
+        copies: [],
+        through: new Map([[SESSION, at(2, 3)]]),
+      })
+    );
   });
 
   test("a session that was away for 73 hours has no list, and hears of one gap", async () => {
