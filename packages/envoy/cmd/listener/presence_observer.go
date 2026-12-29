@@ -43,6 +43,7 @@ type presenceObserver struct {
 	logger  *logging.Logger
 	state   bus.StreamPresence
 	present map[uint64]struct{}
+	readTo  uint64
 }
 
 func startPresenceObserver(ctx context.Context, relays *sessionRelays, reads presenceReads, clk clock.Clock, interval time.Duration, logger *logging.Logger) (done <-chan struct{}) {
@@ -78,6 +79,9 @@ func (o *presenceObserver) cycle(ctx context.Context) {
 	}
 	o.relays.holdStreamFront(state.StreamID, state.FirstSeq)
 	if state != o.state {
+		if state.StreamID != o.state.StreamID {
+			o.readTo = 0
+		}
 		o.state = state
 		clear(o.present)
 	}
@@ -87,7 +91,7 @@ func (o *presenceObserver) cycle(ctx context.Context) {
 			delete(o.present, seq)
 		}
 	}
-	if state.NumDeleted == 0 || state.Interest {
+	if state.NumDeleted == 0 {
 		o.relays.outcomes().presenceBacklog(0)
 		return
 	}
@@ -99,11 +103,17 @@ func (o *presenceObserver) cycle(ctx context.Context) {
 		o.relays.outcomes().presenceBacklog(0)
 		return
 	}
+	next, _ := slices.BinarySearch(queue, o.readTo+1)
+	queue = slices.Concat(queue[next:], queue[:next])
 	targets := make([]bus.SequenceTarget, min(len(queue), presenceReadLimit))
 	for i := range targets {
 		targets[i].Sequence = queue[i]
 	}
 	results := o.reads.ReadSequencePresence(ctx, bus.SequenceBinding{StreamID: state.StreamID}, targets)
+	o.readTo = targets[len(targets)-1].Sequence
+	if cut := slices.IndexFunc(results, func(result bus.SequenceResult) bool { return !result.Answered }); cut >= 0 {
+		o.readTo = results[cut].Sequence
+	}
 	waiting := len(queue)
 	var unresolved *bus.SequenceResult
 	for i := range results {

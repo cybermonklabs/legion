@@ -84,7 +84,7 @@ func newDeliveryOutcomes(met *metrics.Registry) *deliveryOutcomes {
 			"Session relay starts that take a session over from another listener, once for each relay at its first consumer start, by kind: machine (an estimate: the session's previous entry named consumer delivery on another machine id), binding (an estimate: the session's previous relay ran in another process of this machine, whose binding this process took), other",
 			metrics.Label{Name: "kind", Values: relayMoveKinds}),
 		presence: met.NewFixedGauge(presenceBacklogMetric,
-			"Owed messages, framed to a session with no completion seen, that the presence observer has yet to read for their presence in the stream: those its last cycle left over its bound of reads, or after a read that failed"),
+			"Owed messages, framed to a session with no completion seen, whose presence in the stream the presence observer has not settled: those its last cycle left over its bound of reads or after a read that failed, and those it could not read with no proof that the stream removed them"),
 	}
 	met.NewFixedGaugeFunc(openReceiptsMetric,
 		"Receipts the listener's session relays hold open now: taken, and no completion seen",

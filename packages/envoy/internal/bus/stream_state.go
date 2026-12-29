@@ -14,7 +14,6 @@ type sessionStreamState struct {
 	id                string
 	firstSeq, lastSeq uint64
 	numDeleted        uint64
-	interest          bool
 }
 
 func (s sessionStreamState) streamID() (string, error) {
@@ -138,7 +137,6 @@ func decodeStreamState(data []byte) (sessionStreamState, error) {
 		firstSeq:   response.State.FirstSeq,
 		lastSeq:    response.State.LastSeq,
 		numDeleted: response.State.NumDeleted,
-		interest:   response.Config.Retention == jetstream.InterestPolicy,
 	}, nil
 }
 
