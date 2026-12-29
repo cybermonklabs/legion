@@ -1,6 +1,7 @@
 package wake
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
