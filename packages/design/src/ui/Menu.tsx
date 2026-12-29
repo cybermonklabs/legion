@@ -10,7 +10,7 @@ import {
   usePopupFinalFocus,
   usePopupLayer,
 } from "./layers";
-import { CHECK_PATH, LIST_MARK, LIST_ROW, POPUP_SURFACE, SCROLL_LIST } from "./list-row";
+import { CHECK_PATH, LIST_MARK, LIST_ROW, MENU_POPUP } from "./list-row";
 
 const MenuContext = createContext<{
   held: boolean;
@@ -121,7 +121,7 @@ export function MenuPopup({
             onKeyDown?.(event);
             stopPopupKey(event);
           }}
-          className={`${POPUP_SURFACE} ${SCROLL_LIST} ${placement.layer} flex max-h-(--available-height) min-w-0 flex-col ${className ?? ""}`}
+          className={`${MENU_POPUP} ${placement.layer} ${className ?? ""}`}
         />
       </BaseMenu.Positioner>
     </BaseMenu.Portal>

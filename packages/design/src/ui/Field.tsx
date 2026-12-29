@@ -7,7 +7,7 @@ import {
   useId,
   useRef,
 } from "react";
-import { CONTROL_FACE, CONTROL_TARGET } from "./control-size";
+import { FIELD_LABEL, FIELD_LOOK, FIELD_STACK, INPUT_FRAME, INPUT_LOOK } from "./field-look";
 
 interface FieldControl {
   readonly id: string;
@@ -23,9 +23,6 @@ function useFieldControl(): FieldControl {
   return control;
 }
 
-const CONTROL_LOOK =
-  "w-full rounded-md border border-border-strong bg-bg px-2 text-sm text-text placeholder:text-text-muted aria-invalid:border-danger focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
-
 export function Label({
   htmlFor,
   children,
@@ -34,7 +31,7 @@ export function Label({
   readonly children: string;
 }) {
   return (
-    <label className="text-xs font-semibold text-text-muted" htmlFor={htmlFor}>
+    <label className={FIELD_LABEL} htmlFor={htmlFor}>
       {children}
     </label>
   );
@@ -79,7 +76,7 @@ export function Field({
     .filter((part) => part !== undefined)
     .join(" ");
   return (
-    <div className={`flex min-w-0 flex-col gap-1 ${labelHidden ? "relative" : ""}`}>
+    <div className={`${FIELD_STACK} ${labelHidden ? "relative" : ""}`}>
       {labelHidden ? (
         <label className="sr-only" htmlFor={id}>
           {label}
@@ -122,7 +119,7 @@ export function Input({ type = "text", ref, ...props }: InputProps) {
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the frame forwards a press around the input to it; the input itself takes the keys.
     <span
-      className={`${CONTROL_TARGET} block`}
+      className={INPUT_FRAME}
       onMouseDown={(event) => {
         if (event.target === input.current) return;
         event.preventDefault();
@@ -133,7 +130,7 @@ export function Input({ type = "text", ref, ...props }: InputProps) {
         {...props}
         aria-describedby={describedBy}
         aria-invalid={invalid || undefined}
-        className={`relative ${CONTROL_FACE} ${CONTROL_LOOK}`}
+        className={INPUT_LOOK}
         id={id}
         ref={(node) => {
           input.current = node;
@@ -157,7 +154,7 @@ export function Textarea({ rows = 3, ...props }: TextareaProps) {
       {...props}
       aria-describedby={describedBy}
       aria-invalid={invalid || undefined}
-      className={`${CONTROL_LOOK} block py-1`}
+      className={`${FIELD_LOOK} block py-1`}
       id={id}
       rows={rows}
     />
