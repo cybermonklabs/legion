@@ -274,8 +274,10 @@ When the batcher cannot start, the Job writes each line of `step-<n>.log` to sta
 When the pod is stopped, the Job sends SIGTERM to `go test`, and from then on writes each line to standard output as soon as it reads it, so a line that reaches `step-<n>.log` reaches standard output too unless the pod is killed in the same instant.
 The Job then waits until `go test` and every process that holds its output have ended, and exits on the signal.
 When the pod is stopped before the runner starts, the Job ends the bootstrap's processes at once and copies `bootstrap.log` to the bucket as it exits.
-When the pod is stopped once the runner has started, the Job first uploads a copy of `bootstrap.log` as it stands, while the runner stops its step and uploads the step's logs, so that the bucket holds `bootstrap.log` even if the kubelet's SIGKILL comes before the Job ends.
-After a stop, the Job ends what is left of the runner's processes, such as a script step, before it uploads the whole `bootstrap.log`, over any such copy, so that none of them keeps the log open.
+When the pod is stopped once the runner has started, the Job also uploads a copy of `bootstrap.log` as it stands, while the runner stops its step and uploads the step's logs, so that the bucket holds `bootstrap.log` even if the kubelet's SIGKILL comes before the Job ends.
+The copy is only a fallback: it is uploaded only if no `bootstrap.log` is in the bucket yet, so it never replaces the whole log, nor the log of an earlier pod of the same Job.
+After a stop, the Job ends what is left of the runner's processes, such as a script step, so that none of them keeps the log open, and then uploads the whole `bootstrap.log`, without waiting for the copy.
+A stop that comes once the Job has begun that last upload changes nothing.
 The runner, each step and `go test` start with SIGINT and SIGQUIT at their defaults, so a step can stop a child with SIGINT, as `lib/daemon-go-job-fixtures.py` stops a Bazel build that runs past its timeout.
 To read a pod's events back from the log store, read the pod's entries in timestamp order, oldest first, and unpack the batches, where `$project` is the project of the cluster that ran the pod and `$pod` is the pod's name:
 
