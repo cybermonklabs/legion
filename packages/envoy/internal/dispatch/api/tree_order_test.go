@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// treeOrderRig writes posts, questions, requirements and checks under the nodes of one issue's
-// conversation tree, and reads the order of the nodes under a node as the read of the tree
-// orders them: by their place (graphstore.SiblingPlaceSQL), then by id.
 type treeOrderRig struct {
 	nodeOperationsRig
 }
@@ -36,41 +33,33 @@ func (r treeOrderRig) placed(body map[string]any, under, after string) map[strin
 	return body
 }
 
-// ask is an agent's question under under, right after after where after is not "".
 func (r treeOrderRig) ask(under, after string) string {
 	r.t.Helper()
 	body := r.placed(map[string]any{"question": "What next?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}}}, under, after)
 	return "dispatch://" + r.issue + "/ask/" + r.item("ask", "/api/v1/issues/"+r.issue+"/asks", body, nodeOperationsAgent)
 }
 
-// answer is alice's answer to the ask, which makes it a source a requirement stands under.
 func (r treeOrderRig) answer(ask string) {
 	r.t.Helper()
 	wantStatus(r.t, "alice answers "+ask, dispatchRequest(r.t, r.handler, http.MethodPost,
 		"/api/v1/asks/"+ask[strings.LastIndex(ask, "/")+1:]+"/answer", map[string]any{"selected": []string{"Yes"}}, "alice"), http.StatusOK)
 }
 
-// post is alice's comment under under, right after after where after is not "".
 func (r treeOrderRig) post(words, under, after string) string {
 	r.t.Helper()
 	return r.comment("alice", r.placed(map[string]any{"body": words}, under, after))
 }
 
-// rule is alice's requirement under under, right after after where after is not "".
 func (r treeOrderRig) rule(under, after string) string {
 	r.t.Helper()
 	return r.create("create a requirement", "alice", r.placed(map[string]any{"kind": "requirement", "text": "A rule."}, under, after)).Address
 }
 
-// held is the node at address as the store holds it now: the answer of a text op that keeps its
-// words.
 func (r treeOrderRig) held(address string) nodeOperationAnswer {
 	r.t.Helper()
 	return r.write("read "+address, "alice", map[string]any{"op": "text", "node": address, "text": "A rule."})[0]
 }
 
-// madeAt sets the time the comment at address was made to the SQL expression at, in which $2 is
-// arg: a comment a server whose clock runs ahead or behind wrote.
 func (r treeOrderRig) madeAt(address, at string, arg any) {
 	r.t.Helper()
 	if _, err := r.database.Pool.Exec(context.Background(), `update comments set created_at = `+at+` where id = $1::uuid`,
@@ -98,7 +87,6 @@ func (r treeOrderRig) addressOf(kind, id string) string {
 	return "dispatch://" + r.issue + "/" + kind + "/" + id
 }
 
-// order is the nodes right under parent, first to last.
 func (r treeOrderRig) order(parent string) []string {
 	r.t.Helper()
 	kind, id := treeKeyOf(r.issue, parent)
@@ -276,6 +264,17 @@ func TestARowPlacedLastAfterANodeOfAClockAheadStandsAboveWhatIsWrittenAfterThatN
 		again := rig.post("Placed first again.", question, question)
 		rig.wantOrder("rows placed first under a node with nothing under it", question, again, first, later)
 	})
+	t.Run("sixty rows placed right after the first under a node with nothing else under it", func(t *testing.T) {
+		t.Parallel()
+		rig := newTreeOrderRig(t)
+		question := rig.ask("dispatch://"+rig.issue, "")
+		first := rig.post("Placed first.", question, question)
+		want := []string{first}
+		for index := range 60 {
+			want = slices.Insert(want, 1, rig.post(fmt.Sprintf("Placed right after the first, %d.", index), question, first))
+		}
+		rig.wantOrder("sixty rows placed right after the first", question, want...)
+	})
 }
 
 // If this test fails because it is brittle, delete it.
@@ -333,6 +332,32 @@ func TestAnAfterThatNamesNoNodeUnderItsUnderIsRefused(t *testing.T) {
 	if after := countRows(t, rig.database, placedTuples); after != before {
 		t.Fatalf("the refused writes stored %d tuples", after-before)
 	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAnAfterNamesAConstraintOrADeletedCommentThatStandsUnderItsUnder(t *testing.T) {
+	t.Parallel()
+	rig := newTreeOrderRig(t)
+	root := "dispatch://" + rig.issue
+	constraint := decodeBody[constraintRead](t, wantStatus(t, "write a constraint under the issue",
+		dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/constraints",
+			map[string]any{"standard": "Every read answers in a second", "reference": "the service's own target"}, "alice"),
+		http.StatusCreated))
+	later := rig.post("Written after the constraint.", root, "")
+	afterConstraint := rig.post("Placed right after the constraint.", root, constraint.Address)
+	ask := rig.ask(root, constraint.Address)
+	rig.wantOrder("a comment and an ask placed after a constraint under the issue", root,
+		rig.addressOf(graphstore.KindConstraint, constraint.ID), ask, afterConstraint, later)
+
+	question := rig.ask(root, "")
+	rig.answer(question)
+	gone := rig.post("Deleted later.", question, "")
+	next := rig.post("Written after it.", question, "")
+	wantStatus(t, "alice deletes her comment", dispatchRequest(t, rig.handler, http.MethodDelete,
+		"/api/v2/comments/"+gone[strings.LastIndex(gone, "/")+1:], nil, "alice"), http.StatusOK)
+	afterGone := rig.post("Placed right after the deleted comment.", question, gone)
+	rule := rig.rule(question, gone)
+	rig.wantOrder("a comment and a requirement placed after a deleted comment", question, gone, rule, afterGone, next)
 }
 
 // If this test fails because it is brittle, delete it.

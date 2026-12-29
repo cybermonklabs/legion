@@ -196,20 +196,13 @@ func underGraphNode(ctx context.Context, q store.Queryer, issue, kind, id string
 	return &underPlace{kind: kind, id: id, ref: "dispatch://" + kind + "/" + id}, nil
 }
 
-// underParent is the node a write's under names that the written ask or comment stands right
-// under: the issue, or its ask, comment, message, requirement or check. A comment under an ask or
-// a comment is its reply, and stands right under it as well.
 func underParent(under string) (kind, id string) {
 	kind, id, _, _ = underTarget(under, underNodeKinds)
 	return kind, id
 }
 
-// afterRank is the rank tuple, written by who at at, that places the ask or comment kind/id right
-// after the node after names among the nodes right under the node under names, or first under it
-// where after names it; none where the write names no after. An after that names no node right
-// under it that reader can read is refused 400 UNDER_INPUT.
 func afterRank(
-	ctx context.Context, q store.Queryer, reader, who model.Actor, issue, under string, after *string, kind, id string, at time.Time,
+	ctx context.Context, q store.Queryer, who model.Actor, issue, under string, after *string, kind, id string, at time.Time,
 ) ([]graphstore.Tuple, error) {
 	if after == nil {
 		return nil, nil
@@ -224,14 +217,14 @@ func afterRank(
 	if afterKind, afterID := underParent(*after); afterKind == parentKind && afterID == parentID {
 		place.AfterKind, place.AfterID = parentKind, parentID
 	} else {
-		named, err := resolveUnder(ctx, q, reader, issue, *after, underNodeKinds)
+		afterKind, afterID, ok, err := conversationnodes.AfterNode(ctx, q, issue, *after)
 		if err != nil {
 			return nil, err
 		}
-		if named == nil || named.kind == graphstore.KindIssue {
+		if !ok {
 			return nil, refused
 		}
-		place.AfterKind, place.AfterID = named.kind, named.id
+		place.AfterKind, place.AfterID = afterKind, afterID
 	}
 	key, found, err := graphstore.PlaceRank(ctx, q, place, kind, id, at)
 	if err != nil {
