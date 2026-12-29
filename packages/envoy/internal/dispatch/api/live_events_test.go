@@ -1304,12 +1304,19 @@ func TestAClosingPullStillReceivesAChangedCIVerdict(t *testing.T) {
 
 func TestGitHubNoticeGapsEndTheLiveFeed(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"the listener reconnects", "access changes before delivery", "the linked-head lookup fails"} {
+	for _, name := range []string{"the listener reconnects", "access changes before delivery", "the linked-head lookup fails", "the CI verdict lookup fails"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			probe := &failedGitHubNoticeLookup{}
+			var sql string
+			switch name {
+			case "the linked-head lookup fails":
+				sql = "with spellings as materialized"
+			case "the CI verdict lookup fails":
+				sql = "from ci_check_runs where lower(repo) = lower($1) and head_sha = $2"
+			}
+			probe := &failedGitHubNoticeLookup{sql: sql}
 			options := testServerOptions{relay: true, clock: clocktest.Held()}
-			if name == "the linked-head lookup fails" {
+			if sql != "" {
 				options.store = storetest.TracedStore(t, storetest.Open(t), probe)
 			}
 			rig := newLiveSocketRig(t, options, nil)
@@ -1325,6 +1332,19 @@ func TestGitHubNoticeGapsEndTheLiveFeed(t *testing.T) {
 				notices.flush(githubHeadKey{"acme/widgets", head})
 				if !probe.failed.Load() {
 					t.Fatal("the failed lookup control was not reached")
+				}
+			case "the CI verdict lookup fails":
+				const repo = "acme/verdict"
+				head := strings.Repeat("e", 40)
+				issue := createPlainIssue(t, rig.handler, "OPEN")
+				seedExec(t, rig.database, "link one pull on the head", `
+					insert into pull_request_heads
+						(repo, number, head_sha, head_ref, base_ref, state, event_at, issue_key)
+					values ($1, 7, $2, 'work', 'main', 'open', now(), $3)`, repo, head, issue)
+				notices.changed(`{"repo":"` + repo + `","head":"` + head + `"}`)
+				notices.flush(githubHeadKey{repo, head})
+				if !probe.failed.Load() {
+					t.Fatal("the failed CI verdict control was not reached")
 				}
 			case "access changes before delivery":
 				epoch := rig.served.socketAccess.Epoch()
@@ -1344,10 +1364,13 @@ func TestGitHubNoticeGapsEndTheLiveFeed(t *testing.T) {
 	}
 }
 
-type failedGitHubNoticeLookup struct{ failed atomic.Bool }
+type failedGitHubNoticeLookup struct {
+	sql    string
+	failed atomic.Bool
+}
 
 func (p *failedGitHubNoticeLookup) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if !strings.Contains(data.SQL, "with spellings as materialized") || !strings.Contains(data.SQL, "join issue_external_links l") {
+	if p.sql == "" || !strings.Contains(data.SQL, p.sql) {
 		return ctx
 	}
 	p.failed.Store(true)

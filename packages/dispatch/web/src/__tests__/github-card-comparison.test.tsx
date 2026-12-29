@@ -32,7 +32,7 @@ type ResidualMinutes = (typeof residualMinutes)[number];
 
 type Check = 'empty' | 'pending' | 'success' | 'failure';
 type PullState = 'open' | 'merged' | 'closed';
-type Timing = 'control' | 'early-ci-fails' | 'ci-without-dispatch-event' | 'head-lag' | 'finalization-lag' | 'merge-without-finalized' | 'failed-pull-read' | 'failed-check-read' | 'age' | 'busy-ci' | 'settled-idle' | 'never-settles' | 'visible-focus' | 'warm-mount' | 'burst-ci' | 'whole-with-unrecorded-failure' | 'two-cards' | 'hidden' | 'rapid-ci' | 'old-head-event' | 'age-reopen' | 'rate-limit' | 'remount-after-notice' | `residual-${ResidualMinutes}`;
+type Timing = 'control' | 'early-ci-fails' | 'ci-without-dispatch-event' | 'head-lag' | 'finalization-lag' | 'merge-without-finalized' | 'failed-pull-read' | 'failed-check-read' | 'age' | 'busy-ci' | 'busy-with-durable' | 'settled-idle' | 'never-settles' | 'visible-focus' | 'short-focus' | 'warm-mount' | 'burst-ci' | 'whole-with-unrecorded-failure' | 'warm-whole' | 'whole-then-focus' | 'lost-whole' | 'two-cards' | 'hidden' | 'rapid-ci' | 'old-head-event' | 'age-reopen' | 'rate-limit' | 'retry-with-notice' | 'remount-after-notice' | `${'residual' | 'settled'}-${ResidualMinutes}`;
 type CardObservation = { link: string | null; state: string; checks: string; observedHead: string; unfurl: string | null };
 type Entry = { body: string; validated: number; stale: boolean };
 type Hit = { path: string; proxy: 'stored' | 'cache' | 'upstream' | 'kept'; upstream?: 200 | 304 | 503; cacheControl: string | undefined; source: string | undefined; at: number };
@@ -169,10 +169,12 @@ function tally(hits: readonly Hit[]) {
 
 const cases: Timing[] = [
   'control', 'early-ci-fails', 'ci-without-dispatch-event', 'head-lag', 'finalization-lag',
-  'merge-without-finalized', 'failed-pull-read', 'failed-check-read', 'age', 'busy-ci',
-  'settled-idle', 'never-settles', 'visible-focus', 'warm-mount', 'burst-ci', 'whole-with-unrecorded-failure',
-  'two-cards', 'hidden', 'rapid-ci', 'old-head-event', 'age-reopen', 'rate-limit', 'remount-after-notice',
-  'residual-1', 'residual-3', 'residual-6', 'residual-10', 'residual-15', 'residual-30',
+  'merge-without-finalized', 'failed-pull-read', 'failed-check-read', 'age', 'busy-ci', 'busy-with-durable',
+  'settled-idle', 'never-settles', 'visible-focus', 'short-focus', 'warm-mount', 'burst-ci',
+  'whole-with-unrecorded-failure', 'warm-whole', 'whole-then-focus', 'lost-whole',
+  'two-cards', 'hidden', 'rapid-ci', 'old-head-event', 'age-reopen', 'rate-limit', 'retry-with-notice', 'remount-after-notice',
+  ...residualMinutes.map((minute): Timing => `residual-${minute}`),
+  ...residualMinutes.map((minute): Timing => `settled-${minute}`),
 ];
 
 test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
@@ -182,8 +184,10 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
   const errors = quietConsoleError();
   const client = appQueryClient();
   const fake = new ProxyModel();
-  if (['settled-idle', 'visible-focus', 'age', 'warm-mount', 'age-reopen'].includes(name)) fake.result(A, 'success');
-  if (name === 'busy-ci' || name === 'burst-ci' || name === 'rapid-ci') fake.storedPull = true;
+  const startsSettled = name.startsWith('settled-') ||
+    ['visible-focus', 'short-focus', 'age', 'warm-mount', 'age-reopen', 'lost-whole'].includes(name);
+  if (startsSettled) fake.result(A, 'success');
+  if (['busy-ci', 'busy-with-durable', 'burst-ci', 'rapid-ci'].includes(name)) fake.storedPull = true;
   if (name === 'age') fake.updatePull(A, 'merged');
   if (name === 'warm-mount') {
     fake.prime(PULL_PATH);
@@ -262,7 +266,7 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
     expect(fake.hits.some((hit) => hit.path === PULL_PATH)).toBe(true);
     expect(initial.observedHead).toBe('a');
     expect(initial.link).toContain('Pull A');
-    expect(initial.checks).toBe(['settled-idle', 'visible-focus', 'age', 'warm-mount', 'age-reopen'].includes(name) ? 'success' : 'pending');
+    expect(initial.checks).toBe(startsSettled ? 'success' : 'pending');
     if (mountUnfurl(name)) expect(initial.unfurl).toContain('Unfurl Pull A');
     const at = async (offset: number) => {
       const remaining = started + offset - Date.now();
@@ -274,6 +278,11 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
     let observedFor: number | undefined;
     let residualAppearance: number | undefined;
     let lastListBeforeFailure: number | undefined;
+    let focusedVerdict: string | undefined;
+    let firstRateAt: number | undefined;
+    let earlyRetryReads: number | undefined;
+    const checkPath = `repos/${REPO}/commits/${A}/check-runs?per_page=100&page=1`;
+    const listReads = () => fake.hits.filter((hit) => hit.path === checkPath);
 
     switch (name) {
       case 'control':
@@ -351,8 +360,13 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
         intermediate = inspect();
         break;
       case 'age-reopen':
+      case 'lost-whole':
         await at(2_000);
-        fake.result(A, 'failure');
+        if (name === 'lost-whole') {
+          fake.result(A, 'success', true);
+          fake.missingFailure = true;
+          fake.invalidate(A);
+        } else fake.result(A, 'failure');
         act(() => socket.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
         socket = sockets.latest();
         act(() => socket.open());
@@ -376,6 +390,28 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
         await at(13 * MINUTE);
         break;
       }
+      case 'retry-with-notice': {
+        await at(1_000);
+        fake.fail.set(checkPath, 'rate');
+        // This first notice prompts a read before the rate-limited interval starts.
+        notice(A);
+        await at(52_000);
+        firstRateAt = listReads().find((hit) => hit.upstream === 503)?.at;
+        fake.result(A, 'failure');
+        notice(A);
+        check(A);
+        await at(70_000);
+        act(() => window.dispatchEvent(new Event('focus')));
+        view.rerender(cards(false));
+        await at(72_000);
+        view.rerender(cards(true));
+        await at(74_000);
+        earlyRetryReads = firstRateAt === undefined ? undefined :
+          listReads().filter((hit) => hit.at > firstRateAt! && hit.at < firstRateAt! + 12 * MINUTE).length;
+        await at(13 * MINUTE);
+        if (firstRateAt !== undefined) firstRateAt -= started;
+        break;
+      }
       case 'hidden':
         await at(1_000);
         Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
@@ -395,39 +431,67 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
         }
         break;
       case 'busy-ci':
+      case 'busy-with-durable':
         for (let number = 0; number < 20; number += 1) {
           await at(2_000 + number * 23_000);
           const last = number === 19;
           fake.result(A, last ? 'success' : 'pending', last);
           notice(A);
+          if (name === 'busy-with-durable') check(A);
         }
         break;
       case 'visible-focus':
-        await at(31_000);
+      case 'short-focus': {
+        const focusAt = name === 'short-focus' ? 2_000 : 31_000;
+        await at(focusAt);
         fake.updatePull(A, 'merged');
         act(() => window.dispatchEvent(new Event('focus')));
-        await at(37_000); intermediate = inspect();
+        await at(focusAt + 6_000); intermediate = inspect();
         break;
+      }
       case 'whole-with-unrecorded-failure':
+      case 'warm-whole':
+      case 'whole-then-focus':
         await at(2_000);
         notice(A);
         await at(72_000);
-        fake.missingFailure = true;
         fake.result(A, 'success', true);
         notice(A);
+        if (name === 'warm-whole') {
+          await at(73_000);
+          fake.prime(checkPath);
+          fake.prime(`repos/${REPO}/actions/runs?head_sha=${A}&per_page=100&page=1`);
+          await at(74_000);
+        }
+        fake.missingFailure = true;
+        await at(100_000);
+        intermediate = inspect();
+        if (name === 'whole-then-focus') {
+          await at(113_000);
+          act(() => window.dispatchEvent(new Event('focus')));
+          await at(119_000);
+          focusedVerdict = inspect().checks;
+        }
         break;
       case 'residual-1':
       case 'residual-3':
       case 'residual-6':
       case 'residual-10':
       case 'residual-15':
-      case 'residual-30': {
+      case 'residual-30':
+      case 'settled-1':
+      case 'settled-3':
+      case 'settled-6':
+      case 'settled-10':
+      case 'settled-15':
+      case 'settled-30': {
         await at(2_000);
         notice(A);
-        const appear = 12_000 + Number(name.slice('residual-'.length)) * MINUTE;
+        const appear = 12_000 + Number(name.split('-')[1]) * MINUTE;
         await at(appear);
-        expect(inspect().checks).toBe('pending');
-        expect(fake.checks.get(A)).toMatchObject({ state: 'pending', whole: false });
+        const state = startsSettled ? 'success' : 'pending';
+        expect(inspect().checks).toBe(state);
+        expect(fake.checks.get(A)).toMatchObject({ state, whole: false });
         lastListBeforeFailure = [...fake.hits].reverse().find((hit) => hit.path.includes('/check-runs?'))?.at;
         if (lastListBeforeFailure !== undefined) lastListBeforeFailure -= started;
         fake.missingFailure = true;
@@ -478,18 +542,32 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
       expect(fake.hits.filter((hit) => hit.upstream === 503)).toHaveLength(1);
     }
     expect(ten.proxy).toBe(ten.stored + ten.fresh + ten.github);
-    console.log('GITHUB_CARD_MATRIX ' + JSON.stringify({ name, initial, intermediate, end, ten, hour, frames, residualAppearance, recovery, observedFor, lastListBeforeFailure }));
-    if (name === 'busy-ci') {
+    console.log('GITHUB_CARD_MATRIX ' + JSON.stringify({ name, initial, intermediate, end, ten, hour, frames, residualAppearance, recovery, observedFor, lastListBeforeFailure, focusedVerdict, firstRateAt, earlyRetryReads }));
+    if (name === 'busy-ci' || name === 'busy-with-durable') {
       expect({ upstreamWithinBase: ten.github <= 30, chargedWithinBase: ten.charged200 <= 16 })
         .toEqual({ upstreamWithinBase: true, chargedWithinBase: true });
       if (filterNotices) expect(frames).toBe(2);
     }
     if (name === 'warm-mount' || name === 'visible-focus' || name === 'remount-after-notice') expect(end.state).toBe('merged');
+    if (name === 'short-focus') {
+      expect(end.state).toBe('merged');
+      if (!baseline) expect(intermediate?.state).toBe('merged');
+    }
     if (!baseline && name === 'remount-after-notice') expect(intermediate?.state).toBe('merged');
     if (name === 'old-head-event') expect(end.observedHead).toBe('b');
     if (name === 'rapid-ci') expect(end.checks).toBe('success');
     if (name === 'rate-limit') expect(end.checks).toBe('failure');
     if (!baseline && name === 'whole-with-unrecorded-failure') expect(end.checks).toBe('failure');
+    if (!baseline && (name === 'warm-whole' || name === 'lost-whole' || name === 'whole-then-focus')) {
+      expect(intermediate?.checks).toBe('failure');
+      expect(end.checks).toBe('failure');
+    }
+    if (!baseline && name === 'whole-then-focus') expect(focusedVerdict).toBe('failure');
+    if (!baseline && name === 'retry-with-notice') {
+      expect(firstRateAt).toBeDefined();
+      expect(earlyRetryReads).toBe(0);
+      expect(end.checks).toBe('failure');
+    }
     if (!baseline && name === 'age-reopen') expect(intermediate?.checks).toBe('failure');
     if (!baseline && name === 'two-cards') expect(hour?.lists).toBeLessThanOrEqual(32);
     if (!baseline && name === 'hidden') expect(hour?.lists).toBe(2);
