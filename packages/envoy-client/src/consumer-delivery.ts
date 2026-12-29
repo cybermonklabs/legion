@@ -325,12 +325,13 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         noticesStored = noticesStored !== false;
         return "pending";
       }
-      noticesStored = noticesStored !== false;
+      noticesStored = false;
       return "accepted";
     } catch (error) {
       try {
         host.log("consumer delivery: gap notice failed", error);
       } catch {}
+      noticesStored = false;
       return "rejected";
     }
   };
@@ -780,6 +781,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       if (answer.stream_id !== "" && answer.stream_id !== streamID) {
         tellReplacedResume(answer.stream_id);
         switchStream(answer.stream_id);
+        replacedTold = false;
       }
       const floor = (answer.consumer_start ?? 0) - 1;
       if (answer.stream_id === streamID) {
@@ -841,7 +843,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
             gapPending = true;
             gapRestored = true;
           }
-        } else if (!replacedTold && repeated && gapRestored) {
+        } else if (!replacedTold && repeated && gapPending) {
           const epoch = ++gapGeneration;
           const retell = tellGap(
             "retention_gap",
@@ -871,6 +873,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         gapTold = true;
       } else {
         pendingFloor = undefined;
+        ++gapGeneration;
         if (gapRestored && gapPending) {
           const retell = tellGap(
             "retention_gap",
@@ -888,6 +891,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
           } else if (retell === "pending") {
             gapRestored = false;
           }
+        } else if (!(gapPending && gapFloor !== undefined)) {
+          gapPending = false;
+          gapFloor = undefined;
         }
       }
       persist();

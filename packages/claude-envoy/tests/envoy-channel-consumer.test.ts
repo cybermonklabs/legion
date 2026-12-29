@@ -1510,7 +1510,7 @@ test("a reconnect begins a new epoch and registers it at once", async () => {
   }
 })
 
-test("a gap the registration reports is told once, through the notice path", async () => {
+test("a gap the registration reports is told once, through the status path", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
   const notifier = heldNotifier()
@@ -1545,8 +1545,9 @@ test("a gap the registration reports is told once, through the notice path", asy
       for (const write of notifier.pending) write.resolve()
       return nats.repliesOn("_INBOX.gap").includes("done")
     }, "done")
-    expect(notifier.written.map((written) => written.eventId)).toEqual([undefined, message.id])
-    const notices = notifier.written.filter((written) => written.eventId === undefined)
+    const gapEventId = `retention-gap:${STREAM}`
+    expect(notifier.written.map((written) => written.eventId)).toEqual([gapEventId, message.id])
+    const notices = notifier.written.filter((written) => written.status === true)
     expect(notices).toHaveLength(1)
     expect(notices[0]?.content).toContain("72 hours")
   } finally {
@@ -2095,7 +2096,13 @@ test("retention gap: rising floor writes two status calls with floor-scoped even
 
     const afterTell = await readReplayState(replayStateFile(directory, SESSION))
     expect(afterTell.consumer?.gap_pending).toBe(true)
-    expect(afterTell.consumer?.gap_floor).toBe(150)
+
+    // Resolve the first gap notification so gap_floor is committed.
+    held.pending[0]?.resolve()
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_floor === 150
+    }, "gap_floor set after first ack")
 
     // Higher floor arrives — DIFFERENT eventId because floor changed.
     // The host writes a fresh row (different writeOnce key).
@@ -2104,7 +2111,6 @@ test("retention gap: rising floor writes two status calls with floor-scoped even
     await waitFor(async () => held.written.length >= 2, "second gap status written")
     expect(held.written[1]?.eventId).toBe("retention-gap:stream-1:200")
 
-    held.pending[0]?.resolve()
     held.pending[1]?.resolve()
     await waitFor(async () => {
       const s = await readReplayState(replayStateFile(directory, SESSION))
@@ -2271,7 +2277,7 @@ test("retention gap: idle restart retells with floor-scoped eventId, host verifi
     expect(held2.written[0]?.eventId).toBe("retention-gap:stream-1:150")
 
     held2.pending[0]?.resolve()
-
+    await settled()
     // turn-start: gapAckPending fires gapDisplayed.
     session2.observe({ kind: "turn-start", turnId: "first-real-turn" })
     await waitFor(async () => {
@@ -2463,6 +2469,7 @@ test("retention gap: same floor retell uses same eventId across heartbeats", asy
     expect(held.written[1]?.eventId).toBe("retention-gap:stream-1:150")
 
     held.pending[1]?.resolve()
+    await settled()
     session.observe({ kind: "turn-start", turnId: "turn-after-heartbeat" })
     await waitFor(async () => {
       const s = await readReplayState(replayStateFile(directory, SESSION))
@@ -2556,7 +2563,7 @@ test("retention gap: restart before durable — hypothesis observation", async (
     expect(held2.written[0]?.eventId).toBe("retention-gap:stream-1:150")
 
     held2.pending[0]?.resolve()
-
+    await settled()
     // turn-start: ack the retold notification.
     session2.observe({ kind: "turn-start", turnId: "first-turn-after-restart" })
     await waitFor(async () => {
@@ -2615,14 +2622,20 @@ test("retention gap: stream recreation at same floor produces different eventId"
     currentStream = "stream-2"
     session.capabilitiesChanged()
 
-    await waitFor(async () => held.written.length >= 2, "second gap status written")
+    // The stream_recreated notice appears first (via showNotice, no eventId),
+    // followed by the retention_gap status for the new stream.
+    await waitFor(async () => held.written.length >= 2, "stream_recreated notice written")
+    held.pending[1]?.resolve()
+
+    await waitFor(async () => held.written.length >= 3, "new stream gap status written")
     // stream-2 with same floor 150: eventId includes the new stream name.
     // canSetFloor is false (sameStream check fails: asked.stream_id="stream-1" !== streamID="stream-2"),
     // so floor is not passed → eventId is "retention-gap:stream-2" (no floor).
-    expect(held.written[1]?.eventId).toBe("retention-gap:stream-2")
-    expect(held.written[1]?.eventId).not.toBe(held.written[0]?.eventId)
+    expect(held.written[2]?.eventId).toBe("retention-gap:stream-2")
+    expect(held.written[2]?.eventId).not.toBe(held.written[0]?.eventId)
 
-    held.pending[1]?.resolve()
+    held.pending[2]?.resolve()
+    await settled()
     session.observe({ kind: "turn-start", turnId: "turn-after-recreation" })
   } finally {
     for (const write of held.pending) write.resolve()
