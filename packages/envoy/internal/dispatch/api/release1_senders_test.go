@@ -114,9 +114,9 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 		`, comment).Scan(&state, &failure); err != nil {
 			t.Fatalf("read the superseded attempt of this build: %v", err)
 		}
-		if state != "failed" || failure != mentionSupersededError {
+		if state != "failed" || failure != possiblySentSupersededText {
 			t.Errorf("the superseded attempt of this build behind the carried posts reads %s with error %q, want failed with %q: "+
-				"a batch of the later release's superseded attempts held it back", state, failure, mentionSupersededError)
+				"a batch of the later release's superseded attempts held it back", state, failure, possiblySentSupersededText)
 		}
 		if after := storetest.LaterReleaseRows(t, database, carried, laterReleaseReads...); !maps.Equal(after, before) {
 			t.Errorf("the later release's carried posts changed:\n%s", storetest.LaterReleaseDiff(before, after))
