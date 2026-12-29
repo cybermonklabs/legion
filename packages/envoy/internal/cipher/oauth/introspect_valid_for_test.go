@@ -151,3 +151,39 @@ func TestABatchCountsValidityAsIntrospectDoesAtTheSameMoment(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveIntrospectionEmitsAtMostSixSeconds(t *testing.T) {
+	t.Parallel()
+	moment := time.Now().Add(time.Hour).Truncate(time.Second)
+	d := newHoldDispatch(t, nil, person)
+	f := newExchangeFixture(t, func(c *oauth.Config) {
+		d.configure(c)
+		c.IntrospectionNow = func() time.Time { return moment }
+	})
+	token := f.devBoxToken(t, newKey(t), person)
+	_, signature, _ := strings.Cut(token, ".")
+	for _, row := range []struct {
+		name         string
+		expires      time.Time
+		holdDeadline time.Time
+		want         int64
+	}{
+		{"unconstrained", moment.Add(time.Hour), time.Time{}, 6},
+		{"expiry", moment.Add(5 * time.Second), time.Time{}, 4},
+		{"hold", moment.Add(time.Hour), moment.Add(3 * time.Second), 3},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if tag, err := f.pool.Exec(t.Context(), `update oauth_access_tokens set expires_at = $2,
+				request = jsonb_set(request, '{session,expires_at,access_token}', to_jsonb($2::timestamptz))
+				where signature = $1`, signature, row.expires); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("set the token's stored expiry: %v", err)
+			}
+			d.standIn.SetNotHeldUntil(person, row.holdDeadline)
+			d.pastCache()
+			answer := f.introspected(t, token)
+			if !answer.Active || answer.ValidFor == nil || *answer.ValidFor != row.want {
+				t.Fatalf("live %s introspection = %+v, want valid_for %d", row.name, answer, row.want)
+			}
+		})
+	}
+}
