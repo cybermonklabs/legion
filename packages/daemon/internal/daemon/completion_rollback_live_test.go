@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -682,50 +683,68 @@ func (r *lateCompletionLive) applyDocumentedCompletionRollback(target twoTreeBui
 	if resolved != target.Commit {
 		t.Fatalf("documented rollback: target %s resolves to %s, want %s", target.Ref, resolved, target.Commit)
 	}
-	held := map[int]bool{}
-	for _, path := range strings.Fields(runner.Out(root, "git", "ls-tree", "-r", "--name-only", target.Ref, "packages/daemon/internal/store/migrations")) {
-		stem, isUp := strings.CutSuffix(filepath.Base(path), ".up.sql")
-		number, _, named := strings.Cut(stem, "_")
-		if version, err := strconv.Atoi(number); isUp && named && err == nil {
-			held[version] = true
-		}
+	guide, err := os.ReadFile(filepath.Join(root, "docs/kubernetes/the-ways-back-a-rollback-runs.md"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(held) == 0 {
-		t.Fatalf("rollback: %s holds no store migration", target.Ref)
+	_, section, ok := strings.Cut(string(guide), "# The ways back a rollback runs\n")
+	if !ok {
+		t.Fatal("documented rollback: ways-back section is missing")
+	}
+	_, fenced, ok := strings.Cut(section, "```sh\n")
+	if !ok {
+		t.Fatal("documented rollback: command fence is missing")
+	}
+	command, _, ok := strings.Cut(fenced, "\n```")
+	if !ok || !strings.Contains(command, "<tag>") || !strings.Contains(command, "<pgpass file>") || !strings.Contains(command, "'<postgres_url>'") {
+		t.Fatal("documented rollback: command substitutions no longer match the guide")
 	}
 	env := r.rollbackPSQLEnvironment()
+	command = strings.NewReplacer("<tag>", shellQuote(target.Ref), "<pgpass file>", `"$COMPLETION_ROLLBACK_PGPASS"`, "'<postgres_url>'", `"$COMPLETION_ROLLBACK_PG_URL"`).Replace(command)
+	r.rollbackCapture("documented-command.sh", []byte(command+"\n"))
+	r.note("executing the documented command from H for %s at %s (database credential supplied privately):\n%s", target.Ref, target.Commit, command)
 	r.rollbackSchema("before-way-backs")
+	cmd := exec.CommandContext(testwait.Context(t), "bash", "-c", command)
+	cmd.Dir, cmd.Env = root, env
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		r.rollbackCapture("documented-command.stderr", stderr.Bytes())
+		t.Fatalf("documented rollback command failed: %v; stderr captured, credentials not printed", err)
+	}
+	printed := stdout.String()
+	r.rollbackCapture("documented-way-backs.sql", stdout.Bytes())
+	r.note("documented selected order and SQL:\n%s", printed)
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatal(err)
 	}
 	var selected []migrations.Migration
 	blocks := map[int]string{}
-	for _, recorded := range r.rollbackRows(`select version::text from schema_version order by applied_at desc, version desc`) {
-		version, err := strconv.Atoi(recorded)
-		if err != nil {
-			t.Fatal(err)
+	for remaining := printed; strings.TrimSpace(remaining) != ""; {
+		matched := false
+		for _, migration := range all {
+			name := strings.TrimSuffix(migration.Name, ".up.sql")
+			block, err := migrations.WayBack(migration.Version)
+			chunk := "-- " + name + "\n" + block + "\n\n"
+			if errors.Is(err, migrations.ErrNoWayBack) {
+				chunk = "-- " + name + " carries no way back\n\n"
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasPrefix(remaining, chunk) {
+				continue
+			}
+			selected = append(selected, migration)
+			blocks[migration.Version] = block
+			remaining = strings.TrimPrefix(remaining, chunk)
+			matched = true
+			break
 		}
-		if held[version] {
-			continue
+		if !matched {
+			t.Fatal("documented rollback: printed SQL differs from native migration headers; see documented-way-backs.sql")
 		}
-		at := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == version })
-		if at < 0 {
-			t.Fatalf("rollback: no migration of this checkout has version %d", version)
-		}
-		block, err := migrations.WayBack(version)
-		if err != nil && !errors.Is(err, migrations.ErrNoWayBack) {
-			t.Fatal(err)
-		}
-		selected = append(selected, all[at])
-		blocks[version] = block
 	}
-	names := make([]string, 0, len(selected))
-	for _, migration := range selected {
-		names = append(names, migration.Name)
-	}
-	r.rollbackCapture("selected-way-backs.txt", []byte(strings.Join(names, "\n")+"\n"))
-	r.note("selected order for %s at %s, newest first:\n%s", target.Ref, target.Commit, strings.Join(names, "\n"))
 	index := func(suffix string) int {
 		return slices.IndexFunc(selected, func(m migrations.Migration) bool { return strings.HasSuffix(m.Name, suffix) })
 	}
