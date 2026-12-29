@@ -567,16 +567,13 @@ export function createAsk(
 export async function seedAskWithQuestion(
   issue: string,
   input: Body<"/api/v1/issues/{key}/asks", "post">,
-  options: ApiOptions = {}
+  options: ApiOptions = {},
+  opening = "What should this test display?"
 ) {
   if (input.question.length <= DISPATCH_ASK_QUESTION_MAX_UNITS) {
     return createAsk(issue, input, options);
   }
-  const ask = await createAsk(
-    issue,
-    { ...input, question: "What should this test display?" },
-    options
-  );
+  const ask = await createAsk(issue, { ...input, question: opening }, options);
   return editAsk(ask.id, { question: input.question }, options);
 }
 
@@ -861,6 +858,13 @@ export function followAsk(id: string, sessionID: string, actor: Actor) {
     { body: {}, params: { id, session_id: sessionID } },
     { actor, as: "agent" }
   );
+}
+
+export function unfollowAsk(id: string, sessionID: string) {
+  return del("/api/v1/asks/{id}/followers/{session_id}", {
+    body: {},
+    params: { id, session_id: sessionID },
+  });
 }
 
 function asTheDashboardReadsIt(options: ApiOptions): ApiOptions {

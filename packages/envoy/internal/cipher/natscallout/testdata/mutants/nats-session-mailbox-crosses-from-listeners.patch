@@ -1,0 +1,14 @@
+# nats-session-mailbox-crosses-from-listeners: the declaration imports the session mailboxes into CLIENTS, the account of today's listeners.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/first-hold
+# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -392,6 +392,7 @@
+ 		b.service(holder(bus.Stream), RoleAccount, subject, Response{})
+ 	}
+ 	b.stream(holder(kvStream+bus.RoleLeasesBucket), RoleAccount, natsgrant.RoleStorageInbox+".>")
++	b.service(holder(native.MailboxStream), ClientsAccount, native.SessionMailboxPrefix+">", Response{})
+ 
+ 	targets := catchupTargets()
+ 	for _, c := range in.CatchupStorageCalls {

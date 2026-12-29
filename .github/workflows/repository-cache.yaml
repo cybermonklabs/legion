@@ -35,18 +35,6 @@ jobs:
       - name: Fetch Bazel repositories
         run: |
           set -euo pipefail
-          # Some tests select manual release fixtures explicitly, so //... alone is not enough.
-          bazel fetch --config=ci \
-            --repo=@dispatch_base_release_source \
-            --repo=@dispatch_composed_source \
-            --repo=@dispatch_first_rollout_release_source \
-            --repo=@dispatch_include_parent_release_source \
-            --repo=@dispatch_issue_create_source \
-            --repo=@dispatch_owner_source \
-            --repo=@dispatch_previous_release_source \
-            --repo=@dispatch_rank_first_release_source \
-            --repo=@dispatch_retry_rollback_release_source \
-            --repo=@dispatch_rollback_floor_release_source
           bazel fetch --config=ci --build_tag_filters=-manual //...
 
       - name: Release Bazel fetch workspace

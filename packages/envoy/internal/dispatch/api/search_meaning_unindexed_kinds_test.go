@@ -64,7 +64,6 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 	message := w.message(t, "The mast needs new rope.")
 	w.embedPost(t, "message", message, angledVector(0.8, 6))
 	processAllPending(t, w.database, w.embedder)
-	recordEmbeddingProjectKeyFill(t, w.database, true)
 	cut := w.cut(t)
 
 	parameters := searchParameters{text: searchAtCutQuery, limit: searchDefaultLimit, viewer: everyProjectViewer}
@@ -86,7 +85,7 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 		name, target, shape string
 	}{
 		{"every project", v1(url.Values{"q": {searchAtCutQuery}}), searchShapeMeaningEvery},
-		{"one project, the fill done", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}}), searchShapeMeaningScoped},
+		{"one project", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}}), searchShapeMeaningScoped},
 		{"one project, narrowed by an author", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}, "author": {"alice"}}), searchShapeMeaningJoined},
 		{"several projects", v2(url.Values{"q": {searchAtCutQuery}, "project": several}), searchShapeMeaningScoped},
 		{"several projects, narrowed by an author", v2(url.Values{"q": {searchAtCutQuery}, "project": several, "author": {"alice"}}), searchShapeMeaningJoined},
@@ -810,14 +809,12 @@ func presentMeaningStatements(t *testing.T) []presentMeaningStatement {
 	for _, related := range []presentMeaningStatement{
 		{"relatedMeaningQuery", relatedMeaningQuery, 0, 0, presentMeaningRelated},
 		{"relatedMeaningScopedQuery", relatedMeaningScopedQuery, 0, 0, presentMeaningRelatedScoped},
-		{"relatedMeaningJoinedQuery", relatedMeaningJoinedQuery, 0, 0, presentMeaningRelatedScoped},
 		{"relatedMeaningExcludingQuery", relatedMeaningExcludingQuery, 0, 0, presentMeaningRelatedExcluding},
 		{"relatedMeaningScopedExcludingQuery", relatedMeaningScopedExcludingQuery, 0, 0, presentMeaningRelatedScopedExcluding},
-		{"relatedMeaningJoinedExcludingQuery", relatedMeaningJoinedExcludingQuery, 0, 0, presentMeaningRelatedScopedExcluding},
 	} {
 		add(related)
 	}
-	if want := (len(searchStatementsByKinds)-3)*7 + 3*4 + 6; len(statements) != want {
+	if want := (len(searchStatementsByKinds)-3)*7 + 3*4 + 4; len(statements) != want {
 		t.Fatalf("the present has %d distinct meaning statements, want %d: two forms share a text, or a form is missing", len(statements), want)
 	}
 	return statements

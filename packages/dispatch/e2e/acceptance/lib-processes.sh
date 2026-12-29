@@ -39,6 +39,18 @@ await_line() {
   done
 }
 
+await_entry() {
+  local waited=0
+  until line="$(jq -Rrn "$entry_fields"'first(inputs | . as $raw | line_fields | select('"$5"') | $raw)' "$4" 2>/dev/null)" &&
+    [[ -n "$line" ]]; do
+    kill -0 "$3" 2>/dev/null || fail_with_log "$1" "$2" "the process stopped before it logged a line where $5" "$4"
+    [[ "$waited" -lt $((listen_limit * 2)) ]] ||
+      fail_with_log "$1" "$2" "no line where $5 after $listen_limit s" "$4"
+    sleep 0.5
+    waited=$((waited + 1))
+  done
+}
+
 start_fake() {
   env -u FAKE_ENVOY_PORT -u FAKE_GITHUB_PORT -u FAKE_BROKER_PORT -u FAKE_EMBEDDER_PORT \
     -u DISPATCH_E2E_STACKS -u DISPATCH_E2E_STACK_COUNT -u DATABASE_URL \
@@ -117,15 +129,22 @@ print(hmac.new(os.environ["LISTENER_SECRET"].encode(), sys.stdin.buffer.read(), 
 }
 
 boot_server() {
+  local waited=0 addr
   env -u DISPATCH_E2E_PORT -u DISPATCH_E2E_PROCESSES -u DISPATCH_E2E_SIGNIN -u DISPATCH_E2E_LISTEN_FROM \
     DATABASE_URL="$database_url" FAKE_ENVOY_PORT="$envoy_port" FAKE_GITHUB_PORT="$github_port" \
     DISPATCH_E2E_AGENT_SECRETS_URL= DISPATCH_E2E_SERVER_BIN="$3" \
     DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY="$baseline_signin_key" \
     bash "$e2e_dir/run-server.sh" >"$work/$2.log" 2>&1 &
   server_pid="$!"
-  await_line "$1" "start $2" "$server_pid" "$work/$2.log" 'msg="dispatch: listening" addr=127\.0\.0\.1:[0-9]+'
-  [[ "$line" =~ addr=(127\.0\.0\.1:[0-9]+) ]] || fail_with_log "$1" "start $2" "its line names no address: $line" "$work/$2.log"
-  base="http://${BASH_REMATCH[1]}"
+  until addr="$(listening_addr "$work/$2.log")"; do
+    kill -0 "$server_pid" 2>/dev/null ||
+      fail_with_log "$1" "start $2" "the process stopped before it printed its listening line" "$work/$2.log"
+    [[ "$waited" -lt $((listen_limit * 2)) ]] ||
+      fail_with_log "$1" "start $2" "no listening line after $listen_limit s" "$work/$2.log"
+    sleep 0.5
+    waited=$((waited + 1))
+  done
+  base="http://$addr"
   printf '%s: %s, %s, serves %s (pid %s)\n' "$driver" "$2" "$3" "$base" "$server_pid"
 }
 

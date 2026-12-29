@@ -33,7 +33,7 @@ Container isolation, uid 1000, gVisor and the worker image's own file layout are
 `internal/daemon/launch_adapter_test.go` holds the adapter's rule to the four start commands the runtime renders (`internal/daemon/testdata/launch-adapter/*.json`, which `TestCaptureLaunchAdapterFrames` in `internal/runtime/sandbox` writes and compares with the current render).
 
 The driver packs three builds once with [`lib/pack-plugin.sh`](./lib/pack-plugin.md): pi-envoy, a pi-legion that declares D, and a pi-legion that declares D-1 (`--daemon-contract`).
-It refuses a D-1 below `api.DaemonAPIFloor()`, since a pod below the floor gets a floor round and the row would turn into a replacement.
+It refuses a D-1 below `api.DaemonAPIFloor()`, since a pod below the floor may no longer run a role under this daemon, and the row would prove nothing.
 It also refuses a D-1 below `api.DaemonAPITaskBranchAdoption()`, since the runtime refuses a Resume into a pod on another image that records a contract below it, so `older-contract` and `operator-resume` would start a fresh agent in place of their Resume.
 Each image the stand-in serves has a directory of its own holding its two plugin roots, each tarball unpacked as `packages/daemon/docker/worker.Dockerfile` unpacks the image's.
 The configured image and another image carry the pi-legion that declares D, and the older image carries the one that declares D-1, each beside pi-envoy.
@@ -45,7 +45,7 @@ Every role runs Oh My Pi in an Oh My Pi home and profile of the run's own, with 
 Every role's memory overlay turns Hindsight on at a stand-in of the driver's own, which a row has hold the recall of the next prompt carrying that row's marker past the daemon's wait for the turn.
 The rig's runtime has no secrets broker, so it names no Dispatch URL to a role, and the plugins read nothing from Dispatch.
 With `prompt_failure_limit` at 1, that one acknowledged prompt that starts no turn retires the process, and the retirement keeps the claim's session, so its relaunch asks the runtime a Resume of that session.
-The script starts one nats-server with JetStream and HTTP monitoring for the rig, `LEGION_E2E_NATS_BIN`'s or v2.15.4, the version `packages/envoy` pins, built into a directory of the run's own, and names its client and monitoring endpoints to the driver in `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`, as [`forward-count-control.sh`](./forward-count-control.md) does.
+The script starts one nats-server with JetStream and HTTP monitoring for the rig, `LEGION_E2E_NATS_BIN`'s or v2.15.4, the version `packages/envoy` pins, built into a directory of the run's own, and names its client and monitoring endpoints to the driver in `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`.
 `internal/testnats` lends the rig that server and refuses one older than nats-server 2.15.3, and the driver prints the version it connected to.
 [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md) starts its own broker beside it, which this driver does not use.
 

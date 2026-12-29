@@ -342,8 +342,7 @@ func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T)
 					if err := records.MarkRetroStarted(ctx, tx, key, issue.Generation, at); err != nil {
 						return err
 					}
-					if err := records.OpenRetroAfterClose(ctx, tx, key, issue.Generation, issue.Tree, at,
-						at.Add(workflow.RetroAfterCloseBound), token, entry); err != nil {
+					if err := records.OpenRetroAfterClose(ctx, tx, key, issue.Generation, issue.Tree, at, token, entry); err != nil {
 						return err
 					}
 					start.Phase, start.Entry, start.RetroRun = "", 0, issue.Generation

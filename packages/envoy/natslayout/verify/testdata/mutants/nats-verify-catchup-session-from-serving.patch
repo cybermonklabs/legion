@@ -3,12 +3,12 @@
 # must fail: TestTheVerifierRefuses/catchup-session-import-elsewhere
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -967,7 +967,7 @@
- 			continue
- 		}
+@@ -963,7 +963,7 @@
  		for _, i := range a.ServiceImports {
--			if natsgrant.SubjectsOverlap(i.LocalSubject(), bus.CatchupSessionSubjects) {
-+			if i.From != natslayout.ServingAccount && natsgrant.SubjectsOverlap(i.LocalSubject(), bus.CatchupSessionSubjects) {
+ 			switch {
+ 			case !reached(i.Subject, i.LocalSubject()):
+-			case a.Name != natslayout.ClientsAccount:
++			case a.Name != natslayout.ClientsAccount && i.From != natslayout.ServingAccount:
  				j.refuse(RuleCatchupSessionImport, a.Name, i.Subject, "only %s imports %s", natslayout.ClientsAccount, bus.CatchupSessionSubjects)
- 			}
- 		}
+ 			case i.From != natslayout.ServingAccount:
+ 				j.refuse(RuleCatchupSessionImport, a.Name, i.Subject, "%s takes %s from %s, not %s", a.Name, bus.CatchupSessionSubjects, i.From, natslayout.ServingAccount)

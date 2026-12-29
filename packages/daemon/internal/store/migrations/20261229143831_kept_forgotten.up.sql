@@ -1,0 +1,55 @@
+-- 20261229143831_kept_forgotten.up.sql — this release records which decisions it forgets once a catch-up told them.
+--
+-- A catch-up tells its architect decisions and an approval, and the daemon then forgets them. Where nobody
+-- read the catch-up, the daemon owes them again: those that it forgot for this catch-up, and none that a
+-- message of another tree told. Each of them is a row of processed_events, written in the transaction that
+-- forgets it (source kept-forgotten, record.MarkKeptForgotten). The row with the source
+-- kept-forgotten-recorded, written with a new told mark, says that these rows are complete for a catch-up
+-- (record.MarkKeptTold). Without it, all that the catch-up told is owed again.
+--
+-- A release before this one forgets and records nothing, also for a catch-up that this release told. So the
+-- way back deletes the rows that say complete, and leaves those that say what was forgotten. The migration
+-- deletes them too, so none is left from before it. After a roll forward each earlier catch-up counts as
+-- told by the older release: a decision can be told twice, and none is lost.
+--
+-- It refuses, and changes nothing, while an approval that an earlier run of a tree was told can be lost by
+-- the older release, and no admission has decided on its step since. That is so in two cases. Nobody read
+-- its message, so the approval came back into a later run: the older release keeps one approval for a root
+-- and knows no such return, so a message of the later run could put its own approval in that place. Or the
+-- message can still end unread: its row is queued, or its key is kept, which is 7 days for a key that names
+-- a creation time and has no end for one that names none. The older release then gives nothing back to a
+-- later run. A root that is done counts too, since it can be opened again.
+--
+-- Run it with every daemon of the database stopped.
+--
+-- begin;
+-- do $way_back$
+-- declare
+--   refused text;
+-- begin
+--   select string_agg(format('%s of %s', back.step, back.root), ', ' order by back.root, back.step) into refused from (
+--     select distinct root.key as root, gone.part[4] as step
+--     from (select string_to_array(event_id, ' ') as part from processed_events where source = 'kept-forgotten') gone
+--     join issues root on root.key = gone.part[2]
+--     cross join lateral (select case when root.tree_generation > 0 then root.tree_generation else root.generation end as present,
+--       case when gone.part[7] ~ '^[0-9]+$' then gone.part[7]::numeric end as told) run
+--     where gone.part[3] = 'approval' and gone.part[6] = 'run' and run.told < run.present
+--       and (exists (select from processed_events unread where unread.source = 'kept-unread' and unread.event_id = gone.part[1])
+--         or exists (select from outbox queued where queued.kind = 'notice'
+--           and coalesce(queued.payload->>'resend_of', queued.id::text) = split_part(gone.part[1], ':', 2))
+--         or exists (select from processed_events sent where sent.source = 'outbox-notice-published'
+--           and (sent.event_id = gone.part[1]
+--             or starts_with(sent.event_id, gone.part[1] || ':') and sent.processed_at >= now() - interval '7 days')))
+--       and not exists (select from (select string_to_array(event_id, ' ') as part from processed_events
+--           where source = 'kept-approval-decided') decided
+--         where decided.part[1] = root.key and decided.part[2] = gone.part[4]
+--           and case when decided.part[3] ~ '^[0-9]+$' then decided.part[3]::numeric > run.told
+--             and decided.part[3]::numeric <= run.present end)) back;
+--   if refused is not null then
+--     raise exception 'an earlier run of a tree was told the approval of these steps, and the release before could lose it: %. Keep this release running. The refusal ends for a step once its document is registered on the root and the root is then admitted again. Where the message was read and its key names a creation time, it ends 7 days after the message was sent', refused;
+--   end if;
+-- end $way_back$;
+-- delete from processed_events where source = 'kept-forgotten-recorded';
+-- delete from schema_version where version = 20261229143831;
+-- commit;
+delete from processed_events where source = 'kept-forgotten-recorded';

@@ -32,7 +32,12 @@ export async function readPrivateRoleState(path: string, what: string): Promise<
     if (!info.isFile() || (info.mode & 0o777) !== 0o600 || info.uid !== process.getuid?.()) {
       throw new Error(`${what} must be a private mode-0600 file owned by the worker`)
     }
-    return JSON.parse(await file.readFile("utf8"))
+    const text = await file.readFile("utf8")
+    try {
+      return JSON.parse(text)
+    } catch {
+      throw new Error(`${what} is not JSON`)
+    }
   } finally {
     await file.close()
   }

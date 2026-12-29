@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"testing"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -40,17 +42,49 @@ func completesFirstRequest(t *testing.T, store, conn *natsgo.Conn, kind string) 
 	requireSucceeded(t, conn, first)
 }
 
+func handsASendToAListener(t *testing.T, url string, roles *rigClient) {
+	t.Helper()
+	listener, err := service(t, url, natsgrant.KindListener, "", "")
+	require.NoError(t, err)
+	_, err = listener.QueueSubscribe(native.RolePassSubject, native.RolePassQueue, func(m *natsgo.Msg) {
+		_ = m.Respond([]byte("stored " + string(m.Data)))
+	})
+	require.NoError(t, err)
+	require.NoError(t, listener.Flush())
+	answer, err := roles.RequestWithContext(rigContext(t), native.RolePassSubject, []byte("a send"))
+	require.NoError(t, err, "no listener answered the role service")
+	require.Equal(t, "stored a send", string(answer.Data))
+}
+
+const auditDrillDelete = "$JS.API.STREAM.DELETE." + natsgrant.AuditDrillStream
+
+func hearsAnAuditEvent(t *testing.T, store, reader *natsgo.Conn) {
+	t.Helper()
+	events, err := reader.SubscribeSync(natsgrant.AuditSubject)
+	require.NoError(t, err)
+	require.NoError(t, reader.Flush())
+	requireAPIError(t, store, auditDrillDelete, nil, natsserver.JSStreamNotFoundErr)
+	msg, err := events.NextMsg(testwait.UntilGiveUp(t))
+	require.NoError(t, err, "the audit reader received no event of a request in its account")
+	var event struct {
+		Subject string `json:"subject"`
+	}
+	require.NoError(t, json.Unmarshal(msg.Data, &event))
+	require.Equal(t, auditDrillDelete, event.Subject)
+}
+
 // With no step tag, Cipher's real decisions place every callout kind, the operator in each phase,
 // ClickHouse's reader and a session in the account BROKER_NATS_ACCOUNT names, $G here, each
 // completing one operation: its first reviewed request succeeds on the stores it names, which a
-// test-only admin provides; the probe's own subject comes back to it; a session receives a
+// test-only admin provides; the probe's own subject comes back to it; the audit reader receives the
+// event of a request in that account, and each audit drill's delete is answered; a session receives a
 // delivery. The hold census user is placed in $SYS while the row is held, its CONNZ answered, and
 // refused released, so its grant never sits in the configured account.
 func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepNone)
-	admin := adminIn("")
-	s := startRigServer(t, "layout-default", "", withStatic(t, h.text(t, natslayout.Layout{}), admin))
+	admin, sender := adminIn(""), heartbeatSender(t, "")
+	s := startRigServer(t, "layout-default", "", withStatic(t, h.text(t, natslayout.Layout{}), admin, sender))
 	store := static(t, s.url, admin.name, admin.seed).Conn
 	callout := h.startCallout(t, []string{s.url}, "")
 	for _, entry := range rigServices {
@@ -61,16 +95,27 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 			c, err := service(t, s.url, entry.kind, "", "")
 			require.NoError(t, err)
 			require.Equal(t, natslayout.SourceGlobal, s.account(t, c.Conn))
-			if entry.kind == natsgrant.KindProbe {
+			switch entry.kind {
+			case natsgrant.KindCatchupStore:
+				storesAPresence(t, store, c.Conn)
+			case natsgrant.KindCatchupAnswer:
+				answersAHeartbeat(t, static(t, s.url, sender.name, sender.seed).Conn, c)
+			case natsgrant.KindProbe:
 				subject := natsgrant.HoldProbe().Publish[0]
 				sub, err := c.SubscribeSync(subject)
 				require.NoError(t, err)
 				require.NoError(t, c.Publish(subject, []byte("probe")))
 				_, err = sub.NextMsg(testwait.UntilGiveUp(t))
 				require.NoError(t, err, "the probe's own subject did not come back")
-				return
+			case natsgrant.KindAuditRead:
+				hearsAnAuditEvent(t, store, c.Conn)
+			case natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl:
+				requireAPIError(t, c.Conn, auditDrillDelete, nil, natsserver.JSStreamNotFoundErr)
+			case natsgrant.KindRoleService:
+				handsASendToAListener(t, s.url, c)
+			default:
+				completesFirstRequest(t, store, c.Conn, entry.kind)
 			}
-			completesFirstRequest(t, store, c.Conn, entry.kind)
 		})
 	}
 	t.Run(natsgrant.KindClickHouse, func(t *testing.T) {

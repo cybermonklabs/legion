@@ -286,7 +286,7 @@ func TestARunIsReadByTheWholeCredentialThatAskedIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record the token's run: %v", err)
 	}
-	node, found, err := refs.Node(ctx, pool, aliceToken, graphstore.KindInteraction, asked.ID, true)
+	node, found, err := refs.Node(ctx, pool, recordedReader(t, pool, aliceToken), graphstore.KindInteraction, asked.ID, true)
 	if err != nil || !found {
 		t.Fatalf("the token that asked reads its run: found %t, %v", found, err)
 	}
@@ -294,7 +294,7 @@ func TestARunIsReadByTheWholeCredentialThatAskedIt(t *testing.T) {
 		node.Parent != nil || node.Visibility != graphstore.VisibilityAuthor || node.State != graphstore.StateLive {
 		t.Fatalf("the token that asked reads %+v, want its interaction node at its own address, under no issue", node)
 	}
-	edges, err := refs.Edges(ctx, pool, aliceToken, refs.Query{Direction: "in", Kind: graphstore.KindPerson, ID: alice})
+	edges, err := refs.Edges(ctx, pool, recordedReader(t, pool, aliceToken), refs.Query{Direction: "in", Kind: graphstore.KindPerson, ID: alice})
 	if err != nil {
 		t.Fatalf("read the edges into alice's person node as her token: %v", err)
 	}
@@ -305,10 +305,10 @@ func TestARunIsReadByTheWholeCredentialThatAskedIt(t *testing.T) {
 		t.Fatalf("the edges into alice's person node as her token are %+v, want the run's authored_by with its words as the excerpt", edges)
 	}
 	for name, reader := range map[string]model.Actor{"alice's cookie": aliceCookie, "bob's token": bobToken, "the shared bearer": {}} {
-		if node, found, err := refs.Node(ctx, pool, reader, graphstore.KindInteraction, asked.ID, true); err != nil || found {
+		if node, found, err := refs.Node(ctx, pool, recordedReader(t, pool, reader), graphstore.KindInteraction, asked.ID, true); err != nil || found {
 			t.Errorf("%s reads the token's run: found %t (%+v), %v; want what an address nobody holds answers", name, found, node, err)
 		}
-		edges, err := refs.Edges(ctx, pool, reader, refs.Query{Direction: "in", Kind: graphstore.KindPerson, ID: alice})
+		edges, err := refs.Edges(ctx, pool, recordedReader(t, pool, reader), refs.Query{Direction: "in", Kind: graphstore.KindPerson, ID: alice})
 		if err != nil {
 			t.Fatalf("read the edges into alice's person node as %s: %v", name, err)
 		}
@@ -322,7 +322,7 @@ func TestARunIsReadByTheWholeCredentialThatAskedIt(t *testing.T) {
 		t.Fatalf("record a run whose author is nobody: %v", err)
 	}
 	for name, reader := range map[string]model.Actor{"alice's cookie": aliceCookie, "alice's token": aliceToken, "the shared bearer": {}} {
-		if node, found, err := refs.Node(ctx, pool, reader, graphstore.KindInteraction, nobodys.ID, true); err != nil || found {
+		if node, found, err := refs.Node(ctx, pool, recordedReader(t, pool, reader), graphstore.KindInteraction, nobodys.ID, true); err != nil || found {
 			t.Errorf("%s reads the run nobody asked: found %t (%+v), %v; want nobody to", name, found, node, err)
 		}
 	}
@@ -387,7 +387,7 @@ func TestAFrameOfARunWithNoNodeWritesTheNodeFirst(t *testing.T) {
 		t.Fatalf("the asker's person node: held %t, %v", held, err)
 	}
 	requireFramesHeldAsValues(t, rig.database, id, 2)
-	if _, found, err := refs.Node(ctx, pool, model.Actor{Kind: "user", ID: "older-pod-asker@example.com"}, graphstore.KindInteraction, id, true); err != nil || !found {
+	if _, found, err := refs.Node(ctx, pool, recordedReader(t, pool, model.Actor{Kind: "user", ID: "older-pod-asker@example.com"}), graphstore.KindInteraction, id, true); err != nil || !found {
 		t.Fatalf("the asker reads the run the older pod recorded: found %t, %v", found, err)
 	}
 }

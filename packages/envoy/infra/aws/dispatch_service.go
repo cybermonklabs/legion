@@ -284,6 +284,9 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			environment("DISPATCH_LEGION_ENVOY_CONFIG", config),
 			environment("ENVOY_URL", str("envoyUrl")),
 			environment("ENVOY_ALLOW_REMOTE_NATS", "1"))
+		if args.OwnReplyInbox {
+			env = append(env, environment("ENVOY_MACHINE_ID", s.name))
+		}
 		reads := args.EventStore != nil && args.EventStore.ReadUser != nil
 		if args.EventStore != nil {
 			storeURL, storeUser := str("eventStoreUrl"), str("eventStoreUser")
@@ -465,10 +468,13 @@ func (b *dispatchBuild) newAlarms(logs *cloudwatch.LogGroup) error {
 		})
 	}
 	filters := rendering.DispatchMetricFilters(s.name, s.metricNamespace, b.args.Broker != nil)
-	for i, a := range alarms {
-		f := filters[i]
-		if err := newMetricFilter(b.ctx, f, logs.Name, b.child); err != nil {
-			return err
+	for _, a := range alarms {
+		f := filters[0]
+		for len(filters) > 0 && filters[0].MetricName == f.MetricName {
+			if err := newMetricFilter(b.ctx, filters[0], logs.Name, b.child); err != nil {
+				return err
+			}
+			filters = filters[1:]
 		}
 		args := &cloudwatch.MetricAlarmArgs{
 			Name: pulumi.String(s.physical(a.alarm)), AlarmDescription: pulumi.String(a.description),

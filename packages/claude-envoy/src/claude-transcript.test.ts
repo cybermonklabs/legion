@@ -23,6 +23,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled, until } from "@legion/test-fixtures/wait"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "../tests/dispatch-frames"
+import { NO_TRANSCRIPT } from "../tests/no-transcript"
 import {
   CLAUDE_THINKING_HIDDEN,
   type ClaudeAgentStreamDeps,
@@ -1695,6 +1696,7 @@ async function cardTakeView(configDir: string, turns: string, isPane: boolean) {
     warn: () => undefined,
   })
   const router = createUserTurnRouter({
+    ...NO_TRANSCRIPT,
     dispatch: async () => undefined,
     effortPicked: () => undefined,
     refreshSettings: () => undefined,

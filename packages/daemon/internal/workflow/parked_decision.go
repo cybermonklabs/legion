@@ -115,7 +115,7 @@ func ForgetSuperseded(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 		spent.KeptApproval = owed.KeptApproval
 	}
 	if len(spent.Decisions) > 0 || spent.Approved > 0 {
-		if err := store.ForgetKeptDecisions(ctx, tx, tree, spent, 0); err != nil {
+		if _, err := store.ForgetKeptDecisions(ctx, tx, tree, spent, 0); err != nil {
 			return nil, err
 		}
 	}
@@ -215,6 +215,71 @@ func (e *Engine) HandOverKept(ctx context.Context, tx pgx.Tx, from int64, now ti
 		return err
 	}
 	return e.CatchUpTheTreesOwed(ctx, tx, trees, now)
+}
+
+// ReturnUnreadKept settles a catch-up of issue that nobody read. It owes again
+// forgotten, the part of named that the daemon forgot for that catch-up, and with catchUp it queues a new
+// one for what is owed and no queued catch-up names. An earlier end of the same catch-up has owed it
+// already, and a later catch-up can have told it since, so a second end passes nothing as forgotten.
+// What was not forgotten still stands, or another message told it. An issue that moved under another root
+// has left the tree that the approval was kept for, and the other root has no part in it.
+func (e *Engine) ReturnUnreadKept(ctx context.Context, tx pgx.Tx, issue string, named, forgotten record.KeptDecisions, catchUp bool, now time.Time) error {
+	root, err := e.store.Issue(ctx, tx, issue)
+	if err != nil || root == nil {
+		return err
+	}
+	trees := []string{root.Tree}
+	for _, mark := range named.Decisions {
+		owner, err := e.store.Issue(ctx, tx, mark.Issue)
+		if err != nil {
+			return err
+		}
+		if owner == nil {
+			continue
+		}
+		if slices.ContainsFunc(forgotten.Decisions, func(gone record.DecisionMark) bool { return gone.Issue == mark.Issue && gone.Ref == mark.Ref }) {
+			if err := e.store.OweDecisionAgain(ctx, tx, mark.Parked()); err != nil {
+				return err
+			}
+		}
+		if !slices.Contains(trees, owner.Tree) {
+			trees = append(trees, owner.Tree)
+		}
+	}
+	gates, err := ReadKeptGates(ctx, tx, e.store, root.Tree, record.KeptDecisions{KeptApproval: forgotten.KeptApproval})
+	if err != nil {
+		return err
+	}
+	if claim.IsTreeRoot(root.Key, root.Tree) && keptApprovalStands(gates, e.cfg.Steps, root.Tree, forgotten.KeptApproval) {
+		if err := e.store.OweApprovalAgain(ctx, tx, root.Tree, forgotten.KeptApproval); err != nil {
+			return err
+		}
+	}
+	owed, err := e.dropReplacedKept(ctx, tx, trees)
+	if err != nil || !catchUp {
+		return err
+	}
+	return e.CatchUpTheTreesOwed(ctx, tx, owed, now)
+}
+
+func (e *Engine) dropReplacedKept(ctx context.Context, tx pgx.Tx, trees []string) (owed []string, err error) {
+	for _, tree := range trees {
+		root, err := e.store.Issue(ctx, tx, tree)
+		if err != nil {
+			return nil, err
+		}
+		if root == nil {
+			continue
+		}
+		task, _, err := e.ParkedDecisionTask(ctx, tx, *root)
+		if err != nil {
+			return nil, err
+		}
+		if task != "" {
+			owed = append(owed, tree)
+		}
+	}
+	return owed, nil
 }
 
 func (e *Engine) CatchUpTheTreesOwed(ctx context.Context, tx pgx.Tx, trees []string, now time.Time) error {

@@ -27,7 +27,7 @@ func agentsMatch(a, b agentIdentity) bool {
 
 func startIdentity(s State, t Task, step LineStep, claim string) agentIdentity {
 	a := agentOfStep(step, claim)
-	if !s.RunningAgentsKnown {
+	if !s.RunningAgentsKnown || step.Phase == Merging {
 		return a
 	}
 	if i := slices.IndexFunc(s.RunningAgents, func(o AgentOccupant) bool {
@@ -102,7 +102,7 @@ func (st *stepping) waitAgent(t Task, step LineStep, start Owe, since core.Time)
 	t.Wait = WaitAgent
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: "start", Subject: agentWaitSubject(st.s.Issue, w),
-		Episode: int64(id), Owner: st.s.Owner, WorkLimit: core.StartBound}})
+		Episode: int64(id), Owner: st.s.Owner}})
 }
 
 func (st *stepping) setAgentWaitFailure(episode core.EffectID, failed FailedInput) {
@@ -232,10 +232,11 @@ func agentWaitReady(s State, index int) bool {
 		return false
 	}
 	identity := agentIdentity{planned: w.Agent, claim: w.ClaimAgent}
-	if step, found := stepAt(s.Tasks[ti], w.Place); found {
+	step, found := stepAt(s.Tasks[ti], w.Place)
+	if found {
 		identity = startIdentity(s, s.Tasks[ti], step, w.Claim)
 	}
-	if agentRunning(s, w.Task, identity) {
+	if !(step.Phase == Merging && takesMergeAtMove(s, s.Tasks[ti])) && agentHoldsStep(s, s.Tasks[ti], step, identity) {
 		return false
 	}
 	for _, earlier := range s.AgentWaiters[:index] {

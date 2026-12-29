@@ -49,6 +49,7 @@ go_test(
         "person_subject_test.go",
         "pod_person_test.go",
         "pod_self_enroll_test.go",
+        "pod_session_test.go",
         "projects_test.go",
         "proof_roster_order_test.go",
         "renew_test.go",

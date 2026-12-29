@@ -11,6 +11,7 @@ import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { issue } from "../../__tests__/issue-picks";
 import { reloadKeepingWrites, sameKeyRetryWords } from "../../__tests__/kept-sends-harness";
+import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -27,7 +28,7 @@ import type {
 import { useSending } from "../../hooks/useSending";
 import { switchMessageInput } from "../agent-view/use-session-switch";
 import { AgentMessageComposer, agentSendKey } from "../agents/AgentMessageComposer";
-import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { draftParties } from "../refs/party-references";
@@ -37,7 +38,7 @@ import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { resetWriteStorage } from "../writes/write-storage";
 import { plainWrite, writesOf } from "../writes/write-store";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
-import { ComposeDialogBody } from "./ComposeDialogBody";
+import { ComposeDialog } from "./ComposeDialog";
 
 let knownRead: Mock<typeof api.getKnownSessions>;
 
@@ -46,7 +47,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  knownRead = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+  knownRead = stubKnownSessions();
 });
 
 afterEach(() => {
@@ -78,10 +79,12 @@ const reviewer = {
 function attempt(
   session: string,
   state: MessageDelivery["state"],
-  error: string | null = null
+  error: string | null = null,
+  times: Pick<MessageDelivery, "first_tried_at" | "stopped_at"> = {}
 ): MessageDelivery {
   return {
     ...messageDeliveryFields(),
+    ...times,
     attempt: 1,
     created_at: new Date().toISOString(),
     delivery: "steer",
@@ -192,7 +195,7 @@ function renderDialog(
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
-          <ComposeDialogBody onClose={onClose} />
+          <ComposeDialog onClose={onClose} />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -1059,14 +1062,19 @@ test("an outcome follows the delivery read after the answer", async () => {
           ? attempt(session, "sent")
           : session === "reviewer-session"
             ? attempt(session, "queued")
-            : attempt(session, "failed", refusedCopy),
+            : attempt(session, "failed", refusedCopy, {
+                first_tried_at: "2026-12-27T10:02:30Z",
+                stopped_at: "2026-12-27T10:02:42Z",
+              }),
       ])
     );
     await waitFor(() => expect(outcomeOf("planner-session")).toContain("Sent"));
     expect(outcomeOf("reviewer-session")).toContain(
       "Stored for later: the session is stopped; it gets the message if it runs again within 72 hours"
     );
-    expect(outcomeOf("builder-session")).toContain(`Failed: ${refusedCopy}`);
+    expect(outcomeOf("builder-session")).toEndWith(
+      `Failed: ${refusedCopy}. Dispatch tried at ${momentOnPage("2026-12-27T10:02:30Z")} and gave up within a minute.`
+    );
     expect(getBroadcast).toHaveBeenCalledWith("broadcast-1");
   } finally {
     createBroadcast.mockRestore();
@@ -1090,10 +1098,16 @@ test("an outcome follows the delivery read after the answer", async () => {
       "Stored for later: the session is stopped; it gets the message if it runs again within 72 hours"
     );
     messageRead.resolve({
-      message: message("planner-session", body, [attempt("planner-session", "failed", failure)]),
+      message: message("planner-session", body, [
+        attempt("planner-session", "failed", failure, { stopped_at: "2026-12-28T10:02:42Z" }),
+      ]),
       replies: [],
     });
-    await waitFor(() => expect(outcomeOf("planner-session")).toContain(`Failed: ${failure}`));
+    await waitFor(() =>
+      expect(outcomeOf("planner-session")).toEndWith(
+        `Failed: ${failure}. Dispatch never tried to send it, and gave up at ${momentOnPage("2026-12-28T10:02:42Z")}.`
+      )
+    );
     expect(outcomeOf("planner-session")).not.toContain("Left out");
     expect(outcomeOf("planner-session")).toContain("planner-session");
     expect(getMessageThread).toHaveBeenCalledWith("message-planner-session");

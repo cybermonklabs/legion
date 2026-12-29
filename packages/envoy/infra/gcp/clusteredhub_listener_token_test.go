@@ -65,7 +65,7 @@ func TestAClusteredHubsTokenListenerHasNoStaticUser(t *testing.T) {
 			s, err := gcp.ResolveClusteredNatsHub(tokenClusteredHub(placement.edit))
 			require.NoError(t, err)
 			require.NotContains(t, s.AuthConf, "    # envoy-hub\n", "auth.conf holds a user for the listener")
-			require.Contains(t, s.AuthConf, "  ]\n"+calloutBlock(keyA, keyB, keyC, keyD, keyAuth, keySessions)+"}\n",
+			require.Contains(t, s.AuthConf, "  ]\n"+calloutBlock(keyA, keyB, keyC, keyD, keyAuth, keySessions)+"  timeout: 2\n}\n",
 				"auth_users lists the keyed users of users alone, the auth service's among them")
 			require.Equal(t, without.AuthConf, s.AuthConf, "the token-mode listener adds nothing to the hub's authorization")
 
@@ -173,6 +173,7 @@ func TestAClusteredHubsTokenListenerTakesADottedMachineID(t *testing.T) {
 			args := tokenClusteredHub(placement.edit)
 			l, path := clusteredListenerAt(args)
 			l.MachineID = pulumi.StringRef("envoy.hub")
+			args.ProtectedConsumers.ListenerMachineIDs = append(args.ProtectedConsumers.ListenerMachineIDs, "envoy.hub")
 			s, err := gcp.ResolveClusteredNatsHub(args)
 			require.NoError(t, err)
 			require.Equal(t, "envoy.hub", s.Listener.MachineID)
@@ -185,9 +186,24 @@ func TestAClusteredHubsTokenListenerTakesADottedMachineID(t *testing.T) {
 			placement.edit(seeded)
 			l, _ = clusteredListenerAt(seeded)
 			l.MachineID = pulumi.StringRef("envoy.hub")
+			seeded.ProtectedConsumers.ListenerMachineIDs = append(seeded.ProtectedConsumers.ListenerMachineIDs, "envoy.hub")
 			_, err = gcp.ResolveClusteredNatsHub(seeded)
 			requireInputError(t, err, path)
 			require.ErrorContains(t, err, `listener "envoy.hub": name must match`)
+		})
+	}
+}
+
+func TestProtectedConsumerHubRefusesAnUnlistedClusteredTokenListener(t *testing.T) {
+	t.Parallel()
+	for _, placement := range clusteredListenerPlacements() {
+		t.Run(placement.name, func(t *testing.T) {
+			args := tokenClusteredHub(placement.edit)
+			listener, _ := clusteredListenerAt(args)
+			listener.MachineID = pulumi.StringRef("unlisted-listener")
+			_, err := gcp.ResolveClusteredNatsHub(args)
+			requireInputError(t, err, "protectedConsumers.listenerMachineIds")
+			require.ErrorContains(t, err, "unlisted-listener")
 		})
 	}
 }

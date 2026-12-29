@@ -38,7 +38,10 @@ reads, and @go_module_proxy//:proxy, the modules those files name (bazel/go/modu
 which with-tools.sh makes go's only module source: GOPROXY=file://<that tree>, GOSUMDB=off (the
 tree's bytes are those go.sum pins), GOTOOLCHAIN=local, GOFLAGS=-modcacherw, and GOMODCACHE,
 GOCACHE and GOPATH under the test's own $TEST_TMPDIR, so no module, toolchain or build-cache byte
-comes from the runner. go_stdlib and go_stdlib_cgo add a seed that a build action compiled
+comes from the runner. go_legion_release uses the same module input variable. The wrapper sets
+GOPROXY=off and points GOMODCACHE at @legion_release_modules//:modcache, the modules that listing
+cmd/legion and cmd/legiond for each release platform reads (bazel/go/module_cache.bzl). These
+listings fetch and unzip nothing. go_stdlib and go_stdlib_cgo add a seed that a build action compiled
 (bazel/go/stdlib_cache.bzl), which go reads in place through seedcache, a GOCACHEPROG
 (bazel/go/internal/seedcache), so a test that compiles a temporary module reuses the standard
 library entries whose cache keys match; go_stdlib_cgo also seeds zig-cc.sh's Zig cache.
@@ -97,6 +100,7 @@ TOOLS = {
         "DISPATCH_TEST_BASH": "@dispatch_script_shells//:bash",
         "DISPATCH_TEST_BUSYBOX": "@dispatch_script_shells//:root/usr/bin/busybox",
     }),
+    "docker": struct(path = ["//bazel/tools:docker"]),
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
     "docker_compose_2_40_3": struct(files = {"DOCKER_COMPOSE_2_40_3": "//bazel/tools:docker_compose_2_40_3"}),
     "envoy_stack": struct(files = {"LEGION_ENVOY_STACK_BIN": "//packages/envoy:envoy_stack_binaries"}),
@@ -109,6 +113,12 @@ TOOLS = {
         path = ["//bazel/tools:go"],
         files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
         data = ["//:go_work"],
+    ),
+    "go_legion_release": struct(
+        path = ["//bazel/tools:go"],
+        files = {"LEGION_GO_PROXY": "@legion_release_modules//:modcache"},
+        data = ["//:go_work"],
+        env = {"LEGION_GO_RELEASE_CACHE": "1"},
     ),
     "go_module_graph": struct(
         path = ["//bazel/tools:go"],
@@ -134,6 +144,8 @@ TOOLS = {
     "go_sdk": struct(path = ["//bazel/tools:go"]),
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
     "go_licenses": struct(files = {"GO_LICENSES": "//bazel/tools:go-licenses"}),
+    "go_jsonschema": struct(files = {"LEGION_GO_JSONSCHEMA": "//bazel/tools:go-jsonschema"}),
+    "golangci_lint": struct(path = ["//bazel/tools:golangci_lint"]),
     "helm": struct(path = ["//bazel/tools:helm"]),
     "jj": struct(path = ["//bazel/tools:jj"]),
     "jq": struct(path = ["//bazel/tools:jq"]),
@@ -142,6 +154,7 @@ TOOLS = {
         files = {"MODELS_LAKE": "//bazel/tools:lake"},
         data = ["//bazel/tools:lean_toolchain"],
     ),
+    "loopback_libpq": struct(files = {"LOOPBACK_LIBPQ": "@postgresql//:libpq"}),
     "nats_servers": struct(files = {
         "TESTNATS_SERVER_2_10_29": "//bazel/tools:nats_server_2_10_29",
         "TESTNATS_SERVER_2_15_4": "//bazel/tools:nats_server_2_15_4",
@@ -285,8 +298,7 @@ def linux_tool(name, repository, target, arm64 = True, row = True, macos = False
         )
 
 def tools_refusal(tools):
-    """Why a target may not name these tools together, or "" where it may: a tool whose struct
-    lists requires is named only beside each of those tools."""
+    """Why a target may not name these tools together, or "" if all required tools are present."""
     for name in tools:
         for needed in getattr(TOOLS.get(name, struct()), "requires", []):
             if needed not in tools:
@@ -366,7 +378,7 @@ def race_memory_attributes(limit_kb):
 _TEST_DOCKER = "//bazel/tools:test-docker.sh"
 
 def image_attributes(images):
-    """The env, inherited variables, data and tags with which with-tools.sh loads images, the
+    """The env, inherited variables, data, tags and tools with which with-tools.sh loads images, the
     oci_load targets (bazel/images) of a requires-docker test, before the test runs: with_tools_test's
     public test takes them, and so does the runner of a Go test's service owner (bazel/go/defs.bzl),
     which runs with-tools.sh after svcinit has started the servers. The test inherits DOCKER_ENV and
@@ -374,9 +386,11 @@ def image_attributes(images):
     nothing outlives a test target but what it started, and the reaper's own image would be one more
     pull. The data holds each loader and _TEST_DOCKER, so the rules that close the test's network
     and the daemon's settings are in its key, and the tags one IMAGE_TAG tag for each image, so a
-    part of the test starts the same ones. images are relative to the calling package."""
+    part of the test starts the same ones. The tools hold docker, the pinned client that each loader
+    and some tests run by name: a test that inherits no PATH finds no client of the machine's.
+    images are relative to the calling package."""
     if not images:
-        return struct(env = {}, env_inherit = [], data = [], tags = [])
+        return struct(env = {}, env_inherit = [], data = [], tags = [], tools = [])
     return struct(
         env = {
             "LEGION_TEST_IMAGES": " ".join(["$(rlocationpath %s)" % image for image in images]),
@@ -385,6 +399,7 @@ def image_attributes(images):
         env_inherit = DOCKER_ENV,
         data = images + [_TEST_DOCKER],
         tags = [IMAGE_TAG + str(native.package_relative_label(image)) for image in images],
+        tools = ["docker"],
     )
 
 def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, deadline = None, data = [], images = [], race_memory_limit_kb = None, **kwargs):
@@ -403,17 +418,17 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
 
     images, the oci_load targets (bazel/images) of a requires-docker test, which with-tools.sh runs
     before the test, each loading its image into the test's Docker, with image_attributes' env,
-    inherited variables, data and tags. With services, the servers start first, as for tools, and
-    the owner runs in the runner's network namespace (bazel/go/services.bzl's service_test_tags).
+    inherited variables, data, tags and tools. With services, the servers start first, as for tools,
+    and the owner runs in the runner's network namespace (bazel/go/services.bzl's service_test_tags).
 
     race_memory_limit_kb, a memory cap in kB, runs test under race_memory.py
     (race_memory_attributes)."""
     docker_images_check("with_tools_test " + name, tags, images, env = env)
     if not tools and not images and race_memory_limit_kb == None:
         fail("with_tools_test %s: no tools, no images and no memory cap; make the test %s the target" % (name, test))
-    declared = tool_attributes(tools)
-    capped = race_memory_attributes(race_memory_limit_kb)
     loaded = image_attributes(images)
+    declared = tool_attributes(tools + [tool for tool in loaded.tools if tool not in tools])
+    capped = race_memory_attributes(race_memory_limit_kb)
     test_env = dict(env)
     test_env.update(declared.env)
     test_env.update(capped.env)
