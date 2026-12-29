@@ -335,11 +335,24 @@ func planRemovalWaiters(ctx context.Context, tx pgx.Tx, previous *workflowstore.
 
 type planRemovalNoticeRecipient struct {
 	noticeIssue    string
+	noticeSeen     bool
 	architectIssue string
 	waiterVisible  bool
 }
 
-func readPlanRemovalNoticeRecipient(ctx context.Context, tx pgx.Tx, issue string) (planRemovalNoticeRecipient, error) {
+func readPlanRemovalNoticeRecipient(ctx context.Context, tx pgx.Tx, issue string) (recipient planRemovalNoticeRecipient, err error) {
+	err = store.AsOwner(ctx, tx, store.OwnerDerivesIssueEvents, func(tx pgx.Tx) error {
+		if recipient, err = planRemovalNoticeRecipientOf(ctx, tx, issue); err != nil {
+			return err
+		}
+		project, _, err := issueProject(ctx, tx, recipient.noticeIssue)
+		recipient.noticeSeen = project != "" && projectSeen(ctx)(project)
+		return err
+	})
+	return recipient, err
+}
+
+func planRemovalNoticeRecipientOf(ctx context.Context, tx pgx.Tx, issue string) (planRemovalNoticeRecipient, error) {
 	recipient := planRemovalNoticeRecipient{noticeIssue: issue, architectIssue: issue}
 	holder, err := readTaskPlanHolder(ctx, tx, issue)
 	if err != nil || !holder.Current || holder.TeamIssue == "" || holder.TeamIssue == issue {
@@ -413,11 +426,16 @@ func (s *server) queueRemovedPlanTaskNotices(ctx context.Context, tx pgx.Tx, led
 				dependency = need.Reference
 			}
 			body := fmt.Sprintf("dispatch://role/%s The selected plan removed %s. %s still waits for that task's result.", role, dependency, subject)
-			created, err := s.queuePlanTaskNotice(ctx, tx, ledger, recipient.noticeIssue, actor, body, mentionForTarget("role:"+role, "steer"))
+			err := store.AsOwner(ctx, tx, store.OwnerDerivesIssueEvents, func(tx pgx.Tx) error {
+				return ledger.AsOwner(store.OwnerDerivesIssueEvents, recipient.noticeSeen, func() error {
+					created, err := s.queuePlanTaskNotice(ctx, tx, ledger, recipient.noticeIssue, actor, body, mentionForTarget("role:"+role, "steer"))
+					events = append(events, created)
+					return err
+				})
+			})
 			if err != nil {
 				return nil, err
 			}
-			events = append(events, created)
 		}
 	}
 	return events, nil

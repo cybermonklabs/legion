@@ -115,6 +115,7 @@ func (r *refusedIssues) list() []string {
 }
 
 func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSchedule, hooks checkStatesHooks) *checkStatesSettler {
+	deps = deps.systemWork()
 	settler := &checkStatesSettler{
 		events: deps.Events, docs: deps.Docs, evidence: deps.ciEvidence(), dispatch: deps.DispatchChecks, heads: deps.Attributor, leases: leases,
 		stagedCI: deps.StagedCI, ciRecords: deps.CIRecords,

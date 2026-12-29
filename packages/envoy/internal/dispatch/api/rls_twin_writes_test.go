@@ -127,6 +127,7 @@ func twinCases() []twinCase {
 			twinCase{"B1", version + " PATCH that drops the visible blocker beside a hidden one", waits("in_progress"), patch(map[string]any{"needs_remove": []string{"PUB-2"}}), []int{200}, "events", `"unmet_blockers": \["PRIV-1"\]`},
 			twinCase{"B1", version + " POST returns the visible holder's hidden blocker decision", func(t *testing.T, d *store.Store) {
 				waits("in_progress")(t, d)
+				seedExec(t, d, "only the hidden blocker holds the visible issue", `delete from issue_links where issue_key = 'PUB-1' and kind = 'blocked_by' and target_key = 'PUB-2'`)
 				seedExec(t, d, "the visible issue's link", `insert into issue_external_links (issue_key, url, kind) values ('PUB-1', 'https://github.com/acme/widgets/issues/8', 'url')`)
 			}, []twinCall{{http.MethodPost, list, map[string]any{"project": "PUB", "external": "acme/widgets#8"}}}, []int{200}, "", ""},
 			twinCase{"B2", version + " PATCH of a priority that lifts a hidden blocker", ordered, patch(map[string]any{"priority": 1}), []int{200}, "events", `"PRIV".*project.updated|project.updated.*"PRIV"`},
@@ -201,12 +202,19 @@ func storesAsForAFullViewer(t *testing.T, row string) {
 						if err := json.Unmarshal(response.Body.Bytes(), &recipients); err != nil {
 							t.Fatal(err)
 						}
+						if response.Code < http.StatusMultipleChoices && recipients.Audience == nil {
+							t.Errorf("successful write has no write_recipients: %.600s", response.Body)
+						}
 						if recipients.Audience != nil {
+							if c.table == "events" && len(recipients.Audience.EventIDs) == 0 {
+								t.Errorf("the event-writing request names no visible event: %.600s", response.Body)
+							}
 							for _, id := range recipients.Audience.EventIDs {
 								var project string
-								if err := database.Pool.QueryRow(t.Context(), `select coalesce(i.project_key, a.project_key, e.project_key, '')
+								if err := database.Pool.QueryRow(t.Context(), `select coalesce(i.project_key, artifact_issue.project_key, a.project_key, e.project_key, '')
 									from events e left join issues i on i.key = e.issue_key
-									left join artifacts a on a.id = e.artifact_id where e.id = $1`, id).Scan(&project); err != nil {
+									left join artifacts a on a.id = e.artifact_id
+									left join issues artifact_issue on artifact_issue.key = a.issue_key where e.id = $1`, id).Scan(&project); err != nil {
 									t.Fatalf("read the owner of returned event %d: %v", id, err)
 								}
 								if project == "PRIV" {
@@ -258,6 +266,12 @@ func storesAsForAFullViewer(t *testing.T, row string) {
 						var decoded any
 						if err := json.Unmarshal([]byte(body), &decoded); err != nil {
 							t.Fatal(err)
+						}
+						if c.calls[index].method == http.MethodPost && c.want[index] == http.StatusOK {
+							var issue struct{ Key string }
+							if err := json.Unmarshal([]byte(body), &issue); err != nil || issue.Key != "PUB-1" {
+								t.Errorf("existing-holder POST answers %.600s, %v; want PUB-1", body, err)
+							}
 						}
 						fields := map[string]string{}
 						twinEligible(decoded, "", fields)

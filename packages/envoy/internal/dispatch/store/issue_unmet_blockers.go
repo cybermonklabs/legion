@@ -20,16 +20,18 @@ func IssueBlockerFact(target, delivery, dependent string) string {
 
 // RequestBlockerFact is IssueBlockerFact in a statement of a request, whose reader may not see the
 // blocker: target is then the alias of a left join that gives no row, and blocker the SQL of the
-// blocker's key. The fact of such a blocker is the one its owner reads
-// (public.dispatch_unseen_blocker_fact, migration 20261229051003), so a statement that names the
-// keys of its unmet blockers names it too, and its caller must not tell that key to the reader.
+// blocker's key. The fact of such a blocker holds one of two statuses, done or open, after the
+// decision on it (public.dispatch_unseen_blocker_unmet, migration 20261229051003), and is open
+// where that function refuses to decide. A statement that names the keys of its unmet blockers
+// names such a blocker too, and its caller must not tell that key to the reader.
 //
 // cut is the SQL of the time of a read at a past time, and null in a read of the present
 // (asof.CutArgument). The function reads the present alone, so at a cut it is not asked, and a
 // blocker the reader does not see has no status and holds the issue.
 func RequestBlockerFact(target, delivery, blocker, dependent, cut string) string {
 	return `case when ` + target + `.key is null and ` + cut + ` is null
-			then public.dispatch_unseen_blocker_fact(` + blocker + `, ` + dependent + `)
+			then jsonb_build_object('status', case when public.dispatch_unseen_blocker_unmet(` + blocker + `, ` + dependent + `) is false
+				then 'done' else 'open' end)
 			else ` + IssueBlockerFact(target, delivery, dependent) + ` end`
 }
 

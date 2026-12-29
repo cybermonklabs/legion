@@ -56,14 +56,19 @@ func requireKeptRelationshipIssue(t *testing.T, before, after []byte, want []str
 	if issue.ResolvedPriority == nil || *issue.ResolvedPriority != 1 {
 		t.Errorf("the kept reply lost its inherited priority: %s", after)
 	}
+	var first model.Issue
+	if err := json.Unmarshal(before, &first); err != nil {
+		t.Fatal(err)
+	}
+	if first.Eligible == nil || *first.Eligible || len(first.UnmetBlockers) <= len(want) {
+		t.Fatalf("the first reply names no unmet blocker beside %v, so it has none to hide: %s", want, before)
+	}
+	if !sameBlockerKeys(issue.UnmetBlockers, want) {
+		t.Errorf("the kept reply names the unmet blockers %v, want those that its caller sees, %v", issue.UnmetBlockers, want)
+	}
 	for field, value := range original {
 		switch field {
-		case "parent", "priority_from", "blocked_by", "needs", "components", "needs_change":
-			continue
-		case "unmet_blockers":
-			if slices.ContainsFunc(issue.UnmetBlockers, func(key string) bool { return !slices.Contains(want, key) }) {
-				t.Errorf("the kept reply names a hidden unmet blocker: %s, want none but %v", projected[field], want)
-			}
+		case "parent", "priority_from", "blocked_by", "needs", "unmet_blockers", "components", "needs_change":
 			continue
 		case "write_recipients":
 			if unkeyedNoOp {

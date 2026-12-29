@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -29,8 +30,8 @@ func (w waitingIssue) unmetFor(everything bool) []string {
 
 type hiddenBlockers struct {
 	*sightFixture
-	open    string
-	waiting []waitingIssue
+	open, done string
+	waiting    []waitingIssue
 }
 
 func newHiddenBlockers(t *testing.T) hiddenBlockers {
@@ -48,10 +49,11 @@ func newHiddenBlockers(t *testing.T) hiddenBlockers {
 			return key
 		}
 		held.open = file(sightHidden, "Open and unseen", "todo")
-		done, visible := file(sightHidden, "Done and unseen", "done"), file(sightSeen, "Open and seen", "todo")
+		held.done = file(sightHidden, "Done and unseen", "done")
+		visible := file(sightSeen, "Open and seen", "todo")
 		held.waiting = []waitingIssue{
 			{holds: "a hidden open blocker", key: file(sightSeen, "Waits on one", "todo", held.open), hidden: []string{held.open}},
-			{holds: "a hidden done blocker", key: file(sightSeen, "Waits on none", "todo", done)},
+			{holds: "a hidden done blocker", key: file(sightSeen, "Waits on none", "todo", held.done)},
 			{holds: "a visible and a hidden open blocker", key: file(sightSeen, "Waits on two", "todo", visible, held.open), seen: []string{visible}, hidden: []string{held.open}},
 		}
 	})
@@ -171,9 +173,9 @@ func TestOnlyAReaderWhoMissesABlockerAsksForItsFact(t *testing.T) {
 	cut := databaseCut(t, held.rig.database)
 	awaitDatabasePast(t, held.rig.database, cut.Time())
 	seedExec(t, held.rig.database, "refuse each question for an unseen blocker", `
-		create or replace function public.dispatch_unseen_blocker_fact(blocker text, dependent text) returns jsonb
+		create or replace function public.dispatch_unseen_blocker_unmet(blocker text, dependent text) returns boolean
 		language plpgsql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp
-		as $$ begin raise exception 'asked for the fact of %', blocker; end $$`)
+		as $$ begin raise exception 'asked about %', blocker; end $$`)
 	for _, waiting := range held.waiting {
 		for _, read := range eligibilityReads(waiting.key) {
 			held.send(t, read, sightControl)
@@ -183,7 +185,7 @@ func TestOnlyAReaderWhoMissesABlockerAsksForItsFact(t *testing.T) {
 			held.send(t, read, sightOutsider)
 		}
 		if response := dispatchRequest(t, held.rig.handler, http.MethodGet, "/api/v1/issues/"+waiting.key, nil, sightOutsider); response.Code != http.StatusInternalServerError {
-			t.Errorf("GET %s as %s answers %d without the fact of its hidden blocker: %s", waiting.key, sightOutsider, response.Code, cutBody(response.Body.String()))
+			t.Errorf("GET %s as %s answers %d without the decision on its hidden blocker: %s", waiting.key, sightOutsider, response.Code, cutBody(response.Body.String()))
 		}
 	}
 }
@@ -245,5 +247,41 @@ func TestAnIssueEventCountsAHiddenBlockerOnARouteThatStatesNoOwnerRule(t *testin
 	stored := event.Payload.(model.IssueEligibilityChangedEventPayload)
 	if stored.Eligible == nil || *stored.Eligible || !slices.Equal(stored.UnmetBlockers, waiting.hidden) {
 		t.Errorf("the event of %s stores %+v, want it held by %v", waiting.key, stored.IssueEligibility, waiting.hidden)
+	}
+}
+
+func TestTheEventOfANewIssueCountsAHiddenBlocker(t *testing.T) {
+	t.Parallel()
+	held := newHiddenBlockers(t)
+	ctx := store.WithOwnerRules(t.Context(), "POST /no-owner-rule", nil)
+	ctx = store.WithViewer(ctx, store.Viewer{Person: sightOutsider, Sees: []string{sightSeen}})
+	request := storetest.Request(t, held.rig.database).Pool
+	for number, want := range map[int]struct {
+		blocker string
+		unmet   []string
+	}{9001: {held.open, []string{held.open}}, 9002: {held.done, []string{}}} {
+		tx, err := request.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		issue := model.Issue{Key: fmt.Sprintf("%s-%d", sightSeen, number), Project: sightSeen, Number: number, Title: "New work", Status: "triage", Rank: "V"}
+		if _, err := tx.Exec(ctx, `insert into issues (key, project_key, number, title, status, created_by, rank) values ($1, $2, $3, $4, $5, '{"kind":"user","id":"outsider"}', $6)`,
+			issue.Key, issue.Project, issue.Number, issue.Title, issue.Status, issue.Rank); err != nil {
+			t.Fatalf("file %s: %v", issue.Key, err)
+		}
+		if _, err := tx.Exec(ctx, `insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, issue.Key, want.blocker); err != nil {
+			t.Fatalf("have %s block %s: %v", want.blocker, issue.Key, err)
+		}
+		event, err := events.NewBroker().Append(ctx, tx, model.Event{
+			IssueKey: &issue.Key, Type: "issue.created", Actor: model.Actor{Kind: "user", ID: sightOutsider}, Payload: model.NewIssueEventPayload(issue, model.ReferenceChanges{}),
+		})
+		if err != nil {
+			t.Fatalf("append the event of %s: %v", issue.Key, err)
+		}
+		stored := event.Payload.(model.IssueEventPayload)
+		if stored.Eligible == nil || *stored.Eligible != (len(want.unmet) == 0) || !slices.Equal(stored.UnmetBlockers, want.unmet) {
+			t.Errorf("the event of %s, which waits for %s, stores %+v, want it held by %v", issue.Key, want.blocker, stored.IssueEligibility, want.unmet)
+		}
 	}
 }

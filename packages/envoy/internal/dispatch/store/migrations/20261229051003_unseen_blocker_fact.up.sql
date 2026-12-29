@@ -1,20 +1,22 @@
--- An issue is eligible by all of its blockers, also by one whose row a policy hides from the reader. This reads the
--- fact of that one blocker as the tables' owner, in the text of store.IssueBlockerFact and store.IssueBlockerDecisionJoin.
--- The fact names no issue; a caller tells the reader the eligibility alone, never the blocker's key.
-create function public.dispatch_unseen_blocker_fact(
+-- An issue is eligible by all of its blockers, also by one whose row a policy hides from the reader. This judges that
+-- one blocker as the tables' owner, by the text of store.IssueBlockerFact and store.IssueBlockerDecisionJoin, and
+-- answers only whether issue_unmet_blockers leaves it unmet: no status, close or count of the hidden issue.
+-- It answers null unless the blocker is linked to a dependent that the viewer can read, so that a caller learns
+-- nothing about an issue by its key alone.
+create function public.dispatch_unseen_blocker_unmet(
   blocker text,
   dependent text
-) returns jsonb
+) returns boolean
 language sql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp
 as $$
-  select jsonb_build_object(
+  select cardinality(public.issue_unmet_blockers(jsonb_build_object(i.key, jsonb_build_object(
     'status', i.status,
     'close', i_delivery.close_disposition,
     'delegated', i.parent_key = (dependent),
     'integrations', i_delivery.integrations,
     'qualified', i_delivery.qualified,
-    'owed', i_delivery.owed)
+    'owed', i_delivery.owed)))) > 0
   from public.issues i
   left join lateral (
     select
@@ -232,7 +234,19 @@ as $$
     having public.issue_planned_blocker_delivery_enabled()
   ) i_delivery on true
   where i.key = blocker
+    and exists (
+      select 1
+      from public.issue_links l
+      join public.issues d on d.key = l.issue_key
+      where l.issue_key = dependent
+        and l.kind = 'blocked_by'
+        and l.target_key = blocker
+        and (
+          not (select public.dispatch_request_role())
+          or d.project_key in (select unnest((select public.dispatch_viewer_projects())))
+        )
+    )
 $$;
 
-revoke execute on function public.dispatch_unseen_blocker_fact(text, text) from public;
-grant execute on function public.dispatch_unseen_blocker_fact(text, text) to dispatch_app;
+revoke execute on function public.dispatch_unseen_blocker_unmet(text, text) from public;
+grant execute on function public.dispatch_unseen_blocker_unmet(text, text) to dispatch_app;
