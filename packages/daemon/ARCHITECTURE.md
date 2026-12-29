@@ -286,6 +286,30 @@ A fact passes through one pipeline:
   A pod's home goes with the pod; each role's `/tmp` and `/var/tmp` are on the pod's volume.
   Where the pod's launcher runs watchman as jj's file monitor for the issue's workspace, it runs it for the pod's life, in namespaces that cover every directory a role's namespace covers: any client of watchman's socket can have it run a command, and every role reaches the socket.
 
+- A Claude Code launch that names its claim takes ownership of its session before the launcher reads the session's saved files: claim, session, launch generation and an id of that one opening, in a row of the session table.
+  Each of its saves reads that row in the transaction of the write, and is refused where another opening owns the session.
+  A new opening adds an empty line to the row of each of its files, or makes the row, so a launcher that compares only a row's byte length with the one it last saved finds that the row moved.
+  For the same reason each of its saves leaves the row longer than it was.
+  The keeper maps the byte offsets of a file to those of its row, which the empty lines shift.
+  The row of the host-record file is replaced only while it holds no record, because each record says that something was handled.
+  A start writes the saved records back where the local file is missing or does not begin with them.
+  A running keeper neither saves nor confirms a file that is shorter than the saved records or differs from their last 4096 bytes.
+
+- Before a requested save answers that transcript rows or host records are saved, it reads them back from the database and compares them with the file.
+  On one connection it reads back only the records behind the prefix that it confirmed last, where the new prefix extends that one; a new connection starts again from the first byte, since it can reach a restored database.
+  The receipt of a row names its session, journal, transcript incarnation, launch generation and opening.
+  The save socket takes rows of the keeper's own transcript and a prefix of its own host-record file, and refuses a row of any other path.
+  An opening that another one replaced gets no receipt and saves nothing more.
+  A new opening notes a transcript write by a launcher that takes no ownership, as during a rollback, and each later opening reports it until the host acknowledges it with a checkpoint that is saved.
+
+- The Claude bridge reports a sent person's input as withdrawn only when exact lifecycle evidence says it was cancelled before starting.
+  Otherwise a Stop returns outcome-not-known without listing it as withdrawn.
+  A line that repeats an input (`repeats`) is a later copy of the same message.
+  It takes the place of a copy that still waits, or that went to Claude Code and has no answer yet: that copy's own line then ends as `repeat_pending`, so Claude Code gets the message once.
+  A later copy of a message that Claude Code confirmed and did not drop is refused as `repeat_pending` and never queued, so the plugin gives it back and finds the message's line in the transcript when it comes again.
+  A Stop withdraws a message only where Claude Code never got a copy of it or confirmed that it dropped each one, and its answer names the first input of each withdrawn message (`withdrawnInputs`).
+  Stable input UUIDs prevent a repeated tuple from creating another synthetic turn, and capability-negotiated inbox replies are correlated by request id so an unsettled repeat cannot block later mail.
+
 - A fresh clone checks that every object its refs reach is there, or takes the repository cache's check of exactly the history it received in place of its own.
   The cache checks that history in a repository of exactly the files its `/tar` streams, once for each snapshot, and names the snapshot's digest on each `/tar` of it; a pod skips its own `git fsck` only where its clone holds that digest's refs, packs and indexes and no other ref.
   This trusts the cache no further than the pod already does, since the pod takes the cache's indexes to name every object it reads.

@@ -252,7 +252,7 @@ describe("the SessionEnd hook with no /proc", () => {
       generation: "load-1",
       session_id: session,
       source: "startup",
-      transcript_path: null,
+      transcript_path: "/rollout.jsonl",
     })
     const result = await runCodexHook("session-end", { session_id: session }, ps, data)
     expect(result.exitCode).toBe(0)
@@ -555,7 +555,7 @@ describe("with no /proc and a ps that never answers, a ps read once the stop has
       generation: "load-1",
       session_id: "s-standby-after-stop",
       source: "startup",
-      transcript_path: null,
+      transcript_path: "/rollout.jsonl",
     })
     const standby = Bun.spawn(["sleep", "300"])
     const ps = standInPs("ps-standby-after-stop", ANSWERS)
@@ -699,7 +699,7 @@ async function writeTeardownRecords(data: string, thread: string): Promise<void>
     cwd: root,
     session_id: thread,
     source: "startup",
-    transcript_path: null,
+    transcript_path: "/rollout.jsonl",
   }
   await writeCodexSessionRecord(codexSessionRecordFile(data, process.pid), {
     ...record,

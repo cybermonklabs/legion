@@ -179,8 +179,20 @@ session that subscribed to an issue's topic subscribed for exactly that activity
 hours the stream still holds shows no receipts.
 
 `lostAnswerNotice` (`@legion/envoy-client/lost-answer`) writes what a host tells its session when no
-try of an answer to a direct post is stored: the post, the answer's text and the command on the
-post's card. After a write that may have landed, it says to read the conversation first.
+try of an answer to a direct post, or to a message outside an issue, is stored: the post, the
+answer's text and the command that sends it. After a write that may have landed, it says to read the
+conversation first.
+
+`sendDispatchAnswer` (`@legion/envoy-client/host/dispatch-answer`) sends an answer for a host with
+records and tells the session: it waits 1 s after the first failed try, doubles each wait up to one
+minute, and ends when Dispatch stores the answer, refuses it for good, or the session ends. It gives
+`post` the options of a client that sends one request, for `postDeliveryReply` to take. It tells of
+an answer to any post of a person that is not stored (`unstoredAnswerNotice`), with the words of
+`lostAnswerNotice`. After ten minutes without an accepted sign-in, `waitingAnswerNotice` says once
+that the answer waits and is sent by itself. Each notice has an id made from the attempt and its
+recipient, since one comment can reach a session by its own name and by a role. Where `beforeRecord`
+is set, the host's `tell` ends only once the notice is on disk, because the caller records the
+answer next.
 
 ## Consumer delivery
 
@@ -206,18 +218,38 @@ another session or none, whatever the follows cover, and one stored before its t
 followed (`setFollowed`) are answered `done` and never handed over. A frame delivered
 before, or stored before the current epoch began, is `late`, and a host runs no side turn for it.
 `beginEpoch` starts a new epoch for each new NATS connection. `resumePoint` is the stream id and
-the sequence below which the session holds nothing unwritten; `snapshot` and `restore` carry it
-and the follow times across a restart, and the `persist` option is offered a snapshot whenever it
-changed, so a host writes only changes. A session with no resume point of its own has its first
-consumer created at the first message the stream holds on its own agent subject, and at the
-stream's end only when it holds none, so a message stored for it before it registered reaches it.
-A registration answer that reports a gap
-or names another stream, and a frame that carries `Envoy-Gap`, call the host's `gap` once. A gap
-answered to a resume point above the consumer's start on the same stream (the stream went back
-under it, as after a restore that keeps its id) lowers the resume point to that start less one, so
-the next heartbeat is not answered the same gap; a gap answered to a resume point on another
-stream is told only as `stream_recreated`. `close`
-answers every unsettled frame, and every later one, `nak`.
+the sequence below which the session holds nothing unwritten; `snapshot` and `restore` carry it,
+the follow times, any ended role-topic times (`ended`) and their pending drain state (`drain`)
+across a restart. `adoptFollows` adds listener-only topics with follow time 0 while keeping known
+times; `endFollowsAt` stops later posts on a topic while keeping older owed frames alive until a
+frame stored past the end arrives and every owed frame settles (`endedFollowsDrained`), and a host's
+`isForSubagent` still lets a later post through that a subagent follows;
+`resumeFollows` cancels an end for an actual follow while keeping the first follow time;
+`setFollowed` neither cancels an end nor drops an undrained topic. The `persist` option receives
+changed snapshots and a notification after a durable gap confirmation becomes ready, even if that
+snapshot is unchanged.
+A session with no resume point of its own has its first consumer created at the first message
+the stream holds on its own agent subject, and at the stream's end only when it holds none, so
+a message stored for it before it registered reaches it.
+A registration answer that reports a gap or names another stream, and a frame that carries
+`Envoy-Gap`, call the host's `gap`. Keyless reports retain the legacy once-per-episode behavior.
+A gap answered to a resume point above the consumer's start on the same stream lowers that
+point to the start less one; a gap on another stream is told as `stream_recreated`.
+
+A notice's key is the listener's own (`stream_id` and `sequence`). The client compares it and sends
+it back, and reads no stream or message from it. One key can cover several losses, and messages
+that leave the stream after the notice and before the session's next answer are told by no notice
+of their own. So the words of a `retention_gap` say that more can be lost until the session takes
+its next message. A host that supplies `durableGap` advertises `confirms_gap`; it must resolve that
+callback only after the notice's conversation effect and gap record are durable.
+Reports with the same key join pending work; different keys remain distinct, even at lower
+sequences. Failure leaves the loss unconfirmed and eligible on its next report.
+The next registration carries `confirmed_gap`, and repeats it until an answer no longer
+names that loss. The following `persist` callback can request that registration; requesting it
+inside `durableGap` is too early. Snapshots contain no gap-completion authority.
+A host without `durableGap` confirms no loss. Its `gap` notice carries the `key` of a
+loss the listener names, so it can keep from telling that loss again. Closing the consumer invalidates unfinished gap
+callbacks, answers every unsettled frame `nak`, and answers every later frame `nak`.
 The delivery tells the listener why each frame is refused, and measures each refusal episode. A
 host names why it refuses with `nak(refusal)` and `close(refusal)`: `switch`, `shutdown`,
 `claim_release`, `startup_deferral` or `other` (a `nak`'s default; `close`'s is `switch`), and a
@@ -243,57 +275,81 @@ topic nothing captures yet in the session's row and its consumer's filter, with 
 check on a client's own compiled list is `pi-envoy`'s refusal of a deployment role topic
 (`ENVOY_ROLE_TOPICS`) under no kind `STORED_TOPIC_KINDS` names.
 
-## The delivery ledger
+## Durable host records
 
-`createDeliveryLedger` (`@legion/envoy-client/delivery-ledger`) is what keeps a frame from being
-shown twice: the session's consumer redelivers everything it has not acknowledged, and the ledger
-holds what the host already wrote. A
-host makes one per session process and hands it its live path's `createDeliveryDedupe`, the
-listener client and callbacks (`DeliveryLedgerHost`): the session id, the followed subjects, how
-to show a failure notice and a one-time notice, and how to
-persist a change. Role forwards reach a session as stored copies on its own subject, so they go
-through the ledger like any other frame.
+`@legion/envoy-client/host/records` defines the append-only record format and its indexed
+projection. `host/identity` owns repeat matching, `host/card-correlation` puts a message's names on
+its card as marks, `host/frame-identity` gives the identity that a
+relay frame carries, `host/record-delivery` owns delivery ordering,
+`host/follows` says whether mail is for the main conversation, `host/saved-follows` reads and writes
+the records of a session's follows, and `host/legacy-takeover` imports prior host records. Storage
+adapters implement `HostRecords`; they do not decide which messages are repeats.
 
-The ledger holds the identity of each frame the session finished with (its `event_id`, and its
-`dedupe_key` when that names its event, `ledgerIdentity`), each expiring 72 hours after it
-was recorded, at most 20,000, the oldest dropped first. A host calls
-`recordDelivered` once it wrote the frame to the session's record, before it settles the
-claim, and drops a frame `delivered` finds. A `createDeliveryDedupe` claim is settled (`settle()`)
-once the host is done with the frame, shown or not, or released as before; until then `pending()`
-reads it true. A host that hands a frame, or a failure notice,
-on without having
-written it yet (Oh My Pi holds a card sent mid-turn until the turn takes it) claims the frame and
-answers `queued`: nothing is recorded, so a process that
-ends first is sent it again after the restart, until the host calls `recordDelivered` and settles the
-claim once written. `recordDeliveredFor(sessionID, frame)` records the same way for the session a
-frame was delivered in while the host shuts down: it writes while the host's optional
-`writeSessionID()` still names that session, once `sessionID()` already answers none, and the
-ledger holds the frame from the call on (Oh My Pi records every BTW's event id so, before its side
-turn and before any reply is posted). It answers whether the write that keeps the record reached
-the host, so a caller told `false` - the host moved while the write waited behind the writes
-before it, or the write failed - reports the loss rather than settling the frame in silence.
+Two processes can serve one session, such as the server and a hook. So a `follow-change` record
+holds only what its process added and removed, and `savedFollows` merges the changes. Only a
+takeover replaces the whole list.
 
-The state holds the topics the session follows, so a host can follow them again after the
-listener reaped its interests, and the person's unfollows whose release the listener has not
-confirmed: `followedChanged(unfollowed)` records them, and `released(topics)` or a follow again
-forgets them.
-A resume releases such a topic by `releasedOnResume(entry, state, followedNow)` rather than follow
-it from the listener's entry.
-An older client ignores the added `unfollowed` field.
-`restore(snapshot)` loads what a host persisted, dropping expired ledger entries and keeping the
-state at any age. A write carries the state only when it changed. A frame the host fails to show is answered `nak` and sent again, and
-on its third delivery the host shows a notice naming it instead (`showFailureNotice`); a host whose
-delivery path failed a frame outside the relay calls `liveFailed(sessionID, envelope, error)`,
-which shows that notice at once, to the session the frame was addressed to and to no other: a
-frame that failed because the host moved on names a session that is closed here now, and nothing
-is shown or recorded for it then. It answers whether the frame was reported, so the relay settles
-a give-up nobody was told of with `nak` rather than acking a message that then exists nowhere; a
-notice shown to the session it names is reported even where the host moved before it resolved,
-and only its record waits for a host that is still on that session. `failureNoticeFields` words
-that card, and
-`envoyNoticeText` renders a notice's fields under `envoy:` in TOON, so a sender's summary that
-holds a newline stays inside its own field. Work started for one session stops, writing nothing, once
-`sessionID()` names another.
+A `Binding` names the original recipient session and journal. A conversation effect includes
+the exact entry or byte range and a receipt from that journal's current incarnation. Byte
+receipts include the canonical file id, start, end and digest of the complete row. A keeper
+receipt also names the launch generation and opening that saved it. Record-file prefix
+confirmation is separate from transcript-row confirmation.
+
+`createDeliveryCoordinator({records, ...})` returns `deliver({binding, identity, effect, ...})`.
+Each delivery has two promises: `admitted` releases the next harness handoff, and `effect`
+settles only after the effect and completion record are durable. Concurrent copies join the
+same handling. A later attempt waits for the outcome of the first one, and is admitted
+meanwhile, so it holds up no other message. A read, lookup, append or confirmation outage leaves
+handling pending rather than throwing into the relay's three-failure path. The relay continues
+progress while it waits.
+
+Adapters return `found`, `absent` or `unavailable` when reading records and looking up a
+conversation row. Only a complete successful search proves absence. An initialized missing
+file, corruption or unsupported required record is unavailable, not a fresh store.
+`findRow` finds the line of the message itself, and `findRepeat` any line that makes a new copy a
+repeat, such as the line of an earlier attempt. `confirmRow` proves that exact row is durable before a recovered
+effect suppresses a delivery. A committed completion remains handled even when a later rewind
+removes its row from the conversation.
+
+The projection retains records for the conversation's lifetime without count eviction.
+`repeats` in `host/identity` decides whether a copy is a repeat, from the names that `namesOf` gives.
+Source-bound event ids identify copies across delivery routes. A session publication also
+matches its sender and exact words. A person's exact attempt includes resource id, recipient,
+attempt and text version; older text does not reappear after a newer version was handled, except
+after a crash between the newer text's line and its record: a line cannot say which text is older. The mode is
+no part of it, since Dispatch can send one attempt again in another mode. It counts only where the
+attempt was passed over: nobody saw it and it started nothing, so a copy in another mode shows.
+An identity of a comment says `direct` where the comment is a direct post, which a host handles as
+a message, and not a mention.
+A different attempt with the same eligible key is suppressed for 72 hours after a shown effect
+or answered side question. A durably started or answered command never launches again, and no
+other text of its attempt launches either.
+Refused, withdrawn, failed and passed-over deliveries record no shown effect. A `withdrawn` one says
+`knownToDispatch` where Dispatch itself told of the withdrawal, so no later start asks about it.
+
+`createRecordProjection(binding)` incrementally reads committed suffixes. Its `prepare(batch)`
+validates a batch without exposing it; the adapter writes and confirms the bytes before
+calling the prepared batch's `commit()`. Optional unknown fields and record kinds retain their
+original bytes. Required unknown semantics stop handling. A build that adds an outcome, a mode or a
+follow operation gives that record the next `format`: an older build cannot read a new value in the
+format that it knows, and stops, also where the record says `required: false`.
+
+At startup, `computeLegacyTakeover` makes the records of confirmed legacy cards, exact person takes,
+command states and follows, and the host adds the relay position that it had saved. Acceptance alone
+does not prove that a person had a turn.
+A detected older-writer change after rollback triggers takeover again and replaces the
+follow list.
+
+Records with `capability: "unconfirmed-host"` are for a Pi host without both confirmation APIs. They
+use the same record format and matcher, but a normal write is not a durable receipt. A host selects
+its capability once, at startup, and one that has both APIs never falls back after a storage failure.
+
+`@legion/envoy-client/test/host-records-conformance` supplies the shared adapter suite. An adapter
+whose records are files also runs its cases for file mutation, a torn tail and a killed owner.
+Its deterministic entry fixture tests policy only.
+
+The old `delivery-ledger` module remains available to read the bounded legacy format during
+takeover. Its 72-hour, 20,000-entry list is not the durable handled-message authority.
 
 The host policy both plugins share sits in `@legion/envoy-client/stream-topics`, so each host keeps
 only how it shows a card, how it warns, and how it persists. `replayFollowedSubjects(

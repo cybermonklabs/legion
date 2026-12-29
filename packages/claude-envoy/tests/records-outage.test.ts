@@ -1,0 +1,96 @@
+import { expect, test } from "bun:test"
+import { turn } from "@legion/test-fixtures/fake-clock"
+import { recordsOutage } from "../src/records-outage"
+
+const FILE = "/state/records.jsonl"
+const DOWN = { kind: "unavailable", reason: "the disk is full" } as const
+const MINUTE = 60_000
+
+function tellerOnClock() {
+  let clock = 0
+  let isStopping = false
+  const told: string[] = []
+  const outage = recordsOutage({
+    show: (text) => told.push(text),
+    stopping: () => isStopping,
+    now: () => clock,
+  })
+  return {
+    outage,
+    told,
+    refusedAt(ms: number): number {
+      clock = ms
+      outage.refused(DOWN, FILE)
+      return told.length
+    },
+    openRefusedAt(ms: number): number {
+      clock = ms
+      outage.openRefused(DOWN, FILE)
+      return told.length
+    },
+    messageAt(ms: number) {
+      clock = ms
+      const message = Promise.withResolvers<void>()
+      outage.waits(message.promise)
+      return message
+    },
+    stop() {
+      isStopping = true
+    },
+  }
+}
+
+test("an outage is told once a message has waited more than a minute in it, and never without one", () => {
+  const teller = tellerOnClock()
+  expect(teller.refusedAt(0)).toBe(0)
+  expect(teller.refusedAt(10 * MINUTE)).toBe(0)
+  teller.messageAt(11 * MINUTE)
+  expect(teller.refusedAt(12 * MINUTE)).toBe(0)
+  expect(teller.refusedAt(12 * MINUTE + 1)).toBe(1)
+  expect(teller.refusedAt(30 * MINUTE)).toBe(1)
+})
+
+test("a message that was open before the outage waits from the outage on, and one that ended waits no more", async () => {
+  const teller = tellerOnClock()
+  const message = teller.messageAt(0)
+  expect(teller.refusedAt(5 * MINUTE)).toBe(0)
+  expect(teller.refusedAt(6 * MINUTE)).toBe(0)
+  message.reject(new Error("the relay closed"))
+  await turn()
+  expect(teller.refusedAt(7 * MINUTE)).toBe(0)
+})
+
+test("each outage that is told is told as over once, and the next one has a minute of its own", () => {
+  const teller = tellerOnClock()
+  teller.messageAt(0)
+  teller.refusedAt(0)
+  teller.outage.answered()
+  expect(teller.refusedAt(MINUTE + 1)).toBe(0)
+  expect(teller.refusedAt(2 * MINUTE + 2)).toBe(1)
+  teller.outage.answered()
+  teller.outage.answered()
+  expect(teller.told).toHaveLength(2)
+  expect(teller.refusedAt(3 * MINUTE)).toBe(2)
+  expect(teller.refusedAt(4 * MINUTE + 1)).toBe(3)
+})
+
+test("a start that fails for more than a minute is told without a message", () => {
+  const teller = tellerOnClock()
+  expect(teller.openRefusedAt(0)).toBe(0)
+  expect(teller.openRefusedAt(MINUTE)).toBe(0)
+  expect(teller.openRefusedAt(MINUTE + 1)).toBe(1)
+  expect(teller.openRefusedAt(9 * MINUTE)).toBe(1)
+})
+
+test("a session that stops is told neither of an outage nor of its end", () => {
+  const early = tellerOnClock()
+  early.openRefusedAt(0)
+  early.stop()
+  expect(early.openRefusedAt(2 * MINUTE)).toBe(0)
+  const late = tellerOnClock()
+  late.openRefusedAt(0)
+  expect(late.openRefusedAt(2 * MINUTE)).toBe(1)
+  late.stop()
+  late.outage.answered()
+  expect(late.told).toHaveLength(1)
+})

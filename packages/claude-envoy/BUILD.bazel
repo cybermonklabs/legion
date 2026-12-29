@@ -164,6 +164,7 @@ _CODEX_PARTITIONS = {
     "bun_test_codex_native_relay_fallback_recovery": "tests/codex-native-relay-fallback-recovery.test.ts",
     "bun_test_codex_native_relay_wait_recovery": "tests/codex-native-relay-wait-recovery.test.ts",
     "bun_test_codex_native_relay_refusal_recovery": "tests/codex-native-relay-refusal-recovery.test.ts",
+    "bun_test_codex_native_relay_accept": "tests/codex-native-relay-accept.test.ts",
     "bun_test_codex_native_relay_admission": "tests/codex-native-relay-admission.test.ts",
     "bun_test_codex_native_relay_admission_restart": "tests/codex-native-relay-admission-restart.test.ts",
 }
@@ -185,7 +186,38 @@ _CODEX_ROLE_TESTS = {
     ],
 }
 
-_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _CODEX_PARTITIONS.values() + [
+_RECORD_TESTS = [
+    "src/claude-host-records.test.ts",
+    "src/claude-keeper.test.ts",
+    "src/claude-record-rows.test.ts",
+    "src/host-file-records.test.ts",
+    "tests/claude-record-delivery.test.ts",
+    "tests/claude-record-positions.test.ts",
+    "tests/claude-record-scope.test.ts",
+    "tests/claude-record-session.test.ts",
+    "tests/claude-record-takeover.test.ts",
+    "tests/claude-two-sessions.test.ts",
+    "tests/mod-record-attribution.test.ts",
+]
+
+_RECORD_TURN_TESTS = [
+    "tests/claude-busy-note.test.ts",
+    "tests/claude-record-turns.test.ts",
+    "tests/claude-stop-told.test.ts",
+]
+
+_CODEX_RECORD_DELIVERY_TESTS = [
+    "tests/codex-record-delivery.test.ts",
+]
+
+_CODEX_RECORD_TESTS = [
+    "tests/codex-host-records.test.ts",
+    "tests/codex-record-gaps.test.ts",
+    "tests/codex-record-lineage.test.ts",
+    "tests/codex-record-takeover.test.ts",
+]
+
+_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _RECORD_TURN_TESTS + _CODEX_RECORD_TESTS + _CODEX_RECORD_DELIVERY_TESTS + [
     test_file
     for test_files in _CODEX_ROLE_TESTS.values()
     for test_file in test_files
@@ -269,6 +301,39 @@ bun_test(
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
 )
+
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = srcs,
+        data = _TEST_DATA,
+        script = "test:main",
+        tags = ["cpu:4"],
+        tmpdir_left_empty = True,
+    )
+    for name, srcs in {
+        "bun_test_records": _RECORD_TESTS,
+        "bun_test_record_turns": _RECORD_TURN_TESTS,
+    }.items()
+]
+
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = srcs,
+        data = _TEST_DATA,
+        script = "test:main",
+        tags = ["cpu:4"],
+        tmpdir_left_empty = True,
+        tools = ["codex"],
+    )
+    for name, srcs in {
+        "bun_test_codex_records": _CODEX_RECORD_TESTS,
+        "bun_test_codex_record_delivery": _CODEX_RECORD_DELIVERY_TESTS,
+    }.items()
+]
 
 bun_test(
     name = "bun_test_codex",

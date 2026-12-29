@@ -21,6 +21,8 @@ const LAST_BEFORE_TURN_PROMPTS = "2.1.332"
 
 const settled = () => new Promise<void>((resolve) => setImmediate(resolve))
 
+const NO_RECORDS = () => Promise.reject(new Error("a message without a record asks for no save"))
+
 interface Submitted {
   readonly args: PromptSubmitArgs
   readonly answer: (result: PromptSubmitResult) => void
@@ -66,14 +68,23 @@ function rig(claudeVersion: string) {
     storeDelete: async (key) => void store.delete(key),
     storeKeys: async () => [...store.keys()],
   }
-  const writer = createMessageWriter({
+  const written = createMessageWriter({
     claudeVersion: () => (isOlder ? LAST_BEFORE_TURN_PROMPTS : claudeVersion),
     engine: () => engine,
     send: (event) => events.push(event),
     sessionId: () => "session",
     isSessionOver: async (sessionId) => sessionId === left,
     sleep: () => new Promise((resolve) => sleepers.push(resolve)),
+    attribute: NO_RECORDS,
   })
+  const writer = {
+    ...written,
+    claimRow(content: readonly ModContentBlock[], uuid: string) {
+      const claim = written.claimRow(content)
+      if (claim !== undefined) written.rowStored(claim, uuid)
+      return claim?.stamp
+    },
+  }
   const write = (message: ModUnreadMessage, sessionId?: string, ...pictures: ModContentBlock[]) =>
     writer.writeMessage(engine, {
       content: [{ type: "text", text: message.text }, ...pictures],

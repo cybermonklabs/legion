@@ -30,6 +30,7 @@ import {
   readCodexPhaseNews,
   readCodexWait,
   readManagedCodexHandoff,
+  readManagedCodexHandoffsOf,
   refuseCodexWait,
   retainManagedCodexAcceptance,
   returnCodexHookTake,
@@ -401,6 +402,44 @@ test("an acceptance that meets a reader keeps the one request that holds the pro
   expect(await retainManagedCodexAcceptance(source, messageId, 1)).toMatchObject({
     proof: "the only proof",
   })
+})
+
+test("a card finds the kept handoff of its message once the phase database is free again", async () => {
+  const home = scratch()
+  const source = sourceIn(home)
+  const messageId = crypto.randomUUID()
+  const kept = await prepareManagedCodexHandoff(
+    source,
+    codexInboxDirectory(home, threadId),
+    "kept.json",
+    { dispatchMessageId: messageId, eventId: "evt-kept", content: "A person's message" },
+  )
+  await using lock = await lockFromAnotherProgram(home)
+  using statements = spyOn(Database.prototype, "exec")
+  const found = readManagedCodexHandoffsOf(source, { messageId, eventId: "evt-kept" }).catch(
+    (error: Error) => error.message,
+  )
+  await until("the read to meet the lock", () =>
+    statements.mock.results.some(({ type }) => type === "throw"),
+  )
+  await lock.release()
+  expect(await found).toEqual([kept])
+})
+
+test("a phase database of an earlier build that meets a writer still gets the attempt's column", async () => {
+  const home = scratch()
+  const source = sourceIn(home)
+  await readCodexPhaseNews(source, false)
+  using database = new Database(databaseIn(home))
+  database.run("ALTER TABLE managed_handoff DROP COLUMN attempt")
+  {
+    using locks = meetLocks("a writer", undefined)
+    await readCodexPhaseNews(source, false)
+    expect(locks.opens()).toBe(2)
+  }
+  expect(
+    database.query("SELECT name FROM pragma_table_info('managed_handoff')").all(),
+  ).toContainEqual({ name: "attempt" })
 })
 
 test("a queue attempt that meets a reader checks the queue again and places its receipt once", async () => {
