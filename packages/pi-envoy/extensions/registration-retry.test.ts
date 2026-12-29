@@ -101,6 +101,7 @@ async function withOutageHost<T>(
     readonly branch?: readonly unknown[];
     readonly transcripts?: boolean;
     readonly drop?: (customType: string, data: unknown) => boolean;
+    readonly refuse?: (customType: string, data: unknown) => boolean;
     readonly records?: Readonly<Record<string, readonly unknown[]>>;
     readonly startMs: number;
     readonly answer: (
@@ -194,6 +195,8 @@ async function withOutageHost<T>(
             ...fixture.pi,
             appendEntry: (customType, data) => {
               if (options.drop?.(customType, data) === true) return;
+              if (options.refuse?.(customType, data) === true)
+                throw new Error("the session file refused the write");
               fixture.pi.appendEntry(customType, data);
               transcripts.set(hostID, [
                 ...(transcripts.get(hostID) ?? []),
@@ -304,6 +307,7 @@ interface ToolTopics {
   readonly holdClaim: () => { readonly arrived: () => boolean; readonly release: () => void };
   readonly answerHolders: (answer: "unknown" | Readonly<Record<string, string>>) => void;
   readonly removal: (topic: string, storedAt?: Date) => void;
+  readonly seedRow: (sessionID: string, topics: readonly string[]) => void;
 }
 
 async function withToolTopics<T>(
@@ -313,6 +317,7 @@ async function withToolTopics<T>(
     readonly transcripts?: boolean;
     readonly rows?: true;
     readonly drop?: (customType: string, data: unknown) => boolean;
+    readonly refuse?: (customType: string, data: unknown) => boolean;
     readonly records?: Readonly<Record<string, readonly unknown[]>>;
     readonly firstID?: string;
     readonly sessionFile?: string;
@@ -364,6 +369,7 @@ async function withToolTopics<T>(
         startMs: 0,
         transcripts: options.transcripts,
         drop: options.drop,
+        refuse: options.refuse,
         answer: async (registration) => {
           received.push(registration);
           const answer = await answerTo(registration);
@@ -568,6 +574,9 @@ async function withToolTopics<T>(
               }),
               storedAt
             );
+          },
+          seedRow: (sessionID, topics) => {
+            rows.set(sessionID, [...new Set([...(rows.get(sessionID) ?? []), ...topics])]);
           },
         });
       }
@@ -4740,7 +4749,7 @@ describe("envoy OMP extension", () => {
                       rowProbe(() => queued.length > 0)
                     );
                     expect(queued).toEqual([{ sessionID: a, hostID: c, own: false }]);
-                    expect(releases).toEqual([{ hostID: c, topics: removedTopics }]);
+                    expect(releases).toEqual([]);
                     expect(session.unsubscribes).toEqual([{ sessionID: a, topics: removedTopics }]);
                     const unsubscribeCalls = calls.filter(
                       (call) => call.path === "/v1/interests/unsubscribe"
@@ -4780,7 +4789,6 @@ describe("envoy OMP extension", () => {
                     const beforeRemoval = [
                       "A-subscribe-and-ledger-flush-completed",
                       "A-reconnect-parked",
-                      "C-ledger-released-returned",
                       "C-empty-registration-queued",
                     ];
                     expect(order).toEqual(beforeRemoval);
@@ -7008,6 +7016,160 @@ describe("envoy OMP extension", () => {
           )
         )()
     );
+
+    describe("what the subscription tools answer and the ledger keeps", () => {
+      const SHORT_OWN = "team.own";
+      const failingRemovals = () => {
+        const previous = rowFetch();
+        globalThis.fetch = standInFetch(async (input, init) => {
+          if (new URL(input.toString()).pathname === "/v1/interests/unsubscribe")
+            return Response.json({ error: "listener overloaded" }, { status: 503 });
+          return previous(input, init);
+        });
+        return () => {
+          globalThis.fetch = previous;
+        };
+      };
+      const written = (session: ToolTopics) =>
+        newestReplayState(session.host.context.sessionManager.getEntries());
+
+      test(
+        "a subscribe whose registration lands as the session stops answers that it did not save the subscription",
+        inRow(() =>
+          withToolTopics(
+            "saved-subscribe-stopping",
+            async (session) => {
+              const a = session.host.context.sessionManager.getSessionId();
+              const first = await session.tool("envoy_subscribe", { topics: [OWN] });
+              expect(first.details.added).toEqual([OWN]);
+              const restore = failingRemovals();
+              let dropped: ToolResult;
+              try {
+                dropped = await session.tool("envoy_unsubscribe", { topics: [OWN] });
+              } finally {
+                restore();
+              }
+              expect(dropped.details.registrationError).toBeDefined();
+              expect(written(session)?.unfollowed).toContain(OWN);
+              const held = session.hold(OWN);
+              const asking = session.tool("envoy_subscribe", { topics: [OWN] });
+              await until(
+                "the subscribe's registration at the listener",
+                rowProbe(() => held.at() >= 0)
+              );
+              const shutdown = session.host.fixture.handlers.get("session_shutdown");
+              if (shutdown === undefined) throw new Error("the extension has no shutdown hook");
+              const stopping = Promise.resolve(shutdown({}, session.host.context));
+              held.release();
+              const answer = await asking;
+              await stopping;
+              expect(session.row(a)).toContain(OWN);
+              expect(written(session)?.unfollowed).toContain(OWN);
+              expect(answer.content[0]?.text?.startsWith("Subscribed:")).toBe(false);
+              expect(answer.details.saveError).toBeDefined();
+            },
+            { transcripts: true, rows: true }
+          )
+        )
+      );
+
+      test(
+        "a subscribe whose ledger write fails answers that it did not save the subscription",
+        inRow(() => {
+          let refusing = false;
+          return withToolTopics(
+            "saved-subscribe-refused",
+            async (session) => {
+              const a = session.host.context.sessionManager.getSessionId();
+              refusing = true;
+              const answer = await session.tool("envoy_subscribe", { topics: [OWN] });
+              refusing = false;
+              expect(session.row(a)).toContain(OWN);
+              expect(written(session)?.topics ?? []).not.toContain(OWN);
+              expect(answer.content[0]?.text?.startsWith("Subscribed:")).toBe(false);
+              expect(answer.details.saveError).toBeDefined();
+              const again = await session.tool("envoy_subscribe", { topics: [OWN] });
+              expect(written(session)?.topics).toContain(OWN);
+              expect(again.details.saveError).toBeUndefined();
+            },
+            {
+              transcripts: true,
+              rows: true,
+              refuse: (kind) => refusing && kind === REPLAY_STATE_ENTRY,
+            }
+          );
+        })
+      );
+
+      test(
+        "an unsubscribe whose ledger write fails answers that it did not save the unsubscribe",
+        inRow(() => {
+          let refusing = false;
+          return withToolTopics(
+            "saved-unsubscribe-refused",
+            async (session) => {
+              const subscribed = await session.tool("envoy_subscribe", { topics: [OWN] });
+              expect(subscribed.details.saveError).toBeUndefined();
+              expect(written(session)?.topics).toContain(OWN);
+              refusing = true;
+              const answer = await session.tool("envoy_unsubscribe", { topics: [OWN] });
+              refusing = false;
+              expect(written(session)?.topics).toContain(OWN);
+              expect(answer.content[0]?.text?.startsWith("Unsubscribed:")).toBe(false);
+              expect(answer.details.saveError).toBeDefined();
+            },
+            {
+              transcripts: true,
+              rows: true,
+              refuse: (kind) => refusing && kind === REPLAY_STATE_ENTRY,
+            }
+          );
+        })
+      );
+
+      test.each(["a replayed removal", "an unsubscribe"] as const)(
+        "%s sent without the session's short-key map keeps the unfollowed mark, so the next recovery removes the short form",
+        (removal) => {
+          const query = `unmapped-removal-${removal.replaceAll(" ", "-")}`;
+          return inRow(() =>
+            withToolTopics(
+              query,
+              async (session) => {
+                const a = session.host.context.sessionManager.getSessionId();
+                const subscribed = await session.tool("envoy_subscribe", { topics: [OWN] });
+                expect(subscribed.details.added).toEqual([OWN]);
+                session.seedRow(a, [SHORT_OWN]);
+                expect(session.row(a)).toEqual(expect.arrayContaining([OWN, SHORT_OWN]));
+                if (removal === "a replayed removal") {
+                  session.removal(OWN);
+                  await until(
+                    "the replayed removal's listener unsubscribe",
+                    rowProbe(() => session.unsubscribes.some(({ topics }) => topics.includes(OWN)))
+                  );
+                  await settle();
+                } else {
+                  const answer = await session.tool("envoy_unsubscribe", { topics: [OWN] });
+                  expect(answer.details.removed).toEqual([OWN]);
+                }
+                expect((await session.followed()).includes(OWN)).toBe(false);
+                expect(session.row(a)).toContain(SHORT_OWN);
+                session.answerReads(a, "row");
+                await session.host.switchTo(a);
+                await settle();
+                expect(session.row(a)).not.toContain(SHORT_OWN);
+                expect(session.row(a)).not.toContain(OWN);
+                expect((await session.followed()).includes(OWN)).toBe(false);
+              },
+              {
+                transcripts: true,
+                rows: true,
+                reads: { [`ses_${query.replaceAll("-", "_")}`]: "unknown" },
+              }
+            )
+          )();
+        }
+      );
+    });
 
     describe("a switch while a pass waits, and the role a switch keeps or ends", () => {
       const REVIEWER = "legion-reviewer";
@@ -16755,37 +16917,54 @@ describe("envoy OMP extension", () => {
           for (const row of [
             {
               name: "a live confirmed hold keeps T under unknown row and holder reads",
+              branch: "no-opening",
               read: "unknown",
               grant: true,
               kept: true,
+              flip: false,
               topics: { [ROLE]: [ROLE_TOPIC], [REVIEWER]: [ROLE_TOPIC] },
             },
             {
               name: "a live confirmed hold keeps T under a known row without T",
+              branch: "no-opening",
               read: "known",
               grant: true,
               kept: true,
+              flip: false,
               topics: { [ROLE]: [ROLE_TOPIC], [REVIEWER]: [ROLE_TOPIC] },
             },
             {
               name: "removal control: T that no live hold covers is unregistered",
+              branch: "no-opening",
               read: "unknown",
               grant: false,
               kept: false,
+              flip: false,
               topics: { [ROLE]: [ROLE_TOPIC], [REVIEWER]: [REVIEWS] },
             },
             {
-              name: "removal control: a live confirmed hold whose target excludes T leaves T unregistered",
+              name: "removal control: a withheld confirmed hold whose target excludes T leaves T unregistered",
+              branch: "opening",
               read: "unknown",
               grant: true,
               kept: false,
+              flip: false,
+              topics: { [ROLE]: [ROLE_TOPIC], [REVIEWER]: [REVIEWS] },
+            },
+            {
+              name: "removal control: a withheld confirmed hold whose target excludes T leaves T unregistered while the read's transcript names another role",
+              branch: "no-opening",
+              read: "known",
+              grant: true,
+              kept: false,
+              flip: true,
               topics: { [ROLE]: [ROLE_TOPIC], [REVIEWER]: [REVIEWS] },
             },
           ] as const) {
             test(
-              `addressed decision propagation: R1 no-opening recovery cleanup: ${row.name}`,
+              `addressed decision propagation: R1 ${row.branch} recovery cleanup: ${row.name}`,
               inRow(async () => {
-                const query = `addressed-decision-r1-${row.read}-${row.grant}-${row.kept}`;
+                const query = `addressed-decision-r1-${row.read}-${row.grant}-${row.kept}${row.flip ? "-flip" : ""}`;
                 const a = `ses_${query.replaceAll("-", "_")}`;
                 const lane = `notifications.role.${REVIEWER}`;
                 const gate = Promise.withResolvers<void>();
@@ -16824,10 +17003,15 @@ describe("envoy OMP extension", () => {
                             const manager = session.host.context.sessionManager;
                             const branch = manager.getBranch;
                             let changed = false;
+                            let flipped = false;
                             Object.defineProperty(manager, "getBranch", {
                               configurable: true,
                               value: () =>
-                                changed ? [roleRecord(REVIEWER)] : (branch?.call(manager) ?? []),
+                                flipped
+                                  ? [roleRecord(ROLE)]
+                                  : changed
+                                    ? [roleRecord(REVIEWER)]
+                                    : (branch?.call(manager) ?? []),
                             });
                             try {
                               armed = true;
@@ -16864,7 +17048,23 @@ describe("envoy OMP extension", () => {
                               session.answerReads(a, row.read === "known" ? [agent(a)] : "unknown");
                               session.answerHolders("unknown");
                               const recoverFrom = calls.length;
-                              await session.host.switchTo(a);
+                              if (row.flip) {
+                                const previous = rowFetch();
+                                globalThis.fetch = standInFetch(async (input, init) => {
+                                  if (new URL(input.toString()).pathname === `/v1/roles/${ROLE}`)
+                                    flipped = false;
+                                  return previous(input, init);
+                                });
+                                flipped = true;
+                                try {
+                                  await session.host.switchTo(a);
+                                } finally {
+                                  flipped = false;
+                                  globalThis.fetch = previous;
+                                }
+                              } else {
+                                await session.host.switchTo(a);
+                              }
                               await settle();
                               const recovered = calls.slice(recoverFrom);
                               const rowReads = recovered.filter(
@@ -16875,7 +17075,7 @@ describe("envoy OMP extension", () => {
                                 expect(rowReads[0]?.answer).toMatchObject({ topics: [agent(a)] });
                               }
                               const holderReads = recovered.filter(
-                                (call) => call.path === `/v1/roles/${REVIEWER}`
+                                (call) => call.path === `/v1/roles/${row.flip ? ROLE : REVIEWER}`
                               );
                               expect(holderReads[0]?.status).toBe(503);
                               const sentT = unsubscribesOf(recovered, a, ROLE_TOPIC).length > 0;
@@ -16935,6 +17135,152 @@ describe("envoy OMP extension", () => {
               })
             );
           }
+
+          test(
+            "a role subject a project 403 took before the claim holds the claim until the settlement's row read removes it",
+            inRow(() => {
+              const query = "refused-before-claim";
+              const a = `ses_${query.replaceAll("-", "_")}`;
+              return withRoleTopic(
+                () =>
+                  withToolTopics(
+                    query,
+                    (session) =>
+                      withTopicWire(session, async (calls) => {
+                        expect(grantsOf(calls)).toEqual([]);
+                        expect((await session.followed()).includes(ROLE_TOPIC)).toBe(true);
+                        expect(session.row(a)).toContain(ROLE_TOPIC);
+                        const refused = session.hold(ROLE_TOPIC, () =>
+                          Response.json(projectRefusal([ROLE_TOPIC], "topic_not_in_project"), {
+                            status: 403,
+                          })
+                        );
+                        refused.release();
+                        await session.reconnect();
+                        await settle();
+                        expect((await session.followed()).includes(ROLE_TOPIC)).toBe(false);
+                        expect(session.row(a)).toContain(ROLE_TOPIC);
+                        const claimFrom = calls.length;
+                        await session.host.treeTo([
+                          ...session.host.context.sessionManager.getEntries(),
+                          roleRecord(REVIEWER),
+                        ]);
+                        await settle();
+                        expect(grantsOf(calls.slice(claimFrom))[0]).toMatchObject({
+                          body: { session_id: a, role: REVIEWER },
+                        });
+                        await moveAndBeat(session, a);
+                        const sinceClaim = calls.slice(claimFrom);
+                        const removedT = sinceClaim.findIndex(
+                          (call) => unsubscribesOf([call], a, ROLE_TOPIC).length > 0
+                        );
+                        const carriedV = sinceClaim.findIndex(
+                          (call) => registrationsCarrying([call], a, REVIEWS).length > 0
+                        );
+                        expect({
+                          rowT: session.row(a).includes(ROLE_TOPIC),
+                          liveT: (await session.followed()).includes(ROLE_TOPIC),
+                          liveV: (await session.followed()).includes(REVIEWS),
+                          removedBeforeV: removedT >= 0 && carriedV > removedT,
+                        }).toEqual({ rowT: false, liveT: false, liveV: true, removedBeforeV: true });
+                        await subscribeLegionNotice(a, NOTICE, session.host.context, REVIEWER);
+                      }),
+                    {
+                      firstID: a,
+                      transcripts: true,
+                      rows: true,
+                      claims: "grant",
+                      records: { [a]: [roleRecord(ROLE)] },
+                      drop: (kind) => kind === CONSUMER_STATE_ENTRY,
+                      start: async (host) => {
+                        const previous = rowFetch();
+                        globalThis.fetch = standInFetch(async (input, init) =>
+                          new URL(input.toString()).pathname === "/v1/roles/set"
+                            ? Response.json({ error: "listener overloaded" }, { status: 503 })
+                            : previous(input, init)
+                        );
+                        try {
+                          await host.start();
+                        } finally {
+                          globalThis.fetch = previous;
+                        }
+                      },
+                    }
+                  ),
+                { [ROLE]: [ROLE_TOPIC], [REVIEWER]: [REVIEWS] }
+              );
+            })
+          );
+
+          test(
+            "a settlement's row read leaves a role subject whose removal is still in flight to that removal and sends no second one",
+            inRow(() => {
+              const query = "settle-removal-in-flight";
+              const a = `ses_${query.replaceAll("-", "_")}`;
+              const b = `${a}_b`;
+              return withRoleTopic(
+                () =>
+                  withToolTopics(
+                    query,
+                    (session) =>
+                      withTopicWire(session, async (calls) => {
+                        expect(session.row(a)).toContain(ROLE_TOPIC);
+                        expect((await session.followed()).includes(ROLE_TOPIC)).toBe(true);
+                        const previous = rowFetch();
+                        const reached = Promise.withResolvers<void>();
+                        const release = Promise.withResolvers<void>();
+                        let paused = false;
+                        globalThis.fetch = standInFetch(async (input, init) => {
+                          const request =
+                            typeof init?.body === "string" ? JSON.parse(init.body) : {};
+                          if (
+                            !paused &&
+                            new URL(input.toString()).pathname === "/v1/interests/unsubscribe" &&
+                            request.session_id === a &&
+                            Array.isArray(request.topics) &&
+                            request.topics.includes(ROLE_TOPIC)
+                          ) {
+                            paused = true;
+                            reached.resolve();
+                            await release.promise;
+                          }
+                          return previous(input, init);
+                        });
+                        try {
+                          const from = calls.length;
+                          await session.tool("envoy_role_set", { role: REVIEWER });
+                          await settled("the closing removal of the role moved off", reached.promise);
+                          expect(session.row(a)).toContain(ROLE_TOPIC);
+                          session.answerReads(a, "row");
+                          session.answerHolders({ [REVIEWER]: a });
+                          await session.host.switchTo(b, "new");
+                          const back = session.host.switchTo(a, "resume");
+                          await settle();
+                          release.resolve();
+                          await back;
+                          await settle();
+                          expect({
+                            rowT: session.row(a).includes(ROLE_TOPIC),
+                            removals: unsubscribesOf(calls.slice(from), a, ROLE_TOPIC).length,
+                          }).toEqual({ rowT: false, removals: 1 });
+                        } finally {
+                          release.resolve();
+                          globalThis.fetch = previous;
+                        }
+                      }),
+                    {
+                      firstID: a,
+                      transcripts: true,
+                      rows: true,
+                      claims: "grant",
+                      records: { [a]: [roleRecord(ROLE)] },
+                      drop: (kind) => kind === CONSUMER_STATE_ENTRY,
+                    }
+                  ),
+                { [ROLE]: [ROLE_TOPIC], [REVIEWER]: [REVIEWS] }
+              );
+            })
+          );
 
           test(
             "addressed decision propagation: M5 a return voids its earlier visit's witness",
@@ -18029,6 +18375,64 @@ describe("envoy OMP extension", () => {
                 ),
                 followed: (await session.followed()).includes(OWN),
               }).toEqual({ already: [OWN], carried: true, followed: true });
+            },
+            { transcripts: true, rows: true }
+          )
+        )
+      );
+
+      test(
+        "a subscribe after a move no session event announced whose registration fails, then a move back before any pass, leaves the topic followed only where it is recorded",
+        inRow(() =>
+          withToolTopics(
+            "switch-moved-failed-back",
+            async (session) => {
+              const id = session.host.context.sessionManager.getSessionId();
+              session.host.moveTo(`${id}_b`);
+              const refused = session.hold(OWN, () =>
+                Response.json({ error: "refused" }, { status: 400 })
+              );
+              refused.release();
+              const subscribed = await session.tool("envoy_subscribe", { topics: [OWN] });
+              session.host.moveTo(id);
+              const endsAt = session.host.timeline.now + SESSION_HEARTBEAT_MS;
+              await session.host.run(() => endsAt);
+              const followed = (await session.followed()).includes(OWN);
+              expect({
+                failed: subscribed.details.registrationError !== undefined,
+                followed,
+                recorded: recordedTopics(session).includes(OWN),
+              }).toEqual({ failed: true, followed, recorded: followed });
+            },
+            { transcripts: true, rows: true }
+          )
+        )
+      );
+
+      test(
+        "a subscribe after a move no session event announced, accepted for one topic and refused for another, leaves the session moved back to and stays with the session it was credited to",
+        inRow(() =>
+          withToolTopics(
+            "switch-moved-accepted-back",
+            async (session) => {
+              const id = session.host.context.sessionManager.getSessionId();
+              const next = `${id}_b`;
+              session.host.moveTo(next);
+              const refused = session.hold(LATER, () =>
+                Response.json(projectRefusal([LATER], "topic_not_in_project"), { status: 403 })
+              );
+              refused.release();
+              const subscribed = await session.tool("envoy_subscribe", { topics: [OWN, LATER] });
+              session.host.moveTo(id);
+              const endsAt = session.host.timeline.now + SESSION_HEARTBEAT_MS;
+              await session.host.run(() => endsAt);
+              const followedBack = (await session.followed()).includes(OWN);
+              await session.host.switchTo(next, "resume");
+              expect({
+                accepted: subscribed.details.added,
+                followedBack,
+                followedAtOwner: (await session.followed()).includes(OWN),
+              }).toEqual({ accepted: [OWN], followedBack: false, followedAtOwner: true });
             },
             { transcripts: true, rows: true }
           )
