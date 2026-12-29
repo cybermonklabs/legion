@@ -149,6 +149,7 @@ Each admitted request dials a connection of its own, writes only within 30 secon
 
 A refusal under an installation's key stops that installation for the rest of the pass: a rate limit GitHub answered, a recorded hold, or the installation's allowance.
 The pass pins its cursor before the receipt the refusal stopped, the first pin only, and goes on with the receipts of other owners.
+After that pin it also passes over an owed receipt whose key holds a live claim, so a pinned scan gives its bound to receipts a read can repair.
 Any other refusal stops the pass, such as the pass budget, key 0's allowance, the clock, the fence or a count that failed.
 The cursor then stays at the last receipt read, so the next pass reads the refused receipt first.
 A read whose request was refused before it was sent releases its claim, and a later pass reads its receipt.
