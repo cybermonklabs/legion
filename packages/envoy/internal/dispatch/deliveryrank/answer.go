@@ -1,29 +1,30 @@
 package deliveryrank
 
-import "slices"
+import (
+	"context"
+	"slices"
 
-// BandEntries gives the two ordered parts of a non-empty band.
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
 type BandEntries struct {
 	Band     Band     `json:"band" enum:"all"`
 	Returned []string `json:"returned" nullable:"false"`
 	Starting []string `json:"starting" nullable:"false"`
 }
 
-// Holder says whether the first waiting key ranks above an issue holding a slot.
 type Holder struct {
 	Issue      string `json:"issue"`
 	BelowFirst bool   `json:"below_first"`
 }
 
-// ReadSet records a value keyed by each issue and project of a decision: the sequence read, or
-// the rank revision.
 type ReadSet struct {
 	Issues   map[string]int64 `json:"issues" nullable:"false"`
 	Projects map[string]int64 `json:"projects" nullable:"false"`
 }
 
-// Answer holds the rank decision or an unread result, never both. First is "" when no key
-// waits for a slot.
 type Answer struct {
 	Project   string
 	Bands     []BandEntries
@@ -34,11 +35,6 @@ type Answer struct {
 	Unread    *Unread
 }
 
-// BuildAnswer assembles the parts for the exact project and key lists of a load. The line is one
-// band, All, when it holds a key: its returned keys in the order sent, then its starting keys in
-// rank order (CompareRanked). waiting is the keys of returned and starting that wait for a slot.
-// First is the first of them in the line, and a holder is below it only when First ranks above
-// the holder. The answer grows with the request: one entry per key.
 func BuildAnswer(project string, returned, starting, holding, waiting []string, loaded Loaded) Answer {
 	if loaded.Unread != nil {
 		return Answer{Project: project, Unread: loaded.Unread}
@@ -65,8 +61,6 @@ func BuildAnswer(project string, returned, starting, holding, waiting []string, 
 	return answer
 }
 
-// firstWaiting is the first key of waiting in the line: band by band, each band's returned keys
-// and then its starting keys.
 func firstWaiting(bands []BandEntries, waiting []string) string {
 	if len(waiting) == 0 {
 		return ""
@@ -87,53 +81,77 @@ func firstWaiting(bands []BandEntries, waiting []string) string {
 	return ""
 }
 
-// inRankOrder is keys, each a key the load ranked, highest first by CompareRanked.
 func (data Loaded) inRankOrder(keys []string) []string {
 	ordered := slices.Clone(keys)
 	if ordered == nil {
 		ordered = []string{}
 	}
-	slices.SortFunc(ordered, func(a, b string) int { return int(CompareRanked(data.ranked[a], data.ranked[b])) })
+	slices.SortFunc(ordered, func(a, b string) int {
+		return int(CompareAdmission(data.admission(a), data.admission(b)))
+	})
 	return ordered
 }
 
-// RankLink is one stored blocked_by link, from dependent to prerequisite.
+func (data Loaded) admission(key string) Admission {
+	return Admission{Ranked: data.ranked[key], Standing: data.standing[key]}
+}
+
+// UnorderedStatuses is the statuses whose issues a project's committed order leaves out: an issue
+// that is done, in triage, in the icebox or on the backlog waits for no slot.
+var UnorderedStatuses = []string{"done", "triage", "icebox", "backlog"}
+
+// ProjectOrder is a project's committed delivery-rank order: Keys, its issues of no status of
+// UnorderedStatuses, in the order CompareAdmission gives them (each rank the highest of its own
+// and of each issue of any project it blocks through unfinished blocked_by links, and at one rank
+// an eligible active issue before one in todo, as R48 asks), and Revision, the project's
+// delivery-rank revision. Unread says why the order cannot be read, as Load says it, and then Keys
+// is nil.
+type ProjectOrder struct {
+	Revision int64
+	Keys     []string
+	Unread   *Unread
+}
+
+// ReadProjectOrder reads project's ProjectOrder from tx, with every project's issues as the
+// inputs of its ranks.
+func ReadProjectOrder(ctx context.Context, tx pgx.Tx, project string) (ProjectOrder, error) {
+	var keys []string
+	var revision int64
+	if err := tx.QueryRow(ctx, `
+		select array(select key from issues where project_key = $1 and status <> all($2::text[]) order by key),
+		       `+store.ProjectRankRevisionOf("$1"), project, UnorderedStatuses).Scan(&keys, &revision); err != nil {
+		return ProjectOrder{}, readFailure(ctx, "read the issues of the project's committed delivery-rank order", err)
+	}
+	data, err := newLoaded().rank(ctx, tx, keys, everyProject, MaxClosure)
+	if err != nil {
+		return ProjectOrder{}, err
+	}
+	if data.Unread != nil {
+		return ProjectOrder{Revision: revision, Unread: data.Unread}, nil
+	}
+	return ProjectOrder{Revision: revision, Keys: data.inRankOrder(keys)}, nil
+}
+
 type RankLink struct {
 	Issue     string `json:"issue"`
 	BlockedBy string `json:"blocked_by"`
 }
 
-// OrderEntry is one issue of an order across projects.
 type OrderEntry struct {
-	Issue string `json:"issue"`
-	// Inherits is true when the issue's effective rank is another issue's own rank.
-	Inherits bool `json:"inherits"`
-	// RankSource names the issue whose own rank is the effective rank, where the issue inherits
-	// it; it is left out otherwise. LoadAcross reads no issue the caller cannot read, so the
-	// caller can read it.
-	RankSource string `json:"rank_source,omitempty"`
-	// RankChain is a deterministic path of blocked_by links from RankSource to Issue.
-	// An issue that keeps its own rank has an empty chain.
-	RankChain []RankLink `json:"rank_chain" nullable:"false"`
-	// RankInputs names every distinct readable unfinished dependent, including those that
-	// do not supply the winning rank, in key byte order. It excludes Issue itself.
-	RankInputs []string `json:"rank_inputs" nullable:"false"`
-	// DoneBoundary names the distinct readable done issues blocked_by Issue or a RankInput,
-	// in key byte order. The dependency walk stops at them until they reopen.
-	DoneBoundary []string `json:"done_boundary" nullable:"false"`
+	Issue        string     `json:"issue"`
+	Inherits     bool       `json:"inherits"`
+	RankSource   string     `json:"rank_source,omitempty"`
+	RankChain    []RankLink `json:"rank_chain" nullable:"false"`
+	RankInputs   []string   `json:"rank_inputs" nullable:"false"`
+	DoneBoundary []string   `json:"done_boundary" nullable:"false"`
 }
 
-// Across holds the order of exact keys of any projects or an unread result, never both. Beside an
-// order, StackLending is the merge window's stored stack lending to those keys, never nil.
 type Across struct {
 	Order        []OrderEntry
 	StackLending []StackLending
 	Unread       *Unread
 }
 
-// BuildAcross orders the exact keys of a LoadAcross by CompareRanked, highest first, and explains
-// each rank using its source path, all unfinished inputs and the nearest done boundary. It answers
-// the stack lending the load read beside the order, an empty one where it read none.
 func BuildAcross(keys []string, loaded Loaded) Across {
 	if loaded.Unread != nil {
 		return Across{Unread: loaded.Unread}

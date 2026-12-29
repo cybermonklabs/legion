@@ -10,7 +10,7 @@ import (
 
 // rules.go is the reading of R1 itself: every issue the project has Legion phase work for, open
 // or closed, with its hours by phase, its work time, its review rounds, whether it is its tree's
-// root and which tree it is in, and beside them the hours on the bar of each role the deployment
+// root and which tree it is in, and beside them the hours on the bar of each role its plan
 // defines that it stood at a step of, which dispatch://INFRA-5577's R2 has this reading follow.
 //
 // The words each rule is read from are quoted above it. Where R1 names a thing the Legion
@@ -19,9 +19,10 @@ import (
 // file's own.
 
 // The phases the daemon reports, written out here rather than taken from another package, so
-// this reading stands on the words and not on another reader's constants. `step` is "Runs each
-// step of a role the deployment defines (`roles` in `legion.yaml`)", whatever the type its
-// settings give that step, and `verifying` is where an issue whose pull request merged waits for
+// this reading stands on the words and not on another reader's constants. `step` "Runs each
+// step of a role the issue's plan defines (a `plan_role` block, or a role file of the issue's
+// repository)", whatever the type its plan gives that role, and `verifying` is where an issue whose
+// pull request merged waits for
 // the checks of its Verification document before its close (the Legion concepts' table of
 // phases).
 const (
@@ -87,7 +88,7 @@ const (
 // b74df7a79b), `verifying` has a column of its own after merging for a merged issue whose close
 // waits for its checks, `awaiting_children` has a column of its own for a parent waiting on its
 // open children (dispatch://INFRA-3320), and `step` has a column of its own between reviewing and
-// accepting for an issue at a step of a role the deployment defines, giving the board fourteen
+// accepting for an issue at a step of a role the issue's plan defines, giving the board fourteen
 // columns. Such a step is a phase the daemon reports, so an hour at it is the step's and never
 // `other`, of whichever type the deployment gave the step: neither testing nor reviewing holds it.
 // Any hour of `awaiting_children` while a child is working is already removed with the root's child
@@ -112,7 +113,7 @@ var parts = []struct {
 }
 
 // childWorkingPhases are the phases "from planning to awaiting merge": a root with a child in
-// one of them is waiting on that child. `step` is one of them: a role the deployment defines
+// one of them is waiting on that child. `step` is one of them: a role the issue's plan defines
 // works the child there, at a place among its task's steps. `awaiting_children` is one of them
 // too: a child enters it while waiting on children of its own that are still at work, so its root
 // waits on it. `verifying` is none of them, as `held` is none: nothing of a merged child that
@@ -122,7 +123,7 @@ var childWorkingPhases = []string{
 	phaseRetro, phaseMerging, phaseAwaitingMerge, phaseAwaitingChildren,
 }
 
-// phaseSpan is one stretch of one phase, and for a stretch of `step` the role the deployment
+// phaseSpan is one stretch of one phase, and for a stretch of `step` the role the issue's plan
 // defines whose step it is: "" for every other phase, and for a step no word named a role of.
 type phaseSpan struct {
 	phase   string
@@ -172,7 +173,7 @@ func newReading(held *population) *reading {
 	return r
 }
 
-// factsOf is one issue's five facts, and its hours on the bar of each role the deployment defines
+// factsOf is one issue's five facts, and its hours on the bar of each role an issue's plan defines
 // that it stood at a step of.
 func (r *reading) factsOf(key string) Facts {
 	// "Work time to merge: hours from the issue's first worker event to its close, minus any
@@ -220,7 +221,7 @@ func (r *reading) phaseHours(key string, bars []span) map[string]float64 {
 	return hours
 }
 
-// stepBars is the hours on the bar of each role the deployment defines that the issue stood at a
+// stepBars is the hours on the bar of each role an issue's plan defines that the issue stood at a
 // step of, by role: a step of such a role and its runs "give that role a bar of its own"
 // (dispatch://INFRA-5577's spec, R2). A bar holds every hour of the work time its phase holds,
 // whatever else held the issue through it, so the bar of such a role is the work time the issue
@@ -591,7 +592,7 @@ func (r *reading) slotStretches(key string) []span {
 // The things the event log says about an issue's phase, and the order those that fall at one
 // moment are read in: a role's first event is the earliest word on a change, the handoff that
 // starts the next phase is the next, the status the workflow wrote with it the next, and a run of
-// a step of a role the deployment defines, which Dispatch records itself, the last word: a run's
+// a step of a role the issue's plan defines, which Dispatch records itself, the last word: a run's
 // end before a run's start, so a run that starts where another ended is the phase from then.
 const (
 	fromRole = iota
@@ -602,7 +603,7 @@ const (
 )
 
 // logMark is one moment the event log says the issue's phase changed, what says so, the role the
-// deployment defines whose step a `step` mark starts, and its rank: where the phase stands on the
+// issue's plan defines whose step a `step` mark starts, and its rank: where the phase stands on the
 // issue's line at that moment (lineAt), -1 for a phase the line does not hold.
 type logMark struct {
 	at     time.Time
@@ -616,7 +617,7 @@ type logMark struct {
 // sent back (phaseSteps). The merger's first event starts merging: retro is the implementer's,
 // and the event log tells it from merging by the `retro` status the workflow writes as retro
 // starts (statusPhase; the base's rule since 8beac41a07). The architect is not here: its design
-// phase may open at the issue's first slot instead (logMarks). Nor is a role the deployment
+// phase may open at the issue's first slot instead (logMarks). Nor is a role the issue's plan
 // defines: the run of its step starts the step, and names the step's role (logMarks).
 var rolePhase = map[string]string{
 	"planner":     phasePlanning,
@@ -641,7 +642,7 @@ var handoffEnds = map[string]string{
 // falls between two phases. On the default steps' line `plan` starts implementing, `implement`
 // testing, `test` reviewing and `review` accepting, and the handoff of a plan's last step starts
 // retro. The handoff of a phase the line does not hold starts none, and so does a handoff whose
-// next step is a step of a role the deployment defines: the run of that step starts it
+// next step is a step of a role the issue's plan defines: the run of that step starts it
 // (logMarks), and the run names the step's role, which no handoff does.
 func handoffStart(line []string, word string) (string, bool) {
 	ends, known := handoffEnds[word]
@@ -666,7 +667,7 @@ var phaseOrder = []string{
 // key (`acceptance` of `acceptance:owner`): the planner's planning, the implementer's
 // implementing, the tester's testing, the reviewer's reviewing and the owner's acceptance,
 // accepting. Any other role a step names is the architect or the merger, which work no step of a
-// plan, or a role the deployment defines (legionRole), whose step is worked at `step` (planLine).
+// plan, or a role the issue's plan defines (legionRole), whose step is worked at `step` (planLine).
 var stepPhase = map[string]string{
 	"planner":     phasePlanning,
 	"implementer": phaseImplementing,
@@ -677,8 +678,8 @@ var stepPhase = map[string]string{
 
 // legionRoles are Legion's own roles: the architect, the planner, the implementer, the tester,
 // the reviewer and the merger, whose sessions work an issue, and the owner's `acceptance`, which a
-// plan names as a step. Any other role a plan's step or a run names is one the deployment defines
-// (`roles` in `legion.yaml`), whose step the issue stands at as `step`.
+// plan names as a step. Any other role a plan's step or a run names is one the issue's plan defines
+// (a `plan_role` block or a repository's role file), whose step the issue stands at as `step`.
 var legionRoles = []string{"architect", "planner", "implementer", "tester", "reviewer", "merger", "acceptance"}
 
 // legionRole is whether role is one of Legion's own (legionRoles).
@@ -687,7 +688,7 @@ func legionRole(role string) bool {
 }
 
 // planLine orders the phases of a plan's one task: design, each planned step's phase in order,
-// then retro and merging. Each deployment-defined role runs as step. A word joined with `+`
+// then retro and merging. Each role a plan defines runs as step. A word joined with `+`
 // (stepJoin) contributes each of its steps at its own place and phase. It returns nil for a task
 // with no steps, a role with no planned phase (architect or merger), or the default phase order.
 // Nil selects the default line.
@@ -771,7 +772,7 @@ func loggedPhases(steps []logMark, until time.Time) []phaseSpan {
 
 // logMarks is every word the event log holds about an issue's phase, in time order: each role's
 // first event, each handoff, each change of the issue's Dispatch status, and each run of a step of
-// a role the deployment defines.
+// a role the issue's plan defines.
 func (r *reading) logMarks(key string) []logMark {
 	held := r.population.issues[key]
 	var marks []logMark
@@ -810,7 +811,7 @@ func (r *reading) logMarks(key string) []logMark {
 		}
 		previous = recorded.value
 	}
-	// A step of a role the deployment defines "names the phase `step` in the plan's order, and its
+	// A step of a role the issue's plan defines "names the phase `step` in the plan's order, and its
 	// runs ... mark the timeline, count as moments of work, make a send-back where a run returned"
 	// (dispatch://INFRA-5577's spec, R2): a run starts its role's step at its start, and a run that
 	// failed and returned its task sends the issue back to implementing at its end. No handoff says
@@ -888,7 +889,7 @@ func phaseSteps(marks []logMark) []logMark {
 // The statuses that name no phase — `todo`, `triage`, `backlog`, `icebox` and `done` — leave the
 // phase as it was, and so does the `in_progress` the workflow writes when it admits an issue:
 // "A status write such as the `in_progress` of admission starts no phase." Nor does the
-// `in_progress` the workflow writes as a step of a role the deployment defines starts, which its
+// `in_progress` the workflow writes as a step of a role the issue's plan defines starts, which its
 // run tells from a send-back (stepStatus), and which logMarks asks of a status first.
 func statusPhase(previous, status string, line []string) (string, bool) {
 	switch status {
@@ -913,7 +914,7 @@ func statusPhase(previous, status string, line []string) (string, bool) {
 }
 
 // stepStatus is whether a status is the `in_progress` the workflow writes as a step of a role the
-// deployment defines starts: one written while a run of such a step stands open, from its start to
+// issue's plan defines starts: one written while a run of such a step stands open, from its start to
 // its end. The run says whose time that is, so the status names no phase and is no send-back,
 // whatever status came before it; the status after it still moves from it.
 func (i *issue) stepStatus(recorded mark) bool {

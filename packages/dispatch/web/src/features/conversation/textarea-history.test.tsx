@@ -25,13 +25,8 @@ import {
   withInsertText,
 } from "./textarea-history-fixture";
 
-// happy-dom has no `execCommand`, so every undo here is written back through the host's own write,
-// as in a browser that makes no native edit.
-
 const START = Math.ceil(performance.timeOrigin) + 1000;
 
-/** user-event and the browser events made by these rows share the pinned clock. A delayed-key
- *  row can then set its key's earlier stamp without changing when its input is handled. */
 function stampOnClock(event: Event): void {
   Object.defineProperty(event, "timeStamp", {
     configurable: true,
@@ -39,8 +34,6 @@ function stampOnClock(event: Event): void {
   });
 }
 
-// Pin both the epoch clock and event timestamps: a row's move of the clock is a typed pause,
-// not a difference in how long the test runner took to process two events.
 beforeEach(() => {
   setSystemTime(START);
   document.addEventListener("keydown", stampOnClock, true);
@@ -57,10 +50,6 @@ const UNDO = "{Control>}z{/Control}";
 const REDO = "{Control>}{Shift>}z{/Shift}{/Control}";
 const REDO_BY_Y = "{Control>}y{/Control}";
 
-/** Types `ab`, then presses `key` and holds it down, as pressed right after `b`, while 600 ms
- *  after `b` an input method writes `か`, as a word the reader picks with the pointer: an input
- *  of no key. The key goes up once the word is in.
- *  Answers what one Ctrl+Z then leaves. */
 async function undoWordOfNoKey(key: string): Promise<string> {
   const user = userEvent.setup();
   render(<Page />);
@@ -106,15 +95,11 @@ test("a pause of more than 500 ms between two keys ends the typed run", async ()
   expect(box().value).toBe("");
 });
 
-// A page busy after a key handles the keys typed meanwhile late: each input is timed when its key
-// went down, by its `keydown`'s `timeStamp`, not when the page handled it.
 test("keys typed close together are one typed run, though a busy page handles them late", async () => {
   const user = userEvent.setup();
   render(<Page />);
   await user.click(box());
   await user.keyboard("abc");
-  // The page is busy for 800 ms after `c` and handles `d` and `e` then, though they went down
-  // 100 and 220 ms after `c`.
   setSystemTime(START + 800);
   await typeLate(user, "de", { d: 700, e: 580 });
   expect(box().value).toBe("abcde");
@@ -128,8 +113,6 @@ test("keys typed more than 500 ms apart are two typed runs, though a busy page h
   render(<Page />);
   await user.click(box());
   await user.keyboard("ab");
-  // The page is busy before `c` until 800 ms after `b` and handles `c` and `d` then, together,
-  // though `c` went down 100 ms after `b` and `d` 600 ms after `c`.
   setSystemTime(START + 800);
   await typeLate(user, "cd", { c: 700, d: 100 });
   expect(box().value).toBe("abcd");
@@ -169,7 +152,6 @@ for (const [key, inputType, initial, edited, caret] of [
     const field = box();
     await user.click(field);
     await user.keyboard("{Home}abc");
-    // user-event sends shortcut keys but has no macOS native editing commands.
     const nativeEdit = (event: KeyboardEvent) => {
       if (!event.ctrlKey || event.key !== key) return;
       announce(field, inputType);
@@ -217,8 +199,6 @@ test("a held non-editing key does not time an input of no key", async () => {
   expect(await undoWordOfNoKey("F6")).toBe("ab");
 });
 
-// A key that makes no input times no input that comes after it: the word is a step of its own,
-// 600 ms after `b`, though the key went down right after `b`.
 test("a lone modifier held down does not time an input of no key", async () => {
   expect(await undoWordOfNoKey("Shift")).toBe("ab");
 });
@@ -227,7 +207,6 @@ test("a key the host cancels does not time an input of no key", async () => {
   const cancel = (event: KeyboardEvent) => {
     if (event.key === "Enter") event.preventDefault();
   };
-  // The host's own key handler, as a picker's that takes Enter.
   document.addEventListener("keydown", cancel);
   try {
     expect(await undoWordOfNoKey("Enter")).toBe("ab");
@@ -294,8 +273,6 @@ test("a change of focus ends the typed run", async () => {
   expect(box().value).toBe("");
 });
 
-// A commit that moves the box's node blurs it in Chromium, and React focuses it again before the
-// commit ends: the reader's focus never left the box.
 test("a blur whose focus comes back to the box in the same task does not end the typed run", async () => {
   const user = userEvent.setup();
   render(<Page />);
@@ -313,8 +290,6 @@ test("a blur whose focus comes back to the box in the same task does not end the
   expect(field.value).toBe("");
 });
 
-// A commit that re-inserts the box can focus it again with no blur before it: the reader's focus
-// never left the box.
 test("a focus of the box while it holds the focus does not end the typed run", async () => {
   const user = userEvent.setup();
   render(<Page />);
@@ -351,8 +326,6 @@ test("a focus that comes back to the box from another control in the task of its
   expect(field.value).toBe("");
 });
 
-// The box's blur and its focus back name no other element, and the box holds the focus again
-// before its task ends: only the other control's own focus shows that the focus left the box.
 test("a focus that passes through another control and back to the box in one task ends the typed run", async () => {
   const user = userEvent.setup();
   render(<Page />);
@@ -467,9 +440,6 @@ test("two files' references that land while the box is left, before one draw, ar
   expect(box().value).toBe(both);
 });
 
-// The host writes the reference, as a box in a row's document editor takes it, so the step's undo
-// puts back the selection the box held at that write: here one a script set, with no key or press
-// the box hears, as the page's own code sets a caret.
 test("a file's reference the host writes undoes to the selection a script set before it", async () => {
   const user = userEvent.setup();
   render(<Page />);
@@ -520,7 +490,6 @@ test("a backward selection deleted comes back backward on Ctrl+Z, also where onl
   const field = box();
   await user.click(field);
   await user.keyboard("abc XYZ");
-  // Selected from its end back to its start, as Shift+Home or a leftward drag selects it.
   field.setSelectionRange(4, 7, "backward");
   await user.keyboard("{Backspace}");
   expect(field.value).toBe("abc ");
@@ -533,7 +502,6 @@ test("a backward selection deleted comes back backward on Ctrl+Z, also where onl
   await user.keyboard(UNDO);
   expect(directedSelection(field)).toEqual([4, 7, "backward"]);
 
-  // The word selected forward, deleted and given back, then selected again from its end.
   field.setSelectionRange(4, 7, "forward");
   await user.keyboard(`{Backspace}${UNDO}`);
   expect(field.value).toBe("abc XYZ");
@@ -593,7 +561,6 @@ test("Ctrl+Shift+Z puts the caret back after the text it redoes, though the care
   await user.keyboard(`abcde${"{ArrowLeft}".repeat(5)}`);
   expect(selection(box())).toEqual([0, 0]);
 
-  // The typed run is one step: the arrow keys end it and make none.
   await user.keyboard(UNDO);
   expect(box().value).toBe("");
   expect(selection(box())).toEqual([0, 0]);
@@ -709,8 +676,6 @@ test("notes of two boxes of one draft drawn in one commit are undo steps in the 
   expect([card.value, margin.value]).toEqual(["Hi", "Hi"]);
 });
 
-// A write of the whole draft that leaves its text as it was is still a write of the whole draft:
-// unchecking Other on an answer the reader emptied with Ctrl+Z leaves nothing to redo.
 for (const shared of [false, true]) {
   test(`a whole-draft write of the text the box already holds leaves nothing to redo or undo${shared ? ", in either box of a shared draft" : ""}`, async () => {
     const user = userEvent.setup();
@@ -755,10 +720,6 @@ test("a whole-draft write from a box that leaves with it keeps no redo in the bo
   expect(margin.value).toBe(REFERENCE);
 });
 
-// WebKit sends its own Undo to the box of its last native edit, which can be the other box of a
-// shared draft than the one the reader is in. The write-back is a native edit, which edits the
-// box that holds the focus and moves the focus to the box it is given, so this row gives the page
-// the browser's `insertText` command, which happy-dom lacks.
 test("the browser's Undo sent to the other box of a shared draft writes into the box the reader is in", async () => {
   await withInsertText(async () => {
     const user = userEvent.setup();
@@ -782,8 +743,6 @@ test("the browser's Undo sent to the other box of a shared draft writes into the
   });
 });
 
-// A script's selection fires no event the box hears, so only the edit's own helper can read the
-// selection the edit finds. The row gives the page the browser's `insertText` command.
 test("a programmatic edit after a script moved the selection takes back to the selection it found", async () => {
   await withInsertText(async () => {
     const user = userEvent.setup();
@@ -791,7 +750,6 @@ test("a programmatic edit after a script moved the selection takes back to the s
     const field = box();
     await user.click(field);
     await user.keyboard("hello world");
-    // A script selects "world" from its end; then the app writes at the start of the box.
     field.setSelectionRange(6, 11, "backward");
     expect(replaceInTextarea(field, 0, 0, "> ")).toBe("made");
     expect(field.value).toBe("> hello world");
@@ -802,11 +760,6 @@ test("a programmatic edit after a script moved the selection takes back to the s
   });
 });
 
-// The list key carries the reader's selection through its edit, where the browser leaves the
-// caret after the text the edit wrote, at the end of the box: the carried selection keeps the
-// direction the key found, and the step ends at it. Its undo gives back the selection the key
-// found and its redo the carried one, each in that direction. The row gives the page the browser's
-// `insertText` command.
 for (const direction of ["forward", "none", "backward"] as const) {
   test(`a list Tab over a ${direction} selection undoes to that selection and redoes to the one it carried, ${direction}`, async () => {
     await withInsertText(async () => {
@@ -814,7 +767,6 @@ for (const direction of ["forward", "none", "backward"] as const) {
       render(<ListDraft initial={"- one\n- two"} />);
       const field = box();
       await user.click(field);
-      // "two" selected, in the reader's direction.
       field.setSelectionRange(8, 11, direction);
       expect(directedSelection(field)).toEqual([8, 11, direction]);
       await user.keyboard("{Tab}");
@@ -831,9 +783,6 @@ for (const direction of ["forward", "none", "backward"] as const) {
   });
 }
 
-// A box inside a row's document editor takes its host's write for the edits it makes itself, but
-// a list key's edit stays the browser's own there: without it the key goes on to the browser's
-// Tab and the focus leaves the box. The row gives the page the browser's `insertText` command.
 test("a list Tab in a box whose page takes the host's write is still the browser's own edit and one undo step that redo gives back", async () => {
   await withInsertText(async () => {
     const user = userEvent.setup();
@@ -856,10 +805,6 @@ test("a list Tab in a box whose page takes the host's write is still the browser
   });
 });
 
-// assistant-ui writes a live composer's pick by its own write of the composer's text, which
-// leaves the caret at the end of the box; the pick's native edit leaves it there too, though text
-// follows the pick, and the step's redo puts it back there. The row gives the page the browser's
-// `insertText` command.
 test("a live composer's pick before a space leaves the caret at the end of the box, where its redo puts it back", async () => {
   await withInsertText(async () => {
     const user = userEvent.setup();
@@ -888,7 +833,6 @@ test("text dropped into the box is one undo step, back to the selection the box 
   const field = box();
   await user.click(field);
   await user.keyboard("abcd");
-  // The caret stands at the start, and text from elsewhere on the page is dropped at the end: the
   // browser moves the selection to the drop point after the `drop`, before it inserts the text.
   field.setSelectionRange(0, 0);
   fireEvent.drop(field);
@@ -896,14 +840,12 @@ test("text dropped into the box is one undo step, back to the selection the box 
   announce(field, "insertFromDrop");
   browserWrite(field, "abcd XY", 5, 7);
   report(field, "insertFromDrop");
-  // The selection settles after the input, with no event the box hears.
   field.setSelectionRange(7, 7);
   expect(field.value).toBe("abcd XY");
 
   await user.keyboard(UNDO);
   expect(field.value).toBe("abcd");
   expect(selection(field)).toEqual([0, 0]);
-  // Redo puts back the selection the drop settled at.
   await user.keyboard(REDO);
   expect(field.value).toBe("abcd XY");
   expect(selection(field)).toEqual([7, 7]);
@@ -920,7 +862,6 @@ test("a drop into a box that gains the focus after the text changes, before its 
   await user.click(field);
   await user.keyboard("abcd");
   act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
-  // Text from elsewhere on the page is dropped at the end of the box, which takes the focus the
   // drop gives it only once the browser has written the text, before the text's `input`.
   field.setSelectionRange(0, 0);
   fireEvent.drop(field);
@@ -956,7 +897,6 @@ for (const [order, move] of MOVES) {
     expect(selection(field)).toEqual([4, 7]);
     await user.keyboard(REDO);
     expect(field.value).toBe("XYZabc ");
-    // What is typed next is a step of its own, and no half of the move is a step.
     await user.keyboard("{End}!");
     expect(field.value).toBe("XYZabc !");
     await user.keyboard(UNDO);
@@ -982,7 +922,6 @@ test("a drop that changes nothing, as a file's the page takes, makes no undo ste
   } finally {
     field.removeEventListener("drop", cancel);
   }
-  // A change of focus after it still ends the typed run.
   act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
   act(() => field.focus());
   await user.keyboard("cd");

@@ -11,14 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 )
 
-// The fake GitHub takes 2.7 seconds per query. Both repositories need 55 queries. The old
-// post-query pause spends another 5.4 seconds per query and ends the pass during the second
-// repository's open-pull-request read. The fake advances through any sleep.
 const windowHeavyTook = 2700 * time.Millisecond
 
 func TestAHeavyCompletePassWaitsForNoShareOfItsOwn(t *testing.T) {
@@ -35,9 +32,6 @@ func TestAHeavyCompletePassWaitsForNoShareOfItsOwn(t *testing.T) {
 	}
 }
 
-// Twelve slow list pages leave time for the queue and both batches of retained heads, even
-// when each query waits for its bulk GraphQL slot. The former 2× post-response sleep would
-// spend 345 seconds on this fixture and leave the pass incomplete.
 func TestTwelveSlowOpenPagesLeaveTimeForTheQueueAndRetainedHeads(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
@@ -66,8 +60,6 @@ type windowPacedRead struct {
 	err      error
 }
 
-// windowPacedPass runs the real repository pass and records its publication on the same
-// clock that measures the GitHub round trips and the slot waits before them.
 func windowPacedPass(t *testing.T, httpTime, slotWait time.Duration, repos []windowPacedRepo) windowPacedRead {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
@@ -95,24 +87,32 @@ func windowPacedPass(t *testing.T, httpTime, slotWait time.Duration, repos []win
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
+		selection := windowFixtureQuery(t, w, body.Query)
+		if selection == nil {
+			return
+		}
+		repositoryFields := selection.at("repository")
 		pace.query()
 		mu.Lock()
 		defer mu.Unlock()
 		name := fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"])
-		data := map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}
+		data := selection.projectObject(map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}, nil)
 		switch {
 		case strings.Contains(body.Query, "mergeQueue"):
-			data["repository"] = map[string]any{"nameWithOwner": name, "defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": "base"}}, "mergeQueue": nil}
+			data["repository"] = repositoryFields.projectObject(map[string]any{"nameWithOwner": name, "defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": "base"}}, "mergeQueue": nil}, nil)
 		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
 			pages[name]++
-			data["repository"] = map[string]any{"nameWithOwner": name,
-				"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": pages[name] < lastPage[name], "endCursor": fmt.Sprint(pages[name])}, "nodes": []any{}}}
+			data["repository"] = repositoryFields.projectObject(map[string]any{"nameWithOwner": name,
+				"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": pages[name] < lastPage[name], "endCursor": fmt.Sprint(pages[name])}, "nodes": []any{}}}, nil)
 		default:
-			repository := map[string]any{"nameWithOwner": name}
+			repository := repositoryFields.projectObject(map[string]any{"nameWithOwner": name}, nil)
 			for i, n := range windowAliasNumbers(body.Variables) {
 				pull := windowTestPull(n, "main")
 				pull["latestOpinionatedReviews"] = map[string]any{"nodes": []any{}, "pageInfo": map[string]any{"hasNextPage": false}}
-				repository[fmt.Sprintf("p%d", i)] = windowWritersPull(body.Query, pull, nil)
+				alias := fmt.Sprintf("p%d", i)
+				if field := repositoryFields.field(alias); field.name == "pullRequest" {
+					repository[alias] = field.children.projectObject(pull, nil)
+				}
 			}
 			data["repository"] = repository
 		}
@@ -143,21 +143,16 @@ func (s windowPacedSlots) TakeGraphQLSlot(ctx context.Context, installation int6
 	return s.Store.TakeGraphQLSlot(ctx, installation, bulk)
 }
 
-// windowPace measures a reconcile on a fake clock. Each response from the fake GitHub and any
-// reconcile sleep advance the clock. The client's requests end only at the test's give-up.
 type windowPace struct {
 	*clocktest.Fake
 	took    time.Duration
 	queries atomic.Int64
 }
 
-// newWindowPace is a pace whose queries each take took, on a fake clock at windowTestStart.
 func newWindowPace(took time.Duration) *windowPace {
 	return &windowPace{Fake: clocktest.New(windowTestStart), took: took}
 }
 
-// query is the fake GitHub's part of one query, made as it begins to answer it: it counts the
-// query and moves the fake by its time.
 func (p *windowPace) query() {
 	p.queries.Add(1)
 	p.Advance(p.took)
@@ -171,8 +166,6 @@ func (p *windowPace) Sleep(ctx context.Context, d time.Duration) error {
 	return ctx.Err()
 }
 
-// run runs call, a Pass or a Refresh of the reconcile, and answers the queries it made, its time on
-// the fake, and what it returned.
 func (p *windowPace) run(call func() error) (int, time.Duration, error) {
 	start, before := p.Now(), p.queries.Load()
 	err := call()

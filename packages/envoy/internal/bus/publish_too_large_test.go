@@ -13,16 +13,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// NATS takes a message only whole, and two limits decide what whole can be: nats.go refuses a
-// message past the server's max payload before sending it, and the server closes the connection
-// over a protocol line past its max control line (4 KiB by default), which a long enough subject
-// makes. Both are ErrTooLarge, which names the size. A subject NATS does not accept, one holding
-// whitespace or an empty token (which no stream's subjects match, so a JetStream publish waits out
-// its deadline for an answer that never comes), is ErrInvalidSubject. Each is an ErrRefused, which
-// a caller answers as a refusal rather than a failure to retry, and none may close the connection
-// every subscription and watcher of the client runs on.
 func TestPublishRefusesAnEnvelopeNATSCannotTakeWhole(t *testing.T) {
 	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)})
@@ -71,13 +64,11 @@ func TestPublishRefusesAnEnvelopeNATSCannotTakeWhole(t *testing.T) {
 			if !client.Conn.IsConnected() {
 				t.Fatalf("the refusal left the connection %v, want it connected", client.Conn.Status())
 			}
-			// The control: the same connection still publishes an envelope that fits.
 			if err := client.Publish(envelope(push+"main", "{}")); err != nil {
 				t.Fatalf("publish after the refusal: %v", err)
 			}
 		})
 	}
-	// The bound itself publishes: its line, reply inbox and sizes included, is within the server's.
 	if err := client.Publish(envelope(push+strings.Repeat("r", maxSubjectBytes-len(push)), "{}")); err != nil {
 		t.Fatalf("publish on a subject of %d bytes: %v", maxSubjectBytes, err)
 	}
@@ -86,8 +77,173 @@ func TestPublishRefusesAnEnvelopeNATSCannotTakeWhole(t *testing.T) {
 	}
 }
 
-// sizeRig is a client owning the stream on a server of the package's shared ones, and that
-// server's max payload, which the size tests below share.
+// A client whose inbox prefix is the outbox's, _INBOX_envoy.dispatch.<machine id>.outbox, sends a
+// fast batch's message only where its protocol line fits the server's 4,096-byte control line with
+// orbit.go's longest batch reply (<prefix>.<nuid>.<flow>.<gap>.<sequence>.<operation>.$FI) and the
+// decimal digits of the message's own sizes: for a header and a total of 4 digits each, a subject
+// of 3,989 bytes. A batch on subjects of that length is stored. A byte more, BatchRefusals answers
+// ErrBatchSubjectTooLong for each item and no refusal of the window, a batch of them stops with
+// nothing sent, and a single publish of one, whose reply is shorter, is stored. The connection
+// stays up throughout.
+func TestASendLeavesRoomForTheReplyOfTheOutboxsInboxPrefix(t *testing.T) {
+	t.Parallel()
+	const outboxInbox = "_INBOX_envoy.dispatch.host-1.outbox"
+	const batchBound = 3989
+	_, url := testnats.Start(t)
+	client, err := ConnectOwningStream([]string{url}, WithInboxPrefix(outboxInbox))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	setStreamAllowsBatches(t, client.Conn, true)
+	push := "notifications.github.acme.widgets.push.branch."
+	batch := func(id string, size int) []contracts.Envelope {
+		items := make([]contracts.Envelope, 2)
+		for i := range items {
+			event := fmt.Sprintf("%s-%d", id, i)
+			items[i] = contracts.Envelope{
+				EventID: event, Source: "dispatch", SourceEventID: event, DedupeKey: event,
+				Topic: push + strings.Repeat("r", size-len(push)), Payload: "{}"}
+		}
+		return items
+	}
+	at := batch("at", batchBound)
+	msg, err := batchMessage(at[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total := MessageBytes(msg); total-len(msg.Data) < 1000 || total > 9999 {
+		t.Fatalf("setup: the batch's message has a header of %d bytes and a total of %d, want 4 digits each", total-len(msg.Data), total)
+	}
+	w := client.WindowUntil(nil).(BatchSender)
+	if refused, window := w.BatchRefusals(at); window != nil || refused[0] != nil || refused[1] != nil {
+		t.Fatalf("the refusals of items on subjects of %d bytes = %v (the window's %v), want none", batchBound, refused, window)
+	}
+	if outcome := testwait.Receive(t, "a batch at its bound", w.PublishBatchAsync(t.Context(), at).Outcome); outcome.Err != nil || outcome.Stored != 2 {
+		t.Fatalf("a batch on subjects of %d bytes = %+v, want both stored", batchBound, outcome)
+	}
+	past := batch("past", batchBound+1)
+	refused, window := w.BatchRefusals(past)
+	if window != nil || !errors.Is(refused[0], ErrBatchSubjectTooLong) || !errors.Is(refused[1], ErrBatchSubjectTooLong) || errors.Is(refused[0], ErrRefused) {
+		t.Fatalf("the refusals of items on subjects of %d bytes = %v (the window's %v), want %v for each and no ErrRefused", batchBound+1, refused, window, ErrBatchSubjectTooLong)
+	}
+	outcome := testwait.Receive(t, "a batch past its bound", w.PublishBatchAsync(t.Context(), past).Outcome)
+	var stopped *BatchStopError
+	if !errors.As(outcome.Err, &stopped) || !errors.Is(stopped.Cause, ErrBatchSubjectTooLong) || outcome.Sent != 0 {
+		t.Fatalf("a batch on subjects of %d bytes = %+v, want it stopped unsent for %v", batchBound+1, outcome, ErrBatchSubjectTooLong)
+	}
+	if err := testwait.Receive(t, "a single publish past the batch's bound", w.PublishAsync(past[0])); err != nil {
+		t.Fatalf("a single publish on a subject of %d bytes = %v, want it stored", batchBound+1, err)
+	}
+	if held := storedMessages(t, client); held != 3 {
+		t.Fatalf("the stream holds %d messages, want the batch's two and the single publish", held)
+	}
+	const bucket, readBound = "outbox_inbox_keys", 4026
+	if _, err := client.JS().CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage}); err != nil {
+		t.Fatalf("create the bucket: %v", err)
+	}
+	kv, err := OpenKeyValue(testwait.Context(t), client.Conn, client.JS(), bucket)
+	if err != nil {
+		t.Fatalf("open the bucket on the client's connection: %v", err)
+	}
+	longest := strings.Repeat("k", readBound-getOverhead(bucket))
+	if _, err := kv.Legacy().Put(longest, []byte("held")); err != nil {
+		t.Fatalf("setup: store the key of %d bytes past the handle's shorter write bound: %v", len(longest), err)
+	}
+	for _, read := range []struct {
+		name string
+		get  func(key string) (nats.KeyValueEntry, error)
+	}{
+		{"Get", kv.Get},
+		{"GetWithin", func(key string) (nats.KeyValueEntry, error) { return kv.GetWithin(testwait.Context(t), key) }},
+	} {
+		if entry, err := read.get(longest); err != nil || string(entry.Value()) != "held" {
+			t.Fatalf("%s of a key of %d bytes = %v, %v, want its value", read.name, len(longest), entry, err)
+		}
+		if _, err := read.get(longest + "k"); !errors.Is(err, ErrTooLarge) {
+			t.Fatalf("%s of a key of %d bytes = %v, want it refused too large", read.name, len(longest)+1, err)
+		}
+	}
+	if reconnects := client.Conn.Stats().Reconnects; !client.Conn.IsConnected() || reconnects != 0 {
+		t.Fatalf("the connection is %v after %d reconnects, want it up with none", client.Conn.Status(), reconnects)
+	}
+}
+
+// TestAWindowSendTakesEverySubjectTheServerTakesUpToMainsBound sends, on the outbox's inbox
+// prefix, a window's single publish of an envelope on each subject of 4,009 to 4,032 bytes, and
+// the stream stores each. A subject of 4,033 bytes is refused too large, by maxSubjectBytes, with
+// nothing sent. The window's message at 4,032 bytes, under a message id of the same length and
+// another value, published raw (nats.go's PublishMsgAsync) on a second connection of the same
+// prefix, is stored too, so the server takes the line the rule takes: a line past the server's
+// limit would close that connection, not the window's. A batch's longer reply leaves those
+// subjects no room, and BatchRefusals answers ErrBatchSubjectTooLong for each.
+func TestAWindowSendTakesEverySubjectTheServerTakesUpToMainsBound(t *testing.T) {
+	t.Parallel()
+	const outboxInbox = "_INBOX_envoy.dispatch.host-1.outbox"
+	_, url := testnats.Start(t)
+	client, err := ConnectOwningStream([]string{url}, WithInboxPrefix(outboxInbox))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	push := "notifications.github.acme.widgets.push.branch."
+	envelope := func(size int) contracts.Envelope {
+		id := fmt.Sprint("subject-", size)
+		return contracts.Envelope{EventID: id, Source: "dispatch", SourceEventID: id, DedupeKey: id,
+			Topic: push + strings.Repeat("r", size-len(push)), Payload: "{}"}
+	}
+	w := client.WindowUntil(nil).(BatchSender)
+	var items []contracts.Envelope
+	for size := 4009; size <= 4032; size++ {
+		item := envelope(size)
+		if err := testwait.Receive(t, "a window's send on a long subject", w.PublishAsync(item)); err != nil {
+			t.Fatalf("a window's send on a subject of %d bytes = %v, want it stored", size, err)
+		}
+		items = append(items, item)
+	}
+	if err := testwait.Receive(t, "a window's send past maxSubjectBytes", w.PublishAsync(envelope(4033))); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("a window's send on a subject of 4033 bytes = %v, want it refused too large", err)
+	}
+	refusals, window := w.BatchRefusals(items)
+	if window != nil || len(refusals) != len(items) {
+		t.Fatalf("the refusals of the stored subjects = %v (the window's %v), want one for each item", refusals, window)
+	}
+	for i, refused := range refusals {
+		if !errors.Is(refused, ErrBatchSubjectTooLong) || errors.Is(refused, ErrRefused) {
+			t.Fatalf("the refusal of a batch item on a subject of %d bytes = %v, want %v and no ErrRefused", len(items[i].Topic), refused, ErrBatchSubjectTooLong)
+		}
+	}
+
+	raw := testnats.Connect(t, url, nats.CustomInboxPrefix(outboxInbox))
+	js, err := raw.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := envelope(4032)
+	data, err := json.Marshal(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := strings.Repeat("o", len(StoredMsgID(item)))
+	future, err := js.PublishMsgAsync(&nats.Msg{Subject: item.Topic, Data: data, Header: windowHeader(other)})
+	if err != nil {
+		t.Fatalf("the raw publish of the window's message at 4032 bytes: %v", err)
+	}
+	select {
+	case <-future.Ok():
+	case err := <-future.Err():
+		t.Fatalf("the raw publish of the window's message at 4032 bytes = %v, want it stored", err)
+	case <-testwait.Context(t).Done():
+		t.Fatal("the raw publish of the window's message at 4032 bytes had no answer")
+	}
+	if held, want := storedMessages(t, client), uint64(len(items)+1); held != want {
+		t.Fatalf("the stream holds %d messages, want the window's %d and the raw one", held, len(items))
+	}
+	if reconnects := client.Conn.Stats().Reconnects; !client.Conn.IsConnected() || !raw.IsConnected() || reconnects != 0 {
+		t.Fatalf("the window's connection is %v after %d reconnects and the raw one %v, want both up", client.Conn.Status(), reconnects, raw.Status())
+	}
+}
+
 type sizeRig struct {
 	client     *Client
 	url        string
@@ -105,10 +261,6 @@ func newSizeRig(t *testing.T) sizeRig {
 	return sizeRig{client: client, url: url, maxPayload: int(client.Conn.MaxPayload())}
 }
 
-// sizeEnvelope is an envelope on topic carrying payload, of source dispatch, so its publish stores
-// it under a message id (StoredMsgID) whose Nats-Msg-Id header counts against the max payload.
-// Every other field has a fixed width, so its encoding grows by one byte for each byte of a payload
-// of 'p'.
 func sizeEnvelope(topic, payload string) contracts.Envelope {
 	return contracts.Envelope{
 		EventID:        "event",
@@ -123,7 +275,6 @@ func sizeEnvelope(topic, payload string) contracts.Envelope {
 	}
 }
 
-// encodedSize is the size of item as a publish encodes it.
 func encodedSize(t *testing.T, item contracts.Envelope) int {
 	t.Helper()
 	encoded, err := json.Marshal(item)
@@ -133,8 +284,6 @@ func encodedSize(t *testing.T, item contracts.Envelope) int {
 	return len(encoded)
 }
 
-// sizedPayload is the payload of 'p' that makes sizeEnvelope(topic, payload) encode to exactly
-// size bytes.
 func sizedPayload(t *testing.T, topic string, size int) string {
 	t.Helper()
 	fixed := encodedSize(t, sizeEnvelope(topic, "p")) - 1
@@ -144,36 +293,15 @@ func sizedPayload(t *testing.T, topic string, size int) string {
 	return strings.Repeat("p", size-fixed)
 }
 
-// sizeText is the text of a refusal made on a message's own data and headers (pastMaxPayload): a
-// message of size bytes, headers included, against maxPayload. The refusal of a relay frame
-// carries frameText instead.
 func sizeText(size, maxPayload int) string {
 	return fmt.Sprintf("a message of %d bytes, its headers included, against the server's max payload of %d bytes", size, maxPayload)
 }
 
-// frameText is the text the refusal of a message of size bytes stored on subject carries, whose
-// relay frame, with the relay's headers, is past maxPayload.
 func frameText(size int, subject string, maxPayload int) string {
 	return fmt.Sprintf("a message of %d bytes, which reaches a session in a relay frame of %d bytes with the relay's headers, against the server's max payload of %d bytes",
 		size, size+RelayFrameHeaderBytes(subject), maxPayload)
 }
 
-// TooLargeToPublish measures a message as its publish on its own topic sends it - the envelope as
-// encoded, the Nats-Msg-Id header it is stored under, and, for a topic the stream stores, the
-// relay's own headers, which carry it to a session (RelayFrameHeaderBytes) - and refuses it past
-// the server's max payload in the words of the publish's own refusal, sending nothing. The relay's
-// headers are the larger reserve of the two, so they are what the bound on such a topic is. The
-// bound is exact: a message that leaves them exactly their room is not refused, and the publish
-// stores it, so the count is no stricter than it must be; one byte more is refused, and so is its
-// publish, in the same words, which name the message's size and the size of its frame. The
-// encoding is what counts, not the payload's length: a payload of '<', which the encoding writes
-// as six bytes each (\u003c), is refused though the payload alone is a quarter of the bound. A
-// client that knows no max payload is TestAClientThatHasNotConnectedRefusesNoMessageForItsSize's.
-//
-// The bound is the limit the client reads (payloadLimit), so a subtest holds that read: a last
-// reported limit left below the server's, as a reconnect or an INFO update can leave it, refuses
-// nothing by itself while the connection answers its own, and a refusal names the connection's
-// limit, not that one.
 func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.T) {
 	t.Parallel()
 	rig := newSizeRig(t)
@@ -222,11 +350,6 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 		t.Fatalf("the publish of a message one byte past the bound answered %v, want the check's own refusal %q", published, checked)
 	}
 
-	// The message id header is the larger reserve once the dedupe key outgrows the relay's fixed
-	// header bytes, which a Dispatch envelope's key may: then the header is the bound, exact to the
-	// byte. No route answer can show this branch apart from the publish's own count of the same
-	// header (checkSend), which refuses the same message before anything is sent, so it is held
-	// here, at the check itself.
 	t.Run("a message id that outgrows the relay's headers", func(t *testing.T) {
 		long := func(payload string) contracts.Envelope {
 			item := sizeEnvelope(topic, payload)
@@ -248,11 +371,52 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 		}
 	})
 
-	// An envelope the listener's routes publish under the message id of its own dedupe key (a
-	// request that names its key) carries that longer id, and TooLargeToPublishByKey measures it:
-	// under a key that outgrows the relay's headers the bound is exact with that header, and the
-	// envelope one byte past it, which the shorter event-id measure lets through, is refused in the
-	// words of its by-key publish's refusal.
+	for _, row := range []struct {
+		name, key    string
+		headerBounds bool
+	}{
+		{"legion-outbox:1", "legion-outbox:1", false},
+		{"legion-outbox:1:1795017600000000", "legion-outbox:1:1795017600000000", false},
+		{"a 316-byte outbox key", "legion-outbox:1:" + strings.Repeat("9", 300), true},
+	} {
+		key := row.key
+		t.Run("an envelope stored under "+row.name+"'s Nats-Msg-Id", func(t *testing.T) {
+			outbox := func(payload string) contracts.Envelope {
+				item := sizeEnvelope(topic, payload)
+				item.Source = "agent"
+				item.DedupeKey = key
+				return item
+			}
+			if contracts.DedupeKeyNamesTheUpstreamEvent(outbox("p")) {
+				t.Fatalf("UNKNOWN: the outbox key %q names its event, so this row would weigh the header a minted key earns", key)
+			}
+			msgID := StoredMsgID(outbox("p"))
+			if prefix, suffix := key+"#", ":"+topic; !strings.HasPrefix(msgID, prefix) || !strings.HasSuffix(msgID, suffix) || len(msgID) != len(prefix)+64+len(suffix) {
+				t.Fatalf("the outbox envelope is stored under %q, want %s, a 64-digit digest of its content and %s", msgID, prefix, suffix)
+			}
+			header := MessageBytes(&nats.Msg{Header: msgIDHeader(msgID)})
+			if (header > reserved) != row.headerBounds {
+				t.Fatalf("UNKNOWN: under %q the message id header takes %d bytes and the relay's headers %d: the row wants the message id the larger reserve: %v", key, header, reserved, row.headerBounds)
+			}
+			bound := max(header, reserved)
+			fixed := encodedSize(t, outbox("p")) - 1
+			atBound, pastBound := outbox(strings.Repeat("p", rig.maxPayload-bound-fixed)), outbox(strings.Repeat("p", rig.maxPayload-bound-fixed+1))
+			checked := rig.client.TooLargeToPublish(pastBound)
+			if !errors.Is(checked, ErrTooLarge) || !errors.Is(checked, ErrRefused) {
+				t.Fatalf("an envelope one byte past the max payload with its Nats-Msg-Id and the relay's headers: %v, want an ErrRefused naming ErrTooLarge", checked)
+			}
+			if published := rig.client.Publish(pastBound); published == nil || published.Error() != checked.Error() {
+				t.Fatalf("the publish of the envelope past the bound answered %v, want the check's own refusal %q", published, checked)
+			}
+			if err := rig.client.TooLargeToPublish(atBound); err != nil {
+				t.Fatalf("an envelope at the bound with its Nats-Msg-Id header was refused: %v", err)
+			}
+			if err := rig.client.Publish(atBound); err != nil {
+				t.Fatalf("the publish of the envelope at the bound: %v", err)
+			}
+		})
+	}
+
 	t.Run("an envelope with an event id under a key its caller chose, published by its key", func(t *testing.T) {
 		minted := func(payload string) contracts.Envelope {
 			item := sizeEnvelope(topic, payload)
@@ -263,7 +427,7 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 		if contracts.DedupeKeyNamesTheUpstreamEvent(minted("p")) {
 			t.Fatalf("UNKNOWN: the envelope %+v names its event, so its id is already the dedupe key's", minted("p"))
 		}
-		byKey := MessageBytes(&nats.Msg{Header: msgIDHeader(ForwardMsgID(minted("p").DedupeKey, topic))})
+		byKey := MessageBytes(&nats.Msg{Header: msgIDHeader(KeyedMsgID(minted("p"), topic))})
 		byEvent := MessageBytes(&nats.Msg{Header: msgIDHeader(StoredMsgID(minted("p")))})
 		if byKey <= reserved || byEvent >= byKey {
 			t.Fatalf("UNKNOWN: the by-key header takes %d bytes, the event-id header %d and the relay's headers %d: the row wants the by-key header the larger reserve", byKey, byEvent, reserved)
@@ -290,9 +454,6 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 		}
 	})
 
-	// The cached limit lags a reconnect or an INFO update, so a limit left at half the server's
-	// stands for one the client missed. connFlagMu is held through the row, so no connection
-	// callback moves the cache back while the row reads it.
 	t.Run("a cached limit below the server's", func(t *testing.T) {
 		rig.client.connFlagMu.Lock()
 		defer rig.client.connFlagMu.Unlock()
@@ -317,20 +478,6 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 	})
 }
 
-// A stored publish of an admitted Dispatch keep - a role message Dispatch asked the listener to
-// keep for a window of its own (keep_for), under Dispatch's own long dedupe key - carries
-// Envoy-Keep-For and Envoy-Keep-Key beside its Nats-Msg-Id, and is held to the max payload with
-// every one of those headers, each counted once: the physical bound, which the publish checks
-// before it waits on a connection or reads its context (checkSend, ownTopicTooLarge). The keep key
-// and the message id each carry the dedupe key, so under a long one they outgrow the relay's header
-// reserve, and a message that fits by its envelope and by its relay frame is refused for its
-// headers alone. Both paths a keep is stored through are asked: PublishAckWithinKeptFor, on the
-// envelope's own topic, and PublishStoredAckKeptFor, on a keep-time kept subject. On each, the
-// message that takes the max payload to the byte with those headers is stored, its envelope and
-// headers as they were sent; one byte more is refused naming its size with the headers, under a
-// context that has already ended, which the publish reads only past that check, so a count that
-// left the keep headers out answers the context's end in place of the refusal. The control is the
-// bound itself under the same ended context, refused for the context and not for its size.
 func TestStoredKeepHeadersCountTowardThePhysicalPayloadLimit(t *testing.T) {
 	t.Parallel()
 	rig := newSizeRig(t)
@@ -405,7 +552,6 @@ func TestStoredKeepHeadersCountTowardThePhysicalPayloadLimit(t *testing.T) {
 	}
 }
 
-// mustEncode is item as a publish encodes it.
 func mustEncode(t *testing.T, item contracts.Envelope) []byte {
 	t.Helper()
 	encoded, err := json.Marshal(item)
@@ -415,32 +561,15 @@ func mustEncode(t *testing.T, item contracts.Envelope) []byte {
 	return encoded
 }
 
-// Every send a caller's payload reaches refuses a message past the server's max payload, its
-// headers included, before it waits on a connection or reads its context. nats.go refuses such a
-// message before sending it, but only after a JetStream publish has read its context, and a core
-// publish is refused on an ended context first (publishConfirmed), so a message the bus can never
-// send was answered as a bus that did not answer whenever the caller's time had run out before
-// the send. Each send is asked under what makes that matter: an ended context, a forward's window
-// of no time. Two kinds of send are asked otherwise. The relay frame reads no time while its
-// connection is up. The publish window's two sends read their own deadline before the size
-// (WindowUntil), so they are asked under a live deadline, each on a window of its own, and each
-// refusal must come before the window pinned the connection (window.lifeEnded is nil): nats.go's
-// own refusal of the same message names the same size in the same words (refused), so only the
-// pin tells the window's own check from nats.go's. Each send is asked a body past the bound by
-// itself and, where the send writes a header, a body within the bound that the header takes one
-// byte past it. The controls are each send with a small body under the same conditions: it is
-// refused for that ended context or empty window and not for its size, or it is sent, so the
-// check cannot pass by refusing every send as too large.
 func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext(t *testing.T) {
 	t.Parallel()
 	rig := newSizeRig(t)
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()
-	// freshWindow is a publish window of its own under a live deadline, so a send on it pins the
-	// connection only once it is past every refusal of its own.
 	freshWindow := func() *window {
 		return rig.client.WindowUntil(func() time.Time { return time.Now().Add(time.Minute) }).(*window)
 	}
+	setStreamAllowsBatches(t, rig.client.Conn, true)
 	spentWindow := rig.client.WindowUntil(func() time.Time { return time.Now().Add(-time.Second) })
 	consumers, err := ConnectSessionConsumers([]string{rig.url}, 0, nil)
 	if err != nil {
@@ -455,7 +584,6 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 		return func(err error) bool { return errors.Is(err, want) && !errors.Is(err, ErrTooLarge) }
 	}
 	sent := func(err error) bool { return err == nil }
-	// lastWindow is the window the last window send was made on, which pinned reads.
 	var lastWindow *window
 	pinned := func() bool { return lastWindow.lifeEnded() != nil }
 	for _, path := range []struct {
@@ -464,8 +592,7 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 		header     nats.Header
 		send       func(data string) error
 		control    func(error) bool
-		// pinned, for a window's send, reports whether that send pinned the connection.
-		pinned func() bool
+		pinned     func() bool
 	}{
 		{"a stored publish", "its context ended", stored, msgIDHeader(storedID), func(payload string) error {
 			_, err := rig.client.PublishAckWithin(ended, sizeEnvelope(stored, payload))
@@ -489,6 +616,31 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 			lastWindow = freshWindow()
 			return <-lastWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID)
 		}, sent, pinned},
+		{"a publish window's batch refusal", "its deadline live", stored, windowHeader(storedID), func(payload string) error {
+			lastWindow = freshWindow()
+			item := sizeEnvelope(stored, payload)
+			refusals, refused := lastWindow.BatchRefusals([]contracts.Envelope{item})
+			if refused != nil {
+				return refused
+			}
+			if err := refusals[0]; err != nil {
+				return err
+			}
+			return <-lastWindow.PublishAsync(item)
+		}, sent, nil},
+		{"a publish window's batch", "its deadline live", stored, windowHeader(storedID), func(payload string) error {
+			lastWindow = freshWindow()
+			items := []contracts.Envelope{sizeEnvelope(stored, payload), sizeEnvelope(stored, "control")}
+			outcome := <-lastWindow.PublishBatchAsync(context.Background(), items).Outcome
+			var stopped *BatchStopError
+			if errors.As(outcome.Err, &stopped) {
+				if errors.Is(outcome.Err, ErrRefused) || errors.Is(outcome.Err, ErrTooLarge) || outcome.Sent != 0 {
+					t.Errorf("batch refusal = %+v, want an unsent stop without an envelope refusal", outcome)
+				}
+				return stopped.Cause
+			}
+			return outcome.Err
+		}, sent, pinned},
 		{"a publish window's request", "its deadline live", core, windowHeader(forwardID), func(payload string) error {
 			lastWindow = freshWindow()
 			return <-lastWindow.Request(holder, sizeEnvelope(core, payload), RequestOptions{MsgID: forwardID})
@@ -498,8 +650,6 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 		}, sent, nil},
 	} {
 		header := MessageBytes(&nats.Msg{Header: path.header})
-		// body is what the send is handed for a message whose data takes size bytes: an envelope's
-		// payload, or the raw data itself.
 		body := func(size int) string {
 			if path.topic == "" {
 				return strings.Repeat("p", size)
@@ -537,9 +687,6 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 		}
 	}
 
-	// A publish window reads its own deadline before the size (WindowUntil). The rows are the
-	// window's two sends, each of a body past the bound by itself, on a window whose deadline has
-	// passed.
 	for _, past := range []struct {
 		name string
 		send func(payload string) error
@@ -558,9 +705,6 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 	}
 }
 
-// nats.go's own refusal is formatted by the same header-inclusive rule as the client's precheck.
-// Obtain that refusal directly from the connection, then compare it with the forward's check.
-// Both see a body within the limit whose Nats-Msg-Id takes it exactly one byte past it.
 func TestARefusalNatsGoMakesIsTheSameErrTooLargeHeadersIncluded(t *testing.T) {
 	t.Parallel()
 	rig := newSizeRig(t)
@@ -588,12 +732,6 @@ func TestARefusalNatsGoMakesIsTheSameErrTooLargeHeadersIncluded(t *testing.T) {
 	}
 }
 
-// A client whose first connection has not connected keeps no max payload, as nats.go itself keeps
-// none until the server's INFO arrives, and sends an unconnected connection's message without
-// measuring it (!nc.initc). So the size checks refuse nothing on it, whatever the message's size:
-// a publish of a body twice any server's default bound is answered by the wait for that
-// connection, here a deadline already past, and never as too large. A max payload of 0 refuses
-// nothing at any size, so 2 MiB proves the row.
 func TestAClientThatHasNotConnectedRefusesNoMessageForItsSize(t *testing.T) {
 	t.Parallel()
 	client, err := Connect([]string{"nats://127.0.0.1:1"}, WithEnvironment(testnats.SeedOnly("")), WithConnectInBackground())

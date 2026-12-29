@@ -9,7 +9,7 @@ import (
 )
 
 func TestCoversReturnedReadsEachBandsReturnedKeysInTheLinesOrder(t *testing.T) {
-	// The line as RankLine orders it: A-3 in the decision's first band, A-1 in a later one.
+	t.Parallel()
 	line := []LineEntry{
 		{Issue: Issue{Key: "A-3"}, Part: PartReturned},
 		{Issue: Issue{Key: "A-5"}, Part: PartStarting},
@@ -39,7 +39,44 @@ func TestCoversReturnedReadsEachBandsReturnedKeysInTheLinesOrder(t *testing.T) {
 	}
 }
 
+func TestCommittedOrderKeepsReturnedAgeAndPutsUnplacedStartsLast(t *testing.T) {
+	t.Parallel()
+	line := []LineEntry{
+		{Issue: Issue{Key: "A-3"}, Part: PartReturned},
+		{Issue: Issue{Key: "A-2"}, Part: PartReturned},
+		{Issue: Issue{Key: "A-1", Priority: P0}, Part: PartStarting},
+		{Issue: Issue{Key: "A-4"}, Part: PartStarting},
+		{Issue: Issue{Key: "A-5"}, Part: PartStarting},
+	}
+	order := CommittedOrder{Revision: 3, Keys: []string{"A-5", "A-2", "A-4", "A-3", "A-6"}}
+	decision := RankDecision{Setting: BoardRankAlone, Committed: &order}
+	got := decision.OrderLine(line, []string{"A-4", "A-5"}, []Slot{{Issue: "A-6"}})
+	var keys []string
+	for _, entry := range got {
+		keys = append(keys, entry.Issue.Key)
+	}
+	if !slices.Equal(keys, []string{"A-3", "A-2", "A-5", "A-4", "A-1"}) || decision.First != "A-5" ||
+		!slices.Equal(decision.Holders, []RankHolder{{Issue: "A-6", BelowFirst: true}}) {
+		t.Fatalf("committed order gave line %v, first %q and holders %+v", keys, decision.First, decision.Holders)
+	}
+}
+
+func TestReadyTaskWorkCompetesWithNewStartsInCommittedOrder(t *testing.T) {
+	t.Parallel()
+	line := []LineEntry{
+		{Issue: Issue{Key: "A-1"}, Part: PartReturned, ReadyTaskWork: true},
+		{Issue: Issue{Key: "A-2"}, Part: PartStarting},
+		{Issue: Issue{Key: "A-3"}, Part: PartStarting},
+	}
+	decision := RankDecision{Committed: &CommittedOrder{Revision: 3, Keys: []string{"A-3", "A-1", "A-2"}}}
+	got := decision.OrderLine(line, []string{"A-1", "A-2", "A-3"}, nil)
+	if len(got) != 3 || got[0].Issue.Key != "A-3" || got[1].Issue.Key != "A-1" || !got[1].ReadyTaskWork || got[2].Issue.Key != "A-2" {
+		t.Fatalf("the higher ranked new start must precede the active task, then the lower ranked start. Got %+v", got)
+	}
+}
+
 func TestRankLineKeepsReturnedAgeOrder(t *testing.T) {
+	t.Parallel()
 	line := []LineEntry{
 		{Issue: Issue{Key: "A-3"}, Part: PartReturned},
 		{Issue: Issue{Key: "A-2"}, Part: PartReturned},
@@ -83,9 +120,8 @@ func TestRankLineKeepsReturnedAgeOrder(t *testing.T) {
 	}
 }
 
-// An entry the decision does not rank, in the part it ranks it in, follows the ranked ones in the
-// line's own order with no band or place; a key the line no longer holds takes no place.
 func TestRankLineLeavesWhatTheDecisionDoesNotRankLast(t *testing.T) {
+	t.Parallel()
 	line := []LineEntry{
 		{Issue: Issue{Key: "A-1"}, Part: PartReturned},
 		{Issue: Issue{Key: "A-2"}, Part: PartStarting},
@@ -125,6 +161,7 @@ func TestRankLineLeavesWhatTheDecisionDoesNotRankLast(t *testing.T) {
 }
 
 func TestRankLineRefusesALineOrDecisionItCannotRead(t *testing.T) {
+	t.Parallel()
 	line := []LineEntry{{Issue: Issue{Key: "A-1"}, Part: PartReturned}, {Issue: Issue{Key: "A-2"}, Part: PartStarting}}
 	band := func(label string, returned, starting []string) RankBand { return RankBand{label, returned, starting} }
 	r, s := []string{"A-1"}, []string{"A-2"}
@@ -154,6 +191,7 @@ func TestRankLineRefusesALineOrDecisionItCannotRead(t *testing.T) {
 }
 
 func TestRankLineAcceptsEmptyLine(t *testing.T) {
+	t.Parallel()
 	for _, decision := range []RankDecision{
 		{Setting: PriorityFirst},
 		{Setting: BoardRankAlone},
@@ -167,6 +205,7 @@ func TestRankLineAcceptsEmptyLine(t *testing.T) {
 }
 
 func TestAdmissionBlockAlwaysEncodesRank(t *testing.T) {
+	t.Parallel()
 	for _, block := range []AdmissionBlock{{}, {Rank: AdmissionRank{ReadAt: new(time.Time)}}} {
 		encoded, err := json.Marshal(block)
 		if err != nil {

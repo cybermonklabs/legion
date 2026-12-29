@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
@@ -10,14 +11,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// LeaveTextTreePartitionPending starts a concurrent detach of name, a partition of text_trees, and
-// ends it while the detach waits for a transaction that holds a lock on text_trees, after its first
-// step committed: the partition is left pending (pg_inherits.inhdetachpending), as a newer build's
-// retention leaves it when its detach runs past its statement_timeout or its pod stops. Package
-// store's own tests keep a copy of their own (leaveDetachPending), since they cannot import this
-// package. Its two connections, the holder's and the detacher's, close when it returns, on a
-// failure too (t.Fatal runs deferred calls), so a test holds neither past this call and registers
-// no cleanup.
+// DropTextTreePartition drops from database the text_trees partition of display-tree version, for
+// a test of a boot or a store that finds none: a clone of Open's template holds the partition of
+// this build's version. It fails t where database holds no such partition.
+func DropTextTreePartition(t testing.TB, database *store.Store, version int) {
+	t.Helper()
+	partition := pgx.Identifier{"public", fmt.Sprintf("text_trees_v%d", version)}.Sanitize()
+	if _, err := database.Pool.Exec(context.Background(), `drop table `+partition); err != nil {
+		t.Fatalf("drop the partition of display-tree version %d: %v", version, err)
+	}
+}
+
 func LeaveTextTreePartitionPending(t testing.TB, database *store.Store, name string) {
 	t.Helper()
 	ctx := context.Background()

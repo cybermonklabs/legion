@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// blocksByName names doc's blocks for a test: a paragraph by its text, and every other block by
-// its type and its place among the blocks of that type in document order ("bullet_list 0" is the
-// first list, the outermost where lists nest).
 func blocksByName(doc *Node) map[string]string {
 	ids := map[string]string{}
 	counts := map[string]int{}
@@ -27,11 +24,6 @@ func blocksByName(doc *Node) map[string]string {
 	return ids
 }
 
-// A removal is covered where the guard names a node from the document down to the outermost node
-// it takes; otherwise what it leaves uncovered is that node as the listing names it, but that a
-// list, a list item or a quote holding a named block is read block by block, since it holds
-// nothing of its own but its attributes. A typed block is no such wrapper, and a removal of
-// nothing leaves nothing uncovered.
 func TestUncoveredBlocksIsWhatOfARemovalTheGuardDoesNotCover(t *testing.T) {
 	t.Parallel()
 	const (
@@ -42,12 +34,8 @@ func TestUncoveredBlocksIsWhatOfARemovalTheGuardDoesNotCover(t *testing.T) {
 		typed  = "Intro.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nAlpha.\n:::\n"
 	)
 	for _, test := range []struct {
-		name, markdown string
-		// block is the block BlockRemoval removes with nothing held, and find the text whose
-		// delete TextblockRemoval reads where block is "".
-		block, find string
-		// named is the blocks the guard names, and uncovered the blocks it leaves uncovered, each
-		// by its name (blocksByName).
+		name, markdown   string
+		block, find      string
 		named, uncovered []string
 	}{
 		{
@@ -143,8 +131,6 @@ func TestUncoveredBlocksIsWhatOfARemovalTheGuardDoesNotCover(t *testing.T) {
 	}
 }
 
-// The zero ValidDocument holds no tree, so no path takes anything from it and it leaves nothing
-// uncovered.
 func TestTheZeroValidDocumentLeavesNothingUncovered(t *testing.T) {
 	t.Parallel()
 	if got := (ValidDocument{}).UncoveredBlocks([]int{0}, nil); got != nil {

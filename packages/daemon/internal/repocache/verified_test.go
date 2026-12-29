@@ -14,14 +14,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// ran is how many commands the runner ran whose argv holds word.
 func (r *testRunner) ran(word string) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -34,16 +33,12 @@ func (r *testRunner) ran(word string) int {
 	return n
 }
 
-// tick is one tick of Serve's loop on c: its refresh, then the check of its history.
 func tick(ctx context.Context, c *cache) error {
 	err := c.refresh(ctx)
 	c.checkHistory(ctx)
 	return err
 }
 
-// A cache is ready, and streams, while it checks its whole history: a cache on a volume that keeps
-// no snapshot checked before says so, and until that check ends /tar vouches for no history; once
-// it ends /tar vouches for the history it checked.
 func TestACheckOfTheWholeHistoryHoldsNoReadiness(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
@@ -91,8 +86,6 @@ func TestACheckOfTheWholeHistoryHoldsNoReadiness(t *testing.T) {
 	}
 }
 
-// fill is an issue pod's fill of a clone from the cache c serves at url, with a runner of its own:
-// its report, and how many `git fsck` it ran.
 func fill(t *testing.T, remote, url string) (workspace.StreamReport, int, error) {
 	t.Helper()
 	pod := newTestRunner(t, remote)
@@ -107,17 +100,10 @@ func fill(t *testing.T, remote, url string) (workspace.StreamReport, int, error)
 	return report, pod.ran("fsck"), err
 }
 
-// checkedLine is whether lines hold the line the cache logs for a check of its history that
-// succeeded, how naming whether it checked the whole history or only what is new since the history
-// it checked before.
 func checkedLine(lines []string, dir, how string) bool {
 	return logged(lines, "checked the history of "+dir+" whole ("+how)
 }
 
-// The cache checks its clone's history once for each snapshot it serves, the whole of it after a
-// fill or a repack and only what a fetch added after that, and vouches for that snapshot on each
-// /tar; an issue pod's fill then runs no `git fsck` of its own. A cache made again on the volume
-// keeps what it checked.
 func TestTheCacheChecksItsHistoryOnceAndVouchesForIt(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
@@ -190,8 +176,6 @@ func TestTheCacheChecksItsHistoryOnceAndVouchesForIt(t *testing.T) {
 	}
 }
 
-// A clone whose history is not whole, where the cache keeps no snapshot it checked before, is
-// vouched for by no /tar, so an issue pod's fill checks it and fails.
 func TestTheCacheVouchesForNoHistoryThatIsNotWhole(t *testing.T) {
 	remote := newRemote(t)
 	advance(t, remote, "a second commit")
@@ -228,9 +212,6 @@ func TestTheCacheVouchesForNoHistoryThatIsNotWhole(t *testing.T) {
 	}
 }
 
-// What a fetch added is checked before /tar vouches for it: a new pack whose commit reaches a blob
-// the clone lacks fails the check from the history checked before, then the whole check, and the
-// cache records no new snapshot: it keeps the one it checked before.
 func TestTheCacheChecksWhatAFetchAddedBeforeItVouches(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
@@ -267,10 +248,6 @@ func TestTheCacheChecksWhatAFetchAddedBeforeItVouches(t *testing.T) {
 	}
 }
 
-// The cache vouches only for what /tar streams: a history that is whole in its clone only through a
-// loose object, through a ref /tar leaves out, or through a pack of a checked pack's name and other
-// bytes is checked in a repository of the streamed files and found not whole, so the cache records
-// no new snapshot, and /tar goes on streaming the one it checked before, whole, with its digest.
 func TestTheCacheVouchesOnlyForWhatTarStreams(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -340,8 +317,6 @@ func TestTheCacheVouchesOnlyForWhatTarStreams(t *testing.T) {
 	}
 }
 
-// A check from the history checked before that fails is not the end: the whole check that follows
-// it decides, and a whole history is recorded and vouched for.
 func TestAFailedCheckSinceTheLastOneFallsBackToAWholeCheck(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
@@ -373,9 +348,6 @@ func TestAFailedCheckSinceTheLastOneFallsBackToAWholeCheck(t *testing.T) {
 	}
 }
 
-// A cache removes the history checks a killed process left in its own root, read literally: a root
-// named like a pattern (cache[1]) has its own removed, and a sibling the pattern would match
-// (cache1) keeps its.
 func TestALeftHistoryCheckIsRemovedUnderTheRootAlone(t *testing.T) {
 	parent := t.TempDir()
 	root, sibling := filepath.Join(parent, "cache[1]"), filepath.Join(parent, "cache1")
@@ -397,9 +369,6 @@ func TestALeftHistoryCheckIsRemovedUnderTheRootAlone(t *testing.T) {
 	}
 }
 
-// A default branch whose name ends in .pack is a ref, not a pack: the record the cache writes of its
-// history names the clone's packs alone, so a cache made again on the volume reads it back and
-// vouches with no new check.
 func TestARecordOfABranchNamedLikeAPackIsReadBack(t *testing.T) {
 	remote := newRemote(t)
 	git(t, remote, "--git-dir="+remote, "branch", "-m", "main", "main.pack")
@@ -428,9 +397,6 @@ func TestARecordOfABranchNamedLikeAPackIsReadBack(t *testing.T) {
 	}
 }
 
-// After a fetch, /tar streams the snapshot the cache checked before, naming its digest, until the
-// check of the new snapshot ends, and an issue pod's fill meanwhile takes that check and runs no
-// `git fsck` of its own; once the check ends, /tar streams the new snapshot with its digest.
 func TestTarServesTheCheckedSnapshotUntilTheNewOneIsChecked(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
@@ -468,10 +434,6 @@ func TestTarServesTheCheckedSnapshotUntilTheNewOneIsChecked(t *testing.T) {
 	}
 }
 
-// The window this closes on a large repository: after a repack, whose packs no snapshot checked
-// before holds, the cache checks the whole history for minutes. All that time /tar streams the
-// snapshot it checked before with its digest, so an issue pod's fill runs no `git fsck`; once the
-// check ends, /tar streams the repacked snapshot with its own.
 func TestTarServesTheCheckedSnapshotWhileARepackIsCheckedWhole(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
@@ -542,8 +504,6 @@ func TestTarServesTheCheckedSnapshotWhileARepackIsCheckedWhole(t *testing.T) {
 	}
 }
 
-// A check that fails records nothing and drops nothing: /tar goes on streaming the snapshot checked
-// before, whole, with its digest, and the cache logs the failure.
 func TestAFailedCheckKeepsServingTheSnapshotCheckedBefore(t *testing.T) {
 	remote := newRemote(t)
 	advance(t, remote, "a second commit")
@@ -584,9 +544,6 @@ func TestAFailedCheckKeepsServingTheSnapshotCheckedBefore(t *testing.T) {
 	}
 }
 
-// A cache made again on its volume streams, from its first answer, the snapshot the process before
-// it checked last, with its digest, though that process's fetch moved the clone past it before it
-// ended, and goes on until its own check of the clone ends.
 func TestARestartedCacheServesTheSnapshotCheckedBefore(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
@@ -641,10 +598,6 @@ func TestARestartedCacheServesTheSnapshotCheckedBefore(t *testing.T) {
 	}
 }
 
-// A volume a cache of an earlier release checked holds the record and no kept snapshot: a cache made
-// again on it keeps the clone's own files as that snapshot, where the clone is still it, so /tar
-// streams it with its digest after the next fetch moves the clone; a kept snapshot no record names
-// is removed.
 func TestACacheKeepsTheSnapshotAnEarlierReleaseRecorded(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
@@ -688,15 +641,7 @@ func TestACacheKeepsTheSnapshotAnEarlierReleaseRecorded(t *testing.T) {
 	}
 }
 
-// The cache drops the snapshot it keeps, and /tar streams the clone itself, vouching for none of it
-// until a check passes, where keeping it would stream history the default branch no longer reaches,
-// or hold room on the volume: the default branch rewritten, a check of the default branch against
-// it that git cannot answer, the clone removed for lack of space, and a repack, the daily one or a
-// narrowing's, or a fetch that fails for lack of space, while the snapshot holds packs the clone
-// does not, as after a repack whose check failed. Each drop is logged with its rule and reason.
 func TestTheCacheDropsTheSnapshotItKeeps(t *testing.T) {
-	// repackWithAFailedCheck repacks the clone and fails the check after it, so the snapshot kept
-	// holds packs the clone no longer does.
 	repackWithAFailedCheck := func(t *testing.T, c *cache, run *testRunner, remote string) {
 		t.Helper()
 		first := c.verified.Load()
@@ -729,7 +674,6 @@ func TestTheCacheDropsTheSnapshotItKeeps(t *testing.T) {
 			})
 		}, dropUnreadable, "the clone's default branch cannot be read against it: ", false},
 		{"the clone removed for lack of space", func(t *testing.T, c *cache, run *testRunner, _ string) {
-			// An interrupted fetch has the next refresh narrow again, and that repack finds no room.
 			if err := c.mark(defaultBranchFetchFile); err != nil {
 				t.Fatal(err)
 			}
@@ -743,7 +687,6 @@ func TestTheCacheDropsTheSnapshotItKeeps(t *testing.T) {
 		}, dropUnheld, "it holds objects/pack/", false},
 		{"a narrowing's repack while the snapshot holds packs the clone does not", func(t *testing.T, c *cache, run *testRunner, remote string) {
 			repackWithAFailedCheck(t, c, run, remote)
-			// An interrupted fetch has the next refresh narrow again; no daily repack is due.
 			if err := c.mark(defaultBranchFetchFile); err != nil {
 				t.Fatal(err)
 			}
@@ -812,9 +755,6 @@ func TestTheCacheDropsTheSnapshotItKeeps(t *testing.T) {
 	}
 }
 
-// A fresh fill, of a clone the volume no longer holds, drops nothing, in the process that served
-// the clone and in one made again on the volume: the filled history still reaches the snapshot
-// checked before, which /tar goes on streaming with its digest until the fill's own check passes.
 func TestAFreshFillKeepsServingTheSnapshotCheckedBefore(t *testing.T) {
 	for _, restart := range []bool{false, true} {
 		t.Run(fmt.Sprintf("restarted %t", restart), func(t *testing.T) {
@@ -864,10 +804,6 @@ func TestAFreshFillKeepsServingTheSnapshotCheckedBefore(t *testing.T) {
 	}
 }
 
-// A fetch that brought a rewritten default branch and was cut off before its check of the kept
-// snapshot, as when its cache pod is replaced, leaves no old history streamed: the ending process
-// forgets the snapshot at once and streams the clone, and the process after it drops the snapshot,
-// by the rewritten rule, before it serves.
 func TestAFetchCutOffAfterARewriteLeavesNoOldHistoryServed(t *testing.T) {
 	remote := newRemote(t)
 	advance(t, remote, "old")
@@ -921,9 +857,6 @@ func TestAFetchCutOffAfterARewriteLeavesNoOldHistoryServed(t *testing.T) {
 	}
 }
 
-// A kept snapshot whose files are not the recorded snapshot's, as one changed or removed by hand,
-// is removed and kept again from the clone while the clone is still that snapshot: at the cache's
-// start, and at the next check while it serves.
 func TestADamagedKeptSnapshotIsKeptAgainFromTheClone(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -985,10 +918,6 @@ func TestADamagedKeptSnapshotIsKeptAgainFromTheClone(t *testing.T) {
 	}
 }
 
-// A record the cache cannot write switches nothing: /tar goes on streaming the snapshot the record
-// on the volume names, whose files stay, the new snapshot's are removed, and a cache made again on
-// the volume streams the same one. Memory names what the volume holds, so the next repack drops
-// that snapshot by the unheld rule, and no third set of packs is left on the volume.
 func TestAFailedRecordWriteKeepsTheSnapshotTheVolumeNames(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
@@ -1024,7 +953,6 @@ func TestAFailedRecordWriteKeepsTheSnapshotTheVolumeNames(t *testing.T) {
 		}
 	}
 	repackDue("a repack's worth")
-	// A directory at the record's name takes no rename over it.
 	if err := os.Remove(record); err != nil {
 		t.Fatal(err)
 	}
@@ -1052,7 +980,6 @@ func TestAFailedRecordWriteKeepsTheSnapshotTheVolumeNames(t *testing.T) {
 		t.Errorf("/tar vouched for %q, want %s", vouched, first.Digest)
 	}
 
-	// The volume as the next process finds it: the record names the snapshot before.
 	if err := os.RemoveAll(record); err != nil {
 		t.Fatal(err)
 	}
@@ -1065,7 +992,6 @@ func TestAFailedRecordWriteKeepsTheSnapshotTheVolumeNames(t *testing.T) {
 		t.Fatalf("a cache made again recorded %+v, want %s kept at %s", got, first.Digest, first.dir)
 	}
 
-	// The snapshot before the repack holds packs the clone no longer does: the next repack drops it.
 	repackDue("a second repack's worth")
 	if got := keptSnapshots(t, opts.Root); len(got) != 0 {
 		t.Errorf("after the next repack the volume keeps %q, want no snapshot holding packs the clone does not", got)
@@ -1075,7 +1001,6 @@ func TestAFailedRecordWriteKeepsTheSnapshotTheVolumeNames(t *testing.T) {
 	}
 }
 
-// keptSnapshots is each directory under root that keeps a snapshot (verifiedSnapshotPrefix).
 func keptSnapshots(t *testing.T, root string) []string {
 	t.Helper()
 	var kept []string
@@ -1087,8 +1012,6 @@ func keptSnapshots(t *testing.T, root string) []string {
 	return kept
 }
 
-// tarHead is the default branch's head in the tar GET <url>/tar streams, and the digest its answer
-// names in workspace.VerifiedHistoryHeader.
 func tarHead(t *testing.T, url string) (string, string) {
 	t.Helper()
 	response, err := http.DefaultClient.Do(tarRequest(t, url))
@@ -1103,8 +1026,6 @@ func tarHead(t *testing.T, url string) (string, string) {
 	return git(t, unpacked, "--git-dir="+unpacked, "rev-parse", "refs/heads/main"), response.Header.Get(workspace.VerifiedHistoryHeader)
 }
 
-// tarVouched is the digest GET <url>/tar names in workspace.VerifiedHistoryHeader, its answer read
-// whole.
 func tarVouched(t *testing.T, url string) string {
 	t.Helper()
 	response, err := http.DefaultClient.Do(tarRequest(t, url))
@@ -1121,9 +1042,6 @@ func tarVouched(t *testing.T, url string) string {
 	return response.Header.Get(workspace.VerifiedHistoryHeader)
 }
 
-// renamePacks gives the bare clone at dir's one pack and its index the names of the pack old named
-// (packNames before a repack), and removes its reverse index: a pack of a checked pack's name and
-// other bytes.
 func renamePacks(t *testing.T, dir string, old []string) {
 	t.Helper()
 	packs := filepath.Join(dir, "objects", "pack")
@@ -1148,8 +1066,6 @@ func renamePacks(t *testing.T, dir string, old []string) {
 	}
 }
 
-// gitWithInput runs git with args on the bare repository dir, input on its standard input, under the
-// fixtures' isolated environment, and returns its output, trimmed.
 func gitWithInput(t *testing.T, dir, input string, args ...string) string {
 	t.Helper()
 	command := exec.Command("git", append([]string{"--git-dir=" + dir}, args...)...)
@@ -1163,7 +1079,6 @@ func gitWithInput(t *testing.T, dir, input string, args ...string) string {
 	return strings.TrimSpace(string(output))
 }
 
-// tarRequest is GET <url>/tar with the cache's bearer.
 func tarRequest(t *testing.T, url string) *http.Request {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodGet, url+"/tar", nil)
@@ -1174,8 +1089,6 @@ func tarRequest(t *testing.T, url string) *http.Request {
 	return request
 }
 
-// dropABlob packs the bare clone at dir again without one blob its history reaches, and removes its
-// old packs: a clone that lost an object.
 func dropABlob(t *testing.T, dir string) {
 	t.Helper()
 	var kept []string
@@ -1194,8 +1107,6 @@ func dropABlob(t *testing.T, dir string) {
 	old := packNames(t, dir)
 	packs := filepath.Join(dir, "objects", "pack")
 	gitWithInput(t, dir, strings.Join(kept, "\n")+"\n", "pack-objects", "--quiet", filepath.Join(packs, "pack"))
-	// packNames named every pack file the clone held before the new pack: each pack, index and
-	// reverse index of the old packs.
 	for _, name := range old {
 		if err := os.Remove(filepath.Join(packs, name)); err != nil {
 			t.Fatal(err)

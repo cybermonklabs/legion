@@ -1,24 +1,3 @@
-// packages/envoy/cmd/dev-proxy-stands/front.go
-// The `front` subcommand: one TCP address in front of several, so a client reaches whichever
-// process answers. The airlock's local stack (scripts/dev-airlock.sh) runs two brokers, and a
-// check that drives "two broker processes behind one address" needs one address for their API
-// ports and one for their proxy ports. socat and nginx are not in a Legion issue pod, and nginx
-// would not do for the proxy port anyway: it passes no CONNECT. This is a few lines of Go
-// instead.
-//
-// It is a byte-for-byte TCP relay, so it carries HTTP/1.1, a CONNECT tunnel and the TLS inside
-// one alike: nothing here reads a request. A connection is handed to one backend and stays
-// there for its life, chosen round-robin - the next backend in the list for each new connection.
-// Round-robin per connection is enough for what the checks ask of it: they ask that both
-// processes serve, not that the load is even, and the two brokers share one database, so either
-// answers any call.
-//
-// The listening socket is bound before anything else and its address printed, so a caller may
-// name the front in a broker's own BROKER_PUBLIC_URL and BROKER_AIRLOCK_PROXY_URL before that
-// broker exists. The backends are therefore allowed to arrive later: --backends-file names a
-// file of one address per line, read again whenever it has changed, so the stack writes the two
-// brokers' bound addresses into it once they report them. A connection that arrives while no
-// backend is known is closed, with one line saying so.
 package main
 
 import (
@@ -35,16 +14,11 @@ import (
 	"time"
 )
 
-// frontReport is the JSON one front writes to standard output once it is bound.
 type frontReport struct {
-	// Address is the host:port it listens on, with the port the system picked resolved.
 	Address string `json:"address"`
-	// URL is that address as a caller names it: the value BROKER_PUBLIC_URL or
-	// BROKER_AIRLOCK_PROXY_URL takes.
-	URL string `json:"url"`
+	URL     string `json:"url"`
 }
 
-// runFront is `dev-airlock-stands front`.
 func runFront(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("dev-airlock-stands front", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -107,7 +81,6 @@ func runFront(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	}
 }
 
-// addressFlags is a repeated address flag: --backend.
 type addressFlags struct {
 	values []string
 }
@@ -122,22 +95,15 @@ func (f *addressFlags) Set(value string) error {
 	return nil
 }
 
-// backendList is the addresses one front sends connections to and whose turn it is. The file's
-// addresses are read again whenever its size or modification time has changed, so a stack that
-// binds its backends after the front may write them in.
 type backendList struct {
 	mu       sync.Mutex
 	static   []string
 	file     string
 	fromFile []string
-	// stamp is the file as it was when fromFile was read: its size and modification time, which
-	// is enough to find a rewrite of a file this one process is the only reader of.
-	stamp string
-	turn  int
+	stamp    string
+	turn     int
 }
 
-// next is the backend this connection goes to: the one after the last, over the static
-// addresses and the file's, in that order.
 func (b *backendList) next() (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -153,8 +119,6 @@ func (b *backendList) next() (string, error) {
 	return backend, nil
 }
 
-// reread reads the backends file again when it has changed. A file that is not there yet is no
-// error: the stack writes it once its brokers have bound.
 func (b *backendList) reread() error {
 	if b.file == "" {
 		return nil
@@ -190,9 +154,6 @@ func (b *backendList) reread() error {
 	return nil
 }
 
-// relay joins client to one backend and copies bytes until either side is done. Each direction
-// is closed for writing as its source ends, so a backend reading to end of file - a CONNECT
-// tunnel's far side, an HTTP body - sees that end.
 func relay(client net.Conn, backend string, stderr io.Writer) {
 	defer func() { _ = client.Close() }()
 	server, err := net.DialTimeout("tcp", backend, 10*time.Second)
@@ -208,7 +169,6 @@ func relay(client net.Conn, backend string, stderr io.Writer) {
 	wg.Wait()
 }
 
-// copyHalf copies one direction and half-closes the far side's write half when it ends.
 func copyHalf(wg *sync.WaitGroup, dst, src net.Conn) {
 	defer wg.Done()
 	_, _ = io.Copy(dst, src)

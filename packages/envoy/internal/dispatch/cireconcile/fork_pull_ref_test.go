@@ -2,26 +2,6 @@ package cireconcile
 
 import "testing"
 
-// A fork's head carries two check suites: GitHub Actions' suite 901 of the fork's own workflow, on
-// the fork's branch `fork-topic`, which lists no pull request since GitHub resolves none for a
-// fork's push, and suite 902 of another App on refs/pull/7/head, holding that App's `pr-title`.
-// A suite on a pull request's ref is real: cybermonklabs/legion#2784, a same-repository pull
-// request, shows GitHub Actions' own suite on refs/pull/<n>/head; the case here holds for any App's
-// suite on that ref beside a suite that names nothing. GitHub's listing names each run's suite by
-// its id alone; a webhook's run carries its suite's head branch. The first read records GitHub
-// Actions' `test` failing. A person reruns the job and GitHub then holds it green. The rerun's
-// webhook names no pull request, since neither its pull_requests nor its suite's head branch names
-// one (contracts' githubCIHeadBranchPullRequest), so the listener writes it only as a held write
-// into the record it holds of the commit (cistore's RecordHeld), which leaves the record without a
-// webhook mark. A held write reaches no record the listener does not hold, and the listener asks no
-// read of an unmarked record, so the pass must still read the head again after its wait, as for
-// any fork head (plan-md W2-C, C3: a fork head keeps the wait, ledger row 2). The refs/pull suite
-// names the pull request, but only for its own App's later runs, not for GitHub Actions' runs on
-// the fork's branch, so the answer does not name the pull request (namesPull asks every run and
-// suite). The control is a rule that counts one suite on refs/pull/<n>/head as naming the pull
-// request, under which the read stamps the head from its answer (names_pull_request, by suite
-// 902's head branch) and no pass reads it again before the bucket's MaxAge; main, which stamps no
-// head from its answer, leaves it on its wait.
 func TestAForkHeadsRerunOnItsOwnBranchIsReadThoughAnotherAppsSuiteRunsOnItsPullRef(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -60,7 +40,6 @@ func TestAForkHeadsRerunOnItsOwnBranchIsReadThoughAnotherAppsSuiteRunsOnItsPullR
 		t.Fatalf("the record after the first read is %+v (held %t), want GitHub Actions' test failing", state, ok)
 	}
 
-	// The rerun: run 3 of the same job, green, in GitHub Actions' suite on the fork's branch.
 	rerun := onForkBranch(checkRun(3, "test", "completed", "success", githubActionsApp, "2026-11-05T04:01:00Z"))
 	h.github.setCheckRuns(gitHubRepository, headSHA, rerun, posted)
 	h.github.setCheckSuites(gitHubRepository, headSHA, suites("success", "2026-11-05T04:01:00Z")...)

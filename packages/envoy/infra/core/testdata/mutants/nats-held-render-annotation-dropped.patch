@@ -1,0 +1,15 @@
+# nats-held-render-annotation-dropped: PodTemplateAnnotations sets no held-render annotation, so a held render whose grants add no deny rolls no pod.
+# package: ./infra/core/
+# must fail: TestTheHeldRenderRollsThePods/marker-alone
+# must fail: TestEachRenderStateRollsThroughItsOwnAnnotation
+--- a/packages/envoy/infra/core/deny_render.go
++++ b/packages/envoy/infra/core/deny_render.go
+@@ -281,8 +281,5 @@
+ 	if a.Layout != natslayout.StepNone {
+ 		annotations[natslayout.StepAnnotation] = string(a.Layout)
+ 	}
+-	if a.Held {
+-		annotations[HeldRenderAnnotation] = "true"
+-	}
+ 	return annotations, nil
+ }

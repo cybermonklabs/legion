@@ -1,0 +1,16 @@
+# nats-catchup-session-admitted-kind-granted: the daemon's grant, as this service takes it, gains every session's catch-up subjects, so an admitted kind other than a session's token publishes on a catch-up session with no deny.
+# package: ./internal/cipher/natscallout/
+# must fail: TestNoAdmittedKindPublishesACatchupSession
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -258,7 +258,9 @@
+ 		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
+ 		return grant
+ 	case config.NATSDaemon:
+-		return natsgrant.Daemon()
++		grant := natsgrant.Daemon()
++		grant.Publish = append(grant.Publish, "envoy.catchup.v1.*.session.>")
++		return grant
+ 	case config.NATSMeasure:
+ 		return natsgrant.Measure()
+ 	case config.NATSJSRead:

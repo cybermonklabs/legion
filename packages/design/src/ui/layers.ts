@@ -15,7 +15,6 @@ export function usePopupLayer(container?: PortalContainer | null) {
 }
 
 export function stopPopupKey(event: KeyboardEvent) {
-  // Keep typeahead and native text entry intact, but do not run a document shortcut as well.
   if (!event.altKey && !event.ctrlKey && !event.metaKey && /^.$/su.test(event.key)) {
     event.stopPropagation();
   }
@@ -23,30 +22,51 @@ export function stopPopupKey(event: KeyboardEvent) {
 
 export type RestoreFocus = () => HTMLElement | false | null | undefined;
 
+const PANEL = "[data-anchored-panel]";
+
+function focused() {
+  const active = document.activeElement;
+  return active instanceof HTMLElement ? active : null;
+}
+
+function openPanels() {
+  return [...document.querySelectorAll(PANEL)].filter(
+    (panel) => panel.closest("[data-closed]") === null
+  );
+}
+
+function focusMovedAway(invoker: HTMLElement | null, openBefore: readonly Element[]) {
+  const active = focused();
+  if (active === null || active === document.body || active === invoker) return false;
+  const panel = active.closest(PANEL);
+  return panel === null || openBefore.includes(panel);
+}
+
 export function usePopupFinalFocus(open: boolean, restoreFocusTo?: RestoreFocus) {
   const wasOpen = useRef(false);
   const invoker = useRef<HTMLElement | null>(null);
   const successor = useRef<HTMLElement | null>(null);
+  const openBefore = useRef<Element[]>([]);
   if (open && !wasOpen.current && typeof document !== "undefined") {
-    const active = document.activeElement;
-    invoker.current = active instanceof HTMLElement ? active : null;
+    invoker.current = focused();
     successor.current = invoker.current?.closest<HTMLElement>("[data-dialog-return]") ?? null;
+    openBefore.current = openPanels();
   }
   wasOpen.current = open;
 
   return () => {
+    if (focusMovedAway(invoker.current, openBefore.current)) return false;
     const target = restoreFocusTo?.();
     if (target === false) return false;
     if (target?.isConnected && !target.closest("[hidden]")) return target;
-    // A write may remove the trigger. For ordinary dismissal Base UI knows whether focus moved.
     const next = successor.current;
     if (!invoker.current?.isConnected && next?.isConnected && !next.closest("[hidden]"))
       return next;
-    return true;
+    const active = focused();
+    return active === null || active === document.body || active !== invoker.current;
   };
 }
 
 export function isInputMethodKey(event: globalThis.KeyboardEvent) {
-  // WebKit can deliver the Escape that ends IME composition with isComposing already false.
   return event.isComposing || event.keyCode === 229;
 }

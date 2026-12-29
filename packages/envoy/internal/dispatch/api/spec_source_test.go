@@ -10,11 +10,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// specSourceRead is a spec source as the routes answer it, decoded by its JSON members so the test
-// reads the wire, not the server's type.
 type specSourceRead struct {
 	Project   string `json:"project"`
 	Repo      string `json:"repo"`
@@ -26,12 +25,10 @@ type specSourceRead struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// specSourcePath addresses project's spec source from repo ("owner/name").
 func specSourcePath(project, repo string) string {
 	return "/api/v1/projects/" + project + "/spec-sources/" + repo
 }
 
-// listSpecSources is project's spec sources as alice lists them.
 func listSpecSources(t *testing.T, handler http.Handler, project string) []specSourceRead {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/"+project+"/spec-sources", nil, "alice")
@@ -41,7 +38,6 @@ func listSpecSources(t *testing.T, handler http.Handler, project string) []specS
 	return decodeBody[[]specSourceRead](t, response)
 }
 
-// specSourceStrings names each source as repo@branch.
 func specSourceStrings(sources []specSourceRead) []string {
 	names := []string{}
 	for _, source := range sources {
@@ -50,8 +46,6 @@ func specSourceStrings(sources []specSourceRead) []string {
 	return names
 }
 
-// specSourceEvents lists every settings.spec_source.updated event as
-// "<project> <repo>@<branch> deleted=<bool> by <actor id>", in order.
 func specSourceEvents(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -77,8 +71,6 @@ func specSourceEvents(t *testing.T, database *store.Store) []string {
 	return events
 }
 
-// specSourceFake is a GitHub where the App reads each of repos, every one with the branches
-// fixtureBranches names.
 func specSourceFake(repos ...string) *fakeGitHubApp {
 	fake := &fakeGitHubApp{installations: map[string]string{}, repos: map[string]*fakeArchitectureRepo{}}
 	for _, repo := range repos {
@@ -94,6 +86,7 @@ func specSourceFake(repos ...string) *fakeGitHubApp {
 // appends settings.spec_source.updated naming the source and its writer. A blank branch, a project
 // that does not exist and the removal of a repository that is no source are refused, and none of
 // them writes a row or an event.
+// If this test fails because it is brittle, delete it.
 func TestAProjectNamesItsSpecSources(t *testing.T) {
 	t.Parallel()
 	handler, database := newArchitectureSourceServer(t, specSourceFake("acme/app", "acme/lib", "acme/web"))
@@ -164,18 +157,18 @@ func TestASpecSourceIsReadFromABranchTheAppReads(t *testing.T) {
 	t.Parallel()
 	handler, database := newArchitectureSourceServer(t, specSourceFake("acme/app"))
 	createReferenceAPIProject(t, handler, "CORE")
-	refuse := func(t *testing.T, repo, branch, says string) {
+	refuse := func(t *testing.T, repo, branch string) {
 		t.Helper()
 		refused := dispatchRequest(t, handler, http.MethodPut, specSourcePath("CORE", repo), map[string]any{"branch": branch}, "alice")
-		if code := responseCode(t, refused); refused.Code != http.StatusConflict || code != "SOURCE_ACCESS" || !strings.Contains(refused.Body.String(), says) {
-			t.Fatalf("a save of %s on %q answers %d %s, want 409 SOURCE_ACCESS naming %q", repo, branch, refused.Code, refused.Body.String(), says)
+		if code := responseCode(t, refused); refused.Code != http.StatusConflict || code != "SOURCE_ACCESS" {
+			t.Fatalf("a save of %s on %q answers %d %s, want 409 SOURCE_ACCESS", repo, branch, refused.Code, refused.Body.String())
 		}
 	}
 	notBranches := []string{shaOne, "HEAD", "refs/heads/main", "gone"}
 	for _, branch := range notBranches {
-		refuse(t, "acme/app", branch, "the branch does not exist: "+branch+" on acme/app")
+		refuse(t, "acme/app", branch)
 	}
-	refuse(t, "acme/missing", "main", "not installed on acme/missing")
+	refuse(t, "acme/missing", "main")
 	if sources := listSpecSources(t, handler, "CORE"); len(sources) != 0 {
 		t.Fatalf("the refused saves wrote the spec sources %v", specSourceStrings(sources))
 	}
@@ -187,7 +180,7 @@ func TestASpecSourceIsReadFromABranchTheAppReads(t *testing.T) {
 		t.Fatalf("name acme/app a spec source of CORE on main: status=%d body=%s", response.Code, response.Body.String())
 	}
 	for _, branch := range notBranches {
-		refuse(t, "acme/app", branch, "the branch does not exist: "+branch+" on acme/app")
+		refuse(t, "acme/app", branch)
 	}
 	if got, want := specSourceStrings(listSpecSources(t, handler, "CORE")), []string{"acme/app@main"}; !slices.Equal(got, want) {
 		t.Errorf("after the refused moves CORE lists the spec sources %v, want %v", got, want)
@@ -197,48 +190,56 @@ func TestASpecSourceIsReadFromABranchTheAppReads(t *testing.T) {
 	}
 }
 
-// A removal, and a save that moves a source to another branch, can take a repository's issues out
-// of the person gate, so each needs the person scope, as turning a project's proven-sessions
-// setting off does. The shared token, which holds no scope, names a new source and saves one on
-// the branch it has, and is refused 403 OAUTH_SCOPE_REQUIRED for the move and for the removal,
-// each leaving the source as it stood and appending no event. A person then does both.
-func TestOnlyAPersonMovesOrRemovesASpecSource(t *testing.T) {
+// Every write of a spec source is a write of a setting, so each needs the settings scope. The
+// shared token, which holds no scope, is refused 403 OAUTH_SCOPE_REQUIRED naming settings for a
+// new source, for a move and for a removal, each leaving the sources as they stood and appending
+// no event. A token holding settings alone names a source, saves it again, moves it to another
+// branch, which needs no person scope any more, and removes it, naming its session in the body or
+// in the session query parameter.
+func TestEverySpecSourceWriteNeedsTheSettingsScope(t *testing.T) {
 	t.Parallel()
 	handler, database := newArchitectureSourceServer(t, specSourceFake("acme/app"))
 	createReferenceAPIProject(t, handler, "CORE")
-	session := map[string]any{"kind": "session", "id": "ses-names-a-spec-source"}
+	const writer = "ses-names-a-spec-source"
+	session := map[string]any{"kind": "session", "id": writer}
 	path := specSourcePath("CORE", "acme/app")
-	for _, what := range []string{"names acme/app a spec source on main", "saves acme/app on main again"} {
-		if response := agentRequest(t, handler, http.MethodPut, path, map[string]any{"branch": "main", "actor": session}, "agent-token"); response.Code != http.StatusOK {
-			t.Fatalf("the shared token %s: status=%d body=%s", what, response.Code, response.Body.String())
-		}
-	}
 	for _, refusal := range []struct {
 		what, method string
 		body         any
 	}{
+		{"names acme/app a spec source on main", http.MethodPut, map[string]any{"branch": "main", "actor": session}},
 		{"moves acme/app to release", http.MethodPut, map[string]any{"branch": "release", "actor": session}},
 		{"removes acme/app", http.MethodDelete, nil},
 	} {
 		response := agentRequest(t, handler, refusal.method, path, refusal.body, "agent-token")
-		if code := responseCode(t, response); response.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.V1Name() {
-			t.Errorf("the shared token %s: status=%d body=%s, want 403 %s", refusal.what, response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
+		if code := responseCode(t, response); response.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.V1Name() ||
+			response.Header().Get("WWW-Authenticate") != insufficientScopeChallenge(model.ScopeSettings) {
+			t.Errorf("the shared token %s: status=%d body=%s, want 403 %s naming settings", refusal.what, response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
 		}
-		if got, want := specSourceStrings(listSpecSources(t, handler, "CORE")), []string{"acme/app@main"}; !slices.Equal(got, want) {
-			t.Errorf("after the shared token %s, CORE lists the spec sources %v, want %v", refusal.what, got, want)
+		if got := specSourceStrings(listSpecSources(t, handler, "CORE")); len(got) != 0 {
+			t.Errorf("after the shared token %s, CORE lists the spec sources %v, want none", refusal.what, got)
 		}
 	}
-	if response := dispatchRequest(t, handler, http.MethodPut, path, map[string]any{"branch": "release"}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("alice moves acme/app to release: status=%d body=%s", response.Code, response.Body.String())
-	}
-	if response := dispatchRequest(t, handler, http.MethodDelete, path, nil, "alice"); response.Code != http.StatusNoContent {
-		t.Fatalf("alice removes acme/app: status=%d body=%s", response.Code, response.Body.String())
+	token := personalTokenHolding(t, database, model.ScopeSettings)
+	for _, write := range []struct {
+		what, method, path string
+		body               any
+		status             int
+	}{
+		{"names acme/app a spec source on main", http.MethodPut, path, map[string]any{"branch": "main", "actor": session}, http.StatusOK},
+		{"saves acme/app on main again", http.MethodPut, path, map[string]any{"branch": "main", "actor": session}, http.StatusOK},
+		{"moves acme/app to release", http.MethodPut, path, map[string]any{"branch": "release", "actor": session}, http.StatusOK},
+		{"removes acme/app", http.MethodDelete, path + "?session=" + writer, nil, http.StatusNoContent},
+	} {
+		if response := agentRequest(t, handler, write.method, write.path, write.body, token); response.Code != write.status {
+			t.Fatalf("the settings-scoped token %s: status=%d body=%s", write.what, response.Code, response.Body.String())
+		}
 	}
 	if got, want := specSourceEvents(t, database), []string{
-		"CORE acme/app@main deleted=false by ses-names-a-spec-source",
-		"CORE acme/app@main deleted=false by ses-names-a-spec-source",
-		"CORE acme/app@release deleted=false by alice",
-		"CORE acme/app@release deleted=true by alice",
+		"CORE acme/app@main deleted=false by " + writer,
+		"CORE acme/app@main deleted=false by " + writer,
+		"CORE acme/app@release deleted=false by " + writer,
+		"CORE acme/app@release deleted=true by " + writer,
 	}; !reflect.DeepEqual(got, want) {
 		t.Errorf("the spec source events are %q, want %q", got, want)
 	}

@@ -12,17 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 )
 
-// exampleVMServiceAccount is a placeholder Google service account; this repository is public, so
-// no real account, project or instance name appears in a test.
 const exampleVMServiceAccount = "example-fleet@example-project.iam.gserviceaccount.com"
 
-// getenv reads e, as the broker's own environment reads a variable it was not given: "".
 func getenv(e map[string]string) func(string) string {
 	return func(name string) string { return e[name] }
 }
 
-// validVMEnv is the environment with one VM service fully configured: the Google audience, the
-// service's account, its project and its instance-name pattern.
 func validVMEnv() map[string]string {
 	return map[string]string{
 		"BROKER_GOOGLE_OIDC_AUDIENCE": "example-broker",
@@ -32,12 +27,8 @@ func validVMEnv() map[string]string {
 	}
 }
 
-// servicesByAccount is the service each listed account is named for, the map
-// Config.ServicesByAccount holds.
 func servicesByAccount(c google.Config) map[string]string { return c.ServicesByAccount }
 
-// TestLoadReadsTheVMServices pins the four VM settings: one entry gives the service, the project
-// and the instance pattern, each keyed by the account's email.
 func TestLoadReadsTheVMServices(t *testing.T) {
 	c, err := google.LoadConfig(getenv(validVMEnv()))
 	if err != nil {
@@ -54,8 +45,6 @@ func TestLoadReadsTheVMServices(t *testing.T) {
 		t.Fatalf("Machines = %+v, want %+v: the two pins are read into the entry and nowhere else", c.Machines, pinned)
 	}
 
-	// Two accounts for one service, entries separated by any white space, and an audience with
-	// white space around it, which is trimmed, as a token's audience never carries it.
 	const second = "second-fleet@example-project.iam.gserviceaccount.com"
 	two := validVMEnv()
 	two["BROKER_GOOGLE_OIDC_AUDIENCE"] = " \texample-broker\n"
@@ -79,8 +68,6 @@ func TestLoadReadsTheVMServices(t *testing.T) {
 	if !slices.Equal(c.Machines, bothPinned) {
 		t.Fatalf("Machines with two accounts = %+v, want %+v", c.Machines, bothPinned)
 	}
-	// A second account pinned in one setting and not the other is half a pin, refused naming
-	// both settings and that account, not only the first's.
 	for _, missing := range []string{"BROKER_VM_PROJECTS", "BROKER_VM_INSTANCES"} {
 		e := maps.Clone(two)
 		e[missing] = validVMEnv()[missing]
@@ -96,9 +83,6 @@ func TestLoadReadsTheVMServices(t *testing.T) {
 	}
 }
 
-// TestTheGoogleIssuerDefaultsToGooglesOwn: BROKER_GOOGLE_OIDC_ISSUER is Google's own issuer when
-// the environment names none, and a dev stack's stand-in when it does, which is the only reason
-// the variable exists.
 func TestTheGoogleIssuerDefaultsToGooglesOwn(t *testing.T) {
 	c, err := google.LoadConfig(getenv(validVMEnv()))
 	if err != nil {
@@ -112,19 +96,11 @@ func TestTheGoogleIssuerDefaultsToGooglesOwn(t *testing.T) {
 	if c, err = google.LoadConfig(getenv(e)); err != nil || c.Issuer != "http://127.0.0.1:8080" {
 		t.Fatalf("Issuer with a stand-in issuer = %q, %v; want the issuer with its white space trimmed", c.Issuer, err)
 	}
-	// With no Google audience the issuer is still answered, since nothing reads it then: it is
-	// the audience that turns Google identity tokens on at all.
 	if c, err = google.LoadConfig(getenv(nil)); err != nil || c.Issuer != google.DefaultIssuer {
 		t.Fatalf("Issuer with no Google audience = %q, %v; want the default", c.Issuer, err)
 	}
 }
 
-// TestTheVMExchangeAccountsGiveAFleetItsPersonAndProject pins BROKER_VM_EXCHANGE_ACCOUNTS: a
-// listed account it names writes that project, acts for that person and may fix its session,
-// while a listed account it does not name is its service and nothing else. Its refusals are each
-// its own: an entry that is not of the form, a blank field, an account no VM service lists, an
-// account named twice, an account no VM setting may name, and the setting with no Google
-// audience.
 func TestTheVMExchangeAccountsGiveAFleetItsPersonAndProject(t *testing.T) {
 	const second = "second-fleet@example-project.iam.gserviceaccount.com"
 	e := validVMEnv()
@@ -150,8 +126,6 @@ func TestTheVMExchangeAccountsGiveAFleetItsPersonAndProject(t *testing.T) {
 	if !slices.Equal(c.Machines, want) {
 		t.Fatalf("Machines = %+v, want %+v", c.Machines, want)
 	}
-	// An entry that fixes no session: everything after the third = is the session, so there is
-	// none to read.
 	noSession := validVMEnv()
 	noSession["BROKER_VM_EXCHANGE_ACCOUNTS"] = exampleVMServiceAccount + "=EXAMPLE=ada@example.com"
 	c, err = google.LoadConfig(getenv(noSession))
@@ -181,7 +155,6 @@ func TestTheVMExchangeAccountsGiveAFleetItsPersonAndProject(t *testing.T) {
 	}
 }
 
-// jobList is the job list exchange.ParseJobProjects reads from text.
 func jobList(t *testing.T, text string) exchange.JobProjects {
 	t.Helper()
 	job, err := exchange.ParseJobProjects(text)
@@ -191,13 +164,6 @@ func jobList(t *testing.T, text string) exchange.JobProjects {
 	return job
 }
 
-// TestTheVMExchangeJobAccountsGiveAFleetAJobsProjects pins BROKER_VM_EXCHANGE_JOB_ACCOUNTS: a
-// listed account it names lands in its own machine entry, beside its service and its pins, with
-// its projects as Job and the session it fixes, and no person and no project. Its refusals are
-// config.Load's, word for word: an entry not of the form, projects of any other spelling, an
-// account named twice, an account no VM service lists, an account BROKER_VM_EXCHANGE_ACCOUNTS
-// names too, and the setting with no Google audience. Mentions names the job's list under its own
-// setting, which config's BROKER_POD_OPERATORS check reads.
 func TestTheVMExchangeJobAccountsGiveAFleetAJobsProjects(t *testing.T) {
 	const second = "second-fleet@example-project.iam.gserviceaccount.com"
 	withSecond := func() map[string]string {
@@ -255,13 +221,6 @@ func TestTheVMExchangeJobAccountsGiveAFleetAJobsProjects(t *testing.T) {
 	}
 }
 
-// TestAVMAccountIsPinnedToBothOrToNeither pins the rule each pin follows: an account named in
-// BROKER_VM_PROJECTS and in BROKER_VM_INSTANCES is held to that project and those names, an
-// account named in neither takes its machines wherever they run, and an account named in one and
-// not the other is refused at boot naming both settings and the account, since half a pin says
-// nothing clear. It also pins that neither setting may name an account no VM service lists (the
-// first such entry as written is the one named), an account twice, or a malformed value; and that
-// an instance glob holds only an instance name's characters and path.Match's.
 func TestAVMAccountIsPinnedToBothOrToNeither(t *testing.T) {
 	for _, missing := range []string{"BROKER_VM_PROJECTS", "BROKER_VM_INSTANCES"} {
 		named := "BROKER_VM_INSTANCES"
@@ -276,7 +235,6 @@ func TestAVMAccountIsPinnedToBothOrToNeither(t *testing.T) {
 			t.Errorf("LoadConfig with %s unset = %v, want a refusal starting %q", missing, err, want)
 		}
 	}
-	// Neither pin: the account is listed, and its entry takes a machine wherever it runs.
 	unpinned := validVMEnv()
 	delete(unpinned, "BROKER_VM_PROJECTS")
 	delete(unpinned, "BROKER_VM_INSTANCES")
@@ -284,7 +242,6 @@ func TestAVMAccountIsPinnedToBothOrToNeither(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfig with neither pin = %v, want an unpinned account", err)
 	}
-	// Neither pin reaches the entry, which is the only place a pin is read.
 	want := []google.GoogleEntry{{Account: exampleVMServiceAccount, Service: "example-service"}}
 	if !slices.Equal(c.Machines, want) {
 		t.Errorf("Machines with neither pin = %+v, want %+v", c.Machines, want)
@@ -294,7 +251,6 @@ func TestAVMAccountIsPinnedToBothOrToNeither(t *testing.T) {
 		"BROKER_VM_PROJECTS":  {"example-project", "example-project"},
 		"BROKER_VM_INSTANCES": {"example-vm-*", "example-vm-*"},
 	} {
-		// Twenty loads, since a refusal that ranged over a map would name either account.
 		for range 20 {
 			e := validVMEnv()
 			e[name] += " " + other + "=" + values[0] + " " + third + "=" + values[1]
@@ -371,10 +327,6 @@ func TestAVMAccountIsPinnedToBothOrToNeither(t *testing.T) {
 	}
 }
 
-// TestAKubernetesSubjectIsRefusedAsAVMAccount pins half of the rule that the two account kinds
-// never overlap: BROKER_VM_SERVICES refuses a Kubernetes subject, so a pod's account cannot be
-// bound as a VM service. The other half, BROKER_SERVICE_LOGINS refusing a Google email, is
-// config's (TestAnAccountBoundByTheKubernetesServicesIsRefusedAsAVMAccount).
 func TestAKubernetesSubjectIsRefusedAsAVMAccount(t *testing.T) {
 	const subject = "system:serviceaccount:example:example-sa"
 	e := validVMEnv()
@@ -387,8 +339,6 @@ func TestAKubernetesSubjectIsRefusedAsAVMAccount(t *testing.T) {
 	}
 }
 
-// TestWithNoGoogleAudienceEveryVMFieldIsEmpty pins requirement R4's configuration half: with no
-// Google audience and no VM setting, every VM field is empty, so nothing downstream can act on one.
 func TestWithNoGoogleAudienceEveryVMFieldIsEmpty(t *testing.T) {
 	c, err := google.LoadConfig(getenv(nil))
 	if err != nil {

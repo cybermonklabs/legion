@@ -1,3 +1,4 @@
+import { DisclosureButton } from "@legion/design/ui";
 import { type ReactNode, useMemo } from "react";
 
 import type { SaveCommentEdit } from "../conversation/send-request";
@@ -35,7 +36,6 @@ interface ThreadListProps {
   onToggleResolved(): void;
   pendingActionIds: ReadonlySet<string>;
   resolvedThreads: Thread[];
-  /** Hidden retracted and withdrawn asks; counted in the toggle so a reader can reveal them too. */
   foldedAskCount: number;
   selectedItemId?: string;
   showResolved: boolean;
@@ -66,10 +66,6 @@ function placementFor(
   return markPlacements.get(thread.anchor.mark_id);
 }
 
-/** A thread's mark, or its block for one whose mark is gone, or null where it has none or it is
- *  not drawn. Its card is placed by that element, or, where folds hide it, by the element's
- *  outermost ancestor-or-self that a fold hides (`foldAnchor`, in `useCardStack`), so that no box
- *  read lays out what a fold hides. */
 function anchorElementFor(thread: Thread): HTMLElement | null {
   if (thread.anchor === null) {
     return null;
@@ -84,7 +80,6 @@ function anchorElementFor(thread: Thread): HTMLElement | null {
   return document.querySelector<HTMLElement>(`[data-id="${CSS.escape(thread.anchor.mark_id)}"]`);
 }
 
-/** A thread's key in the anchored region's stack (`useCardStack`). */
 const threadKey = (thread: Thread): string => thread.key;
 
 export function ThreadList({
@@ -114,12 +109,6 @@ export function ThreadList({
   threads,
   viewerLogin,
 }: ThreadListProps): ReactNode {
-  // Which section a thread lives in is a property of its data - it has a live (non-orphaned)
-  // anchor or it does not - never of whether its mark has been measured yet. Placements arrive
-  // after the document renders; deciding membership by them moved a card from Discussion into
-  // Anchored once its placement landed, and React remounts a card that changes parents, dropping
-  // its open editor's draft. An anchored thread without a placement yet stacks below the previous
-  // card (`useCardStack`) until its mark can be located.
   const { anchored, discussion } = useMemo(
     () => ({
       anchored: threads.filter((thread) => isAnchoredThread(thread)),
@@ -127,9 +116,6 @@ export function ThreadList({
     }),
     [threads]
   );
-  // A thread wants its mark's height in the document, or its block's for one whose mark is
-  // gone; one whose mark or block a fold hides wants its fold's place, and one whose placement
-  // has not been measured yet stacks below the card before it.
   const placementOf = (thread: Thread) => placementFor(thread, markPlacements, blockPlacements);
   const { cardRef, height, region, topOf } = useCardStack(
     anchored,
@@ -198,14 +184,9 @@ export function ThreadList({
       )}
       {resolvedThreads.length + foldedAskCount === 0 ? null : (
         <>
-          <button
-            aria-expanded={showResolved}
-            className="min-h-11 text-sm font-medium"
-            onClick={onToggleResolved}
-            type="button"
-          >
-            Resolved ({resolvedThreads.length + foldedAskCount})
-          </button>
+          <DisclosureButton onClick={onToggleResolved} open={showResolved}>
+            {`Resolved (${resolvedThreads.length + foldedAskCount})`}
+          </DisclosureButton>
           {showResolved ? (
             <section aria-label="Resolved" className="space-y-3">
               {resolvedThreads.map((thread) => card(thread))}

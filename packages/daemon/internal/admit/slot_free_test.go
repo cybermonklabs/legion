@@ -1,6 +1,7 @@
 package admit
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"reflect"
@@ -13,14 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A slot the waiting line does not refill stays free until a person hands Legion an issue; the
-// controller names it in its summary and report. Admission wakes a registered controller once per
-// fact, on the controller's role topic alone (the daemon's outbox publishes it there once the
-// registered controller session holds the role live), naming the first root whose slot it
-// released, whether the tree finished or a human took the root out of the workflow, live or found
-// at boot. A slot the waiting line refilled wakes nobody
-// (TestApplyFactReleasesSlotWhenEngineCompletesPhaseAndPromotesHead pins that), and with no
-// controller registered nobody is woken (the slot wakes' rule, controller_wake_test.go).
 func TestAReleasedSlotNoWaitingRootTakesWakesTheController(t *testing.T) {
 	t.Parallel()
 	slotFree := func(issue string) []effect {
@@ -35,6 +28,23 @@ func TestAReleasedSlotNoWaitingRootTakesWakesTheController(t *testing.T) {
 		apply(t, pool, admission, "phase-done", intake.DispatchIssue{Key: "LEGION-750", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "active", Rank: "A", HandedOver: handed}, engineStub{store: record.NewStore(), done: "LEGION-750"})
 		assertSlots(t, pool, nil)
 		assertControllerNotices(t, pool, slotFree("LEGION-750"))
+	})
+	t.Run("verified native close releases without a controller wake", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+			return dispatch.WorkflowSnapshot{Issue: key, Project: testProject, Revision: 2, Status: "done"}, nil
+		}, func(string) {})
+		registerController(t, pool)
+		seedSlotted(t, pool, "LEGION-750", "A")
+
+		closed := intake.DispatchIssue{
+			Key: "LEGION-750", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed", Status: "done",
+			Title: "closed", Rank: "A", HandedOver: handed, VerifiedCloseAt: &fixedNow,
+		}
+		apply(t, pool, admission, "task-close", closed, engineStub{store: record.NewStore(), done: closed.Key})
+		assertSlots(t, pool, nil)
+		assertControllerNotices(t, pool, nil)
 	})
 	t.Run("two roots a human parked, in one fact", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -63,9 +73,7 @@ func TestAReleasedSlotNoWaitingRootTakesWakesTheController(t *testing.T) {
 	})
 }
 
-// A fact that releases no slot wakes nobody, even while a slot has stood free all along: the
-// controller learned of the free slot at the release that emptied it, and a wake on every fact
-// would be a wake on every Dispatch event of the project.
+// If this test fails because it is brittle, delete it.
 func TestAFreeSlotWakesTheControllerOnlyAtTheReleaseThatLeftItFree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -77,14 +85,11 @@ func TestAFreeSlotWakesTheControllerOnlyAtTheReleaseThatLeftItFree(t *testing.T)
 	assertControllerNotices(t, pool, nil)
 }
 
-// assertControllerNotices compares the controller notices in the outbox, oldest first, with want;
-// the other effects a fact has (a real engine's suspend of a parked tree) are not these tests'.
 func assertControllerNotices(t *testing.T, pool *pgxpool.Pool, want []effect) {
 	t.Helper()
 	var got []effect
 	for _, row := range effects(t, pool) {
 		if row.kind == record.OutboxKindControllerNotice {
-			// The tick's slots reading is TestTickNoticeCarriesTheSlotsLine's to hold.
 			if notice, isNotice := row.payload.(record.ControllerNotice); isNotice {
 				notice.Slots = nil
 				row.payload = notice

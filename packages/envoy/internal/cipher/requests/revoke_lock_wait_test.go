@@ -67,6 +67,7 @@ func waitBlockedBy(t *testing.T, m *Machine, holder pgx.Tx, done <-chan error) {
 // default to REPEATABLE READ (storetest.RepeatableReadByDefault), since revokeJudged names READ
 // COMMITTED: without the name, the second case's transaction reads the grant as it was before the
 // move, and the grant's update fails with a serialization error instead.
+// If this test fails because it is brittle, delete it.
 func TestARevokeWaitingOnAnAdoptionDecidesOnWhereTheAdoptionLeftTheGrant(t *testing.T) {
 	t.Parallel()
 	for _, repeatableRead := range []bool{false, true} {
@@ -116,6 +117,7 @@ func TestARevokeWaitingOnAnAdoptionDecidesOnWhereTheAdoptionLeftTheGrant(t *test
 // committed before the revoke (the control) or commits while the revoke waits on its lock, the
 // name is withheld on the second box, where the session's next request asks, and not on the box
 // it left.
+// If this test fails because it is brittle, delete it.
 func TestAnOperatorsRevokeDuringTheirSessionsAdoptionWithholdsWhereTheSessionRuns(t *testing.T) {
 	t.Parallel()
 	for _, inFlight := range []bool{false, true} {

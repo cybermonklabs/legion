@@ -7,12 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A run the decoder took as skipped (intake's decodeChecks, from the settlement's skipped group)
-// reaches the fence skipped, with the word GitHub gave it, unless a list names it: the lists come
-// first, so a skipped run whose name is in Failing is failed and one whose name is in Cancelled is
-// cancelled, as the roles are told. A run in no list that carries no conclusion succeeded, as it
-// did before a run could be skipped. Every run is stamped with the settlement's head, and the word
-// travels unchanged whatever the run comes to, since it decides nothing.
 func TestStampedRunsKeepASkippedRunUnlessAListNamesIt(t *testing.T) {
 	const head = "h2"
 	got := stampedRuns(SettlementCandidate{Head: head, Generation: 2, Snapshot: "h2-2",

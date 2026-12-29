@@ -268,9 +268,18 @@ func TestRefusedRESTPermitRecordsNoGitHubRequest(t *testing.T) {
 			sentBefore := len(fake.sent())
 			ctx, attempt := githubreads.Begin(t.Context(), githubreads.CIReconcile)
 			spent := errors.New("the local allowance is spent")
-			denied := WithRESTRequestPermit(ctx, func(context.Context) error { return spent })
-			if _, err := row.read(denied); !errors.Is(err, spent) {
-				t.Fatalf("the refused read returned %v, want the permit refusal", err)
+			for _, ends := range []bool{false, true} {
+				asked, end := context.WithCancel(ctx)
+				defer end()
+				denied := WithRESTRequestPermit(asked, func(context.Context) error {
+					if ends {
+						end()
+					}
+					return spent
+				})
+				if _, err := row.read(denied); !errors.Is(err, spent) {
+					t.Fatalf("the refused read, its context ended by the permit: %v, returned %v, want the permit refusal", ends, err)
+				}
 			}
 			if got := len(fake.sent()); got != sentBefore {
 				t.Fatalf("the refused read sent %d requests, want none", got-sentBefore)
@@ -527,13 +536,16 @@ func TestAppIdentityIsTheIDAndSlugGitHubAnswers(t *testing.T) {
 	}
 }
 
-// ReadPastHold is sent while the shared ledger holds the token's installation, where Read is not
-// sent at all, and it answers GitHub's refusal at the limit as an answer, with the headers that name
-// the counter. The limit it met is noted on the attempt its context carries and recorded under the
-// installation's scope, as Read's would be, so every other read of the installation holds. An
-// answer under the limit is the answer GitHub gave.
+// ReadPastHold is sent while the shared ledger holds the token's installation for a REST call's
+// primary limit, where Read is not sent at all, and it answers GitHub's refusal at the limit as an
+// answer, with the headers that name the counter. The limit it met is noted on the attempt its
+// context carries and recorded under the installation's scope, as Read's would be, so every other
+// REST read of the installation holds. An answer under the limit is the answer GitHub gave. A
+// hold of every transport, a secondary limit or one whose kind no reader can tell, holds
+// ReadPastHold as it holds Read: GitHub asks a client to send nothing while a secondary limit
+// holds.
 func TestReadPastHoldIsSentWhileTheSharedLimitHoldsAndRecordsTheLimitItMeets(t *testing.T) {
-	limits := &holdingLimits{held: InstallationScope(7)}
+	limits := &holdingLimits{held: InstallationScope(7), restOnly: true}
 	fake, client := startRateGitHub(t, WithLimits(limits))
 	fake.limitedPath = "/repos/acme/web/actions/workflows"
 	ctx := context.Background()
@@ -566,6 +578,15 @@ func TestReadPastHoldIsSentWhileTheSharedLimitHoldsAndRecordsTheLimitItMeets(t *
 	body, status, _, err = client.ReadPastHold(ctx, token, "/rate_limit")
 	if err != nil || status != http.StatusOK || string(body) != `{"state":"open"}` {
 		t.Errorf("ReadPastHold of an answer under the limit = %d %q %v, want GitHub's 200 answer", status, body, err)
+	}
+	limits.restOnly = false
+	sent := len(fake.sent())
+	_, _, _, err = client.ReadPastHold(ctx, token, "/rate_limit")
+	if limited, ok := AsRateLimit(err); !ok || !limited.Held || limited.Scope != InstallationScope(7) {
+		t.Errorf("ReadPastHold while the ledger holds every transport of installation 7: %v, want that hold", err)
+	}
+	if after := fake.sent(); len(after) != sent {
+		t.Errorf("ReadPastHold was sent while the ledger held every transport of installation 7: %v", after[sent:])
 	}
 	if _, _, _, err := (*Client)(nil).ReadPastHold(ctx, token, "/rate_limit"); !errors.Is(err, ErrNoAppKey) {
 		t.Errorf("a nil client's ReadPastHold: %v, want ErrNoAppKey", err)
@@ -641,11 +662,13 @@ func TestReadPastHoldRecordsALimitAfterTheTokensScopeIsPruned(t *testing.T) {
 }
 
 // holdingLimits is the shared ledger (Limits) with a limit in force on held for the next half hour
-// and on no other scope, none when held is empty. It keeps the scope of each limit it is asked to
-// record, in order, and by scope the last wait a limit was recorded with; a strike answers the
-// wait it was recorded with.
+// and on no other scope, none when held is empty; that limit holds every transport, or REST calls
+// alone where restOnly is set, as a REST call's primary limit does. It keeps the scope of each
+// limit it is asked to record, in order, and by scope the last wait a limit was recorded with; a
+// strike answers the wait it was recorded with.
 type holdingLimits struct {
 	held     string
+	restOnly bool
 	mu       sync.Mutex
 	recorded []string
 	waits    map[string]time.Duration
@@ -658,7 +681,14 @@ func (l *holdingLimits) Wait(_ context.Context, scope string) (time.Duration, ti
 	return 0, time.Time{}, nil
 }
 
-func (l *holdingLimits) Record(_ context.Context, scope string, wait time.Duration) error {
+func (l *holdingLimits) SharedWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	if l.restOnly {
+		return 0, time.Time{}, nil
+	}
+	return l.Wait(ctx, scope)
+}
+
+func (l *holdingLimits) Record(_ context.Context, scope string, wait time.Duration, _ ratelimit.Cause) (ratelimit.Limit, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.recorded = append(l.recorded, scope)
@@ -666,11 +696,15 @@ func (l *holdingLimits) Record(_ context.Context, scope string, wait time.Durati
 		l.waits = map[string]time.Duration{}
 	}
 	l.waits[scope] = wait
-	return nil
+	return ratelimit.Limit{Scope: scope, Wait: wait}, nil
 }
 
-func (l *holdingLimits) Strike(ctx context.Context, scope string, wait time.Duration) (ratelimit.Limit, error) {
-	return ratelimit.Limit{Scope: scope, Wait: wait}, l.Record(ctx, scope, wait)
+func (l *holdingLimits) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration, cause ratelimit.Cause) (ratelimit.Limit, error) {
+	return l.Record(ctx, scope, wait, cause)
+}
+
+func (l *holdingLimits) Strike(ctx context.Context, scope string, wait time.Duration, cause ratelimit.Cause) (ratelimit.Limit, error) {
+	return l.Record(ctx, scope, wait, cause)
 }
 
 func (l *holdingLimits) recordedScopes() []string {

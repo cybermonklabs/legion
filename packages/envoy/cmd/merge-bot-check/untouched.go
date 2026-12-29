@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
 	"os/exec"
 	"slices"
@@ -15,14 +17,35 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
+func untouchedCommand() subcommand {
+	command := newSubcommand("untouched", "Checks recorded ci-ok evidence from a merge group or staging push: every failed job must be a test leg whose failed-target file explains it, and the group's change must reach none of its failed targets (mergebot.FindCause).\nEvidence: the run's attempt-1 jobs and steps, leaving out ci-ok's own job, the run's artifacts, each failed leg's failed-target file and the group's change, git diff from the comparison base to the tested commit.",
+		collectUntouched, checkUntouched)
+	command.flags = func(fs *flag.FlagSet, o *options) {
+		fs.Int64Var(&o.run, "run", 0, "the merge-group or staging workflow run id")
+		fs.Int64Var(&o.self, "self", 0, "ci-ok's own check run id (job.check_run_id), left out of the run's jobs")
+		fs.StringVar(&o.base, "base", "", "the comparison base the run's targets job wrote to base.txt")
+		fs.StringVar(&o.head, "head", "HEAD", "the tested commit")
+		fs.BoolVar(&o.staging, "staging", false, "the run is the merge bot's staging push, whose verdict is ci-ok")
+	}
+	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
+		if o.run <= 0 {
+			return errors.New("--run is required")
+		}
+		if o.self <= 0 || o.base == "" {
+			return errors.New("untouched requires --self and --base")
+		}
+		return nil
+	}
+	return command
+}
+
 type untouchedRecord struct {
-	Repo      string   `json:"repo"`
-	Run       int64    `json:"run"`
-	Self      int64    `json:"self"`
-	Staging   bool     `json:"staging"`
-	Jobs      []runJob `json:"jobs"`
-	Artifacts []string `json:"artifacts"`
-	// FailedTargets is keyed by the failed job's check run id.
+	Repo          string                     `json:"repo"`
+	Run           int64                      `json:"run"`
+	Self          int64                      `json:"self"`
+	Staging       bool                       `json:"staging"`
+	Jobs          []runJob                   `json:"jobs"`
+	Artifacts     []string                   `json:"artifacts"`
 	FailedTargets map[string]json.RawMessage `json:"failed_targets"`
 	Change        groupChange                `json:"change"`
 }
@@ -55,6 +78,14 @@ func (j runJob) checkRunID() int64 {
 		return 0
 	}
 	return id
+}
+
+func (j runJob) fetched() delivery.FetchedJob {
+	job := delivery.FetchedJob{CheckRunID: j.checkRunID(), Name: j.Name, Status: j.Status, Conclusion: j.Conclusion}
+	for _, step := range j.Steps {
+		job.Steps = append(job.Steps, delivery.FetchedStep{Name: step.Name, Status: step.Status, Conclusion: step.Conclusion})
+	}
+	return job
 }
 
 func collectUntouched(ctx context.Context, c *apiClient, o options, r *untouchedRecord) error {
@@ -149,11 +180,7 @@ func checkUntouched(r *untouchedRecord, _ options) result {
 			self = true
 			continue
 		}
-		job := delivery.FetchedJob{CheckRunID: id, Name: j.Name, Status: j.Status, Conclusion: j.Conclusion}
-		for _, s := range j.Steps {
-			job.Steps = append(job.Steps, delivery.FetchedStep{Name: s.Name, Status: s.Status, Conclusion: s.Conclusion})
-		}
-		jobs = append(jobs, job)
+		jobs = append(jobs, j.fetched())
 	}
 	if !self {
 		out.unread("ci-ok's own job, check run %d, is not among run %d's jobs", r.Self, r.Run)
@@ -165,12 +192,12 @@ func checkUntouched(r *untouchedRecord, _ options) result {
 			names[name] = true
 		}
 		return names, nil
-	}, func(name string) ([]byte, error) {
+	}, func(name string) (mergebot.FailedTargetEvidence, error) {
 		b, ok := r.FailedTargets[strings.TrimPrefix(name, mergebot.FailedTargetsArtifactPrefix)]
 		if !ok {
-			return nil, fmt.Errorf("the run lists the artifact %s, and its failed-target file was not read", name)
+			return mergebot.FailedTargetEvidence{}, fmt.Errorf("the run lists the artifact %s, and its failed-target file was not read", name)
 		}
-		return b, nil
+		return mergebot.DecodeFailedTargets(b), nil
 	})
 	if err != nil {
 		out.unread("%v", err)
@@ -181,7 +208,7 @@ func checkUntouched(r *untouchedRecord, _ options) result {
 	verdict, _ := cause.Verdict()
 	for _, job := range failures.Jobs {
 		explained := "explained by its failed-target file"
-		if job.TargetsFile == nil {
+		if !job.Evidence.Present() {
 			explained = "not explained: it failed outside its verdict step, or uploaded no failed-target file"
 		}
 		out.summary = append(out.summary, fmt.Sprintf("failed job %s: %s", job.Name, explained))

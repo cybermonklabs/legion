@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// TestTheSeedSpendsAtMost12000Characters: the seed's passages are spent in the seeding search's
-// rank order against one budget for the whole request, 12,000 characters: of the seed's 15 hits
-// each with a passage of 2,000 characters, the first passages are given whole until the next would
-// pass the budget, and every hit after it is given no passage, so the first call's prompt carries
-// at most 12,000 characters of passages.
 func TestTheSeedSpendsAtMost12000Characters(t *testing.T) {
 	t.Parallel()
 	search := &reads{bodies: map[string]string{}}
@@ -47,13 +42,6 @@ func TestTheSeedSpendsAtMost12000Characters(t *testing.T) {
 	}
 }
 
-// TestAnIssuesFieldsStandApartFromItsPassageAndTheBudget: an issue hit's fields line is given
-// beside its passage and counts against neither the passage's cap nor the run's budget: of 15 issue
-// hits, each with a passage at the cap (contracts.GoingHitRuneMax) and a fields line that names its
-// pull requests, each recorded size is its passage alone, at most the cap; the passages stop at the
-// budget (contracts.GoingRequestRuneMax); and every hit, past the budget too, reaches the call
-// with its fields. Counted with its fields, a body at the cap would pass it whenever the hit has a
-// field, and the pull-request field made one 638 characters at a cap of 600 (INFRA-1588 S3).
 func TestAnIssuesFieldsStandApartFromItsPassageAndTheBudget(t *testing.T) {
 	t.Parallel()
 	search := &reads{bodies: map[string]string{}, fields: map[string]string{}}
@@ -83,12 +71,7 @@ func TestAnIssuesFieldsStandApartFromItsPassageAndTheBudget(t *testing.T) {
 	if want := contracts.GoingRequestRuneMax / contracts.GoingHitRuneMax; len(sizes) != 15 || sizes[want-1] != contracts.GoingHitRuneMax || sizes[want] != 0 {
 		t.Errorf("the seed's sizes are %v, want the first %d passages whole and none after: fields spend no budget", sizes, want)
 	}
-	var asked string
-	for _, message := range model.Requests()[0].Messages {
-		if message.Role == "user" {
-			asked += message.Content
-		}
-	}
+	asked := userText(model.Requests()[0])
 	for i := range 15 {
 		if !strings.Contains(asked, fmt.Sprintf("pull requests: #%d (merged)\n", 9000+i)) {
 			t.Errorf("the call does not carry the fields of SEED-%d, though each issue's fields stand apart from the budget", i+1)
@@ -96,13 +79,6 @@ func TestAnIssuesFieldsStandApartFromItsPassageAndTheBudget(t *testing.T) {
 	}
 }
 
-// TestTheSeedNamesFifteenHitsByReference: the seed takes the seeding search's first 15 hits, and the
-// call names each by a short reference number, its rank in the seed, in place of its href, which
-// the server maps back: a search of 20 hits gives the call 15 items, each with a ref line and no
-// href, and an id line on the issue hits alone; an answer that links reference 3 reaches the reader
-// with hit 3's own href, and its link to reference 16, which names no hit of the seed, is dropped
-// to its words. Every href carries the question again (?q=), and a document's id is a UUID, so
-// each was most of an item's frame (INFRA-1588 plan v43, the seed's size).
 func TestTheSeedNamesFifteenHitsByReference(t *testing.T) {
 	t.Parallel()
 	search := &reads{bodies: map[string]string{}}
@@ -127,12 +103,7 @@ func TestTheSeedNamesFifteenHitsByReference(t *testing.T) {
 	if len(requests) != 1 {
 		t.Fatalf("the model served %d calls, want 1", len(requests))
 	}
-	var asked string
-	for _, message := range requests[0].Messages {
-		if message.Role == "user" {
-			asked += message.Content
-		}
-	}
+	asked := userText(requests[0])
 	if got := strings.Count(asked, "\n--- item\n"); got != 15 {
 		t.Fatalf("the call was given %d items, want the seed's first 15:\n%s", got, asked)
 	}
@@ -164,13 +135,6 @@ func TestTheSeedNamesFifteenHitsByReference(t *testing.T) {
 	}
 }
 
-// TestTheIssueTheQuestionNamesJoinsTheSeed: an issue key the question names joins the seed as an
-// issue hit, with its body, where the seeding search's first 15 hits do not hold it: it is the
-// seed's first item, reference 1, and the search's 15th hit is the one it replaces, so the seed
-// stays at 15 hits. Production's search for "How many open issues does INFRA-6 have as children?"
-// returned 20 hits and not INFRA-6 (INFRA-1588 S3). A key the
-// first 15 hits already hold is not asked for again, and a key the run's author may not read
-// (Named answers nothing for it) leaves the seed as search gave it.
 func TestTheIssueTheQuestionNamesJoinsTheSeed(t *testing.T) {
 	t.Parallel()
 	const words = "How many open issues does DEMO-6 have as children, and what does DEMO-3 hold?"
@@ -206,12 +170,7 @@ func TestTheIssueTheQuestionNamesJoinsTheSeed(t *testing.T) {
 			if len(search.asked) != 1 || len(search.asked[0]) != 1 || search.asked[0][0] != "DEMO-6" {
 				t.Fatalf("the run asked for the named issues %v, want [[DEMO-6]]: DEMO-3 is among the first 15 hits", search.asked)
 			}
-			var asked string
-			for _, message := range model.Requests()[0].Messages {
-				if message.Role == "user" {
-					asked += message.Content
-				}
-			}
+			asked := userText(model.Requests()[0])
 			if got := strings.Count(asked, "\n--- item\n"); got != 15 {
 				t.Fatalf("the call was given %d items, want 15", got)
 			}
@@ -225,9 +184,62 @@ func TestTheIssueTheQuestionNamesJoinsTheSeed(t *testing.T) {
 	}
 }
 
-// lastNumber is the number of an issue key such as DEMO-14.
+func userText(request goingtest.ReceivedRequest) string {
+	var text strings.Builder
+	for _, message := range request.Messages {
+		if message.Role == "user" {
+			text.WriteString(message.Content)
+		}
+	}
+	return text.String()
+}
+
 func lastNumber(key string) int {
 	var number int
 	fmt.Sscanf(key[strings.LastIndex(key, "-")+1:], "%d", &number)
 	return number
+}
+
+func TestTheModelIsToldThatASearchWasIncomplete(t *testing.T) {
+	t.Parallel()
+	const words = "who owns the broadcast order"
+	given := func(t *testing.T, search *reads) string {
+		t.Helper()
+		model := goingtest.NewModel(t, answer("The closest item says who reviews it."))
+		stream := &answerStream{}
+		if err := testAnswerer(t, model, going.AnswererConfig{}).Run(t.Context(), search.request(words, stream), stream.emit); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		stream.ended(t)
+		return userText(model.Requests()[0])
+	}
+	const asked = "question: " + words
+	for _, row := range []struct {
+		name  string
+		reads func() *reads
+		want  func(complete string) string
+	}{
+		{"with items", testReads, func(complete string) string {
+			return asked + "\n\n" + going.IncompleteSearch + strings.TrimPrefix(complete, asked)
+		}},
+		{"with no item", func() *reads { return &reads{} }, func(string) string {
+			return asked + "\n\n" + going.IncompleteSearchFoundNone + "\n" + going.BlockNoneGuide
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			search := row.reads()
+			search.incomplete = true
+			got, complete := given(t, search), given(t, row.reads())
+			if want := row.want(complete); got != want {
+				t.Errorf("an incomplete search gives the model:\n%s\nwant:\n%s", got, want)
+			}
+			found, starts := strings.CutPrefix(complete, asked+"\n\n")
+			found, ends := strings.CutSuffix(found, going.BlockNoneGuide)
+			_, listed, _ := strings.Cut(found, ":\n")
+			if !starts || !ends || strings.TrimSpace(listed) == "" || strings.Contains(complete, going.IncompleteSearch) || strings.Contains(complete, going.IncompleteSearchFoundNone) {
+				t.Errorf("a complete search gives the model:\n%s\nwant the question, the heading of the items with text under it, the block guide, and no note of an incomplete search", complete)
+			}
+		})
+	}
 }

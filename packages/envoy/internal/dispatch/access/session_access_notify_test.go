@@ -6,16 +6,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestATokensTieAndListedReachAnnounceThemselves: the tie a broker-issued token records
-// (TieSession) and the private projects it lists (RecordListedReach) each announce their write on
-// events.SessionAccessChannel, on which the document sockets' access epoch moves; the same call
-// again, which writes no row, announces nothing, and neither does a list naming only a public
-// project. Each silence is checked by order: a marker notification sent after it is the next one
-// heard, as Postgres delivers notifications in commit order. The first write of each is the
-// control: the listener hears it, so the silences after it are silences.
 func TestATokensTieAndListedReachAnnounceThemselves(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -83,4 +78,69 @@ func TestATokensTieAndListedReachAnnounceThemselves(t *testing.T) {
 		t.Fatalf("record PRIV's reach again: %v", err)
 	}
 	silent("a reach a row already holds")
+}
+
+func TestABrokerProofSupersedesConflictingTiesAtTheSameTime(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	const session = "ses-tied-at-the-same-time"
+	const alice, bob = "alice@example.com", "bob@example.com"
+	if _, err := database.Pool.Exec(ctx, `
+		insert into session_owners (session_id, login, first_at)
+		values ($1, $2, now() + interval '1 hour'), ($1, $3, now() + interval '1 hour')
+	`, session, alice, bob); err != nil {
+		t.Fatalf("seed two ties at the same time: %v", err)
+	}
+	check := func(login string, wantAnother bool) {
+		t.Helper()
+		another, err := SessionOfAnotherPerson(ctx, database.Pool, session, login)
+		if err != nil || another != wantAnother {
+			t.Errorf("session belongs to someone other than %s = %t, err %v, want %t", login, another, err, wantAnother)
+		}
+	}
+	check(alice, true)
+	check(bob, true)
+	if err := TieSession(ctx, database.Pool, session, alice); err != nil {
+		t.Fatalf("tie the session to alice on a new proof: %v", err)
+	}
+	check(alice, false)
+	check(bob, true)
+}
+
+func TestConcurrentProofsOfTheSamePersonWriteOneTie(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	const session, login = "ses-concurrent-proofs", "alice@example.com"
+	hold, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Rollback(ctx)
+	if _, err := hold.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1), hashtext($2))`, accessrule.SessionOwnerLock, login); err != nil {
+		t.Fatalf("hold the person's session-owner lock: %v", err)
+	}
+	finished := make(chan error, 2)
+	for range 2 {
+		go func() { finished <- TieSession(ctx, database.Pool, session, login) }()
+	}
+	testwait.UntilBeforeAnswer(t, "both proofs wait on the held advisory lock", "a proof", finished, func() (int, bool) {
+		var waiting int
+		err := hold.QueryRow(ctx, `select count(*) from pg_locks
+			where locktype = 'advisory' and not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`).Scan(&waiting)
+		return waiting, err == nil && waiting == 2
+	})
+	if err := hold.Commit(ctx); err != nil {
+		t.Fatalf("release the person's session-owner lock: %v", err)
+	}
+	for range 2 {
+		if err := <-finished; err != nil {
+			t.Fatalf("tie the session: %v", err)
+		}
+	}
+	var rows int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from session_owners where session_id = $1`, session).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("the two concurrent proofs wrote %d rows, err %v, want one row", rows, err)
+	}
 }

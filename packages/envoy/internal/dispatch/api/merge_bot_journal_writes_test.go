@@ -15,11 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// journalRepo is the repository of the journal rows the bot's own writes make below.
 const journalRepo = "acme/widgets"
 
-// landingStaging writes a staging of journalRepo that passed and whose landing is in flight, with
-// members #5, #6 and #7 at head-5, head-6 and head-7, so the bot's journal takes a merge of each.
 func landingStaging(t *testing.T, db *store.Store) uuid.UUID {
 	t.Helper()
 	id := uuid.Must(uuid.NewV7())
@@ -30,8 +27,6 @@ func landingStaging(t *testing.T, db *store.Store) uuid.UUID {
 	return id
 }
 
-// intendMerge journals the bot's merge of member number of staging, as the landing does before it
-// posts merge-bot success on the member's head, and answers the row's id.
 func intendMerge(t *testing.T, bot *mergebotstore.Store, staging uuid.UUID, number int) int64 {
 	t.Helper()
 	id, err := bot.IntendMerge(t.Context(), journalRepo, staging, []mergebot.Member{{Number: number, Head: fmt.Sprintf("head-%d", number)}}, "main-1")
@@ -41,16 +36,11 @@ func intendMerge(t *testing.T, bot *mergebotstore.Store, staging uuid.UUID, numb
 	return id
 }
 
-// writtenDaysAgo moves the write of journal row id two days back, so no time the row held before
-// names the day the test reads.
 func writtenDaysAgo(t *testing.T, db *store.Store, id int64) {
 	t.Helper()
 	seedExec(t, db, "an earlier write", `update merge_bot_merges set intended_at=intended_at - interval '2 days' where id=$1`, id)
 }
 
-// journalEntry is the journal route's entry of staging's row whose bottom layer is number, read on
-// each UTC day from that of before to that of after, the clock readings around the write the test
-// looks for: the row must be in that day's answer.
 func journalEntry(t *testing.T, handler http.Handler, staging uuid.UUID, number int, before, after time.Time) map[string]any {
 	t.Helper()
 	days := []string{before.UTC().Format(time.DateOnly)}
@@ -66,8 +56,6 @@ func journalEntry(t *testing.T, handler http.Handler, staging uuid.UUID, number 
 	return nil
 }
 
-// dayEntry is the journal route's entry, on UTC day day, of staging's row whose bottom layer is
-// number, or nil where that day's answer holds none.
 func dayEntry(t *testing.T, handler http.Handler, day string, staging uuid.UUID, number int) map[string]any {
 	t.Helper()
 	for _, entry := range dayEntries(t, handler, day) {
@@ -82,10 +70,14 @@ func dayEntry(t *testing.T, handler http.Handler, day string, staging uuid.UUID,
 	return nil
 }
 
-// dayEntries is every entry of the journal route's answer for journalRepo on UTC day day.
 func dayEntries(t *testing.T, handler http.Handler, day string) []map[string]any {
 	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/journal?repo="+journalRepo+"&day="+day, nil, "alice")
+	return dayEntriesWith(t, handler, day, "")
+}
+
+func dayEntriesWith(t *testing.T, handler http.Handler, day, query string) []map[string]any {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/journal?repo="+journalRepo+"&day="+day+query, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("journal of %s = %d %s", day, response.Code, response.Body.String())
 	}
@@ -100,7 +92,6 @@ func dayEntries(t *testing.T, handler http.Handler, day string) []map[string]any
 	return answer.Entries
 }
 
-// entryTime is the time entry answers as key, which must lie from before to after.
 func entryTime(t *testing.T, entry map[string]any, key string, before, after time.Time) time.Time {
 	t.Helper()
 	text, ok := entry[key].(string)
@@ -117,8 +108,6 @@ func entryTime(t *testing.T, entry map[string]any, key string, before, after tim
 	return at
 }
 
-// GET /api/v2/merge-bot/journal answers each row's id, the id the bot's journal gave the row when it
-// wrote it, so a reader names a row by its id rather than by its whole text.
 func TestMergeBotJournalAnswersEachRowsID(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)
@@ -136,16 +125,12 @@ func TestMergeBotJournalAnswersEachRowsID(t *testing.T) {
 	}
 }
 
-// GET /api/v2/merge-bot/journal answers failure_posted_at, when the bot recorded the merge-bot
-// failure it posted on the row's heads that did not merge, and lists the row on that day too.
 func TestMergeBotJournalAnswersWhenARowsFailureWentOut(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)
 	seedPeople(t, db, "alice")
 	bot := mergebotstore.New(db.Pool)
 	staging := landingStaging(t, db)
-	// #5's row is written the day its failure goes out; #6's two days before, so no time of its
-	// write names the day: the row is on it as a row open at its start.
 	today, earlier := intendMerge(t, bot, staging, 5), intendMerge(t, bot, staging, 6)
 	writtenDaysAgo(t, db, earlier)
 	before := databaseClock(t, db)
@@ -161,5 +146,56 @@ func TestMergeBotJournalAnswersWhenARowsFailureWentOut(t *testing.T) {
 			t.Fatalf("the entry of #%d is %v, want %s", number, entry["action"], mergebot.MergeFailurePosted)
 		}
 		entryTime(t, entry, "failure_posted_at", before, after)
+	}
+}
+
+func TestMergeBotJournalAnswersEachDrainedRowsDrainID(t *testing.T) {
+	t.Parallel()
+	handler, db := newTestHandlerWithStore(t)
+	seedPeople(t, db, "alice")
+	bot := mergebotstore.New(db.Pool)
+	staging := landingStaging(t, db)
+	before := databaseClock(t, db)
+	intendMerge(t, bot, staging, 5)
+	if err := bot.JournalDrained(t.Context(), journalRepo, "rollback-1"); err != nil {
+		t.Fatalf("journal the first drain: %v", err)
+	}
+	reapplied := databaseClock(t, db)
+	for _, drain := range []string{"rollback-1", "rollback-2"} {
+		if err := bot.JournalDrained(t.Context(), journalRepo, drain); err != nil {
+			t.Fatalf("journal the drained row of %s: %v", drain, err)
+		}
+	}
+	if err := bot.JournalDrained(t.Context(), journalRepo, "rollback-1"); err == nil {
+		t.Error("the journal accepted a completed drain's id after a different drain")
+	}
+	after := databaseClock(t, db)
+	days := []string{before.UTC().Format(time.DateOnly)}
+	if last := after.UTC().Format(time.DateOnly); last != days[0] {
+		days = append(days, last)
+	}
+	var drains []any
+	for _, day := range days {
+		for _, entry := range dayEntries(t, handler, day) {
+			if id, carried := entry["drain_id"]; carried {
+				t.Errorf("the journal answers drain_id %#v to a caller that did not ask for it: %v", id, entry)
+			}
+		}
+		for _, entry := range dayEntriesWith(t, handler, day, "&drain_ids=true") {
+			id, carried := entry["drain_id"]
+			if entry["action"] != mergebot.MergeDrained {
+				if carried {
+					t.Errorf("the journal answers drain_id %#v on a row that is not drained: %v", id, entry)
+				}
+				continue
+			}
+			if id == "rollback-1" {
+				entryTime(t, entry, "intended_at", before, reapplied)
+			}
+			drains = append(drains, id)
+		}
+	}
+	if len(drains) != 2 || drains[0] != "rollback-1" || drains[1] != "rollback-2" {
+		t.Fatalf("the journal answers the drained rows' drain ids %v, want [rollback-1 rollback-2]", drains)
 	}
 }

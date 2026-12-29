@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -39,12 +40,6 @@ func (s *server) replayOutage(w http.ResponseWriter, _ *http.Request, point outa
 	WriteJSON(w, http.StatusOK, point.Answer)
 }
 
-// Issue creation uses this proof without changing its generic create permission.
-func (s *server) callerIsProjectDaemon(r *http.Request, key string) bool {
-	writer, err := s.requestWriter(r, nil)
-	return err == nil && writer.provesProjectDaemon(key)
-}
-
 func (s *server) postLegionOutage(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[legionOutageInput](r)
 	writer, err := s.requestWriter(r, nil)
@@ -53,17 +48,6 @@ func (s *server) postLegionOutage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	project := r.PathValue("key")
-	// A public project of another passes the project check, which narrows private projects
-	// alone; it is refused exactly as a key of no project is (outsideProjectScopeError), so the
-	// answer says nothing of which keys exist (routeRow.ProjectScopedCallers).
-	if covers, scoped := s.callerProject(r); scoped && covers != project {
-		s.writeHandlerError(w, r, outsideProjectScopeError(covers))
-		return
-	}
-	if !writer.provesProjectDaemon(project) {
-		writeError(w, r, apicode.RoleHolderForbidden, "only the proven daemon of this project can write its outage")
-		return
-	}
 	if input.Item <= 0 || input.Effect <= 0 {
 		writeError(w, r, apicode.InvalidBody, "item and effect must be positive")
 		return
@@ -148,8 +132,6 @@ func queueOutageEffect(b *store.WriteBatch, project string, input legionOutageIn
 	b.Queue("insert outage effect", `insert into core_outage_effects (project,item,effect,operation,kind,subject,episode,last_error) values ($1,$2,$3,$4,$5,$6,$7,$8)`, project, input.Item, input.Effect, input.Action, input.Kind, input.Subject, input.Episode, input.LastError)
 }
 
-// readOutageEffect checks the complete request, not only the identity: an effect key may not
-// acknowledge a different obligation or error, even if a caller uses a different HTTP request key.
 func readOutageEffect(ctx context.Context, tx pgx.Tx, project string, input legionOutageInput) (bool, error) {
 	var same bool
 	err := tx.QueryRow(ctx, `select operation = $4 and kind = $5 and subject = $6 and episode = $7 and last_error = $8 from core_outage_effects where project = $1 and item = $2 and effect = $3`, project, input.Item, input.Effect, input.Action, input.Kind, input.Subject, input.Episode, input.LastError).Scan(&same)
@@ -204,31 +186,26 @@ func (s *server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
-	_, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
-	// A join can come after its item ended: the daemon queues joins under other issues than the
-	// end's, and its rows of different issues run as they come due. The join is applied with no
-	// comment, since the issue it would go on is closed, and its effect is recorded, so it answers
-	// ended as a repeat of an earlier join does. A refusal here would be sent again for ever.
+	writes := writequeue.New(tx, writequeue.Hooks{})
 	var event *model.Event
 	if !ended {
 		if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if event, _, err = s.queueIssueComment(ctx, tx, ledger, issue, writer.actor, outageJoinComment(input)); err != nil {
+		if event, _, err = s.queueIssueComment(ctx, tx, writes, issueOwner(issue), writer.actor, outageJoinComment(input)); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
-	if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
+	if err := writes.AfterWrites(func(b *store.WriteBatch) error {
 		queueOutageEffect(b, project, input)
 		return queueRequestKeyRecovery(ctx, b, outageRecovery{Answer: answer})
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := ledger.Commit(ctx); err != nil {
+	if err := writes.Commit(ctx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

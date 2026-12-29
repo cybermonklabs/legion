@@ -23,32 +23,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A link an issue write adds to a pull request's URL is the first source of that pull request's
-// issue, and the merge window ranks a pull request by its issue, so a change of an issue link is
-// an event the window judges again on. The pull request's head row stores none of the other facts
-// its attribution reads (its body, its commit messages, its
-// head repository), so the link reaches the row through one read of the pull request through the
-// App (delivery.Attributor.RefreshPullRequestHead), and until that read the row keeps the issue its
-// last read gave it.
-//
-// Through the issue PATCH route, with the window's reconcile running as the server runs it (a
-// complete pass at its start, then a refresh on each wake of delivery.MergeWindowRefreshChannel)
-// and no GitHub event after the link: S (#401) names the highest of three issues on the board in
-// its title and holds T (#402, of the middle one), whose change conflicts with S's. The lowest
-// issue then links S. The link wakes the refresh of the repository, which reads S, and S alone,
-// once, with an installation token. While that read is held, S's row keeps its highest issue,
-// which the results and the timeline read, and the window, which the read is owed to, takes S's
-// rank as not read: it posts no new success on the issue the row held before the link, and each
-// head S's rank decides is Not judged. Once the read answers, S's row names the lowest issue and
-// the evaluator posts S held by T and T free. The
-// repository's last complete read stays the one the loop made at its start, so no periodic pass
-// made the read.
-//
-// Negative control: a link that only leaves the row unread
-// wakes nothing and is read by nothing until the delivery reconcile's next pass, which this test
-// does not run: no read of #401 begins, the row still names the highest issue, unread, and the wait
-// fails naming both. A window that takes the row's issue as read while its link's read is owed
-// posts nothing while the read is held, and the step that wants the two Not judged heads fails.
+func seedLinkWindowRepositoryIdentity(t *testing.T, h *mergewindowtest.Harness) {
+	t.Helper()
+	recorded := h.Exec(`
+		insert into project_repository_ids (project, repo, repository_id)
+		select p.key, w.repo, $2
+		from projects p join merge_window_repositories w on w.repo = p.default_repo
+		where p.key = 'WIN' and w.repo = $1 and w.default_branch <> ''
+	`, mergewindowtest.Repo, mergewindowtest.RepositoryID)
+	if recorded.RowsAffected() != 1 {
+		t.Fatalf("recorded %d repository IDs for project WIN, want one for the window's %s", recorded.RowsAffected(), mergewindowtest.Repo)
+	}
+}
+
 func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -59,8 +46,7 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 		t.Fatalf("create project WIN: status=%d body=%s", response.Code, response.Body.String())
 	}
 	setDefaultRepository(t, handler, "WIN", mergewindowtest.Repo)
-	// A new issue takes the last place of its project's board, so the board order is the order
-	// of these creates.
+	seedLinkWindowRepositoryIdentity(t, h)
 	issue := func(title string) string {
 		t.Helper()
 		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
@@ -111,7 +97,7 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 	reconcile := delivery.NewWindowReconcile(h.Store.Pool, h.GitHubClient(), h.CI, []string{mergewindowtest.Repo}, nil)
 	listenerDone, runnerDone := make(chan struct{}), make(chan struct{})
 	go func() { defer close(listenerDone); hub.Run(ctx) }()
-	go func() { defer close(runnerDone); reconcile.Run(ctx, lease, wake) }()
+	go func() { defer close(runnerDone); reconcile.Run(ctx, lease, nil, nil, wake, 0) }()
 	testcleanup.Add(t, func() { cancel(); <-runnerDone; <-listenerDone })
 	boot := testwait.Until(t, "the window reconcile's complete pass at its start", func() (time.Time, bool) {
 		at := readAt()
@@ -160,18 +146,14 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 	if !slices.Equal(got, []string{mergewindowtest.Repo}) {
 		t.Fatalf("the link woke the window's refresh %q, want once for %s", got, mergewindowtest.Repo)
 	}
-	// The contract while the read is held is no new success on a rank the read has not given; a
-	// Not judged failure of each head that rank decides is the window saying so. S's conclusion
-	// moves from success, so S gets a new run; T's stays a failure, so the window patches the
-	// title of T's run (mergewindow's planPosts).
 	h.Pass()
 	for _, posted := range h.Posted()[w.seen:] {
 		if posted.Conclusion == "success" {
 			t.Fatalf("the window posted a success on %s (%s) while the read #401's link owes was held: a rank no read gave", posted.Head, posted.Title)
 		}
 	}
-	w.require(t, "the link, before the read that applies it",
-		windowCreate(s, "failure", "Not judged: the Dispatch issue of #401"), windowPatch(tt, "Not judged: the Dispatch issue of #401"))
+	w.require(t, "the link, before the read that applies it: S and T keep their check runs while #401's facts are owed")
+	requireMissingFact(t, h, "the Dispatch issue of #401")
 
 	release()
 	testwait.Until(t, "#401's row naming "+low+" and its owed read ending", func() (string, bool) {
@@ -185,7 +167,7 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 		return fmt.Sprintf("%s; link read owed: %t", got, owed), got == low+", read" && !owed
 	})
 	h.Pass()
-	w.require(t, "the read that applies the link", windowPatch(s, "Held by #402"), windowCreate(tt, "success", windowFree(402)))
+	w.require(t, "the read that applies the link", windowCreate(s, "failure", "Held by #402"), windowCreate(tt, "success", windowFree(402)))
 
 	reads := h.GitHub.PullReads()
 	if len(reads) != 1 || reads[0].Path != "/repos/"+mergewindowtest.Repo+"/pulls/401" || !h.GitHub.Minted(reads[0].Token) {
@@ -196,8 +178,6 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 	}
 }
 
-// PATCH owns the destination issue, and the moving head holds its head row while it waits for
-// that owner. PATCH still needs the parked debt row. If the head takes the debt first, both wait.
 func TestALinkPatchAndAnAttributionMoveDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	const repo = mergewindowtest.Repo
@@ -254,8 +234,6 @@ func TestALinkPatchAndAnAttributionMoveDoNotDeadlock(t *testing.T) {
 	}
 }
 
-// listenRefreshWakes listens on delivery.MergeWindowRefreshChannel on a connection of its own until
-// the test ends, and answers a reader of the payloads it has received, in order.
 func listenRefreshWakes(t *testing.T, ctx context.Context, h *mergewindowtest.Harness) func() []string {
 	t.Helper()
 	conn, err := pgx.ConnectConfig(ctx, h.Store.Pool.Config().ConnConfig)
@@ -291,14 +269,11 @@ func listenRefreshWakes(t *testing.T, ctx context.Context, h *mergewindowtest.Ha
 	}
 }
 
-// windowWrites reads the check runs the harness's GitHub took since its last read.
 type windowWrites struct {
 	h    *mergewindowtest.Harness
 	seen int
 }
 
-// require fails the test unless the creates and patches since the last read are exactly want, in
-// any order, each as windowCreate or windowPatch renders it.
 func (w *windowWrites) require(t *testing.T, step string, want ...string) {
 	t.Helper()
 	posted := w.h.Posted()
@@ -314,18 +289,22 @@ func (w *windowWrites) require(t *testing.T, step string, want ...string) {
 	}
 }
 
-// windowCreate is a check run's create as windowWrites.require renders it.
+func requireMissingFact(t *testing.T, h *mergewindowtest.Harness, fact string) {
+	t.Helper()
+	var missing []string
+	if err := h.Store.Pool.QueryRow(t.Context(), `select array(select jsonb_object_keys(missing_facts->'since')) from merge_window_passes where repo = $1`,
+		mergewindowtest.Repo).Scan(&missing); err != nil {
+		t.Fatalf("read the facts the last pass lacked: %v", err)
+	}
+	if !slices.Contains(missing, fact) {
+		t.Fatalf("the last pass lacked %q, want %q among them", missing, fact)
+	}
+}
+
 func windowCreate(head, conclusion, title string) string {
 	return strings.Join([]string{http.MethodPost, head, conclusion, title}, " ")
 }
 
-// windowPatch is a patch of the run at head that gives it title, as windowWrites.require renders
-// it: a patch sends the run's output alone, so it names no conclusion, and the run keeps its own.
-func windowPatch(head, title string) string {
-	return strings.Join([]string{http.MethodPatch, head, "", title}, " ")
-}
-
-// windowFree is the title of a merge-window pass of pull request n.
 func windowFree(n int) string {
 	return fmt.Sprintf("No ready pull request of higher delivery rank conflicts with #%d", n)
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -13,22 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// relayNoticeTestIssuedAt is the issue time the rows that build a notice straight give the builder
-// (tooLargeMessage), which reads no clock, so each build of one message is the same bytes.
 const relayNoticeTestIssuedAt int64 = 1_800_000_000_000
 
-// The notice of a frame too large to publish fits its own frame whatever the message it stands for
-// holds. The row's message is the worst case: it takes the server's max payload to the byte, its
-// topic is as long as NATS takes a subject (contracts.SubjectMaxBytes), its payload names a repo of
-// nearly a megabyte, and its event id, its sender's session id and its summary are each kilobytes
-// long. A notice that copied that repo whole would itself be too large to publish, and the relay
-// would restart at the ack floor on the same message. The row asks that the notice still reaches
-// the session within the max payload, still names the message by its stream sequence, its size
-// and its topic whole, says which fields it cut, and that the later message arrives behind it. A
-// role mark is no part of it: a frame with one is read against the role's claim before the relay
-// publishes it (takeOverFrame), and the next row holds the notice's cut of one.
-// The later message is the fence that reads the notice's settlement: the session answers it done
-// after the notice, on the same connection (requireSettledBefore).
 func TestTheNoticeOfAFrameTooLargeToPublishFitsWhateverTheMessageHolds(t *testing.T) {
 	t.Parallel()
 	rig, _ := newRelayRigOnFakeClock(t)
@@ -76,27 +63,6 @@ func TestTheNoticeOfAFrameTooLargeToPublishFitsWhateverTheMessageHolds(t *testin
 	requireSettledBefore(t, rig.consumers, sessionID, ack.Sequence, afterSeq)
 }
 
-// A notice names in its cut each text of the message it does not carry as the message holds it,
-// and no other (noticeTexts.cut). Each row builds the notice of a message straight
-// (relayTooLargeNotice) and judges its cut against the notice it returned, read back from the
-// notice's own encoding (wantNoticeCut): each text the message holds against the notice's value of
-// it, the payload's for the six the payload carries and the envelope's for the role mark and the
-// trace id. The cut must name exactly the texts that differ, in that order, each by the JSON name
-// of a field the payload or the envelope carries, so a cut that misses a change, names a text the
-// notice carries whole or one the message never held, or names a field neither carries, fails it.
-//
-// The messages reach every way a notice changes a text: a message held whole, which cuts nothing;
-// one whose summary spans two lines, whose event id and role mark are past the field bound and
-// whose repo names an owner past GitHub's own limit; one whose topic is past what NATS takes as a
-// subject, which gives way to the stored subject; one whose texts carry spaces around them, which
-// the notice trims; one whose trace id is past the field bound, a text the notice's envelope
-// carries; one whose payload names its repo under two keys, which no notice carries; and, under a
-// room one byte smaller than the first build, the bare notices of two messages, one stored on its
-// own topic and one stored away from it, which must name exactly the texts each message held and
-// the bare notice left out - the topic only where the stored subject is not the message's own. Each
-// row also names the texts it stands on, the ones its message makes a bounded notice carry
-// otherwise, so a notice that stops bounding a text, or a row whose message no longer reaches its
-// case, fails rather than passing on an empty difference.
 func TestATooLargeNoticeNamesEachFieldItCutAndNoOther(t *testing.T) {
 	t.Parallel()
 	const github = "notifications.github.acme.widgets.push.branch.main"
@@ -109,17 +75,12 @@ func TestATooLargeNoticeNamesEachFieldItCutAndNoOther(t *testing.T) {
 	longOwner := strings.Repeat("o", githubOwnerRunes+1)
 	payloadNames, envelopeNames := jsonFieldNames(relayTooLargePayload{}), jsonFieldNames(contracts.Envelope{})
 	for _, row := range []struct {
-		name string
-		// stored is the subject the stream stored the message on.
+		name   string
 		stored string
 		item   contracts.Envelope
-		// repo is the repository the message names, owner/name, and unread a message that names
-		// one in a way readers disagree on.
 		repo   string
 		unread bool
-		// bare builds the notice under a room one byte smaller than its first build.
-		bare bool
-		// stands is the cut the row's message makes the notice carry differently.
+		bare   bool
 		stands []string
 	}{
 		{"a message held whole", github, message(github, func(item *contracts.Envelope) {
@@ -142,23 +103,31 @@ func TestATooLargeNoticeNamesEachFieldItCutAndNoOther(t *testing.T) {
 		{"a message that names its repo under two keys", github, message(github, func(item *contracts.Envelope) {
 			item.Payload = `{"repo":"acme/widgets","repo":"acme/other"}`
 		}), "", true, false, []string{"repo"}},
+		{"a message whose holder_epoch is no positive integer", github, message(github, func(item *contracts.Envelope) {
+			zero := int64(0)
+			item.HolderEpoch = &zero
+		}), "", false, false, []string{"holder_epoch"}},
 		{"the bare notice of a message stored on its own topic", agent, message(agent, func(item *contracts.Envelope) {
 			item.PayloadSummary = strings.Repeat("s", 150)
 		}), "", false, true, []string{"event_id", "source", "payload_summary", "trace_id"}},
 		{"the bare notice of a message stored away from its topic", agent, message(github, func(item *contracts.Envelope) {
 			item.Payload = `{"repo":"acme/widgets"}`
 		}), "acme/widgets", false, true, []string{"event_id", "original_topic", "source", "payload_summary", "repo", "trace_id"}},
+		{"the bare notice of a message that carries a holder epoch", agent, message(agent, func(item *contracts.Envelope) {
+			epoch := int64(1_794_992_400_000_000)
+			item.PayloadSummary, item.HolderEpoch = strings.Repeat("s", 150), &epoch
+		}), "", false, true, []string{"event_id", "source", "payload_summary", "holder_epoch", "trace_id"}},
 	} {
 		msg := bus.SessionMessage{StreamSeq: 7, Subject: row.stored, Data: marshalListenerEnvelope(t, row.item)}
 		room := int64(1 << 20)
 		if row.bare {
-			first, _, err := relayTooLargeNotice(msg, "stream", 1<<20+1, 1<<20, room, relayNoticeTestIssuedAt)
+			first, _, err := newTooLargeMessage(msg, "stream", 1<<20+1, 1<<20, relayNoticeTestIssuedAt).fitting(room)
 			if err != nil {
 				t.Fatalf("%s: the first build: %v", row.name, err)
 			}
 			room = int64(len(first)) - 1
 		}
-		data, returned, err := relayTooLargeNotice(msg, "stream", 1<<20+1, 1<<20, room, relayNoticeTestIssuedAt)
+		data, returned, err := newTooLargeMessage(msg, "stream", 1<<20+1, 1<<20, relayNoticeTestIssuedAt).fitting(room)
 		if err != nil {
 			t.Fatalf("%s: %v", row.name, err)
 		}
@@ -181,23 +150,15 @@ func TestATooLargeNoticeNamesEachFieldItCutAndNoOther(t *testing.T) {
 	}
 }
 
-// A notice past the room its frame leaves is built again bare, and a bare notice still past that
-// room is errRelayNoticeTooLarge. The rows build the notice of one message straight
-// (relayTooLargeNotice). Under a room one byte smaller than its first build the notice is the bare
-// one, within that room: the reason, the stream sequence, the size, the frame's size and the max
-// payload kept, the topic the stored subject, the notice's own event id the full notice's, and no
-// text of the message, its trace id and its role mark among them. Under a room one byte smaller
-// than the bare notice nothing is built, and the error is errRelayNoticeTooLarge, which the relay
-// answers as a failed publish. The control is the same message under the server's max payload,
-// whose notice carries its texts, so a message with none could not pass the bare row.
 func TestATooLargeNoticePastItsRoomIsBuiltBareAndABareOnePastItIsRefused(t *testing.T) {
 	t.Parallel()
 	agent := contracts.LegacyAgentSubject("ses_notice_bare")
 	item := listenerTestEnvelope("notifications.team.bare", "notice-bare")
-	item.SourceSession, item.Role, item.Payload = "ses_bare_sender", "bare-role", `{"repo":"acme/widgets"}`
+	epoch := int64(1_794_992_400_000_000)
+	item.SourceSession, item.Role, item.Payload, item.HolderEpoch = "ses_bare_sender", "bare-role", `{"repo":"acme/widgets"}`, &epoch
 	msg := bus.SessionMessage{StreamSeq: 9, Subject: agent, Data: marshalListenerEnvelope(t, item)}
 	build := func(room int64) ([]byte, error) {
-		data, _, err := relayTooLargeNotice(msg, "stream", 1<<20+1, 1<<20, room, relayNoticeTestIssuedAt)
+		data, _, err := newTooLargeMessage(msg, "stream", 1<<20+1, 1<<20, relayNoticeTestIssuedAt).fitting(room)
 		return data, err
 	}
 
@@ -210,6 +171,7 @@ func TestATooLargeNoticePastItsRoomIsBuiltBareAndABareOnePastItIsRefused(t *test
 		t.Fatalf("control: the notice under the max payload carries event id %q, source session %q, repo %q, role %q and trace id %q, want the message's own",
 			full.EventID, full.SourceSession, full.Repo, fullNotice.Role, fullNotice.TraceID)
 	}
+	requireFrameEpoch(t, "control: the notice under the max payload", whole, uint64(epoch))
 
 	room := int64(len(whole)) - 1
 	bare, err := build(room)
@@ -229,6 +191,9 @@ func TestATooLargeNoticePastItsRoomIsBuiltBareAndABareOnePastItIsRefused(t *test
 		t.Errorf("the bare notice carries event id %q, source %q, source session %q, summary %q, repo %q, role %q and trace id %q, want no text of the message, its trace id the notice's own %s",
 			payload.EventID, payload.Source, payload.SourceSession, payload.PayloadSummary, payload.Repo, notice.Role, notice.TraceID, notice.EventID)
 	}
+	if _, carried := frameHolderEpoch(t, "the bare notice", bare); carried {
+		t.Errorf("the bare notice carries a holder_epoch, want none: %s", bare)
+	}
 
 	refused, err := build(int64(len(bare)) - 1)
 	if !errors.Is(err, errRelayNoticeTooLarge) || refused != nil {
@@ -236,8 +201,6 @@ func TestATooLargeNoticePastItsRoomIsBuiltBareAndABareOnePastItIsRefused(t *test
 	}
 }
 
-// decodeNotice is the notice data encodes (relayTooLargeNotice): its envelope and the payload it
-// carries.
 func decodeNotice(t *testing.T, data []byte) (contracts.Envelope, relayTooLargePayload) {
 	t.Helper()
 	var notice contracts.Envelope
@@ -251,12 +214,13 @@ func decodeNotice(t *testing.T, data []byte) (contracts.Envelope, relayTooLargeP
 	return notice, payload
 }
 
-// wantNoticeCut is the cut the notice of message must carry, judged from the notice itself: the
-// name of each text message holds whose value in the notice differs, the payload's value for the
-// six the payload carries and the envelope's for the role mark and the trace id, in that order.
-// repo is the repository message names, owner/name, and repoUnread a message that names one in a
-// way readers disagree on, which no notice carries.
 func wantNoticeCut(message contracts.Envelope, repo string, repoUnread bool, notice contracts.Envelope, payload relayTooLargePayload) []string {
+	epoch := func(value *int64) string {
+		if value == nil {
+			return ""
+		}
+		return strconv.FormatInt(*value, 10)
+	}
 	var want []string
 	for _, text := range []struct {
 		name, held, carried string
@@ -268,6 +232,7 @@ func wantNoticeCut(message contracts.Envelope, repo string, repoUnread bool, not
 		{"source_session", message.SourceSession, payload.SourceSession, false},
 		{"payload_summary", message.PayloadSummary, payload.PayloadSummary, false},
 		{"repo", repo, payload.Repo, repoUnread},
+		{"holder_epoch", epoch(message.HolderEpoch), epoch(notice.HolderEpoch), false},
 		{"role", message.Role, notice.Role, false},
 		{"trace_id", message.TraceID, notice.TraceID, false},
 	} {
@@ -278,7 +243,6 @@ func wantNoticeCut(message contracts.Envelope, repo string, repoUnread bool, not
 	return want
 }
 
-// jsonFieldNames is the JSON name of each field of v's struct type, as its json tag gives it.
 func jsonFieldNames(v any) map[string]bool {
 	names := map[string]bool{}
 	typ := reflect.TypeOf(v)

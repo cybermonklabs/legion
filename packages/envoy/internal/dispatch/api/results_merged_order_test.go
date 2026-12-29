@@ -1,13 +1,3 @@
-// results_merged_order_test.go holds GET /api/v1/issues/{key}/results to the order of an issue's
-// merged pull requests where none of them is open: the newest is the one that merged last, by the
-// time GitHub gives each merge, and not the one of the highest number. A `before_merge` check's
-// one subject is that pull request's final head, and a check CI proves is read at that head alone.
-// A check compared with a branch compares with that pull request's merge commit on the branch it
-// merged into. Where Dispatch cannot learn when one of them merged, it cannot tell which is the
-// newest: the `before_merge` check names no subject, reads no head, and its answer is not known,
-// and the branch names no merge, so a result it carries is not known. The tests read the route's
-// answer as JSON into the types of this file and of results_after_merge_rig_test.go, so they build
-// at a commit before the rule and fail there on their own assertions.
 package api
 
 import (
@@ -21,27 +11,20 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 const (
-	// mergedOrderF70 and mergedOrderF71 are the final heads of #70 and #71, the two merged pull
-	// requests of the tests' issue, and mergedOrderM70 and mergedOrderM71 their merge commits.
 	mergedOrderF70 = "7070707070707070707070707070707070707070"
 	mergedOrderF71 = "7171717171717171717171717171717171717171"
 	mergedOrderM70 = "a070a070a070a070a070a070a070a070a070a070"
 	mergedOrderM71 = "a071a071a071a071a071a071a071a071a071a071"
-	// mergedOrderT1 and mergedOrderT2 are when GitHub says #71 and #70 merged: #71 first, though its
-	// number is the higher.
-	mergedOrderT1 = "2026-11-20T11:00:00Z"
-	mergedOrderT2 = "2026-11-20T12:00:00Z"
+	mergedOrderT1  = "2026-11-20T11:00:00Z"
+	mergedOrderT2  = "2026-11-20T12:00:00Z"
 )
 
-// mergedOrderVerification is the tests' Verification document: c1, a check CI proves, and k1, a
-// `before_merge` check no CI job proves.
 var mergedOrderVerification = ciCheckBlock("c1", ciCheckKept) + "\n" + ciCheckBlock("k1", ciCheckOrdinary)
 
-// mergedOrderPulls is GitHub's answer for each pull request of acme/widgets, by number, as
-// GET /repos/{owner}/{repo}/pulls/{number} gives it, and 404 for a number it holds none for.
 type mergedOrderPulls struct {
 	mu    sync.Mutex
 	pulls map[string]map[string]any
@@ -70,35 +53,30 @@ func (p *mergedOrderPulls) serve(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(body)
 }
 
-// mergedPull is pull request number of acme/widgets as GitHub answers it once it merged at
-// mergedAt: closed and merged, its head the branch of issue at head, its merge commit merge, and
-// its title naming issue, so a read of it attributes it to issue as before.
 func mergedPull(issue string, number int, head, merge, mergedAt string) map[string]any {
+	const repo = "acme/widgets"
+	repositoryID, pullID := testPullIDs(repo, number)
+	repository := map[string]any{"id": repositoryID, "full_name": repo}
 	return map[string]any{
-		"number": number, "title": issue + ": a change", "body": "",
-		"html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+		"id": pullID, "number": number, "title": issue + ": a change", "body": "",
+		"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number),
 		"user":     map[string]any{"login": "alice"}, "labels": []any{},
 		"state": "closed", "merged": true, "merged_at": mergedAt, "merge_commit_sha": merge,
 		"created_at": "2026-11-20T09:00:00Z", "updated_at": mergedAt,
-		"head": map[string]any{"ref": "legion/" + issue, "sha": head, "repo": map[string]any{"full_name": "acme/widgets"}},
-		"base": map[string]any{"ref": "main"},
+		"head": map[string]any{"ref": "legion/" + issue, "sha": head, "repo": repository},
+		"base": map[string]any{"ref": "main", "repo": repository},
 	}
 }
 
-// writeMergeWithNoTime stores pull request number of acme/widgets as merged at its final head
-// head and attributed to issueKey, through delivery.UpsertPullRequestHead with no time of merge,
-// and then judged by the rule before this build's, with the one update its doc asks of a test that
-// needs a row of an older rule: a row the release before this one wrote, which a read that orders
-// it must ask GitHub for its time once.
 func writeMergeWithNoTime(t *testing.T, database *store.Store, number int, head, issueKey string) {
 	t.Helper()
 	attributed := issueKey
-	if err := delivery.UpsertPullRequestHead(context.Background(), database.Pool, nil, delivery.PullRequestHead{
+	if err := delivery.UpsertPullRequestHead(context.Background(), database.Pool, nil, withTestPullIDs(delivery.PullRequestHead{
 		Repo: "acme/widgets", Number: number, HeadSHA: head, HeadRef: "legion/" + issueKey,
 		BaseRef: "main", State: "merged", IssueKey: &attributed, AttributionSource: "title",
 		AttributionComplete: true, Title: issueKey + ": a change",
 		URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
-	}); err != nil {
+	})); err != nil {
 		t.Fatalf("store the merge of acme/widgets#%d: %v", number, err)
 	}
 	if _, err := database.Pool.Exec(context.Background(),
@@ -108,28 +86,23 @@ func writeMergeWithNoTime(t *testing.T, database *store.Store, number int, head,
 	}
 }
 
-// mergedOrderRig is a Dispatch whose issue of acme/widgets holds mergedOrderVerification and no
-// open pull request, and two merged ones, #70 at mergedOrderF70 and #71 at mergedOrderF71, each
-// stored with no time of merge (writeMergeWithNoTime). GitHub says #71 merged at mergedOrderT1
-// and #70 at mergedOrderT2, and its check runs pass c1 at each head (runs).
 type mergedOrderRig struct {
 	handler http.Handler
-	runs    *checkRunsFake
+	github  *githubtest.Counter
 	issue   string
 }
 
-// newMergedOrderRig is a mergedOrderRig of its own for t. Where seventyGone, GitHub answers 404
-// for #70, so no read can learn when it merged.
 func newMergedOrderRig(t *testing.T, seventyGone bool) mergedOrderRig {
 	t.Helper()
-	runs := newCheckRunsFake()
 	pulls := &mergedOrderPulls{pulls: map[string]map[string]any{}}
-	handler, database, _ := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, runs.serve,
+	options, github := resultsGitHubCountedOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" },
 		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}", handler: pulls.serve},
 		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}/commits", handler: func(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprint(w, `[]`)
 		}})
+	options.ciRecord = newCIRecordRig(t)
+	handler, database, _, _ := newRegisteredTestServer(t, options)
 	issue := issueInRepository(t, handler, "RESMO", "acme/widgets", "Two merges").Key
 	uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", mergedOrderVerification)
 	pulls.set(71, mergedPull(issue, 71, mergedOrderF71, mergedOrderM71, mergedOrderT1))
@@ -138,14 +111,16 @@ func newMergedOrderRig(t *testing.T, seventyGone bool) mergedOrderRig {
 	}
 	writeMergeWithNoTime(t, database, 70, mergedOrderF70, issue)
 	writeMergeWithNoTime(t, database, 71, mergedOrderF71, issue)
-	runs.set(mergedOrderF70, completedRun(170, ciCheckRun, "success"))
-	runs.set(mergedOrderF71, completedRun(171, ciCheckRun, "success"))
-	return mergedOrderRig{handler: handler, runs: runs, issue: issue}
+	deliverCIRuns(t, options.ciRecord, "acme/widgets", mergedOrderF70, []map[string]any{completedRun(170, ciCheckRun, "success")})
+	deliverCIRuns(t, options.ciRecord, "acme/widgets", mergedOrderF71, []map[string]any{completedRun(171, ciCheckRun, "success")})
+	return mergedOrderRig{handler: handler, github: github, issue: issue}
 }
 
-// mergedOrderCheck is one check of the results read, with only the members these tests read.
 type mergedOrderCheck struct {
-	CI           map[string]any `json:"ci"`
+	CI      map[string]any `json:"ci"`
+	Results []struct {
+		ID string `json:"id"`
+	} `json:"results"`
 	ComparedWith []struct {
 		Commit      string `json:"commit"`
 		PullRequest *int   `json:"pull_request"`
@@ -163,7 +138,6 @@ type mergedOrderCheck struct {
 	} `json:"pass_stands"`
 }
 
-// read is each check of one results read of the rig's issue, by its block id.
 func (r mergedOrderRig) read(t *testing.T) map[string]mergedOrderCheck {
 	t.Helper()
 	response := dispatchRequest(t, r.handler, http.MethodGet, "/api/v1/issues/"+r.issue+"/results", nil, "alice")
@@ -189,10 +163,7 @@ func (r mergedOrderRig) read(t *testing.T) map[string]mergedOrderCheck {
 	return checks
 }
 
-// TestTheNewestMergedSubjectIsTheLastToMerge: the issue has no open pull request and two merged
-// ones stored with no time of merge, #70 and #71. GitHub says #71 merged first and #70 after it.
-// k1's one subject is #70's final head, the head of the pull request that merged last, and not
-// #71's, whose number is the higher.
+// If this test fails because it is brittle, delete it.
 func TestTheNewestMergedSubjectIsTheLastToMerge(t *testing.T) {
 	t.Parallel()
 	rig := newMergedOrderRig(t, false)
@@ -202,10 +173,6 @@ func TestTheNewestMergedSubjectIsTheLastToMerge(t *testing.T) {
 	}
 }
 
-// TestTheCIReadWithNoOpenHeadReadsTheLastToMerge: the same two merges, and c1, a check CI proves.
-// With no open pull request, the read reads one head, the final head of the pull request that
-// merged last: c1's read names #70's final head, and GitHub was asked for the check runs there and
-// not at #71's.
 func TestTheCIReadWithNoOpenHeadReadsTheLastToMerge(t *testing.T) {
 	t.Parallel()
 	rig := newMergedOrderRig(t, false)
@@ -213,18 +180,12 @@ func TestTheCIReadWithNoOpenHeadReadsTheLastToMerge(t *testing.T) {
 	if commit := c1.CI["commit"]; commit != mergedOrderF70 {
 		t.Fatalf("c1's read is %v, want the read at #70's final head %s: #70 merged last", c1.CI, mergedOrderF70)
 	}
-	if at70, at71 := rig.runs.reads(mergedOrderF70), rig.runs.reads(mergedOrderF71); at70 == 0 || at71 != 0 {
-		t.Fatalf("GitHub was asked for the check runs at #70's head %d times and at #71's %d times, want at #70's alone", at70, at71)
+	if len(c1.Results) != 1 || c1.Results[0].ID != "ci-run:170" {
+		t.Fatalf("c1 holds the results %+v, want ci-run:170 of #70's head alone: #71's head is not read", c1.Results)
 	}
+	requireNoCIReadOfGitHub(t, rig.github, "the read with no open head")
 }
 
-// TestAMergedSubjectThatCannotBeOrderedReadsNotKnown: the same two merges, and GitHub answers 404
-// for #70, so Dispatch learns no time of #70's merge and cannot tell which of the two merged last.
-// With no result, k1 names no subject and answers unknown for read_failed, and compares with both
-// merged heads; c1 reads no head, so its read is unread for read_failed, its answer unknown for
-// read_failed, and no check runs are read. With a pass at #71's final head, the older merge, k1
-// reads unknown for read_failed too: while the order is not known, a pass at a merged head is no
-// pass that stands. Each case has a Dispatch of its own.
 func TestAMergedSubjectThatCannotBeOrderedReadsNotKnown(t *testing.T) {
 	t.Parallel()
 	t.Run("no result", func(t *testing.T) {
@@ -250,9 +211,10 @@ func TestAMergedSubjectThatCannotBeOrderedReadsNotKnown(t *testing.T) {
 			t.Fatalf("c1's read is %v and it reads %q (reason %q), want unread for read_failed, and unknown for read_failed",
 				c1.CI, c1.PassStands.Answer, c1.PassStands.Reason)
 		}
-		if reads := rig.runs.allReads(); reads != 0 {
-			t.Fatalf("GitHub was asked for %d pages of check runs, want none: no head is read while the order is not known", reads)
+		if len(c1.Results) != 0 {
+			t.Fatalf("c1 holds the results %+v, want none: no head is read while the order is not known", c1.Results)
 		}
+		requireNoCIReadOfGitHub(t, rig.github, "the read whose merges cannot be ordered")
 	})
 	t.Run("a pass at the older merged head", func(t *testing.T) {
 		t.Parallel()
@@ -268,10 +230,6 @@ func TestAMergedSubjectThatCannotBeOrderedReadsNotKnown(t *testing.T) {
 	})
 }
 
-// The commits of the order tests of a check compared with a branch. #5 merged into main as
-// mergeOrderM5 at mergedOrderT2, from its final head mergeOrderF5, and #6 as mergeOrderM6 at
-// mergedOrderT1, before it, from mergeOrderF6, though #6's number is the higher. mergeOrderP is a
-// commit of main whose history holds M6 and not M5.
 const (
 	mergeOrderF5 = "f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5"
 	mergeOrderF6 = "f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6"
@@ -280,14 +238,10 @@ const (
 	mergeOrderP  = "9090909090909090909090909090909090909090"
 )
 
-// mergeOrderBranchChecks is a1, a check compared with the branch the work merged into.
 const mergeOrderBranchChecks = ":::check{#a1 when=\"after_merge\"}\n" +
 	"The branch the work merged into answers at the merged commit.\n" +
 	":::\n"
 
-// newMergeOrderBranchRig is an afterMergeRig and its issue, which holds mergeOrderBranchChecks,
-// whose GitHub answers #5 and #6 as merged into main at their merge commits and times, and says
-// that main carries mergeOrderP, whose history holds M6 alone. Each test writes the two rows.
 func newMergeOrderBranchRig(t *testing.T) (*afterMergeRig, string) {
 	t.Helper()
 	rig := newAfterMergeRig(t)
@@ -299,9 +253,6 @@ func newMergeOrderBranchRig(t *testing.T) (*afterMergeRig, string) {
 	return rig, issue
 }
 
-// wantMergeNotKnown fails t unless a1 names main with no merge, the pass at mergeOrderP is not
-// known for read_failed, and a1 answers not known for not_placed: the order of the two merges is
-// not known, and a1 never answers from M6.
 func wantMergeNotKnown(t *testing.T, what string, a1 afterMergeCheck, pass string) {
 	t.Helper()
 	wantBases(t, what, a1, branchBasis("main", ""))
@@ -311,9 +262,6 @@ func wantMergeNotKnown(t *testing.T, what string, a1 afterMergeCheck, pass strin
 	wantStands(t, what, a1.PassStands, "unknown", "not_placed", []string{pass}, mergeOrderP)
 }
 
-// TestTwoMergesWithNoTimeAreReadInTheOrderTheyMerged: #5 and #6 are stored with no time of merge.
-// The read learns both times, so the merge on main is #5's, the one that merged last, and a pass at
-// a commit that holds #6's merge alone is at another commit.
 func TestTwoMergesWithNoTimeAreReadInTheOrderTheyMerged(t *testing.T) {
 	t.Parallel()
 	rig, issue := newMergeOrderBranchRig(t)
@@ -327,9 +275,7 @@ func TestTwoMergesWithNoTimeAreReadInTheOrderTheyMerged(t *testing.T) {
 	}
 }
 
-// TestAFilledMergeAndAnUnfilledOneAreReadInTheOrderTheyMerged: #6's row holds the time it merged,
-// and #5's, which merged after it, holds none. The read learns #5's, so the merge on main is #5's,
-// and not #6's, which a row with no time ordered last would make it.
+// If this test fails because it is brittle, delete it.
 func TestAFilledMergeAndAnUnfilledOneAreReadInTheOrderTheyMerged(t *testing.T) {
 	t.Parallel()
 	rig, issue := newMergeOrderBranchRig(t)
@@ -339,20 +285,270 @@ func TestAFilledMergeAndAnUnfilledOneAreReadInTheOrderTheyMerged(t *testing.T) {
 		t.Fatalf("read #6's time of merge: %v", err)
 	}
 	attributed := issue
-	if err := delivery.UpsertPullRequestHead(context.Background(), rig.database.Pool, nil, delivery.PullRequestHead{
+	if err := delivery.UpsertPullRequestHead(context.Background(), rig.database.Pool, nil, withTestPullIDs(delivery.PullRequestHead{
 		Repo: "acme/widgets", Number: 6, HeadSHA: mergeOrderF6, HeadRef: "legion/" + issue, BaseRef: "main",
 		State: "merged", IssueKey: &attributed, AttributionSource: "title", AttributionComplete: true,
 		Title: issue + ": the work", URL: "https://github.com/acme/widgets/pull/6",
 		MergeCommitSHA: mergeOrderM6, MergedAt: &sixMerged,
-	}); err != nil {
+	})); err != nil {
 		t.Fatalf("store the merge of acme/widgets#6: %v", err)
 	}
 	wantBases(t, "a filled merge and an unfilled one", rig.read(t, issue)["a1"], branchBasis("main", mergeOrderM5))
+	seedExec(t, rig.database, "stored ancestry of the two default-branch merges",
+		`insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)
+		values ('acme/widgets', $1, $2, true, now())`, mergeOrderM6, mergeOrderM5)
+	wantBases(t, "stored ancestry orders the merges despite their timestamps", rig.read(t, issue)["a1"], branchBasis("main", mergeOrderM6))
 }
 
-// TestAMergeTimeThatCannotBeReadLeavesTheMergeNotKnown: #5 and #6 are stored with no time of
-// merge, and GitHub's read of #5 fails. Dispatch cannot tell which merged last, so main names no
-// merge, a result main carries is not known, and the check never answers from #6's merge.
+func seedJoinedPulls(t *testing.T, database *store.Store, inputIssue string, joinerIssue *string, joinerOpen bool) {
+	t.Helper()
+	for offset, pull := range []struct {
+		number      int
+		head, merge string
+		issue       *string
+	}{
+		{1360, integrationCommit, mergeCommit, joinerIssue},
+		{1358, headCommit, integrationCommit, &inputIssue},
+		{1359, newHeadCommit, integrationCommit, &inputIssue},
+	} {
+		mergedAt := mergedHeadsAt.Add(time.Duration(offset) * time.Second)
+		repositoryID, pullID := testPullIDs("acme/widgets", pull.number)
+		row := delivery.PullRequestHead{
+			Repo: "acme/widgets", Number: pull.number, HeadSHA: pull.head, BaseRef: "main", State: "merged",
+			PullRepositoryID: repositoryID, PullRequestID: pullID,
+			HeadRef: fmt.Sprintf("legion/%s.%d", inputIssue, pull.number), IssueKey: pull.issue,
+			AttributionComplete: true, MergeCommitSHA: pull.merge, MergedAt: &mergedAt,
+			// The webhook path names each pull's head repository (VerifiedHeadRepository) with the
+			// event that carried it; these are branches of acme/widgets itself.
+			VerifiedHeadRepository: "acme/widgets", EventAt: &mergedAt,
+		}
+		if pull.issue != nil {
+			row.AttributionSource = "title"
+		}
+		if offset == 0 && joinerOpen {
+			row.State, row.MergeCommitSHA, row.MergedAt = "open", "", nil
+		}
+		if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, row); err != nil {
+			t.Fatalf("record pull request #%d: %v", pull.number, err)
+		}
+	}
+}
+
+func finishJoinedPull(t *testing.T, database *store.Store) {
+	t.Helper()
+	seedExec(t, database, "the joiner's merge into main", `update pull_request_heads
+		set state = 'merged', merge_commit_sha = $1, merged_at = $2
+		where repo = 'acme/widgets' and number = 1360`, mergeCommit, mergedHeadsAt)
+}
+
+func TestAfterMergeResultsUseTheJoinedPullRequestsMerge(t *testing.T) {
+	t.Parallel()
+	rig := newAfterMergeRig(t)
+	issue := rig.issue(t, "A joined merge into main", afterMergeChecks)
+	seedJoinedPulls(t, rig.database, issue, &issue, false)
+	read := rig.read(t, issue)
+	t.Run("after_merge", func(t *testing.T) {
+		wantBases(t, "the joined pull request merged before GitHub marked its inputs merged", read["k5"], branchBasis("main", mergeCommit))
+	})
+	t.Run("default_branch", func(t *testing.T) {
+		wantBases(t, "the default branch uses the joined pull request's merge", read["k6"], branchBasis("main", mergeCommit))
+	})
+	t.Run("containment considers only protected merge candidates", func(t *testing.T) {
+		writeKnownMergeOnBase(t, rig.database, "acme/widgets", 1361, mergeOrderF6, issue, "main", mergeOrderM6)
+		seedExec(t, rig.database, "ancestry of the input's recorded commit", `insert into commit_holds
+			(repo, commit_sha, merge_sha, holds, checked_at) values ('acme/widgets', $1, $2, true, now())`,
+			integrationCommit, mergeOrderM6)
+		read := rig.read(t, issue)
+		wantBases(t, "after merge orders the protected merge candidates", read["k5"], branchBasis("main", mergeOrderM6))
+		wantBases(t, "default branch orders the protected merge candidates", read["k6"], branchBasis("main", mergeOrderM6))
+	})
+}
+
+func TestAfterMergeResultsFollowTheJoinersMergeOutsideTheIssue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		attributed bool
+	}{{"another issue", true}, {"no issue", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newAfterMergeRig(t)
+			issue := rig.issue(t, "An input to a joined merge", afterMergeChecks)
+			var joiner *string
+			if tc.attributed {
+				other := rig.issue(t, "The joiner's issue", afterMergeChecks)
+				joiner = &other
+			}
+			seedJoinedPulls(t, rig.database, issue, joiner, true)
+			rig.github.carry("main", mergeCommit)
+			pass := rig.record(t, issue, "k5", "tester", "pass", mergeCommit)
+			t.Run("pending", func(t *testing.T) {
+				check := rig.read(t, issue)["k5"]
+				wantBases(t, "the joiner's merge is pending", check, branchBasis("main", ""))
+				if stands := check.result(t, pass).CommitStands; stands.Answer != "unknown" || stands.Reason != "read_failed" {
+					t.Fatalf("pending joiner result stands %+v, want unknown for read_failed", stands)
+				}
+			})
+			finishJoinedPull(t, rig.database)
+			t.Run("merged", func(t *testing.T) {
+				read := rig.read(t, issue)
+				wantBases(t, "after merge follows the joiner", read["k5"], branchBasis("main", mergeCommit))
+				wantBases(t, "default branch follows the joiner", read["k6"], branchBasis("main", mergeCommit))
+			})
+		})
+	}
+}
+
+type joinedMergeChainCase struct {
+	name            string
+	hops            int
+	closedDuplicate bool
+	pending         bool
+}
+
+var joinedMergeChainCases = []joinedMergeChainCase{
+	{name: "closed duplicate", hops: 1, closedDuplicate: true},
+	{name: "two hops", hops: 2},
+	{name: "eight hops", hops: 8},
+	{name: "nine hops", hops: 9, pending: true},
+}
+
+func (tc joinedMergeChainCase) seed(t *testing.T, database *store.Store, issue string) string {
+	t.Helper()
+	const repo = "acme/widgets"
+	seedJoinedPulls(t, database, issue, nil, false)
+	if tc.closedDuplicate {
+		writeHeadOnBase(t, database, repo, 1357, integrationCommit, "closed", "", "main")
+	}
+	commit := mergeCommit
+	for hop := 2; hop <= tc.hops; hop++ {
+		next := fmt.Sprintf("%040x", hop)
+		writeKnownMergeOnBase(t, database, repo, 1359+hop, commit, "", "main", next)
+		commit = next
+	}
+	return commit
+}
+
+func TestResultsFollowTheProtectedMergeThroughJoiners(t *testing.T) {
+	t.Parallel()
+	for _, tc := range joinedMergeChainCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newAfterMergeRig(t)
+			issue := rig.issue(t, "The input to successive joined merges", afterMergeChecks)
+			commit := tc.seed(t, rig.database, issue)
+			rig.github.carry("main", commit)
+			for _, check := range []struct{ name, id string }{{"after_merge", "k5"}, {"default_branch", "k6"}} {
+				t.Run(check.name, func(t *testing.T) {
+					pass := rig.record(t, issue, check.id, "tester", "pass", commit)
+					read := rig.read(t, issue)[check.id]
+					if tc.pending {
+						wantBases(t, "the chain exceeds the merge lookup bound", read, branchBasis("main", ""))
+						if stands := read.result(t, pass).CommitStands; stands.Answer != "unknown" || stands.Reason != "read_failed" {
+							t.Fatalf("pending chain result stands %+v, want unknown for read_failed", stands)
+						}
+						return
+					}
+					wantBases(t, "the pull request that made the merge", read, branchBasis("main", commit))
+				})
+			}
+		})
+	}
+}
+
+func TestResultsSelectionFollowsAJoinerLearnedByRefreshingTheInput(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	for _, mode := range []string{"after_merge", "default_branch"} {
+		for _, tc := range []struct {
+			name      string
+			delivered bool
+		}{{"merged", true}, {"open", false}} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				rig := newAfterMergeRig(t)
+				issue := rig.issue(t, "An input without a recorded merge commit", afterMergeChecks)
+				writeHeadOnBase(t, rig.database, repo, 1358, headCommit, "merged", issue, "main")
+				want := mergeAnswer{state: mergeUnknown}
+				if tc.delivered {
+					writeKnownMergeOnBase(t, rig.database, repo, 1360, integrationCommit, "", "main", mergeCommit)
+					want = mergeAnswer{state: mergeHeld, commit: mergeCommit}
+				} else {
+					writeHeadOnBase(t, rig.database, repo, 1360, integrationCommit, "open", "", "main")
+				}
+				rig.github.setPull(1358, afterMergePull(issue, 1358, headCommit, "legion/"+issue,
+					"main", integrationCommit, mergedOrderT1), 0)
+
+				reader := newComparisonReader(rig.served, noCommitNamed, false, nil)
+				var got mergeAnswer
+				if mode == "after_merge" {
+					got = reader.afterMergeIn(t.Context(), issue, repo, false).merge
+				} else {
+					got = reader.mergeOn(t.Context(), issue, repo, "main", false)
+				}
+				if reads := rig.github.pullReadsOf(1358); reads != 1 {
+					t.Fatalf("read input pull request #1358 %d times, want one refresh", reads)
+				}
+				if got != want {
+					t.Fatalf("the first selection after refreshing the input = %+v, want %+v", got, want)
+				}
+			})
+		}
+	}
+}
+
+func TestAfterMergeResultsKeepAMergeAtTheHeadOfAReleasePullRequest(t *testing.T) {
+	t.Parallel()
+	rig := newAfterMergeRig(t)
+	issue := rig.issue(t, "A merge into main before promotion", mergeOrderBranchChecks)
+	const repo = "acme/widgets"
+	writeKnownMergeOnBase(t, rig.database, repo, 5, mergeOrderF5, issue, "main", mergeOrderM5)
+	writeHeadOnBase(t, rig.database, repo, 6, mergeOrderM5, "open", "", "release/1")
+
+	wantBases(t, "a release pull request uses the default-branch merge as its head",
+		rig.read(t, issue)["a1"], branchBasis("main", mergeOrderM5))
+}
+
+type matchingMergeHeadCase struct {
+	name, merge, otherRepo string
+}
+
+var matchingMergeHeadCases = []matchingMergeHeadCase{
+	{name: "own head", merge: headCommit},
+	{name: "another repository", merge: mergeCommit, otherRepo: "acme/tools"},
+}
+
+func (tc matchingMergeHeadCase) seed(t *testing.T, database *store.Store, repo, issue string, number int) {
+	t.Helper()
+	// Recorded as the webhook path records it, with the head repository its event names, so the
+	// pull's protection rests on that proof as in production.
+	mergedAt := time.Date(2026, time.November, 20, 12, 0, 0, 0, time.UTC)
+	if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, withTestPullIDs(delivery.PullRequestHead{
+		Repo: repo, Number: number, HeadSHA: headCommit, HeadRef: "legion/work", VerifiedHeadRepository: repo,
+		BaseRef: "main", State: "merged", IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
+		EventAt: &mergedAt, CheckedAt: &mergedAt, MergeCommitSHA: tc.merge, MergedAt: &mergedAt,
+	})); err != nil {
+		t.Fatalf("record the merge of %s#%d: %v", repo, number, err)
+	}
+	if tc.otherRepo != "" {
+		writeHeadOnBase(t, database, tc.otherRepo, number+1, tc.merge, "open", "", "main")
+	}
+}
+
+func TestAfterMergeResultsKeepAMergeWithAMatchingHead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range matchingMergeHeadCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newAfterMergeRig(t)
+			issue := rig.issue(t, "A merge into main with a matching pull request head", mergeOrderBranchChecks)
+			tc.seed(t, rig.database, "acme/widgets", issue, 5)
+
+			wantBases(t, tc.name, rig.read(t, issue)["a1"], branchBasis("main", tc.merge))
+		})
+	}
+}
+
 func TestAMergeTimeThatCannotBeReadLeavesTheMergeNotKnown(t *testing.T) {
 	t.Parallel()
 	rig, issue := newMergeOrderBranchRig(t)
@@ -363,11 +559,6 @@ func TestAMergeTimeThatCannotBeReadLeavesTheMergeNotKnown(t *testing.T) {
 	wantMergeNotKnown(t, "#5's time cannot be read", rig.read(t, issue)["a1"], pass)
 }
 
-// TestAMergeGitHubNoLongerAnswersLeavesTheOrderNotKnown: #5 and #6 are stored with no time of
-// merge, and #5's row is stamped at this build's rule, as the reconcile stamps a pull request
-// GitHub answers 404 for (delivery.MarkPullRequestHeadChecked). The read does not ask GitHub for
-// #5 again, and the order stays not known: main names no merge, and the check never answers from
-// #6's merge.
 func TestAMergeGitHubNoLongerAnswersLeavesTheOrderNotKnown(t *testing.T) {
 	t.Parallel()
 	rig, issue := newMergeOrderBranchRig(t)

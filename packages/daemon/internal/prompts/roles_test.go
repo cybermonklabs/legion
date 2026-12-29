@@ -1,14 +1,10 @@
 package prompts
 
 import (
-	"os"
-	"path/filepath"
+	"strings"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 )
 
-// rolePart is one embedded role prompt part, by its path under roles/.
 func rolePart(t *testing.T, name string) string {
 	t.Helper()
 	body, err := roleParts.ReadFile("roles/" + name)
@@ -18,18 +14,29 @@ func rolePart(t *testing.T, name string) string {
 	return string(body)
 }
 
-// Every task agent a role prompt dispatches, as the program reads the role prompts for the boot
-// gate (RoleReferences), is shipped in the plugin's agents/, where Oh My Pi finds it in a pane and
-// in a pod. RoleReferences reading no task agent at all would leave the loop nothing to check, so
-// that fails too.
-func TestEveryTaskAgentARolePromptDispatchesIsShipped(t *testing.T) {
-	agents := RoleReferences()[promptrefs.TaskAgents]
-	if len(agents) == 0 {
-		t.Fatal("RoleReferences reads no task agent in the role prompts, so no agent is checked")
+// v-controller-list: no automatic controller message or prompt lists or copies the wait of an issue. Each wait and
+// its deadline belong to the architect of the issue that owns it (dispatch://INFRA-3570/spec#b-w-controller).
+func TestTheControllerPromptListsNoIssueWait(t *testing.T) {
+	t.Parallel()
+	parts := []string{"controller.md", "controller-headless.md", "controller-interactive.md"}
+	for _, name := range parts {
+		body := rolePart(t, name)
+		if strings.TrimSpace(body) == "" {
+			t.Fatalf("role prompt part %s is empty, so it cannot show that it names no issue wait", name)
+		}
+		for _, wait := range []string{"close_waits", "awaiting_children", "stalledMerges", "StalledMerges"} {
+			if strings.Contains(body, wait) {
+				t.Errorf("role prompt part %s names the issue wait %s, want none: the architect of the issue owns that wait", name, wait)
+			}
+		}
 	}
-	for agent, files := range agents {
-		if _, err := os.Stat(filepath.Join("..", "..", "..", "pi-legion", "agents", agent+".md")); err != nil {
-			t.Errorf("task agent %s, dispatched by %q, is not shipped in the plugin's agents/: %v", agent, files, err)
+	controller := rolePart(t, "controller.md")
+	for _, sentence := range []string{
+		"A merged issue that waits for verification is not a candidate for admission.",
+		"Its architect owns that wait and its deadline.",
+	} {
+		if !strings.Contains(controller, sentence) {
+			t.Errorf("controller.md does not hold %q, want the controller told that the architect owns the verification wait", sentence)
 		}
 	}
 }

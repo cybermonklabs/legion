@@ -12,14 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// A backward move between two phases that show the same Dispatch status writes no status row, so
-// the reason goes as a message row of its own: carried only on a status row, it would reach no
-// issue, and the issue would show nothing of the move. In the default steps the three such pairs
-// are the implementer asking for a new plan (in_progress), the architect sending accepting back
-// to reviewing (needs_review) and the merger sending merging back to retro (retro); a task whose
-// planner stands after its implementer, or whose reviewer stands after its acceptance, moves back
-// between the same two statuses the other way, planning to implementing or reviewing to
-// accepting.
 func TestABackwardMoveThatKeepsItsStatusPostsItsReasonAsAMessage(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -44,7 +36,6 @@ func TestABackwardMoveThatKeepsItsStatusPostsItsReasonAsAMessage(t *testing.T) {
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			move := intake.BackwardMove{Issue: "LEGION-208", Requester: role, To: tc.to, Reason: "the plan names the wrong table"}
 			if role == claim.RoleArchitect {
-				// An architect's move names its owner and the run it read (api's phaseBackward).
 				move = rootsMoveBack(t, pool, engine, "LEGION-208", tc.to, "the plan names the wrong table")
 			}
 			applyRefusingNothing(t, pool, engine, move)

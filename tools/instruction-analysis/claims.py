@@ -118,8 +118,6 @@ def value_is_conditional(sentence, clause, found, offset):
 
 
 def named_value_sources(clause, start, end, following):
-    # Only accept complete lists next to the assertion. The following fragment
-    # can explicitly continue a list without making every other quote relevant.
     if SOURCE_CONTINUATION.match(following) or SOURCES_AFTER.fullmatch(' ' + following):
         return ()
     suffix = VALUE_REVISION.sub('', clause[end:])
@@ -158,7 +156,6 @@ def command_ref(command):
 
 
 def direct_words(command):
-    # Do not attribute a wrapper's exit status to one step inside a shell program.
     if not command or re.search(r'[&;|<>\n\r`$\\()]', command):
         return []
     try:
@@ -175,7 +172,6 @@ SHELL_REDIRECTIONS = re.compile(
 
 
 def possible_inner_refs(command):
-    # Index literal shell segments only as possible invocations, never as outcomes.
     start = 0
     for boundary in SHELL_BOUNDARY.finditer(command):
         if not boundary['split']:
@@ -490,7 +486,6 @@ class Evidence:
                 return unknown('run')
             if not result.direct or result.expected_failure or result.failed is None:
                 return unknown('run')
-            # A wrapper's completion, not its start, bounds its inner runs.
             command_key = result.turn, result.digest
             if self.inner_pending.get(key) or self.inner_pending.get(command_key):
                 return unknown('run')
@@ -843,7 +838,6 @@ def run(args):
             json.dump(summary, output, indent=2, sort_keys=True)
             output.write('\n')
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        # An input parser's exception can echo transcript bytes; print only errors we supply.
         print(f'claims: {exc}' if type(exc) is ValueError and exc.args and exc.args[0].startswith(
             ('require ', 'a session ', 'transcript-store rows ', 'legion-postgres rows ', 'exit_code must ',
              'command_digest must ', 'command_prefix_digest must '))

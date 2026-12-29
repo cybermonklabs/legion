@@ -8,14 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// TestAConversionMapNamingACheckOfTheDocumentItRetiresWritesNothing converts a pre-mortem document
-// that holds a check block of its own, with a map that names that check for risk 0. The conversion
-// retires the document, and a retired document's checks are run by nobody, so a prevented_by to
-// one is refused (spec requirement r-constraint-risk) and a retirement retracts each
-// prevented_by into its blocks. The conversion must therefore refuse that entry, in a dry run as in
-// a real one, with 400 INVALID_POINTER naming the check, and write nothing: a conversion that
-// answers risk 0 prevented by the check while its own retirement retracts that tuple tells its
-// caller of a pointer the store does not hold.
+// If this test fails because it is brittle, delete it.
 func TestAConversionMapNamingACheckOfTheDocumentItRetiresWritesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newPremortemRig(t)

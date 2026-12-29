@@ -2,9 +2,7 @@ package intake_test
 
 import (
 	"context"
-	"errors"
 	"log/slog"
-	"strconv"
 	"testing"
 	"time"
 
@@ -17,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -39,58 +36,6 @@ const (
 	nulHead    = "5d2a9c4e7b1f0a3c6e9b2d5f8a1c4e7b0d3f6a9c"
 )
 
-// A review's body is a person's own text, and Envoy carries it as GitHub sent it: a NUL in it
-// reaches the daemon as the JSON escape \u0000, which PostgreSQL refuses in jsonb (SQLSTATE
-// 22P05). A review the store refuses would be nacked and delivered again for as long as the
-// daemon runs, and its round would never hear the decision. The consumer applies it instead: the
-// round's decision holds the body with U+FFFD where the NUL was, and the GitHub consumer
-// delivered the event once and acknowledged it.
-func TestAReviewWhoseBodyHoldsNULIsAppliedOnceWithAReplacementCharacter(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := testpg.ClonePool(t, "legion_intake_nul_test")
-	seedNULIssue(t, pool, phase.Reviewing, "needs_review", claim.RoleReviewer)
-	// The merge state is left unread, so the approval decides the round and the round waits there
-	// for GitHub's answer: the issue stays in reviewing with the decision on its reviewer's row.
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: nulIssue, Repo: nulRepo,
-			Number: nulNumber, Branch: "legion/" + nulIssue, Base: "main", HeadSHA: nulHead})
-	}); err != nil {
-		t.Fatalf("seed the pull request of %s: %v", nulIssue, err)
-	}
-	js, stream, logs, _ := runNULConsumers(t, pool)
-
-	n := strconv.Itoa(nulNumber)
-	// The listener's normalizer marshals the review's fields as strings, so the payload carries
-	// the NUL as \u0000 and the envelope, which holds the payload as a string, as \\u0000.
-	review := drainWebhookEnvelope("nul-review", drainSubjectPrefix+".pr."+n+".review", "review approved on "+nulRepo+"#"+n, map[string]string{
-		"kind": "review", "action": "submitted", "repo": nulRepo, "number": n, "title": "change " + n, "parent_kind": "pr",
-		"author": "maintainer", "url": "https://github.com/" + nulRepo + "/pull/" + n + "#review", "state": "approved",
-		"review_id": "7012", "submitted_at": "2026-11-19T09:00:00Z", "commit_id": nulHead, "head_sha": nulHead,
-		"body": "looks good\x00 ship it",
-	})
-	sent, err := js.Publish(testwait.Context(t), review.subject, review.data)
-	if err != nil {
-		t.Fatalf("publish %s: %v", review.subject, err)
-	}
-
-	acknowledgedOnce(t, stream, "legion-go-"+nulProject+"-github", sent.Sequence, logs)
-	var body string
-	if err := pool.QueryRow(ctx, `select coalesce(decision ->> 'body', '') from phases where issue = $1 and role = $2`,
-		nulIssue, string(claim.RoleReviewer)).Scan(&body); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("read the reviewer's decision of %s: %v", nulIssue, err)
-	}
-	if want := "looks good\uFFFD ship it"; body != want {
-		t.Errorf("the round's decision holds the body %q, want %q", body, want)
-	}
-}
-
-// An issue's title is a person's own text, and Dispatch carries a NUL in it as the JSON escape
-// \u0000, which PostgreSQL refuses in a text column (SQLSTATE 22021). An edit the store refused
-// would be nacked and delivered again for as long as the daemon runs, and every later event of
-// the issue's would wait behind it on the Dispatch consumer. The consumer applies it instead: the
-// record's title holds U+FFFD where the NUL was, and the Dispatch consumer delivered the event
-// once and acknowledged it.
 func TestAnIssueEventWhoseTitleHoldsNULIsAppliedOnceWithAReplacementCharacter(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -99,8 +44,6 @@ func TestAnIssueEventWhoseTitleHoldsNULIsAppliedOnceWithAReplacementCharacter(t 
 	js, stream, logs, feed := runNULConsumers(t, pool)
 
 	subject := "notifications.dispatch.issue." + nulProject + "." + nulIssue + ".issue.updated"
-	// Dispatch marshals the event, so its payload carries the NUL as \u0000 and the envelope,
-	// which holds the payload as a string, as \\u0000.
 	event := drainJSON(map[string]any{
 		"id": 4012, "issue_key": nulIssue, "project": nulProject, "seq": 2, "type": "issue.updated",
 		"actor": map[string]string{"kind": "user", "id": "someone"}, "notify": true, "created_at": "2026-11-19T09:00:00Z",
@@ -139,15 +82,10 @@ func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jet
 	engine := workflow.New(records, workflow.Config{Project: nulProject, Repositories: drainRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 10, nulProject, log)
 	feed := &dispatchtest.Feed{}
-	// The window bounds the review's store read (whether its pull request is recorded) and is not
-	// the rows' subject: a fixed one let the machine decide whether a slow read was cut and its
-	// message delivered a second time, which these rows count. It is testwait.Remaining, so a read
-	// a loaded machine makes slow is waited out.
 	consumers, err := intake.OpenConsumers(testwait.Context(t), js, testpg.ForProject(pool), intake.ConsumerSpec{
-		Project: nulProject, Repositories: []ghrepo.Repository{ghrepo.MustParse(nulRepo)},
+		Project: nulProject,
 		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log, ReadDispatchEvent: feed.Read,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the NUL consumers"),
-		ReviewPermission:         func(context.Context, intake.PullRequestReview) (bool, error) { return true, nil },
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
@@ -164,13 +102,6 @@ func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jet
 	return js, stream, logs, feed
 }
 
-// acknowledgedOnce waits for the durable consumer named to acknowledge the message at stream
-// sequence seq, the only one its filter takes here, or to deliver it a second time, and fails the
-// test unless it delivered that message once and acknowledged it, with what the consumer logged.
-// A fact PostgreSQL refuses is naked and delivered again every NakDelay for as long as the
-// consumer runs, so the second delivery ends the wait with the redelivery counted, and the wait's
-// bound is testwait.Remaining: a fixed one of its own lets a slow store read fail the row. Its
-// reads of the consumer end there too (testwait.Context).
 func acknowledgedOnce(t *testing.T, stream jetstream.Stream, consumer string, seq uint64, logs *testlog.Buffer) {
 	t.Helper()
 	requests := testwait.Context(t)
@@ -193,11 +124,6 @@ func acknowledgedOnce(t *testing.T, stream jetstream.Stream, consumer string, se
 	}
 }
 
-// seedNULIssue records nulIssue as a root standing in at with the status given, as its walk leaves
-// it there (recordtest.SeedAt: its plan, the runs before at ended and at's run open under the
-// claim of the role working it), slotted, with its Dispatch mirror row, its tree's lifecycle open
-// under the workflow and that role's claim, so the admission pass after each fact that runs one
-// finds the tree as a running daemon leaves it (seedRedeliveredIssue says why each row is there).
 func seedNULIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, status string, role claim.Role) {
 	t.Helper()
 	ctx := context.Background()

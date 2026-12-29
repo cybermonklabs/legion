@@ -9,12 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model/answercases"
 )
 
-// TestAnAnswerPartReadsTheSharedAnswerCases reads the shared answer cases
-// (packages/envoy/internal/dispatch/model/testdata/cases/ask-answer-lines.json) through AskParts:
-// an ask whose row holds each row's answer, decoded as scanAskForParts decodes the row's answer
-// column, has an answer part after its question whose text is the row's line, and whose identity
-// hash is salted with the part's type and the answerer, so the text and the hash its index
-// stores are the line's.
 func TestAnAnswerPartReadsTheSharedAnswerCases(t *testing.T) {
 	t.Parallel()
 	for _, c := range answercases.Read(t, "../model/testdata/cases/ask-answer-lines.json") {

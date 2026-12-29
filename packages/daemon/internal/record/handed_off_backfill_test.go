@@ -12,27 +12,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	. "github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The start read lists a running task whose implementer handed off with no pull request
-// (HandedOffWithoutOpenOrMergedPullRequest, handedOffSQL), taking a completion at the zero time, or
-// at or after its run's start. The boot opens a run already working at the implementer row's
-// entry_raised_at, to the microsecond (upgradedStart, OpenUncountedRuns). These tests seed exactly
-// that: a task running at its implementer's step, its run started at the row's raise, and the
-// implementer's row holding a commit at the zero time, and ask whether the read still lists the task
-// after the backfill, as on the zero time.
-
-// handedOffTask is one task of the plan, its steps [implementer, reviewer].
 type handedOffTask struct {
 	id        string
-	running   bool      // running at its implementer's step, with a run started at raised
-	raised    time.Time // the run's start and the implementer row's entry_raised_at; zero for none
-	completed time.Time // the implementer row's completed_at; zero for a completion with no time
+	running   bool
+	raised    time.Time
+	completed time.Time
 }
 
-// handedOffAfter seeds tasks on one issue, runs the backfill's statements where backfill is true,
-// and answers the commits HandedOffWithoutOpenOrMergedPullRequest lists, with each implementer row's
-// completed_at by task.
 func handedOffAfter(t *testing.T, tasks []handedOffTask, backfill bool) ([]string, map[string]time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -73,7 +62,7 @@ func handedOffAfter(t *testing.T, tasks []handedOffTask, backfill bool) ([]strin
 			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: worker,
 				StepTask: task.id, StepPlace: 1, HandoffCommit: task.id + "-head", CompletedAt: task.completed}))
 			if !task.raised.IsZero() {
-				_, err := tx.Exec(ctx, `update phases set entry_raised_at = $3 where issue = $1 and role = 'implementer'
+				_, err := tx.Exec(ctx, `update retained_phases set entry_raised_at = $3 where issue = $1 and role = 'implementer'
 					and step_task = $2 and step_place = 1`, issue.Key, task.id, task.raised)
 				must(t, err)
 			}
@@ -86,13 +75,13 @@ func handedOffAfter(t *testing.T, tasks []handedOffTask, backfill bool) ([]strin
 		if at < 0 {
 			t.Fatalf("no embedded migration has the version %d", migrations.PhaseCompletedAtBackfill)
 		}
-		_, err = st.Pool().Exec(ctx, all[at].SQL)
+		_, err = st.Pool().Exec(ctx, testpg.WithEarlierTaskStorage(t, all[at].SQL))
 		must(t, err)
 	}
 	var listed []string
 	completed := map[string]time.Time{}
 	inTx(t, st, func(tx pgx.Tx) {
-		rows, err := tx.Query(ctx, `select step_task, completed_at from phases where issue = $1 and role = 'implementer'`, issue.Key)
+		rows, err := tx.Query(ctx, `select step_task, completed_at from retained_phases where issue = $1 and role = 'implementer'`, issue.Key)
 		must(t, err)
 		for rows.Next() {
 			var task string
@@ -111,14 +100,8 @@ func handedOffAfter(t *testing.T, tasks []handedOffTask, backfill bool) ([]strin
 	return listed, completed
 }
 
-// raisedWithMicroseconds is an entry raise as the daemon writes one (e.now(), a microsecond in the
-// store), the raise and run start the plan's acceptance names.
 var raisedWithMicroseconds = time.Date(2026, 12, 2, 6, 0, 0, 123456000, time.UTC)
 
-// A row raised within a millisecond, its run started at that raise, takes its raise rounded up,
-// 06:00:00.124, at or after its run's start, and the read lists the task as on the zero time; a
-// time truncated to .123 would put it before the start. The controls: the zero time, and a raise on
-// a whole millisecond, which the backfill keeps.
 func TestABackfilledHandoffRaisedWithinAMillisecondStaysListed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -146,10 +129,6 @@ func TestABackfilledHandoffRaisedWithinAMillisecondStaysListed(t *testing.T) {
 	}
 }
 
-// Another task's implementer completed for real an hour before task b's raise. No reader orders b's
-// row against another task's, so b's row keeps its raise, at its run's start, and the read lists b as
-// on the zero time; a bound by another task's completion would put b's row below its run's start. The
-// controls: the zero time, and the other task's completion an hour after b's raise.
 func TestABackfilledHandoffStaysListedPastAnotherTasksEarlierCompletion(t *testing.T) {
 	t.Parallel()
 	raised := raisedWithMicroseconds.Truncate(time.Millisecond)

@@ -83,9 +83,6 @@ func TestSecondaryWordingDeterminesKindAndHeadersDetermineWait(t *testing.T) {
 	}
 }
 
-// TestARateLimitWordingWithRequestsLeftIsASecondaryLimitOfAMinute: a 403 whose body names a rate
-// limit is a limit even while requests remain and no Retry-After is sent, and GitHub then asks for a
-// minute's wait.
 func TestARateLimitWordingWithRequestsLeftIsASecondaryLimitOfAMinute(t *testing.T) {
 	header := http.Header{"X-Ratelimit-Remaining": {"4999"}, "X-Ratelimit-Reset": {"9999"}}
 	body := []byte(`{"message":"API rate limit exceeded for installation ID 1."}`)
@@ -94,9 +91,6 @@ func TestARateLimitWordingWithRequestsLeftIsASecondaryLimitOfAMinute(t *testing.
 	}
 }
 
-// TestARefusalWithAnEmptyRetryAfterIsNoLimit: a Retry-After header marks a limit only when it
-// holds a value. A 403 refusal that carries the header empty, and no other sign of a limit, is a
-// plain refusal, so no scope is held for a minute on it.
 func TestARefusalWithAnEmptyRetryAfterIsNoLimit(t *testing.T) {
 	header := http.Header{"Retry-After": {""}}
 	if kind, wait := ClassifyLimit(http.StatusForbidden, header, []byte(`{"message":"Resource not accessible by integration"}`), time.Unix(1800, 0)); kind != NoLimit || wait != 0 {

@@ -9,8 +9,10 @@ import (
 	"syscall"
 )
 
-// usage names the jobs and the settings they read from the environment.
 const usage = `usage: event-jobs code-survival|git-facts
+       event-jobs audit-lean-packages <checkout>
+
+audit-lean-packages prints what leanpackages.txt holds under its header, for the Lake packages under a checkout.
 
 Each job reads its settings from the environment:
   EVENT_JOBS_CLICKHOUSE_URL       the store's HTTP or HTTPS endpoint
@@ -32,6 +34,13 @@ git-facts also reads:
 
 func main() {
 	args := os.Args[1:]
+	if len(args) == 2 && args[0] == "audit-lean-packages" {
+		if err := auditLeanPackages(os.Stdout, args[1]); err != nil {
+			slog.Error("audit failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(args) != 1 {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)

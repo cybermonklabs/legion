@@ -1,8 +1,5 @@
-// packages/envoy/internal/cipher/helper/projects_test.go
 //go:build linux
 
-// A session's Dispatch projects: named at its first register, stated by every enrollment the
-// helper makes for it, kept on its record across a restart, and never changed by a later register.
 package helper
 
 import (
@@ -15,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
-// TestHelperKeepsASessionsProjectsAcrossARestart: a register naming projects enrols the session
-// stating them, sorted, and its record keeps them; a helper restarted while the session's process
-// lives re-pins it under the same projects, so its next enrollment states them again. A register
-// naming other projects for the session is refused, and a reboot that brings the named session
-// back under another list gives it a new identity rather than the old one's key and enrollment.
 func TestHelperKeepsASessionsProjectsAcrossARestart(t *testing.T) {
 	t.Parallel()
 	state := filepath.Join(t.TempDir(), "sessions.json")
@@ -43,8 +35,6 @@ func TestHelperKeepsASessionsProjectsAcrossARestart(t *testing.T) {
 	if other.OK || other.Code != CodeBadRequest || !strings.Contains(other.Error, "fixed at its first register") {
 		t.Fatalf("a register naming other projects for the session = %+v; want BAD_REQUEST saying the projects are fixed", other)
 	}
-	// A key that is no project key is where a credential pasted into the wrong place shows up,
-	// so the refusal names the rule and never the value.
 	const pasted = "hunter2pw-helper-projects"
 	malformed := r.call(t, Request{Op: "register", SessionID: &id, Projects: []string{pasted}})
 	if malformed.OK || malformed.Code != CodeBadRequest || strings.Contains(malformed.Error, pasted) || !strings.Contains(malformed.Error, "not a list of project keys") {
@@ -61,11 +51,6 @@ func TestHelperKeepsASessionsProjectsAcrossARestart(t *testing.T) {
 		t.Fatalf("the session's record = %+v; want it to keep the projects PRIV PUB", recs)
 	}
 
-	// The helper restarts while the session's process lives: the record re-pins it, and the
-	// restarted helper's enrollment states the same projects. The first helper stops first, as a
-	// restarted one has: its registry writes nothing more to the records file (Close), so its own
-	// saves cannot race the records this test writes for the next helper on the file's one
-	// temporary name, which failed one run in five with "chmod: no such file or directory".
 	r.srv.Registry.Close()
 	key := recordNamed(t, state, os.Getpid(), mustTicks(t), testSessionID, resp.EnrollmentID)
 	recs, _ = LoadRecords(state)
@@ -88,12 +73,6 @@ func TestHelperKeepsASessionsProjectsAcrossARestart(t *testing.T) {
 	})
 }
 
-// TestAnAttachToARegisteredSessionKeepsItsProjects: `agent-secrets register` without --exec
-// attaches (Attach, and a RootPID naming the caller's launcher), and from inside a session it is
-// answered with that session. A session's projects are fixed at its first register on that path
-// too: an attach naming other projects, none, or one more is refused, and one naming the same list
-// is answered with the session's own runtime id, the control that shows the refusals are the
-// projects' doing and not the attach's.
 func TestAnAttachToARegisteredSessionKeepsItsProjects(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -127,10 +106,6 @@ func TestAnAttachToARegisteredSessionKeepsItsProjects(t *testing.T) {
 	}
 }
 
-// TestASessionComingBackUnderOtherProjectsGetsANewIdentity: a named session whose process is
-// gone is parked with its projects; coming back naming another list, it does not take the parked
-// key or enrollment, whose grants were decided under the old list: it gets a fresh key, and the
-// old enrollment is revoked.
 func TestASessionComingBackUnderOtherProjectsGetsANewIdentity(t *testing.T) {
 	t.Parallel()
 	state := filepath.Join(t.TempDir(), "sessions.json")
@@ -159,13 +134,6 @@ func TestASessionComingBackUnderOtherProjectsGetsANewIdentity(t *testing.T) {
 	waitFor(t, func() bool { return slices.Contains(r.revokes(t), "enr-before") })
 }
 
-// TestHelperRefusesAProjectElementThatIsNotOneKey: the helper reads a list's elements as they
-// are given, each one a project key named once, as the broker's enrollment route reads them. So
-// the element "PRIV CORE" is refused, not read as the two projects CORE and PRIV, and so are an
-// element with a space before its key and an empty one; register and enroll-session-key both
-// refuse each with BAD_REQUEST, and none of them reaches the broker. The refusal says the list
-// holds one key in each element, and never that keys are separated by white space, which would
-// send the caller to write the very element it refused.
 func TestHelperRefusesAProjectElementThatIsNotOneKey(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, filepath.Join(t.TempDir(), "sessions.json"))
@@ -190,7 +158,6 @@ func TestHelperRefusesAProjectElementThatIsNotOneKey(t *testing.T) {
 	}
 }
 
-// mustTicks is this process's start ticks, for a record naming the test process as live.
 func mustTicks(t *testing.T) uint64 {
 	t.Helper()
 	ticks, err := StartTicks(os.Getpid())

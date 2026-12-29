@@ -12,24 +12,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAForwardMayHaveStoredOnlyWhereItWasSent: a role send whose window ends after a forward that
-// failed with no refusal answers 503 maybe_stored only where that forward may have reached the
-// stream (forwardMayHaveStored, as the bus's own sendUnanswered reads it). A request the bus
-// refused unsent - its connection lost before anything of it left (bus.RequestUnsent) - stored
-// nothing, so a send whose only forward failed so answers 504, and Dispatch records no "may have
-// landed". The case is a real one: a publish on a client whose connection nats.go closed, made
-// under the caller's lock (bus.WithLockHeld), which the bus answers at once with the loss, unsent;
-// the row requires the bus to read it unsent before it reads forwardMayHaveStored, so a change in
-// what the bus answers fails the row and does not pass it. The controls: a loss of a request that
-// was sent, and a deadline with no answer, may each have stored; no responders stored nothing.
 func TestAForwardMayHaveStoredOnlyWhereItWasSent(t *testing.T) {
 	t.Parallel()
-	_, url := testnats.Start(t)
+	server, url := testnats.Start(t)
 	client, err := bus.Connect([]string{url}, bus.WithName(t.Name()))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
+	t.Cleanup(server.Freeze(t))
 	client.Connection().Close()
 	item := listenerTestEnvelope("notifications.role.may-have-stored", "may-have-stored")
 	unsent := client.PublishStoredAs(bus.WithLockHeld(testwait.Context(t)), "notifications.agent.ses_may_have_stored", item, "may-have-stored-1")

@@ -24,7 +24,6 @@ export function readRumConfig(script: HTMLElement | null): RumConfig | undefined
   const present = (value: unknown): value is string =>
     typeof value === "string" && value.trim() !== "";
   if (!present(applicationId) || !present(clientToken) || !present(site) || !present(env)) return;
-  // RUM always goes through the signed-in Dispatch origin. A missing or invalid forward disables it.
   if (!present(proxy) || !/^\/(?!\/)[^\\?#\s]*$/.test(proxy)) return;
   return { applicationId, clientToken, env, proxy, site };
 }
@@ -51,19 +50,13 @@ function cleanRumUrl(value: string): string {
   }
 }
 
-/** `beforeSend` can only change fields the pinned SDK's assembly code explicitly allows. */
 export function scrubRumEvent(
   event: RumEvent,
   resourceSince: number | undefined,
   context: EventContext
 ): boolean {
-  // Errors also carry SDK-assembled fields outside the editable set, such as error.type.
-  // Console errors can contain an entire frame or response. Don't send the event at all.
   if (event.type === "error") return false;
   if (event.type === "resource") {
-    // The SDK's buffered Resource Timing observer supplies the entry's navigation-relative
-    // start. Its event.date is an epoch timestamp that the SDK can adjust for clock drift.
-    // Dispatch adds no manual resource events. An event with no start we can check is refused.
     if (resourceSince === undefined || !("performanceEntry" in context)) return false;
     const start = context.performanceEntry.startTime;
     if (
@@ -94,7 +87,6 @@ export function scrubRumEvent(
   if (event.type === "long_task") {
     for (const script of event.long_task.scripts ?? []) {
       if (script.source_url !== undefined) script.source_url = cleanRumUrl(script.source_url);
-      // Can be a callback label supplied by a script, not a browser enum.
       if (script.invoker !== undefined) script.invoker = "";
     }
   }
@@ -109,7 +101,6 @@ let resourceSince: number | undefined;
 let view: string | undefined;
 const pending: { name: string; context: MarkContext }[] = [];
 
-/** Load the SDK independently of app rendering, but keep its consent off until whoami answers. */
 export function loadRum(config: RumConfig): void {
   if (loading) return;
   loading = true;
@@ -134,7 +125,6 @@ export function loadRum(config: RumConfig): void {
         trackViewsManually: true,
         version: build.toLowerCase() || undefined,
       });
-      // Datadog's version tag cannot preserve case. Keep the exact request-log build as well.
       if (build !== "") datadogRum.setGlobalContextProperty("web_build", build);
       sdk = datadogRum;
       if (login === undefined) return;
@@ -144,7 +134,6 @@ export function loadRum(config: RumConfig): void {
       pending.length = 0;
     })
     .catch(() => {
-      // Telemetry failure must not become an error on the page or log runtime settings.
       loading = false;
       pending.length = 0;
     });
@@ -187,7 +176,6 @@ export function rumTracking(): boolean {
 export function startRumView(pattern: string): void {
   if (!rumTracking()) return;
   view = pattern;
-  // Queued actions belong to the view in which they happened, not the one now being drawn.
   pending.length = 0;
   sdk?.startView(pattern);
 }

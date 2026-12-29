@@ -6,19 +6,9 @@ import (
 	"testing"
 )
 
-// `git_ca_file` is stored absolute, as state_dir is (TestAStateDirThatHoldsALineBreakIsRefused):
-// resolved against the configuration file's directory and then made absolute against the working
-// directory, so a file named by a relative path, as `legion start --config legion.yaml` names it,
-// still gives provisioning's git, which runs in another directory, the bundle the operator named.
-// A relative bundle of a file named by its base name, or by a path under the working directory,
-// loads absolute under each loader, and an absolute bundle loads as written.
 func TestTheGitOriginsBundleIsAbsoluteWhenTheFileIsNamedByARelativePath(t *testing.T) {
-	// Not parallel: it changes the process's working directory (t.Chdir).
 	for _, tc := range []struct {
-		name string
-		// under is the directory, inside the working directory, that holds the file, "" for the
-		// working directory itself; ca is the value the file gives git_ca_file; and want is the
-		// path the load stores, relative to the working directory where it is not absolute.
+		name            string
 		under, ca, want string
 	}{
 		{name: "a relative bundle of a file named by its base name", ca: "certs/git-ca.pem", want: "certs/git-ca.pem"},
@@ -39,8 +29,6 @@ func TestTheGitOriginsBundleIsAbsoluteWhenTheFileIsNamedByARelativePath(t *testi
 				}
 			}
 			t.Chdir(work)
-			// The load makes the bundle absolute against the working directory as the process reads
-			// it, as it makes state_dir.
 			wd, err := os.Getwd()
 			if err != nil {
 				t.Fatal(err)

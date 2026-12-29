@@ -9,11 +9,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// faultSentinels name common server faults by fixed messages, most particular first.
 var faultSentinels = [...]error{
 	ErrRoomBehindHead,
 	errRoomReloading,
@@ -22,7 +22,7 @@ var faultSentinels = [...]error{
 	ErrDocumentTooLarge,
 	pmdoc.ErrTooManyElements,
 	ErrIssueClosed,
-	ErrQueueSealed,
+	writequeue.ErrSealed,
 	ErrPreconditionBusy,
 	pmdoc.ErrPanic,
 	context.Canceled,
@@ -33,10 +33,6 @@ var faultSentinels = [...]error{
 	pgx.ErrTxCommitRollback,
 }
 
-// LoggedFault describes a handler's fault without reading any error message or message field.
-// Unlike LoggedError it is safe when a document refusal was formatted with %v and lost its chain.
-// The group holds the refusal class, known sentinels' fixed messages, Postgres SQLSTATE and
-// constraint name, and each error's Go type; database row values are never included.
 func LoggedFault(err error) slog.Value {
 	attrs := make([]slog.Attr, 0, 5)
 	if class := RefusalClass(err); class != "" {
@@ -45,8 +41,6 @@ func LoggedFault(err error) slog.Value {
 	var sentinels strings.Builder
 	for _, sentinel := range faultSentinels {
 		words := sentinel.Error()
-		// A particular room fault includes the service sentinel's words; joined size errors
-		// can have identical messages, so logging every match would repeat the same class.
 		if !errors.Is(err, sentinel) || strings.Contains(sentinels.String(), words) {
 			continue
 		}
@@ -68,8 +62,6 @@ func LoggedFault(err error) slog.Value {
 	return slog.GroupValue(attrs...)
 }
 
-// errorTypes lists Go types depth first through an error tree, with wrappers before their causes.
-// reflect's type names contain nothing from an error's value.
 func errorTypes(err error) []string {
 	var types []string
 	var walk func(error)

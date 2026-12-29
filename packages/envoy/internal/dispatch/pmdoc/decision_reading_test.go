@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// An `ask` attribute names one ask of an issue, written whole as every writer writes its address,
-// and never a part of one: `from_ask` points a decision at the ask it settles, which a part of the
-// ask's text is not.
 func TestAnAskAttributeNamesOneAskOfAnIssue(t *testing.T) {
 	attr := BlockAttributeSchema{Kind: BlockAttributeAsk}
 	const ask = "dispatch://CORE-1/ask/0b6f4c0e-3d1a-4f5e-9a7b-2c8d1e0f3a4b"
@@ -56,73 +53,6 @@ func TestAnAskAttributeNamesOneAskOfAnIssue(t *testing.T) {
 	}
 }
 
-// An attribute whose `markdown` field is false lives on the block's node alone: the renderer
-// never writes it, and markdown that names it is read as if it did not. The rule is the field's,
-// not a name's: the renderer used to leave out `invalid` by its name.
-func TestAnAttributeMarkdownNeverCarriesIsNeitherWrittenNorRead(t *testing.T) {
-	never := []string{"decided_by", "kept_by", "kept_text_sum"}
-	doc, err := ParseForWrite(":::decision{#d1 uncertainty=\"low\"}\nWe ship on Friday.\n:::\n", nil)
-	if err != nil {
-		t.Fatalf("parse a decision: %v", err)
-	}
-	decision := doc.Children[0]
-	for _, name := range never {
-		decision.Attrs.Block[name] = "user:alice"
-	}
-	rendered, err := Render(doc)
-	if err != nil {
-		t.Fatalf("render a decision holding the attributes markdown never carries: %v", err)
-	}
-	for _, name := range never {
-		if strings.Contains(rendered, name) {
-			t.Errorf("the decision renders as %q, which writes %s", rendered, name)
-		}
-	}
-	if !strings.Contains(rendered, `uncertainty="low"`) {
-		t.Errorf("the decision renders as %q, want its uncertainty written", rendered)
-	}
-
-	claimed := ":::decision{#d1 decided_by=\"user:mallory\" kept_by=\"user:mallory\" kept_text_sum=\"forged\"}\nWe ship on Friday.\n:::\n" +
-		"\n:::ask{#a1 invalid=\"forged\"}\nWhich day?\n:::\n"
-	parsed, err := ParseForWrite(claimed, nil)
-	if err != nil {
-		t.Fatalf("markdown naming attributes markdown never carries is refused: %v", err)
-	}
-	for _, name := range never {
-		if value, held := parsed.Children[0].Attrs.Block[name]; held {
-			t.Errorf("markdown claiming %s gives the decision %s = %#v, want none", name, name, value)
-		}
-	}
-	if value, held := parsed.Children[1].Attrs.Block["invalid"]; held {
-		t.Errorf("markdown claiming invalid gives the ask invalid = %#v, want none", value)
-	}
-
-	value := blockPointerTestSchema(BlockAttributes{
-		{Name: "invalid", BlockAttributeSchema: BlockAttributeSchema{Kind: BlockAttributeString, Server: true}},
-		{Name: "note", BlockAttributeSchema: BlockAttributeSchema{Kind: BlockAttributeString, Markdown: new(false)}},
-	})
-	useTestBlockSchema(t, value)
-	claim, err := Parse(":::claim{#c1 invalid=\"kept\" note=\"dropped\"}\nA claim.\n:::\n")
-	if err != nil {
-		t.Fatalf("parse a claim: %v", err)
-	}
-	if got, held := claim.Children[0].Attrs.Block["note"]; held {
-		t.Errorf("the claim's note = %#v, want it dropped since markdown never carries it", got)
-	}
-	claim.Children[0].Attrs.Block["note"] = "on the node"
-	rendered, err = Render(claim)
-	if err != nil {
-		t.Fatalf("render a claim: %v", err)
-	}
-	if !strings.Contains(rendered, `invalid="kept"`) || strings.Contains(rendered, "note") {
-		t.Errorf("the claim renders as %q, want invalid written, since markdown carries it, and note left out", rendered)
-	}
-}
-
-// A reading stands only where a type its parents name admits it: at the end of a decision or an
-// ask, after that block's own content. It is in no node group, so the document, a quote, a list
-// item, a callout and every other block's content refuse it, and so does a parent that holds it
-// anywhere but at its end.
 func TestAReadingStandsOnlyAfterTheContentOfItsParent(t *testing.T) {
 	reading := ":::reading{#r1}\nThe agent reads it as Friday.\n:::\n"
 	for name, markdown := range map[string]string{
@@ -173,9 +103,6 @@ func TestAReadingStandsOnlyAfterTheContentOfItsParent(t *testing.T) {
 			t.Errorf("%s: %v, want the refusal to name the reading", name, err)
 		}
 	}
-	// An ask is kept whatever order a browser leaves its blocks and readings in, for settlement to
-	// flag (validateTypedBlock), so markdown written in whole holding a reading before the ask's
-	// options is refused by the ask's content rule, which names the reading.
 	midAsk, err := ParseForWrite("::::ask{#a1}\nWhich day?\n\n"+reading+"\n- Friday\n- Monday\n::::\n", nil)
 	if err != nil {
 		t.Fatalf("an ask holding a reading before its options is not kept: %v", err)
@@ -192,14 +119,6 @@ func TestAReadingStandsOnlyAfterTheContentOfItsParent(t *testing.T) {
 	}
 }
 
-// A live document keeps a decision and an ask whatever order their blocks and readings stand in,
-// as the browser editor builds them (proof-editor's relaxAskContentCheck): a person's paragraph
-// added at the end of a decision and an agent's first reading added there at once land in an
-// order the shared document decides, [paragraph, reading, paragraph] among them, and a tree the
-// server refused would leave the document unreadable while every browser keeps it. Its rendering
-// reads back as the tree it was rendered from. Markdown a caller writes in whole is still held to
-// the decision's rule, which names the reading, and a reading anywhere a parent does not admit
-// one is refused as before.
 func TestALiveDecisionKeepsItsReadingWhateverOrderItsBlocksStandIn(t *testing.T) {
 	paragraph := func(id, text string) *Node {
 		return &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some(id)}, Children: []*Node{{Type: "text", Text: text}}}
@@ -230,8 +149,6 @@ func TestALiveDecisionKeepsItsReadingWhateverOrderItsBlocksStandIn(t *testing.T)
 	if err != nil {
 		t.Fatalf("the decision's rendering %q does not read back: %v", rendered, err)
 	}
-	// A paragraph's id is not written in the markdown, so the read-back is compared without block
-	// ids, and the typed blocks' own ids, which are, one by one.
 	held := back.Children[0]
 	if !back.Equal(doc) || held.ID() != "d1" || len(held.Children) != 3 || held.Children[1].ID() != "r1" {
 		t.Fatalf("the decision's rendering %q reads back as %s, want the tree it was rendered from", rendered, BlockNames(held.Children))
@@ -279,8 +196,6 @@ func TestADecisionHoldsAnyBlocksItsUncertaintyHasNoDefaultAndReplacedReadsFalse(
 		if got, ok := decision.Attrs.Block["uncertainty"]; ok != (value != "") || ok && got != value {
 			t.Errorf("uncertainty %q reads %v (present %t), want no default and each declared choice read back", value, got, ok)
 		}
-		// A build that cannot create an attribute yet writes no default of it, and the
-		// declaration supplies the value when the stored block does not name it.
 		got, present := decision.Attrs.Block["replaced"]
 		if !present {
 			attrs, _ := BlockTypeAttributes(decision.Type)

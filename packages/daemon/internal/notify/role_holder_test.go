@@ -15,25 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
-// RoleHolder names every session the listener names as a role's holder, whatever state it gives
-// it, since a forget of a session its claim does not hold refuses on every one of them
-// (supervise's mayForget, review rounds 17 and 18 of #4220): the live holder of a 200, and the
-// lapsed holder of a 404, unresponsive, gone, or with no state from a listener that predates the
-// field. A 200 is read within answerBodyLimit, since its title, dir and capabilities are not
-// bounded: a holder with many capabilities is named as any other. Only a 404 naming no holder
-// under reason `unclaimed`, a role no claim names, is no holder; one naming no holder under any
-// other reason, and every other answer, is an error, which the forget refuses on too. A listener
-// outage (listenerwire.Outage: a 408, a 429, a 5xx but the listener's own 500,
-// listenerwire.FaultStatus, which it answers the same way each time it is asked) is a
-// *RoleLookupOutage that carries the answer's status, an answer asking again can clear, and its
-// text names the role, the status line and the body. A 404 whose body gives no verdict is an
-// *UnreadableRoleLookup that carries its status, which asking again can clear too. The lookup is
-// one GET of the role with the listener's bearer.
-//
-// The controls (the pull request records each run): RoleHolder answering a lapsed holder with no
-// state as no holder, as round 17 first did, fails the older listener's row; the 200 read within
-// refusalBodyLimit fails the many-capabilities row; any 404 naming no holder read as no holder
-// fails the other-reason row.
 func TestRoleHolderNamesEveryHolderTheListenerNames(t *testing.T) {
 	capabilities := make([]string, 400)
 	for i := range capabilities {
@@ -82,7 +63,7 @@ func TestRoleHolderNamesEveryHolderTheListenerNames(t *testing.T) {
 				_, _ = io.WriteString(w, tc.body)
 			}))
 			defer server.Close()
-			holder, state, err := New(server.URL, "envoy-bearer").RoleHolder(context.Background(), "legion-legion-legion-942-implementer")
+			holder, err := New(server.URL, "envoy-bearer").RoleHolder(context.Background(), "legion-legion-legion-942-implementer")
 			if path != "/v1/roles/legion-legion-legion-942-implementer" || bearer != "Bearer envoy-bearer" {
 				t.Errorf("the lookup asked %q with %q, want the role's path with the listener's bearer", path, bearer)
 			}
@@ -92,7 +73,7 @@ func TestRoleHolderNamesEveryHolderTheListenerNames(t *testing.T) {
 				var unread *UnreadableRoleLookup
 				switch {
 				case err == nil:
-					t.Fatalf("RoleHolder = %q (%q), want an error for that answer", holder, state)
+					t.Fatalf("RoleHolder = %q (%q), want an error for that answer", holder.Session, holder.State)
 				case errors.As(err, &lookup) != (tc.fails == refused):
 					t.Fatalf("RoleHolder = %v; want it a RoleLookupRefused %t", err, tc.fails == refused)
 				case lookup != nil && lookup.Status != tc.status:
@@ -112,17 +93,15 @@ func TestRoleHolderNamesEveryHolderTheListenerNames(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || holder != tc.holder || state != tc.state {
-				t.Fatalf("RoleHolder = %q (%q), %v; want %q (%q)", holder, state, err, tc.holder, tc.state)
+			if err != nil || holder.Session != tc.holder || holder.State != tc.state {
+				t.Fatalf("RoleHolder = %q (%q), %v; want %q (%q)", holder.Session, holder.State, err, tc.holder, tc.state)
 			}
 		})
 	}
 
 	t.Run("a listener it cannot reach", func(t *testing.T) {
-		// A port the test holds and nothing listens on: a closed server's port is any process's
-		// to take, and one that takes it answers the lookup.
 		refused := "http://" + testport.Refused(t)
-		_, _, err := New(refused, "").RoleHolder(context.Background(), "legion-x")
+		_, err := New(refused, "").RoleHolder(context.Background(), "legion-x")
 		var lookup *RoleLookupRefused
 		if err == nil || errors.As(err, &lookup) {
 			t.Fatalf("RoleHolder of a listener that refuses every dial = %v, want a plain error that asking again can clear", err)

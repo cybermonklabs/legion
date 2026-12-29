@@ -6,14 +6,8 @@ import (
 	"testing"
 )
 
-// deliveryProductionJobNamesVersion is the migration that turns delivery_settings' production job
-// into a list and adds the apply step (LEGION-761).
 const deliveryProductionJobNamesVersion = 109
 
-// TestMigrationTurnsTheProductionJobIntoAList runs the shipped files: the stored name becomes a
-// one-name list with no apply step, an older binary's write of production_job_name alone (a task of
-// the earlier release during the roll) becomes the list, this release's write of the list alone keeps
-// production_job_name at its first name for that older binary's reads, and an empty list is refused.
 func TestMigrationTurnsTheProductionJobIntoAList(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

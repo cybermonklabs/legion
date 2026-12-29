@@ -17,33 +17,31 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The rows of these tests: acme/widgets, the repository seedHeadIssue's issues resolve to, is the
-// fork, whose installation is the fake's one; upstream/widgets is its parent, on which the App is
-// installed nowhere, so its installation lookup answers 404 (answerInstallation). GitHub lists the
-// parent's pull request whose head is a fork's commit among that commit's pull requests
-// (GET /repos/<fork>/commits/{sha}/pulls), with the parent as its base repository and the fork as
-// its head's.
 const (
 	parentRepo = "upstream/widgets"
 	forkRepo   = "acme/widgets"
 )
 
-// parentPullJSON is pull request number of the parent whose head branch headRef lives in the fork
-// at headSHA, in state (open, or closed with mergedAt for a merge), as GitHub answers it in the list
-// form of a commit's pull requests and in the single read alike: its base names the parent and its
-// head the fork.
+// parentPullJSON is the parent's pull request as GitHub answers it, with GitHub's ids: its own id,
+// its base repository's (the parent's) and its head repository's (the fork's), the id the fork's
+// project records for the fork (testRepositoryID, recordProjectRepositoryIDs).
 func parentPullJSON(number int, title, headRef, headSHA, state string) map[string]any {
 	return map[string]any{
+		"id":     testPullRequestID(parentRepo, number),
 		"number": number, "title": title, "body": "",
 		"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", parentRepo, number),
 		"state":    state, "merged": false, "updated_at": "2026-12-10T05:13:17Z",
-		"head": map[string]any{"ref": headRef, "sha": headSHA, "repo": map[string]any{"full_name": forkRepo}},
-		"base": map[string]any{"ref": "main", "repo": map[string]any{"full_name": parentRepo}},
+		"head": map[string]any{"ref": headRef, "sha": headSHA, "repo": repositoryJSON(forkRepo, testRepositoryID(forkRepo))},
+		"base": map[string]any{"ref": "main", "repo": repositoryJSON(parentRepo, testRepositoryID(parentRepo))},
 	}
 }
 
-// parentRow is one pull_request_heads row as these tests read it, with the columns the parent's
-// rows carry beside the ones readHead reads.
+// repositoryJSON is a repository as a pull request's head or base names it: its name and GitHub's
+// id of it. A rename keeps the id, so a renamed repository is named with its old id.
+func repositoryJSON(name string, id int64) map[string]any {
+	return map[string]any{"full_name": name, "id": id}
+}
+
 type parentRow struct {
 	repo, headSHA, state, url, mergeCommit string
 	readVia, issueKey                      *string
@@ -52,7 +50,6 @@ type parentRow struct {
 	checkedAt, mergedAt                    *time.Time
 }
 
-// readParentRow is the row stored exactly under (repo, number), and false where none is.
 func readParentRow(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int) (parentRow, bool) {
 	t.Helper()
 	var row parentRow
@@ -71,7 +68,6 @@ func readParentRow(t *testing.T, ctx context.Context, pool *store.Pool, repo str
 	return row, true
 }
 
-// readViaText is the row's read_via, "" for none.
 func (r parentRow) readViaText() string {
 	if r.readVia == nil {
 		return ""
@@ -79,10 +75,6 @@ func (r parentRow) readViaText() string {
 	return *r.readVia
 }
 
-// serveForkOf makes the stand-in answer GET /repos/<fork> as GitHub answers a fork: its name, and
-// parent naming the repository it was forked from, which the read of a fork's commit's pull
-// requests and the move's guard read before they take a pull request of another repository as
-// the parent's (parentRepositoryOf). It answers how many times the fork was read.
 func serveForkOf(t *testing.T, fake *fakeGitHub, fork, parent string) *atomic.Int32 {
 	t.Helper()
 	reads := &atomic.Int32{}
@@ -93,38 +85,16 @@ func serveForkOf(t *testing.T, fake *fakeGitHub, fork, parent string) *atomic.In
 	return reads
 }
 
-// A fork's commit read names its parent's pull request, whose head branch lives in the fork. Where
-// the App is installed on no repository that covers the parent, no event of the parent reaches
-// Dispatch, so the read-through stores the pull request under the parent's own repository, as
-// GitHub names it, with read_via naming the fork it was learned through: the row's installation and
-// the repository its attribution is held to. The attribution is the one the fork's own pull request
-// would get (by its branch, against the fork). Where the App is installed on the parent, the
-// parent's own events keep the row, and the read-through keys it under the fork, as before; a
-// renamed repository, which GitHub answers under its new name for both the head and the base,
-// names no parent and costs no installation lookup; and a pull request of another fork of the
-// parent (a sibling) whose head branch lives in the fork is neither the fork's nor its parent's,
-// since GitHub names another repository as the fork's parent: it is stored nowhere and costs no
-// installation lookup.
-//
-// Mutants: keying every answer under the repository asked (a: the row is the fork's); no
-// installation test (b: the row moves to the installed parent); a parent test of the base alone
-// (c: the renamed repository's installation is looked up); a parent test that does not read the
-// fork's parent (d: the sibling's pull request is stored under the sibling, read via the fork).
 func TestAForkCommitsParentPullRequestIsStoredUnderItsOwnRepository(t *testing.T) {
 	t.Parallel()
 	const sha = "38a8ce3c5f0000000000000000000000000000a1"
 	for _, tc := range []struct {
-		name string
-		// installed is whether the App is installed on the parent.
+		name      string
 		installed bool
-		// renamed names the repository GitHub answers both the head and the base under, "" for
-		// the fork and its parent.
-		renamed string
-		// sibling names the repository GitHub answers as the base, another fork of the parent,
-		// "" for the parent.
-		sibling string
-		wantKey string
-		wantVia string
+		renamed   string
+		sibling   string
+		wantKey   string
+		wantVia   string
 	}{
 		{name: "an uninstalled parent", wantKey: parentRepo, wantVia: forkRepo},
 		{name: "an installed parent", installed: true, wantKey: forkRepo},
@@ -150,13 +120,15 @@ func TestAForkCommitsParentPullRequestIsStoredUnderItsOwnRepository(t *testing.T
 			})
 			pull := parentPullJSON(22415, "Fix the popup", "legion/HEAD-3", sha, "open")
 			if tc.renamed != "" {
+				pull["id"] = testPullRequestID(forkRepo, 22415)
 				pull["html_url"] = "https://github.com/" + tc.renamed + "/pull/22415"
-				pull["head"].(map[string]any)["repo"] = map[string]any{"full_name": tc.renamed}
-				pull["base"].(map[string]any)["repo"] = map[string]any{"full_name": tc.renamed}
+				pull["head"].(map[string]any)["repo"] = repositoryJSON(tc.renamed, testRepositoryID(forkRepo))
+				pull["base"].(map[string]any)["repo"] = repositoryJSON(tc.renamed, testRepositoryID(forkRepo))
 			}
 			if tc.sibling != "" {
+				pull["id"] = testPullRequestID(tc.sibling, 22415)
 				pull["html_url"] = "https://github.com/" + tc.sibling + "/pull/22415"
-				pull["base"].(map[string]any)["repo"] = map[string]any{"full_name": tc.sibling}
+				pull["base"].(map[string]any)["repo"] = repositoryJSON(tc.sibling, testRepositoryID(tc.sibling))
 			}
 			fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
 				mustEncode(t, w, []any{pull})
@@ -210,12 +182,6 @@ func TestAForkCommitsParentPullRequestIsStoredUnderItsOwnRepository(t *testing.T
 	}
 }
 
-// A parent's pull request that no source above commit trailers attributes is attributed by its
-// commit messages, which live in the parent's pull request: the read pages
-// GET /repos/<parent>/pulls/{n}/commits with the fork's token, never the fork's own route, where
-// GitHub has no such pull request (404) and the row would stay incomplete for good.
-//
-// Mutant: the commit read splits the repository the attribution is held to, the fork's.
 func TestAParentPullRequestsCommitTrailersAreReadFromItsOwnRepository(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -233,7 +199,7 @@ func TestAParentPullRequestsCommitTrailersAreReadFromItsOwnRepository(t *testing
 		if id := installationIDFromToken(r); id != 1 {
 			t.Errorf("the parent's commits were read with installation %d's token, want the fork's, 1", id)
 		}
-		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "fix: the popup\n\nDispatch: " + issue}}})
+		mustEncode(t, w, []any{map[string]any{"sha": sha, "commit": map[string]any{"message": "fix: the popup\n\nDispatch: " + issue}}})
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/31/commits", func(w http.ResponseWriter, _ *http.Request) {
 		forkCommitReads.Add(1)
@@ -259,14 +225,6 @@ func TestAParentPullRequestsCommitTrailersAreReadFromItsOwnRepository(t *testing
 	}
 }
 
-// The fork's CI record of a commit that heads a parent's pull request is keyed by the fork, the
-// commit's repository, and the pull request's number, as GitHub's runs of the fork's commit name
-// it, while Dispatch keeps the pull request under the parent (read_via the fork). So a write of the
-// record (the CI record watch's) and the listener's settlement of it mark the issue that holds the
-// parent's pull request read through the record's repository, as they marked it while the row was
-// keyed under the fork; a record of another number marks nothing.
-//
-// Mutant: either statement marks by the record's repository alone (no mark).
 func TestAForksCIRecordMarksTheIssueOfTheParentsPullRequestItReads(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -294,8 +252,12 @@ func TestAForksCIRecordMarksTheIssueOfTheParentsPullRequestItReads(t *testing.T)
 		}
 		return count
 	}
-	if got := marks(recordWatchWrite, forkRepo, 70, sha, readAt.Add(time.Hour), true); got != 1 {
+	if got := marks(recordWatchWrite, forkRepo, 70, sha, readAt.Add(time.Hour), true, readAt); got != 1 {
 		t.Errorf("a write of the fork's record of #70 marked %s %d times, want once", issue, got)
+	}
+	const oweCommit = `select check_states_owe_commit($1, $2)`
+	if got := marks(oweCommit, forkRepo, sha); got != 1 {
+		t.Errorf("a change of the fork's record at %s marked %s %d times, want once", sha, issue, got)
 	}
 	if got := marks(settledPullRequestOwed, forkRepo, 70); got != 1 {
 		t.Errorf("the settlement of the fork's #70 marked %s %d times, want once", issue, got)
@@ -306,16 +268,17 @@ func TestAForksCIRecordMarksTheIssueOfTheParentsPullRequestItReads(t *testing.T)
 	if got := marks(settledPullRequestOwed, "other/fork", 70); got != 0 {
 		t.Errorf("the settlement of other/fork#70 marked %s %d times, want none: the row is read through %s", issue, got, forkRepo)
 	}
-	if got := marks(recordWatchWrite, forkRepo, 70, sha, readAt.Add(time.Hour), false); got != 0 {
+	if got := marks(recordWatchWrite, forkRepo, 70, sha, readAt.Add(time.Hour), false, readAt); got != 0 {
 		t.Errorf("a write of the fork's record of #70 that owes no mark marked %s %d times, want none", issue, got)
+	}
+	if got := marks(oweCommit, "other/fork", sha); got != 0 {
+		t.Errorf("a change of other/fork's record at %s marked %s %d times, want none: the row is read through %s", sha, issue, got, forkRepo)
+	}
+	if got := marks(oweCommit, forkRepo, "7171717171717171717171717171717171717171"); got != 0 {
+		t.Errorf("a change of the fork's record at another commit marked %s %d times, want none", issue, got)
 	}
 }
 
-// The newest pull request head of an issue whose only pull request merged upstream is the parent's
-// head as a commit of the fork it was learned through: the results read reads that head's check
-// runs from its repository (api/results_ci.go), and the App is installed on the parent nowhere.
-//
-// Mutant: the statement answers the row's own repository.
 func TestTheNewestHeadOfAParentsPullRequestIsTheForksCommit(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -335,10 +298,6 @@ func TestTheNewestHeadOfAParentsPullRequestIsTheForksCommit(t *testing.T) {
 	}
 }
 
-// A row the guard read passed moves only while it still names the parent: a write that replaced it
-// during the read (the fork's own pull request of that number, by its webhook) is left as it is.
-//
-// Mutant: the move rechecks the row's key and read_via alone.
 func TestTheMoveLeavesARowReplacedDuringItsGuardRead(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -357,12 +316,6 @@ func TestTheMoveLeavesARowReplacedDuringItsGuardRead(t *testing.T) {
 	}
 }
 
-// A parent's pull request merged upstream is no merge of its issue's work in the repository the
-// issue resolves to, the fork, so MergeOfIssue leaves it out, as main did while such a row never
-// read merged; and an issue that links the parent's pull request by its URL while another issue
-// holds it gets no head of it, which it could not satisfy (its commit is the fork's).
-//
-// Mutants: MergeOfIssue reads every merged row of the issue; the linked arm joins a parent's row.
 func TestAParentsMergeIsNoMergeOfTheForkAndNoLinkedHead(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -383,7 +336,7 @@ func TestAParentsMergeIsNoMergeOfTheForkAndNoLinkedHead(t *testing.T) {
 	if err != nil || len(merges) != 0 {
 		t.Fatalf("the merges of %s = %+v, %v; want none: the merge is the parent's", holder, merges, err)
 	}
-	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, linker, HeadAnswers{})
+	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, linker, HeadAnswers{}, nil, nil)
 	if err != nil {
 		t.Fatalf("read the heads of %s: %v", linker, err)
 	}
@@ -394,9 +347,6 @@ func TestAParentsMergeIsNoMergeOfTheForkAndNoLinkedHead(t *testing.T) {
 	}
 }
 
-// storeParentRow writes the open pull request number of the parent read through the fork, at head,
-// credited to issue by its branch, last read at readAt, through UpsertPullRequestHead, as the
-// read-through leaves a parent's pull request.
 func storeParentRow(t *testing.T, ctx context.Context, pool *store.Pool, number int, head, issue string, readAt time.Time) {
 	t.Helper()
 	updated := time.Date(2026, 12, 10, 5, 13, 17, 0, time.UTC)
@@ -409,15 +359,6 @@ func storeParentRow(t *testing.T, ctx context.Context, pool *store.Pool, number 
 	}
 }
 
-// A row with a read_via, a parent's pull request, is no row of the head pass: the parent pull
-// requests step reads it, with the fork's installation token and under its own caller kind, once
-// its last read is a period old, and the head pass would read it under delivery_reconcile with
-// the parent's own token, which no installation holds. The head pass leaves out such a row both
-// unread and awaiting a new attribution rule, open and merged alike. Control: the same rows with
-// no read_via are offered.
-//
-// Mutants: the unread arm reads no read_via (the unread parent row is offered); the rule arm
-// reads none (the stamped parent row is offered).
 func TestTheHeadPassLeavesOutAParentsPullRequest(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -469,9 +410,38 @@ func TestTheHeadPassLeavesOutAParentsPullRequest(t *testing.T) {
 	}
 }
 
-// A transient lookup failure leaves that pull request unstored and the discovery incomplete.
-// The fork's own pull request is still stored. A suspended installation is a known absence:
-// its pull request is stored under the parent and read through the fork.
+func TestPreReleaseMergedHeadsWithoutIdentityAreOfferedToTheirReader(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 3)
+	checked := time.Now().Add(-2 * time.Hour)
+	for _, row := range []struct {
+		repo, via string
+		number    int
+	}{
+		{repo: forkRepo, number: 84},
+		{repo: parentRepo, via: forkRepo, number: 85},
+	} {
+		if _, err := pool.Exec(ctx, `
+			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key,
+				attribution_source, title, url, read_via, checked_at, attribution_rule, attribution_complete)
+			values ($1, $2, $3, 'legion/work', 'main', 'merged', $4, 'branch', 'the work', $5, nullif($6, ''), $7, 18, true)
+		`, row.repo, row.number, fmt.Sprintf("%040x", row.number), issue,
+			fmt.Sprintf("https://github.com/%s/pull/%d", row.repo, row.number), row.via, checked); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	heads, err := ListStalePullRequestHeads(ctx, pool, 100)
+	if err != nil || len(heads) != 1 || heads[0].Repo != forkRepo || heads[0].Number != 84 {
+		t.Errorf("head pass got %+v, %v, want only %s#84", heads, err, forkRepo)
+	}
+	parents, err := listDueParentPullRequests(ctx, pool, checked, 100)
+	if err != nil || len(parents) != 1 || parents[0].Repo != parentRepo || parents[0].Number != 85 {
+		t.Errorf("parent pass got %+v, %v, want only %s#85", parents, err, parentRepo)
+	}
+}
+
 func TestAFailedInstallationLookupOfAParentSkipsOnlyItsAnswer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -510,7 +480,7 @@ func TestAFailedInstallationLookupOfAParentSkipsOnlyItsAnswer(t *testing.T) {
 			}
 			own := parentPullJSON(61, "the work", "legion/"+issue, sha, "open")
 			own["html_url"] = fmt.Sprintf("https://github.com/%s/pull/61", forkRepo)
-			own["base"].(map[string]any)["repo"] = map[string]any{"full_name": forkRepo}
+			own["id"], own["base"].(map[string]any)["repo"] = testPullRequestID(forkRepo, 61), repositoryJSON(forkRepo, testRepositoryID(forkRepo))
 			fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
 				mustEncode(t, w, []any{parentPullJSON(60, "the work", "legion/"+issue, sha, "open"), own})
 			})
@@ -547,16 +517,6 @@ func TestAFailedInstallationLookupOfAParentSkipsOnlyItsAnswer(t *testing.T) {
 	}
 }
 
-// A rate limit on a read the read-through makes to key a parent's pull request, the read of the
-// fork's parent or the installation lookup of the parent, is the read's own failure, not the
-// answer's: the read-through answers it as a rate limit githubapp.AsRateLimit names, with the
-// rows attributed before it, so the results read that made it fails its claim rather than
-// completing it (api's storeClaimed), and the next read asks GitHub again. The read stops at the
-// limit, so it reads the fork's parent once, and nothing about the second parent's pull request.
-// The fork's own pull request, named first, is stored.
-//
-// Mutant: readThroughRowKey skips the answer on a rate limit as on any other failure (the read
-// answers no error, and goes on to the next answer).
 func TestARateLimitOnTheParentsReadsStopsTheReadThrough(t *testing.T) {
 	t.Parallel()
 	limit := func(w http.ResponseWriter) {
@@ -599,7 +559,7 @@ func TestARateLimitOnTheParentsReadsStopsTheReadThrough(t *testing.T) {
 			})
 			own := parentPullJSON(61, "the work", "legion/"+issue, sha, "open")
 			own["html_url"] = fmt.Sprintf("https://github.com/%s/pull/61", forkRepo)
-			own["base"].(map[string]any)["repo"] = map[string]any{"full_name": forkRepo}
+			own["id"], own["base"].(map[string]any)["repo"] = testPullRequestID(forkRepo, 61), repositoryJSON(forkRepo, testRepositoryID(forkRepo))
 			fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
 				mustEncode(t, w, []any{own,
 					parentPullJSON(66, "the work", "legion/"+issue, sha, "open"),
@@ -630,15 +590,6 @@ func TestARateLimitOnTheParentsReadsStopsTheReadThrough(t *testing.T) {
 	}
 }
 
-// A parent's pull request is the parent's: its maintainers edit its title and its body, while its
-// head branch and its commits live in the fork, which only the fork's writers push to. So no source
-// read from a parent's pull request's title or body credits its row (a GitHub issue the body cites,
-// a body trailer, a mention): neither the read-through that learns it nor the timer's hourly read of
-// it takes the issue a body citation names, and the row keeps the issue its branch names. The
-// control is the fork's own pull request with the same title and body, which the citation credits.
-//
-// Mutants: the parent's attribution reads its title and body (the citation credits the cited issue);
-// a cited issue is credited under another source (the control's source).
 func TestAParentPullRequestIsCreditedByNoTextItsMaintainersEdit(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -654,7 +605,7 @@ func TestAParentPullRequestIsCreditedByNoTextItsMaintainersEdit(t *testing.T) {
 	}
 	own := edited(parentPullJSON(41, "", "legion/"+branched, ownHead, "open"))
 	own["html_url"] = fmt.Sprintf("https://github.com/%s/pull/41", forkRepo)
-	own["base"].(map[string]any)["repo"] = map[string]any{"full_name": forkRepo}
+	own["id"], own["base"].(map[string]any)["repo"] = testPullRequestID(forkRepo, 41), repositoryJSON(forkRepo, testRepositoryID(forkRepo))
 	fake := newFakeGitHub(t)
 	fake.answerInstallation(parentRepo, http.StatusNotFound)
 	serveForkOf(t, fake, forkRepo, parentRepo)
@@ -698,16 +649,6 @@ func TestAParentPullRequestIsCreditedByNoTextItsMaintainersEdit(t *testing.T) {
 	}
 }
 
-// Once the App is installed on the parent, the parent's own `pull_request` events reach Dispatch and
-// write its row as an event's copy (FromEvent): the row is no longer one no event reaches, so the
-// event's write clears read_via, and the later reads take the row's own repository's token and hold
-// its attribution to it, as the events do (a). A refresh that read the row through the fork before
-// such an event and writes after it writes no read_via back and stamps nothing: the event overtook
-// the fork its attribution was held to, so the write leaves the row unread, and the next pass reads
-// it as the parent's (b).
-//
-// Mutants: an event's copy keeps read_via (a); a refresh writes the read_via it read (b, read_via
-// back); the refresh's recheck reads no read_via (b, the row stamped read).
 func TestAnEventOfTheParentClearsItsReadVia(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -759,13 +700,6 @@ func TestAnEventOfTheParentClearsItsReadVia(t *testing.T) {
 	}
 }
 
-// A fork renamed after Dispatch learned a parent's pull request through it is still the repository
-// the pull request's head lives in: GitHub answers the head under the fork's new name, while the
-// row's read_via, and the repository its issue resolves to, keep the old one, which GitHub follows
-// to the new. A pull request's head repository never changes, so the hourly read holds the head
-// GitHub names to read_via, and the row keeps its issue.
-//
-// Mutant: the read compares the head GitHub names with read_via by name (the issue is cleared).
 func TestARenamedForkKeepsItsParentPullRequestsIssue(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -775,7 +709,7 @@ func TestARenamedForkKeepsItsParentPullRequestsIssue(t *testing.T) {
 	fake := newFakeGitHub(t)
 	fake.answerInstallation(parentRepo, http.StatusNotFound)
 	renamed := parentPullJSON(72, "the work", "legion/"+issue, head, "open")
-	renamed["head"].(map[string]any)["repo"] = map[string]any{"full_name": "acme/omp"}
+	renamed["head"].(map[string]any)["repo"] = repositoryJSON("acme/omp", testRepositoryID(forkRepo))
 	renamed["updated_at"] = "2026-12-14T00:00:00Z"
 	reads := &parentReads{}
 	servePulls(t, fake, reads, map[string]map[string]any{parentRepo + "#72": renamed})
@@ -793,13 +727,6 @@ func TestARenamedForkKeepsItsParentPullRequestsIssue(t *testing.T) {
 	}
 }
 
-// A parent's pull request and the fork's own pull request of the same number are two pull requests,
-// and HeadsAttributedTo answers both, whatever head and times they share; where both merged at one
-// moment, the fork's own ranks as the newer merge (merge_rank 1), so every read takes the same one
-// as the issue's newest merged head, whichever of the two heads sorts first.
-//
-// Mutants: `distinct on` without the pull request's own repository (one head answers for the two);
-// the merge rank without its tie-break by it (the parent's ranks first where its head sorts first).
 func TestAParentsPullRequestAndTheForksOwnOfOneNumberAreTwoHeadsInOneOrder(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -826,7 +753,7 @@ func TestAParentsPullRequestAndTheForksOwnOfOneNumberAreTwoHeadsInOneOrder(t *te
 				t.Fatalf("%s: store (%s, %d): %v", tc.name, row.repo, tc.number, err)
 			}
 		}
-		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
 		if err != nil {
 			t.Fatalf("%s: read the heads of %s: %v", tc.name, issue, err)
 		}
@@ -837,5 +764,174 @@ func TestAParentsPullRequestAndTheForksOwnOfOneNumberAreTwoHeadsInOneOrder(t *te
 		if len(heads) != 2 || ranks[""] != 1 || ranks[parentRepo] != 2 {
 			t.Errorf("%s: the heads of %s = %+v, want the fork's own #%d ranked 1 and the parent's ranked 2", tc.name, issue, heads, tc.number)
 		}
+	}
+}
+
+// parentHeadCase is one head repository a parent's pull request names, by GitHub's id of it.
+type parentHeadCase struct {
+	name     string
+	headID   int64
+	credited bool
+}
+
+// parentHeadCases are the heads a parent's pull request read through the fork can name: in the
+// fork whose id the fork's project recorded, in another repository that took the fork's name and
+// so has another id, and with no id at all. Only the first holds the fork's issue.
+func parentHeadCases() []parentHeadCase {
+	forkID := testRepositoryID(forkRepo)
+	return []parentHeadCase{
+		{name: "a head in the fork its project recorded", headID: forkID, credited: true},
+		{name: "a head in another repository of the fork's name", headID: forkID + 1},
+		{name: "a head GitHub names no repository id of"},
+	}
+}
+
+// heldRepositoryIDOf is the repository id the head row of repo#number holds its pull request by
+// (held_repository_id), 0 where it stores none.
+func heldRepositoryIDOf(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int) int64 {
+	t.Helper()
+	var id int64
+	if err := pool.QueryRow(ctx, `select coalesce(held_repository_id, 0) from pull_request_heads where repo = $1 and number = $2`,
+		repo, number).Scan(&id); err != nil {
+		t.Fatalf("read the held repository id of (%s, %d): %v", repo, number, err)
+	}
+	return id
+}
+
+// TestAParentPullRequestIsHeldByItsHeadRepositorysID shows the read of a parent's pull request
+// through its fork holding the fork's issue by GitHub's id of the pull request's head repository:
+// the pull request's own repository id is the parent's, which the fork's project does not record.
+// The read-through of the fork's commit and the reconcile's read of the row each credit the issue
+// by its branch where the head repository's id is the one the fork's project recorded, and credit
+// nobody where another repository took the fork's name or GitHub names no id of the head. The row
+// stores the id it is held by (held_repository_id).
+func TestAParentPullRequestIsHeldByItsHeadRepositorysID(t *testing.T) {
+	t.Parallel()
+	for _, tc := range parentHeadCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 3)
+			const number = 73
+			head := fmt.Sprintf("%040x", number)
+			pull := parentPullJSON(number, "the work", "legion/"+issue, head, "open")
+			headRepo := map[string]any{"full_name": forkRepo}
+			if tc.headID != 0 {
+				headRepo["id"] = tc.headID
+			}
+			pull["head"].(map[string]any)["repo"] = headRepo
+			fake := newFakeGitHub(t)
+			fake.answerInstallation(parentRepo, http.StatusNotFound)
+			serveForkOf(t, fake, forkRepo, parentRepo)
+			fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{pull})
+			})
+			var pullReads atomic.Int32
+			fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", parentRepo, number), func(w http.ResponseWriter, _ *http.Request) {
+				pullReads.Add(1)
+				mustEncode(t, w, pull)
+			})
+			fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d/commits", parentRepo, number), func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{map[string]any{"sha": head, "commit": map[string]any{"message": "the work"}}})
+			})
+			client := fake.newTestClient()
+			check := func(read string) {
+				t.Helper()
+				row, stored := readParentRow(t, ctx, pool, parentRepo, number)
+				if !stored || row.readViaText() != forkRepo || !row.complete {
+					t.Fatalf("after %s (%s, %d) = %+v (stored %v), want it read via %s and complete", read, parentRepo, number, row, stored, forkRepo)
+				}
+				want, wantSource := "", string(sourceNone)
+				if tc.credited {
+					want, wantSource = issue, string(sourceBranch)
+				}
+				if creditedTo(row.issueKey) != want || row.source != wantSource {
+					t.Fatalf("after %s (%s, %d) credits %q by %q, want %q by %q: its head repository's id is %d, the fork's project recorded %d",
+						read, parentRepo, number, creditedTo(row.issueKey), row.source, want, wantSource, tc.headID, testRepositoryID(forkRepo))
+				}
+				if got := heldRepositoryIDOf(t, ctx, pool, parentRepo, number); got != tc.headID {
+					t.Fatalf("after %s (%s, %d) stores held_repository_id %d, want its head repository's id %d", read, parentRepo, number, got, tc.headID)
+				}
+			}
+
+			if written, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, client, nil, forkRepo, head, time.Now()); err != nil || written != 1 {
+				t.Fatalf("the read-through wrote %d rows, %v; want 1 and no error", written, err)
+			}
+			check("the read-through of the fork's commit")
+
+			if _, err := pool.Exec(ctx, `update pull_request_heads set checked_at = $3 where repo = $1 and number = $2`,
+				parentRepo, number, time.Now().Add(-2*time.Hour)); err != nil {
+				t.Fatalf("age the read of (%s, %d): %v", parentRepo, number, err)
+			}
+			if err := NewReconcile(pool, client, nil, NewAttributor()).ReadParentPullRequests(ctx, time.Now()); err != nil {
+				t.Fatalf("read the parent pull requests: %v", err)
+			}
+			if reads := pullReads.Load(); reads != 1 {
+				t.Fatalf("control: the reconcile read %s#%d %d times, want once", parentRepo, number, reads)
+			}
+			check("the reconcile's read")
+		})
+	}
+}
+
+// TestTheStoredPassHoldsAParentPullRequestByItsHeadRepositorysID shows the pass over stored rows
+// (AttributePullRequests) holding a parent's pull request by the head repository id its head row
+// stores (held_repository_id), not by the pull request's own repository id (pull_repository_id,
+// the parent's). The row is the one a read-through keys under the fork where the App is installed
+// on the parent (readThroughRowKey): its head is in the fork, its pull request is the parent's.
+// Where the stored id is the one the fork's project recorded, the pass keeps the head's issue and
+// gives it to the stored row; where it is another repository's, or the head named none, the pass
+// holds nothing and moves the head's issue off.
+func TestTheStoredPassHoldsAParentPullRequestByItsHeadRepositorysID(t *testing.T) {
+	t.Parallel()
+	for _, tc := range parentHeadCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 3)
+			const number = 74
+			merged := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+				Repo: forkRepo, Number: number, HeadSHA: fmt.Sprintf("%040x", number), HeadRef: "legion/" + issue, BaseRef: "main",
+				State: "merged", IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+				URL: parentURL(number), MergeCommitSHA: fmt.Sprintf("%040x", 0xa000+number), MergedAt: &merged,
+				EventAt: &merged, CheckedAt: &merged,
+				PullRepositoryID: testRepositoryID(parentRepo), PullRequestID: testPullRequestID(parentRepo, number),
+				HeldRepositoryID: tc.headID,
+			}); err != nil {
+				t.Fatalf("store (%s, %d): %v", forkRepo, number, err)
+			}
+			if got := heldRepositoryIDOf(t, ctx, pool, forkRepo, number); got != tc.headID {
+				t.Fatalf("premise: (%s, %d) stores held_repository_id %d, want %d", forkRepo, number, got, tc.headID)
+			}
+			headRepo := forkRepo
+			if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+				Repo: forkRepo, Number: number, Title: "the work", URL: parentURL(number), Author: "octocat",
+				CreatedAt: &merged, MergedAt: &merged,
+				Attribution: &AttributionInputs{BranchKeys: []string{issue}, HeadRepo: &headRepo},
+			}); err != nil {
+				t.Fatalf("store the delivery row of (%s, %d): %v", forkRepo, number, err)
+			}
+
+			if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
+				t.Fatalf("attribute the stored rows: %v", err)
+			}
+			want := ""
+			if tc.credited {
+				want = issue
+			}
+			if row, _ := readParentRow(t, ctx, pool, forkRepo, number); creditedTo(row.issueKey) != want {
+				t.Fatalf("after the stored pass the head of (%s, %d) credits %q, want %q: its held repository id is %d, the fork's project recorded %d",
+					forkRepo, number, creditedTo(row.issueKey), want, tc.headID, testRepositoryID(forkRepo))
+			}
+			var stored *string
+			if err := pool.QueryRow(ctx, `select issue_key from delivery_pull_requests where repo = $1 and number = $2`,
+				forkRepo, number).Scan(&stored); err != nil {
+				t.Fatalf("read the delivery row of (%s, %d): %v", forkRepo, number, err)
+			}
+			if creditedTo(stored) != want {
+				t.Fatalf("after the stored pass the delivery row of (%s, %d) credits %q, want %q", forkRepo, number, creditedTo(stored), want)
+			}
+		})
 	}
 }

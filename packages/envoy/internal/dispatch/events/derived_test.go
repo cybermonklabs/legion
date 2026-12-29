@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A write phase appends its events in one batch (QueueAppend), so what an append used to read back
-// in Go before its next statement - the owner's last_seq, the inserted row's id and time - is
-// derived in SQL instead. Each derived value is checked here against the one the client computed
-// from what it read: the sequence of every event of one batch, on each kind of owner, continues
-// the owner's last_seq without a gap and leaves last_seq at the last one; an issue's updated_at is
-// the greater of what it held and its event's created_at; and the appended event the callback
-// hands back is the row the table holds.
 func TestDerivedEventSequencesAndOwnerRowsMatchTheRowsAppended(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -127,10 +120,6 @@ func TestDerivedEventSequencesAndOwnerRowsMatchTheRowsAppended(t *testing.T) {
 	}
 }
 
-// An ask.opened event's payload records the event's own id (opened_event_id), which the batch
-// writes through the id sequence's currval rather than an id read back in Go: the stored payload
-// is the one the old append stored - the ask's payload encoded with opened_event_id set to the id -
-// and so is the payload the appended event carries.
 func TestDerivedAskOpenedPayloadEqualsTheEncodedPayloadWithItsEventID(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -155,8 +144,6 @@ func TestDerivedAskOpenedPayloadEqualsTheEncodedPayloadWithItsEventID(t *testing
 	}
 	defer tx.Rollback(ctx)
 	broker := NewBroker()
-	// A second event after it in the same batch: its own insert moves currval on, which must not
-	// reach the payload already recorded.
 	var event, after model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		if err := broker.QueueAppend(b, model.Event{IssueKey: new("DA-1"), Type: "ask.opened", Actor: alice, Payload: opened}, func(written model.Event) { event = written }); err != nil {

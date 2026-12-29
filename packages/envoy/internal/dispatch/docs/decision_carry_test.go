@@ -7,33 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The restore's and the conversion's carry cases (restoreCase,
-// conversionCase) over the two versions, as carryNewestApproval feeds carryVerdict: the restore's
-// answered asks in the spec's `## Decisions` part, in place of its pointer line to the issue's
-// decisions document, under the heading the restore adds, and under a new block id, carry the
-// approval, and so does an open ask block the restore moved there from the decisions document
-// (D1), and such a block the approved version held elsewhere with the same bytes, a link and a
-// code span among them, beside the pointer the restore's write gives it or rewrites where its
-// target moved; a restored block whose words moved, whose words stand in other bytes, or that
-// holds a `shaped` pointer an agent gave it since, does not. The conversion's decisions in that
-// part carry it,
-// and so do the `shaped` pointers it gives an answered ask that stands in the spec already, beside
-// a decision and a reading in one version (spec v42's R9); a decision outside the part does not.
-//
-// Each case takes out only what the step's own write added, as its mark names it
-// (decisionStepCases): out of the new version the ask blocks it restored, the decisions it wrote,
-// the pointers it gave an ask and the `## Decisions` heading where it is the step's doing (the
-// approved version holding no such part, and the step having added the heading or replaced the
-// pointer line under it), and out of the approved version the pointer line it took out, once in a
-// pass of the cases however many identical paragraphs the approved version holds. So a change an
-// agent made since the approval, which the step's version keeps, still supersedes it: a decision
-// the approved version held whose words an agent rewrote, a pointer an agent gave an answered ask,
-// an answered ask block an agent wrote into the part, a paragraph of the part citing a block of the
-// decisions document, which the step keeps and a writer took out, and an empty `## Decisions`
-// heading the approved version held, which the step's version lacks. Each verdict names
-// the cases it carried by, in carryCases' order. Every row is weighed twice: as the
-// decisions step's own write, and as another writer's - an agent's upload or edit making the same
-// change - which carries nothing by those two cases.
+// If this test fails because it is brittle, delete it.
 func TestTheRestoreAndTheConversionCarryAnApprovalForTheStepsOwnWriteAlone(t *testing.T) {
 	t.Parallel()
 	const prose = "# Rollout\n\n:::requirement{#r1}\nThe service ships behind a flag.\n:::\n\n"
@@ -48,13 +22,9 @@ func TestTheRestoreAndTheConversionCarryAnApprovalForTheStepsOwnWriteAlone(t *te
 	}
 	decision := ":::decision{#d1}\nThe census runs before the view.\n:::\n"
 	held := func(words string) string { return ":::decision{#d0}\n" + words + "\n:::\n" }
-	// linked is a question holding a link and a code span, whose words are those of
-	// "Which region, per the map, goes first in the rollout?".
 	const linked = "Which region, per [the map](https://example.com/map), goes first in the `rollout`?"
 	const stepPointer = "dispatch://DOC-1/spec#b-r1"
 	const agentPointer = "dispatch://DOC-1/spec#b-r2"
-	// movedPointer is a pointer to a block of the decisions document, which the restore's write
-	// rewrites to where that block moves.
 	const movedPointer = "dispatch://DOC-1/artifact/decisions-md#b-h1"
 	shaped := ` shaped="` + stepPointer + `"`
 	part := "## Decisions\n\n"
@@ -68,8 +38,6 @@ func TestTheRestoreAndTheConversionCarryAnApprovalForTheStepsOwnWriteAlone(t *te
 		}
 		return tree
 	}
-	// line is the mark's name of a pointer line the step's write took out: the paragraph's markdown
-	// as the write renders it (blockMarkdown).
 	line := func(paragraph string) string {
 		t.Helper()
 		markdown, err := blockMarkdown(parse(paragraph).Children[0])
@@ -90,9 +58,8 @@ func TestTheRestoreAndTheConversionCarryAnApprovalForTheStepsOwnWriteAlone(t *te
 		name              string
 		approved, version string
 		decided, answered map[string]bool
-		// mark is what the step's write added, as its version's mark names it, its phases aside.
-		mark   decisionStepCases
-		change string
+		mark              decisionStepCases
+		change            string
 	}{
 		{"an answered ask returned in place of the pointer line", prose + part + pointer, prose + part + ask("q1", "Which region goes first?", ""),
 			ids("q1"), nil, decisionStepCases{restored: ids("q1"), pointerLines: tookPointer}, restored},
@@ -188,7 +155,6 @@ func TestTheRestoreAndTheConversionCarryAnApprovalForTheStepsOwnWriteAlone(t *te
 				input.steps.restore, input.steps.conversion = true, true
 				input.restored = restoredAskBlocks(approved, version, input.steps.restored, input.steps.restoredShaped)
 			} else if want != "" {
-				// Another writer's version making the same change: a route's, an agent's upload.
 				want = ""
 			}
 			change, carried, err := carryVerdict(input)

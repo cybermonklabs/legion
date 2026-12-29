@@ -2,37 +2,32 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// A durable lost outside a take-over -- deleted while this intake delivers from it -- is created
-// again right after the last ack floor the intake read of it (check), and the loss is logged at
-// ERROR. The intake handles and acknowledges two pull requests, and a check reads the floor after
-// them. The test then holds the durable's consumer lease, so no take-over can run, deletes the
-// durable and publishes two more pull requests: they reach the stream while no durable exists.
-// While the lease is held, the hold's token records the sequence after the second pull request as
-// the start, where another holder would read it (recordLoss). Once the lease is free, the intake
-// creates the durable again there, so the two published after the loss get their head rows.
-// Created at the stream's next message instead, as a durable with no start recorded is, it would
-// skip both.
-//
-// The intake's checks and its tries for the durable tick on its hold clock (heldDurable.holdClock),
-// a fake the row moves: one intakeHoldRenew to the check that reads the floor, once the two pull
-// requests are acknowledged, and one more to the check that finds the durable gone, each waited for
-// through the tuning's checked hook; then a durableBindInterval at a time to the try that creates the
-// durable again. The moves stay short of the hold's loss deadline (intakeHoldTTL - intakeHoldMargin
-// past the take), so the hold covers every step whether or not a renewal the moves fire has landed
-// yet; the moves pass the hold's renewals (dayLongHoldRows).
+// If this test fails because it is brittle, delete it.
 func TestADurableLostOutsideATakeOverIsCreatedAgainAfterTheLastAckFloorRead(t *testing.T) {
 	t.Parallel()
+	loseDurableOutsideATakeOver(t, false)
+}
+
+func TestADurableLostOnceItsHandlingWasFencedIsCreatedAgainAfterTheLastAckFloorRead(t *testing.T) {
+	t.Parallel()
+	loseDurableOutsideATakeOver(t, true)
+}
+
+func loseDurableOutsideATakeOver(t *testing.T, fenced bool) {
+	t.Helper()
 	logs := captureIntakeLogs(t)
 	pool, ctx := deliveryTestPool(t)
 	key := seedHeadIssue(t, ctx, pool, 61)
@@ -52,9 +47,6 @@ func TestADurableLostOutsideATakeOverIsCreatedAgainAfterTheLastAckFloorRead(t *t
 	intake.holdClock = holdClock
 	startIntake(t, intake)
 	bound := awaitPushBound(t, natsClient, "", "the intake never bound its durable")
-	// check moves the hold clock to the intake's next check of its durable, once the run loop has
-	// armed it (clock.Ticker arms a tick once the work for the one before has returned), and waits
-	// for that check to end (the tuning's checked hook).
 	check := func(n int, what string) {
 		t.Helper()
 		holdClock.AwaitArmedAt(t, fmt.Sprintf("the intake's check %d of its durable", n), start.Add(time.Duration(n)*intakeHoldRenew))
@@ -71,16 +63,27 @@ func TestADurableLostOutsideATakeOverIsCreatedAgainAfterTheLastAckFloorRead(t *t
 	taken, release := make(chan struct{}), make(chan struct{})
 	ran := make(chan bool, 1)
 	go func() {
-		ran <- duty.Exclusive(ctx, nil, leases, consumerLease(bus.DispatchDeliveryDurable), time.Time{}, 0, func(context.Context) {
+		ran <- duty.Exclusive(ctx, nil, leases, consumerLease(consumernames.DispatchDeliveryDurable), time.Time{}, 0, func(context.Context) {
 			close(taken)
 			<-release
 		})
 	}()
 	releaseLease := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(releaseLease)
-	testwait.Receive(t, fmt.Sprintf("the test to take the %s lease", consumerLease(bus.DispatchDeliveryDurable)), taken)
+	testwait.Receive(t, fmt.Sprintf("the test to take the %s lease", consumerLease(consumernames.DispatchDeliveryDurable)), taken)
 
-	if err := natsClient.JS().DeleteConsumer(bus.Stream, bus.DispatchDeliveryDurable); err != nil {
+	if fenced {
+		if _, err := duty.AdvanceGeneration(ctx, pool, intakeHoldName(consumernames.DispatchDeliveryDurable)); err != nil {
+			t.Fatal(err)
+		}
+		intake.mu.Lock()
+		handling := intake.delivering.handling
+		intake.mu.Unlock()
+		if _, err := duty.ExecFenced(handling, pool, `select 1`); !errors.Is(err, duty.ErrFenced) || !intake.fenced() {
+			t.Fatalf("control: a write of the handling after its generation moved answered %v, want its refusal to end the handling", err)
+		}
+	}
+	if err := natsClient.JS().DeleteConsumer(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable); err != nil {
 		t.Fatalf("delete the delivery durable: %v", err)
 	}
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", firstAfter, openedForKey(firstAfter, key, "6103610361036103610361036103610361036103"))
@@ -88,7 +91,7 @@ func TestADurableLostOutsideATakeOverIsCreatedAgainAfterTheLastAckFloorRead(t *t
 
 	lost := func() bool {
 		for _, record := range logs() {
-			if record["level"] == "ERROR" && record["msg"] == durableLost && record["name"] == bus.DispatchDeliveryDurable {
+			if record["level"] == "ERROR" && record["msg"] == durableLost && record["name"] == consumernames.DispatchDeliveryDurable {
 				return true
 			}
 		}
@@ -98,7 +101,7 @@ func TestADurableLostOutsideATakeOverIsCreatedAgainAfterTheLastAckFloorRead(t *t
 	if !lost() {
 		t.Fatalf("the intake's check of its deleted durable did not say at ERROR that it was lost: %v", logs())
 	}
-	holdName := intakeHoldName(bus.DispatchDeliveryDurable)
+	holdName := intakeHoldName(consumernames.DispatchDeliveryDurable)
 	var token string
 	waitFor(t, func() bool {
 		read, _, err := duty.HoldToken(ctx, leases, holdName)
@@ -110,13 +113,10 @@ func TestADurableLostOutsideATakeOverIsCreatedAgainAfterTheLastAckFloorRead(t *t
 
 	releaseLease()
 	if held := testwait.Receive(t, "the test's duty.Exclusive to return once the lease was released", ran); !held {
-		t.Fatalf("the test never held the %s lease, so the durable could be created again before the publishes", consumerLease(bus.DispatchDeliveryDurable))
+		t.Fatalf("the test never held the %s lease, so the durable could be created again before the publishes", consumerLease(consumernames.DispatchDeliveryDurable))
 	}
-	// The intake's next try for the durable after the loss is the one that creates it again: the
-	// tries tick a durableBindInterval apart on the hold clock, and one that comes while the test
-	// holds the lease is skipped.
 	moveTicks(t, holdClock, durableBindInterval, func() bool {
-		info, err := natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := natsClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && info.PushBound && info.Config.DeliverSubject != bound.Config.DeliverSubject
 	}, func() string {
 		return fmt.Sprintf("the intake never created its lost durable again; its hold clock stands %s past its start: %s",

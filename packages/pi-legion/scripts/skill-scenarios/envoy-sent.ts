@@ -1,8 +1,8 @@
-// Copy the controller's own sends from the batch's scratch JetStream before it is stopped.
 import { type Envelope, EnvelopeSchema } from "@legion/contracts";
 import { writeAtomically } from "@legion/envoy-client/dispatch-session-directory";
 import { natsFailureReason } from "@legion/envoy-client/errors";
-import { connect, type StoredMsg } from "nats";
+import { jetstreamManager, type StoredMsg } from "@nats-io/jetstream";
+import { connect } from "@nats-io/transport-node";
 import type { EnvoySentLine } from "./scored-runs-contracts";
 import { session, sessionId } from "./transcript";
 
@@ -16,8 +16,6 @@ async function connectBatch(url: string) {
     if (!endpoint.hostname || !["nats:", "tls:"].includes(endpoint.protocol)) {
       throw new Error("expected a NATS endpoint");
     }
-    // nats.js takes user info in options rather than from the server string. Use only what
-    // the batch URL gives us, never credentials from the operator's Envoy configuration.
     const user = decodeURIComponent(endpoint.username);
     const pass = decodeURIComponent(endpoint.password);
     const auth = pass ? { user, pass } : user ? { token: user } : {};
@@ -45,7 +43,6 @@ function ownSend(
   } catch {
     throw new Error(`${STREAM} sequence ${message.seq} does not hold JSON`);
   }
-  // The stream also holds inbound notifications and listener records, not only agent sends.
   if (body?.source !== "agent" || body.source_session !== sourceSession) return undefined;
   const envelope = EnvelopeSchema.safeParse(body);
   if (!envelope.success)
@@ -64,7 +61,10 @@ async function capture(url: string, sourceSession: string, startedMs: number): P
   const nc = await connectBatch(url);
   try {
     const deadline = performance.now() + SNAPSHOT_TIMEOUT_MS;
-    const { streams } = await nc.jetstreamManager({ checkAPI: false, timeout: REQUEST_TIMEOUT_MS });
+    const { streams } = await jetstreamManager(nc, {
+      checkAPI: false,
+      timeout: REQUEST_TIMEOUT_MS,
+    });
     const { state } = await streams.info(STREAM).catch((error) => {
       throw new Error(`cannot snapshot ${STREAM}: ${natsFailureReason(error)}`);
     });
@@ -73,8 +73,6 @@ async function capture(url: string, sourceSession: string, startedMs: number): P
       throw new Error(`${STREAM} did not report a snapshot message count`);
     const rows: string[] = [];
     let seq = first_seq;
-    // The count and end sequence are from one snapshot. Next-by-subject skips existing holes;
-    // a missing read or a newer sequence before the count is met means the snapshot is incomplete.
     for (let seen = 0; seen < messages; seen++) {
       if (performance.now() >= deadline)
         throw new Error(`${STREAM} snapshot did not finish within ${SNAPSHOT_TIMEOUT_MS / 1000}s`);
@@ -82,6 +80,8 @@ async function capture(url: string, sourceSession: string, startedMs: number): P
       const message = await streams.getMessage(STREAM, query).catch((error) => {
         throw new Error(`cannot read ${STREAM} from sequence ${seq}: ${natsFailureReason(error)}`);
       });
+      if (message === null)
+        throw new Error(`cannot read ${STREAM} from sequence ${seq}: it holds no message there`);
       if (message.seq < seq || message.seq > last_seq)
         throw new Error(`${STREAM} changed before the capture read its snapshot`);
       seq = message.seq + 1;

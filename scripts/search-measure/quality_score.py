@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from itertools import islice
 
 from quality_run import standing_request
-from quality_set import CLASSES, item_key, item_owner
+from quality_output import choice, join, message, phrase
+from quality_set import CLASSES, Diagnostic, diagnostic_id, item_key, item_owner, with_diagnostics
 
 TOP = 10
 GAINS = (0, 1, 3, 7)
@@ -31,6 +32,7 @@ class UngradedItems(ScoreRefused):
         if held_out:
             lines.append(f"Ungraded items, held-out: {held_out}")
         super().__init__("\n".join(lines))
+        with_diagnostics(self, Diagnostic("judgments", f"Ungraded items ({len(self.pairs)})"))
 
 
 @dataclass(frozen=True)
@@ -50,6 +52,7 @@ class ScoredSide:
     degraded: int
     failed_queries: dict
     agreement: dict
+    rerank_fallback: int
 
     @property
     def failed(self):
@@ -61,6 +64,8 @@ class ScoredSide:
 
 def query_half_summary(query_set, query_ids):
     """List tuning IDs in order and count held-out IDs without naming them."""
+    v3 = query_set.version >= 3
+    tuning_ids = {query.id for query in query_set.queries if not query.held_out} if v3 else ()
     tuning, held_out = [], 0
     for query in query_set.queries:
         if query.id in query_ids:
@@ -68,7 +73,8 @@ def query_half_summary(query_set, query_ids):
                 held_out += 1
             else:
                 tuning.append(query.id)
-    return {"tuning": sorted(tuning), "held_out": held_out}
+    return {"tuning": [diagnostic_id(qid, blind_gate=v3, query_ids=tuning_ids) for qid in sorted(tuning)],
+            "held_out": held_out}
 
 
 def group_failure_counts(query_set, failed_queries):
@@ -86,8 +92,24 @@ def format_failed_counts(counts):
     return ", ".join(f"{label + ' ' if label else ''}failed {count}" for label, count in counts)
 
 
-def print_run_details(label, degraded, agreement):
-    print(f"  {label}: degraded {degraded}")
+def public_failed_counts(counts):
+    return join(message("{} failed {}", label, count) if label else message("failed {}", count)
+                for label, count in counts)
+
+
+def tuning_ids_text(ids):
+    return join(ids) if ids else phrase("none")
+
+
+
+def print_run_details(label, degraded, agreement, rerank_fallback, *, out=None):
+    if out is not None:
+        out.line(message("  {}: degraded {}, rerank_fallback {}", label, degraded, rerank_fallback))
+        for field, (relevant, total) in agreement.items():
+            out.line(message("  {} {} items graded 2 or 3: {} of {} graded", label,
+                             choice(field, ("opened", "named"), "item count"), relevant, total))
+        return
+    print(f"  {label}: degraded {degraded}, rerank_fallback {rerank_fallback}")
     for field, (relevant, total) in agreement.items():
         print(f"  {label} {field} items graded 2 or 3: {relevant} of {total} graded")
 
@@ -101,12 +123,12 @@ def weighted_kappa(a, b):
     counts_a, counts_b = Counter(a), Counter(b)
     observed = sum(abs(x - y) for x, y in zip(a, b))
     expected = sum(abs(x - y) * nx * ny for x, nx in counts_a.items() for y, ny in counts_b.items())
-    # The scale factor 1/3 cancels in the ratio of observed to expected disagreement.
+
     return 1 - observed * len(a) / expected if expected else None
 
 
 def bootstrap_summary(version, seed):
-    return f"Set version {version}, bootstrap seed {seed}, {BOOTSTRAP_RESAMPLES} resamples"
+    return message("Set version {}, bootstrap seed {}, {} resamples", version, seed, BOOTSTRAP_RESAMPLES)
 
 
 def boot_ci(values, *, seed=7):
@@ -131,9 +153,9 @@ def _ndcg(ranked, pool):
 
 
 def merge_candidate(pairs, pair, hit):
-    """Keep the first hit with a block ID, or a hit without one over a pool-only pair."""
+    """Keep the first hit with a block reference, or a hit over a pool-only pair."""
     previous = pairs.get(pair)
-    if previous is None or (hit is not None and not previous.get("block_id")):
+    if previous is None or (hit is not None and not (previous.get("block_id") or previous.get("block_sha256"))):
         pairs[pair] = hit
 
 
@@ -154,19 +176,24 @@ class PreparedRankings:
         return pairs
 
 
-def validate_run_queries(query_set, runs):
+def validate_run_queries(query_set, runs, *, blind_gate=False):
     """Require every run, including each baseline mode, to cover the scored set."""
     query_ids = {query.id for query in query_set.queries}
     errors = []
+    diagnostics = []
     for label, run in runs.items():
-        answer_ids = {line["id"] for line in run.lines}
-        for qid in sorted(answer_ids - query_ids):
-            errors.append(f"{label}: answer for query {qid} not in the set")
-        missing = sorted(query_ids - answer_ids)
+        answer_rows = {line["id"]: number for number, line in enumerate(run.lines, 2)}
+        for qid in sorted(answer_rows.keys() - query_ids):
+            display_id = diagnostic_id(qid, blind_gate=blind_gate)
+            errors.append(f"{label}: answer for query {display_id} not in the set")
+            diagnostics.append(Diagnostic("saved run", "answer not in the set", row=answer_rows[qid], query_id=qid))
+        missing = sorted(query_ids - answer_rows.keys())
         if missing:
-            errors.append(f"{label}: missing queries: {', '.join(missing)}")
+            missing_ids = ", ".join(diagnostic_id(qid, blind_gate=blind_gate) for qid in missing)
+            errors.append(f"{label}: missing queries: {missing_ids}")
+            diagnostics.extend(Diagnostic("saved run", "missing answer", query_id=qid) for qid in missing)
     if errors:
-        raise ScoreRefused("\n".join(errors))
+        raise with_diagnostics(ScoreRefused("\n".join(errors)), *diagnostics)
 
 
 def keep_items(runs, removed_owners, owner_of=None):
@@ -204,7 +231,7 @@ def prepare_rankings(query_set, runs, *, run_removals: Mapping[str, set[str]] | 
     lines = {label: {line["id"]: line for line in run.lines} for label, run in runs.items()}
     queries = {query.id: query for query in query_set.queries}
 
-    # Remove first, then take the top 10, so an item at rank 11 can move into the pool.
+
     stored = {}
     ranked = {label: {} for label in runs}
     for qid, query in queries.items():
@@ -259,13 +286,15 @@ def score_runs(query_set, runs, judge_id, judgments, *,
     scored = {}
     for label, run in runs.items():
         per_query, ranks, failed_queries = {}, {}, {}
-        degraded = 0
+        degraded = rerank_fallback = 0
         for qid in queries:
             line = lines[label][qid]
             request = standing_request(line)
             if request is None:
                 failed_queries[qid] = line["requests"]
-            degraded += run.mode == "full" and request is not None and bool(request.get("degraded"))
+            if run.mode == "full" and request is not None:
+                degraded += bool(request.get("degraded"))
+                rerank_fallback += bool(request.get("rerank_fallback"))
             keys = [key for key, _ in ranked[label][qid]]
             grades = [pools[qid][key] for key in keys]
             rank = next((i for i, grade in enumerate(grades, 1) if grade >= 2), None)
@@ -276,10 +305,11 @@ def score_runs(query_set, runs, judge_id, judgments, *,
                 "success@10": float(rank is not None),
                 "MRR@10": 1 / rank if rank else 0.0,
                 "nDCG@10": _ndcg(grades, pools[qid]),
-                # Keep rank positions, crediting only items in the stored pool.
+
                 "nDCG@10 (stored)": _ndcg([stored[qid].get(key, 0) for key in keys], stored[qid]),
             }
-        scored[label] = ScoredSide(judge_id, seed, per_query, ranks, degraded, failed_queries, agreement)
+        scored[label] = ScoredSide(judge_id, seed, per_query, ranks, degraded, failed_queries, agreement,
+                                   rerank_fallback)
     return scored
 
 

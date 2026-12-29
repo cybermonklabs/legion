@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -12,8 +11,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/engine"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -22,33 +24,222 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// stopClaims asks each of tokens the project release's suspension, bounded by the release's bound,
-// and waits until each is stored settled (awaitSettled) or the stop's deadline has passed, on the
-// wall clock (stopDeadline). It answers each claim not settled by then with what is known of why:
-// the machine's refusal, and how the claim stands in memory or in the store. A suspension held for
-// a turn is the machine's to end, at the turn's end or at the bound, so a held one is waited for
-// like any other.
-func (r *projectReleaser) stopClaims(ctx context.Context, run *releaseRun, tokens []claim.Token, reason string) map[claim.Token]string {
-	refused := r.suspend(ctx, tokens, supervise.RequestSuspend{By: supervise.SuspendedByProjectRelease, Deadline: run.bound, Reason: reason},
-		newRefusals())
-	return r.awaitSettled(ctx, tokens, false, r.stopDeadline(run), refused)
+type closedProjectTasks struct {
+	issue  string
+	team   string
+	client dispatch.TaskWorkflowClient
+	tasks  []dispatch.TaskRelease
 }
 
-// stopDeadline is when the release stops waiting for a stop it asks now to be stored: the stop
-// timeout after the later of now and the bound. The machine holds a suspension that reaches a
-// claim in a turn until the turn ends or until the deadline the release names, its bound
-// (holdSuspension), so a role or the controller whose turn is still allowed to run is waited for,
-// and the runtime's stop of the process takes up to the stop timeout after that.
+type heldTaskRelease struct {
+	pod     *releasePod
+	custody closedProjectTasks
+}
+
+func (r *projectReleaser) inTaskIssueOrder(ctx context.Context, issue string, act func(context.Context) error) error {
+	if issue == "" || r.taskWorkflow == nil || r.taskWorkflow.taskIssues == nil {
+		return act(ctx)
+	}
+	_, err := r.taskWorkflow.taskIssues.engine.Submit(ctx, engine.Task{
+		Name: "release the issue's tasks", Keys: []engine.Key{engine.Issue(issue)}, Root: engine.NoTree(),
+		Open: func(ctx context.Context) error {
+			return act(pg.ForConcurrentWorker(ctx))
+		},
+	})
+	return err
+}
+
+func (r *projectReleaser) closeIssueTasks(ctx context.Context, run *releaseRun, issue string) (closedProjectTasks, error) {
+	closed := closedProjectTasks{issue: issue}
+	w := r.taskWorkflow
+	if issue == "" || w == nil {
+		return closed, nil
+	}
+	team, err := w.bootStore.TaskTeamRun(ctx, issue)
+	if err != nil {
+		return closed, fmt.Errorf("read local task custody for %s: %w", issue, err)
+	}
+	if team == "" {
+		return closed, nil
+	}
+	client, ok := w.dispatch.(dispatch.TaskWorkflowClient)
+	if !ok {
+		return closed, fmt.Errorf("the daemon cannot read Dispatch task custody for %s", issue)
+	}
+	snapshot, err := client.WorkflowSnapshot(ctx, issue)
+	if err != nil {
+		return closed, fmt.Errorf("read Dispatch task custody for %s: %w", issue, err)
+	}
+	if snapshot.Issue != issue {
+		return closed, fmt.Errorf("Dispatch returned task custody for %s instead of %s", snapshot.Issue, issue)
+	}
+	closed.team, closed.client = team, client
+	for _, slot := range snapshot.Tasks {
+		if slot.TeamRun != team || slot.Attempt == "" || slot.Cancelled {
+			continue
+		}
+		id := taskReleaseID("project", run.id, issue, issue, slot)
+		receipt, owned, err := closeOwnedTaskGrant(ctx, client, issue, slot, id)
+		if err != nil {
+			return closed, fmt.Errorf("close Dispatch task %s of %s: %w", slot.Key, issue, err)
+		}
+		if owned {
+			closed.tasks = append(closed.tasks, receipt)
+			if err := w.recoverProjectTaskLocators(ctx, issue, slot.Key, team); err != nil {
+				return closed, fmt.Errorf("recover the process of Dispatch task %s of %s before ending its claim: %w", slot.Key, issue, err)
+			}
+		}
+	}
+	return closed, nil
+}
+
+func (w *workflowRuntime) recoverProjectTaskLocators(ctx context.Context, issue, task, team string) error {
+	launches, err := w.bootStore.TaskLaunches(ctx, issue, task)
+	if err != nil {
+		return err
+	}
+	for _, launch := range launches {
+		if launch.TeamRun != team || launch.EndedAt != nil ||
+			launch.ProcessGeneration == 0 || launch.ProcessLocator != nil || isOutsideTaskLaunch(launch) {
+			continue
+		}
+		if err := w.recoverProjectTaskLocator(ctx, launch); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *workflowRuntime) recoverProjectTaskLocator(ctx context.Context, launch store.SavedTaskLaunch) error {
+	sup := w.outbox.supervisor
+	machine, unpin, found, err := sup.MachineOf(ctx, launch.Claim)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("cannot read claim %s for launch %d", launch.Claim, launch.Launch)
+	}
+	defer unpin()
+	held := machine.View().Claim
+	if held.Generation != launch.ProcessGeneration {
+		return store.ErrTaskCustodyChanged
+	}
+	if held.Locator != nil {
+		return w.bootStore.BindTaskProcess(ctx, launch, held.Generation)
+	}
+	if !held.UnfinishedLaunch() && held.State != supervise.StateFailed {
+		return fmt.Errorf("claim %s has no exact process evidence for launch %d", launch.Claim, launch.Launch)
+	}
+	s := supervision{supervisor: sup, runtime: sup.deps.Runtime}
+	exact, err := s.recoverUnfinishedTaskProcess(ctx, machine)
+	if err != nil {
+		return err
+	}
+	if !exact {
+		return store.ErrTaskCustodyChanged
+	}
+	return nil
+}
+
+func (r *projectReleaser) openIssueTasks(ctx context.Context, closed closedProjectTasks) error {
+	for _, receipt := range closed.tasks {
+		if err := r.taskWorkflow.openTaskGrant(ctx, closed.client, closed.issue, closed.team, receipt); err != nil {
+			return fmt.Errorf("open Dispatch task %s of %s: %w", receipt.Task, closed.issue, err)
+		}
+	}
+	return nil
+}
+
+func (w *workflowRuntime) resumeProjectTaskReleases(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot) error {
+	if w.releaseStopped == nil || len(w.releaseStopped.projectReleaseIDs) == 0 {
+		return nil
+	}
+	for _, slot := range snapshot.Tasks {
+		if slot.ClosedAt == nil || slot.ReleaseID == "" || slot.Attempt == "" || slot.Cancelled {
+			continue
+		}
+		if !slices.ContainsFunc(w.releaseStopped.projectReleaseIDs, func(id int64) bool {
+			return taskReleaseID("project", id, snapshot.Issue, snapshot.Issue, slot) == slot.ReleaseID
+		}) {
+			continue
+		}
+		team, err := w.bootStore.TaskTeamRun(ctx, snapshot.Issue)
+		if err != nil {
+			return err
+		}
+		if team == "" || team != slot.TeamRun {
+			continue
+		}
+		receipt, owned, err := closeOwnedTaskGrant(ctx, client, snapshot.Issue, slot, slot.ReleaseID)
+		if taskCustodyRefusal(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if owned {
+			if err := w.openTaskGrant(ctx, client, snapshot.Issue, team, receipt); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (r *projectReleaser) stopClaims(ctx context.Context, run *releaseRun, issue string, tokens []claim.Token, reason string) (map[claim.Token]string, error) {
+	var pending map[claim.Token]string
+	err := r.inTaskIssueOrder(ctx, issue, func(ctx context.Context) error {
+		closed, err := r.closeIssueTasks(ctx, run, issue)
+		if err != nil {
+			return err
+		}
+		refused := r.endClaims(ctx, run, tokens, supervise.RequestEnd{ProjectRelease: true, Reason: reason}, newRefusals())
+		pending = r.awaitSettled(ctx, tokens, stopSettled, r.stopDeadline(run), refused)
+		if len(pending) != 0 {
+			return nil
+		}
+		return r.openIssueTasks(ctx, closed)
+	})
+	return pending, err
+}
+
+func (r *projectReleaser) settleHeldTaskReleases(ctx context.Context, run *releaseRun, pending map[claim.Token]string) {
+	for _, held := range run.heldTasks {
+		if slices.ContainsFunc(held.pod.stop, func(c store.ProjectReleaseClaim) bool { return pending[c.Token] != "" }) {
+			continue
+		}
+		if err := r.inTaskIssueOrder(ctx, held.custody.issue, func(ctx context.Context) error {
+			return r.openIssueTasks(ctx, held.custody)
+		}); err != nil {
+			run.mu.Lock()
+			why := run.result.Sandboxes[held.pod.line].Reason
+			run.mu.Unlock()
+			r.recordLeftPod(ctx, run, held.pod, why+reasonSeparator+r.keepWhole(err.Error(), "release", run.id, "sandbox", held.pod.sandbox.Name))
+		}
+	}
+}
+
+func (r *projectReleaser) settlementClock() clock.Clock {
+	if r.settleOnBoundClock {
+		return r.boundClock
+	}
+	return clock.Real()
+}
+
 func (r *projectReleaser) stopDeadline(run *releaseRun) time.Time {
-	from := time.Now()
-	if run.bound.After(from) {
-		from = run.bound
+	from := r.settlementClock().Now()
+	bound := run.bound
+	if !r.settleOnBoundClock {
+		bound = r.wallBound(bound)
+	}
+	if bound.After(from) {
+		from = bound
 	}
 	return from.Add(r.stopTimeout)
 }
 
 func (r *projectReleaser) stopWaitRanOut() string {
-	return "not stored suspended within the stop timeout of " + r.stopTimeout.String() + " after the later of its stop and the bound"
+	return "not stored stopped within the stop timeout of " + r.stopTimeout.String() + " after the later of its stop and the bound"
 }
 
 type refusals struct {
@@ -71,47 +262,46 @@ func (f *refusals) of(token claim.Token) (string, bool) {
 	return why, ok
 }
 
-func (r *projectReleaser) suspend(ctx context.Context, tokens []claim.Token, request supervise.RequestSuspend, refused *refusals) *refusals {
+func (r *projectReleaser) endClaims(ctx context.Context, run *releaseRun, tokens []claim.Token, request supervise.RequestEnd, refused *refusals) *refusals {
 	for _, token := range tokens {
 		m, ok := r.machines.Machine(token)
 		if !ok {
 			refused.set(token, releaseNoMachine)
 			continue
 		}
-		go requestSuspend(pg.Worker(ctx, pg.ClassSupervise), m, token, request, refused)
+		go r.endClaim(pg.Worker(ctx, pg.ClassSupervise), m, token, request, refused)
 	}
 	return refused
 }
 
-// requestSuspend asks m request's suspension of token and writes a refusal of it to refused. A
-// suspension already held for a turn (supervise.ErrSuspendHeld) is no refusal, since the machine
-// ends it itself.
-func requestSuspend(ctx context.Context, m *supervise.Machine, token claim.Token, request supervise.RequestSuspend, refused *refusals) {
-	request.Claim = token
-	if err := m.Handle(ctx, request); err != nil && !errors.Is(err, supervise.ErrSuspendHeld) {
+func (r *projectReleaser) endClaim(ctx context.Context, m *supervise.Machine, token claim.Token, request supervise.RequestEnd, refused *refusals) {
+	request.Claim, request.CutsTurn = token, true
+	if err := m.Handle(ctx, request); err != nil {
 		refused.set(token, err.Error())
 	}
 }
 
-// awaitSettled waits, without asking anything, until each of tokens the daemon supervises is
-// settled as a stop byOperator asks (stopSettled) both as its machine holds it and as the store
-// holds it, or until the wall clock passes until. The stored row is what decides, since a pod is
-// deleted only once each of its claims is stored suspended: a suspension whose write failed
-// leaves the machine's claim suspended and the row as it was (supervise's owed write). A claim
-// still stopping costs no read: the store is read only once every machine holds its claim
-// settled, and at the last look, and a claim the store held settled is not read again while its
-// machine holds it as it stood then. While every machine holds its claim settled and a stored row
-// lags, the store is read every reread rather than every poll, so a write that lands late is
-// noticed up to one reread after it. An unsettled claim's reason joins its standing and any
-// refusal. A terminal claim may have been evicted from supervision; without its machine,
-// require its stored row to confirm settlement.
-func (r *projectReleaser) awaitSettled(ctx context.Context, tokens []claim.Token, byOperator bool, until time.Time,
+func (r *projectReleaser) stopHeld(ctx context.Context, m *supervise.Machine, token claim.Token, refused *refusals) {
+	if err := m.Handle(ctx, supervise.RequestStop{Claim: token, By: supervise.AskedByDaemon}); err != nil {
+		refused.set(token, err.Error())
+	}
+}
+
+func (r *projectReleaser) awaitSettled(ctx context.Context, tokens []claim.Token, settledBy func(supervise.Claim) bool, until time.Time,
 	refused *refusals) map[claim.Token]string {
-	// stored holds, for each claim the store was read holding settled, how its machine stood at
-	// that reading (claimStanding): while it stands so, the row the machine owes is written.
+	if len(tokens) == 0 {
+		return nil
+	}
+	settleClock := r.settlementClock()
+	var deadline <-chan time.Time
+	if r.settleOnBoundClock {
+		timer := settleClock.NewTimer(until.Sub(settleClock.Now()))
+		defer timer.Stop()
+		deadline = timer.C()
+	}
 	stored := map[claim.Token]string{}
 	for {
-		last := !time.Now().Before(until) || ctx.Err() != nil
+		last := !settleClock.Now().Before(until) || ctx.Err() != nil
 		pending := map[claim.Token]string{}
 		var settled []supervise.Claim
 		unsettled := map[claim.Token]supervise.Claim{}
@@ -122,7 +312,7 @@ func (r *projectReleaser) awaitSettled(ctx context.Context, tokens []claim.Token
 				unsupervised = append(unsupervised, token)
 				continue
 			}
-			if v := m.View().Claim; stopSettled(v, byOperator) {
+			if v := m.View().Claim; settledBy(v) {
 				settled = append(settled, v)
 			} else {
 				unsettled[token] = v
@@ -134,14 +324,14 @@ func (r *projectReleaser) awaitSettled(ctx context.Context, tokens []claim.Token
 				if stored[c.Token] == standing {
 					continue
 				}
-				if why := r.storedStopRefusal(ctx, c.Token, byOperator); why == "" {
+				if why := r.storedStopRefusal(ctx, c.Token, settledBy); why == "" {
 					stored[c.Token] = standing
 				} else {
 					pending[c.Token] = "it stands " + standing + ", and " + why
 				}
 			}
 			for _, token := range unsupervised {
-				if why := r.storedStopRefusal(ctx, token, byOperator); why != "" {
+				if why := r.storedStopRefusal(ctx, token, settledBy); why != "" {
 					pending[token] = why
 				}
 			}
@@ -151,9 +341,13 @@ func (r *projectReleaser) awaitSettled(ctx context.Context, tokens []claim.Token
 			if len(unsettled) == 0 {
 				wait = r.reread
 			}
+			if deadline == nil {
+				wait = min(wait, time.Until(until))
+			}
 			select {
 			case <-ctx.Done():
-			case <-time.After(min(wait, time.Until(until))):
+			case <-deadline:
+			case <-time.After(wait):
 			}
 			continue
 		}
@@ -169,14 +363,14 @@ func (r *projectReleaser) awaitSettled(ctx context.Context, tokens []claim.Token
 	}
 }
 
-func (r *projectReleaser) storedStopRefusal(ctx context.Context, token claim.Token, byOperator bool) string {
+func (r *projectReleaser) storedStopRefusal(ctx context.Context, token claim.Token, settledBy func(supervise.Claim) bool) string {
 	row, found, err := r.store.ReadClaim(ctx, token)
 	switch {
 	case err != nil:
 		return "its stored record could not be read: " + err.Error()
 	case !found:
 		return "the store holds no record of it"
-	case !stopSettled(row, byOperator):
+	case !settledBy(row):
 		return "the store holds it " + claimStanding(row)
 	default:
 		return ""
@@ -184,26 +378,18 @@ func (r *projectReleaser) storedStopRefusal(ctx context.Context, token claim.Tok
 }
 
 func claimStanding(c supervise.Claim) string {
-	if c.State == supervise.StateSuspended && c.SuspendedBy != "" {
-		return string(c.State) + " by " + string(c.SuspendedBy)
+	if c.ProjectReleased() {
+		return string(c.State) + " by " + string(api.ReleasedClaimStopped)
 	}
 	return string(c.State)
 }
 
-// stopSettled is whether c stands as a stop asked leaves it, read of the machine's claim and of the
-// stored row alike (awaitSettled). Suspended is settled: by an operator for an operator's hold,
-// and by any source for the release's own, whose take-over of an idle release's is asked after
-// (stopAndDelete). A claim that failed or retired is settled too: no stop changes it, it holds no
-// process, so no deletion of its pod reads as its death, and the boot starts neither, so its line
-// names how it ended.
-func stopSettled(c supervise.Claim, byOperator bool) bool {
-	switch c.State {
-	case supervise.StateFailed, supervise.StateRetired:
-		return true
-	case supervise.StateSuspended:
-		return !byOperator || c.SuspendedBy == supervise.SuspendedByOperator
-	}
-	return false
+func stopSettled(c supervise.Claim) bool {
+	return c.State == supervise.StateQueued || c.State == supervise.StateFailed
+}
+
+func heldSettled(c supervise.Claim) bool {
+	return c.State == supervise.StateQueued && !c.ProjectReleaseStopped || c.State == supervise.StateFailed
 }
 
 func releaseStopTokens(claims []store.ProjectReleaseClaim) []claim.Token {
@@ -223,20 +409,6 @@ func pendingWords(pending map[claim.Token]string) string {
 	return strings.Join(words, ", ")
 }
 
-// writeClaims writes each stop-set claim's line from the claim's own record as the store holds it
-// now, read with one read of every claim of the stop set's issues (IssuesClaims), the issue ""
-// among them where the stop set holds the controller's claim: how it ended is its suspension's
-// source when it is suspended, and its state otherwise, and only a claim held `project_release`
-// that the boot does not leave stopped (bootLeaves) is one the next boot starts. A claim the store
-// holds no record of is api.ReleasedClaimUnrecorded. pending, and the run's detail, are why a claim
-// was not stored suspended in time. A read of the store that fails, of the claims or of the boot's
-// rule, is made again, retry later, up to projectReleaseTries reads in all (tryBounded), since one
-// that failed would leave every line's end unwritten for the whole release; a store that cannot be
-// read at any of them leaves each line's end unwritten, saying so, rather than naming one the
-// release did not read. A line's detail is kept as the store keeps a far side's error text
-// (storetext.FarSideError): it carries a machine's refusal of the stop, the store's answer to a
-// read of the claim, or the read of the claims that failed here, whose text is cut once for every
-// line.
 func (r *projectReleaser) writeClaims(ctx context.Context, run *releaseRun, pending map[claim.Token]string) {
 	issues := make([]string, 0, len(run.stop))
 	for _, c := range run.stop {
@@ -289,18 +461,6 @@ func (r *projectReleaser) writeClaims(ctx context.Context, run *releaseRun, pend
 	}
 }
 
-// bootLeaves is each claim of stop that the daemon's next boot leaves as the project release
-// stopped it (the releaser's bootLeaves, which writeClaims and dryRun read for each claim's line),
-// by the boot's own tests (workflow's startReleaseStopped): a claim of an issue in the workflow
-// whose tree does not run, one that lingers or waits in the line (record.RunningRoots), or whose
-// root the daemon keeps no record of, and one the boot leaves to its stopped task's restart
-// (workflow.LeftToTaskRestart); a claim of an issue the workflow has taken out that the boot's
-// rule does not start (workflow.OutOfWorkflowStartOf); and one of an issue the daemon keeps no
-// record of, whose claims the boot reads nothing of. A claim of no issue (the controller's) is
-// not in it: the release reads whether the boot starts that one from the claim alone. It reads,
-// once for all of them, the records of their issues and of those issues' tree roots and the trees
-// that run among those roots, in one read-only transaction at the outbox's clock, and reads
-// nothing where no claim stands on an issue.
 func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClaim) (map[claim.Token]bool, error) {
 	leaves := map[claim.Token]bool{}
 	keys := make([]string, 0, len(stop))
@@ -331,7 +491,6 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 			case !ok:
 				leaves[c.Token] = true
 			case record.InWorkflow(issue):
-				// running holds only recorded roots, so a root the records do not hold is left too.
 				if _, runs := running[issue.Tree]; !runs {
 					leaves[c.Token] = true
 					continue
@@ -356,17 +515,15 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 	return leaves, nil
 }
 
-// podlessStops is every claim of stop on an issue that has no pod among pods, the controller's
-// left out, which the release stops after the issue pods.
-func podlessStops(stop []store.ProjectReleaseClaim, pods []*releasePod) []claim.Token {
+func podlessStops(stop []store.ProjectReleaseClaim, pods []*releasePod) map[string][]claim.Token {
 	withPod := map[string]bool{}
 	for _, pod := range pods {
 		withPod[pod.sandbox.Issue] = true
 	}
-	var podless []claim.Token
+	podless := map[string][]claim.Token{}
 	for _, c := range stop {
 		if c.Issue != "" && !withPod[c.Issue] {
-			podless = append(podless, c.Token)
+			podless[c.Issue] = append(podless[c.Issue], c.Token)
 		}
 	}
 	return podless

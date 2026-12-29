@@ -8,12 +8,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A round's replacement that the runtime refuses with runtime.ErrProjectReleased was refused before
-// any suspension: the record written before the call is forgotten, the round stays open, and no
-// late round is told even past its bound. Both replacement paths — through a process (ReplacePod)
-// and by issue (ReplaceIssuePod) — share replaceForRound and behave the same.
 func TestARoundReplacementRefusedByProjectReleaseForgetsItsRecordAndTellsNoLateRound(t *testing.T) {
 	t.Parallel()
 	refused := fmt.Errorf("sandbox runtime: replace pod: %w", runtime.ErrProjectReleased)
@@ -21,7 +18,6 @@ func TestARoundReplacementRefusedByProjectReleaseForgetsItsRecordAndTellsNoLateR
 	t.Run("through_a_process", func(t *testing.T) {
 		t.Parallel()
 		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-		rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
 		rig.rt.FailReplacePod(refused)
 		rig.answerRound(roundBreakingDrift, claim.RoleImplementer, claim.RoleTester)
 		rig.clockAt(podUpdateBound)
@@ -68,25 +64,25 @@ func TestARoundReplacementRefusedByProjectReleaseForgetsItsRecordAndTellsNoLateR
 	})
 }
 
-// A launch into a live pod an update round covers can see the project release set its mark while
-// roundPodEndsAtLaunch reads the workspace through the pod's launcher. The hook then forgets the
-// replacement record it wrote before marking anything for the sweep and refuses with
-// runtime.ErrProjectReleased, so no record stands and the launch does not replace the pod.
 func TestARoundPodEndsAtLaunchRefusedByProjectReleaseForgetsItsRecord(t *testing.T) {
 	t.Parallel()
 	rig := podlessBreakingRound(t)
 	release := &projectRelease{}
 	rig.s.plan.release = release
-	rig.rt.OnWorkspaceWork(func() { release.mark() })
 	rig.intoRoundPod(claim.RoleImplementer)
 
 	token := rig.tokens[claim.RoleImplementer]
-	_, err := rig.rt.Resume(rig.ctx, nil, runtime.SpawnSpec{Claim: token, Issue: podUpdateIssue, Role: claim.RoleImplementer})
-	if !release.held() {
-		t.Fatal("the workspace read did not run to set the project release mark")
-	}
-	if !errors.Is(err, runtime.ErrProjectReleased) {
-		t.Fatalf("the launch whose RoundPodEnds read raced with the project release = %v, want runtime.ErrProjectReleased", err)
+	letGo := rig.holdRecordWrites()
+	done := make(chan error, 1)
+	go func() {
+		_, err := rig.rt.Resume(rig.ctx, nil, runtime.SpawnSpec{Claim: token, Issue: podUpdateIssue, Role: claim.RoleImplementer})
+		done <- err
+	}()
+	rig.awaitRecordWriteHeld()
+	release.mark()
+	letGo()
+	if err := testwait.Receive(t, "the launch to see the release mark", done); !errors.Is(err, runtime.ErrProjectReleased) {
+		t.Fatalf("the launch raced with a project release during the record write: %v, want runtime.ErrProjectReleased", err)
 	}
 	if records := rig.replacementRecords(); records != 0 {
 		t.Fatalf("the store holds %d pod_replacements record(s) after RoundPodEnds saw the project release, want none", records)

@@ -20,18 +20,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/modelreplay"
 )
 
-// TestMergeStateAgreesWithTheModel replays traces of the stall-notice-envoy model's conformance
-// instance against this package: each delivery the model hands the listener goes to
-// Listener.Observe as the webhook route hands it, each scan to the listener's scan of one pull
-// request, each read to Dispatch's reader (take, a GraphQL answer of the model's GitHub that
-// ParseAnswer reads, then apply), each publish to the listener's publish, and each tick moves the
-// clock 30 seconds. After every step it compares each pull request's record, whether its read is
-// due, its claim, and the events published with the model's state; it fails at the first step where
-// a subscribed session is owed an event Go did not publish, or where Go did anything the model
-// does not.
 func TestMergeStateAgreesWithTheModel(t *testing.T) {
 	opts := modelreplay.RunOptions{
 		Main:   "tests/models/stall-notice-envoy/stall_notice_envoy_checks.qnt",
@@ -77,8 +69,6 @@ func TestMergeStateAgreesWithTheModel(t *testing.T) {
 			decided += w.published
 		}
 	}
-	// A replay in which no event was ever published, or no late subscriber copied, compares nothing
-	// the claims rest on.
 	for _, action := range []string{"publish", "crashOnPublish", "copyToLateSubscriber", "applyBaseEvent", "scan", "tick", "readPass", "applyPass", "deliver", "merge", "closedRetentionPasses", "prune"} {
 		if taken[action] == 0 {
 			t.Errorf("no trace of %d took %s: the replay compared none of it", replayed, action)
@@ -90,7 +80,6 @@ func TestMergeStateAgreesWithTheModel(t *testing.T) {
 	t.Logf("%d traces replayed, %d events published or copied; actions taken: %v", replayed, decided, taken)
 }
 
-// The model's pull requests are A and B of o/r on base main; head k is the commit "head<k>".
 const (
 	replayOwner = "o"
 	replayRepo  = "r"
@@ -103,7 +92,6 @@ func pr(name string) PullRequest {
 	return PullRequest{Owner: replayOwner, Repo: replayRepo, Number: replayNumbers[name]}
 }
 
-// number is the pull request's number as a decoded webhook body holds it.
 func number(name string) float64 {
 	n, _ := strconv.Atoi(replayNumbers[name])
 	return float64(n)
@@ -116,8 +104,6 @@ func headOf(s string) (int, bool) {
 	return n, err == nil && strings.HasPrefix(s, "head")
 }
 
-// world is Envoy under replay: the bucket, the listener over it, the model's GitHub and
-// subscribers, Dispatch's reads in flight, and what the listener published.
 type world struct {
 	clock       time.Time
 	bucket      *memBucket
@@ -131,8 +117,7 @@ type world struct {
 	readDone    chan struct{}
 	stream      *memStream
 	prev        modelreplay.Record
-	// published counts the events published, for the test's own check that it compared some.
-	published int
+	published   int
 }
 
 type ghPull struct {
@@ -142,7 +127,7 @@ type ghPull struct {
 	computed  bool
 }
 
-func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
 
 func newWorld(t *testing.T) *world {
 	conn := testnats.Connect(t, testnats.URL(t))
@@ -163,10 +148,8 @@ func newWorld(t *testing.T) *world {
 	return w
 }
 
-// replaySubscribers answers from the model's subs.
 type replaySubscribers struct{ w *world }
 
-// sessionID is the model's session k as an Envoy session id.
 func sessionID(k int) string { return "s" + strconv.Itoa(k) }
 
 func (s replaySubscribers) Sessions(p PullRequest) []string {
@@ -188,16 +171,16 @@ func (s replaySubscribers) Subscriptions() ([]Subscription, error) {
 	return out, nil
 }
 
-// MergeStates answers as GitHub's GraphQL API would for the model's GitHub, through ParseAnswer.
-func (w *world) MergeStates(ctx context.Context, owner, repo string, numbers []string) (map[string]Answer, error) {
-	if err := CheckNumbers(numbers); err != nil {
-		return nil, err
+func (w *world) MergeStates(ctx context.Context, _ int64, asked []PullRequest) (Read, error) {
+	if err := CheckPulls(asked); err != nil {
+		return Read{}, err
 	}
-	document := Query(numbers)
+	document, _ := Query(asked)
 	pulls := map[string]any{}
-	for _, n := range numbers {
+	for _, p := range asked {
+		n := p.Number
 		if !strings.Contains(document, "p"+n+": pullRequest(number: "+n+")") {
-			return nil, fmt.Errorf("the query %q reads no alias of %s", document, n)
+			return Read{}, fmt.Errorf("the query %q reads no alias of %s", document, n)
 		}
 		name := ""
 		for k, v := range replayNumbers {
@@ -215,22 +198,22 @@ func (w *world) MergeStates(ctx context.Context, owner, repo string, numbers []s
 		number, _ := strconv.Atoi(n)
 		pulls["p"+n] = map[string]any{"number": number, "state": strings.ToUpper(g.state), "headRefOid": sha(g.head), "baseRefName": replayBase, "mergeable": mergeable}
 	}
-	body, err := json.Marshal(map[string]any{"data": map[string]any{"repository": pulls}})
+	body, err := json.Marshal(map[string]any{"data": map[string]any{"r0": pulls}})
 	if err != nil {
-		return nil, err
+		return Read{}, err
 	}
 	if w.readRelease != nil {
 		close(w.readStarted)
 		select {
 		case <-w.readRelease:
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return Read{}, ctx.Err()
 		}
 	}
-	return ParseAnswer(owner, repo, numbers, body)
+	answers, err := ParseAnswer(asked, body)
+	return Read{Answers: answers, Sent: true}, err
 }
 
-// step applies one model step to Go and compares the states.
 func (w *world) step(state modelreplay.State) error {
 	defer func() { w.prev = state.Vars }()
 	name, _ := pick(state.NondetPicks, "i")
@@ -238,7 +221,6 @@ func (w *world) step(state modelreplay.State) error {
 	switch state.Action {
 	case "init", "pushHead", "pushHeadWith", "returnHead", "pushBase", "compute", "sameHeadEvent", "close", "merge", "reopen",
 		"offline", "online", "leave", "subscribe", "stutter":
-		// GitHub, the deliveries and the session are the environment: Go reads them as they stand.
 	case "applyHeadEvent":
 		heads := list(mapGet(record(varOf(w.prev, "net"))["heads"], name))
 		if len(heads) == 0 {
@@ -298,7 +280,7 @@ func (w *world) step(state modelreplay.State) error {
 		}
 	case "readPass":
 		w.readStarted, w.readRelease, w.readDone = make(chan struct{}), make(chan struct{}), make(chan struct{})
-		reader := Reader{Bucket: func() (Bucket, error) { return w.bucket, nil }, GitHub: w, Now: func() time.Time { return w.clock }, Log: slog.New(slog.DiscardHandler)}
+		reader := Reader{Bucket: func() (Bucket, error) { return w.bucket, nil }, GitHub: w, Installation: byOwner, Now: func() time.Time { return w.clock }, Log: slog.New(slog.DiscardHandler)}
 		go func() { reader.Pass(ctx); close(w.readDone) }()
 		select {
 		case <-w.readStarted:
@@ -328,7 +310,6 @@ func (w *world) step(state modelreplay.State) error {
 		if err != nil || !kept || r.ClosedAt == 0 {
 			return fmt.Errorf("%s: no observed close to age: kept=%t closed-at=%d err=%v", name, kept, r.ClosedAt, err)
 		}
-		// This is the retirement clock only. Query/claim time and NATS's real clock do not move.
 		w.retirement[name] = time.UnixMilli(r.ClosedAt).Add(ClosedRetention)
 	case "prune":
 		r, kept, err := w.read(name)
@@ -360,7 +341,6 @@ func (w *world) step(state modelreplay.State) error {
 	return w.compare(state)
 }
 
-// environment copies the model's GitHub and subscriptions.
 func (w *world) environment(vars modelreplay.Record) {
 	for _, e := range mapOf(varOf(vars, "gh")) {
 		g := record(e.Value)
@@ -397,7 +377,6 @@ func (w *world) read(name string) (Record, bool, error) {
 	return r, err == nil, err
 }
 
-// compare holds Go's state to the model's after the step.
 func (w *world) compare(state modelreplay.State) error {
 	vars := state.Vars
 	streams := mapOf(varOf(vars, "stream"))
@@ -418,7 +397,6 @@ func (w *world) compare(state modelreplay.State) error {
 				return err
 			}
 		}
-		// The reader takes exactly the records the model reads.
 		modelDue := kept && !reading && toInt(m["interest"]) != 0 && !m["closed"].(bool) && !m["ladder"].(bool) &&
 			(m["owed"].(bool) || (toInt(record(m["first"])["head"]) >= 0 && toInt(record(m["first"])["age"]) >= 2))
 		if got := kept && r.Due(w.clock); got != modelDue {
@@ -547,8 +525,6 @@ func (w *world) compareRecord(name string, r Record, m modelreplay.Record, readi
 	return nil
 }
 
-// memStream is the notification stream's part the listener publishes to: one stored copy for each
-// dedupe key that names its event, as JetStream's Nats-Msg-Id keeps.
 type memStream struct {
 	stored          map[string]contracts.Envelope
 	js              nats.JetStreamContext
@@ -580,8 +556,6 @@ func (s *memStream) Publish(env contracts.Envelope) error {
 		}
 		transportKey := key
 		if epoch := s.transportEpochs[payload.Number]; epoch != 0 {
-			// Closed-state compaction outlasts the stream window. Model forgotten
-			// transport IDs without forgetting any consumer receipt identity.
 			transportKey = "transport." + strconv.Itoa(epoch) + "." + key
 		}
 		ack, err := s.js.Publish(env.Topic, body, nats.MsgId(transportKey))
@@ -630,7 +604,6 @@ func (s *memStream) receive(number string, session int, head string) error {
 	if s.pendingSnapshot != nil {
 		s.pendingSnapshot(info)
 	}
-	// NumPending is only a snapshot. A publish acknowledgement can precede its update.
 	batch := max(1, int(info.NumPending))
 	deadline := time.Now().Add(time.Second)
 	for {
@@ -663,9 +636,6 @@ func (s *memStream) receiptKey(number string, session int, head string) string {
 	return number + "/" + strconv.Itoa(session) + "/" + head
 }
 
-// expireRetiredTransport projects sixty days onto this PR's transport state. It expires stored
-// messages and buffered copies and models forgotten transport IDs without shortening NATS's
-// duplicate window. Consumer receipt identities and counts survive unchanged.
 func (s *memStream) expireRetiredTransport(number string) error {
 	for key, env := range s.stored {
 		var payload Payload
@@ -694,7 +664,6 @@ func (s *memStream) expireRetiredTransport(number string) error {
 	return nil
 }
 
-// memBucket is a KV bucket in memory with JetStream's revision rules.
 type memBucket struct {
 	revision uint64
 	values   map[string]memValue
@@ -733,8 +702,6 @@ func (b *memBucket) Update(key string, value []byte, last uint64) (uint64, error
 	return b.revision, nil
 }
 
-// Delete purges key's generations through revision, as KV.Delete's stream purge does: a newer
-// generation stays, and a key that holds none is no error.
 func (b *memBucket) Delete(key string, revision uint64) error {
 	if v, ok := b.values[key]; ok && v.revision <= revision {
 		delete(b.values, key)
@@ -753,7 +720,6 @@ func (b *memBucket) Scan(_ context.Context, filter string, visit func(string, []
 	return nil
 }
 
-// keyMatches is NATS's subject match of a key against a filter of tokens, * and a final >.
 func keyMatches(filter, key string) bool {
 	f, k := strings.Split(filter, "."), strings.Split(key, ".")
 	for i, t := range f {
@@ -767,10 +733,6 @@ func keyMatches(filter, key string) bool {
 	return len(f) == len(k)
 }
 
-// ITF value helpers.
-
-// varOf is the model's variable name: Quint names a variable of an instance by its module path,
-// stall_notice_envoy_conformance::stall_notice_envoy::<name>.
 func varOf(vars modelreplay.Record, name string) modelreplay.Value {
 	if v, ok := vars[name]; ok {
 		return v

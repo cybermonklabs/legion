@@ -1,15 +1,3 @@
-// Package wake is the broker's one best-effort side channel: a POST to Envoy's
-// notifications.agent.<sessionID> subject via /v1/messages/send so a session already watching
-// for wake events knows a secret decision landed. /v1/messages/publish rejects any
-// notifications.agent.* topic outright (cmd/listener/api.go's publishHandler:
-// "cannot publish to agent topics; use /v1/messages/send for direct agent messages"), so this
-// targets the session directly with target_session instead of publishing to that topic. The
-// body is the listener's own (listenerwire.SendRequest). The envelope's source is "envoy" — the
-// platform's own enum (contracts.Envelope.Validate) has no "agent-secrets" entry, and the broker
-// is a backend service speaking on the platform's behalf here, not an agent session, so "agent"
-// would misrepresent it. Notify never reports failure to its caller and never blocks the
-// decision it announces on Envoy being reachable — the client's own status poll is always the
-// authority, this is only a nudge to check sooner.
 package wake
 
 import (
@@ -17,22 +5,30 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/listenerconn"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// Envoy sends a "secret request <state>" notification directly to the target session, presenting
-// the broker's own platform identity (Account, read afresh for each notice) as its bearer: the
-// listener admits the account that token names, as it admits every caller's, so no bearer is
-// shared between the broker and the listener's other callers.
+// Envoy sends wakes through the listener at URL (POST /v1/messages/send), which stores each on its
+// session's agent subject.
 type Envoy struct {
 	URL     string
 	Account ciphertoken.Account
 	HTTP    *http.Client
+}
+
+// NewHTTPClient returns the client that sends a wake to the listener. It closes an idle connection
+// after listenerconn.ClientIdleLimit, before the listener does, since a wake whose send fails waits for
+// its repeat.
+func NewHTTPClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.IdleConnTimeout = listenerconn.ClientIdleLimit
+	return &http.Client{Timeout: 10 * time.Second, Transport: transport}
 }
 
 type secretRequestPayload struct {
@@ -41,52 +37,48 @@ type secretRequestPayload struct {
 	State     string `json:"state"`
 }
 
-// Notify tells sessionID that requestID reached state. Any failure — building the request,
-// reaching Envoy, or a non-2xx response (including a 404 for a session that is no longer live) —
-// is logged with slog.Warn and otherwise ignored: the caller has already applied the decision
-// and this is only a best-effort nudge.
-func (e Envoy) Notify(ctx context.Context, sessionID, requestID, state string) {
-	payload, err := json.Marshal(secretRequestPayload{
-		Type:      "secret-request",
-		RequestID: requestID,
-		State:     state,
-	})
+func (e *Envoy) send(ctx context.Context, owed owedWake) (eventID string, err error) {
+	message, err := owed.message()
 	if err != nil {
-		slog.Warn("wake envoy: marshal payload", "session", sessionID, "request", requestID, "error", err)
-		return
+		return "", refusedError{err}
 	}
-	payloadText := string(payload)
 	body, err := json.Marshal(listenerwire.SendRequest{
 		MessageBody: listenerwire.MessageBody{
-			Source:  "envoy",
-			Message: "secret request " + state,
-			Payload: &payloadText,
+			Source:         message.Source,
+			Message:        message.Text,
+			Payload:        message.Payload,
+			IdempotencyKey: owed.Nonce,
 		},
-		TargetSession: sessionID,
+		TargetSession: owed.SessionID,
 	})
 	if err != nil {
-		slog.Warn("wake envoy: marshal body", "session", sessionID, "request", requestID, "error", err)
-		return
+		return "", refusedError{fmt.Errorf("encode the send: %w", err)}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.URL+"/v1/messages/send", bytes.NewReader(body))
 	if err != nil {
-		slog.Warn("wake envoy: build request", "session", sessionID, "request", requestID, "error", redact.Error(err, e.URL))
-		return
+		return "", fmt.Errorf("build the send: %w", redact.Error(err, e.URL))
 	}
 	bearer, err := e.Account.Read()
 	if err != nil {
-		slog.Warn("wake envoy: read the broker's account token", "session", sessionID, "request", requestID, "error", err)
-		return
+		return "", fmt.Errorf("read the broker's account token: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+bearer)
+	req.Header.Set(listenerwire.ReadsHeader, listenerwire.ReadsKeyTaken)
 	resp, err := e.HTTP.Do(req)
 	if err != nil {
-		slog.Warn("wake envoy: send", "session", sessionID, "request", requestID, "error", redact.Error(err, e.URL))
-		return
+		return "", fmt.Errorf("send to the listener: %w", redact.Error(err, e.URL))
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		slog.Warn("wake envoy: send", "session", sessionID, "request", requestID, "status", resp.StatusCode, "error", fmt.Sprintf("unexpected status %d", resp.StatusCode))
+	switch code := resp.StatusCode; {
+	case code >= 400 && code < 500 && code != http.StatusUnauthorized && code != http.StatusForbidden && code != http.StatusTooManyRequests:
+		return "", refusedError{fmt.Errorf("the listener answered status %d", code)}
+	case code < 200 || code >= 300:
+		return "", fmt.Errorf("the listener answered status %d", code)
 	}
+	var sent listenerwire.SendResponse
+	if err := json.NewDecoder(resp.Body).Decode(&sent); err != nil {
+		return "", fmt.Errorf("read the listener's answer: %w", err)
+	}
+	return sent.EventID, nil
 }

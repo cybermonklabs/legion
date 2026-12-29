@@ -36,6 +36,13 @@ func readPatches(ctx context.Context, r *gitx.Repo, m Manifest) error {
 	if len(m.Patches) == 0 {
 		return nil
 	}
+	held, err := r.Exists(ctx, m.PatchesBase+"^{commit}")
+	if err != nil {
+		return fmt.Errorf("patches_base %s: %w", m.PatchesBase, err)
+	}
+	if !held {
+		return notOnMain(m.PatchesBase)
+	}
 	base, err := r.Commit(ctx, m.PatchesBase)
 	if err != nil {
 		return fmt.Errorf("patches_base %s: %w", m.PatchesBase, err)
@@ -48,7 +55,6 @@ func readPatches(ctx context.Context, r *gitx.Repo, m Manifest) error {
 		if err != nil {
 			return fmt.Errorf("patches %s: %w", refuse.Path(p), err)
 		}
-		// Only index headers are inspected here. Git parses and applies the diff itself.
 		section, indexed := false, false
 		for line := range bytes.SplitSeq(data, []byte{'\n'}) {
 			if bytes.HasPrefix(line, []byte("diff --git ")) {
@@ -74,4 +80,22 @@ func readPatches(ctx context.Context, r *gitx.Repo, m Manifest) error {
 		}
 	}
 	return nil
+}
+
+func onMain(ctx context.Context, r *gitx.Repo, m Loaded, main string) error {
+	if len(m.Patches) == 0 {
+		return nil
+	}
+	reached, err := r.IsAncestor(ctx, m.PatchesBase, main)
+	if err != nil {
+		return fmt.Errorf("patches_base %s: %w", m.PatchesBase, err)
+	}
+	if !reached {
+		return badMap(m.Dir+"/manifest.json", notOnMain(m.PatchesBase))
+	}
+	return nil
+}
+
+func notOnMain(patchesBase string) error {
+	return fmt.Errorf("patches_base %s is not a commit of main: a squash merge leaves a commit of the move's own branch out of main", patchesBase)
 }

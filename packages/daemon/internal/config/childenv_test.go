@@ -10,10 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/envlisting"
 )
 
-// A key command (an App's private_key_command, a model provider's api_key_command), and the secrets
-// command a provider key runs, start without either raw NATS seed the daemon holds.
 func TestTheDaemonsKeyCommandsGetNoNATSSeed(t *testing.T) {
-	// Unique values, so that only a variable a seed reached can hold one (envlisting).
 	paneSeed, daemonSeed := envlisting.Unique("pane-seed-"), envlisting.Unique("daemon-seed-")
 	t.Setenv("NATS_NKEY_SEED", paneSeed)
 	t.Setenv("NATS_DAEMON_NKEY_SEED", daemonSeed)

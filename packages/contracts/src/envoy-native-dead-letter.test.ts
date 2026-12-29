@@ -41,26 +41,18 @@ test("inherited identities distinguish predecessor mailboxes and retain repeat i
   expect(deadLetterIdentity(first)).toBe(deadLetterIdentity(repeat));
 });
 
-const HOLDER_KEYS = ["holder", "holder_generation", "holder_epoch"];
+const HOLDER_KEYS = ["holder", "holder_epoch"];
 
-/** The vector named `name`: its record as plain JSON values, and the identity its body decodes to. */
 function vectorNamed(name: string): { record: Record<string, unknown>; identity: string } {
   const row = vectors.records.find((candidate) => candidate.name === name);
   if (row === undefined) throw new Error(`no dead-letter vector is named ${name}`);
   return { record: row.record, identity: deadLetterIdentity(decodeDeadLetter(row.json)) };
 }
 
-/** `record` without the fields `keys` names. */
 function without(record: Record<string, unknown> | undefined, keys: readonly string[]) {
   return Object.fromEntries(Object.entries(record ?? {}).filter(([key]) => !keys.includes(key)));
 }
 
-// The role form carries the holder pair of the refusal and keys its copy by the mailbox stream
-// identity, the mailbox subject and the sequence alone: a replica's record after a holder change
-// names the first writer's copy, and a subject and sequence reused under another stream identity
-// name another copy. Its recipient is held to roleDeadLetterSubject by the encoder and the decoder,
-// and each recipient vector's identity names a mailbox subject within SUBJECT_MAX_BYTES, so the
-// recipient check alone refuses it, with its own reason.
 describe("TestRoleDeadLetterVectors", () => {
   const role = vectors.role as {
     one_copy: [string, string];
@@ -69,17 +61,17 @@ describe("TestRoleDeadLetterVectors", () => {
     recipients: { name: string; json: string; reason: string }[];
   };
 
-  test("each role-form record carries its holder pair, which its identity leaves out", () => {
+  test("each role-form record carries its holder and the holder's epoch, which its identity leaves out", () => {
     const roles = vectors.records.filter((row) => row.record.form === "role");
     expect(roles.length).toBeGreaterThanOrEqual(3);
     for (const row of roles) {
       const got = decodeDeadLetter(row.json);
       if (got.form !== "role") throw new Error(`${row.name} decodes as the ${got.form} form`);
       const record: Record<string, unknown> = row.record;
-      expect<unknown>({
+      expect<unknown>({ name: row.name, holder: [got.holder, got.holder_epoch] }).toEqual({
         name: row.name,
-        holder: [got.holder, got.holder_generation, got.holder_epoch],
-      }).toEqual({ name: row.name, holder: HOLDER_KEYS.map((key) => record[key]) });
+        holder: HOLDER_KEYS.map((key) => record[key]),
+      });
       expect(HOLDER_KEYS.every((key) => record[key] !== undefined)).toBe(true);
       expect(Object.keys(JSON.parse(deadLetterIdentity(got)))).toEqual([
         "mailbox_stream_id",
@@ -89,7 +81,7 @@ describe("TestRoleDeadLetterVectors", () => {
     }
   });
 
-  test("two records of one copy that differ only in the holder pair have one identity", () => {
+  test("two records of one copy that differ only in the holder and its epoch have one identity", () => {
     const [first, second] = role.one_copy.map(vectorNamed);
     expect(without(first?.record, HOLDER_KEYS)).toEqual(without(second?.record, HOLDER_KEYS));
     expect(HOLDER_KEYS.map((key) => first?.record[key])).not.toEqual(

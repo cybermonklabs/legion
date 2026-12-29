@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The one-shot credential's helper runs at once while the process forks beside its write: git runs
-// the helper by its path, with `get`, as soon as a clone or fetch asks for the credential, and the
-// daemon starts git, gh and tmux from many goroutines. Each run makes the credential, runs its
-// helper as git does, checks that it answered the token, and removes the credential.
 func TestTheProvisioningHelperRunsWhileTheProcessForks(t *testing.T) {
 	t.Parallel()
 	parent := t.TempDir()

@@ -17,7 +17,7 @@ func TestHalfRetirementRechecksFactsAndConcurrentConsumption(t *testing.T) {
 			g := group(t, p, "acme/widgets", day)
 			record(t, s, g)
 			parent := mergebot.Staging{Repo: g.Repo, ID: newID(t), Group: g.ID, BaseSHA: g.BaseSHA, Members: g.Members[:2]}
-			if ok, err := s.StartStaging(t.Context(), parent); err != nil || !ok {
+			if ok, err := s.StartStaging(t.Context(), parent, nil); err != nil || !ok {
 				t.Fatal(ok, err)
 			}
 			half := []int{parent.Members[0].Number}
@@ -66,7 +66,7 @@ func TestHalfRetirementRechecksFactsAndConcurrentConsumption(t *testing.T) {
 			var child mergebot.Staging
 			if kind == "another_pod_started_half" {
 				child = mergebot.Staging{Repo: g.Repo, ID: newID(t), Group: g.ID, HalfOf: parent.ID, BaseSHA: g.BaseSHA, Members: parent.Members[:1]}
-				if ok, err := s.StartStaging(t.Context(), child); err != nil || !ok {
+				if ok, err := s.StartStaging(t.Context(), child, nil); err != nil || !ok {
 					t.Fatal(ok, err)
 				}
 			}

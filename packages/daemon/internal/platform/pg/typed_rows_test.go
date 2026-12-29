@@ -9,10 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The rows of a typed statement give no connection: a statement sent on Rows.Conn would pass none
-// of the typed transaction's rules, and a commit sent there ends the transaction. A read-only
-// transaction counted in api reads rows through Query and through a batch, and takes their
-// connection; with none, nothing is committed and no lock outside the registry is left held.
 func TestTheRowsOfATypedStatementGiveNoConnection(t *testing.T) {
 	t.Parallel()
 	for _, how := range []string{"Query", "SendBatch"} {
@@ -73,10 +69,6 @@ func TestTheRowsOfATypedStatementGiveNoConnection(t *testing.T) {
 	}
 }
 
-// Reflection over the rows of a typed statement reaches no connection either: an exported field
-// of a wrapper can be read and called through reflect, so the driver's rows are an unexported
-// field. A read-only transaction counted in api takes whatever connection reflection finds, on
-// rows from Query and from a batch, and sends a commit, a write and a session lock on it.
 func TestReflectionOverTypedRowsReachesNoConnection(t *testing.T) {
 	t.Parallel()
 	for _, how := range []string{"Query", "SendBatch"} {
@@ -143,9 +135,6 @@ func TestReflectionOverTypedRowsReachesNoConnection(t *testing.T) {
 	}
 }
 
-// reachableExec is the Exec of a connection that reflection reaches through a field of v, and
-// whether it found one: reflect can read and call an exported field, so a driver value embedded
-// by name hands out its connection around the wrapper's own Conn.
 func reachableExec(v any) (reflect.Value, bool) {
 	value := reflect.ValueOf(v)
 	if value.Kind() != reflect.Struct {
@@ -169,10 +158,6 @@ func reachableExec(v any) (reflect.Value, bool) {
 	return reflect.Value{}, false
 }
 
-// Every statement of the typed transaction passes the argument rule (storableArgs): a string bound
-// by name, in pgx.NamedArgs or pgx.StrictNamedArgs, is stored with the store's text rule applied,
-// as a positional one is (the control) and as a COPY value is. The rule cleans a copy of a named
-// map (storableNamed), so the caller's map keeps its own string after the send.
 func TestEveryTypedStatementPassesTheArgumentRule(t *testing.T) {
 	t.Parallel()
 	pool, _ := tracedPool(t, "legion_pg_argument_rule")
@@ -206,7 +191,6 @@ func TestEveryTypedStatementPassesTheArgumentRule(t *testing.T) {
 	if named["body"] != "named\x00nul" || strict["body"] != "strict\x00nul" {
 		t.Errorf("the caller's maps after the send hold %v and %v, want their own strings: the rule cleans a copy", named["body"], strict["body"])
 	}
-	// PostgreSQL holds no NUL in text, so a stored row is one the rule cleaned.
 	var stored int
 	if err := pool.QueryRowText(context.Background(), "select count(*) from statement_text").Scan(&stored); err != nil {
 		t.Fatal(err)

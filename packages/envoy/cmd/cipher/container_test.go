@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 )
 
-// containerBroker is a stand-in broker for `container set`: its settings declare two kinds for
-// the people of example.com, githubtoken, a stored value at agent or human tier, and github, a
-// github-app at agent tier, and its container route answers created and served with the tier the
-// body named. It keeps each call it was sent, with its body.
 type containerBroker struct {
 	*httptest.Server
 	mu    sync.Mutex
@@ -58,10 +54,6 @@ func (b *containerBroker) seen() ([]string, map[string]string) {
 	return append([]string(nil), b.calls...), b.body
 }
 
-// TestContainerSetStoresTheValueInTheBodyOfACallTheHelperSigns: the form reads the value from
-// standard input and sends it in the body of the container route, under the launcher proof the
-// helper signed, never in the URL or the output; a kind the broker does not declare and a tier the
-// kind does not offer are refused before any value is read or any container call is sent.
 func TestContainerSetStoresTheValueInTheBodyOfACallTheHelperSigns(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
@@ -107,10 +99,6 @@ func TestContainerSetStoresTheValueInTheBodyOfACallTheHelperSigns(t *testing.T) 
 	}
 }
 
-// TestContainerSetStoresAGitHubApp: a person's App key, read from standard input, passes the
-// form's own github-app check and is sent as the body of the container call, and the broker's
-// answer that it serves github.ada, which it does through the App's access words, ends the form
-// with exit 0.
 func TestContainerSetStoresAGitHubApp(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)

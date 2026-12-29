@@ -1,23 +1,20 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestADaemonsRolePublishUnderItsOwnSessionAsksForReceipts: the publish route marks a role
-// message's keep with the sender's ask for receipts (Envoy-Keep-Receipts, bus.Keep.Receipts) for a
-// publish on a Legion daemon's own broker token that names the daemon's own session as its sender
-// (daemonSendsAsItself), and for no other: every forward and kept copy of the message then owes a
-// receipt, and its dead letter carries the daemon's key. Each row publishes to a role nobody holds,
-// so the message is kept on the role's lane (202), and reads the kept copy's headers. The controls
-// are the shared bearer naming the daemon's session, which any caller of the route can name, and
-// an agent's token naming its own session: neither copy asks.
 func TestADaemonsRolePublishUnderItsOwnSessionAsksForReceipts(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerRig(t)
@@ -54,22 +51,9 @@ func TestADaemonsRolePublishUnderItsOwnSessionAsksForReceipts(t *testing.T) {
 	}
 }
 
-// TestADaemonsRolePublishToALiveHolderOwesItsReceiptInTheForward: a Legion daemon's notice core ends
-// a notice at the receipt its recipient's session sends once it takes the message, so the publish
-// route's forward to a live holder must carry the receipt it owes in its headers: the relay that
-// hands the frame to the holder's session reads it there (bus.KeepOf, sessionRelays) and stores it
-// on the daemon's report subject at the session's done, which the relay receipt tests show for a
-// frame that carries one. The receipt is named for the role and the forward's own Nats-Msg-Id, so
-// the stream holds one per message and holder, and it carries the key the daemon gave the message,
-// which the notice core maps it back by. The controls owe none: the shared bearer naming the
-// daemon's session and an agent's token naming its own session ask for no receipts
-// (daemonSendsAsItself), and the daemon's publish with keep false is one the route never keeps for
-// the role's next holder, so no dead letter or receipt is owed for it.
 func TestADaemonsRolePublishToALiveHolderOwesItsReceiptInTheForward(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerRig(t)
-	// A forward to a live holder first reads the route's own confirmation record
-	// (roleSend.settledBeforeForward), which main wires and the broker rig leaves out.
 	rig.deps.confirmed = newConfirmedRecord(t)
 	const (
 		daemonToken = "access-token-of-the-live-receipt-daemon"
@@ -79,7 +63,6 @@ func TestADaemonsRolePublishToALiveHolderOwesItsReceiptInTheForward(t *testing.T
 	rig.broker.Says(daemonToken, daemonAnswer("EXAMPLE", "ada@example.com", rig.caller.JKT()))
 	rig.broker.Says(agentToken, sessionAnswer(agent, "ada@example.com", rig.caller.JKT()))
 	keepNone := false
-	// Each row has a key of its own, so no row's send reads as a repeat of another's.
 	for _, row := range []struct {
 		name, token, sender, role, holder, key string
 		keep                                   *bool
@@ -114,17 +97,143 @@ func TestADaemonsRolePublishToALiveHolderOwesItsReceiptInTheForward(t *testing.T
 			if row.owes {
 				want = bus.KeptReceipt{ID: receiptKeyPrefix + row.role + "." + msgID, Key: row.key, Role: row.role}
 			}
-			if got := bus.KeepOf(forward.Header).Receipt; got != want {
+			if got := bus.KeepOf(forward.Subject, forward.Header).Receipt; got != want {
 				t.Fatalf("the forward to %s owes the receipt %+v (headers %v), want %+v", row.holder, got, forward.Header, want)
 			}
 		})
 	}
 }
 
-// publishForReceipts sends body to the publish route under the broker token token, or, when token is
-// empty, under the shared bearer on the listener that requires it and takes broker tokens beside it
-// (rig.daemon): the bearer every caller of that listener holds, which a row presents to name a
-// daemon's session without the daemon's token.
+func checkKeptDaemonOutboxReceiptDoesNotNameAWorkerSender(t *testing.T) {
+	t.Helper()
+	rig := newBrokerRig(t)
+	rig.deps.confirmed = newConfirmedRecord(t)
+	url := testnats.URL(t)
+	const daemon, unrelated, person = "receipt-daemon-access", "receipt-other-access", "receipt-person-access"
+	rig.broker.Says(daemon, daemonAnswer("EXAMPLE", "ada@example.com", rig.caller.JKT()))
+	rig.broker.Says(unrelated, daemonAnswer("OTHER", "ada@example.com", rig.caller.JKT()))
+	rig.broker.Says(person, sessionAnswer("ses_person", "ada@example.com", rig.caller.JKT()))
+	for _, row := range []struct {
+		name, token, role, source, key string
+		keep                           bool
+		status                         int
+		project                        string
+	}{
+		{"kept", daemon, "legion-example-example-51-implementer", "", "legion-outbox:51", true, http.StatusOK, "EXAMPLE"},
+		{"no keep", daemon, "legion-example-example-52-implementer", "", "legion-outbox:52", false, http.StatusOK, ""},
+		{"unreserved key", daemon, "legion-example-example-53-implementer", "", "a-user-key", true, http.StatusOK, ""},
+		{"bearer", "", "legion-example-example-54-implementer", "", "legion-outbox:54", true, http.StatusOK, ""},
+		{"unrelated daemon", unrelated, "legion-example-example-55-implementer", "", "legion-outbox:55", true, http.StatusOK, ""},
+		{"wrong project", daemon, "legion-other-other-56-implementer", "", "legion-outbox:56", true, http.StatusOK, ""},
+		{"another source", daemon, "legion-example-example-57-implementer", "legion-daemon:OTHER", "legion-outbox:57", true, http.StatusForbidden, ""},
+		{"person", person, "legion-example-example-58-implementer", "", "legion-outbox:58", true, http.StatusOK, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			holder := "ses_receipt_" + row.role
+			claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, row.role, nil)
+			var receiver *sessionStandIn
+			if row.project != "" {
+				receiver = startReceiptRouteHolder(t, rig, url, holder)
+			}
+			recorder := publishForReceipts(t, rig, row.token, messageJSON(t, map[string]any{
+				"topic":          contracts.RoleTopicPrefix + row.role,
+				"message":        "A notice to this holder only.",
+				"dedupe_key":     row.key,
+				"keep":           row.keep,
+				"source_session": row.source,
+			}, nil))
+			if recorder.Code != row.status {
+				t.Fatalf("publish answered %d %s, want %d", recorder.Code, recorder.Body, row.status)
+			}
+			stored, err := rig.deps.client.JS().GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(holder))
+			if row.status == http.StatusForbidden {
+				if !errors.Is(err, natsgo.ErrMsgNotFound) {
+					t.Fatalf("the refused request stored a forward: %v, %v", stored, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var frame contracts.Envelope
+			if err := json.Unmarshal(stored.Data, &frame); err != nil || frame.Source != "agent" || frame.SourceSession != "" {
+				t.Fatalf("the worker did not receive the original anonymous frame: %+v (%v)", frame, err)
+			}
+			receipt := bus.KeepOf(stored.Subject, stored.Header).Receipt
+			if receipt.Project != row.project || (receipt.ID != "") != (row.project != "") {
+				t.Fatalf("receipt header %+v; want only the proved project %q", receipt, row.project)
+			}
+			if receiver == nil {
+				return
+			}
+			var published contracts.Envelope
+			if err := json.Unmarshal(recorder.Body.Bytes(), &published); err != nil || published.EventID == "" || frame.EventID != published.EventID {
+				t.Fatalf("publish answered %s (%v), want the recorded event %s", recorder.Body, err, frame.EventID)
+			}
+			taken := receiver.receive(t, 1)[0]
+			if taken.seq != stored.Sequence || taken.item.EventID != frame.EventID || taken.item.Source != "agent" || taken.item.SourceSession != "" {
+				t.Fatalf("holder %s received %+v at %d, want anonymous event %s at %d", holder, taken.item, taken.seq, frame.EventID, stored.Sequence)
+			}
+			const subject = "notifications.legion.EXAMPLE.reports"
+			if reports := reportsOn(t, rig.deps.client, subject); len(reports) != 0 {
+				t.Fatalf("the stream holds %+v on %s before the holder answered done, want none", reports, subject)
+			}
+			receiver.reply(taken, bus.RelayReplyDone)
+			awaitAcked(t, rig.deps.consumers.consumers, holder, taken.seq)
+			reports := reportsOn(t, rig.deps.client, subject)
+			if len(reports) != 1 {
+				t.Fatalf("after the holder answered done, stored %d receipts on %s, want one: %+v", len(reports), subject, reports)
+			}
+			answer := reports[0]
+			if answer.Source != "envoy" || answer.SourceSession != "" || answer.Topic != subject || answer.DedupeKey != receipt.ID ||
+				answer.SourceEventID != published.EventID || answer.SourceDedupeKey != row.key ||
+				!strings.Contains(answer.Payload, "Session "+holder+", which holds role "+row.role+", took ") {
+				t.Fatalf("stored receipt %+v, want %s on %s for event %s, key %s and holder %s", answer, receipt.ID, subject, published.EventID, row.key, holder)
+			}
+		})
+	}
+}
+
+func startReceiptRouteHolder(t *testing.T, rig *brokerRig, url, holder string) *sessionStandIn {
+	t.Helper()
+	config := *rig.deps.delivery
+	config.machineID = "test-machine"
+	relays, err := startSessionRelays(rig.deps.consumers, config, &bindEvidenceHolder{})
+	if err != nil {
+		t.Fatalf("start the role holder's session relay: %v", err)
+	}
+	t.Cleanup(func() {
+		testwait.Returns(t, "the receipt test's session relay to stop", func() { relays.stop(testwait.Context(t)) })
+	})
+	relays.receiptWait = untilGiveUp(t)
+	relays.setOwned(true)
+	receiver := startSessionStandIn(t, url, holder, nil)
+	answer := rig.call(t, rig.open, http.MethodPost, "", "/v1/interests/subscribe", consumerRegistration(holder, "receipt-route"))
+	var registration subscribeAnswer
+	if err := json.Unmarshal(answer.Body.Bytes(), &registration); err != nil || answer.Code != http.StatusOK || registration.Delivery == nil || registration.Delivery.Mode != "consumer" {
+		t.Fatalf("register the role holder: %d %s (%v), want 200 with consumer delivery", answer.Code, answer.Body.String(), err)
+	}
+	return receiver
+}
+
+func TestVacantDaemonOutboxStillRefusesAndWakesWithoutKeeping(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerRig(t)
+	const token, role = "receipt-daemon-vacant", "legion-example-example-59-implementer"
+	rig.broker.Says(token, daemonAnswer("EXAMPLE", "ada@example.com", rig.caller.JKT()))
+	wakes := reportWakes(t, rig.deps)
+	recorder := publishForReceipts(t, rig, token, messageJSON(t, map[string]any{
+		"topic": contracts.RoleTopicPrefix + role, "message": "A vacant role notice.", "dedupe_key": "legion-outbox:59", "keep": true,
+	}, nil))
+	if recorder.Code != http.StatusNotFound || !strings.Contains(recorder.Body.String(), "names no source_session") {
+		t.Fatalf("the unheld publish took a different ownership path: %d %s", recorder.Code, recorder.Body)
+	}
+	if msg, err := rig.deps.client.JS().GetLastMsg(bus.Stream, bus.KeptRoleSubject(role)); !errors.Is(err, natsgo.ErrMsgNotFound) {
+		t.Fatalf("the unheld role unexpectedly stored the notice: %v %v", msg, err)
+	}
+	awaitWake(t, wakes, wakeKindRole, role)
+}
+
 func publishForReceipts(t *testing.T, rig *brokerRig, token, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	if token != "" {

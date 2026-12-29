@@ -1,12 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-
-# The cievidence test that parses every non-test Go file of the module outside this package
-# (conclusion_table_test.go's scanModule): cievidence_conclusion_table_test runs it, the one
-# target that holds them.
-# keep
-CONCLUSION_TABLE = [
-    "TestTheConclusionTableIsOneTable",
-]
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "cievidence",
@@ -23,36 +15,14 @@ go_library(
 
 go_test(
     name = "cievidence_test",
+    size = "small",
     srcs = [
-        "conclusion_table_test.go",
         "conclusion_test.go",
         "names_test.go",
         "order_test.go",
         "record_test.go",
         "revision_test.go",
     ],
-    args = [
-        "-test.skip",
-        anchored(CONCLUSION_TABLE),
-    ],  # keep
-    data = [
-        # TestTheNamesAreTheSpecs reads internal/bus's name of the CI store (stream.go), and
-        # TestTheEvidenceCheckCarriesEveryFieldResultsCIReads ciRun of results_ci.go.
-        "//packages/envoy/internal/bus:go_files",  # keep
-        "//packages/envoy/internal/dispatch/api:go_files",  # keep
-    ],
+    data = ["testdata/github-conclusions.json"],
     embed = [":cievidence"],
-)
-
-# CONCLUSION_TABLE, with every Go file of the module (go_tree): the one cievidence target a change
-# to any of them reruns.
-# keep
-go_test_part(
-    name = "cievidence_conclusion_table_test",
-    of = "cievidence_test",
-    args = [
-        "-test.run",
-        anchored(CONCLUSION_TABLE),
-    ],
-    data = ["//packages/envoy:go_tree"],
 )

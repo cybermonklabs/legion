@@ -1,6 +1,8 @@
 import { type FormEvent, type ReactNode, useRef, useState } from "react";
 
 import type { AgentToken, DispatchTokenScope } from "../../api/types";
+import { heldChoice, heldField } from "../../components/held-press";
+import { MultiSelect } from "../../components/MultiSelect";
 import {
   hasFocusVisibleRing,
   primaryButton,
@@ -42,21 +44,10 @@ const submitButton = `min-h-11 ${primaryButton}`;
 
 const groupLegend = `text-xs font-semibold ${textSecondaryOnSurface}`;
 
-/** A token's prefix as the list and the dialogs show it. */
 export function tokenPrefix(token: AgentToken): string {
   return `dsp_${token.prefix}`;
 }
 
-/**
- * The dialog a token's Edit opens, and a tap on its name on a phone: its whole name in the
- * title, its prefix and its expiry under it, and its scopes. A live token that writes shows its
- * scope boxes with what each allows, starting from what it holds, and Save sends the whole set
- * the boxes then hold (`onSave`); a set that is what the token holds sends nothing. A read-only
- * token's scopes never change, and an ended token can no longer be changed, so the dialog of
- * either shows its scopes as words, with Close. `live` is whether the token is neither revoked
- * nor expired; `saving` holds Save and the boxes while the change is out; `refusal` is the
- * change's refusal, drawn above the buttons.
- */
 export function EditTokenDialog({
   live,
   now,
@@ -72,17 +63,15 @@ export function EditTokenDialog({
   offered: readonly DispatchScopeChoice<WritingTokenScope>[];
   onCancel: () => void;
   onSave: (scopes: WritingTokenScope[]) => void;
+  // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   refusal: ReactNode;
   saving: boolean;
   token: AgentToken;
 }): ReactNode {
   const held = heldScopes(token.scopes);
   const editable = live && !held.includes("read");
-  // The words of the token's set its boxes stand for, in the contract's order.
   const writing = WRITING_TOKEN_SCOPES.filter((scope) => held.includes(scope));
   const [chosen, setChosen] = useState<readonly WritingTokenScope[]>(writing);
-  // An expiry this build cannot read (`readExpiry`) is not named: the line under the title holds
-  // the prefix alone.
   const expiry = readExpiry(token.expires_at);
   const standing =
     token.revoked_at !== null
@@ -94,7 +83,6 @@ export function EditTokenDialog({
           : `expired ${fullDate(expiry)}`;
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    // A held Save is only `aria-disabled`, so its press still submits.
     if (saving) return;
     const same = writing.length === chosen.length && writing.every((each) => chosen.includes(each));
     if (same) onCancel();
@@ -128,14 +116,17 @@ export function EditTokenDialog({
       <div className="flex items-center justify-end gap-2">
         {editable ? (
           <>
+            {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
             <button className={secondaryButton} onClick={onCancel} type="button">
               Cancel
             </button>
+            {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
             <button aria-disabled={saving || undefined} className={submitButton} type="submit">
-              Save
+              {saving ? "Saving…" : "Save"}
             </button>
           </>
         ) : (
+          // biome-ignore lint/plugin: a native button; the shared design's migration replaces it
           <button className={secondaryButton} onClick={onCancel} type="button">
             Close
           </button>
@@ -145,68 +136,66 @@ export function EditTokenDialog({
   );
 }
 
-/** What the New token dialog mints: the label, the scopes its boxes hold and the expiry. */
 export interface NewTokenInput {
   readonly expiresAt: Date;
   readonly name: string;
+  readonly projects: readonly string[];
   readonly scopes: readonly DispatchTokenScope[];
 }
 
-/**
- * The dialog New token opens: the token's label, its scopes with what each allows (Act as you
- * and Approve to start with, `NEW_TOKEN_SCOPES`, as a mint that names none gets), and its
- * expiry, 90 days unless the reader picks 7, 30 or 366 days or a date, with the date it gives
- * under the choices. Create
- * token mints it (`onMint`); a label left empty, and a date that is not from tomorrow to 366
- * days ahead, send nothing. `offered` is the boxes the dialog draws; `minting` holds the boxes,
- * the expiry choices, the date and Create token while the mint is out; and `refusal` is the
- * mint's refusal, drawn above the buttons. `onLabelChange` runs on each edit of the label.
- */
 export function NewTokenDialog({
+  callerPending,
+  limited,
   minting,
   offered,
   onCancel,
   onLabelChange,
   onMint,
+  projectError,
+  projectKeys,
   refusal,
 }: {
+  callerPending: boolean;
+  limited: boolean;
   minting: boolean;
   offered: readonly DispatchScopeChoice<DispatchTokenScope>[];
   onCancel: () => void;
   onLabelChange: () => void;
   onMint: (input: NewTokenInput) => void;
+  projectError: boolean;
+  projectKeys: readonly string[] | undefined;
+  // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   refusal: ReactNode;
 }): ReactNode {
   const labelRef = useRef<HTMLInputElement>(null);
   const dateRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState("");
   const [scopes, setScopes] = useState<readonly DispatchTokenScope[]>(NEW_TOKEN_SCOPES);
+  const [projects, setProjects] = useState<string[]>([]);
+  const [choosingProjects, setChoosingProjects] = useState(false);
+  const projectRequired = limited && projects.length === 0;
+  const createHeld = minting || callerPending || projectRequired;
   const [choice, setChoice] = useState<ExpiryChoice>(DEFAULT_EXPIRY);
   const [date, setDate] = useState("");
-  // The dates the date input takes, and the expiry the choice gives, read against the clock as
-  // the dialog draws: the choice's words say the date a press now would give.
   const now = Date.now();
   const range = expiryDateRange(now);
   const expiry = expiryOf(choice, date, now);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    // A held Create token is only `aria-disabled`, so its press still submits.
-    if (name.trim() === "" || minting) return;
+    if (name.trim() === "" || createHeld) return;
     const expiresAt = expiryOf(choice, date, Date.now());
     if (expiresAt === undefined) {
       dateRef.current?.reportValidity();
       return;
     }
-    // The boxes the dialog draws now, and no word it does not: a Set P0 ticked before a later
-    // read of whoami named no p0 is no longer drawn, so the reader no longer sees it, and it is
-    // not sent.
     const drawn = scopes.filter((scope) => offered.some(({ id }) => id === scope));
-    onMint({ expiresAt, name, scopes: drawn });
+    onMint({ expiresAt, name, projects, scopes: drawn });
   };
   return (
     <ModalForm initialFocusRef={labelRef} onCancel={onCancel} onSubmit={submit} title="New token">
       <label className={`block text-sm font-medium ${textSecondaryOnSurface}`}>
         Label
+        {/* biome-ignore lint/plugin: a native input; the shared design's migration replaces it */}
         <input
           className={`mt-1 block min-h-11 w-full rounded-lg border px-3 py-2 text-sm font-normal outline-none ${inputClasses(true)} ${textPrimaryOnSurface}`}
           onChange={(event) => {
@@ -222,30 +211,47 @@ export function NewTokenDialog({
         <legend className={groupLegend}>Scopes</legend>
         <TokenScopeChoices
           chosen={scopes}
-          disabled={minting}
+          held={minting}
           offered={offered}
           onChoose={setScopes}
           subject="new token"
         />
       </fieldset>
+      {!limited && scopes.includes("read") ? null : (
+        <div className="space-y-1">
+          {limited ? <p className="text-sm">Choose at least one project.</p> : null}
+          <MultiSelect
+            ariaDisabled={minting}
+            emptyMessage={projectKeys === undefined ? "Loading projects…" : "No matching project."}
+            error={projectError ? "Could not load projects." : null}
+            label={limited ? "Projects for new token" : "Projects for private access"}
+            onChange={setProjects}
+            onOpenChange={setChoosingProjects}
+            open={choosingProjects}
+            options={projectKeys ?? []}
+            searchLabel="Search projects"
+            selected={projects}
+          />
+        </div>
+      )}
       <fieldset className="space-y-2">
         <legend className={groupLegend}>Expires</legend>
         <div className="flex flex-wrap gap-2">
           {EXPIRY_CHOICES.map(({ id, label }) => (
             <label
-              className={`inline-flex min-h-11 cursor-pointer items-center rounded-lg border px-3 text-sm has-focus-visible:ring-2 ${hasFocusVisibleRing} ${
+              className={`inline-flex min-h-11 cursor-pointer items-center rounded-lg border px-3 text-sm has-focus-visible:ring-2 has-refused:opacity-50 ${hasFocusVisibleRing} ${
                 choice === id
                   ? `${selectedCardBorder} ${selectedCardBg} ${textPrimaryOnSurface}`
                   : `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`
               }`}
               key={id}
             >
+              {/* biome-ignore lint/plugin: a native radio input; the shared design's migration replaces it */}
               <input
+                {...heldChoice(minting, () => setChoice(id))}
                 checked={choice === id}
                 className="sr-only"
-                disabled={minting}
                 name="agent-token-expiry"
-                onChange={() => setChoice(id)}
                 type="radio"
                 value={id}
               />
@@ -254,11 +260,12 @@ export function NewTokenDialog({
           ))}
         </div>
         {choice === "date" ? (
+          // biome-ignore lint/plugin: a native date input; the shared design's migration replaces it
           <input
+            {...heldField(minting)}
             aria-invalid={date !== "" && expiry === undefined ? true : undefined}
             aria-label="Expiry date"
-            className={`block min-h-11 rounded-lg border px-3 py-2 text-sm outline-none ${inputClasses(true)} ${textPrimaryOnSurface}`}
-            disabled={minting}
+            className={`block min-h-11 rounded-lg border px-3 py-2 text-sm outline-none refused:opacity-50 ${inputClasses(true)} ${textPrimaryOnSurface}`}
             max={range.max}
             min={range.min}
             onChange={(event) => setDate(event.target.value)}
@@ -277,11 +284,13 @@ export function NewTokenDialog({
       </fieldset>
       {refusal}
       <div className="flex items-center justify-end gap-2">
+        {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
         <button className={secondaryButton} onClick={onCancel} type="button">
           Cancel
         </button>
-        <button aria-disabled={minting || undefined} className={submitButton} type="submit">
-          Create token
+        {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
+        <button aria-disabled={createHeld || undefined} className={submitButton} type="submit">
+          {minting ? "Creating token…" : "Create token"}
         </button>
       </div>
     </ModalForm>

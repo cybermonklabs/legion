@@ -1,6 +1,7 @@
 package intake
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"slices"
@@ -10,19 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
-// scratchStatusWalk is the event log of one issue of a scratch Dispatch, the server the daemon's
-// tests start (internal/daemon's startScratchDispatch), as the answer of
-// `dispatch api --path /api/v1/issues/<scratch-key>/events` gives it. Its producer is a capture
-// run against that scratch server alone, which walks one issue through the events the status
-// readers tell apart: a session's creation, a person's rename, a person's write of the status the
-// issue already shows, a person's and a session's status changes, and a person's done. The tests
-// here require each of those cases to be in it, and the daemon's set-back tests read its moves in
-// the order the capture makes them.
 const scratchStatusWalk = "scratch-status-walk.json"
 
-// capturedIssueEvent is one issue event of a capture as the test reads it straight from its JSON,
-// apart from the decoder and StatusChangeOf: its raw bytes, issue key, type, sequence, actor's
-// kind, the status its payload leaves, its changed list and whether Dispatch sent one.
 type capturedIssueEvent struct {
 	raw        json.RawMessage
 	key        string
@@ -34,8 +24,6 @@ type capturedIssueEvent struct {
 	hasChanged bool
 }
 
-// capturedIssueEvents is every issue event of the capture name under testdata/dispatch-events, in
-// the log's order, and the count of its other events.
 func capturedIssueEvents(t *testing.T, name string) ([]capturedIssueEvent, int) {
 	t.Helper()
 	var events []capturedIssueEvent
@@ -74,23 +62,10 @@ func capturedIssueEvents(t *testing.T, name string) ([]capturedIssueEvent, int) 
 	return events, others
 }
 
-// movedStatus says whether the capture's own JSON shows the event moving the status: an
-// issue.closed, or an issue.updated whose changed list holds status. It is the test's statement
-// of the rule, written apart from statusChanged.
 func (e capturedIssueEvent) movedStatus() bool {
 	return e.typ == "issue.closed" || e.typ == "issue.updated" && slices.Contains(e.changed, "status")
 }
 
-// A decoded Dispatch issue event says whether it changed the issue's status
-// (DispatchIssue.StatusChanged) exactly as StatusChangeOf reads the same event, which the outbox's
-// set-back reads: both read the one rule (statusChanged). Every issue event of the captured walk
-// is read by both, and the walk holds each case the readers tell apart: the session's creation and
-// the person's rename change no status; the person's write of the status the issue already shows
-// carries a changed list that names no status (today's Dispatch sends it empty) and changes none;
-// a person's and a session's status change, and the person's done, an issue.closed, each change
-// it. A listing, a detail read and a route's own write carry no changed list and say false, and
-// so does an event of a Dispatch that sent none, captured before Dispatch sent the list; a close
-// says true whatever it carries.
 func TestADispatchIssueSaysWhetherItsEventChangedTheStatus(t *testing.T) {
 	t.Parallel()
 	events, _ := capturedIssueEvents(t, scratchStatusWalk)
@@ -172,7 +147,7 @@ func TestADispatchIssueSaysWhetherItsEventChangedTheStatus(t *testing.T) {
 			if strings.Contains(envelope.Payload, `"changed"`) {
 				t.Fatalf("the captured %s carries a changed list, want one from before Dispatch sent it", file)
 			}
-			decoded, err := decodeMessage(envelope.Topic, "CAPTURE", capturedRepositories, nil, data, nil)
+			decoded, err := decodeMessage(envelope.Topic, "CAPTURE", data, nil)
 			if err != nil {
 				t.Fatalf("decode %s: %v", file, err)
 			}
@@ -191,18 +166,17 @@ func TestADispatchIssueSaysWhetherItsEventChangedTheStatus(t *testing.T) {
 	})
 }
 
-// The newest status change of a page of an issue's event log (NewestStatusChangeTo) names the
-// status its event leaves the issue at and its actor's kind, paired by sequence with the change
-// StatusChangeOf reads. Over each page of the captured walk that starts after the session's first
-// retro and ends at a later event, the answer is the page's last event that moved the status, as
-// the capture's own JSON shows it, with that event's status and actor kind; a page that holds no
-// such event answers nil. The pages the outbox's set-back finish tells apart are among them: one
-// ending on the person's move back to in_progress, one on the session's later retro, one on the
-// person's retro and one on the person's done.
 func TestTheNewestStatusChangeNamesItsStatusAndItsActorsKind(t *testing.T) {
 	t.Parallel()
 	raw := readDispatchEvents(t, scratchStatusWalk)
 	events, _ := capturedIssueEvents(t, scratchStatusWalk)
+	statusAt := make(map[int64]string)
+	for event, err := range walkIssueEvents(raw) {
+		if err != nil {
+			t.Fatalf("read the captured status walk: %v", err)
+		}
+		statusAt[event.Seq] = event.Status
+	}
 	var sessionRetro int64
 	for _, event := range events {
 		if event.movedStatus() && event.actorKind == "session" && event.status == "retro" {
@@ -236,7 +210,7 @@ func TestTheNewestStatusChangeNamesItsStatusAndItsActorsKind(t *testing.T) {
 				want = &events[i]
 			}
 		}
-		got, err := NewestStatusChangeTo(page)
+		got, err := NewestStatusChange(page, seqOf(raw[end]))
 		if err != nil {
 			t.Fatalf("the page after %d through %d: %v", sessionRetro, seqOf(raw[end]), err)
 		}
@@ -245,7 +219,7 @@ func TestTheNewestStatusChangeNamesItsStatusAndItsActorsKind(t *testing.T) {
 			t.Fatalf("the page after %d through %d answers %+v, want nil: it moved no status", sessionRetro, seqOf(raw[end]), got)
 		case want == nil:
 			continue
-		case got == nil || got.Seq != want.seq || !got.Changed || got.Status != want.status || got.Actor.Kind != want.actorKind:
+		case got == nil || got.Seq != want.seq || !got.Changed || statusAt[got.Seq] != want.status || got.Actor.Kind != want.actorKind:
 			t.Fatalf("the page after %d through %d answers %+v, want the move at %d to %s by a %s", sessionRetro, seqOf(raw[end]), got, want.seq, want.status, want.actorKind)
 		}
 		if seqOf(raw[end]) == want.seq {
@@ -257,7 +231,52 @@ func TestTheNewestStatusChangeNamesItsStatusAndItsActorsKind(t *testing.T) {
 			t.Errorf("no page of the captured walk after the session's retro ends on a %s's move to %s", strings.Fields(want)[0], strings.Fields(want)[1])
 		}
 	}
-	if got, err := NewestStatusChangeTo(nil); err != nil || got != nil {
+	if got, err := NewestStatusChange(nil, sessionRetro); err != nil || got != nil {
 		t.Fatalf("an empty page answers %+v, %v; want nil", got, err)
+	}
+}
+
+func TestTaskIssueLifecycleUsesOnlyTheMatchingDispatchReceipt(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-1"
+	for _, row := range []struct {
+		name, actor, payload string
+		next                 TaskIssueLifecycle
+		refused              bool
+	}{
+		{name: "label removed", actor: `{"kind":"user","id":"operator"}`,
+			payload: `{"key":"LEGION-1","status":"in_progress","changed":["labels"],"legion_label_change":"removed"}`,
+			next:    TaskIssueLifecycle{RemovedLabel: true, Actor: "user:operator"}},
+		{name: "unlabeled metadata edit", actor: `{"kind":"user","id":"operator"}`,
+			payload: `{"key":"LEGION-1","status":"in_progress","labels":[],"changed":["labels"]}`},
+		{name: "controller resumes", actor: `{"kind":"session","id":"controller"}`,
+			payload: `{"key":"LEGION-1","status":"todo","changed":["status"],"status_role":"controller"}`,
+			next:    TaskIssueLifecycle{Resumed: true, Actor: "controller"}},
+		// Dispatch decides who may park an issue, so a session's park it accepted stops work too (R36),
+		// and keeps the session's name for the resume rules (R35).
+		{name: "a session's accepted park", actor: `{"kind":"session","id":"worker"}`,
+			payload: `{"key":"LEGION-1","status":"backlog","changed":["status"]}`,
+			next:    TaskIssueLifecycle{Parked: true, Actor: "session:worker"}},
+		{name: "a session's todo resumes only its own stop", actor: `{"kind":"session","id":"worker"}`,
+			payload: `{"key":"LEGION-1","status":"todo","changed":["status"]}`,
+			next:    TaskIssueLifecycle{SessionResume: true, Actor: "session:worker"}},
+		{name: "payload names another issue", actor: `{"kind":"user","id":"operator"}`,
+			payload: `{"key":"LEGION-2","status":"backlog","changed":["status"]}`,
+			refused: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			event := json.RawMessage(`{"id":21,"seq":3,"type":"issue.updated","issue_key":"LEGION-1","actor":` + row.actor + `,"payload":` + row.payload + `}`)
+			read := func(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+				if key != issue || id != 21 {
+					t.Fatalf("read %s event %d, want %s event 21", key, id, issue)
+				}
+				return event, true, nil
+			}
+			got, _, err := ReadTaskIssueLifecycle(t.Context(), read, IssueHint{Issue: issue, Revision: 3, Event: 21, Kind: "issue.updated", Lifecycle: true})
+			if got != row.next || (err != nil) != row.refused {
+				t.Fatalf("receipt gave %+v, %v, want %+v and refused=%t", got, err, row.next, row.refused)
+			}
+		})
 	}
 }

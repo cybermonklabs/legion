@@ -61,8 +61,6 @@ func TestWatchedGroupReadFailuresExpireAtOutcomeReach(t *testing.T) {
 			if !tc.keep && (!strings.Contains(logs.String(), "repo=acme/widgets") || !strings.Contains(logs.String(), "group=watched")) {
 				t.Fatalf("expiry log omitted its repository or group: %s", &logs)
 			}
-			// The next claim must not read a retired group again. A retained
-			// group still gets exactly one read under the existing policy.
 			state.budget = outcomeReadBudget{left: OutcomeReadsPerStep}
 			bot.watchGroups(t.Context(), "acme/widgets", now, state, map[string]groupRunRead{})
 			wantReads := 1

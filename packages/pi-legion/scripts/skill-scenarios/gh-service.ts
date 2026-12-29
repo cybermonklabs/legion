@@ -20,7 +20,6 @@ if (run === undefined || commands === undefined)
 const token = `/${randomUUID()}`;
 const gitPrefix = `${token}/git/`;
 
-// A call may keep state that the next call reads. Only one gh subprocess may change it at a time.
 let pending = Promise.resolve();
 async function answer(socket: ServerWebSocket<Call>, argv: string[]) {
   if (socket.readyState !== WebSocket.OPEN) return;
@@ -44,8 +43,6 @@ async function answer(socket: ServerWebSocket<Call>, argv: string[]) {
   socket.send(JSON.stringify({ stdout, stderr, exit } satisfies CommandReply));
 }
 
-// Keep the tester's bare remote and its push hook on the host. Git serves only this repository
-// and only its smart HTTP endpoints; the per-run URL also gates the command calls.
 async function git(request: Request, url: URL, operation: string) {
   const body = new Uint8Array(await request.arrayBuffer());
   const encoding = request.headers.get("content-encoding");
@@ -137,7 +134,6 @@ const endpoint = `http://127.0.0.1:${server.port}${token}`;
 const remote = `${endpoint}/git`;
 const source = await Bun.file(path.join(import.meta.dir, "command-client.ts")).text();
 const javascript = new Bun.Transpiler({ loader: "ts" }).transformSync(source);
-// Use the real Bun by path; resolving it on PATH would run the recording wrapper again.
 const script = `#!${process.execPath}\nconst endpoint = ${JSON.stringify(endpoint)};\n${javascript}`;
 for (const command of ["gh", "bun"])
   writeFileSync(`${commands}/${command}`, script, { mode: 0o755 });

@@ -1,24 +1,10 @@
 package pmdoc
 
-// frozenFindAllUnits, frozenFindAllRunes, frozenImageAlt, frozenUpdateYText and frozenContext16
-// are findAllUnits, findAllRunes, imageAlt, updateYText and context16 as the package held them
-// before the work that makes each one cheaper, kept in the tree beside the live functions, as
-// find_marks_bench_test.go keeps frozenFindMark beside FindMarks. Each is copied verbatim but for
-// its name, and frozenImageAlt but for one thing more: it writes a carriage return as `&#13;` in
-// both of its forms, as imageAlt does, since that spelling is what the writer must write rather
-// than part of the work that makes it cheaper. They are what the fuzz targets below hold each live
-// function to, so that a faster implementation is held to the result the base gave, and what the
-// benchmarks below measure beside it, so that benchstat of the two commits compares like with
-// like.
-//
-// Only those five functions are frozen. The helpers they call - altReadsBack, simpleDiff,
-// yTextDeltaInTransaction, formatAttributes and text.Units16 - are live code, and each frozen copy
-// calls them directly. textRangeMarks is the exception: updateYText walks the delta itself now, so
-// the frozen copy is its only caller and it lives here, verbatim, rather than as a function of the
-// package that nothing in the package calls.
-
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"math/rand/v2"
 	"reflect"
 	"slices"
 	"strings"
@@ -73,6 +59,51 @@ func frozenFindAllRunes(haystack, needle []rune) []int {
 	return matches
 }
 
+func frozenMarkedQuoteOffsets(text, quote flattenedText) []int {
+	normalizedText, textSpans := text.normalizedForm()
+	needle, quoteSpans := quote.normalizedForm()
+	var matches []int
+	for _, offset := range frozenFindAllRunes(normalizedText, needle) {
+		matched := true
+		for index, quoteSpan := range quoteSpans {
+			required := markupInRange(quote.marks, quoteSpan)
+			if markupInRange(text.marks, textSpans[offset+index])&required != required {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			matches = append(matches, offset)
+		}
+	}
+	return matches
+}
+
+func markedText(value string, marks []byte) flattenedText {
+	units := text.Units16(value)
+	flat := flattenedText{value: value, positions: make([]int, units), marks: make([]inlineMarkup, units), forms: &textForms{}}
+	for unit := range units {
+		flat.positions[unit] = unit
+		if len(marks) > 0 {
+			flat.marks[unit] = inlineMarkup(marks[unit%len(marks)] & 15)
+		}
+	}
+	return flat
+}
+
+func requireMarkedQuoteMatchesFrozen(t *testing.T, value string, marks []byte, quoted string, quoteMarks []byte) (matches int) {
+	t.Helper()
+	flat, quote := markedText(value, marks), markedText(quoted, quoteMarks)
+	var got []int
+	for _, match := range normalizedMarkdownQuoteMatches(flat, &quote) {
+		got = append(got, match.offset)
+	}
+	if want := frozenMarkedQuoteOffsets(flat, quote); !slices.Equal(got, want) {
+		t.Fatalf("%q marked %v matches %q marked %v at %v, frozen %v", quoted, quoteMarks, value, marks, got, want)
+	}
+	return len(got)
+}
+
 func frozenImageAlt(alt string, context inlineContext) string {
 	written := escapeTablePipes(strings.ReplaceAll(strings.ReplaceAll(alt, "]", "\\]"), "\r", "&#13;"), context.tableCell)
 	writtenDepth := altReadsBack(written, alt, context)
@@ -89,7 +120,6 @@ func frozenImageAlt(alt string, context inlineContext) string {
 		case isASCIIPunctuation(alt[index]) && (alt[index] != '|' || !context.tableCell):
 			out.WriteString(escaped(rune(alt[index])))
 		default:
-			// A pipe in a table cell is escaped with the others below.
 			out.WriteByte(alt[index])
 		}
 	}
@@ -148,10 +178,6 @@ func frozenUpdateYText(txn *crdt.Transaction, ytext *crdt.YXmlText, want []*Node
 	return nil
 }
 
-// textRangeMarks is what updateYText read a run's marks with before textRunMarks walked the whole
-// delta once: it answers the attributes to clear over one range, whether the marks the text holds
-// over it are the range's own, and the "Yjs text is shorter than target" error where the delta
-// ends before the range does, reading the delta from its first operation for each range.
 func textRangeMarks(operations []crdt.Delta, from, length int, marks []Mark) (crdt.Attributes, bool, error) {
 	to := from + length
 	offset := 0
@@ -190,19 +216,12 @@ func frozenContext16(value string, from, to int) string {
 	return string(utf16.Decode(units[from:to]))
 }
 
-// almostMatchingCorpus is a mebibyte of haystack and the kibibyte of needle that almost matches it
-// everywhere: the haystack is runs of 1,023 `a` each ended by one `b`, and the needle is 1,024
-// `a`, so at nearly every start position the needle agrees with the haystack for hundreds of
-// positions before it differs - the worst case for a scan that compares the whole needle at every
-// start - and it matches nowhere, since no run of `a` is long enough.
 func almostMatchingCorpus() (haystack, needle string) {
 	const needleLength = 1 << 10
 	block := strings.Repeat("a", needleLength-1) + "b"
 	return strings.Repeat(block, (1<<20)/len(block)), strings.Repeat("a", needleLength)
 }
 
-// BenchmarkFindAllUnits measures the UTF-16 scan on the corpus a quote almost matches everywhere,
-// beside the base implementation (frozenFindAllUnits).
 func BenchmarkFindAllUnits(b *testing.B) {
 	haystack, needle := almostMatchingCorpus()
 	units, pattern := utf16.Encode([]rune(haystack)), utf16.Encode([]rune(needle))
@@ -224,8 +243,6 @@ func BenchmarkFindAllUnits(b *testing.B) {
 	})
 }
 
-// BenchmarkFindAllRunes measures the rune scan on the same corpus BenchmarkFindAllUnits reads,
-// beside the base implementation (frozenFindAllRunes).
 func BenchmarkFindAllRunes(b *testing.B) {
 	haystack, needle := almostMatchingCorpus()
 	text, pattern := []rune(haystack), []rune(needle)
@@ -247,16 +264,11 @@ func BenchmarkFindAllRunes(b *testing.B) {
 	})
 }
 
-// imageAltBenchmarkAlts are the two shapes an alt text comes in: one holding no ASCII punctuation,
-// no line feed and no carriage return, which is written as it stands, and one holding ASCII
-// punctuation, which the writer must try escaped.
 var imageAltBenchmarkAlts = []struct{ name, alt string }{
 	{"no punctuation", "a plain alt text with no punctuation at all in it"},
 	{"punctuation", "an alt [with] brackets, *stars*, `ticks` and a <tag> in it"},
 }
 
-// BenchmarkImageAlt measures writing an image's alt text in a paragraph, beside the base
-// implementation (frozenImageAlt).
 func BenchmarkImageAlt(b *testing.B) {
 	context := inlineContext{startsLine: true}
 	for _, test := range imageAltBenchmarkAlts {
@@ -281,9 +293,6 @@ func BenchmarkImageAlt(b *testing.B) {
 	}
 }
 
-// markedRuns is count one-character text runs, each carrying a comment mark whose id is its own:
-// a Y text of them holds one delta operation per run, and a write of the same runs under another
-// prefix needs a format on every one of them.
 func markedRuns(prefix string, count int) []*Node {
 	runs := make([]*Node, count)
 	for index := range runs {
@@ -294,9 +303,6 @@ func markedRuns(prefix string, count int) []*Node {
 	return runs
 }
 
-// yTextOfRuns is a Yjs document holding runs as one paragraph's text, built as update_test.go
-// builds one: Update writes the tree into a fresh document, whose paragraph's Y text is the one a
-// benchmark or a fuzz target then updates.
 func yTextOfRuns(runs []*Node) (*crdt.Doc, *crdt.YXmlText, error) {
 	doc := crdt.New(crdt.WithClientID(1))
 	frag := doc.GetXmlFragment("prosemirror")
@@ -326,11 +332,6 @@ func yTextOfRuns(runs []*Node) (*crdt.Doc, *crdt.YXmlText, error) {
 	return doc, text, nil
 }
 
-// BenchmarkUpdateYText measures writing marks onto a Y text at 10,000 and at 20,000 runs where
-// every run needs a format, beside the base implementation (frozenUpdateYText). The write
-// alternates between two sets of comment ids, so that every iteration finds the marks of every run
-// differing from the ones the Y text holds and formats all of them; the text itself never changes,
-// so what is measured is the mark comparison and the formats, not a diff.
 func BenchmarkUpdateYText(b *testing.B) {
 	for _, runs := range []int{10_000, 20_000} {
 		for _, variant := range []struct {
@@ -361,15 +362,95 @@ func BenchmarkUpdateYText(b *testing.B) {
 	}
 }
 
-// context16Corpus is a mebibyte of prose with accented and astral characters in it, the text a
-// quote's context is cut from.
+func TestContextsInAnyOrderAnswerLikeContext16(t *testing.T) {
+	t.Parallel()
+	random := rand.New(rand.NewPCG(7304, 15041))
+	for range 2_000 {
+		value := make([]rune, random.IntN(60))
+		for index := range value {
+			value[index] = []rune("a \n\u00e9\U0001f600")[random.IntN(5)]
+		}
+		around, units := contexts16{value: string(value)}, text.Units16(string(value))
+		for range 8 {
+			from := random.IntN(units + 1)
+			to := from + random.IntN(units-from+40)
+			if got, want := around.between(from, to), context16(string(value), from, min(units, to)); got != want {
+				t.Fatalf("the context of %q from %d to %d is %q, want %q", string(value), from, to, got, want)
+			}
+		}
+	}
+}
+
+func TestAnAmbiguousQuoteNamesItsPlacesLikeFrozenContext16(t *testing.T) {
+	t.Parallel()
+	random := rand.New(rand.NewPCG(7304, 15041))
+	places := 0
+	for range 300 {
+		var markdown strings.Builder
+		for range 1 + random.IntN(4) {
+			markdown.WriteString("x")
+			for range random.IntN(120) {
+				markdown.WriteString([]string{"a", "b", " a", "\u00e9", "\U0001f600", "**a**"}[random.IntN(6)])
+			}
+			markdown.WriteString("\n\n")
+		}
+		doc, err := Parse(markdown.String())
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", markdown.String(), err)
+		}
+		for _, quote := range []string{"a", "ab", "\U0001f600", "**a**", "a a"} {
+			finder := NewQuoteFinder(doc)
+			matches, err := finder.matches(quote)
+			if err != nil {
+				t.Fatalf("matches(%q): %v", quote, err)
+			}
+			if len(matches) < 2 {
+				continue
+			}
+			value := finder.text.value
+			want := make([]Candidate, 0, len(matches))
+			for _, match := range matches {
+				want = append(want, Candidate{
+					Range:   match.Range,
+					Context: frozenContext16(value, max(0, match.textFrom-40), min(text.Units16(value), match.textTo+40)),
+				})
+			}
+			_, err = finder.Find(quote, nil, nil)
+			var ambiguous *ErrTargetAmbiguous
+			if !errors.As(err, &ambiguous) || !slices.Equal(ambiguous.Candidates, want) {
+				t.Fatalf("%q in %q answers %#v, want the places %#v", quote, value, err, want)
+			}
+			places += len(want)
+		}
+	}
+	if places < 1_000 {
+		t.Fatalf("the draws hold %d ambiguous places, want at least 1,000", places)
+	}
+}
+
+//nolint:paralleltest // it reads the process total of findWork, which a parallel test's quotes would add to.
+func TestAnAmbiguousQuoteReadsTheTextOnceForAllItsPlaces(t *testing.T) {
+	const runes = 4_096
+	doc, err := Parse(strings.Repeat("a", runes))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	before := findWork.Load()
+	_, err = NewQuoteFinder(doc).Find("a", nil, nil)
+	var ambiguous *ErrTargetAmbiguous
+	if !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != runes {
+		t.Fatalf("a letter that the text holds %d times answers %v, want each place", runes, err)
+	}
+	if read := findWork.Load() - before; read != runes-41 {
+		t.Errorf("the walk to the places' surroundings read %d bytes, want the %d before the last one's", read, runes-41)
+	}
+}
+
 func context16Corpus() string {
 	const sentence = "The reader writes a comment between blocks: naïve café 𝔸lpha 😀 quote. "
 	return strings.Repeat(sentence, (1<<20)/len(sentence)+1)
 }
 
-// BenchmarkContext16 measures cutting one quote's context - the 80-unit window find.go asks for -
-// out of the middle of a mebibyte of text, beside the base implementation (frozenContext16).
 func BenchmarkContext16(b *testing.B) {
 	value := context16Corpus()
 	const window = 80
@@ -393,9 +474,6 @@ func BenchmarkContext16(b *testing.B) {
 	})
 }
 
-// findAllSeeds are haystack and needle pairs the scans must answer alike: the quotes and texts
-// find_test.go's own tables hold, a needle longer than its haystack, an empty one, a text that is
-// all one character, and astral characters, which are one rune and two UTF-16 units.
 var findAllSeeds = []struct{ haystack, needle string }{
 	{"Use `config` with care.", "Use `config`"},
 	{"A **bold** statement.", "**bold**"},
@@ -417,10 +495,6 @@ var findAllSeeds = []struct{ haystack, needle string }{
 	{"a\xffb\xffc", "\xffb"},
 }
 
-// findAllUnits answers what the base implementation answered, whatever text and quote it is given.
-// The two are compared as sequences of positions, not with their nil-ness: the base answered an
-// allocated empty slice where a text holds no match and the live scan answers nil, which every
-// caller ranges over alike.
 func FuzzFindAllUnitsMatchesFrozen(f *testing.F) {
 	for _, seed := range findAllSeeds {
 		f.Add(seed.haystack, seed.needle)
@@ -437,9 +511,6 @@ func FuzzFindAllUnitsMatchesFrozen(f *testing.F) {
 	})
 }
 
-// findAllRunes answers what the base implementation answered, whatever text and quote it is given,
-// compared as FuzzFindAllUnitsMatchesFrozen compares the two: as sequences of positions, since the
-// base answered an allocated empty slice where the live scan answers nil.
 func FuzzFindAllRunesMatchesFrozen(f *testing.F) {
 	for _, seed := range findAllSeeds {
 		f.Add(seed.haystack, seed.needle)
@@ -456,10 +527,108 @@ func FuzzFindAllRunesMatchesFrozen(f *testing.F) {
 	})
 }
 
-// imageAltSeeds are alt texts the writer must write alike: the ones escape_test.go's
-// TestRenderKeepsImageAltText holds, a cell's pipe from render_table_test.go, alts that hold no
-// punctuation at all, line endings, which end a heading and a table row, and the character
-// references of a carriage return and a line feed, one of them behind a backslash.
+func FuzzMarkedQuoteMatchesFrozen(f *testing.F) {
+	for _, seed := range findAllSeeds {
+		f.Add(seed.haystack, []byte{2, 2, 0, 6}, 0, 3, []byte{2, 0})
+		f.Add(seed.haystack+seed.needle, []byte{15}, len(seed.haystack), 200, []byte{1, 8, 4})
+	}
+	f.Add(strings.Repeat("a", 300), []byte{2}, 0, 130, []byte{2})
+	f.Add(strings.Repeat("ab ", 100), []byte{2, 2, 0}, 3, 129, []byte{2, 0, 0})
+	f.Fuzz(func(t *testing.T, value string, marks []byte, from, length int, quoteMarks []byte) {
+		if len(value) > 4<<10 {
+			return
+		}
+		runes := []rune(value)
+		from = int(uint(from) % uint(len(runes)+1))
+		length = int(uint(length) % uint(len(runes)-from+1))
+		requireMarkedQuoteMatchesFrozen(t, value, marks, string(runes[from:from+length]), quoteMarks)
+	})
+}
+
+func TestAMarkedQuoteMatchesWhereItsMarksHold(t *testing.T) {
+	t.Parallel()
+	random := rand.New(rand.NewPCG(7304, 15041))
+	matched, refused := 0, 0
+	for range 4_000 {
+		value := make([]rune, 1+random.IntN(400))
+		alphabet := []rune("aaab 😀")[:1+random.IntN(6)]
+		for index := range value {
+			value[index] = alphabet[random.IntN(len(alphabet))]
+		}
+		// Long stretches of one mark set, so that long quotes match, with a few runes that lack a mark.
+		marks := bytes.Repeat([]byte{byte(random.IntN(16))}, 2*len(value))
+		for range random.IntN(4) {
+			marks[random.IntN(len(marks))] = byte(random.IntN(16))
+		}
+		quoteMarks := make([]byte, 1+random.IntN(130))
+		for index := range quoteMarks {
+			quoteMarks[index] = byte(random.IntN(16)) & marks[0]
+		}
+		from := random.IntN(len(value))
+		quoted := string(value[from : from+random.IntN(len(value)-from)+1])
+		found := requireMarkedQuoteMatchesFrozen(t, string(value), marks, quoted, quoteMarks)
+		matched += found
+		refused += requireMarkedQuoteMatchesFrozen(t, string(value), marks, quoted, nil) - found
+	}
+	if matched == 0 || refused == 0 {
+		t.Fatalf("the draws hold %d matches whose marks hold and %d whose marks do not, want both", matched, refused)
+	}
+}
+
+// The check reads 64 runes at a time, and only where a rune lacks the mark. So the quotes here are longer than one or two such
+// words and start at every rune of one, the texts end on a word's last rune and on the next one's first, and the plain runes lie
+// alone, side by side and in two words that follow each other.
+func TestAMarkedQuotesPlainRunesAreFoundAtEveryOffset(t *testing.T) {
+	t.Parallel()
+	for _, runes := range []int{192, 193, 257} {
+		for _, length := range []int{1, 63, 64, 65, 128, 129, 191} {
+			value, quoted := strings.Repeat("a", runes), strings.Repeat("a", length)
+			for _, apart := range []int{0, 1, 64} {
+				for plain := range runes - apart {
+					marks := bytes.Repeat([]byte{2}, runes)
+					marks[plain], marks[plain+apart] = 0, 0
+					want := 0
+					for offset := range runes - length + 1 {
+						if !bytes.Contains(marks[offset:offset+length], []byte{0}) {
+							want++
+						}
+					}
+					if got := requireMarkedQuoteMatchesFrozen(t, value, marks, quoted, []byte{2}); got != want {
+						t.Fatalf("a bold quote of %d runes matches %d times in %d bold runes without %d and %d, want %d", length, got, runes, plain, plain+apart, want)
+					}
+				}
+			}
+		}
+	}
+}
+
+//nolint:paralleltest // it reads the process total of findWork, which a parallel test's quotes would add to.
+func TestAMarkedQuoteInARepeatedTextIsNotCheckedRuneByRune(t *testing.T) {
+	const runes = 4_096
+	for _, row := range []struct {
+		name          string
+		marks, quoted []byte
+		matches       int
+		words         uint64
+	}{
+		{"a bold quote of a bold text", []byte{2}, []byte{2}, runes/2 + 1, 0},
+		{"a quote with no mark", []byte{0}, nil, runes/2 + 1, 0},
+		{"every second rune bold in both", []byte{2, 0}, []byte{2, 0}, runes/4 + 1, runes/2/64 + 2},
+		{"a bold quote of a text that is bold up to its last rune", append(bytes.Repeat([]byte{2}, runes-1), 0), []byte{2}, runes / 2, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			flat, quote := markedText(strings.Repeat("a", runes), row.marks), markedText(strings.Repeat("a", runes/2), row.quoted)
+			before := findWork.Load()
+			if matches := len(normalizedMarkdownQuoteMatches(flat, &quote)); matches != row.matches {
+				t.Fatalf("the quote matches %d times, want %d", matches, row.matches)
+			}
+			if words, most := findWork.Load()-before, (runes/2+1)*row.words; words > most {
+				t.Errorf("the marks took %d words of the text, want at most %d for each of %d places", words, row.words, runes/2+1)
+			}
+		})
+	}
+}
+
 var imageAltSeeds = []string{
 	"a[b", "[a]", "a\\", "a\\[b", "*a*", "`a`", "a&amp;b", "<b>", "a[b](u)",
 	"a\n- b", "a\nb", "a\r\nb", "one|two", "one\\|two",
@@ -468,16 +637,11 @@ var imageAltSeeds = []string{
 	"a&#13;b", "a\\&#13;b", "a&#10;b",
 }
 
-// imageAlt writes what the base implementation wrote, whatever alt text and wherever it is
-// written: in a paragraph, in a heading or in a table cell, the three blocks it branches on.
 func FuzzImageAltMatchesFrozen(f *testing.F) {
 	for _, alt := range imageAltSeeds {
 		f.Add(alt)
 	}
 	f.Fuzz(func(t *testing.T, alt string) {
-		// Each call parses the alt in a document of its own, six times over, and a label of
-		// brackets costs the parser far more than its length suggests: a long one spends the
-		// fuzzer's budget on one input, and the writer's choices show on a short alt.
 		if len(alt) > 256 {
 			return
 		}
@@ -489,8 +653,6 @@ func FuzzImageAltMatchesFrozen(f *testing.F) {
 	})
 }
 
-// fuzzMarkSets are the marks a fuzzed text run carries: none, one, two, and marks whose attributes
-// a run is told apart by.
 var fuzzMarkSets = [][]Mark{
 	nil,
 	{{Type: "strong"}},
@@ -500,10 +662,6 @@ var fuzzMarkSets = [][]Mark{
 	{{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:alice")}}}},
 }
 
-// fuzzTextRuns is value split into text runs of one to three characters, each carrying one of
-// fuzzMarkSets by its place and salt, or false where value is no text a Yjs document holds: ygo
-// refuses a text that is not UTF-8, a text holds at least one run, and a long one only slows the
-// fuzzer down.
 func fuzzTextRuns(value string, salt int) ([]*Node, bool) {
 	if value == "" || len(value) > 1<<10 || !utf8.ValidString(value) {
 		return nil, false
@@ -522,9 +680,6 @@ func fuzzTextRuns(value string, salt int) ([]*Node, bool) {
 	return runs, true
 }
 
-// updateYTextSeeds are the writes a Y text takes: the same text again, a text that only grows or
-// only shrinks, one changed in the middle, an empty one, and astral characters, which Yjs counts
-// as two units each.
 var updateYTextSeeds = []struct {
 	before, after string
 	salt          uint8
@@ -539,9 +694,6 @@ var updateYTextSeeds = []struct {
 	{before: "one two three four", after: "one two three four", salt: 7},
 }
 
-// updateYText leaves the Y text as the base implementation left it, whatever runs it is given and
-// whatever the text held: the two are run over separately built but equal Y texts, and the texts'
-// deltas must agree.
 func FuzzUpdateYTextMatchesFrozen(f *testing.F) {
 	for _, seed := range updateYTextSeeds {
 		f.Add(seed.before, seed.after, seed.salt)
@@ -582,9 +734,7 @@ func FuzzUpdateYTextMatchesFrozen(f *testing.F) {
 	})
 }
 
-// context16 cuts what the base implementation cut, whatever text and window it is given.
 func FuzzContext16MatchesFrozen(f *testing.F) {
-	// The shared UTF-16 cases, each cut whole and in halves, including cuts inside a surrogate pair.
 	for _, value := range append([]string{"a" + pairA + "b"}, units16cases.Seeds...) {
 		units := text.Units16(value)
 		f.Add(value, 0, units)
@@ -595,7 +745,6 @@ func FuzzContext16MatchesFrozen(f *testing.F) {
 		if len(value) > 16<<10 {
 			return
 		}
-		// context16's callers cut a window inside the text: 0 <= from <= to <= its UTF-16 length.
 		units := text.Units16(value)
 		from, to = int(uint(from)%uint(units+1)), int(uint(to)%uint(units+1))
 		if from > to {

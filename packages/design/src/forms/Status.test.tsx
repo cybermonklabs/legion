@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { render, screen } from "@testing-library/react";
 import { Status } from "./Status";
 
-// The rings from the approved status foundation, not the older status icons.
 const ISSUE_RINGS = [
   ["triage", "Triage", ["circle:6.25:2.45 1.83", "circle:1.75"]],
   ["icebox", "Icebox", ["circle:6.25:2.45 1.83", "M5 8h6"]],
@@ -23,6 +22,7 @@ function ringShapes(glyph: HTMLElement): (string | null)[] {
   });
 }
 
+// If this test fails because it is brittle, delete it.
 test.each([...ISSUE_RINGS])(
   "%s draws its named ring without visible words",
   (state, word, shapes) => {
@@ -36,6 +36,7 @@ test.each([...ISSUE_RINGS])(
   }
 );
 
+// If this test fails because it is brittle, delete it.
 test("an unknown issue state keeps its supplied name and draws the plain ring", () => {
   render(
     <Status value={{ domain: "issue", state: "partner_wait", word: "Waiting for partner" }} />

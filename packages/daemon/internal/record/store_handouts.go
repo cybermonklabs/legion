@@ -8,8 +8,6 @@ import (
 )
 
 func (s *Postgres) StartHandout(ctx context.Context, tx pgx.Tx, issue string) error {
-	// A root recorded before the catch-up cursor existed gets one at its first handout from this
-	// release (caught_up_seq 0, read from the handout), since this release took in everything up to it.
 	tag, err := tx.Exec(ctx, `update issues i set declared_seq = null, declared_at = null, caught_up_seq = coalesce(i.caught_up_seq, 0),
 		handout_seq = greatest(i.handout_seq, i.last_dispatch_seq,
 		coalesce(i.awaiting_since_seq, 0),
@@ -46,8 +44,6 @@ func (s *Postgres) Declare(ctx context.Context, tx pgx.Tx, issue string, mark Ev
 	if !mark.At.IsZero() {
 		at = mark.At
 	}
-	// The time is the newest hand-back's: an older one keeps the newer's, and the same hand-back
-	// read again keeps the time it already had when this read gives none.
 	tag, err := tx.Exec(ctx, `update issues set declared_seq = greatest(coalesce(declared_seq, $2), $2),
 		declared_at = case when declared_seq is null or $2 > declared_seq then $3::timestamptz
 			when $2 = declared_seq then coalesce($3::timestamptz, declared_at) else declared_at end
@@ -100,35 +96,5 @@ func (s *Postgres) SetCaughtUp(ctx context.Context, tx pgx.Tx, issue string, seq
 		return fmt.Errorf("set the catch-up cursor of %s at %d: %w", issue, seq, err)
 	}
 	noteRowsWritten(ctx, tag)
-	return nil
-}
-
-func (s *Postgres) CheckStatesSeqs(ctx context.Context, tx pgx.Tx, issues []string) (map[string]int64, error) {
-	cursors := make(map[string]int64, len(issues))
-	if len(issues) == 0 {
-		return cursors, nil
-	}
-	rows, err := tx.Query(ctx, `select key, coalesce(check_states_seq, 0) from issues where key = any($1)`, issues)
-	if err != nil {
-		return nil, fmt.Errorf("read the check states cursors of %d issues: %w", len(issues), err)
-	}
-	var key string
-	var seq int64
-	if _, err := pgx.ForEachRow(rows, []any{&key, &seq}, func() error {
-		cursors[key] = seq
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("read the check states cursors of %d issues: %w", len(issues), err)
-	}
-	return cursors, nil
-}
-
-func (s *Postgres) SetCheckStatesSeq(ctx context.Context, tx pgx.Tx, issue string, seq int64) error {
-	if seq < 0 {
-		return fmt.Errorf("set the check states cursor of %s: sequence %d is negative", issue, seq)
-	}
-	if _, err := tx.Exec(ctx, `update issues set check_states_seq = greatest(coalesce(check_states_seq, 0), $2) where key = $1`, issue, seq); err != nil {
-		return fmt.Errorf("set the check states cursor of %s at %d: %w", issue, seq, err)
-	}
 	return nil
 }

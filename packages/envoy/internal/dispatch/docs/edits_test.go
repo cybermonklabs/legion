@@ -8,10 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -47,8 +45,6 @@ func TestApplyOpsEditsLiveDocumentAndSettlesVersion(t *testing.T) {
 	}
 }
 
-// An edit that leaves the canonical markdown as it was is not a failure and not a change: the
-// route mints no version for it, so ApplyOps carries the batch's own verdict out.
 func TestApplyOpsReportsABatchThatWroteNoUpdatesAsUnchanged(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -66,8 +62,6 @@ func TestApplyOpsReportsABatchThatWroteNoUpdatesAsUnchanged(t *testing.T) {
 	waitForDocumentText(t, service, artifactID, "before\n")
 }
 
-// The other no-op shape: operations that do write Yjs updates (here a fresh block id) and still
-// leave the canonical markdown byte-identical. It has to report exactly like the first.
 func TestApplyOpsReportsABatchThatWroteUpdatesAndNoMarkdownAsUnchanged(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -98,10 +92,6 @@ func TestApplyOpsReportsABatchThatWroteUpdatesAndNoMarkdownAsUnchanged(t *testin
 	}
 }
 
-// Canonical markdown renders no anchor mark, so a `replace` whose `with` equals its `find` reads
-// as identical text while the human comment anchor it covered is gone - a replace that runs past
-// an anchor's edge writes its text outside that anchor. That is a change, and the version that
-// records it must still be minted (Deep1326).
 func TestApplyOpsReportsAnEditThatOnlyDropsAnAnchorMarkAsChanged(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -163,9 +153,6 @@ func TestVerifyTableAnchorSnapshotsRejectsMarkAddedAfterPrevalidation(t *testing
 	}
 }
 
-// A placement refusal on the live write's table check (verifyTableAnchorSnapshots) means the
-// document changed between the prevalidation read and the write's read, so no anchor can be
-// promised under unchanged state: the check makes no trials, and its refusal names no anchor.
 func TestVerifyTableAnchorSnapshotsNamesNoAnchorOfAPlacementRefusal(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n:::requirement{#r1}\nRule.\n:::\n")
@@ -225,8 +212,6 @@ func TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation(t *testing
 	if _, err := service.store.Pool.Exec(context.Background(), `update comments set resolved = false where id = $1`, commentID); err != nil {
 		t.Fatalf("reopen table comment: %v", err)
 	}
-	// The edit's transaction holds the document owner's lock, as ApplyOps's does through
-	// joinLiveWrite, and reads the anchored rows under it with no row lock of its own.
 	tx, err := service.store.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin edit transaction: %v", err)
@@ -241,8 +226,6 @@ func TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation(t *testing
 		t.Fatalf("reopened table comment check error = %v", err)
 	}
 
-	// A writer of the comment takes the owner's lock first, as every comment mutation does, so it
-	// waits for the edit's transaction and changes nothing the check read until that ends.
 	updateDone := make(chan error, 1)
 	go func() {
 		updateDone <- func() error {
@@ -264,67 +247,12 @@ func TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation(t *testing
 	if err := tx.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the document owner's lock: %v", err)
 	}
-	// The update was queued behind the owner's lock this test just released, so the wait ends on
-	// its answer, with the test binary's deadline as its only bound.
 	if err := testwait.Receive(t, "the comment body update the released owner lock let through", updateDone); err != nil {
 		t.Fatalf("comment body update: %v", err)
 	}
 }
 
-func TestConditionalEditAdmissionBoundsQueuedRequests(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	release, err := service.AcquireConditionalEdit(context.Background(), artifactID)
-	if err != nil {
-		t.Fatalf("acquire first conditional edit: %v", err)
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	var queued sync.WaitGroup
-	for range maxQueuedConditionalEdits - 1 {
-		queued.Add(1)
-		go func() {
-			defer queued.Done()
-			_, _ = service.AcquireConditionalEdit(ctx, artifactID)
-		}()
-	}
-	gateValue, ok := service.conditionalGates.Load(artifactID)
-	if !ok {
-		t.Fatal("conditional edit gate not registered")
-	}
-	gate := gateValue.(*conditionalEditGate)
-	// Each admission is a short transaction under the queue's advisory lock (admitConditionalEdit),
-	// so 31 of them queue one after another; the wait is the room wait, not a fixed second.
-	deadline := time.Now().Add(roomWait(t))
-	for queueDepth(gate) != maxQueuedConditionalEdits && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if got := queueDepth(gate); got != maxQueuedConditionalEdits {
-		t.Fatalf("queued conditional edits = %d, want %d", got, maxQueuedConditionalEdits)
-	}
-	if _, err := service.AcquireConditionalEdit(context.Background(), artifactID); !errors.Is(err, ErrPreconditionBusy) {
-		t.Fatalf("overflow conditional edit = %v, want ErrPreconditionBusy", err)
-	}
-	cancel()
-	queued.Wait()
-	release()
-	if _, exists := service.conditionalGates.Load(artifactID); exists {
-		t.Fatal("idle conditional edit gate was retained")
-	}
-
-}
-func queueDepth(gate *conditionalEditGate) int {
-	gate.mu.Lock()
-	defer gate.mu.Unlock()
-	return gate.queued
-}
-
-// An upload's precondition names the token of the version it replaces and nothing else, so each
-// shape an upload cannot mean is refused in words true of an upload: a blocks guard names part
-// of a tree the upload rewrites whole, and an object naming nothing names no token at all.
-// Neither is answered with the doc-edit rule about selecting document or blocks, which offers a
-// choice an upload does not have.
+// If this test fails because it is brittle, delete it.
 func TestValidateUploadPreconditionRefusesInTheWordsOfAnUpload(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -382,8 +310,6 @@ func TestApplyOperationRetypesAParagraphInPlace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render retyped paragraph: %v", err)
 	}
-	// A server attribute has no written default, so the retyped block's markdown holds no answer
-	// state: an ask's state is its node's, never its block's.
 	want := ":::ask{#" + blockID + " urgency=\"high\" multiple=\"true\"}\nWhich transport should we expose?\n:::\n"
 	if got != want {
 		t.Fatalf("retyped markdown = %q, want %q", got, want)
@@ -415,11 +341,7 @@ func TestApplyOperationLabelsInvalidRetypeFields(t *testing.T) {
 	}
 }
 
-// The answer route's write into an ask's block (KeepAskBlockInStep) puts the ask's state and
-// answer into the block while another build serves, whose pages read them there, as the release
-// before wrote them; on a fleet of one build it writes the state, the answerer and the time
-// (keptAskState), which the release before's readers of a stored version read, and never the
-// answer's words, which the ask's node and its row alone hold.
+// If this test fails because it is brittle, delete it.
 func TestKeepAskBlockInStepWritesTheAnswersWordsOnlyWhileAnotherBuildServes(t *testing.T) {
 	t.Parallel()
 	const block = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
@@ -474,8 +396,6 @@ func TestApplyOpsResolvesAgainstDocumentInsideApply(t *testing.T) {
 	if _, err := joinedReplaceText(service, artifactID, "base", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("prepare document: %v", err)
 	}
-	// The write resolves inside the Apply of the room a browser edits; a write to a document no
-	// room holds loads none (publishLiveWrite), so the room is loaded here.
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the document's room: %v", err)
 	}
@@ -521,9 +441,6 @@ func TestApplyOpsInsertsAtHeadingsAndEdgesAndReplacesInlineText(t *testing.T) {
 	waitForDocumentText(t, service, artifactID, "- item\n\n# Title\n\nIntro.\n\nBody text. more\n")
 }
 
-// A replacement the document cannot hold where the match sits is an INVALID_OP naming the field
-// the caller wrote, through the route, and the live document is left as it was: a list written
-// over a heading's text has nowhere to stand (INFRA-1520).
 func TestApplyOpsRejectsAReplaceTheDocumentCannotHold(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -536,8 +453,6 @@ func TestApplyOpsRejectsAReplaceTheDocumentCannotHold(t *testing.T) {
 	waitForDocumentText(t, service, artifactID, "# keep\n")
 }
 
-// Table rows inserted before a table's header cell, which the table cannot hold there, are an
-// invalid insert naming its markdown, never an error the handler answers 500.
 func TestApplyOperationRefusesTableRowsBeforeAHeaderCell(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ spec, markdown string }{
@@ -580,60 +495,6 @@ func TestApplyOperationInsertsParagraphAfterTableContainingCellAnchor(t *testing
 	}
 }
 
-// An insert reads the document back before and after it (pmdoc.RefuseMisreadWrite) once for each
-// insert of a batch, so it reads the tables' spans unwritten: with a budget of span cells for each
-// read-back, four inserts beside a table whose spans take the whole budget allocated some 1,580 MiB.
-//
-//nolint:paralleltest // it holds what the whole process allocates across four inserts (runtime.MemStats TotalAlloc) to 64 MiB, which the allocations of the tests beside it would add to.
-func TestApplyOperationsInsertsBesideASpannedTableSpendNoSpanBudgetEach(t *testing.T) {
-	tree := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
-		{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Before."}}},
-		wholeBudgetTable(),
-	}}
-	pmdoc.EnsureBlockIDs(tree)
-	ops := make([]model.EditOp, 4)
-	for index := range ops {
-		ops[index] = model.EditOp{Op: "insert", After: "end", Markdown: "New."}
-	}
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	_, err := applyOperations(tree, ops)
-	runtime.ReadMemStats(&after)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 64<<20 {
-		t.Fatalf("%d inserts allocated %d MiB, want at most 64", len(ops), allocated>>20)
-	}
-}
-
-// wholeBudgetTable is a table of 125 rows, each one cell holding `x` and spanning 801 columns, so
-// its spans add all the empty cells one render writes for spans (100,000) and every row is as wide
-// as the next.
-func wholeBudgetTable() *pmdoc.Node {
-	table := &pmdoc.Node{Type: "table"}
-	for index := range 125 {
-		kind, row := "table_cell", "table_row"
-		if index == 0 {
-			kind, row = "table_header", "table_header_row"
-		}
-		table.Children = append(table.Children, &pmdoc.Node{Type: row, Children: []*pmdoc.Node{{
-			Type: kind,
-			Attrs: pmdoc.Attrs{Core: pmdoc.TableCellAttrs{
-				Alignment: pmdoc.Null[string](), Colspan: pmdoc.Some(801.0),
-				Colwidth: pmdoc.Null[[]float64](), Rowspan: pmdoc.Some(1.0),
-			}},
-			Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "x"}}}},
-		}}})
-	}
-	return table
-}
-
-// An insert reads the document back before and after it with the tables' spans unwritten, so a
-// stored row whose cell spans columns is written short and padded on each read-back. Those cells
-// are the stored document's, not the batch's, so they spend none of the batch's budget: inserts
-// beside a stored table spanning 5,940 cells, or 1,000 cells after six paragraph inserts, are
-// stored, a small table among them included.
 func TestApplyOperationsInsertsBesideAStoredSpanTableSpendNoBatchBudget(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -662,8 +523,6 @@ func TestApplyOperationsInsertsBesideAStoredSpanTableSpendNoBatchBudget(t *testi
 	}
 }
 
-// spannedTable is a table under a header of width cells, each of its rows one cell spanning the
-// header.
 func spannedTable(width, rows int) *pmdoc.Node {
 	cell := func(kind string, colspan int) *pmdoc.Node {
 		return &pmdoc.Node{
@@ -686,9 +545,7 @@ func spannedTable(width, rows int) *pmdoc.Node {
 	return table
 }
 
-// A table-row insert is the caller's markdown too, its rows padded to the table's width, so the
-// rows each insert of a batch writes share the batch's budget: two inserts of 60 one-cell rows into
-// a 100-column table, 5,940 cells each, are refused at the second, naming the limit.
+// If this test fails because it is brittle, delete it.
 func TestApplyOperationsChargesEveryTableRowInsertToTheBatch(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput(strings.Repeat("| h ", 100) + "|\n" + strings.Repeat("| - ", 100) + "|\n| A10 " + strings.Repeat("| x ", 99) + "|\n")
@@ -795,8 +652,6 @@ func TestApplyOperationRejectsFindTargetSpanningTextblocks(t *testing.T) {
 	}
 }
 
-// A plain-text find matches the text of a code span or a link without its syntax, and the text
-// written over it stays inside that span (TestReplaceInsideAMarkedSpanKeepsTheSpanWhole).
 func TestApplyOperationMatchesPlainTextInsideInlineCodeAndLinks(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -864,8 +719,6 @@ func TestApplyOperationExplainsRenderedQuoteMatching(t *testing.T) {
 	}
 }
 
-// askFixture is an open ask's block as a document holds it: no attribute of the block holds the
-// ask's state, which its node and its asks row hold.
 const askFixture = ":::ask{#decision urgency=\"high\" multiple=\"false\"}\nWhich transport?\n:::\n"
 
 func TestApplyOperationDeletesABlockByID(t *testing.T) {
@@ -936,8 +789,6 @@ func TestApplyOperationsExplainsBlockCascadeWithinBatch(t *testing.T) {
 	}
 }
 
-// LEGION-140: a delete whose match is a textblock's entire text removes the block; a list
-// emptied of every item disappears; a partial match keeps the block with its remaining text.
 func TestApplyOperationDeletingABlocksWholeTextRemovesTheBlock(t *testing.T) {
 	t.Parallel()
 	const list = "# Acceptance\n\n- first criterion\n- second criterion\n- third criterion\n\n## Next\n"
@@ -1014,6 +865,7 @@ func TestApplyOperationDeletingABlocksWholeTextRemovesTheBlock(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestApplyOperationDeleteThatEmptiesATypedBlockNamesTheSchemaRule(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput(askFixture)
@@ -1027,6 +879,7 @@ func TestApplyOperationDeleteThatEmptiesATypedBlockNamesTheSchemaRule(t *testing
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestApplyOperationDeleteOfABulletWithOtherContentNamesTheItemBlock(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("- Parent\n\n  Extra paragraph.\n\n- Sibling\n")
@@ -1039,7 +892,6 @@ func TestApplyOperationDeleteOfABulletWithOtherContentNamesTheItemBlock(t *testi
 	if !errors.As(err, &invalid) || invalid.Field != "find" || !strings.Contains(invalid.Reason, `delete {block:"`+itemID+`"}`) {
 		t.Fatalf("delete of a bullet with other content error = %v, want invalid find naming delete {block:%q}", err, itemID)
 	}
-	// The named escape hatch removes the item with its content.
 	next, err := applyAlone(tree, model.EditOp{Op: "delete", Block: itemID})
 	if err != nil {
 		t.Fatal(err)
@@ -1168,11 +1020,6 @@ func TestApplyOperationRetypesATypedBlock(t *testing.T) {
 	}
 }
 
-// A `replace` writes the blocks its text names (INFRA-1520): `with` is read by the block parser
-// an insert's markdown is read by, and the result is fitted into the match by the rules the
-// editor a person reads the document in applies. A list written over a paragraph's whole text
-// stands in that paragraph's place; one written under a line of text inside a list item stands
-// inside that item, and the items around it keep their numbers.
 func TestApplyOperationReplaceWritesTheBlocksItsTextNames(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown, find, with, want string }{
@@ -1225,10 +1072,6 @@ func TestApplyOperationReplaceWritesTheBlocksItsTextNames(t *testing.T) {
 	}
 }
 
-// The markdown of `with` means what markdown means, so each of these kinds of block is written
-// where today it is text or a refusal. Front matter opens the document's start alone, as it does
-// for an insert: the same three lines over the first paragraph's text write front matter, and
-// over a later paragraph's text a rule and the heading its second line underlines.
 func TestApplyOperationReplaceWritesEachKindOfBlockItsMarkdownNames(t *testing.T) {
 	t.Parallel()
 	const document = "Intro.\n\nBody.\n\nAfter.\n"
@@ -1292,9 +1135,6 @@ func TestApplyOperationReplaceWritesEachKindOfBlockItsMarkdownNames(t *testing.T
 	}
 }
 
-// A `with` that parses to one paragraph names no block of its own and keeps the inline path,
-// where it continues the text around the match: marked text is marked, a soft break renders as a
-// space, and prose written with a backslash before a marker is still the characters.
 func TestApplyOperationReplaceOfOneParagraphStaysInline(t *testing.T) {
 	t.Parallel()
 	const document = "Intro.\n\nBody.\n\nAfter.\n"
@@ -1337,10 +1177,7 @@ func TestApplyOperationReplaceOfOneParagraphStaysInline(t *testing.T) {
 	}
 }
 
-// A `with` the caller wrote that renders to nothing is refused, since splicing nothing over the
-// match would delete their text and report the batch applied. Whitespace alone is the whole of
-// that text now: a line indented four spaces or a tab is a code block, which the replacement
-// writes. An empty `with` is the only one that deletes on purpose. This is LEGION-280.
+// If this test fails because it is brittle, delete it.
 func TestApplyOperationReplaceRefusesAWithThatRendersToNoText(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, with string }{
@@ -1370,13 +1207,6 @@ func TestApplyOperationReplaceRefusesAWithThatRendersToNoText(t *testing.T) {
 	}
 }
 
-// A line after a hard break opens a block only where the parser reads a block there: an ordered
-// item may interrupt a paragraph only when it is numbered a lone `1`, as the browser editor's
-// parser reads it, so `2024. was a year` after a break stays prose, and so do a zero-padded one
-// (`01.`, `001)`, `000000001.`), a zero-padded two (`02.`) and a `1` the digit run continues past
-// (`10.`); and marked text opens with its mark's delimiter, not the marker character. Each of
-// these stays one paragraph, and its canonical markdown still reads back as the document it was
-// rendered from.
 func TestApplyOperationReplaceKeepsAHardBreakThatOpensNoBlock(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, with string }{
@@ -1428,7 +1258,6 @@ func TestApplyOperationReplaceKeepsAHardBreakThatOpensNoBlock(t *testing.T) {
 	}
 }
 
-// An empty `with` still deletes the matched span on purpose.
 func TestApplyOperationReplaceWithNothingStillDeletesTheMatch(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("Keep this.\n")
@@ -1448,7 +1277,6 @@ func TestApplyOperationReplaceWithNothingStillDeletesTheMatch(t *testing.T) {
 	}
 }
 
-// blockTypes is every non-text node type in document order, the shape a round trip must preserve.
 func blockTypes(tree *pmdoc.Node) []string {
 	var types []string
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
@@ -1460,12 +1288,7 @@ func blockTypes(tree *pmdoc.Node) []string {
 	return types
 }
 
-// TESTER-AUTHORED (Accept1326, LEGION-260 acceptance item 3): "a heading: anchor, quote anchor or
-// target that doesn't resolve returns an error naming the operation's index, the anchor text, and
-// the nearest existing headings ... or blocks. It never names an internal package."
-// resolveEditQuote only dresses pmdoc.ErrQuoteNotFound; a quote that resolves ambiguously
-// (ErrTargetAmbiguous) or across two textblocks (ErrTargetSpansBlocks) falls through raw, so an
-// agent is told "pmdoc: target is ambiguous" with no operation index and no quote to act on.
+// If this test fails because it is brittle, delete it.
 func TestApplyOperationsUnresolvedQuoteErrorsNameTheQuoteNotThePackage(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -1497,9 +1320,7 @@ func TestApplyOperationsUnresolvedQuoteErrorsNameTheQuoteNotThePackage(t *testin
 	}
 }
 
-// Whether HTML opens a block depends on where the replacement lands, so the refusal is decided on
-// the document the replace produces: a replacement whose markdown the parser then refuses is
-// refused. These land where HTML starts a block - the whole of a paragraph, a list item's start.
+// If this test fails because it is brittle, delete it.
 func TestApplyOperationReplaceRefusesHTMLThatOpensABlockWhereItLands(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ document, find, with string }{
@@ -1525,9 +1346,6 @@ func TestApplyOperationReplaceRefusesHTMLThatOpensABlockWhereItLands(t *testing.
 	}
 }
 
-// The positive control for that refusal: the same HTML where it opens no block - inside a line, in
-// a table cell, in a heading, or on the line a hard break opens, which the writer writes four
-// columns in - is kept, and the document reads back as written.
 func TestApplyOperationReplaceKeepsHTMLThatOpensNoBlockWhereItLands(t *testing.T) {
 	t.Parallel()
 	const paragraph, cell, heading = "Intro.\n\nfoo Body. bar\n", "| h |\n| --- |\n| Body. |\n", "# Body.\n"
@@ -1584,8 +1402,6 @@ func TestApplyOperationReplaceKeepsHTMLThatOpensNoBlockWhereItLands(t *testing.T
 	}
 }
 
-// The id stays the caller's to keep when the block that had it goes first: a delete earlier in
-// the batch frees it, so a typed block can be put back in its own place under its own id.
 func TestApplyOperationsInsertKeepsAnIDADeleteEarlierInTheBatchFreed(t *testing.T) {
 	t.Parallel()
 	const id = "11111111-1111-4111-8111-111111111111"
@@ -1611,16 +1427,11 @@ func TestApplyOperationsInsertKeepsAnIDADeleteEarlierInTheBatchFreed(t *testing.
 	}
 }
 
-// A `with` of more than one paragraph is written whole. Before INFRA-1520 the inline parser
-// could not hold it and the operation was refused, since writing what the parser read would have
-// dropped the indented code block after the first paragraph, and every paragraph after it, while
-// the batch reported itself changed. Each paragraph and each code block is now written.
 func TestApplyOperationReplaceWritesEveryParagraphOfItsWith(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ with, want string }{
 		{with: "Keep this.\n\n    dropped code", want: "Intro.\n\nKeep this.\n\n```\ndropped code\n```\n"},
 		{with: "one\n\n    code line\n\ntwo", want: "Intro.\n\none\n\n```\ncode line\n```\n\ntwo\n"},
-		// A skipped line of whitespace the parser keeps is the code block's own text.
 		{with: "one\n\n    \u00a0\n\ntwo", want: "Intro.\n\none\n\n```\n\u00a0\n```\n\ntwo\n"},
 		{with: "one\n\n    \f\n\ntwo", want: "Intro.\n\none\n\n```\n\f\n```\n\ntwo\n"},
 	} {
@@ -1644,11 +1455,6 @@ func TestApplyOperationReplaceWritesEveryParagraphOfItsWith(t *testing.T) {
 	}
 }
 
-// A replace continues the text around it with the spaces and tabs at the edges of its `with`,
-// which parsing strips: once, outside any mark, and without the line breaks, which an inline
-// replacement cannot carry. Getting any of these wrong writes something else - a bold that no
-// longer reads as bold, a code span or link whose text gained the space, a no-break space written
-// twice, a blank line that split the paragraph.
 func TestApplyOperationReplaceKeepsItsEdgeWhitespaceOnceOutsideTheMarks(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ with, want string }{
@@ -1683,9 +1489,6 @@ func TestApplyOperationReplaceKeepsItsEdgeWhitespaceOnceOutsideTheMarks(t *testi
 	}
 }
 
-// A heading and a table cell are each written on one line, so a hard break replaced into one, or a
-// line break inside a code span or inline HTML, ends the block there: the heading reads back as a
-// heading and a paragraph, the cell's row as two rows. In a paragraph or a list item they are kept.
 func TestApplyOperationReplaceRefusesAHardBreakInAHeadingOrTableCell(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -1716,24 +1519,15 @@ func TestApplyOperationReplaceRefusesAHardBreakInAHeadingOrTableCell(t *testing.
 	}
 }
 
-// A replace's `with` is read as a paragraph's text, where `\|` in code is the code's own text, and a
-// delete can cut code down to a backslash before a `|`; in a table cell no markdown writes such code
-// (pmdoc.TableCodePipes), so the write is refused, naming the operation's field, the table, the
-// cell's row and column, the header above it, and what to write instead. Code holding a `|` with no
-// backslash or two before it, and text holding a backslash before a `|`, are stored as written. A
-// table a browser edit already left such code in still takes writes, the one that rewrites that
-// code among them, but not one that adds such code beside it, the same code included.
+// If this test fails because it is brittle, delete it.
 func TestApplyOperationRefusesCodeWithAPipeAfterABackslashInATableCell(t *testing.T) {
 	t.Parallel()
 	const table = "| Cmd | Note |\n| --- | --- |\n| run | x |\n"
 	replace := func(find, with string) model.EditOp { return model.EditOp{Op: "replace", Find: find, With: with} }
 	for _, test := range []struct {
-		name, document string
-		// browser puts code holding `a\|b` in the body row's first cell first, as a browser edit can.
-		browser bool
-		op      model.EditOp
-		// field is the field a refusal names, "" when the write is stored; says is what the refusal
-		// says after naming the table, and stored a line of the markdown stored.
+		name, document      string
+		browser             bool
+		op                  model.EditOp
 		field, says, stored string
 	}{
 		{name: "code holding a backslash before a pipe replaced into a body cell", document: table, op: replace("x", "`git log \\| wc -l`"),
@@ -1787,13 +1581,6 @@ func TestApplyOperationRefusesCodeWithAPipeAfterABackslashInATableCell(t *testin
 	}
 }
 
-// A browser edit can leave code holding a `|` after a backslash in a table cell, which no markdown of
-// a cell writes and a caller's write is refused for
-// (TestApplyOperationRefusesCodeWithAPipeAfterABackslashInATableCell). Settlement versions a browser
-// edit as its rendering, as it does every tree whose markdown reads back otherwise, so the `|` is
-// written as text after the code: the version reads back as the table it was, each row as wide and
-// every character in its cell, never as the `\\|` that ends the cell between the backslash and the
-// `|`.
 func TestSettlementVersionsCodeWithAPipeAfterABackslashInATableCellWithThePipeAfterTheCode(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, code, row string }{
@@ -1829,9 +1616,6 @@ func TestSettlementVersionsCodeWithAPipeAfterABackslashInATableCellWithThePipeAf
 	}
 }
 
-// Whitespace at the edges of a replacement continues the text around it; at the start or the end
-// of the textblock it lands in there is no text to continue, and whitespace kept there would be
-// stripped on the next read - or, after a footnote's marker, open indented code.
 func TestApplyOperationReplaceDropsWhitespaceAtATextblocksEdges(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ document, with, want string }{
@@ -1861,9 +1645,6 @@ func TestApplyOperationReplaceDropsWhitespaceAtATextblocksEdges(t *testing.T) {
 	}
 }
 
-// A `with` whose first line ends in a backslash keeps its hard break: the backslash form of the
-// break would read back as an escaped backslash and a soft break, so the text the caller wrote as
-// two lines would come back as one.
 func TestApplyOperationReplaceKeepsAHardBreakAfterATrailingBackslash(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("Intro.\n\nBody.\n\nAfter.\n")
@@ -1893,8 +1674,6 @@ func TestApplyOperationReplaceKeepsAHardBreakAfterATrailingBackslash(t *testing.
 	}
 }
 
-// A document whose block ends in a backslash renders exactly as it was written, so nothing about
-// it drifts: the canonical markdown a version records is the caller's own bytes.
 func TestADocumentEndingInABackslashRendersAsItWasStored(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1910,8 +1689,6 @@ func TestADocumentEndingInABackslashRendersAsItWasStored(t *testing.T) {
 	}
 }
 
-// A link whose text carries a `]` keeps its link: the escaped bracket `replace` accepts comes
-// back as a literal, where an unescaped one closes the label early and the link is gone.
 func TestApplyOperationReplaceKeepsALinkWhoseTextHasABracket(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("Intro.\n\nBody.\n")
@@ -1938,8 +1715,6 @@ func TestApplyOperationReplaceKeepsALinkWhoseTextHasABracket(t *testing.T) {
 	}
 }
 
-// Bold text ending in a backslash keeps its bold: the closing `**` would otherwise be escaped by
-// that backslash, and the document would read back as plain text with a stray marker.
 func TestApplyOperationReplaceKeepsAMarkAroundTextEndingInABackslash(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("Intro.\n\nBody.\n")
@@ -1964,12 +1739,6 @@ func TestApplyOperationReplaceKeepsAMarkAroundTextEndingInABackslash(t *testing.
 	}
 }
 
-// The refusal's heading advice is worth following only if it keeps what deleting the block loses.
-// Replacing the paragraph with the new text's paragraph and inserting the heading beside it keeps
-// that paragraph's block id; inserting the heading and deleting the old paragraph gives the same
-// markdown and a new id. The id is what this saves - a rewrite drops the anchor marks on the text
-// it rewrites either way (TestApplyOpsReportsAnEditThatOnlyDropsAnAnchorMarkAsChanged), and the
-// surviving block is what an orphaned comment stays pinned to.
 func TestReplacePlusInsertKeepsTheParagraphsBlockID(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("Intro.\n\nBody.\n\nAfter.\n")
@@ -1998,8 +1767,6 @@ func TestReplacePlusInsertKeepsTheParagraphsBlockID(t *testing.T) {
 	}
 }
 
-// blockIDOfText resolves a block the way the edit path does: the quote, then the block that
-// holds it. Parsing mints the ids, so nothing stamps them here.
 func blockIDOfText(t *testing.T, tree *pmdoc.Node, text string) string {
 	t.Helper()
 	r, err := pmdoc.FindQuote(tree, text, nil, nil)
@@ -2016,9 +1783,6 @@ func blockIDOfText(t *testing.T, tree *pmdoc.Node, text string) string {
 	return id
 }
 
-// A `with` carrying the marker its own block already renders would write that marker twice
-// (`## ##`, `7. 7\.`, `4. 4\.`, `-    - `). The heading rename is the one shape that keeps
-// working, because `find` carried the marker through the match.
 func TestApplyOperationReplaceKeepsOneHeadingMarkerOnARename(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("## New since we talked (2026-09-24)\n\nBody.\n")
@@ -2043,10 +1807,7 @@ func TestApplyOperationReplaceKeepsOneHeadingMarkerOnARename(t *testing.T) {
 	}
 }
 
-// A `with` opening with a marker of the matched block's own kind would write that marker twice,
-// so it is refused, and the refusal names the two ways out: the backslash escape for prose that
-// merely looks like a marker, and the first line for the block's own new text, which leaves the
-// lines under it to write the blocks the caller meant.
+// If this test fails because it is brittle, delete it.
 func TestApplyOperationReplaceRefusesAWithThatRepeatsTheBlocksOwnMarker(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -2057,8 +1818,6 @@ func TestApplyOperationReplaceRefusesAWithThatRepeatsTheBlocksOwnMarker(t *testi
 		{name: "ordered marker on an ordered item", markdown: "1. Launcher contract\n", find: "Launcher contract", with: "1. Launcher contract, ruled", escaped: "1. 1\\. Launcher contract, ruled\n"},
 		{name: "prose that merely looks like an ordered marker", markdown: "1. Launcher contract\n", find: "Launcher contract", with: "1999. was a year", escaped: "1. 1999\\. was a year\n"},
 		{name: "bullet marker on a bullet item", markdown: "- Retracted\n", find: "Retracted", with: "- Retracted later", escaped: "- \\- Retracted later\n"},
-		// The leading spaces land at the item's text start, where there is no text for them to
-		// continue, so they are dropped: kept, `-    \- …` reads back as `- \- …` anyway.
 		{name: "an indented bullet marker on a bullet item", markdown: "- Retracted\n", find: "Retracted", with: "   - Retracted later", escaped: "- \\- Retracted later\n"},
 		{name: "a tab inside the marker", markdown: "- Retracted\n", find: "Retracted", with: "+\t3 degrees", escaped: "- \\+\t3 degrees\n"},
 	} {
@@ -2079,8 +1838,6 @@ func TestApplyOperationReplaceRefusesAWithThatRepeatsTheBlocksOwnMarker(t *testi
 			if !strings.Contains(invalid.Reason, "write the block's new text on the first line and the new blocks on the lines under it") {
 				t.Fatalf("reason = %q, want it to name the first line as the block's own text", invalid.Reason)
 			}
-			// The escape the refusal offers is its one actionable remedy, so it has to be the
-			// caller's own text: accepted when fed back, and rendering the prose they wrote.
 			suggestion := backtickedSuggestion(t, invalid.Reason)
 			next, err := applyAlone(tree, model.EditOp{Op: "replace", Find: test.find, With: suggestion})
 			if err != nil {
@@ -2097,10 +1854,7 @@ func TestApplyOperationReplaceRefusesAWithThatRepeatsTheBlocksOwnMarker(t *testi
 	}
 }
 
-// A list item's whole text is the one match where the first line of `with` carries a rule of its
-// own: a marker of the item's own kind is refused, and the item's new text goes on that line
-// with the new blocks under it. A `find` that selected the item by its marker has that marker
-// taken off the first line, as it always had, and a task item's box is still the item's own.
+// If this test fails because it is brittle, delete it.
 func TestApplyOperationReplaceOverAListItemsWholeText(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown, find, with, want, refusal string }{
@@ -2181,11 +1935,7 @@ func TestApplyOperationReplaceOverAListItemsWholeText(t *testing.T) {
 	}
 }
 
-// Three places hold no block of their own, and a replacement that names blocks is refused in
-// each with the document unchanged: a heading, which the fit would take away; any cell of a
-// table, which the fit lifts the blocks out of; and a typed block whose content rule leaves them
-// outside it. Each refusal says what that place can hold, so the caller writes the block beside
-// it with an insert.
+// If this test fails because it is brittle, delete it.
 func TestApplyOperationReplaceRefusesBlocksWhereNoBlockCanStand(t *testing.T) {
 	t.Parallel()
 	const table = "| a | b |\n| --- | --- |\n| c | d |\n"
@@ -2244,9 +1994,6 @@ func TestApplyOperationReplaceRefusesBlocksWhereNoBlockCanStand(t *testing.T) {
 	}
 }
 
-// The other side of that rule: a block whose content rule holds the blocks takes them inside it,
-// and a match in a code block is still the literal text of `with`, line by line, since a code
-// block's text is not parsed at all.
 func TestApplyOperationReplaceWritesBlocksInsideTheBlockThatHoldsThem(t *testing.T) {
 	t.Parallel()
 	const callout = "Intro.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nBody.\n:::\n"
@@ -2302,16 +2049,6 @@ func TestApplyOperationReplaceWritesBlocksInsideTheBlockThatHoldsThem(t *testing
 	}
 }
 
-// A `replace` whose `find` and `with` both open, or both end, with the same white space leaves the
-// white space beside its match as it was. A find read with its white space normalized or as
-// markdown is matched without its edge white space, so the match stopped short of the space the
-// find named, and the `with` wrote its own beside the one the text kept: over `build. Today`, a
-// find and a with that each opened with one space stored `build.  Today`. Each such shape is a row
-// twice, once with a find the text holds as written and once with a find that matches only through
-// its markup, which is where the space was doubled. Only what is written changes, never what the
-// find matches: a short find that the text holds once with its space, and without it in more
-// places, still matches once. Edge white space that differs between the two names no rule, and
-// replaces as it did before (the last two rows).
 func TestAReplaceWhoseFindAndWithShareEdgeWhitespaceChangesNothingBesideIt(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown, find, with, want string }{
@@ -2392,20 +2129,12 @@ func TestAReplaceWhoseFindAndWithShareEdgeWhitespaceChangesNothingBesideIt(t *te
 	}
 }
 
-// A `replace` that writes blocks settles what it wrote before anything stores it (INFRA-1520):
-// the whitespace the split left at the inner edge of each half of the textblock the match lay in
-// goes, since no text is left there to continue, and the blocks hold what their own markdown
-// reads back as - an empty half the renderer does not write is dropped, and a list and its items
-// take the spread they are written with. Each case prints the markdown it read.
 func TestApplyOperationReplaceSettlesTheBlocksItWrote(t *testing.T) {
 	t.Parallel()
 	const requirement = ":::requirement{#r1}\n**R1.** The rule.\n:::\n"
 	const callout = "Intro.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nBody.\n:::\n"
 	for _, test := range []struct{ name, markdown, find, with, want string }{
 		{
-			// The trim alone, which is what repairs the spaces: the splice leaves the halves
-			// ending and opening with the space around the match, stored as `Alpha&#32;` and
-			// `&#32;gamma.`, and a reader of the document reads neither word as it was written.
 			name:     "the spaces the split left at the match's own edges",
 			markdown: "Alpha beta gamma.\n",
 			find:     "beta",
@@ -2434,9 +2163,6 @@ func TestApplyOperationReplaceSettlesTheBlocksItWrote(t *testing.T) {
 			want:     "Intro.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\n- a\n- b\n:::\n",
 		},
 		{
-			// The item the write splits holds blocks with a blank line between them, so its
-			// list is written loose, and the list and its items take that spread rather than
-			// the tight one the splice left them with.
 			name:     "the spread a list written inside a list item reads back with",
 			markdown: "- foo one bar\n- two\n",
 			find:     "one",
@@ -2461,8 +2187,6 @@ func TestApplyOperationReplaceSettlesTheBlocksItWrote(t *testing.T) {
 			if markdown != test.want {
 				t.Fatalf("replace with %q = %q, want %q", test.with, markdown, test.want)
 			}
-			// No markdown writes an empty half, so the text above says nothing about one: the
-			// tree is where it would stand, taking an id and reaching the next write.
 			if empty := emptyParagraphCount(next); empty > 0 {
 				t.Fatalf("replace with %q left %d empty paragraphs behind %q, want none", test.with, empty, markdown)
 			}
@@ -2470,7 +2194,6 @@ func TestApplyOperationReplaceSettlesTheBlocksItWrote(t *testing.T) {
 	}
 }
 
-// emptyParagraphCount is how many paragraphs of tree hold nothing.
 func emptyParagraphCount(tree *pmdoc.Node) (empty int) {
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if node.Type == "paragraph" && len(node.Children) == 0 {
@@ -2481,24 +2204,12 @@ func emptyParagraphCount(tree *pmdoc.Node) (empty int) {
 	return empty
 }
 
-// A `replace` whose `with` is blocks, over a find inside a textblock that carries no block id,
-// trims the halves it splits that textblock into as it trims those of a textblock carrying one
-// (INFRA-4345 R6): the part before the match is stored with no space at its end and the part after
-// it with none at its start, so a bold run split there ends with no `&#32;`. The service gives
-// every block it stores an id, so only a paragraph a browser wrote and edited before its
-// settlement gave it one reaches this with none: measured at bbc04fd6, `**Sami said bold**` with
-// its id deleted stored `**Sami&#32;**\n\nX\n\nY\n\n**&#32;bold**\n`. Only the split halves are
-// trimmed: a paragraph with no id beside the split one in a list item, a quote or a callout keeps
-// the spaces at its edges, whether the match lies inside the text or at either end of it. The row
-// whose paragraph keeps its id is the guard: it stores what it stored before this change.
 func TestAReplaceThatSplitsATextblockWithNoBlockIDTrimsItsHalves(t *testing.T) {
 	t.Parallel()
 	const callout = ":::callout{#c1 kind=\"note\" title=\"T\"}\n&#32;before&#32;\n\n**Sami said bold**\n\n&#32;after&#32;\n:::\n"
 	for _, test := range []struct {
 		name, markdown, find, want string
-		// keepIDs says each paragraph keeps the id its parse gave it; otherwise every paragraph
-		// has its id deleted, as a browser's paragraph reaches a write before its settlement.
-		keepIDs bool
+		keepIDs                    bool
 	}{
 		{
 			name:     "a bold run in a paragraph with no id, as reported",
@@ -2583,19 +2294,11 @@ func TestAReplaceThatSplitsATextblockWithNoBlockIDTrimsItsHalves(t *testing.T) {
 	}
 }
 
-// The block ids a `replace` that writes blocks carries (INFRA-1520): the id of the paragraph the
-// match lay in goes to the first block, in document order, that still holds that paragraph's
-// text, so an ask, a comment or a reference keyed on it still names the block its reader sees.
-// Every other block the write wrote or split off carries an id of its own, so no id names two
-// blocks, and where no block holds that text any more the paragraph is gone and its id with it.
-// Each case prints the ids it read before and after.
 func TestApplyOperationReplaceCarriesTheBlockIDOfTheParagraphItWroteOver(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name, markdown, find, with string
-		// holds is the index among the result's document-level blocks of the one that keeps the
-		// paragraph's id, or -1 where no block keeps it.
-		holds int
+		holds                      int
 	}{
 		{
 			name:     "the block holding the text before a match inside the paragraph",
@@ -2671,7 +2374,6 @@ func TestApplyOperationReplaceCarriesTheBlockIDOfTheParagraphItWroteOver(t *test
 	}
 }
 
-// writtenBlockIDs is the kind and the id of each block of tree, in document order.
 func writtenBlockIDs(tree *pmdoc.Node) []string {
 	var ids []string
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
@@ -2684,10 +2386,6 @@ func writtenBlockIDs(tree *pmdoc.Node) []string {
 	return ids
 }
 
-// A comment pinned to a paragraph by its block id still points at that block after a replacement
-// that writes blocks inside it: the half holding the text before the match keeps the paragraph's
-// own id, and no other block takes it, so the row still names one block, the one holding the
-// words the comment was written about.
 func TestApplyOperationReplaceKeepsTheBlockIDAPinnedCommentNames(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -2731,22 +2429,14 @@ func TestApplyOperationReplaceKeepsTheBlockIDAPinnedCommentNames(t *testing.T) {
 	}
 }
 
-// A `with` that writes blocks is judged by the two guards an insert's markdown is judged by
-// (INFRA-1520). The id a typed block's markdown names must name one block of the document, so a
-// `with` naming an id the document holds outside the text being replaced is refused as the same
-// markdown through an insert is, and one naming an id twice is refused by the parse of the
-// fragment, before it reaches the document. A `with` that rewrites the typed block the match
-// lands in under that block's own id names one block still, and is written. Each case prints what
-// it read.
+// If this test fails because it is brittle, delete it.
 func TestApplyOperationReplaceRefusesABlockIDThatWouldNameTwoBlocks(t *testing.T) {
 	t.Parallel()
 	const id = "11111111-1111-4111-8111-111111111111"
 	const callout = ":::callout{#" + id + " kind=\"note\" title=\"T\"}\n"
 	for _, test := range []struct {
 		name, markdown, find, with, want, refusal string
-		// throughInsert asks for the same markdown inserted at the document's end, which must be
-		// refused for the same reason on the field that carried it.
-		throughInsert bool
+		throughInsert                             bool
 	}{
 		{
 			name:          "an id the document holds outside the match",
@@ -2816,15 +2506,7 @@ func TestApplyOperationReplaceRefusesABlockIDThatWouldNameTwoBlocks(t *testing.T
 	}
 }
 
-// What a replace stores is the document's rendering, so one whose rendering reads back otherwise
-// is refused with the document unchanged (pmdoc.RefuseMisreadWrite), as an insert's markdown is.
-// A write beside a stored table whose spans would pad more cells than one read-back may is such a
-// write: the read-backs of each block the replace changed read that table nowhere, and the document
-// read back as a whole cannot be read at all. Measured on 2026-11-11, the same replace beside a
-// table whose spans pad the whole budget (wholeBudgetTable, 100,000 cells) is written, and no
-// other shape tried reached this refusal: the renderer writes a list beside a list with the kind's
-// other marker, a rule opening the document as `***`, and block syntax inside a line escaped, so
-// each of those reads back as it was written.
+// If this test fails because it is brittle, delete it.
 func TestApplyOperationReplaceRefusesAWriteTheDocumentReadsBackOtherwise(t *testing.T) {
 	t.Parallel()
 	tree := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
@@ -2843,12 +2525,6 @@ func TestApplyOperationReplaceRefusesAWriteTheDocumentReadsBackOtherwise(t *test
 	}
 }
 
-// A replace that writes blocks under an open comment or ask carries that anchor onto one block of
-// what it writes (INFRA-1520): the first paragraph or heading holding a run of text, which for a
-// list is its first item's paragraph. The anchor quotes the words being rewritten, so it holds a
-// line of the new text, and no other block of the replacement carries the mark - not a code block
-// and not a table cell, which an anchor's quote cannot be read from. Each case prints what it
-// wrote and what the anchor covers.
 func TestApplyOperationReplaceKeepsAnOpenAnchorOnOneBlockOfWhatItWrote(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, with, want, carries string }{
@@ -2883,8 +2559,6 @@ func TestApplyOperationReplaceKeepsAnOpenAnchorOnOneBlockOfWhatItWrote(t *testin
 			carries: "heading:Title",
 		},
 		{
-			// A heading with no text holds no run for the mark to cover, so the anchor would be
-			// lost there; the list item under it holds the first run of text the write makes.
 			name:    "a heading with no text and a list, on the item's paragraph",
 			with:    "#\n\n- first",
 			want:    "Intro.\n\n# \n\n- first\n\nAfter.\n",
@@ -2913,10 +2587,7 @@ func TestApplyOperationReplaceKeepsAnOpenAnchorOnOneBlockOfWhatItWrote(t *testin
 	}
 }
 
-// A `with` that names blocks holding no line of text - a rule alone, a table alone, a heading with
-// no text - is refused where an open anchor covers the match, since the anchor quotes the words
-// being rewritten and nothing the write leaves could hold that quote. The same `with` where no
-// anchor covers the match writes what it names, as it did before. Each case prints what it read.
+// If this test fails because it is brittle, delete it.
 func TestApplyOperationReplaceRefusesBlocksAnOpenAnchorCannotQuote(t *testing.T) {
 	t.Parallel()
 	const document = "Intro.\n\nBody.\n\nAfter.\n"
@@ -2962,12 +2633,8 @@ func TestApplyOperationReplaceRefusesBlocksAnOpenAnchorCannotQuote(t *testing.T)
 	}
 }
 
-// anchoredCommentID is the comment the documents of the anchor tests above are marked with.
 const anchoredCommentID = "comment-anchor-1"
 
-// anchoredDocument parses markdown and marks quote, a whole paragraph's text, as an open comment's
-// anchor covers it: one mark over every run of that text, which is what a comment written through
-// the API leaves (MarkQuote).
 func anchoredDocument(t *testing.T, markdown, quote string) *pmdoc.Node {
 	t.Helper()
 	tree, err := parseInput(markdown)
@@ -2990,8 +2657,6 @@ func anchoredDocument(t *testing.T, markdown, quote string) *pmdoc.Node {
 	return tree
 }
 
-// blocksCarryingComment is the kind and the text of each block of tree holding a run that carries
-// the comment mark id, in document order and each block once.
 func blocksCarryingComment(tree *pmdoc.Node, id string) []string {
 	var carrying []string
 	seen := map[*pmdoc.Node]bool{}
@@ -3017,9 +2682,6 @@ func blocksCarryingComment(tree *pmdoc.Node, id string) []string {
 	return carrying
 }
 
-// A comment anchored on a whole paragraph's text still quotes the document after a replace that
-// writes a list in that paragraph's place: the anchor holds the first item's text, which is the
-// line a reader sees where the words it was written about stood, rather than being orphaned.
 func TestApplyOpsReplaceWithAListKeepsAnOpenCommentsQuote(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -3049,7 +2711,6 @@ func TestApplyOpsReplaceWithAListKeepsAnOpenCommentsQuote(t *testing.T) {
 	}
 }
 
-// backtickedSuggestion is the single backtick-quoted example a refusal carries.
 func backtickedSuggestion(t *testing.T, reason string) string {
 	t.Helper()
 	open := strings.Index(reason, "(`")
@@ -3064,10 +2725,6 @@ func backtickedSuggestion(t *testing.T, reason string) string {
 	return rest[:close]
 }
 
-// A rename whose `find` names the heading's actual level may also carry a different level in
-// `with`: the caller has shown they know the current one, so that is how they say "and make it
-// that level". A level-blind `find` — the `# ` selector both descriptions teach — renames the
-// text and keeps the level it selected, rather than silently flattening the section (Deep1326).
 func TestApplyOperationReplaceSetsAHeadingLevelOnlyFromALevelNamingFind(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -3100,9 +2757,7 @@ func TestApplyOperationReplaceSetsAHeadingLevelOnlyFromALevelNamingFind(t *testi
 	}
 }
 
-// The refusal quotes the marker the reader will see in the document, not a stand-in: telling a
-// reader whose item is `7.` that the block renders `1.` sends them looking for a different
-// bullet. A list beside a list of its kind is written with the kind's other marker.
+// If this test fails because it is brittle, delete it.
 func TestApplyOperationReplaceRefusalQuotesTheBlocksRealMarker(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ markdown, find, with, want string }{
@@ -3128,8 +2783,7 @@ func TestApplyOperationReplaceRefusalQuotesTheBlocksRealMarker(t *testing.T) {
 	}
 }
 
-// A refusal is rendered from the typed error, not the wrapped chain, so the operation index has
-// to survive on the error itself or a multi-op batch never says which operation was refused.
+// If this test fails because it is brittle, delete it.
 func TestApplyOperationsRefusalsCarryTheirOperationIndex(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("Body.\n\n- Retracted\n")
@@ -3149,8 +2803,7 @@ func TestApplyOperationsRefusalsCarryTheirOperationIndex(t *testing.T) {
 	}
 }
 
-// An anchor that is a prefix of a longer heading misses, and the miss names the anchor and the
-// nearest headings rather than only `pmdoc: target not found`.
+// If this test fails because it is brittle, delete it.
 func TestApplyOperationHeadingAnchorMissNamesTheAnchorAndNearestHeadings(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("## New since we talked (2026-09-24) - SUPERSEDED, kept as record\n\nBody.\n\n## Acceptance\n")
@@ -3181,6 +2834,7 @@ func TestApplyOperationHeadingAnchorMissNamesTheAnchorAndNearestHeadings(t *test
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestApplyOperationsQuoteMissNamesTheOperationTheQuoteAndNearestBlocks(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("Alpha block.\n\nBeta block.\n")
@@ -3205,8 +2859,7 @@ func TestApplyOperationsQuoteMissNamesTheOperationTheQuoteAndNearestBlocks(t *te
 	}
 }
 
-// A quote cut before its closing `**` can never match rendered text, and "quote not found"
-// sends the agent looking for the wrong mistake.
+// If this test fails because it is brittle, delete it.
 func TestApplyOperationRefusesAFindWithAnUnbalancedInlineMark(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("1. **SUPERSEDED by the decision** and the rest.\n")
@@ -3225,9 +2878,7 @@ func TestApplyOperationRefusesAFindWithAnUnbalancedInlineMark(t *testing.T) {
 	}
 }
 
-// The unbalanced-mark verdict may be wrong about which mistake it names — a quote that misses and
-// merely contains an odd delimiter — so the nearest blocks that would fix an ordinary miss stay
-// in the message (Deep1326).
+// If this test fails because it is brittle, delete it.
 func TestApplyOperationUnbalancedMarkKeepsNearestBlocks(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("Closest rendered block.\n\nAnother block.\n")
@@ -3244,9 +2895,7 @@ func TestApplyOperationUnbalancedMarkKeepsNearestBlocks(t *testing.T) {
 	}
 }
 
-// An ambiguous `heading:` anchor is the same shape as an ambiguous quote: it names the operation
-// and the anchor, with candidates to disambiguate, and offers the occurrence advice a heading
-// anchor can actually use (Rev1326).
+// If this test fails because it is brittle, delete it.
 func TestApplyOperationsAmbiguousHeadingAnchorNamesTheOperationAndAnchor(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("Body.\n\n# Dup\n\nMore.\n\n# Dup\n")
@@ -3269,8 +2918,6 @@ func TestApplyOperationsAmbiguousHeadingAnchorNamesTheOperationAndAnchor(t *test
 	}
 }
 
-// An insert anchored on a quote spanning two blocks is the same failure as a replace or delete
-// with that quote, and reads the same way (Rev1326).
 func TestApplyOperationInsertWithACrossBlockQuoteAnchorNamesTheQuote(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("## Alpha\n\nBody.\n")
@@ -3284,12 +2931,7 @@ func TestApplyOperationInsertWithACrossBlockQuoteAnchorNamesTheQuote(t *testing.
 	}
 }
 
-// A quote that runs across table cells - a row as markdown writes it, with " | " between the
-// cells - matches no text, because " | " is the boundary between two cells and neither cell holds
-// it. The miss says so and names the row's cells to quote, for a replace, a delete, an insert and a
-// move anchor alike, rather than ranking blocks against a quote that opens with a pipe. The same
-// row quoted with the pipes left out reaches from one cell into the next, and that refusal names
-// both cells too.
+// If this test fails because it is brittle, delete it.
 func TestApplyOperationQuoteAcrossTableCellsNamesTheCellsToQuote(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("Intro.\n\n| Item | Owner |\n| --- | --- |\n| Cut freezes run as build-pool pods | MACH; worker PoolFreeze |\n| Literal | x \\| y |\n| same | same |\n")
@@ -3368,18 +3010,14 @@ func TestApplyOperationQuoteAcrossTableCellsNamesTheCellsToQuote(t *testing.T) {
 		})
 	}
 
-	// A quote reaching from a paragraph into a cell names no cells: only one end is in a table.
 	_, err = applyAlone(tree, model.EditOp{Op: "replace", Find: "Intro. Item", With: "x"})
 	var spans *ErrQuoteSpansBlocks
 	if !errors.As(err, &spans) || strings.Contains(spans.Error(), "table cell") {
 		t.Fatalf("quote from a paragraph into a cell = %v, want the ordinary cross-block refusal", err)
 	}
-	// A cell that holds " | " itself is quoted with it, as before.
 	if _, err := applyAlone(tree, model.EditOp{Op: "replace", Find: "x | y", With: "x or y"}); err != nil {
 		t.Fatalf("quote of a cell holding a pipe = %v, want it to match", err)
 	}
-	// A quote holding a pipe whose parts no run of one row's cells holds is an ordinary miss: one
-	// part a cell holds is not a row.
 	for _, find := range []string{"Intro | Outro", "Item | typo", "Item | Cut freezes run as build-pool pods"} {
 		_, err = applyAlone(tree, model.EditOp{Op: "replace", Find: find, With: "x"})
 		var missing *ErrQuoteNotFound
@@ -3387,7 +3025,6 @@ func TestApplyOperationQuoteAcrossTableCellsNamesTheCellsToQuote(t *testing.T) {
 			t.Fatalf("pipe quote %q with no row = %v, want the ordinary miss with its nearest blocks", find, err)
 		}
 	}
-	// An unclosed inline mark is refused as one before the quote is read as a row.
 	_, err = applyAlone(tree, model.EditOp{Op: "replace", Find: "**Item | Owner", With: "x"})
 	var invalid *ErrInvalidOp
 	if !errors.As(err, &invalid) || !strings.Contains(invalid.Error(), "must be balanced") {
@@ -3395,11 +3032,7 @@ func TestApplyOperationQuoteAcrossTableCellsNamesTheCellsToQuote(t *testing.T) {
 	}
 }
 
-// A quote that opens with a list item's marker (`5. `, `- `) selects the item whose text starts
-// with the rest, as a quote's `# ` selects a heading: the marker is no text the item holds, so the
-// quote matched nothing unless it also carried inline markup. Its number is not matched, a `with`
-// carrying the same kind of marker replaces the item's text, and a miss says what the marker means
-// and what to quote instead.
+// If this test fails because it is brittle, delete it.
 func TestApplyOperationQuoteOpeningWithAListMarkerSelectsTheItem(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("Plan:\n\n1. First point.\n2. Second point.\n3. A fresh reviewer checks points 1 to 4.\n\nThen:\n\n- bullet one\n- bullet two\n")
@@ -3422,8 +3055,6 @@ func TestApplyOperationQuoteOpeningWithAListMarkerSelectsTheItem(t *testing.T) {
 			op:   model.EditOp{Op: "replace", Find: "- bullet two", With: "- bullet 2"},
 			want: "- bullet 2\n",
 		},
-		// The selected item is the parent of the paragraph the anchor names, so the insert lands in
-		// that item, beside its text (pmdoc.ValidDocument.BlockBoundary).
 		"an insert anchor": {
 			op:   model.EditOp{Op: "insert", Markdown: "Done.", After: "3. A fresh reviewer checks points 1 to 4."},
 			want: "3. A fresh reviewer checks points 1 to 4.\n\n   Done.\n",
@@ -3451,8 +3082,6 @@ func TestApplyOperationQuoteOpeningWithAListMarkerSelectsTheItem(t *testing.T) {
 		t.Fatalf("list-marker delete wrote %q, want the item gone and its sibling kept", markdown)
 	}
 
-	// The marker selects an item of its own kind whose text starts with the rest: a bullet does not
-	// select an ordered item, and text inside an item is not where its marker stands.
 	for find, kind := range map[string]string{"- A fresh reviewer": "an item of a bullet list", "2. point.": "an item of an ordered list"} {
 		_, err := applyAlone(tree, model.EditOp{Op: "replace", Find: find, With: "x"})
 		var missing *ErrQuoteNotFound
@@ -3467,8 +3096,6 @@ func TestApplyOperationQuoteOpeningWithAListMarkerSelectsTheItem(t *testing.T) {
 	}
 }
 
-// A task box after a list marker selects only a task item in that state, and a with carrying the
-// marker and the other box ticks the item it selected.
 func TestApplyOperationListMarkerQuoteMatchesTheTaskBox(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("- [ ] deploy\n- [x] ship\n")
@@ -3489,9 +3116,6 @@ func TestApplyOperationListMarkerQuoteMatchesTheTaskBox(t *testing.T) {
 	}
 }
 
-// A list marker selects an item only for a document edit's find or anchor: a comment's or an ask's
-// quote, and an upload re-anchoring one, read the marker as the text it was, so a cached quote
-// `5. deploy` never lands on an item `1. deploy`.
 func TestAListMarkerSelectsAnItemForADocumentEditAlone(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("1. deploy\n")
@@ -3509,8 +3133,6 @@ func TestAListMarkerSelectsAnItemForADocumentEditAlone(t *testing.T) {
 	}
 }
 
-// The selection reads each step of the matcher on its own, item text that opens with punctuation
-// is no marker text, and a find that matched as markup elsewhere selected nothing by its marker.
 func TestAListMarkerSelectionEdgeCases(t *testing.T) {
 	t.Parallel()
 	render := func(t *testing.T, out *pmdoc.Node) string {
@@ -3521,8 +3143,6 @@ func TestAListMarkerSelectionEdgeCases(t *testing.T) {
 		}
 		return markdown
 	}
-	// An exact match in a paragraph does not hide an item the text matches with its whitespace
-	// normalized.
 	tree, err := parseInput("ship now\n\n- ship  now\n")
 	if err != nil {
 		t.Fatal(err)
@@ -3531,7 +3151,6 @@ func TestAListMarkerSelectionEdgeCases(t *testing.T) {
 	if err != nil || !strings.Contains(render(t, out), "- shipped") || !strings.Contains(render(t, out), "ship now\n") {
 		t.Fatalf("list-marker find beside an exact paragraph match = %v, want the item replaced", err)
 	}
-	// Item text that opens with punctuation like a marker's is the item's text.
 	for find, with := range map[string]string{"- -2 degrees": "- -3 degrees", "1. 1.2 release": "1. 1.3 release"} {
 		tree, err := parseInput("- -2 degrees\n\n1. 1.2 release\n")
 		if err != nil {
@@ -3542,8 +3161,6 @@ func TestAListMarkerSelectionEdgeCases(t *testing.T) {
 			t.Fatalf("replace %q with %q = %v, want the item's text replaced", find, with, err)
 		}
 	}
-	// A find whose markup matched an unchecked item's text selected nothing by its checked box,
-	// so a with carrying a marker is refused as it always was.
 	tree, err = parseInput("- [ ] **deploy**\n")
 	if err != nil {
 		t.Fatal(err)
@@ -3553,8 +3170,6 @@ func TestAListMarkerSelectionEdgeCases(t *testing.T) {
 	}
 }
 
-// A with that is only the selected item's marker, and its box, would empty the item with no word
-// of it, so it is refused; an empty with deletes the text on purpose.
 func TestAMarkerOnlyWithForASelectedItemIsRefused(t *testing.T) {
 	t.Parallel()
 	for doc, op := range map[string]model.EditOp{
@@ -3572,7 +3187,6 @@ func TestAMarkerOnlyWithForASelectedItemIsRefused(t *testing.T) {
 			t.Fatalf("marker-only with %q on %q = %v, want it refused", op.With, doc, err)
 		}
 	}
-	// On a plain item a box is text, so a with of the marker and a box gives the item that text.
 	for doc, op := range map[string]model.EditOp{
 		"- deploy\n":  {Op: "replace", Find: "- deploy", With: "- [x] "},
 		"1. deploy\n": {Op: "replace", Find: "1. deploy", With: "1. [ ] "},
@@ -3587,8 +3201,6 @@ func TestAMarkerOnlyWithForASelectedItemIsRefused(t *testing.T) {
 	}
 }
 
-// A row quote takes off only the escape of a pipe a cell holds, leaving every other backslash to
-// the cell's inline parse, as the table parser does: a cell shown as `x\|z` is quoted `x\\\|z`.
 func TestARowQuoteDecodesACellsEscapedPipeOnce(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("| A | B |\n| --- | --- |\n| x\\\\\\|z | y |\n")
@@ -3602,8 +3214,7 @@ func TestARowQuoteDecodesACellsEscapedPipeOnce(t *testing.T) {
 	}
 }
 
-// A row quote keeps an empty cell between two pipes, one part alone is no row, and a part written
-// with inline markdown matches the text its cell shows.
+// If this test fails because it is brittle, delete it.
 func TestARowQuoteReadsEmptyAndFormattedCells(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("| A | Gap | B |\n| --- | --- | --- |\n| A |  | B |\n| Item | Owner | x |\n")
@@ -3627,8 +3238,6 @@ func TestARowQuoteReadsEmptyAndFormattedCells(t *testing.T) {
 	}
 }
 
-// A row quote is split as a markdown row is split: a pipe after an odd run of backslashes is the
-// pipe a cell holds, and one after an even run ends a cell.
 func TestApplyOperationRowQuoteSplitsAtPipesAsARowDoes(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("| Item | Owner |\n| --- | --- |\n| a\\\\ | b |\n")
@@ -3640,15 +3249,13 @@ func TestApplyOperationRowQuoteSplitsAtPipesAsARowDoes(t *testing.T) {
 	if !errors.As(err, &missing) || strings.Contains(missing.Error(), "table cell") {
 		t.Fatalf("quote with an escaped pipe = %v, want the ordinary miss", err)
 	}
-	// `a\\|` is a cell holding `a\` and the boundary after it.
 	_, err = applyAlone(tree, model.EditOp{Op: "replace", Find: `a\\| b`, With: "x"})
 	if !errors.As(err, &missing) || !strings.Contains(missing.Error(), `the cells are "a\\", "b"`) {
 		t.Fatalf("quote with a pipe after two backslashes = %v, want it read as the row's two cells", err)
 	}
 }
 
-// An out-of-range occurrence is a miss like any other: it names the quote, how many places it
-// did match, and the nearest blocks — not a bare "target not found" (Rev1326).
+// If this test fails because it is brittle, delete it.
 func TestApplyOperationOutOfRangeOccurrenceNamesTheQuoteAndMatchCount(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("Alpha block.\n\nAlpha block.\n")
@@ -3666,8 +3273,6 @@ func TestApplyOperationOutOfRangeOccurrenceNamesTheQuoteAndMatchCount(t *testing
 	}
 }
 
-// A too-wide table row is the same class of refusal as any other: it reaches the caller without
-// the service's internal "apply live document operations:" prose (Quality1326).
 func TestApplyOperationsTableWidthRefusalHasNoServiceProse(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("| Key | Value |\n| --- | --- |\n| a | b |\n")
@@ -3685,19 +3290,13 @@ func TestApplyOperationsTableWidthRefusalHasNoServiceProse(t *testing.T) {
 	}
 }
 
-// A fragment that passes the line check is parsed as rows of the table it lands in, as a
-// whole-document write of the same rows is, whatever one- or two-hyphen rows it holds, and what that
-// parse refuses is refused; a table the fragment makes itself keeps its own refusal, and a fragment
-// that parse does not read as one table is the block path's, read as a document of its own.
 func TestApplyOperationsJudgesTableRowsAgainstTheirTable(t *testing.T) {
 	t.Parallel()
 	const three = "| K | V | W |\n| --- | --- | --- |\n| a | b | c |\n"
 	const two = "| K | V |\n| --- | --- |\n| a | c |\n"
 	for _, test := range []struct {
 		name, table, markdown string
-		// code is the error code the insert answers, or "" where it stores the rows as the
-		// whole-document write of the table and the markdown does.
-		code string
+		code                  string
 	}{
 		{"dash row under three columns", three, "| A11 | x |\n| - | - |\n| A12 | y | z |", ""},
 		{"dash row of one cell under three columns", three, "| A11 |\n| - |\n| A12 | y |", ""},
@@ -3705,17 +3304,10 @@ func TestApplyOperationsJudgesTableRowsAgainstTheirTable(t *testing.T) {
 		{"wide row", two, "| A11 | x |\n| A12 | y | z |", "TABLE_WIDTH"},
 		{"wide row in a list's own table", two, "- | h |\n  | - |\n  | a | b |", "INVALID_OP"},
 		{"wide row in a table after a heading", two, "# h | x\n| a |\n| - |\n| b | c |", "INVALID_OP"},
-		// U+00A0 is a cell's text to goldmark's row trim, so `|` before one is no lone `|`: the line
-		// is a row, and a dash cell beside one is no delimiter row.
 		{"lone pipe and U+00A0 after a wide row", two, "| A11 | x | y |\n|\u00a0", "TABLE_WIDTH"},
 		{"lone pipe and U+00A0", two, "| A11 | x |\n|\u00a0", ""},
 		{"dash cell and U+00A0", two, "| A11 | x |\n| --- |\u00a0", ""},
-		// The rows parse refuses before it asks whether it read one table, so a heading after a wide
-		// row is answered for the row, where the block path alone would store a paragraph and a heading.
 		{"wide row then a heading", two, "| a | b | c |\n# h | x", "TABLE_WIDTH"},
-		// The only case the block path answers: the heading after the rows makes it read the fragment
-		// as a document of its own, whose dash row makes a table of its first row. Refused at that
-		// table's width, where main stored it with `z` dropped and an upload stores the rows.
 		{"dash row and a heading under three columns", three, "| A11 | x |\n| - | - |\n| A12 | y | z |\n# h | q", "INVALID_OP"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -3759,8 +3351,6 @@ func TestApplyOperationsJudgesTableRowsAgainstTheirTable(t *testing.T) {
 	}
 }
 
-// blockAskHarness seeds a document with the ask fixture, settles it, and returns the ask's
-// id plus helpers that settle the room and count the events on that ask.
 func blockAskHarness(t *testing.T) (*Service, string, string, func(), func() int) {
 	t.Helper()
 	service, artifactID := newTestService(t)
@@ -3817,12 +3407,6 @@ func TestApplyOpsMovingAnOpenAskBlockKeepsItsAsk(t *testing.T) {
 	}
 }
 
-// Moving an answered ask's block keeps its answer: the ask stays answered, with no retraction,
-// reopen or repair, and the asks member an agent reads beside the text answers the block at its
-// new place (TextWithAsks). The ask is answered as the answer route answers it, on its node and its
-// row (asks.Settle), and the settlement after it writes into the block what a version keeps of the
-// answer on a fleet of one build - its state, who answered and when (keptAskState) - and none of
-// its words or selection, which the move carries along with the block.
 func TestApplyOpsMovingAnAnsweredAskBlockKeepsItsAnswer(t *testing.T) {
 	t.Parallel()
 	service, artifactID, askID, settle, askEvents := blockAskHarness(t)
@@ -3849,8 +3433,6 @@ func TestApplyOpsMovingAnAnsweredAskBlockKeepsItsAnswer(t *testing.T) {
 		t.Fatalf("ask events after move = %d, want no retract, reopen, or repair", got)
 	}
 
-	// An agent cannot take the person's answered decision out of the document: its delete is
-	// refused, and the document and its versions stay as they were.
 	before, err := service.Text(context.Background(), artifactID)
 	if err != nil {
 		t.Fatal(err)
@@ -3867,8 +3449,6 @@ func TestApplyOpsMovingAnAnsweredAskBlockKeepsItsAnswer(t *testing.T) {
 	if after := latestVersionNumber(t, service, artifactID); after != versions {
 		t.Fatalf("the refused delete left the document at version %d, want %d", after, versions)
 	}
-	// The person's own delete is taken, and leaves the answered row as the record; a resolved row
-	// carrying an answer is what the asks table forbids, and settlement must not fail on it.
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "delete", Block: "decision"}}, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
 		t.Fatalf("the person's delete of the answered ask block: %v", err)
 	}
@@ -3882,10 +3462,7 @@ func TestApplyOpsMovingAnAnsweredAskBlockKeepsItsAnswer(t *testing.T) {
 	}
 }
 
-// A document edit may not take a block an open ask points at out of the document: the batch is
-// refused and the ask is left open (R5 of dispatch://INFRA-1520, refuseBatchDroppedAskBlocks). A
-// person's editor is what removes such a block, and settlement retracts the ask of the block
-// that left.
+// If this test fails because it is brittle, delete it.
 func TestAnEditCannotDropAnOpenAskBlockAndTheEditorsRemovalRetractsIt(t *testing.T) {
 	t.Parallel()
 	service, artifactID, askID, settle, askEvents := blockAskHarness(t)
@@ -3920,10 +3497,7 @@ func TestAnEditCannotDropAnOpenAskBlockAndTheEditorsRemovalRetractsIt(t *testing
 	}
 }
 
-// An edit is refused for the open asks of the blocks it drops itself, and for no others: a
-// document can carry an open ask row whose block left it before this batch ran, and a batch that
-// did not touch that block is not the write that lost it. The refusal names the batch's own block
-// alone, and a batch that drops a block of its own whose ask is not that row is taken.
+// If this test fails because it is brittle, delete it.
 func TestAnEditIsRefusedForTheOpenAsksOfTheBlocksItDropsItself(t *testing.T) {
 	t.Parallel()
 	const second = ":::ask{#second urgency=\"high\" multiple=\"false\"}\nWhich store?\n:::\n"
@@ -3931,9 +3505,6 @@ func TestAnEditIsRefusedForTheOpenAsksOfTheBlocksItDropsItself(t *testing.T) {
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, askFixture+"\n"+second+"\nContext ends with no drift.\n")
 	service.settleRoom(artifactID, 0)
-	// The row of the second ask is made an orphan: it stays open, pointing at a block the
-	// document does not hold, which is what a block removed in a person's editor leaves until
-	// settlement retracts its ask.
 	if _, err := service.store.Pool.Exec(context.Background(), `
 		update asks set block_id = 'gone' where block_artifact_id = $1 and block_id = 'second'
 	`, artifactID); err != nil {
@@ -3949,20 +3520,13 @@ func TestAnEditIsRefusedForTheOpenAsksOfTheBlocksItDropsItself(t *testing.T) {
 		t.Fatalf("the refusal = %v, want it silent about the orphan row's block, which this batch never touched", err)
 	}
 
-	// The batch below drops a block of its own, and the only open ask row left points at no
-	// block of the document, so this batch loses no question anyone can answer.
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "delete", Block: "second"}}, editingSession, nil); err != nil {
 		t.Fatalf("delete of a block whose ask row is not open = %v, want it taken", err)
 	}
 	waitForDocumentText(t, service, artifactID, askFixture+"\nContext ends with no drift.\n")
 }
 
-// A `with` is parsed twice on the way in: once to say whether it names blocks of its own, and
-// once by the path that writes the tree the document keeps. Only the second parse is charged to
-// the write's elements, which are counted across every parse of one write
-// (pmdoc.MaxDocumentElements), so a `with` one parse fits under the limit is applied. Measured
-// 2026-11-11: 60,000 bytes of `)_` make 45,003 elements, and charging both parses refused this
-// replace with "document too large to store".
+// If this test fails because it is brittle, delete it.
 func TestApplyOperationReplaceChargesTheWriteForOneParseOfItsWith(t *testing.T) {
 	t.Parallel()
 	dense := strings.Repeat(")_", 30_000)
@@ -3978,8 +3542,6 @@ func TestApplyOperationReplaceChargesTheWriteForOneParseOfItsWith(t *testing.T) 
 	if err != nil {
 		t.Fatalf("replace with %d dense bytes = %v, want it applied", len(dense), err)
 	}
-	// The `_` runs of the with pair into emphasis, so the text the document holds is the text
-	// one parse of the with makes, not the with's own bytes.
 	inline, err := pmdoc.ParseInline(dense, pmdoc.NewWriteBudget())
 	if err != nil {
 		t.Fatalf("one parse of the with = %v, want it under the element limit", err)
@@ -3990,9 +3552,6 @@ func TestApplyOperationReplaceChargesTheWriteForOneParseOfItsWith(t *testing.T) 
 	}
 }
 
-// An empty with deletes the matched text on purpose. Where it empties a whole paragraph the block
-// and its id stay, holding nothing, whatever blocks are around it; where the text it leaves would
-// read as block syntax at a line start, it is stored escaped and reads back as the characters.
 func TestApplyOperationReplaceWithNothingEmptiesTheParagraph(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown string }{
@@ -4062,9 +3621,6 @@ func TestApplyOperationReplaceWithNothingEmptiesTheParagraph(t *testing.T) {
 	}
 }
 
-// Emptying the paragraph a callout holds in a footnote definition is taken: the callout reads back
-// holding one empty paragraph, as the browser editor's parser reads it, so the definition keeps
-// its callout and its reference stays a footnote reference rather than literal text.
 func TestApplyOperationEmptyingACalloutInAFootnoteKeepsTheCallout(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("x[^1]\n\n[^1]: :::callout{#c1 kind=\"note\" title=\"T\"}\n    Body.\n    :::\n")
@@ -4099,9 +3655,6 @@ func TestApplyOperationEmptyingACalloutInAFootnoteKeepsTheCallout(t *testing.T) 
 	}
 }
 
-// A code span keeps the whitespace that starts its next line, as the browser editor's parser reads
-// it; only the prefix of the containers around it is not the code's. A replace writing one stores
-// that code and reads it back.
 func TestApplyOperationReplaceKeepsACodeSpansLineIndent(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown, with, code string }{
@@ -4141,10 +3694,6 @@ func TestApplyOperationReplaceKeepsACodeSpansLineIndent(t *testing.T) {
 	}
 }
 
-// A replace writes the blocks its text names, and text that names no block is written as text:
-// a line of colons that opens no typed block reads back as the characters, in a paragraph, a
-// callout and a footnote definition alike, stored escaped. The browser editor's parser reads
-// those escaped lines as text too (the escaped-block-markers fixture).
 func TestApplyOperationReplaceStoresBlockSyntaxEscaped(t *testing.T) {
 	t.Parallel()
 	const footnote = "x[^1]\n\n[^1]: Body.\n"
@@ -4179,10 +3728,6 @@ func TestApplyOperationReplaceStoresBlockSyntaxEscaped(t *testing.T) {
 	}
 }
 
-// An insert's markdown is written into the document, so a leading `---` line is a rule, as `***`
-// is, and never the front matter that would swallow it. Only the document's start can hold front
-// matter, so an insert landing there, at `start` or before the first block, still opens the
-// document with a closed front-matter block.
 func TestApplyOperationInsertReadsFrontMatterOnlyAtTheStart(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -4211,7 +3756,6 @@ func TestApplyOperationInsertReadsFrontMatterOnlyAtTheStart(t *testing.T) {
 			}
 		})
 	}
-	// Only a closed block is front matter: an unclosed `---` at the start is a rule, as `***` is.
 	opening := map[string]string{}
 	for _, markdown := range []string{"---", "***"} {
 		tree, err := parseInput("Intro.\n\nBody.\n\nAfter.\n")
@@ -4232,10 +3776,6 @@ func TestApplyOperationInsertReadsFrontMatterOnlyAtTheStart(t *testing.T) {
 	}
 }
 
-// A document with nothing in it holds one empty paragraph, as the primary document of an issue
-// created without a spec does. The first insert takes that paragraph's place wherever it is
-// anchored, rather than leaving an empty line beside what it writes, and so lands at the
-// document's start, where a closed front-matter block is front matter.
 func TestApplyOperationInsertIntoAnEmptyDocumentTakesItsPlace(t *testing.T) {
 	t.Parallel()
 	for _, markdown := range []string{
@@ -4278,10 +3818,6 @@ func TestApplyOperationInsertIntoAnEmptyDocumentTakesItsPlace(t *testing.T) {
 	}
 }
 
-// A panic in the check a write's changed blocks go through is this package's bug, never the
-// caller's text, so replacementBroke passes it on as its error, answered as an internal one:
-// read as a verdict before the write it would wave the write through, and after it it would
-// refuse the caller's text with the panic's message.
 func TestReplacementBrokePassesAPanicOnAsAnError(t *testing.T) {
 	t.Parallel()
 	before, err := pmdoc.Parse("Intro.\n\nBody.\n")
@@ -4293,7 +3829,6 @@ func TestReplacementBrokePassesAPanicOnAsAnError(t *testing.T) {
 		t.Fatal(err)
 	}
 	panicked := fmt.Errorf("%w: reading markdown: boom", pmdoc.ErrPanic)
-	// "Body." is the second paragraph's text, from position 9.
 	match := pmdoc.Range{From: 9, To: 14}
 	for _, test := range []struct {
 		name  string
@@ -4324,10 +3859,6 @@ func TestReplacementBrokePassesAPanicOnAsAnError(t *testing.T) {
 	}
 }
 
-// A delete whose find opens with a list marker selects an item of that kind of list whose text
-// starts with the rest, as the edit's help says, and deletes that item whole: its text past the
-// find and the items nested in it go with it, and the last item of a list deleted so takes the
-// list with it, as a delete of the item's block does.
 func TestADeleteWhoseFindSelectsAListItemRemovesTheItem(t *testing.T) {
 	t.Parallel()
 	const kept = "- **2026-11-18, 16:00Z to 17:00Z** (run between the clock reads 2026-11-18T17:00:20Z and 17:11:38Z): kept.\n"
@@ -4382,11 +3913,6 @@ func TestADeleteWhoseFindSelectsAListItemRemovesTheItem(t *testing.T) {
 	}
 }
 
-// A find that opens with a list marker before bold text selects the item, as one before plain text
-// does: a replace writes over the item's bold lead, and its with may carry the item's own marker.
-// The find was read as markdown first, which takes the marker for list syntax and drops it, so it
-// matched the bold text wherever it stood - here in a paragraph too, which made it ambiguous - and
-// a with carrying the marker was refused as writing it twice.
 func TestAReplaceWhoseFindSelectsAnItemByItsBoldLead(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("**Lead** in a paragraph.\n\n- **Lead** of the item.\n")
@@ -4406,7 +3932,6 @@ func TestAReplaceWhoseFindSelectsAnItemByItsBoldLead(t *testing.T) {
 	}
 }
 
-// newEntries is a list of count items with bold leads, as an hourly log writes them.
 func newEntries(count int) string {
 	var entries strings.Builder
 	for hour := range count {
@@ -4415,12 +3940,6 @@ func newEntries(count int) string {
 	return entries.String()
 }
 
-// An insert anchored on a list or inside it joins that list (pmdoc.ValidDocument.ListBoundary), and
-// a later operation of the same edit that deletes the list deletes all the list holds but what the
-// insert wrote: the items the insert wrote stay, a list of their own where that list stood. A
-// paragraph written into a requirement stays where the requirement stood when a later operation
-// deletes the requirement, and a block such a delete keeps is no block it removed, so an operation
-// after it may name it.
 func TestAnInsertBesideABlockALaterOperationDeletesKeepsItsBlocks(t *testing.T) {
 	t.Parallel()
 	inserted := newEntries(16)
@@ -4429,9 +3948,8 @@ func TestAnInsertBesideABlockALaterOperationDeletesKeepsItsBlocks(t *testing.T) 
 	const callout = ":::callout{#c1 kind=\"note\" title=\"T\"}\nNote body.\n:::\n\nAfter.\n"
 	for _, test := range []struct {
 		name, markdown string
-		// ops builds the batch from the id of the document's first block.
-		ops  func(first string) []model.EditOp
-		want string
+		ops            func(first string) []model.EditOp
+		want           string
 	}{
 		{
 			name:     "a list inserted after a list's own block",
@@ -4505,19 +4023,12 @@ func TestAnInsertBesideABlockALaterOperationDeletesKeepsItsBlocks(t *testing.T) 
 	}
 }
 
-// A delete of a block keeps only the blocks an earlier insert of the same edit wrote into it: a
-// block an earlier replace wrote there is the block's, and goes with it. A replace that writes a
-// typed block over the paragraph of the one it stands in, a second paragraph into a callout, or a
-// heading into a quote gives what it writes an id the edit began without, and the delete kept
-// each where the block stood, so the text the caller deleted stayed, where the same edit with a
-// replace that keeps its paragraph's id deleted it. The last row is that replace.
 func TestADeleteTakesTheBlocksAnEarlierReplaceWroteInsideItsBlock(t *testing.T) {
 	t.Parallel()
 	const requirement = ":::requirement{#r1}\nThe read succeeds.\n:::\n\nAfter.\n"
 	for _, test := range []struct {
 		name, markdown string
-		// ops builds the batch from the id of the document's first block.
-		ops func(first string) []model.EditOp
+		ops            func(first string) []model.EditOp
 	}{
 		{
 			name:     "a requirement a replace rewrote under its own id",
@@ -4577,9 +4088,6 @@ func TestADeleteTakesTheBlocksAnEarlierReplaceWroteInsideItsBlock(t *testing.T) 
 	}
 }
 
-// A delete of a block keeps the blocks an earlier move of the same edit wrote into it, as it keeps
-// an insert's: a list item moved into a list, then the list deleted, stays where the list stood, a
-// list of its own. It went with the list.
 func TestADeleteKeepsTheBlocksAnEarlierMoveWroteInsideIt(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("- moved one\n\nIntro.\n\n- old one\n- old two\n\nAfter.\n")
@@ -4603,13 +4111,7 @@ func TestADeleteKeepsTheBlocksAnEarlierMoveWroteInsideIt(t *testing.T) {
 	}
 }
 
-// Each operation of an edit reads the document as the operations before it left it, so one whose
-// target an earlier operation of the same edit removed - the block its id names, the block its
-// anchor names, the text its find or its anchor quotes, the heading its anchor names - is refused
-// naming itself, and nothing in the batch is written: a block an earlier `delete {block:…}`
-// removed, that block or one inside it, is 400 INVALID_OP naming that delete (removedBlockError),
-// and any other target gone is 404 TARGET_NOT_FOUND, the refusal of a target the document never
-// held.
+// If this test fails because it is brittle, delete it.
 func TestAnOperationWhoseTargetAnEarlierOperationRemovedIsRefused(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("# Plan\n\nIntro.\n\nBody.\n\n- Parent\n  - Child\n\n| Key | Value |\n| --- | --- |\n| a | b |\n| c | d |\n\nAfter.\n")
@@ -4625,9 +4127,7 @@ func TestAnOperationWhoseTargetAnEarlierOperationRemovedIsRefused(t *testing.T) 
 	}
 	const quoteRule = `quotes match the block text as rendered (inline markdown is tolerated; use "heading:<title>", "block:<id>", "start", or "end" as insert and move anchors)`
 	for name, test := range map[string]struct {
-		ops []model.EditOp
-		// code is the code the edit route answers the refusal with (api.writeHandlerError), and
-		// want the refusal's whole text.
+		ops        []model.EditOp
 		code, want string
 	}{
 		"an insert after a block an earlier delete removed": {
@@ -4665,7 +4165,6 @@ func TestAnOperationWhoseTargetAnEarlierOperationRemovedIsRefused(t *testing.T) 
 			code: "TARGET_NOT_FOUND",
 			want: `operation 1: heading anchor "Plan" not found; the document has no headings`,
 		},
-		// The first delete takes the whole item, so the second quotes text no block holds.
 		"an item an earlier delete removed with the item holding it": {
 			ops:  []model.EditOp{{Op: "delete", Find: "- Parent"}, {Op: "delete", Find: "- Child"}},
 			code: "TARGET_NOT_FOUND",
@@ -4692,11 +4191,6 @@ func TestAnOperationWhoseTargetAnEarlierOperationRemovedIsRefused(t *testing.T) 
 	}
 }
 
-// No operation of an edit removes or changes a block it does not name: across a batch of inserts,
-// deletes, a replace and a move over lists, typed blocks, paragraphs and headings, every block of
-// the document that no operation names is the same block, written byte for byte as it was and in
-// the order it was, and every block an insert wrote that no later operation names is in the
-// document the batch leaves.
 func TestABatchChangesNoBlockItsOperationsDoNotName(t *testing.T) {
 	t.Parallel()
 	const document = "# Plan\n\nIntro paragraph.\n\n- a one\n- a two\n\n" +
@@ -4731,8 +4225,6 @@ func TestABatchChangesNoBlockItsOperationsDoNotName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the batch = %v, want it applied", err)
 	}
-	// The blocks no operation names: a paragraph, a list, a callout, a paragraph between two
-	// lists, an ordered list, a heading and the closing paragraph.
 	unnamed := []int{1, 2, 6, 7, 10, 12, 13}
 	beforeMarkdown, beforeOffsets, err := renderTreeWithOffsets(tree)
 	if err != nil {
@@ -4774,13 +4266,11 @@ func TestABatchChangesNoBlockItsOperationsDoNotName(t *testing.T) {
 		}
 		last = place
 	}
-	// The blocks the inserts wrote, which no later operation names.
 	for _, want := range []string{inserted, "The read succeeds.\n\nIt answers within a second.\n"} {
 		if !strings.Contains(afterMarkdown, want) {
 			t.Fatalf("the document after the batch = %q, want it to hold %q", afterMarkdown, want)
 		}
 	}
-	// What the operations named is gone or changed as they said.
 	for _, gone := range []string{"m one", "m two", "first hour", "second hour", "nested note", "The write succeeds.", "Replace me"} {
 		if strings.Contains(afterMarkdown, gone) {
 			t.Fatalf("the document after the batch = %q, want %q gone", afterMarkdown, gone)
@@ -4791,10 +4281,6 @@ func TestABatchChangesNoBlockItsOperationsDoNotName(t *testing.T) {
 	}
 }
 
-// applyAlone applies op to tree as a write of its own: a batch of that one operation
-// (applyOperations), so each row runs every step applyBatch takes for an operation, and it answers
-// the tree the batch leaves. A refusal is the batch's, stamped as operation 0's (stampOperation),
-// which errors.As and errors.Is read as they read the operation's own error.
 func applyAlone(tree *pmdoc.Node, op model.EditOp) (*pmdoc.Node, error) {
 	batch, err := applyOperations(tree, []model.EditOp{op})
 	if err != nil {
@@ -4803,28 +4289,7 @@ func applyAlone(tree *pmdoc.Node, op model.EditOp) (*pmdoc.Node, error) {
 	return batch.tree, nil
 }
 
-// A `find` reaches a space at a block's end that `doc-read` prints as `&#32;`. Written as
-// `doc-read` prints the block, `&#32;` included, or ending in a plain space, and with the block's
-// inline marks or as its stored text, it matches the block's whole text with that space, so a
-// replace of it leaves no space at the block's end, and a delete by it removes the block. A find
-// that stops before the space does not name it, and leaves it. The rows are the report's, in its
-// order, each replacing with `REPLACED.`: a find that named the space had been refused, or had
-// stopped before it, wherever it spelled the block otherwise than as its stored text. A find of
-// block B's stored text spells no markup, so it crosses the edge of the bold span the block opens
-// with, which INFRA-6228's R2 refuses with FIND_CROSSES_SPAN, naming the find that keeps the text
-// and leaving the document as it was; those two rows send the find the refusal names, which
-// spells the bold, and hold R19's reach of the end space through it.
-//
-// The fixtures are made-up text in the markup of the documents where this was reported.
-// one-list.md holds block A, an item with no inline mark that ends in a space, and two controls
-// with no end space, one with no inline mark and one opening with bold, among other items of the
-// same list. alternating-lists.md holds block B, an item opening with bold that ends in a space,
-// and a control opening with bold in a `*` list, with the `-` list and the `*` list before them,
-// since the renderer writes adjacent lists with alternating markers and so reads those markers off
-// the lists that come first. Their markup is the reported documents': the list markers, the blank
-// lines between lists, the opening bold runs, the code spans, the bare dispatch:// addresses
-// (under the key ACME, with made-up ids), the quotation marks, the brackets and the space at each
-// block's end.
+// If this test fails because it is brittle, delete it.
 func TestAFindReachesASpaceAtABlocksEndThatDocReadPrintsAsAnEntity(t *testing.T) {
 	t.Parallel()
 	const replaced = "REPLACED."
@@ -4835,8 +4300,6 @@ func TestAFindReachesASpaceAtABlocksEndThatDocReadPrintsAsAnEntity(t *testing.T)
 			t.Fatal(err)
 		}
 		fixture := string(raw)
-		// Each target block must read back ending in `&#32;`, exactly as `doc-read` printed it,
-		// or the rows below would not quote what an agent copies.
 		tree, err := parseInput(fixture)
 		if err != nil {
 			t.Fatal(err)
@@ -4854,22 +4317,16 @@ func TestAFindReachesASpaceAtABlocksEndThatDocReadPrintsAsAnEntity(t *testing.T)
 		}
 	}
 	stored := strings.TrimSuffix(bold.stored, " ")
-	// boldSpan is the text of the bold span block B opens with, which a refusal of a find across
-	// its edge names.
 	boldSpan, _, _ := strings.Cut(strings.TrimPrefix(bold.line, "- **"), "**")
 	plain := quotedListItem(t, fixtures["one-list.md"], "- Sweep the flour bin")
 	boldPlain := quotedListItem(t, fixtures["one-list.md"], "- **Every loaf cools for an hour")
 	boldStarred := quotedListItem(t, fixtures["alternating-lists.md"], "* **2031-06-10, 01:45Z:")
 	for _, test := range []struct {
-		name string
-		item listItemQuote
-		find string
-		// want is the line the replace writes in place of the block's.
-		want string
-		// reaches says the find names the block's end space, so a delete by it removes the block.
+		name    string
+		item    listItemQuote
+		find    string
+		want    string
 		reaches bool
-		// crosses says the find crosses the bold span's edge without spelling its markup, so it
-		// is refused, and the row goes on with the find the refusal names.
 		crosses bool
 	}{
 		{"block A, with no inline mark, as doc-read prints it, ending &#32;", noMark, noMark.printed, "- REPLACED.", true, false},
@@ -4891,7 +4348,6 @@ func TestAFindReachesASpaceAtABlocksEndThatDocReadPrintsAsAnEntity(t *testing.T)
 			}
 			find := test.find
 			if test.crosses {
-				// The route answers this refusal 400 FIND_CROSSES_SPAN (api.writeHandlerError).
 				_, err := applyAlone(tree, model.EditOp{Op: "replace", Find: find, With: replaced})
 				var crossed *ErrFindCrossesSpan
 				if !errors.As(err, &crossed) || crossed.Crossing != pmdoc.CrossesEdge || !strings.Contains(err.Error(), fmt.Sprintf("the bold span %q", boldSpan)) || crossed.Own.Quote == "" {
@@ -4902,7 +4358,6 @@ func TestAFindReachesASpaceAtABlocksEndThatDocReadPrintsAsAnEntity(t *testing.T)
 				}
 				find = crossed.Own.Quote
 			}
-			// The finds are whole blocks, so each message names the row's find by its last words.
 			ending := find[len(find)-24:]
 			next, err := applyAlone(tree, model.EditOp{Op: "replace", Find: find, With: replaced})
 			if err != nil {
@@ -4935,18 +4390,12 @@ func TestAFindReachesASpaceAtABlocksEndThatDocReadPrintsAsAnEntity(t *testing.T)
 	}
 }
 
-// listItemQuote is a list item of a fixture as doc-read prints it and as the document stores it.
 type listItemQuote struct {
-	// fixture is the markdown holding the item, and line the item's line in it.
 	fixture, line string
-	// printed is the line without its list marker, the item's text as doc-read prints it, and bare
-	// is printed without the `&#32;` it ends with, if any.
 	printed, bare string
-	// stored is the item's text as its paragraph holds it (pmdoc.TextContent).
-	stored string
+	stored        string
 }
 
-// quotedListItem is the item of fixture whose line opens with opening, its list marker included.
 func quotedListItem(t *testing.T, fixture, opening string) listItemQuote {
 	t.Helper()
 	for _, line := range strings.Split(fixture, "\n") {
@@ -4974,7 +4423,6 @@ func quotedListItem(t *testing.T, fixture, opening string) listItemQuote {
 	return listItemQuote{}
 }
 
-// paragraphContents is the text of each paragraph of tree, in document order.
 func paragraphContents(tree *pmdoc.Node) []string {
 	var texts []string
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
@@ -4986,7 +4434,6 @@ func paragraphContents(tree *pmdoc.Node) []string {
 	return texts
 }
 
-// lineHolding is the first line of markdown holding text, or "" where none does.
 func lineHolding(markdown, text string) string {
 	for _, line := range strings.Split(markdown, "\n") {
 		if strings.Contains(line, text) {

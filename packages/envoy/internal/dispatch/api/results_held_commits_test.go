@@ -11,16 +11,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// heldRig is one issue of acme/widgets whose `before_merge` check k1 passed at headCommit while
-// GitHub named no pull request for it, on a Dispatch process holding the stand-in's App key, with
-// every hold rewound to none. heard says whether the process takes GitHub's events to arrive
-// (heardPullRequestEvent).
 type heldRig struct {
 	standIn  readThroughStandIn
 	handler  http.Handler
@@ -46,8 +42,6 @@ func newHeldRig(t *testing.T, project string, heard bool) heldRig {
 	return rig
 }
 
-// other is a second Dispatch process on the rig's database, as another pod is, its results clock
-// at the rig's moment.
 func (r heldRig) other(t *testing.T) (http.Handler, *clocktest.Fake) {
 	t.Helper()
 	handler, _, served := r.standIn.process(t, r.database)
@@ -56,8 +50,6 @@ func (r heldRig) other(t *testing.T) (http.Handler, *clocktest.Fake) {
 	return handler, stamps
 }
 
-// read reads the issue's results through handler, and answers them with how often the read asked
-// GitHub for a commit's pull requests in acme/widgets.
 func (r heldRig) read(t *testing.T, handler http.Handler) (issueResults, int) {
 	t.Helper()
 	spent := r.standIn.fake.asks("acme/widgets")
@@ -65,7 +57,6 @@ func (r heldRig) read(t *testing.T, handler http.Handler) (issueResults, int) {
 	return read, r.standIn.fake.asks("acme/widgets") - spent
 }
 
-// requireAsks fails t unless a read through handler asks GitHub want times.
 func (r heldRig) requireAsks(t *testing.T, handler http.Handler, what string, want int) issueResults {
 	t.Helper()
 	read, asked := r.read(t, handler)
@@ -75,8 +66,6 @@ func (r heldRig) requireAsks(t *testing.T, handler http.Handler, what string, wa
 	return read
 }
 
-// requireReadOnlyAsks is requireAsks for a read by a read-only credential of alice's
-// (readOnlyCredential), which takes no claim and records nothing.
 func (r heldRig) requireReadOnlyAsks(t *testing.T, handler http.Handler, what string, want int) {
 	t.Helper()
 	actor := model.BrowserActor("alice")
@@ -96,8 +85,6 @@ func (r heldRig) requireReadOnlyAsks(t *testing.T, handler http.Handler, what st
 	}
 }
 
-// writeHeadAt stores a pull request head at sha as every writer does (delivery.UpsertPullRequestHead),
-// which ends the holds of sha; credits is the issue it is attributed to, nil for none.
 func (r heldRig) writeHeadAt(t *testing.T, number int, sha, state string, credits *string) {
 	t.Helper()
 	source := "none"
@@ -105,17 +92,15 @@ func (r heldRig) writeHeadAt(t *testing.T, number int, sha, state string, credit
 		source = "title"
 	}
 	at := time.Now()
-	if err := delivery.UpsertPullRequestHead(t.Context(), r.database.Pool, nil, delivery.PullRequestHead{
+	if err := delivery.UpsertPullRequestHead(t.Context(), r.database.Pool, nil, withTestPullIDs(delivery.PullRequestHead{
 		Repo: "acme/widgets", Number: number, HeadSHA: sha, HeadRef: fmt.Sprintf("topic-%d", number), BaseRef: "main",
 		State: state, IssueKey: credits, AttributionSource: source, AttributionComplete: true, Title: "the work",
 		URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number), EventAt: &at,
-	}); err != nil {
+	})); err != nil {
 		t.Fatalf("write #%d at %s: %v", number, sha, err)
 	}
 }
 
-// heldUntil is the moment the commit_pull_reads row of sha in acme/widgets holds the pair until,
-// and whether there is one.
 func heldUntil(t *testing.T, database *store.Store, sha string) (time.Time, bool) {
 	t.Helper()
 	var until time.Time
@@ -131,7 +116,6 @@ func heldUntil(t *testing.T, database *store.Store, sha string) (time.Time, bool
 	return until, true
 }
 
-// requireHeldUntil fails t unless sha's row holds it until want.
 func requireHeldUntil(t *testing.T, database *store.Store, sha, when string, want time.Time) {
 	t.Helper()
 	if until, held := heldUntil(t, database, sha); !held || !until.Equal(want) {
@@ -139,9 +123,7 @@ func requireHeldUntil(t *testing.T, database *store.Store, sha, when string, wan
 	}
 }
 
-// A commit a later push left behind is asked about once and then held, for every process, until a
-// head is written at it or until its backstop: one ask, no ask a second short of the backstop on
-// either process, and one ask at the backstop.
+// If this test fails because it is brittle, delete it.
 func TestAHeldCommitIsAskedOnceUntilAHeadNamesItOrItsBackstopEnds(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "HELD", true)
@@ -163,10 +145,6 @@ func TestAHeldCommitIsAskedOnceUntilAHeadNamesItOrItsBackstopEnds(t *testing.T) 
 	rig.requireAsks(t, rig.handler, "a read at the backstop", 1)
 }
 
-// A head written at a held commit ends the hold, so the next read asks once and holds the new
-// answer. A head there that is the issue's makes the commit a basis whatever holds it: the read
-// reads the stored heads before any hold, the process's own completed claim and a shared row
-// recorded after the head write alike.
 func TestAHeadWrittenAtAHeldCommitMakesTheNextReadAskOnce(t *testing.T) {
 	t.Parallel()
 	t.Run("a head written at the commit ends its hold", func(t *testing.T) {
@@ -212,8 +190,6 @@ func TestAHeadWrittenAtAHeldCommitMakesTheNextReadAskOnce(t *testing.T) {
 	})
 }
 
-// GitHub naming no pull request for a commit is held as an answer naming one headed elsewhere is:
-// once asked, no ask a second short of the backstop, and one ask once a head is written there.
 func TestANoPullRequestAnswerIsHeldUntilAHeadNamesIt(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "NONE", true)
@@ -228,8 +204,25 @@ func TestANoPullRequestAnswerIsHeldUntilAHeadNamesIt(t *testing.T) {
 	rig.requireAsks(t, rig.handler, "the read after a head was written at the commit, inside the backstop", 1)
 }
 
-// GitHub's 422 for a commit it no longer holds is its answer that no pull request names the
-// commit, and is held as that answer is: the result stands at another commit, not unknown.
+// A daily results sweep asks GitHub nothing about a commit it asked about the day before, where
+// GitHub named no pull request headed at it: the hold lasts 36 h or more (INFRA-3663). A head
+// written at the commit still ends the hold at once (TestANoPullRequestAnswerIsHeldUntilAHeadNamesIt).
+func TestANoPullRequestAnswerIsHeldPastTheNextDailySweep(t *testing.T) {
+	t.Parallel()
+	rig := newHeldRig(t, "DAYS", true)
+	first := rig.stamps.Now()
+	held := delivery.CommitPullHeldUntil(headCommit, first)
+	rig.requireAsks(t, rig.handler, "the first read", 1)
+
+	rig.stamps.Set(first.Add(25 * time.Hour))
+	rig.requireAsks(t, rig.handler, "the next day's read", 0)
+	rig.stamps.Set(first.Add(36*time.Hour - time.Second))
+	rig.requireAsks(t, rig.handler, "a read a second before a day and a half", 0)
+
+	rig.stamps.Set(held)
+	rig.requireAsks(t, rig.handler, "a read at the backstop", 1)
+}
+
 func TestAGoneCommitAnswerIsHeldLikeNoPullRequest(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "GONE", true)
@@ -242,9 +235,7 @@ func TestAGoneCommitAnswerIsHeldLikeNoPullRequest(t *testing.T) {
 	rig.requireAsks(t, rig.handler, "a read a second before the backstop", 0)
 }
 
-// A fork's commit keeps the short spans: a pull request of its parent can take a head there, and
-// its events reach no hold of the fork. An answer naming a pull request headed elsewhere is asked
-// again after an hour, and one naming none after the claim's five minutes.
+// If this test fails because it is brittle, delete it.
 func TestAForksCommitKeepsTheSpans(t *testing.T) {
 	t.Parallel()
 	behind := newHeldRig(t, "FRKB", true)
@@ -262,9 +253,6 @@ func TestAForksCommitKeepsTheSpans(t *testing.T) {
 	none.requireAsks(t, none.handler, "the read five minutes later", 1)
 }
 
-// A repository GitHub names otherwise than the name read keeps the short spans: a pull request
-// opened under its current name writes its head under that name, which ends no hold under the old.
-// The shared row holds the pair for the claim's five minutes, not until a backstop.
 func TestARenamedRepositorysCommitKeepsTheSpans(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "RNMD", true)
@@ -276,9 +264,6 @@ func TestARenamedRepositorysCommitKeepsTheSpans(t *testing.T) {
 	rig.requireAsks(t, rig.handler, "the read five minutes later", 1)
 }
 
-// A renamed repository's short answers are shared as every repository's are: another process's
-// settle holds a second process's read-only read and writer's read of the commit off GitHub until
-// it ends. Only a held answer, which stands past the settle's hour, ends at a rename.
 func TestARenamedRepositorysSettleHoldsAnotherProcessOff(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "RNST", true)
@@ -299,10 +284,6 @@ func TestARenamedRepositorysSettleHoldsAnotherProcessOff(t *testing.T) {
 	requireHeldUntil(t, rig.database, headCommit, "after process B's read-only read, which records nothing", settled)
 }
 
-// A hold recorded before its repository was renamed ends once a read finds the repository renamed:
-// a pull request opened under the current name writes its head under that name, which ends no hold
-// under the name read and which the stored heads under that name do not show, so the read asks
-// GitHub under the name read and stores the pull request there.
 func TestARenameEndsAHoldRecordedBeforeIt(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "RNHB", true)
@@ -314,6 +295,7 @@ func TestARenameEndsAHoldRecordedBeforeIt(t *testing.T) {
 	at := time.Now()
 	if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, delivery.PullRequestHead{
 		Repo: "acme/gizmos", Number: 98, HeadSHA: headCommit, HeadRef: "topic-98", BaseRef: "main",
+		PullRepositoryID: testRepositoryIDOf("acme/widgets"), PullRequestID: testPullID(testRepositoryIDOf("acme/widgets"), 98),
 		State: "open", IssueKey: &rig.issue.Key, AttributionSource: "title", AttributionComplete: true,
 		Title: rig.issue.Key + " the work", URL: "https://github.com/acme/gizmos/pull/98", EventAt: &at,
 	}); err != nil {
@@ -327,10 +309,6 @@ func TestARenameEndsAHoldRecordedBeforeIt(t *testing.T) {
 		"the result at the head of a pull request opened after the rename", model.CommitAtBasis, false)
 }
 
-// A writer that finds the repository renamed asks GitHub past a hold recorded before the rename
-// and records its short answer in the hold's place, so every process shares that record, as for any
-// renamed repository: one GitHub read across two processes, writers and read-only readers alike,
-// until the short record ends.
 func TestARenamedWritersShortRecordReplacesAHoldForEveryProcess(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "RNRP", true)
@@ -355,8 +333,7 @@ func TestARenamedWritersShortRecordReplacesAHoldForEveryProcess(t *testing.T) {
 	rig.requireAsks(t, otherHandler, "process B's writer read once the short record ends", 1)
 }
 
-// An answer naming a pull request of another repository keeps the hour: that pull request's later
-// heads reach Dispatch as events of its own repository, which end no hold of this one.
+// If this test fails because it is brittle, delete it.
 func TestAnAnswerNamingAPullRequestOfAnotherRepositoryKeepsTheSpan(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "OTHR", true)
@@ -367,9 +344,7 @@ func TestAnAnswerNamingAPullRequestOfAnotherRepositoryKeepsTheSpan(t *testing.T)
 	rig.requireAsks(t, rig.handler, "the read an hour later", 1)
 }
 
-// A Dispatch that applied no GitHub pull_request delivery within the last day may hear of no head
-// moving, so it keeps the short spans: an answer naming no pull request is asked again after the
-// claim's five minutes.
+// If this test fails because it is brittle, delete it.
 func TestADispatchWithNoPullRequestDeliveryKeepsTheSpans(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "UNHD", false)
@@ -378,9 +353,6 @@ func TestADispatchWithNoPullRequestDeliveryKeepsTheSpans(t *testing.T) {
 	rig.requireAsks(t, rig.handler, "the read five minutes later", 1)
 }
 
-// Two processes share a held answer and its end: the second asks nothing inside the first's hold,
-// asks once after a head is written at the commit, and then holds the first off with its own new
-// record.
 func TestTwoProcessesShareAHeldAnswerAndItsEnd(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "TWOP", true)

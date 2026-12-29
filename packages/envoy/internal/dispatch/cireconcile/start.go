@@ -19,12 +19,14 @@ import (
 // of the CI rollups (readRollups) in a minute on average. Each query after the first waits five
 // times the duration of the query before it (githubapp.GraphQLWait). The last query adds no
 // pause. A slot wait is not counted as time at GitHub for this pace.
+// The ordinary merge-window pass and its readiness sweep and event repair pace their own reads.
+// These rates are averages, not ceilings; a GitHub rate limit still stops affected calls.
 const RollupGraphQLTimePerMinute = 10 * time.Second
 
 // RollupShare is the share of the pass's period (Reconciler.PassTimeout, else Interval) a process's
 // first read of the CI rollups (readRollups) has, one part in RollupShare from the read's beginning
-// on the pass's clock: a minute of a 5-minute pass, so the heads keep the rest of their share of the
-// bound (CIResultsShare). The read ends at the first of these:
+// on the pass's clock: a minute of a 5-minute pass, so the heads keep the rest of the bound. The
+// read ends at the first of these:
 //
 //   - its share: at or past the share's end it begins no token lookup and no query, and it sleeps
 //     no wait between two queries that would end past it;
@@ -280,10 +282,10 @@ func (read *rollupRead) fail(err error) {
 // each query after the first it waits the share of GitHub's GraphQL time the query before it
 // leaves (githubapp.GraphQLWait, RollupGraphQLTimePerMinute) on the pass's clock. The client
 // also acquires the installation's bulk GraphQL slot. No wait follows the last query. Then
-// it reads the shared limits on the token's scopes, as a head's read does (takeUpHead), and leaves
-// the pause a REST request leaves (pace): the queries are within the pass's bound, and the pass's
-// first request waits nothing. RollupShare states the read's share of the pass and every way the
-// read ends (askRollups).
+// it reads the shared limits on the token's scopes, as a query reads them (queryLimited), and
+// leaves the pause a REST request leaves (pace): the queries are within the pass's bound, and the
+// pass's first request waits nothing. RollupShare states the read's share of the pass and every way
+// the read ends (askRollups).
 //
 // A token that fails other than as RollupShare says leaves its repository's heads unread, and the
 // read goes on. queryRollups says what of an answer leaves one head unread.
@@ -411,7 +413,7 @@ func (r *Reconciler) askRollups(ctx context.Context, asked []rollupHead, c *coun
 			if r.cutShort(ctx, c) {
 				return
 			}
-			if at := r.limited(ctx, scopes(group.scope)...); at != nil {
+			if at := r.queryLimited(ctx, scopes(group.scope)...); at != nil {
 				read.fail(at.endedThe(rollupsRead))
 				return
 			}

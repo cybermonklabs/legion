@@ -338,8 +338,6 @@ class ReportTest(unittest.TestCase):
         from sources import redact_credentials, redact_field
 
         width, overlap = 512, 64
-        # Core width is 256. The second half of the credential belongs
-        # to the next chunk. The input has a preserved line on each side.
         before, after = 'innocent log line\n' * 13, 'other useful context\n' * 30
         separator = 'authorization: Bearer\n'
         secret = 'q' * 48
@@ -427,11 +425,14 @@ class ReportTest(unittest.TestCase):
                        ({'key': jev_key(episode_state(e), questions), 'model': 'jev-1.14.0',
                          'probabilities': {'failed_check': 0.99 if i < 3 else 0.01}}
                         for i, e in enumerate(records)))
-            worker = Thread(target=gateway.serve_forever, daemon=True)
+            worker = Thread(target=gateway.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
             worker.start()
+
+
             environment = {**os.environ, 'ANALYSIS_GATEWAY_URL': f'http://127.0.0.1:{gateway.server_port}',
                            'ANALYSIS_GATEWAY_IDENTITY_URL': '', 'ANALYSIS_GATEWAY_TOKEN_FILE': '',
                            'ANALYSIS_GATEWAY_TOKEN': 'fixture', 'ANALYSIS_PAGE_LABELS': '',
+                           'ANALYSIS_REVIEW_BATCHES': str(path / 'missing-review-batches'),
                            'ANALYSIS_ADJUDICATOR_MODEL': 'openai/review-fixture',
                            'ANALYSIS_AUDIT_MODEL': 'openai/audit-fixture', 'NO_PROXY': '127.0.0.1'}
             command = [sys.executable, '-B', str(Path(__file__).with_name('instruction_analysis.py')),
@@ -475,7 +476,7 @@ class ReportTest(unittest.TestCase):
                 request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 model = request['model']
                 seen.append(model)
-                if self.path == '/v1/messages' and model == 'claude-opus-5-5':
+                if self.path == '/v1/messages' and model == 'claude-opus-5-6':
                     case = json.loads(request['messages'][0]['content'].split('Case data in JSON:\n', 1)[1])
                     text = case['episode']['human_message']['text']
                     question = case['questions']['failed_check']
@@ -525,7 +526,7 @@ class ReportTest(unittest.TestCase):
             write_json(path / 'codebook.json', asdict(book))
             write_json(path / 'run-inputs.json', {'start': START, 'end': END, 'commit': 'fixture',
                                                 'started_at': START, 'exclusions': {}})
-            worker = Thread(target=gateway.serve_forever, daemon=True)
+            worker = Thread(target=gateway.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
             worker.start()
             environment = {**os.environ, 'ANALYSIS_GATEWAY_URL': f'http://127.0.0.1:{gateway.server_port}',
                            'ANALYSIS_GATEWAY_IDENTITY_URL': '', 'ANALYSIS_GATEWAY_TOKEN_FILE': '',
@@ -550,7 +551,7 @@ class ReportTest(unittest.TestCase):
                 gateway.shutdown()
                 worker.join()
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(seen.count('claude-opus-5-5'), 101)
+            self.assertEqual(seen.count('claude-opus-5-6'), 101)
             self.assertEqual(seen.count('audit-fixture'), 101)
             results = [json.loads(line) for line in (path / 'labels.jsonl').read_text().splitlines()]
             self.assertEqual(len(results), 101)
@@ -566,6 +567,6 @@ class ReportTest(unittest.TestCase):
             self.assertEqual(receipt['classifier'], 'gateway-opus')
             self.assertIn('served-opus-fixture', receipt['models'])
             text = (path / 'diagnosis-v0.md').read_text()
-            self.assertIn('Classifier: Claude Opus 5.5 (gateway fallback; model-estimated probabilities).', text)
+            self.assertIn('Classifier: Claude Opus 5.6 (gateway fallback; model-estimated probabilities).', text)
             self.assertIn('Exact kind-set agreement: 99 of 100 comparable messages', text)
             self.assertNotIn('jev-1.14.0', text)

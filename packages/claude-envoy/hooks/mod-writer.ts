@@ -1,19 +1,3 @@
-/**
- * What a message Envoy hands this session becomes, and what points the model at it.
- *
- * The mod's other half is transport: a socket, a queue of events and a poll loop (`./mod.ts`,
- * `createLink`). This half is the rule those two carry between them, and it lives here because
- * it is the rule three review rounds have been about (INFRA-1026 review, rounds nine to
- * eleven): a message is a row of the turn running or the prompt of a new turn, a row no request
- * read is quoted by one prompt when the turn ends, and a write is made once however many times
- * Envoy sends the event. Deciding it needs the turn's events and this plugin's writes in one
- * order, which is the mod and nowhere else.
- *
- * Every write is handed the session it writes into, by the request that asked for it, and this
- * half holds everything else itself. The four closures the transport half passes in are the
- * rest: the host for the one write no request asks for (`pointAt`), the event queue, the clock
- * and the session id.
- */
 import type {
   PromptSubmitArgs,
   PromptSubmitResult,
@@ -22,7 +6,9 @@ import type {
 } from "claude-code"
 import {
   HOST_STOPPED,
+  MOD_NOTED_ROW_CLAUDE_VERSION,
   MOD_PLUGIN_NAME,
+  MOD_TURN_PROMPT_CLAUDE_VERSION,
   type ModCallArguments,
   type ModCallResults,
   type ModContentBlock,
@@ -30,101 +16,81 @@ import {
   type ModTurnReason,
   type ModUnreadMessage,
   type ModWithdrawal,
+  modVersionAtLeast,
+  personRow,
   unreadRowPrompt,
   WITHDRAWABLE_MESSAGE_LIMIT,
 } from "./mod-protocol"
 
-/**
- * How long the writer watches for the row Claude Code writes for a prompt it submitted, to
- * stamp that row for the server (`claimRow`), counted from the answer of the `$.prompt.submit`
- * that carried it.
- *
- * The row is there before the call answers: in all six `$.prompt.submit` calls recorded on
- * 2.1.310 the prompt's own `prompt`-door row landed 15 ms to 26 ms before the call resolved
- * (`/legion/scratch/tmp/infra-1026-spike/logs/mod2.jsonl:144-145`,
- * `logs/mod3-q2-310.jsonl:51-52,86-87`, `logs/mod3-q1q3q5.jsonl:236-239`). So this is a bound
- * on a watch that is normally over before it starts, at about eighty times the largest gap.
- * Counted from the call instead it would bound something else, since that call waits for a
- * turn already running and such waits ran to 12.4 s (`submitPrompt`).
- */
 const PROMPT_ROW_MS = 2_000
 
-/**
- * How long a prompt the engine took has to start its turn before the writer stops holding the
- * rows handed over meanwhile for it.
- *
- * `turn.start` followed the submit's resolution by 8 ms to 11 ms in the same six submits, so a
- * prompt that has started no turn by now starts none: its rows are pointed at rather than left
- * waiting for a `turn.complete` that never comes (INFRA-1026 review, round three, repro
- * `R-C`).
- */
 const TURN_START_MS = 2_000
 
-/**
- * The most Envoy events the writer remembers the row of, in `$.store`.
- *
- * Each record is a key of some seventy bytes and a small object, so the whole of it is about
- * 30 KiB, against the 4 MiB of compact JSON `set` refuses past. The store is one file for every
- * session under one `CLAUDE_CONFIG_DIR`, so this bound is shared by all of them, and the
- * eviction pass (`remember`) drops the oldest record whichever session wrote it. The bound is
- * what keeps that store off the wall and off the cost of a big store: measured on 2.1.310, a
- * 3.9 MiB store cost `get` 7–20 ms, `set` 44 ms and `keys()` up to 16 ms, against about 1 ms
- * each on an empty one (`/legion/scratch/tmp/infra-1026-store/README.md`).
- */
+const STOPPED_PROMPTS_MS = 500
+
+const OPEN_CARDS_MAX = 8
+
+const FOR_AN_ENDED_SESSION = { as: "prompt", waits: true } as const
+
 const CARD_RECORD_MAX = 256
 
-/** What every key of that record starts with, so the eviction pass reads this plugin's own keys
- *  and leaves anything else it may store alone. */
 const CARD_KEY_PREFIX = "message:"
 
-/**
- * What the writer calls on the session: the two writes a message can be, and this plugin's own
- * store. The transport half holds the rest of `$` and builds each of these as a closure of its
- * own, since `$` may not leave the hook it was given to (`./mod.ts`, `ModHost`).
- */
 export interface WriterHost {
   readonly append: (args: SessionAppendArgs) => Promise<SessionAppendResult>
   readonly submit: (args: PromptSubmitArgs) => Promise<PromptSubmitResult>
-  /** `$.store.get(key)`: this plugin's own key-value store, kept between sessions. */
+  readonly rowStands: (uuid: string) => Promise<boolean | undefined>
   readonly storeGet: (key: string) => Promise<unknown>
   readonly storeSet: (key: string, value: unknown) => Promise<void>
   readonly storeDelete: (key: string) => Promise<void>
-  /** `$.store.keys()`, in insertion order (measured on 2.1.310). */
   readonly storeKeys: () => Promise<string[]>
+}
+
+interface Arrival {
+  readonly at: number
+  readonly order: number
 }
 
 interface WatchedRow {
   turnId?: string
-  /** When the append answered, for the withdrawal note. */
-  readonly at: number
+  missesRequest?: boolean
+  readonly arrival: Arrival
+  readonly content: readonly ModContentBlock[]
+  readonly eventId?: string
+  readonly id?: string
   readonly message: ModUnreadMessage
+  isHeld: boolean
+  isOpen: boolean
+  isStored: boolean
 }
 
-/** What the row one write of this mod's became is stamped with for the server (`ModEvent`'s
- *  `wrote`): what the mod wrote it for, and the Dispatch message a card delivers, where its
- *  delivery names one (`ModUnreadMessage`). */
+type PersonMessage = Extract<ModUnreadMessage, { readonly kind: "person" }>
+
+interface TurnPrompt {
+  readonly arrival: Arrival
+  turnId?: string
+  readonly eventId?: string
+  readonly message: PersonMessage
+  answered: Promise<void>
+  dropped: boolean
+  keeping: boolean
+  withdrawing: boolean
+}
+
 export interface RowStamp {
   readonly wrote: "message" | "pointer"
   readonly dispatchMessageId?: string
 }
 
-/** One prompt this mod submitted whose row has not arrived: the text the row carries, and what
- *  that row is to the server, which the row's own hook stamps it with (`claimRow`). */
 interface AwaitedRow {
   readonly text: string
   readonly stamp: RowStamp
+  readonly eventId?: string
+  isForeign: boolean
 }
 
-/** What this mod recorded one Envoy event's write as, in `$.store`: the write it answered the
- *  server with, minus the refusals, which are no write and are recorded as none. Values
- *  round-trip as `JSON.parse(JSON.stringify(value))` (measured on 2.1.310), so this is plain
- *  JSON data. A prompt is recorded with no row of its own, as it is answered with none
- *  (`./mod-protocol`, `ModCallResults["session.message"]`): the write happened, so the resend
- *  answers from the record rather than writing the message a second time. */
-type RecordedWrite = Exclude<ModCallResults["session.message"], { readonly deny: string }>
+export type RecordedWrite = Exclude<ModCallResults["session.message"], { readonly deny: string }>
 
-/** `value` as this mod recorded a write, or undefined where it is anything else: the store is
- *  this plugin's own, and a value it did not write is no record of one. */
 function recordedWrite(value: unknown): RecordedWrite | undefined {
   if (typeof value !== "object" || value === null) return undefined
   if (!("as" in value)) return undefined
@@ -135,21 +101,18 @@ function recordedWrite(value: unknown): RecordedWrite | undefined {
   return typeof uuid === "string" ? { uuid, as } : undefined
 }
 
+function messageStamp(message: ModUnreadMessage): RowStamp {
+  const id = message.kind === "person" ? message.messageId : message.dispatchMessageId
+  return { wrote: "message", ...(id === undefined ? {} : { dispatchMessageId: id }) }
+}
+
 export interface MessageWriterOptions {
-  /**
-   * The session now, or undefined before `session.start` and after the link gave up.
-   *
-   * Read by `pointAt` alone: the prompt at a turn's unread rows is work of the writer's own,
-   * at a turn's end with no request in hand. Every other write is made for one request, which
-   * carries the session the server's call reached (`./mod.ts`, `invoke`).
-   */
+  readonly claudeVersion: () => string | undefined
   readonly engine: () => WriterHost | undefined
-  /** Queue one event for the server; never throws (`./mod.ts`, `send`). */
   readonly send: (event: ModEvent) => void
-  /** Wait, through the host's own clock, and never throw (`./mod.ts`, `sleep`). */
   readonly sleep: (ms: number) => Promise<void>
-  /** The id the session answers to now, which a `/clear` moves. */
   readonly sessionId: () => string | undefined
+  readonly isSessionOver: (sessionId: string) => Promise<boolean>
 }
 
 export interface MessageWriter {
@@ -157,7 +120,6 @@ export interface MessageWriter {
     engine: WriterHost,
     args: ModCallArguments["session.message"],
   ) => Promise<ModCallResults["session.message"]>
-  /** Write the message of `eventId` once, however many times Envoy sends it. */
   readonly writeOnce: (
     engine: WriterHost,
     eventId: string,
@@ -166,116 +128,133 @@ export interface MessageWriter {
   readonly turnStarted: (turnId: string) => void
   readonly turnEnded: (turnId: string, reason: ModTurnReason) => Promise<ModWithdrawal | undefined>
   readonly pointAtTurnEnd: (turnId: string) => void
-  /** A request of the turn is going out: a row stored before this moment is in this request,
-   *  and one stored after it is in none. */
+  readonly responded: () => void
+  readonly promptEnters: () => Promise<void>
   readonly stepRequested: () => void
-  readonly claimRow: (content: readonly ModContentBlock[]) => RowStamp | undefined
+  readonly sessionEnded: () => void
+  readonly claimRow: (content: readonly ModContentBlock[], uuid: string) => RowStamp | undefined
+  readonly appends: (content: readonly ModContentBlock[]) => boolean
+  readonly claimForeignRow: (content: readonly ModContentBlock[]) => boolean
   readonly turn: () => string | undefined
   readonly idle: () => boolean
   readonly unread: () => string[]
   readonly withdraw: (args: ModCallArguments["session.withdraw"]) => boolean
-  /** Drops the withdrawal armed under `token`, or answers the one a turn's end already committed
-   *  under it, once that commit's note is appended. */
   readonly cancelWithdrawal: (token: string) => Promise<ModCallResults["session.withdraw-cancel"]>
   readonly notePending: () => Promise<void> | undefined
   readonly rememberPrompt: (engine: WriterHost, eventId: string) => Promise<void>
   readonly pointerPending: () => Promise<void> | undefined
 }
 
-/** The writer for one session: all of it closure state, as the link it belongs to is. */
+function contentText(content: readonly ModContentBlock[]): string {
+  return content.map(({ text }) => (typeof text === "string" ? text : "")).join("\n")
+}
+
 export function createMessageWriter(options: MessageWriterOptions): MessageWriter {
   const { send, sleep } = options
-  /** The turn running now, as `turn.start` and `turn.complete` report it. Read in the same tick
-   *  as the write that follows it, which is what makes "a row of this turn, or the prompt of a
-   *  new one" a decision and not a guess (INFRA-1026 review, round eleven). */
   let turn: string | undefined
-  /**
-   * True from the moment this mod hands the engine a prompt until the turn that prompt starts
-   * has reported itself, or until the mod gives up on one (`TURN_START_MS`).
-   *
-   * A message handed over meanwhile is a row of that turn rather than a second prompt: the
-   * engine takes one prompt at a time, so a second would sit behind this turn, and the row the
-   * turn is about to read says the same thing sooner.
-   */
   let prompting = false
-  /** Bumped whenever a turn starts or this mod stops waiting for one, so the guard armed for
-   *  one prompt never fires against a later one. */
   let promptEpoch = 0
+  let sessionsEnded = 0
+  let interrupted = false
+  let responded = false
+  let requested = false
+  let arrivals = 0
   const watched = new Map<string, WatchedRow>()
-  /** The prompts this mod submitted whose row has not arrived, oldest first. An entry leaves
-   *  it when the row arrives, and `PROMPT_ROW_MS` after the engine took the prompt where no
-   *  row does; a submit still in flight holds its entry, since the row comes just before that
-   *  call answers (`submitPrompt`). So nothing else bounds this. */
+  const turnPrompts = new Set<TurnPrompt>()
   const awaitedRows: AwaitedRow[] = []
   let withdrawal: ModCallArguments["session.withdraw"] | undefined
-  /** The last withdrawal a turn's end committed, from the moment it starts: a cancel that
-   *  arrives while its note is still being appended waits for it (`cancelWithdrawal`). */
   let committed: { readonly token: string; readonly stop: Promise<ModWithdrawal> } | undefined
   let noting: PromiseWithResolvers<void> | undefined
   let pointing: Promise<void> | undefined
-  /** The write running for each Envoy event id, so a copy of that event which arrives while the
-   *  first is still running waits for it and then finds what it recorded (`writeOnce`). */
   const writing = new Map<string, Promise<void>>()
+  const writtenEvents = new Set<string>()
+  const storedPrompts = new Map<string, { turnId?: string; readonly eventId?: string }>()
+  const enteredEvents = new Set<string>()
+  const appendedRows = new Set<{ readonly text: string }>()
 
-  /** The key `$.store` holds one Envoy event's write under: this session's id with the event
-   *  id. A `/clear` moves the id, and the conversation it moves to is one the card is not in,
-   *  so its key is a key of its own. */
+  const arrived = (): Arrival => ({ at: Date.now(), order: ++arrivals })
+
+  const claudeAtLeast = (minimum: string): boolean =>
+    modVersionAtLeast(options.claudeVersion() ?? "", minimum)
+
   const recordKey = (eventId: string): string =>
     `${CARD_KEY_PREFIX}${options.sessionId() ?? ""}:${eventId}`
 
-  /** Record what `eventId`'s message was written as, and drop the oldest records past
-   *  `CARD_RECORD_MAX`. `keys()` answers in insertion order, so the oldest are the first of
-   *  them (the issue's store spike). A store that refuses the write leaves no record and the
-   *  message stands: a later copy of that event would then be written a second time, which is
-   *  the one case this rule misses and the one the crash case already covers
-   *  (`docs/site/src/content/docs/dispatch/envoy.md`). */
   const remember = async (
     engine: WriterHost,
     eventId: string,
     write: RecordedWrite,
   ): Promise<void> => {
+    writtenEvents.add(eventId)
     try {
       await engine.storeSet(recordKey(eventId), write)
       const keys = (await engine.storeKeys()).filter((key) => key.startsWith(CARD_KEY_PREFIX))
       for (const old of keys.slice(0, keys.length - CARD_RECORD_MAX)) {
         await engine.storeDelete(old)
       }
-    } catch {
-      // The record is a saving, not the write itself; a store that refuses it costs nothing
-      // here and there is nowhere in a session to report it to.
-    }
+    } catch {}
   }
 
-  /** Register the row Claude Code writes for the prompt carrying `text`, so that row is
-   *  stamped with `stamp` for the server (`claimRow`). Registered before the submit goes out,
-   *  because the row reaches this mod's own `session.append` hook before the call resolves.
-   *  Giving the entry up is the caller's, and `submitPrompt` times that from the call's
-   *  answer: the gap `PROMPT_ROW_MS` bounds is the one between the row and that answer, and a
-   *  submit itself can wait seconds for a turn already running. Nothing waits on the row: the
-   *  write is answered with the prompt alone (`./mod-protocol`,
-   *  `ModCallResults["session.message"]`). */
-  const awaitRow = (text: string, stamp: RowStamp): { readonly drop: () => void } => {
-    const waiting: AwaitedRow = { text, stamp }
+  const awaitRow = (
+    text: string,
+    stamp: RowStamp,
+    eventId?: string,
+  ): { readonly drop: () => void; readonly isAwaited: () => boolean } => {
+    const waiting: AwaitedRow = {
+      text,
+      stamp,
+      isForeign: false,
+      ...(eventId === undefined ? {} : { eventId }),
+    }
     awaitedRows.push(waiting)
     const drop = (): void => {
       const at = awaitedRows.indexOf(waiting)
       if (at !== -1) awaitedRows.splice(at, 1)
     }
-    return { drop }
+    return { drop, isAwaited: () => awaitedRows.includes(waiting) }
   }
 
-  /** One row of the `prompt` door, claimed for the prompt of this mod's it is the row of, if
-   *  any: the oldest whose text this row carries, since Claude Code writes its own framing in
-   *  front of a submit that named no `asUser`. Every other prompt row is a person's own. */
-  const claimRow = (content: readonly ModContentBlock[]): RowStamp | undefined => {
-    const text = content
-      .map((block) => (typeof block["text"] === "string" ? block["text"] : ""))
-      .join("\n")
-    const at = awaitedRows.findIndex((waiting) => text.includes(waiting.text))
-    const waiting = awaitedRows[at]
-    if (waiting === undefined) return undefined
-    awaitedRows.splice(at, 1)
-    return waiting.stamp
+  const claimAwaited = (
+    content: readonly ModContentBlock[],
+    isForeign: boolean,
+  ): AwaitedRow | undefined => {
+    const text = contentText(content)
+    let found: AwaitedRow | undefined
+    for (const waiting of awaitedRows) {
+      if (!text.includes(waiting.text)) continue
+      if (found === undefined || waiting.text.length > found.text.length) found = waiting
+    }
+    if (found === undefined || found.isForeign !== isForeign) return undefined
+    awaitedRows.splice(awaitedRows.indexOf(found), 1)
+    return found
+  }
+
+  const settleRows = (rows: readonly WatchedRow[], how: "read" | "let go" = "read"): void => {
+    const open = rows.filter(({ isOpen }) => isOpen)
+    if (open.length === 0) return
+    for (const row of open) row.isOpen = false
+    const uuids = open.flatMap(({ id }) => id ?? [])
+    send({ kind: how === "read" ? "rows-read" : "rows-let-go", uuids })
+    const engine = options.engine()
+    if (engine === undefined) return
+    void (async () => {
+      for (const { eventId, id } of open) {
+        if (eventId === undefined || id === undefined) continue
+        await remember(engine, eventId, { as: "row", uuid: id })
+      }
+    })()
+  }
+
+  const settlePrompts = (carries: (turnId: string | undefined) => boolean): void => {
+    const read = [...storedPrompts].filter(([, { turnId }]) => carries(turnId))
+    if (read.length === 0) return
+    for (const [uuid] of read) storedPrompts.delete(uuid)
+    send({ kind: "rows-read", uuids: read.map(([uuid]) => uuid) })
+    const engine = options.engine()
+    if (engine === undefined) return
+    for (const [, { eventId }] of read) {
+      if (eventId !== undefined) void remember(engine, eventId, { as: "prompt" })
+    }
   }
 
   const unread = (): string[] => {
@@ -283,29 +262,21 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     for (const row of watched.values()) {
       if (row.message.kind === "person") ids.add(row.message.messageId)
     }
+    for (const prompt of turnPrompts) ids.add(prompt.message.messageId)
     return [...ids]
   }
 
-  /**
-   * Detach the selected unread rows from their old turn and submit one pointer to them.
-   * Until a request reads them, a person's rows still count toward the admission limit.
-   * A stopped host refuses the pointer; those rows stay available to the person's next turn.
-   */
   const pointAtUnread = (leaves: (uuid: string, row: WatchedRow) => boolean): void => {
     const unread: [string, WatchedRow][] = []
     for (const entry of watched) {
       const [uuid, row] = entry
-      if (!leaves(uuid, row)) continue
+      if (row.isHeld || !leaves(uuid, row)) continue
       delete row.turnId
       unread.push(entry)
     }
     if (unread.length > 0) pointAt(unread)
   }
 
-  /** Stop waiting for the turn a prompt was to start: it started none, so every row handed over
-   *  while it was in flight is read by nothing and the model is pointed at it. A submit the
-   *  engine dropped, one it refused, and one whose turn never came all end here (INFRA-1026
-   *  review, repro `R-C`). */
   const stopPrompting = (point = true): void => {
     prompting = false
     promptEpoch += 1
@@ -320,30 +291,14 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     })()
   }
 
-  /**
-   * Hand the engine one prompt and answer with the reason it dropped it, where it did.
-   *
-   * `$.prompt.submit` resolves once the engine has taken the prompt, not at the end of the turn
-   * it starts: in all six calls recorded on 2.1.310 the prompt's own row landed 15 ms to 26 ms
-   * before the call resolved and `turn.start` 8 ms to 11 ms after it, and the long resolutions
-   * — 8.5 s, 11.2 s and 12.4 s — are the wait for a turn that was already running, which ended
-   * just before (`/legion/scratch/tmp/infra-1026-spike/logs/mod2.jsonl:136-147`,
-   * `logs/mod3-q2-310.jsonl:72-89`, `logs/mod3-q1q3q5.jsonl:163-179`). So what the caller
-   * waits for is the prompt entering, never a turn.
-   *
-   * The row that prompt becomes is the prompt's own and is answered to nobody, so nothing here
-   * waits for it: it is watched only to be stamped (`awaitRow`, `./mod-protocol`,
-   * `ModCallResults["session.message"]`).
-   */
   const submitPrompt = async (
     engine: WriterHost,
     text: string,
     asUser: boolean,
     stamp: RowStamp,
-  ): Promise<{ readonly drop?: string }> => {
-    // Set before the call and in the same tick as the check that chose this branch: a message
-    // handed over from here on is a row of the turn this prompt starts.
+  ): Promise<{ readonly drop?: string; readonly isForeign: boolean }> => {
     prompting = true
+    const session = sessionsEnded
     const row = awaitRow(text, stamp)
     let answer: PromptSubmitResult
     try {
@@ -356,39 +311,27 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     if (answer.drop !== undefined) {
       row.drop()
       stopPrompting(stamp.wrote !== "pointer")
-      return { drop: answer.drop }
+      return { drop: answer.drop, isForeign: session !== sessionsEnded }
     }
-    // The engine has the prompt, so its row is due: it landed 15 ms to 26 ms before this
-    // answer in all six submits recorded on 2.1.310, and the wait for the answer itself was
-    // 8.5 s, 11.2 s and 12.4 s where a turn was already running. Timed from the call instead,
-    // the window closed on a row still coming and the pointer prompt's row went unstamped,
-    // which drew every message that prompt quotes a second time (INFRA-1026 review, round
-    // six). Both paths above drop the entry themselves, so nothing is left behind for a
-    // prompt that never entered.
     void sleep(PROMPT_ROW_MS).then(row.drop)
     guardTurnStart()
-    return {}
+    return { isForeign: session !== sessionsEnded }
   }
 
-  /** Submit the one prompt that points the model at `unread`, quoting each message in full
-   *  (`unreadRowPrompt`). Its own row is stamped `pointer`, so the live view draws nothing of
-   *  it: it quotes rows that view has already drawn. */
   const pointAt = (rows: readonly [string, WatchedRow][]): void => {
     const engine = options.engine()
     if (engine === undefined) return
     const run = async (): Promise<void> => {
-      const { drop } = await submitPrompt(
+      const { drop, isForeign } = await submitPrompt(
         engine,
         unreadRowPrompt(rows.map(([, row]) => row.message)),
         false,
         { wrote: "pointer" },
       )
-      // A pointer refused because the session was stopped must not restart it. The person
-      // starts the next turn, whose next request reads the watched rows already in history.
-      if (drop === HOST_STOPPED) return
-      for (const [uuid, row] of rows) {
-        if (row.message.kind === "card") watched.delete(uuid)
-      }
+      if (drop !== undefined || isForeign) return
+      const quoted = rows.filter(([, row]) => row.message.kind === "card")
+      for (const [uuid] of quoted) watched.delete(uuid)
+      settleRows(quoted.map(([, row]) => row))
     }
     const pending = run().catch(() => undefined)
     pointing = pending
@@ -397,62 +340,20 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     })
   }
 
-  const writeMessage = async (
+  const appendRow = async (
     engine: WriterHost,
-    args: ModCallArguments["session.message"],
-  ): Promise<ModCallResults["session.message"]> => {
-    const note = noting
-    if (note !== undefined) await note.promise
-    if (args.message.kind === "person" && pointing !== undefined) await pointing
-    if (args.message.kind === "person" && unread().length >= WITHDRAWABLE_MESSAGE_LIMIT) {
-      return {
-        as: "prompt",
-        deny: `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
-      }
-    }
-    let stoppedCard = false
-    // The row this message becomes is the row one message became, and names the Dispatch
-    // message a card delivers where the card names one.
-    const { message } = args
-    const stamp: RowStamp =
-      message.kind === "card" && message.dispatchMessageId !== undefined
-        ? { wrote: "message", dispatchMessageId: message.dispatchMessageId }
-        : { wrote: "message" }
-    if (turn === undefined && !prompting) {
-      // Nothing is running: an appended row would be read at the turn's next request, and an
-      // idle session makes none, so the message is the prompt itself and nothing else is
-      // stored for it — a row beside a prompt quoting it put the one message in front of the
-      // model twice (INFRA-1026, handoff v6).
-      const sent = await submitPrompt(
-        engine,
-        args.message.text,
-        args.message.kind === "person",
-        stamp,
-      )
-      if (sent.drop === undefined) return { as: "prompt" }
-      // A card arriving while the host is stopped waits in the conversation instead of
-      // starting a turn. Only a person's own Send may use terminal recovery.
-      if (sent.drop !== HOST_STOPPED || args.message.kind === "person") {
-        return { deny: sent.drop, as: "prompt" }
-      }
-      stoppedCard = true
-    }
-    const answer = await engine.append({ message: { type: "user", content: args.content } })
+    content: ModCallArguments["session.message"]["content"],
+    stamp: RowStamp,
+  ): Promise<
+    | { readonly as: "row"; readonly uuid: string; readonly deny?: undefined }
+    | { readonly deny: string; readonly as: "row"; readonly uuid?: undefined }
+  > => {
+    const row = { text: contentText(content) }
+    appendedRows.add(row)
+    const answer = await engine
+      .append({ message: { type: "user", content } })
+      .finally(() => appendedRows.delete(row))
     if (answer.deny !== undefined) return { deny: answer.deny, as: "row" }
-    // Claude Code does not re-enter this mod's own `session.append` hook for a row this mod
-    // appended, so the row reaches the server's mapper nowhere else and a card delivered into
-    // a running turn was drawn nowhere at all (INFRA-1026, handoff v6). Measured in the issue's
-    // spike: two `$.session.append` calls resolved
-    // `{message: {type: "user", role: "user", isMeta: true, content}, uuid}` and neither uuid
-    // ever arrived at a `session.append` hook
-    // (`/legion/scratch/tmp/infra-1026-spike/logs/mod3-q1q3q5.jsonl:36,64`). So the mod reports
-    // the row itself, out of what the call answered (`SessionAppendResult`,
-    // `./claude-mod.d.ts`).
-    //
-    // The door and the origin are the engine's to set and the result carries neither: a
-    // plugin's own append comes in by `note`, under the calling plugin. The stamp is what the
-    // server reads it by, and it is on the event rather than on this call's answer because the
-    // two cross (`./mod-protocol`, `ModEvent`).
     send({
       kind: "append",
       at: Date.now(),
@@ -462,55 +363,267 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       message: answer.message,
       ...stamp,
     })
-    watched.set(answer.uuid, {
-      message: args.message,
-      at: Date.now(),
-      ...(turn === undefined ? {} : { turnId: turn }),
-    })
-    // Nothing is running any more. Reaching this branch meant something was - a turn, or a
-    // prompt of this mod's waiting for one, read in the same tick as the check above - and it
-    // ended while the row was being stored, with nothing starting in its place. So no request
-    // will read the row, and the model is pointed at it here rather than at a `turn.complete`
-    // or a `stopPrompting` that has been and gone: both ran while this row was not in the watch
-    // yet. Read off the turn alone, this moment missed the dropped prompt, whose row then sat
-    // in the watch with its Envoy frame answered (INFRA-1026 review, round five).
-    if (turn === undefined && !prompting && !stoppedCard) {
-      pointAtUnread((uuid) => uuid === answer.uuid)
-    }
     return { uuid: answer.uuid, as: "row" }
   }
 
-  /**
-   * Write the message of `eventId` once, however many times Envoy sends it.
-   *
-   * The store has no compare-and-set: two `get`s of an unset key both answered undefined, 0 ms
-   * and 2 s apart, in one session and across two (`/legion/scratch/tmp/infra-1026-store`). So a
-   * copy that arrives while the first write is still running waits for it here, inside the one
-   * process, and reads the record that write left; a copy that arrives after this process is
-   * gone — the engine restarted, `claude --resume <id>` — finds that record in the store, which
-   * `set` had written to disk before it resolved and which survived a `kill -9` taken at that
-   * moment (same spike).
-   */
+  const rowText = ({ text }: PersonMessage): string =>
+    claudeAtLeast(MOD_NOTED_ROW_CLAUDE_VERSION) ? personRow(text) : text
+
+  const rowOf = (
+    message: ModUnreadMessage,
+    content: readonly ModContentBlock[],
+    eventId: string | undefined,
+    arrival: Arrival,
+  ): Omit<WatchedRow, "isHeld" | "isStored"> => ({
+    arrival,
+    content: message.kind === "person" ? [{ type: "text", text: rowText(message) }] : content,
+    isOpen: true,
+    message,
+    ...(eventId === undefined ? {} : { eventId }),
+  })
+
+  const watch = (key: string, row: WatchedRow): void => {
+    watched.set(key, row)
+    const cards = [...watched.values()].filter(
+      (each) => each.isOpen && each.message.kind === "card",
+    )
+    settleRows(cards.slice(0, Math.max(0, cards.length - OPEN_CARDS_MAX)), "let go")
+  }
+
+  const writeRow = async (
+    engine: WriterHost,
+    message: ModUnreadMessage,
+    content: readonly ModContentBlock[],
+    eventId: string | undefined,
+    dropped?: TurnPrompt,
+  ): Promise<ModCallResults["session.message"]> => {
+    const session = sessionsEnded
+    const row = rowOf(message, content, eventId, dropped?.arrival ?? arrived())
+    const written = await appendRow(engine, row.content, messageStamp(message))
+    if (written.deny !== undefined) return written
+    if (session === sessionsEnded) {
+      watch(written.uuid, {
+        ...row,
+        id: written.uuid,
+        isHeld: false,
+        isStored: turn === undefined,
+        missesRequest: turn !== undefined && !requested,
+        ...(turn === undefined ? {} : { turnId: turn }),
+      })
+      if (turn === undefined && !prompting && dropped === undefined) {
+        pointAtUnread((uuid) => uuid === written.uuid)
+      }
+    }
+    return { ...written, waits: true }
+  }
+
+  const holdRow = (
+    message: ModUnreadMessage,
+    content: readonly ModContentBlock[],
+    eventId: string | undefined,
+    arrival = arrived(),
+  ): string => {
+    const key = `held-${arrival.at.toString(36)}-${arrival.order}`
+    watch(key, {
+      ...rowOf(message, content, eventId, arrival),
+      isHeld: true,
+      isStored: false,
+      ...(message.kind === "card" ? { id: key } : {}),
+    })
+    return key
+  }
+
+  const writeHeld = async (engine: WriterHost): Promise<void> => {
+    if (noting !== undefined) await noting.promise
+    const session = sessionsEnded
+    const rows = [...watched]
+      .filter(([, { isHeld }]) => isHeld)
+      .sort(([, one], [, other]) => one.arrival.order - other.arrival.order)
+    for (const [key, row] of rows) {
+      const during = turn
+      const written = await appendRow(engine, row.content, messageStamp(row.message)).catch(
+        () => undefined,
+      )
+      if (session !== sessionsEnded) return
+      if (written === undefined || written.deny !== undefined || !watched.delete(key)) continue
+      watched.set(written.uuid, {
+        ...row,
+        id: row.id ?? written.uuid,
+        isHeld: during !== undefined && turn !== during,
+        isStored: during === undefined,
+        missesRequest: turn !== undefined && !requested,
+        ...(turn === undefined ? {} : { turnId: turn }),
+      })
+    }
+  }
+
+  let writingHeld = Promise.resolve()
+  const writeHeldRows = (): Promise<void> => {
+    const engine = options.engine()
+    if (engine === undefined) return writingHeld
+    writingHeld = writingHeld.then(() => writeHeld(engine))
+    return writingHeld
+  }
+
+  const endPrompt = async (engine: WriterHost, prompt: TurnPrompt): Promise<void> => {
+    if (!turnPrompts.delete(prompt)) return
+    if (prompt.eventId !== undefined) await remember(engine, prompt.eventId, { as: "prompt" })
+  }
+
+  const keepDropped = async (engine: WriterHost, prompt: TurnPrompt): Promise<void> => {
+    if (!turnPrompts.has(prompt) || prompt.keeping) return
+    if (turn === undefined && interrupted) {
+      turnPrompts.delete(prompt)
+      holdRow(prompt.message, [], prompt.eventId, prompt.arrival)
+      return
+    }
+    prompt.keeping = true
+    try {
+      const written = await writeRow(engine, prompt.message, [], prompt.eventId, prompt)
+      if (written.deny !== undefined) return
+      turnPrompts.delete(prompt)
+      if (turn === undefined && !prompting) pointAtUnread((_, row) => row.turnId === undefined)
+    } catch {
+    } finally {
+      prompt.keeping = false
+    }
+  }
+
+  const keepUnlessStopped = async (engine: WriterHost, prompt: TurnPrompt): Promise<void> => {
+    if (!prompt.dropped) return
+    if (turn !== undefined && prompt.turnId === turn) await sleep(STOPPED_PROMPTS_MS)
+    const isStopping =
+      prompt.withdrawing ||
+      (withdrawal !== undefined &&
+        withdrawal.turnId === prompt.turnId &&
+        Date.now() < withdrawal.deadline)
+    if (!isStopping) await keepDropped(engine, prompt)
+  }
+
+  const enterTurn = (
+    engine: WriterHost,
+    message: PersonMessage,
+    eventId: string | undefined,
+  ): void => {
+    const row = awaitRow(message.text, messageStamp(message), eventId)
+    const prompt: TurnPrompt = {
+      arrival: arrived(),
+      message,
+      answered: Promise.resolve(),
+      dropped: false,
+      keeping: false,
+      withdrawing: false,
+      ...(eventId === undefined ? {} : { eventId }),
+      ...(turn === undefined ? {} : { turnId: turn }),
+    }
+    turnPrompts.add(prompt)
+    prompt.answered = engine
+      .submit({ text: message.text, asUser: true, wait: false })
+      .then(
+        ({ drop }) => drop === undefined,
+        () => false,
+      )
+      .then((entered) => {
+        if (entered) {
+          turnPrompts.delete(prompt)
+          if (eventId !== undefined && row.isAwaited()) enteredEvents.add(eventId)
+          void sleep(PROMPT_ROW_MS).then(() => {
+            row.drop()
+            if (eventId === undefined || !enteredEvents.delete(eventId)) return
+            void remember(engine, eventId, { as: "prompt" })
+          })
+          return
+        }
+        row.drop()
+        prompt.dropped = true
+      })
+    void prompt.answered.then(() => keepUnlessStopped(engine, prompt))
+  }
+
+  const writeMessage = async (
+    engine: WriterHost,
+    args: ModCallArguments["session.message"],
+    session = sessionsEnded,
+  ): Promise<ModCallResults["session.message"]> => {
+    const note = noting
+    if (note !== undefined) await note.promise
+    const { message } = args
+    if (message.kind === "status")
+      return await appendRow(engine, args.content, { wrote: "message" })
+    const entersTurn = (): boolean =>
+      (turn !== undefined || prompting) && claudeAtLeast(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    if (message.kind === "person" && pointing !== undefined && !entersTurn()) await pointing
+    if (args.sessionId !== undefined && (await options.isSessionOver(args.sessionId))) {
+      return FOR_AN_ENDED_SESSION
+    }
+    if (session !== sessionsEnded) return FOR_AN_ENDED_SESSION
+    if (message.kind === "person" && unread().length >= WITHDRAWABLE_MESSAGE_LIMIT) {
+      return {
+        as: "prompt",
+        deny: `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
+      }
+    }
+    if (message.kind === "person" && entersTurn()) {
+      enterTurn(engine, message, args.eventId)
+      return { as: "prompt", waits: true }
+    }
+    const stamp = messageStamp(message)
+    if (turn === undefined && !prompting) {
+      const sent = await submitPrompt(engine, message.text, message.kind === "person", stamp)
+      if (sent.isForeign) return FOR_AN_ENDED_SESSION
+      if (sent.drop === undefined) return { as: "prompt" }
+      if (sent.drop !== HOST_STOPPED || message.kind === "person") {
+        return { deny: sent.drop, as: "prompt" }
+      }
+      const uuid = holdRow(message, args.content, args.eventId)
+      return { as: "row", uuid, waits: true }
+    }
+    return await writeRow(engine, message, args.content, args.eventId)
+  }
+
+  const standingWrite = (eventId: string): RecordedWrite | undefined => {
+    for (const prompt of turnPrompts) {
+      if (prompt.eventId === eventId) return { as: "prompt", waits: true }
+    }
+    for (const row of watched.values()) {
+      if (row.eventId !== eventId || !row.isOpen) continue
+      if (row.id === undefined) return { as: "prompt", waits: true }
+      return { as: "row", uuid: row.id, waits: true }
+    }
+    for (const [uuid, prompt] of storedPrompts) {
+      if (prompt.eventId === eventId) return { as: "row", uuid, waits: true }
+    }
+    return enteredEvents.has(eventId) ? { as: "prompt", waits: true } : undefined
+  }
+
   const writeOnce = (
     engine: WriterHost,
     eventId: string,
     args: ModCallArguments["session.message"],
   ): Promise<ModCallResults["session.message"]> => {
     const settle = Promise.withResolvers<ModCallResults["session.message"]>()
+    const session = sessionsEnded
     const behind = writing.get(eventId)
     const run = (behind === undefined ? Promise.resolve() : behind.catch(() => undefined)).then(
       async () => {
         let written: ModCallResults["session.message"]
         try {
-          const recorded = recordedWrite(
+          let recorded = recordedWrite(
             await engine.storeGet(recordKey(eventId)).catch(() => undefined),
           )
-          // A store that refuses the read answers nothing, so the message is written again:
-          // at-least-once is this path's rule, and a message lost is the failure that matters.
-          written = recorded ?? (await writeMessage(engine, args))
-          if (recorded === undefined && written.deny === undefined) {
-            // The write is the record: a prompt the engine took is recorded with no row of its
-            // own, which is what keeps the resend from writing it again.
+          if (
+            recorded !== undefined &&
+            args.serverVerifiedAbsent === true &&
+            !writtenEvents.has(eventId)
+          ) {
+            await engine.storeDelete(recordKey(eventId)).catch(() => undefined)
+            recorded = undefined
+          }
+          written =
+            recorded ??
+            standingWrite(eventId) ??
+            (await writeMessage(engine, { ...args, eventId }, session))
+          if (recorded === undefined && written.deny === undefined && written.waits !== true) {
             await remember(engine, eventId, written)
           }
         } catch (error) {
@@ -527,8 +640,26 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     return settle.promise
   }
 
-  /** Withdraw the person's rows of the aborted `turnId` and the waiting messages `armed` names,
-   *  behind one note telling the model not to act on them. */
+  const leaveStop = (prompt: TurnPrompt): void => {
+    prompt.withdrawing = false
+    delete prompt.turnId
+  }
+
+  const droppedPrompts = async (
+    prompts: readonly TurnPrompt[],
+    deadline: number,
+  ): Promise<TurnPrompt[]> => {
+    if (prompts.length === 0) return []
+    for (const prompt of prompts) prompt.withdrawing = true
+    await Promise.race([
+      Promise.all(prompts.map((prompt) => prompt.answered)),
+      sleep(Math.max(0, deadline - Date.now())),
+    ])
+    const dropped = prompts.filter((prompt) => prompt.dropped && !prompt.keeping)
+    for (const prompt of prompts) if (!dropped.includes(prompt)) leaveStop(prompt)
+    return dropped
+  }
+
   const commitWithdrawal = async (
     armed: ModCallArguments["session.withdraw"],
     turnId: string,
@@ -543,34 +674,66 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       withdrawn.add(row.message.messageId)
     }
     for (const id of armed.waiting) withdrawn.add(id)
-    if (rows.length === 0) return { token: armed.token, withdrawn: [...withdrawn] }
+    const prompts = [...turnPrompts].filter((prompt) => prompt.turnId === turnId)
+    if (rows.length === 0 && prompts.length === 0) {
+      return { token: armed.token, withdrawn: [...withdrawn] }
+    }
 
     const note = Promise.withResolvers<void>()
     noting = note
     const them = rows.length === 1 ? "it" : "them"
     const quoted = rows.map(([, row]) => {
-      const time = new Date(row.at).toISOString().slice(11, 19)
+      const time = new Date(row.arrival.at).toISOString().slice(11, 19)
       const excerpt = row.message.text.trim().split(/\s+/u).slice(0, 12).join(" ")
       return `${time}Z ${JSON.stringify(excerpt)}`
     })
+    let dropped: readonly TurnPrompt[] = []
+    const finished = (): ModWithdrawal => {
+      for (const prompt of dropped) {
+        withdrawn.add(prompt.message.messageId)
+        void endPrompt(engine, prompt)
+      }
+      return { token: armed.token, withdrawn: [...withdrawn] }
+    }
+    const failed = (error: string): ModWithdrawal => {
+      for (const prompt of dropped) {
+        leaveStop(prompt)
+        void keepDropped(engine, prompt)
+      }
+      return { token: armed.token, withdrawn: [], error }
+    }
     try {
+      dropped = await droppedPrompts(prompts, armed.deadline)
+      if (rows.length === 0) return finished()
       const text = `The person withdrew ${rows.length} ${rows.length === 1 ? "message" : "messages"} before you acted on ${them}: ${quoted.join("; ")}. Do not act on ${them} unless the person sends ${them} again.`
       const answer = await engine.append({
         message: { type: "user", content: [{ type: "text", text }] },
       })
-      if (answer.deny !== undefined)
-        return { token: armed.token, withdrawn: [], error: answer.deny }
+      if (answer.deny !== undefined) return failed(answer.deny)
       for (const [uuid] of rows) watched.delete(uuid)
-      return { token: armed.token, withdrawn: [...withdrawn] }
+      return finished()
     } catch {
-      return {
-        token: armed.token,
-        withdrawn: [],
-        error: "Claude Code did not append the withdrawal note",
-      }
+      return failed("Claude Code did not append the withdrawal note")
     } finally {
       noting = undefined
       note.resolve()
+    }
+  }
+
+  const keepOrHold = async (turnId: string, engine: WriterHost | undefined): Promise<void> => {
+    for (const [uuid, row] of [...watched]) {
+      if (row.turnId !== turnId) continue
+      if (!row.isHeld) {
+        const stands = await engine?.rowStands(uuid)
+        if (watched.get(uuid) !== row) continue
+        if (stands ?? (responded || row.isStored)) {
+          row.isStored = true
+          settleRows([row])
+          continue
+        }
+        row.isHeld = true
+      }
+      delete row.turnId
     }
   }
 
@@ -582,17 +745,33 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const armed = withdrawal?.turnId === turnId ? withdrawal : undefined
     if (armed !== undefined) withdrawal = undefined
     const engine = options.engine()
+    interrupted = reason === "aborted"
+    settlePrompts((of) => of === turnId)
+    const leaveTurn = (): Promise<void> => {
+      if (reason === "aborted") {
+        writingHeld = writingHeld.then(() => keepOrHold(turnId, engine))
+      }
+      return writingHeld
+    }
     if (
       armed === undefined ||
       reason !== "aborted" ||
       Date.now() >= armed.deadline ||
       engine === undefined
     ) {
+      for (const prompt of turnPrompts) {
+        if (prompt.turnId !== turnId) continue
+        delete prompt.turnId
+        if (prompt.dropped && engine !== undefined) void keepDropped(engine, prompt)
+      }
+      await leaveTurn()
       return undefined
     }
     const stop = commitWithdrawal(armed, turnId, engine)
     committed = { token: armed.token, stop }
-    return await stop
+    const ended = await stop
+    await leaveTurn()
+    return ended
   }
 
   return {
@@ -600,20 +779,70 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     writeOnce,
     turnStarted: (turnId: string): void => {
       turn = turnId
+      interrupted = false
+      responded = false
+      requested = false
       prompting = false
       promptEpoch += 1
-      for (const row of watched.values()) row.turnId ??= turnId
+      for (const row of watched.values()) {
+        row.turnId ??= turnId
+        row.missesRequest = false
+      }
+      for (const prompt of storedPrompts.values()) prompt.turnId ??= turnId
+      for (const prompt of turnPrompts) prompt.turnId ??= turnId
     },
     turnEnded,
-    pointAtTurnEnd: (turnId) => pointAtUnread((_, row) => row.turnId === turnId),
-    stepRequested: (): void => {
-      for (const [uuid, row] of watched) {
-        if (row.turnId === turn || row.turnId === undefined) watched.delete(uuid)
+    pointAtTurnEnd: (turnId): void => {
+      if (![...turnPrompts].some(({ dropped }) => !dropped)) {
+        pointAtUnread((_, row) => row.turnId === turnId)
+        return
       }
+      for (const row of watched.values()) if (row.turnId === turnId) delete row.turnId
     },
-    claimRow,
+    stepRequested: (): void => {
+      requested = true
+      settlePrompts(() => true)
+      const read = [...watched].filter(([, row]) => {
+        if (row.isHeld || (row.turnId !== turn && row.turnId !== undefined)) return false
+        const misses = row.missesRequest === true
+        row.missesRequest = false
+        return !misses
+      })
+      for (const [uuid] of read) watched.delete(uuid)
+      settleRows(read.map(([, row]) => row))
+      void writeHeldRows()
+    },
+    responded: (): void => {
+      responded = true
+    },
+    promptEnters: writeHeldRows,
+    sessionEnded: (): void => {
+      sessionsEnded += 1
+      watched.clear()
+      turnPrompts.clear()
+      storedPrompts.clear()
+      enteredEvents.clear()
+      for (const waiting of awaitedRows) waiting.isForeign = true
+    },
+    claimRow(content, uuid) {
+      const claimed = claimAwaited(content, false)
+      if (claimed?.eventId !== undefined) enteredEvents.delete(claimed.eventId)
+      if (claimed?.stamp.dispatchMessageId !== undefined) {
+        storedPrompts.set(uuid, {
+          ...(turn === undefined ? {} : { turnId: turn }),
+          ...(claimed.eventId === undefined ? {} : { eventId: claimed.eventId }),
+        })
+      }
+      return claimed?.stamp
+    },
+    appends: (content) => [...appendedRows].some(({ text }) => text === contentText(content)),
+    claimForeignRow: (content) => claimAwaited(content, true) !== undefined,
     turn: () => turn,
-    idle: () => turn === undefined && !prompting && noting === undefined,
+    idle: () =>
+      turn === undefined &&
+      !prompting &&
+      noting === undefined &&
+      [...turnPrompts].every(({ dropped }) => dropped),
     unread,
     withdraw(args) {
       if (turn !== args.turnId || Date.now() >= args.deadline) return false

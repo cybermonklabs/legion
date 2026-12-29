@@ -10,35 +10,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// inPlanningB is an issue's row of the experiment planning, drawn into its arm b, whose issues run
-// the project's default steps: the group the refusals below name.
 var inPlanningB = record.Assignment{Experiment: "planning", Unit: "issue", Variant: "b", Mode: "random", Plan: "default"}
 
-// The refusals of register_plan and stop_task that the workflow answers, each with its exact
-// words: the route and the workflow name them through these constructors, so an owner reads the
-// same text whichever of the two refused, and a change of a word is a change of this test.
 func TestThePlanRefusalsSayWhy(t *testing.T) {
 	t.Parallel()
 	accepting := func(starts int64) record.StepEntry {
 		return record.StepEntry{Place: record.StepPlace{Task: "a", Kind: "step", Place: 2}, Starts: starts}
 	}
-	running := plan.RunningTaskChanged("a")
-	if want := (plan.Refusal{Task: "a", Reason: "task a is running, so a later version can change only its text."}); running != want {
-		t.Fatalf("RunningTaskChanged(a) = %+v, want %+v", running, want)
-	}
-	reasons := []plan.Refusal{
-		{Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task. This release of Legion does not carry it out yet."},
-		running,
+	reasons := []plan.Refusal{{Task: "build", Reason: "the author did not supply the build input"}, {Task: "check", Reason: "the run has no check to execute"}}
+	got := PlanRefused(reasons)
+	if got.Status != http.StatusConflict || !reflect.DeepEqual(got.Reasons, reasons) ||
+		!strings.Contains(got.Message, reasons[0].Reason) || !strings.Contains(got.Message, reasons[1].Reason) {
+		t.Fatalf("plan refusal lost its issues: %+v", got)
 	}
 	for _, tc := range []struct {
 		name string
 		got  *Refusal
 		want Refusal
 	}{
-		{"a refused plan", PlanRefused(reasons), Refusal{Status: http.StatusConflict, Code: "PLAN_REFUSED",
-			Message: "Legion refused this plan and recorded nothing: the plan has 2 tasks that no task needs (a, b), and this release allows only one such task. " +
-				"This release of Legion does not carry it out yet. task a is running, so a later version can change only its text.",
-			Reasons: reasons}},
 		{"a version that removes a task with implementation work", PlanRefused([]plan.Refusal{TaskWorkRemoved("b",
 			[]string{"the branch legion/LEGION-208.b", "pull request #2", "a run of step 1"})}), Refusal{Status: http.StatusConflict, Code: "PLAN_REFUSED",
 			Message: "Legion refused this plan and recorded nothing: task b has implementation work (the branch legion/LEGION-208.b, pull request #2, a run of step 1), " +
@@ -100,8 +89,6 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 		{"a sign-off asked of a run of accepting that is over", SignOff{Issue: "LEGION-208", Entry: accepting(1)}.StaleEntry(accepting(2)), Refusal{Status: http.StatusConflict,
 			Code: "SIGNOFF_STALE_ENTRY", Message: "the sign-off was asked of run 1 of the step at place 2 of task a of LEGION-208, and LEGION-208 stands at run 2 of the step at place 2 of task a now. " +
 				"Read the evidence of the run that stands before you sign it off. This sign-off changed nothing."}},
-		{"a retry_or_escalate asked at a generation the issue has left", RetryOrEscalate{Issue: "LEGION-208", Generation: 1}.StaleGeneration(2), Refusal{Status: http.StatusConflict, Code: "RETRY_STALE_GENERATION",
-			Message: "the retry_or_escalate was asked for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Read the issue again before you decide its hold. This decision changed nothing."}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.got == nil || !reflect.DeepEqual(*tc.got, tc.want) {
@@ -109,8 +96,6 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 			}
 		})
 	}
-	// A task that is neither done nor left has its work still before it, so no act on it is
-	// refused TASK_DONE.
 	for _, state := range []record.TaskState{record.TaskWaiting, record.TaskRunning, record.TaskStopped} {
 		for _, act := range []TaskAct{ChangeOfTask, StopOfTask} {
 			if got := FinishedTask("LEGION-208", "a", state, act); got != nil {
@@ -118,8 +103,6 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 			}
 		}
 	}
-	// Only a refused plan carries reasons: every other refusal is a code and a sentence, which is
-	// what tells the route to write the plain failure for it.
 	if got := PlanVersionOld("LEGION-208", 3, 2).Reasons; got != nil {
 		t.Fatalf("PLAN_VERSION_OLD carries reasons %+v, want none", got)
 	}

@@ -9,14 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text/units16cases"
 )
 
-// TestItemBlocksReadTheUTF16CasesAsAWriteRange reads the shared UTF-16 cases
-// (packages/envoy/internal/dispatch/text/testdata/cases/units16.json, whose text is written as the
-// inside of a Go string literal) as itemblocks reads a position: as a write range, which refuses.
-// ReadCarried, reading an edit's carried block at the row's position in its text, refuses it
-// naming blocks[0].from exactly where the row's write column says refused, and otherwise carries
-// it at that column's byte offset. Check counts each text as the row's units column says: the
-// text after enough of "a" to bring its one block to contracts.DispatchBlockUnits passes, and one
-// "a" more is refused as that block one unit over.
 func TestItemBlocksReadTheUTF16CasesAsAWriteRange(t *testing.T) {
 	stored := []Stored{{ID: "b1", Position: 0}}
 	counted := map[string]bool{}

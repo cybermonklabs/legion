@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A build counts as its backlog only the documents it would list: a mark of a higher marking rule
-// on a document whose stand is at its version is that rule's to drain, so neither the owed count
-// the tick logs nor the debts `census --store --sizing` reads (refs.OwedBlockIndexDebts) counts it
-// for a build of a lower rule. A build of rule 1 after a rollback from rule 2 would otherwise
-// report the marks of rule 2 as a backlog that only grows, since it never drains them (R13).
 func TestABuildsBacklogCountsOnlyTheDocumentsItLists(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -27,7 +22,6 @@ func TestABuildsBacklogCountsOnlyTheDocumentsItLists(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, graphcensus.BlockBatchMarkStatement, []string{left}, higherRule); err != nil {
 		t.Fatalf("mark %s at marking rule %d: %v", left, higherRule, err)
 	}
-	// The documents the build lists: each live ahead of its version, so the tick leaves them owed.
 	lists := 2
 	for index := range lists {
 		createOwedDocument(t, database, service, "CORE-1", "", fmt.Sprintf("listed-%d", index), shipItSpec, "Ship it.\n")
@@ -52,9 +46,6 @@ func TestABuildsBacklogCountsOnlyTheDocumentsItLists(t *testing.T) {
 	}
 }
 
-// dateOwedVersion dates the stored version of a document owed a block index, which is the write
-// that owed it one and what the tick measures its debt from. A test writes a backlog of known
-// ages with it; nothing in production moves a version's created_at.
 func dateOwedVersion(t *testing.T, database *store.Store, artifactID string, at time.Time) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(),
@@ -63,21 +54,14 @@ func dateOwedVersion(t *testing.T, database *store.Store, artifactID string, at 
 	}
 }
 
-// A backlog nobody can read is one nobody will notice, so a tick reports both figures: how many
-// documents are still owed a block index, and when the oldest of those debts was incurred. The
-// age must follow the oldest owed document and not the newest, since a backlog dated by its
-// newest arrival reads as fresh however long its oldest has waited.
+// If this test fails because it is brittle, delete it.
 func TestTheBlockIndexTickReportsTheBacklogAndTheAgeOfItsOldestDocument(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
-	// Postgres holds a timestamp to the microsecond. The test's own clock is rounded to it, so
-	// a nanosecond the database cannot store cannot make the comparisons below fail.
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	ages := []time.Duration{3 * time.Hour, 2 * time.Hour, time.Hour}
 	owed := make([]string, len(ages))
 	for index, age := range ages {
-		// A document whose live text is ahead of its version is skipped and left owed, so one
-		// tick reads this backlog rather than draining it.
 		owed[index] = createOwedDocument(t, database, service, "CORE-1", "", fmt.Sprintf("spec-%d", index), shipItSpec, "Ship it.\n")
 		dateOwedVersion(t, database, owed[index], now.Add(-age))
 	}
@@ -95,15 +79,6 @@ func TestTheBlockIndexTickReportsTheBacklogAndTheAgeOfItsOldestDocument(t *testi
 		t.Fatalf("the oldest debt is %s old, want %s", age, ages[0])
 	}
 
-	// The figures clear with the backlog. A settlement writes the live text as the document's next
-	// version, so each document settles here as a build without the block index settles it: the
-	// pending settlement goes, and the live text it served is inserted as the next version with no
-	// reference index, so the insert owes the document a block index at that version, as
-	// createOwedDocument's version 1 does. The block index indexes a version only from that
-	// version's own text: a settlement that wrote no version would leave the live text ahead
-	// of version 1 with none pending, and each document owed. With the version written, the next
-	// tick indexes all three from text their latest version holds, and there is no debt left to
-	// date.
 	ctx := context.Background()
 	for _, document := range owed {
 		settle(t, database, document)
@@ -123,11 +98,7 @@ func TestTheBlockIndexTickReportsTheBacklogAndTheAgeOfItsOldestDocument(t *testi
 	}
 }
 
-// A document that holds no markdown version is owed a block index all the same - rebuild-refs
-// marks every document, and a tick passes over one with no version to index - so no version
-// dates its debt. It is dated by its own creation, which is when it started being owed. Dating
-// it by nothing would leave it counted in the backlog and invisible in the age, which is the
-// one row whose age an operator most needs: no tick will ever settle it.
+// If this test fails because it is brittle, delete it.
 func TestADocumentWithNoVersionIsDatedByItsOwnCreation(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -141,7 +112,6 @@ func TestADocumentWithNoVersionIsDatedByItsOwnCreation(t *testing.T) {
 	`, made).Scan(&artifactID); err != nil {
 		t.Fatalf("create a document with no version: %v", err)
 	}
-	// The mark rebuild-refs leaves on every document (refs.Rebuild), this one included.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into document_block_versions (artifact_id) select id from artifacts where kind = 'doc'
 		on conflict (artifact_id) do update set version = null

@@ -1,10 +1,6 @@
 import { readFileSync } from "node:fs";
 import { constants } from "node:os";
 
-/** Whether the process `pid` ignores `signal` now, as the `SigIgn` mask of `/proc/<pid>/status`
- *  says: the kernel's own record, which a listener for the signal clears. A test reads it to see
- *  that a command left in place an ignore it was started with. A pid `/proc` does not name answers
- *  false, as does a machine whose `/proc` holds no such mask (`skipWithoutIgnoreMasks`). */
 export function ignoresSignal(pid: number, signal: NodeJS.Signals): boolean {
   try {
     const mask = /^SigIgn:\s*([0-9a-f]+)\s*$/m.exec(
@@ -21,17 +17,6 @@ export function ignoresSignal(pid: number, signal: NodeJS.Signals): boolean {
   }
 }
 
-/** Whether the rows of `file` that read a process's ignored signals must skip on this machine,
- *  because its `/proc/self/status` holds no `SigIgn` line, as under gVisor, or there is no `/proc`,
- *  as on macOS; where they must, it prints one line saying so, naming `file`. Called once, at a test
- *  file's module scope, its answer handed to each `test.skipIf` of those rows, as `skipWithout` is
- *  for a missing program (`./host-tools`). Code that reads the mask finds it unknown there, and a
- *  row that reads it can tell nothing.
- *
- *  On GitHub Actions on Linux the rows never skip: the runner's kernel names what each process
- *  ignores, so a mask that cannot be read there is a broken runner, and a skip would hide the one
- *  run of these rows. There it prints why, and the rows run and fail. `CI` is no such sign: an
- *  agent's shell sets `CI=true` too. */
 export function skipWithoutIgnoreMasks(file: string): boolean {
   let readable = false;
   try {

@@ -10,7 +10,6 @@ function deployText(deploy: Deploy): string {
   return `${deploy.program}: ${deploy.commit} since ${deploy.deployed_at} (source: ${deploy.source}, recorded by ${actorText(deploy.recorded_by)}).${link}`;
 }
 
-/** The CLI's shared dry-run path checks this command's schema and never calls this writer. */
 export async function deployCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client } = context;
   const input = {

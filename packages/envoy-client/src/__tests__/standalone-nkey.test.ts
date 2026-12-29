@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { EnvelopeSchema, legacyAgentSubject } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled } from "@legion/test-fixtures/wait";
-import { connect, ErrorCode, type NatsConnection, nkeys, StringCodec } from "nats";
+import { type NatsConnection, nkeys } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import {
   type EnvoyStack,
   envoyStackEnabled,
@@ -20,20 +21,17 @@ import { natsConnectionOptions } from "../nats-connection";
 import { registerWithRelay } from "../relay-registration";
 import { createEnvoyClient } from "../transport";
 
-// nats.js types its nkeys export as any.
 const keys: { createUser(): { getSeed(): Uint8Array; getPublicKey(): string } } = nkeys;
 const work = useEnvoyStackDirectory();
 const token = fixtureSecret("listener");
-const codec = StringCodec();
 
 function user() {
   const key = keys.createUser();
-  return { seed: codec.decode(key.getSeed()), publicKey: key.getPublicKey() };
+  return { seed: new TextDecoder().decode(key.getSeed()), publicKey: key.getPublicKey() };
 }
 
 async function dial(stack: EnvoyStack, sessionID: string, seed: string | undefined) {
   const path = join(work, `${sessionID}.json`);
-  // The file and environment both leave natsAuth unset; only the file can supply a NATS seed.
   writeFileSync(
     path,
     JSON.stringify({
@@ -92,10 +90,12 @@ async function session(
         frame.done();
         delivered.resolve(envelope);
       },
-      gap: (notice) => log(notice.message),
+      gap: (notice) => {
+        log(notice.message);
+      },
       log,
     },
-    publish: (reply, body) => conn.publish(reply, codec.encode(body)),
+    publish: (reply, body) => conn.publish(reply, body),
     persist: () => true,
   });
   conn.subscribe(delivery.subject, {
@@ -106,6 +106,7 @@ async function session(
   });
   await settled(`${sessionID}'s relay subscription to reach NATS`, conn.flush());
   const answer = await registerWithRelay({
+    counts: () => true,
     relay: delivery,
     ownAgentSubject: own,
     followed: () => [],
@@ -121,6 +122,7 @@ async function session(
         selfSubscribed: true,
         delivery: request,
         plugin: { name: "@legion/envoy-client", version: "standalone-nkey" },
+        transcriptSources: { kind: "none" },
       }),
     answered: (result) => delivery.answered(result.delivery),
     drop: (topics, reason) => log(`dropped ${topics.join(", ")}`, reason),
@@ -130,8 +132,6 @@ async function session(
   return { conn, client, delivered: delivered.promise, errors, subject: delivery.subject };
 }
 
-// Catch a listener that needs a service token, a client that stops presenting a configured seed,
-// or a session grant that can no longer receive the listener's relay or answer its probe.
 describe.skipIf(!envoyStackEnabled)("Envoy on stock NATS with per-session keys", () => {
   const listener = user();
   const aKey = user();
@@ -182,19 +182,17 @@ describe.skipIf(!envoyStackEnabled)("Envoy on stock NATS with per-session keys",
     ] as const) {
       await expect(
         dial(stack, name, seed).then(async ({ conn }) => conn.close())
-      ).rejects.toMatchObject({ code: ErrorCode.AuthorizationViolation });
-      console.log(`${name}: ${ErrorCode.AuthorizationViolation}`);
+      ).rejects.toMatchObject({ name: "AuthorizationError" });
+      console.log(`${name}: AuthorizationError`);
     }
 
     const a = await session(stack, "ses_a", aKey.seed, connections);
     const b = await session(stack, "ses_b", bKey.seed, connections);
     const crossed = Promise.withResolvers<string>();
     const crossSubscription = b.conn.subscribe(a.subject, {
-      callback: (error) => crossed.resolve(error?.code ?? "read another session's frame"),
+      callback: (error) => crossed.resolve(error?.name ?? "read another session's frame"),
     });
     await settled("B's subscription to A's relay to reach NATS", b.conn.flush());
-    // A really receives a message on that same subject. If B is permitted, it sees a frame
-    // instead of an explicit subscription refusal; silence is not a pass.
     await b.client.send({ sourceSessionID: "ses_b", targetSessionID: "ses_a", message: "to A" });
     expect(await settled("A's message", a.delivered)).toMatchObject({
       source_session: "ses_b",
@@ -202,10 +200,10 @@ describe.skipIf(!envoyStackEnabled)("Envoy on stock NATS with per-session keys",
       payload_summary: "to A",
     });
     expect(await settled("NATS's answer to B's subscription to A's relay", crossed.promise)).toBe(
-      ErrorCode.PermissionsViolation
+      "PermissionViolationError"
     );
     crossSubscription.unsubscribe();
-    console.log(`ses_b subscribing to ${a.subject}: ${ErrorCode.PermissionsViolation}`);
+    console.log(`ses_b subscribing to ${a.subject}: PermissionViolationError`);
 
     await a.client.send({ sourceSessionID: "ses_a", targetSessionID: "ses_b", message: "to B" });
     expect(await settled("B's message", b.delivered)).toMatchObject({

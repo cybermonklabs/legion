@@ -20,8 +20,6 @@ import (
 
 const variable = "TEST_LISTEN_FD"
 
-// rawFD returns a descriptor of its own for what filer holds, which the caller closes, as a process
-// holds the descriptor it inherited.
 func rawFD(t *testing.T, filer interface{ File() (*os.File, error) }) int {
 	t.Helper()
 	file, err := filer.File()
@@ -36,7 +34,6 @@ func rawFD(t *testing.T, filer interface{ File() (*os.File, error) }) int {
 	return fd
 }
 
-// owned closes fd when the test ends.
 func owned(t *testing.T, fd int) string {
 	t.Cleanup(func() { _ = unix.Close(fd) })
 	return strconv.Itoa(fd)
@@ -109,8 +106,6 @@ func TestInspectRefuses(t *testing.T) {
 			return owned(t, rawFD(t, conn.(*net.UDPConn)))
 		}, "is not a stream socket"},
 		{"unix listener", func(t *testing.T) string {
-			// A directory of the test's own, since t.TempDir's, which spells the test's name,
-			// can pass the limit testtmp.Socket holds a socket path to.
 			listener := listen(t, "unix", testtmp.Socket(t, "s"))
 			return owned(t, rawFD(t, listener.(*net.UnixListener)))
 		}, "is a unix-domain socket"},
@@ -179,7 +174,6 @@ func TestInspectAcceptsAListeningTCPSocket(t *testing.T) {
 			); err != nil {
 				t.Fatalf("CheckAgainst its own address: %v", err)
 			}
-			// Inspect takes no ownership: the descriptor is still open.
 			if _, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); err != nil {
 				t.Fatalf("descriptor %d after Inspect: %v; want still open", fd, err)
 			}
@@ -187,12 +181,9 @@ func TestInspectAcceptsAListeningTCPSocket(t *testing.T) {
 	}
 }
 
-// After Adopt only the listener's own close-on-exec copy holds the socket, so no process the server
-// starts inherits it, and that copy serves.
 func TestAdoptLeavesOnlyItsCloseOnExecCopy(t *testing.T) {
 	original := listen(t, "tcp", "127.0.0.1:0")
 	fd := rawFD(t, original.(*net.TCPListener))
-	// The inherited descriptor alone holds the socket from here, as in a process a harness started.
 	_ = original.Close()
 
 	socket, err := Inspect(variable, strconv.Itoa(fd))
@@ -201,7 +192,6 @@ func TestAdoptLeavesOnlyItsCloseOnExecCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	listener, adoptErr := Adopt(socket)
-	// Read before anything else can open a descriptor and be given fd's number.
 	_, fcntlErr := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0)
 	if adoptErr != nil {
 		t.Fatalf("Adopt(%s): %v", socket, adoptErr)
@@ -241,7 +231,6 @@ func TestAdoptLeavesOnlyItsCloseOnExecCopy(t *testing.T) {
 	_ = accepted.Close()
 }
 
-// A descriptor Adopt cannot serve on is closed all the same.
 func TestAdoptClosesTheDescriptorWhenItFails(t *testing.T) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
@@ -253,7 +242,6 @@ func TestAdoptClosesTheDescriptorWhenItFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Not a Socket Inspect would return: only a descriptor net.FileListener refuses makes Adopt fail.
 	listener, adoptErr := Adopt(Socket{name: variable, fd: fd, addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: 1}})
 	_, fcntlErr := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0)
 	if adoptErr == nil {
@@ -268,6 +256,7 @@ func TestAdoptClosesTheDescriptorWhenItFails(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAdoptRefusesTheZeroSocket(t *testing.T) {
 	if _, err := unix.FcntlInt(uintptr(0), unix.F_GETFD, 0); err != nil {
 		t.Skipf("this test binary has no standard input to protect: %v", err)

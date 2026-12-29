@@ -1,4 +1,5 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261220000107_graph_tuples_current_in.up.sql sha256:d98564ed51be234192712ec8995d1d1671c49f4f8a9e23b4b182abb4c954b955
 -- 20261220000107_graph_tuples_current_in.up.sql
 --
 -- The in-direction index of the tuple log for the graph's edge read (dispatch://INFRA-7284, the
@@ -6,8 +7,9 @@
 -- on the far end and then the near end, over the tuples the two tuple arms of graph_edges can
 -- answer into a node the graph resolves. The edge read (refs' readEdgeRows, behind refs.Edges and
 -- refs.ReferencedBy) reads the edges into one node from graph_edges by to_kind and to_id, and each
--- of the view's tuple arms (20261218043224, the view's last restatement: the tuple arm and the arm
--- of a lens's findings) picks the newest tuple of each relation by
+-- of the view's tuple arms (the tuple arm and the arm of a lens's findings; 20261222162113, the
+-- view's last restatement, keeps both arms' tests of kinds from 20261218043224 word for word)
+-- picks the newest tuple of each relation by
 -- `distinct on (to_kind, to_id, kind, from_kind, from_id) ... order by` those five columns and
 -- `seq desc`, over the tuples whose `to_kind <> 'value'` and whose from_kind and kind it renders.
 -- graph_tuples_as_of_in, the one index that led with the far end, keys

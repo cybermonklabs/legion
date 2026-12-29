@@ -1,20 +1,6 @@
 # shellcheck shell=bash
-# packages/envoy/scripts/lib/daemon-release-gate-read-image-clients.sh
-#
-# The --clients reader of the images, which daemon-release-gate.sh sources; it is not run on its
-# own. It reads the gate's deployment, work, compared, unknown, printable, first_line, last_line,
-# fetch, stack_pin (which sets pin and refuses one that is no image reference), its
-# compare_revision and its python3 reader (gate_python), and judge_release, which
-# lib/daemon-release-gate-read-developer-box.sh defines.
-# shellcheck disable=SC2154 # deployment, work, pin and fetch_error are the gate's
+# shellcheck disable=SC2154 # work and pin are the gate's
 
-# in_image <ref> <entrypoint> [<arg>...]: the output of <entrypoint> run in a container of <ref> with
-# no network, a read-only root, no capability and no gain of privileges, quiet so a pull of <ref>
-# adds nothing to its answer, and docker's exit status: 125 when docker could not run the container
-# at all. The error, into $work/err, is the last line of docker's or the command's that is not blank
-# and not docker's `Run 'docker run --help'` hint. A <ref> not pinned by digest is never run (125):
-# under a tag, docker runs whatever image it holds by that name, which need not be the one deployed,
-# and the deployment pins every image by digest.
 in_image() {
   local status=0
   if ! [[ $1 =~ @sha256:[0-9a-f]+$ ]]; then
@@ -27,8 +13,6 @@ in_image() {
   return "$status"
 }
 
-# load_version <ref>: runs <ref>'s /opt/legion/bin/legion version once for the run, into
-# version_reads[<ref>]: `ok` and, on the lines after it, what that printed; or `error ` and why.
 declare -A version_reads=()
 load_version() {
   local text
@@ -40,14 +24,6 @@ load_version() {
   fi
 }
 
-# read_clients <ref>: prints `commit <revision>`, the commit the image's build ran at, once it has
-# found both clients the worker build puts at /opt/legion (packages/daemon/docker/worker.Dockerfile:
-# pi-envoy packed from the build's own checkout, claude-envoy built from it), or `error <why>` naming
-# what it could not read. The revision is the one the image's own legion prints (`legion version`'s
-# first line, `legion <version> commit <revision>`, packages/daemon/cmd/legion/main.go), never a
-# release tag a client's manifest names: claude-envoy's manifest keeps its source's static version,
-# and pi-envoy's names a release version only when a release build sets it. It reads `legion
-# version` from version_reads, which load_version fills.
 read_clients() {
   local ref=$1 client text name status answer
   for client in pi-envoy claude-envoy; do
@@ -79,8 +55,6 @@ read_clients() {
   printf 'commit %s\n' "${BASH_REMATCH[1]}"
 }
 
-# client_image <surface> <ref>: judges the two clients an image carries by the commit its build ran
-# at, compared as a pin's revision is. An image several surfaces name is read once.
 declare -A client_reads=()
 client_image() {
   local surface=$1 ref=$2 answer
@@ -97,29 +71,26 @@ client_image() {
   esac
 }
 
-# golden_pi_envoy <out> <file> <path>: writes the pi_envoy <file>, the project's rendered
-# legion.yaml at <path> in the deployment, sets under runtime.kubernetes.plugins, or nothing;
-# fails, naming why, on a file that is not one YAML mapping and on plugins that name no pi_envoy
-# this gate can read, as the daemon refuses a plugins block that is no mapping of both versions.
-golden_pi_envoy() {
+project_pi_envoy() {
   gate_python "$@" <<'PY'
 import json
 import sys
 
 import yaml
 
-file, name = sys.argv[1:3]
+file, project, image = sys.argv[1:4]
+with open(file, encoding="utf-8") as handle:
+    config = json.load(handle)["projects"][project].get("daemonConfig")
+name = "daemonConfig"
+if not isinstance(config, str) or not config.strip():
+    sys.exit(f"sets no {name} with rendered legion.yaml")
 try:
-    with open(file, encoding="utf-8") as handle:
-        document = yaml.safe_load(handle)
-except UnicodeDecodeError:
-    sys.exit(f"{name} is not UTF-8 text")
+    document = yaml.safe_load(config)
 except yaml.YAMLError as error:
     sys.exit(f"{name} is not YAML: {str(error).splitlines()[0]}")
 if not isinstance(document, dict):
     sys.exit(f"{name} is not a mapping")
-# A kubernetes project's render always holds runtime.kubernetes, so a golden without it is a read
-# that went wrong, not one that sets no plugins.
+# Every kubernetes project's render holds runtime.kubernetes even when it sets no plugins.
 node = document
 for key, field in (("runtime", "runtime"), ("kubernetes", "runtime.kubernetes")):
     node = node.get(key)
@@ -127,6 +98,8 @@ for key, field in (("runtime", "runtime"), ("kubernetes", "runtime.kubernetes"))
         sys.exit(f"{name} sets no runtime.kubernetes, which every kubernetes project's render holds")
     if not isinstance(node, dict):
         sys.exit(f"{name}'s {field} is not a mapping")
+if node.get("image") != image:
+    sys.exit(f"{name}'s runtime.kubernetes.image does not match the manifest image")
 plugins = node.get("plugins")
 if plugins is None:
     sys.exit(0)
@@ -137,31 +110,19 @@ print(version)
 PY
 }
 
-# client_daemon <surface> <ref> <golden>: judges the pi-envoy the daemon of <ref> installs into a
-# kept session pod on a stale-plugin relaunch (packages/daemon/internal/daemon/kubernetes.go,
-# ResolvedPlugins): the project's runtime.kubernetes.plugins.pi_envoy when <golden>, its rendered
-# legion.yaml, sets one, else the pi-envoy of the pair the image's legion links, which `legion
-# version` prints on its second line (`plugins @sjawhar/pi-legion <version> @sjawhar/pi-envoy
-# <version>`, packages/daemon/cmd/legion/main.go). That version is judged by the commit of its
-# release tag (judge_release), never by the image's build commit. A golden the gate cannot read, a
-# legion that links no pair where the golden sets none, and a second line that names no pi-envoy
-# version are UNKNOWN.
-client_daemon() {
-  local label="$1 (the pi-envoy its daemon installs)" ref=$2 golden=$3 version answer second
+project_clients() {
+  local project_key=$1 worker_ref=$2 ref=$3 pin_kind=$4 version answer second
+  local label="$project_key $pin_kind (the pi-envoy its daemon installs)"
   compared=$((compared + 1))
-  if ! fetch "$golden" "$work/golden.yaml"; then
-    printf 'UNKNOWN: %s: %s\n' "$label" "$fetch_error"
-    unknown=$((unknown + 1))
-    return
-  fi
-  if ! golden_pi_envoy "$work/python.out" "$work/golden.yaml" "$golden"; then
-    printf 'UNKNOWN: %s: %s %s\n' "$label" "$deployment" "$(last_line "$work/err")"
+  if ! project_pi_envoy "$work/python.out" "$work/entries.json" "$project_key" "$worker_ref"; then
+    printf 'UNKNOWN: %s: %s\n' "$label" "$(last_line "$work/err")"
     unknown=$((unknown + 1))
     return
   fi
   version=$(<"$work/python.out")
+  client_image "$project_key image" "$worker_ref"
   if [ -n "$version" ]; then
-    judge_release "$label" pi-envoy "$version" "; $golden sets it as runtime.kubernetes.plugins.pi_envoy"
+    judge_release "$label" pi-envoy "$version" "; the deployment's daemonConfig sets runtime.kubernetes.plugins.pi_envoy"
     return
   fi
   load_version "$ref"
@@ -173,7 +134,7 @@ client_daemon() {
   fi
   second=$(sed -n 2p <<<"${answer#ok$'\n'}")
   if [ -z "$second" ]; then
-    printf "UNKNOWN: %s: %s's /opt/legion/bin/legion version links no plugin pair, and %s sets no runtime.kubernetes.plugins\n" "$label" "$ref" "$golden"
+    printf "UNKNOWN: %s: %s's /opt/legion/bin/legion version links no plugin pair, and daemonConfig sets no runtime.kubernetes.plugins\n" "$label" "$ref"
     unknown=$((unknown + 1))
     return
   fi
@@ -182,15 +143,9 @@ client_daemon() {
     unknown=$((unknown + 1))
     return
   fi
-  judge_release "$label" pi-envoy "${BASH_REMATCH[1]}" "; the pair its legion links, as $golden sets no runtime.kubernetes.plugins"
+  judge_release "$label" pi-envoy "${BASH_REMATCH[1]}" "; the pair its legion links, as daemonConfig sets no runtime.kubernetes.plugins"
 }
 
-# sessions_image: the agent-session image the deployment's sessions/ stack pins, sessions/Pulumi.prod.yaml
-# `<project>:image` under the name sessions/Pulumi.yaml declares. That image is built FROM the worker
-# image, keeps its /opt/legion/pi-envoy, which `omp plugin link` puts in the session's Oh My Pi, and
-# its pods deliver to sessions, so it is judged as a project's image is (client_image). A stack or a
-# pin the gate cannot read, a pin that is no plain reference among them, is UNKNOWN by name and
-# never run (stack_pin).
 sessions_image() {
   local key="sessions image"
   stack_pin "$key" sessions image || return 0

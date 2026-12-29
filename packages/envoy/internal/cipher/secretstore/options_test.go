@@ -19,6 +19,7 @@ type impostor struct{}
 
 func (impostor) StoreID() string { return "alpha" }
 
+// If this test fails because it is brittle, delete it.
 func TestOptionsForAnswersAStoresOwnOptionsAndRefusesWhatItCannotUse(t *testing.T) {
 	t.Parallel()
 	got, err := secretstore.OptionsFor[alphaOptions](secretstore.WriterOptions{Stores: []secretstore.StoreOptions{betaOptions{}, alphaOptions{dial: "fake"}}})

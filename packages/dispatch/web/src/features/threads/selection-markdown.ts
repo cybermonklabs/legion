@@ -1,17 +1,5 @@
-// Quote reply's Markdown: the words a reader selected,
-// read from the elements the page draws them with back into the Markdown that draws them again,
-// as GitHub's Quote reply does (`@github/quote-selection` converts the selected HTML to
-// Markdown). That library is not used: its latest release (2.2.0) ships no code, and 2.1.0 leaves
-// text unescaped, so `__tests__` would post as a bold "tests". Inside a text the page drew from
-// Markdown (`MarkdownBody`, `.dispatch-markdown`), bold, italics, strikethrough, code spans, code
-// blocks, links, pictures, headings, quotes, list items and table rows keep their Markdown;
-// outside one - an author's name, a list the page lays its replies out in - the same elements
-// are the page's own and post as their words. Every other character posts as it reads.
-
-/** The class every text the page draws from Markdown carries (`markdownClassName`). */
 const MARKDOWN_CLASS = "dispatch-markdown";
 
-/** The elements that open a block of their own whatever their style says. */
 const BLOCK_TAGS: Record<string, true> = {
   ADDRESS: true,
   ARTICLE: true,
@@ -51,7 +39,6 @@ const BLOCK_TAGS: Record<string, true> = {
   UL: true,
 };
 
-/** Controls and media: what a reader selects across them is the words around them. */
 const SKIPPED_TAGS: Record<string, true> = {
   AUDIO: true,
   BUTTON: true,
@@ -80,12 +67,6 @@ const INLINE_WRAPPERS: Record<string, string> = {
   STRONG: "**",
 };
 
-/**
- * `text` with every character Markdown would read as formatting escaped, so it posts as it reads:
- * backslashes, backticks, asterisks, brackets and tildes always; an underscore unless a letter or
- * digit stands on both sides of it, where it opens no emphasis (`snake_case` stays as typed); a
- * `<` that would open a tag or an autolink, and a `&` that would open an entity.
- */
 export function escapeMarkdownText(text: string): string {
   const word = /[\p{L}\p{N}]/u;
   let out = "";
@@ -107,9 +88,6 @@ export function escapeMarkdownText(text: string): string {
   return out;
 }
 
-/** `text`, already escaped, where it opens a line: what Markdown reads as a block's mark there -
- *  a heading's `#`, a quote's `>`, a list item's `-`, `+` or `1.`, a thematic break or a setext
- *  underline, a directive's `:::` - posts as the characters it is. */
 export function escapeLineStart(text: string): string {
   if (/^(-{3,}|=+)\s*$/.test(text)) return `\\${text}`;
   return text
@@ -117,8 +95,6 @@ export function escapeLineStart(text: string): string {
     .replace(/^(\d{1,9})([.)])(?=\s|$)/, "$1\\$2");
 }
 
-/** A code span holding `text`: fenced by one backtick more than the longest run inside it, and
- *  padded where it starts or ends with one, so it holds any text as it reads. */
 function codeSpan(text: string): string {
   const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((run) => run[0].length));
   const fence = "`".repeat(longest + 1);
@@ -126,29 +102,21 @@ function codeSpan(text: string): string {
   return `${fence}${pad}${text}${pad}${fence}`;
 }
 
-/** A link's destination, in angle brackets where a space or a parenthesis would end it early. */
 function destination(href: string): string {
   return /[\s()<>]/.test(href) ? `<${href.replace(/[<>]/g, encodeURIComponent)}>` : href;
 }
 
 interface Context {
-  /** What opens each line of a block written here: `> ` for each quote it stands in, then the
-   *  indent that keeps a list item's later blocks in that item. */
   readonly prefix: string;
-  /** Inside an element that keeps its text's own line breaks (`white-space: pre*`). */
   readonly keepsLines: boolean;
-  /** Inside a text the page drew from Markdown, whose elements are that Markdown's marks. */
   readonly markdown: boolean;
 }
 
-/** The Markdown blocks being written: the current block's inline text, and where it opens. */
 class Writer {
   readonly blocks: string[] = [];
   private text = "";
   private prefix = "";
   private first = "";
-  /** The mark the next block opens with - a list item's bullet, a heading's `#` - and the prefix
-   *  of the lines it stands on, which the item's own later blocks indent past. */
   private pending: { prefix: string; first: string } | undefined;
 
   open(prefix: string, first: string): void {
@@ -156,7 +124,6 @@ class Writer {
     this.pending = { first, prefix };
   }
 
-  /** Ends the element `open` was for: its block, and its mark where no words took it. */
   close(): void {
     this.flush();
     this.pending = undefined;
@@ -166,7 +133,6 @@ class Writer {
     return this.text === "" || this.text.endsWith("\n");
   }
 
-  /** Appends inline Markdown; the first of a block takes the block's prefix and mark. */
   append(markdown: string, ctx: Context): void {
     let next = markdown;
     if (this.atLineStart) next = next.trimStart();
@@ -180,8 +146,6 @@ class Writer {
     this.text += next;
   }
 
-  /** Wraps what was appended since `start` in `open` and `close`, outside its edge spaces and the
-   *  hard breaks that end it, while it holds words and no block ended inside it. */
   wrapSince(start: { length: number; blocks: number }, open: string, close = open): void {
     if (this.blocks.length !== start.blocks || this.text.length <= start.length) return;
     const inner = this.text.slice(start.length);
@@ -192,7 +156,6 @@ class Writer {
     this.text = `${this.text.slice(0, start.length)}${lead}${open}${core}${close}${trail}`;
   }
 
-  /** Replaces what was appended since `start` with `markdown`, as one inline piece. */
   replaceSince(start: { length: number; blocks: number }, markdown: string): void {
     if (this.blocks.length !== start.blocks) return;
     this.text = this.text.slice(0, start.length) + markdown;
@@ -202,7 +165,6 @@ class Writer {
     return { blocks: this.blocks.length, length: this.text.length };
   }
 
-  /** A whole block of its own, each line after the block's prefix: a code block, a rule. */
   block(lines: string, ctx: Context): void {
     this.flush();
     const prefix = this.pending?.prefix ?? ctx.prefix;
@@ -216,7 +178,6 @@ class Writer {
     );
   }
 
-  /** Ends the current block; one that holds no words is dropped. */
   flush(): void {
     const body = this.text.replace(/(\\\n|\s)+$/, "");
     this.text = "";
@@ -231,16 +192,9 @@ class Writer {
   }
 }
 
-/**
- * The Markdown of the words `range` selects under `root`, one string per block the page draws -
- * a paragraph, a list item, an option's label, a code block - in the order they read. A block
- * starts with its own mark (a list item's `- ` or `2. `, a heading's `## `); text the page does
- * not show as words (controls, icons, text only a screen reader hears) is left out.
- */
 export function selectionMarkdown(range: Range, root: Node): string[] {
   const writer = new Writer();
 
-  /** The selected part of every text under `node`, as the characters it holds. */
   const selectedText = (node: Node): string => {
     if (node.nodeType === Node.TEXT_NODE) {
       const data = (node as Text).data;
@@ -263,9 +217,6 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
     }
   };
 
-  // A host's own chrome inside a quotable text, which a reader's drag crosses and a screen reader
-  // still reads, marks itself with `data-quote-skip`: an ask body's kind word, asker and time,
-  // which stand beside its question (`AskBody.tsx`).
   const unseen = (element: Element, computed: CSSStyleDeclaration | undefined): boolean =>
     SKIPPED_TAGS[element.tagName.toUpperCase()] === true ||
     element.hasAttribute("hidden") ||
@@ -291,7 +242,6 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
     const raw = selectedText(node);
     if (raw === "") return;
     if (ctx.keepsLines) {
-      // Text that keeps its own line breaks reads one block a line.
       raw.split("\n").forEach((line, index) => {
         if (index > 0) writer.flush();
         appendText(line.replace(/[\t ]+/g, " "), ctx);
@@ -342,7 +292,6 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
   };
 
   const link = (anchor: Element, ctx: Context): void => {
-    // A Dispatch reference the page draws as a chip posts as the reference it is.
     const reference = anchor.getAttribute("data-dispatch-ref");
     if (reference !== null) {
       writer.append(reference, ctx);
@@ -368,7 +317,6 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
     writer.wrapSince(start, "[", `](${destination(href)})`);
   };
 
-  /** Writes `node` as the Markdown mark it is, and says whether it is one. */
   const marked = (node: Element, tag: string, ctx: Context, inner: Context): boolean => {
     if (tag === "PRE") {
       codeBlock(node, ctx);

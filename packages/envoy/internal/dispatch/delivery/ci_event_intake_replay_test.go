@@ -12,20 +12,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// The replay of parked no_handler rows (D6, "Projection versions, and replay at every bind"): at
-// each bind, and after each fetch that brought a message, never on a timer; one parked batch between
-// two fetched batches; RetryLater's backoff; NeedsMessage's replay message.
-
-// parkedAt parks a delivery of ciTestKind at (epoch, seq), its publish time an hour ago plus seq
-// seconds, and answers its envelope.
 func (r *ciRig) parkedAt(epoch int64, seq uint64) contracts.Envelope {
 	r.t.Helper()
 	item := ciEnvelope(ciTestKind, fmt.Sprintf("parked-%d", seq), `{}`)
@@ -33,15 +27,12 @@ func (r *ciRig) parkedAt(epoch int64, seq uint64) contracts.Envelope {
 	return item
 }
 
-// parkedPublished is the publish time parkedAt gives the row at seq.
 func parkedPublished(seq uint64) time.Time {
 	return time.Date(2026, 12, 19, 5, 0, 0, 0, time.UTC).Add(time.Duration(seq) * time.Second)
 }
 
-// replayed reports whether a handler's message is a replayed row: no JetStream message behind it.
 func replayed(msg cievents.Message) bool { return !msg.CanHold() && msg.AfterCommit == nil }
 
-// countReplayed is how many of calls' messages were replayed rows.
 func countReplayed(calls *recordingCI) int {
 	n := 0
 	for _, msg := range calls.all() {
@@ -52,11 +43,6 @@ func countReplayed(calls *recordingCI) int {
 	return n
 }
 
-// A handler that holds the live messages it is handed applies a replayed row inline, since the row
-// has no message to hold (AfterCommit is not offered and CanHold answers false), and the row is
-// deleted; a row whose handler answers RetryLater stays parked with attempts 1, due a minute later.
-// Mutant: AfterCommit offered to a replayed row (the handler holds it, and its inline write never
-// happens; fails).
 func TestAReplayedRowIsFinishedInlineOrLeftParked(t *testing.T) {
 	t.Parallel()
 	calls := &recordingCI{}
@@ -92,7 +78,6 @@ func TestAReplayedRowIsFinishedInlineOrLeftParked(t *testing.T) {
 	}
 }
 
-// countingRederive is a handler's Rederive that counts its runs.
 func countingRederive(runs *atomic.Int64) func(context.Context, *store.Pool) error {
 	return func(context.Context, *store.Pool) error {
 		runs.Add(1)
@@ -100,9 +85,6 @@ func countingRederive(runs *atomic.Int64) func(context.Context, *store.Pool) err
 	}
 }
 
-// Two replicas, each with handlers of its own: only the one that holds the durable replays and
-// rederives, so all 500 parked rows are applied once by one replica, the other applies none, and
-// Rederive runs once. Mutant: the replay outside the hold (the standby takes rows too; fails).
 func TestAProjectionReplayRunsInOneReplica(t *testing.T) {
 	t.Parallel()
 	calls := [2]*recordingCI{{}, {}}
@@ -135,10 +117,6 @@ func TestAProjectionReplayRunsInOneReplica(t *testing.T) {
 	}
 }
 
-// A row parked after the kind's version was recorded (an older build's, after a pin moved back, or
-// an old replica's during a roll) is applied once at the next bind and deleted; Rederive does not run
-// again, since the version is the one recorded. Mutant: the replay gated by the version (the row
-// stays; fails).
 func TestARowParkedAfterTheVersionWasRecordedIsAppliedAtTheNextBind(t *testing.T) {
 	t.Parallel()
 	calls := &recordingCI{}
@@ -161,9 +139,6 @@ func TestARowParkedAfterTheVersionWasRecordedIsAppliedAtTheNextBind(t *testing.T
 	}
 }
 
-// A row parked after the bind is not replayed while no message comes, however far the intake's clock
-// moves; the first fetch that brings a message applies it once and deletes it. Mutants: the replay at
-// the bind alone (the row stays; fails); a timer replay (the row applied with no message; fails).
 func TestARowParkedAfterTheBindIsReplayedAfterTheNextFetchNotOnATimer(t *testing.T) {
 	t.Parallel()
 	calls := &recordingCI{}
@@ -189,9 +164,6 @@ func TestARowParkedAfterTheBindIsReplayedAfterTheNextFetchNotOnATimer(t *testing
 	})
 }
 
-// A parked row whose handler answers RetryLater is called once over 100 fetches within its minute's
-// backoff, each fetch bringing a message; with the clock a minute on, once more, then waiting two
-// minutes with attempts 2. Mutant: no not_before (a call each fetch; fails).
 func TestARetryLaterRowWaitsItsBackoffAcrossFetches(t *testing.T) {
 	t.Parallel()
 	calls := &recordingCI{}
@@ -227,13 +199,42 @@ func TestARetryLaterRowWaitsItsBackoffAcrossFetches(t *testing.T) {
 	}
 }
 
-// A parked row whose handler needs a hold is published again as one replay message on .repair, and
-// deleted only once the stream acknowledged it: a publish that fails leaves the row parked. The
-// replay message reaches the handler as the live delivery it stands for, which it holds; it is
-// applied once though the stream holds it twice, counted in envoy_dispatch_ci_intake_replayed_total,
-// and writes the parked message's own pair and publish time. Mutants: the row deleted before the
-// acknowledgement (the failed publish loses it; fails); the replay stamped with the new message's
-// pair or publish time (fails); the replay not counted (fails).
+// A replay batch that fails is tried again no sooner than ciReplayRetryPause after it failed,
+// however soon the next fetch returns. A parked row whose apply a deadlock ends on every try is
+// tried once by the bind's replay; 100 deliveries, each fetched as soon as it is published, bring
+// no second try within the pause, and the row stays parked; with the clock 30 seconds on, the
+// replay after the next fetch tries it again. The control: a replay tried again after every fetch
+// tries the row about 100 times.
+func TestAFailedReplayBatchIsTriedAgainNoSoonerThanItsPause(t *testing.T) {
+	t.Parallel()
+	calls := &recordingCI{}
+	r := newCIRig(t, cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_replay_pause", calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
+		if replayed(msg) {
+			_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected 40P01' using errcode = '40P01'; end $$`)
+			return err
+		}
+		return nil
+	})), ciRigOptions{})
+	epoch := r.streamEpoch()
+	r.parkedAt(epoch, 1)
+	r.start()
+	testwait.Until(t, "the bind's replay to try the row once", func() (int, bool) { return countReplayed(calls), countReplayed(calls) >= 1 })
+	for i := range 100 {
+		seq := r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-%d", i), `{}`)
+		r.awaitAckFloor(seq)
+	}
+	if n := countReplayed(calls); n != 1 {
+		t.Fatalf("over 100 fetches within the %s pause the failed replay batch was tried %d times, want once", ciReplayRetryPause, n)
+	}
+	if _, held := r.parked(epoch, 1); !held {
+		t.Fatalf("the row a deadlock ends on every try is no longer parked")
+	}
+	r.tuning.offset.Add(int64(ciReplayRetryPause))
+	seq := r.publishDelivery(ciTestKind, "delivery-after-the-pause", `{}`)
+	r.awaitAckFloor(seq)
+	testwait.Until(t, "the second try after the pause", func() (int, bool) { return countReplayed(calls), countReplayed(calls) == 2 })
+}
+
 func TestAReplayedRowThatNeedsAHoldIsPublishedAgainAndAppliedOnce(t *testing.T) {
 	t.Parallel()
 	calls := &recordingCI{}
@@ -275,11 +276,10 @@ func TestAReplayedRowThatNeedsAHoldIsPublishedAgainAndAppliedOnce(t *testing.T) 
 		return acked.Load(), !held && acked.Load() >= 2
 	})
 	replayID := fmt.Sprintf("replay:%s:%d:7", ciTestKind, epoch)
-	stored, err := r.js.GetLastMsg(bus.Stream, contracts.GithubCIRepairSubject("octo-org", "octo-repo"))
+	stored, err := r.js.GetLastMsg(testnatsstream.NotificationsStream, contracts.GithubCIRepairSubject("octo-org", "octo-repo"))
 	if err != nil || stored.Header.Get("Nats-Msg-Id") != replayID {
 		t.Fatalf("the stream's last .repair message is %+v (%v), want the replay message %s", stored, err, replayID)
 	}
-	// The stream holds the replay message again, beyond its duplicate window: it is applied once.
 	original, err := json.Marshal(ciEnvelope(ciTestKind, "parked-7", `{}`))
 	if err != nil {
 		t.Fatal(err)
@@ -304,10 +304,6 @@ func TestAReplayedRowThatNeedsAHoldIsPublishedAgainAndAppliedOnce(t *testing.T) 
 	}
 }
 
-// With 1,000 parked rows and a live stream, the live messages are applied while the rows drain: one
-// parked batch of at most 100 rows between two fetched batches, each row and each message applied
-// once. Mutant: the backlog drained before any fetch (no live message before the last parked row;
-// fails).
 func TestParkedRowsReplayBetweenFetchedBatches(t *testing.T) {
 	t.Parallel()
 	calls := &recordingCI{}

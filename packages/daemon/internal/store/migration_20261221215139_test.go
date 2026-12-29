@@ -8,28 +8,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// stepPullRequestVersion is the version of the migration this file tests.
 const stepPullRequestVersion = 20261221215139
 
-// stepPullRequestRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const stepPullRequestRelease = "the release that names the pull request of each step's run"
 
-// stepPullRequestAddedFields are the fields this migration's release added to the step record the
-// release before decodes: the pull request its run worked on (record.StepRecord.StepPullRequest,
-// whose two members are the payload's own `repo` and `pull_request`).
 var stepPullRequestAddedFields = []string{"StepPullRequest"}
 
-// 20261221215139 changes no table: its release names the pull request of each step's run on the
-// step records it queues, under the payload's keys `repo` and `pull_request`, which the release
-// before decodes strictly and knows nothing of. The migration carries that release's way back, the
-// last paragraph of its header (migrations.WayBack): it takes the two keys off queued step_record
-// rows of the rolling-back project, leaves every other key and project, deletes the version row,
-// and runs again with no error. The roll forward applies the migration again.
-//
-// The control is the release before's strict decode of an end as this release queues it
-// (decodeWithout): it refuses the pull request, and after the way back it takes the row. A row
-// that names no pull request decodes before and after, and keeps every key.
 func TestTheStepPullRequestWayBackTakesThePullRequestOffEachQueuedRecord(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

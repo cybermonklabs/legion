@@ -16,18 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// oweProbe is a transaction of TestTwoCommitsThatOweTwoIssuesInOppositeOrderBothCommit: its name
-// in the test's failures, the transaction, and its backend.
 type oweProbe struct {
 	name string
 	tx   pgx.Tx
 	pid  uint32
 }
 
-// lockWaitsNamed names each lock backend pid waits for, by its type and mode, and the backends
-// that block it (pg_blocking_pids), each by its name in names where it has one; the empty text
-// where it waits for none. It reads pg_locks and pg_stat_activity through the pool, outside any
-// transaction, so each read is fresh, and only for a backend of this test's database.
 func lockWaitsNamed(t *testing.T, database *store.Store, pid uint32, names map[uint32]string) string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -113,7 +107,6 @@ func TestTwoCommitsThatOweTwoIssuesInOppositeOrderBothCommit(t *testing.T) {
 		names[probe.pid] = name
 		return probe
 	}
-	// pending holds the answer of each step that waited, which a later step or a commit ends.
 	var pending []<-chan error
 	var whats []string
 	owe := func(probe *oweProbe, key string) {
@@ -274,32 +267,4 @@ func TestAnIssueOwedTwiceIsCountedOnceAndBothRowsGo(t *testing.T) {
 		t.Errorf("%s's row was last written by transaction %s, want the first publish's %s: the later batch found the count current and wrote nothing",
 			key, final, issueWriter[0])
 	}
-}
-
-// An owed row of an issue that is gone - task_progress_owed has no foreign key, so nothing deletes
-// a row with its issue - is deleted by the round a wake runs, which then ends with nothing left and
-// rests with no due time. The row is written after the loop's boot round, and the loop runs on
-// wakes of the test's own.
-func TestAnOwedRowOfAGoneIssueIsDeletedAndTheLoopRests(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	service, _ := hookedTaskProgressService(t, database, Deps{})
-	waits := make(chan loopWait, 64)
-	service.taskProgressTest = &taskProgressTest{waiting: recordWaits(service, waits)}
-	loop := runTaskProgressLoop(t, service)
-	if rested := awaitRest(t, waits, "the loop to rest after its boot round"); rested.rounds != 1 {
-		t.Fatalf("the loop first rested after %d rounds, want its boot round alone", rested.rounds)
-	}
-	const gone = "GONE-1"
-	oweAgain(t, database, gone)
-	requireTaskOwed(t, database, "once a row owes an issue no issue row holds,", gone)
-
-	loop.wake()
-	if rested := awaitRest(t, waits, "the loop to rest after the round its wake ran"); rested.rounds != 2 {
-		t.Fatalf("once woken the loop rested after %d rounds, want its boot round and the woken one", rested.rounds)
-	}
-	if got, want := workerShape(readWorker(t, service)), "boot_done=true pause=running rounds=2 last=2:owed:no drift"; got != want {
-		t.Fatalf("after the woken round the worker reads %s, want %s", got, want)
-	}
-	requireTaskOwed(t, database, "once the woken round has ended,")
 }

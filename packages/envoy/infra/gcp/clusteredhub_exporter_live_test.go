@@ -21,11 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// The stream and the durable consumers the exporter test's server holds: one a daemon's, whose
-// series the hub's scrape drops, and ossv-find-builder, the OSS Verify find-index runner's, whose
-// series it keeps. Each series the exporter serves for a consumer carries its name and its
-// description, as consumer_name and consumer_desc (prometheus-nats-exporter 0.20.2,
-// collector/jsz.go:111-115), as each daemon's consumer on the hub carries its daemon's name.
 const (
 	exporterTestStream          = "LIVE_LIMITED"
 	exporterTestStreamBytes     = 1 << 20
@@ -35,14 +30,11 @@ const (
 	exporterTestKeptDescription = "the find-index builder's \"consumer\"\\description\n"
 )
 
-// exporterTestConsumers are the durable consumers of exporterTestStream, each with its
-// description.
 var exporterTestConsumers = []struct{ name, description string }{
 	{exporterTestConsumer, exporterTestDescription},
 	{exporterTestKeptConsumer, exporterTestKeptDescription},
 }
 
-// exporterConsumerMetrics are the series the exporter serves of each consumer.
 var exporterConsumerMetrics = []string{
 	"nats_consumer_ack_floor_consumer_seq", "nats_consumer_ack_floor_stream_seq",
 	"nats_consumer_delivered_consumer_seq", "nats_consumer_delivered_stream_seq",
@@ -51,23 +43,20 @@ var exporterConsumerMetrics = []string{
 	"nats_consumer_num_redelivered", "nats_consumer_num_waiting",
 }
 
-// The hub's scrape keeps the consumer series of the OSS Verify find-index runner's one consumer
-// alone, without its description, and every other series as served, on every render: the
-// exporter runs the chart's -jsz=all, which serves a series of each JetStream consumer named by it,
-// and the hub's PodMonitoring drops each at the scrape but those of ossv-find-builder, whose
-// consumer_desc it removes (the PodMonitoring in clusteredhub_kube.go has why the exporter
-// keeps -jsz=all, and the three rules).
-//
-// For the hub with privateProjects and without, the test runs the exporter with the arguments the
-// rendered chart gives it against a nats-server holding a stream with a byte limit and two durable
-// consumers with descriptions, live-daemon-consumer and ossv-find-builder, each delivered a message
-// and acked, and applies the PodMonitoring's metricRelabeling, as the hub registers it, to every
-// series one scrape serves: the series naming live-daemon-consumer or its description are all
-// dropped, the ten nats_consumer_ series of ossv-find-builder are kept without consumer_desc and
-// without the rules' mark, __tmp_kept_consumer, and every other series is kept as served.
-func TestTheHubsScrapeKeepsTheFindIndexConsumersSeriesAloneOnEveryRender(t *testing.T) {
+func TestClusteredNatsHubHealthAndMetrics(t *testing.T) {
 	t.Parallel()
-	exporter := installTools(t, t.TempDir(), exporterTool)[0]
+	server, uri := testnats.Start(t)
+	t.Run("TestTheHubsScrapeKeepsTheFindIndexConsumersSeriesAloneOnEveryRender", func(t *testing.T) {
+		checkHubExporterScrape(t, server)
+	})
+	t.Run("TestClusteredNatsHubListenerAnswersLivez", func(t *testing.T) {
+		checkClusteredNatsHubListenerLivez(t, uri)
+	})
+}
+
+func checkHubExporterScrape(t *testing.T, server *testnats.Server) {
+	t.Helper()
+	exporter := hubFixturePath(t, exporterTool)
 	for _, row := range []struct {
 		name string
 		args func() *gcp.ClusteredNatsHubArgs
@@ -78,10 +67,9 @@ func TestTheHubsScrapeKeepsTheFindIndexConsumersSeriesAloneOnEveryRender(t *test
 		t.Run(row.name, func(t *testing.T) {
 			rendered := stringList(t, dig(t, renderClusteredHubArgs(t, liveHubKeys{}, row.args()).container(t, "prom-exporter"), "args"))
 			require.Contains(t, rendered, "-jsz=all", "the exporter runs the chart's JetStream arguments")
-			served := serveExporter(t, exporter, rendered)
+			served := serveExporter(t, server, exporter, rendered)
 			podMonitoring, rules := hubMetricRelabeling(t, runClusteredHub(t, row.args()))
 
-			// The control uses the same relabeling path, with no rules, before trusting a drop.
 			unrelabeled := applyRelabeling(nil, served)
 			naming := seriesWhere(unrelabeled, namesConsumer)
 			require.ElementsMatch(t, exporterConsumerMetrics, seriesNames(naming), "without relabeling, every consumer metric names the consumer")
@@ -127,22 +115,19 @@ func TestTheHubsScrapeKeepsTheFindIndexConsumersSeriesAloneOnEveryRender(t *test
 	}
 }
 
-// serveExporter runs exporter with rendered, the hub container's arguments, against a nats-server
-// holding exporterTestStream, with a byte limit, and each of exporterTestConsumers on it, and
-// returns every series one scrape serves once each consumer's delivery and ack are visible. The
-// pod's exporter port, 7777, and its server's monitoring URL, http://localhost:8222/, are replaced
-// by this machine's.
-func serveExporter(t *testing.T, exporter string, rendered []string) []promSeries {
+func serveExporter(t *testing.T, server *testnats.Server, exporter string, rendered []string) []promSeries {
 	t.Helper()
-	srv, natsURL := testnats.Start(t)
-	conn := testnats.Connect(t, natsURL)
+	conn := testnats.Connect(t, server.URL())
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
+	_, err = js.StreamInfo(exporterTestStream)
+	require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "each render must start without the previous render's stream")
 	_, err = js.AddStream(&natsgo.StreamConfig{
 		Name: exporterTestStream, Subjects: []string{"live.limited.>"}, Storage: natsgo.FileStorage, MaxBytes: exporterTestStreamBytes,
 	})
 	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, js.DeleteStream(exporterTestStream)) })
 	for _, consumer := range exporterTestConsumers {
 		_, err = js.AddConsumer(exporterTestStream, &natsgo.ConsumerConfig{
 			Durable: consumer.name, Description: consumer.description, AckPolicy: natsgo.AckExplicitPolicy,
@@ -151,7 +136,6 @@ func serveExporter(t *testing.T, exporter string, rendered []string) []promSerie
 	}
 	_, err = js.Publish("live.limited.one", []byte("one"))
 	require.NoError(t, err)
-	// Both timestamps are optional until a delivery and an ack (collector/jsz.go:625-631).
 	for _, consumer := range exporterTestConsumers {
 		sub, err := js.PullSubscribe("live.limited.one", consumer.name, natsgo.Bind(exporterTestStream, consumer.name))
 		require.NoError(t, err)
@@ -161,7 +145,7 @@ func serveExporter(t *testing.T, exporter string, rendered []string) []promSerie
 		require.NoError(t, messages[0].AckSync())
 	}
 
-	monitor, err := url.Parse(srv.MonitorURL())
+	monitor, err := url.Parse(server.MonitorURL())
 	require.NoError(t, err)
 	var served []promSeries
 	startFirstTime(t, "the exporter", func() ([]*cmdtest.Process, error) {
@@ -172,7 +156,6 @@ func serveExporter(t *testing.T, exporter string, rendered []string) []promSerie
 			if err != nil {
 				return err
 			}
-			// scrape preserves the exposition's escaping. Decode it before checking label values.
 			for _, s := range series {
 				for label, value := range s.labels {
 					decoded, err := strconv.Unquote(`"` + value + `"`)
@@ -202,11 +185,8 @@ func serveExporter(t *testing.T, exporter string, rendered []string) []promSerie
 	return served
 }
 
-// inTestStream reports whether s is a series of exporterTestStream.
 func inTestStream(s promSeries) bool { return s.labels["stream_name"] == exporterTestStream }
 
-// namesConsumer reports whether any label value contains the test consumer's name or description,
-// including a name embedded in a subject or another compound value.
 func namesConsumer(s promSeries) bool {
 	for _, value := range s.labels {
 		if strings.Contains(value, exporterTestConsumer) || strings.Contains(value, exporterTestDescription) {
@@ -216,7 +196,6 @@ func namesConsumer(s promSeries) bool {
 	return false
 }
 
-// ofKeptConsumer reports whether s is a series of exporterTestKeptConsumer of exporterTestStream.
 func ofKeptConsumer(s promSeries) bool {
 	return inTestStream(s) && s.labels["consumer_name"] == exporterTestKeptConsumer
 }

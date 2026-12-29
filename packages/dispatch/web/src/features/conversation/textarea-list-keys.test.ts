@@ -1,10 +1,3 @@
-/**
- * The box's newline key as a textarea takes it (`textareaListNewline`): one native command for
- * each key, so one undo step, an edit past maxLength left to the browser, and the keys, input and
- * states it leaves to the browser or the host. The lines the key writes are
- * `list-line-keys.test.ts`'s.
- */
-
 import { expect, test } from "bun:test";
 import { render } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -16,22 +9,18 @@ import { type NewlineKey, textareaListNewline } from "./textarea-list-keys";
 const UNDO = "{Control>}z{/Control}";
 const REDO = "{Control>}{Shift>}z{/Shift}{/Control}";
 
-/** Where `marked` puts the box's selection: the caret at its `|`, or the text between its two. */
 function markedSelection(marked: string): readonly [number, number] {
   const start = marked.indexOf("|");
   const end = marked.indexOf("|", start + 1);
   return [start, end === -1 ? start : end - 1];
 }
 
-/** `field`'s text with `|` at each end of its selection, as the rows mark it. */
 function marked(field: HTMLTextAreaElement): string {
   const { selectionEnd, selectionStart, value } = field;
   const ends = selectionStart === selectionEnd ? [selectionStart] : [selectionStart, selectionEnd];
   return ends.reduceRight((text, at) => `${text.slice(0, at)}|${text.slice(at)}`, value);
 }
 
-/** A box holding `marked` without its `|` marks, with the selection they put, alone in the
- *  document: a native edit edits only a box in the document (`replaceNatively`). */
 function markedBox(marked: string): HTMLTextAreaElement {
   const field = document.createElement("textarea");
   document.body.replaceChildren(field);
@@ -40,9 +29,6 @@ function markedBox(marked: string): HTMLTextAreaElement {
   return field;
 }
 
-/** Runs `row` with a stand-in for `document.execCommand("insertText")`, which happy-dom lacks,
- *  that replaces `field`'s selection and puts the caret after its text, and records each command
- *  it is given. */
 function withCommands(
   field: HTMLTextAreaElement,
   row: (commands: readonly (readonly [string, string])[]) => void
@@ -65,7 +51,6 @@ function withCommands(
   }
 }
 
-/** A press of `newlineKey`: Enter, or Shift+Enter. */
 function newlinePress(newlineKey: NewlineKey): KeyboardEvent {
   return new KeyboardEvent("keydown", {
     cancelable: true,
@@ -75,9 +60,6 @@ function newlinePress(newlineKey: NewlineKey): KeyboardEvent {
   });
 }
 
-// The box's own newline key, Enter where Enter adds a line and Shift+Enter where Enter sends,
-// writes its edit with one native insertText, so one undo takes it back. `|` marks the caret
-// before and after the key.
 for (const newlineKey of ["Enter", "Shift+Enter"] as const) {
   for (const [before, after] of [
     ["- Alpha|", "- Alpha\n- |"],
@@ -100,8 +82,21 @@ for (const newlineKey of ["Enter", "Shift+Enter"] as const) {
   }
 }
 
-/** A comment's box, whose newline key is Enter, holding `before` without its `|` marks, with the
- *  selection they put, focused, with the page given the browser's `insertText` command. */
+for (const newlineKey of ["Enter", "Shift+Enter"] as const) {
+  test(`${newlineKey} ends the last list item in a 32,000-character box`, () => {
+    const block = "\n  *\n   > - -\n\ta\n\t1)";
+    const blocks = block.repeat(Math.floor((32_000 - "* ".length) / block.length));
+    const long = `* ${"a".repeat(32_000 - "* ".length - blocks.length)}${blocks}`;
+    const field = markedBox(`${long}|`);
+    field.maxLength = 32_000;
+    withCommands(field, (commands) => {
+      expect(textareaListNewline(newlinePress(newlineKey), field, newlineKey)).toBe(true);
+      expect(commands).toHaveLength(1);
+      expect(marked(field)).toBe(`${long.slice(0, -"\t1)".length)}\n|`);
+    });
+  });
+}
+
 async function withListBox(
   before: string,
   row: (field: HTMLTextAreaElement, user: UserEvent) => Promise<void>
@@ -116,8 +111,6 @@ async function withListBox(
   });
 }
 
-// One Undo of the newline key puts back the text and the caret from before the key, and Redo
-// puts back the caret the key left.
 for (const [before, after] of [
   ["- Alpha Br|avo", "- Alpha Br\n- |avo"],
   ["- Alpha\n- |", "- Alpha\n\n|"],
@@ -156,8 +149,6 @@ test("Undo of words typed after the newline key leaves the key's edit, and the n
   });
 });
 
-// The native edit lifts the box's maxLength while it runs, so the key refuses an edit that would
-// pass it whole and leaves the press to the browser, whose own newline adds what still fits.
 for (const [room, taken] of [
   [2, false],
   [3, true],
@@ -175,10 +166,6 @@ for (const [room, taken] of [
   });
 }
 
-// The newline key leaves a box that takes no typing alone, as it does an input method's Enter,
-// an Enter a host's own key took, and an Enter over a selection. Ctrl/Cmd+Enter and Alt+Enter
-// stay the host's. Only the box's own newline key continues a list: Shift+Enter keeps its plain
-// line where the newline key is Enter, and Enter keeps the host's send where Shift+Enter is.
 for (const state of [
   "readOnly",
   "disabled",

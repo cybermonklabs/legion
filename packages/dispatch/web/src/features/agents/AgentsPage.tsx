@@ -1,6 +1,7 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Component,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -16,9 +17,14 @@ import { api } from "../../api/client";
 import { agentMessagesQuery, userAgentStateQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
-import type { Agent, MessageDeliveryMode, MessageRead, MessageWithTrees } from "../../api/types";
+import type {
+  Agent,
+  AgentPodRow,
+  MessageDeliveryMode,
+  MessageRead,
+  MessageWithTrees,
+} from "../../api/types";
 import { CappedGroup, useOpenedGroups } from "../../components/CappedGroup";
-import { ControlRow } from "../../components/ControlRow";
 import { CopyButton } from "../../components/CopyButton";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
 import { EmptyState } from "../../components/EmptyState";
@@ -34,6 +40,8 @@ import {
 } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { Timestamp } from "../../components/list/age";
+import { ControlRow } from "../../components/list/ControlRow";
 import { MultiSelect } from "../../components/MultiSelect";
 import { LabelPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
@@ -64,9 +72,13 @@ import { listedReplies } from "../conversation/conversation-model";
 import { deliveryModesOf, MODE_LABELS } from "../conversation/delivery";
 import { useHeldSends } from "../conversation/held-sends";
 import { ReplyTurn, ThreadReplies } from "../conversation/ReplyTurn";
-import { capabilitiesForTarget, TargetedMessageCard } from "../conversation/TargetedMessageCard";
+import {
+  capabilitiesForTarget,
+  RoleTarget,
+  TargetedMessageCard,
+} from "../conversation/TargetedMessageCard";
 import { type MeasuredHeights, rowWindow, withMeasuredHeights } from "../delivery/lib/rowWindow";
-import { placeInView } from "../doc/readers-place";
+import { moveTheBox, placeInView } from "../doc/readers-place";
 import { buildInboxPath } from "../inbox/inbox-route";
 import { useSessionAskCounts } from "../inbox/useInboxCount";
 import { AgentName, type AgentPart, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
@@ -77,7 +89,6 @@ import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { buildMachinePath } from "../refs/routes";
 import { sessionMachine, sessionMachineAndHost } from "../refs/session-machine";
-import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { closestMatching, focusOnDocument } from "../shell/roving";
@@ -87,6 +98,7 @@ import { quoteInto } from "../threads/quote-reply";
 import { QuotableText } from "../threads/SelectedWordsBar";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AgentMessageComposer, type AgentReply, agentSendKey } from "./AgentMessageComposer";
+import { AgentPodLine } from "./AgentPodLine";
 import {
   AGENT_GROUP_LABELS,
   AGENT_GROUPS,
@@ -116,6 +128,7 @@ import { matchingSelection, selectionSummary, toggleMatching } from "./selection
 import { BroadcastFoot } from "./ui/BroadcastFoot";
 import { GroupHeading } from "./ui/GroupHeading";
 import { storeAgentState, unreadRepliesLabel, useMarkRepliesRead, useUnreadAtOpen } from "./unread";
+import { useAgentPods } from "./useAgentPods";
 
 /** Who a row's messages go to, as the delivery lines draw it: the row's own session, through
  *  `AgentName`, which names it by its current registry title. */
@@ -194,7 +207,7 @@ function AgentExchangeReply({
               taskComments={WHOLE_TEXT}
               deleted={postDeletion(reply)}
               markdown={reply.body}
-              source={textSourceOf("message", reply.id, reply.issue_key)}
+              source={textSourceOf("message", reply.id, reply.issue_key, reply.question_document)}
               surface="agents-row-reply"
               tree={reply.body_tree}
               wholeText
@@ -225,7 +238,12 @@ function AgentExchangeReply({
               edited: parent.edited_at,
               excerpt: parent.body,
               excerptTree: parent.body_tree,
-              source: textSourceOf("message", parent.id, parent.issue_key),
+              source: textSourceOf(
+                "message",
+                parent.id,
+                parent.issue_key,
+                parent.question_document
+              ),
               ...(parent.issue_key === null
                 ? {}
                 : {
@@ -256,8 +274,9 @@ function AgentTargetedMessage({
       answeredBy={answer?.author}
       body={
         <>
-          <p className={`flex items-baseline gap-2 text-sm ${textSecondaryOnCanvas}`}>
+          <p className={`flex flex-wrap items-baseline gap-x-2 text-sm ${textSecondaryOnCanvas}`}>
             <AgentName actor={read.message.author} className="font-semibold" inline />
+            <RoleTarget target={read.message.target} />
             <span>
               <Timestamp at={read.message.created_at} />
               <EditedMark at={read.message.edited_at} deleted={postDeletion(read.message)} />
@@ -275,7 +294,12 @@ function AgentTargetedMessage({
                 taskComments={WHOLE_TEXT}
                 deleted={postDeletion(read.message)}
                 markdown={read.message.body}
-                source={textSourceOf("message", read.message.id, read.message.issue_key)}
+                source={textSourceOf(
+                  "message",
+                  read.message.id,
+                  read.message.issue_key,
+                  read.message.question_document
+                )}
                 surface="agents-row-message"
                 tree={read.message.body_tree}
                 wholeText
@@ -561,6 +585,7 @@ function AgentRow({
   opened,
   onRolesOpen,
   pinned,
+  pod,
   rolesOpen,
   section,
   selected,
@@ -601,6 +626,7 @@ function AgentRow({
   /** The group the row is listed under, which `keyboard.ts` reads to find that group's
    *  heading (`data-agent-section`). */
   section: AgentGroup;
+  pod: AgentPodRow | undefined;
   selected: boolean;
   /** Replies to this session the reader has not read, from the viewer's agent state. The page
    *  reads that state once for its grouping and hands each row its own number: a query of the
@@ -798,6 +824,7 @@ function AgentRow({
           </span>
         </div>
       </div>
+      {pod === undefined ? null : <AgentPodLine pod={pod} />}
       {opened ? (
         <AgentRowDetails
           agent={agent}
@@ -1266,6 +1293,81 @@ function useListWindow(keys: readonly string[], kept: ReadonlySet<string>): List
   return { containerRef, drawn: list.drawn, height: list.height, tops: list.tops };
 }
 
+class RecipientPressAnchor extends Component<{ children: ReactNode }, object, number | null> {
+  private press: { checkbox: Element; row: Element; listeners: AbortController } | null = null;
+
+  private readonly clearPress = (): void => {
+    this.press?.listeners.abort();
+    this.press = null;
+  };
+
+  private pointerDown(root: HTMLDivElement, event: PointerEvent): void {
+    if (!event.isPrimary || event.button !== 0) return;
+    this.clearPress();
+    if (!(event.target instanceof Element)) return;
+    const checkbox = event.target.closest("[data-agent-select]");
+    const row = checkbox?.closest(AGENT_ROW_SELECTOR);
+    if (!checkbox || !row || !root.contains(row)) return;
+
+    const listeners = new AbortController();
+    this.press = { checkbox, row, listeners };
+    const { pointerId } = event;
+    const options = { capture: true, signal: listeners.signal };
+    const pointerEnded = (release: PointerEvent): void => {
+      if (release.pointerId === pointerId) this.clearPress();
+    };
+    window.addEventListener("pointerup", pointerEnded, options);
+    window.addEventListener("pointercancel", pointerEnded, options);
+    window.addEventListener("blur", this.clearPress, { signal: listeners.signal });
+    if (event.pointerType === "mouse") {
+      // Pointerup waits for the last mouse button to lift.
+      window.addEventListener(
+        "mouseup",
+        (release) => {
+          if (release.button === 0) this.clearPress();
+        },
+        options
+      );
+    }
+  }
+
+  private pressedRow(): Element | null {
+    if (this.press === null) return null;
+    const { checkbox, row } = this.press;
+    if (row.contains(checkbox) && checkbox.getClientRects().length > 0) return row;
+    this.clearPress();
+    return null;
+  }
+
+  getSnapshotBeforeUpdate(): number | null {
+    return this.pressedRow()?.getBoundingClientRect().top ?? null;
+  }
+
+  componentDidUpdate(
+    _props: Readonly<{ children: ReactNode }>,
+    _state: Readonly<object>,
+    top: number | null
+  ): void {
+    if (top === null) return;
+    const row = this.pressedRow();
+    if (row !== null) moveTheBox(null, row.getBoundingClientRect().top - top);
+  }
+
+  private readonly setRoot = (node: HTMLDivElement | null): (() => void) | undefined => {
+    if (node === null) return;
+    const pointerDown = (event: PointerEvent): void => this.pointerDown(node, event);
+    node.addEventListener("pointerdown", pointerDown, true);
+    return () => {
+      node.removeEventListener("pointerdown", pointerDown, true);
+      this.clearPress();
+    };
+  };
+
+  render(): ReactNode {
+    return <div ref={this.setRoot}>{this.props.children}</div>;
+  }
+}
+
 /**
  * The list's own box: as tall as every item, drawn or not, so the scrollbar measures the list
  * rather than the part of it on screen, and each drawn item sits at the place the window
@@ -1304,32 +1406,34 @@ function WindowedList({
     kept
   );
   return (
-    <ul
-      className="relative"
-      data-agents-list=""
-      ref={list.containerRef}
-      style={{ height: `${list.height}px` }}
-    >
-      {[
-        ...list.drawn.flatMap((index) => {
-          const item = items[index];
-          if (item === undefined) return [];
-          return [
-            <li
-              aria-posinset={index + 1}
-              aria-setsize={items.length}
-              className="absolute inset-x-0 pb-3"
-              data-row-key={item.key}
-              key={item.key}
-              style={{ top: `${list.tops[index] ?? 0}px` }}
-            >
-              {renderItem(item)}
-            </li>,
-          ];
-        }),
-        ...keptAside,
-      ]}
-    </ul>
+    <RecipientPressAnchor>
+      <ul
+        className="relative"
+        data-agents-list=""
+        ref={list.containerRef}
+        style={{ height: `${list.height}px` }}
+      >
+        {[
+          ...list.drawn.flatMap((index) => {
+            const item = items[index];
+            if (item === undefined) return [];
+            return [
+              <li
+                aria-posinset={index + 1}
+                aria-setsize={items.length}
+                className="absolute inset-x-0 pb-3"
+                data-row-key={item.key}
+                key={item.key}
+                style={{ top: `${list.tops[index] ?? 0}px` }}
+              >
+                {renderItem(item)}
+              </li>,
+            ];
+          }),
+          ...keptAside,
+        ]}
+      </ul>
+    </RecipientPressAnchor>
   );
 }
 
@@ -1413,6 +1517,8 @@ export function AgentsPage(): ReactNode {
   // row: it decides what each row's directory shows, and a list of two hundred rows is two
   // hundred listeners otherwise.
   const mdViewport = useMediaQuery(MD_VIEWPORT_QUERY);
+  const sessions = useMemo(() => agents.map((agent) => agent.session_id), [agents]);
+  const pods = useAgentPods(sessions);
   // The page reads the fetch state of the two reads that place a row in its group for its hold
   // alone (`firstFetchOut`), and TanStack draws a caller again whenever a property it has read
   // changes, for as long as it stays mounted. So once the hold has ended (`holdEnded`) the page
@@ -1687,6 +1793,7 @@ export function AgentsPage(): ReactNode {
       rolesOpen={openedRoles.stateFor(agent.session_id).open}
       section={group}
       selected={selected.has(agent.session_id)}
+      pod={pods.rows.get(agent.session_id)}
       unreadReplies={agentStates[agent.session_id]?.unread_replies ?? 0}
       waitingOnAgent={waitingOnAgentBySession.get(agent.session_id) ?? 0}
     />
@@ -1762,6 +1869,12 @@ export function AgentsPage(): ReactNode {
           Could not refresh agents: {error}
         </p>
       ) : null}
+      {pods.error === undefined ? null : (
+        <p className={`mb-3 text-sm ${dangerText}`} data-testid="agent-pods-error" role="alert">
+          Could not read the pods' state, use, spend and logs: {pods.error}
+          {pods.rows.size === 0 ? "" : " The pod lines below are from an earlier read."}
+        </p>
+      )}
       {/* Only a current list says nobody is connected: one that failed or is refilling keeps
           the rows it had, and an empty one it had says nothing about now. */}
       {agents.length === 0 ? (

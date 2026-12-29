@@ -8,16 +8,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// wide is n bytes of a character JSON writes as two, the most a bounded text field's JSON holds.
 func wide(n int) string {
 	return strings.Repeat(`"`, n)
 }
 
-// longestSessionID is a session id at NativeSessionIDMaxBytes, whose characters JSON writes as they
-// are.
 var longestSessionID = strings.Repeat("s", native.NativeSessionIDMaxBytes)
 
-// capabilityWord is the i-th capability word of PresenceCapabilityMaxBytes characters.
 func capabilityWord(i int) string {
 	return string(rune('a'+i)) + strings.Repeat("z", native.PresenceCapabilityMaxBytes-1)
 }
@@ -34,6 +30,7 @@ func maximalPresence() native.Presence {
 		PluginVersion:    wide(native.PresencePluginVersionMaxBytes),
 		MachineID:        wide(native.PresenceMachineIDMaxBytes),
 		Host:             wide(native.PresenceHostMaxBytes),
+		MachineLabel:     wide(native.PresenceMachineLabelMaxBytes),
 		Dir:              wide(native.PresenceDirMaxBytes),
 		Title:            wide(native.PresenceTitleMaxBytes),
 		Capabilities:     capabilities,
@@ -51,8 +48,6 @@ func maximalPresence() native.Presence {
 	}
 }
 
-// longestStreamID is a stream identity at StreamIDMaxBytes, whose characters JSON writes as they
-// are.
 var longestStreamID = strings.Repeat("s", native.StreamIDMaxBytes)
 
 func maximalPosition() native.NativePosition {
@@ -77,9 +72,6 @@ func maximalPosition() native.NativePosition {
 	}
 }
 
-// Each encoded maximum is the length of its maximal record's encoding, and a record one byte or one
-// element past a bound is refused, so no writer stores a record past the maximum the provisioning
-// sized its bucket by.
 func TestEachRecordsEncodedMaximumIsItsMaximalRecordsLength(t *testing.T) {
 	t.Parallel()
 	presence, err := native.EncodePresence(maximalPresence())
@@ -104,6 +96,7 @@ func TestEachRecordsEncodedMaximumIsItsMaximalRecordsLength(t *testing.T) {
 	for name, mutate := range map[string]func(*native.Presence){
 		"session id":         func(p *native.Presence) { p.SessionID += "s" },
 		"client instance id": func(p *native.Presence) { p.ClientInstanceID += `"` },
+		"machine label":      func(p *native.Presence) { p.MachineLabel += `"` },
 		"dir":                func(p *native.Presence) { p.Dir += `"` },
 		"title":              func(p *native.Presence) { p.Title += `"` },
 		"capability count":   func(p *native.Presence) { p.Capabilities = append(p.Capabilities, "x") },
@@ -124,8 +117,6 @@ func TestEachRecordsEncodedMaximumIsItsMaximalRecordsLength(t *testing.T) {
 	}
 }
 
-// The presence bucket is ten times the live client instances, each at PresenceMaxBytes, and a size
-// past 2^64 - 1 is refused rather than wrapped.
 func TestThePresenceBucketIsTenTimesTheLiveInstancesAtTheirMaximum(t *testing.T) {
 	t.Parallel()
 	got, err := native.PresenceBucketBytes(2443, 3)

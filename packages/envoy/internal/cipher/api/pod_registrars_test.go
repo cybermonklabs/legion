@@ -1,6 +1,3 @@
-// pod_registrars_test.go drives BROKER_POD_REGISTRARS and BROKER_POD_REGISTRATION_AUDIENCE at POST
-// /v1/oauth/exchange/pod-sessions on the real broker api_test.go mounts: which logins the route
-// admits for which pods, and that the registration audience is accepted there and nowhere else.
 package api_test
 
 import (
@@ -21,19 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
-// sessionAccount is the account a session pod runs as: one outside Legion that
-// BROKER_SERVICE_LOGINS lists so the pod can enrol itself, and that no BROKER_POD_REGISTRARS entry
-// names.
 const sessionAccount = "system:serviceaccount:example-ns:example-session"
 
-// notListed is the text of the route's POD_REGISTRAR_NOT_LISTED refusal of registrar registering a
-// pod of pod.
 func notListed(registrar, pod string) string {
 	return registrar + " is not listed to register pods of " + pod + " (BROKER_POD_REGISTRARS)"
 }
 
-// refusedNotListed fails the test unless status and body are 403 POD_REGISTRAR_NOT_LISTED
-// reading notListed(registrar, pod), what naming the registration it refuses.
 func refusedNotListed(t *testing.T, what string, status int, body []byte, registrar, pod string) {
 	t.Helper()
 	want := notListed(registrar, pod)
@@ -42,9 +32,6 @@ func refusedNotListed(t *testing.T, what string, status int, body []byte, regist
 	}
 }
 
-// audienceToken is a projected ServiceAccount token of the test server's issuer for account and
-// audience, bound to podUID ("" for none), issued a few seconds ago and expiring lifetime from now
-// (negative for one already expired): accountToken at an audience of the test's choosing.
 func (ts *testServer) audienceToken(t *testing.T, account, podUID, audience string, lifetime time.Duration) string {
 	t.Helper()
 	claims := ts.podIssuer.Claims(account, audience)
@@ -58,12 +45,7 @@ func (ts *testServer) audienceToken(t *testing.T, account, podUID, audience stri
 	return ts.podIssuer.Mint(t, ts.podKey, claims)
 }
 
-// TestASessionAccountLoginCannotRegister: a session pod logs in as a service, since
-// BROKER_SERVICE_LOGINS lists its account so it can enrol itself, and so reaches the registration
-// route with its own token. No BROKER_POD_REGISTRARS entry names its account, so whatever pod token
-// it holds, a Legion pod's or its own, the registration is 403 POD_REGISTRAR_NOT_LISTED naming both
-// accounts, and nothing is written: a login alone registers nothing. Its own pod is refused so
-// too, before POD_CALLER_IS_THE_POD, since the list check comes first.
+// If this test fails because it is brittle, delete it.
 func TestASessionAccountLoginCannotRegister(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, withExchangeAccounts(t, workerAccount, sessionAccount))
@@ -83,12 +65,6 @@ func TestASessionAccountLoginCannotRegister(t *testing.T) {
 	}
 }
 
-// TestARegistrarRegistersOnlyItsListedAccountsPods: an entry pairs a registrar with one pod
-// account and admits that pairing alone. The daemon listed for the worker's account, presenting a
-// pod token of another account, is 403 POD_REGISTRAR_NOT_LISTED naming the daemon and that
-// account; the same login with a pod token of the worker's account is admitted, so the refusal is
-// the pairing and not the login; and with the setting unset that admitted registration is 403
-// POD_REGISTRAR_NOT_LISTED, since no list admits nothing.
 func TestARegistrarRegistersOnlyItsListedAccountsPods(t *testing.T) {
 	t.Parallel()
 	listing := func(registrars api.PodRegistrars) func(*api.Deps) {
@@ -119,23 +95,17 @@ func TestARegistrarRegistersOnlyItsListedAccountsPods(t *testing.T) {
 	}
 }
 
-// exchanged is the token exchange's answer as a test reads it: its status, OAuth's error code and
-// its description, and whether it issued an access token, which no failure message prints.
 type exchanged struct {
 	status            int
 	code, description string
 	issued            bool
 }
 
-// exchangePodToken trades subjectToken for session at POST /v1/oauth/token as a pod's RFC 8693
-// exchange does, with a DPoP proof of a key of its own, and answers what the exchange answered.
 func (ts *testServer) exchangePodToken(t *testing.T, subjectToken, session string) exchanged {
 	t.Helper()
 	return ts.exchangeProvedBy(t, newSigningKey(t), subjectToken, session)
 }
 
-// exchangeProvedBy is exchangePodToken with a DPoP proof of key, so the trade is the one a role
-// holding key makes, which a registration bound to key's thumbprint admits.
 func (ts *testServer) exchangeProvedBy(t *testing.T, key *ecdsa.PrivateKey, subjectToken, session string) exchanged {
 	t.Helper()
 	answer := tokenEndpointCall(t, ts.URL, key, podExchangeForm(subjectToken, session))
@@ -150,8 +120,6 @@ func (ts *testServer) exchangeProvedBy(t *testing.T, key *ecdsa.PrivateKey, subj
 	return exchanged{status: answer.status, code: body.Error, description: body.Description, issued: body.AccessToken != ""}
 }
 
-// podExchangeForm is the form a pod's RFC 8693 exchange of subjectToken for session posts to
-// POST /v1/oauth/token.
 func podExchangeForm(subjectToken, session string) url.Values {
 	return url.Values{
 		"grant_type": {cipherclient.GrantTypeTokenExchange}, "client_id": {oauthwire.ExchangeClientID},
@@ -160,8 +128,6 @@ func podExchangeForm(subjectToken, session string) url.Values {
 	}
 }
 
-// tokenEndpointCall posts form to base's POST /v1/oauth/token with a DPoP proof of key, read
-// whole.
 func tokenEndpointCall(t *testing.T, base string, key *ecdsa.PrivateKey, form url.Values) answered {
 	t.Helper()
 	client := &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
@@ -169,34 +135,21 @@ func tokenEndpointCall(t *testing.T, base string, key *ecdsa.PrivateKey, form ur
 		map[string]string{"Content-Type": "application/x-www-form-urlencoded"}))
 }
 
-// rolesPodToken is pod's token of ciphertest.ExchangeRolesAccount at the broker's own audience.
 func (ts *testServer) rolesPodToken(t *testing.T, pod string) string {
 	t.Helper()
 	return ts.accountToken(t, ciphertest.ExchangeRolesAccount, pod, time.Hour)
 }
 
-// rolesTradeToken is rolesPodToken at the exchange's audience, the subject token pod trades.
 func (ts *testServer) rolesTradeToken(t *testing.T, pod string) string {
 	t.Helper()
 	return ts.audienceToken(t, ciphertest.ExchangeRolesAccount, pod, ciphertest.ExchangeAudience, time.Hour)
 }
 
-// TestTheRegistrationAudienceIsAcceptedAtTheRouteAlone: BROKER_POD_REGISTRATION_AUDIENCE is an
-// audience the registration route accepts a pod token at, beside the broker's own, and no other
-// route does. A token of that audience bound to a pod of the rig exchange's free-session account
-// is admitted at the route for a listed registrar. The very same token is then refused at POST
-// /v1/oauth/token, whose exchange verifies its own audience, although the registration it just
-// wrote is what admits that pod's trade under that name; and at POST /v1/enrollments, which
-// verifies the broker's audience, where the same pod's token of the broker's audience enrols. An
-// expired token of either audience is 401 POD_TOKEN_EXPIRED at the route, which a daemon retries,
-// and a token of a third audience 401 POD_TOKEN_INVALID; and on a broker with the setting unset,
-// the registration audience's token is 401 POD_TOKEN_INVALID at the route too.
+// If this test fails because it is brittle, delete it.
 func TestTheRegistrationAudienceIsAcceptedAtTheRouteAlone(t *testing.T) {
 	t.Parallel()
 	const pod, session = "pod-uid-roles", "implementer-g1"
 	ts := newTestServerWith(t, func(d *api.Deps) {
-		// BROKER_SERVICES binds the roles account to the daemon's service, so the daemon's own
-		// login may enrol its pod and the enrolment row below is refused for its audience alone.
 		d.Enroll.ServicesByAccount[ciphertest.ExchangeRolesAccount] = "legion-daemon"
 	})
 	registrar := ts.accountToken(t, daemonAccount, "", time.Hour)

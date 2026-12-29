@@ -19,7 +19,6 @@ import (
 
 const faultModuleBounds = "samples=10000 steps=30 threads=1 main=faults_ci.qnt module=faults_ci"
 
-// faultModuleFixture plants two faults, each with its patch, at a ci depth that names a fault module.
 func faultModuleFixture(t *testing.T) (*session, *manifest.Model) {
 	t.Helper()
 	s, m := searchFixture(t)
@@ -75,7 +74,7 @@ func TestTypecheckFailsAFaultModuleWithATypeError(t *testing.T) {
 func TestFaultModuleRowsCatchOrHaveNoResultAndTimeTheCallOnce(t *testing.T) {
 	s, m := faultModuleFixture(t)
 	skip := faultPatch(t, s, "skip-guard", "model/model.qnt", "baseline", "skip-guard")
-	skip.Violates = "mutex" // mutex's second fault, so its end event shows whether the call counts once.
+	skip.Violates = "mutex"
 	m.Faults = append(m.Faults, skip)
 	model := selected(*m, "simulate")
 	s.results.Models = []selection.Model{model}
@@ -121,7 +120,6 @@ func TestFaultModuleRowsCatchOrHaveNoResultAndTimeTheCallOnce(t *testing.T) {
 	summary := s.results.Summary()
 	for _, text := range []string{
 		"- `fixture`: 3.0s total checker time.\n",
-		// The span after the time comes from the real clock.
 		"  - simulate (fault module samples=10000 steps=30 threads=1): 2.0s, ",
 		"- `fixture` / `mutex` / fault `no-guard` (simulate): **PASS** — caught: observed caught_no_guard; samples=10000; time=2.0s\n",
 		"- `fixture` / `exclusive` / fault `double-enter` (simulate): **NORESULT** — no trace reached caught_double_enter in 10000 samples; samples=10000; time=2.0s\n",
@@ -150,7 +148,6 @@ func TestFaultModuleRowsCatchOrHaveNoResultAndTimeTheCallOnce(t *testing.T) {
 	if !found["no-guard"] || !found["double-enter"] || !found["skip-guard"] {
 		t.Errorf("report events lack fault rows: %v", found)
 	}
-	// The hold call's 1.0s and the fault module's 2.0s, which each of mutex's two faults shows.
 	if want := []string{"pass 3.00"}; !slices.Equal(ends, want) {
 		t.Errorf("mutex end events = %v, want %v", ends, want)
 	}

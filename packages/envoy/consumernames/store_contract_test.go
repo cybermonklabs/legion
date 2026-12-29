@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// Every store keeps the one contract (consumernamestest.StoreContract): the store in memory the
-// protocol's rows run on, and KVStore over a real NATS bucket. (The Postgres store's run is
-// consumernames/pgstore's row of this name.)
 func TestEachStoreKeepsTheRecordContract(t *testing.T) {
 	t.Run("memStore", func(t *testing.T) {
 		consumernamestest.StoreContract(t, func(*testing.T) consumernamestest.Subject {
@@ -31,7 +28,6 @@ func TestEachStoreKeepsTheRecordContract(t *testing.T) {
 	})
 }
 
-// kvSubject is KVStore over a selection bucket of its own on the shared server, with no sentinel.
 func kvSubject(t *testing.T) consumernamestest.Subject {
 	ctx := context.Background()
 	conn := testnats.Connect(t, testnats.URL(t))

@@ -5,13 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -19,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// countingPublisher records every topic it is asked to publish, answering each with its entry in
-// failTopics, or else with fail (nil publishes).
 type countingPublisher struct {
 	publishOnly
 	mu         sync.Mutex
@@ -39,7 +38,7 @@ func (p *countingPublisher) Publish(item contracts.Envelope) error {
 	return p.fail
 }
 
-func (p *countingPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *countingPublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
@@ -47,8 +46,7 @@ func (p *countingPublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	return answered(p.Publish(item))
 }
 
-// Request takes a role forward by its envelope's topic, the role's, as Publish takes a publish.
-func (p *countingPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (p *countingPublisher) Request(_ string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return answered(p.Publish(item))
 }
 
@@ -58,8 +56,6 @@ func (p *countingPublisher) attempted() []string {
 	return append([]string(nil), p.topics...)
 }
 
-// seedRoutedCommentReply appends a human reply to a session's comment on an issue routed to a
-// role. It goes to both issue subjects, the role route and the comment author's subject.
 func seedRoutedCommentReply(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
 	t.Helper()
 	route := "role:reviewer"
@@ -73,10 +69,6 @@ func seedRoutedCommentReply(t *testing.T, database *store.Store, broker *events.
 	})
 }
 
-// A send that finds NATS unreachable (bus.ErrUnavailable) stops the batch: the sends already made
-// are answered, nothing further is sent - not the next event of a chain, nor any later one - and
-// the event is released with no attempt counted, to be sent again when a wake comes (a reconnect),
-// rather than sent again and again while NATS stays unreachable.
 func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -86,7 +78,7 @@ func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Next"},
 	})
-	unreachable := fmt.Errorf("bus: %w: waiting for NATS to reconnect: context deadline exceeded", bus.ErrUnavailable)
+	unreachable := fmt.Errorf("bus: %w: waiting for NATS to reconnect: context deadline exceeded", envoybustest.ErrUnavailable)
 	publisher := &countingPublisher{fail: unreachable}
 	outbox := outboxOn(database, publisher, broker)
 	timers := clocktest.New(time.Time{})
@@ -94,7 +86,6 @@ func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 	defer stop()
 
 	waitFor(t, "the first event's three chain heads tried", func() bool { return len(publisher.attempted()) >= 3 })
-	// Read after both the hold's scan and the LISTEN connection's catch-up scan have returned.
 	atRest("the outbox resting after the hold's first scan and the LISTEN connection's catch-up")
 	if armed := timers.Armed(); len(armed) != 0 {
 		t.Fatalf("the released batch armed %v while NATS was unreachable, want only a wake to scan again", armed)
@@ -115,14 +106,12 @@ func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 	}
 }
 
-// A batch whose record write fails is left as it was read: nothing about it is recorded, no
-// attempt is counted, and once the store records again the event is published with every
-// destination it reached.
 func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	event := seedRoutedCommentReply(t, database, broker)
+	claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "TT.victim"})
 	if _, err := database.Pool.Exec(context.Background(), `
 		create function refuse_destination() returns trigger language plpgsql as $$
 		begin raise exception 'recording destinations is failing'; end $$;
@@ -132,12 +121,29 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 		t.Fatalf("make the record write fail: %v", err)
 	}
 	publisher := &countingPublisher{}
-	outbox := outboxOn(database, publisher, broker)
+	var logs lockedBuffer
+	registry, published := publishedCounter()
+	outbox := New(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker, EventsPublished: published,
+		Listen: database.Pool.Listener, Logger: slog.New(slog.NewTextHandler(&logs, nil))}))
 	stop, atRest := runResting(t, outbox, clocktest.New(time.Time{}))
 	defer stop()
 
 	waitFor(t, "the event's four destinations sent", func() bool { return len(publisher.attempted()) >= 4 })
 	atRest("the holder to rest after the failing record write")
+	const warning = `msg="dispatch outbox: invalid direct session destination"`
+	if strings.Contains(logs.String(), warning) {
+		t.Error("logged a direct session refusal before the failed record was stored")
+	}
+	if count := publishedTotal(t, registry); count != 0 {
+		t.Fatalf("the failed record counted %v events published, want 0", count)
+	}
+	var rejected map[string]string
+	if err := database.Pool.QueryRow(t.Context(), `select refused_destinations from events where id = $1`, event.ID).Scan(&rejected); err != nil {
+		t.Fatal(err)
+	}
+	if len(rejected) != 0 {
+		t.Fatalf("the failed write left recorded refusals: %v", rejected)
+	}
 	destinations, attempts := publishedDestinations(t, database, event.ID)
 	if len(destinations) != 0 || attempts != 0 || publishedAt(t, database, event.ID) != nil {
 		t.Fatalf("published_destinations = %v, attempt_count = %d, published = %v, though the record write failed",
@@ -162,10 +168,58 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	if destinations, attempts := publishedDestinations(t, database, event.ID); len(destinations) != 4 || attempts != 0 {
 		t.Fatalf("published_destinations = %v and attempt_count %d, want the four destinations and no attempt", destinations, attempts)
 	}
+	stop()
+	if err := database.Pool.QueryRow(t.Context(), `select refused_destinations from events where id = $1`, event.ID).Scan(&rejected); err != nil {
+		t.Fatal(err)
+	}
+	if rejected["notifications.agent.TT.victim"] == "" || strings.Count(logs.String(), warning) != 1 {
+		t.Fatalf("after retry: refusals = %v, warnings = %d; want a recorded refusal and one warning",
+			rejected, strings.Count(logs.String(), warning))
+	}
+	if count := publishedTotal(t, registry); count != 1 {
+		t.Fatalf("the successful retry counted %v events published, want 1 beside its one recorded warning", count)
+	}
 }
 
-// publishOnce runs one publish of event, routed to role:reviewer, as the scan would: with its
-// payload decoded from JSON, as the scan decodes it from the row.
+func TestAStaleBatchDoesNotLogAnAlreadyRecordedSessionRefusal(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	event := seedRoutedCommentReply(t, database, broker)
+	var logs lockedBuffer
+	deps := Deps{Store: database, Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+	former := holding(t, deps).instance
+	current := holding(t, deps).instance
+	const subject = "notifications.agent.TT.victim"
+	first := deps.settleEvent(&batchEvent{
+		pendingEvent:   pendingEvent{event: event},
+		directRefusals: map[string]struct{}{subject: {}},
+		resolveErr:     errors.New("another destination needs to retry"),
+	}, false)
+	stale := first
+	if held, err := recordBatch(t.Context(), deps, []outcome{first}, current, graphWrite{}); err != nil || !held {
+		t.Fatalf("record under the current holder: held=%t, err=%v", held, err)
+	}
+	if held, err := recordBatch(t.Context(), deps, []outcome{stale}, former, graphWrite{}); err != nil || held {
+		t.Fatalf("record under the former holder: held=%t, err=%v", held, err)
+	}
+	var refused map[string]string
+	var attempts int
+	var pending bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select refused_destinations, attempt_count, published_at is null from events where id = $1
+	`, event.ID).Scan(&refused, &attempts, &pending); err != nil {
+		t.Fatal(err)
+	}
+	if refused[subject] != invalidDirectSubject || attempts != 1 || !pending {
+		t.Fatalf("refusals = %v, attempts = %d, pending = %t; want the refusal and one backed-off attempt", refused, attempts, pending)
+	}
+	const warning = `msg="dispatch outbox: invalid direct session destination"`
+	if count := strings.Count(logs.String(), warning); count != 1 {
+		t.Fatalf("current and former holders logged %d warnings for the refusal, want one", count)
+	}
+}
+
 func publishOnce(t *testing.T, database *store.Store, publisher Publisher, event model.Event) error {
 	t.Helper()
 	raw, err := json.Marshal(event.Payload)
@@ -181,11 +235,9 @@ func publishOnce(t *testing.T, database *store.Store, publisher Publisher, event
 }
 
 func denial(subject string) error {
-	return fmt.Errorf("bus: %w to %q", bus.ErrPublishDenied, subject)
+	return fmt.Errorf("bus: %w to %q", envoybustest.ErrPublishDenied, subject)
 }
 
-// An attempt that goes on past a denial and then ends at a connection failure returns both: the
-// denial is not lost behind the error that ended the attempt.
 func TestAnAttemptEndedAfterADenialReturnsBoth(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -198,16 +250,11 @@ func TestAnAttemptEndedAfterADenialReturnsBoth(t *testing.T) {
 	}}
 
 	err := publishOnce(t, database, publisher, event)
-	if !errors.Is(err, bus.ErrPublishDenied) || !errors.Is(err, unreachable) {
+	if !errors.Is(err, envoybustest.ErrPublishDenied) || !errors.Is(err, unreachable) {
 		t.Fatalf("publish returned %v, want the role route's denial and the author route's connection failure", err)
 	}
 }
 
-// Each denial names the destination it was for - the route, an author, a follower, the previous
-// claimant - since the subject alone does not say which, and it is still a bus.ErrPublishDenied.
-// One event cannot have all four: a reply to a session's comment reaches its author, a reply in an
-// ask's thread reaches the ask's followers, and a claim reaches the previous claimant, each besides
-// the issue's route.
 func TestEveryDenialNamesItsDestination(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -244,7 +291,7 @@ func TestEveryDenialNamesItsDestination(t *testing.T) {
 		{"claim", claim, []string{`publish route "role:reviewer"`, `publish claim change to "claimant"`}},
 	} {
 		err := publishOnce(t, database, publisher, tc.event)
-		if !errors.Is(err, bus.ErrPublishDenied) {
+		if !errors.Is(err, envoybustest.ErrPublishDenied) {
 			t.Fatalf("%s: publish returned %v, want a bus.ErrPublishDenied", tc.name, err)
 		}
 		for _, label := range tc.labels {

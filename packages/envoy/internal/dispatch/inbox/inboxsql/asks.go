@@ -20,13 +20,16 @@ const AskRowColumns = docs.AskColumns + `, ba.id::text, ba.slug, ba.is_primary,
 	aa.project_key, aa.slug, aa.name, aa.is_primary,
 	pa.project_key, pa.slug, pa.name, pa.is_primary`
 
-// AskRowFrom is a var, not a const, because its anchor join is built from store.CastableUUID: a
-// stored anchor resolves to the document its artifact_id casts to, whatever the spelling, and one
-// whose artifact_id casts to no uuid resolves to no document instead of failing the read with
-// SQLSTATE 22P02.
+// AskAnchorArtifactID is the document id the stored anchor of the ask aliased a names, built from
+// store.CastableUUID: a stored anchor resolves to the document its artifact_id casts to, whatever
+// the spelling, and one whose artifact_id casts to no uuid resolves to no document instead of
+// failing the read with SQLSTATE 22P02.
+var AskAnchorArtifactID = store.CastableUUID(`a.anchor->>'artifact_id'`)
+
+// AskRowFrom is a var, not a const, because its anchor join is built from AskAnchorArtifactID.
 var AskRowFrom = `from asks a
 	left join artifacts ba on ba.id = a.block_artifact_id
-	left join artifacts aa on aa.id = ` + store.CastableUUID(`a.anchor->>'artifact_id'`) + `
+	left join artifacts aa on aa.id = ` + AskAnchorArtifactID + `
 	left join artifacts pa on pa.id = (a.approval->>'artifact_id')::uuid`
 
 // NewestReply selects the newest comment in the thread of the ask aliased a: the one that
@@ -115,6 +118,9 @@ func ownerProjectKey() string {
 	return projectKey
 }
 
+var askOwnerProjectByLookup = replacedOnce(AskOwnerProject, "ar.project_key",
+	"(select ar.project_key from artifacts ar where ar.id = a.artifact_id)")
+
 // AskedOfPersonJoins keeps the aliases required by AskedOfPersonExpression in one SQL fragment.
 //
 // Each is an outer join: an issue-owned ask has no document row and a document-owned ask has no
@@ -137,9 +143,8 @@ const AskedOfPersonJoins = `
 var AskedOfPersonLookup = askedOfPersonLookup()
 
 func askedOfPersonLookup() string {
-	projectKey := replacedOnce(AskOwnerProject, "ar.project_key", "(select ar.project_key from artifacts ar where ar.id = a.artifact_id)")
 	return replacedOnce(AskedOfPersonExpression, "p.default_assignee",
-		"(select p.default_assignee from projects p where p.key = "+projectKey+")")
+		"(select p.default_assignee from projects p where p.key = "+askOwnerProjectByLookup+")")
 }
 
 // replacedOnce is text with its one old replaced by replacement. A fragment it is built from that no
@@ -227,23 +232,16 @@ func InboxListedAsks(project, viewer string) string {
 		  and ` + InboxAskVisible(viewer)
 }
 
-// InboxAskVisible checks the project of the ask's joined issue and artifact.
+// InboxAskVisible checks the ask's joined project or conversation file.
 func InboxAskVisible(viewer string) string {
-	return askProjectVisible(AskOwnerProject, "ar.session_id", viewer)
+	return access.ConversationFilePostClause(AskOwnerProject, "ar.session_id", viewer)
 }
 
 // InboxAskVisibleByLookup applies the same rule without joining the artifact when counting.
 func InboxAskVisibleByLookup(viewer string) string {
-	return askProjectVisible(
-		"coalesce(i.project_key, (select ar.project_key from artifacts ar where ar.id = a.artifact_id))",
+	return access.ConversationFilePostClause(askOwnerProjectByLookup,
 		"(select ar.session_id from artifacts ar where ar.id = a.artifact_id)", viewer,
 	)
-}
-
-// A stored conversation-file ask keeps its visibility without a session ownership record.
-func askProjectVisible(project, session, viewer string) string {
-	return `(case when ` + project + ` is null then ` + session + ` is not null
-		else ` + access.ProjectClause(project, viewer) + ` end)`
 }
 
 // ThreadVisible limits a stored thread to projects the viewer can read. Use the project of the

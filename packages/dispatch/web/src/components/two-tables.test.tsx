@@ -89,8 +89,6 @@ const RELEASE_NAMES: DataTableNames = {
   rowAttribute: "data-release-row",
 };
 
-/** Each table's own grammar, under its own prefix: neither reads a parameter of the other. A
- *  module-level constant, since `useTableAddress` memoizes the view it reads on its identity. */
 const DEPLOY_ADDRESS: TableAddressGrammar = tableAddressGrammar({ pageSize: 10, prefix: "d" });
 const RELEASE_ADDRESS: TableAddressGrammar = tableAddressGrammar({ pageSize: 10, prefix: "r" });
 
@@ -233,7 +231,6 @@ afterEach(() => {
   localStorage.clear();
 });
 
-/** The unit DOM lays nothing out: give each table's box the height a window would. */
 function draw(entry: string) {
   const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
   Object.defineProperty(HTMLElement.prototype, "clientHeight", {

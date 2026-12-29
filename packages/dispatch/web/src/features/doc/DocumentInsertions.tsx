@@ -6,7 +6,6 @@ import { DraftUploadStatus, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { endedStopped } from "../writes/useKeyedWrite";
 import type { EditorHandle } from "./editor";
 
-/** Hosts the editor's menus and sends each file after the editor inserts its pending picture. */
 export function DocumentInsertions({
   editor,
   enabled,

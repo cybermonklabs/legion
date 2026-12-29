@@ -17,13 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/intake/bodies"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
 
-// A put is the body whole, under nats.go's default chunks of 128 KiB, with no description,
-// headers or metadata, so its meta record stays under 1,024 bytes, and it refuses a name whose
-// attempt id is absent or longer than 22 bytes, putting nothing.
 func TestAPutIsTheWholeBodyWithNoMetadataAndAnAttemptOfAtMost22Bytes(t *testing.T) {
 	t.Parallel()
 	conn := testnats.Connect(t, testnats.URL(t))

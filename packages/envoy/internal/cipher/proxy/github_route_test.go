@@ -1,10 +1,3 @@
-// packages/envoy/internal/cipher/proxy/github_route_test.go
-//
-// The rows about the route a GitHub call's line names: a REST path with every part that names one
-// object made a placeholder, and a GraphQL document named by its operation and the first field it
-// selects. A count by route is what a reader of the call lines asks first (which polls an hour of
-// calls is made of), so two calls of one shape name one route: the owner, the repository, each
-// number, each commit, and a file's path, a ref or a release tag are placeholders.
 package proxy
 
 import (
@@ -46,14 +39,13 @@ func TestRESTRouteNamesItsTemplate(t *testing.T) {
 		{http.MethodGet, "/repos/acme/a/pulls/550/", "/repos/{owner}/{repo}/pulls/{id}/"},
 		{http.MethodGet, "/", "/"},
 	} {
-		if got := githubRoute(row.method, row.path, githubGraphQL{}); got != row.want {
+		if got := githubRoute(row.method, row.path, graphQLCall{}); got != row.want {
 			t.Errorf("githubRoute(%s, %s) = %q; want %q", row.method, row.path, got, row.want)
 		}
 	}
 }
 
 func TestRESTRouteReusesSegments(t *testing.T) {
-	// One allocation splits the input, one joins the result, and one prefixes it.
 	var route string
 	allocs := testing.AllocsPerRun(100, func() {
 		route = restRoute("/repos/acme/a/actions/runs/9/jobs")
@@ -100,11 +92,11 @@ func TestGraphQLRouteNamesOperationAndField(t *testing.T) {
 		{`{"query":"query Q(` + strings.Repeat("(", 100000) + `) { x }"}`, "graphql query"},
 		{`{"query":"` + strings.Repeat("fragment F on X { a } ", 1000) + `{ y }"}`, "graphql query y"},
 	} {
-		if got := githubRoute(http.MethodPost, "/graphql", parseGitHubGraphQL([]byte(row.body))); got != row.want {
+		if got := githubRoute(http.MethodPost, "/graphql", graphQLCall{githubGraphQL: parseGitHubGraphQL([]byte(row.body))}); got != row.want {
 			t.Errorf("githubRoute(POST, /graphql, %s) = %q; want %q", row.body, got, row.want)
 		}
 	}
-	if got := githubRoute(http.MethodPost, "/graphql", githubGraphQL{}); got != "graphql" {
+	if got := githubRoute(http.MethodPost, "/graphql", graphQLCall{}); got != "graphql" {
 		t.Errorf("githubRoute(POST, /graphql, no body read) = %q; want graphql", got)
 	}
 }

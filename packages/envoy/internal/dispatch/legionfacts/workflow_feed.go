@@ -18,7 +18,7 @@ import (
 // runs a write signalled since the last pass took them, and whether the next pass owes the compare
 // of every stored row's plan_tuples and run_tuples with the counts of its plans' and its runs'
 // tuples now. A plan is an input of a row, since the computation orders an issue's phases by its
-// plans (metrics' Issue.phaseLine), and so is a run of a step of a role the deployment defines,
+// plans (metrics' Issue.phaseLine), and so is a run of a step of a role the issue's plan defines,
 // which starts that step and can send the issue back (metrics' Issue.Runs). Neither write
 // (workflowstore.PutPlan, workflowstore.PutStep) appends an event, so none of the three cursor
 // feeds names it. Each write signals its issue's key at its commit, a plan's on

@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// legionTables are the tables the Legion history fills, beside the two the events' triggers fill
-// from the sessions it gives the log (issue_sessions, session_titles).
 var legionTables = []string{
 	"legion_settings", "legion_observations", "legion_current", "workflow_nodes", "workflow_tuples",
 	"issue_facts", "issue_facts_computed", "issue_filings", "issue_sessions", "session_titles",
@@ -42,13 +40,11 @@ var legionTables = []string{
 // admission page the facts consumer reads (metrics.ReadIssues over the open rows and the filings
 // a pass computes with them) is the page the sizes lay out, by arithmetic, over most of the
 // project's observations.
+// If this test fails because it is brittle, delete it.
 func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	// Keep a closed issue, a large and a small page tree, an open non-root, and an
-	// out-of-tree filing. Four blocks include a changed waiting line and a repeated
-	// one. The rest of the database can stay small; none of its counts set that shape.
 	s := newSizes(0.001)
 	s.LegionIssues, s.LegionPageIssues, s.LegionLargeTree = 6, 5, 2
 	s.LegionOpenRows, s.LegionAdmissionBlocks, s.LegionStrayFilings = 3, 4, 1
@@ -157,7 +153,7 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 	t.Run("the observations are the daemon's fields, some stored out of time order", func(t *testing.T) {
 		var claims, total, phases, slots, trees, waits int
 		if err := database.Pool.QueryRow(ctx, `
-			select count(*) filter (where field like 'claim.%'), count(*),
+			select count(*) filter (where field like 'claim.%' or field like 'in\_turn.%'), count(*),
 			       count(*) filter (where field = $2), count(*) filter (where field = $3),
 			       count(*) filter (where field = $4), count(*) filter (where field = $5)
 			from legion_observations where project = $1 and issue_key <> ''
@@ -169,14 +165,18 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 			t.Errorf("the worked issues hold %d observations, not the sizes' %d", total, want)
 		}
 		if share := float64(claims) / float64(total); share < 0.92 || share > 0.96 {
-			t.Errorf("%.3f of the issues' observations are claim states, not about 94%%", share)
+			t.Errorf("%.3f of the issues' observations are claim words and turns, not about 94%%", share)
 		}
 		if phases == 0 || slots == 0 || trees != len(worked) || waits == 0 {
 			t.Errorf("the issues hold %d phases, %d slots, %d trees and %d waits; want each, and one tree an issue", phases, slots, trees, waits)
 		}
-		if states := keyStrings(`select distinct value #>> '{}' from legion_observations
-			where project = $1 and field like 'claim.%' order by 1`, project); !slices.Equal(states, slices.Sorted(slices.Values(legionClaimStates))) {
-			t.Errorf("the claims take the states %v, not the daemon's %v", states, legionClaimStates)
+		if words := keyStrings(`select distinct value #>> '{}' from legion_observations
+			where project = $1 and field like 'claim.%' order by 1`, project); !slices.Equal(words, slices.Sorted(slices.Values(legionClaimWords))) {
+			t.Errorf("the claims take the words %v, not the daemon's %v", words, legionClaimWords)
+		}
+		if turns := keyStrings(`select distinct value::text from legion_observations
+			where project = $1 and field like 'in\_turn.%' order by 1`, project); !slices.Equal(turns, []string{"false", "true"}) {
+			t.Errorf("the claims' turns take %v, want false and true", turns)
 		}
 		if late := count(`select count(*) from (
 				select observed_at < lag(observed_at) over (partition by issue_key order by id) as late

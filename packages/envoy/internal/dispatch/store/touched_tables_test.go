@@ -8,11 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// thisChildsMigrations names every migration this change adds, by its .up.sql file in
-// migrations/. A migration of this child joins the list in the commit that adds it: the
-// measurement driver (packages/dispatch/e2e/acceptance/answer-attribute-removal.sh) reads a
-// pg_total_relation_size of every table this test prints from the pull request body, so a
-// migration left off the list leaves its tables unmeasured.
 var thisChildsMigrations = []string{
 	"20261117002006_block_moved_to.up.sql",
 	"20261117002045_artifact_retirements.up.sql",
@@ -33,12 +28,6 @@ var thisChildsMigrations = []string{
 	"20261201193844_graph_supertags_version_15.up.sql",
 }
 
-// TestTheTablesThisChildsMigrationsTouch prints, once each, the tables this child's migrations
-// lock above ACCESS SHARE as pgmigrate.TouchedTables reads them from each migration's text, one
-// `touched: <table>` line each, or `touched: none` when they touch no table. It reads no git and
-// no database, so it runs in CI with no tag. A name that is no .up.sql file, or that migrations/
-// does not hold, fails it: a misspelled entry would otherwise drop that migration's tables from
-// the list without a word.
 func TestTheTablesThisChildsMigrationsTouch(t *testing.T) {
 	t.Parallel()
 	var tables []string

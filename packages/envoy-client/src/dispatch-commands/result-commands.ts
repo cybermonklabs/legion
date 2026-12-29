@@ -1,12 +1,6 @@
-// packages/envoy-client/src/dispatch-commands/result-commands.ts
-//
-// `dispatch result` and `dispatch results`: an issue's record of a result of one check of its
-// Verification document, its retraction and the read of every result recorded against its checks
-// (`resultCommand`, `resultsCommand`), and whether the CLI's dry run of a call asks Dispatch
-// (`dryRunAsksDispatch`). The project form of both (`--project`) is spec-check-results.ts's.
-
 import type { CheckResultRecorded } from "@legion/contracts";
 import { actorText } from "../actor-text";
+import { DispatchWriteLandedError } from "../dispatch-http";
 import { printableJson, printableLine, printableStrings } from "../runner-log";
 import { printsJson } from "./as-of";
 import { formatCheckResults, recorderPhrase } from "./check-results";
@@ -25,28 +19,11 @@ import { dispatchAnswered, refusalWithCode } from "./failures";
 import { withWriteRecipients } from "./results";
 import { specCheckResultCommand, specCheckResultsCommand } from "./spec-check-results";
 
-/** Whether the CLI's `--dry-run` of a call asks Dispatch what the call's write would answer: a
- *  `dispatch result` record of an issue's check, whose dry run prints the result line the record
- *  would print, since that line is Dispatch's to write and a copy written here would
- *  be a second grammar. Every other dry run, a retraction's and a CI job's record of a check of
- *  the spec files (`project`) included, prints the arguments and writes nothing. A command whose
- *  call asks Dispatch something before it writes asks that too, through its step in the command
- *  table (`DispatchCommand.dryRun`): `dispatch artifact` asks how Dispatch would store its text.
- *  A dry run with no such question sends nothing.
- */
 export function dryRunAsksDispatch(tool: string, args: Readonly<Record<string, unknown>>): boolean {
   const { retract, project } = args;
   return tool === "dispatch_result" && retract === undefined && project === undefined;
 }
 
-/** `dispatch result`: record one result of one check of an issue's Verification document, or,
- *  with `project`, a CI job's result of a check of the spec files; or, as the CLI's dry run of
- *  an issue's record, ask Dispatch for the result line the record would print. It prints the
- *  recorded result's id as `dispatch results` prints it, `Result <id>`, which `--retract` takes,
- *  and then where the pull request body names the results (`bodyNote`), so that no role copies a
- *  line into the body after each result. What it prints back of the answer is text a session
- *  wrote (a retraction's reason, a check's words in the result line), so it prints by the runner
- *  log's one-line rule (runner-log.ts): no line break of it starts a line. */
 export async function resultCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor } = context;
   if (optionalString(args, "project") !== undefined) {
@@ -70,10 +47,6 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
     return withWriteRecipients(result, retraction);
   }
   const issue = stringArg(args, "issue");
-  // The command sends no role: Dispatch records the role that the session holds on the issue.
-  // It still takes `--role` for one release, because the role prompts and skills that sessions
-  // already run tell them to pass it, and it warns that it did not send it. The warning names no
-  // value, so whatever the flag held stays one line.
   const unsent =
     optionalString(args, "role") === undefined
       ? {}
@@ -82,58 +55,75 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
             `dispatch: warning: the command did not send --role. Dispatch records the role that this session holds on ${issue}. Record results without --role: a later release refuses it.`,
           ],
         };
-  // Each optional field is omitted rather than passed as `undefined`: the input's optional
-  // properties are exact (`exactOptionalPropertyTypes`, which claude-envoy compiles this
-  // file under), so `{ surface: undefined }` is not the same shape as `{}`.
-  const optional = {
-    ...defined("surface", optionalString(args, "surface")),
-    ...defined("run", optionalString(args, "run")),
-    ...defined("observed", optionalString(args, "observed")),
-    ...defined("negative_control", optionalString(args, "negative_control")),
-    ...defined("failed", optionalNumber(args, "failed")),
-    ...defined("skipped", optionalNumber(args, "skipped")),
-    ...defined("excluded", optionalNumber(args, "excluded")),
-    ...defined("screenshots", optionalStringArray(args, "screenshots")),
-  };
-  const input = {
+  const carriedFrom = optionalString(args, "carried_from");
+  const target = {
     actor,
     check: stringArg(args, "check"),
-    verdict: stringArg(args, "verdict") as "pass" | "fail",
     commit: stringArg(args, "commit"),
-    ...optional,
+    ...defined("screenshots", optionalStringArray(args, "screenshots")),
   };
-  if (context.input.dryRun === true) {
-    const dry = await client.dryRunResult(issue, input);
-    return {
-      text: `Nothing was recorded: this is a dry run.\n\nResult line:\n${dry.line}\n\n${bodyNote(issue)}`,
-      details: { issue, check: input.check, verdict: input.verdict, line: dry.line },
-      ...unsent,
-    };
-  }
+  const request =
+    carriedFrom === undefined
+      ? {
+          kind: "fresh" as const,
+          input: {
+            ...target,
+            verdict: stringArg(args, "verdict") as "pass" | "fail",
+            ...defined("surface", optionalString(args, "surface")),
+            ...defined("run", optionalString(args, "run")),
+            ...defined("observed", optionalString(args, "observed")),
+            ...defined("negative_control", optionalString(args, "negative_control")),
+            ...defined("failed", optionalNumber(args, "failed")),
+            ...defined("skipped", optionalNumber(args, "skipped")),
+            ...defined("excluded", optionalNumber(args, "excluded")),
+          },
+        }
+      : {
+          kind: "carry" as const,
+          input: { ...target, carried_from: carriedFrom, reason: stringArg(args, "reason") },
+        };
+  const unconfirmed = `Dispatch did not confirm the requested carry. Read the results with \`dispatch results --issue ${issue}\` before retrying.`;
   let recorded: CheckResultRecorded;
   try {
-    recorded = await client.recordResult(issue, input);
+    if (context.input.dryRun === true) {
+      const dry =
+        request.kind === "carry"
+          ? await client.dryRunCarryResult(issue, request.input)
+          : await client.dryRunResult(issue, request.input);
+      return {
+        text: `Nothing was recorded: this is a dry run.\n\nResult line:\n${dry.line}\n\n${bodyNote(issue)}`,
+        details: {
+          issue,
+          check: target.check,
+          verdict: request.kind === "carry" ? "pass" : request.input.verdict,
+          line: dry.line,
+        },
+        ...unsent,
+      };
+    }
+    recorded =
+      request.kind === "carry"
+        ? await client.carryResult(issue, request.input)
+        : await client.recordResult(issue, request.input);
   } catch (error) {
-    // CHECK_CONTENDED is the one refusal of this route that asks for nothing but the same
-    // call again: a document version reworded the check at both of the write's attempts, so
-    // nothing was recorded and the next call resolves the check afresh. Every other refusal
-    // it can give asks the caller to change something first, and reaches them as Dispatch
-    // wrote it. Untouched, this one reaches them as prose with its code hidden, which reads
-    // as a failure to work out rather than a write to repeat.
-    if (dispatchAnswered(error, 409) && error.code === "CHECK_CONTENDED") {
-      throw refusalWithCode(
-        error,
-        "the check moved twice while this result was being written, and nothing was recorded: run the same dispatch result command again"
-      );
+    if (request.kind === "carry" && error instanceof DispatchWriteLandedError) {
+      throw new Error(unconfirmed, { cause: error });
+    }
+    if (dispatchAnswered(error, 409)) {
+      if (error.code === "CHECK_CONTENDED" && context.input.dryRun !== true) {
+        throw refusalWithCode(
+          error,
+          "the check moved twice while this result was being written, and nothing was recorded: run the same dispatch result command again"
+        );
+      }
+      if (carriedFrom !== undefined) throw refusalWithCode(error);
     }
     throw error;
   }
-  // Dispatch records the role the session holds on the issue, never one the call names. The
-  // recorder is named as `dispatch results` names it (recorderPhrase). `role_notice` stands as its
-  // own paragraph: it says what became of a role the call named, and why a session's result was
-  // stored with no role and what to do about it. Every string the server sent is printed as
-  // printable text (printableStrings, printableLine).
   const stored = recorded.result;
+  if (request.kind === "carry" && stored.carried_from !== request.input.carried_from) {
+    throw new Error(unconfirmed);
+  }
   const shown = printableStrings(stored);
   const recorder = `as ${recorderPhrase(shown)}.`;
   const notice =
@@ -158,14 +148,6 @@ function bodyNote(issue: string): string {
   return `The pull request body holds no result line: its one \`Checks:\` line names \`dispatch results --issue ${issue}\` and the head, and the role that owns the body writes it at its handoff.`;
 }
 
-/** `dispatch results`: each check of an issue's Verification document with every result recorded
- *  against it, and at a cut the checks and results recorded by then, or the route's answer whole
- *  as JSON with `json`, which at a cut is still the JSON alone, the cut's `Left out at` line going
- *  to stderr (`withLeftOut`); or, with `project`, the results CI jobs and Dispatch's own reads of
- *  CI-results runs stored for checks of the spec files, of which Dispatch keeps no history, so
- *  `--as-of` with `project` is refused before any request (`resultsProblem`). `--at` is refused
- *  with a cut before this runs: beside `--as-of` before any request (`check.ts`), and under a
- *  token's cut right after whoami (`readAtCut`). */
 export async function resultsCommand(
   context: ReadingContext<CommandContext>
 ): Promise<DispatchToolResult> {
@@ -182,13 +164,10 @@ export async function resultsCommand(
     checks: checks.length,
     results: checks.reduce((total, check) => total + (check.results ?? []).length, 0),
   };
-  // `--json` prints the route's answer whole, which names no repository it does not hold.
   if (printsJson(args)) {
     return { text: printableJson(JSON.stringify(results, null, 2)), details };
   }
   const brief = optionalBoolean(args, "brief") === true;
-  // A basis omits the issue's own repository. Resolve it only for the two answers that name
-  // that repository, once per check owner, including a check inherited from an ancestor.
   const repositories: Record<string, string> = {};
   const owners = new Set(
     checks

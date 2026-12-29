@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 )
 
-// stateReaderDaemon serves the observed golden to a request presenting token as its bearer, and the
-// daemon's 403 to every other, as a daemon's stateReader does (daemon API contract entry
-// 20261130025255). It counts the requests it was sent.
 func stateReaderDaemon(t *testing.T, token string) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	body, err := os.ReadFile(daemonAPIFixture("observed-state.json"))
@@ -41,7 +38,6 @@ func stateReaderDaemon(t *testing.T, token string) (*httptest.Server, *atomic.In
 	return server, calls
 }
 
-// goldenProject is the project the observed golden's daemon serves.
 func goldenProject(t *testing.T) string {
 	t.Helper()
 	body, err := os.ReadFile(daemonAPIFixture("observed-state.json"))
@@ -55,12 +51,6 @@ func goldenProject(t *testing.T) string {
 	return state.Daemon.Project
 }
 
-// A whole read presents the read-only bearer Dispatch holds for the setting's project, the file of
-// that project's key in DISPATCH_LEGION_STATE_TOKEN_DIR, read at the read, to the daemon URL
-// DISPATCH_LEGION_STATE_TOKEN_URLS binds it to. A directory naming no file for the project, or no
-// directory at all, presents nothing, which a daemon that requires a credential refuses: the read
-// fails naming the 403. Another project's file is never presented. A token the daemon refuses
-// fails the read the same way, and the failure never names the token.
 func TestAWholeReadPresentsTheProjectsStateToken(t *testing.T) {
 	t.Parallel()
 	const token = "state-reader-bearer-for-dispatch-tests"
@@ -102,8 +92,6 @@ func TestAWholeReadPresentsTheProjectsStateToken(t *testing.T) {
 	}
 }
 
-// headerRecorder is a host that is not the project's daemon: it answers every request 404 and
-// keeps the Authorization header of each, "" for none.
 func headerRecorder(t *testing.T) (*httptest.Server, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
@@ -122,15 +110,6 @@ func headerRecorder(t *testing.T) (*httptest.Server, func() []string) {
 	}
 }
 
-// A project's read-only bearer reaches only the daemon URL DISPATCH_LEGION_STATE_TOKEN_URLS binds
-// it to. A caller who may write the project's Legion setting but may not hold the bearer can point
-// the setting at a host of its own, whose read the setting's write then calls for: that read fails
-// before any request, and the other host is sent nothing. The failure's text, which
-// legion_reads.error stores (recordRead) and the board serves as read_error to every reader of
-// the board, names the project and the setting and no URL; the whole read's log line names both
-// URLs; neither names the bearer. A bearer bound to no URL is presented to none. The controls: the
-// bound URL is read with the bearer, and with no token directory the other host is read with no
-// Authorization.
 func TestAWholeReadPresentsTheStateTokenOnlyToTheDaemonItIsBoundTo(t *testing.T) {
 	t.Parallel()
 	const token = "bound-state-reader-bearer-5c2e81"
@@ -193,9 +172,6 @@ func TestAWholeReadPresentsTheStateTokenOnlyToTheDaemonItIsBoundTo(t *testing.T)
 	}
 }
 
-// A token file the read cannot use fails the read before the daemon is called, naming the setting
-// and the project and never the file's contents: a file the process may not read holds a token
-// the failure is searched for.
 func TestAWholeReadRefusesAStateTokenItCannotRead(t *testing.T) {
 	t.Parallel()
 	const held = "unreadable-state-reader-bearer-4d81e2"
@@ -213,7 +189,6 @@ func TestAWholeReadRefusesAStateTokenItCannotRead(t *testing.T) {
 	}
 	dirs := map[string]string{"a directory in the file's place": unreadable, "a blank file": blank}
 	if os.Geteuid() == 0 {
-		// Root reads a file of mode 000, so that row cannot be made here; the CI job runs it.
 		if os.Getenv("GITHUB_ACTIONS") == "true" {
 			t.Fatal("the CI job runs every row, and root cannot make a file it may not read")
 		}

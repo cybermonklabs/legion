@@ -1,27 +1,5 @@
 package daemon
 
-// Which drift of a pod's exchange identity breaks the pod (R7 of #5285, spec v26, on the Legion
-// reviewer's Medium 2): only one where a launch into the pod is refused until its round replaces
-// it. That is where the deployment sets dispatch_token_broker, names no
-// dispatch_token_transition_file, and the pod carries no identity the exchange trades (the Sandbox
-// runtime's dispatchCredential). A round that kept such a pod would hold for good an issue whose
-// only claim waits on it. Any other drift of the exchange identity is one the pod's roles can keep
-// working under: a token of another lifetime still trades, and where the identity is missing and
-// no launch is refused, a role keeps the credential it had or carries the transition token. In
-// dispatch://INFRA-4754's words the first breaks (runtime.DriftExchangeIdentity) and the second
-// drains (runtime.DriftExchangeIdentityServed), so it opens no round at all.
-//
-// Each row runs the real Sandbox runtime's PodDrift over the fake Kubernetes API of
-// sandbox_api_test.go. A runtime of the deployment the pod was built under writes the issue's
-// Sandbox: its launch sets the Sandbox Running with the pod template it builds, then fails at
-// the wait for a pod the fixture never creates and leaves the Sandbox Suspended. The rig sets
-// that Sandbox Running again and the controller stand-in makes its pod from that template.
-// A runtime of the deployment as it stands now reads that pod's drift, and the pod-update rig
-// is scripted with the reasons that read gives, kinds and all, over a workspace that holds one
-// commit origin does not hold. Each reason's kind comes from drift.go; the outcome is the
-// sweep's own: a round that replaces the pod after the read and tells the architect the commit, or
-// no round at all.
-
 import (
 	"context"
 	"os"
@@ -32,35 +10,25 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// exchangeVolume is the pod volume that projects the exchange identity's token, the name a drift
-// of that identity opens on (the Sandbox runtime's agentSecretsExchangeVolume).
 const exchangeVolume = "agent-secrets-exchange"
 
-// exchangeAudience is the audience the broker's exchange trades a pod's identity at.
 const exchangeAudience = "legion-broker-exchange"
 
-// enrolledPods is a deployment that enrolls every pod with the secrets broker and names no exchange
-// audience: every deployment before the exchange identity.
 func enrolledPods(o *sandbox.Options) {
 	o.AgentSecrets = &sandbox.AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour}
 }
 
-// exchangingPods is enrolledPods with the exchange identity turned on, and no
-// dispatch_token_broker.
 func exchangingPods(o *sandbox.Options) {
 	enrolledPods(o)
 	o.AgentSecrets.ExchangeAudience = exchangeAudience
 }
 
-// brokeredPods is exchangingPods with dispatch_token_broker on and transition as
-// dispatch_token_transition_file's token ("" for no such file).
 func brokeredPods(transition string) func(*sandbox.Options) {
 	return func(o *sandbox.Options) {
 		exchangingPods(o)
@@ -68,8 +36,6 @@ func brokeredPods(transition string) func(*sandbox.Options) {
 	}
 }
 
-// runSandboxAgain sets the Sandbox name Running again, with edit applied to its pod template's
-// spec, and has the controller stand-in make its pod. It answers that pod's uid.
 func (a *issueSandboxAPI) runSandboxAgain(t *testing.T, name string, edit func(podSpec map[string]any)) string {
 	t.Helper()
 	held := a.sandbox(name)
@@ -99,7 +65,6 @@ func (a *issueSandboxAPI) runSandboxAgain(t *testing.T, name string, edit func(p
 	return uid
 }
 
-// exchangeTokenLives sets the lifetime of the token pod's exchange volume projects to seconds.
 func exchangeTokenLives(t *testing.T, seconds int) func(map[string]any) {
 	return func(podSpec map[string]any) {
 		t.Helper()
@@ -122,10 +87,6 @@ func exchangeTokenLives(t *testing.T, seconds int) func(map[string]any) {
 	}
 }
 
-// exchangeDriftOf is what the Sandbox runtime's PodDrift answers, under the deployment now, for the
-// implementer's process in an issue pod that a launch under the deployment built made. lifetime,
-// where it is not zero, is the lifetime of the exchange token that pod projects, which no setting
-// moves: a pod that a build of another lifetime made.
 func exchangeDriftOf(t *testing.T, built, now func(*sandbox.Options), lifetime int) runtime.DriftReasons {
 	t.Helper()
 	api := newIssueSandboxAPI()
@@ -138,7 +99,6 @@ func exchangeDriftOf(t *testing.T, built, now func(*sandbox.Options), lifetime i
 		t.Fatal(err)
 	}
 
-	// Cleanups run last first, so each runtime, registered after the server, stops before it.
 	buildCtx, stopBuild := context.WithCancel(context.Background())
 	t.Cleanup(stopBuild)
 	opts := issueSandboxOptions(t, firstLaunchStore{}, quietLogger())
@@ -190,8 +150,6 @@ func exchangeDriftOf(t *testing.T, built, now func(*sandbox.Options), lifetime i
 	return reasons
 }
 
-// exchangeReason is the reason of reasons that names the exchange identity, and false where none
-// does.
 func exchangeReason(reasons runtime.DriftReasons) (runtime.DriftReason, bool) {
 	for _, reason := range reasons {
 		if strings.HasPrefix(reason.Text, exchangeVolume+" ") {
@@ -205,14 +163,10 @@ func TestAnExchangeIdentityDriftBreaksThePodOnlyWhereALaunchIntoItIsRefused(t *t
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
 	for _, tc := range []struct {
-		name string
-		// built is the deployment the pod was built under, lifetime the lifetime of the exchange
-		// token it projects where a build of another lifetime made it, and now the deployment its
-		// drift is read under.
+		name     string
 		built    func(*sandbox.Options)
 		lifetime int
 		now      func(*sandbox.Options)
-		// names is what the exchange identity's reason says the pod holds.
 		names    string
 		replaces bool
 	}{
@@ -242,7 +196,6 @@ func TestAnExchangeIdentityDriftBreaksThePodOnlyWhereALaunchIntoItIsRefused(t *t
 			}
 
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-			rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
 			if tc.replaces {
 				rig.driftsBy(reasons...)
 				rig.tick()
@@ -253,24 +206,14 @@ func TestAnExchangeIdentityDriftBreaksThePodOnlyWhereALaunchIntoItIsRefused(t *t
 					rig.signal(role, "a1b2c3d")
 				}
 				rig.settleAll()
-				// The round's end is awaited first, so a round that keeps the pod fails here at once
-				// rather than at the wait for a replacement that never comes.
 				for _, role := range roles {
 					rig.awaitSwept(role, "the round to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 				}
 				if calls := rig.replacements(); len(calls) != 1 {
-					reason, _ := rig.keptReason()
-					t.Fatalf("the round ended with %d replacements through a process (%+v) and the keep %q, want the pod replaced once: the drift breaks the pod",
-						len(calls), calls, reason)
-				}
-				rig.wantToldOnce("of a round over a drift that breaks the pod")
-				if reason, _ := rig.keptReason(); reason != "" {
-					t.Fatalf("the round recorded a keep %q, want none: it replaced the pod", reason)
+					t.Fatalf("breaking exchange drift caused %d replacement calls (%+v), want one", len(calls), calls)
 				}
 				return
 			}
-			// Drift its roles keep working under opens no round, at any sweep: the pod keeps
-			// working on the identity it was made with until its idle release.
 			rig.driftsBy(reasons...)
 			for range 3 {
 				rig.tick()
@@ -283,12 +226,6 @@ func TestAnExchangeIdentityDriftBreaksThePodOnlyWhereALaunchIntoItIsRefused(t *t
 			}
 			if calls := rig.replacements(); len(calls) != 0 {
 				t.Fatalf("the pod was replaced %d times (%+v), want never", len(calls), calls)
-			}
-			if reason, pod := rig.keptReason(); reason != "" {
-				t.Fatalf("the decline row reads %q of pod %q, want none: no round read the workspace", reason, pod)
-			}
-			if told := rig.architectNotices(record.WorkspaceTakenNotice); len(told) != 0 {
-				t.Fatalf("the architect was told a replacement took the pod %+v, want nothing", told)
 			}
 		})
 	}

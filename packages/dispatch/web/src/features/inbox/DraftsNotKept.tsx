@@ -12,17 +12,15 @@ import {
   useDraftsNotKept,
 } from "./draft-store";
 
-/** What the shell says for each reason the tab keeps a draft for no reload (`draft-store.ts`). */
 const NOT_KEPT_WORDS: Record<NotKeptReason, string> = {
+  occupied:
+    "This draft could not be saved in this tab. It stays on this page until you reload or switch readers.",
   refused:
     "This browser refused to keep a draft you have not sent (its storage for this tab is full, or turned off), so the draft is lost if the page reloads. It stays while the page is open.",
   "store full": `This tab keeps at most ${STORE_KEPT_UNITS.toLocaleString("en-US")} characters of drafts of one kind for a reload and holds that many already, so a newer draft you have not sent is lost if the page reloads. It stays while the page is open; send or discard an older draft and it is kept.`,
   "too long": `A draft you have not sent is longer than ${DRAFT_KEPT_UNITS.toLocaleString("en-US")} characters, the most this tab keeps of one draft for a reload, so it is lost if the page reloads. It stays while the page is open.`,
 };
 
-/** The shell's word on drafts the tab does not keep for a reload, in its status corner: every
- *  other draft outlives a reload of the page, so one that does not is never lost with no word.
- *  Nothing while the tab keeps every draft. */
 export function DraftsNotKept(): ReactNode {
   const reasons = useDraftsNotKept();
   if (reasons.length === 0) return null;

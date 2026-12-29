@@ -7,11 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// A reply's quote is characters of its block's plain text, matched exactly: overlapping matches
-// are counted, an occurrence counts them from 0, and neither markdown marks, nor a heading's `#`,
-// nor a run of white space the text does not hold reads as anything but the characters it is.
-// Find reads all three as a quote of the text they stand for, so each refusal has Find's match
-// beside it as its control.
 func TestFindPlainMatchesTheTextAloneOverlapsIncluded(t *testing.T) {
 	t.Parallel()
 	parse := func(t *testing.T, markdown string) *Node {

@@ -1,375 +1,208 @@
-import { describe, expect, test } from "bun:test";
-import {
-  checksOf,
-  type Evidence,
-  judge,
-  requireWholeCapture,
-  Unknown,
-} from "./several-merges-judge";
+import { expect, test } from "bun:test";
+import assert from "node:assert/strict";
+import { type Evidence, judge, Unknown } from "./several-merges-judge";
 
-const issue = "SN1-1";
-const step = (
-  task: string,
-  role: string,
-  started: string,
-  ended: string,
-  pr: number | null = null
-) => ({
-  task,
-  role,
-  result: "passed",
-  started_at: started,
-  ended_at: ended,
-  pull_request: pr,
-});
-const leftMerge = "a".repeat(40);
-const combineHead = "c".repeat(40);
-function run(): Evidence {
+function capture(): Evidence {
+  const issue = "SNEXAMPLE1-1";
+  const repo = "example/widgets";
+  const at = (second: string) => `2026-12-22T16:10:${second}Z`;
   return {
     issue,
     defaultBranch: "main",
     status: "done",
-    doneAt: "2026-12-22T07:00:00Z",
-    steps: [
-      step("left", "implementer", "2026-12-22T06:00:00Z", "2026-12-22T06:05:00Z", 11),
-      step("left", "reviewer", "2026-12-22T06:05:00Z", "2026-12-22T06:08:00Z", 11),
-      step("right", "implementer", "2026-12-22T06:00:00Z", "2026-12-22T06:06:00Z", 12),
-      step("right", "reviewer", "2026-12-22T06:06:00Z", "2026-12-22T06:09:00Z", 12),
-      step("combine", "implementer", "2026-12-22T06:20:00Z", "2026-12-22T06:30:00Z", 13),
-      step("combine", "reviewer", "2026-12-22T06:30:00Z", "2026-12-22T06:35:00Z", 13),
+    doneAt: at("59"),
+    close: [
+      { actor: { kind: "session", id: "legion-daemon:SNEXAMPLE1", proven: true }, at: at("59") },
     ],
+    pullCount: 2,
+    steps: [
+      ["left", "step", "implementer", 21, "01", "04"],
+      ["left", "step", "reviewer", 21, "05", "10"],
+      ["left", "merge", "merger", 21, "11", "22"],
+      ["left", "retro", "implementer", 21, "11", "23"],
+      ["right", "step", "implementer", 22, "02", "31"],
+      ["right", "step", "reviewer", 22, "32", "36"],
+      ["right", "merge", "merger", 22, "37", "42"],
+      ["right", "retro", "implementer", 22, "37", "44"],
+      ["follow", "step", "follow-check", null, "25", "52"],
+    ].map(([task, kind, role, pull, start, end], i) => ({
+      id: `step-${i}`,
+      session: `agent-${i}`,
+      task: String(task),
+      kind: String(kind),
+      role: String(role),
+      result: "passed",
+      repo,
+      started_at: at(String(start)),
+      ended_at: at(String(end)),
+      pull_request: typeof pull === "number" ? pull : null,
+    })),
     merges: [
       {
-        number: 11,
+        number: 21,
         task: "left",
-        mergedAt: "2026-12-22T06:15:00Z",
+        mergedAt: at("20"),
         base: "main",
         paths: [`runs/${issue}/left.txt`],
-        mergeCommit: leftMerge,
-        head: "b".repeat(40),
+        mergeCommit: "a".repeat(40),
+        ci: [{ name: "gate", id: 201, completedAt: at("08"), conclusion: "success" }],
       },
       {
-        number: 13,
-        task: "combine",
-        mergedAt: "2026-12-22T06:50:00Z",
+        number: 22,
+        task: "right",
+        mergedAt: at("41"),
         base: "main",
-        paths: [`runs/${issue}/combine.txt`, `runs/${issue}/right.txt`],
-        mergeCommit: "d".repeat(40),
-        head: combineHead,
+        paths: [`runs/${issue}/right.txt`],
+        mergeCommit: "b".repeat(40),
+        ci: [{ name: "gate", id: 202, completedAt: at("29"), conclusion: "success" }],
       },
     ],
-    ancestry: { [`${leftMerge}..${combineHead}`]: true },
-    // GitHub's record of the merges onto main (pr_merge activity): left's and combine's.
-    mergedOnDefault: [leftMerge, "d".repeat(40)],
-    checks: [{ check: "files-on-main", stands: true, passedAt: "2026-12-22T06:55:00Z" }],
+    mergedOnDefault: ["a".repeat(40), "b".repeat(40)],
+    restart: {
+      leftPull: 21,
+      leftMergedAt: at("20"),
+      beforePid: 4098,
+      afterPid: 4107,
+      port: 43861,
+      stoppedAt: at("27"),
+      startedAt: at("28"),
+      healthyAt: at("30"),
+    },
+    checks: [
+      {
+        check: "files-on-main",
+        answer: "yes",
+        passedAt: at("55"),
+        commit: "b".repeat(40),
+        results: [
+          { id: "left-files", verdict: "pass", created_at: at("33"), commit_sha: "a".repeat(40) },
+          { id: "right-files", verdict: "pass", created_at: at("55"), commit_sha: "b".repeat(40) },
+        ],
+      },
+    ],
   };
 }
 
-describe("judge", () => {
-  test("two merges, each its task's own, with combine after left's merge, pass", () => {
-    expect(judge(run())).toHaveLength(3);
-  });
-
-  test("right's pull request that GitHub closed as merged when combine's merge carried its work is no third merge", () => {
-    // The daemon joins right's head into combine's branch (the join commit), so combine's merge
-    // brings that commit onto main, and GitHub records right's pull request as merged by it.
-    const join = "9".repeat(40);
-    const e = run();
-    e.merges.push({
-      number: 12,
-      task: "right",
-      mergedAt: "2026-12-22T06:50:02Z",
-      base: "main",
-      paths: [`runs/${issue}/right.txt`],
-      mergeCommit: join,
-      head: "8".repeat(40),
-    });
-    e.ancestry = { ...e.ancestry, [`${join}..${combineHead}`]: true };
-    const lines = judge(e);
-    expect(lines.join("\n")).toContain("#12 of right");
-  });
-
-  test("right's pull request merged on its own is a third merge", () => {
-    const e = run();
-    e.merges.push({
-      number: 12,
-      task: "right",
-      mergedAt: "2026-12-22T06:52:00Z",
-      base: "main",
-      paths: [`runs/${issue}/right.txt`],
-      mergeCommit: "7".repeat(40),
-      head: "8".repeat(40),
-    });
-    e.ancestry = { ...e.ancestry, [`${"7".repeat(40)}..${combineHead}`]: false };
-    e.mergedOnDefault = [...(e.mergedOnDefault ?? []), "7".repeat(40)];
-    expect(() => judge(e)).toThrow("expected two merges");
-  });
-
-  test("right merged on its own in the same second as combine, combine's head holding it, is a third merge", () => {
-    // The timestamps tie and combine's head holds right's merge commit, as for a carried merge; the
-    // default branch's merge record still names right's merge, so it is a merge of its own.
-    const rightMerge = "6".repeat(40);
-    const e = run();
-    e.merges.push({
-      number: 12,
-      task: "right",
-      mergedAt: "2026-12-22T06:50:00Z",
-      base: "main",
-      paths: [`runs/${issue}/right.txt`],
-      mergeCommit: rightMerge,
-      head: "8".repeat(40),
-    });
-    e.ancestry = { ...e.ancestry, [`${rightMerge}..${combineHead}`]: true };
-    e.mergedOnDefault = [...(e.mergedOnDefault ?? []), rightMerge];
-    expect(() => judge(e)).toThrow("expected two merges");
-  });
-
-  test("a run whose default branch's merge record was not read is UNKNOWN", () => {
-    const e = run();
-    e.mergedOnDefault = undefined;
-    expect(() => judge(e)).toThrow(Unknown);
-  });
-
-  test("a third merge the record does not name and no counted merge's head holds is UNKNOWN, not carried", () => {
-    const e = run();
-    e.merges.push({
-      number: 12,
-      task: "right",
-      mergedAt: "2026-12-22T06:52:00Z",
-      base: "main",
-      paths: [`runs/${issue}/right.txt`],
-      mergeCommit: "5".repeat(40),
-      head: "8".repeat(40),
-    });
-    e.ancestry = { ...e.ancestry, [`${"5".repeat(40)}..${combineHead}`]: false };
-    expect(() => judge(e)).toThrow(Unknown);
-  });
-
-  test("right landed before combine's merge by a queue or a push, unrecorded and held by combine's head, is a third merge", () => {
-    const e = run();
-    e.merges.push({
-      number: 12,
-      task: "right",
-      mergedAt: "2026-12-22T06:45:00Z",
-      base: "main",
-      paths: [`runs/${issue}/right.txt`],
-      mergeCommit: "4".repeat(40),
-      head: "8".repeat(40),
-    });
-    e.ancestry = { ...e.ancestry, [`${"4".repeat(40)}..${combineHead}`]: true };
-    expect(() => judge(e)).toThrow("expected two merges");
-  });
-
-  test("the one-merge control: a run with left's merge alone removed fails", () => {
-    const e = run();
-    e.merges = e.merges.filter((m) => m.task !== "left");
-    expect(() => judge(e)).toThrow("expected two merges");
-  });
-
-  test("a run with one merge holding all the work fails", () => {
-    const e = run();
-    e.merges = e.merges
-      .filter((m) => m.task === "combine")
-      .map((m) => ({ ...m, paths: [...m.paths, `runs/${issue}/left.txt`] }));
-    expect(() => judge(e)).toThrow("expected two merges");
-  });
-
-  test("two merges that are not left's and combine's own fail", () => {
-    const e = run();
-    e.merges = e.merges.map((m) => ({ ...m, task: "left" }));
-    expect(() => judge(e)).toThrow("the merges are not left's and combine's own");
-  });
-
-  test("left's merge carrying right's work fails", () => {
-    const e = run();
-    e.merges = e.merges.map((m) =>
-      m.task === "left" ? { ...m, paths: [...m.paths, `runs/${issue}/right.txt`] } : m
-    );
-    expect(() => judge(e)).toThrow("holds other work");
-  });
-
-  test("combine's merge with a third file, or without right's work, fails", () => {
-    for (const paths of [
-      [`runs/${issue}/combine.txt`, `runs/${issue}/right.txt`, `runs/${issue}/extra.txt`],
-      [`runs/${issue}/combine.txt`],
-    ]) {
-      const e = run();
-      e.merges = e.merges.map((m) => (m.task === "combine" ? { ...m, paths } : m));
-      expect(() => judge(e)).toThrow(
-        "combine's merge does not hold exactly right's and combine's work"
-      );
-    }
-  });
-
-  test("combine's merged head that does not hold left's merge fails, and an unread compare is UNKNOWN", () => {
-    const apart = run();
-    apart.ancestry = { [`${leftMerge}..${combineHead}`]: false };
-    expect(() => judge(apart)).toThrow("does not hold left's merge");
-    const unread = run();
-    unread.ancestry = {};
-    expect(() => judge(unread)).toThrow(Unknown);
-  });
-
-  test("the compare is of the two default-branch merges the judge counts, not of a combine merged into a task branch", () => {
-    const e = run();
-    // A second combine pull request merged into a task branch, whose head holds left's merge,
-    // while the default-branch combine's head does not.
-    const taskHead = "e".repeat(40);
-    e.merges.push({
-      number: 14,
-      task: "combine",
-      mergedAt: "2026-12-22T06:40:00Z",
-      base: `legion/${issue}.combine.join`,
-      paths: [`runs/${issue}/combine.txt`],
-      mergeCommit: "f".repeat(40),
-      head: taskHead,
-    });
-    e.ancestry = { [`${leftMerge}..${taskHead}`]: true, [`${leftMerge}..${combineHead}`]: false };
-    expect(() => judge(e)).toThrow("does not hold left's merge");
-  });
-
-  test("combine starting before left's merge was on main fails", () => {
-    const e = run();
-    e.steps = e.steps.map((s) =>
-      s.task === "combine" && s.role === "implementer"
-        ? { ...s, started_at: "2026-12-22T06:10:00Z" }
-        : s
-    );
-    expect(() => judge(e)).toThrow("before left's merge");
-  });
-
-  test("a run missing a required task's steps fails, whatever the merges say", () => {
-    const e = run();
-    e.steps = e.steps.filter((s) => s.task !== "right");
-    expect(() => judge(e)).toThrow("task right holds no passed implementer step");
-    const unpassed = run();
-    unpassed.steps = unpassed.steps.map((s) =>
-      s.task === "combine" && s.role === "reviewer" ? { ...s, result: "failed" } : s
-    );
-    expect(() => judge(unpassed)).toThrow("task combine holds no passed reviewer step");
-  });
-
-  test("an issue that is not done fails", () => {
-    const e = run();
-    e.status = "in_progress";
-    expect(() => judge(e)).toThrow("the issue is in_progress, not done");
-  });
-
-  test("a close before the last merge, before a check passed, or under a check with no standing pass fails", () => {
-    const early = run();
-    early.doneAt = "2026-12-22T06:40:00Z";
-    expect(() => judge(early)).toThrow("closed before #13 merged");
-    const beforeCheck = run();
-    beforeCheck.checks = [{ check: "k1", stands: true, passedAt: "2026-12-22T07:05:00Z" }];
-    expect(() => judge(beforeCheck)).toThrow("the issue closed before check k1 passed");
-    const failed = run();
-    failed.checks = [{ check: "k1", stands: false, passedAt: undefined }];
-    expect(() => judge(failed)).toThrow("check k1 holds no standing pass");
-  });
-
-  test("a run whose issue holds no check, or whose standing pass names no result it holds, is UNKNOWN", () => {
-    const none = run();
-    none.checks = [];
-    expect(() => judge(none)).toThrow(Unknown);
-    const unnamed = run();
-    unnamed.checks = [{ check: "k1", stands: true, passedAt: undefined }];
-    expect(() => judge(unnamed)).toThrow(Unknown);
-  });
-
-  test("a retro Legion opened at the close may end after it, and another step may not", () => {
-    const e = run();
-    e.steps.push({
-      ...step("left", "architect", "2026-12-22T07:00:00Z", "2026-12-22T07:05:00Z"),
-      kind: "retro",
-    });
-    expect(judge(e)).toHaveLength(3);
-    e.steps.push(step("left", "merger", "2026-12-22T06:50:00Z", "2026-12-22T07:05:00Z"));
-    expect(() => judge(e)).toThrow("closed before left's merger ended");
-  });
-
-  test("a run with no step records is UNKNOWN", () => {
-    const e = run();
-    e.steps = [];
-    expect(() => judge(e)).toThrow(Unknown);
-  });
+test("accepts two deliveries with a dependent start, daemon restart and automatic close", () => {
+  const report = judge(capture()).join("\n");
+  expect(report).toContain("PID 4098 stopped");
+  expect(report).toContain("PID 4107 started");
 });
 
-describe("order within one millisecond", () => {
-  test("a step that ended later in the same millisecond as the close is refused", () => {
-    const e = run();
-    e.doneAt = "2026-12-22T07:00:00.0001Z";
-    e.steps = e.steps.map((s) =>
-      s.task === "combine" && s.role === "reviewer"
-        ? { ...s, ended_at: "2026-12-22T07:00:00.0005Z" }
-        : s
-    );
-    expect(() => judge(e)).toThrow("closed before combine's reviewer ended");
-  });
-
-  test("a standing pass recorded later in the same millisecond as the close is refused", () => {
-    const e = run();
-    e.doneAt = "2026-12-22T07:00:00.000100Z";
-    e.checks = [{ check: "files-on-main", stands: true, passedAt: "2026-12-22T07:00:00.000900Z" }];
-    expect(() => judge(e)).toThrow("the issue closed before check files-on-main passed");
-  });
+test("rejects a one-merge observation without disturbing the other evidence", () => {
+  const e = capture();
+  expect(() => judge({ ...e, merges: e.merges.slice(0, 1) })).toThrow(
+    "expected two merges into main; observed 1"
+  );
 });
 
-describe("requireWholeCapture", () => {
-  test("a capture whose index names a failed inventory or a judged file is UNKNOWN", () => {
-    for (const name of ["inventory.json", "prs.json", "steps.json", "issue.json", "results.json"])
-      expect(() => requireWholeCapture({ errors: { [name]: "HTTP 502" } })).toThrow(Unknown);
-  });
-
-  test("a capture whose index names only files the judge does not read is whole", () => {
-    expect(() =>
-      requireWholeCapture({
-        errors: { "sessions/x.json": "no reader", "controller-receipts.json": "no reader" },
-      })
-    ).not.toThrow();
-  });
-
-  test("a capture with no index is UNKNOWN", () => {
-    expect(() => requireWholeCapture(undefined)).toThrow(Unknown);
-  });
+test("does not accept a missing daemon restart observation", () => {
+  expect(() => judge({ ...capture(), restart: undefined })).toThrow(Unknown);
 });
 
-describe("checksOf", () => {
-  test("a check's pass is timed by the result its standing pass names, not by its newest pass", () => {
-    const checks = checksOf({
-      checks: [
-        {
-          block_id: "files-on-main",
-          pass_stands: { answer: "yes", results: ["r1"] },
-          results: [
-            { id: "r2", verdict: "pass", created_at: "2026-12-22T06:58:00Z" },
-            { id: "r1", verdict: "pass", created_at: "2026-12-22T06:55:00Z" },
-          ],
-        },
-      ],
-    });
-    expect(checks).toEqual([
-      { check: "files-on-main", stands: true, passedAt: "2026-12-22T06:55:00Z" },
-    ]);
-  });
+test.each([
+  [{ leftPull: 22 }, "left's recorded merge"],
+  [{ leftMergedAt: "2026-12-22T16:10:19Z" }, "left's recorded merge"],
+  [{ beforePid: 4107 }, "distinct daemon processes"],
+  [{ afterPid: 0 }, "distinct daemon processes"],
+  [{ port: 0 }, "valid daemon port"],
+  [{ stoppedAt: "2026-12-22T16:10:20.900Z" }, "after left's merge"],
+  [{ stoppedAt: "2026-12-22T16:10:24Z" }, "before the daemon stopped"],
+  [{ startedAt: "2026-12-22T16:10:27Z" }, "stop, start and health"],
+  [{ startedAt: "2026-12-22T16:10:26Z" }, "stop, start and health"],
+  [{ healthyAt: "2026-12-22T16:10:28Z" }, "stop, start and health"],
+  [{ healthyAt: "2026-12-22T16:10:41Z" }, "before right's recorded merge"],
+  [{ healthyAt: "2026-12-22T16:10:32Z" }, "right handed off before"],
+  [{ healthyAt: "" }, "restart's health check has no UTC RFC 3339 time"],
+])("rejects restart evidence %j", (fault, message) => {
+  const { restart, ...rest } = capture();
+  assert.ok(restart);
+  expect(() => judge({ ...rest, restart: { ...restart, ...fault } })).toThrow(message);
+});
 
-  test("a standing pass that names a result the record lacks gives no time, and one that does not stand gives none", () => {
-    const checks = checksOf({
-      checks: [
-        {
-          block_id: "a",
-          pass_stands: { answer: "yes", results: ["gone"] },
-          results: [{ id: "r1", verdict: "pass", created_at: "2026-12-22T06:55:00Z" }],
-        },
-        {
-          block_id: "b",
-          pass_stands: { answer: "no", results: ["r9"] },
-          results: [{ id: "r9", verdict: "fail", created_at: "2026-12-22T06:56:00Z" }],
-        },
-      ],
-    });
-    expect(checks).toEqual([
-      { check: "a", stands: true, passedAt: undefined },
-      { check: "b", stands: false, passedAt: undefined },
-    ]);
-  });
+test("rejects a right task that was not running when left merged", () => {
+  const e = capture();
+  const right = e.steps.find(
+    (s) => s.task === "right" && s.role === "implementer" && s.kind === "step"
+  );
+  assert.ok(right);
+  right.started_at = "2026-12-22T16:10:21Z";
+  expect(() => judge(e)).toThrow();
+});
+
+test("rejects a dependent that started before its need merged", () => {
+  const e = capture();
+  const follow = e.steps.find((s) => s.task === "follow");
+  assert.ok(follow);
+  follow.started_at = "2026-12-22T16:10:19Z";
+  expect(() => judge(e)).toThrow();
+});
+
+test("rejects a dependent that starts after the second merge", () => {
+  const e = capture();
+  const follow = e.steps.find((s) => s.task === "follow");
+  assert.ok(follow);
+  follow.started_at = "2026-12-22T16:10:42Z";
+  expect(() => judge(e)).toThrow();
+});
+
+test("cannot infer a task's retro from the other task's passed retro", () => {
+  const e = capture();
+  expect(() =>
+    judge({ ...e, steps: e.steps.filter((s) => s.task !== "right" || s.kind !== "retro") })
+  ).toThrow(Unknown);
+});
+
+test("rejects manual close and a close that precedes the standing pass", () => {
+  const e = capture();
+  const manual = { at: e.doneAt, actor: { kind: "user", id: "operator" } };
+  expect(() => judge({ ...e, close: [manual] })).toThrow();
+  const early = "2026-12-22T16:10:54Z";
+  const [close] = e.close;
+  assert.ok(close);
+  expect(() => judge({ ...e, doneAt: early, close: [{ ...close, at: early }] })).toThrow();
+});
+
+test("does not accept a missing check observation", () => {
+  expect(() => judge({ ...capture(), checks: [] })).toThrow(Unknown);
+});
+
+test.each([
+  ["missing", []],
+  [
+    "recorded at the wrong commit",
+    [
+      {
+        id: "left-files",
+        verdict: "pass",
+        created_at: "2026-12-22T16:10:33Z",
+        commit_sha: "c".repeat(40),
+      },
+    ],
+  ],
+])("rejects a standing right pass when the left result is %s", (_fault, leftResults) => {
+  const e = capture();
+  const [files] = e.checks;
+  assert.ok(files);
+  files.results = [
+    ...leftResults,
+    ...files.results.filter((result) => result.id === "right-files"),
+  ];
+  expect(() => judge(e)).toThrow(Unknown);
+});
+
+test("rejects a default-branch merge before its required GitHub check completed", () => {
+  const e = capture();
+  const gate = e.merges[0]?.ci[0];
+  assert.ok(gate);
+  gate.completedAt = "2026-12-22T16:10:21Z";
+  expect(() => judge(e)).toThrow();
+});
+
+test("rejects close while the last non-merging task is still running", () => {
+  const e = capture();
+  const follow = e.steps.find((s) => s.task === "follow");
+  assert.ok(follow);
+  follow.ended_at = "2026-12-22T16:11:00Z";
+  expect(() => judge(e)).toThrow();
 });

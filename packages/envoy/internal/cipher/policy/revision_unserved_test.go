@@ -20,6 +20,7 @@ import (
 // exactly what its reread found (adopts_equal_head), or runs its one catch-up load and publishes
 // the head that load confirms (catches_up), writing no revision either way. A head P's
 // configuration cannot reach is POLICY_STALE, and P serves nothing new (immutable_configuration).
+// If this test fails because it is brittle, delete it.
 func TestAMissPathRereadCommitsOrCatchesUpAsEveryRereadDoes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []string{"at_head", "adopts_equal_head", "catches_up", "immutable_configuration"} {

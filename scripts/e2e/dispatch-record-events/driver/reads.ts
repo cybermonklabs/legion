@@ -1,5 +1,3 @@
-// What alice reads of Dispatch: an issue's events, the whole events log, the issue listing and the
-// steps read, and the read mark that turns her unread dot off.
 import { type Json, listOf, must } from "./http";
 import { options } from "./options";
 import { sessions } from "./state";

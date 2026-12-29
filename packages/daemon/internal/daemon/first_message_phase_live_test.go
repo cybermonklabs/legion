@@ -4,7 +4,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -28,107 +27,53 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestFirstMessagePrecedesPhaseWorkLive opens testing while the tester's first message is held.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
-	run := startFirstMessagePhase(t, "scripts/e2e/first-message-phase.sh", "First-message phase proof")
-	r, issue, implementer, tester, call := run.r, run.issue, run.implementer, run.tester, run.call
-	pointFirstMessageModel(t, r, run.model.url)
-	completionReached, releaseCompletion := holdFirstPhaseCompletion(t, r)
+	r := startFirstMessageRig(t, "scripts/e2e/first-message-phase.sh", "First-message phase proof", nil)
+	issue := firstMessageIssue(t, r, "First-message phase proof", true)
+	client := firstMessageTaskClient(t, r, r.scratch.base)
+	seedFirstMessageTasks(t, r, client, issue, firstMessageLiveRepository, false)
+	serveFirstMessageGitHub(t, r, issue, firstMessageLiveRepository)
+	tester := r.token(issue, claim.RoleTester)
 	r.boot()
-	call.awaitReached(t, 3*time.Minute)
-	if _, found := r.heldClaim(implementer); !found {
-		t.Fatal("implementer has no registered session")
-	}
-	call.release()
-	select {
-	case <-completionReached:
-	case <-time.After(3 * time.Minute):
-		t.Fatal("the implementer's handoff did not reach the daemon")
-	}
+	r.awaitReady(r.token(issue, claim.RoleImplementer))
+
 	r.front.blockRole(tester)
 	text := "FIRST-PHASE-MESSAGE-" + issue
+	wake := firstMessageLastWake(r, tester, true)
 	if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), text, nil, "phase-first-"+issue, rigLaunchSession); err != nil {
 		t.Fatal(err)
 	}
-	firstMessageAwaitBlockedStart(t, r, tester)
-	if _, found := r.heldClaim(tester); !found {
-		t.Fatal("tester claim disappeared")
-	}
-	pane := r.rt.current(tester)
-	pid := pane.pid
-	releaseCompletion()
-	if answer := call.awaitResult(t, 3*time.Minute); answer.isError {
-		t.Fatalf("implementer handoff: %s", answer.text)
-	}
-	r.await("testing to open while the first message is held", 3*time.Minute, func() bool { return r.issue(issue).Phase == phase.Testing })
-	var phaseStart int64
-	r.await("the tester's phase start to be queued", 3*time.Minute, func() bool {
-		err := r.st.Pool().QueryRow(testwait.Context(t), `select id from outbox
-			where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
-			and payload->>'role' = 'tester' and payload->>'phase' = 'testing'`, issue).Scan(&phaseStart)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false
+	firstMessageAwaitWakeAck(t, r, tester, true, wake)
+	assertNoFirstMessageClaim(t, r, tester)
+
+	firstMessageMakeChecksReady(t, r, client, issue, firstMessageLiveRepository.head)
+	var pid int
+	r.await("the authorized tester process to reach its held role registration", 3*time.Minute, func() bool {
+		if pane := r.rt.current(tester); pane != nil && r.front.heldRole(tester) {
+			pid = pane.pid
+			return pid > 0
 		}
-		if err != nil {
-			t.Fatalf("read the tester's phase start: %v", err)
-		}
-		return true
+		return false
 	})
-	if err := store.Transact(testwait.Context(t), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		due, err := r.records.DueRows(ctx, tx, r.cfg.Project, issue, nil, time.Now().Add(time.Hour))
-		if err != nil {
-			return err
-		}
-		for _, row := range due {
-			if row.ID == phaseStart {
-				t.Fatalf("phase start %d is due before the first message starts a turn", phaseStart)
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("read due starts: %v", err)
-	}
-	during, found := r.heldClaim(tester)
-	if !found || during.Pending != nil {
-		t.Fatalf("tester before releasing the message = %+v, found %t; want no phase delivery", during, found)
-	}
 	r.front.unblockRole(tester)
 	firstMessageAwaitInput(t, r, tester, text)
-	before, found := r.heldClaim(tester)
-	if !found || before.Session == "" {
-		t.Fatal("tester has no session after its first message")
-	}
-	storedBefore, found := firstMessageRecordedClaim(t, r, tester)
-	if !found || storedBefore.SessionAgent != "step:2:p" {
-		t.Fatalf("tester agent before its phase = %q, found %t; want step:2:p", storedBefore.SessionAgent, found)
-	}
-	waitFirstMessageStartSettled(t, r, issue, tester)
-	r.await("testing work in the same tester session", 3*time.Minute, func() bool {
-		held, exists := r.heldClaim(tester)
-		if !exists || held.SessionFile == "" {
+	attempt, launch := firstMessageTaskAttempt(t, r, client, issue, claim.RoleTester)
+	r.await("the authorized testing work to reach the same tester session", 3*time.Minute, func() bool {
+		held, found := r.heldClaim(tester)
+		if !found || held.SessionFile == "" {
 			return false
 		}
-		data, err := os.ReadFile(held.SessionFile)
-		return err == nil && strings.Contains(string(data), "Phase: testing")
+		body, err := os.ReadFile(held.SessionFile)
+		return err == nil && strings.Contains(string(body), attempt.ID) && strings.Contains(string(body), " as tester.")
 	})
-	after, found := r.heldClaim(tester)
-	if !found || after.Session != before.Session || r.rt.current(tester).pid != pid {
-		t.Fatalf("tester changed session or process: before %s/%d, after %+v", before.Session, pid, after)
+	after := r.claim(tester)
+	if current := r.rt.current(tester); current == nil || current.pid != pid || after.Session != launch.Session {
+		t.Fatalf("the tester receiving both inputs is not Dispatch's session %s in process %d: %+v", launch.Session, pid, after)
 	}
-	storedAfter, found := firstMessageRecordedClaim(t, r, tester)
-	if !found || storedAfter.SessionAgent != storedBefore.SessionAgent {
-		t.Fatalf("tester agent after its phase = %q, found %t; want %q", storedAfter.SessionAgent, found, storedBefore.SessionAgent)
-	}
-	assertOneFirstMessageProcess(t, r, tester)
+	firstMessageAwaitKeptTaskInput(t, r, tester, text)
 }
 
-// firstMessagePhase is a first-message phase proof's run before its boot: the rig, the issue in
-// implementing on scratch Dispatch with its plan and an open pull request, the implementer seeded
-// with its task, no claim of the tester yet, and the completion stand-in with the implementer's
-// handoff_complete armed and held (TestFirstMessagePrecedesPhaseWorkLive,
-// TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive).
 type firstMessagePhase struct {
 	r                   *rig
 	issue               string
@@ -137,9 +82,6 @@ type firstMessagePhase struct {
 	call                *paneCall
 }
 
-// startFirstMessagePhase starts that run on script's rig, its issue titled title. The profile
-// still names the rig's own model until the proof points it at the stand-in, or at a model of its
-// own in front of the stand-in (pointFirstMessageModel).
 func startFirstMessagePhase(t *testing.T, script, title string) firstMessagePhase {
 	t.Helper()
 	r := startFirstMessageRig(t, script, title, nil)
@@ -150,7 +92,6 @@ func startFirstMessagePhase(t *testing.T, script, title string) firstMessagePhas
 		map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
 	r.cfg.DispatchURL, r.cfg.DispatchTokenFile = r.scratch.base, r.rt.dispatchTokenFile
 
-	// Reuse the completion proof's real jj workspace, GitHub stub and Dispatch handoff writer.
 	completion := &lateCompletionLive{liveAgentProof: r.liveAgentProof, key: issue,
 		title: title, number: 123, home: r.home, profile: r.profile,
 		dispatch: &handoffDispatch{scratchDispatch: r.scratch, client: &http.Client{Timeout: 10 * time.Second}}}
@@ -160,8 +101,6 @@ func startFirstMessagePhase(t *testing.T, script, title string) firstMessagePhas
 	model := newCompletionStandin(t, rigModelProvider, runtime.BackendOmp)
 	call := model.arm("Prove the first message.", map[string]any{"op": "handoff_complete", "summary": "Implemented and pushed the change.",
 		"report": completion.report("implement")}, true)
-	// After the stand-in's own cleanup is registered, so it runs first and lets a held answer go
-	// before the stand-in's server waits for it.
 	t.Cleanup(call.release)
 
 	implementer := r.token(issue, claim.RoleImplementer)
@@ -186,8 +125,6 @@ func startFirstMessagePhase(t *testing.T, script, title string) firstMessagePhas
 	return firstMessagePhase{r: r, issue: issue, implementer: implementer, tester: tester, model: model, call: call}
 }
 
-// pointFirstMessageModel has the profile name base as its model's base URL in place of the rig's
-// own stand-in, before the boot launches any pane.
 func pointFirstMessageModel(t *testing.T, r *rig, base string) {
 	t.Helper()
 	models := filepath.Join(r.home, ".omp", "profiles", r.profile, "agent", "models.yml")
@@ -201,7 +138,6 @@ func pointFirstMessageModel(t *testing.T, r *rig, base string) {
 	writeProofFile(t, models, strings.Replace(string(body), r.standin.url, base, 1))
 }
 
-// holdFirstPhaseCompletion delays the real tool's request before it reaches the daemon.
 func holdFirstPhaseCompletion(t *testing.T, r *rig) (<-chan struct{}, func()) {
 	t.Helper()
 	target, err := url.Parse(r.cfg.DaemonURL)

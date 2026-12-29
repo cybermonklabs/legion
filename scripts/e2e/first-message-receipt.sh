@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Run the first-message receipt proof against the current listener and Dispatch.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)

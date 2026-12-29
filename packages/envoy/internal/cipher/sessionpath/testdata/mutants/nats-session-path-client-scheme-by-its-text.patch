@@ -1,0 +1,16 @@
+# nats-session-path-client-scheme-by-its-text: an address whose scheme nats.go reads as tls is read by its text, so a plain server of its list is greeted without TLS.
+# package: ./natsurl/
+# must fail: TestAsksForTLSReadsTheSchemeAsTheClientDoes
+--- a/packages/envoy/natsurl/natsurl.go
++++ b/packages/envoy/natsurl/natsurl.go
+@@ -97,8 +97,8 @@
+ // AsksForTLS reports whether server is written with the scheme that makes nats.go ask every server of
+ // its list for TLS.
+ func AsksForTLS(server string) bool {
+-	parsed, err := url.Parse(server)
+-	return err == nil && strings.Contains(server, "://") && (parsed.Scheme == "tls" || parsed.Scheme == "wss")
++	scheme, _, named := strings.Cut(server, "://")
++	return named && (strings.EqualFold(scheme, "tls") || strings.EqualFold(scheme, "wss"))
+ }
+ 
+ func UserinfoPastHost(parsed *url.URL) bool {

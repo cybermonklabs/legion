@@ -14,8 +14,6 @@ import {
 } from "./AskThread";
 import { QuoteRecoveryPlace, useQuoteRecovery } from "./quote-recovery-place";
 
-/** The collapsed thread takes the thread's inputs, but owns when its composer is shown.
- *  The host's order places its disclosure and composer (`composerFirst`). */
 type AskThreadDisclosureProps = Pick<
   AskThreadProps,
   | "ask"
@@ -86,13 +84,6 @@ export function AskThreadDisclosure({
   const replyCount = (thread.data?.replies ?? []).length;
   if (replyCount === 0 && !takesReply(ask) && unsentReply === "") return null;
 
-  // The composer follows the control that reveals it, so the next Tab from the control lands in
-  // the field and a screen reader meets the expanded panel right after its button. The control is
-  // "Write a reply" so a screen reader can tell it from the form's own "Reply" submit button.
-  // The pair sits where the order puts a reply box: next to the newest message.
-  // A change of order swaps the thread with the composer, so the thread is keyed: React moves the
-  // same `AskThread` rather than drawing a new one in its slot, and the replies the reader
-  // unfolded (`showAllReplies`) stay unfolded.
   const threadNode =
     replyCount === 0 ? null : (
       <AskThread
@@ -109,9 +100,6 @@ export function AskThreadDisclosure({
         unread={unread}
       />
     );
-  // An open ask takes no reply composer: a reply the reader typed while it was settled, before it
-  // opened again, stands in the composer's place, read-only (`useUnsentReply`). One typed while it
-  // was open, in the host that replies while it is open, is that host's and draws nothing here.
   const composer = !takesReply(ask) ? (
     unsentReply === "" ? null : (
       <UnsentReply className="mt-3" text={unsentReply} />

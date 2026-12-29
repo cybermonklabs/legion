@@ -5,17 +5,15 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
-// The read route writes the lines that `dispatch spec-form` prints of a document's findings
-// (finding_lines), so the command holds no copy of their words. Each finding's line is the line
-// that the refusal of an approval request writes for that finding, from the one builder of both
-// (specform). For a version that the gate refuses, a head that counts the texts that break the
-// form comes first, as the refusal's head counts them. A document out of scope gets the lines of
-// its findings and no head, since nothing refuses its approval.
+// If this test fails because it is brittle, delete it.
 func TestTheReadRouteWritesEachFindingInTheLineOfTheRefusal(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	spec := "# Spec\n\n" +
 		formRequirement("store-comment", "Dispatch stores each comment. Dispatch indexes each comment. Dispatch shows each comment.") +
 		formRequirement("keep-record", "Dispatch keeps each record. Dispatch reads each record. Dispatch shows each record.")

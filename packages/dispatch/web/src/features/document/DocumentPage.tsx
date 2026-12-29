@@ -1,8 +1,8 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
-import { api, isSubscriberNotFound, removedEvenIfGone } from "../../api/client";
+import { api } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { dangerText } from "../../theme/shell-classes";
@@ -12,8 +12,9 @@ import { ArtifactNotFound, ArtifactQueryStates } from "../artifacts/ArtifactQuer
 import { DeletedDocumentRoute } from "../artifacts/DeletedDocument";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
+import { unsubscribeFailure } from "../issue/unsubscribe-words";
+import { subscribedDocument, useUnsubscribe } from "../issue/useUnsubscribe";
 import { KeptEditsNotFound } from "../kept-edits/KeptEdits";
-import { useCachedAgentText } from "../refs/AgentName";
 import { buildProjectPath, parseProjectPath } from "../refs/page-routes";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { usePageReadsPending } from "../refs/reference-reads-together";
@@ -21,51 +22,25 @@ import { buildDispatchReference, documentRoute as documentReferenceRoute } from 
 import { firstHighlightTerm } from "../search/search-model";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useSelectionBarKeys } from "../threads/quote-reply";
-import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { useProjectArtifact } from "./useProjectArtifact";
 
-/**
- * The document's subscribed agents, with the unsubscribe the reader makes from that list and the
- * refusal and Retry of that unsubscribe. All of it is the document's alone, and the page stays
- * mounted as the reader moves to another document - by a link in its text, or by Referenced by -
- * so the page keys this by the document (`DocumentPage`): each document is drawn with an
- * unsubscribe of its own, never under another document's refusal with that document's
- * unsubscribe as its Retry.
- */
 function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): ReactNode {
-  const queryClient = useQueryClient();
   const subscribers = useQuery({
     queryKey: ["subscribers", artifact.id],
     queryFn: () => api.getArtifactSubscribers(artifact.id),
   });
-  const agentText = useCachedAgentText();
-  // The press carries the document it unsubscribes from, its id and its name: the route takes the
-  // id, and the sentence of a stopped unsubscribe the name, from the press rather than from the
-  // render the write runs under.
-  const unsubscribe = useKeyedWrite({
-    label: ({ name, sessionId }: { artifactId: string; name: string; sessionId: string }) =>
-      `${agentText.sessionText(sessionId, subscribers.data?.find((row) => row.session_id === sessionId)?.title)} unsubscribed from ${name}`,
-    // An unsubscribe made again after one that landed finds the session no longer subscribed
-    // (`404 SUBSCRIBER_NOT_FOUND`), which is the unsubscribe done (`removedEvenIfGone`).
-    method: "DELETE",
-    write: async ({ artifactId, sessionId }, bounds) => {
-      await removedEvenIfGone(
-        api.unsubscribeArtifactSession(artifactId, sessionId, bounds),
-        isSubscriberNotFound
-      );
-    },
-    onSuccess: (_result, { artifactId }) =>
-      void queryClient.invalidateQueries({ queryKey: ["subscribers", artifactId] }),
-  });
+  const unsubscribe = useUnsubscribe(
+    subscribedDocument(artifact.id, artifact.name),
+    subscribers.data
+  );
 
   return (
     <>
       <SubscribedAgents
-        onUnsubscribe={(sessionId) =>
-          unsubscribe.mutate({ artifactId: artifact.id, name: artifact.name, sessionId })
-        }
+        onUnsubscribe={unsubscribe.mutate}
         ownerLabel={`${artifact.project}/${artifact.slug}`}
         subscribers={subscribers.isError ? [] : (subscribers.data ?? [])}
+        unsubscribing={unsubscribe.isPending ? unsubscribe.variables : undefined}
       />
       {subscribers.isError ? (
         <QueryError
@@ -77,13 +52,7 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
       ) : null}
       {unsubscribe.isError ? (
         <QueryError
-          message={
-            stoppedNote(
-              unsubscribe,
-              `this agent's unsubscribe from “${(unsubscribe.variables ?? artifact).name}”`,
-              "made"
-            ) ?? "Could not unsubscribe this agent."
-          }
+          message={unsubscribeFailure(unsubscribe.error)}
           onRetry={unsubscribe.retry}
           retrying={unsubscribe.isPending}
         />
@@ -107,14 +76,10 @@ export function DocumentPage(): ReactNode {
   }, []);
   const artifact = useProjectArtifact(documentRoute);
   usePageReadsPending(documentRoute !== undefined && artifact.isPending);
-  // Quote reply and Define on words of a comment or an ask in the document's margin
-  // (`threads/quote-reply.ts`).
   useSelectionBarKeys("document");
   const query = new URLSearchParams(location.search);
   const highlightTerm = firstHighlightTerm(query.get("q") ?? "");
   const project = documentRoute?.project;
-  // The title bar holds no markup, so a document's name goes in as the characters it is; the
-  // reading list's `document-page-title` (`DISPATCH_READING_SURFACES`) says why.
   useDocumentTitle(
     artifact.data === undefined || project === undefined
       ? "Document · Dispatch"
@@ -130,8 +95,6 @@ export function DocumentPage(): ReactNode {
     const keptEdits = (
       <KeptEditsNotFound owner={{ project: documentRoute.project }} slug={documentRoute.slug} />
     );
-    // A deleted document answers `410 ARTIFACT_DELETED`, which no read retries, so a reload of its
-    // address draws its deleted page at once.
     return (
       <ArtifactQueryStates
         deleted={

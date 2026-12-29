@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// taskRecords holds the report snapshot under test and a transaction that minted its runs, with
-// the runner's context of that transaction (scoped: its commit scope and its held record of the
-// project barrier, runnerTx).
 type taskRecords struct {
 	record.Store
 	tx     pgx.Tx
@@ -86,12 +83,8 @@ func (s taskRecords) Runs(ctx context.Context, _ pgx.Tx, issues []string) ([]rec
 	return s.Store.Runs(ctx, s.tx, issues)
 }
 
-// roundKey is the issue of the tests of a review round read by task.
 const roundKey = "LEGION-208"
 
-// roundSteps is the steps of task of roundKey, an implementer's, a tester's and a reviewer's at
-// places 1 to 3, each worked by its role's n-th agent: the role's own name for n 1, else its
-// numbered name (`reviewer-2`).
 func roundSteps(task string, n int) []record.PlanStep {
 	name := func(role string) claim.Agent {
 		if n == 1 {
@@ -106,11 +99,6 @@ func roundSteps(task string, n int) []record.PlanStep {
 	}
 }
 
-// roundIssue is roundKey with a plan of three tasks (roundSteps): a, whose steps are each role's
-// first agent's, running at the step at place aAt, b, whose steps are each role's second agent's,
-// at the step at place bAt, each on a branch of its own, and c, which needs both and waits.
-// The record stands at the phase its tasks derive (issuePhaseOfTasks), with a's and b's steps as
-// its running steps (record.RunningOf).
 func roundIssue(t *testing.T, aAt, bAt int) (record.Issue, *record.StoredPlan) {
 	t.Helper()
 	stored := &record.StoredPlan{
@@ -133,25 +121,6 @@ func roundIssue(t *testing.T, aAt, bAt int) (record.Issue, *record.StoredPlan) {
 	return issue, stored
 }
 
-// A start of the reviewer that names no round of its own (a wake, a start for news) is told the
-// round of its own task (RoundTask): where claims go by task, the reviewed commit and the entry
-// of the reviewer's row where that task stands, at the phase that task stands in; never the
-// reviewer's row now, which is the row of whichever task's reviewer entered last, nor the phase
-// the issue stands in, which is the phase of whichever running task comes first in today's order.
-// The start's task is the plan task it names, else the task whose step the agent of its claim runs,
-// else the task whose reviewer's step the plan names that agent for. On roundKey's plan, a's
-// reviewer reviewed head-a at entry 1 and b's reviewer-2 head-b at entry 2. With both tasks at
-// their reviewer's step, a wake of a's reviewer and a's start for news name head-a and entry 1, and
-// a wake of b's reviewer-2 names head-b and entry 2. With b back at its tester's step, the issue
-// stands in testing, and a wake of a's reviewer still names head-a and entry 1, while a wake of b's
-// reviewer-2 names none for both, since b stands in testing. A plan of one task and a run with no
-// plan rows name the round of the reviewer's row now at the issue's phase, as before: here a's
-// one task, whose reviewer's row now is the row of a step a later version took off a's line.
-//
-// The fault it catches is a round selected for the role across tasks at the issue's phase.
-// The control is roundTaskOnPlan selecting record.RoleEntryRun from EntryRuns instead of its
-// RunOfEntry/RunOfClaim/task selector, then using standing.Phase instead of the selected scope's
-// phase: a's starts name b's head-b and entry 2, and a's wake while b tests names no round.
 func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 	t.Parallel()
 	reviewer2 := agentClaim(t, roundKey, "reviewer-2")
@@ -229,10 +198,7 @@ func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 	}
 }
 
-// A custom review step reads the commit from the stored run selected by claim, task and entry, and
-// from that run's recorded type. Another task's report row, a later plan type, or an already named
-// task must not add a sentence.
-func TestADeploymentReviewNamesOnlyTheRoundOfItsSelectedRun(t *testing.T) {
+func TestAPlanRolesReviewNamesOnlyTheRoundOfItsSelectedRun(t *testing.T) {
 	t.Parallel()
 	const work = "Review the task."
 	for _, tc := range []struct {
@@ -286,11 +252,14 @@ func TestADeploymentReviewNamesOnlyTheRoundOfItsSelectedRun(t *testing.T) {
 					issue.Running[i].Role, issue.Running[i].Phase = "critic", phase.Step
 				}
 			}
+			first, second := agentClaim(t, roundKey, "reviewer"), agentClaim(t, roundKey, "reviewer-2")
 			rows := []record.PhaseRow{
-				{Issue: roundKey, Role: "critic", Claim: agentClaim(t, roundKey, "reviewer"), StepTask: "a", StepPlace: 3,
-					Entry: 1, EntryTask: work, ReviewedHead: stepCommitX},
-				{Issue: roundKey, Role: "critic", Claim: agentClaim(t, roundKey, "reviewer-2"), StepTask: "b", StepPlace: 3,
-					Entry: 2, EntryTask: work, ReviewedHead: stepCommitY},
+				{Issue: roundKey, Role: "critic", Claim: first, StepTask: "a", StepPlace: 3,
+					Entry: 1, EntryTask: work, ReviewedHead: stepCommitX,
+					Reviews: map[claim.Token]record.ReviewRead{first: {Head: stepCommitX, Entry: 1}}},
+				{Issue: roundKey, Role: "critic", Claim: second, StepTask: "b", StepPlace: 3,
+					Entry: 2, EntryTask: work, ReviewedHead: stepCommitY,
+					Reviews: map[claim.Token]record.ReviewRead{second: {Head: stepCommitY, Entry: 2}}},
 			}
 			records := taskRecordsAt(t, issue, stored, rows)
 			if tc.planChanged {

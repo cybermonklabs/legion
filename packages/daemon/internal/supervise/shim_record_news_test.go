@@ -11,19 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The news a turn's confirmation credits is the news every prompt of the task's id written to its
-// process carried, and none where two of them carried different news (Machine.shimCopy): the shim
-// answers a prompt of an id from the record of some prompt of that id (shimwire's Dedupe), and an
-// answer of Oh My Pi names its prompt by the task's one id alone, so the daemon cannot tell which
-// prompt's record the shim holds. These tests hold the daemon to that rule in the orderings that
-// broke the rules before it: answers that end the shim's record read before, between and after
-// the task's later prompts.
-
-// A prompt Oh My Pi finished locally completes on its acknowledgement, and the shim drops its
-// record of the id there and writes that prompt's result, with no turn run. The task's next send,
-// which renders the moved news, reaches Oh My Pi as a real prompt. Two prompts of the id went to
-// one process with different news, so the turn that runs is credited with no news, and the news
-// is told again.
 func TestALocallyFinishedPromptThenAResendWithOtherNewsCreditsNoNews(t *testing.T) {
 	t.Parallel()
 	tc := newsCarryingStarts()[0]
@@ -36,7 +23,6 @@ func TestALocallyFinishedPromptThenAResendWithOtherNewsCreditsNoNews(t *testing.
 	h.wantPrompts(1)
 	task := h.pending().ID
 	for _, r := range c.results() {
-		// The stream reads a prompt_result that ran no turn as the prompt that ran none.
 		h.must(StreamPromptResult{Claim: testToken, DeliveryID: task, AgentInvoked: r.AgentInvoked,
 			Outcome: runtime.OutcomeNoTurnRun, Generation: h.generation()})
 	}
@@ -44,7 +30,7 @@ func TestALocallyFinishedPromptThenAResendWithOtherNewsCreditsNoNews(t *testing.
 	c.setLocal(false)
 	answer.task, answer.news = tc.movedTask, []byte(tc.movedNews)
 	h.observe(runtime.Alive)
-	h.wantPrompts(2) // the fake took it, so the shim forwarded it: its first record was dropped
+	h.wantPrompts(2)
 	c.agent(shimwire.AgentStart{})
 	h.must(StreamTurnStart{Claim: testToken})
 	stored, ok := h.store.delivery(testToken)
@@ -53,11 +39,6 @@ func TestALocallyFinishedPromptThenAResendWithOtherNewsCreditsNoNews(t *testing.
 	}
 }
 
-// A refusal the shim replays from its backlog ended the shim's record of the id, and names its
-// prompt by that id alone. The send after the refusal renders the moved news. Whether or not the
-// task was already sent again through the replaying connection, two prompts of the id went to one
-// process with different news, so the turn that runs is credited with no news rather than with
-// news the agent may never have read; the news is told again.
 func TestAReplayedRefusalThenAResendWithOtherNewsCreditsNoNews(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -101,13 +82,6 @@ func TestAReplayedRefusalThenAResendWithOtherNewsCreditsNoNews(t *testing.T) {
 	}
 }
 
-// A refusal the shim replays from its backlog does not prove that nothing reached the shim after
-// it: when the shim cannot write the refusal it closes the connection, but its buffered reader can
-// still hand it a prompt the daemon wrote to that connection, which starts a new record. Here the
-// second send, carrying moved news, reaches Oh My Pi that way; the shim then reconnects and
-// replays the first prompt's refusal before anything goes through the new connection. Two prompts
-// of the id went to one process with different news, so the turn that runs is credited with no
-// news rather than with a later rendering the shim answered from the second prompt's record.
 func TestARefusalReplayedAfterAPromptTheOldConnectionStillCarriedCreditsNoNews(t *testing.T) {
 	t.Parallel()
 	tc := newsCarryingStarts()[0]
@@ -119,9 +93,7 @@ func TestARefusalReplayedAfterAPromptTheOldConnectionStillCarriedCreditsNoNews(t
 	h.must(tc.start)
 	task := h.pending().ID
 	h.advance(testRPC)
-	// Oh My Pi refuses the first prompt; the shim drops its record and keeps the refusal for the
-	// next connection, and its reader still hands it the resend the daemon wrote meanwhile.
-	c.agent(shimwire.Response{ID: "request-1", Command: shimwire.TypePrompt, Success: false, Error: "pre-turn failure"})
+	c.agent(shimwire.Response{ID: c.sendID(1), Command: shimwire.TypePrompt, Success: false, Error: "pre-turn failure"})
 	answer.task, answer.news = tc.movedTask, []byte(tc.movedNews)
 	h.observe(runtime.Alive)
 	if got := h.conn.Prompts(); len(got) != 2 || got[1].Message != tc.movedTask {
@@ -140,34 +112,25 @@ func TestARefusalReplayedAfterAPromptTheOldConnectionStillCarriedCreditsNoNews(t
 	}
 }
 
-// gatedShimmedConn is a shimmedConn whose second send, once through the shim, waits for the test
-// before its outcome reaches the machine.
 type gatedShimmedConn struct {
 	*shimmedConn
 	entered chan string
 	release chan struct{}
 }
 
-func (c *gatedShimmedConn) Prompt(ctx context.Context, id, text string) (string, error) {
-	request, err := c.shimmedConn.Prompt(ctx, id, text)
+func (c *gatedShimmedConn) Prompt(ctx context.Context, send runtime.Send, text string) error {
+	err := c.shimmedConn.Prompt(ctx, send, text)
 	if c.daemonSends() == 2 {
-		c.entered <- id
+		c.entered <- send.Delivery
 		select {
 		case <-c.release:
 		case <-ctx.Done():
-			return request, ctx.Err()
+			return ctx.Err()
 		}
 	}
-	return request, err
+	return err
 }
 
-// The answer of a prompt whose wait for its turn ran out can be read after the task was sent again.
-// Here the first prompt finished locally, the shim dropped its record, and the second send, which
-// renders moved news, reached Oh My Pi and started a new record before the machine read the first
-// prompt's no-turn result. The second send's outcome is taken as moot and the task goes again,
-// rendered anew, which the shim answers from the second send's record. Prompts of the id with
-// different news went to one process, so the turn that runs is credited with no news rather than
-// with news the agent never read.
 func TestAnEarlierPromptsNoTurnResultReadAfterALaterSendCreditsNoNews(t *testing.T) {
 	t.Parallel()
 	tc := newsCarryingStarts()[0]
@@ -193,7 +156,6 @@ func TestAnEarlierPromptsNoTurnResultReadAfterALaterSendCreditsNoNews(t *testing
 	if got := h.conn.Prompts(); len(got) != 2 || got[1].Message != tc.movedTask {
 		t.Fatalf("prompts Oh My Pi took = %+v, want the second carrying the moved task", got)
 	}
-	// The first prompt's no-turn result, read only now.
 	if err := h.m.Handle(h.ctx, StreamPromptResult{Claim: testToken, DeliveryID: task, AgentInvoked: false,
 		Outcome: runtime.OutcomeNoTurnRun, Generation: h.generation()}); err != nil {
 		t.Fatal(err)
@@ -212,13 +174,6 @@ func TestAnEarlierPromptsNoTurnResultReadAfterALaterSendCreditsNoNews(t *testing
 	}
 }
 
-// Oh My Pi answers a prompt that fails before it reaches the agent twice: an error response, and
-// then the prompt's result. The shim drops its record of the id at the first and ignores the
-// second, which names a request its new record does not hold. Where the daemon writes the task's
-// next prompt, with moved news, between reading the two, the result must not take the next
-// prompt's record for its own: the turn that runs is credited with no news or the news that
-// prompt carried, never a later rendering the shim answered from that record. The control reads
-// both answers before the next prompt.
 func TestReviewARefusalsLaterResultMustNotForgetTheNextPromptsRecord(t *testing.T) {
 	t.Parallel()
 	for _, delayed := range []bool{false, true} {
@@ -237,7 +192,7 @@ func TestReviewARefusalsLaterResultMustNotForgetTheNextPromptsRecord(t *testing.
 			h.must(tc.start)
 			task := h.pending().ID
 			oldResult := func() {
-				c.agent(shimwire.PromptResult{ID: "request-1", AgentInvoked: false, Error: &shimwire.PromptError{Message: "pre-turn failure"}})
+				c.agent(shimwire.PromptResult{ID: c.sendID(1), AgentInvoked: false, Error: &shimwire.PromptError{Message: "pre-turn failure"}})
 				h.must(StreamPromptResult{Claim: testToken, DeliveryID: task, AgentInvoked: false, Error: "pre-turn failure",
 					Outcome: runtime.OutcomeNoTurnRun, Generation: h.generation()})
 			}

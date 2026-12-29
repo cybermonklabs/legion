@@ -8,22 +8,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// checkStatesVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it; checkStatesRelease names the release it
-// adds, as a failure to read its way back names it.
 const (
 	checkStatesVersion = 20261207134402
 	checkStatesRelease = "the release that keeps the state of each check at each head"
 )
 
-// 20261207134402 creates the two tables of the check states, empty, and keeps every issue the
-// release before recorded. The release before names neither table, and its insert of an issue
-// still lands.
-//
-// The way back in the header, run as an operator runs it through psql (one exec, the simple
-// protocol), drops the two tables and deletes the migration's own row, keeping every issue; the
-// roll-forward's Migrate then applies the migration again, and only it, and the tables come back
-// empty.
 func TestTheCheckStatesMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -35,11 +24,10 @@ func TestTheCheckStatesMigrationAndItsWayBack(t *testing.T) {
 			t.Fatalf("run %q: %v", statement, err)
 		}
 	}
-	// The release before's insert of an issue.
 	const releaseBeforesInsert = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values `
 	exec(releaseBeforesInsert + `('ACME-1', 'ACME-1', 'ACME', 'root', 'testing', 1, 'in_progress', 'A', 3)`)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the check states: %v", err)
+	if applied := migrateThrough(t, store, checkStatesVersion); applied != 1 {
+		t.Fatalf("migrate through the check states applied %d migrations, want this one", applied)
 	}
 	exec(releaseBeforesInsert + `('ACME-2', 'ACME-2', 'ACME', 'root', 'testing', 1, 'in_progress', 'B', 4)`)
 	const tables = `select coalesce(to_regclass(name)::text, '') from unnest(array['check_states', 'check_state_sets'])
@@ -59,9 +47,8 @@ func TestTheCheckStatesMigrationAndItsWayBack(t *testing.T) {
 		t.Fatalf("after the way back (issues, the migration's row) = %v, want %v: both issues kept, the row gone", got, want)
 	}
 
-	applied, err := store.Migrate(ctx)
-	if err != nil || applied != 1 {
-		t.Fatalf("the roll-forward's migrate applied %d, %v; want the check states' migration alone", applied, err)
+	if applied := migrateThrough(t, store, checkStatesVersion); applied != 1 {
+		t.Fatalf("the roll-forward applied %d migrations, want the check states' migration alone", applied)
 	}
 	const held = `select row((select count(*) from check_states), (select count(*) from check_state_sets))::text`
 	if got, want := rowsAsText(t, store, held), []string{"(0,0)"}; !reflect.DeepEqual(got, want) {

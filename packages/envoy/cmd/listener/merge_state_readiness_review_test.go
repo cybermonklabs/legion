@@ -13,14 +13,9 @@ import (
 
 type rereviewReadyGitHub struct{ calls int }
 
-func (g *rereviewReadyGitHub) MergeStates(_ context.Context, owner, repo string, numbers []string) (map[string]mergestate.Answer, error) {
+func (g *rereviewReadyGitHub) MergeStates(_ context.Context, _ int64, pulls []mergestate.PullRequest) (mergestate.Read, error) {
 	g.calls++
-	out := map[string]mergestate.Answer{}
-	for _, n := range numbers {
-		p := mergestate.PullRequest{Owner: owner, Repo: repo, Number: n}
-		out[n] = mergestate.Answer{PullRequest: p, State: "OPEN", Head: "new-head", Base: "main", Mergeable: mergestate.Conflicting}
-	}
-	return out, nil
+	return conflictingRead(pulls, "new-head"), nil
 }
 
 type rereviewReadyLog struct{ cancel context.CancelFunc }
@@ -96,8 +91,6 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 			if readyBeforeTrigger {
 				start()
 			}
-			// Readiness itself owes a read, so a gate that dropped the delivery would still pass the
-			// read count below: the delivery's own trigger is checked by the owed sequence it adds.
 			before := retained().OwedSeq
 			body := map[string]any{"action": "synchronize", "repository": map[string]any{"owner": map[string]any{"login": "acme"}, "name": "widgets"}, "pull_request": map[string]any{"state": "open", "number": float64(7), "head": map[string]any{"sha": "new-head"}, "base": map[string]any{"ref": "main"}}}
 			if tc.event == "push" {
@@ -122,12 +115,12 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 				t.Fatal(err)
 			}
 			github := &rereviewReadyGitHub{}
-			reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: github, Now: listener.Now, NewResolver: func() mergestate.RepositoryResolver {
+			reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: github, Installation: oneInstallation, Now: listener.Now, NewResolver: func() mergestate.RepositoryResolver {
 				return func(context.Context, mergestate.PullRequest) ([]mergestate.PullRequest, error) {
 					return []mergestate.PullRequest{p}, nil
 				}
 			}}
-			reader.Pass(t.Context())
+			reader.ResolveTopics(t.Context())
 			reader.Pass(t.Context())
 			now = now.Add(mergestate.ConfirmWait)
 			if err := listener.Scan(); err != nil {

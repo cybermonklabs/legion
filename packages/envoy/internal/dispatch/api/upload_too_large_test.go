@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -11,19 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 )
 
-// A refusal of an upload past what Dispatch takes says what to do with the file (INFRA-9261 R6,
-// c-refusal), on /api/v1 and on /api/v2, on each path such an upload is refused by:
-//   - a file one byte past 25 MiB, which the upload's own length test refuses;
-//   - a body past the route's limit with no Idempotency-Key, which the handler's own reader of
-//     the body refuses (the drain then has nothing left to read);
-//   - the same body under an Idempotency-Key, as the CLI sends every upload: the keyed layer
-//     refuses it on its Content-Length without reading it, and the drain, which then reads the
-//     rest and finds it past the limit, writes the 413 in place of the keyed layer's.
-//
-// Where the deployment names a place for larger files (DISPATCH_LARGE_FILE_STORAGE), the refusal
-// names it; where it names none, the refusal tells the agent to split the file or keep it outside
-// Dispatch. A refused upload leaves no artifact, no version and no object in the file store, and
-// a file of exactly 25 MiB is stored.
+// If this test fails because it is brittle, delete it.
 func TestUploadTooLargeSaysWhatToDo(t *testing.T) {
 	t.Parallel()
 	const place = "gs://example-results/<ISSUE-KEY>/"
@@ -70,12 +59,24 @@ func TestUploadTooLargeSaysWhatToDo(t *testing.T) {
 			if stored.Code != http.StatusCreated {
 				t.Fatalf("a file of exactly 25 MiB: status=%d body=%.300s, want 201", stored.Code, stored.Body.String())
 			}
+			limitSet := dispatchRequest(t, handler, http.MethodGet, "/api/v2/limit-set", nil, "alice")
+			set := decodeBody[struct {
+				FileBytes    *int64  `json:"file_bytes"`
+				FileTooLarge *string `json:"file_too_large"`
+			}](t, limitSet)
+			if limitSet.Code != http.StatusOK || set.FileBytes == nil || *set.FileBytes != maxArtifactBlobSize || set.FileTooLarge == nil || *set.FileTooLarge != setting.want {
+				t.Errorf("GET /api/v2/limit-set: status=%d body=%s, want 200 with file_bytes %d and file_too_large %q", limitSet.Code, limitSet.Body.String(), maxArtifactBlobSize, setting.want)
+			}
+			limits := decodeBody[map[string]json.RawMessage](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/limits", nil, "alice"))
+			for _, member := range []string{"file_bytes", "file_too_large"} {
+				if _, named := limits[member]; named {
+					t.Errorf("GET /api/v1/limits answers %s, which the limit set alone names", member)
+				}
+			}
 		})
 	}
 }
 
-// oversizeUpload posts a multipart upload of size zero bytes to target as alice, with its
-// Content-Length, and under a fresh Idempotency-Key where keyed, as the CLI sends an upload.
 func oversizeUpload(t *testing.T, handler http.Handler, target string, size int, keyed bool) *httptest.ResponseRecorder {
 	t.Helper()
 	body, bodyType, err := apitest.MultipartUpload(map[string]string{"name": "big.bin"}, "big.bin", "application/octet-stream", make([]byte, size))

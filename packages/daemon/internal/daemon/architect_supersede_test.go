@@ -17,14 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The resume of a root a person answered raises the architect's entry in the same run
-// (workflow.Engine.ResumeAwaitedRoot), and its task is what the architect owes now: which ask was
-// answered and where to read it (dispatch://INFRA-2614 R3, R4). Here the architect's claim still
-// holds the root's first task, entry 1, unconfirmed: it was sent and acknowledged, and the
-// architect's process ended before any turn took it, which ends the wait for that prompt's result
-// with the process (supervise's letGo). The root's record is put in its wait directly, as
-// answeredResumePath puts it. The resume's start reaches the relaunching claim, and the first
-// prompt the architect is sent once it comes up is the resume's task, not entry 1's.
 func TestTheResumeOfAnAnsweredRootIsSentBeforeAnUnconfirmedTaskOfALowerEntry(t *testing.T) {
 	t.Parallel()
 	r := newMainPathRig(t, true)
@@ -70,16 +62,6 @@ func TestTheResumeOfAnAnsweredRootIsSentBeforeAnUnconfirmedTaskOfALowerEntry(t *
 	}
 }
 
-// A task a newer entry supersedes is retired, and its retirement releases what it named of a
-// person's decisions (the claim store's releaseKeptDecisions): the newer task was composed while
-// the older one held them, so it names none of them, and they are the tree's to tell again. The
-// catch-up the relaunched architect's ready writes (workflow's claimReady, applied as the daemon
-// applies a claim's ready, workflowRuntime.applyTerminal) names what nobody holds or claims, so it
-// names that decision, and its publish tells the architect.
-//
-// The root here is the red test's, with a person's decision on it while it waited for its slot:
-// the generation-1 start names that decision, its task is sent and never confirmed, the root is
-// parked and its architect suspended, and the hand-back re-admits it at generation 2.
 func TestADecisionASupersededTaskNamedIsToldToTheReadmittedArchitect(t *testing.T) {
 	t.Parallel()
 	r := newMainPathRig(t, true)

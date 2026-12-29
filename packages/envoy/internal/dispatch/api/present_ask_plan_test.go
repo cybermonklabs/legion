@@ -15,16 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const askPayloadIndex = "events_ask_payload_id"
 
-// TestPresentAskReadsDoNotUseEventsAskState checks that present ask routes do not use the
-// index for cuts. Its predicate includes created_at is not null because a comparison
-// with a cut implies it but a present lookup by ask ID does not. The single-ask route
-// must use the ask-ID-keyed payload index for its opening ID, edits, and answer history.
-// The control adds the same index with only the type predicate: at least one of the same
-// statements must take it, so a fixture too small to prefer it cannot pass the test.
+// If this test fails because it is brittle, delete it.
 func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -42,8 +38,6 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 		"text": "An index keyed by ask ID.", "expected_edited_at": edited.EditedAt,
 	}, "alice")
 
-	// The answers feed needs a recorded delivery of the answer to this session. Give only that
-	// event the destination: the other asks make the log large without widening any read.
 	tag, err := db.Pool.Exec(ctx, `update events set published_destinations = array[$2::text]
 		where type = 'ask.answered' and payload->>'id' = $1`, ask.ID, contracts.LegacyAgentSubject(asOfAgentSession))
 	if err != nil || tag.RowsAffected() != 1 {
@@ -63,7 +57,7 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 		where i.key = $1`, noise.Key, types); err != nil {
 		t.Fatalf("seed outside asks and all their state event types: %v", err)
 	}
-	if _, err := db.Pool.Exec(ctx, `analyze events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, db.Pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
 
@@ -95,7 +89,7 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 		readEvents := map[string]int{}
 		indexUses := 0
 		for _, s := range statements {
-			if !planned(s.sql) { // EXPLAIN cannot plan transaction control or session settings.
+			if !planned(s.sql) {
 				continue
 			}
 			var raw []byte
@@ -128,7 +122,6 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 				t.Errorf("%s: no recorded statement planned an events read", read.route)
 			}
 		}
-		// The trace must include the opening ID, edits, and answer history.
 		if payloadKeys != nil && readEvents[singleAskRoute] < 3 {
 			t.Errorf("%s: %d statements read events, want at least 3", singleAskRoute, readEvents[singleAskRoute])
 		}
@@ -136,9 +129,6 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 	}
 
 	const twin = "events_ask_state_types_only"
-	// Use fresh plans of the same SQL and arguments. Check the default plans first. Then
-	// compare the two predicates without events_ask_payload_id, whose lower cost can hide
-	// an eligible state index on a small fixture. Roll back both index changes.
 	tx, err := db.Pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -152,7 +142,7 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 		t.Fatal(err)
 	}
 	if explain(tx, "events_ask_state", nil) != 0 {
-		return // Report the changed predicate's failure before adding its equivalent twin.
+		return
 	}
 	literals := make([]string, len(types))
 	for i, kind := range types {

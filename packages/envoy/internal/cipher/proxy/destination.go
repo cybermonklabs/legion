@@ -1,14 +1,3 @@
-// packages/envoy/internal/cipher/proxy/destination.go
-// The private destinations (BROKER_PROXY_PRIVATE_UPSTREAM): the bound hosts whose allowed requests
-// the proxy sends to an address inside the broker's own cluster in place of the host's own
-// address - in production Dispatch's public host and Dispatch's in-cluster URL. What is here is
-// all of it: the setting as the proxy holds it, each destination's own transport, the host each
-// serves (destinationOf), the addresses every dial to one may open and why none may
-// (upstreamAddresses, with netaddr.DestinationRefusal, the rule of one address, which the broker's
-// start reads too), the dial itself (dialUpstream), and what the command is told when a
-// destination is refused or does not answer, which names the rule and never the destination's
-// in-cluster name or address. serveConnect and serveBound decide when a request is a
-// destination's; this file decides nothing else.
 package proxy
 
 import (

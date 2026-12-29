@@ -6,14 +6,6 @@ import (
 	"sync"
 )
 
-// The task progress worker's test hooks let a test of real server processes
-// (cmd/dispatch's twobuild_task_progress_test.go) hold this process's task progress reconciliation
-// (RunTaskProgressReconciliation) at rest while a process of another build writes beside it, let
-// it go again, and read what its loop has done, so the test waits on the loop's own barriers
-// rather than on time. Each acts on the process the call reaches alone. A service built without
-// Deps.TestHooks holds none of this: its worker is nil, every seam below is a nil check, and every
-// exported hook answers ErrTestHooksOff.
-
 var (
 	// ErrTaskProgressPauseArmed refuses a pause of the task progress worker while another is asked
 	// of it or holds it.
@@ -54,13 +46,9 @@ const (
 // started, as ReadTaskProgressWorker, PauseTaskProgressWorker and ResumeTaskProgressWorker answer
 // it.
 type TaskProgressWorkerState struct {
-	// BootDone is whether the round the loop runs as it starts has ended.
-	BootDone bool `json:"boot_done"`
-	// Pause is where a pause of the worker stands.
-	Pause TaskProgressPause `json:"pause" enum:"running,pausing,paused"`
-	// Rounds is how many rounds the loop has ended, the boot round among them.
-	Rounds int `json:"rounds"`
-	// LastRound is the last round the loop ended, null before the boot round ends.
+	BootDone  bool               `json:"boot_done"`
+	Pause     TaskProgressPause  `json:"pause" enum:"running,pausing,paused"`
+	Rounds    int                `json:"rounds"`
 	LastRound *TaskProgressRound `json:"last_round"`
 }
 
@@ -73,24 +61,16 @@ type TaskProgressRound struct {
 	DriftLeft bool              `json:"drift_left"`
 }
 
-// taskProgressWorker is the test hooks' state of the task progress worker (testHooks.taskProgress).
 type taskProgressWorker struct {
-	// asked wakes the loop at rest when a pause is asked of it. It holds one signal, and a send
-	// that finds it full is dropped: the loop looks for a pause at each pass after its boot, so one
-	// signal stands for any number.
 	asked chan struct{}
 
 	mu       sync.Mutex
 	bootDone bool
 	rounds   int
 	last     *TaskProgressRound
-	// pause is the pause asked of the worker or holding it, nil while none is.
-	pause *taskProgressPause
+	pause    *taskProgressPause
 }
 
-// taskProgressPause is one pause of the worker: asked by PauseTaskProgressWorker, held once the
-// loop comes to rest under it (holding closes), and ended by a resume (ended closes), which
-// withdraws it where the loop never came to rest under it.
 type taskProgressPause struct {
 	held    bool
 	holding chan struct{}
@@ -101,8 +81,6 @@ func newTaskProgressWorker() *taskProgressWorker {
 	return &taskProgressWorker{asked: make(chan struct{}, 1)}
 }
 
-// taskProgressWorker is the task progress worker's state, nil for a service without the test
-// hooks.
 func (h *testHooks) taskProgressWorker() *taskProgressWorker {
 	if h == nil {
 		return nil
@@ -110,8 +88,6 @@ func (h *testHooks) taskProgressWorker() *taskProgressWorker {
 	return h.taskProgress
 }
 
-// askedPause is the wake that tells the loop at rest a pause was asked of it, nil without the test
-// hooks.
 func (w *taskProgressWorker) askedPause() <-chan struct{} {
 	if w == nil {
 		return nil
@@ -119,7 +95,6 @@ func (w *taskProgressWorker) askedPause() <-chan struct{} {
 	return w.asked
 }
 
-// roundEnded records a round the loop ended, started by cause, and whether it left drift.
 func (w *taskProgressWorker) roundEnded(cause TaskProgressCause, driftLeft bool) {
 	if w == nil {
 		return
@@ -133,12 +108,6 @@ func (w *taskProgressWorker) roundEnded(cause TaskProgressCause, driftLeft bool)
 	w.last = &TaskProgressRound{Number: w.rounds, Cause: cause, DriftLeft: driftLeft}
 }
 
-// holdIfPaused holds the loop, at rest, under the pause asked of it, until a resume ends that
-// pause or ctx ends; with no pause asked it returns at once. The loop calls it at the start of each
-// pass after its boot, with no transaction and no owner lock of its own open, so a pause is held
-// only once the round that ran as it was asked has ended. Once it returns, the pass runs a round
-// only where a signal of the loop's channels came that no round has begun after, or a due time
-// came (RunTaskProgressReconciliation).
 func (w *taskProgressWorker) holdIfPaused(ctx context.Context) {
 	if w == nil {
 		return
@@ -158,14 +127,12 @@ func (w *taskProgressWorker) holdIfPaused(ctx context.Context) {
 	}
 }
 
-// state is the worker's state now.
 func (w *taskProgressWorker) state() TaskProgressWorkerState {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.stateLocked()
 }
 
-// stateLocked is the worker's state now; w.mu is held.
 func (w *taskProgressWorker) stateLocked() TaskProgressWorkerState {
 	state := TaskProgressWorkerState{
 		BootDone: w.bootDone,

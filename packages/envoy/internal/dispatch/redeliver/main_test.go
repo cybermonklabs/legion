@@ -3,23 +3,40 @@ package redeliver_test
 import (
 	"os"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel).
-//
-// It gives the package both harnesses: testnats.Main runs the tests and shuts down the one
-// NATS server they share, each test in a JetStream account of its own (openState), and
-// storetest.Run then drops the databases they cloned.
-//
-// The shared fake's App key (githubtest.Key) is made here too, before any test runs, so no test's
-// own time carries it. An error making it stays with the key, and fails each test whose harness
-// asks for it (newHarnessWithoutClient).
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
 	githubtest.WarmKey()
-	os.Exit(storetest.Run(func() int { return testnats.Main(m) }))
+	os.Exit(storetest.Main(m))
+}
+
+func newHarnessWithoutRateStore(t *testing.T) *harness {
+	t.Helper()
+	h := newHarnessState(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: clientID, PEM: h.pemText}, h.webhook.URL(),
+		githubapp.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)))
+	if err != nil {
+		t.Fatalf("App client: %v", err)
+	}
+	h.client = client
+	return h
+}
+
+func newHarnessState(t *testing.T) *harness {
+	t.Helper()
+	state := openState(t)
+	key, pemText := githubtest.Key(t)
+	webhook := githubtest.NewWebhook(t, &key.PublicKey, clientID, nil)
+	fake := clocktest.New(time.Now().UTC().Truncate(time.Second))
+	webhook.SetClock(fake.Now)
+	return &harness{t: t, webhook: webhook, pemText: pemText, state: state, logs: &lockedBuffer{}, clock: fake}
 }

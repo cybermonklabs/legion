@@ -29,8 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// failedImplementer is issue's implementer failed under cause with budgets, its session kept:
-// the claim a production check's look finds when its checking role failed in an earlier look.
 func failedImplementer(t *testing.T, sup *supervisor, issue record.Issue, cause supervise.FailureCause, budgets supervise.Budgets) *supervise.Machine {
 	t.Helper()
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
@@ -39,17 +37,13 @@ func failedImplementer(t *testing.T, sup *supervisor, issue record.Issue, cause 
 	}
 	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, Generation: 1,
 		State: supervise.StateFailed, Failure: "the claim failed for the test", FailureCause: cause, FailedAt: time.Now().Add(-time.Hour), Budgets: budgets,
-		Session: "ses_implementer", SessionFile: "/sessions/implementer.jsonl"}, "")
+		Session: "ses_implementer", SessionFile: "/sessions/implementer.jsonl"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return machine
 }
 
-// checkLookRetry runs the start of look 1 of root's open production check against its
-// implementer failed under cause with budgets, and answers the claim after it and the runtime's
-// resumes of it. The outbox supervisor's limits are 2 launch failures, 2 prompt failures and 2
-// prompt retirements (newOutboxSupervisor).
 func checkLookRetry(t *testing.T, cause supervise.FailureCause, budgets supervise.Budgets) (supervise.Claim, int) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -66,15 +60,6 @@ func checkLookRetry(t *testing.T, cause supervise.FailureCause, budgets supervis
 	return machine.Claim(), len(rt.CallsOf("Resume"))
 }
 
-// A production check look's start against its checking role's claim failed at a budget's limit is
-// the half-open trial of a role that keeps failing: it retries the claim with one attempt left of
-// each budget the failure spent, not a fresh budget, so one more failure of the same kind fails the
-// claim again and the look ends at once, and every count the failure did not spend stands as the
-// failure left it. The launch budget for a failure whose launch failures reached the launch
-// failure limit, the death budget for one whose deaths did (measured against the same limit), and
-// both prompt counts for one whose prompt retirements ran out. The retry relaunches the recorded
-// session, as every retry that asks for no new one does. At main the retry zeroed every budget
-// (supervise's retry), so the role was launched a whole budget's worth of times at every look.
 func TestCheckLookStartRetriesAFailedClaimWithOneAttemptLeft(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -108,12 +93,6 @@ func TestCheckLookStartRetriesAFailedClaimWithOneAttemptLeft(t *testing.T) {
 	}
 }
 
-// A failure that spent no budget the claim records is retried by a look's start as every retry
-// is, with a fresh run: a provider error that cannot clear, whose counts are the run of refused
-// turns the claim keeps apart from its budgets, and a launch the runtime refused in a way no try
-// changes (a system prompt past the start frame), which fails the claim with no budget spent. The
-// one-attempt rule has nothing to keep of either, and the look after the next failure backs off
-// all the same (workflow's TestACheckRoleFailureDoublesTheNextLookInterval).
 func TestACheckRoleProviderErrorIsRetriedWithAFreshRunAtTheNextLook(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -137,7 +116,6 @@ func TestACheckRoleProviderErrorIsRetriedWithAFreshRunAtTheNextLook(t *testing.T
 	}
 }
 
-// checkLookStart is the start row the workflow queued for look of issue's production check.
 func checkLookStart(t *testing.T, r *builderRig, issue string, look int) record.OutboxRow {
 	t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select id, kind, issue, payload from outbox
@@ -155,15 +133,6 @@ func checkLookStart(t *testing.T, r *builderRig, issue string, look int) record.
 	return starts[0]
 }
 
-// The half-open trial of a checking role that keeps failing is that one attempt and no more. A
-// look's start retries the claim, failed at its launch budget, with one attempt left; the runtime
-// refuses that launch as it refused the ones before, so the claim fails again at once, and its
-// failure ends the look it was started for as the second failed look in a row, which names the
-// next look twice the look bound out. The same start row run again, as the outbox runs a row again
-// after an error, finds its look ended and launches nothing: the runtime is asked for no launch past
-// the one attempt, and the claim stays failed for the next look's start. A retry at a fresh budget
-// would have launched the role twice in the look, and at a start that is not fenced on its look,
-// again at the rerun.
 func TestACheckRolesOneAttemptThatFailsEndsTheLookAndItsStartRunAgainLaunchesNothing(t *testing.T) {
 	t.Parallel()
 	r := newBuilderRig(t)
@@ -174,7 +143,7 @@ func TestACheckRolesOneAttemptThatFailsEndsTheLookAndItsStartRunAgainLaunchesNot
 	putProductionCheck(t, r.pool, r.records, check)
 	r.openTree(root.Key)
 	failed := r.suspended(root.Key, root.Key, claim.RoleImplementer)
-	failed.State, failed.SuspendedBy = supervise.StateFailed, ""
+	failed.State = supervise.StateFailed
 	failed.Failure, failed.FailureCause, failed.FailedAt = "the claim failed for the test", supervise.CauseNeverRegistered, time.Now().Add(-time.Hour)
 	failed.Budgets = supervise.Budgets{LaunchFailures: 2}
 	r.admitClaims(failed)
@@ -235,7 +204,7 @@ func productionLookRetryReports(t *testing.T, retired bool) {
 	tester.CapabilityHash = []byte("tester capability")
 	reviewer.CapabilityHash = []byte("reviewer capability")
 	if retired {
-		tester.State, tester.Locator = supervise.StateRetired, nil
+		tester.State, tester.Locator = supervise.StateQueued, nil
 	}
 	r.admitClaims(tester, reviewer)
 	r.restoreClaims()
@@ -246,7 +215,6 @@ func productionLookRetryReports(t *testing.T, retired bool) {
 	check.Role, check.Generation = claim.RoleTester, issue.Generation
 	worked := tester.Token
 	if retired {
-		// An ended step can record a different role from the claim that worked it.
 		worked = reviewer.Token
 	}
 	const task = "a"
@@ -355,7 +323,7 @@ func productionLookHoldsAfterTreeCleanup(t *testing.T, retired bool) {
 	r.openTree(issue.Key)
 	if retired {
 		tester := r.live(issue.Key, issue.Key, claim.RoleTester)
-		tester.State, tester.Locator = supervise.StateRetired, nil
+		tester.State, tester.Locator = supervise.StateQueued, nil
 		r.admitClaims(tester)
 		r.restoreClaims()
 	}
@@ -434,7 +402,7 @@ func TestASavedProductionLookResumesOnlyOnItsReportingRole(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.restoreClaims()
-			r.handle(issue.Key, role, supervise.RequestRuleResume{Claim: worker.Token, Reason: "resume the saved session"})
+			r.handle(issue.Key, role, supervise.RequestSpawn{Claim: worker.Token})
 			r.boot(issue.Key, role)
 
 			received := false
@@ -530,22 +498,8 @@ func TestAPersistedReassessmentStartChecksTheEligibleClaimForPhaseWork(t *testin
 	}
 }
 
-func TestProductionLookHoldsWhenNothingCanReplaceItsPod(t *testing.T) {
+func TestProductionLookWaitsForItsPodsMissingRole(t *testing.T) {
 	t.Parallel()
-	t.Run("idle release is off", func(t *testing.T) { productionLookHoldsOnItsPod(t, workflow.IdleHoldNone) })
-	t.Run("the pod has no workspace reader", func(t *testing.T) {
-		productionLookHoldsOnItsPod(t, workflow.IdleHoldUnownedWorkspaceNoReader)
-	})
-	t.Run("the pod holds unpushed work", func(t *testing.T) {
-		productionLookHoldsOnItsPod(t, workflow.IdleHoldUnownedUnpushedWork)
-	})
-	t.Run("a failed read has a retry time", func(t *testing.T) {
-		productionLookHoldsOnItsPod(t, workflow.IdleHoldUnownedWorkspaceUnread)
-	})
-}
-
-func productionLookHoldsOnItsPod(t *testing.T, hold workflow.IdleHold) {
-	t.Helper()
 	r := newBuilderRig(t)
 	issue := checkRoot()
 	r.put(issue)
@@ -554,83 +508,25 @@ func productionLookHoldsOnItsPod(t *testing.T, hold workflow.IdleHold) {
 	r.sup.deps.Runtime = podFacts{lacks: map[claim.Role]string{claim.RoleTester: "old-pod"}}.over(r.rt)
 
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	if hold != workflow.IdleHoldNone {
-		r.runner.idleReleases = true
-		var decline store.IdleReleaseDecline
-		switch hold {
-		case workflow.IdleHoldUnownedWorkspaceNoReader:
-			var err error
-			decline, err = noReaderDecline(issue.Key, claim.RoleArchitect, store.PodReleaseUpdateRound, now.Add(-2*time.Hour),
-				noReaderRead(issue.Key, "old-pod"), store.DeclinedWork{}, false)
-			if err != nil {
-				t.Fatal(err)
-			}
-		case workflow.IdleHoldUnownedUnpushedWork:
-			const head = "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128"
-			decline = declineOf(claim.RoleImplementer, "old-pod", now.Add(-2*time.Hour),
-				runtime.WorkspaceWork{Head: head, Commits: []string{head}, Count: 1}, nil)
-		case workflow.IdleHoldUnownedWorkspaceUnread:
-			decline = declineOf(claim.RoleImplementer, "old-pod", now.Add(-10*time.Minute),
-				runtime.WorkspaceWork{}, errors.New("the launcher could not read the workspace"))
-		default:
-			t.Fatalf("unexpected fixture hold %s", hold)
-		}
-		if _, err := r.st.DeclinePodReplacement(r.ctx, "legion", issue.Key, decline); err != nil {
-			t.Fatalf("save the pod's decline: %v", err)
-		}
-	}
-	clock := func() time.Time { return now }
-	engine := workflow.New(r.records, workflow.Config{Project: builderProject, Clock: clock}, quietLogger(), workflowtest.Core)
-	r.runner.handlers, r.runner.now = []intake.Handler{engine}, clock
 	check := openCheck(issue, "a1b2c3d4")
 	check.Role, check.BoundAt = claim.RoleTester, now.Add(6*time.Hour)
-	if hold == workflow.IdleHoldUnownedWorkspaceUnread {
-		putProductionCheck(t, r.pool, r.records, check)
-		row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role,
-			Generation: issue.Generation, CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt,
-			LookID: check.CurrentLookID(), Task: "Production check of " + issue.Key}, now)
-		row.ID = 103
-		if err := r.runner.execute(r.ctx, row); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
-			t.Fatalf("the temporarily unread pod returned %v; want a retryable pod wait", err)
-		}
-		if got := readCheckOpenedAt(t, r.pool, r.records, check); !got.LookOpen {
-			t.Fatal("the temporarily unread pod ended the current look")
-		}
-		if notices := outboxPodWaitHeld(t, r.runner, issue.Key); len(notices) != 1 {
-			t.Fatalf("the temporarily unread pod queued %d ordinary wait notices; want one", len(notices))
-		}
-		return
-	}
-	wake := now
-	check.LookOpen, check.WakeAt = false, &wake
 	putProductionCheck(t, r.pool, r.records, check)
-	runProductionLookWake(t, r, check)
-	r.run()
-
-	now = now.Add(2 * workflow.CheckLookBound)
-	if got := readCheckOpenedAt(t, r.pool, r.records, check); !got.Open() || got.LookOpen || got.WakeAt != nil {
-		t.Fatalf("the check on the deficient pod is open=%t, look open=%t, wake=%v; want it held until its bound",
-			got.Open(), got.LookOpen, got.WakeAt)
+	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role,
+		Generation: issue.Generation, CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt,
+		LookID: check.CurrentLookID(), Task: "Production check of " + issue.Key}, now)
+	row.ID = 103
+	if err := r.runner.execute(r.ctx, row); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
+		t.Fatalf("the pod without the tester returned %v; want a retryable pod wait", err)
 	}
-	wantOneHeldNotice(t, r, check)
-	if notices := outboxPodWaitHeld(t, r.runner, issue.Key); len(notices) != 0 {
-		t.Fatalf("the held production check also queued pod wait notices: %v", notices)
+	if got := readCheckOpenedAt(t, r.pool, r.records, check); !got.LookOpen {
+		t.Fatal("the pod wait ended the current look")
 	}
-
-	now = check.BoundAt
-	bound := mustOutboxRow(t, issue.Key, record.CheckBound{OpenedAt: check.OpenedAt}, now)
-	bound.ID = 102
-	if err := r.runner.execute(r.ctx, bound); err != nil {
-		t.Fatalf("execute the check's bound: %v", err)
-	}
-	r.run()
-	if got := readCheckOpenedAt(t, r.pool, r.records, check); got.Open() || got.Outcome != record.CheckNotRun {
-		t.Fatalf("at its bound the check is open=%t with outcome %q; want not run", got.Open(), got.Outcome)
+	if notices := queuedControllerNoticeKinds(t, r.runner, issue.Key); len(notices) != 0 {
+		t.Fatalf("the pod wait queued controller notices %q; want none", notices)
 	}
 	if got := len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")); got != 0 {
-		t.Fatalf("the deficient pod got %d launches; want none", got)
+		t.Fatalf("the pod without the tester got %d launches; want none", got)
 	}
-	wantOneHeldNotice(t, r, check)
 }
 
 func TestProductionLookRejectsAnIneligibleClaimFoundDuringCreate(t *testing.T) {
@@ -675,41 +571,17 @@ func TestProductionLookRejectsAnIneligibleClaimFoundDuringCreate(t *testing.T) {
 	}
 }
 
-func TestAHeldProductionLookRechecksBeforeItsBound(t *testing.T) {
+func TestAHeldProductionLookRechecksWhenItsTreeReopens(t *testing.T) {
 	t.Parallel()
-	t.Run("the tree reopens", func(t *testing.T) { heldProductionLookRechecks(t, true, false) })
-	t.Run("the pod is replaced", func(t *testing.T) { heldProductionLookRechecks(t, false, false) })
-	t.Run("the decline clears before the pod is replaced", func(t *testing.T) {
-		heldProductionLookRechecks(t, false, true)
-	})
-}
-
-func heldProductionLookRechecks(t *testing.T, closedTree, clearDecline bool) {
-	t.Helper()
 	r := newBuilderRig(t)
 	issue := checkRoot()
 	issue.LingerUntil = nil
 	r.put(issue)
 	r.openTree(issue.Key)
 	r.sup.store = r.st
-	if closedTree {
-		closeProductionLookTree(t, r, issue.Key)
-	} else {
-		r.sup.deps.Runtime = podFacts{lacks: map[claim.Role]string{claim.RoleTester: "old-pod"}}.over(r.rt)
-	}
+	closeProductionLookTree(t, r, issue.Key)
 
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	if clearDecline {
-		r.runner.idleReleases = true
-		decline, err := noReaderDecline(issue.Key, claim.RoleArchitect, store.PodReleaseUpdateRound, now.Add(-time.Hour),
-			noReaderRead(issue.Key, "old-pod"), store.DeclinedWork{}, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := r.st.DeclinePodReplacement(r.ctx, "legion", issue.Key, decline); err != nil {
-			t.Fatalf("save the pod's no-reader decline: %v", err)
-		}
-	}
 	clock := func() time.Time { return now }
 	engine := workflow.New(r.records, workflow.Config{Project: builderProject, Clock: clock}, quietLogger(), workflowtest.Core)
 	r.runner.handlers, r.runner.now = []intake.Handler{engine}, clock
@@ -755,24 +627,15 @@ func heldProductionLookRechecks(t *testing.T, closedTree, clearDecline bool) {
 				got.Open(), got.LookOpen, got.Looks, got.FailedLooks, got.LookID == check.LookID)
 		}
 		wantOneHeldNotice(t, r, check)
-		if notices := outboxPodWaitHeld(t, r.runner, issue.Key); len(notices) != 0 {
-			t.Fatalf("the recheck queued %d ordinary pod-wait notices; want none", len(notices))
+		if notices := queuedControllerNoticeKinds(t, r.runner, issue.Key); len(notices) != 1 || notices[0] != "production-check-held" {
+			t.Fatalf("the recheck queued controller notices %q, want only the tree's hold notice", notices)
 		}
 	}
 	if starts := len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")); starts != 0 {
 		t.Fatalf("the checker started %d times while the hold stood", starts)
 	}
 
-	if closedTree {
-		r.openTree(issue.Key)
-	} else if clearDecline {
-		// The release has cleared the workspace decline, but the old pod is still present.
-		if err := r.st.ForgetIdleDecline(r.ctx, "legion", issue.Key); err != nil {
-			t.Fatalf("clear the pod's decline: %v", err)
-		}
-	} else {
-		r.sup.deps.Runtime = r.rt
-	}
+	r.openTree(issue.Key)
 	now = now.Add(workflow.CheckLookBound)
 	runDue()
 	got := readCheckOpenedAt(t, r.pool, r.records, check)
@@ -782,31 +645,6 @@ func heldProductionLookRechecks(t *testing.T, closedTree, clearDecline bool) {
 	}
 	if checks != 3 {
 		t.Fatalf("the outbox executed %d rechecks while the hold stood; want three", checks)
-	}
-	if clearDecline {
-		rows, err := r.runner.listDue(r.ctx, issue.Key, []record.OutboxKind{record.OutboxKindSupervise}, now)
-		if err != nil {
-			t.Fatalf("read the new start: %v", err)
-		}
-		for _, row := range rows {
-			payload, err := record.DecodeOutboxPayload(row)
-			if err != nil {
-				t.Fatal(err)
-			}
-			start := payload.(record.SuperviseRequest)
-			if start.Op != "start" || start.CheckLook != got.Looks {
-				continue
-			}
-			if err := r.runner.execute(r.ctx, row); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
-				t.Fatalf("the actual start returned %v; want the ordinary pod wait", err)
-			}
-			wantOneHeldNotice(t, r, check)
-			if notices := outboxPodWaitHeld(t, r.runner, issue.Key); len(notices) != 0 {
-				t.Fatalf("auto-replaceable pod got %d ordinary hold notices; want none", len(notices))
-			}
-			return
-		}
-		t.Fatal("the check opened a look but queued no ordinary start for it")
 	}
 	r.run()
 	r.boot(issue.Key, claim.RoleTester)

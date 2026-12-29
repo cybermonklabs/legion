@@ -7,17 +7,6 @@ import (
 	"testing"
 )
 
-// IssueLayout is one issue's jj layout as Legion's provisioning leaves it on a pod's disk
-// (workspace.Provision), for a test that runs a line a role runs there: a bare origin (Origin),
-// a git seed that pushes to it (Seed), the repository's shared clone (Clone), colocated, holding
-// no file and keeping the commits a fetch leaves unreachable (git.abandon-unreachable-commits
-// false, as provisioning sets it), and the issue's working copy (Issue), a jj workspace of that
-// clone on the issue's branch, checked out whole. The clone and the working copy stand where
-// workspace.Location puts them under a state directory, repos/github.com/<owner>/<name> and
-// workspaces/<owner>/<name>/<dir>, so a task's working copy lies beside the issue's (Beside).
-// Every command runs under fixtureenv.Isolated with the compiled jj (CompiledJJ) first on PATH,
-// and JJ is that jj's path, for a caller's own commands: exec.Command looks argv[0] up on the test
-// process's PATH, where a machine's own wrapper of jj may stand first.
 type IssueLayout struct {
 	JJ                               string
 	Root, Origin, Seed, Clone, Issue string
@@ -25,10 +14,6 @@ type IssueLayout struct {
 	tb                               testing.TB
 }
 
-// NewIssueLayout makes an IssueLayout under a temporary directory of tb's: origin's main holds
-// base.txt, and branch, the issue's branch, stands at main on origin, as the daemon makes an
-// issue's branch before any role of the issue starts; dir is the name of the issue's working copy's
-// directory, and of its jj workspace.
 func NewIssueLayout(tb testing.TB, branch, dir string) *IssueLayout {
 	tb.Helper()
 	root := tb.TempDir()
@@ -66,8 +51,6 @@ func NewIssueLayout(tb testing.TB, branch, dir string) *IssueLayout {
 	return l
 }
 
-// Commit commits files in the seed on top of origin's branch from, or on top of the seed's own
-// commit where from is "", and answers the commit, which Push sends.
 func (l *IssueLayout) Commit(from string, files map[string]string, message string) string {
 	l.tb.Helper()
 	if from != "" {
@@ -84,16 +67,12 @@ func (l *IssueLayout) Commit(from string, files map[string]string, message strin
 	return l.runner.Run(l.Seed, "git", "rev-parse", "HEAD")
 }
 
-// Push moves branch on origin to the seed's commit, wherever it stood, and answers the commit.
 func (l *IssueLayout) Push(commit, branch string) string {
 	l.tb.Helper()
 	l.runner.Run(l.Seed, "git", "push", "--quiet", "--force", "origin", commit+":refs/heads/"+branch)
 	return commit
 }
 
-// SquashMerge merges origin's branch into origin's base as GitHub's squash merge writes it, one
-// commit on the base holding the branch's changes, and then moves the branch to that commit, as the
-// daemon moves an issue's branch after its merge; it answers the commit.
 func (l *IssueLayout) SquashMerge(branch, base string) string {
 	l.tb.Helper()
 	l.runner.Run(l.Seed, "git", "fetch", "--quiet", "origin", branch)
@@ -107,28 +86,18 @@ func (l *IssueLayout) SquashMerge(branch, base string) string {
 	return l.Push(head, branch)
 }
 
-// Head is the commit origin's branch stands at.
 func (l *IssueLayout) Head(branch string) string {
 	l.tb.Helper()
 	return l.runner.Run(l.Origin, "git", "rev-parse", "refs/heads/"+branch)
 }
 
-// Beside is the directory named name beside the issue's working copy, where a task's working copy
-// lies (workspace.TaskDir).
 func (l *IssueLayout) Beside(name string) string { return filepath.Join(filepath.Dir(l.Issue), name) }
 
-// Do runs argv in dir under the layout's environment, failing the test on an error, and answers
-// its standard output, trimmed.
 func (l *IssueLayout) Do(dir string, argv ...string) string {
 	l.tb.Helper()
 	return strings.TrimSpace(l.runner.Out(dir, argv...))
 }
 
-// Shell runs line as a role's shell runs a command its task gives it: `sh -c` in the layout's
-// root, which is no working copy, so a line that needs one goes there itself, under the layout's
-// environment with LEGION_WORKSPACE naming the issue's working copy, as a role's environment names
-// it, and bounded as each of the runner's commands is (Runner.Try). It answers what the line
-// printed and its error, failing nothing itself.
 func (l *IssueLayout) Shell(line string) (string, error) {
 	l.tb.Helper()
 	return l.runner.With("LEGION_WORKSPACE="+l.Issue).Try(l.Root, "sh", "-c", line)

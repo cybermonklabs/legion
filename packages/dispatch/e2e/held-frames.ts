@@ -8,7 +8,6 @@ interface HeldFrames {
 
 type FrameWindow = typeof window & { __heldLandingFrames?: HeldFrames };
 
-/** Holds animation-frame work while network answers and React commits can still arrive. */
 export async function holdFrames(page: Page): Promise<void> {
   await page.evaluate(() => {
     const target = window as FrameWindow;
@@ -31,12 +30,10 @@ export async function holdFrames(page: Page): Promise<void> {
   });
 }
 
-/** The pending callbacks, so a row proves it held the landing it means to test. */
 export function heldFrameCount(page: Page): Promise<number> {
   return page.evaluate(() => (window as FrameWindow).__heldLandingFrames?.frames.size ?? 0);
 }
 
-/** Restores the browser's frame clock and schedules every callback not cancelled while held. */
 export async function releaseFrames(page: Page): Promise<void> {
   await page.evaluate(() => {
     const target = window as FrameWindow;

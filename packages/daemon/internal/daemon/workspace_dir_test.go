@@ -9,22 +9,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The engine names, in the working copy line each task opens with, the directory the runtime the
-// daemon runs starts the issue's agents in: the pod's WorkspaceDir under Kubernetes, the pane's
-// under tmux, for the repository the issue's record names
-// (TestTheWorkspaceDirIsTheAgentContainersWorkingDirectory and
-// TestTheWorkspaceDirIsThePanesStartDirectory hold each runtime's own process to that directory).
-// Every role's task, the reviewer's included, names that same workspace. A task on a branch of its
-// own asks for the name of its working copy, <KEY>.<part>, in place of the key, and gets that
-// name's directory beside the issue's, lower-cased as the issue's is (workspace.Location). If the
-// recorded repository cannot be parsed, or the record holds none, the task names only the branch.
-// For a launch with no repository, tmux supplies a directory and Sandbox does not.
 func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", Phase: phase.Implementing}
@@ -42,14 +34,19 @@ func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	virtualPod, err := sandbox.VirtualWorkspaceDir(repo, issue.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	virtual := &config.Kubernetes{Sandbox: config.SandboxConfig{Type: config.SandboxMicroVM, Virtual: &config.VirtualConfig{Issues: []string{issue.Key}}}}
 	const branchAlone = "Working copy: branch legion/LEGION-208."
 	for name, tc := range map[string]struct {
-		cfg  config.Config
-		want string
-		// unnamed is the working copy line of a send to a process whose launch named no repository.
+		cfg     config.Config
+		want    string
 		unnamed string
 	}{
 		"kubernetes": {config.Config{Runtime: config.Runtime{Name: "kubernetes"}, StateDir: stateDir}, pod, branchAlone},
+		"kubernetes, an issue the virtual block names": {config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: virtual}, StateDir: stateDir}, virtualPod, branchAlone},
 		"tmux": {config.Config{Runtime: config.Runtime{Name: "tmux"}, StateDir: stateDir}, pane,
 			"Working copy: branch legion/LEGION-208, directory " + unnamedPane + "."},
 	} {
@@ -60,7 +57,11 @@ func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 				t.Fatalf("the engine's workspace of %s = %q, want the runtime's %q", issue.Key, got, tc.want)
 			}
 			for _, working := range []string{"LEGION-208.b", "LEGION-208.b.2"} {
-				if got, want := dir(working, repo), filepath.Join(filepath.Dir(tc.want), strings.ToLower(working)); got != want {
+				taskRoot := tc.want
+				if strings.HasPrefix(taskRoot, "/vws/") {
+					taskRoot = pod
+				}
+				if got, want := dir(working, repo), filepath.Join(filepath.Dir(taskRoot), strings.ToLower(working)); got != want {
 					t.Fatalf("the engine's workspace of the working copy %s = %q, want %q beside the issue's %q", working, got, want, tc.want)
 				}
 			}
@@ -91,10 +92,52 @@ func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 			if got := engine.WorkingCopyAtSend(sameWorkspace, issue.Key, repo); got != sameWorkspace {
 				t.Fatalf("the task sent to an existing workspace = %q, want %q", got, sameWorkspace)
 			}
-			wantTaskB := filepath.Join(filepath.Dir(tc.want), "legion-208.b")
+			taskRoot := tc.want
+			if strings.HasPrefix(taskRoot, "/vws/") {
+				taskRoot = pod
+			}
+			wantTaskB := filepath.Join(filepath.Dir(taskRoot), "legion-208.b")
 			taskB := "Working copy: branch legion/LEGION-208.b, directory " + wantTaskB + "." + rest
 			if got := engine.WorkingCopyAtSend(taskB, issue.Key, repo); got != taskB {
 				t.Fatalf("a task naming a task's working copy sent to its own workspace = %q, want %q", got, taskB)
+			}
+		})
+	}
+}
+
+func TestLiveTaskUsesKeptPodWorkspace(t *testing.T) {
+	t.Parallel()
+	repo := ghrepo.MustParse("sjawhar/legion")
+	for _, tc := range []struct {
+		name               string
+		configured, actual bool
+		want               string
+	}{
+		{"kept checkout", true, false, "/legion/workspaces/sjawhar/legion/legion-208"},
+		{"kept virtual", false, true, "/vws/workspaces/sjawhar/legion/legion-208"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			block := &config.VirtualConfig{Issues: []string{"LEGION-208"}}
+			if !tc.configured {
+				block = nil
+			}
+			cfg := config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{Sandbox: config.SandboxConfig{Type: config.SandboxMicroVM, Virtual: block}}}}
+			w := &workflowRuntime{
+				engine:             workflow.New(nil, engineConfig(cfg, "", nil), quietLogger(), workflowtest.Core),
+				virtualWorkspaceOf: func(runtime.Locator) (bool, error) { return tc.actual, nil },
+			}
+			c := supervise.Claim{Issue: "LEGION-208", WorkingRepository: &repo, Locator: &runtime.Locator{Sandbox: &runtime.SandboxLocator{}}}
+			text := "Working copy: branch legion/LEGION-208, directory /old.\nContinue."
+			got, _, err := w.workingCopy(t.Context(), c, supervise.Delivery{Task: text})
+			want := "Working copy: branch legion/LEGION-208, directory " + tc.want + ".\nContinue."
+			if err != nil || got != want {
+				t.Fatalf("task = %q, %v; want %q", got, err, want)
+			}
+			task := "Working copy: branch legion/LEGION-208.b, directory /old.\nContinue."
+			got, _, err = w.workingCopy(t.Context(), c, supervise.Delivery{Task: task})
+			want = "Working copy: branch legion/LEGION-208.b, directory /legion/workspaces/sjawhar/legion/legion-208.b.\nContinue."
+			if err != nil || got != want {
+				t.Fatalf("task-copy text = %q, %v; want %q", got, err, want)
 			}
 		})
 	}

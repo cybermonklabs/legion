@@ -19,8 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 )
 
-// TestProdRunRehearsalLive uses a fresh Dispatch issue and the real architect's plan tool. The
-// protected-merge acceptance run must not use this local GitHub fixture.
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestProdRunRehearsalLive(t *testing.T) {
 	r := startRig(t, rigOptions{script: "scripts/e2e/prod-run.sh", model: rigModelGateway, dispatch: true})
 	const project = "PRODRUN"
@@ -36,11 +35,10 @@ func TestProdRunRehearsalLive(t *testing.T) {
 	writeProofFile(t, r.cfg.DispatchTokenFile, r.scratch.token+"\n")
 	scratchProject(t, r.scratch.base, project, liveRepo)
 	board := &personHandoverRig{t: t, baseURL: r.scratch.base, cfg: r.cfg}
-	github := &tasksRig{repo: githubtest.GitRepository(t, "acme", "widgets", "main"), merged: map[int]string{}}
+	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
 	r.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, request *http.Request) {
-		// The GitHub fixture handles ref reads and writes, but not the deletion route.
 		if request.Method == http.MethodDelete && request.URL.Path == "/repos/"+liveRepo+"/git/refs/heads/legion/"+key {
-			cmd := exec.CommandContext(request.Context(), "git", "-C", github.repo.Dir(), "update-ref", "-d", "refs/heads/legion/"+key)
+			cmd := exec.CommandContext(request.Context(), "git", "-C", repo.Dir(), "update-ref", "-d", "refs/heads/legion/"+key)
 			if err := cmd.Run(); err != nil {
 				http.Error(w, "could not delete the owned fixture branch", http.StatusInternalServerError)
 				return
@@ -49,7 +47,9 @@ func TestProdRunRehearsalLive(t *testing.T) {
 			return
 		}
 		if request.Method != http.MethodGet || !strings.HasPrefix(request.URL.Path, "/repos/"+liveRepo+"/git/matching-refs/") {
-			github.serveGitHub(w, request)
+			if !repo.Handler(w, request) {
+				http.NotFound(w, request)
+			}
 			return
 		}
 		prefix := strings.TrimPrefix(request.URL.Path, "/repos/"+liveRepo+"/git/matching-refs/")
@@ -57,7 +57,7 @@ func TestProdRunRehearsalLive(t *testing.T) {
 			http.Error(w, "not the fixture's branch prefix", http.StatusBadRequest)
 			return
 		}
-		git := exec.CommandContext(request.Context(), "git", "-C", github.repo.Dir(), "for-each-ref", "--format=%(refname)", "refs/"+prefix)
+		git := exec.CommandContext(request.Context(), "git", "-C", repo.Dir(), "for-each-ref", "--format=%(refname)", "refs/"+prefix)
 		output, err := git.Output()
 		if err != nil {
 			http.Error(w, "could not enumerate fixture branches", http.StatusInternalServerError)
@@ -102,14 +102,12 @@ func TestProdRunRehearsalLive(t *testing.T) {
 	}
 	board.approve(issue.PrimaryArtifactID)
 
-	// This fixture's GitHub credentials do not leave loopback. The test never sends a real App's
-	// token through the fixture. A real bare repository supplies each branch read and write.
 	git := fixturegit.Isolated(t, filepath.Join(t.TempDir(), "git-home"))
 	workspace := r.rt.workDir(liveRepo, key)
 	if err := os.MkdirAll(filepath.Dir(workspace), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	git.Run(filepath.Dir(workspace), "git", "clone", github.repo.Dir(), workspace)
+	git.Run(filepath.Dir(workspace), "git", "clone", repo.Dir(), workspace)
 	git.Run(workspace, "git", "config", "user.name", "Scratch run")
 	git.Run(workspace, "git", "config", "user.email", "scratch@example.invalid")
 
@@ -144,9 +142,6 @@ If the plan registers, register the already approved specification in the normal
 	defer deadline.Stop()
 	interval := time.NewTicker(time.Second)
 	defer interval.Stop()
-	// The architect's register_plan answer is read by lib/plan-answer.ts, which binds the legion tool's
-	// result to the register_plan call by its id, as single-node-acceptance.sh reads it; it exits 1
-	// while the session holds no answer. This rehearsal judges the answer's text itself.
 	reader := filepath.Join(root, "scripts/e2e/lib/plan-answer.ts")
 	var refusal string
 	for refusal == "" {
@@ -178,8 +173,6 @@ If the plan registers, register the already approved specification in the normal
 		t.Fatalf("Dispatch steps after the refusal: %s%s", out.stdout, out.stderr)
 	}
 	writeProofFile(t, filepath.Join(r.evidence, "steps-after-refusal.txt"), string(out.stdout))
-	// No role but the architect launched for the issue, read after the refusal, after the capture
-	// and after the cleanup, so a launch while the run went on is seen.
 	onlyArchitect := func(when string) {
 		t.Helper()
 		for _, launched := range r.rt.Launches() {
@@ -193,9 +186,8 @@ If the plan registers, register the already approved specification in the normal
 		t.Fatalf("scratch runner capture exited %d: %s%s", status, out.stdout, out.stderr)
 	}
 	onlyArchitect("after the capture")
-	// The cleanup's removal of the owned branch is read only once the branch was seen to exist.
 	branchExists := func() bool {
-		return exec.Command("git", "-C", github.repo.Dir(), "show-ref", "--verify", "refs/heads/legion/"+key).Run() == nil
+		return exec.Command("git", "-C", repo.Dir(), "show-ref", "--verify", "refs/heads/legion/"+key).Run() == nil
 	}
 	if !branchExists() {
 		t.Fatalf("the owned fixture branch legion/%s does not exist before the cleanup", key)

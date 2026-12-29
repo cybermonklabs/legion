@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// Removing the embedding synchronization trigger must make the control lose the vector.
 func TestMeaningVectorsTrackIssueEmbedding(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)

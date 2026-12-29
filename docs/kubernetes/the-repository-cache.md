@@ -1,6 +1,6 @@
 # The repository cache
 
-Each repository a live record of the project names has a cache of its own, and so does a repository a launch works:
+Each repository the project uses has its own cache:
 one Sandbox, `legion-<project>-cache-<owner>-<repo>-<8 hex>` (`CacheSandboxName`, `names.go`;
 the hex is of the repository's name, so two repositories whose names slug alike get two caches), labelled `legion.dev/project` and `legion.dev/cache=true` and annotated `legion.dev/cache-repo: <owner>/<repo>`, which is the one place its repository is read from (`kubectl -n legion get sandbox -l legion.dev/cache`).
 It is no issue's and no claim's: no tree's cleanup lists it, and nothing of it registers on the worker stream (`internal/runtime/sandbox/repocache.go`).
@@ -28,12 +28,21 @@ A cache pod of a release before the annotation runs another image, so the daemon
 
 The process first fills its bare clone with `git init --bare` and a `git fetch --no-tags` of GitHub's current default branch, never with `git clone`: a clone asks GitHub for every annotated tag that points into the branch it brings, even with `--no-tags`, and the cache would then stream those tag objects.
 Each refresh fetches GitHub's current default branch alone with `--no-tags`.
+The first fill's fetch runs under a bound of two hours (`CacheFetchTimeout`), into a clone beside the cache's (`<repo>.git.clone-*`) that becomes the cache's clone only once the fetch ends.
+Git receives the whole pack before it resolves the pack's deltas, and writes the pack's checksum only after that, so on a large repository at a small CPU limit the resolving alone can outlast the bound.
+A first fill that its bound cuts, or that ends with its process, keeps the one pack git was writing and the default branch's commit that GitHub named when the fill began, in `<repo>.git.download` beside the clone, and logs `kept the <n> bytes of pack that the fill in <clone> downloaded, at <dir>, …`; a fill that finds the clone of a killed fill keeps its pack the same way before it removes that clone.
+The next first fill indexes that pack with `git index-pack` under a bound of its own, 12 hours (`CacheIndexTimeout`), in place of a download: it appends the checksum where git had not written it, points the default branch at the kept commit, makes that clone the cache's, and then fetches only what GitHub added since, as a refresh does.
+An index that its bound cuts keeps the pack again.
+The fill drops the kept pack, logs `dropped the download kept at <dir>: <why>`, and downloads the whole branch where its kept tip cannot be read, where the pack is of another branch, where git cannot index it (a download cut before its last byte), where `git rev-list --objects` on the kept commit finds an object missing from it (a pack that lacks part of that commit's history), or where it does not hold the kept commit.
+That history check runs before the clone becomes the cache's, under a 12-hour bound of its own, so the index and the check together can take 24 hours; a check that its bound cuts, or that the pod's stop interrupts, keeps the pack again, and a check that a signal stops (an out-of-memory kill) drops the pack and logs that a signal stopped git, so the fill downloads the branch rather than indexing the same pack again.
+When the default branch no longer reaches the kept commit after that fetch (a force-push between the two fills), the cache narrows the clone with `git repack -a -d` before it serves it, as after a force-push on a refresh, so no pod receives objects of the history the force-push dropped.
+A release without this behaviour neither reads nor removes `<repo>.git.download`: before a rollback to one, remove that directory, since a repository-sized kept pack beside a full download can fill the volume.
 Before and after each fetch, the cache checks its clone under the write lock.
 An unmarked older volume, or a clone holding a ref outside the branch `HEAD` names, is narrowed:
 one `git update-ref --stdin` removes those refs, then `git repack -a -d` runs under
 `repackTimeout` and `repackMemory`, and the cache logs
 `workspace-init cache: narrowed <dir> <bytes before> <bytes after>`.
-A first fill, or a marked clone that already holds only that branch, needs no
+A first fill that downloads its pack, a first fill whose kept commit the default branch still reaches after its fetch, and a marked clone that already holds only that branch need no
 repack; the marker beside `.legion-last-repack` records the successful default-branch-only state.
 A cache without that marker is unready and serves no tar and no `/packs`.
 A narrowing that repacks a clone the cache already serves makes it unready until the repack ends, and a pod waits for it as for a cache not yet narrowed: after a force-push or a rename of the default branch, or after a fetch that failed once it had written its pack, whose objects no ref reaches.
@@ -152,6 +161,8 @@ each `live[]` repository carries `cache` (`repo`, `sandbox`, `state` — `starti
 — `ready`, `address`, the cache's Service, while Ready behind its own Service, and from the last health read of the pod it runs now `head`, `lastFetchAt` and `bytes`, or `healthError`) once the cache exists, and `caches` lists the caches of repositories no live record names any more, each with `retainedUntil`.
 
 An issue pod's launch makes its repository's cache when there is none yet.
+An update round can also request the cache its replacement pod will use.
+The request stays in memory until a cache pass tries to make or restart that cache, even if no live issue record names the repository.
 The daemon runs a separate cache pass when the background orphan sweep starts, after boot has reconciled claims, and after each periodic orphan reconciliation, once a minute.
 Each pass has one sweep interval to finish.
 It visits Sandbox names in order, starting where the previous pass left off.
@@ -172,16 +183,12 @@ It then confirms that the Sandbox's pod is gone.
 Both waits share the boot timeout.
 During a cache pass, the pass deadline can end them earlier.
 A launch whose cache cannot be made fails, naming why.
-The cache of a repository no live record names, and no launch worked since the last read of the live records, is annotated `legion.dev/cache-unused-at` at the sweep that finds it so, kept for `runtime.kubernetes.repository_cache.retain_hours` (168 by default), and then deleted with its volume and Secret;
-named by a live record again before that, it loses the annotation and stays.
-While the project is paused ([Pausing a project](pausing-a-project.md#pausing-a-project)), the sweep keeps no cache: it makes none, and it deletes each cache it made with its volume and Secret, whatever its annotation and its retention, and logs `retired a repository cache while the project is paused` with the repository and the pause.
-An issue pod of the cache's repository that has not finished setting up keeps the cache: a pod whose launch passed the pause's gate just before the pause, still waiting to be scheduled, pulling its image, or in a `workspace-init` that waits for the cache or that the kubelet restarts inside its grace, since that `workspace-init` would otherwise wait out its whole cache wait for a cache that is gone.
-The cache is deleted at the first sweep that finds no such pod: once the pod's `workspace-init` has ended 0, its init has failed past the grace, the pod is gone or being deleted, or the pod is stuck before it starts, placed on a node that has not made it ready to start its containers for longer than a launch waits for it (`worker_boot_timeout_seconds`, and at least seven minutes where its Sandbox keeps the issue's volume), as `FailedMount` holds a pod.
-Until then each sweep logs `repository cache of a paused project is retired once no issue pod sets up from it` with the pod.
-Two pods that never start still keep the cache for the whole pause, since the daemon's reading of a stuck pod (`neverStarted`) judges neither: a pod the scheduler never places, and a pod whose init container the kubelet cannot start for its image (`ImagePullBackOff`) or its configuration (`CreateContainerConfigError`).
-A launch between its ensure of the cache and its pod's arrival in the daemon's pod store has no pod for the sweep to find, so a sweep in those seconds can still delete the cache that launch's `workspace-init` will wait for.
-A cache whose pod still sends a tar, to an issue pod whose fill began before the pause, is deleted at the first sweep that finds it serving no stream, and until then each sweep logs `repository cache of a paused project is retired once it serves no stream`.
-The first sweep after the resume makes the cache of each repository a live record names again, and an issue pod's launch that comes first makes its own repository's cache, as it does whenever there is none.
+A cache that no live record, recent launch, or pending replacement request keeps in the cache set is annotated `legion.dev/cache-unused-at` at the sweep that finds it so.
+The daemon keeps it for `runtime.kubernetes.repository_cache.retain_hours` (168 by default), then deletes it with its volume and Secret.
+A cache that returns to the set before then loses the annotation and stays.
+When the repository cache sweep sees that the project is [paused](pausing-a-project.md#pausing-a-project), it leaves caches alone so a resume can reuse their clones.
+A cache operation that already passed its pause check can finish, as can a fetch in progress.
+After the resume, the sweep creates missing caches and applies the ordinary retention rule.
 A cache that an earlier release marked under the annotation's old name keeps the time of its first mark, the earlier of its marks that is a time:
 at the first sweep after the upgrade, one whose first mark is less than one retention old has that time written under `legion.dev/cache-unused-at` and the old annotation removed, so it retires one retention after its first mark, and one whose first mark is one retention old or more is deleted at that sweep;
 one none of whose marks is a time is annotated with that sweep's time and loses the old annotation, so it is kept one retention, and the sweep logs a warning naming the cache and each value (`repository cache carries no mark that is a time`).

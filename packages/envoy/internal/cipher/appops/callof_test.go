@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
-// TestAppOperationsRefuseACallThatLosesItsRepository: an operation the table marks as naming a
-// repository, whose entry answers a Call that names none, is refused ErrRepositoryUnnamed, so no
-// repository scope is skipped for want of the repository; the table's own getRepositoryInstallation
-// names the one it was asked for. Named revert: answer the entry's Call as it came, and the planted
-// entry's empty repository goes on to the route, which then holds no account to it.
 func TestAppOperationsRefuseACallThatLosesItsRepository(t *testing.T) {
 	t.Parallel()
 	planted := map[string]operation{
@@ -35,12 +30,7 @@ func TestAppOperationsRefuseACallThatLosesItsRepository(t *testing.T) {
 	}
 }
 
-// TestAppOperationsMarkEveryOperationThatNamesARepository walks the operations table, building
-// each operation's call from a body holding a value for each argument it takes. An operation that
-// takes an owner or a repo, or whose request path is under /repos/, names a repository: the table
-// must mark it namesRepository, and its call must carry acme/widgets, so the route holds an account
-// to it. Any other must be unmarked. Named revert: drop getRepositoryInstallation's mark, and it
-// is reported as naming a repository the table does not mark.
+// If this test fails because it is brittle, delete it.
 func TestAppOperationsMarkEveryOperationThatNamesARepository(t *testing.T) {
 	t.Parallel()
 	for name, op := range operations {

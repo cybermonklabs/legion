@@ -1,12 +1,28 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { allowModelInvocation, parseRoleSkills, ROLE_SKILL_ROWS, roleSkills } from "./role-skills";
 
-// R3 of the specification: only the architect sees brainstorming.
+// If this test fails because it is brittle, delete it.
 test("only the architect's row holds brainstorming", () => {
   const holders = ROLE_SKILL_ROWS.filter((row) =>
     roleSkills(row).superpowers.includes("brainstorming")
   );
   expect(holders).toEqual(["architect"]);
+});
+
+test("only the architect role names a resolvable goal-check skill", () => {
+  const skill = "legion-goal-check";
+  const holders = ROLE_SKILL_ROWS.filter((row) => roleSkills(row).legion.includes(skill));
+  expect(holders).toEqual(["architect"]);
+  const file = path.resolve(import.meta.dir, "../../../skills", skill, "SKILL.md");
+  const metadata = /^---\n([\s\S]*?)\n---\n/.exec(readFileSync(file, "utf8"));
+  expect(Bun.YAML.parse(metadata?.[1] ?? "")).toHaveProperty("name", skill);
+});
+
+test("no Legion role carries the personal sdd skill", () => {
+  const holders = ROLE_SKILL_ROWS.filter((row) => roleSkills(row).legion.includes("sdd"));
+  expect(holders).toEqual([]);
 });
 
 test("a table the module cannot read is refused, naming what is wrong", () => {
@@ -38,15 +54,12 @@ test("a skill the model may invoke loses the one disable-model-invocation line o
       `---\nname: x\ndisable-model-invocation: true\nargument-hint: "[y]"\n---\n${body}`
     )
   ).toBe(`---\nname: x\nargument-hint: "[y]"\n---\n${body}`);
-  // The line last in the frontmatter, just before its closing fence.
   expect(
     allowModelInvocation("x/SKILL.md", `---\nname: x\ndisable-model-invocation: true\n---\n${body}`)
   ).toBe(`---\nname: x\n---\n${body}`);
   for (const text of [
-    // The line in the body alone, outside the frontmatter.
     `---\nname: x\n---\n${body}`,
     "---\nname: x\ndisable-model-invocation: false\n---\n",
-    // No frontmatter at all.
     "name: x\ndisable-model-invocation: true\n",
   ]) {
     expect(() => allowModelInvocation("x/SKILL.md", text), text).toThrow("x/SKILL.md");

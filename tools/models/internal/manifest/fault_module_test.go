@@ -7,7 +7,6 @@ import (
 
 const faultModuleSource = "module faults_ci {\n  val caught_no_guard = true\n}\n"
 
-// addFaultModule gives the fixture's ci depth a fault module in place of its exhaustive bounds.
 func (f *fixture) addFaultModule(source string) fields {
 	f.t.Helper()
 	f.write(f.model["dir"].(string)+"/faults_ci.qnt", source)

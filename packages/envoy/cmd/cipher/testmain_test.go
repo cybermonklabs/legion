@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
-// inheritedSettings are unset by TestMain so tests do not take these settings from the
-// caller's environment. Tests that need a setting set it themselves.
 var inheritedSettings = []string{
 	"AGENT_SECRETS_ENROLL_WAIT",
 	"CIPHER_POLICY_STALE_RETRY_BUDGET",
@@ -28,12 +26,12 @@ var inheritedSettings = []string{
 	"CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE",
 	"GOOGLE_CLOUD_UNIVERSE_DOMAIN",
 	renewTestSecondVar,
+	"CIPHER_AIRLOCK_TLS_URL",
+	"TEST_TOTAL_SHARDS",
+	"TEST_SHARD_INDEX",
+	"TEST_SHARD_STATUS_FILE",
 }
 
-// TestMain unsets inheritedSettings, including in self-exec helper copies. Commands run in
-// this process (runIn) start no sign-in renewer: os.Executable names the test binary, not
-// agent-secrets. The renewer's tests run the built binary, which starts one
-// (signin_renewer_linux_test.go). After tests, cmdtest.Main removes built binaries.
 func TestMain(m *testing.M) {
 	for _, name := range inheritedSettings {
 		if err := os.Unsetenv(name); err != nil {

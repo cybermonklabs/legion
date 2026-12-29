@@ -1,10 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { printable, printableJson, printableLine } from "../runner-log";
 
-// The rows of Go's TestPrintable (packages/envoy/internal/runnerlog/runnerlog_test.go), each with
-// the text Go's runnerlog.Printable prints for it, so the two print one form. Go's row of a byte
-// that is not UTF-8 has no row here: a string of this language holds UTF-16 code units, never a
-// byte, and its nearest case, a lone surrogate, has its own row below.
 describe("printable", () => {
   test("prints each row of Go's Printable as Go prints it", () => {
     const rows: readonly (readonly [name: string, text: string, printed: string])[] = [
@@ -36,8 +32,6 @@ describe("printable", () => {
     );
   });
 
-  // strconv.Quote's other forms: the short escapes \a, \b, \f and \v, \xNN for the rest of C0,
-  // and \UNNNNNNNN for a format character outside the basic plane.
   test("writes every escape as strconv.Quote writes it", () => {
     expect(printable("\u0000\u0007\b\f\u000b\u001f")).toBe("\\x00\\a\\b\\f\\v\\x1f");
     expect(printable("a\u{e0001}b")).toBe("a\\U000e0001b");
@@ -49,9 +43,6 @@ describe("printable", () => {
   });
 });
 
-// A line whose first words are text the command did not write has no fixed prefix to start it,
-// as each line runnerlog.Say writes has: a "::" at its start, after its leading white space, is
-// written with its first ":" as \x3a, and anything else is printable's text.
 describe("printableLine", () => {
   test("writes the first colon of a line that starts with :: as \\x3a", () => {
     const rows: readonly (readonly [text: string, printed: string])[] = [
@@ -68,9 +59,6 @@ describe("printableLine", () => {
   });
 });
 
-// JSON text that a JSON reader reads back as it was, with no raw character printable escapes and
-// no "##[": JSON.stringify already escapes C0, and the rest is written as \uNNNN, the "[" of a
-// "##[" included, as Go's JSON lines write it (`##\u005b`, cmd/ci-report and spec-check checks).
 describe("printableJson", () => {
   test("escapes what JSON.stringify leaves, and reads back as the same value", () => {
     const value = {

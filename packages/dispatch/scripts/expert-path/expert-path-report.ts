@@ -79,8 +79,6 @@ function missingStep(step: Step, withRum: boolean): string {
     : "No historical browser clock for the press, request or visible result. Named RUM actions add these measurements";
 }
 
-// Serving spans prove coverage, not a line's build: draining requests can finish outside them.
-// Unmapped margin requests can validate a press's browser timing but cannot supply server samples.
 export function admittedRequests(
   input: Pick<Inputs, "requests" | "window" | "unmappedMarginRequests">,
   { deployments, podBuilds }: Selection
@@ -115,9 +113,6 @@ export function admittedRequests(
   return { requests: kept, unmappedMarginRequests: marginRequests };
 }
 
-// A post-roll step's window grows one completed UTC day at a time until the step's Whole step
-// holds at least 20 events of each cohort, or the selected window ends. Every row of the step,
-// in both cohorts and for each build, reads that one window.
 function stepWindowEnd(whole: Series | undefined, input: Inputs): number {
   const { from, to } = whole?.window ?? input.window;
   if (whole === undefined || input.selection === undefined) return to;
@@ -139,7 +134,6 @@ function windowSamples(
   const sorted = series.samples.filter(
     (sample) => inWindow(sample.at, window) && (cohort === "all" || sample.login === input.login)
   );
-  // A run over the bound ranks above every measured one, whatever its `ms`.
   sorted.sort((a, b) => {
     const order = (a.overBound ? 1 : 0) - (b.overBound ? 1 : 0) || a.ms - b.ms || a.at - b.at;
     if (order) return order;
@@ -180,7 +174,6 @@ function rankedRow(
   const meanWithBound = (lo.ms + PRESS_LIMIT_MS) / 2;
   return {
     ...row,
-    // Floating-point rounding can make this mean reach the bound even when lo.ms is below it.
     median:
       lo.overBound || (hi.overBound && meanWithBound >= PRESS_LIMIT_MS)
         ? OVER_BOUND
@@ -264,7 +257,6 @@ function summarize(groups: ReadonlyMap<string, Series>, input: Inputs): ReportRo
   return rows;
 }
 
-/** Requests must already pass deployment admission. */
 export function makeAdmittedReport(input: Inputs, pairs: readonly RequestDelivery[]): Summary {
   const { selection } = input;
   const assets = selection === undefined ? undefined : selectionAssets(selection);

@@ -7,21 +7,16 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// tokenHoldOptions are the options of a hold whose token writes a test makes: the hold renews on a
-// fake clock the test never moves, so only the test's statements write the row.
 func tokenHoldOptions(token string) duty.HoldOptions {
 	return duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second, Token: token, Clock: clocktest.New(tickDue)}
 }
 
-// giveUpFirstTokenWrite sends hold's first SetToken, of token, through db, a lateStatement holding
-// back the token write, and gives it up once its statement has reached db: the SetToken must then
-// answer an error, and its statement waits in db until the test lets it go.
 func giveUpFirstTokenWrite(t *testing.T, hold *duty.Hold, db *lateStatement, token string) {
 	t.Helper()
 	abandoned, giveUp := context.WithCancel(context.Background())
@@ -34,15 +29,6 @@ func giveUpFirstTokenWrite(t *testing.T, hold *duty.Hold, db *lateStatement, tok
 	}
 }
 
-// A token write the holder gave up on can still reach the database after later writes of the same
-// hold: a try of a delivery intake's record of its deliver subject that ran out of its bound while
-// its statement was on its way, and then the record of a take-over's start. The late write must not
-// replace the start: the next holder would read no start and create its durable after the stream's
-// last message. The test gives up the hold's first write and lets it reach the database last, after
-// the rows' later writes. In the second row the later write puts back the very token the hold took
-// with, as a take-over does when a binding's every record got no answer and the take-over after it
-// computes the same start (d.recorded is not advanced): a late write that compared tokens by value
-// would still find a token it expected.
 func TestATokenWriteAHoldGaveUpLeavesTheTokenItWroteLater(t *testing.T) {
 	t.Parallel()
 	const took = "deliver.old start=3"
@@ -79,11 +65,6 @@ func TestATokenWriteAHoldGaveUpLeavesTheTokenItWroteLater(t *testing.T) {
 	}
 }
 
-// A token write tried again after a try that got no answer lands, whether or not that try reached
-// the database first: a delivery intake's record of its deliver subject is tried again after a try
-// that ran out of its bound, and the try may have landed while its answer was on its way. The test
-// gives up the hold's first write, lets it reach the database, and then writes the next token,
-// which must land and expect the first write's id beside the last answered one's.
 func TestATokenWriteTriedAgainAfterATryThatGotNoAnswerButLandedLands(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -109,10 +90,6 @@ func TestATokenWriteTriedAgainAfterATryThatGotNoAnswerButLandedLands(t *testing.
 	}
 }
 
-// A token write of a hold whose row has lapsed, and which nobody has taken since, lands: the token
-// is what the next holder reads, so a delivery intake's record of a lost durable's start sent as
-// its hold runs out must reach the row rather than leave it recording no start. The test lapses the
-// row on the database's clock.
 func TestATokenWriteToItsOwnLapsedRowLands(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -127,5 +104,124 @@ func TestATokenWriteToItsOwnLapsedRowLands(t *testing.T) {
 	}
 	if _, token, _ := holdRow(t, database.Pool); token != start {
 		t.Fatalf("token = %q, want %q", token, start)
+	}
+}
+
+var holdEnds = []struct {
+	name, statement string
+	end             func(*duty.Hold, context.Context) error
+}{
+	{"release", duty.ReleaseHold, (*duty.Hold).Release},
+	{"lapse", duty.LapseHold, (*duty.Hold).Lapse},
+}
+
+func requireNoTimeLeft(t *testing.T, db duty.Holds, what string) {
+	t.Helper()
+	if token, left, err := duty.HoldToken(context.Background(), db, holdName); err != nil || left > 0 {
+		t.Fatalf("%s: the name is held under %q for %s more, error %v; want it free", what, token, left, err)
+	}
+}
+
+func TestAnEndAHoldGaveUpLeavesItsHoldersLaterTakeAlone(t *testing.T) {
+	t.Parallel()
+	for _, row := range holdEnds {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			db := newLateStatement(t, database.Pool, row.statement)
+			holder := uuid.New()
+			first := mustTakeHold(t, db, holder, tokenHoldOptions("first"))
+
+			abandoned, giveUp := context.WithCancel(context.Background())
+			gaveUp := make(chan error, 1)
+			go func() { gaveUp <- row.end(first, abandoned) }()
+			testwait.Receive(t, "the first hold's "+row.name+" to reach the wrapper", db.reached)
+			giveUp()
+			if err := testwait.Receive(t, "the given-up "+row.name+" to answer", gaveUp); err == nil {
+				t.Fatalf("control: the given-up %s answered no error, so it was not given up", row.name)
+			}
+			mustTakeHold(t, db, holder, tokenHoldOptions("second"))
+
+			db.letGo()
+			if err := testwait.Receive(t, "the given-up "+row.name+" to reach the database", db.landed); err != nil {
+				t.Fatalf("the late %s: %v", row.name, err)
+			}
+			if token, left, err := duty.HoldToken(context.Background(), database.Pool, holdName); err != nil || token != "second" || left <= 0 {
+				t.Fatalf("after the first hold's late %s the row holds %q with %s left, error %v; want the second hold's, still live", row.name, token, left, err)
+			}
+		})
+	}
+}
+
+func TestAnEndFreesARowThatALateTakeOfItsHolderWroteOver(t *testing.T) {
+	t.Parallel()
+	for _, row := range holdEnds {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			db := newLateStatement(t, database.Pool, duty.TakeHold)
+			holder := uuid.New()
+
+			abandoned, giveUp := context.WithCancel(context.Background())
+			gaveUp := make(chan error, 1)
+			go func() {
+				_, err := duty.TryHold(abandoned, db, holdName, holder, tokenHoldOptions("late"))
+				gaveUp <- err
+			}()
+			testwait.Receive(t, "the first take to reach the wrapper", db.reached)
+			giveUp()
+			if err := testwait.Receive(t, "the given-up take to answer", gaveUp); err == nil {
+				t.Fatal("control: the given-up take answered no error, so it was not given up")
+			}
+			hold := mustTakeHold(t, db, holder, tokenHoldOptions("live"))
+
+			db.letGo()
+			if err := testwait.Receive(t, "the given-up take to reach the database", db.landed); err != nil {
+				t.Fatalf("the late take: %v", err)
+			}
+			if _, token, _ := holdRow(t, database.Pool); token != "late" {
+				t.Fatalf("control: the row holds %q after the late take, want %q written over the live hold's", token, "late")
+			}
+			if err := row.end(hold, context.Background()); err != nil {
+				t.Fatalf("%s: %v", row.name, err)
+			}
+			requireNoTimeLeft(t, database.Pool, row.name+" after a late take of the same holder")
+		})
+	}
+}
+
+func TestAnEndFreesTheRowATokenWriteWithNoAnswerYetHasWritten(t *testing.T) {
+	t.Parallel()
+	for _, row := range holdEnds {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			db := newLateStatement(t, database.Pool, duty.SetHoldToken)
+			hold := mustTakeHold(t, db, uuid.New(), tokenHoldOptions("taken"))
+
+			waiting, giveUp := context.WithCancel(context.Background())
+			defer giveUp()
+			written := make(chan error, 1)
+			go func() { written <- hold.SetToken(waiting, "written") }()
+			testwait.Receive(t, "the token write to reach the wrapper", db.reached)
+			db.letGo()
+			if err := testwait.Receive(t, "the token write to reach the database", db.landed); err != nil {
+				t.Fatalf("the token write: %v", err)
+			}
+			if _, token, _ := holdRow(t, database.Pool); token != "written" {
+				t.Fatalf("control: the row holds %q, want %q from the token write that has no answer yet", token, "written")
+			}
+
+			ended := make(chan error, 1)
+			go func() { ended <- row.end(hold, context.Background()) }()
+			if err := testwait.Receive(t, "the "+row.name+" to return while the token write waits for its answer", ended); err != nil {
+				t.Fatalf("%s: %v", row.name, err)
+			}
+			requireNoTimeLeft(t, database.Pool, row.name+" during a token write that has no answer yet")
+			giveUp()
+			if err := testwait.Receive(t, "the given-up token write to answer", written); err == nil {
+				t.Fatal("control: the token write got an answer, so it was not waiting for one")
+			}
+		})
 	}
 }

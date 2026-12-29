@@ -9,10 +9,6 @@ import (
 	"testing"
 )
 
-// A check_suite delivery whose action is requested or rerequested is GitHub asking the suite's App
-// to run its checks, never a CI result: the route calls no RecordSuite for it and publishes
-// nothing, so the queued suite it carries never enters the record. A completed delivery of the same
-// suite calls RecordSuite once.
 func TestGitHubHandlerRecordsNoCheckSuiteRequest(t *testing.T) {
 	for _, tc := range []struct {
 		action, status, conclusion string

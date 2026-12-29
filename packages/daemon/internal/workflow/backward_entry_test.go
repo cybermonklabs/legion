@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A move decided on an older run entry cannot send the task's newer work back. The same fence
-// applies to the built-in tester and to a deployment role running as phase.Step.
 func TestAMoveBackOfAnEntryRaisedSinceMovesNothing(t *testing.T) {
 	t.Parallel()
 	type entryCase struct {
@@ -38,8 +36,8 @@ func TestAMoveBackOfAnEntryRaisedSinceMovesNothing(t *testing.T) {
 			},
 		},
 		{
-			name:     "deployment role",
-			engine:   deploymentEngine,
+			name:     "role of the plan",
+			engine:   returnEngine,
 			role:     "checker",
 			phase:    phase.Step,
 			stepType: "testing",
@@ -58,7 +56,7 @@ func TestAMoveBackOfAnEntryRaisedSinceMovesNothing(t *testing.T) {
 					root := stepRoot(t, pool, phase.Admitted)
 					seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", string(roleCase.role))
 					if roleCase.stepType != "" {
-						if _, err := pool.Exec(t.Context(), "update plan_steps set type = $2 where issue = $1 and task = 'a' and position = 2", root.Key, roleCase.stepType); err != nil {
+						if _, err := pool.Exec(t.Context(), "update retained_roles set type = $2 where issue = $1 and task = 'a' and position = 2", root.Key, roleCase.stepType); err != nil {
 							t.Fatalf("store the type of %s: %v", roleCase.role, err)
 						}
 					}
@@ -100,12 +98,6 @@ func TestAMoveBackOfAnEntryRaisedSinceMovesNothing(t *testing.T) {
 	}
 }
 
-// Two claims of one issue can hold the tester's role: key a's agent, `…-implementer`, which the
-// tester's open run names on step 2, and the tester's own claim. A move back is the step's
-// worker's decision (intake.BackwardMove.By on a phase worker's move): the tester's own claim
-// asking one is refused BACKWARD_REFUSED, unspent, and the task stays at step 2. Key a's agent's
-// move, and a move that names no claim (from a route before the claim was carried), send the
-// task back to implementing.
 func TestOnlyTheStepsWorkerMovesItsIssueBack(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -15,10 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// planNeedsWayBackSQL is the procedure's executable artifact, shared with operators.
 const planNeedsWayBackSQL = "plan_needs_way_back.sql"
 
-// procedureSQL reads the executable procedure and substitutes the project key as an operator does.
 func procedureSQL(t *testing.T, file, project string) string {
 	t.Helper()
 	text, err := os.ReadFile(file)
@@ -28,11 +26,6 @@ func procedureSQL(t *testing.T, file, project string) string {
 	return strings.ReplaceAll(string(text), rollingBackProject, project)
 }
 
-// planRecordBeforeTheNeeds is record.PlanRecord as the release before this one declares it: every
-// field of this release's shape but each task's Needs. It is a copy because that release's type
-// is not in the tree. That release decodes a plan_record row strictly
-// (record.DecodeOutboxPayload, DisallowUnknownFields), so a row this shape refuses is a row it
-// fails at every attempt.
 type planRecordBeforeTheNeeds struct {
 	ID         string `json:"id"`
 	Generation uint64 `json:"generation"`
@@ -41,9 +34,6 @@ type planRecordBeforeTheNeeds struct {
 	Tasks []planRecordTaskBeforeTheNeeds `json:"tasks"`
 }
 
-// PlanDocumentBeforeTheNeeds is that release's record.PlanDocument, embedded as the release
-// embeds it. It is exported because encoding/json cannot set an embedded pointer to an unexported
-// type.
 type PlanDocumentBeforeTheNeeds struct {
 	ArtifactID string `json:"artifact_id"`
 	Version    int    `json:"version"`
@@ -54,8 +44,6 @@ type planRecordTaskBeforeTheNeeds struct {
 	Steps []string `json:"steps"`
 }
 
-// decodedBeforeTheNeeds is the release before's strict decode of a plan_record payload: the plan
-// it reads, and the error where it refuses the payload.
 func decodedBeforeTheNeeds(payload []byte) (planRecordBeforeTheNeeds, error) {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
@@ -64,14 +52,6 @@ func decodedBeforeTheNeeds(payload []byte) (planRecordBeforeTheNeeds, error) {
 	return plan, err
 }
 
-// The way back of the release that records each task's needs takes `needs` off each task of each
-// queued plan_record row of the project that rolls back, so the release before decodes each such
-// row and sends its plan, the tasks and their steps as this release queued them. The rows here are
-// this release's (record.NewOutboxRow): an owner's plan of two tasks, one of which needs the other,
-// and a default plan whose one task needs none, of LEGION; and a plan of OTHER, whose daemon stays
-// on this release. Before the statement each LEGION row fails the release before's decode, which
-// is the fault the way back answers. After it, each LEGION row decodes to the plan queued, and
-// OTHER's row still carries its needs. A second run changes nothing.
 func TestThePlanNeedsWayBackLetsTheReleaseBeforeDecodeItsProjectsPlanRecords(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

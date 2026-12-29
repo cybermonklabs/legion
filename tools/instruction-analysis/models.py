@@ -8,7 +8,7 @@ from urllib.request import Request, build_opener
 
 from sources import MergeIncomplete, NoRedirect, SourceError, credential, redact_credentials, request_json, request_sse
 
-OPUS = 'claude-opus-5-5'
+OPUS = 'claude-opus-5-6'
 SOL = 'gpt-6.2-sol'
 JEV = 'jev-1.14.0'
 MERGE_PURPOSE = 'merge failure kinds'
@@ -81,7 +81,6 @@ def _anthropic_reply(events, name):
                 raise SourceError(f'{name}: invalid message_start')
             message = start
             usage = _usage(start.get('usage'))
-            # Only message_delta provides final output accounting.
             usage.pop('output_tokens', None)
         elif kind == 'content_block_start':
             index, block = event.get('index'), event.get('content_block')

@@ -15,7 +15,7 @@ Go's own detector finds a closure that reaches its object:
 
 ```sh
 cd packages/envoy
-GODEBUG=checkfinalizers=1 go test -count=1 -timeout 34m ./internal/dispatch/docs/
+GODEBUG=checkfinalizers=1 go test -tags testhooks -count=1 -timeout 34m ./internal/dispatch/docs/
 ```
 
 It prints `WARNING: LIKELY CLEANUP/FINALIZER ISSUES`, then one `is reachable from cleanup or cleanup argument` line per site naming that site's file and line, and ends the run with `fatal error: detected possible issues with cleanups and/or finalizers`.
@@ -26,19 +26,15 @@ CI runs it in the document package's race tests, `docs_test` and its numbered sh
 `GODEBUG=checkfinalizers=1` is in the `env` of the package's `go_test`, `docs_test` (`packages/envoy/internal/dispatch/docs/BUILD.bazel`), each `go_test_part` of the package takes that `env` unless it gives its own (`bazel/go/defs.bzl`), and `docs_alone_test`, which gives its own, writes the variable again, so one run of the package's tests serves both detectors.
 The same `env` reaches the package's plain Bazel test targets:
 
-- `docs_norace_test` checks room memory and read-cache weight.
+- `docs_norace_test` checks settlement past ygo's default pending queue.
 
-- `docs_norace_settlement_test` checks settlement past ygo's default pending queue.
+- `docs_norace_rebuild_test` and `docs_norace_decisions_rebuild_test` check upload and decisions rebuilds past the decode cap.
 
-- `docs_norace_rebuild_test` checks upload and decisions rebuilds past the decode cap.
-
-- `docs_norace_placement_test` checks insert placement past the decode cap.
-
-- `docs_norace_heap_test` checks the memory an edited room retains.
+- `docs_norace_placement_test` and `docs_norace_conditional_placement_test` check insert placement past the decode cap.
 
 - `docs_norace_render_test` runs the full-size render storms.
 
-- `docs_edit_rebuild_test` checks edit rebuilds past the decode cap.
+- `docs_edit_rebuild_test` checks edit rebuilds past the decode cap, and `docs_edit_rebuild_refusal_test` their refusals.
 
 - `docs_alone_test` checks the transaction ID window and runs alone when Bazel executes it locally (`exclusive-if-local`).
 

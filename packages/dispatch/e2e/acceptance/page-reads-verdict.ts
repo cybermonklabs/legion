@@ -1,30 +1,6 @@
-/**
- * Judges production's first-load records (`dispatch.first-load`, `web/src/lib/first-load.ts`) as
- * Datadog RUM aggregates them, for `page-reads-rum.sh`:
- *
- * - `queries --application <id> [--issues A,B]` prints each aggregate to ask for, one per line:
- *   its name, query, group-by field and compute, tab-separated.
- * - `judge --answers <dir> [--issues A,B] [--min-views N]` reads each answer from
- *   `<dir>/<name>.json` and prints one verdict line for each of R1's 13 views (each tab of today's
- *   issue page, and the Board with lanes off and on) and for each named issue.
- *
- * Datadog leaves out of an aggregate every record that lacks one of its group-by fields, and an
- * issue's record has no `lanes` and a Board's no `tab`: each aggregate here groups by one field
- * that every record it reads carries (`firstLoadQueries`). `total_bytes` alone decides each byte
- * bound; `refetch_bytes`' share is printed beside it. A view or issue with no record, or with fewer
- * than `--min-views`, prints `UNKNOWN` and never passes.
- *
- * Exit 0: every group held its bounds. 1: a group broke one. 2: no record matched. 3: a group is
- * `UNKNOWN`.
- */
 import { ISSUE_TABS } from "../../web/src/features/refs/page-routes";
 import { FIRST_LOAD_BYTES_BOUND, FIRST_SCREEN_BOUND_MS } from "../../web/src/lib/timing-contract";
 
-/** One group: its records' count, `total_bytes` quantiles and maximum, the sums of `total_bytes`
- *  and `refetch_bytes`, how many passed the byte bound, how many drew no first screen within the
- *  cap (`first_screen_missing`, or over 15 s), how many could not be read
- *  (`first_screen_readable: false`), and the first screen's quantiles over the records that drew
- *  one. A quantile no record gave is null. */
 export interface FirstLoadGroup {
   readonly group: string;
   readonly kind: "issue-tab" | "board" | "issue";
@@ -45,7 +21,6 @@ export interface FirstLoadGroup {
 
 export type GroupVerdict = "PASS" | "FAIL" | "UNKNOWN";
 
-/** One aggregate `page-reads-rum.sh` asks Datadog for (`pup rum aggregate`). */
 export interface RumQuery {
   readonly name: string;
   readonly query: string;
@@ -53,8 +28,6 @@ export interface RumQuery {
   readonly compute: string;
 }
 
-/** A Datadog aggregate's answer: one bucket per value of its group-by field, each compute named
- *  `c<n>` in the order the compute lists them. */
 export interface RumAnswer {
   readonly data?: {
     readonly buckets?: readonly {
@@ -64,7 +37,6 @@ export interface RumAnswer {
   };
 }
 
-// Datadog's percentiles are 75, 90, 95, 98 and 99; `median` is the 50th.
 const STATS = [
   "count",
   "median(@context.total_bytes)",
@@ -80,7 +52,6 @@ const STATS = [
 const OVER = `@context.total_bytes:>${FIRST_LOAD_BYTES_BOUND}`;
 const NOT_DRAWN = "(@context.first_screen_missing:true OR @context.first_screen_ms:>15000)";
 
-/** Each kind of group, the records it reads, and the one field every one of them carries. */
 function kinds(
   issues: readonly string[]
 ): { kind: FirstLoadGroup["kind"]; scope: string; groupBy: string }[] {
@@ -99,9 +70,6 @@ function kinds(
   ];
 }
 
-/** The aggregates the verdict reads: for each kind of group, its stats, its records over the byte
- *  bound, its records not drawn and its records whose first screen could not be read, each
- *  grouped by one field every record it reads carries. */
 export function firstLoadQueries(application: string, issues: readonly string[]): RumQuery[] {
   const records = `@type:action @action.target.name:dispatch.first-load @application.id:${application}`;
   return kinds(issues).flatMap(({ groupBy, kind, scope }) => [
@@ -142,8 +110,6 @@ function emptyGroup(group: string, kind: FirstLoadGroup["kind"]): FirstLoadGroup
   };
 }
 
-/** The groups of R1's 13 views and of each named issue, from the answers `firstLoadQueries` asked
- *  for, keyed by name. A view or issue no bucket names is a group of no views. */
 export function groupsFromAnswers(
   answers: Readonly<Record<string, RumAnswer | undefined>>,
   issues: readonly string[]
@@ -190,12 +156,6 @@ export function groupsFromAnswers(
   return groups;
 }
 
-/** What each kind of group is held to: a tab of the issue page its `total_bytes` p99, the Board
- *  its p90, and a named issue its maximum and its first screen's p90 and p99. A load that drew no
- *  first screen missed the 2.5 s bound, so it counts as slower than every drawn one: more than
- *  10% of a named issue's readable loads not drawn breaks its p90, more than 1% its p99. A load
- *  whose first screen could not be read counts in neither. Answers the bounds broken, and the
- *  quantiles the group needs that no record gave. */
 function judged(group: FirstLoadGroup): { broken: string[]; unread: string[] } {
   const broken: string[] = [];
   const unread: string[] = [];
@@ -221,10 +181,6 @@ function judged(group: FirstLoadGroup): { broken: string[]; unread: string[] } {
   return { broken, unread };
 }
 
-/** One group's verdict and line, with the bounds it broke. A named issue's maximum is broken by
- *  one record at any count of views, so it fails before the count is read; any other group with
- *  fewer views than `minViews`, or with a quantile it is held to that no record gave, is
- *  `UNKNOWN`. */
 export function judgeGroup(
   group: FirstLoadGroup,
   minViews: number
@@ -258,8 +214,6 @@ export function judgeGroup(
   return { broken: failures, line, verdict };
 }
 
-/** The command's exit: 1 when a group failed, else 2 when no group read a record, else 3 when a
- *  group is `UNKNOWN`, else 0. */
 export function exitCodeOf(
   groups: readonly FirstLoadGroup[],
   verdicts: readonly GroupVerdict[]

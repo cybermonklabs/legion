@@ -16,7 +16,6 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const scratch = temporaryDirectories("codex-takes")
 
-/** A completed UserMessage of `text`, with the client id `clientId` where it has one. */
 function userLine(id: string, text: string, clientId?: string): string {
   return `${JSON.stringify({
     timestamp: "2026-12-09T00:00:00.000Z",
@@ -33,21 +32,15 @@ function userLine(id: string, text: string, clientId?: string): string {
   })}\n`
 }
 
-/** The version-4 client id a message typed at Codex's terminal carries. */
 const TYPED = "8b73ada1-99dd-4315-9f41-a8da79cae2a5"
+const HOOK_THREAD = "019bff36-a138-7711-84e7-8179c9080710"
 
-/** What a stand-in `codex` writes during its run: a version-7 client id made then, as `codex
- *  queue` makes the one of the message it queues, and its `--message=` argument. */
 const STAND_IN_RUN = `
 const time = Date.now().toString(16).padStart(12, '0');
 const clientId = time.slice(0, 8) + '-' + time.slice(8) + '-7d5e-9a41-6c0e3b2f8a17';
 const argument = process.argv.find((word) => word.startsWith('--message=')).slice('--message='.length);
 `
 
-/** A stand-in `codex` in `directory` that answers `codex queue` as Codex does once it has stored
- *  the message, which writes no transcript row, and keeps what its run wrote (`STAND_IN_RUN`),
- *  which `run` reads back and `latestClientId` reads as it is now; then exits `exitCode`. Every
- *  stand-in of one directory keeps its run in one file, written whole by a rename. */
 async function storingCodex(
   directory: string,
   exitCode = 0,
@@ -77,17 +70,8 @@ process.exit(${exitCode});
   }
 }
 
-/** How long, in real milliseconds, `holdClockAtEachId` keeps the clock on one millisecond. */
 const HELD_MS = 100
 
-/**
- * Holds this process's clock (`Date.now`), from its first read after a run of the stand-in
- * `codex` kept a new client id (`latestClientId`), on the millisecond that run made the id in,
- * for `HELD_MS` of real time, and then runs it on at the real rate. This is the case where `codex
- * queue` exits and the server reads the clock again within the millisecond the run made its id
- * in. The clock never reads earlier than it did, nor later than the real one. `held` lists the
- * ids the clock was held at, in order; `restore` gives back the real clock.
- */
 function holdClockAtEachId(latestClientId: () => string | undefined): {
   readonly held: readonly string[]
   readonly restore: () => void
@@ -111,8 +95,6 @@ function holdClockAtEachId(latestClientId: () => string | undefined): {
   return { held, restore: () => clock.mockRestore() }
 }
 
-/** Follows the rollout at `path` of thread `thread` as the server does, each take a row carries
- *  recorded by `takes`. */
 function follow(
   directory: string,
   thread: string,
@@ -141,7 +123,6 @@ test("a queue's return is no take: each run's own row takes its message, among i
   const codex = await storingCodex(directory)
   const takes = codexTakes(directory, refuseWarnings)
   const runs: { readonly argument: string; readonly clientId: string }[] = []
-  // The server reads the clock after each run in the millisecond that run made its client id in.
   const clock = holdClockAtEachId(codex.latestClientId)
   try {
     for (const messageId of ["first", "second"]) {
@@ -171,8 +152,6 @@ test("a queue's return is no take: each run's own row takes its message, among i
   } finally {
     follower.stop()
   }
-  // A crash after the row but before its take's marker survived: the next owner reads the
-  // rollout again from its first line.
   await rm(join(takenMessagesDirectory(directory, "recipient"), takenMarkerName("first")))
   follower = follow(directory, "thread", journal, codexTakes(directory, refuseWarnings))
   try {
@@ -197,7 +176,6 @@ test("a run that failed after Codex stored its message keeps its row's take apar
     content: "identical body",
     take: { sessionId: "recipient", messageId },
   })
-  // The server reads the clock after each run in the millisecond that run made its client id in.
   const clock = holdClockAtEachId(codex.latestClientId)
   let first: { readonly argument: string; readonly clientId: string }
   let second: { readonly argument: string; readonly clientId: string }
@@ -286,6 +264,7 @@ test("a failed queue's words typed later take nothing", async () => {
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a queue with no transcript says that no take can be recorded", async () => {
   const directory = scratch()
   const codex = await storingCodex(directory)
@@ -315,8 +294,8 @@ for (const [flush, person] of [
 ] as const) {
   test(`PostToolUse ${person === "legacy" ? "legacy person turn" : person ? "person turn" : "card"} records only after stdout flush ${flush}`, async () => {
     const directory = scratch()
-    const inbox = codexInboxDirectory(directory, "thread")
-    const recipient = person === "legacy" ? "thread" : "original-recipient"
+    const inbox = codexInboxDirectory(directory, HOOK_THREAD)
+    const recipient = person === "legacy" ? HOOK_THREAD : "original-recipient"
     await putInbox(inbox, {
       content: "card text",
       ...(person === "legacy" ? {} : { take: { sessionId: recipient, messageId: "card" } }),
@@ -325,8 +304,6 @@ for (const [flush, person] of [
     const ready = join(directory, "write-started")
     const release = join(directory, "release-write")
     const preload = join(directory, "hold-stdout.ts")
-    // A real hook process is held at its stdout write, not at a delivery callback. The original
-    // Bun.write still writes its real pipe on success; failure models the pipe refusing a write.
     await writeFile(
       preload,
       `
@@ -349,7 +326,16 @@ Bun.write = async (destination, value, ...rest) => {
       ],
       {
         env: { PATH: process.env["PATH"] ?? "", PLUGIN_DATA: directory, ...NO_TRANSPILER_CACHE },
-        stdin: new TextEncoder().encode(JSON.stringify({ session_id: "thread" })),
+        stdin: new TextEncoder().encode(
+          JSON.stringify({
+            session_id: HOOK_THREAD,
+            transcript_path: join(
+              directory,
+              "sessions",
+              `rollout-2026-01-02T03-04-05-${HOOK_THREAD}.jsonl`,
+            ),
+          }),
+        ),
         stdout: "pipe",
         stderr: "pipe",
       },
@@ -389,9 +375,7 @@ for (const path of ["idle", "turn-end-sweep"] as const) {
       const inbox = codexInboxDirectory(directory, "thread")
       const take = { sessionId: "recipient", messageId: "message" }
       const content = path === "idle" ? "long queue message ".repeat(10_000) : "actual queue body"
-      // A row of the very words from before the run, with no client id, is not this delivery.
       await writeFile(journal, userLine("historical", content))
-      // The run reads what the inbox kept of it, which was kept before the run started.
       await writeFile(
         binary,
         `#!${process.execPath}

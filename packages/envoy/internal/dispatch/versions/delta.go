@@ -10,13 +10,6 @@ import (
 	"github.com/pmezard/go-difflib/difflib"
 )
 
-// Encode computes a reverse byte delta that reconstructs text from base: the delta a version's
-// form row holds where its text_form is 2 (artifact_version_forms.delta), base being the text of
-// the version numbered one above it.
-//
-// The result is a JSON array whose elements are either [offset, length] copy ranges (in UTF-8
-// bytes of base) or JSON strings of inserted UTF-8 text. Copies are produced from a line diff so
-// each copied byte range starts and ends at a line boundary, never mid-rune.
 func Encode(base, text string) []byte {
 	if text == "" {
 		return []byte("[]")
@@ -64,7 +57,6 @@ func Encode(base, text string) []byte {
 				pendingInsert.WriteString(line)
 			}
 		case 'd':
-			// Deleted lines emit nothing.
 		}
 	}
 	flushInsert()
@@ -79,7 +71,6 @@ func marshalDelta(ops []any) []byte {
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(ops); err != nil {
-		// ops holds only [2]int and string values, which never fail JSON encoding.
 		panic(fmt.Sprintf("encode version delta: %v", err))
 	}
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n"))

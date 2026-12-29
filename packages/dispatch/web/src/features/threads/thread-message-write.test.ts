@@ -8,22 +8,16 @@ import "../writes/kinds";
 import { Writes } from "../writes/write-store";
 import { threadMessageWrite } from "./thread-message-write";
 
-/** A page's query client with the reader signed in, whose login stamps each write. */
 function signedIn(): QueryClient {
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   return client;
 }
 
-// The store takes up the writes a reload interrupted once, as the person signs in, and drops a
-// write whose kind it does not know then (`Writes.resume`). A message a box of Threads sent is
-// made again after a reload only because its kind loads with the shell (`writes/kinds.ts`).
 test("a message of a box of Threads a reload interrupted is made again once, under its key", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();
     const hang = Promise.withResolvers<never>();
-    // The first attempt goes out and stays out, as the page's reload finds it: what went out is
-    // told to the store as the client's own send tells it (`WriteBounds.sent`).
     const send = spyOn(api, "send")
       .mockImplementationOnce((request, bounds) => {
         bounds?.sent?.(request);

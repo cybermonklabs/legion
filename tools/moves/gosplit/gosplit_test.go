@@ -38,8 +38,6 @@ var (
 	blocksTable string
 )
 
-// splitBin and joinBin are split.go and join.go, each built once with common.go for the package's
-// tests.
 var splitBin, joinBin string
 
 func TestMain(m *testing.M) {
@@ -65,8 +63,6 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// build builds the program source, named name, with common.go in dir as the carry runs a map's
-// programs: from the standard library alone, downloading nothing.
 func build(dir, name string, source []byte) (string, error) {
 	if err := os.WriteFile(filepath.Join(dir, name), source, 0o644); err != nil {
 		return "", err
@@ -174,9 +170,6 @@ func Label(t Task) string {
 }
 `
 
-	// everyTable names every top-level declaration and spec of the fixture, as a map's table
-	// should. It splits the fixture as testdata/table does: a start after one of the same part is
-	// in that one's run.
 	everyTable = `- Version
 model_asks.go Ask
 model_text.go Ask.Trimmed
@@ -190,7 +183,6 @@ model_tasks.go Label
 model_asks.go Close
 `
 
-	// The split of testdata/blocks.go by testdata/blocks.table.
 	blocksSkeleton = `// Package model is the file the block tests of split.go and join.go split: its table,
 // testdata/blocks.table, cuts a var block and a const block between parts, and gives another
 // const block whole to one part.
@@ -283,18 +275,14 @@ const (
 `
 )
 
-// record is one <path> <content> pair of the split protocol.
 type record struct{ path, content string }
 
-// outcome is what a program wrote and how it exited.
 type outcome struct {
 	stdout []byte
 	stderr string
 	code   int
 }
 
-// run runs bin, split.go or join.go, as a map names it, on input, with table as the table in its
-// working directory.
 func run(t *testing.T, bin, table, shared string, input []byte) outcome {
 	t.Helper()
 	dir := t.TempDir()
@@ -313,7 +301,6 @@ func run(t *testing.T, bin, table, shared string, input []byte) outcome {
 	return outcome{stdout: stdout.Bytes(), stderr: stderr.String(), code: cmd.ProcessState.ExitCode()}
 }
 
-// splitOf is the records split.go writes for src, by table.
 func splitOf(t *testing.T, table, shared, src string) []record {
 	t.Helper()
 	o := run(t, splitBin, table, shared, []byte(src))
@@ -339,13 +326,11 @@ func encode(records []record) []byte {
 	return b.Bytes()
 }
 
-// start is an entry's path and the line of the joined file at which it starts.
 type start struct {
 	path string
 	line int
 }
 
-// joinOf is the file join.go writes for records, by table, and the start of each entry.
 func joinOf(t *testing.T, table, shared string, records []record) (string, []start) {
 	t.Helper()
 	o := run(t, joinBin, table, shared, encode(records))
@@ -367,7 +352,6 @@ func joinOf(t *testing.T, table, shared string, records []record) (string, []sta
 	return fields[0], starts
 }
 
-// lineOf is the 1-based line of src that starts with prefix.
 func lineOf(t *testing.T, src, prefix string) int {
 	t.Helper()
 	for i, l := range strings.Split(src, "\n") {
@@ -379,9 +363,6 @@ func lineOf(t *testing.T, src, prefix string) int {
 	return 0
 }
 
-// vet writes files into a module, example.com/m, beside a package lib of it and the module
-// example.org/other it replaces with a directory of its own, and builds and vets every package, so
-// files compile together, with no download.
 func vet(t *testing.T, files map[string]string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -406,8 +387,6 @@ func vet(t *testing.T, files map[string]string) {
 	testrepo.GoBuildVet(t, dir)
 }
 
-// compiles checks that each of records is a whole Go file as go/format writes it, and that they
-// compile together.
 func compiles(t *testing.T, records []record) {
 	t.Helper()
 	files := map[string]string{}
@@ -423,10 +402,6 @@ func compiles(t *testing.T, records []record) {
 	vet(t, files)
 }
 
-// split.go splits the fixture, by its table or by one that names every declaration, into its
-// parts beside it and a skeleton, each a gofmt-clean Go file, which compile together as the
-// fixture's package; join.go joins them back into the fixture's bytes, naming the start of each
-// run; and the skeleton split again is the skeleton alone.
 func TestSplitAndJoin(t *testing.T) {
 	want := []record{
 		{"pkg/model/model_asks.go", wantAsks},
@@ -466,13 +441,6 @@ func TestSplitAndJoin(t *testing.T) {
 	compiles(t, want)
 }
 
-// split.go cuts a var block and a const block between parts: the skeleton keeps each block's doc
-// comment, its parentheses and its specs of "-", and a //carry:part line in place of each run of a
-// part, and the part holds the run's specs in a block of its own. A block one part holds whole
-// goes to it with its doc comment. Every file is as go/format writes it, aligned on its own, and
-// they compile together. join.go puts each run back in its place and formats the file, so the
-// fixture's alignment comes back, naming the start of each run; the skeleton split again is the
-// skeleton alone.
 func TestSplitAndJoinBlocks(t *testing.T) {
 	asks, tasks, notes := "pkg/model/model_asks.go", "pkg/model/model_tasks.go", "pkg/model/model_notes.go"
 	records := splitOf(t, blocksTable, shared, blocks)
@@ -495,10 +463,6 @@ func TestSplitAndJoinBlocks(t *testing.T) {
 	compiles(t, records)
 }
 
-// A branch copy that adds a spec with a longer name inside a block cut between parts, for which
-// gofmt realigns the block's other specs, splits with the new spec in the part of the spec above
-// it: only that part's file differs from the split of the fixture, and the split joins back into
-// the copy.
 func TestASpecAddedInACutBlockChangesOnlyItsPart(t *testing.T) {
 	added, err := format.Source([]byte(strings.Replace(blocks, "// past its due date\n", "// past its due date\n\tErrTaskOverdueForLong = errors.New(\"task overdue\")\n", 1)))
 	if err != nil {
@@ -537,8 +501,6 @@ const (
 	}
 }
 
-// splitsAndJoins checks that split.go writes want for src by tab, each file as go/format writes
-// it, and that join.go joins want back into src, naming starts.
 func splitsAndJoins(t *testing.T, tab, src string, want []record, starts []start) {
 	t.Helper()
 	records := splitOf(t, tab, shared, src)
@@ -555,8 +517,6 @@ func splitsAndJoins(t *testing.T, tab, src string, want []record, starts []start
 	}
 }
 
-// A comment group inside a cut block that stands alone, with a blank line above it and attached to
-// no spec, goes with the spec below it: it moves with that spec's run.
 func TestACommentAloneInABlockGoesWithTheSpecBelow(t *testing.T) {
 	const src = "package model\n\n// The codes.\nvar (\n\tA = 1\n\tB = 2\n\n" +
 		"\t// The codes of the second part, which stand apart.\n\n\t// C is c.\n\tC = 3\n\tD = 4\n)\n"
@@ -567,9 +527,6 @@ func TestACommentAloneInABlockGoesWithTheSpecBelow(t *testing.T) {
 	}, []start{{"pkg/model/a.go", 5}, {"pkg/model/b.go", 8}})
 }
 
-// A run inside a block ends at the block's closing parenthesis: starts of one part that follow
-// each other in the table, at the end of one block and the start of the next, or at the end of a
-// block and after it, make two runs.
 func TestARunEndsAtItsBlock(t *testing.T) {
 	const src = "package model\n\n// The first codes.\nvar (\n\tA = 1\n\tB = 2\n)\n\n" +
 		"// The second codes.\nvar (\n\tC = 3\n\tD = 4\n)\n\n// E is e.\nfunc E() {}\n"
@@ -581,10 +538,6 @@ func TestARunEndsAtItsBlock(t *testing.T) {
 	}, []start{{"pkg/model/a.go", 5}, {"pkg/model/a.go", 12}, {"pkg/model/a.go", 15}, {"pkg/model/b.go", 6}, {"pkg/model/b.go", 11}})
 }
 
-// A //carry:part line has the form of a directive, which gofmt moves to the end of a doc comment
-// outside a block that it touches. So each one outside a block keeps a blank line on both sides,
-// while one inside a block touches the doc comment of the spec below it, and go/format leaves
-// both where they are.
 func TestGofmtLeavesEachPlaceWhereItIs(t *testing.T) {
 	const src = "package model\n\n// The codes.\nvar (\n\tA = 1\n\t// B is b, which the skeleton keeps.\n\tB = 2\n)\n\n" +
 		"// F is f.\nfunc F() {}\n\n// G is g, which the skeleton keeps.\nfunc G() {}\n"
@@ -595,8 +548,6 @@ func TestGofmtLeavesEachPlaceWhereItIs(t *testing.T) {
 	}, []start{{"pkg/model/a.go", 5}, {"pkg/model/a.go", 10}})
 }
 
-// Adjacent starts of one part make one run, with no blank line needed between them: the skeleton
-// holds one //carry:part line for the run, and join.go names one start for it.
 func TestAdjacentStartsOfOnePartAreOneRun(t *testing.T) {
 	const (
 		src      = "package model\n\n// A is a.\nfunc A() {}\n\n// B is b.\nvar b = 2\nvar c = 1\n\n// D is d.\nfunc D() {}\n"
@@ -617,10 +568,6 @@ func TestAdjacentStartsOfOnePartAreOneRun(t *testing.T) {
 	}
 }
 
-// Where the table names every declaration, a branch copy that renames one moves that declaration
-// alone: in the middle of a run it stays in its run, and at the start of a run it goes with the
-// declaration above it, while the rest of its run stays in its part. The split joins back into the
-// copy.
 func TestARenamedDeclarationMovesAlone(t *testing.T) {
 	asks, text, tasks := "pkg/model/model_asks.go", "pkg/model/model_text.go", "pkg/model/model_tasks.go"
 	renamed := strings.NewReplacer("// Task is one task.\ntype Task struct", "// Job is one job.\ntype Job struct", "Label(t Task)", "Label(t Job)").Replace(model)
@@ -669,9 +616,6 @@ func TestARenamedDeclarationMovesAlone(t *testing.T) {
 	}
 }
 
-// join.go reads the table's order as the order of the runs: two starts of a part that no start
-// of another part the split holds comes between in the table are one run, whatever their order in
-// the part. So a part that main reorders inside one run still joins, the run in its own order.
 func TestJoinKeepsARunReorderedInItsPart(t *testing.T) {
 	describe := "// Describe names an ask through a local variable that has an import's name.\nfunc Describe(a Ask) string {\n\tfmt := a\n\treturn fmt.ID + \": \" + fmt.Title\n}\n\n"
 	reorder := func(s string) string {
@@ -688,9 +632,6 @@ func TestJoinKeepsARunReorderedInItsPart(t *testing.T) {
 	}
 }
 
-// A //line directive changes the line that each position after it reports, so both programs read
-// a position's line in the file itself: a file that holds such directives, one above the package
-// clause and one above a run, splits into parts that compile and joins back into its bytes.
 func TestALineDirectiveMovesNoLine(t *testing.T) {
 	const (
 		src = "//line generated.go:1000\n\n// Package model holds two line directives.\npackage model\n\nimport (\n\t\"fmt\"\n)\n\n" +
@@ -710,11 +651,6 @@ func TestALineDirectiveMovesNoLine(t *testing.T) {
 	compiles(t, want)
 }
 
-// A //go:embed directive in the doc comment of a var needs its file to import "embed": the part
-// that takes such a var holds the blank embed import, and the skeleton keeps that import only while
-// it holds such a var too, while a part that selects from embed imported by name holds that
-// import. The split compiles, with the embedded files beside it, and joins back into the file's
-// bytes.
 func TestAnEmbeddedVarTakesTheEmbedImport(t *testing.T) {
 	const head = "package model\n\nimport (\n\t_ \"embed\"\n\t\"fmt\"\n)\n\n" +
 		"// Keep stays in the skeleton.\nfunc Keep() string { return fmt.Sprint(\"keep\") }\n\n"
@@ -765,8 +701,6 @@ func TestAnEmbeddedVarTakesTheEmbedImport(t *testing.T) {
 	}
 }
 
-// split.go refuses, exiting 1, a file or a table it cannot split into parts that compile and
-// join back, naming every problem.
 func TestSplitRefuses(t *testing.T) {
 	const small = "package model\n\nimport (\n\t\"fmt\"\n)\n\n// A is a.\nfunc A() { fmt.Println() }\n\n// B is b.\nfunc B() {}\n"
 	group := "package model\n\n// The letters.\ntype (\n\tX int\n\tY int\n)\n\n// Z is z.\nvar Z = 3\n"
@@ -859,8 +793,6 @@ func TestSplitRefuses(t *testing.T) {
 	}
 }
 
-// join.go fails, exiting 1 and naming why, a split whose parts it cannot put back in their
-// places: the carry then merges the map's files one by one.
 func TestJoinFails(t *testing.T) {
 	split, blockSplit := splitOf(t, table, shared, model), splitOf(t, blocksTable, shared, blocks)
 	editOf := func(records []record, p string, change func(string) string) []record {

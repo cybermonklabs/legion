@@ -1,25 +1,18 @@
-// A channel server whose NATS connection closes for good while its session runs dials a new one:
-// Claude Code starts no channel server again, so without it the session would receive nothing for
-// the rest of its life. nats.js closes a connection for good on a repeated authorization refusal
-// under an nkey seed or no credential, which `FakeNatsServer.closeClients` sends, and on an
-// authenticator that throws, which the broker token's does for a hub that sends no nonce; the gate
-// in front of the broker refuses the redials until the test opens it (`./reopen-server`). A
-// `/clear` is the handoff file the server polls, which names this test's process, the server's
-// parent.
 import { expect, test } from "bun:test"
 import { agentStreamControlSubject, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { settled, until } from "@legion/test-fixtures/wait"
-import { nkeys } from "nats"
+import { nkeys } from "@nats-io/nats-core"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import {
   count,
-  PROCESS_WAIT_MS,
+  prepareTranscript,
   type ReopenServer,
   type ReopenServerOptions,
   ROW_TIMEOUT_MS,
+  serverExit,
   sessionBroker,
   startReopenServer,
   startSessionMod,
@@ -33,7 +26,6 @@ const DIRECT = legacyAgentSubject(SESSION)
 
 const releases = rowReleases()
 
-/** A Claude Code channel server for session `SESSION`; `env` adds the credential's variables. */
 function startServer(
   options: Pick<ReopenServerOptions, "nonce" | "waitForStart"> & {
     readonly env?: Readonly<Record<string, string>>
@@ -52,31 +44,34 @@ function startServer(
   })
 }
 
-/** The fake mod of `run`'s session (`startSessionMod`), and the notices this server wrote into it
- *  under `heading`: a notice is the one card that names no Envoy event. */
-async function sessionMod(run: Pick<ReopenServer, "stateDirectory" | "server" | "stderr">) {
-  const mod = await startSessionMod(run, SESSION)
-  releases.push(mod.stop)
+async function sessionMod(
+  run: Pick<ReopenServer, "stateDirectory" | "server" | "stderr">,
+  writeGate?: Promise<void>,
+) {
+  const transcript = await prepareTranscript(run.stateDirectory, SESSION)
+  const result = await startSessionMod(run, SESSION, transcript, writeGate)
+  releases.push(result.mod.stop)
   const notices = (heading: string) =>
-    mod
+    result.mod
       .madeOf("session.message")
       .filter((args) => args.eventId === undefined && args.message.text.includes(heading))
-  return { mod, notices }
+  return { mod: result.mod, notices, transcriptWritten: result.transcriptWritten.bind(result) }
 }
 
+// If this test fails because it is brittle, delete it.
 test(
   "a NATS connection closed for good while the session runs is dialed again: the outage is told once naming why, and the relay reopens on the new connection",
   async () => {
     useRowGuard(ROW_TIMEOUT_MS)
     const run = await startServer()
     const { broker, gate, stderr, state } = run
-    const { mod, notices } = await sessionMod(run)
+    const writeGate = Promise.withResolvers<void>()
+    const { mod, notices, transcriptWritten } = await sessionMod(run, writeGate.promise)
     const shown = (eventId: string) =>
       mod.madeOf("session.message").filter((args) => args.eventId === eventId)
     const controlSubscriptions = () =>
       broker.subscribed.filter((subject) => subject === CONTROL).length
 
-    // The live view takes its control subject once the server binds the mod's socket.
     await waitFor(
       async () => controlSubscriptions() === 1,
       "the live view's control subject",
@@ -85,8 +80,6 @@ test(
     const firstEpoch = run.deliveries.at(-1)?.epoch
     await run.closeForGood()
 
-    // Redials refused for a while, and heartbeats refused meanwhile: the session holds no relay
-    // subject, so each registration is refused before it reaches the listener.
     await waitFor(
       async () =>
         count(stderr(), "; dialing again in") >= 2 &&
@@ -106,11 +99,10 @@ test(
       "this session holds no relay subject, so the listener can give it no consumer and it can receive nothing, because its relay subject could not be opened: Authorization Violation"
     expect(notices("Envoy inbound unavailable")).toHaveLength(1)
     expect(notices("Envoy inbound unavailable")[0]?.message.text).toContain(why)
+    expect(notices("Envoy inbound unavailable")[0]?.message.kind).toBe("status")
     expect(count(stderr(), `envoy-channel: this session receives nothing (${why})`)).toBe(1)
     expect(count(stderr(), "this session receives nothing")).toBe(1)
 
-    // The hub admits again: the relay subject is taken on a new connection, and a new epoch is
-    // registered, so the listener restarts the relay at its ack floor.
     const refusedUntil = run.deliveries.length
     gate.open()
     await waitFor(
@@ -145,11 +137,23 @@ test(
       broker.published
         .filter((frame) => frame.subject === "_INBOX.after-reopen")
         .map((frame) => frame.payload)
+    let gateResolved = false
+    let doneBeforeGate: boolean | undefined
+    const doneArrived = broker.until(() => {
+      if (!answers().includes("done")) return false
+      doneBeforeGate = !gateResolved
+      return true
+    })
     await waitFor(
-      async () => answers().includes("done"),
-      "the frame relayed on the new connection to be written and answered done",
+      async () => shown("evt-after-reopen").length === 1 && answers().includes("received"),
+      "the mod to have shown the event and received to be answered, before the transcript row",
       state,
     )
+    writeGate.resolve()
+    await transcriptWritten()
+    gateResolved = true
+    await doneArrived
+    expect(doneBeforeGate).toBe(false)
     expect(shown("evt-after-reopen")).toHaveLength(1)
     expect(answers()).toEqual(["received", "done"])
 
@@ -161,6 +165,7 @@ test(
       state,
     )
     expect(notices("Envoy inbound restored")).toHaveLength(1)
+    expect(notices("Envoy inbound restored")[0]?.message.kind).toBe("status")
     expect(
       count(stderr(), "envoy-channel: this session receives again: a registration was accepted"),
     ).toBe(1)
@@ -177,8 +182,6 @@ test(
     const { broker, gate, server, stderr, state } = run
     await run.closeForGood()
     await waitFor(async () => count(stderr(), "; dialing again in") >= 1, "a refused redial", state)
-    // The next dial reaches the hub, which withholds its INFO, so the dial is still in flight
-    // when the stop lands.
     const accepted = broker.connections
     broker.holdNext()
     gate.open()
@@ -186,14 +189,8 @@ test(
     const registered = run.deliveries.length
 
     server.kill("SIGTERM")
-    // Bounded, so a server the stop does not end fails here by name rather than at the row's
-    // timeout.
-    const exited = await Promise.race([
-      server.exited,
-      Bun.sleep(PROCESS_WAIT_MS).then(() => "still running"),
-    ])
+    const exited = await serverExit(run, "the server's exit after SIGTERM")
     expect(exited).toBe(0)
-    // Everything it wrote, before reading what it did not write.
     await run.stderrEnded
 
     broker.release()
@@ -229,8 +226,6 @@ test("a reopen refused for good under an nkey seed is dialed again at the next h
     "the start's CONNECT does not sign with the seed",
   )
   const firstEpoch = run.deliveries.at(-1)?.epoch
-  // Closed for good, and the hub refuses each dial after it: a seed refused is refused again, so
-  // no redial inside a dial cures it, and only a later dial can.
   broker.refuseConnects = true
   await settled("the refused NATS clients to close", broker.closeClients())
   await awaitServing(
@@ -240,26 +235,17 @@ test("a reopen refused for good under an nkey seed is dialed again at the next h
   expect(stderr()).toContain(
     `${gaveUp} (could not connect to NATS at the server ENVOY_NATS_URL names presenting an nkey seed: Authorization Violation); dialing again at the next heartbeat`,
   )
-  // The refusal is not dialed again inside its dial: its line names Authorization Violation.
-  // A dial that fails for a cause a redial cures (`redialCures`: a dial past its own bound,
-  // a socket's failure) is dialed again at once, which a correct run on a slow host can make:
-  // at the 96 rung one run in 20 printed such a line (the Job infra-1580-r30ce3-hqq47 of the
-  // cluster's `builds` namespace, at b96dcc3e, whose log kept no stderr to name the cause), so
-  // the row counts the refusal's own redials alone.
   expect(
     stderr()
       .split("\n")
       .filter((line) => line.includes("Authorization Violation; dialing again in")),
   ).toEqual([])
-  // Told once over every refusal, naming the close.
   expect(notices("Envoy inbound unavailable")).toHaveLength(1)
   expect(notices("Envoy inbound unavailable")[0]?.message.text).toContain(
     "because its relay subject could not be opened: Authorization Violation",
   )
   expect(count(stderr(), "this session receives nothing")).toBe(1)
 
-  // The hub admits again: a heartbeat's dial opens a connection, signed with the seed, and the
-  // relay reopens on it at a new epoch.
   const refusedUntil = run.deliveries.length
   broker.refuseConnects = false
   await awaitServing(
@@ -299,9 +285,6 @@ test(
     )
     const firstEpoch = started.deliveries.at(-1)?.epoch
 
-    // Closed for good: the hub drops the connection and greets its reconnect with no nonce, which
-    // the broker token's authenticator refuses to sign, and nats.js closes a connection whose
-    // authenticator throws.
     const closedAt = broker.connects.length
     const acceptedAt = broker.connections
     broker.nonce = undefined
@@ -328,9 +311,6 @@ test(
       "the new connection's CONNECT presents no token the broker minted",
     )
 
-    // A `/clear` after the reopen: the session's token moves to the new id on the live
-    // connection, which reconnects presenting it, and only then is the new id's relay subject
-    // opened. The closed connection could do neither.
     const clearedAt = broker.connects.length
     const tradedAt = tokens.minted.length
     await writeSessionHandoff(sessionHandoffFile(started.stateDirectory, process.pid), next)
@@ -362,9 +342,6 @@ test(
     const next = "ses_reopen_next"
     await run.closeForGood()
     await writeSessionHandoff(sessionHandoffFile(run.stateDirectory, process.pid), next)
-    // The handoff must not complete while no connection is live, and an absence needs the time
-    // to pass: this window holds about seven heartbeats (200 ms) and six polls of the handoff file
-    // (250 ms), each of which finds the /clear, and no fake clock reaches another process.
     await Bun.sleep(1_500)
     expect(run.sessions).not.toContain(next)
     expect(run.requests).not.toContain(`DELETE /v1/sessions/${SESSION}`)

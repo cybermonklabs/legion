@@ -15,6 +15,7 @@ go_library(
 
 go_test(
     name = "websearch_test",
+    size = "small",
     srcs = ["websearch_test.go"],
     embed = [":websearch"],
     deps = [

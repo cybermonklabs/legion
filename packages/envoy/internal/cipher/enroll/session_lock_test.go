@@ -11,18 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// TestAnAdoptionReadsItsPredecessorsUnderTheSessionsLock: the box a session ran on ended for
-// good holding nothing (an operator's revoke of its automatic grant leaves it so). An operator's
-// revoke of another grant of the session is in flight: its transaction holds the session's lock
-// (store.LockSession, which requests.Machine.RevokeByApprover takes before it locks the session's
-// live boxes) and has not yet written the name it withholds. The session enrols on a new box. Its
-// adoption waits for the session's lock, so it reads its predecessors only once the revoke has
-// committed, finds the box that holds the withheld name, and takes the name: the new box holds it
-// back. The row fails when adopt takes no session lock: the enrolment reads its predecessors before
-// the name is withheld, takes nothing, and never waits. It runs on the server's default level and
-// on a pool whose transactions default to REPEATABLE READ (storetest.RepeatableReadByDefault):
-// createAttempt names READ COMMITTED, and without the name the second case's enrolment waits but
-// reads its predecessors in a snapshot taken before the wait.
 func TestAnAdoptionReadsItsPredecessorsUnderTheSessionsLock(t *testing.T) {
 	for _, repeatableRead := range []bool{false, true} {
 		name := "the server's default level"

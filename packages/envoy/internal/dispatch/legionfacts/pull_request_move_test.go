@@ -6,18 +6,6 @@ import (
 	"time"
 )
 
-// TestAPullRequestMovedToAnotherIssueRewritesTheMergeOfTheIssueItLeft: the attribution re-resolves
-// a stored pull request and rewrites its issue_key (delivery.AttributePullRequests), and the change
-// that logs names the pull request and its merge times, not the issue it left. A stored row's
-// merged_at is the earliest merge of its issue's pull requests (metrics), so the issue that held
-// the moved one keeps a merge no pull request backs unless the pass names it too.
-//
-// Two merged pull requests move between closed issues in one pass: the earlier of one issue's
-// two, to an issue whose own merged later, and the only one of another issue, to an issue with
-// none. In the same pass one pull request leaves its issue for no issue, and another is deleted,
-// the other two ways the attribution takes a pull request from an issue. After the pass the
-// first loser holds its other pull request's merge, the other three losers none, and each gainer
-// the merge of the pull request it took, each row as a computation of its issue answers it.
 func TestAPullRequestMovedToAnotherIssueRewritesTheMergeOfTheIssueItLeft(t *testing.T) {
 	run := newConsumer(t, 3)
 	_, closed, _ := issueRows(t, run.history)

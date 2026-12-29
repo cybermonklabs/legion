@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# render.sh <sha> <real|stub> <shard> <shards> [deadline seconds]: print one browser-cover Job
-# (pod.sh says what it runs). From the environment: BS_FILTER (a regex of spec paths; empty runs
-# every spec of the stack), BS_RUN_TIMEOUT (seconds the suite may take, default 3000), BS_CPU
-# (default 8) and BS_MEM (default 32Gi); and, required, BS_NAMESPACE (the build namespace),
-# BS_STORAGE_CLASS (the storage class of the work volume) and BS_LABEL_DOMAIN (the build farm's
-# label domain).
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 sha=${1:?usage: render.sh <sha> <real|stub> <shard> <shards> [deadline]} stack=${2:?} shard=${3:?} shards=${4:?}
@@ -22,14 +16,25 @@ namespace=${BS_NAMESPACE:-} storage_class=${BS_STORAGE_CLASS:-} label_domain=${B
 dns_name='^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'
 [[ $namespace =~ $dns_name && $storage_class =~ $dns_name && $label_domain =~ $dns_name ]] \
   || { echo "render.sh: BS_NAMESPACE, BS_STORAGE_CLASS or BS_LABEL_DOMAIN is not of the shape the manifest takes" >&2; exit 2; }
+label_value='^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$'
+for name in BS_JOB_OWNER BS_JOB_PROJECT; do
+  [[ ${!name:-} =~ $label_value ]] \
+    || { echo "render.sh: set $name to a nonempty Kubernetes label value" >&2; exit 2; }
+done
+runtime_class=${BS_RUNTIME_CLASS:-}
+[[ $runtime_class =~ $dns_name ]] \
+  || { echo "render.sh: set BS_RUNTIME_CLASS to the Job's sandbox runtime class" >&2; exit 2; }
+node_selector=$(jq -cse '
+  select(length == 1) | .[0]
+  | select(type == "object" and all(.[]; type == "string"))
+' 2>/dev/null <<< "${BS_NODE_SELECTOR:-}") \
+  || { echo "render.sh: set BS_NODE_SELECTOR to a JSON object of node labels, or {} for no selector" >&2; exit 2; }
 session=${OMP_SESSION_ID:-${DISPATCH_SESSION_ID:-${PI_SESSION_ID:-}}}
 title="legion Dispatch browser lane coverage per row (BrowserSelect)"
-# The plants are kept as <name>.plant, so this repository's TypeScript program and Go census read
-# none of them here: their imports resolve only in the checkout the pod copies them into. The
-# pod receives each under its own name.
-plants=$(tar -C "$here/plant" --transform 's/\.plant$//' -czf - $(cd "$here/plant" && ls) | base64 -w0)
+plants=$(cd -- "$here/plant" && tar --dereference --transform 's/\.plant$//' -czf - -- assemble.py *.plant | base64 -w0)
 BS_S1=$sha BS_S2=$stack BS_S3=$shard BS_S4=$shards BS_D=$deadline BS_F=$filter BS_RT=$run_timeout BS_SE=$session \
 BS_TI=${title//\'/\'\'} BS_PL=$plants BS_C=$cpu BS_M=$mem BS_NS=$namespace BS_SC=$storage_class BS_LD=$label_domain \
+BS_OWNER=$BS_JOB_OWNER BS_PROJECT=$BS_JOB_PROJECT BS_RUNTIME=$runtime_class BS_SELECTOR=$node_selector \
   awk -v pod="$here/pod.sh" '
     function swap(s, token, value,   i, r) {
       r = ""
@@ -57,6 +62,10 @@ BS_TI=${title//\'/\'\'} BS_PL=$plants BS_C=$cpu BS_M=$mem BS_NS=$namespace BS_SC
       $0 = swap($0, "@NAMESPACE@", ENVIRON["BS_NS"])
       $0 = swap($0, "@STORAGE_CLASS@", ENVIRON["BS_SC"])
       $0 = swap($0, "@LABEL_DOMAIN@", ENVIRON["BS_LD"])
+      $0 = swap($0, "@OWNER@", ENVIRON["BS_OWNER"])
+      $0 = swap($0, "@PROJECT@", ENVIRON["BS_PROJECT"])
+      $0 = swap($0, "@RUNTIME@", ENVIRON["BS_RUNTIME"])
+      $0 = swap($0, "@NODE_SELECTOR@", ENVIRON["BS_SELECTOR"])
       print
     }
   ' "$here/job.template.yaml"

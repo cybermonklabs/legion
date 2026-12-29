@@ -16,16 +16,10 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// envelope is a token file as its minter writes it: one line of JSON whose other fields hold
-// values no error may show.
 func envelope(token string) string {
 	return `{"token":"` + token + `","expires_at":"2026-12-23T02:22:00Z","permissions":{"contents":"read","pull_requests":"read"},"repository_selection":"selected"}` + "\n"
 }
 
-// TestReadTokenFileReadsTheMintersObjectOrABareToken reads the minter's JSON object and a bare
-// token, and refuses an object with no token, an empty one, broken JSON, an empty file, a token
-// holding white space and a file that does not exist, each with an error that names the file and
-// shows nothing it holds.
 func TestReadTokenFileReadsTheMintersObjectOrABareToken(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -72,8 +66,6 @@ func TestReadTokenFileReadsTheMintersObjectOrABareToken(t *testing.T) {
 	}
 }
 
-// TestGitHubTokenSettingTakesTheFileOverTheVariable: GITHUB_TOKEN_FILE's token, and the file to
-// read again, where it is set; GITHUB_TOKEN's value and no file where it is not.
 func TestGitHubTokenSettingTakesTheFileOverTheVariable(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(file, []byte(envelope("file-token")), 0o600); err != nil {
@@ -90,12 +82,6 @@ func TestGitHubTokenSettingTakesTheFileOverTheVariable(t *testing.T) {
 	}
 }
 
-// TestGitHubClientReadsTheTokenFileAtEachRequest: a client on a token file sends, with each
-// request and each attempt of one, the token the file holds as it is sent. The server rewrites the
-// file while it answers a first read with a redirect, and the redirected attempt carries the new
-// token, as a read sent again after a rate limit's wait does; the next read carries the newest.
-// A file whose JSON object has no token fails the read with an error naming the file, and sends
-// nothing. Control: a client on a fixed token sends it whatever the file holds.
 func TestGitHubClientReadsTheTokenFileAtEachRequest(t *testing.T) {
 	t.Parallel()
 	file := filepath.Join(t.TempDir(), "token")
@@ -104,40 +90,43 @@ func TestGitHubClientReadsTheTokenFileAtEachRequest(t *testing.T) {
 			t.Error(err)
 		}
 	}
+	list := "/repos/" + survivalRepo + "/pulls"
 	var mu sync.Mutex
 	var seen []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		seen = append(seen, r.URL.Path+" "+r.Header.Get("Authorization"))
 		mu.Unlock()
-		if r.URL.Path == "/first" {
+		switch r.URL.Path {
+		case list:
 			rewrite("ghs_second\n")
 			http.Redirect(w, r, "/redirected", http.StatusFound)
-			return
+		case "/redirected":
+			fmt.Fprint(w, "[]")
+		default:
+			fmt.Fprint(w, `{"number":2,"body":""}`)
 		}
-		fmt.Fprint(w, "[]")
 	}))
 	t.Cleanup(server.Close)
 	rewrite(envelope("ghs_first"))
 	client := newTokenGitHubClient(server.URL, githubToken{file: file}, 0, server.Client().Transport)
-	var into []any
-	if _, err := client.get(t.Context(), server.URL+"/first", &into); err != nil {
+	if _, err := client.openPulls(t.Context(), survivalRepo); err != nil {
 		t.Fatal(err)
 	}
 	rewrite(envelope("ghs_third"))
-	if _, err := client.get(t.Context(), server.URL+"/next", &into); err != nil {
+	if _, err := client.pullBody(t.Context(), survivalRepo, 2); err != nil {
 		t.Fatal(err)
 	}
 	rewrite(`{"expires_at":"2026-12-23T02:22:00Z","repository_selection":"selected"}`)
-	_, err := client.get(t.Context(), server.URL+"/none", &into)
+	_, err := client.pullBody(t.Context(), survivalRepo, 3)
 	if err == nil || !strings.Contains(err.Error(), file) || strings.Contains(err.Error(), "selected") {
 		t.Fatalf("a file with no token: %v, want an error naming the file and showing nothing it holds", err)
 	}
 	fixed := newGitHubClient(server.URL, "ghs_fixed", server.Client().Transport)
-	if _, err := fixed.get(t.Context(), server.URL+"/fixed", &into); err != nil {
+	if _, err := fixed.pullBody(t.Context(), survivalRepo, 4); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"/first Bearer ghs_first", "/redirected Bearer ghs_second", "/next Bearer ghs_third", "/fixed Bearer ghs_fixed"}
+	want := []string{list + " Bearer ghs_first", "/redirected Bearer ghs_second", list + "/2 Bearer ghs_third", list + "/4 Bearer ghs_fixed"}
 	mu.Lock()
 	defer mu.Unlock()
 	if !slices.Equal(seen, want) {
@@ -145,14 +134,8 @@ func TestGitHubClientReadsTheTokenFileAtEachRequest(t *testing.T) {
 	}
 }
 
-// TestCodeSurvivalReadsTheTokenFileBeforeEachRepository runs the job over two repositories with
-// a token file that a git wrapper rewrites while the first is cloned, from the minter's object to
-// a bare token. The first repository's clone carries the old token, the second's the new one, and
-// so does each of its GitHub reads, which the fake GitHub holds to the new token. Control: with no
-// token file the job keeps the token it started with, GITHUB_TOKEN's, for both, though the file
-// changes.
 func TestCodeSurvivalReadsTheTokenFileBeforeEachRepository(t *testing.T) {
-	// The first repository by name, which asks GitHub nothing; survivalRepo asks it.
+	t.Parallel()
 	const first = "example-org/an-earlier-repo"
 	header := func(token string) string {
 		return "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token))
@@ -192,7 +175,7 @@ func TestCodeSurvivalReadsTheTokenFileBeforeEachRepository(t *testing.T) {
 			job.github = newTokenGitHubClient(github.server.URL, githubToken{file: tokenFile}, 0, github.server.Client().Transport)
 		}
 		runJob(t, job)
-		if github.requests == 0 {
+		if github.reads().requests == 0 {
 			t.Fatalf("the run asked GitHub nothing, want %s's reads", survivalRepo)
 		}
 		calls, err := os.ReadFile(log)
@@ -214,12 +197,14 @@ func TestCodeSurvivalReadsTheTokenFileBeforeEachRepository(t *testing.T) {
 		return clones
 	}
 	t.Run("a token file", func(t *testing.T) {
+		t.Parallel()
 		clones := run(t, true, "new-token")
 		if clones[first] != header("old-token") || clones[survivalRepo] != header("new-token") {
 			t.Fatalf("the clones carried %q, want %s's the old token's header and %s's the new one's", clones, first, survivalRepo)
 		}
 	})
 	t.Run("control: GITHUB_TOKEN alone", func(t *testing.T) {
+		t.Parallel()
 		clones := run(t, false, "env-token")
 		if clones[first] != header("env-token") || clones[survivalRepo] != header("env-token") {
 			t.Fatalf("the clones carried %q, want each the starting token's header", clones)

@@ -9,9 +9,6 @@ import (
 	"testing"
 )
 
-// TestOfIsTheUIDThatOwnsTheFile: a file this process made is owned by this process's uid, an info
-// whose stat names another uid answers that uid, not this process's, and an info that carries no
-// stat answers no owner.
 func TestOfIsTheUIDThatOwnsTheFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
@@ -33,12 +30,10 @@ func TestOfIsTheUIDThatOwnsTheFile(t *testing.T) {
 	}
 }
 
-// noStat is a FileInfo whose Sys carries nothing.
 type noStat struct{ os.FileInfo }
 
 func (noStat) Sys() any { return nil }
 
-// withStat is a FileInfo whose Sys is stat, as a file another user owns carries it.
 type withStat struct {
 	os.FileInfo
 	stat *syscall.Stat_t

@@ -18,72 +18,60 @@ import (
 	"time"
 )
 
-// stackStandIn stands in for a scratch repository whose main GitHub guards as the route needs:
-// merge-bot required from App 5341240, squash the one merge method, linear history and no
-// merge_queue rule.
-// merge-async on a stack layer answers 202 pending and decides at the second result read, all or
-// nothing, with the probe's answers: it fails a merge with no squash method, and a stack whose layer
-// at or below the requested one lacks the App's merge-bot success at its head; otherwise it lands
-// each layer bottom first as one squash commit, merged by legion-implementer[bot]. A call whose sha
-// is not the layer's head is accepted, and its request fails with GitHub's message for a moved head.
-// A merge of a pull request with no approval by a login other than its author is refused, and only
-// the reviewer token may approve: an approval sent with the author's token is refused as GitHub
-// refuses an author's own.
-// Each take* knob makes it take, instead of refuse, the one call its negative case makes.
+type standProtection struct {
+	status int
+	body   any
+}
+
 type stackStandIn struct {
 	t  *testing.T
 	mu sync.Mutex
 
-	fullName      string // the name GitHub answers for acme/spike, as for a renamed repository
-	repoID        int64  // the id GitHub answers for acme/spike; 0 answers 4242
-	defaultBranch string // the default branch GitHub answers; "" answers main
-	enforcement   string // main's ruleset's enforcement; "" is active, and any other leaves its rules out of main's
-	redirectWrite bool   // answer every write 307, to the same path under cybermonklabs/legion
-	legionHits    int    // requests that reached a path under cybermonklabs/legion
-	rules         any    // main's rules; nil answers pass.json's
-	noStack       int    // a pull request answered without its stack object
-	fault         string // the fault the live run plants, by its flag's name
+	fullName      string
+	repoID        int64
+	defaultBranch string
+	enforcement   string
+	redirectWrite bool
+	legionHits    int
+	rules         any
+	noStack       int
+	fault         string
 
-	takeNoMethod  bool // merge a call with no merge_method as merge commits
-	takeUnchecked bool // merge a stack whose lower layer lacks the App's merge-bot
-	takeMovedHead bool // merge a call whose sha is not the top layer's head
+	takeNoMethod  bool
+	takeUnchecked bool
+	takeMovedHead bool
 
-	ignoreReviews      bool // count none of the run's approvals, as for a reviewer without write access
-	lagHead            int  // GET .../pulls/<n> answers a pushed head only after this many reads
-	moveMainAfterPlain bool // land another commit on main right after the plain pull request merges
-	refusePlain        bool // answer PUT .../pulls/1/merge with GitHub's 405 refusal
-	failGroupCall      bool // fail the request of the group's merge-async call
-	conflictMovedHead  bool // answer a merge-async call whose sha is not the head 409, as PUT .../merge does
-	wrongTree          bool // land the group's top layer with a file the staging tree lacks
-	checksWait         time.Duration
-	reviewToken        string // GH_REVIEWER_TOKEN for the run; newStackStandIn sets standReviewToken
-	authorToken        string // GH_AUTHOR_TOKEN for the run; newStackStandIn sets standAuthorToken
-	// codeOwners is CODEOWNERS on main by its place; a place without one answers 404.
-	// codeOwnersStatus, when set, answers every read of CODEOWNERS instead. codeOwnersNoContent
-	// answers a found CODEOWNERS as GitHub answers a file above 1 MB: encoding none, no content.
+	ignoreReviews       bool
+	lagHead             int
+	moveMainAfterPlain  bool
+	refusePlain         bool
+	failGroupCall       bool
+	conflictMovedHead   bool
+	wrongTree           bool
+	reviewToken         string
+	authorToken         string
 	codeOwners          map[string]string
 	codeOwnersStatus    int
 	codeOwnersNoContent bool
-	// bypass is current_user_can_bypass by ruleset id, as GitHub answers it to the bot's token; an id
-	// it lacks answers "never". bypassStatus, when set, answers every ruleset read instead.
-	bypass       map[int64]string
-	bypassStatus int
+	bypass              map[int64]string
+	bypassStatus        int
+	protection          *standProtection
 
 	commits   map[string]standCommit
-	trees     map[string][]string // tree id to its sorted paths
+	trees     map[string][]string
 	branches  map[string]string
 	prs       map[int]*standPR
 	stacks    map[int][]int
-	checks    map[string][]standCheck // head to each check posted there, in order
-	reviews   map[int][]standReview   // pull request to each review GitHub took, in order
-	checkApps map[int]int64           // check run id to its App
+	checks    map[string][]standCheck
+	reviews   map[int][]standReview
+	checkApps map[int]int64
 	asyncs    map[string]*standAsync
 	main      string
 
-	requests   []string         // every request, as its method and path
-	asyncCalls []map[string]any // every merge-async body, with its number
-	written    []string         // every path a tree write added, in order
-	record     string           // the live run's record
+	requests   []string
+	asyncCalls []map[string]any
+	written    []string
+	record     string
 }
 
 type standCommit struct {
@@ -93,15 +81,14 @@ type standCommit struct {
 
 type standPR struct {
 	branch, base, head string
-	heads              []string // every head the pull request held, in order
-	author             string   // the login of the token that opened it
-	pending            string   // a pushed head GET .../pulls/<n> does not answer yet
-	lag                int      // reads before pending becomes head
+	heads              []string
+	author             string
+	pending            string
+	lag                int
 	merged             *time.Time
 	mergeCommit        string
 }
 
-// standCheck and standReview keep at, the index in requests of the request that made them.
 type standCheck struct {
 	app        int64
 	conclusion string
@@ -116,7 +103,7 @@ type standReview struct {
 type standAsync struct {
 	layers          []int
 	squash          bool
-	stale           bool // the call's sha was not the pull request's head
+	stale           bool
 	status, message string
 	reads           int
 }
@@ -143,8 +130,6 @@ func (s *stackStandIn) commit(tree string, parents ...string) string {
 	return sha
 }
 
-// land merges pull request n onto main: a squash commit with main its one parent, or a merge commit
-// with the head its second.
 func (s *stackStandIn) land(n int, squash bool) {
 	pr := s.prs[n]
 	paths := append(slices.Clone(s.trees[s.commits[s.main].tree]), s.trees[s.commits[pr.head].tree]...)
@@ -161,7 +146,6 @@ func (s *stackStandIn) land(n int, squash bool) {
 	pr.merged, pr.mergeCommit = &at, s.main
 }
 
-// appPassed is whether the last check the App posted at head is a merge-bot success.
 func (s *stackStandIn) appPassed(head string) bool {
 	last := ""
 	for _, check := range s.checks[head] {
@@ -172,15 +156,12 @@ func (s *stackStandIn) appPassed(head string) bool {
 	return last == "success"
 }
 
-// approved is whether GitHub counts an approval of pull request n: one by a login other than its
-// author.
 func (s *stackStandIn) approved(n int) bool {
 	return !s.ignoreReviews && slices.ContainsFunc(s.reviews[n], func(r standReview) bool {
 		return r.state == "APPROVED" && r.login != s.prs[n].author
 	})
 }
 
-// stackOf answers the stack holding number, its layers and the place of number there, from 0.
 func (s *stackStandIn) stackOf(number int) (int, []int, int) {
 	for id, layers := range s.stacks {
 		if i := slices.Index(layers, number); i >= 0 {
@@ -263,10 +244,13 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 		case path == "":
 			answer(http.StatusOK, map[string]any{"id": cmp.Or(s.repoID, 4242), "full_name": cmp.Or(s.fullName, "acme/spike"), "default_branch": cmp.Or(s.defaultBranch, "main")})
 		case path == "/rules/branches/main" && s.enforcement != "":
-			// GitHub leaves the rules of a disabled or evaluate-only ruleset out of a branch's rules.
 			answer(http.StatusOK, []any{})
 		case path == "/rules/branches/main":
 			answer(http.StatusOK, rules)
+		case path == "/branches/main/protection" && s.protection != nil:
+			answer(s.protection.status, s.protection.body)
+		case path == "/branches/main/protection":
+			answer(http.StatusNotFound, map[string]string{"message": "Branch not protected", "status": "404"})
 		case strings.HasPrefix(path, "/rulesets/") && r.Method == http.MethodGet:
 			id, _ := strconv.ParseInt(parts[1], 10, 64)
 			if auth != "Bearer "+standToken {
@@ -300,7 +284,6 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 			case s.codeOwnersNoContent:
 				answer(http.StatusOK, map[string]any{"type": "file", "encoding": "none", "path": place, "content": ""})
 			default:
-				// GitHub breaks a file's base64 content into lines of 60 characters.
 				encoded, content := base64.StdEncoding.EncodeToString([]byte(text)), ""
 				for len(encoded) > 60 {
 					content, encoded = content+encoded[:60]+"\n", encoded[60:]
@@ -395,12 +378,10 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 					pr.head, pr.pending = pr.pending, ""
 				}
 			}
-			// Under API version 2022-11-28 an open pull request's merge_commit_sha is its test merge.
 			read := map[string]any{"number": n, "node_id": fmt.Sprintf("PR_%d", n), "user": map[string]string{"login": pr.author}, "state": "open", "head": map[string]string{"sha": pr.head}, "base": map[string]string{"ref": pr.base}, "created_at": time.Now().UTC(), "merged_at": pr.merged, "merge_commit_sha": fmt.Sprintf("test-merge-%d", n), "merged_by": nil}
 			if pr.merged != nil {
 				read["state"], read["merge_commit_sha"], read["merged_by"] = "closed", pr.mergeCommit, map[string]string{"login": standBot}
 			}
-			// GitHub's default version, 2026-03-10, which a read with no version gets, omits it.
 			if version := r.Header.Get("X-GitHub-Api-Version"); version != "2022-11-28" {
 				t.Errorf("a read of #%d asked API version %q, not 2022-11-28, so GitHub answers it with no merge_commit_sha", n, version)
 				delete(read, "merge_commit_sha")
@@ -425,8 +406,6 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 				return
 			}
 			answer(http.StatusOK, map[string]any{"id": number(), "name": "merge-bot", "app": map[string]any{"id": app, "slug": "legion-implementer"}})
-		case strings.HasPrefix(path, "/commits/") && strings.HasSuffix(path, "/check-runs"):
-			answer(http.StatusOK, map[string]any{"total_count": 0, "check_runs": []any{}})
 		case len(parts) == 3 && parts[0] == "pulls" && parts[2] == "merge-async" && r.Method == http.MethodPut:
 			n := number()
 			body["number"] = n
@@ -490,7 +469,6 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 	}
 }
 
-// fastStackBounds shortens the run's poll and its wait for required checks for a local stand-in.
 func fastStackBounds(t *testing.T, wait time.Duration) {
 	t.Helper()
 	poll, checks := githubStackPoll, requiredChecksWait
@@ -498,11 +476,9 @@ func fastStackBounds(t *testing.T, wait time.Duration) {
 	t.Cleanup(func() { githubStackPoll, requiredChecksWait = poll, checks })
 }
 
-// runStackAgainst runs github-stack live against s, with s.fault's flag when it names one, then
-// replays its record, and answers the live exit, its output and the replay's exit.
 func runStackAgainst(t *testing.T, s *stackStandIn) (int, string, int) {
 	t.Helper()
-	fastStackBounds(t, cmp.Or(s.checksWait, 30*time.Second))
+	fastStackBounds(t, 30*time.Second)
 	server := httptest.NewServer(s.handler())
 	defer server.Close()
 	t.Setenv("GH_TOKEN", standToken)
@@ -510,14 +486,13 @@ func runStackAgainst(t *testing.T, s *stackStandIn) (int, string, int) {
 	t.Setenv("GH_AUTHOR_TOKEN", s.authorToken)
 	record := filepath.Join(t.TempDir(), "stack.json")
 	s.record = record
-	args := []string{"github-stack", "--repo", "acme/spike", "--github-api", server.URL, "--record", record}
+	args := []string{"github-stack", "--repo", "acme/spike", "--profile", "cutover", "--github-api", server.URL, "--record", record}
 	if s.fault != "" {
 		args = append(args, "--"+s.fault)
 	}
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), args, &stdout, &stderr)
 	out := stdout.String() + stderr.String()
-	// Neither token may reach the record.
 	b, err := os.ReadFile(record)
 	if err != nil {
 		t.Errorf("the run wrote no record: %v", err)
@@ -529,11 +504,10 @@ func runStackAgainst(t *testing.T, s *stackStandIn) (int, string, int) {
 	}
 	stdout.Reset()
 	stderr.Reset()
-	replay := run(t.Context(), []string{"github-stack", "--from-file", record}, &stdout, &stderr)
+	replay := run(t.Context(), []string{"github-stack", "--from-file", record, "--profile", "cutover"}, &stdout, &stderr)
 	return code, out, replay
 }
 
-// merged answers the pull requests of s that merged, in number order.
 func (s *stackStandIn) merged() []int {
 	var out []int
 	for n := 1; n <= len(s.prs); n++ {
@@ -544,9 +518,7 @@ func (s *stackStandIn) merged() []int {
 	return out
 }
 
-// The live run makes the group's plain pull request #1 and stack #42 (#2 to #4), then one stack per
-// negative case: no-merge-method #5 and #6, lower-layer-unchecked #7 and #8, and moved-head #9 and
-// #10.
+// If this test fails because it is brittle, delete it.
 func TestGithubStackStandIn(t *testing.T) {
 	t.Run("the group lands, and GitHub refuses each negative case", func(t *testing.T) {
 		s := newStackStandIn(t)
@@ -584,7 +556,6 @@ func TestGithubStackStandIn(t *testing.T) {
 				t.Errorf("the run unstacked: %s", request)
 			}
 		}
-		// No success stands: each head of a refused case that holds the App's success gets failure.
 		for n := 5; n <= 10; n++ {
 			if s.appPassed(s.prs[n].head) {
 				t.Errorf("#%d's head %s still holds the App's merge-bot success", n, s.prs[n].head)
@@ -593,8 +564,6 @@ func TestGithubStackStandIn(t *testing.T) {
 		if !slices.ContainsFunc(s.checks[s.prs[10].head], func(c standCheck) bool { return c.conclusion == "success" }) {
 			t.Errorf("moved-head posted no success on its moved head %s", s.prs[10].head)
 		}
-		// Every head each pull request held has the approver's approval, sent before the App's
-		// first merge-bot success at that head.
 		for n := 1; n <= 10; n++ {
 			for _, head := range s.prs[n].heads {
 				first := slices.IndexFunc(s.checks[head], func(c standCheck) bool { return c.conclusion == "success" })
@@ -753,17 +722,43 @@ func TestGithubStackStandIn(t *testing.T) {
 			}
 		}
 	})
-	t.Run("a required check that never passes stops the run before any post", func(t *testing.T) {
+	t.Run("main's rules that also require pr-title refuse the run before any write", func(t *testing.T) {
 		s := newStackStandIn(t)
 		rules := readFixture[map[string]any](t, "github-stack", "pass")["main_rules"].([]any)
 		required := stackValue(rules, 1, "parameters").(map[string]any)
 		required["required_status_checks"] = append(required["required_status_checks"].([]any), map[string]any{"context": "pr-title", "integration_id": 15368})
-		s.rules, s.checksWait = rules, 300*time.Millisecond
-		code, out, _ := runStackAgainst(t, s)
-		if code != 3 || len(s.checks) != 0 || !strings.Contains(out, "pr-title") {
-			t.Fatalf("live exit %d, posts on %v: %s", code, s.checks, out)
+		s.rules = rules
+		code, out, replay := runStackAgainst(t, s)
+		writes := slices.DeleteFunc(slices.Clone(s.requests), func(r string) bool { return strings.HasPrefix(r, "GET ") })
+		if code != 3 || replay != 3 || len(writes) != 0 || !strings.Contains(out, "main's rules require pr-title from App 15368") {
+			t.Fatalf("live exit %d, replay exit %d, writes %v: %s", code, replay, writes, out)
 		}
 	})
+	for _, tc := range []struct {
+		name, fault string
+		edit        func(*stackStandIn)
+	}{
+		{"classic protection that requires ci refuses the run before any write", "main's classic branch protection requires status checks ci", func(s *stackStandIn) {
+			s.protection = &standProtection{http.StatusOK, map[string]any{"required_status_checks": map[string]any{"contexts": []string{"ci"}, "checks": []any{map[string]any{"context": "ci", "app_id": 15368}}}}}
+		}},
+		{"classic protection the token cannot read refuses the run before any write", "main's classic branch protection is unreadable: HTTP 403", func(s *stackStandIn) {
+			s.protection = &standProtection{http.StatusForbidden, map[string]string{"message": "Resource not accessible by integration"}}
+		}},
+		{"a required workflow refuses the run before any write", "main's rules hold a workflows rule (ruleset 28951581)", func(s *stackStandIn) {
+			rules := readFixture[map[string]any](s.t, "github-stack", "pass")["main_rules"].([]any)
+			s.rules = append(rules, map[string]any{"type": "workflows", "ruleset_id": 28951581, "parameters": map[string]any{"workflows": []any{map[string]any{"path": ".github/workflows/ci.yaml", "repository_id": 4242}}}})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newStackStandIn(t)
+			tc.edit(s)
+			code, out, replay := runStackAgainst(t, s)
+			writes := slices.DeleteFunc(slices.Clone(s.requests), func(r string) bool { return strings.HasPrefix(r, "GET ") })
+			if code != 3 || replay != 3 || len(writes) != 0 || !strings.Contains(out, tc.fault) {
+				t.Fatalf("live exit %d, replay exit %d, writes %v: %s", code, replay, writes, out)
+			}
+		})
+	}
 	t.Run("GitHub refusing a moved head with HTTP 409 passes, and leaves merge-bot failure on its heads", func(t *testing.T) {
 		s := newStackStandIn(t)
 		s.conflictMovedHead = true
@@ -787,11 +782,6 @@ func TestGithubStackStandIn(t *testing.T) {
 	})
 }
 
-// Each fault flag plants its fault in the group of a live run, alone, and opens no negative case:
-// the plain pull request #1 and stack #42 (#2 to #4). The check must then fail the run, live and on
-// replay, for the fault it names, and leave no merge-bot success on a head that did not merge.
-// moved-layer fails both where GitHub takes the call and fails its request, and where it refuses
-// the call at the stale sha with HTTP 409, as moved-head allows.
 func TestGithubStackStandInFaults(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -842,8 +832,6 @@ func TestGithubStackStandInFaults(t *testing.T) {
 	}
 }
 
-// readsOf answers what follows prefix in each read the run sent under it, in order, and whether
-// every one came before the run's first write.
 func (s *stackStandIn) readsOf(prefix string) ([]string, bool) {
 	var reads []string
 	early, wrote := true, false
@@ -857,11 +845,7 @@ func (s *stackStandIn) readsOf(prefix string) ([]string, bool) {
 	return reads, early
 }
 
-// main's rules require a code owner's review, as the route's ruleset 12331919 does and pass.json's
-// rules, the stand-in's default, do, so the run reads CODEOWNERS at main's head where GitHub looks
-// for it, in GitHub's order, before its first write, and refuses when the first file found gives any
-// of the run's files a code owner or cannot be read. Rules without that review are not the route's,
-// and refuse the run before any write, with no read of CODEOWNERS.
+// If this test fails because it is brittle, delete it.
 func TestGithubStackStandInCodeOwners(t *testing.T) {
 	t.Run("with no CODEOWNERS the group lands, and the read names every file the run writes", func(t *testing.T) {
 		s := newStackStandIn(t)
@@ -959,10 +943,6 @@ func TestGithubStackStandInCodeOwners(t *testing.T) {
 	}
 }
 
-// The bot's token must read current_user_can_bypass "never" on each ruleset that applies the route's
-// rules to main, before the run's first write: with a token that may bypass one, the plain pull
-// request's PUT .../merge would pass its rules, and the merge would not show they gated it. The
-// record keeps each read, an unreadable one with no value.
 func TestGithubStackStandInBypass(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

@@ -15,7 +15,6 @@ const (
 	cacheRemakeIssueA  = cacheRemakeProject + "-1"
 	cacheRemakeIssueB  = cacheRemakeProject + "-2"
 
-	// The same two issue pods and cache must fit beside the control plane on one hosted runner.
 	cacheRemakeResources    = sharedCloneLiveResources
 	cacheRemakeSlowInterval = time.Hour
 )
