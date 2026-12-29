@@ -1051,7 +1051,7 @@ test("a narrowing that leaves the loaded page empty keeps Show more and says onl
     });
     expect(rowIds()).toEqual([]);
     expect(screen.getByText("Nothing matches in what is loaded")).toBeTruthy();
-    expect(screen.queryByText("Nothing matches this filter")).toBeNull();
+    expect(screen.queryByText("Nothing matches these filters")).toBeNull();
     await user.click(more);
     await waitFor(() => expect(rowIds()).toEqual(["ask-token"]));
     expect(listMyAnswers).toHaveBeenLastCalledWith({ limit: 50, offset: 50 });

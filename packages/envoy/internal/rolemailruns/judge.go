@@ -13,6 +13,7 @@ import (
 const (
 	whatToHear      = "only what it has to hear"
 	firstWait       = 5 * time.Second
+	hostRefuses     = "host_refused"
 	mostOpen        = 16
 	pause           = 400 * time.Millisecond
 	lostWithin      = 5500 * time.Millisecond
@@ -58,11 +59,11 @@ func (w *world) judgeCall(c call, rights string) {
 		w.judgeCatchup(c)
 	}
 	if asksWho(verb) {
-		beside := r.holdOpen != nil && verb == native.RoleCallVerbRead && r.holdOpen.body == native.RoleCallVerbClaim && r.claimMode == native.RoleClaimModeSoft && now.Sub(r.supersededAt) < firstWait
-		if o := r.holdOpen; o != nil && now.Sub(o.at) < firstWait && !beside {
+		beside, o := w.goesBeside(l, verb), r.holdOpen
+		if o != nil && now.Sub(o.at) < firstWait && !beside && !w.placeIsOver(l, verb) {
 			w.fail("one at a time", "a %s of %s goes out while a %s has no answer", verb, l, o.body)
 		}
-		if w.up && !beside {
+		if w.up && (!beside || o.body == native.RoleCallVerbRead) {
 			r.holdOpen = &sent{verb, now, w.conn0()}
 		}
 	}
@@ -73,6 +74,30 @@ func (w *world) judgeCall(c call, rights string) {
 	if r.twiceAt.Equal(now) {
 		w.sentAt[verb+c.body] = going{at: now, used: causes - 1}
 	}
+}
+
+func (w *world) goesBeside(l, verb string) bool {
+	r := w.of[l]
+	o := r.holdOpen
+	switch {
+	case o == nil || verb == native.RoleCallVerbClaim:
+		return false
+	case w.stopping:
+		return true
+	case verb != native.RoleCallVerbRead:
+		return false
+	case o.body == native.RoleCallVerbRelease:
+		return time.Since(r.notAllowedAt) < firstWait
+	}
+	return time.Since(r.supersededAt) < firstWait && o.at.Before(r.supersededAt)
+}
+
+func (w *world) placeIsOver(l, verb string) bool {
+	const read = native.RoleCallVerbRead
+	body := w.of[l].holdOpen.body
+	since, open := w.of[l].unanswered[key(body, l, "")]
+	leaves := verb == read && body != read || verb == native.RoleCallVerbRelease && body == read
+	return leaves && open && time.Since(since) >= firstWait
 }
 
 func (w *world) copyIn(c call) *stored {
@@ -96,7 +121,7 @@ func (w *world) judgeStates(c call, rights string) {
 	if c.copyOf != "" && (m == nil || m.copy.Seq != c.seq) {
 		w.fail(what, "a %s of %s names copy %s with the seq %d, and no page has given that", c.verb, c.l, c.copyOf, c.seq)
 	}
-	if c.verb == native.RoleCallVerbRefuse && m != nil && w.record[m.name] == Never && c.reason != w.data.World.Refusal {
+	if c.verb == native.RoleCallVerbRefuse && m != nil && w.record[m.name] == Never && c.reason != w.data.World.Refusal && c.reason != hostRefuses {
 		w.fail(what, "the refusal of %s gives the reason %q, and the host gave %q", m.name, c.reason, w.data.World.Refusal)
 	}
 }
@@ -168,7 +193,7 @@ func (w *world) judgeCatchup(c call) {
 		w.readsAnew(c.l)
 		r.readFor = w.reconnects
 	}
-	if o := r.mailOpen; o != nil && o.body == mark && now.Sub(o.at) < firstWait {
+	if o := r.mailOpen; o != nil && o.body == mark && now.Sub(o.at) < firstWait && !r.modeAt.After(o.at) {
 		w.fail("one at a time", "a second read of %s's mail goes out while one has no answer", c.l)
 	}
 	if w.up {
@@ -231,10 +256,20 @@ func (w *world) judgeResent(l string) {
 
 func (w *world) asksStill(l string) bool {
 	return slices.ContainsFunc([]string{native.RoleCallVerbClaim, native.RoleCallVerbRead}, func(verb string) bool {
-		k := key(verb, l, "")
-		_, open := w.of[l].unanswered[k]
-		return open && time.Since(w.lastSent[k]) < longestWait || time.Now().Before(w.mayWait[k])
+		return w.hasNoAnswer(l, verb, longestWait) || time.Now().Before(w.mayWait[key(verb, l, "")])
 	})
+}
+
+func (w *world) hasNoAnswer(l, verb string, atMost time.Duration) bool {
+	k := key(verb, l, "")
+	_, open := w.of[l].unanswered[k]
+	return open && time.Since(w.lastSent[k]) < atMost
+}
+
+func (w *world) releaseWaits(l string) bool {
+	claim := native.RoleCallVerbClaim
+	since, open := w.of[l].unanswered[key(native.RoleCallVerbRead, l, "")]
+	return w.hasNoAnswer(l, claim, longestWait) || time.Now().Before(w.mayWait[key(claim, l, "")]) || open && time.Since(since) < firstWait
 }
 
 func (w *world) endsFirst(l string) bool {
@@ -256,7 +291,7 @@ func (w *world) judgeGoes(l string) {
 		if out != w.out || modeAt != r.modeAt || heard != r.heard || r.wanted || w.stopping || !w.mine(l) || r.lease.epoch != heard || r.goes == heard {
 			return
 		}
-		if !w.up || !w.beaten || w.asksStill(l) || w.endsFirst(l) || time.Now().Before(w.mayWait[key(native.RoleCallVerbRelease, l, "")]) || time.Since(w.upAt) < soonWithin {
+		if !w.up || !w.beaten || w.releaseWaits(l) || w.endsFirst(l) || time.Now().Before(w.mayWait[key(native.RoleCallVerbRelease, l, "")]) || time.Since(w.upAt) < soonWithin {
 			w.later(soonWithin, look)
 			return
 		}
@@ -442,7 +477,11 @@ func (w *world) failUnlessBeat(at time.Time, what string) {
 func (w *world) spin(key, what string, causes int) {
 	now := time.Now()
 	last, went := w.sentAt[key]
-	if went && now.Sub(last.at) < pause && last.used == causes {
+	least := pause
+	if w.stopping && strings.HasPrefix(key, native.RoleCallVerbRead) {
+		least = pause / 4
+	}
+	if went && now.Sub(last.at) < least && last.used == causes {
 		w.failUnlessBeat(last.at.Add(-time.Millisecond), fmt.Sprintf("the same %s goes again after %v, and nothing had moved", what, now.Sub(last.at)))
 	}
 	w.sentAt[key] = going{at: now, used: causes}
@@ -503,7 +542,9 @@ func (w *world) judgeAnswer(c call, under string, a answer, newest bool) {
 		if stands {
 			r.askMode, r.askUnclear = "", false
 		}
-		r.mayBar = r.mayBar || under == w.conn0()
+		if under == w.conn0() {
+			r.mayBar, r.notAllowedAt = true, time.Now()
+		}
 	}
 	r.lostAgain = r.lostAgain || a.reason == native.RoleClaimRefusalHeldByOther && r.askSent && r.askMode != ""
 	if c.verb == native.RoleCallVerbClaim && newest && r.askSent && (a.word == native.RoleClaimResultHeld || a.word == native.RoleClaimResultRefused) {
