@@ -43,4 +43,16 @@ var judgedRepositoryEdges = []judgedEdge{
 		parents:  []string{"issues"},
 		why:      "the launch that the report belongs to names the same issue by a foreign key",
 	},
+	{
+		children: []string{"workflow_run_report_refusals", "workflow_task_attempt_inputs", "workflow_task_attempts",
+			"workflow_task_ci_failures", "workflow_task_defects", "workflow_task_import_continuations",
+			"workflow_task_take_requests", "workflow_task_waits"},
+		parents: []string{"issues"},
+		why:     "composite foreign keys through the task slot, attempt or launch hold the same issue",
+	},
+	{
+		children: []string{"workflow_plan_cancellation_answers"},
+		parents:  []string{"workflow_nodes"},
+		why:      "the generated plan_kind is always plan, and the composite foreign key holds that plan and plan_id",
+	},
 }

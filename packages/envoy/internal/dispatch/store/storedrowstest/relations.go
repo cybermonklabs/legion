@@ -209,6 +209,38 @@ var relations = map[string]relation{
 	"pull_request_window_facts":  ofPullRequests(`insert into pull_request_window_facts (repo, number, head_sha) select repo, n, commit from s`),
 	"pull_request_window_files": ofPullRequests(`insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at)
 		select repo, n, commit, 'main', array['file-' || n], '', at from s`),
+	"workflow_task_pull_requests": ofPullRequests(`insert into workflow_task_pull_requests
+		(repo, number, issue_key, task_key, original_branch)
+		select repo, n, issue, 'fixture/' || n, branch from s`).
+		limitedTo(func(s *Subject) bool { return s.Issue != "" }),
+	"workflow_task_carried_heads": {
+		Place{kinds: pullRequestKinds, number: "pull_request", only: func(s *Subject) bool { return s.Issue != "" }},
+		`, launches as (
+			insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+			select issue, batch, 1, 'fixture/' || n, 'implementer', 0, 1, 'fixture-worker', batch from s
+			returning issue_key, run_id
+		), reports as (
+			insert into workflow_run_reports (id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks)
+			select s.batch, s.issue, s.batch, 1, 'fixture report', 'pass', s.commit, '{}'
+			from s join launches l on l.issue_key = s.issue and l.run_id = s.batch
+			returning id, issue_key
+		)
+		insert into workflow_task_carried_heads (issue_key, receipt_id, repository, pull_request, base_ref, base_sha, head_sha)
+		select s.issue, r.id, s.repo, s.n, 'main', repeat('b', 40), s.commit
+		from s join reports r on r.id = s.batch and r.issue_key = s.issue`,
+	},
+	"repository_default_branches": {
+		Place{kinds: []Kind{NoPullRequest}, number: "substring(default_branch from '[0-9]+$')::integer"},
+		`insert into repository_default_branches (repo, default_branch, read_at)
+			select repo, 'branch-' || n, at from s`,
+	},
+	"workflow_task_readiness_repositories": {
+		Place{
+			kinds: []Kind{NoPullRequest}, number: "ltrim(known.base_sha, '0')::integer",
+			from: "public.workflow_task_readiness_repositories watched join public.merge_window_repositories known using (repo)",
+		},
+		`insert into workflow_task_readiness_repositories (repo) select repo from s`,
+	},
 }
 
 var (
