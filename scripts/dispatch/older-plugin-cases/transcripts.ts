@@ -2,10 +2,15 @@ import { z } from "zod";
 import { CARD_ROLES, type Card, cardsOf } from "./cards.ts";
 import { DATABASE_VARIABLE } from "./dispatch-records.ts";
 import { grouped } from "./grouped.ts";
-import type { SecondRead, StoredSession } from "./rule.ts";
+import type { StoredSession } from "./rule.ts";
 import type { ConversationRow } from "./turns.ts";
 
 export type SessionHead = Omit<StoredSession, "cards">;
+
+export interface SecondRead {
+  readonly session: StoredSession;
+  readonly conversation: readonly ConversationRow[];
+}
 
 export interface StoredDelivery {
   readonly sessionId: string;
@@ -188,9 +193,12 @@ export async function readAgain(
   const conversations = await source.conversations([...heads.keys()], from);
   const cards = await readCards(source, heads, names, from);
   return new Map(
-    [...heads.keys()].map((id) => [
+    [...heads].map(([id, head]) => [
       id,
-      { conversation: conversations.get(id) ?? [], cards: cards.get(id) ?? [] },
+      {
+        session: { ...head, cards: cards.get(id) ?? [] },
+        conversation: conversations.get(id) ?? [],
+      },
     ])
   );
 }

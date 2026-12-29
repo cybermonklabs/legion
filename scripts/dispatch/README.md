@@ -602,7 +602,7 @@ cannot see where that time is at most 72 hours after the release.
 
 To see that the count finds a missing card, put a `tq` of your own first on the `PATH`, which runs
 the real one and leaves out each line that holds the id of one comment. The count then has no card
-of that comment.
+of that comment. Do not choose a reply to a question: its card holds no id of the comment.
 
 ### Read the result
 
@@ -616,11 +616,17 @@ is a prompt of the plugin, which can quote several messages that the agent has n
 in a turn. Claude Code can also show a card in a turn as an attachment, which the store does not
 hold.
 
+A card that a person pastes into a message is no card, so the count takes a card only from the place
+where the plugin puts one. Codex marks no such place in two rows. In a row of its hook, the count
+takes a card only before the first message of a person, since a later one can be pasted. A Codex
+prompt that begins with a pasted card looks like the plugin's own, and counts as a card.
+
 A missing card counts as lost only where the session wrote a row at most 72 hours after the send,
 and then began a later turn or is live and in no turn. The stream keeps a message for 72 hours, so
 a session that wrote nothing for longer could no longer get it, whatever its plugin. A send can
 wait for hours, so its time is the one at which Dispatch recorded that it was sent. Where Dispatch
-sent a comment to one session more than once, the last send counts.
+sent a comment to one session more than once, the last send counts, except on Claude Code, where the
+comment is "Not seen" if any of the sends came during a turn.
 
 | Finding | What the count takes for it |
 | --- | --- |
@@ -635,8 +641,8 @@ sent a comment to one session more than once, the last send counts.
 | Case 5 | The card of a Retry, after an attempt in the same mode that is queued, or that failed with a cause that says it may have been delivered, where the session had the card of a mention before it or was sent no copy of its own |
 | With the rules loaded | A second card, or none, in a session whose plugin registers `comment-once` |
 | No case, No loss | An edit, any other Retry or repeat, a send that was refused, or a card under another id |
-| To read again | No card, and the session is live and in a turn |
-| Not seen | No card, and the count cannot tell: no transcript is stored, Dispatch recorded no time of the send, the transcript has no row after the send, a turn of Claude Code ran at the send, or the session is not live and had no later turn |
+| To read again | No card, and the session is live, in a turn, and began no later turn after the send. If it did, the comment counts as lost |
+| Not seen | No card, and the count cannot tell: no transcript is stored, Dispatch recorded no time of the send, the transcript has no row after the send, a turn of Claude Code ran at one of the sends, or the session is not live and had no later turn |
 
 No plugin registers `comment-once` yet, so no session counts as one with the rules loaded.
 

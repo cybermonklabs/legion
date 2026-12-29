@@ -1,6 +1,5 @@
 import type { SQL } from "bun";
 import { z } from "zod";
-import { sessionsOf } from "./rule.ts";
 import { partsOf, type TimeWindow } from "./windows.ts";
 
 export const DATABASE_VARIABLE = "OLDER_PLUGIN_CASES_DATABASE_URL";
@@ -45,6 +44,41 @@ const CommentRow = z.object({
 
 export type Attempt = z.infer<typeof AttemptRow>;
 export type CommentRecord = z.infer<typeof CommentRow>;
+
+const AGENT_SUBJECT =
+  /^notifications\.(?:agent\.(?:[^.]+\.)?|dispatch\.agent\.[^.]+\.)(?<session>[^.]+)$/;
+
+export const subjectSession = (subject: string): string | undefined =>
+  AGENT_SUBJECT.exec(subject)?.groups?.session;
+
+export function attemptSession(attempt: Attempt): string | undefined {
+  if (attempt.sessionId) return attempt.sessionId;
+  if (attempt.target.startsWith("session:")) return attempt.target.slice("session:".length);
+  return attempt.resolvedSessionId ?? undefined;
+}
+
+export function sessionsOf(comment: CommentRecord): string[] {
+  const sessions = [
+    ...comment.attempts.map(attemptSession),
+    ...comment.events.flatMap((event) =>
+      [...event.publishedDestinations, ...Object.keys(event.refusedDestinations)].map(
+        subjectSession
+      )
+    ),
+  ];
+  return [...new Set(sessions.filter((id) => id !== undefined))].sort();
+}
+
+function sentSince(comment: CommentRecord, from: number): CommentRecord {
+  if (Date.parse(comment.createdAt) >= from) return comment;
+  const since = ({ createdAt }: { readonly createdAt: string }): boolean =>
+    Date.parse(createdAt) >= from;
+  return {
+    ...comment,
+    events: comment.events.filter(since),
+    attempts: comment.attempts.filter(since),
+  };
+}
 
 const MOVED = "coalesce((to_jsonb(c) ->> 'moved')::boolean, false)";
 const WRITTEN_AS_A_MESSAGE = "coalesce((to_jsonb(d) ->> 'queues_unknown_session')::boolean, false)";
@@ -152,7 +186,8 @@ export async function readComments(
     } finally {
       await sql.close();
     }
-    for (const comment of texts.flatMap((text) => z.array(CommentRow).parse(JSON.parse(text)))) {
+    for (const read of texts.flatMap((text) => z.array(CommentRow).parse(JSON.parse(text)))) {
+      const comment = sentSince(read, Date.parse(window.from));
       if (comment.askId !== null || sessionsOf(comment).length > 0) {
         comments.set(comment.id, comment);
       }

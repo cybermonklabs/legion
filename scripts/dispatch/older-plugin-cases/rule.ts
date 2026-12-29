@@ -1,9 +1,15 @@
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "../../../packages/contracts/src/dispatch-api-constants.ts";
 import type { Card } from "./cards.ts";
-import type { Attempt, CommentRecord } from "./dispatch-records.ts";
+import {
+  type Attempt,
+  attemptSession,
+  type CommentRecord,
+  sessionsOf,
+  subjectSession,
+} from "./dispatch-records.ts";
 import { grouped } from "./grouped.ts";
 import type { List, Program, SessionLists, SessionStanding } from "./session-lists.ts";
-import { type ConversationRow, turnAfter } from "./turns.ts";
+import { type ConversationRow, type TurnAfter, turnAfter } from "./turns.ts";
 
 export const CASES = [
   "case_1",
@@ -50,11 +56,6 @@ export interface StoredSession {
   readonly cards: readonly Card[];
 }
 
-export interface SecondRead {
-  readonly conversation: readonly ConversationRow[];
-  readonly cards: readonly Card[];
-}
-
 export interface Judged {
   readonly commentId: string;
   readonly sessionId: string;
@@ -80,7 +81,6 @@ export interface WindowInput {
   readonly comments: readonly CommentRecord[];
   readonly stored: ReadonlyMap<string, StoredSession>;
   readonly lists: SessionLists;
-  readonly releaseAt: string;
   readonly after: boolean;
 }
 
@@ -94,8 +94,6 @@ interface Frame {
 }
 type FramedCard = Card & { readonly frame: Frame };
 
-const AGENT_SUBJECT =
-  /^notifications\.(?:agent\.(?:[^.]+\.)?|dispatch\.agent\.[^.]+\.)(?<session>[^.]+)$/;
 const MAY_HAVE_LANDED = "may already have been delivered";
 const OURS: readonly Program[] = ["omp", "claude", "codex"];
 const SHOWS_A_COMMENT = [
@@ -111,38 +109,6 @@ const isRetry = (attempt: Attempt): boolean =>
 
 const mayHaveLanded = (attempt: Attempt): boolean =>
   attempt.state === "failed" && attempt.error?.includes(MAY_HAVE_LANDED) === true;
-
-const subjectSession = (subject: string): string | undefined =>
-  AGENT_SUBJECT.exec(subject)?.groups?.session;
-
-function attemptSession(attempt: Attempt): string | undefined {
-  if (attempt.sessionId) return attempt.sessionId;
-  if (attempt.target.startsWith("session:")) return attempt.target.slice("session:".length);
-  return attempt.resolvedSessionId ?? undefined;
-}
-
-function afterRelease(comment: CommentRecord, releaseAt: number): CommentRecord {
-  if (Date.parse(comment.createdAt) >= releaseAt) return comment;
-  const since = ({ createdAt }: { readonly createdAt: string }): boolean =>
-    Date.parse(createdAt) >= releaseAt;
-  return {
-    ...comment,
-    events: comment.events.filter(since),
-    attempts: comment.attempts.filter(since),
-  };
-}
-
-export function sessionsOf(comment: CommentRecord): string[] {
-  const sessions = [
-    ...comment.attempts.map(attemptSession),
-    ...comment.events.flatMap((event) =>
-      [...event.publishedDestinations, ...Object.keys(event.refusedDestinations)].map(
-        subjectSession
-      )
-    ),
-  ];
-  return [...new Set(sessions.filter((id) => id !== undefined))].sort();
-}
 
 function framesOf(comment: CommentRecord): Map<string, Frame> {
   const frames = new Map<string, Frame>();
@@ -182,29 +148,29 @@ function frameOf(card: Card, comment: CommentRecord, frames: Map<string, Frame>)
   return { event: event?.id ?? card.eventId ?? "" };
 }
 
-class Pair {
+export class Pair {
   readonly attempts: readonly Attempt[];
   readonly copies: CommentRecord["events"];
   readonly cards: readonly FramedCard[];
   readonly sends: readonly (string | null)[];
+  readonly sentAt: readonly string[];
   readonly standing: SessionStanding;
   readonly rules: boolean;
 
   constructor(
     readonly comment: CommentRecord,
     readonly sessionId: string,
-    readonly session: StoredSession | undefined,
     private readonly input: WindowInput,
     private readonly frames: Map<string, Frame>,
     private readonly knownIds: ReadonlySet<string>
   ) {
-    this.standing = input.lists.find(sessionId, session?.format);
+    this.standing = input.lists.find(sessionId, this.session?.format);
     this.rules = input.after && this.standing.rules;
     this.attempts = comment.attempts.filter((attempt) => attemptSession(attempt) === sessionId);
     this.copies = comment.events.filter((event) =>
       event.publishedDestinations.some((subject) => subjectSession(subject) === sessionId)
     );
-    this.cards = this.shownIn(session?.cards);
+    this.cards = this.shownIn(this.session?.cards);
     this.sends = [
       ...this.copies.map((event) => event.publishedAt),
       ...this.attempts
@@ -216,6 +182,18 @@ class Pair {
         )
         .map((attempt) => attempt.settledAt),
     ];
+    this.sentAt = this.sends.includes(null)
+      ? []
+      : this.sends.filter((time) => time !== null).sort();
+  }
+
+  get session(): StoredSession | undefined {
+    return this.input.stored.get(this.sessionId);
+  }
+
+  turnsIn(conversation: readonly ConversationRow[]): TurnAfter[] {
+    const openCallAt = this.session?.openCallAt ?? null;
+    return this.sentAt.map((time) => turnAfter(conversation, Date.parse(time), openCallAt));
   }
 
   private shownIn(cards: readonly Card[] = []): FramedCard[] {
@@ -362,15 +340,13 @@ class Pair {
       : "loss";
   }
 
-  private notShown(again: SecondRead | undefined, sentAt: readonly string[]): Outcome {
+  private notShown(turns: readonly TurnAfter[] | undefined): Outcome {
     const { session, standing } = this;
-    if (session === undefined || again === undefined) return "no_transcript";
-    if (this.shownUnderAnotherId(again.cards)) return "other_id";
-    const turns = sentAt.map((time) =>
-      turnAfter(again.conversation, Date.parse(time), session.openCallAt)
-    );
+    if (session === undefined) return "no_transcript";
+    if (turns === undefined) throw new Error(`the turns of ${this.sessionId} were not read`);
+    if (this.shownUnderAnotherId(session.cards)) return "other_id";
     const last = turns.at(-1);
-    const lastSentAt = sentAt.at(-1);
+    const lastSentAt = this.sentAt.at(-1);
     if (last === undefined || lastSentAt === undefined) return "no_send_time";
     if (last.laterAt === undefined && last.open && standing.live) return "in_turn";
     if (last.nextRowAt === undefined) return "no_later_row";
@@ -382,11 +358,8 @@ class Pair {
     return this.lossCase(last.laterAt);
   }
 
-  judged(again: SecondRead | undefined): Judged {
-    const cards = this.cards.length > 0 ? this.cards : this.shownIn(again?.cards);
-    const sentAt = this.sends.includes(null)
-      ? []
-      : this.sends.filter((time) => time !== null).sort();
+  judged(turns: readonly TurnAfter[] | undefined): Judged {
+    const cards = this.cards.length > 0 ? this.cards : this.shownIn(this.session?.cards);
     return {
       commentId: this.comment.id,
       sessionId: this.sessionId,
@@ -394,44 +367,38 @@ class Pair {
       list: this.standing.list,
       rulesLoadedSince: this.input.after && this.standing.rulesLoadedSince,
       cards: cards.length,
-      sentAt: sentAt.at(-1) ?? null,
+      sentAt: this.sentAt.at(-1) ?? null,
       outcome:
         cards.length > 0
           ? this.shown(cards)
           : this.sends.length === 0
             ? "refused"
-            : this.notShown(again, sentAt),
+            : this.notShown(turns),
     };
   }
 }
 
 export function pairsOf(input: WindowInput): WindowPairs {
-  const releaseAt = Date.parse(input.releaseAt);
-  const comments = input.after
-    ? input.comments.map((comment) => afterRelease(comment, releaseAt))
-    : input.comments;
-  const framesByComment = new Map(comments.map((comment) => [comment, framesOf(comment)]));
+  const framesByComment = new Map(input.comments.map((comment) => [comment, framesOf(comment)]));
   const knownIds = new Set([...framesByComment.values()].flatMap((frames) => [...frames.keys()]));
   const leftOut = { ownComment: 0, pendingOrQueued: 0, btw: 0 };
   const pairs: Pair[] = [];
-  let sent = 0;
+  const sent = new Set<CommentRecord>();
   for (const [comment, frames] of framesByComment) {
-    const sessions = sessionsOf(comment);
-    if (sessions.length > 0) sent += 1;
-    for (const sessionId of sessions) {
+    for (const sessionId of sessionsOf(comment)) {
       if (comment.authorKind === "session" && comment.authorId === sessionId) {
         leftOut.ownComment += 1;
         continue;
       }
-      const session = input.stored.get(sessionId);
-      const pair = new Pair(comment, sessionId, session, input, frames, knownIds);
+      const pair = new Pair(comment, sessionId, input, frames, knownIds);
       if (pair.sends.length === 0 && pair.cards.length === 0 && !pair.wasRefused()) {
         if (pair.attempts.some((attempt) => pair.runsAsSideQuestion(attempt))) leftOut.btw += 1;
         else leftOut.pendingOrQueued += 1;
         continue;
       }
+      if (pair.sends.length > 0 || pair.cards.length > 0) sent.add(comment);
       pairs.push(pair);
     }
   }
-  return { comments: sent, leftOut, pairs };
+  return { comments: sent.size, leftOut, pairs };
 }

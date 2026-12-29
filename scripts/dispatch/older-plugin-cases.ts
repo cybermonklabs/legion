@@ -6,6 +6,7 @@ import { grouped } from "./older-plugin-cases/grouped.ts";
 import { type Report, renderReport, windowReport } from "./older-plugin-cases/report.ts";
 import {
   namesBySession,
+  type Pair,
   pairsOf,
   type WindowCount,
   type WindowInput,
@@ -17,6 +18,7 @@ import {
   type TranscriptSource,
   transcriptStore,
 } from "./older-plugin-cases/transcripts.ts";
+import type { TurnAfter } from "./older-plugin-cases/turns.ts";
 import { dayWindow, lastWorkingDayBefore, type TimeWindow } from "./older-plugin-cases/windows.ts";
 
 const SESSIONS_AT_A_TIME = 20;
@@ -104,18 +106,18 @@ export async function countWindow(
   const names = namesBySession(input.comments);
   const stored = await readSessions(source, names, from);
   const { pairs, ...window } = pairsOf({ ...input, stored });
-  const judged = pairs
-    .filter((pair) => pair.cards.length > 0 || pair.session === undefined)
-    .map((pair) => pair.judged(undefined));
   const withNoCard = pairs.filter((pair) => pair.cards.length === 0 && pair.session !== undefined);
-  const bySession = [...grouped(withNoCard, (pair) => pair.sessionId).values()];
+  const bySession = [...grouped(withNoCard, (pair) => pair.sessionId)];
+  const turns = new Map<Pair, TurnAfter[]>();
   for (let start = 0; start < bySession.length; start += SESSIONS_AT_A_TIME) {
-    const group = bySession.slice(start, start + SESSIONS_AT_A_TIME);
-    const sessions = group.flatMap(([pair]) => pair?.session ?? []);
-    const again = await readAgain(source, sessions, names, from);
-    judged.push(...group.flat().map((pair) => pair.judged(again.get(pair.sessionId))));
+    const group = new Map(bySession.slice(start, start + SESSIONS_AT_A_TIME));
+    const sessions = [...group.keys()].flatMap((id) => stored.get(id) ?? []);
+    for (const [id, again] of await readAgain(source, sessions, names, from)) {
+      stored.set(id, again.session);
+      for (const pair of group.get(id) ?? []) turns.set(pair, pair.turnsIn(again.conversation));
+    }
   }
-  return { ...window, pairs: judged };
+  return { ...window, pairs: pairs.map((pair) => pair.judged(turns.get(pair))) };
 }
 
 async function count(options: Options, connect: () => SQL): Promise<Report> {
@@ -123,8 +125,7 @@ async function count(options: Options, connect: () => SQL): Promise<Report> {
   const source = transcriptStore();
   const windowOf = async (window: TimeWindow, after: boolean) => {
     const comments = await readComments(connect, window, after);
-    const { releaseAt } = options;
-    const counted = await countWindow(source, window.from, { comments, lists, releaseAt, after });
+    const counted = await countWindow(source, window.from, { comments, lists, after });
     return windowReport(window, counted);
   };
   return {

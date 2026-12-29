@@ -14,15 +14,36 @@ export interface Card {
   readonly oneLine: boolean;
 }
 
-const CARD = /^envoy:\n/;
-const CODEX_HOOK = /^Messages delivered to this session while it worked/;
-const ROWS_WITH_CARDS: Readonly<Record<string, Readonly<Record<string, RegExp>>>> = {
-  omp: { "custom:envoy-message": CARD },
-  claude: {
-    user: /^The claude-envoy plugin sent a message:\n/,
-    "user:meta": /^(?:<channel source="[^"]*envoy[^"]*"[^>]*>\n)?envoy:\n/,
-  },
-  codex: { user: CARD, developer: CODEX_HOOK, "developer:harness": CODEX_HOOK },
+const CARD = "envoy:\n";
+const CHANNEL = /^<channel source="[^"]*envoy[^"]*"[^>]*>\n/;
+const CLAUDE_PROMPT = "The claude-envoy plugin sent a message:\n";
+const CLAUDE_MARK = /^Every label below starts with the mark \[(\w+)\]\./m;
+const CLAUDE_LABEL = "An Envoy message delivered to this session, which nobody here typed:\n";
+const CODEX_HOOK = "Messages delivered to this session while it worked";
+const CODEX_PERSON = "\n\nA person wrote to you from Dispatch (message ";
+
+const theRow = (text: string): string[] => [text];
+
+function inAClaudePrompt(text: string): string[] {
+  if (!text.startsWith(CLAUDE_PROMPT)) return [];
+  const prompt = text.slice(CLAUDE_PROMPT.length);
+  if (prompt.startsWith(CARD)) return [prompt];
+  const mark = CLAUDE_MARK.exec(prompt)?.[1];
+  return mark === undefined ? [] : prompt.split(`\n[${mark}] ${CLAUDE_LABEL}`).slice(1);
+}
+
+function inACodexHook(text: string): string[] {
+  if (!text.startsWith(CODEX_HOOK)) return [];
+  const [beforeAPerson = ""] = text.split(CODEX_PERSON, 1);
+  return beforeAPerson.split(/\n\n(?=envoy:\n)/).slice(1);
+}
+
+const ROWS_WITH_CARDS: Readonly<
+  Record<string, Readonly<Record<string, (text: string) => string[]>>>
+> = {
+  omp: { "custom:envoy-message": theRow },
+  claude: { user: inAClaudePrompt, "user:meta": (text) => [text.replace(CHANNEL, "")] },
+  codex: { user: theRow, developer: inACodexHook, "developer:harness": inACodexHook },
 };
 export const CARD_ROLES = [...new Set(Object.values(ROWS_WITH_CARDS).flatMap(Object.keys))];
 
@@ -96,9 +117,6 @@ function cardOf(text: string, at: number): Card {
 }
 
 export function cardsOf(format: string, { at, role, text }: DeliveryRow): Card[] {
-  if (ROWS_WITH_CARDS[format]?.[role]?.test(text) !== true) return [];
-  return text
-    .split(/^(?=envoy:\n)/m)
-    .filter((part) => CARD.test(part))
-    .map((part) => cardOf(part, Date.parse(at)));
+  const texts = ROWS_WITH_CARDS[format]?.[role]?.(text) ?? [];
+  return texts.filter((card) => card.startsWith(CARD)).map((card) => cardOf(card, Date.parse(at)));
 }
