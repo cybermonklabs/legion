@@ -686,7 +686,7 @@ func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
 	}
 }
 
-var deadRows = regexp.MustCompile(`(\d+) (?:dead item identifiers|are dead but not yet removable)|tuples missed: (\d+) dead`)
+var deadRows = regexp.MustCompile(`(\d+) (?:dead item identifiers|are dead but not yet removable|dead from)`)
 
 func deadRowsOf(t *testing.T, store *Store, table string) int {
 	t.Helper()
@@ -712,7 +712,7 @@ func deadRowsOf(t *testing.T, store *Store, table string) int {
 		}
 		sum := 0
 		for _, count := range counts {
-			n, err := strconv.Atoi(count[1] + count[2])
+			n, err := strconv.Atoi(count[1])
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -720,6 +720,6 @@ func deadRowsOf(t *testing.T, store *Store, table string) int {
 		}
 		return sum
 	}
-	t.Fatalf("vacuum (verbose) %s reported no dead rows of its heap; notices: %q", table, notices)
+	t.Fatalf("the report of vacuum (verbose) %s does not name the figures of its dead rows; notices: %q", table, notices)
 	return 0
 }

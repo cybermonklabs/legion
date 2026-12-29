@@ -15,7 +15,7 @@ It counts the dead rows by a second `VACUUM (VERBOSE)`, as the sum of three figu
 
 - `dead item identifiers`: rows that this vacuum removed itself, or that were removed before without their index entries.
 
-- `are dead but not yet removable`: rows that a snapshot still holds.
+- `are dead but not yet removable`: rows that a snapshot, or a transaction that has written, still holds.
 
 - `tuples missed: … dead`: rows on a page that another session, such as the checkpointer, had pinned.
   The report leaves this line out when there are none.
