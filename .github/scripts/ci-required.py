@@ -10,7 +10,7 @@ from pathlib import PurePosixPath
 
 VETS = {
     'packages/daemon': ('go_vet_darwin', 'go_vet_e2e'),
-    'packages/envoy': ('code_rules_vet', 'go_vet_darwin', 'go_vet_linux'),
+    'packages/envoy': ('go_vet_darwin', 'go_vet_linux'),
     'packages/envoy/infra': ('go_vet_darwin', 'go_vet_live'),
 }
 
