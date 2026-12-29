@@ -1174,3 +1174,30 @@ func TestAnAgentReplacesNoInformedByListAPersonWroteUnseen(t *testing.T) {
 	}
 	rig.write("an agent replaces the list at the current revision", nodeOperationsAgent, nodeOp("set", added, "informed_by", []string{first}))
 }
+
+// If this test fails because it is brittle, delete it.
+func TestOneWriteChangesTheWordsAndTheSourcesOfANodeAtTheRevisionItRead(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	source := rig.source()
+	first := rig.comment("alice", map[string]any{"body": "Order first."})
+	second := rig.comment("alice", map[string]any{"body": "Order always."})
+	words := "Writes keep the order they were sent in."
+
+	read := rig.write("alice settles a proposal", "alice", nodeOp("settle", rig.requirement(nodeOperationsAgent, source)))[0]
+	written := rig.write("an agent changes the words and the sources at the revision it read", nodeOperationsAgent,
+		nodeOp("text", read, "text", words), nodeOp("set", read, "informed_by", []string{first}))
+	last := written[len(written)-1]
+	if last.State != graphstore.StateProposed || last.Revision == read.Revision {
+		t.Fatalf("the write of words and sources answers %+v, want it proposed at a new revision", last)
+	}
+	if got := rig.informedBy(last); !slices.Equal(got, []string{informedItem(first)}) {
+		t.Fatalf("the requirement was informed by %v, want [%s]", got, informedItem(first))
+	}
+
+	again := rig.write("an agent changes the sources and the words at the revision it read", nodeOperationsAgent,
+		nodeOp("set", last, "informed_by", []string{second}), nodeOp("text", last, "text", words+" Always."))
+	if got := rig.informedBy(again[len(again)-1]); !slices.Equal(got, []string{informedItem(second)}) {
+		t.Fatalf("the requirement was informed by %v, want [%s]", got, informedItem(second))
+	}
+}

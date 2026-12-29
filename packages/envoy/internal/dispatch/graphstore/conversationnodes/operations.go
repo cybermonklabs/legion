@@ -106,6 +106,7 @@ type batch struct {
 	project string
 	at      time.Time
 	checked map[nodeKey]bool
+	before  map[nodeKey]string
 }
 
 // Apply applies ops for writer to the issue in tx, in order, and answers the node each op leaves,
@@ -115,7 +116,7 @@ func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops
 	if len(ops) == 0 || len(ops) > MaxOperations {
 		return nil, refuse(apicode.NodeOperationInput, "a write takes 1 to %d ops, and this one holds %d", MaxOperations, len(ops))
 	}
-	b := &batch{tx: tx, writer: writer, issue: issue, checked: map[nodeKey]bool{}}
+	b := &batch{tx: tx, writer: writer, issue: issue, checked: map[nodeKey]bool{}, before: map[nodeKey]string{}}
 	var open bool
 	err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issue),
 		`select project_key, closed_at is null from issues where key = $1`, []any{issue}, &b.project, &open)
@@ -237,11 +238,11 @@ func (b *batch) apply(ctx context.Context, op NodeOperation) (nodeKey, error) {
 	if err != nil {
 		return key, err
 	}
+	current, err := b.revisionBeforeTheWrite(ctx, key)
+	if err != nil {
+		return key, err
+	}
 	if op.Revision != "" {
-		current, err := graphstore.NodeRevision(ctx, b.tx, key.kind, key.id)
-		if err != nil {
-			return key, err
-		}
 		if current != op.Revision {
 			return key, &Refusal{
 				Code: apicode.NodeChanged, Node: op.Node, CurrentRevision: current,
@@ -283,6 +284,24 @@ func refuseHeldState(op NodeOperation, key nodeKey, held graphstore.Conversation
 		return refuse(apicode.NodeNotSettled, "the %s %s is %s, and only a settled node is unsettled", key.kind, address, held.State)
 	}
 	return nil
+}
+
+// revisionBeforeTheWrite is the revision the node held when this write first touched it, which is
+// the one every op of the write names: a caller reads a node once and may change its words and its
+// fields in one write, and the second op names the revision the read printed, not the one the
+// first op left. It is read once per node, under that node's lock, and kept for the ops that
+// follow. A refused op rolls the whole write back, so this is also the revision the node holds
+// again once the caller reads the refusal.
+func (b *batch) revisionBeforeTheWrite(ctx context.Context, key nodeKey) (string, error) {
+	if revision, read := b.before[key]; read {
+		return revision, nil
+	}
+	revision, err := graphstore.NodeRevision(ctx, b.tx, key.kind, key.id)
+	if err != nil {
+		return "", err
+	}
+	b.before[key] = revision
+	return revision, nil
 }
 
 func (b *batch) lock(ctx context.Context, key nodeKey) (graphstore.ConversationHeld, error) {
