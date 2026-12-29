@@ -136,6 +136,23 @@ test("a list under a new identity of the log proves no loss of the one that fan-
   expect(service.gaps(SESSION)).toEqual(told);
 });
 
+test("in a log of a new identity that ends below fan-out's place each new message has its copy", async () => {
+  const { service, program, store } = bench();
+  await program.signIn();
+  const { log } = service.moment();
+  for (const n of [1, 2, 3]) store(n);
+  service.holdFanout(true);
+  service.restore({ log }, { log: "log-2" });
+  store(4);
+  service.holdFanout(false);
+  expect((await program.page()).copies.map(({ log_id, log_seq }) => [log_id, log_seq])).toEqual([
+    ["log-1", 2n],
+    ["log-1", 3n],
+    ["log-1", 4n],
+    ["log-2", 2n],
+  ]);
+});
+
 test("a gap that fan-out still owes goes in under a new identity of the log too", async () => {
   const { service, program, store } = bench();
   const base = await program.signIn();
