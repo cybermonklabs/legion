@@ -10,6 +10,7 @@ go_library(
         "exchange.go",
         "issuer_keys.go",
         "minted.go",
+        "old_sessions.go",
         "pane_sessions.go",
         "result_grants.go",
         "session_bindings.go",
@@ -47,6 +48,7 @@ go_test(
         "exchange_test.go",
         "export_test.go",
         "issuer_keys_test.go",
+        "old_sessions_test.go",
         "pod_session_test.go",
         "refresh_sweep_test.go",
         "result_grants_test.go",
@@ -55,6 +57,8 @@ go_test(
         "session_pane_test.go",
         "session_signin_take_test.go",
         "store_test.go",
+        "token_claims_test.go",
+        "token_facts_test.go",
     ],
     data = [
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep

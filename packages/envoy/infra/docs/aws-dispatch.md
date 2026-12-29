@@ -133,6 +133,9 @@ service's and the backup's log groups with their logs, as the preview shows. To 
 Dispatch, scale its service to zero; the next apply that changes its task definition, as a new
 `image` does, starts it again.
 
+The container's own health check, on which ECS also replaces a task, reads `/livez`, which answers
+while the process listens, so the database and NATS never fail it.
+
 ### The event store
 
 With `eventStore`, Dispatch's container gets `DISPATCH_CLICKHOUSE_URL` (`url`) and
@@ -280,7 +283,7 @@ The database must hold version 0.7.0 or later, and the pgvector installed on the
 
 ### Loading `pg_textsearch`
 
-Keyword search ranks with BM25 where the database holds the extension `pg_textsearch`, and with PostgreSQL's built-in text search where it does not, or is still moving to BM25.
+Keyword search ranks with BM25 where the database holds the extension `pg_textsearch`, and with PostgreSQL's built-in text search where it does not.
 Dispatch starts and searches without it.
 AWS offers `pg_textsearch` for no Aurora release, so the component's cluster runs without it.
 If AWS offers it later, load it by hand:

@@ -52,6 +52,22 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	for name, request := range written {
 		add(name, request)
 	}
+	for _, name := range []string{
+		"POST /api/v2/issues/{key}/tasks/{task}/take",
+		"POST /api/v2/issues/{key}/tasks/{task}/release/close",
+		"POST /api/v2/issues/{key}/tasks/{task}/release/open",
+		"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution",
+	} {
+		add(name, callerTaskWrite)
+		written[name] = nil
+	}
+	for _, name := range []string{
+		"PUT /api/v2/issues/{key}/workflow/waits/{id}",
+		"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement",
+	} {
+		add(name, callerWorkflowWait)
+		written[name] = nil
+	}
 	for _, reversal := range []bool{false, true} {
 		name := "PUT /api/v2/going-runs/{id}/plan-review"
 		if reversal {
@@ -120,6 +136,16 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		})
 		written[name] = nil
 	}
+	// Red control: drop one of these entries and callerRequests fails on the missing mount; make
+	// importTaskWorkflow or continueTaskImport refuse the caller its fixture proves (the project's
+	// daemon) and callerUnadmittedProblems names the mount. The wait mounts are added above.
+	for name, request := range map[string]callerRequest{
+		"PUT /api/v2/issues/{key}/workflow/import":              callerWorkflowImport,
+		"PUT /api/v2/issues/{key}/workflow/import/continuation": callerWorkflowImport,
+	} {
+		add(name, request)
+		written[name] = nil
+	}
 	for name, step := range callerTourWrites() {
 		if _, ok := written[name]; !ok {
 			add(name, callerTourWrite(step, name))
@@ -151,6 +177,19 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 				child := m.pathValue(built.send.target, "{key}")
 				w.holdParentArchitect(t, child, w.session)
 				return built
+			}
+		}
+	}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		name := http.MethodPut + " " + version + projectPrivacyAckPattern
+		if build, ok := requests[name]; ok {
+			requests[name] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+				made := build(t, w, m)
+				return func(t *testing.T) callerBuilt {
+					built := made(t)
+					w.reopenPrivacyPreparation(t, built.target.project)
+					return built
+				}
 			}
 		}
 	}
@@ -227,6 +266,13 @@ func (w *callerWorld) holdParentArchitect(t *testing.T, child, session string) {
 	}
 }
 
+func (w *callerWorld) reopenPrivacyPreparation(t *testing.T, project string) {
+	t.Helper()
+	if _, err := w.database.Pool.Exec(context.Background(), `delete from project_privacy_preparations where project_key = $1 and state = 'committed'`, project); err != nil {
+		t.Fatalf("take back each switch to private that closed the preparation of %s: %v", project, err)
+	}
+}
+
 func (w *callerWorld) readsBuild(mount callerMount, make func(t *testing.T) callerSend) func(t *testing.T) callerBuilt {
 	projects, person := []string(nil), mount.needsPerson()
 	return func(t *testing.T) callerBuilt {
@@ -239,6 +285,132 @@ func (w *callerWorld) readsBuild(mount callerMount, make func(t *testing.T) call
 			project: cmp.Or(callerPathProject(send.target), driveProject), projects: projects, session: callerPathSession(send.target), person: person,
 		}}
 	}
+}
+
+func callerTaskWrite(_ *testing.T, w *callerWorld, mount callerMount) func(*testing.T) callerBuilt {
+	return w.writesBuild(mount, func(t *testing.T) callerSend {
+		t.Helper()
+		issue := w.tour.issue(t)
+		rig := taskWorkflowRig{routeTour: w.tour, issue: issue,
+			daemon: outageByItsDaemon(t, w.tour, legionProjectOf(issue.Key), nil).As}
+		const task = "write-probe"
+		rig.setPlan(t, map[string]any{"id": task, "role": "implementer"})
+		team := uuid.NewString()
+		send := callerSend{method: mount.method, target: "/api/v2/issues/" + issue.Key}
+		switch mount.name() {
+		case "POST /api/v2/issues/{key}/tasks/{task}/take":
+			send.target += "/tasks/" + task + "/take"
+			send.body = takeTaskBody(team, uuid.NewString(), rig.revision(t, task))
+		case "POST /api/v2/issues/{key}/tasks/{task}/release/close":
+			send.target += "/tasks/" + task + "/release/close"
+			send.body = map[string]any{"team_run": team, "attempt": rig.take(t, task, team)}
+		case "POST /api/v2/issues/{key}/tasks/{task}/release/open":
+			attempt := rig.take(t, task, team)
+			close := wantStatus(t, "close task for the caller's release", rig.call(t, http.MethodPost,
+				"/tasks/"+task+"/release/close", rig.daemon, map[string]any{"team_run": team, "attempt": attempt}), http.StatusOK)
+			release := decodeBody[struct {
+				ReleaseID string `json:"release_id"`
+			}](t, close).ReleaseID
+			if release == "" {
+				t.Fatalf("fixture task closed without a release id: %s", close.Body.String())
+			}
+			send.target += "/tasks/" + task + "/release/open"
+			send.body = map[string]any{"team_run": team, "release_id": release, "ended": []any{}}
+		case "PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution":
+			attempt := rig.take(t, task, team)
+			binding := rig.confirm(t, attempt, team, tourCaller{Token: w.session})
+			send.target += "/runs/" + attempt + "/launches/1/execution"
+			send.body = map[string]any{"team_run": team, "binding_id": binding, "execution_model": "observed-model"}
+		default:
+			t.Fatalf("no task write fixture for %s", mount.name())
+		}
+		return send
+	})
+}
+
+func callerReleaseProof(t *testing.T, mount callerMount, kind capturedCaller, send callerSend) callerSend {
+	t.Helper()
+	if mount.name() != "POST /api/v2/issues/{key}/tasks/{task}/release/open" {
+		return send
+	}
+	switch kind.id {
+	case "cookie", "cookie-changed-login", "iap", "outsider", "restricted":
+		// A person must attest the team's stop even when the held task never launched.
+		return callerBodyEdited(t, send, func(body map[string]any) { body["verified_team_stop"] = true })
+	default:
+		return send
+	}
+}
+
+// callerWorkflowImport sends the cutover import writes as task_cutover_atomic_import_test.go sends
+// them. The caller "daemon", the issue's proven project daemon, is the one caller mutateTask and
+// the handler's provesProjectDaemon(workflow.Project) admit.
+func callerWorkflowImport(_ *testing.T, w *callerWorld, mount callerMount) func(*testing.T) callerBuilt {
+	return w.writesBuild(mount, func(t *testing.T) callerSend {
+		t.Helper()
+		issue := w.tour.issue(t)
+		send := callerSend{method: mount.method, target: "/api/v2/issues/" + issue.Key + "/workflow/import"}
+		switch mount.name() {
+		case "PUT /api/v2/issues/{key}/workflow/import":
+			send.body = map[string]any{
+				"import_id": uuid.NewString(),
+				"plan": map[string]any{"id": uuid.NewString(), "source": "default", "generation": 1,
+					"tasks": []map[string]any{{"id": "check", "role": "tester", "merges": false}}},
+				"attempts": []map[string]any{{"id": uuid.NewString(), "task": "check", "team_run": uuid.NewString(), "current": true}},
+			}
+		case "PUT /api/v2/issues/{key}/workflow/import/continuation":
+			rig := taskWorkflowRig{routeTour: w.tour, issue: issue, daemon: outageByItsDaemon(t, w.tour, legionProjectOf(issue.Key), nil).As}
+			team, plan, imported := uuid.NewString(), uuid.NewString(), uuid.NewString()
+			checkImportReceipt(t, rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, map[string]any{
+				"import_id": imported,
+				"plan": map[string]any{"id": plan, "source": "default", "generation": 1,
+					"tasks": []map[string]any{{"id": "build", "role": "implementer", "merges": false},
+						{"id": "default", "role": "tester", "type": "testing", "merges": false}}},
+				"attempts": []map[string]any{{"id": uuid.NewString(), "task": "build", "team_run": team, "current": true}},
+			}), imported, plan, 1)
+			worker := rig.worker(t, "session-0123456789abcdef")
+			const agent = "legion-leg-leg-1-tester"
+			run := uuid.NewSHA1(uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record")), []byte(issue.Key+"/1/default/step/2/1"))
+			rig.writeStep(t, issue, run.String(), withFields(implementerStart(daemonSessionOf(legionProjectOf(issue.Key))),
+				map[string]any{"role": "tester", "type": "testing", "agent": agent}))
+			launch := map[string]any{"number": 1, "session": worker.Token, "binding_id": uuid.NewSHA1(run, []byte("launch/1")).String(),
+				"agent_key": agent, "placement": map[string]any{"workspace": "issue", "place_key": "legion/" + issue.Key, "revision": taskWorkflowHead}}
+			send.target += "/continuation"
+			send.body = map[string]any{"import_id": imported, "plan_id": plan, "generation": 1, "start": 1, "attempt": map[string]any{
+				"id": run.String(), "task": "default", "team_run": team, "current": true, "role": "tester", "type": "testing",
+				"legacy_task": "default", "legacy_place": 2, "started_at": stepStart, "launches": []map[string]any{launch},
+			}}
+		default:
+			t.Fatalf("no workflow import fixture for %s", mount.name())
+		}
+		return send
+	})
+}
+
+// callerWorkflowWait sends the ask wait writes as workflow_people_test.go sends them. The issue's
+// architect is the world's session, the one session-own presents, which writeWorkflowWait alone
+// admits. The fixture opens the ask with the token session-own presents, signed with the world's
+// key (sessionCaller, w.key). It must not bind the session's name to a new key on each build as
+// peopleSession does: the server keeps the broker's answer for a token for 8 seconds, so the next
+// build's proof is checked against the earlier key and refused BROKER_TOKEN_KEY_MISMATCH.
+func callerWorkflowWait(_ *testing.T, w *callerWorld, mount callerMount) func(*testing.T) callerBuilt {
+	return w.writesBuild(mount, func(t *testing.T) callerSend {
+		t.Helper()
+		issue := w.tour.issue(t)
+		token := w.sessionCaller(w.session, callerTarget{project: legionProjectOf(issue.Key)})
+		f := peopleReviewFixtureFor(t, w.tour, issue, w.session, tourCaller{Token: token, Broker: w.key})
+		if strings.HasSuffix(mount.pattern, "/acknowledgement") {
+			ask, wait := f.wait(t)
+			f.answer(t, ask, f.person, "Ship the release branch.", nil)
+			answer := peopleAskEvent(t, f.tour, f.issue.Key, ask.ID, "ask.answered")
+			return callerSend{method: mount.method, target: f.path + "/workflow/waits/" + wait + "/acknowledgement",
+				body: workflowWaitAcknowledgement{AnswerEvent: answer.ID, Disposition: "received"}}
+		}
+		ask := f.open(t)
+		opened := peopleAskEvent(t, f.tour, f.issue.Key, ask.ID, "ask.opened")
+		return callerSend{method: mount.method, target: f.path + "/workflow/waits/" + uuid.NewString(),
+			body: map[string]any{"ask_id": ask.ID, "ask_revision": opened.Seq}}
+	})
 }
 
 func (w *callerWorld) writesBuild(mount callerMount, make func(t *testing.T) callerSend) func(t *testing.T) callerBuilt {
@@ -312,6 +484,13 @@ func callerPathSession(target string) string {
 func callerGET(drive rowDrive) callerRequest {
 	return func(_ *testing.T, w *callerWorld, mount callerMount) func(t *testing.T) callerBuilt {
 		return w.readsBuild(mount, func(t *testing.T) callerSend {
+			target := cmp.Or(drive.stepReportTarget, drive.target)
+			if (strings.Contains(target, "$workflow") || strings.Contains(target, "$liveLaunch")) && w.drive.values["workflowIssue"] == "" {
+				w.drive.seedWorkflowReads(t)
+			}
+			if strings.Contains(target, "$outsideExecutor") && w.drive.values["outsideExecutor"] == "" {
+				w.drive.seedOutsideGrantRead(t)
+			}
 			t.Helper()
 			values := w.drive.values
 			if drive.stored != "" {
@@ -320,10 +499,10 @@ func callerGET(drive rowDrive) callerRequest {
 					values[name] = w.freshGETValue(t, name)
 				}
 			}
-			return callerSend{method: http.MethodGet, target: os.Expand(drive.target, func(name string) string {
+			return callerSend{method: http.MethodGet, target: os.Expand(target, func(name string) string {
 				value, ok := values[name]
 				if !ok {
-					t.Fatalf("the target %s names $%s, which the seeded store holds no value of", drive.target, name)
+					t.Fatalf("the target %s names $%s, which the seeded store holds no value of", target, name)
 				}
 				return value
 			})}

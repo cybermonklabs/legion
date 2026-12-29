@@ -1,0 +1,22 @@
+The freeze does not ask whether the record still holds the id for which the owner began it.
+--- a/tests/models/suspended-marks/suspended_marks.qnt
++++ b/tests/models/suspended-marks/suspended_marks.qnt
+@@ -158,7 +158,8 @@
+   pure def lookAtMark(x: World, p: str, seen: Mark): World =
+     begin(x, p, { ...IDLE, kind: "mark", s: sessionOf(p), n: x.ids.get("marks"), mark: seen })
+   pure def lookAtAnswer(x: World, p: str, key: str, seen: Answer): World =
+-    begin(x, p, { ...IDLE, kind: key, s: sessionOf(p), answer: seen })
++    begin(x, p, { ...IDLE, kind: key, s: sessionOf(p), answer: seen,
++      was: if (x.records.get(sessionOf(p)).st == "suspending") x.records.get(sessionOf(p)).id else 0 })
+   pure def answerOf(x: World, s: str, key: str): Answer = if (key == "mail") x.mail.get(s) else x.roles.get(s)
+   pure def ownerLook(x: World, p: str, key: str): World =
+     if (key == "mark") lookAtMark(x, p, x.marks.get(sessionOf(p)))
+@@ -199,7 +200,7 @@
+     val kept = if (op.kind == "mail") { ...r, mail: op.answer } else { ...r, roles: op.answer }
+     val isFull = kept.mail.st == "none" and kept.roles.st == "none"
+     if (r.st == "suspended") drop(if (kept == r) x else wake(x, op.s), p)
+-    else if (r.st != "suspending" or op.answer.st == "missing" or op.answer.id != r.id) drop(x, p)
++    else if (op.was == 0 or op.answer.st == "missing" or op.answer.id != op.was) drop(x, p)
+     else if (op.answer.st == "waits") drop(wake(x, op.s), p)
+     else drop(if (isFull) freeze(x, op.s, kept) else setRecord(x, op.s, kept), p)
+   }

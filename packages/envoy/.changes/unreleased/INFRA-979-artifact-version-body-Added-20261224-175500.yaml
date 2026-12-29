@@ -7,7 +7,7 @@ body: |-
   `GET /api/v1/events/log` reads it whole; a stand-in keeps a long `version` object with its short
   members (its number and time; a long summary is left out) rather than dropping it. A build with the field lists `artifact.version:body` in its
   `server.started` announcement's `emits_fields` and its row of `server_build_announcements`. The
-  event store reads it: migration `20261228212400_artifact_versions`, which Dispatch applies at boot,
+  event store reads it: migration `20261229154041_artifact_versions`, which Dispatch applies at boot,
   adds `events.artifact_version_rows`, filled from each stored `artifact.version` and ranked by
   `body_stored`, so a merge keeps the whole event over its stand-in in either order;
   `events.artifact_versions`, each document version after the first with its body, read from it; and

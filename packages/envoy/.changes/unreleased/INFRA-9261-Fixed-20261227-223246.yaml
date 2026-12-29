@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A write of a search item that finds no word count wrong fetches the counts of the words it
+  changes, by the primary key of `search_word_counts`, and no other count. Before, once the table had
+  lost almost all its words and was analyzed at that moment, as when a large project is counted anew,
+  a change of thousands of words could compare each of them with every count until the next analyze,
+  and so run past its time limit while it held the lock that every write of the search table waits
+  for. The first large changes on a connection could also read the whole table twice. Migration
+  `20261227223138` replaces `search_word_counts_add`.
+time: 2026-12-27T22:32:46Z
+custom:
+    Issue: INFRA-9261

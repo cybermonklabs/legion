@@ -63,18 +63,22 @@ var ListenerLogSignals = []LogSignal{
 			{"webhook-publish-refused-filter", `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%, source=github||source=slack, verb=publish, result=refused*, ...]`},
 			{"ci-record-refused-filter", `%^\s*\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+github\s+ci\s+record\s+refused` +
 				`|^\s*\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+github\s+ci\s+head\s+record\s+refused` +
-				`|^\s*\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+github\s+ci\s+suite\s+record\s+refused%`},
+				`|^\s*\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+github\s+ci\s+suite\s+record\s+refused` +
+				`|^\s*\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+github\s+ci\s+suite\s+event\s+record\s+refused` +
+				`|^\s*\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+github\s+ci\s+status\s+record\s+refused` +
+				`|^\s*\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+github\s+CI\s+job\s+attempt\s+refused` +
+				`|^\s*\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+github\s+dropped\s+CI\s+run\s+note\s+refused%`},
 		},
-		description: "Envoy listener refused a webhook delivery (`<source> publish refused`, `github ci record refused` " +
-			"or `github ci suite record refused`, answered 422), so every attempt is refused. A GitHub delivery " +
-			"is counted at its first refusal in each listener task; Dispatch's redelivery sweep asks for it again " +
-			"for 72 hours, each later refusal logged `redelivery <delivery>: <action> refused` and not counted. " +
-			"A refused CI record leaves its commit overflowed, never settling. Read %s for the reason. An " +
-			"envelope past what NATS takes or a CI record past its bound needs a cap in legion's normalizer or " +
-			"a CI bound deployed within those hours, not larger NATS limits. `X-GitHub-Delivery is no GUID` " +
-			"means a signed body was replayed under a forged header: if the GitHub App's recent deliveries " +
-			"hold none at that time, rotate the webhook secret. A held CI refusal counts too; the refusal " +
-			"alone does not fail its delivery.",
+		description: "Envoy listener refused a webhook delivery (`<source> publish refused`, answered 422, so " +
+			"every attempt is refused) or a CI write (`github ci record refused`, its `suite`, `suite event`, " +
+			"`status` or `head` form, or `github CI job attempt` or `github dropped CI run note` refused). " +
+			"A CI record past its bound with nothing to trim overflows, never settles and is answered 200. " +
+			"A GitHub delivery is counted at its first refusal in each listener task; " +
+			"Dispatch's redelivery sweep asks for a 422 again for 72 hours, each later refusal logged " +
+			"`redelivery <delivery>: <action> refused` and not counted. Read " +
+			"%s for the reason. An envelope past what NATS takes needs a cap in legion's normalizer, not larger " +
+			"NATS limits. `X-GitHub-Delivery is no GUID` means a signed body was replayed under a forged header: " +
+			"if the GitHub App's recent deliveries hold none at that time, rotate the webhook secret.",
 	},
 	{
 		alarm:  "reconnect-hooks-stalled",
@@ -160,8 +164,8 @@ var ListenerLogSignals = []LogSignal{
 			"filter: the session's interest row is missing`): its rebuild found the session's row in " +
 			"envoy_interests missing while the session is not gone, so the consumer keeps the filter it " +
 			"had and starts no pull, skipping no followed-topic message. The line is logged at the held " +
-			"rebuild and each minute while the session stays held, so the alarm stays raised meanwhile. " +
-			"The hold ends within two heartbeats, or when the session is gone. Many sessions at once mean " +
+			"rebuild and each minute while the session stays held. " +
+			"The hold ends once the row is stored or the session is gone. Many sessions at once can mean " +
 			"envoy_interests lost rows (a restore, an expiry, damage); during a rolling release a listener " +
 			"of the earlier build deletes the row at a deregistration, holding that session until its next " +
 			"registration, or until it is gone after an unclean stop. Read the session's registration " +
