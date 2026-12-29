@@ -38,22 +38,121 @@ func IssuesStepReads(ctx context.Context, q store.Queryer, keys []string) (map[s
 	if err != nil {
 		return nil, err
 	}
+	reads := make(map[string][]StepRead, len(keys))
+	for _, issue := range keys {
+		reads[issue] = withAttempts(runs[issue].Steps)
+	}
+	return reads, nil
+}
+
+func withAttempts(steps []Step) []StepRead {
 	type place struct {
 		task, kind string
 		step       int
 	}
-	reads := make(map[string][]StepRead, len(keys))
-	for _, issue := range keys {
-		steps := make([]StepRead, 0, len(runs[issue].Steps))
-		attempts := map[place]int{}
-		for _, step := range runs[issue].Steps {
-			key := place{step.Task, step.Kind, step.Place}
-			attempts[key]++
-			steps = append(steps, StepRead{Step: step, Attempt: attempts[key]})
-		}
-		reads[issue] = steps
+	reads := make([]StepRead, 0, len(steps))
+	attempts := map[place]int{}
+	for _, step := range steps {
+		key := place{step.Task, step.Kind, step.Place}
+		attempts[key]++
+		reads = append(reads, StepRead{Step: step, Attempt: attempts[key]})
 	}
-	return reads, nil
+	return reads
+}
+
+// IssueFirstRuns is what IssuesFirstStepReads answers of one issue: the runs it read, in the order
+// they happened (compareRuns), each with its attempt, and Runs, how many runs the issue holds.
+type IssueFirstRuns struct {
+	Steps []StepRead
+	Runs  int
+}
+
+// IssuesFirstStepReads answers, by issue, the first limit runs of each issue of keys and how many
+// runs the issue holds; an issue Legion never ran answers neither. The first runs are those of the
+// tasks planned names for the issue, task by task in that order, then those of each other task, the
+// tasks in the order of their first runs, each task's runs in the order they happened: the order
+// the steps routes answer an issue's runs in where planned holds the tasks of its newest plan. It
+// answers them in the order they happened, as IssuesStepReads does, and the runs of a task it
+// leaves out all came after the ones it answers, so each attempt is the one IssuesStepReads gives.
+//
+// The order indexes bound each task's run read before it fetches the node payloads. Group counts,
+// the issue's exact total and the retained nodes come from one statement snapshot.
+// Decode borrowed node bytes before advancing the row iterator.
+func IssuesFirstStepReads(ctx context.Context, q store.Queryer, keys []string, planned map[string][]string, limit int) (map[string]IssueFirstRuns, error) {
+	rows, err := q.Query(ctx, `
+		with selected as materialized (
+			select c.issue, c.runs, chosen.id
+			from workflow_step_counts c
+			cross join lateral (
+				with planned as materialized (
+					select task, max(place) as place
+					from jsonb_array_elements_text($2::jsonb->c.issue) with ordinality as p(task, place)
+					group by task
+				), planned_groups as materialized (
+					select g.*, p.place
+					from planned p cross join lateral (
+						select * from workflow_step_groups where issue = c.issue and task = p.task limit 1
+					) g
+				), unplanned_groups as (
+					select g.*, null::bigint as place
+					from workflow_step_groups g
+					where g.issue = c.issue and g.task <> all(array(select task from planned))
+					order by g.generation, g.started, g.id
+					limit greatest(0, $3::bigint - (select coalesce(sum(runs), 0) from planned_groups))
+				), ranked_groups as (
+					select task, $3::bigint - coalesce(sum(runs) over (
+						order by place nulls last, generation, started, id
+						rows between unbounded preceding and 1 preceding
+					), 0) as remaining
+					from (select * from planned_groups union all select * from unplanned_groups) groups
+				)
+				select r.id
+				from ranked_groups g
+				cross join lateral (
+					select o.id from workflow_step_order o where o.issue = c.issue and o.task = g.task
+					order by o.generation, o.started, o.id
+					limit greatest(0, g.remaining)
+				) r
+				where g.remaining > 0
+			) chosen
+			where c.issue = any($1)
+		)
+		select r.issue, n.id, n.attributes, n.made_by, n.made_at, r.runs
+		from selected r
+		cross join lateral (
+			select id, attributes, made_by, made_at from workflow_nodes
+			where kind = '`+KindStep+`' and id = r.id collate "default"
+			limit 1
+		) n
+	`, keys, planned, limit)
+	if err != nil {
+		return nil, fmt.Errorf("read the first steps of %d issues: %w", len(keys), err)
+	}
+	defer rows.Close()
+	steps, runs := map[string][]Step{}, map[string]int{}
+	for rows.Next() {
+		var issue, id string
+		var attributes, madeBy pgtype.DriverBytes
+		var madeAt time.Time
+		var count int
+		if err := rows.Scan(&issue, &id, &attributes, &madeBy, &madeAt, &count); err != nil {
+			return nil, fmt.Errorf("read the first steps of %d issues: %w", len(keys), err)
+		}
+		step, err := stepFrom(id, attributes, madeBy, madeAt)
+		if err != nil {
+			return nil, err
+		}
+		steps[issue], runs[issue] = append(steps[issue], step), count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the first steps of %d issues: %w", len(keys), err)
+	}
+	first := make(map[string]IssueFirstRuns, len(steps))
+	for issue, held := range steps {
+		slices.SortFunc(held, compareRuns)
+		first[issue] = IssueFirstRuns{Steps: withAttempts(held), Runs: runs[issue]}
+	}
+	return first, nil
 }
 
 // Record is the run as every reader outside Dispatch is given it, by the step routes and by
