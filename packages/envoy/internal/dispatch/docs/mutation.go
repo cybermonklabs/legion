@@ -2380,7 +2380,6 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 	}
 	runs, _ := sparse.runs(batch.tree)
 	touched := sparse.touchedBlocks(batch.tree, runs)
-	touched.repaired = outsideSchema
 	since := authoredClock(ctx, artifactID, txn)
 	if err := recordInsertedText(ctx, artifactID, "", false, fragment, since, batch.writes, func() error {
 		if sparse.layout.TransactionReaderRefused() {
@@ -3465,7 +3464,11 @@ func (s *Service) previewEdit(ctx context.Context, artifactID string, ops []mode
 	if err != nil {
 		return "", "", "", err
 	}
-	after, err = renderTree(batch.tree)
+	proposed, err := batch.tree.Whole()
+	if err != nil {
+		return "", "", "", err
+	}
+	after, err = renderTree(proposed)
 	return before, after, token, err
 }
 
