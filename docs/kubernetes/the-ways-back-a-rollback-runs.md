@@ -66,7 +66,7 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
 **How to run them.**
 
 1. Read the header of each migration the command printed, and its file `docs/rollbacks/<migration>.md` where one exists, and take the steps they ask for before its way back, such as a list to save from a read or an issue to let reach its next step's start, and those that the section of each release the rollback goes past asks for before its ways back, such as a read that has to come back empty, or a project to resume while that release still runs.
-   Do not roll back past `20261224031757_task_workflow_imports`.
+   Do not roll back past `20261228153458_task_workflow_imports`.
    Once a project's work is in Dispatch's task workflow, Dispatch holds its current work, and no earlier release can take it back: keep that project on the task release.
 
 2. Stop every project's daemon on that database, and keep each stopped until the last step.
@@ -81,7 +81,7 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
    Run them separately unless their procedure requires a grouped transaction.
    The [saved-workspace procedure](../rollbacks/20261123050533_idle_release_keeps_no_workspace.md#rolling-back-the-release-that-keeps-no-saved-workspace) requires one transaction for its selected group blocks, not separate executions.
    Follow its full-crossing and partial-crossing conditions.
-   The headers of `20261225183748_issue_stopped_by`, `20261225041905_issue_stopped_by` and `20261229143831_kept_forgotten` each require one transaction for every printed way back from the first through their own, as each header says.
+   The headers of `20261228153509_issue_stopped_by`, `20261228153503_issue_stopped_by` and `20261229143831_kept_forgotten` each require one transaction for every printed way back from the first through their own, as each header says.
    Complete any prerequisite ways back before that group, as their headers require.
    Keep the other ways back in their printed order.
    A way back that holds `<PROJECT>` runs once for each project that rolls back, with `<PROJECT>` that project's key: `project` in its `legion.yaml`, the part of each of its issue keys before the hyphen, such as `LEGION`.
