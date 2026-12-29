@@ -1,6 +1,6 @@
 import type { UpdateIssueInput } from "@legion/contracts";
 import { commandLine, commandName } from "../dispatch-command";
-import { DispatchWriteLandedError, type IssueNeedsMember } from "../dispatch-http";
+import { type IssueNeedsMember, writeOutcomeUnknown } from "../dispatch-http";
 import { issueTopic } from "../dispatch-owner";
 import { renderAdvice } from "./advice";
 import { type CommandContext, type DispatchToolResult, optionalStringArray } from "./context";
@@ -37,9 +37,9 @@ function blockerCommand(change: BlockerChange) {
     const named = [...new Set(optionalStringArray(args, "blocked_by") ?? [])];
     const keys: Pick<UpdateIssueInput, IssueNeedsMember> = { [change.member]: named };
     const after = await client.updateIssue(issueKey, { ...keys, actor }).catch((error: unknown) => {
-      if (error instanceof DispatchWriteLandedError) {
+      if (writeOutcomeUnknown(error)) {
         throw new Error(
-          `${error.message} Without the answer's needs_change, this command cannot tell whether the links of ${issueKey} changed: a Dispatch older than dispatch ${command} ignores ${change.member} and changes no link. Read the issue's blocked-by links with ${commandLine("dispatch_read", { issue: issueKey })}.`,
+          `${messageFor(error)} Read the issue's blocked-by links with ${commandLine("dispatch_read", { issue: issueKey })} before making another change.`,
           { cause: error }
         );
       }

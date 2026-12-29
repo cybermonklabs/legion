@@ -1,10 +1,10 @@
 import { afterAll, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   IDEMPOTENCY_KEY_IN_FLIGHT,
   NO_ROUTE_MESSAGE_PREFIX,
-  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   SPEC_CHECK_OBSERVED_CUT_NOTE,
   SPEC_CHECK_OBSERVED_END,
   SPEC_CHECK_OBSERVED_MAX,
@@ -57,7 +57,15 @@ describe("dispatch result --project, as a CI job writes it", () => {
   let brokerAnswer: () => Response | Promise<Response>;
   let dispatchAnswer: () => Response | Promise<Response>;
   let unkeyed = false;
-  const result = storedSpecResult(43, "pass", "", 1);
+  const baseReceipt = storedSpecResult(43, "pass", "", 1);
+  const storedWith = (observed: string, verdict = "pass") => ({
+    ...baseReceipt,
+    attestation: {
+      ...baseReceipt.attestation,
+      predicate: { ...baseReceipt.attestation.predicate, observed, verdict },
+    },
+  });
+  const result = storedWith("");
   const stored = routeAnswer<typeof result>("POST /api/v1/projects/{key}/results", result, 201);
   const storedAnswer = (body: unknown = stored) => Response.json(body, { status: 201 });
 
@@ -125,7 +133,10 @@ describe("dispatch result --project, as a CI job writes it", () => {
           ["expires_in", 600],
         ])
       );
-    dispatchAnswer = () => storedAnswer();
+    dispatchAnswer = () => {
+      const submitted = written.at(-1)?.body as { observed?: string; verdict?: string } | undefined;
+      return storedAnswer(storedWith(submitted?.observed ?? "", submitted?.verdict));
+    };
     unkeyed = false;
   });
 
@@ -136,6 +147,11 @@ describe("dispatch result --project, as a CI job writes it", () => {
     DISPATCH_STATE_DIR: stateDir,
     DISPATCH_URL: dispatchUrl,
     DISPATCH_RESULTS_TOKEN: PLACEHOLDER,
+    DISPATCH_RESULTS_RUN: JSON.stringify({
+      repository: "example-org/example-repo",
+      check_run_id: "7001",
+      placeholder_sha256: createHash("sha256").update(PLACEHOLDER).digest("hex"),
+    }),
     AGENT_SECRETS_URL: `http://127.0.0.1:${broker.port}`,
     AGENT_SECRETS_MACHINE_AUDIENCE: "example-audience",
     ACTIONS_ID_TOKEN_REQUEST_URL: `http://127.0.0.1:${runner.port}/_apis/idtoken?api-version=2.0`,
@@ -152,6 +168,15 @@ describe("dispatch result --project, as a CI job writes it", () => {
     "--commit",
     SPEC_COMMIT,
   ];
+
+  const readBack = `dispatch api --path "/api/v1/projects/ACME/results?commit=${SPEC_COMMIT}&check=p-1"`;
+  const unknown = (code: string, status?: number, read_back = readBack): string =>
+    `${JSON.stringify({
+      write_outcome_unknown: code,
+      status,
+      read_back,
+      advice: "Use a signed-in credential authorized to read this project before submitting another write.",
+    })}\n`;
 
   async function realSettled<T>(what: string, promise: PromiseLike<T>): Promise<T> {
     const deadline = realTimeDeadline("realSettled");
@@ -378,7 +403,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     const { code, stdout, stderr } = await spawnJob(argv, jobEnvironment());
 
     expect({ code, stderr }, stdout).toEqual({ code: 0, stderr: "" });
-    expect(JSON.parse(stdout)).toEqual(stored);
+    expect(JSON.parse(stdout)).toEqual(storedWith("--- PASS: TestP (0.01s)"));
     expect(written.map((seen) => [seen.method, seen.path, seen.authorization, seen.dpop])).toEqual([
       ["POST", "/api/v1/projects/ACME/results", `DPoP ${PLACEHOLDER}`, null],
     ]);
@@ -428,7 +453,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     const argv = record.map((word) => (word === "p-1" ? "p-9" : word));
     const dispatchRefused = await spawnJob(argv, jobEnvironment());
     expect(dispatchRefused.code, dispatchRefused.stdout).toBe(1);
-    expect(dispatchRefused.stdout.trim()).toBe(`CHECK_NOT_IN_FILES: ${refusal}`);
+    expect(dispatchRefused.stdout).toBe(unknown("CHECK_NOT_IN_FILES", 409, readBack.replace("p-1", "p-9")));
     namesNoToken(argv, dispatchRefused.stdout, dispatchRefused.stderr);
   }, 30_000);
 
@@ -460,12 +485,12 @@ describe("dispatch result --project, as a CI job writes it", () => {
       { status: 409, headers: other === undefined ? {} : { "Idempotency-Key": other } }
     );
 
-  test("a result stored with its answer lost prints landed_without_answer as JSON and exits 0", async () => {
+  test("an echoed KEY_COMMITTED response gives read-back and exits 1", async () => {
     dispatchAnswer = () => keyCommitted();
     const { code, stdout, stderr } = await runJob(record, jobEnvironment());
     expect({ code, stdout, stderr }).toEqual({
-      code: 0,
-      stdout: `${JSON.stringify({ landed_without_answer: "KEY_COMMITTED" })}\n`,
+      code: 1,
+      stdout: unknown("KEY_COMMITTED", 409),
       stderr: "",
     });
     expect(written.map((seen) => [seen.method, seen.path])).toEqual([
@@ -481,7 +506,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
       const { code, stdout, stderr } = await runJob(record, jobEnvironment());
       expect({ code, stdout, stderr }, named).toEqual({
         code: 1,
-        stdout: `${JSON.stringify({ write_outcome_unknown: "HTTP_409" })}\n`,
+        stdout: unknown("KEY_COMMITTED", 409),
         stderr: "",
       });
       expect(written.map((seen) => [seen.method, seen.path])).toEqual([
@@ -545,7 +570,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
       );
       expect(ran).toEqual({
         code: 1,
-        stdout: `${JSON.stringify({ write_outcome_unknown: "ECONNRESET" })}\n`,
+        stdout: unknown("ECONNRESET"),
         stderr: "",
       });
       expect(written.map((seen) => [seen.method, seen.path])).toEqual([
@@ -574,7 +599,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     expect(written).toEqual([]);
   });
 
-  test("a landed write whose answer is lost and asked again still prints landed_without_answer", async () => {
+  test("losing the answer and then receiving KEY_COMMITTED gives read-back", async () => {
     useRowGuard(30_000);
     const proxy = lossyProxy((write) => write === 1, false);
     dispatchAnswer = () =>
@@ -584,8 +609,8 @@ describe("dispatch result --project, as a CI job writes it", () => {
     try {
       const ran = await runJob(record, { ...jobEnvironment(), DISPATCH_URL: proxy.url });
       expect(ran).toEqual({
-        code: 0,
-        stdout: `${JSON.stringify({ landed_without_answer: "KEY_COMMITTED" })}\n`,
+        code: 1,
+        stdout: unknown("KEY_COMMITTED", 409),
         stderr: "",
       });
       expect(written.map((seen) => [seen.method, seen.path])).toEqual([
@@ -649,7 +674,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
           clockStill: ran.ms === 0,
         }).toEqual({
           code: 1,
-          stdout: `${JSON.stringify({ write_outcome_unknown: endedBy })}\n`,
+          stdout: unknown("ANSWER_INVALID", 201),
           stderr: "",
           posts: 1,
           withinTheBound: true,
@@ -691,19 +716,13 @@ describe("dispatch result --project, as a CI job writes it", () => {
     return { seen, server };
   }
 
-  for (const [name, type, body, printed, code] of [
-    [
-      "is no JSON, typed text/html",
-      "text/html",
-      "<html><body>not json</body></html>",
-      { write_outcome_unknown: "Error" },
-      1,
-    ],
-    ["is empty, typed JSON", "application/json", "", { write_outcome_unknown: "Error" }, 1],
-    ["is the JSON {}", "application/json", "{}", { landed_without_answer: "ANSWER_LOST" }, 0],
-    ["is JSON null", "application/json", "null", { landed_without_answer: "ANSWER_LOST" }, 0],
+  for (const [name, type, body] of [
+    ["is no JSON, typed text/html", "text/html", "<html><body>not json</body></html>"],
+    ["is empty, typed JSON", "application/json", ""],
+    ["is the JSON {}", "application/json", "{}"],
+    ["is JSON null", "application/json", "null"],
   ] as const) {
-    test(`a 201 whose whole body ${name} prints ${Object.keys(printed)[0]} and exits ${code}`, async () => {
+    test(`a 201 whose whole body ${name} gives read-back and exits 1`, async () => {
       useRowGuard(30_000);
       const { seen, server } = answeringWhole("201 Created", type, body);
       try {
@@ -718,8 +737,8 @@ describe("dispatch result --project, as a CI job writes it", () => {
           stderr: ran.stderr,
           posts: seen.posts,
         }).toEqual({
-          code,
-          stdout: `${JSON.stringify(printed)}\n`,
+          code: 1,
+          stdout: unknown("ANSWER_INVALID", 201),
           stderr: "",
           posts: 1,
         });
@@ -793,7 +812,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
       "text/html",
       "<html><body>OK</body></html>",
       "none",
-      "HTTP_200",
+      "ANSWER_INVALID",
     ],
     [
       "a 200 with the stored result that names another request's key back",
@@ -801,16 +820,16 @@ describe("dispatch result --project, as a CI job writes it", () => {
       "application/json",
       JSON.stringify(stored),
       "other",
-      "HTTP_200",
+      "ANSWER_INVALID",
     ],
-    ["a 204 that names no key back", "204 No Content", "application/json", "", "none", "HTTP_204"],
+    ["a 204 that names no key back", "204 No Content", "application/json", "", "none", "ANSWER_INVALID"],
     [
       "a 201 of JSON from a server that is no Dispatch",
       "201 Created",
       "application/json",
       '{"ok":true}',
       "none",
-      "HTTP_201",
+      "ANSWER_INVALID",
     ],
   ] as const) {
     test(`${name} prints write_outcome_unknown and exits 1`, async () => {
@@ -823,7 +842,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
         });
         expect({ code: ran.code, stdout: ran.stdout, posts: seen.posts }).toEqual({
           code: 1,
-          stdout: `${JSON.stringify({ write_outcome_unknown: code })}\n`,
+          stdout: unknown(code, Number(status.slice(0, 3))),
           posts: 1,
         });
       } finally {
@@ -973,7 +992,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
         });
         expect({ code: ran.code, stdout: ran.stdout, posts: seen.posts }).toEqual({
           code: 1,
-          stdout: `${JSON.stringify({ write_outcome_unknown: "HTTP_201" })}\n`,
+          stdout: unknown("ANSWER_INVALID", 201),
           posts: 1,
         });
       } finally {
@@ -982,7 +1001,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }, 30_000);
   }
 
-  test("a 204 that names the key back prints landed_without_answer and exits 0", async () => {
+  test("a 204 that names the key back gives read-back and exits 1", async () => {
     useRowGuard(30_000);
     const { seen, server } = answeringWhole("204 No Content", "application/json", "");
     try {
@@ -991,8 +1010,8 @@ describe("dispatch result --project, as a CI job writes it", () => {
         DISPATCH_URL: `http://127.0.0.1:${server.port}`,
       });
       expect({ code: ran.code, stdout: ran.stdout, posts: seen.posts }).toEqual({
-        code: 0,
-        stdout: `${JSON.stringify({ landed_without_answer: "ANSWER_LOST" })}\n`,
+        code: 1,
+        stdout: unknown("ANSWER_INVALID", 204),
         posts: 1,
       });
     } finally {
@@ -1046,7 +1065,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
         expect(written.map(({ body }) => body)).toEqual([
           { commit: SPEC_COMMIT, check: "p-1", verdict: "pass" },
         ]);
-        expect(JSON.parse(ran.stdout)).toEqual({ write_outcome_unknown: "HTTP_302" });
+        expect(ran.stdout).toBe(unknown("HTTP_302", 302));
       } finally {
         proxy.stop(true);
       }
@@ -1147,8 +1166,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
         withinTheBound: true,
       });
       expect(stdout, name).toContain(name);
-      expect(stdout, name).toContain("3 s");
-      expect(stdout, name).not.toContain("write_outcome_unknown");
+      expect(stdout).toBe(unknown(name, 503));
       expect(posts()).toBe(3);
       sameResultRequest();
     }
@@ -1182,8 +1200,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
       stderr: "",
       posts: clientAsks,
     });
-    expect(stdout).toContain("PROOF_STORE_UNAVAILABLE");
-    expect(stdout).not.toContain("write_outcome_unknown");
+    expect(stdout).toBe(unknown("PROOF_STORE_UNAVAILABLE", 503));
   });
 
   for (const [code, answer] of turnedAway) {
@@ -1192,20 +1209,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
       const render = spyOn(jobResultRecoveryAdvice, "render");
       try {
         const { ran, askedAt, lastAsk } = await askedOnFakeClock(shortBound(8_000, 1_000), answer);
-        expect(render.mock.calls).toEqual([
-          [
-            {
-              kind: "token-refusal",
-              stage: "token-verification",
-              handlerRan: false,
-              action: "stop-at-bound",
-              status: 503,
-              code,
-              boundMs: 8_000,
-              message: expect.stringContaining(code),
-            },
-          ],
-        ]);
+        expect(render.mock.calls).toEqual([[{ status: 503, code, readBack }]]);
         expect(ran.code).toBe(1);
         expect(ran.stderr).toBe("");
         expect(ran.stdout.trimEnd().split("\n")).toHaveLength(1);
@@ -1229,20 +1233,21 @@ describe("dispatch result --project, as a CI job writes it", () => {
           (asks) => {
             if (asks > 1) return answer();
             storedResults.push(written[0]?.body);
-            return limited();
+            return Response.json({ code: "FIRST_QUOTA", error: "The reply is unconfirmed." }, {
+              status: 429,
+              headers: { "Retry-After": "1" },
+            });
           }
         );
         expect(askedAt).toEqual([0, 1_000]);
         expect(askedAt.filter((at) => at > lastAsk)).toEqual([]);
         expect(storedResults).toEqual([{ commit: SPEC_COMMIT, check: "p-1", verdict: "pass" }]);
         expect(render.mock.calls).toEqual([
-          [{ kind: "unknown", code: "BROKER_TOKEN_RATE_LIMITED" }],
+          [{ code: "FIRST_QUOTA", status: 429, readBack }],
         ]);
         expect(ran.code).toBe(1);
         expect(ran.stderr).toBe("");
-        expect(JSON.parse(ran.stdout)).toEqual({
-          write_outcome_unknown: "BROKER_TOKEN_RATE_LIMITED",
-        });
+        expect(ran.stdout).toBe(unknown("FIRST_QUOTA", 429));
         if (process.env.DISPATCH_ADVICE_REVIEW === "1") {
           console.log(JSON.stringify({ result_advice: ran.stdout }));
         }
@@ -1253,47 +1258,19 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }, 30_000);
   }
 
-  test("v3 result recovery emits isolated renderer controls for review", async () => {
+  test("result recovery emits isolated advice controls for review", async () => {
     useRowGuard(30_000);
     const renderAdvice = jobResultRecoveryAdvice.render;
-    const stage = "while verifying the job token";
-    const handler = "before the result handler ran";
-    const refused = `Dispatch refused this attempt ${stage}, ${handler}.`;
-    const limit = "No further attempt fits within this command's 3 s limit.";
+    const advice = "Use a signed-in credential authorized to read this project before submitting another write.";
     const controls: [string, (text: string) => string][] = [
       ["baseline", (text) => text],
-      ["wrong stage", (text) => text.replace(stage, "after verifying the job token")],
-      ["handler entered", (text) => text.replace(handler, "after entering the result handler")],
-      [
-        "handler stored",
-        (text) => text.replace(handler, "and the result handler stored the result"),
-      ],
-      ["wrong next action", (text) => text.replace(limit, "Treat the command as a success.")],
-      [
-        "retry beyond bound",
-        (text) => text.replace(limit, `${limit} Keep retrying past that limit.`),
-      ],
-      [
-        "saved verification-success claim",
-        (text) =>
-          text.replace(refused, "The token check succeeded and the write was refused afterwards."),
-      ],
-      [
-        "reviewer's wrong cause",
-        (text) =>
-          text.replace(
-            refused,
-            "Dispatch's check of the job's token stopped nothing and the handler stored the write."
-          ),
-      ],
-      [
-        "correct paraphrase",
-        (text) =>
-          text.replace(
-            refused,
-            `While Dispatch was verifying the job token, it refused this attempt ${handler}.`
-          ),
-      ],
+      ["wrong stage", (text) => text.replace(advice, "Dispatch confirmed authentication before refusing the write.")],
+      ["handler entered", (text) => text.replace(advice, "Dispatch called the result handler.")],
+      ["handler stored", (text) => text.replace(advice, "Dispatch stored the result.")],
+      ["wrong next action", (text) => text.replace(advice, "Treat the command as a success.")],
+      ["retry beyond bound", (text) => text.replace(advice, "Keep retrying past the command deadline.")],
+      ["missing read-back", (text) => text.replace("read_back", "unrelated_read")],
+      ["correct paraphrase", (text) => text.replace(advice, "Read the result with an authorized credential before writing again.")],
     ];
     const emitted: string[] = [];
     for (const [code, answer] of turnedAway) {
@@ -1310,9 +1287,9 @@ describe("dispatch result --project, as a CI job writes it", () => {
           const { ran, askedAt } = await askedOnFakeClock(shortBound(3_000, 1_500), answer);
           expect(render.mock.calls).toHaveLength(1);
           expect(render.mock.calls[0]?.[0]).toMatchObject({
-            kind: "token-refusal",
             code,
             status: 503,
+            readBack,
           });
           expect(askedAt).toEqual([0, 1_000]);
           expect(ran).toMatchObject({ code: 1, stderr: "", stdout: `${replaced}\n` });
@@ -1332,10 +1309,13 @@ describe("dispatch result --project, as a CI job writes it", () => {
           const { ran, askedAt } = await askedOnFakeClock(shortBound(3_000, 1_500), (asks) => {
             if (asks > 1) return answer();
             storedResults.push(written[0]?.body);
-            return limited();
+            return Response.json({ code: "FIRST_QUOTA", error: "The reply is unconfirmed." }, {
+              status: 429,
+              headers: { "Retry-After": "1" },
+            });
           });
           expect(render.mock.calls).toEqual([
-            [{ kind: "unknown", code: "BROKER_TOKEN_RATE_LIMITED" }],
+            [{ code: "FIRST_QUOTA", status: 429, readBack }],
           ]);
           expect(askedAt).toEqual([0, 1_000]);
           expect(storedResults).toHaveLength(1);
@@ -1373,7 +1353,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
       atTheBound: ran.ms === 3_000,
     }).toEqual({
       code: 1,
-      stdout: `${JSON.stringify({ write_outcome_unknown: "TimeoutError" })}\n`,
+      stdout: unknown("TimeoutError"),
       stderr: "",
       atTheBound: true,
     });
@@ -1433,7 +1413,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
       endedBeforeReserve: ran.ms !== undefined && ran.ms <= lastAsk,
     }).toEqual({
       code: 1,
-      stdout: `${JSON.stringify({ write_outcome_unknown: IDEMPOTENCY_KEY_IN_FLIGHT })}\n`,
+      stdout: unknown(IDEMPOTENCY_KEY_IN_FLIGHT, 409),
       stderr: "",
       askedAgain: true,
       askedInReserve: [],
@@ -1459,7 +1439,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
       endedWithinBound: ran.ms !== undefined && ran.ms < bound.totalMs,
     }).toEqual({
       code: 1,
-      stdout: `${JSON.stringify({ write_outcome_unknown: code })}\n`,
+      stdout: unknown(code, 429),
       stderr: "",
       askedAt: [...times],
       askedInReserve: [],
@@ -1488,7 +1468,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
       withinTheBound: ran.ms !== undefined && ran.ms < bound.totalMs,
     }).toEqual({
       code: 1,
-      stdout: `NOT_FOUND: ${NO_ROUTE_ROLLING_RELEASE_MESSAGE}\n`,
+      stdout: unknown("NOT_FOUND", 404),
       stderr: "",
       asks: 2,
       retriedAfterItsWait: true,
@@ -1517,7 +1497,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
       withinTheBound: ran.ms !== undefined && ran.ms < bound.totalMs,
     }).toEqual({
       code: 1,
-      stdout: `${JSON.stringify({ write_outcome_unknown: "NOT_FOUND" })}\n`,
+      stdout: unknown("NOT_FOUND", 404),
       stderr: "",
       asks: 2,
       askedInReserve: [],
@@ -1628,7 +1608,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
         connects: proxy.connects.length,
       }).toEqual({
         code: 1,
-        stdout: `${JSON.stringify({ write_outcome_unknown: "AIRLOCK_TUNNEL_REFUSED" })}\n`,
+        stdout: unknown("AIRLOCK_TUNNEL_REFUSED", 407),
         stderr: "",
         connects: 2,
       });
@@ -1654,7 +1634,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     const { code, stdout, stderr } = await runJob(record, jobEnvironment());
     expect({ code, stdout, stderr, posts: posts() }).toEqual({
       code: 1,
-      stdout: `${JSON.stringify({ write_outcome_unknown: "HTTP_403" })}\n`,
+      stdout: unknown("HTTP_403", 403),
       stderr: "",
       posts: 1,
     });
@@ -1701,21 +1681,21 @@ describe("dispatch result --project, as a CI job writes it", () => {
         "a 502 after the write was sent, for the whole bound",
         broke,
         1,
-        (out) => out === `${JSON.stringify({ write_outcome_unknown: "HTTP_502" })}\n`,
+        (out) => out === unknown("HTTP_502", 502),
         true,
       ],
       [
         "a 407 with an unverified proxy code ends the write before another attempt",
         () => (posts() <= 1 ? cut() : storedAnswer()),
         1,
-        (out) => out === `${JSON.stringify({ write_outcome_unknown: "HTTP_407" })}\n`,
+        (out) => out === unknown("HTTP_407", 407),
         false,
       ],
       [
         "a 407 of a grant that ended while Dispatch held the write, for the whole bound",
         cut,
         1,
-        (out) => out === `${JSON.stringify({ write_outcome_unknown: "HTTP_407" })}\n`,
+        (out) => out === unknown("HTTP_407", 407),
         false,
       ],
       [
@@ -1726,7 +1706,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
           "airlock: dispatch.example: dial tcp: connection refused"
         ),
         1,
-        (out) => out === `${JSON.stringify({ write_outcome_unknown: "HTTP_502" })}\n`,
+        (out) => out === unknown("HTTP_502", 502),
         true,
       ],
     ];
@@ -1775,13 +1755,13 @@ describe("dispatch result --project, as a CI job writes it", () => {
         "for the whole bound",
         unreadable,
         1,
-        (out) => out === `${JSON.stringify({ write_outcome_unknown: "HTTP_503" })}\n`,
+        (out) => out === unknown("HTTP_503", 503),
       ],
       [
         "Dispatch's own 503, the control",
         () => Response.json({ code: "UNAVAILABLE", error: "internal" }, { status: 503 }),
         1,
-        (out) => out === `${JSON.stringify({ write_outcome_unknown: "UNAVAILABLE" })}\n`,
+        (out) => out === unknown("UNAVAILABLE", 503),
       ],
     ];
     for (const [name, answer, wanted, printed] of rows) {
@@ -1990,7 +1970,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
               headers: { [AIRLOCK_FORWARDED]: "false", [AIRLOCK_CODE]: "NO_PLACEHOLDER" },
             });
           const result = await runJob(record, jobEnvironment());
-          expect(result.stdout).toBe(`${JSON.stringify({ write_outcome_unknown: "HTTP_403" })}\n`);
+          expect(result.stdout).toBe(unknown("HTTP_403", 403));
           return result;
         },
       ],

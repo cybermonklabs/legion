@@ -11,13 +11,10 @@ The package's [README](../README.md) ("Dispatch") says how a write carries its `
 
 ## A refusal
 
-A non-2xx answer is a `DispatchServiceError`, unless it leaves a write's outcome unknown, as [A write whose outcome is unknown](#a-write-whose-outcome-is-unknown) and [An answer to a copy Bun sent again](#an-answer-to-a-copy-bun-sent-again) say.
-Dispatch's own refusal is JSON with a string `error`.
-The error's message is that text, under its `code`, or under `HTTP_<status>` when Dispatch set no code, and `fromDispatch` is true.
-
-The client reports a gateway's HTML page, an empty error body, or JSON of another shape as a `DispatchGatewayError`, whose `fromDispatch` is false.
-An ordinary HTTP 429 takes this path when it answers a write that can store data, even when its JSON names a known refusal code.
-The client keeps the status and a redacted, printable code. It uses `HTTP_429` when the body is unavailable or has no usable code.
+A read refusal can be a `DispatchServiceError` with a string `error` and an optional `code`.
+For a write that remains unconfirmed, `DispatchWriteUnsettledError` keeps the observed status and safe code.
+It uses `HTTP_<status>` when the response lacks a usable code, and `ANSWER_INVALID` for a rejected success body.
+The first ordinary HTTP 429 takes precedence until a matching receipt confirms the write.
 Its message names the method and the request's URL as built, its query included, where the configured URL is a plain http(s) URL, and that URL's fixed phrase otherwise (`requestForText`, `@legion/contracts/log-text`).
 The bearer is a header, so no message names it.
 The message then names the status and the reason phrase, a one-line plain-text excerpt of the body, and what asking again can do.
@@ -31,7 +28,7 @@ Only a body with nothing in it is "an empty body".
 Routes the typed client reads as JSON require JSON for a successful response, apart from an empty 204 or 205.
 A gateway page on one of those routes raises a `DispatchGatewayError`.
 `dispatch config` also validates the response for the setting and directs you to read it back if a write returns an unexpected success body.
-Raw `dispatch api` passes through other successful bodies, including an HTML page returned with HTTP 200.
+Raw `dispatch api` passes through successful bodies on routes without a receipt requirement, including an HTML page returned with HTTP 200.
 
 For a read, a gateway's 408, 429 or 5xx can clear on a retry.
 For a write, a gateway's status alone tells you nothing about whether it forwarded the request.
@@ -115,119 +112,29 @@ A model's tool call reaches this refusal, since a tool's schema takes such a val
 The `dispatch` command refuses each such value first, naming the flag, for each flag whose value goes into a URL path (each `path` field of `IDENTIFIER_FIELDS` in `dispatch-command.ts`: `--issue`, `--project`, `--artifact`, `--retract`, `--comment` and `--session`).
 So no argument of the command reaches this refusal: a program that ran every command in each of its forms (of an issue, of a project, and of a project's document) with 14 such values in each string flag that has no fixed set of values found no run that did.
 
-## A write whose outcome is unknown
+## An unconfirmed write
 
-Once an attempt may have reached a handler, a call without a definitive keyed answer throws `DispatchWriteUnsettledError`, not the last attempt's raw error.
-It carries the write's key as `key` and the last safe error as `last` and `cause`.
-It is deliberately not a `DispatchServiceError`, which a caller reads as a refusal Dispatch decided.
-Without `running`, the message gives the last answer, attempt count and possible effect.
-It says to read the write back before a new command sends a new key.
-When a deadline ends the wait for a write that Dispatch is, or may be, still running, the error carries `running`.
-Its `running.told` is true when Dispatch answered `409 KEY_IN_FLIGHT`, and false when the run is inferred from silence.
-The message then says to collect the outcome with the same request under the same `Idempotency-Key`, not a new-key command.
+`DispatchWriteUnsettledError` carries the key when there is one, the attempt count and the last safe diagnostic.
+An HTTP refusal, redirect or incomplete body can follow a write that took effect.
+A silent reset supplies no HTTP status.
+Transport evidence can establish that a connection or tunnel failed before sending a request.
+For an approve review, forwarding metadata comes only from the native transport through the bound Cipher proxy.
 
-A write that ends with no answer at all is a `DispatchWriteUnsettledError` too, and its message names the request.
-The client cut off its last attempt for silence ("made no progress for 20 s, so it was cut off").
-Or the call's deadline ended it, while an attempt was out or after one that may have reached Dispatch.
-Without `running`, the message says that the write "had no definitive answer when its deadline ended it".
-With `running`, it says that the deadline ended the wait, and that the write "is" or "may still be running" on Dispatch.
-Its `last` is the cut or the timeout.
-The client does not send an attempt that the deadline ends before it goes out.
-Neither that attempt nor a credential that could not present counts as an attempt that may have reached Dispatch.
-When the deadline ends a pause that followed answers that reached no handler, the write ends with the last of those answers.
+Protected resends use the same caller, method, route, target, request bytes and key.
+They share the operation's deadline and stop when the credential changes or the caller cannot be established.
+An exact `409 KEY_IN_FLIGHT` with the request key allows a bounded wait for the answer.
+The marker can come from a released holder, so the wait reports uncertainty.
+A full `KEY_COMMITTED` or replayed `ANSWER_NOT_KEPT` marker ends the wait and leaves the write unconfirmed.
+The first ordinary HTTP 429 can still supply the public diagnostic.
 
-What the attempts showed is a fact of the whole call (`WriteCall`), not of one series of attempts.
-A write carries one key across its no-route retries and its re-send after a dead token.
-The keyed layer wraps each route's handler, so it stores nothing under the key for those answers.
-Once an attempt may have reached a handler, the call ends as a `DispatchWriteUnsettledError`, unless its last answer is the keyed layer's verdict.
-That verdict is a definitive answer that names the key back and that the layer keeps as the key's outcome.
-It is the stored result, a replay, a landed answer, the handler's refusal, or `422 KEY_REUSED`.
-`KEY_REUSED` settles the call because every attempt of it sends the same bytes under its one key, and Dispatch's digest covers the method, the route, its path values, the query, the content type less its boundary and the body, so a key held for another request was claimed by no attempt of this call.
-An echoed 401 is no verdict, because it can come after the handler committed.
-A no-route answer, Dispatch's check of the token, a dead token or a credential that could not present proves nothing of the earlier attempt.
-Before any attempt may have reached a handler, the caller's cancellation remains its own error.
-After a possible landing it is the unsettled error's `last` and `cause`.
+Raw `dispatch api` makes one application send for a write.
+This includes a document edit addressed by full UUID with a whole-document condition.
+Concurrent edits can restore the original content token after a commit.
+When connection reuse is enabled, Bun can resend a PUT or DELETE at the transport layer after a reset.
+That possibility supplies no evidence of what happened to the first copy.
 
-`writeOutcomeUnknown(error)` says whether a write's error leaves its outcome unknown.
-It does for a `DispatchWriteUnsettledError`, for a gateway's answer with `mayHaveReachedDispatch`, and for Dispatch's own 5xx except `503 BROKER_UNAVAILABLE`, `503 PROOF_STORE_UNAVAILABLE`, `503 CHECK_STATES_UNSETTLED` and `503 TRANSACTION_TIMEOUT`.
-A transport failure after an attempt that may have reached Dispatch is wrapped in `DispatchWriteUnsettledError` as well.
-A connection that never opened reached nothing: the host refused it, its name did not resolve, no route reached the host, or the box had no address to connect from (`EADDRNOTAVAIL`).
-So did a tunnel that a proxy refused to open, which Bun reports as `ERR_PROXY_TUNNEL`.
-So did a TLS handshake that refused the server's certificate, such as `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`, since a request goes out only after its handshake.
-`EPROTO` is not one of them: Bun 1.4 also reports it for a TLS session that failed after its request went out.
-With connection reuse enabled, a GET, HEAD, PUT or DELETE can fail on a retry after an earlier copy reached Dispatch.
-Bun 1.4 sends those methods again when a kept-alive connection closes before the answer.
-POST and PATCH have no such resend.
-Dispatch's read retry uses fresh connections, so it reports a failure to establish one immediately and retries a read whose connection breaks after it opens.
-`503 BROKER_UNAVAILABLE` and `503 PROOF_STORE_UNAVAILABLE` are typed refusals from Dispatch's broker token check (`tokenNotChecked`).
-They say that attempt stopped before a handler ran. A possible earlier attempt can still leave the write uncertain.
-Dispatch's own `503 CHECK_STATES_UNSETTLED` is no unknown outcome either: it is a test handoff's definite refusal, which recorded nothing, and Dispatch's keyed layer stores it as the key's answer (`isStoredKeyAnswer`).
-So `writeOutcomeUnknown` answers false for it, on a keyed write and on `sendRoute`'s unkeyed one alike.
-Dispatch's own `503 TRANSACTION_TIMEOUT` is no unknown outcome either: the bound of one server transaction stopped the write before its commit, so it wrote nothing (`storedNothing`).
-`writeOutcomeUnknown` answers false for it; the keyed layer keeps it under no key, so a keyed write asks again under its key after it.
-For an unkeyed `POST` or `PATCH`, `#send` throws either 503 as the `DispatchServiceError` it is, not as a `DispatchWriteUnsettledError`.
-For an unkeyed `PUT` or `DELETE`, it throws either as the `last` of a `DispatchWriteUnsettledError`, since an earlier copy of the request may have reached Dispatch, as the next section says.
-A write that ends unsettled on either, or on `503 TRANSACTION_OUTCOME_UNKNOWN`, whose bound ended while its commit ran, says so, and that sending it again is safe, under its key where it carried one (`boundEnding`).
-An unkeyed `PUT` or `DELETE` gets no such words, since they speak of one copy only.
-A refusal carries its `Retry-After` as `retryAfterMs`.
-
-## An answer to a copy Bun sent again
-
-With connection reuse enabled, Bun 1.4 sends a `PUT` or `DELETE` again on a new connection when a kept-alive one closes before the answer.
-Bun 1.4.4 also sends one again through a new tunnel after a reset (`sentAgainByBun`).
-So the answer that the client reads may be Dispatch's answer to a second copy, after an earlier copy reached Dispatch and took effect.
-The client cannot see whether Bun sent a second copy.
-An answer settles an unkeyed `PUT` or `DELETE` only where Dispatch gives it to every copy of the request alike, whatever an earlier copy did (`sameForEveryCopy`).
-
-These answers settle it:
-
-- A 2xx that is Dispatch's answer, as for any write.
-
-- Dispatch's refusal with status 400, 405, 413, 415 or 422 (`SAME_FOR_EVERY_COPY`).
-  On `PUT /api/v2/comments/{id}/body`, the client treats only `400 PRECONDITION_REQUIRED` as definitive.
-  An earlier edit can remove a carried block and leave a later copy naming it, which can return `400 INVALID_COMMENT` even when `If-Match` names the new body.
-
-- Dispatch's refusal with one of these codes, at the status shown (`SAME_CODE_FOR_EVERY_COPY`).
-  `SOURCE_ACCESS` (409): the GitHub App cannot read the source's repository or its branch.
-  `ASK_THREAD` (409): the comment is in an ask's thread, which following it does not change.
-  `NOT_AN_ISSUE_MESSAGE` (409): the message is in a conversation with no issue, which a delete does not change.
-  `ARTIFACT_NOT_UNTOUCHED` (409): the document holds, or is named by, what a removal never adds.
-  `COMMENT_NOT_FOUND` and `MESSAGE_NOT_FOUND` (404) are the post lookup refusals for a missing row or a row the caller cannot see.
-  A comment or message write that can return either code keeps the row and its visibility.
-  A delete marks the row as deleted, so the next copy finds the row and can get `POST_DELETED`.
-
-- Dispatch's `404 PROJECT_NOT_FOUND` on a project settings route in `PROJECT_SETTING_ROUTE`.
-  Those routes use `sightProjectSettings` to check project visibility before writing, and their writes neither remove the project nor change who can see it.
-
-- Dispatch's `404 NOT_FOUND` to a `DELETE` of `/api/v1/comments/{id}` or `/api/v1/messages/{id}`.
-  Those routes give it for a post with no row, or one the caller does not see.
-  A delete keeps the post's row and marks it deleted, and no server statement deletes a comment's or a message's row.
-  A second copy handled by the delete route can return `409 POST_DELETED`, which leaves the write unsettled.
-
-Every other answer leaves the write unsettled.
-A 401 or 403 leaves the write unsettled because the first copy may have used the authentication proof, revoked the credential, or changed the caller's access.
-A project access change can remove the caller's visibility, so `404 PROJECT_NOT_FOUND` on that route leaves the write unsettled too.
-A no-route response leaves a possible resend unsettled because a newer replica could apply the first copy during a rolling release and an older replica could refuse the next one.
-That holds for a 404, a 409, a 410 or a 412 with any other code, since an earlier copy's change can cause each.
-A `404 ARTIFACT_NOT_FOUND` or `404 NOT_FOUND` to an artifact's removal is one: a removal leaves no row, so the second copy of a removal that landed finds none.
-An ordinary 429 leaves the write uncertain even when its JSON names a refusal code.
-The client keeps the HTTP status and code for the diagnostic.
-Only a route that stores keyed outcomes or a raw document edit with an unambiguous whole-document precondition can retry that 429.
-The retry sends the original body and key or document token.
-A raw document retry keeps the first 429 if the later answer does not confirm the edit.
-A 5xx can also leave the write uncertain, including `503 CHECK_STATES_UNSETTLED` and `503 TRANSACTION_TIMEOUT` after a possible earlier copy.
-It holds for a non-2xx answer that did not come from Dispatch: a page in Dispatch's place, a redirect, or an answer of the airlock proxy.
-The write ends as a `DispatchWriteUnsettledError` with that answer as `last`.
-Its message says that Bun may have sent an earlier copy on a kept-alive connection that then closed, that the copy may have reached Dispatch, and to check whether the write took effect before you send it again.
-Typed calls that receive a 2xx gateway page raise `DispatchGatewayError` with `mayHaveReachedDispatch` set and give the same advice.
-Raw `dispatch api` returns the successful response body.
-A code that the list does not name leaves the write unsettled.
-
-A keyed `PUT` or `DELETE` reads its answers by the write table, with one change (`#sendWrite`).
-Every answer that the table does not settle on leaves the write in "may have landed".
-A no-route answer still allows the same-key retry.
-If no later answer settles the write, it ends as a `DispatchWriteUnsettledError`.
-See the proxy responses above for when a keyed PUT or DELETE retries and when it ends with an uncertain outcome.
+## Saved workflow reports
+A saved report can use the protected retries for its original caller, key and bytes.
 For a saved workflow report, the host settles the pending submission when a reply echoes its request key and returns a receipt for the same issue, run, launch and worker session.
 The receipt must describe the submitted report facts and have a new ID when the report corrects an earlier receipt.
 The `historical` disposition confirms storage without applying the task decision.
@@ -237,60 +144,29 @@ Repeat the same `handoff_complete` call to send the saved key and bytes again.
 A gateway 400 leaves the submission pending even when the response echoes the key and claims to be a replay.
 The host can refuse a lone pull request ID locally from the saved submission.
 Supply both `repository_id` and `pull_id` or omit both.
-After a single native send on a fresh connection, `503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE` can retry with a fresh client for the same caller.
-If a proxy, a prior send, or another local sender could have delivered an earlier copy, the report stays pending and the wait ends.
+A native direct `503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE` can pace a fresh client for the first sender of a new row when no earlier send is possible.
+After credential presentation and immediately before each automatic resend, the host checks that the exact pending row still has one sender.
+If another sender claimed or settled that row, the wait ends.
 An earlier ordinary 429 keeps its status and safe code unless a later reply confirms the report.
 The job result command also preserves the first ordinary 429 when a later attempt stops during token verification.
 
-A `POST` or a `PATCH` is never sent again by Bun, so none of this applies to it.
-The reservation of a session move, a `POST` to `/api/v2/session-moves`, is sent once, and its answer's body is never read.
-When its connection reached nothing, or the airlock proxy refused its tunnel, its error says that the reservation was not made.
-When it got no answer after its request may have gone out, its error says that it may have taken effect.
+The session move reservation sends once and preserves response body omission.
 
-## A write that landed with its answer gone
+## A confirmed write
 
-Dispatch's keyed layer names the request's `Idempotency-Key` back on every answer that it gives a keyed write.
-So an answer that names this call's key back is Dispatch's word about this write.
-A landing needs that key.
-The client takes a write as made, with its answer gone, only from an answer that names the call's key back.
-The rule is the same for a 2xx and for a `409 KEY_COMMITTED` (`#missingWriteAnswer`).
-A key that a caller gives is the call's key: `docEdit` and the upload of a project's document take one.
-An empty key names no request, so no answer names it back, and an answer that names no key is no landing of it.
+A storing write needs the expected success body and the request key where its route uses one.
+The result command also checks the status, submitted facts and run identity.
+A full marker about the retained key ends the operation with an unknown result even when the key matches.
+Non-storing routes keep their distinct missing-answer behavior.
 
-A write that Dispatch made and whose answer is gone is a `DispatchWriteLandedError`, with `code`, a `DispatchLandedCode`, and `status`.
-On a route that stores what it is sent, these answers are a landing when they name the call's key back:
-
-- `409 KEY_COMMITTED`: the write landed before its answer was lost, and Dispatch will not run it again.
-
-- A replayed 2xx (`Idempotency-Replayed: ?1`) that reads `ANSWER_NOT_KEPT`: the first answer was larger than Dispatch keeps (`answerNotKept`, which the page shares).
-
-- A 2xx that the write table settles on and whose body gives no row: the client's own `ANSWER_LOST` (`DISPATCH_ANSWER_LOST`), since Dispatch answers a write's 2xx only after the write committed.
-  The table settles on a 2xx that names the call's key back and whose body, read whole, is JSON, or a 204 or a 205, which carries none (`answerEvent`).
-  JSON that is not the row is such a landing, and so is a 204 or a 205 where the row needs a body.
-
-A keyed write's row holds the members its callers read, in the forms that the route answers (`dispatch-write-rows.ts`).
-A 2xx that names the key back and gives the row is the call's answer.
-
-A landing is no refusal and no `DispatchServiceError`, and the client never asks it again.
-Its message is the one line that a session reads.
-It says that the method and URL were made, and why the answer is gone.
-It then says to read back what it made with `dispatch read` or the matching list.
-
-Keyed routes that store nothing include the round trip of a text, the related-item check and the dry run of a result.
-An answer of any of them that is not its answer made nothing, so it is never a landing.
-That holds for a 2xx with no row, a 2xx that names no key back, a 2xx whose body is empty or not JSON, a replay whose first answer Dispatch did not keep, and a `409 KEY_COMMITTED`.
-Each is a `DispatchAnswerMissingError` (`ANSWER_LOST`), which says that nothing was made and that asking again is safe.
-A 204 or a 205 that names the call's key back is the answer of such a route: an empty text, since no row was to be lost.
-
-## A 2xx that names no key back
-
-For a keyed write, a 2xx that names no key back, or another request's key, is never this call's answer, whatever it holds.
-The client compares nothing of it with what the call sent, because an equal value does not tell this call's write from another call's.
-A proxy's page, a server that is not Dispatch, a proxy or cache that answers one write with another's, and a proxy that drops the header give such an answer.
-A Dispatch older than the keyed layer names no key back either, so each of its 2xx is such an answer.
-A `409 KEY_COMMITTED` that names no key back, or another request's key, is no such answer either.
-The write may have reached Dispatch behind what answered it, so its outcome is unknown, a `DispatchWriteUnsettledError`.
-Check whether it took effect before you send it again.
+Raw `POST /api/v1/issues` and the three v1 document edit mounts need a receipt from the producer.
+The client sends a fresh request nonce once.
+The producer binds the nonce, method, escaped path, query, resolved resource, status and exact request and response bytes.
+The client checks the binding after the credential-echo guard and checks the expected response fields.
+The edit confirms an empty loss list or a no-op with no changed version.
+When a bound response reports lost operations, the diagnostic can use their indices and the resolved document UUID.
+Use the emitted read-back before resubmitting an unconfirmed edit, issue creation or status change.
+Deploy the raw receipt-producing mounts before client enforcement.
 
 ## A 2xx whose body is not JSON, or does not arrive whole
 
@@ -355,17 +231,11 @@ A session's `dispatch` command prints what the model reads, and the README ("The
 
 - The call's answer: the command prints the result, and exits 0.
 
-- A landing: the command prints the landing's one line, exits 0, and records `landed_without_answer: <code>` in its ledger entry.
-
-- A landing of a step before the command's own write: the command fails, exits 1, and prints the line with what it means.
-  For a picture upload, the command wrote nothing else, and the call run again uploads the picture as its next version.
-  For the closing reason of `issue-update --status done`, the command did not send the close.
-  Read the issue's messages for the reason, then close with a reason that points at it.
-  The close's own `PATCH` is the command's write, so its landing exits 0.
-
-- A landing of the `PATCH` of `dispatch issue blocker add` or `dispatch issue blocker remove`: the command fails, exits 1, and prints the line with what it means.
-  A Dispatch older than the command ignores the `PATCH`'s `needs_add` or `needs_remove` and changes no link, so only the answer's `needs_change` tells whether the links changed.
-  The outcome is unknown, so read the issue's links with `dispatch read --issue <KEY>`.
+- A write with an unconfirmed outcome exits 1.
+  Read the affected resource before submitting another write.
+  For a close whose reason message already has a receipt, follow the sequence-checked status-only recovery.
+  For an unconfirmed reply, the host can finish handling the relay frame and show a thread read-back.
+  Local frame completion leaves the Dispatch write outcome unknown.
 
 - Dispatch's refusal: the command prints `<CODE>: <message>`, and exits 1.
 

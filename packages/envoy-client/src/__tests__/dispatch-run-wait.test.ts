@@ -57,7 +57,7 @@ function fakePacing() {
 }
 
 // If this test fails because it is brittle, delete it.
-test("collect a still-running write's stored answer after 70 s, past the default deadline", async () => {
+test("collect a receipt after a held-key wait past the default deadline", async () => {
   const { retry, elapsed } = fakePacing();
   const keys: string[] = [];
   const waits: DispatchRunWait[] = [];
@@ -84,7 +84,7 @@ test("collect a still-running write's stored answer after 70 s, past the default
   expect(elapsed()).toBeGreaterThan(DISPATCH_TOOL_DEADLINE_MS);
   expect(new Set(keys)).toEqual(new Set([keys[0] as string]));
   expect(waits).toHaveLength(1);
-  expect(waits[0]).toMatchObject({ key: keys[0], toldRunning: true });
+  expect(waits[0]).toMatchObject({ key: keys[0], toldRunning: false });
   expect(waits[0]?.withinMs).toBeGreaterThan(DISPATCH_TOOL_DEADLINE_MS);
   expect(waits[0]?.withinMs).toBeLessThanOrEqual(runWithinMs + DISPATCH_WRITE_RETRY.silenceMs);
 });

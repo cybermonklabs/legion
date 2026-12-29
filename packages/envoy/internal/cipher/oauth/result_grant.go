@@ -3,6 +3,7 @@ package oauth
 import (
 	"context"
 	"net/url"
+	"strconv"
 	"time"
 
 	"authelia.com/provider/oauth2"
@@ -83,7 +84,7 @@ func (p *Provider) grantResult(ctx context.Context, request oauth2.Requester, se
 	if err != nil {
 		return nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
-	return map[string]any{
+	answer := map[string]any{
 		"access_token":         held,
 		"issued_token_type":    oauthwire.TokenTypeProxyPlaceholder,
 		"token_type":           "N_A",
@@ -95,5 +96,13 @@ func (p *Provider) grantResult(ctx context.Context, request oauth2.Requester, se
 				Value: held, Slots: map[string]string{resultValueSlot: held}, Hosts: p.airlock.ResultHosts,
 			}},
 		},
-	}, nil
+	}
+	if claims := grant.Claims.CI; claims != nil {
+		if run, err := oauthwire.ParseCIRun(*claims); err == nil {
+			answer[oauthwire.ExtraResultRun] = oauthwire.ResultRun{
+				Repository: run.Repository, CheckRunID: strconv.FormatInt(run.CheckRun, 10),
+			}
+		}
+	}
+	return answer, nil
 }

@@ -93,6 +93,8 @@ bundles from `bin/dispatch.ts` into its `dist/dispatch.js` and puts on its agent
 through a `bin/dispatch` shim.
 
 For retries, uncertain outcomes and recovery, see the [Dispatch write guide](docs/write-answers.md).
+Raw writes send once, and issue creation and document edits require a matching server receipt.
+When a write gives recovery advice, run the read-back before making another write.
 
 `dispatch login --device [--person <address>] [--scope <list>] [--reason <text>]` logs the machine
 in at the secrets broker (`dispatch-commands/login.ts`; its help is

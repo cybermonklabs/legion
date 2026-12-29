@@ -2437,13 +2437,12 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "Dispatch verifies the check against .dispatch/spec at the tested commit and records the run as the author. " +
       "For SPEC_FILES_REFUSED, fix the first spec problem in the response. " +
       "The result JSON contains the in-toto statement in `attestation`. It can include a `write_recipients` field. " +
-      "Exit 0 with `landed_without_answer` means Dispatch stored the result but the response was lost. Do not repeat the write. " +
-      "If it exits 1 with write_outcome_unknown, the result may be stored. A retry in a new run can leave two results. " +
-      "If it exits 1 with airlock_refused, nothing reached Dispatch. Read the object's `status`, `code` and `said`. " +
-      "The command retries proxy outages and ordinary HTTP 429 responses under the same key. An ordinary 429 can leave the write uncertain, including BROKER_TOKEN_RATE_LIMITED. " +
-      "It retries typed 503 BROKER_UNAVAILABLE and PROOF_STORE_UNAVAILABLE refusals after Retry-After or one second. Each of those attempts stored nothing. " +
-      `After validation, the command has ${SPEC_CHECK_RESULT_BOUND_MS / 1000} seconds for the write. It starts no retry in the last 14 seconds. ` +
-      "If all attempts are definitely refused, it exits 1 with the last refusal.",
+      "Exit 0 confirms a result whose receipt matches this request and the run from the grant. " +
+      "Exit 1 can return write_outcome_unknown, an HTTP status when observed, and a read_back command. Use a signed-in read credential to run it before submitting another write. " +
+      "An airlock_refused object describes a transport refusal before sending the write. " +
+      "The command can resend the same key, body and caller after a network failure or ordinary HTTP 429. It keeps the first ordinary 429 diagnostic until a receipt confirms the write. " +
+      "A complete BROKER_TOKEN_RATE_LIMITED, BROKER_UNAVAILABLE or PROOF_STORE_UNAVAILABLE answer can pace another send of the same request using Retry-After or one second. " +
+      `The command has ${SPEC_CHECK_RESULT_BOUND_MS / 1000} seconds after validation and starts no resend in the last 14 seconds.`,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z
@@ -2842,8 +2841,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "Dispatch keeps a document with text, a later version, a pending edit, a comment, ask, review, approval request, check result, read mark or link. " +
       "It also keeps the spec, plan and other documents with a role, files, pictures, project documents and documents on closed issues. " +
       "If Dispatch already marked the document deleted, this call reports that state and changes nothing. " +
-      "TRANSACTION_TIMEOUT means the delete did not reach commit and changed nothing. " +
-      "TRANSACTION_OUTCOME_UNKNOWN means the commit may have succeeded; read the document to check. Repeating the delete after either refusal is safe.",
+      "A transaction timeout can leave the delete unconfirmed. Read the document before sending another delete.",
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z
@@ -3477,18 +3475,17 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "For writes with a named command, use that command. " +
       "For an issue comment POST with an Idempotency-Key, use dispatch proxy. " +
       "This command sends no Idempotency-Key and follows no redirects. " +
-      "\n\nA complete HTTP 2xx response exits 0 unless the body echoes a credential. " +
+      "\n\nA complete HTTP 2xx response usually exits 0. Issue creation and the three document edit routes require a matching response receipt. A document edit also needs a loss verdict or a confirmed no-op. " +
       "Dispatch JSON prints indented. A host configuration warning can precede JSON on standard output. " +
       "Other bodies and attachments print byte for byte. For raw bytes, CLI warnings go to standard error. " +
       "For a historical GET, set as_of in the path or use a credential with a past time. " +
       "The `Left out at` notice lists omitted fields on standard error. " +
       "Claude Code may write a JSON response above its output limit to the file it names. Raw bodies print in full. " +
       "\n\nFor GET, the command retries OVERLOADED, EDIT_QUEUE_FULL, DATABASE_BUSY and REQUEST_TIMEOUT. " +
-      "After a 429, it retries a document edit that carries a whole-document precondition. " +
-      "These retries follow Retry-After and make at most three sends within the command deadline. " +
-      "If Dispatch says the token is no longer live, that attempt stopped before the handler. The command retries once if it can refresh the credential. " +
-      "\n\nA sent write may have taken effect after HTTP 429, an in-flight timeout, a lost or partial response, or a Dispatch server error. " +
-      "Read the affected record before retrying, even if you received a status. " +
+      "Raw writes make one application send, including document edits that carry a whole-document condition. " +
+      "A matching inactive-token refusal marks a renewable credential stale for the next invocation. " +
+      "\n\nAn unconfirmed write exits 1 and prints its observed HTTP status and safe code where available. " +
+      "For issue creation, status changes and document edits, follow the read-back command before making another write. For other routes, read the affected resource. " +
       "CREDENTIAL_ECHOED suppresses a response containing the request token or proof. Check the record before retrying a write. " +
       "A request failure exits 1 and reports the HTTP status or error code and any hint. " +
       "For SEARCH_BUSY or SEARCH_TIMEOUT on GET, it prints dispatch search's retry advice. Invalid usage exits 2. " +

@@ -124,7 +124,6 @@ import type {
   WriteValue,
 } from "@legion/contracts";
 import {
-  answerNotKept,
   CHECK_STATES_UNSETTLED,
   DEFAULT_ISSUE_READ_EVENTS,
   DISPATCH_AS_OF_ABSENT_HEADER,
@@ -143,7 +142,6 @@ import {
   IDEMPOTENCY_KEY_HEADER,
   IDEMPOTENCY_KEY_IN_FLIGHT,
   IDEMPOTENCY_KEY_PATTERN,
-  IDEMPOTENCY_KEY_REUSED,
   IDEMPOTENCY_LEASE_MS,
   IDEMPOTENCY_REPLAYED_HEADER,
   IDEMPOTENCY_RUN_LIMIT_MS,
@@ -158,8 +156,6 @@ import {
   type Sleep,
   sleep,
   TEXT_REFUSAL_HEADER,
-  TRANSACTION_OUTCOME_UNKNOWN,
-  TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
 import {
   type ArtifactV2,
@@ -195,6 +191,7 @@ import {
   DispatchWriteCaller,
   type RequestCredential,
 } from "./bearer";
+import { cutObserved } from "./dispatch-commands/observed-text";
 import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
 import {
   certificateRefused,
@@ -208,6 +205,7 @@ import {
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
 import { rfc3339Millis } from "./rfc3339";
+import { checkRawWriteReceipt, RAW_WRITE_REQUEST_HEADER, type RawWriteReceiptRequest, rawWriteKind } from "./raw-write-receipt";
 import { printable } from "./runner-log";
 import { type Ask, firstWholeAnswer, READ_SILENCE_MS } from "./second-ask";
 import { canonicalReportUUID, matchesReportFacts } from "./workflow-report-facts";
@@ -362,10 +360,13 @@ function boundProxyAnswer(
   via: ProxyTransport | undefined
 ): ProxyOwnAnswer | undefined {
   if (via === undefined || via.bypass !== undefined) return undefined;
-  const forwarded = response.headers.get(PROXY_FORWARDED_HEADER)?.trim().toLowerCase();
-  const named = response.headers.get(PROXY_CODE_HEADER)?.trim() ?? "";
-  if (forwarded !== "false" && forwarded !== "unknown" && named === "") return undefined;
-  return { code: named === "" ? `HTTP_${response.status}` : named, left: forwarded !== "false" };
+  if (!/^text\/plain(?:\s*;|$)/i.test(response.headers.get("Content-Type") ?? "")) return undefined;
+  const forwarded = response.headers.get(PROXY_FORWARDED_HEADER);
+  const code = response.headers.get(PROXY_CODE_HEADER) ?? "";
+  if ((forwarded !== "false" && forwarded !== "unknown") || PROXY_CODE_FORM.exec(code)?.[0] !== code) {
+    return undefined;
+  }
+  return { code, left: forwarded === "unknown" };
 }
 
 function proxyEvent(status: number, left: boolean): WriteEvent {
@@ -373,50 +374,6 @@ function proxyEvent(status: number, left: boolean): WriteEvent {
   return outage(status) ? "proxy-failed" : "proxy-refused";
 }
 
-const SAME_FOR_EVERY_COPY: ReadonlySet<number> = new Set([400, 405, 413, 415, 422]);
-
-const SAME_CODE_FOR_EVERY_COPY: Readonly<Partial<Record<string, number>>> = {
-  SOURCE_ACCESS: 409,
-  ASK_THREAD: 409,
-  NOT_AN_ISSUE_MESSAGE: 409,
-  ARTIFACT_NOT_UNTOUCHED: 409,
-  COMMENT_NOT_FOUND: 404,
-  MESSAGE_NOT_FOUND: 404,
-};
-
-// Dispatch's project setting writes (sightProjectSettings). None changes who sees the project,
-// as its access writes can.
-const PROJECT_SETTING_ROUTE =
-  /\/api\/(?:v1\/projects\/[^/]+\/(?:default-assignee|default-repository|gated-steps|proven-sessions|spec-sources\/[^/]+\/[^/]+)|v[12]\/projects\/[^/]+\/(?:controller|legion\/daemon|architecture-sources\/[^/]+\/[^/]+))$/;
-
-const POST_DELETE_ROUTE = /\/api\/v1\/(?:comments|messages)\/[^/]+$/;
-const CONDITIONAL_COMMENT_ROUTE = /\/api\/v2\/comments\/[^/]+\/body$/;
-
-function sameForEveryCopy(
-  method: string,
-  url: string,
-  refusal: unknown
-): refusal is DispatchServiceError {
-  return (
-    refusal instanceof DispatchServiceError &&
-    refusal.fromDispatch &&
-    !isNoRoute(refusal) &&
-    ((SAME_FOR_EVERY_COPY.has(refusal.status) &&
-      (refusal.status !== 400 ||
-        method !== "PUT" ||
-        !CONDITIONAL_COMMENT_ROUTE.test(new URL(url).pathname) ||
-        refusal.code === "PRECONDITION_REQUIRED")) ||
-      (Object.hasOwn(SAME_CODE_FOR_EVERY_COPY, refusal.code) &&
-        SAME_CODE_FOR_EVERY_COPY[refusal.code] === refusal.status) ||
-      (refusal.code === "PROJECT_NOT_FOUND" &&
-        refusal.status === 404 &&
-        PROJECT_SETTING_ROUTE.test(new URL(url).pathname)) ||
-      (method === "DELETE" &&
-        refusal.code === "NOT_FOUND" &&
-        refusal.status === 404 &&
-        POST_DELETE_ROUTE.test(new URL(url).pathname)))
-  );
-}
 
 export const CREDENTIAL_ECHOED = "CREDENTIAL_ECHOED";
 
@@ -432,6 +389,18 @@ export class DispatchCredentialEchoError extends DispatchServiceError {
   }
 }
 
+export class DispatchRawReceiptError extends DispatchServiceError {
+  constructor(status: number, readonly artifact?: string, lostOps: readonly number[] = []) {
+    super(
+      "ANSWER_INVALID",
+      status,
+      lostOps.length === 0
+        ? "The response did not confirm the write."
+        : `The response reports lost edit operations ${lostOps.join(", ")}.`
+    );
+  }
+}
+
 export class DispatchWriteUnsettledError extends Error {
   override readonly name = "DispatchWriteUnsettledError";
   readonly answer: string;
@@ -442,16 +411,13 @@ export class DispatchWriteUnsettledError extends Error {
     readonly key: string | undefined,
     unanswered?: string,
     readonly running?: WriteRunning,
-    resent = false
+    resent = false,
+    readonly terminalReply = false,
+    readonly verification?: DispatchServiceError
   ) {
     let answer: string;
-    let why =
-      (last instanceof DispatchServiceError && mayHaveReachedServer(last.status)) ||
-      last instanceof DispatchProxyRefusalError
-        ? "an attempt of the write may have reached Dispatch"
-        : resent
-          ? "Bun may have sent an earlier copy of it on a kept-alive connection that then closed, and that copy may have reached Dispatch"
-          : "an earlier attempt of the write may have reached Dispatch";
+    let why = "an attempt of the write may have reached Dispatch";
+    if (resent) why = "an earlier copy of the write may have reached Dispatch";
     if (last instanceof DispatchGatewayError) {
       answer = last.answer;
       if (last.status < 300 || (!resent && key === undefined)) {
@@ -459,14 +425,8 @@ export class DispatchWriteUnsettledError extends Error {
       } else if (key !== undefined && last.mayHaveReachedDispatch) {
         why = "an attempt of the write may have reached Dispatch";
       }
-    } else if (last instanceof DispatchServiceError && last.code === IDEMPOTENCY_KEY_IN_FLIGHT) {
-      answer = last.code;
-      why = "Dispatch was still running an earlier attempt of the write";
     } else if (last instanceof DispatchServiceError) {
-      answer = `${last.code}: ${last.message}`;
-      if (last.status >= 500) {
-        why = "Dispatch answers a 5xx when a write fails, which can be after it committed";
-      }
+      answer = `HTTP ${last.status} ${last.code}: ${last.message}`;
     } else {
       answer = unanswered ?? last.message;
       why = "an attempt of the write may have reached Dispatch";
@@ -477,38 +437,29 @@ export class DispatchWriteUnsettledError extends Error {
         ? ": check whether it did before retrying it."
         : ". Dispatch finishes an attempt it received whatever this command does, so read the " +
           "write back before you send it again: a new command sends it under a new key.";
-    const bound =
-      last instanceof DispatchServiceError && last.fromDispatch && !(resent && key === undefined)
-        ? boundEnding(last.code, attempts, key)
-        : undefined;
     super(
-      bound !== undefined
-        ? `${answer} (${tried}): ${bound}`
-        : running === undefined
-          ? `${answer} (${tried}), and ${why}, so it may or may not have taken effect${next}`
-          : `${answer} (${tried}): Dispatch finishes ${finishedWriteText(running.told)} whatever ` +
-            `this side does, and the same request sent again under Idempotency-Key ${key} ` +
-            "returns its outcome once Dispatch's run ends.",
+      running === undefined
+        ? `${answer} (${tried}), and ${why}, so it may or may not have taken effect${next}`
+        : `${answer} (${tried}): ${finishedWriteText(running.told)} may still be running. Read back before sending a new write.`,
       { cause: last }
     );
     this.answer = answer;
   }
-}
 
-function boundEnding(code: string, attempts: number, key: string | undefined): string | undefined {
-  const again =
-    key === undefined
-      ? "sending it again is safe"
-      : `sending it again under Idempotency-Key ${key} is safe`;
-  switch (code) {
-    case TRANSACTION_TIMEOUT:
-      return `Dispatch stopped ${attempts === 1 ? "the write" : "that attempt"} before its commit, so it wrote nothing, and ${again}.`;
-    case TRANSACTION_OUTCOME_UNKNOWN:
-      return `Dispatch's bound of one server transaction ended while its commit ran, so its outcome is unknown, and ${again}.`;
-    default:
-      return undefined;
+  get status(): number | undefined {
+    const answer = this.last;
+    if ((answer instanceof DispatchServiceError || answer instanceof AirlockTunnelRefusedError) &&
+        answer.status >= 100 && answer.status <= 599) return answer.status;
+    return undefined;
+  }
+
+  get code(): string {
+    const code: unknown = Reflect.get(this.last, "code");
+    if (typeof code === "string" && PROXY_CODE_FORM.exec(code)?.[0] === code) return code;
+    return this.status === undefined ? this.last.name : `HTTP_${this.status}`;
   }
 }
+
 
 export interface WriteRunning {
   readonly told: boolean;
@@ -943,7 +894,9 @@ function armTimer(ms: number, cut: () => void): () => void {
 }
 
 function keyEchoed(response: Response, key: string): boolean {
-  return key !== "" && keyNamedBack(response) === key;
+  const wanted = reportRequestKey(key);
+  const echo = response.headers.get(IDEMPOTENCY_KEY_HEADER);
+  return wanted !== undefined && echo === wanted;
 }
 
 function reportRequestKey(value: string): string | undefined {
@@ -983,12 +936,15 @@ interface SavedReportSend {
   readonly recovering: boolean;
   readonly body: string;
   readonly caller?: DispatchWriteCaller;
+  readonly beforeSend?: () => void;
 }
 
 interface ReportResponse<T> {
   readonly storedKey?: string | undefined;
   readonly body?: string | undefined;
   readonly caller?: DispatchWriteCaller | undefined;
+  readonly beforeSend?: (() => void) | undefined;
+  readonly recovering?: boolean | undefined;
   readonly sensitive: readonly string[];
   readonly retryWords: string;
   readonly check: (
@@ -998,6 +954,10 @@ interface ReportResponse<T> {
     body: string | undefined
   ) => T | undefined;
 }
+
+type WriteReportSend = Pick<ReportResponse<unknown>, "caller" | "storedKey" | "sensitive" | "beforeSend" | "recovering"> & {
+  readonly firstSend: boolean;
+};
 
 interface EncodedBody {
   readonly content: string | Uint8Array<ArrayBuffer>;
@@ -1010,7 +970,7 @@ interface ReadRepeat {
 
 interface SentRequest {
   readonly answer: Response;
-  readonly priorRateLimit?: Response;
+  readonly priorRateLimit?: WriteAnswer;
   readonly presentations: readonly Readonly<Record<string, string>>[];
 }
 
@@ -1084,6 +1044,11 @@ function unansweredClause(
 }
 
 interface WriteProgress {
+  readonly caller: DispatchWriteCaller;
+  state: WriteState;
+  firstRateLimit?: WriteAnswer;
+  rejectedCredential?: WriteAnswer;
+  refreshed: boolean;
   sent: number;
   running: boolean;
   toldRunning: boolean;
@@ -1094,6 +1059,24 @@ interface WriteCall {
   readonly row: WriteRow;
   readonly request: string;
   readonly progress: WriteProgress;
+  readonly acceptReceipt?: ((answer: WriteAnswer) => boolean) | undefined;
+}
+
+function writeProgress(): WriteProgress {
+  return {
+    caller: new DispatchWriteCaller(),
+    sent: 0,
+    state: "nothing-sent",
+    refreshed: false,
+    running: false,
+    toldRunning: false,
+  };
+}
+
+export class DispatchWriteOperation {
+  readonly progress = writeProgress();
+
+  constructor(readonly key: string = crypto.randomUUID()) {}
 }
 
 export interface ApproveRouteProxy {
@@ -1231,6 +1214,11 @@ function refusalIn(json: ParsedJson): DispatchRefusal | undefined {
   };
 }
 
+function writeRefusalIn(json: ParsedJson): (DispatchRefusal & { readonly code: string }) | undefined {
+  const refusal = refusalIn(json);
+  return typeof refusal?.code === "string" ? { ...refusal, code: refusal.code } : undefined;
+}
+
 const WAIT_OUT_RETRIES = 2;
 
 const WAIT_OUT_DEFAULT_MS = 1_000;
@@ -1285,7 +1273,6 @@ interface WriteAttempt {
   readonly presented?: Readonly<Record<string, string>>;
   readonly credentialFailure?: unknown;
   readonly sent?: {
-    readonly as: string | undefined;
     readonly with: Readonly<Record<string, string>>;
     readonly at: number;
   };
@@ -1313,7 +1300,7 @@ async function writeAnswer(
       json: undefined,
       code: undefined,
       error: undefined,
-      replayed: response.headers.get(IDEMPOTENCY_REPLAYED_HEADER)?.trim() === "?1",
+      replayed: response.headers.get(IDEMPOTENCY_REPLAYED_HEADER) === "?1",
       echoed,
       proxy,
     };
@@ -1324,7 +1311,7 @@ async function writeAnswer(
   });
   const typed = isJson(response);
   const json = parsedJson(response, text);
-  const refusal = response.ok ? undefined : refusalIn(json);
+  const refusal = writeRefusalIn(json);
   return {
     response,
     malformed: text !== "" && typed && json === undefined,
@@ -1333,64 +1320,68 @@ async function writeAnswer(
     json,
     code: refusal?.code,
     error: refusal?.error,
-    replayed: response.headers.get(IDEMPOTENCY_REPLAYED_HEADER)?.trim() === "?1",
+    replayed: response.headers.get(IDEMPOTENCY_REPLAYED_HEADER) === "?1",
     echoed,
     proxy,
   };
 }
 
-function isStoredKeyAnswer(status: number, code: string | undefined): boolean {
-  return (
-    (status >= 400 && status < 500 && status !== 401 && !outage(status)) ||
-    (status === 503 && code === CHECK_STATES_UNSETTLED)
-  );
-}
-
 export const RUN_REPORT_PULL_IDENTITY_UNAVAILABLE = "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE";
 
-function storedNothing(status: number, code: string | undefined): boolean {
-  return (
-    isStoredKeyAnswer(status, code) ||
-    (status === 503 &&
-      (code === TRANSACTION_TIMEOUT || code === RUN_REPORT_PULL_IDENTITY_UNAVAILABLE))
+function terminalMarker(answer: WriteAnswer): boolean {
+  const { status } = answer.response;
+  return answer.echoed && (
+    (status === 409 && answer.code === IDEMPOTENCY_KEY_COMMITTED) ||
+    (answer.replayed && answer.code === IDEMPOTENCY_ANSWER_NOT_KEPT)
   );
 }
 
-function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean, writes: boolean): WriteEvent {
+function noWriteRoute(method: string, url: string, answer: WriteAnswer): boolean {
+  if (answer.response.status !== 404) return false;
+  let path: string;
+  try {
+    path = decodeURIComponent(new URL(url).pathname);
+  } catch {
+    return false;
+  }
+  const code = path.includes("/api/v2/") ? "NO_ROUTE" : "NOT_FOUND";
+  return answer.code === code && answer.error === `${NO_ROUTE_MESSAGE_PREFIX}${method} ${path}`;
+}
+
+function answerEvent(
+  answer: WriteAnswer,
+  write: WriteCall,
+  method: string,
+  url: string,
+  canTellDeadToken: boolean
+): WriteEvent {
   const { status } = answer.response;
   if (answer.proxy !== undefined) return proxyEvent(status, answer.proxy.left);
-  if (writes && status === 429) return "may-have-run";
+  if (terminalMarker(answer) || tokenNotCheckedAnswer(status, answer.code)) return "unjudged";
+  if (status === 429) return "may-have-run";
   if (status >= 200 && status < 300) {
     if (answer.notJson) return "foreign-2xx";
     if (answer.malformed) return "body-malformed";
-    return answer.echoed ? "applied" : "foreign-2xx";
+    const valid = write.acceptReceipt === undefined
+      ? (NULL_BODY_STATUSES.has(status) && !rowStores(write.row)) || write.row.safeParse(answer.json?.value).success
+      : write.acceptReceipt(answer);
+    return answer.echoed && valid && !isAttachment(answer.response.headers) ? "applied" : "foreign-2xx";
   }
   if (status >= 300 && status < 400) return "redirect";
-  if (status === 401 && answer.code === BROKER_TOKEN_NOT_ACTIVE) {
-    return canTellDeadToken ? "dead-token" : "unjudged";
+  if (status === 401 && answer.code === BROKER_TOKEN_NOT_ACTIVE && canTellDeadToken) {
+    return "dead-token";
   }
-  if (
-    status === 404 &&
-    (answer.code === "NOT_FOUND" || answer.code === "NO_ROUTE") &&
-    answer.error?.startsWith(NO_ROUTE_MESSAGE_PREFIX) === true
-  ) {
-    return "no-route";
+  if (noWriteRoute(method, url, answer)) return "no-route";
+  if (status === 409 && answer.code === IDEMPOTENCY_KEY_IN_FLIGHT) {
+    return answer.echoed ? "in-flight" : "unjudged";
   }
-  if (status === 401 && answer.echoed) return "uncommitted-401";
-  if (tokenNotCheckedAnswer(status, answer.code)) return "try-later";
-  const textRefusal =
-    answer.error !== undefined && answer.response.headers.has(TEXT_REFUSAL_HEADER);
-  if (!textRefusal && retriesUnderKey(status, answer.code)) {
-    if (status === 409) return "in-flight";
-    return answer.error === undefined || mayHaveReachedServer(status)
-      ? "may-have-run"
-      : "try-later";
+  if (status === 503 && answer.code === CHECK_STATES_UNSETTLED && answer.echoed && answer.replayed) {
+    return "unjudged";
   }
-  if (!answer.echoed) return "unjudged";
-  if (answer.replayed || answer.code === IDEMPOTENCY_KEY_COMMITTED) return "judged";
-  if (!isStoredKeyAnswer(status, answer.code)) return "unjudged";
-  if (answer.code === IDEMPOTENCY_KEY_REUSED) return "judged";
-  return answer.code === IDEMPOTENCY_KEY_IN_FLIGHT ? "unjudged" : "judged";
+  if (!answer.response.headers.has(TEXT_REFUSAL_HEADER) && retriesUnderKey(status, answer.code)) {
+    return "may-have-run";
+  }
+  return "unjudged";
 }
 
 function credentialEvent(error: unknown): WriteEvent {
@@ -1483,58 +1474,6 @@ function gatewayClears(status: number): boolean {
   return outage(status) || (status >= 200 && status < 300);
 }
 
-const RAW_DOCUMENT_EDIT_ROUTE =
-  /^\/api\/v1(?:\/(?:issues|projects)\/[^/]+)?\/artifacts\/[^/]+\/edits$/;
-
-const RAW_EDIT_SUCCESS = z.object({
-  applied: z.number().int().nonnegative(),
-  changed: z.boolean(),
-  lost_ops: z.array(z.number().int().nonnegative()).nullable(),
-  token: z.string().regex(/^sha256:[0-9a-f]{64}$/),
-  unchanged_ops: z.array(z.number().int().nonnegative()).nullable(),
-  version: z
-    .object({
-      authors: z.array(z.object({ kind: z.string(), id: z.string() })).nullable(),
-      created_at: z.iso.datetime({ offset: true }),
-      named: z.boolean(),
-      number: z.number().int().positive(),
-      summary: z.string().nullable(),
-    })
-    .nullable(),
-  written: z.string(),
-});
-
-function rawEditChecksDocument(method: string, path: string, body: string | undefined): boolean {
-  if (method !== "POST" || !RAW_DOCUMENT_EDIT_ROUTE.test(path) || body === undefined) return false;
-  try {
-    const sources = new WeakMap<object, NativeJsonSource>();
-    const input = readNativeJson(body, sources) as {
-      precondition?: { document?: unknown; blocks?: unknown };
-    } | null;
-    const precondition = input?.precondition;
-    return (
-      input !== null &&
-      precondition !== undefined &&
-      typeof precondition?.document === "string" &&
-      /^sha256:[0-9a-f]{64}$/.exec(precondition.document)?.[0] === precondition.document &&
-      (precondition.blocks == null ||
-        (Array.isArray(precondition.blocks) && precondition.blocks.length === 0)) &&
-      sources.get(input)?.doubled === false &&
-      sources.get(precondition)?.doubled === false &&
-      Object.keys(input).every(
-        (key) => key === "precondition" || key.toLowerCase() !== "precondition"
-      ) &&
-      Object.keys(precondition).every(
-        (key) =>
-          key === "document" ||
-          key === "blocks" ||
-          !["document", "blocks"].includes(key.toLowerCase())
-      )
-    );
-  } catch {
-    return false;
-  }
-}
 
 interface UnkeyedRequest {
   readonly method: "GET" | DispatchApiMethod;
@@ -1562,6 +1501,8 @@ interface WriteOptions {
   readonly key?: string | undefined;
   readonly via?: ProxyTransport | undefined;
   readonly beforeSend?: (() => void) | undefined;
+  readonly progress?: WriteProgress | undefined;
+  readonly acceptReceipt?: ((answer: WriteAnswer) => boolean) | undefined;
 }
 
 export const DISPATCH_ANSWER_LOST = "ANSWER_LOST";
@@ -1679,22 +1620,8 @@ export function writeOutcomeUnknown(error: unknown): boolean {
   if (error instanceof DispatchWriteUnsettledError) return true;
   if (error instanceof DispatchGatewayError) return error.mayHaveReachedDispatch;
   if (error instanceof DispatchProxyRefusalError) return false;
-  if (error instanceof DispatchServiceError) {
-    return (
-      error.status >= 500 &&
-      !(error.fromDispatch && storedNothing(error.status, error.code)) &&
-      !tokenNotChecked(error)
-    );
-  }
-  return false;
-}
-
-function normalizeRequestKey(key: string): string {
-  return key.trim().replace(/^"(.*)"$/, "$1");
-}
-
-function keyNamedBack(response: Response): string {
-  return normalizeRequestKey(response.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "");
+  if (error instanceof DispatchCredentialEchoError) return true;
+  return error instanceof DispatchServiceError && error.status >= 500;
 }
 
 export const TOKEN_EXPIRES_HEADER = "Dispatch-Token-Expires";
@@ -1735,6 +1662,7 @@ export interface DispatchClientOptions {
   readonly retryNoRoute?: boolean | undefined;
   readonly userAgent?: string | undefined;
   readonly onRunWait?: ((wait: DispatchRunWait) => void) | undefined;
+  readonly deliveryReplyWrite?: DispatchWriteOperation | undefined;
 }
 
 export type IssueNeedsMember = "needs_add" | "needs_remove";
@@ -1749,6 +1677,7 @@ export class DispatchClient {
   #extendable: boolean;
   readonly #onRunWait: ((wait: DispatchRunWait) => void) | undefined;
   readonly #credential: RequestCredential;
+  readonly #deliveryReplyWrite: DispatchWriteOperation | undefined;
   readonly #sent = new SentTokens();
   readonly #sleep: Sleep;
   readonly #retryNoRoute: boolean;
@@ -1765,6 +1694,7 @@ export class DispatchClient {
     options: DispatchClientOptions = {}
   ) {
     this.#credential = credential;
+    this.#deliveryReplyWrite = options.deliveryReplyWrite;
     this.#baseUrl = holdUrlUserinfo(withoutTrailingSlashes(baseUrl));
     const shown = urlForText(this.#baseUrl, DISPATCH_URL_SETTING);
     this.#fetch = Object.assign(
@@ -1772,15 +1702,14 @@ export class DispatchClient {
         try {
           return await fetchImpl(input, { ...init, redirect: "manual", keepalive: false });
         } catch (error) {
-          const tunnel = tunnelRefusal(error);
+          const native = fetchImpl === fetch;
+          const tunnel = native ? tunnelRefusal(error) : undefined;
           if (tunnel !== undefined) throw tunnel;
           if (init?.signal?.aborted === true) throw error;
           if (fetchFailed(error)) {
             throw new DispatchUnreachableError(
               `Dispatch at ${shown} is unreachable: ${errorClass(error)}. If the Dispatch URL changed, restart this agent process so it picks up the new configuration.`,
-              init?.keepalive === false
-                ? connectionSentNothing(error)
-                : reachedNothing(error, init?.method ?? "GET"),
+              native ? connectionSentNothing(error) : init?.method === "GET" && reachedNothing(error, "GET"),
               errorClass(error)
             );
           }
@@ -2290,23 +2219,11 @@ export class DispatchClient {
   async syncArchitectureSources(
     project: string
   ): Promise<ArchitectureSource[] | WriteValue<ArchitectureSource[]>> {
-    try {
-      return await this.#write(
-        "POST",
-        ["api", "v1", "projects", project, "architecture-sources", "sync"],
-        WRITE_ROWS.syncArchitectureSources
-      );
-    } catch (error) {
-      if (!(error instanceof DispatchNoRouteError)) throw error;
-    }
-    const source: WithWriteRecipients<ArchitectureSource> = await this.#write(
+    return this.#write(
       "POST",
-      ["api", "v1", "projects", project, "architecture-source", "sync"],
-      WRITE_ROWS.syncArchitectureSource
+      ["api", "v1", "projects", project, "architecture-sources", "sync"],
+      WRITE_ROWS.syncArchitectureSources
     );
-    return source.write_recipients === undefined
-      ? [source]
-      : { value: [source], write_recipients: source.write_recipients };
   }
 
   async syncArchitectureSource(
@@ -2663,6 +2580,8 @@ export class DispatchClient {
           : ["comments", id, "reply"];
     await this.#write("POST", ["api", "v1", ...route], WRITE_ROWS.deliveryReply, input, {
       query: options.followUp === true ? { follow_up: "true" } : undefined,
+      key: this.#deliveryReplyWrite?.key,
+      progress: this.#deliveryReplyWrite?.progress,
     });
   }
 
@@ -3231,6 +3150,8 @@ export class DispatchClient {
       storedKey,
       body: write ? request.saved?.body : undefined,
       caller: write ? (request.saved?.caller ?? new DispatchWriteCaller()) : undefined,
+      beforeSend: write ? request.saved?.beforeSend : undefined,
+      recovering: write ? request.saved?.recovering : undefined,
       sensitive: [input.binding_id],
       retryWords,
       check: (answer, response, singleCopy, body) => {
@@ -3246,6 +3167,7 @@ export class DispatchClient {
         ) {
           return undefined;
         }
+        if (write && response.status !== 201 && response.status !== 200) return undefined;
         if (!write) return data.id === receiptId ? data : undefined;
         const echo = response.headers.get(IDEMPOTENCY_KEY_HEADER);
         const canOmitEcho =
@@ -3255,7 +3177,7 @@ export class DispatchClient {
           !defaultFetchUsesProxy();
         if (
           storedKey === undefined ||
-          (echo === null ? !canOmitEcho : reportRequestKey(echo) !== storedKey) ||
+          (echo === null ? !canOmitEcho : echo !== storedKey) ||
           body === undefined
         ) {
           return undefined;
@@ -3593,67 +3515,8 @@ export class DispatchClient {
     });
   }
 
-  #writePayload<T>(method: string, url: string, answer: WriteAnswer, write: WriteCall): T {
-    const stores = rowStores(write.row);
-    if (!answer.response.ok) {
-      if (!stores && answer.echoed && answer.code === IDEMPOTENCY_KEY_COMMITTED)
-        throw this.#missingWriteAnswer(method, url, answer.response, write, answer.text);
-      return this.#payloadOf<T>(method, url, answer, stores);
-    }
-    if (NULL_BODY_STATUSES.has(answer.response.status) && !stores)
-      return this.#payloadOf<T>(method, url, answer, stores);
-    const value = answer.json?.value;
-    const replayed = answer.response.headers.get(IDEMPOTENCY_REPLAYED_HEADER)?.trim() === "?1";
-    if (answerNotKept(answer.response.status, replayed, value)) {
-      throw this.#missingWriteAnswer(
-        method,
-        url,
-        answer.response,
-        write,
-        answer.text,
-        undefined,
-        IDEMPOTENCY_ANSWER_NOT_KEPT
-      );
-    }
-    const parsed = write.row.safeParse(value);
-    if (!parsed.success)
-      throw this.#missingWriteAnswer(
-        method,
-        url,
-        answer.response,
-        write,
-        answer.text,
-        parsed.error
-      );
-    return value as T;
-  }
-
-  #missingWriteAnswer(
-    method: string,
-    url: string,
-    response: Response,
-    write: WriteCall,
-    text: string,
-    cause?: unknown,
-    code: DispatchLandedCode = DISPATCH_ANSWER_LOST
-  ): Error {
-    const shown = requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING);
-    if (!rowStores(write.row))
-      return code === IDEMPOTENCY_ANSWER_NOT_KEPT && keyEchoed(response, write.key)
-        ? new DispatchAnswerNotKeptError(response.status, method, shown)
-        : new DispatchAnswerMissingError(response.status, method, shown, { cause });
-    if (keyEchoed(response, write.key))
-      return new DispatchWriteLandedError(code, response.status, method, shown, { cause });
-    const names =
-      keyNamedBack(response) === "" ? "naming no key back" : "naming another request's key back";
-    return new DispatchWriteUnsettledError(
-      this.#gatewayError(method, url, response, text, "the write's answer", true, {
-        advice: "the write may have reached Dispatch behind what answered it",
-        also: `${names}, `,
-      }),
-      write.progress.sent,
-      write.key
-    );
+  #writePayload<T>(answer: WriteAnswer): T {
+    return (answer.json === undefined ? answer.text : answer.json.value) as T;
   }
 
   async #writeAnswer<T>(
@@ -3664,7 +3527,7 @@ export class DispatchClient {
     options: WriteOptions = {}
   ): Promise<{ readonly status: number; readonly payload: T }> {
     const url = this.#url(path, options.query);
-    const write = this.#writeCall(method, url, row, options.key);
+    const write = this.#writeCall(method, url, row, options.key, options.progress, options.acceptReceipt);
     const answer = await this.#sendWrite(
       method,
       url,
@@ -3677,7 +3540,7 @@ export class DispatchClient {
     );
     return {
       status: answer.response.status,
-      payload: this.#writePayload<T>(method, url, answer, write),
+      payload: this.#writePayload<T>(answer),
     };
   }
 
@@ -3705,16 +3568,38 @@ export class DispatchClient {
   async recordSpecCheckResult(
     project: string,
     input: SpecCheckResultInput,
-    requestKey?: string
+    requestKey?: string | DispatchWriteOperation
   ): Promise<WithWriteRecipients<SpecCheckResult>> {
     const { commit, check, verdict, observed } = input;
     const body = { commit, check, verdict, observed };
+    const run = this.#credential.resultRun;
+    const acceptReceipt = (answer: WriteAnswer): boolean => {
+      if (answer.response.status !== 201 || run === undefined) return false;
+      let value: unknown;
+      try {
+        value = strictReportJson(answer.text);
+      } catch {
+        return false;
+      }
+      const parsed = WRITE_ROWS.recordSpecCheckResult.safeParse(value);
+      if (!parsed.success) return false;
+      const { predicate, subject } = parsed.data.attestation;
+      return subject[0].digest.gitCommit === commit &&
+        predicate.project === project &&
+        predicate.check === check &&
+        predicate.verdict === verdict &&
+        predicate.observed === cutObserved((observed ?? "").toWellFormed().replace(/\r\n?/g, "\n")) &&
+        predicate.run.repository === run.repository &&
+        predicate.run.check_run_id === run.checkRunId;
+    };
     return this.#write(
       "POST",
       ["api", "v1", "projects", project, "results"],
       WRITE_ROWS.recordSpecCheckResult,
       body,
-      { key: requestKey }
+      requestKey instanceof DispatchWriteOperation
+        ? { key: requestKey.key, progress: requestKey.progress, acceptReceipt }
+        : { key: requestKey, acceptReceipt }
     );
   }
 
@@ -3755,7 +3640,7 @@ export class DispatchClient {
         : { content: receipt?.body ?? JSON.stringify(body), type: "application/json" };
     const repeat: ReadRepeat | undefined = writes ? undefined : { spent: false };
     let sends = 0;
-    return this.#noRoute(async () => {
+    const attempt = async (): Promise<T> => {
       sends++;
       const {
         answer: response,
@@ -3795,21 +3680,24 @@ export class DispatchClient {
           .catch(() => undefined);
         if (answer !== undefined) return answer;
         if (priorRateLimit !== undefined) {
-          return this.#response<T>(method, url, priorRateLimit, writes, receipt.sensitive);
+          throw new DispatchWriteUnsettledError(
+            this.#writeFailure(priorRateLimit, receipt.sensitive),
+            presentations.length,
+            receipt.storedKey
+          );
         }
         const detail = "Dispatch did not return a receipt for this task report.";
         const message = `${detail} ${writes ? "The report may have reached Dispatch. " : ""}${receipt.retryWords}`;
         if (writes)
-          throw new DispatchGatewayError(
-            response.status,
-            detail,
-            receipt.retryWords,
-            message,
-            true
+          throw new DispatchWriteUnsettledError(
+            new DispatchServiceError("ANSWER_INVALID", response.status, detail),
+            presentations.length,
+            receipt.storedKey
           );
         throw new Error(message);
       });
-    }, signal);
+    };
+    return writes ? attempt() : this.#noRoute(attempt, signal);
   }
 
   async #read<T>(
@@ -3906,12 +3794,20 @@ export class DispatchClient {
     return refuse(`POST /${path.map((segment) => encodeURIComponent(segment)).join("/")}`);
   }
 
-  #writeCall(method: WriteMethod, url: string, row: WriteRow, key: string | undefined): WriteCall {
+  #writeCall(
+    method: WriteMethod,
+    url: string,
+    row: WriteRow,
+    key: string | undefined,
+    progress = writeProgress(),
+    acceptReceipt?: WriteCall["acceptReceipt"]
+  ): WriteCall {
     return {
       key: key ?? crypto.randomUUID(),
       request: `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)}`,
       row,
-      progress: { sent: 0, running: false, toldRunning: false },
+      progress,
+      acceptReceipt,
     };
   }
 
@@ -3947,7 +3843,7 @@ export class DispatchClient {
     const body: EncodedBody = { content: new Uint8Array(await encoded.arrayBuffer()), type };
     const write = this.#writeCall("POST", url, row, key);
     const answer = await this.#sendWrite("POST", url, body, "application/json", undefined, write);
-    return this.#writePayload<T>("POST", url, answer, write);
+    return this.#writePayload<T>(answer);
   }
 
   async #writingNothing<T>(path: readonly string[], row: WriteRow, body: unknown): Promise<T> {
@@ -4011,18 +3907,22 @@ export class DispatchClient {
       }
       return { status: response.status, payload: { message, status: response.status } };
     }
-    const {
-      answer: response,
-      priorRateLimit,
-      presentations,
-    } = await this.#send(
+    const escapedPath = this.#routePath(url);
+    const receiptKind = rawWriteKind(method, escapedPath);
+    const receipt: RawWriteReceiptRequest | undefined = receiptKind === undefined ? undefined : {
+      kind: receiptKind, nonce: crypto.randomUUID(), url: target, path: escapedPath, body: body ?? "",
+    };
+    const { answer: response, presentations } = await this.#send(
       method,
       url,
       writes,
       encoded,
       undefined,
       undefined,
-      writes ? { Prefer: WRITE_RECIPIENTS_PREFERENCE } : undefined,
+      writes ? {
+        Prefer: WRITE_RECIPIENTS_PREFERENCE,
+        ...(receipt === undefined ? {} : { [RAW_WRITE_REQUEST_HEADER]: receipt.nonce }),
+      } : undefined,
       writes ? undefined : { spent: false }
     );
     if (!response.ok) {
@@ -4031,24 +3931,7 @@ export class DispatchClient {
         payload: await this.#response(method, url, response, writes),
       };
     }
-    if (priorRateLimit !== undefined) {
-      const recovered = await this.#routeAnswer(method, url, response, presentations, writes).catch(
-        () => undefined
-      );
-      if (
-        recovered?.status !== 200 ||
-        !("payload" in recovered) ||
-        !RAW_EDIT_SUCCESS.safeParse(recovered.payload).success
-      ) {
-        return {
-          status: priorRateLimit.status,
-          payload: await this.#response(method, url, priorRateLimit, writes),
-        };
-      }
-      this.#answeredAtCut(url, response, read);
-      return recovered;
-    }
-    const answer = await this.#routeAnswer(method, url, response, presentations, writes);
+    const answer = await this.#routeAnswer(method, url, response, presentations, writes, receipt);
     this.#answeredAtCut(url, response, read);
     return answer;
   }
@@ -4058,7 +3941,8 @@ export class DispatchClient {
     url: string,
     response: Response,
     presentations: readonly Readonly<Record<string, string>>[],
-    writes: boolean
+    writes: boolean,
+    receipt?: RawWriteReceiptRequest
   ): Promise<RouteAnswer> {
     const bytes = new Uint8Array(await response.arrayBuffer());
     const credentials = new Set(this.#sent.with(this.token));
@@ -4083,11 +3967,24 @@ export class DispatchClient {
         if (text.includes("\\") && jsonHoldsCredential(json.value, credentials)) {
           throw new DispatchCredentialEchoError(response.status);
         }
+        if (receipt !== undefined) {
+          const checked = checkRawWriteReceipt(receipt, response, bytes, json.value);
+          if (!checked.confirmed) {
+            throw new DispatchWriteUnsettledError(
+              new DispatchRawReceiptError(response.status, checked.artifact, checked.lostOps),
+              1,
+              undefined
+            );
+          }
+        }
         return {
           status: response.status,
           payload: this.#payloadOf(method, url, { response, text, json }, writes),
         };
       }
+    }
+    if (receipt !== undefined) {
+      throw new DispatchWriteUnsettledError(new DispatchRawReceiptError(response.status), 1, undefined);
     }
     return {
       status: response.status,
@@ -4105,104 +4002,24 @@ export class DispatchClient {
     signal?: AbortSignal,
     headers?: Readonly<Record<string, string>>,
     repeat?: ReadRepeat,
-    report?: Pick<ReportResponse<unknown>, "caller" | "storedKey" | "sensitive"> & {
-      readonly firstSend: boolean;
-    }
+    report?: WriteReportSend
   ): Promise<SentRequest> {
+    if (writes) return this.#sendRawWrite(method, url, body, accept, signal, headers, report);
     const presentations: Readonly<Record<string, string>>[] = [];
-    let caller = report?.caller;
     const once = (): Promise<OneSend> =>
-      this.#sendOnce(
-        method,
-        url,
-        body,
-        accept,
-        signal,
-        headers,
-        writes,
-        presentations,
-        repeat,
-        report !== undefined,
-        caller
-      );
-    const resent = writes && sentAgainByBun(method);
-    const unsettled = (refusal: Error, attempts: number): Error =>
-      resent
-        ? new DispatchWriteUnsettledError(
-            refusal,
-            attempts,
-            headers?.[IDEMPOTENCY_KEY_HEADER],
-            undefined,
-            undefined,
-            true
-          )
-        : refusal;
-    let toldStale = false;
-    let current: SentRequest;
-    let received429: SentRequest | undefined;
-    const nativeReportSend =
-      report?.firstSend === true && this.fetchImpl === fetch && !defaultFetchUsesProxy();
+      this.#sendOnce(method, url, body, accept, signal, headers, false, presentations, repeat);
+    const limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
+    let refreshed = false;
     for (let attempt = 1; ; attempt++) {
-      let sent: OneSend;
-      try {
+      let sent = await once();
+      if (!refreshed && this.#credential.stale !== undefined && await tokenNotLive(sent.answer)) {
+        refreshed = true;
+        this.#credential.stale(undefined, sent.presented);
         sent = await once();
-        if (
-          !toldStale &&
-          this.#credential.stale !== undefined &&
-          (await tokenNotLive(sent.answer))
-        ) {
-          toldStale = true;
-          this.#credential.stale(undefined, sent.presented);
-          sent = await once();
-        }
-      } catch (error) {
-        if (received429 !== undefined) return received429;
-        throw error;
       }
       const { answer } = sent;
-      if (writes && answer.status === 429) {
-        received429 ??= { answer, presentations };
-        if (attempt > WAIT_OUT_RETRIES) return received429;
-        const basePath = new URL(`${this.#baseUrl}/`).pathname;
-        const path = new URL(url).pathname.slice(basePath.length - 1);
-        if (
-          report?.storedKey === undefined &&
-          !rawEditChecksDocument(
-            method,
-            path,
-            typeof body?.content === "string" ? body.content : undefined
-          )
-        ) {
-          return received429;
-        }
-        caller ??= new DispatchWriteCaller();
-        caller.confirm(this.#credential, sent.presented);
-        const wait =
-          (retryAfterMs(answer.headers) || WAIT_OUT_DEFAULT_MS) +
-          Math.random() * WAIT_OUT_JITTER_MS;
-        if (performance.now() + wait + WAIT_OUT_SEND_RESERVE_MS >= this.#deadlineAt) {
-          return received429;
-        }
-        try {
-          await (this.writeRetry.pause ?? pauseFor)(
-            wait,
-            signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal])
-          );
-        } catch {
-          return received429;
-        }
-        continue;
-      }
-      if (!answer.ok && received429 !== undefined) return received429;
       const refusal = await refusalToWaitOut(method, answer);
-      if (refusal === undefined) {
-        current = {
-          answer,
-          presentations,
-          ...(received429 === undefined ? {} : { priorRateLimit: received429.answer }),
-        };
-        break;
-      }
+      if (refusal === undefined) return { answer, presentations };
       const asked = retryAfterMs(answer.headers);
       const waitMs = asked || WAIT_OUT_DEFAULT_MS;
       const seconds = Math.ceil(waitMs / 1_000);
@@ -4211,75 +4028,126 @@ export class DispatchClient {
         `${refusal.error}; Dispatch refused ${attempt === 1 ? "1 attempt" : `${attempt} attempts`} ` +
         `with ${answer.status} ${refusal.code}`;
       if (attempt > WAIT_OUT_RETRIES) {
-        throw unsettled(
-          refusalError(
-            answer,
-            refusal,
-            asked > 0
-              ? `${refused}, waiting out its Retry-After between them, so wait ${seconds} s ` +
-                  "(Retry-After) and try again"
-              : `${refused}, waiting between them, and the last asked for no wait the client ` +
-                  `could use, so wait ${seconds} s and try again`
-          ),
-          attempt
-        );
+        throw refusalError(answer, refusal, asked > 0
+          ? `${refused}, waiting out its Retry-After between them, so wait ${seconds} s (Retry-After) and try again`
+          : `${refused}, waiting between them, and the last asked for no wait the client could use, so wait ${seconds} s and try again`);
       }
-      const pastDeadline =
-        asked > 0
-          ? `${refused}, and waiting the ${seconds} s it asks for (Retry-After) would pass the ` +
-            `client's deadline, so wait ${seconds} s and try again`
-          : `${refused}, and waiting ${seconds} s, as it asked for no wait the client could ` +
-            `use, would pass the client's deadline, so wait ${seconds} s and try again`;
+      const pastDeadline = asked > 0
+        ? `${refused}, and waiting the ${seconds} s it asks for (Retry-After) would pass the client's deadline, so wait ${seconds} s and try again`
+        : `${refused}, and waiting ${seconds} s, as it asked for no wait the client could use, would pass the client's deadline, so wait ${seconds} s and try again`;
       if (performance.now() + wait + WAIT_OUT_SEND_RESERVE_MS >= this.#deadlineAt) {
-        throw unsettled(refusalError(answer, refusal, pastDeadline), attempt);
+        throw refusalError(answer, refusal, pastDeadline);
       }
       try {
-        await (this.writeRetry.pause ?? pauseFor)(
-          wait,
-          signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal])
-        );
+        await (this.writeRetry.pause ?? pauseFor)(wait, limit);
       } catch (error) {
         if (signal?.aborted !== true && stoppedEvent(this.#signal, false, error) === "deadline") {
-          throw unsettled(refusalError(answer, refusal, pastDeadline), attempt);
+          throw refusalError(answer, refusal, pastDeadline);
         }
         throw error;
       }
     }
-    if (resent && !current.answer.ok) {
-      const refusal: unknown = await this.#response(
-        method,
-        url,
-        current.answer,
-        writes,
-        report?.sensitive
-      ).catch((error: unknown) => error);
-      if (
-        !(refusal instanceof Error) ||
-        sameForEveryCopy(method, url, refusal) ||
-        (nativeReportSend &&
-          presentations.length === 1 &&
-          refusal instanceof DispatchServiceError &&
-          refusal.fromDispatch &&
-          refusal.status === 503 &&
-          refusal.code === RUN_REPORT_PULL_IDENTITY_UNAVAILABLE)
-      ) {
-        throw refusal;
+  }
+
+  #routePath(url: string): string {
+    const basePath = new URL(`${this.#baseUrl}/`).pathname;
+    return new URL(url).pathname.slice(basePath.length - 1);
+  }
+
+  async #sendRawWrite(
+    method: string,
+    url: string,
+    body: EncodedBody | undefined,
+    accept: string,
+    signal: AbortSignal | undefined,
+    headers: Readonly<Record<string, string>> | undefined,
+    report?: WriteReportSend
+  ): Promise<SentRequest> {
+    const presentations: Readonly<Record<string, string>>[] = [];
+    const key = report?.storedKey;
+    const caller = key === undefined ? undefined : report?.caller ?? new DispatchWriteCaller();
+    const limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
+    const routeWaits = key !== undefined && this.#retryNoRoute ? [...NO_ROUTE_RETRY_DELAYS_MS] : [];
+    let firstRateLimit: WriteAnswer | undefined;
+    let refreshRefusal: WriteAnswer | undefined;
+    let attempts = 0;
+    const conclude = (answer: WriteAnswer, terminal = false) =>
+      new DispatchWriteUnsettledError(
+        this.#writeFailure(firstRateLimit ?? answer, report?.sensitive), attempts, key,
+        undefined, undefined, false, terminal
+      );
+    const nativeFirstReport =
+      key !== undefined && report?.firstSend === true && !report.recovering &&
+      this.fetchImpl === fetch && !defaultFetchUsesProxy();
+    for (;;) {
+      let sent: OneSend;
+      try {
+        sent = await this.#sendOnce(
+          method, url, body, accept, signal, headers, true, presentations, undefined,
+          report !== undefined, caller, report?.beforeSend, () => { attempts++; }
+        );
+      } catch (error) {
+        if (firstRateLimit !== undefined) throw conclude(firstRateLimit);
+        if (refreshRefusal !== undefined && !(error instanceof DispatchWriteUnsettledError)) {
+          throw conclude(refreshRefusal);
+        }
+        throw error;
       }
-      throw unsettled(refusal, 1);
+      if (sent.answer.ok && key === undefined) return { answer: sent.answer, presentations };
+      const answer = await writeAnswer(
+        sent.answer.ok ? sent.answer.clone() : sent.answer,
+        key !== undefined && keyEchoed(sent.answer, key),
+        undefined,
+        true
+      );
+      if (terminalMarker(answer)) throw conclude(answer, true);
+      if (sent.answer.ok) {
+        return {
+          answer: sent.answer, presentations,
+          ...(firstRateLimit === undefined ? {} : { priorRateLimit: firstRateLimit }),
+        };
+      }
+      const status = sent.answer.status;
+      if (tokenNotCheckedAnswer(status, answer.code)) throw conclude(answer);
+      if (status === 401 && answer.code === BROKER_TOKEN_NOT_ACTIVE && this.#credential.stale !== undefined &&
+          (key !== undefined || rawWriteKind(method, this.#routePath(url)) !== undefined) &&
+          refreshRefusal === undefined) {
+        this.#credential.stale(undefined, sent.presented);
+        if (key !== undefined && !limit.aborted) {
+          refreshRefusal = answer;
+          continue;
+        }
+      }
+      if (status === 429) {
+        firstRateLimit ??= answer;
+        const wait = (retryAfterMs(sent.answer.headers) || WAIT_OUT_DEFAULT_MS) + Math.random() * WAIT_OUT_JITTER_MS;
+        if (key !== undefined && attempts <= WAIT_OUT_RETRIES &&
+            performance.now() + wait + WAIT_OUT_SEND_RESERVE_MS < this.#deadlineAt) {
+          try {
+            await (this.writeRetry.pause ?? pauseFor)(wait, limit);
+          } catch {
+            throw conclude(answer);
+          }
+          continue;
+        }
+      }
+      if (key !== undefined && noWriteRoute(method, url, answer)) {
+        const delay = routeWaits.shift();
+        if (delay !== undefined) {
+          try {
+            await this.#sleep(jitteredDelay(delay), limit);
+          } catch {
+            throw conclude(answer);
+          }
+          if (performance.now() < this.#deadlineAt) continue;
+        }
+      }
+      if (nativeFirstReport && attempts === 1 && status === 503 &&
+          answer.code === RUN_REPORT_PULL_IDENTITY_UNAVAILABLE) {
+        throw this.#writeFailure(answer, report?.sensitive);
+      }
+      throw conclude(answer);
     }
-    if (!writes || !mayHaveReachedServer(current.answer.status)) return current;
-    const refusal: unknown = await this.#response(method, url, current.answer, writes).catch(
-      (error: unknown) => error
-    );
-    if (
-      refusal instanceof DispatchServiceError &&
-      refusal.fromDispatch &&
-      !storedNothing(refusal.status, refusal.code) &&
-      !tokenNotChecked(refusal)
-    ) {
-      throw new DispatchWriteUnsettledError(refusal, 1, undefined);
-    }
-    throw refusal;
   }
 
   async #present(
@@ -4310,7 +4178,9 @@ export class DispatchClient {
     presentations: Readonly<Record<string, string>>[],
     repeat?: ReadRepeat,
     retainReportStatus = false,
-    caller?: DispatchWriteCaller
+    caller?: DispatchWriteCaller,
+    beforeSend?: () => void,
+    sending?: () => void
   ): Promise<OneSend> {
     const limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
     const requested = {
@@ -4323,6 +4193,9 @@ export class DispatchClient {
     }
     const presented = await this.#present(method, url, limit, presentations);
     caller?.confirm(this.#credential, presented);
+    limit.throwIfAborted();
+    beforeSend?.();
+    sending?.();
     const request = (): string =>
       `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)}`;
     let answer: Response;
@@ -4337,9 +4210,8 @@ export class DispatchClient {
       if (!writes) throw error;
       const stop = stoppedEvent(limit, true, error);
       if (
-        (stop === "cancelled-in-flight" && !retainReportStatus) ||
         (error instanceof DispatchUnreachableError && error.reachedNothing) ||
-        (error instanceof AirlockTunnelRefusedError && !sentAgainByBun(method))
+        error instanceof AirlockTunnelRefusedError
       ) {
         throw error;
       }
@@ -4359,8 +4231,11 @@ export class DispatchClient {
     } catch (error) {
       if (status !== 429 && !(retainReportStatus && status === 400)) {
         const { event, failure } = bodyInterruption(limit, error, request(), status);
-        if (event === "cancelled-in-flight" && !retainReportStatus) throw error;
-        const last = failure instanceof Error ? failure : new Error(String(failure));
+        const last = new DispatchServiceError(
+          status >= 200 && status < 300 ? "ANSWER_INVALID" : `HTTP_${status}`,
+          status,
+          event === "body-broken" && failure instanceof Error ? failure.message : "The response body was interrupted."
+        );
         throw new DispatchWriteUnsettledError(
           last,
           1,
@@ -4438,7 +4313,7 @@ export class DispatchClient {
     let limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
     const { key, progress } = write;
     const stores = rowStores(write.row);
-    const resent = stores && sentAgainByBun(method);
+    const resent = stores && this.fetchImpl !== fetch && sentAgainByBun(method);
     const credential = via?.credential ?? this.#credential;
     const headers: Record<string, string> = {
       Accept: accept,
@@ -4469,8 +4344,8 @@ export class DispatchClient {
     const upload = bodyBytes >= STREAMED_BODY_MIN;
     const lastAsk = lastAskAt ?? this.#madeAt + inFlightWithinMs;
     const routeWaits = this.#retryNoRoute ? [...NO_ROUTE_RETRY_DELAYS_MS] : [];
-    let state: WriteState = "nothing-sent";
-    let deadTokenTold = false;
+    const canRefresh = stores && credential.stale !== undefined &&
+      (write.row === WRITE_ROWS.recordSpecCheckResult || write.row === WRITE_ROWS.docEdit);
     let started = this.#now();
     let paced = 1;
     let mayStartRunAt: number | undefined;
@@ -4478,7 +4353,6 @@ export class DispatchClient {
     let toldRunWait = false;
     let inFlight = false;
     let credentialFailure: unknown;
-    let login: string | undefined;
     const pastLastAsk = (): boolean => this.#now() > (runUntil ?? lastAsk);
     const attempt = async (): Promise<WriteAttempt> => {
       let presented: Readonly<Record<string, string>> | undefined;
@@ -4487,6 +4361,12 @@ export class DispatchClient {
         presented = await credential.headers(method, url, undefined, this.#credentialSignal(limit));
         this.#sent.note(presented);
         limit.throwIfAborted();
+        if (progress.sent !== 0 && pastLastAsk()) {
+          const failure = new DOMException("The write's resend cutoff has passed.", "TimeoutError");
+          return { event: "deadline", failure, presented };
+        }
+        if (stores) progress.caller.confirm(credential, presented);
+        if (progress.state === "nothing-sent") beforeSend?.();
       } catch (error) {
         return {
           event: stoppedEvent(limit, false, error) ?? credentialEvent(error),
@@ -4495,18 +4375,7 @@ export class DispatchClient {
           ...(error === limit.reason ? {} : { credentialFailure: error }),
         };
       }
-      const identity = credential.identity?.(presented);
-      if (state === "may-have-landed" && identity !== login) {
-        return {
-          event: "no-credential-final",
-          failure: new Error(
-            `${write.request} would present as another identity than the attempt before it (a sign-out, a sign-in or a session switch came between them), which Dispatch may key apart from the write, so it is not sent again`
-          ),
-          presented,
-        };
-      }
-      if (state === "nothing-sent") beforeSend?.();
-      const sent = { as: identity, with: presented, at: this.#now() };
+      const sent = { with: presented, at: this.#now() };
       progress.sent += 1;
       let response: Response;
       try {
@@ -4525,7 +4394,7 @@ export class DispatchClient {
           event:
             stoppedEvent(limit, true, error) ??
             (error instanceof AirlockTunnelRefusedError
-              ? proxyEvent(error.status, sentAgainByBun(method))
+              ? proxyEvent(error.status, resent)
               : error instanceof WriteAttemptSilent
                 ? "silence"
                 : error instanceof DispatchUnreachableError && error.reachedNothing
@@ -4540,17 +4409,23 @@ export class DispatchClient {
       const heard = { retryAfterMs: retryAfterMs(response.headers) };
       let answer: WriteAnswer;
       try {
-        answer = await writeAnswer(response, echoed, boundProxyAnswer(response, via), stores);
+        const proxy = this.fetchImpl === fetch ? boundProxyAnswer(response, via) : undefined;
+        answer = await writeAnswer(response, echoed, proxy, stores);
       } catch (error) {
         return {
-          ...bodyInterruption(limit, error, write.request, response.status),
+          event: bodyInterruption(limit, error, write.request, response.status).event,
+          failure: new DispatchServiceError(
+            response.ok ? "ANSWER_INVALID" : `HTTP_${response.status}`,
+            response.status,
+            "The response body was interrupted."
+          ),
           presented,
           sent,
           heard,
         };
       }
       return {
-        event: answerEvent(answer, credential.stale !== undefined && !deadTokenTold, stores),
+        event: answerEvent(answer, write, method, url, canRefresh && !progress.refreshed),
         answer,
         presented,
         sent,
@@ -4562,46 +4437,32 @@ export class DispatchClient {
       if (result.presented !== undefined) credentialFailure = undefined;
       if (result.credentialFailure !== undefined) credentialFailure = result.credentialFailure;
       if (result.sent !== undefined) {
-        login = result.sent.as;
         if (result.event !== "in-flight" || mayStartRunAt === undefined) {
           mayStartRunAt = result.sent.at;
         }
       }
-      if (result.event === "in-flight") progress.toldRunning = true;
       return result;
     };
     const waitStopped = (error: unknown): WriteAttempt => ({
-      ...(state === "nothing-sent" && error instanceof Error && error.name === "TimeoutError"
-        ? last
-        : {}),
+      ...last,
       event: stoppedEvent(limit, false, error) ?? "cancelled",
       failure: error,
     });
     let last = await next();
     let event = last.event;
-    let firstRateLimit: WriteAnswer | undefined;
     for (;;) {
-      if (stores && last.answer?.response.status === 429 && last.answer.proxy === undefined) {
-        firstRateLimit ??= last.answer;
+      if (stores && last.answer?.response.status === 429 && last.answer.proxy === undefined &&
+          !tokenNotCheckedAnswer(429, last.answer.code)) {
+        progress.firstRateLimit ??= last.answer;
       }
-      if (
-        firstRateLimit !== undefined &&
-        event === "judged" &&
-        last.answer?.code !== IDEMPOTENCY_KEY_COMMITTED
-      ) {
-        event = "unjudged";
-      }
-      const step = writeStep(state, event, stores);
-      state =
-        resent && last.answer !== undefined && step.action !== "settle"
-          ? "may-have-landed"
-          : step.state;
+      const step = writeStep(progress.state, event, stores);
+      progress.state = step.state;
       if ((event === "silence" || event === "in-flight") && !upload) {
         if (!stores) {
           inFlight = true;
         } else if (runUntil === undefined && mayStartRunAt !== undefined) {
           runUntil = Math.max(lastAsk, mayStartRunAt + runWithinMs);
-          progress.running = true;
+          progress.running = event === "silence";
           this.#extendOnce(runUntil - this.#now() + silenceMs);
           limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
         }
@@ -4613,25 +4474,23 @@ export class DispatchClient {
           }
           return last.answer;
         case "end":
-          throw await this.#endWrite(
+          throw this.#endWrite(
             method,
             url,
-            state,
             event === "exhausted" ? last.event : event,
-            write.row === WRITE_ROWS.recordSpecCheckResult
-              ? (firstRateLimit ?? last.answer)
-              : last.answer,
-            state === "nothing-sent" &&
+            last.answer,
+            progress.state === "nothing-sent" &&
               credentialFailure !== undefined &&
               (event === "deadline" || event === "cancelled")
               ? credentialFailure
               : last.failure,
             write,
-            event === "exhausted" && last.event === "no-route" && this.#retryNoRoute,
-            via
+            via,
+            last.sent === undefined
           );
         case "retry-at-once":
-          deadTokenTold = true;
+          progress.refreshed = true;
+          if (last.answer !== undefined) progress.rejectedCredential = last.answer;
           credential.stale?.(undefined, last.sent?.with);
           if (pastLastAsk()) {
             event = "exhausted";
@@ -4838,46 +4697,43 @@ export class DispatchClient {
     }
   }
 
-  async #endWrite(
+  #endWrite(
     method: string,
     url: string,
-    state: WriteState,
     event: WriteEvent,
-    answer: WriteAnswer | undefined,
+    latest: WriteAnswer | undefined,
     failure: unknown,
     write: WriteCall,
-    routeSpent: boolean,
-    via: ProxyTransport | undefined
-  ): Promise<unknown> {
+    via: ProxyTransport | undefined,
+    unsent: boolean
+  ): unknown {
     const { request, progress } = write;
-    const resent = rowStores(write.row) && sentAgainByBun(method);
-    if (
-      answer?.response.status === 409 &&
-      answer.code === IDEMPOTENCY_KEY_COMMITTED &&
-      !answer.echoed
-    ) {
-      return this.#missingWriteAnswer(method, url, answer.response, write, answer.text);
+    const { state } = progress;
+    const answer = progress.firstRateLimit ?? latest ?? (unsent ? progress.rejectedCredential : undefined);
+    const terminal = latest !== undefined && terminalMarker(latest);
+    if (!rowStores(write.row) && answer !== undefined) {
+      if (terminal && answer.code === IDEMPOTENCY_ANSWER_NOT_KEPT) {
+        return new DispatchAnswerNotKeptError(
+          answer.response.status, method, requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)
+        );
+      }
+      if (event === "no-route") return new DispatchNoRouteError();
+      if (answer.response.ok || terminal) {
+        return new DispatchAnswerMissingError(
+          answer.response.status, method, requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)
+        );
+      }
     }
     let own: unknown = failure;
     if (via !== undefined && answer?.proxy !== undefined) {
       own = this.#proxyRefusal(
-        request,
-        via,
-        answer.response.status,
-        answer.proxy.code,
-        answer.text,
-        state,
-        event
+        request, via, answer.response.status, answer.proxy.code, answer.text, state, event
       );
+    } else if (answer !== undefined) {
+      own = this.#writeFailure(answer);
     } else if (via !== undefined && failure instanceof AirlockTunnelRefusedError) {
       own = this.#proxyRefusal(
-        request,
-        via,
-        failure.status,
-        failure.proxyCode ?? failure.code,
-        "",
-        state,
-        event
+        request, via, failure.status, failure.proxyCode ?? failure.code, "", state, event
       );
     } else if (via !== undefined && failure instanceof DispatchUnreachableError) {
       own = unreachableThroughProxy(
@@ -4887,26 +4743,11 @@ export class DispatchClient {
         failure,
         state
       );
-    } else if (answer?.response.ok === true) {
-      if (!answer.echoed || !rowStores(write.row)) {
-        return this.#missingWriteAnswer(method, url, answer.response, write, answer.text);
-      }
-      const { status } = answer.response;
-      own = new Error(
-        answer.notJson
-          ? `${request} answered ${status} with ${bodyForText(answer.text, this.#sent.with(this.token), "JSON")}, though every Dispatch write answers JSON, so something in Dispatch's place answered`
-          : `${request} answered ${status} with a body that is not the JSON its Content-Type says`
-      );
-    } else if (answer !== undefined) {
-      own =
-        event === "no-route" && routeSpent && !resent
-          ? new DispatchNoRouteError()
-          : this.#payloadOrError(method, url, answer, rowStores(write.row));
     }
     if (state === "nothing-sent" && event === "silence" && own instanceof Error) {
       return new Error(`${request} ${own.message}.`, { cause: own });
     }
-    if (own instanceof DispatchWriteLandedError || state === "nothing-sent") return own;
+    if (state === "nothing-sent") return own;
     const last = own instanceof Error ? own : new Error(String(own));
     const running =
       progress.running && (event === "deadline" || event === "deadline-in-flight")
@@ -4916,13 +4757,35 @@ export class DispatchClient {
       running !== undefined || answer === undefined || answer.proxy !== undefined
         ? unansweredClause(event, request, last, running)
         : undefined;
+    const verification = latest !== undefined && tokenNotCheckedAnswer(latest.response.status, latest.code)
+      ? this.#writeFailure(latest)
+      : undefined;
     return new DispatchWriteUnsettledError(
-      last,
-      progress.sent,
-      write.key,
-      unanswered,
-      running,
-      resent
+      last, progress.sent, write.key, unanswered, running, false, terminal, verification
+    );
+  }
+
+  #writeFailure(answer: WriteAnswer, sensitive: readonly string[] = []): DispatchServiceError {
+    const { response } = answer;
+    const refusal = writeRefusalIn(answer.json);
+    const code = terminalMarker(answer)
+      ? answer.code
+      : response.ok ? "ANSWER_INVALID" : asErrorShape(answer.json?.value).code;
+    const tokens = [...this.#sent.with(this.token), ...sensitive];
+    const safe = typeof code === "string" && !tokens.some((token) => token !== "" && code.includes(token))
+      ? safeReportCode(code, response.status)
+      : `HTTP_${response.status}`;
+    const neutral = response.status < 400 || terminalMarker(answer) ||
+      tokenNotCheckedAnswer(response.status, answer.code) ||
+      (response.status === 401 && answer.code === BROKER_TOKEN_NOT_ACTIVE);
+    return new DispatchServiceError(
+      safe,
+      response.status,
+      neutral || refusal === undefined
+        ? "The response did not confirm the write."
+        : printable(excerpt(refusal.error, tokens)),
+      refusal === undefined ? {} : { ...refusal },
+      retryAfterMs(response.headers) || null
     );
   }
 
@@ -5022,14 +4885,6 @@ export class DispatchClient {
         });
       }
       if (!(response.status >= 300 && response.status < 400) && refusal !== undefined) {
-        if (response.status === 409 && refusal.code === IDEMPOTENCY_KEY_COMMITTED) {
-          throw new DispatchWriteLandedError(
-            IDEMPOTENCY_KEY_COMMITTED,
-            response.status,
-            method,
-            requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)
-          );
-        }
         throw refusalError(response, refusal);
       }
       throw this.#gatewayError(method, url, response, text, "Dispatch's error JSON", writes, {
@@ -5039,24 +4894,7 @@ export class DispatchClient {
     if (json === undefined && !NULL_BODY_STATUSES.has(response.status)) {
       throw this.#gatewayError(method, url, response, text, "JSON", writes, { sensitive });
     }
-    const replayed = response.headers.get(IDEMPOTENCY_REPLAYED_HEADER)?.trim() === "?1";
-    if (answerNotKept(response.status, replayed, payload)) {
-      throw new DispatchWriteLandedError(
-        IDEMPOTENCY_ANSWER_NOT_KEPT,
-        response.status,
-        method,
-        requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)
-      );
-    }
     return payload as T;
-  }
-
-  #payloadOrError(method: string, url: string, answer: WriteAnswer, writes: boolean): unknown {
-    try {
-      return this.#payloadOf(method, url, answer, writes);
-    } catch (error) {
-      return error;
-    }
   }
 
   #gatewayError(

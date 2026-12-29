@@ -49,6 +49,7 @@ import {
   DISPATCH_IN_PROCESS_DEADLINE_MS,
   DispatchClient,
   DispatchWriteLandedError,
+  DispatchWriteUnsettledError,
 } from "@legion/envoy-client/dispatch-http"
 import { sessionDirectory as dispatchSessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
@@ -1507,16 +1508,20 @@ function installPersonReplies(input: ChannelDeliveryInput, scope: PersonQueuePar
     target: DispatchDelivery,
     result: DeliveryReplyArgs,
     recipient: string,
-  ): Promise<boolean> => {
+  ): Promise<boolean | "unconfirmed"> => {
     try {
       await input.reply(target, result, recipient)
       return true
     } catch (error) {
       input.stderr(`envoy-channel: ${replyWarning(target.id, error)}\n`)
-      if (!(error instanceof DispatchWriteLandedError)) return false
+      const terminal = error instanceof DispatchWriteUnsettledError && error.terminalReply
+      if (!terminal && !(error instanceof DispatchWriteLandedError)) return false
       const notice = lostAnswerNotice(target, result, error)
-      if (notice !== undefined) input.tell?.(notice, recipient)
-      return true
+      if (notice !== undefined) {
+        if (input.tell !== undefined) input.tell(notice, recipient)
+        else input.stderr(`envoy-channel: ${notice}\n`)
+      }
+      return terminal ? "unconfirmed" : true
     }
   }
 
@@ -1771,7 +1776,11 @@ function startPersonDelivery(context: PersonDeliveryContext): StartedPersonDeliv
               return settleReturnedCommand(state, key, target, recipient)
             }
             if (write?.acceptedKind === "plain") {
-              await movedReply(target, { body: MOVED_ACCEPTED_SEND_REPLY }, recipient)
+              const reply = await movedReply(target, { body: MOVED_ACCEPTED_SEND_REPLY }, recipient)
+              if (reply === "unconfirmed") {
+                await state.handle(key)
+                return "done"
+              }
             }
             return "nak"
           })
@@ -2740,10 +2749,18 @@ function installRelay(
       giveBack()
       return undefined
     }
-    if (!handoff.handed || handoff.waits) handoff.claim.release()
     handoff.closing ??= handoff
       .replyOnClose()
-      .then((answer) => (answer === "nak" ? giveBack() : handoff.frame.done()))
+      .then((answer) => {
+        if (answer === "nak") giveBack()
+        else {
+          handoff.claim.settle()
+          handoff.frame.done()
+        }
+      }, (error: unknown) => {
+        giveBack()
+        throw error
+      })
     return handoff.closing
   }
 
@@ -2825,7 +2842,7 @@ function installRelay(
     } finally {
       owner.handoffs.delete(handoff)
     }
-    if (outcome === "withdrawn" || outcome === "refused" || outcome === "passed over") {
+    if (outcome === "done" || outcome === "withdrawn" || outcome === "refused" || outcome === "passed over") {
       claim.settle()
       frame.done()
       owner.delivery.persist()

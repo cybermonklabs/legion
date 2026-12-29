@@ -6,7 +6,8 @@ import {
   messageReplyCommand,
 } from "./delivery";
 import { commandLine } from "./dispatch-command";
-import { DispatchWriteLandedError, writeOutcomeUnknown } from "./dispatch-http";
+import { DispatchWriteLandedError, DispatchWriteUnsettledError, writeOutcomeUnknown } from "./dispatch-http";
+import { dispatchReadBack } from "./dispatch-read-back";
 import { fenceFor } from "./human-edit";
 
 interface LostWords {
@@ -32,6 +33,8 @@ const OUTCOME: LostWords = {
   held: "The outcome was",
   again: "send it again",
 };
+
+const REPLY: LostWords = { what: "the reply", held: "The reply was", again: "send it again" };
 
 function lostWords(
   delivery: DispatchDelivery,
@@ -97,6 +100,7 @@ function postNamed({ name }: PostCommands, delivery: DispatchDelivery): string {
 
 function quotedAnswer(held: string, result: DeliveryReplyArgs): string {
   const quoted = result.body ?? result.error ?? "";
+  if (quoted === "") return "";
   const fence = fenceFor(quoted);
   return `${held}:\n${fence}\n${quoted}\n${fence}`;
 }
@@ -123,6 +127,21 @@ export function lostAnswerNotice(
   result: DeliveryReplyArgs,
   error: unknown
 ): string | undefined {
+  if (error instanceof DispatchWriteUnsettledError && error.terminalReply) {
+    const { id, resource, issueKey } = delivery;
+    const base = resource === "message" && issueKey !== null
+      ? `/api/v1/issues/${encodeURIComponent(issueKey)}/messages`
+      : `/api/v1/${resource === "message" ? "messages" : "comments"}`;
+    const read = dispatchReadBack(`${base}/${encodeURIComponent(id)}`);
+    const commands = commandsOfEach(delivery);
+    const words = lostWords(delivery, result, error, /^[/!]/) ?? REPLY;
+    const detail = error.status === undefined ? error.code : `${error.status} ${error.code}`;
+    return [
+      `Dispatch may have stored ${words.what} ${postNamed(commands, delivery)} (${detail}).`,
+      quotedAnswer(words.held, result),
+      `Read the conversation before sending another reply with ${read}`,
+    ].filter(Boolean).join("\n");
+  }
   const commands = commandsOf(delivery);
   const words = lostWords(delivery, result, error, /^\//);
   if (commands === undefined || words === undefined) return undefined;
@@ -134,6 +153,9 @@ export function unstoredAnswerNotice(
   result: DeliveryReplyArgs,
   error: unknown
 ): string | undefined {
+  if (error instanceof DispatchWriteUnsettledError && error.terminalReply) {
+    return lostAnswerNotice(delivery, result, error);
+  }
   const words = lostWords(delivery, result, error, /^[/!]/);
   if (words === undefined) return undefined;
   return noticeOf(commandsOfEach(delivery), words, delivery, result, error);
@@ -147,10 +169,10 @@ export function waitingAnswerNotice(
   const words = lostWords(delivery, result, undefined, /^[/!]/);
   if (words === undefined) return undefined;
   return [
-    `The sign-in of this session is not accepted, so Dispatch did not store ${words.what} yet ${postNamed(commandsOfEach(delivery), delivery)}`,
+    `The sign-in of this session is not accepted. This session is waiting for confirmation of ${words.what} ${postNamed(commandsOfEach(delivery), delivery)}`,
     `The error is: ${reason}`,
     quotedAnswer(words.held, result),
-    "This session sends the same text again until Dispatch stores it. Do not send it yourself.",
+    "This session retries under the same key. Read the conversation before trying to send it yourself.",
   ].join("\n");
 }
 

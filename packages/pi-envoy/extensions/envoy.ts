@@ -100,7 +100,9 @@ import {
 import {
   DispatchServiceError,
   DispatchWriteLandedError,
+  DispatchWriteUnsettledError,
   stillRunningText,
+  writeOutcomeUnknown,
   writeStillRunning,
 } from "@legion/envoy-client/dispatch-http";
 import { forgetShownPictures, shownPictures } from "@legion/envoy-client/dispatch-picture-tools";
@@ -1952,6 +1954,7 @@ function installDispatchReply(
   const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
   const lost = lostAnswers((notice, session) => {
     if (!vars.shuttingDown && sessionOpen(session)) later.unwritten.sendNotice(notice);
+    else logger.warn(notice);
   });
   const postReply = async (
     delivery: DispatchDelivery,
@@ -1974,6 +1977,10 @@ function installDispatchReply(
       );
       return undefined;
     } catch (error) {
+      if (error instanceof DispatchWriteUnsettledError && error.terminalReply) {
+        lost.tell(delivery, result, replySessionID, error);
+        throw error;
+      }
       if (!(error instanceof DispatchWriteLandedError)) throw error;
       logger.warn("envoy: a reply landed on Dispatch, which gave no copy of its answer", {
         resource: delivery.resource,
@@ -2007,7 +2014,7 @@ function installDispatchReply(
   const postAnswer: typeof postDispatchReply = (delivery, result, session) =>
     lost.watch(delivery, result, session, postDispatchReply(delivery, result, session));
 
-  return { postReply, postDispatchReply, postAnswer, tellLost: lost.tell, typedPictures };
+  return { postDispatchReply, postAnswer, typedPictures };
 }
 
 type DispatchReplyPart = ReturnType<typeof installDispatchReply>;
@@ -2236,7 +2243,7 @@ interface PendingCommandHandoff {
   answer?: Promise<boolean>;
 }
 
-type MovedBtwReceipt = "pending" | "answered";
+type MovedBtwReceipt = "pending" | "answered" | "unconfirmed";
 
 function releaseWaitingHandoff(scope: {
   readonly owner: Relay;
@@ -2314,10 +2321,8 @@ function installPersonTurns(
     holdSession,
     releaseSession,
     underWay,
-    postReply,
     postDispatchReply,
     postAnswer,
-    tellLost,
     typedPictures,
     recordTake,
     unwritten,
@@ -2352,31 +2357,12 @@ function installPersonTurns(
     { readonly command: string; readonly finished: Promise<void>; stop: () => void }
   >();
 
-  const postTypedInputReply = async (
+  const postTypedInputReply = (
     delivery: DispatchDelivery,
     replySessionID: string,
     result: DeliveryReplyArgs,
     post = postAnswer
-  ): Promise<void> => {
-    try {
-      await post(delivery, result, replySessionID);
-    } catch (error) {
-      if (
-        !(error instanceof DispatchServiceError) ||
-        !error.fromDispatch ||
-        error.status >= 500 ||
-        error.status === 429
-      ) {
-        throw error;
-      }
-      await postReply(
-        delivery,
-        { ...result, body: `Dispatch refused the command report: ${error.message}` },
-        replySessionID
-      );
-      tellLost(delivery, result, replySessionID, error);
-    }
-  };
+  ): Promise<void> => post(delivery, result, replySessionID);
 
   type CommandReportAddress = CommandAddress &
     Pick<Exclude<CommandReceipt, PendingCommand>, "command_outcome">;
@@ -2395,11 +2381,17 @@ function installPersonTurns(
     const { promise, resolve, reject } = Promise.withResolvers<true>();
     answeringCommands.set(key, promise);
     void underWay(address.session_id, async () => {
-      await post();
+      let state: "answered" | "unconfirmed" = "answered";
       try {
-        markCommand(address, "answered", privateReceipt);
+        await post();
       } catch (error) {
-        logger.warn("envoy: Dispatch answered a command but Pi could not record its receipt", {
+        if (!(error instanceof DispatchWriteUnsettledError && error.terminalReply)) throw error;
+        state = "unconfirmed";
+      }
+      try {
+        markCommand(address, state, privateReceipt);
+      } catch (error) {
+        logger.warn("envoy: Pi could not record the local command reply outcome", {
           attempt: address.attempt,
           error: messageFor(error),
           messageID: address.message_id,
@@ -2527,7 +2519,7 @@ function installPersonTurns(
       const answering = answeringCommands.get(scoped);
       if (answering !== undefined) return answering;
       const current = vars.dispatchCommands.get(key);
-      if (current?.state === "answered") return true;
+      if (current?.state === "answered" || current?.state === "unconfirmed") return true;
       if (current?.state !== "pending") return false;
       if (!holdsPendingCommand({ owner, key })) return false;
       const running = runningShellCommands.get(owner.sessionID);
@@ -2718,7 +2710,7 @@ function installPersonTurns(
           }
         })
         .catch((error: unknown) => {
-          logger.warn("envoy: the reply to a person's typed input did not reach Dispatch", {
+          logger.warn("envoy: the reply to a person's typed input is unconfirmed", {
             attempt: delivery.attempt,
             error: messageFor(error),
             messageID: delivery.id,
@@ -2802,7 +2794,9 @@ function installPersonTurns(
           return;
         }
         logger.warn(
-          "envoy: Dispatch did not accept a direct message as this session's turn; it arrives as a card",
+          writeOutcomeUnknown(refusal.error)
+            ? "envoy: Dispatch did not confirm the accept of a direct message. It arrives as a card."
+            : "envoy: could not accept a direct message as this session's turn. It arrives as a card.",
           { ...fields, error: messageFor(refusal.error) }
         );
       },
@@ -2813,7 +2807,8 @@ function installPersonTurns(
     if (
       mark.state === "refuse" ||
       mark.state === "shell-too-late" ||
-      ((privateReceipt || !transcriptOpen) && (mark.state === "spent" || mark.state === "answered"))
+      ((privateReceipt || !transcriptOpen) &&
+        (mark.state === "spent" || mark.state === "answered" || mark.state === "unconfirmed"))
     ) {
       const { session_id, message_id, attempt, state, command_outcome } = mark;
       if (transcriptOpen && state === "answered") vars.dispatchCommands.set(key, mark);
@@ -2882,7 +2877,8 @@ function installPersonTurns(
     const unwritten = unwrittenBtwReceipts.get(file);
     if (unwritten !== undefined) return unwritten;
     try {
-      return readFileSync(file, "utf8") === "answered" ? "answered" : "pending";
+      const state = readFileSync(file, "utf8");
+      return state === "answered" || state === "unconfirmed" ? state : "pending";
     } catch (error) {
       if (!hasErrnoCode(error, "ENOENT")) throw error;
       return undefined;
@@ -2907,6 +2903,10 @@ function installPersonTurns(
       return true;
     })
       .catch((error: unknown) => {
+        if (error instanceof DispatchWriteUnsettledError && error.terminalReply) {
+          rememberMovedBtw(file, "unconfirmed");
+          return true;
+        }
         logger.warn("envoy: could not refuse a BTW returned by a closed relay", {
           attempt: delivery.attempt,
           error: messageFor(error),
@@ -3248,7 +3248,7 @@ function movedBtwReceiptStep(
       relayed.nak("other");
       return { result: undefined };
     }
-    if (receipt === "answered") {
+    if (receipt === "answered" || receipt === "unconfirmed") {
       relayed.done();
       owner.delivery.persist();
       return { result: undefined };
@@ -3412,7 +3412,7 @@ function* acceptPersonTurn(
     if (inFlight !== undefined) yield* awaited(inFlight);
     if (relayOpen(owner)) {
       resumedCommand = vars.dispatchCommands.get(key) ?? returnedShells.get(scoped)?.receipt;
-      if (resumedCommand?.state !== "answered" && resumedCommand?.state !== "spent") {
+      if (resumedCommand?.state !== "answered" && resumedCommand?.state !== "unconfirmed" && resumedCommand?.state !== "spent") {
         const late = readLateCommandReceipt(process.env, address);
         if (late !== undefined) {
           vars.dispatchCommands.set(key, late);
@@ -3656,7 +3656,7 @@ function dispatchCommandStep(
       finishCommand(answering);
       return "handled";
     }
-    if (command.state === "spent" || command.state === "answered") {
+    if (command.state === "spent" || command.state === "answered" || command.state === "unconfirmed") {
       releaseWaitingHandoff({ owner, held });
       return taken();
     }

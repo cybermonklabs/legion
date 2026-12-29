@@ -1,6 +1,6 @@
 import type { Actor, ArtifactUploadResponse, CreateArtifactInput } from "@legion/contracts";
 import { type DispatchOrigin, defaultExec, resolveOrigin } from "../dispatch-cwd";
-import { DispatchWriteLandedError } from "../dispatch-http";
+import { writeOutcomeUnknown } from "../dispatch-http";
 import type { Owner } from "../dispatch-owner";
 import { shownPictures, textWithPictures } from "../dispatch-picture-tools";
 import { ToolInputError } from "../tool-input-errors";
@@ -65,9 +65,9 @@ export async function commandContext(
       owner,
       (picture) =>
         upload(picture).catch((error: unknown) => {
-          if (!(error instanceof DispatchWriteLandedError)) throw error;
+          if (!writeOutcomeUnknown(error)) throw error;
           throw new Error(
-            `${error.message} That was a picture uploaded before this call's own write, so nothing else was written: run the call again, which uploads it as its next version.`,
+            `${messageFor(error)} The picture upload preceded this command's write. Check the destination's artifacts before you send it again.`,
             { cause: error }
           );
         }),

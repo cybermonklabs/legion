@@ -1,5 +1,5 @@
 import type { SpecCheckResult, SpecCheckRunRead } from "@legion/contracts";
-import type { DispatchClient } from "../dispatch-http";
+import type { DispatchClient, DispatchWriteOperation } from "../dispatch-http";
 import { printable, printableJson } from "../runner-log";
 import { printsJson } from "./as-of";
 import { type DispatchToolResult, optionalBoolean, optionalString, stringArg } from "./context";
@@ -9,7 +9,7 @@ import { withWriteRecipients } from "./results";
 export async function specCheckResultCommand(
   client: DispatchClient,
   args: Record<string, unknown>,
-  requestKey?: string
+  requestKey?: string | DispatchWriteOperation
 ): Promise<DispatchToolResult> {
   const project = stringArg(args, "project");
   const observed = optionalString(args, "observed");

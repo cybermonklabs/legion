@@ -2285,6 +2285,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	}
 	s.publish(r.Context(), appendedEvents(published...)...)
 	responsePayload.LostOps = lostOps(ledger, artifact.ID)
+	markRawWriteReceipt(r, prepareRawWriteReceipt(r, body), artifact.ID)
 	blocks := &editBlocks{
 		DecisionBlocksAdded: len(edit.AddedAskBlocks),
 		DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor,

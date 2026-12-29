@@ -1,5 +1,4 @@
 import { type ISSUE_STATUS_OPTIONS, ISSUE_UPDATE_PATCH_FIELDS } from "@legion/contracts";
-import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import { commandLine } from "../dispatch-command";
 import {
   AirlockRefusedError,
@@ -7,10 +6,11 @@ import {
   DispatchGatewayError,
   DispatchNoRouteError,
   DispatchServiceError,
-  type DispatchWriteUnsettledError,
-  tokenNotChecked,
+  DispatchUnreachableError,
+  DispatchWriteUnsettledError,
 } from "../dispatch-http";
 import type { Owner } from "../dispatch-owner";
+import { dispatchReadBack } from "../dispatch-read-back";
 import { messageFor } from "../errors";
 import { optionalString } from "./context";
 import { withWriteRecipients } from "./results";
@@ -75,15 +75,27 @@ export function parentStatusConflictLines(
   tool: string,
   args: Readonly<Record<string, unknown>>
 ): string[] | undefined {
-  if (!dispatchAnswered(error, 409) || error.code !== "PARENT_STATUS_CONFLICT") return undefined;
-  const issues = error.issues ?? [];
+  const unsettled = unsettledWrite(error);
+  const answer = unsettled?.last ?? error;
+  if (!dispatchAnswered(answer, 409) || answer.code !== "PARENT_STATUS_CONFLICT") return undefined;
+  const issues = answer.issues ?? [];
+  if (unsettled !== undefined) {
+    const changed = answer.changed ?? [];
+    const reads = [...new Set([...issues.map(({ key }) => key), ...changed.map(({ key }) => key)])];
+    return [
+      messageFor(error),
+      ...issues.map((issue) => `${issue.key} [${issue.status}] ${issue.title}`),
+      ...(changed.length === 0 ? [] : [`The response reports changes to ${changed.map(({ key, status }) => `${key} [${status}]`).join(", ")}.`]),
+      ...reads.map((key) => `Read ${key} before another write with ${dispatchReadBack(`/api/v1/issues/${encodeURIComponent(key)}`)}`),
+    ];
+  }
   if (issues.length === 0) return undefined;
   const parents = issues.filter((issue) => issue.relation === "parent").map(({ key }) => key);
   const below = issues.filter(
     (issue) => issue.relation === "child" || issue.relation === "descendant"
   );
   return [
-    messageFor(error),
+    messageFor(answer),
     ...issues.map((issue) => `${issue.key} [${issue.status}] ${issue.title}`),
     ...nextSteps(tool, args, parents, {
       holds: below.length > 0,
@@ -202,10 +214,15 @@ export function writeMayHaveLanded(error: unknown): boolean {
   if (error instanceof DispatchGatewayError) return error.mayHaveReachedDispatch;
   if (error instanceof AirlockRefusedError || error instanceof AirlockTunnelRefusedError)
     return false;
-  return (
-    !(error instanceof DispatchServiceError) ||
-    (mayHaveReachedServer(error.status) && !tokenNotChecked(error))
-  );
+  return !(error instanceof DispatchUnreachableError && error.reachedNothing);
+}
+
+export function unsettledWrite(error: unknown): DispatchWriteUnsettledError | undefined {
+  for (let cause = error; cause instanceof Error; cause = cause.cause) {
+    if (cause instanceof DispatchWriteUnsettledError) return cause;
+    if (cause.cause === cause) break;
+  }
+  return undefined;
 }
 
 export interface ClosingNote {
@@ -248,7 +265,7 @@ export const closeRecoveryAdvice = {
         afterRead.option === "include_children"
           ? "the current status of the descendants"
           : "the current parent links of the direct children";
-      return `${posted} ${close} ${read} Check ${scope} before deciding what remains of the status change. Leave the reason in its existing message.`;
+      return `${posted} ${close} ${read} Use the same issue GET for affected children. Check ${scope} before deciding what remains of the status change. Leave the reason in its existing message.`;
     }
     const { status, expectedSequence } = afterRead.open;
     const patch = commandLine("dispatch_api", {

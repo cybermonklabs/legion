@@ -656,27 +656,26 @@ describe.skipIf(!dispatchStackEnabled)(
       }, 120_000);
     }
 
-    test("a write whose 201 echoes its key and gives no stored result counts as written, and its line says that the answer was lost", async () => {
+    test("an echoed 201 with no result gives read-back after one send", async () => {
       const checkout = checkoutOf("answer-lost", SPEC_WITHOUT_SECOND);
       const { seen, server } = answeringDispatch(true);
       try {
         const reported = await lastStep(checkout, jobOf(checkout, 951), "go-test-all-pass.jsonl", {
           dispatchUrl: `http://127.0.0.1:${server.port}`,
         });
-        expect({ ...stepAnswer(reported), posts: seen.posts }).toEqual({
-          code: 0,
-          lines: [
-            {
-              check: PROBE,
-              outcome: "pass",
-              exit: 0,
-              result_id: "",
-              why: "the result was stored, and its answer was lost on the way back (ANSWER_LOST), so its id is unknown",
-            },
-          ],
-          counted: "1 results written, 0 calls failed",
+        const answer = stepAnswer(reported);
+        expect({ ...answer, posts: seen.posts }).toMatchObject({
+          code: 1,
+          lines: [{ check: PROBE, outcome: "pass", exit: 1, result_id: "" }],
+          counted: "0 results written, 1 calls failed",
           posts: 1,
         });
+        const why = answer.lines[0]?.why ?? "";
+        expect(why).toContain("201");
+        expect(why).toContain("ANSWER_INVALID");
+        expect(why).toContain(
+          `dispatch api --path "/api/v1/projects/${running().project}/results?commit=${checkout.sha}&check=${PROBE}"`
+        );
         expect(seen.keys[0]).toMatch(/^\S+$/);
       } finally {
         server.stop(true);
@@ -696,14 +695,13 @@ describe.skipIf(!dispatchStackEnabled)(
           code: answer.code,
           lines: answer.lines.map(({ why, ...line }) => ({
             ...line,
-            unknown:
-              /^the write went out and no answer said whether Dispatch stored it \([^()\s]+\): a second run of the step is safe, since Dispatch keeps each result$/.test(
-                why
-              ),
+            unknown: why.includes("Dispatch may have stored the result.") &&
+              why.includes("201. ANSWER_INVALID") &&
+              why.includes(`dispatch api --path "/api/v1/projects/${running().project}/results?commit=${checkout.sha}&check=${PROBE}"`),
             why,
           })),
           counted: answer.counted,
-          posted: seen.posts > 0,
+          posts: seen.posts,
         }).toEqual({
           code: 1,
           lines: [
@@ -717,7 +715,7 @@ describe.skipIf(!dispatchStackEnabled)(
             },
           ],
           counted: "0 results written, 1 calls failed",
-          posted: true,
+          posts: 1,
         });
       } finally {
         server.stop(true);
@@ -753,7 +751,8 @@ describe.skipIf(!dispatchStackEnabled)(
         const reported = await lastStep(checkout, jobOf(checkout, 953), "go-test-all-pass.jsonl", {
           dispatchUrl: `http://127.0.0.1:${server.port}`,
         });
-        expect({ ...stepAnswer(reported), posts: seen.posts }).toEqual({
+        const answer = stepAnswer(reported);
+        expect({ ...answer, posts: seen.posts }).toEqual({
           code: 1,
           lines: [
             {
@@ -761,12 +760,13 @@ describe.skipIf(!dispatchStackEnabled)(
               outcome: "pass",
               exit: 1,
               result_id: "",
-              why: "the write went out and no answer said whether Dispatch stored it (HTTP_201): a second run of the step is safe, since Dispatch keeps each result",
+              why: expect.stringContaining(`dispatch api --path "/api/v1/projects/${running().project}/results?commit=${checkout.sha}&check=${PROBE}"`),
             },
           ],
           counted: "0 results written, 1 calls failed",
           posts: 1,
         });
+        expect(answer.lines[0]?.why).toContain("201. ANSWER_INVALID");
       } finally {
         server.stop(true);
       }

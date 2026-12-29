@@ -207,10 +207,6 @@ func TestEachAnswerOfTheDispatchCommand(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "ci-report")
 	p := newProbe(t)
-	landed := func(code string) string {
-		return "the result was stored, and its answer was lost on the way back (" + code + "), so its id is unknown"
-	}
-	const unknownWhy = "the write went out and no answer said whether Dispatch stored it (ECONNRESET): a second run of the step is safe, since Dispatch keeps each result"
 	grantEndedWhy := func(printed string) string { return grantEnded + " The dispatch command printed: " + printed }
 	for _, row := range []struct {
 		name, mode string
@@ -218,33 +214,34 @@ func TestEachAnswerOfTheDispatchCommand(t *testing.T) {
 		lines      []line
 		counted    string
 		grantEnds  int
+		unknown    string
 	}{
-		{"a write that landed with its answer lost is a result: its line says so, with no id, and it is no failure (KEY_COMMITTED)",
-			"landed", 0, p.answered(0, landed(contracts.IdempotencyKeyCommitted)), "3 results written, 0 calls failed", 0},
-		{"a write that landed with its answer lost is a result: its line says so, with no id, and it is no failure (ANSWER_LOST)",
-			"answer-lost", 0, p.answered(0, landed(answerLost)), "3 results written, 0 calls failed", 0},
-		{"a write whose outcome is unknown is a failure that names its code, and never a stored result",
-			"unknown", 1, p.answered(1, unknownWhy), "0 results written, 3 calls failed", 0},
-		{"a write whose outcome is unknown is a failure that names its code, and never a stored result, when the command exits 0",
-			"unknown-exit-0", 1, p.answered(0, unknownWhy), "0 results written, 3 calls failed", 0},
-		{"a call that exits 0 and prints neither an id nor a landed write fails its check and exits 1",
-			"no-id", 1, p.answered(0, "the dispatch command exited 0 and printed no stored result with an id"), "0 results written, 3 calls failed", 0},
+		{"a legacy KEY_COMMITTED child is unconfirmed",
+			"landed", 1, nil, "0 results written, 3 calls failed", 0, contracts.IdempotencyKeyCommitted},
+		{"a legacy ANSWER_LOST child is unconfirmed",
+			"answer-lost", 1, nil, "0 results written, 3 calls failed", 0, answerLost},
+		{"a nonzero child with unknown outcome gives read-back",
+			"unknown", 1, nil, "0 results written, 3 calls failed", 0, "ECONNRESET"},
+		{"a zero-exit child with unknown outcome gives read-back",
+			"unknown-exit-0", 1, nil, "0 results written, 3 calls failed", 0, "ECONNRESET"},
+		{"a zero-exit child without a receipt gives read-back",
+			"no-id", 1, nil, "0 results written, 3 calls failed", 0, ""},
 		{"a write the airlock refused prints its words on each recorded check and exits 1",
-			"refuse", 1, p.answered(1, noPlaceholderLine), "0 results written, 3 calls failed", 0},
+			"refuse", 1, p.answered(1, noPlaceholderLine), "0 results written, 3 calls failed", 0, ""},
 		{"a write refused 407 at the CONNECT names the grant's end and GRANT_NOT_LIVE on its line",
-			"grant-ended", 1, p.answered(1, grantEndedWhy(tunnelRefused407Line)), "0 results written, 3 calls failed", 3},
+			"grant-ended", 1, p.answered(1, grantEndedWhy(tunnelRefused407Line)), "0 results written, 3 calls failed", 3, ""},
 		{"a write the airlock refused GRANT_NOT_LIVE inside an open tunnel names the grant's end on its line",
-			"grant-refused", 1, p.answered(1, grantEndedWhy(grantRefusedLine)), "0 results written, 3 calls failed", 3},
-		{"a write whose outcome GRANT_NOT_LIVE left unknown names the grant's end on its line",
-			"grant-ended-unknown", 1, p.answered(1, grantEndedWhileOut), "0 results written, 3 calls failed", 3},
-		{"a write whose outcome a refused tunnel left unknown names the refusal and both of its statuses, and not the grant's end alone",
-			"tunnel-unknown", 1, p.answered(1, tunnelRefusedWhileOut), "0 results written, 3 calls failed", 0},
+			"grant-refused", 1, p.answered(1, grantEndedWhy(grantRefusedLine)), "0 results written, 3 calls failed", 3, ""},
+		{"an unknown result after GRANT_NOT_LIVE gives read-back",
+			"grant-ended-unknown", 1, nil, "0 results written, 3 calls failed", 0, grantNotLive},
+		{"an unknown result after a refused tunnel gives read-back",
+			"tunnel-unknown", 1, nil, "0 results written, 3 calls failed", 0, "AIRLOCK_TUNNEL_REFUSED"},
 		{"a 503 of the tunnel is no end of the grant, and its line holds the command's words alone",
-			"tunnel-503", 1, p.answered(1, tunnelRefused503Line), "0 results written, 3 calls failed", 0},
+			"tunnel-503", 1, p.answered(1, tunnelRefused503Line), "0 results written, 3 calls failed", 0, ""},
 		{"a 407 of the tunnel whose code is not GRANT_NOT_LIVE is no end of the grant, and its line holds the command's words alone",
-			"tunnel-407-other", 1, p.answered(1, tunnelRefused407Line), "0 results written, 3 calls failed", 0},
+			"tunnel-407-other", 1, p.answered(1, tunnelRefused407Line), "0 results written, 3 calls failed", 0, ""},
 		{"a grant that ends after the first call keeps that call's result and names the end on each later line",
-			"ends-after-first", 1, p.endsAfterFirst(), "1 results written, 2 calls failed", 2},
+			"ends-after-first", 1, p.endsAfterFirst(), "1 results written, 2 calls failed", 2, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -254,7 +251,22 @@ func TestEachAnswerOfTheDispatchCommand(t *testing.T) {
 			if got.code != row.code {
 				t.Errorf("exit %d, want %d; stderr:\n%s", got.code, row.code, got.stderr)
 			}
-			expectLines(t, got.stdout, row.lines)
+			wantLines := row.lines
+			if wantLines == nil {
+				wantLines = p.answered(1, "")
+				for i := range wantLines {
+					line := &wantLines[i]
+					if line.Exit == nil {
+						continue
+					}
+					line.Why = "Dispatch may have stored the result."
+					if row.unknown != "" {
+						line.Why += " " + row.unknown + "."
+					}
+					line.Why += fmt.Sprintf(` Read it before submitting another write using a signed-in credential: dispatch api --path "/api/v1/projects/ACME/results?commit=%s&check=%s"`, commit, line.Check)
+				}
+			}
+			expectLines(t, got.stdout, wantLines)
 			expectCalls(t, stub, p.wantCalls(t, commit))
 			if want := "; " + row.counted + "\n"; !strings.HasSuffix(got.stderr, want) {
 				t.Errorf("stderr does not end with %q:\n%s", want, got.stderr)

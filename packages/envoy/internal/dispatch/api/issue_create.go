@@ -76,9 +76,13 @@ type createIssueInput struct {
 
 func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	var input createIssueInput
-	if err := decodeJSON(r, &input); err != nil {
+	body, err := decodeJSONBody(r, &input)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if receipt := prepareRawWriteReceipt(r, body); receipt != nil {
+		r = r.WithContext(context.WithValue(r.Context(), rawIssueReceiptKey{}, receipt))
 	}
 	s.createIssueFrom(w, r, input, nil)
 }
@@ -621,6 +625,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	suggestions.LikelyDuplicate = outcome.LikelyDuplicate
 	suggestions.NearCopyCheck = outcome.NearCopyCheck
 	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &issue)
+	markRawIssueReceipt(r, key)
 	WriteJSON(w, http.StatusCreated, withSuggestions(issue, advice, suggestions))
 }
 
@@ -859,6 +864,7 @@ func (s *server) respondWithExistingExternalIssue(
 		record:  true,
 	}, relatedReasonAlreadyExists, "Dispatch already holds this issue; nothing was created")
 	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &existing)
+	markRawIssueReceipt(r, existingKey)
 	WriteJSON(w, http.StatusOK, withSuggestions(existing, advice, suggestions))
 }
 

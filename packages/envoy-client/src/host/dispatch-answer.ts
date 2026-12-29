@@ -6,6 +6,7 @@ import {
   DispatchServiceError,
   DispatchUnreachableError,
   DispatchWriteLandedError,
+  DispatchWriteOperation,
   DispatchWriteUnsettledError,
   refusedForGood,
   signInNotAccepted,
@@ -44,6 +45,7 @@ interface DispatchAnswerSend {
 
 export type DispatchAnswerEnd =
   | { readonly kind: "stored" }
+  | { readonly kind: "unknown"; readonly error: DispatchWriteUnsettledError }
   | { readonly kind: "refused"; readonly error: DispatchServiceError };
 
 function mayHaveStored(error: unknown): error is Error {
@@ -65,6 +67,7 @@ export async function sendDispatchAnswer({
   let signInLostAt: number | undefined;
   let waitTold = false;
   let unsettled: DispatchWriteUnsettledError | undefined;
+  const request = { ...ONE_REQUEST, signal, deliveryReplyWrite: new DispatchWriteOperation() };
   const { target } = delivery.replyFields;
   const answer = `${delivery.resource} ${delivery.id}`;
   const attempt = `${target === undefined ? answer : `${answer}:${target}`}:${delivery.attempt}`;
@@ -80,9 +83,14 @@ export async function sendDispatchAnswer({
   };
   for (;;) {
     try {
-      await post(ONE_REQUEST);
+      await post(request);
       return { kind: "stored" };
     } catch (error) {
+      if (error instanceof DispatchWriteUnsettledError && error.terminalReply) {
+        const text = unstoredAnswerNotice(delivery, result, error);
+        if (text !== undefined) await tell({ id: `answer-lost:${attempt}`, text, beforeRecord: true });
+        return { kind: "unknown", error };
+      }
       const refused = error instanceof DispatchServiceError && refusedForGood(error);
       if (refused || error instanceof DispatchWriteLandedError) {
         const text = unstoredAnswerNotice(delivery, result, refused ? (unsettled ?? error) : error);

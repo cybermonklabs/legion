@@ -6,7 +6,9 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -128,7 +130,7 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 	}
 	environ := slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		name, _, _ := strings.Cut(variable, "=")
-		return slices.Contains(oidcRequestVars, name)
+		return name == oauthwire.AirlockResultRunEnv || slices.Contains(oidcRequestVars, name)
 	})
 	released, err := releasedVariables(environ, nil, nil, release)
 	if err != nil {
@@ -144,6 +146,15 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets result-grant: %s\n", redact.OneLine(err.Error()))
 		return 1
+	}
+	if run := grant.ResultRun; run != nil {
+		data, err := json.Marshal(struct {
+			oauthwire.ResultRun
+			PlaceholderSHA256 string `json:"placeholder_sha256"`
+		}{*run, fmt.Sprintf("%x", sha256.Sum256([]byte(grant.Placeholder)))})
+		if err == nil {
+			environment = append(environment, oauthwire.AirlockResultRunEnv+"="+string(data))
+		}
 	}
 	if err := syscall.Exec(path, command, environment); err != nil {
 		fmt.Fprintln(stderr, "agent-secrets result-grant: could not execute the command")

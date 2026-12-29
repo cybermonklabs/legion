@@ -1,6 +1,7 @@
 package oauthwire
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -95,6 +96,8 @@ const (
 	AirlockResultsWord        = "result"
 	ExtraGrantID              = "grant_id"
 	ExtraProxy                = "proxy"
+	ExtraResultRun            = "result_run"
+	AirlockResultRunEnv       = "DISPATCH_RESULTS_RUN"
 )
 
 // AirlockRelease is how a command reaches the values the airlock holds back: the proxy it sends
@@ -214,6 +217,66 @@ type CIRun struct {
 	RunnerEnvironment string `json:"runner_environment"`
 	// CheckRunID is the check run of the job the token was minted in.
 	CheckRunID string `json:"check_run_id"`
+}
+
+// ResultRun is the admitted repository and check run returned with a result placeholder.
+type ResultRun struct {
+	Repository string `json:"repository"`
+	CheckRunID string `json:"check_run_id"`
+}
+
+// ResultRunFromAnswer reads usable metadata without changing the placeholder trade's outcome.
+func ResultRunFromAnswer(answer []byte) *ResultRun {
+	outer := distinctMembers(answer)
+	run := distinctMembers(outer[ExtraResultRun])
+	if len(run) != 2 {
+		return nil
+	}
+	var projection ResultRun
+	if json.Unmarshal(run["repository"], &projection.Repository) != nil ||
+		json.Unmarshal(run["check_run_id"], &projection.CheckRunID) != nil {
+		return nil
+	}
+	if !resultRepository.MatchString(projection.Repository) {
+		return nil
+	}
+	_, name, _ := strings.Cut(projection.Repository, "/")
+	if name == "." || name == ".." {
+		return nil
+	}
+	if _, ok := positiveDecimal(projection.CheckRunID); !ok {
+		return nil
+	}
+	return &projection
+}
+
+var resultRepository = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9._-]+$`)
+
+func distinctMembers(encoded []byte) map[string]json.RawMessage {
+	if !json.Valid(encoded) {
+		return nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(encoded))
+	if start, err := decoder.Token(); err != nil || start != json.Delim('{') {
+		return nil
+	}
+	members := make(map[string]json.RawMessage)
+	for decoder.More() {
+		token, err := decoder.Token()
+		name, ok := token.(string)
+		if err != nil || !ok {
+			return nil
+		}
+		if _, duplicate := members[name]; duplicate {
+			return nil
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil
+		}
+		members[name] = value
+	}
+	return members
 }
 
 type Run struct {

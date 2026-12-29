@@ -7,13 +7,14 @@ import {
   AirlockTunnelRefusedError,
   DISPATCH_WRITE_RETRY,
   DispatchClient,
-  DispatchWriteLandedError,
+  DispatchWriteOperation,
   DispatchWriteUnsettledError,
-  tokenNotChecked,
   writeOutcomeUnknown,
 } from "../dispatch-http";
+import { resultReadBack } from "../dispatch-read-back";
 import { messageFor } from "../errors";
 import { printable, printableJson, printableLine } from "../runner-log";
+import { stringArg } from "./context";
 import { ToolInputError } from "../tool-input-errors";
 import { OK, REFUSED, USAGE } from "./exit-codes";
 import { specCheckResultCommand } from "./spec-check-results";
@@ -46,28 +47,20 @@ function airlockRefused(status: number, code: string | undefined, said: string):
   );
 }
 
-type JobResultRecovery =
-  | { readonly kind: "unknown"; readonly code: string }
-  | {
-      readonly kind: "token-refusal";
-      readonly stage: "token-verification";
-      readonly handlerRan: false;
-      readonly action: "stop-at-bound";
-      readonly status: number;
-      readonly code: string;
-      readonly boundMs: number;
-      readonly message: string;
-    };
+interface JobResultRecovery {
+  readonly code: string;
+  readonly status?: number | undefined;
+  readonly readBack: string;
+}
 
 export const jobResultRecoveryAdvice = {
   render(recovery: JobResultRecovery): string {
-    if (recovery.kind === "unknown") {
-      return printableJson(JSON.stringify({ write_outcome_unknown: recovery.code }));
-    }
-    return printableLine(
-      "Dispatch refused this attempt while verifying the job token, before the result handler ran. " +
-        `No further attempt fits within this command's ${recovery.boundMs / 1_000} s limit. ${recovery.message}`
-    );
+    return printableJson(JSON.stringify({
+      write_outcome_unknown: recovery.code,
+      status: recovery.status,
+      read_back: recovery.readBack,
+      advice: "Use a signed-in credential authorized to read this project before submitting another write.",
+    }));
   },
 };
 
@@ -118,22 +111,37 @@ export async function jobResultCommand(
     },
     userAgent: io.userAgent,
   });
-  const requestKey = crypto.randomUUID();
+  const write = new DispatchWriteOperation();
+  const readBack = resultReadBack(
+    stringArg(checked.args, "project"),
+    stringArg(checked.args, "commit"),
+    stringArg(checked.args, "check")
+  );
   for (;;) {
     try {
-      print(printableJson((await specCheckResultCommand(client, checked.args, requestKey)).text));
+      print(printableJson((await specCheckResultCommand(client, checked.args, write)).text));
       return OK;
     } catch (error) {
-      if (error instanceof DispatchWriteLandedError) {
-        print(JSON.stringify({ landed_without_answer: error.code }));
-        return OK;
-      }
-      if (writeOutcomeUnknown(error)) {
+      if (error instanceof DispatchWriteUnsettledError) {
+        const waitMs = error.verification === undefined
+          ? undefined
+          : error.verification.retryAfterMs ?? NOT_NOW_STEP_MS;
+        if (
+          waitMs !== undefined &&
+          performance.now() + waitMs <= lastRound &&
+          (await sleep(waitMs, ended).then(() => true, () => false)) &&
+          performance.now() <= lastRound
+        ) {
+          continue;
+        }
         return refuse(
-          jobResultRecoveryAdvice.render({ kind: "unknown", code: outcomeCode(error) }),
+          jobResultRecoveryAdvice.render({ code: error.code, status: error.status, readBack }),
           REFUSED,
           parsed.tool
         );
+      }
+      if (writeOutcomeUnknown(error)) {
+        return refuse(jobResultRecoveryAdvice.render({ code: outcomeCode(error), readBack }), REFUSED, parsed.tool);
       }
       if (error instanceof AirlockTunnelRefusedError) {
         return refuse(
@@ -149,33 +157,6 @@ export async function jobResultCommand(
             error.code,
             `${error.code}: ${error.body}; nothing was stored`
           ),
-          REFUSED,
-          parsed.tool
-        );
-      }
-      if (tokenNotChecked(error)) {
-        const waitMs = error.retryAfterMs ?? NOT_NOW_STEP_MS;
-        if (
-          performance.now() + waitMs <= lastRound &&
-          (await sleep(waitMs, ended).then(
-            () => true,
-            () => false
-          )) &&
-          performance.now() <= lastRound
-        ) {
-          continue;
-        }
-        return refuse(
-          jobResultRecoveryAdvice.render({
-            kind: "token-refusal",
-            stage: "token-verification",
-            handlerRan: false,
-            action: "stop-at-bound",
-            status: error.status,
-            code: error.code,
-            boundMs: bound.totalMs,
-            message: messageFor(error),
-          }),
           REFUSED,
           parsed.tool
         );

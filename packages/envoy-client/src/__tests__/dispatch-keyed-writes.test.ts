@@ -22,7 +22,6 @@ import { bearerCredential, type RequestCredential } from "../bearer";
 import { askOnceWithinDryRun } from "../dispatch-commands/context";
 import {
   AirlockTunnelRefusedError,
-  DISPATCH_ANSWER_LOST,
   DISPATCH_TOOL_DEADLINE_MS,
   DISPATCH_WRITE_RETRY,
   DispatchAnswerNotKeptError,
@@ -979,7 +978,7 @@ describe("DispatchClient's writes", () => {
     expect(await (form.get("file") as Blob).text()).toBe("# Spec");
   });
 
-  test("a write whose answer is gone is a landing, never resent", async () => {
+  test("a write whose retained answer is gone stops unconfirmed", async () => {
     for (const [answer, code, status] of [
       [
         json({ code: IDEMPOTENCY_ANSWER_NOT_KEPT, error: "not kept" }, 201, {
@@ -1005,9 +1004,9 @@ describe("DispatchClient's writes", () => {
 
       expect(sent).toHaveLength(2);
       expect(pauses).toEqual([1_000]);
-      expect(error).toBeInstanceOf(DispatchWriteLandedError);
+      expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
       expect(error).not.toBeInstanceOf(DispatchServiceError);
-      expect(error).toEqual(expect.objectContaining({ code, status }));
+      expect(error).toEqual(expect.objectContaining({ code, status, terminalReply: true }));
     }
   });
 
@@ -1889,7 +1888,7 @@ describe("DispatchClient's writes", () => {
   );
 
   test.each([204, 205])(
-    "a %i the keyed layer answers to a write that stores a row is a landing whose answer was lost",
+    "a %i cannot confirm a write that requires a receipt body",
     async (status) => {
       const { fetchImpl, sent } = scripted([new Response(null, { status })], {
         judged: () => true,
@@ -1897,8 +1896,8 @@ describe("DispatchClient's writes", () => {
 
       const error = await failure(client(fetchImpl, pacing().retry).comment("DSP-1", comment));
 
-      expect(error).toBeInstanceOf(DispatchWriteLandedError);
-      expect(error).toEqual(expect.objectContaining({ code: DISPATCH_ANSWER_LOST, status }));
+      expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+      expect(error).toEqual(expect.objectContaining({ code: "ANSWER_INVALID", status }));
       expect(sent).toHaveLength(1);
     }
   );
@@ -2450,7 +2449,7 @@ describe("a DispatchClient write as one call", () => {
     }).toEqual({ unsettled: true, unknown: true, posts: 3, keys: 1, stale: 1 });
   });
 
-  test("a 502, then the keyed layer's own refusal of the key, ends with that refusal", async () => {
+  test("a 502 and an echoed result refusal leave the result unconfirmed", async () => {
     const { fetchImpl, sent } = scripted([
       page(502, "Bad Gateway"),
       refusal(409, "CHECK_NOT_THIS_JOBS", "check p-1 names another job"),
@@ -2459,10 +2458,10 @@ describe("a DispatchClient write as one call", () => {
       make(fetchImpl, pacing().retry).recordSpecCheckResult("ACME", result)
     );
     expect({
-      refused: error instanceof DispatchServiceError && error.code === "CHECK_NOT_THIS_JOBS",
+      code: error instanceof DispatchWriteUnsettledError ? error.code : error.name,
       unknown: writeOutcomeUnknown(error),
       keys: keysOf(sent).size,
-    }).toEqual({ refused: true, unknown: false, keys: 1 });
+    }).toEqual({ code: "CHECK_NOT_THIS_JOBS", unknown: true, keys: 1 });
   });
 
   test("a 502 that may have stored, then an echoed 401, ends as unknown under one key", async () => {
@@ -2481,7 +2480,7 @@ describe("a DispatchClient write as one call", () => {
     }).toEqual({ unsettled: true, unknown: true, posts: 2, keys: 1 });
   });
 
-  test("a 502 that may have stored, then an echoed 422 KEY_REUSED, ends with that refusal under one key", async () => {
+  test("a 502 and an echoed 422 KEY_REUSED leave the result unconfirmed under one key", async () => {
     const { fetchImpl, sent } = scripted([
       page(502, "Bad Gateway"),
       refusal(422, IDEMPOTENCY_KEY_REUSED, "this key was sent with another request"),
@@ -2490,14 +2489,14 @@ describe("a DispatchClient write as one call", () => {
       make(fetchImpl, pacing().retry).recordSpecCheckResult("ACME", result)
     );
     expect({
-      refused: error instanceof DispatchServiceError && error.code === IDEMPOTENCY_KEY_REUSED,
+      code: error instanceof DispatchWriteUnsettledError ? error.code : error.name,
       unknown: writeOutcomeUnknown(error),
       posts: sent.length,
       keys: keysOf(sent).size,
-    }).toEqual({ refused: true, unknown: false, posts: 2, keys: 1 });
+    }).toEqual({ code: IDEMPOTENCY_KEY_REUSED, unknown: true, posts: 2, keys: 1 });
   });
 
-  test("an echoed 401 ends the call as unknown, and the token check's 401 as a refusal", async () => {
+  test("both an echoed and an unechoed 401 leave the result unconfirmed", async () => {
     const outcome = async (echo: boolean) => {
       const { fetchImpl } = scripted(
         [refusal(401, "UNAUTHENTICATED", "the session lapsed in the write")],
@@ -2506,10 +2505,10 @@ describe("a DispatchClient write as one call", () => {
       const error = await failure(
         make(fetchImpl, pacing().retry).recordSpecCheckResult("ACME", result)
       );
-      return error instanceof DispatchServiceError ? error.code : writeOutcomeUnknown(error);
+      return error instanceof DispatchWriteUnsettledError ? error.code : error.name;
     };
     expect({ echoed: await outcome(true), unechoed: await outcome(false) }).toEqual({
-      echoed: true,
+      echoed: "UNAUTHENTICATED",
       unechoed: "UNAUTHENTICATED",
     });
   });
@@ -2535,7 +2534,7 @@ describe("a DispatchClient write as one call", () => {
     }).toEqual({ unknown: true, unsettled: true, posts: 1 });
   });
 
-  test("a pause the deadline ends after the token check's 503 ends with that 503", async () => {
+  test("a token-check 503 leaves a result unconfirmed without an inner retry", async () => {
     const deadline = new AbortController();
     const { fetchImpl, sent } = scripted(
       [refusal(503, "BROKER_UNAVAILABLE", "the secrets broker cannot be reached")],
@@ -2552,10 +2551,10 @@ describe("a DispatchClient write as one call", () => {
       make(fetchImpl, retry, { deadline: deadline.signal }).recordSpecCheckResult("ACME", result)
     );
     expect({
-      code: error instanceof DispatchServiceError ? error.code : error.name,
+      code: error instanceof DispatchWriteUnsettledError ? error.code : error.name,
       unknown: writeOutcomeUnknown(error),
       posts: sent.length,
-    }).toEqual({ code: "BROKER_UNAVAILABLE", unknown: false, posts: 1 });
+    }).toEqual({ code: "BROKER_UNAVAILABLE", unknown: true, posts: 1 });
   });
 
   test("a credential failure before retry keeps the preceding 429 uncertain", async () => {

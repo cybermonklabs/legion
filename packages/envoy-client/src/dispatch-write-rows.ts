@@ -385,10 +385,17 @@ export const WRITE_ROWS = {
   ),
   recordSpecCheckResult: /* @__PURE__ */ lazySchema("WRITE_ROWS.recordSpecCheckResult", () =>
     writeObject({
-      id: z.string(),
-      seq: z.number().int(),
+      id: z.string().min(1),
+      seq: z.number().int().positive(),
       attestation: z.looseObject({
-        predicate: z.looseObject({ check: z.string(), verdict: z.string() }),
+        subject: z.tuple([z.looseObject({ digest: z.looseObject({ gitCommit: z.string() }) })]),
+        predicate: z.looseObject({
+          project: z.string(),
+          check: z.string(),
+          verdict: z.string(),
+          observed: z.string(),
+          run: z.looseObject({ repository: z.string(), check_run_id: z.string() }),
+        }),
       }),
     })
   ),

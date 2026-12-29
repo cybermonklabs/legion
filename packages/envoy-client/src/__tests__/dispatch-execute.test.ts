@@ -57,7 +57,6 @@ import {
   resolveIssueDocumentId,
 } from "../dispatch-execute";
 import {
-  DISPATCH_ANSWER_LOST,
   DISPATCH_WRITE_RETRY,
   DispatchClient,
   DispatchEmptyPathError,
@@ -6920,15 +6919,17 @@ describe("executeDispatchTool", () => {
     }
   });
 
-  test("dispatch_issue_update reads KEY_COMMITTED as a landing on the close, and a failure on the reason", async () => {
+  test("dispatch_issue_update gives read-back when a close or its reason is unconfirmed", async () => {
     const committed = () =>
       errorAnswer(409, "KEY_COMMITTED", "the write landed and its answer was lost");
     const closed = closingServer({
       message: () => response({ id: "message-7", issue_key: "ACME-175" }),
       patch: committed,
     });
-    const landing = await closeCall(closed.fetchImpl).catch((error: unknown) => error);
-    expect(landing).toBeInstanceOf(DispatchWriteLandedError);
+    const closeFailure = await closeCall(closed.fetchImpl).catch((error: unknown) => error);
+    expect(messageFor(closeFailure)).toContain("HTTP 409 KEY_COMMITTED");
+    expect(messageFor(closeFailure)).toContain("dispatch://ACME-175/message/message-7");
+    expect(messageFor(closeFailure)).toContain("expected_sequence");
     expect(closed.requests.map(({ method }) => method)).toEqual(["GET", "POST", "PATCH"]);
 
     const reasoned = closingServer({
@@ -6938,14 +6939,9 @@ describe("executeDispatchTool", () => {
       },
     });
     const failure = await closeCall(reasoned.fetchImpl).catch((error: unknown) => error);
-    expect(failure).not.toBeInstanceOf(DispatchWriteLandedError);
-    expect((failure as Error).message).toBe(
-      "POST http://dispatch.test/api/v1/issues/ACME-175/messages was made, but its answer was " +
-        "lost on the way back (KEY_COMMITTED), so this command cannot print what it made: read it " +
-        "back with `dispatch read`, or with the matching list for something it created. That was " +
-        "the closing reason, so the close was not sent: read the issue's messages for it, then " +
-        "close with a reason that points at it, since retrying this call posts its reason again."
-    );
+    expect(messageFor(failure)).toContain("HTTP 409 KEY_COMMITTED");
+    expect(messageFor(failure)).toContain("The close was not sent.");
+    expect(messageFor(failure)).toContain(`dispatch api --path "/api/v1/issues/ACME-175/messages"`);
     expect(reasoned.requests.map(({ method }) => method)).toEqual(["GET", "POST"]);
   });
 
@@ -7437,7 +7433,7 @@ describe("executeDispatchTool", () => {
     ]);
   });
 
-  test("dispatch_issue_update writing components reads a 2xx without them as a landing", async () => {
+  test("dispatch_issue_update leaves a write unconfirmed when the 2xx omits the components", async () => {
     const issue = {
       key: "ACME-175",
       title: "Issue update tool",
@@ -7466,12 +7462,12 @@ describe("executeDispatchTool", () => {
         () => undefined,
         (caught: unknown) => caught
       );
-      expect(failure).toBeInstanceOf(DispatchWriteLandedError);
-      expect(failure).toEqual(expect.objectContaining({ code: DISPATCH_ANSWER_LOST }));
+      expect(messageFor(failure)).toContain("ANSWER_INVALID");
+      expect(messageFor(failure)).toContain(`dispatch api --path "/api/v1/issues/ACME-175"`);
     }
   });
 
-  test("dispatch_issue reads a created issue's 2xx without its project as a landing", async () => {
+  test("dispatch_issue leaves a create unconfirmed when the 2xx omits its project", async () => {
     const failure = await executeDispatchTool({
       tool: "dispatch_issue",
       args: { project: "ACME", title: "Architecture work" },
@@ -7486,11 +7482,11 @@ describe("executeDispatchTool", () => {
       () => undefined,
       (caught: unknown) => caught
     );
-    expect(failure).toBeInstanceOf(DispatchWriteLandedError);
-    expect(failure).toEqual(expect.objectContaining({ code: DISPATCH_ANSWER_LOST }));
+    expect(messageFor(failure)).toContain("ANSWER_INVALID");
+    expect(messageFor(failure)).toContain(`dispatch api --path "/api/v1/issues?project=ACME"`);
   });
 
-  test("dispatch_request_approval reads a 2xx without its approval as a landing", async () => {
+  test("dispatch_request_approval leaves a write unconfirmed when the 2xx omits its approval", async () => {
     const { approval: _approval, ...answer } = routeAnswer(
       "POST /api/v1/artifacts/{id}/approval-requests",
       { ask: null, artifact_id: "artifact-42", version: 3 },
@@ -7535,8 +7531,8 @@ describe("executeDispatchTool", () => {
       () => undefined,
       (caught: unknown) => caught
     );
-    expect(failure).toBeInstanceOf(DispatchWriteLandedError);
-    expect(failure).toEqual(expect.objectContaining({ code: DISPATCH_ANSWER_LOST }));
+    expect(failure).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(failure).toEqual(expect.objectContaining({ code: "ANSWER_INVALID" }));
   });
 
   test("dispatch_issue_update maps an empty parent to null and reports the clear", async () => {

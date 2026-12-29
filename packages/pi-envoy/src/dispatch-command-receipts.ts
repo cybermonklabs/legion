@@ -19,6 +19,7 @@ const markedReceipt = address.extend({
     "refuse",
     "spent",
     "answered",
+    "unconfirmed",
     "shell-launching",
     "shell-started",
     "shell-refused",
@@ -54,7 +55,7 @@ export function commandReceipts(entries: readonly unknown[], session: string) {
 }
 
 const lateReceipt = markedReceipt.extend({
-  state: z.enum(["refuse", "spent", "answered", "shell-too-late"]),
+  state: z.enum(["refuse", "spent", "answered", "unconfirmed", "shell-too-late"]),
 });
 
 function lateReceiptFile(env: NodeJS.ProcessEnv, address: CommandAddress): string {

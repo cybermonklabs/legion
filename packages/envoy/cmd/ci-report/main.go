@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,16 +32,15 @@ const help = `
 
 ci-report writes one result to Dispatch, with <argv> result --project, for each check of the
 spec files in <dir> whose job is <job> and whose test ran in the go test -json report <file>.
-It reads the spec files at the commit of the checkout (git rev-parse HEAD), through git, and
-never the files of the working tree. A second run writes each result again, and Dispatch keeps
-each result and decides the state from all of them.
+It reads the spec files through git at the commit that git rev-parse HEAD reports.
+After an unconfirmed write, read the result before another run.
 At one commit, a pass and a failure of one check make its state unknown,
 and a later pass does not end the report of the failure (R7).
 
 Exit status:
-  0  each call stored its result, or no check of the job had a test that ran
-  1  a call of the dispatch command failed, or a line could not be written on standard
-     output: each result stored before it stays stored, and no later check gets a call
+  0  each call confirmed its result, or no check of the job had a test that ran
+  1  a call failed or gave no confirmed result, or a line could not be written on
+     standard output. An unconfirmed result includes read-back.
   2  no call was made: an argument it does not take, or a commit, a spec directory, a report
      or a tree of spec files that it cannot read, that is over a bound of the spec set, or
      that the graph logic refuses`
@@ -246,7 +246,7 @@ func (c caller) record(ctx context.Context, p specreport.Planned) (code int, id,
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	if err != nil && ctx.Err() != nil {
-		why = fmt.Sprintf("the dispatch command did not end within %s, so the step ended it: the write may have gone out, and no answer said whether Dispatch stored it; a second run of the step is safe, since Dispatch keeps each result", c.bound)
+		why = fmt.Sprintf("the dispatch command did not end within %s. %s", c.bound, c.unconfirmed(p.Check, 0, "", ""))
 		if words := printed(stderr.String(), stdout.String()); words != "" {
 			why += ". The dispatch command printed: " + words
 		}
@@ -258,21 +258,26 @@ func (c caller) record(ctx context.Context, p specreport.Planned) (code int, id,
 	}
 	code = cmd.ProcessState.ExitCode()
 	var line struct {
-		ID      string          `json:"id"`
-		Landed  string          `json:"landed_without_answer"`
-		Unknown string          `json:"write_outcome_unknown"`
-		Airlock *airlockRefusal `json:"airlock_refused"`
+		ID       string          `json:"id"`
+		Landed   string          `json:"landed_without_answer"`
+		Unknown  string          `json:"write_outcome_unknown"`
+		Status   int             `json:"status"`
+		ReadBack string          `json:"read_back"`
+		Airlock  *airlockRefusal `json:"airlock_refused"`
 	}
-	decoded := json.NewDecoder(bytes.NewReader(stdout.Bytes())).Decode(&line) == nil
+	decoded := json.Unmarshal(stdout.Bytes(), &line) == nil
 	switch {
-	case decoded && line.Unknown != "":
-		switch line.Unknown {
-		case grantNotLive:
-			return code, "", grantEndedWhileOut, false
-		case tunnelRefused:
-			return code, "", tunnelRefusedWhileOut, false
+	case decoded && (line.Unknown != "" || line.Landed != ""):
+		reason := line.Unknown
+		if reason == "" {
+			reason = line.Landed
 		}
-		return code, "", fmt.Sprintf("the write went out and no answer said whether Dispatch stored it (%s): a second run of the step is safe, since Dispatch keeps each result", line.Unknown), false
+		if code == 0 {
+			code = 1
+		}
+		return code, "", c.unconfirmed(p.Check, line.Status, reason, line.ReadBack), false
+	case code < 0:
+		return code, "", c.unconfirmed(p.Check, 0, "", ""), false
 	case code != 0:
 		said, airlock := stdout.String(), decoded && line.Airlock != nil
 		if airlock {
@@ -288,10 +293,44 @@ func (c caller) record(ctx context.Context, p specreport.Planned) (code int, id,
 		return code, "", words, false
 	case decoded && line.ID != "":
 		return 0, line.ID, "", true
-	case decoded && line.Landed != "":
-		return 0, "", fmt.Sprintf("the result was stored, and its answer was lost on the way back (%s), so its id is unknown", line.Landed), true
 	}
-	return 0, "", "the dispatch command exited 0 and printed no stored result with an id", false
+	return 1, "", c.unconfirmed(p.Check, 0, "", ""), false
+}
+
+func (c caller) unconfirmed(check string, status int, code, supplied string) string {
+	path := "/api/v1/projects/" + url.PathEscape(c.project) + "/results?commit=" + url.QueryEscape(c.commit) + "&check=" + url.QueryEscape(check)
+	const start = `dispatch api --path "`
+	command := start + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "$", `\$`, "`", "\\`").Replace(path) + `"`
+	if target, ok := strings.CutPrefix(supplied, start); ok {
+		target, closed := strings.CutSuffix(target, `"`)
+		if closed && matchesResultRead(path, target) {
+			command = supplied
+		}
+	}
+	diagnostic := ""
+	if status >= 100 && status <= 599 {
+		diagnostic = fmt.Sprintf(" HTTP %d.", status)
+	}
+	if len(code) > 0 && len(code) <= 64 && code[0] >= 'A' && code[0] <= 'Z' && !strings.ContainsFunc(code, func(c rune) bool {
+		return c != '_' && (c < 'A' || c > 'Z') && (c < '0' || c > '9')
+	}) {
+		diagnostic += " " + code + "."
+	}
+	return "Dispatch may have stored the result." + diagnostic + " Read it before submitting another write using a signed-in credential: " + command
+}
+
+func matchesResultRead(path, target string) bool {
+	if strings.ContainsAny(target, "\"\\`$#\r\n") {
+		return false
+	}
+	wantPath, wantQuery, _ := strings.Cut(path, "?")
+	gotPath, gotQuery, ok := strings.Cut(target, "?")
+	if !ok || gotPath != wantPath {
+		return false
+	}
+	want, _ := url.ParseQuery(wantQuery)
+	got, err := url.ParseQuery(gotQuery)
+	return err == nil && got.Encode() == want.Encode()
 }
 
 func printed(stderr, stdout string) string {
@@ -317,12 +356,6 @@ type airlockRefusal struct {
 const grantNotLive = "GRANT_NOT_LIVE"
 
 const grantEnded = grantNotLive + ": the airlock refused the write because the step's result grant is not live: it ended, at most 15 minutes after the step started, or a broker of another results entry than the one that made it took the call; nothing reached Dispatch, and a new attempt of the job trades a new grant."
-
-const grantEndedWhileOut = grantNotLive + ": the step's result grant ended while the write was out, at most 15 minutes after the step started, so no answer said whether Dispatch stored it: a second run of the step is safe, since Dispatch keeps each result"
-
-const tunnelRefused = "AIRLOCK_TUNNEL_REFUSED"
-
-const tunnelRefusedWhileOut = tunnelRefused + ": the airlock refused the tunnel of a later attempt of the write after an earlier attempt went out, so no answer said whether Dispatch stored it: a second run of the step is safe, since Dispatch keeps each result. The dispatch command prints no status for the refusal: a 407 there is the step's result grant not live (GRANT_NOT_LIVE), ended at most 15 minutes after the step started, and a 503 an airlock that could not read the grant"
 
 func writeLine(w io.Writer, l checkLine) error {
 	var encoded bytes.Buffer

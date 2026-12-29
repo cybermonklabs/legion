@@ -24,7 +24,10 @@ function startOfLast(text: string, count: number): number {
 }
 
 export function observedAsKept(observed: string): string {
-  const text = observed.replaceAll("\u0000", "\uFFFD");
+  return cutObserved(observed.replaceAll("\u0000", "\uFFFD"));
+}
+
+export function cutObserved(text: string): string {
   if (lengthOfFirst(text, SPEC_CHECK_OBSERVED_MAX) === undefined) return text;
   const start = text.slice(0, lengthOfFirst(text, SPEC_CHECK_OBSERVED_START));
   return `${start}${SPEC_CHECK_OBSERVED_CUT_NOTE}${text.slice(startOfLast(text, SPEC_CHECK_OBSERVED_END))}`;

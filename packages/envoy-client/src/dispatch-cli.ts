@@ -17,7 +17,7 @@ import { printsJson } from "./dispatch-commands/as-of";
 import { askOnceWithinDryRun, DRY_RUN_DEADLINE_MS, defined } from "./dispatch-commands/context";
 import { envoyCredentialCommand } from "./dispatch-commands/envoy-credential";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
-import { parentStatusConflictLines } from "./dispatch-commands/failures";
+import { parentStatusConflictLines, unsettledWrite } from "./dispatch-commands/failures";
 import {
   callDispatch,
   callSession,
@@ -46,10 +46,11 @@ import {
 import { unstorableBytes } from "./dispatch-file-text";
 import {
   DispatchClient,
-  DispatchWriteLandedError,
-  finishedWriteText,
-  stillRunningText,
+  DispatchCredentialEchoError,
+  DispatchRawReceiptError,
+  writeOutcomeUnknown,
 } from "./dispatch-http";
+import { rawWriteReadBack } from "./dispatch-read-back";
 import { LOGIN_COMMAND } from "./dispatch-login-command";
 import { runDispatchProxy, socketPathTaken } from "./dispatch-proxy";
 import { PROXY_COMMAND, parseProxyArgv, proxyExitLine, proxyHelp } from "./dispatch-proxy-command";
@@ -304,6 +305,9 @@ async function runProxyCommand(
  * refusal needs.
  */
 function answeredStatus(error: unknown): number | undefined {
+  const write = unsettledWrite(error);
+  if (write !== undefined) return write.status;
+  if (error instanceof DispatchCredentialEchoError) return error.status;
   const held = (value: unknown): unknown =>
     typeof value === "object" && value !== null
       ? (value as { status?: unknown }).status
@@ -683,7 +687,7 @@ export async function runDispatchCli(
       args,
       ...defined("uploadBytes", pathBytes),
       subscriptions,
-      onRunWait: ({ key, withinMs, toldRunning }) => {
+      onRunWait: ({ key, withinMs }) => {
         const seconds = Math.ceil(withinMs / 1_000);
         const minutes = Math.floor(seconds / 60);
         const most =
@@ -693,7 +697,7 @@ export async function runDispatchCli(
               ? `${minutes} min`
               : `${minutes} min ${seconds % 60} s`;
         io.stderr(
-          `dispatch: Dispatch ${stillRunningText(toldRunning)} this write under key ${key}, so this command waits up to ${most} for its outcome. Do not stop it: Dispatch finishes ${finishedWriteText(toldRunning)} either way, and a stopped command cannot tell whether it landed.\n`
+          `dispatch: The server has not confirmed the write under key ${key}. This command waits up to ${most} for its outcome. Read back before sending another write.\n`
         );
       },
     });
@@ -723,17 +727,16 @@ export async function runDispatchCli(
     entry = { tool, details: result.details };
     code = result.refused === true ? REFUSED : OK;
   } catch (error) {
-    text = (parentStatusConflictLines(error, tool, args) ?? [messageFor(error)]).join("\n");
-    // Here, where the status is known, and not at a later return: a refusal leaves this command
-    // by more than one path, and a reader needs the number from every one of them.
-    stateStatus(error);
-    if (error instanceof DispatchWriteLandedError) {
-      entry = { tool, details: { landed_without_answer: error.code } };
-      code = OK;
-    } else {
-      entry = { tool, error: text };
-      code = error instanceof ToolInputError ? USAGE : REFUSED;
+    const lines = parentStatusConflictLines(error, tool, args) ?? [messageFor(error)];
+    if (tool === "dispatch_api" && writeOutcomeUnknown(error)) {
+      const last = unsettledWrite(error)?.last ?? error;
+      const readBack = rawWriteReadBack(args, last instanceof DispatchRawReceiptError ? last.artifact : undefined);
+      if (readBack !== "") lines.push(readBack);
     }
+    text = lines.join("\n");
+    stateStatus(error);
+    entry = { tool, error: text };
+    code = error instanceof ToolInputError ? USAGE : REFUSED;
   }
   if (session.dir !== undefined) {
     try {

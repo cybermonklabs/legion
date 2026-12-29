@@ -54,6 +54,7 @@ type writeEventCapture struct {
 	ids      []int64
 	closed   bool
 	complete bool
+	rawReceipt *rawWriteReceipt
 }
 
 func (capture *writeEventCapture) observe(id int64) {
@@ -174,7 +175,12 @@ func (w *writeRecipientWriter) WriteJSON(status int, body any) {
 		recipients.Known = false
 	}
 	if object {
-		WriteJSON(w.ResponseWriter, status, recipientJSON{body: encoded, recipients: recipients})
+		final := recipientJSON{body: encoded, recipients: recipients}
+		if receipt := w.capture.rawReceipt; receipt != nil {
+			w.writeRawReceiptJSON(status, final, receipt)
+		} else {
+			WriteJSON(w.ResponseWriter, status, final)
+		}
 		return
 	}
 	mergeWriteVary(w.Header(), []string{"Prefer"})

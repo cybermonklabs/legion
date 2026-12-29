@@ -9,13 +9,13 @@ import type { z } from "zod";
 import { ADDED, captured } from "../../test/approval-readers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { answerErrors, answersOf, instance, onRoute, routeAnswer } from "../../test/route-answers";
+import { storedSpecResult } from "../../test/spec-check-result";
 import { bearerCredential } from "../bearer";
 import {
   DISPATCH_ANSWER_LOST,
   DispatchAnswerMissingError,
   DispatchAnswerNotKeptError,
   DispatchClient,
-  type DispatchLandedCode,
   DispatchWriteLandedError,
   writeOutcomeUnknown,
 } from "../dispatch-http";
@@ -36,7 +36,6 @@ interface WriteRowCase {
   readonly route: string;
   readonly call: (client: DispatchClient) => Promise<unknown>;
   readonly never?: { readonly status: number; readonly branch: number; readonly why: string };
-  readonly noRouteFirst?: string;
   readonly variant?: string;
 }
 
@@ -125,12 +124,6 @@ const CASES: readonly WriteRowCase[] = [
   {
     method: "syncArchitectureSources",
     route: "POST /api/v1/projects/{key}/architecture-sources/sync",
-    call: (client) => client.syncArchitectureSources("ACME"),
-  },
-  {
-    method: "syncArchitectureSources",
-    route: "POST /api/v1/projects/{key}/architecture-source/sync",
-    noRouteFirst: "POST /api/v1/projects/{key}/architecture-sources/sync",
     call: (client) => client.syncArchitectureSources("ACME"),
   },
   {
@@ -452,7 +445,6 @@ const CASES: readonly WriteRowCase[] = [
 type Echo = "this" | "none" | "other";
 
 function dispatchAnswering(
-  row: WriteRowCase,
   status: number,
   type: string,
   body: string,
@@ -475,16 +467,13 @@ function dispatchAnswering(
     const request = new Request(input, init);
     const path = new URL(request.url).pathname;
     sent.push(`${request.method} ${path}`);
-    const [, firstPath] = (row.noRouteFirst ?? " ").split(" ");
-    if (row.noRouteFirst !== undefined && onRoute(firstPath as string, path)) {
-      return Response.json(
-        { code: "NOT_FOUND", error: `no route for ${request.method} ${path}` },
-        { status: 404 }
-      );
-    }
     return routed(request);
   }) as typeof fetch;
-  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
+  const credential = {
+    ...bearerCredential("secret"),
+    resultRun: { repository: "example-org/example-repo", checkRunId: "7001" },
+  };
+  const client = new DispatchClient("http://dispatch.test", credential, fetchImpl, {
     sleep: async () => undefined,
   });
   return { sent, client };
@@ -498,7 +487,7 @@ async function outcome(
   echo: Echo,
   extra: Readonly<Record<string, string>> = {}
 ) {
-  const { sent, client } = dispatchAnswering(row, status, type, body, echo, extra);
+  const { sent, client } = dispatchAnswering(status, type, body, echo, extra);
   try {
     return { sent, answered: await row.call(client) };
   } catch (error) {
@@ -513,12 +502,9 @@ async function outcome(
   }
 }
 
-function noAnswer(
-  row: WriteRowCase,
-  echo: Echo
-): { landed?: DispatchLandedCode; unknown?: boolean; missing?: string } {
+function noAnswer(row: WriteRowCase): { unknown?: boolean; missing?: string } {
   if (!rowStores(WRITE_ROWS[row.method])) return { missing: DISPATCH_ANSWER_LOST };
-  return echo === "this" ? { landed: DISPATCH_ANSWER_LOST } : { unknown: true };
+  return { unknown: true };
 }
 
 function strictPaths(schema: z.core.$ZodType, at: string): string[] {
@@ -533,6 +519,8 @@ function strictPaths(schema: z.core.$ZodType, at: string): string[] {
       ];
     case "array":
       return strictPaths(def.element, `${at}[]`);
+    case "tuple":
+      return def.items.flatMap((item, index) => strictPaths(item, `${at}[${index}]`));
     case "union":
       return def.options.flatMap((option) => strictPaths(option, at));
     case "intersection":
@@ -707,7 +695,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
         [
           "a number",
           { ...withoutDueDate, due_date: 20261203 },
-          { answered: false, landed: DISPATCH_ANSWER_LOST },
+          { answered: false, unknown: true },
         ],
       ] as const) {
         const got = await outcome(
@@ -724,7 +712,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
             ...(answered !== undefined && "due_date" in answered
               ? { due_date: answered.due_date }
               : {}),
-            ...(got.landed === undefined ? {} : { landed: got.landed }),
+            ...(got.unknown === undefined ? {} : { unknown: got.unknown }),
             ...(got.thrown === undefined ? {} : { thrown: got.thrown }),
           },
           `${method}, answered with ${reading}`
@@ -742,7 +730,8 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     for (const answer of answers) {
       for (const extent of ["least", "most"] as const) {
         const which = `${extent} ${answer.status} answer${answer.branch === 0 ? "" : ` (branch ${answer.branch})`}`;
-        test(`${label}: the ${which} is the call's answer`, async () => {
+        const result = row.method === "recordSpecCheckResult";
+        test(`${label}: the ${which} ${result ? "without request facts is unconfirmed" : "is the call's answer"}`, async () => {
           const answered = instance(answer.schema, extent);
           expect(answerErrors(row.route, answer.status, answered)).toEqual([]);
           const body = JSON.stringify(answered);
@@ -754,9 +743,9 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
             missing: got.missing,
             thrown: got.thrown,
           }).toEqual({
-            answered: true,
+            answered: !result,
             landed: undefined,
-            unknown: undefined,
+            unknown: result ? true : undefined,
             missing: undefined,
             thrown: undefined,
           });
@@ -775,7 +764,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
         landed: undefined,
         unknown: undefined,
         missing: undefined,
-        ...noAnswer(row, "none"),
+        ...noAnswer(row),
       });
     });
     test(`${label}: the least ${status} answer naming another key back is not this call's`, async () => {
@@ -784,15 +773,12 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
         landed: undefined,
         unknown: undefined,
         missing: undefined,
-        ...noAnswer(row, "other"),
+        ...noAnswer(row),
       });
     });
-    const notKept: { landed?: DispatchLandedCode; notKept?: string } = rowStores(
-      WRITE_ROWS[row.method]
-    )
-      ? { landed: IDEMPOTENCY_ANSWER_NOT_KEPT }
-      : { notKept: IDEMPOTENCY_ANSWER_NOT_KEPT };
-    test(`${label}: a replayed ${status} reading ANSWER_NOT_KEPT, naming its key back, is ${"landed" in notKept ? "a landing" : "asked again under a new key, then not kept"}`, async () => {
+    const stores = rowStores(WRITE_ROWS[row.method]);
+    const notKept = stores ? { unknown: true } : { notKept: IDEMPOTENCY_ANSWER_NOT_KEPT };
+    test(`${label}: a replayed ${status} reading ANSWER_NOT_KEPT is ${stores ? "unconfirmed" : "asked again under a new key, then not kept"}`, async () => {
       const body = JSON.stringify({ code: IDEMPOTENCY_ANSWER_NOT_KEPT, error: "not kept" });
       const got = await outcome(row, status, "application/json", body, "this", {
         "Idempotency-Replayed": "?1",
@@ -810,12 +796,8 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
         ...notKept,
       });
     });
-    const committed: { landed?: DispatchLandedCode; missing?: string } = rowStores(
-      WRITE_ROWS[row.method]
-    )
-      ? { landed: IDEMPOTENCY_KEY_COMMITTED }
-      : { missing: DISPATCH_ANSWER_LOST };
-    test(`${label}: a 409 KEY_COMMITTED naming its key back is ${"landed" in committed ? "KEY_COMMITTED" : "no answer"}`, async () => {
+    const committed = noAnswer(row);
+    test(`${label}: a 409 KEY_COMMITTED naming its key back is ${stores ? "unconfirmed" : "no answer"}`, async () => {
       const body = JSON.stringify({ code: IDEMPOTENCY_KEY_COMMITTED, error: "committed" });
       const got = await outcome(row, 409, "application/json", body, "this");
       expect({ landed: got.landed, unknown: got.unknown, missing: got.missing }).toEqual({
@@ -835,10 +817,8 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
           ? []
           : [["the JSON {}", "application/json", "{}"]]),
       ] as const) {
-        const expected =
-          body === "" || type !== "application/json" ? noAnswer(row, "none") : noAnswer(row, echo);
-        const reads =
-          "landed" in expected ? "ANSWER_LOST" : "missing" in expected ? "no answer" : "unknown";
+        const expected = noAnswer(row);
+        const reads = stores ? "unknown" : "no answer";
         test(`${label}: a ${status} with ${name}, ${named}, is ${reads}`, async () => {
           const got = await outcome(row, status, type, body, echo);
           expect({ landed: got.landed, unknown: got.unknown, missing: got.missing }).toEqual({
@@ -851,4 +831,42 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       }
     }
   }
+});
+
+test("a result receipt with the submitted facts and the presented run settles", async () => {
+  const row = CASES.find(({ method }) => method === "recordSpecCheckResult");
+  if (row === undefined) throw new Error("the route table drives no project result");
+  const result = storedSpecResult(43, "pass", "", 1);
+  const attestation = {
+    ...result.attestation,
+    subject: [{
+      ...result.attestation.subject[0],
+      digest: { gitCommit: "c8".repeat(20) },
+    }],
+    predicate: { ...result.attestation.predicate, check: "probe", observed: "" },
+  };
+  const body = { ...result, attestation };
+  const got = await outcome(row, 201, "application/json", JSON.stringify(body), "this");
+  expect(got.answered).toEqual(body);
+  expect(got.sent).toEqual(["POST /api/v1/projects/ACME/results"]);
+});
+
+test("architecture sync keeps the plural route and one key through router refusals", async () => {
+  const sent: { route: string; key: string | null }[] = [];
+  const socket = (async (url: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(url, init);
+    const route = `${request.method} ${new URL(request.url).pathname}`;
+    sent.push({ route, key: request.headers.get(IDEMPOTENCY_KEY_HEADER) });
+    return Response.json({ code: "NOT_FOUND", error: `no route for ${route}` }, { status: 404 });
+  }) as typeof fetch;
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), socket, {
+    sleep: async () => undefined,
+  });
+  const error = await client.syncArchitectureSources("ACME").catch((cause: unknown) => cause);
+  expect(writeOutcomeUnknown(error)).toBe(true);
+  expect(sent.map(({ route }) => route)).toEqual(
+    Array<string>(4).fill("POST /api/v1/projects/ACME/architecture-sources/sync")
+  );
+  expect(new Set(sent.map(({ key }) => key)).size).toBe(1);
+  expect(sent[0]?.key).toMatch(/^\S+$/);
 });

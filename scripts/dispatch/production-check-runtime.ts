@@ -5,6 +5,7 @@ import {
   DISPATCH_TOOL_DEADLINE_MS,
   DispatchServiceError,
   DispatchWriteLandedError,
+  DispatchWriteUnsettledError,
 } from "../../packages/envoy-client/src/dispatch-http";
 import {
   sessionConfigFile,
@@ -22,6 +23,7 @@ export type Category =
   | "malformed"
   | "not-found"
   | "landed"
+  | "unconfirmed"
   | "config";
 
 export const EXIT_CODE = { pass: 0, fail: 1, unavailable: 2 } as const satisfies Record<
@@ -44,6 +46,7 @@ export class HttpStatusError extends Error {
 export function errorCategory(error: unknown): Category {
   if (error instanceof z.ZodError) return "malformed";
   if (error instanceof DispatchWriteLandedError) return "landed";
+  if (error instanceof DispatchWriteUnsettledError) return "unconfirmed";
   if (!(error instanceof DispatchServiceError || error instanceof HttpStatusError)) {
     return "transport";
   }

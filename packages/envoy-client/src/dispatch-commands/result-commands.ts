@@ -1,6 +1,6 @@
 import type { CheckResultRecorded } from "@legion/contracts";
 import { actorText } from "../actor-text";
-import { DispatchWriteLandedError } from "../dispatch-http";
+import { DispatchWriteUnsettledError } from "../dispatch-http";
 import { printableJson, printableLine, printableStrings } from "../runner-log";
 import { printsJson } from "./as-of";
 import { formatCheckResults, recorderPhrase } from "./check-results";
@@ -106,7 +106,7 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
         ? await client.carryResult(issue, request.input)
         : await client.recordResult(issue, request.input);
   } catch (error) {
-    if (request.kind === "carry" && error instanceof DispatchWriteLandedError) {
+    if (request.kind === "carry" && error instanceof DispatchWriteUnsettledError) {
       throw new Error(unconfirmed, { cause: error });
     }
     if (dispatchAnswered(error, 409)) {

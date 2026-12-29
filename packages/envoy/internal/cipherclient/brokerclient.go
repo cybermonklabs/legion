@@ -826,6 +826,7 @@ type AirlockGrant struct {
 	Placeholder, GrantID string
 	ExpiresAt            time.Time
 	Release              oauthwire.AirlockRelease
+	ResultRun            *oauthwire.ResultRun
 }
 
 type placeholderAnswer struct {
@@ -927,7 +928,11 @@ func (c *Client) placeholder(ctx context.Context) (*AirlockGrant, error) {
 		return nil, ErrPlaceholderForm
 	}
 	c.logf(ctx, "traded a workflow run's identity for a proxy placeholder", "grant", answer.GrantID)
-	return &AirlockGrant{Placeholder: answer.AccessToken, GrantID: answer.GrantID, ExpiresAt: c.now().Add(time.Duration(seconds) * time.Second), Release: *answer.Proxy}, nil
+	return &AirlockGrant{
+		Placeholder: answer.AccessToken, GrantID: answer.GrantID,
+		ExpiresAt: c.now().Add(time.Duration(seconds) * time.Second), Release: *answer.Proxy,
+		ResultRun: oauthwire.ResultRunFromAnswer(body),
+	}, nil
 }
 
 func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {

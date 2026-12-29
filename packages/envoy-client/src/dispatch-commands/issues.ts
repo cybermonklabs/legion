@@ -16,9 +16,9 @@ import {
   AnswerCut,
   type DispatchClient,
   DispatchServiceError,
-  DispatchWriteLandedError,
   DispatchWriteUnsettledError,
 } from "../dispatch-http";
+import { dispatchReadBack, rawWriteReadBack } from "../dispatch-read-back";
 import { dispatchChildRef, dispatchIssueRef, issueTopic } from "../dispatch-owner";
 import { messageFor } from "../errors";
 import { DECISION_SUPPORT_LINE, relatedCheckLines } from "../related-check";
@@ -236,6 +236,20 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
     };
     return withWriteRecipients(result, created);
   } catch (error) {
+    if (error instanceof DispatchWriteUnsettledError && error.last instanceof DispatchServiceError &&
+        error.last.code === "POSSIBLE_DUPLICATE" && error.last.candidates !== undefined) {
+      const candidates = duplicateCandidates(error.last);
+      throw unsettledWithAccount(
+        error,
+        ...candidates.map(({ key, status, title }) => `${key} [${status}] ${title}`),
+        rawWriteReadBack({ method: "POST", path: "/api/v1/issues", body: JSON.stringify({ project, title, external }) })
+      );
+    }
+    if (error instanceof DispatchWriteUnsettledError) {
+      throw unsettledWithAccount(error,
+        rawWriteReadBack({ method: "POST", path: "/api/v1/issues", body: JSON.stringify({ project, title, external }) })
+      );
+    }
     if (!(error instanceof DispatchServiceError) || error.code !== "POSSIBLE_DUPLICATE") {
       throw error;
     }
@@ -321,14 +335,9 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
         answer: message,
       };
     } catch (error) {
-      if (error instanceof DispatchWriteLandedError) {
-        throw new Error(
-          `${error.message} That was the closing reason, so the close was not sent: read the issue's messages for it, then close with a reason that points at it, since retrying this call posts its reason again.`,
-          { cause: error }
-        );
-      }
+      const read = dispatchReadBack(`/api/v1/issues/${encodeURIComponent(issueKey)}/messages`);
       const told = writeMayHaveLanded(error)
-        ? "the reason may or may not have been posted, and the close was not sent: read the issue's messages before retrying, since retrying this call posts its reason again"
+        ? `the reason may have been posted. The close was not sent. Read the issue's messages with ${read} before another write`
         : "the reason was not posted, so the close was not sent";
       if (error instanceof DispatchServiceError) throw refusalWithCode(error, told);
       if (error instanceof DispatchWriteUnsettledError) throw unsettledWithAccount(error, told);
@@ -377,17 +386,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       actor,
     });
   } catch (error) {
-    if (error instanceof DispatchWriteLandedError) throw error;
-    if (
-      foldedInto !== undefined &&
-      expectedSequence !== undefined &&
-      error instanceof DispatchWriteUnsettledError
-    ) {
-      throw unsettledWithAccount(
-        error,
-        `the fold may already have taken effect. To recover the answer, repeat the same fold with --expected-sequence ${expectedSequence}`
-      );
-    }
+    const read = `Read ${issueKey} with ${dispatchReadBack(`/api/v1/issues/${encodeURIComponent(issueKey)}`)} before another write`;
     const answered = error instanceof DispatchWriteUnsettledError ? error.last : error;
     const taken =
       dispatchAnswered(answered, 500) && newLinks.length > 0
@@ -395,8 +394,8 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
         : "";
     const revisionClause = advancesRevisionAnswer(issueKey, error);
     if (closingNote === undefined) {
-      if (taken !== "" && !(error instanceof DispatchServiceError)) {
-        throw withAccount(error, taken);
+      if (error instanceof DispatchWriteUnsettledError) {
+        throw unsettledWithAccount(error, taken, revisionClause, read);
       }
       throw refusalWithCode(error, taken, revisionClause);
     }

@@ -6,7 +6,7 @@ import {
 } from "@legion/cipher-client/environment";
 import { isCleanUrl } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
-import { AIRLOCK_RESULTS_VAR, airlockCredential } from "./airlock-credential";
+import { AIRLOCK_RESULTS_RUN_VAR, AIRLOCK_RESULTS_VAR, airlockCredential } from "./airlock-credential";
 import {
   type BearerSource,
   bearerCredential,
@@ -198,7 +198,7 @@ export function ownIdentityDispatch(env: DispatchEnvironment): DispatchConfigRes
   return {
     enabled: true,
     url: withoutTrailingSlashes(url),
-    credential: airlockCredential(placeholder),
+    credential: airlockCredential(placeholder, env[AIRLOCK_RESULTS_RUN_VAR]),
   };
 }
 

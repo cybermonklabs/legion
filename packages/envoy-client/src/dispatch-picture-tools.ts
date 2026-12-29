@@ -8,15 +8,12 @@ import type {
   DispatchEvent,
 } from "@legion/contracts";
 import { SESSION_ID_PATTERN } from "@legion/contracts";
-import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import { bodyWasCut, carriedItem, type WholeBody, wholeCarriedBody } from "./delivery";
 import { leftOutWords } from "./dispatch-commands/as-of";
 import {
   type AsOfRead,
   type DispatchClient,
   DispatchGatewayError,
-  DispatchServiceError,
-  DispatchWriteLandedError,
   DispatchWriteUnsettledError,
 } from "./dispatch-http";
 import { parseDispatchRef } from "./dispatch-owner";
@@ -38,6 +35,7 @@ import {
   withPictureLines,
 } from "./dispatch-pictures";
 import { messageFor } from "./errors";
+import { writeMayHaveLanded } from "./dispatch-commands/failures";
 
 const PICTURE_TYPE_NAMES = "a PNG, JPEG, GIF or WebP";
 
@@ -102,17 +100,10 @@ export async function textWithPictures(
         addresses.length === 0
           ? ""
           : `; the pictures before it are uploaded (${addresses.join(", ")})`;
-      const landed =
-        error instanceof DispatchWriteLandedError ||
-        (error instanceof Error && error.cause instanceof DispatchWriteLandedError);
-      const refused =
-        error instanceof DispatchGatewayError
-          ? !error.mayHaveReachedDispatch
-          : error instanceof DispatchServiceError && !mayHaveReachedServer(error.status);
-      if (landed || refused) {
+      if (!writeMayHaveLanded(error)) {
         throw new Error(
-          `images: ${picture.path} ${landed ? "was uploaded" : "was not uploaded"}: ` +
-            `${messageFor(error).replace(/\.$/, "")}. Nothing was posted${earlier}.`
+          `images: ${picture.path} was not uploaded: ${messageFor(error).replace(/\.$/, "")}. Nothing was posted${earlier}.`,
+          { cause: error }
         );
       }
       const got =
@@ -123,8 +114,8 @@ export async function textWithPictures(
             : messageFor(error).replace(/\.$/, "");
       throw new Error(
         `images: ${picture.path} may or may not have been uploaded: ${got}. Nothing was ` +
-          `posted${earlier}: check whether the picture was uploaded before you run the call ` +
-          "again, which uploads it again."
+          `posted${earlier}. Read the destination's artifacts and check for that filename before sending another upload.`,
+        { cause: error }
       );
     }
     const address = `dispatch://${owner}/artifact/${uploaded.artifact.slug}@v${uploaded.version.number}`;

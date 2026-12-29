@@ -18,6 +18,8 @@ This package has no `AGENTS.md`.
   Nothing uses it yet, so `//packages/envoy-client:srcs`, which every plugin's build reads, leaves it out.
 
 - Dispatch access: the HTTP client, the `dispatch` command, and what a host adds to a session's context.
+  The HTTP client confirms storing writes with the expected operation receipt and carries uncertainty and observed status through its callers.
+  Protected retries hold the caller, key and request bytes fixed. Raw requests make one application send.
 
 - Credentials: `@legion/cipher-client` exchanges a machine's identity or presents a token written by the session runtime.
   In token-file mode, each HTTP request and each new NATS connection takes its own snapshot of the file; no client-side renewal runs on a live connection.

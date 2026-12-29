@@ -4391,7 +4391,7 @@ describe("the dispatch CLI's subscription note", () => {
     expect(requests.some((request) => request.path === "/api/v1/issues/DSP-1/messages")).toBe(true);
   });
 
-  test("a write answered KEY_COMMITTED exits 0 with one line saying to read it back", async () => {
+  test("a write answered KEY_COMMITTED exits 1 and asks the caller to read it back", async () => {
     const fetchImpl = keyedLayer(
       async (input: RequestInfo | URL, init?: RequestInit) =>
         String(input).endsWith("/api/v1/issues/DSP-1/messages")
@@ -4417,15 +4417,12 @@ describe("the dispatch CLI's subscription note", () => {
       }
     );
 
-    expect(code).toBe(0);
-    expect(stdout.trim().split("\n")).toEqual([
-      expect.stringMatching(
-        /^POST http:\/\/127\.0\.0\.1:\d+\/api\/v1\/issues\/DSP-1\/messages was made, but its answer was lost on the way back \(KEY_COMMITTED\), so this command cannot print what it made: read it back with `dispatch read`, or with the matching list for something it created\.$/
-      ),
-    ]);
+    expect(code).toBe(1);
+    expect(stdout).toContain("HTTP 409 KEY_COMMITTED");
+    expect(stdout).toContain("read the write back");
   });
 
-  test("an answer Dispatch kept no copy of is a landing for a write, and for a call that writes nothing a line to run it again", async () => {
+  test("ANSWER_NOT_KEPT leaves a write unconfirmed and preserves the non-storing retry", async () => {
     const notKept = (status: number) =>
       Response.json(
         { code: "ANSWER_NOT_KEPT", error: "Dispatch kept no copy of this answer" },
@@ -4449,12 +4446,9 @@ describe("the dispatch CLI's subscription note", () => {
       "",
       { fetchImpl }
     );
-    expect(created.code).toBe(0);
-    expect(created.stdout.trim().split("\n")).toEqual([
-      expect.stringMatching(
-        /^POST http:\/\/127\.0\.0\.1:\d+\/api\/v1\/issues was made, but Dispatch gives no copy of its answer, which was too large to keep or holds a comment or a message that was deleted, or a document version name a delete replaced \(ANSWER_NOT_KEPT\), so this command cannot print what it made: read it back with `dispatch read`, or with the matching list for something it created\.$/
-      ),
-    ]);
+    expect(created.code).toBe(1);
+    expect(created.stdout).toContain("HTTP 201 ANSWER_NOT_KEPT");
+    expect(created.stdout).toContain(`dispatch api --path "/api/v1/issues?project=DSP"`);
 
     const checked = await run(
       ["related", "--project", "DSP", "--title", "Retry webhook deliveries"],

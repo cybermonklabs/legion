@@ -25,7 +25,7 @@ const HANDLED_ATTEMPTS_MAX = 1_000
 const DELIVERED_ROWS_MAX = 1_000
 
 const DeliveredRowSchema = z.object({ row: z.string(), message_id: z.string() })
-const CommandReceiptSchema = z.enum(["queued", "started", "answered"])
+const CommandReceiptSchema = z.enum(["queued", "started", "answered", "unconfirmed"])
 type CommandReceipt = z.infer<typeof CommandReceiptSchema>
 
 const WaitingPostSchema = z.object({
@@ -72,7 +72,7 @@ export interface UserTurnState {
     handoff: () => void,
     guardStart: (start: () => void) => Promise<void>,
   ): Promise<void>
-  settleCommand(key: string, reply: () => Promise<boolean>): Promise<boolean>
+  settleCommand(key: string, reply: () => Promise<boolean | "unconfirmed">): Promise<boolean>
   waiting(key: string): AcceptedUserTurn | undefined
   wait(key: string, turn: AcceptedUserTurn): Promise<void>
   endWait(messageId: string): Promise<void>
@@ -159,11 +159,12 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
       if (pending !== undefined) return pending
       const refusal = (async () => {
         const status = commands.get(key)
-        if (status === "started" || status === "answered") return true
+        if (status === "started" || status === "answered" || status === "unconfirmed") return true
         rememberBoundedEntry(commands, key, "queued", HANDLED_ATTEMPTS_MAX)
         await write()
-        if (!(await reply())) return false
-        rememberBoundedEntry(commands, key, "answered", HANDLED_ATTEMPTS_MAX)
+        const outcome = await reply()
+        if (outcome === false) return false
+        rememberBoundedEntry(commands, key, outcome === "unconfirmed" ? outcome : "answered", HANDLED_ATTEMPTS_MAX)
         try {
           await write()
         } catch (error) {

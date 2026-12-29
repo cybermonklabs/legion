@@ -242,6 +242,7 @@ export class TaskReportStore {
     let refused: DispatchServiceError | undefined;
     let retryDelay = 1_000;
     for (;;) {
+      const earlier = refused;
       signal?.throwIfAborted();
       if (refused !== undefined && !this.#onlySender(report, key)) {
         throw reportHadAnotherSender(refused);
@@ -253,6 +254,11 @@ export class TaskReportStore {
           recovering: state !== "new" || !firstSender,
           body: source.text,
           caller,
+          ...(earlier === undefined ? {} : {
+            beforeSend: () => {
+              if (!this.#onlySender(report, key)) throw reportHadAnotherSender(earlier);
+            },
+          }),
         });
       } catch (error) {
         if (
@@ -261,7 +267,7 @@ export class TaskReportStore {
           error.status === 503 &&
           error.code === RUN_REPORT_PULL_IDENTITY_UNAVAILABLE
         ) {
-          if (state !== "new" || !this.#onlySender(report, key)) {
+          if (state !== "new" || !firstSender || !this.#onlySender(report, key)) {
             throw reportHadAnotherSender(error);
           }
           refused = error;

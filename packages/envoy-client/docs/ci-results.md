@@ -29,29 +29,24 @@ middle was cut (`SPEC_CHECK_OBSERVED_CUT_NOTE`) and its last characters
 failed at its end, and a test log of any size still writes its result.
 A NUL, which Dispatch cannot store, goes as U+FFFD.
 The command refuses a file that is not UTF-8 before it sends the write.
-It prints the stored result as JSON and exits 0.
-A write that landed with its answer lost prints
-`{"landed_without_answer":"<code>"}` and exits 0: the result is stored, and that includes a 201
-that names the request's key back, as Dispatch's does, whose JSON is not a stored result
-(`ANSWER_LOST`), and a `409 KEY_COMMITTED` that names it back. Dispatch's keyed layer names the
-request's key back on every answer of a write route, so only such an answer is the job's stored
-result. Each other 2xx, one that names another request's key back or names none, prints
-`write_outcome_unknown`, whatever it holds: the command compares nothing of it with what the call
-sent. So does a `409 KEY_COMMITTED` that does not name the key back, and a 2xx whose body is empty
-or not JSON-typed, whatever key it names back, since every answer Dispatch writes is JSON. Such an
-answer may be a proxy's page, a server that is not Dispatch, a proxy or a cache that answers one
-write with another's, or a proxy that drops the header, so the result may be stored, and a second
-run is safe. A 201 whose body breaks off, or is not the JSON its type says, is asked again under
-the key within the write's bound, and one whose body the bound ends prints `write_outcome_unknown`.
-[`write-answers.md`](write-answers.md) gives these rules for every write. No request of the command
-follows a redirect: a redirect is a refusal of whatever answered. The line of a redirect from
-Dispatch's place names the origin that the redirect points at, its scheme and host, never its path
-or query, and the answer's body as one redacted line, and the command exits 1. A write that
-may have reached Dispatch without a confirmed result (`writeOutcomeUnknown`) prints
-`{"write_outcome_unknown":"<code>"}`, for example with `ECONNRESET` or `HTTP_200`, and exits 1.
-Check the recorded results before running the command again. A new invocation submits under a
-new key and can leave two results. The command refuses an empty `--project`, `--check` or `--commit` before any request,
-with exit 2, and names the flag. An empty variable of the step gives such a value.
+The command exits 0 and prints the existing result JSON when a 201 echoes its key and carries a
+result ID, a positive sequence and the submitted project, commit, check, verdict and observation.
+The recording run's repository and check-run ID must match the grant.
+An echoed 201 with an invalid result, `KEY_COMMITTED` or `ANSWER_NOT_KEPT` can leave the write unconfirmed.
+The command exits 1 with `write_outcome_unknown`, the HTTP `status` if observed and a `read_back` command.
+For example, run `dispatch api --path "/api/v1/projects/ACME/results?commit=<sha>&check=<id>"`
+with a signed-in credential authorized for that project.
+The CI result grant permits writes only.
+Check the recorded results before starting another invocation, which uses a new key and can leave two results.
+
+Deploy the broker's `result_run` projection first, then install the `agent-secrets` wrapper that passes
+`DISPATCH_RESULTS_RUN` bound to the presented placeholder, then deploy the client that requires
+that binding to confirm a result. `ci-report` passes the projection to the child.
+An older child returning a landed marker or an interrupted child without a receipt is a failed call
+with an empty result ID. `ci-report` includes a read-back command in the check's diagnostic.
+
+The command refuses invalid arguments before any send and exits 2.
+It follows no redirects. See [write-answers.md](write-answers.md) for the shared retry rules.
 
 A proxy may refuse the CONNECT before the command can send the POST.
 Bun returns `ERR_PROXY_TUNNEL` with the HTTP status and proxy headers.
@@ -62,17 +57,13 @@ The `code` is the proxy's own code or `null`.
 The `said` field explains the refusal, for example `AIRLOCK_TUNNEL_REFUSED: the airlock proxy refused the connection (407 Proxy Authentication Required); nothing was sent to Dispatch`.
 If an earlier attempt may have reached Dispatch, the command prints `write_outcome_unknown` instead.
 
-An error response to the POST can leave the result uncertain. The default result route treats
-proxy forwarding headers as unverified. Within the write's deadline, the client retries an
-outage such as HTTP 502 or 503 and any ordinary HTTP 429 under the same key. An opaque HTTP 407
-ends the call. Without a later reply that settles the result, the command prints
-`write_outcome_unknown` with the response code, for example `BROKER_TOKEN_RATE_LIMITED` or
-`HTTP_502`.
-
-When Dispatch returns a typed `503 BROKER_UNAVAILABLE` or `503 PROOF_STORE_UNAVAILABLE`, that
-attempt stopped in the token check before the handler stored anything. The command waits for
-`Retry-After` or one second. If all attempts were refused there, it exits 1 with the refusal
-code. An earlier attempt that may have reached the handler leaves the result uncertain.
+Within the write deadline, the client can resend after a network failure or ordinary HTTP 429,
+using the same caller, key and bytes.
+The first ordinary 429 supplies the public status and code until a later receipt confirms the result.
+A complete `429 BROKER_TOKEN_RATE_LIMITED`, `503 BROKER_UNAVAILABLE` or
+`503 PROOF_STORE_UNAVAILABLE` can pace another send of the same request.
+That wait uses `Retry-After` or one second, subject to the same deadline and cutoff.
+If the result remains unconfirmed, read it back.
 
 The write has one 60-second deadline (`SPEC_CHECK_RESULT_BOUND_MS` in `@legion/contracts`).
 Every wait shares its timeout signal. The client and command start no retry in the final 14

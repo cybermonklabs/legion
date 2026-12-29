@@ -3,15 +3,15 @@ import { writeMayHaveLanded } from "../dispatch-commands/failures";
 import { DispatchGatewayError, DispatchServiceError } from "../dispatch-http";
 
 describe("writeMayHaveLanded", () => {
-  test("a 5xx or a 408 in Dispatch's own shape may have landed, and its other refusals did not", () => {
+  test("Dispatch error status alone leaves the write unconfirmed", () => {
     for (const [status, landed] of [
       [408, true],
       [500, true],
       [503, true],
-      [400, false],
-      [404, false],
-      [409, false],
-      [429, false],
+      [400, true],
+      [404, true],
+      [409, true],
+      [429, true],
     ] as const) {
       const refusal = new DispatchServiceError(`HTTP_${status}`, status, `refused ${status}`);
       expect({ status, landed: writeMayHaveLanded(refusal) }).toEqual({ status, landed });

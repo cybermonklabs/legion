@@ -21,7 +21,6 @@ import { bearerCredential, type RequestCredential } from "../bearer";
 import {
   DispatchClient,
   DispatchServiceError,
-  DispatchWriteLandedError,
   type DispatchWriteRetry,
   DispatchWriteUnsettledError,
   tokenNotChecked,
@@ -60,8 +59,6 @@ type Role =
 
 type Ending =
   | { readonly as: "resolved" }
-  | { readonly as: "refusal"; readonly status: number }
-  | { readonly as: "landed" }
   | { readonly as: "unsettled" }
   | { readonly as: "credential" }
   | { readonly as: "credential-final"; readonly name: string }
@@ -532,9 +529,9 @@ const KINDS: readonly Kind[] = [
   },
   {
     name: "503 BROKER_UNAVAILABLE",
-    role: "repeatable",
+    role: "refusal",
     at: "attempt",
-    own: { as: "refusal", status: 503 },
+    status: 503,
     respond: () =>
       refused(
         503,
@@ -544,9 +541,9 @@ const KINDS: readonly Kind[] = [
   },
   {
     name: "503 PROOF_STORE_UNAVAILABLE",
-    role: "repeatable",
+    role: "refusal",
     at: "attempt",
-    own: { as: "refusal", status: 503 },
+    status: 503,
     respond: () =>
       refused(
         503,
@@ -640,7 +637,7 @@ const KINDS: readonly Kind[] = [
     name: "refused",
     role: "repeatable",
     at: "attempt",
-    own: { as: "unreachable" },
+    followsCommit: true,
     respond: () => {
       throw Object.assign(new TypeError("Unable to connect"), { code: "ECONNREFUSED" });
     },
@@ -739,45 +736,11 @@ function waitStep(run: Run): unknown {
   return reason;
 }
 
-const LIMITS = { pauses: 2, routeWaits: 3, deadTokens: 1 } as const;
+const LIMITS = { pauses: 2, routeWaits: 3 } as const;
 
 type Decision = { readonly asks: true } | { readonly asks: false; readonly ending: Ending };
 
 const UNSETTLED: Ending = { as: "unsettled" };
-
-const KEYED_LAYER_OWN_CODES = new Set([
-  IDEMPOTENCY_KEY_IN_FLIGHT,
-  IDEMPOTENCY_KEY_COMMITTED,
-  IDEMPOTENCY_KEY_REUSED,
-]);
-
-function storedFourXX(status: number | undefined): boolean {
-  return (
-    status !== undefined &&
-    status >= 400 &&
-    status < 500 &&
-    status !== 401 &&
-    status !== 408 &&
-    status !== 429
-  );
-}
-
-function finalAfterLanding(event: Kind): boolean {
-  if (event.replayed === true) return event.writer === "handler" || event.writer === "keyed-layer";
-  switch (event.writer) {
-    case "keyed-layer":
-      return event.keyEcho === "exact" && event.code === IDEMPOTENCY_KEY_REUSED;
-    case "handler":
-      return (
-        event.keyEcho === "exact" &&
-        (storedFourXX(event.status) ||
-          (event.status === 503 && event.code === CHECK_STATES_UNSETTLED)) &&
-        !KEYED_LAYER_OWN_CODES.has(event.code ?? "")
-      );
-    default:
-      return false;
-  }
-}
 
 function oracle(events: readonly Kind[]): Decision[] {
   let landed = false;
@@ -786,34 +749,24 @@ function oracle(events: readonly Kind[]): Decision[] {
   let pauses = 0;
   let roundPauses = 0;
   let routeWaits = 0;
-  let deadTokens = 0;
   let credentialFailed = false;
   const end = (ending: Ending): Decision => ({ asks: false, ending });
   const endAfter = (own: Ending): Decision => end(landed ? UNSETTLED : own);
-  return events.map((event, index): Decision => {
-    const refusal: Ending = { as: "refusal", status: event.status ?? 0 };
+  return events.map((event): Decision => {
     if (event.at === "attempt") {
       credentialFailed = false;
-      lastOwn =
-        event.role === "dead-token" || event.own?.as === "unreachable"
-          ? undefined
-          : (event.own ?? (event.status === undefined ? undefined : refusal));
+      lastOwn = event.own;
     }
     if (event.at === "credential") credentialFailed = event.role === "repeatable";
     switch (event.role) {
       case "applied":
         if (event.notJson || event.keyEcho !== "exact") return end(UNSETTLED);
-        if (event.name === "204" || event.name === "205") return end({ as: "landed" });
+        if (event.name === "204" || event.name === "205") return end(UNSETTLED);
         return end({ as: "resolved" });
-      case "refusal": {
-        if (event.status === 401 && event.keyEcho === "exact") return end(UNSETTLED);
-        const earlierRateLimit = events.slice(0, index).some((earlier) => earlier.status === 429);
-        return !earlierRateLimit && finalAfterLanding(event) ? end(refusal) : endAfter(refusal);
-      }
+      case "refusal":
       case "committed":
-        return end({ as: "landed" });
       case "redirect":
-        return endAfter(refusal);
+        return end(UNSETTLED);
       case "credential-final":
         return endAfter({
           as: "credential-final",
@@ -830,18 +783,15 @@ function oracle(events: readonly Kind[]): Decision[] {
               : (event.own as Ending)
         );
       case "dead-token":
-        if (deadTokens < LIMITS.deadTokens) {
-          deadTokens += 1;
-          return { asks: true };
-        }
-        return endAfter(refusal);
+        return end(UNSETTLED);
       case "no-route":
+        landed = true;
         if (routeWaits < LIMITS.routeWaits) {
           routeWaits += 1;
           roundPauses = 0;
           return { asks: true };
         }
-        return endAfter(refusal);
+        return end(UNSETTLED);
       case "repeatable": {
         if (event.followsCommit) landed = true;
         if (event.running) running = true;
@@ -951,14 +901,6 @@ function mismatch(
       return error.key === keys[0]
         ? undefined
         : `the unsettled error carries key ${error.key}, not ${keys[0]}`;
-    case "refusal":
-      return !unsettled && error instanceof DispatchServiceError && error.status === ending.status
-        ? undefined
-        : `want a ${ending.status} refusal, got ${got}`;
-    case "landed":
-      return error instanceof DispatchWriteLandedError
-        ? undefined
-        : `want DispatchWriteLandedError, got ${got}`;
     case "credential":
       return error instanceof TradeRetryingError
         ? undefined
@@ -1050,20 +992,23 @@ test("every (state, event) pair goes as the rule says", async () => {
 });
 
 test.each([kind("503 BROKER_UNAVAILABLE"), kind("503 PROOF_STORE_UNAVAILABLE")])(
-  "a write turned away $name judged no token and stored nothing",
+  "an answered $name leaves the write unconfirmed",
   async (answer) => {
     const { run, error } = await drive([answer, kind("deadline")]);
 
     expect(run.keys).toHaveLength(1);
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    const unset = error as DispatchWriteUnsettledError;
     expect({
-      code: (error as DispatchServiceError | undefined)?.code,
-      checked: tokenNotChecked(error),
-      unknown: writeOutcomeUnknown(error),
-    }).toEqual({ code: answer.name.slice("503 ".length), checked: true, unknown: false });
+      code: unset.code,
+      status: unset.status,
+      checked: tokenNotChecked(unset.last),
+      unknown: writeOutcomeUnknown(unset),
+    }).toEqual({ code: answer.name.slice("503 ".length), status: 503, checked: true, unknown: true });
   }
 );
 
-test("503 CHECK_STATES_UNSETTLED settles as Dispatch refusal without retry", async () => {
+test("503 CHECK_STATES_UNSETTLED ends the wait with an unconfirmed write", async () => {
   const fresh = kind("503 handler CHECK_STATES_UNSETTLED fresh exact echo");
   const replay = kind("503 handler CHECK_STATES_UNSETTLED replay");
   for (const script of [
@@ -1078,12 +1023,9 @@ test("503 CHECK_STATES_UNSETTLED settles as Dispatch refusal without retry", asy
       { attempts: run.keys.length, keys: new Set(run.keys).size, more: run.wantedMore },
       path
     ).toEqual({ attempts: script.length, keys: 1, more: false });
-    expect(error, path).toBeInstanceOf(DispatchServiceError);
-    expect(error, path).not.toBeInstanceOf(DispatchWriteUnsettledError);
-    expect(error, path).toEqual(
-      expect.objectContaining({ status: 503, code: CHECK_STATES_UNSETTLED, fromDispatch: true })
-    );
-    expect(writeOutcomeUnknown(error), path).toBe(false);
+    expect(error, path).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(error, path).toEqual(expect.objectContaining({ status: 503, code: CHECK_STATES_UNSETTLED }));
+    expect(writeOutcomeUnknown(error), path).toBe(true);
   }
 });
 
@@ -1093,36 +1035,33 @@ test.each([
   kind("409 handler POSSIBLE_DUPLICATE fresh exact echo for the issue candidate list"),
   kind("409 handler TARGET_AMBIGUOUS fresh exact echo for docEdit candidates"),
   kind("422 KEY_REUSED exact echo"),
-])("after a gateway page, $name settles as Dispatch's own refusal", async (answer) => {
+])("after a gateway page, $name leaves the write unconfirmed", async (answer) => {
   const { run, error } = await drive([kind("502 page"), answer]);
 
   expect(run.keys).toHaveLength(2);
   expect(new Set(run.keys).size).toBe(1);
-  expect(error).toBeInstanceOf(DispatchServiceError);
-  expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
-  expect(error).toEqual(
-    expect.objectContaining({ code: answer.code, status: answer.status, fromDispatch: true })
-  );
+  expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+  expect(error).toEqual(expect.objectContaining({ code: answer.code, status: answer.status }));
 });
 
-test("after a gateway page, the callers' stored refusals keep what their callers read", async () => {
+test("an unconfirmed write carries the response details", async () => {
   const duplicate = await drive([
     kind("502 page"),
     kind("409 handler POSSIBLE_DUPLICATE fresh exact echo for the issue candidate list"),
   ]);
-  expect((duplicate.error as DispatchServiceError).candidates).toEqual(duplicates);
+  expect(((duplicate.error as DispatchWriteUnsettledError).last as DispatchServiceError).candidates).toEqual(duplicates);
   const ambiguous = await drive([
     kind("502 page"),
     kind("409 handler TARGET_AMBIGUOUS fresh exact echo for docEdit candidates"),
   ]);
-  expect((ambiguous.error as DispatchServiceError).candidates).toEqual([
+  expect(((ambiguous.error as DispatchWriteUnsettledError).last as DispatchServiceError).candidates).toEqual([
     { from: 1, to: 2, context: "same" },
   ]);
   const reply = await drive([
     kind("502 page"),
     kind("400 handler CAP_EXCEEDED fresh exact echo for the typed-input fallback reply"),
   ]);
-  expect(reply.error).toEqual(
+  expect((reply.error as DispatchWriteUnsettledError).last).toEqual(
     expect.objectContaining({
       fromDispatch: true,
       message: "a block is longer than a comment takes",
@@ -1153,25 +1092,25 @@ test.each([textRefusal(408, "REQUEST_TIMEOUT"), textRefusal(429, "EDIT_QUEUE_FUL
   }
 );
 
-test("after a gateway page, a 400 text refusal echoing the key settles as Dispatch's refusal", async () => {
+test("after a gateway page, an echoed 400 text refusal leaves the write unconfirmed", async () => {
   const { run, error } = await drive([kind("502 page"), textRefusal(400, "INVALID_MARKDOWN")]);
 
   expect(run.keys).toHaveLength(2);
-  expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
+  expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
   expect(error).toEqual(
-    expect.objectContaining({ code: "INVALID_MARKDOWN", status: 400, fromDispatch: true })
+    expect.objectContaining({ code: "INVALID_MARKDOWN", status: 400 })
   );
 });
 
 // If this test fails because it is brittle, delete it.
-test("a /api/v2 NO_ROUTE answer is retried after 1, 2 and 4 s", async () => {
+test("a v1 router refusal for the requested method and path is retried after 1, 2 and 4 s", async () => {
   const keys: (string | undefined)[] = [];
   const waits: number[] = [];
   const fetchImpl = async (_input: RequestInfo | URL, init: RequestInit = {}) => {
     const key = (init.headers as Record<string, string> | undefined)?.["Idempotency-Key"];
     keys.push(key);
     return keys.length <= 3
-      ? refused(404, "NO_ROUTE", "no route for POST /api/v2/issues/DSP-1/comments")
+      ? refused(404, "NOT_FOUND", "no route for POST /api/v1/issues/DSP-1/comments")
       : json(posted, 201, key);
   };
   const client = new DispatchClient(BASE, bearerCredential("live"), fetchImpl as typeof fetch, {

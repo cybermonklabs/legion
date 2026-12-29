@@ -7,6 +7,7 @@ import type {
 import {
   type DispatchClient,
   DispatchWriteLandedError,
+  DispatchWriteUnsettledError,
   stillRunningText,
   writeOutcomeUnknown,
   writeStillRunning,
@@ -476,7 +477,7 @@ export function createModUserTurnRouter<Effort>(
           return
         }
         warn(
-          `Dispatch did not accept message ${delivery.id} as this session's turn (${messageFor(refusal.error)}); it arrives as a card`,
+          `${writeOutcomeUnknown(refusal.error) ? "Dispatch did not confirm the accept of" : "Could not accept"} message ${delivery.id} as this session's turn (${messageFor(refusal.error)}). It arrives as a card.`,
         )
       },
     }))
@@ -536,8 +537,10 @@ export function createModUserTurnRouter<Effort>(
           try {
             await writes.answer(() => post(delivery, { error: error.message }))
           } catch (replyError) {
-            if (!(replyError instanceof DispatchWriteLandedError)) throw replyError
+            const terminal = replyError instanceof DispatchWriteUnsettledError && replyError.terminalReply
+            if (!terminal && !(replyError instanceof DispatchWriteLandedError)) throw replyError
             warn(replyWarning(delivery.id, replyError))
+            if (terminal) lost.tell(delivery, { error: error.message }, acceptingSessionId, replyError)
           }
           return "refused"
         }

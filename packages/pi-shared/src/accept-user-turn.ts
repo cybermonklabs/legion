@@ -7,6 +7,7 @@ import {
   DispatchNoRouteError,
   DispatchServiceError,
   DispatchWriteLandedError,
+  DispatchWriteUnsettledError,
 } from "@legion/envoy-client/dispatch-http";
 import { z } from "zod";
 import { type AcceptedUserTurn, handledAttemptKey } from "./dispatch-user-turn";
@@ -244,6 +245,12 @@ export async function acceptUserTurn(
     }
     return { delivery, turn };
   } catch (error) {
+    if (error instanceof DispatchWriteUnsettledError && error.terminalReply) {
+      // A terminal response ends this take locally. It gives no body to inject into a turn.
+      if (request !== undefined) await options.retained?.forget(delivery);
+      options.warn({ delivery, error, reason: "failed" });
+      return undefined;
+    }
     if (
       error instanceof DispatchServiceError &&
       error.fromDispatch &&
