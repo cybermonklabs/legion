@@ -244,7 +244,7 @@ func TestTheWalkWaitsBeforeAMessageTheServerCannotLoad(t *testing.T) {
 				if place := rig.readPlace(t); place.Through != before || place.KnownFrom > first {
 					t.Fatalf("cycle %d left the walk at %+v, want it through the message at %d and before the one at %d", cycle, place, before, unreadable)
 				}
-				if age := rig.relays.expiryPlaceAgeSeconds(); age == 0 {
+				if age := rig.leader().expiryPlaceAgeSeconds(); age == 0 {
 					t.Fatalf("after cycle %d the place's age is 0, which says that the walk has passed every message", cycle)
 				}
 			}
@@ -517,9 +517,10 @@ func TestAFloorAnsweredOnceTheMessagesReadWasSentDoesNotShowItRead(t *testing.T)
 	if err := testwait.Receive(t, "the walk to end", ended); err != nil {
 		t.Fatalf("the walk: %v", err)
 	}
-	if order := rig.relays.expiry.floors[rig.sessionID].order; order != 3 {
+	if order := rig.leader().expiry.floors[rig.sessionID].order; order != 3 {
 		t.Fatalf("UNKNOWN: the floor was answered after %d reads by number, want the 3 that make its order that of the last message's read", order)
 	}
+	rig.comeBack(t, expiryReturn{topics: []string{issueWild}, confirms: true})
 	if lost := expirySequences(rig.readExpiry(t, rig.sessionID).Lost); !slices.Equal(lost, []uint64{during, ahead}) {
 		t.Fatalf("with a floor that moved past both messages as they expired, %s lost %v, want %v", rig.sessionID, lost, []uint64{during, ahead})
 	}

@@ -375,7 +375,7 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
 				t.Helper()
 				rig.times.pass(walkedAge)
 				rig.setClock(rig.now())
-				if _, err := rig.relays.moveExpiryPlace(testwait.Context(t), rig.now()); err != nil {
+				if _, err := rig.movePlace(testwait.Context(t), rig.now()); err != nil {
 					t.Fatalf("walk while the judgement waits: %v", err)
 				}
 				standIn.reply(frames[0], bus.RelayReplyDone)
@@ -456,7 +456,7 @@ func TestTheListenersMarkIsNoLaterThanItsReadOfTheStream(t *testing.T) {
 	began := fake.Now()
 	var sleep sync.Once
 	probe.set(func() { probe.after = func(observedBucketWrite) { sleep.Do(func() { fake.Advance(slept) }) } })
-	_, err := rig.relays.moveExpiryPlace(testwait.Context(t), began)
+	_, err := rig.movePlace(testwait.Context(t), began)
 	probe.set(func() { probe.after = nil })
 	if fake.Now().Sub(began) < slept {
 		t.Fatalf("UNKNOWN: the walk wrote nothing (%v), so the machine did not sleep in it", err)
@@ -509,7 +509,7 @@ func TestAWalkWhoseClockRunsAheadClosesNoSetAtTheSessionsListener(t *testing.T) 
 	rig.setClock(rig.now())
 	early := rig.now().Add(earlyWalk)
 	ahead.ahead.set(early)
-	if place, err := ahead.relays.moveExpiryPlace(testwait.Context(t), early); err != nil || place.Through < waits {
+	if place, err := ahead.movePlace(testwait.Context(t), early); err != nil || place.Through < waits {
 		t.Fatalf("UNKNOWN: the walk whose clock is two hours ahead stands at %d (%v), want it past %d", place.Through, err, waits)
 	}
 	rig.requireOwed(t, "after the early walk", answered)
@@ -565,7 +565,7 @@ func TestAWalkWhoseClockRunsAheadTellsAQuietSessionNothing(t *testing.T) {
 		rig.hourPasses(t)
 		early := rig.now().Add(earlyWalk)
 		ahead.ahead.set(early)
-		place, err := ahead.relays.moveExpiryPlace(testwait.Context(t), early)
+		place, err := ahead.movePlace(testwait.Context(t), early)
 		if age := rig.now().Sub(time.UnixMilli(place.PassedAt)); err != nil || age >= 47*time.Hour {
 			t.Fatalf("UNKNOWN: the walk that runs ahead passed a message of %s last (%v), want one that is young to the session's listener", age, err)
 		}

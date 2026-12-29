@@ -30,7 +30,7 @@ func TestAListenerWhoseClockRunsAheadPassesNoYoungMailAndTakesNoWalk(t *testing.
 		owner.setClock(due.Add(after))
 		now := owner.now().Add(fast)
 		rig.ahead.set(now)
-		if _, err := rig.relays.moveExpiryPlace(ctx, now); err != nil {
+		if _, err := rig.movePlace(ctx, now); err != nil {
 			t.Fatalf("the walk %s after the first message was due: %v", after, err)
 		}
 		return owner.readPlace(t)
@@ -60,11 +60,11 @@ func TestAListenerWhoseClockRunsAheadCallsNoFrontOverdueThatStillLives(t *testin
 		rig.setClock(front.Add(age))
 		now := rig.now().Add(2 * time.Hour)
 		ahead.ahead.set(now)
-		if _, err := ahead.relays.moveExpiryPlace(testwait.Context(t), now); err != nil {
+		if _, err := ahead.movePlace(testwait.Context(t), now); err != nil {
 			t.Fatalf("the walk with a first message %s old: %v", age, err)
 		}
 	}
-	if overdue := ahead.relays.expiryFrontOverdueSeconds(); overdue != 0 {
+	if overdue := ahead.leader().expiryFrontOverdueSeconds(); overdue != 0 {
 		t.Errorf("a first message that lives for 72 hours and is 71 hours old counts as overdue for %.0f s", overdue)
 	}
 	if lines := linesIn(ahead.harness.logs.String(), expiryUnloadableLine, nil); len(lines) != 0 {
