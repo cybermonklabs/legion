@@ -543,9 +543,14 @@ Go comparison `tests/models/manifest.json`'s `role-epoch` entry names.
 `POST /v1/messages/send` resolves its target from the session store, not from this listener's
 cache of it: the cache answers a hit, and a miss is read through to the `envoy_sessions` bucket
 within one second (`liveSessionEntry`, `cmd/listener/role_holder.go`), the same direct get the role
-paths already make. That read and the publish share one 3.5 s budget taken from the caller's own
-request context, so a store or a bus this listener cannot reach is answered inside the caller's
-attempt:
+paths already make. Where that get finds no entry the bucket's stream leader is read, and the
+target has none only where the leader lists no message under its key or a delete marker
+(`session.SessionRegistry.RefreshConfirmed`); a send with `keep_for` skips that read, since it then
+resolves the role's holder from the leaders (`resolveMarkedKeepSend`). The known-session record of a
+target with no entry comes from this listener's copy, and one the copy does not hold from that
+bucket's leader by the same rule, within one second more (`stoppedRecord`, `cmd/listener/api.go`).
+Those reads and the publish share one 3.5 s budget taken from the caller's own request context, so a
+store or a bus this listener cannot reach is answered inside the caller's attempt:
 
 | Outcome of the attempt | Answer |
 | --- | --- |
@@ -556,7 +561,7 @@ attempt:
 | The store has no entry within the gone horizon (`nats.ErrKeyNotFound`, or an entry past it), and the known-session store holds a record of the session | `200`, `state` `stopped`, `recipient_state` `gone` and `last_seen` the entry's for an entry past the horizon, else the later of the final heartbeat the listener remembers of the session (two hours, `session.LastSeenMemory`) and the record's `last_seen`, which the session reaper sets to the session's last heartbeat before it deletes the entry (`stoppedLastSeen`); the message is stored, and the session gets it from its own consumer if it runs again under the same id within 72 hours |
 | The target is stopped (either `stopped` row above) and the request set `connected_only` | `409 {"error":"the session is stopped"}`, recorded `session_stopped`, with nothing stored. No other state is refused |
 | Neither store knows the session (no entry within the gone horizon and no record, which also covers a session id no session can register under) | `404 {"error":"no live session <id>"}` |
-| The store read did not answer (its second ran out, or the read failed any other way) | `503 {"error":"envoy: the message bus did not answer: <reason>"}` with `Retry-After: 1` |
+| The store read did not answer (its second ran out, the leader lists the target's entry but cannot read it, or the read failed any other way), or the target has no entry, no Legion daemon takes the message, and the read of its known-session record failed so | `503 {"error":"envoy: the message bus did not answer: <reason>"}` with `Retry-After: 1` |
 | The target's entry, or for a target with no entry its known-session record when that record carries capabilities, does not advertise the frame's `delivery.mode`, or that mode cannot be read unambiguously | `403` naming the session, and the mode when it could be read |
 | The request body is longer than 4 MiB, the `/v1` body limit | `413 {"error":"body too large: the limit is 4194304 bytes (4 MiB)"}`, recorded `too_large`, with nothing read past the limit and nothing stored (see “Request body limits”) |
 | The message is past the server's max payload, its headers included: the envelope as the route built it, with the message id header its stored publish carries, or alone on a role topic, which the stream does not store. Both routes check it once the request's own field, source and principal checks pass and before the sender limit, so before any store read, probe, role resolution, wake report, keep or hand-off (`refuseTooLargeToPublish`, `bus.Client.TooLargeToPublish`); a send marked with a `role`, which may be kept or handed off rather than stored for its target, is held here to this bound alone (`bus.Client.TooLargeToStore`) | `413` naming `a message of <n> bytes, its headers included, against the server's max payload of <m> bytes`, with no `Retry-After`, recorded `too_large`, with nothing read, reported or stored |
@@ -585,10 +590,11 @@ send to an `unresponsive` session is published to its inbox and waits there for 
 only a target with no entry within the gone horizon and no known-session record; it reports that
 target's `state` as `gone`, and its `last_seen` while the registry still remembers it (two hours
 past the last registration, `session.LastSeenMemory`), so a caller never reads a refusal as the end
-of a session that is merely quiet. A listener whose known-session store does not answer (no store,
-a bucket its grant does not open yet, its first read not complete, or a copy past its stale bound)
-holds no records, so a target with no entry within the gone horizon gets the `404` there, and one
-whose entry stands is still judged by its probe, as above.
+of a session that is merely quiet. A listener whose known-session store is not open (no store, or a
+bucket its grant does not open yet) holds no records, so a target with no entry within the gone
+horizon gets the `404` there, and one whose entry stands is still judged by its probe, as above.
+While the store's first read is not complete, or its copy is past its stale bound, the leader's
+read answers for the copy.
 
 `POST /v1/messages/publish` answers the publish of a topic the stream captures that failed, and a
 role send's first role-holder resolution that did not answer, exactly the same way; that
