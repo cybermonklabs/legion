@@ -57,7 +57,7 @@ const KIND_MARKS: Partial<Record<AgentStreamToolKind, readonly string[]>> = {
   search: ["M7 3a4 4 0 1 0 0 8a4 4 0 0 0 0-8z", "M10 10l3.5 3.5"],
 };
 
-function KindMark({ kind }: { kind: AgentStreamToolKind | undefined }): ReactNode {
+export function KindMark({ kind }: { kind: AgentStreamToolKind | undefined }): ReactNode {
   const paths = (kind === undefined ? undefined : KIND_MARKS[kind]) ?? OTHER_MARK;
   return (
     <svg
