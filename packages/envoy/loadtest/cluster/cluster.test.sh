@@ -1283,7 +1283,7 @@ case $verb in
         mkdir -p "$FAKE_DIR/pgdisk"
         cat >"$FAKE_DIR/pgdisk/run-records.tar"
         ;;
-      "psql "*" -d dispatch -v ON_ERROR_STOP=1 -q -f -") cat >"$FAKE_DIR/snapshot-role" ;;
+      "env PGOPTIONS=-c statement_timeout=0 psql "*" -d dispatch -v ON_ERROR_STOP=1 -q -f -") cat >"$FAKE_DIR/snapshot-role" ;;
       # replay-prepare: the dump streamed into the Postgres pod, its sha256 there, the restore.
       'sh -c cat >"$1" sh '*) cat >"$FAKE_DIR/pod-dump" ;;
       "sha256sum "*) sha256sum "$FAKE_DIR/pod-dump" ;;
@@ -1711,6 +1711,8 @@ case $verb in
             echo 'error: unexpected EOF' >&2
             exit 1
           fi
+          early=""
+          trap 'early=true' TERM
           ! "$follows" || printf 'start %s %s\n' "$$" "${*: -1}" >>"$FAKE_DIR/pg-log-follows"
           echo "${since%Z}.000000000Z 2026-12-20 10:00:00.000 UTC [70] LOG:  duration: 1500.000 ms  statement: commit"
           "$follows" || exit 0
@@ -1719,6 +1721,7 @@ case $verb in
           else
             trap 'printf "stop %s %s\n" "$$" "$(job_line)" >>"$FAKE_DIR/pg-log-follows"; exit 143' TERM
           fi
+          [ -z "$early" ] || kill -TERM "$$"
           while [ -d "$FAKE_DIR" ]; do read -r -t 1 || :; done <>"$FAKE_DIR/sample-hold"
           exit 0
         fi
@@ -2604,7 +2607,7 @@ reset_fake() {
     "$fake/ci-lane" "$fake/ci-lane-reads" "$fake/ci-lane-calls" "$fake/ci-lane-evidence" "$fake/ci-backfill-runs" "$fake/ci-backfill-polled" \
     "$fake/github-fake-admin" "$fake/listener-copies" "$fake/listener-verify" "$fake/fixturebuckets-runs" "$fake/ci-lane-guarded" \
     "$fake/ci-backfill-pod.json" "$fake/ci-backfill-pod.log" "$fake/pods.role.ci-backfill.json" "$fake/git-head" "$fake/git-main-ref" \
-    "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/pg-log-follows" "$fake/copy-vectors-runs"
+    "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/pg-log-follows" "$fake/copy-vectors-runs" "$fake/quits"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore"
   write_pods
   printf '%s\n' "$runner_pod" >"$fake/runner-pods"
