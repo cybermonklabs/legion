@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const checkScopeSeed = `
@@ -251,6 +252,64 @@ func functionsTheReaderCanBind(t *testing.T, database *Store) []string {
 	return accepted
 }
 
+func functionsNamedByTheOwnersMigration(t *testing.T, database *Store) []string {
+	t.Helper()
+	down, err := migrationFiles.ReadFile("migrations/" + checkScopeOwnersDown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := readerTx(t, database)
+	readerSQL(t, tx, `revoke execute on all functions in schema public from public`)
+	for _, statement := range pgmigrate.Statements(string(down)) {
+		readerSQL(t, tx, statement)
+	}
+	rows, err := tx.Query(t.Context(), `select p.oid::regprocedure::text from pg_proc p
+		where p.pronamespace = 'public'::regnamespace and p.prorettype = 'trigger'::regtype
+		  and exists (select from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) held
+		    where held.grantee = 0 and held.privilege_type = 'EXECUTE') order by 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(names) == 0 {
+		t.Fatal("the down file grants PUBLIC no trigger function, so no migration-named function is checked")
+	}
+	return names
+}
+
+func forbiddenTriggerBindings(t *testing.T, database *Store, bindable, migrationNamed []string) (ownerRun, named []string) {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `select p.oid::regprocedure::text, p.prosecdef, p.oid = any($2::text[]::regprocedure[])
+		from pg_proc p where p.oid = any($1::text[]::regprocedure[]) order by 1`, bindable, migrationNamed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		var owner, migrated bool
+		if err := rows.Scan(&name, &owner, &migrated); err != nil {
+			t.Fatal(err)
+		}
+		if owner {
+			ownerRun = append(ownerRun, name)
+		}
+		if migrated {
+			named = append(named, name)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return ownerRun, named
+}
+
 func requireTheOwnersMigrationRefused(t *testing.T, database *Store, err error, before string, triggers ...string) {
 	t.Helper()
 	if !ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
@@ -396,6 +455,7 @@ func TestTheOwnersMigrationLeavesNoTriggerFunctionToPublic(t *testing.T) {
 	database := openMigratedTestStore(t, migrationBefore(t, checkScopeOwnersVersion))
 	execFixture(t, ctx, database, "seed the existing triggers", checkScopeSeed)
 	execFixture(t, ctx, database, "let the reader make temporary tables", readerMakesTemporaryTables)
+	migrationNamed := functionsNamedByTheOwnersMigration(t, database)
 	checkOrdinaryCalls := func() {
 		t.Helper()
 		tx := readerTx(t, database)
@@ -424,8 +484,12 @@ func TestTheOwnersMigrationLeavesNoTriggerFunctionToPublic(t *testing.T) {
 	if err := database.MigrateThrough(ctx, checkScopeOwnersVersion); err != nil {
 		t.Fatal(err)
 	}
-	if bindable := functionsTheReaderCanBind(t, database); len(bindable) != 0 {
-		t.Errorf("after the migration the reader can bind %q, want no trigger function of the migrated schema", bindable)
+	ownerRun, named := forbiddenTriggerBindings(t, database, functionsTheReaderCanBind(t, database), migrationNamed)
+	if len(ownerRun) != 0 {
+		t.Errorf("after the migration the reader can bind owner-run trigger functions %q, want none", ownerRun)
+	}
+	if len(named) != 0 {
+		t.Errorf("after the migration the reader can bind migration-named trigger functions %q, want none", named)
 	}
 	checkOrdinaryCalls()
 	if diff := dbcompare.SchemaDiff(before, publicFunctionRights(t, database, ordinary)); diff != "" {
@@ -437,6 +501,47 @@ func TestTheOwnersMigrationLeavesNoTriggerFunctionToPublic(t *testing.T) {
 	}
 	if folded := readText(t, database, `select title_folded from issue_folds where key = 'SEEN-1'`); folded != "still folded" {
 		t.Errorf("the existing trigger folded the updated title as %q, want still folded", folded)
+	}
+	for _, control := range []struct {
+		name, change, restore, bindable string
+		wantOwnerRun, wantNamed         []string
+	}{
+		{
+			name:         "control: an unrevoked owner-run function",
+			change:       `create function public.probe_owner_public() returns trigger language plpgsql security definer as $$ begin return null; end $$`,
+			restore:      `drop function public.probe_owner_public()`,
+			bindable:     "probe_owner_public()",
+			wantOwnerRun: []string{"probe_owner_public()"},
+		},
+		{
+			name:      "control: a migration-named caller-rights function",
+			change:    `grant execute on function public.issue_folds_write() to public`,
+			restore:   `revoke execute on function public.issue_folds_write() from public`,
+			bindable:  "issue_folds_write()",
+			wantNamed: []string{"issue_folds_write()"},
+		},
+		{
+			name:     "control: an unlisted caller-rights function",
+			change:   `create function public.probe_caller_public() returns trigger language plpgsql security invoker as $$ begin return null; end $$`,
+			restore:  `drop function public.probe_caller_public()`,
+			bindable: "probe_caller_public()",
+		},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			execFixture(t, ctx, database, "give the control its binding right", control.change)
+			t.Cleanup(func() {
+				execFixture(t, ctx, database, "restore the control's binding right", control.restore)
+			})
+			bindable := functionsTheReaderCanBind(t, database)
+			if !slices.Contains(bindable, control.bindable) {
+				t.Fatalf("the reader cannot bind %s, so the control exercises no binding right", control.bindable)
+			}
+			ownerRun, named := forbiddenTriggerBindings(t, database, bindable, migrationNamed)
+			if !slices.Equal(ownerRun, control.wantOwnerRun) || !slices.Equal(named, control.wantNamed) {
+				t.Errorf("the reader can bind owner-run %q and migration-named %q, want %q and %q",
+					ownerRun, named, control.wantOwnerRun, control.wantNamed)
+			}
+		})
 	}
 }
 
