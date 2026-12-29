@@ -6,6 +6,8 @@ import { experimentIdOf, mergeFactsSurface } from "./merges";
 import {
   classifyDeclarations,
   type DeclarationVerdict,
+  declarationConflictComparison,
+  hasComparedFileList,
   isDeclarationEvidence,
   isProofDeclaration,
 } from "./proof-declarations";
@@ -37,9 +39,8 @@ import { scopedHourPieces } from "./scoped-hours";
  * `sha` and kind: the segment's `repository_id` and `repo`, the pull request `number` and
  * `merged_at` of a merge as `attribution` settles them, a commit's `pr_state` (`direct` only when
  * every row of the commit says so) and `committed_at` (null where its rows give no single time),
- * and the evidence of the file list (`complete`, `incomplete`, `no_proof_path` for a complete diff
- * that changes no proof file, or `disagree` when the rows of one commit give different evidence or
- * files). `attribution` is `matched` when the merge has one positive pull request number and one
+ * and the evidence of the file list. `disagree` records rows of one commit whose evidence or
+ * files differ. `attribution` is `matched` when the merge has one positive pull request number and one
  * exact merge time; `unattributed` when its rows give no single positive number (none, two, or
  * one and none) or no merge time; and `times` when they give two merge times. The step writes no
  * `shas`, which the column still admits: the read finds a pull request that two merge commits
@@ -50,7 +51,8 @@ import { scopedHourPieces } from "./scoped-hours";
  * `experiment.010`, which adds the column without changing the saved answers.
  * `comparison` preserves the evidence tag and file fields needed to compare observations
  * across measures, including declarations in their supplied order. It excludes file reasons.
- * It is null for conflicting evidence and saved reads without this comparison.
+ * It marks a conflict between declaration reads explicitly. It is null where a save or current
+ * answer lacks a declaration comparison.
  *
  * Every row of `experiment_merge_coverage` and `experiment_merge_facts` names a positive
  * `repository_id`, and the `run_key` of its answer is not empty, though the columns admit null:
@@ -379,23 +381,38 @@ function evidenceOf(
   const [first, ...rest] = group;
   const evidence = first.evidence ?? "";
   const comparison = comparisonOf(first);
-  if (!rest.every((row) => comparisonOf(row) === comparison)) {
-    const declared = group.some((row) => isDeclarationEvidence(row.evidence ?? ""));
+  const files = group.flatMap((row) => row.files ?? []);
+  const disagree = rest.some((row) => comparisonOf(row) !== comparison);
+  if (
+    !isDeclarationEvidence(evidence) ||
+    rest.some((row) => !isDeclarationEvidence(row.evidence ?? "")) ||
+    files.some((file) => file.complete === 1 && file.declarations == null)
+  )
     return {
-      evidence: "disagree",
+      evidence: disagree ? "disagree" : evidence,
+      comparison: null,
+      files: disagree ? [] : files,
+      declarationVerdict: { kind: "unknown", gap: "declarations" },
+    };
+  if (group.some((row) => !hasComparedFileList(row.evidence ?? "", row.files?.length ?? 0)))
+    return {
+      evidence: "declarations_incomplete",
       comparison: null,
       files: [],
-      declarationVerdict: declared ? { kind: "unknown", gap: "fit" } : null,
+      declarationVerdict: { kind: "unknown", gap: "comparison_unavailable" },
     };
-  }
-  const declarationVerdict = isDeclarationEvidence(evidence)
-    ? classifyDeclarations(evidence, first.files ?? [])
-    : null;
+  if (disagree)
+    return {
+      evidence: "disagree",
+      comparison: declarationConflictComparison,
+      files: [],
+      declarationVerdict: { kind: "unknown", gap: "fit" },
+    };
   return {
     evidence,
     comparison,
-    files: group.flatMap((row) => row.files ?? []),
-    declarationVerdict,
+    files,
+    declarationVerdict: classifyDeclarations(evidence, first.files ?? []),
   };
 }
 
@@ -445,6 +462,8 @@ function commitsOf(segment: string, rows: readonly FactRow[]): Fact[] {
     };
   });
 }
+
+export { answerOf as compactMergeAnswer, decode as decodeMergeFactRow };
 
 function answerOf(
   project: string,
@@ -521,19 +540,7 @@ function writeAnswers(db: Database, project: string, answers: readonly Answer[])
         measure, covered_from, covered_until, extended_at, state, reason)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
-  const fact = db.query(
-    `INSERT INTO experiment_merge_facts
-       (experiment_id, requested_since, segment, sha, kind, repository_id, repo, number,
-        merged_at, attribution, pr_state, committed_at, evidence, candidate_numbers,
-        declaration_kind, declaration_gap, conflicting_commit_times, comparison)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  );
-  const file = db.query(
-    `INSERT INTO experiment_merge_files
-       (experiment_id, requested_since, segment, sha, kind, old_path, new_path, status,
-        sorry_before, sorry_after, complete, reason, has_proof_declaration)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  );
+  const writeFacts = mergeFactsWriter(db);
   for (const answer of answers) {
     const { experimentId, since } = answer;
     read.run(
@@ -561,7 +568,26 @@ function writeAnswers(db: Database, project: string, answers: readonly Answer[])
         row.state ?? null,
         row.reason ?? null
       );
-    for (const each of answer.facts) {
+    writeFacts(answer);
+  }
+}
+
+export function mergeFactsWriter(db: Database) {
+  const fact = db.query(
+    `INSERT INTO experiment_merge_facts
+       (experiment_id, requested_since, segment, sha, kind, repository_id, repo, number,
+        merged_at, attribution, pr_state, committed_at, evidence, candidate_numbers,
+        declaration_kind, declaration_gap, conflicting_commit_times, comparison)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  const file = db.query(
+    `INSERT INTO experiment_merge_files
+       (experiment_id, requested_since, segment, sha, kind, old_path, new_path, status,
+        sorry_before, sorry_after, complete, reason, has_proof_declaration)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  return ({ experimentId, since, facts }: Answer) => {
+    for (const each of facts) {
       const sha = each.row.sha ?? "";
       fact.run(
         experimentId,
@@ -600,7 +626,7 @@ function writeAnswers(db: Database, project: string, answers: readonly Answer[])
           entry.hasProofDeclaration ? 1 : 0
         );
     }
-  }
+  };
 }
 
 /**

@@ -30,6 +30,10 @@ if (!clickhouse)
     "merge-facts.clickhouse.test.ts: the stand-in view tests are skipped; set ACTIVITY_TEST_CLICKHOUSE_URL to a ClickHouse HTTP URL, such as http://127.0.0.1:8123/, to run them."
   );
 
+const fileType = `Array(Tuple(old_path String, new_path String, status String,
+  before_count Nullable(UInt32), after_count Nullable(UInt32), complete UInt8,
+  declarations Array(Tuple(side String, kind String, name String, count UInt32)), reason String))`;
+
 const standinTables = (objects: Objects) => `
   CREATE TABLE ${objects.launches} (
     project String, experiment_id String, run_key String, measure String
@@ -46,13 +50,10 @@ const standinTables = (objects: Objects) => `
     sha String, first_parent String, pr_state LowCardinality(String), pr Nullable(UInt64),
     merged_at Nullable(DateTime64(3, 'UTC')), committed_at Nullable(DateTime64(3, 'UTC')),
     evidence LowCardinality(String),
-    files Array(Tuple(old_path String, new_path String, status LowCardinality(String),
-      before_count Nullable(UInt32), after_count Nullable(UInt32), complete UInt8, reason String)),
+    files ${fileType},
     run_at DateTime64(3, 'UTC'), version String
   ) ENGINE = Memory`;
 
-const fileType = `Array(Tuple(old_path String, new_path String, status String,
-  before_count Nullable(UInt32), after_count Nullable(UInt32), complete UInt8, reason String))`;
 const factTime = "if(f.pr_state = 'matched', f.merged_at, f.committed_at)";
 const standinView = (objects: Objects) => `
   CREATE VIEW ${objects.view} AS
@@ -180,14 +181,21 @@ async function standUp(
       ${sqlTime(publication.coveredUntil ?? "2026-12-27T06:00:00Z")}, NULL,
       ${sqlTime(publication.runAt)}, '${publication.state ?? "complete"}',
       '${publication.reason ?? ""}')`);
-    for (const merge of publication.merges ?? [])
+    for (const merge of publication.merges ?? []) {
+      const before = merge.before ?? 1;
+      const after = merge.after ?? 0;
+      const complete = merge.fileReason === undefined;
+      const declarations = complete
+        ? `[('before', 'theorem', 'Sample.proof', ${before}), ('after', 'theorem', 'Sample.proof', ${after})]`
+        : "[]";
       await statement(`INSERT INTO ${objects.proofs} VALUES ('${key}', ${repositoryId},
         '${repo}', '1', '${merge.sha}', '${merge.sha}^', 'matched', ${merge.pr ?? "NULL"},
         ${merge.mergedAt === null ? "NULL" : sqlTime(merge.mergedAt)}, NULL,
-        '${merge.evidence ?? "complete"}',
-        [('Linux/A/Proof.lean', 'Linux/A/Proof.lean', 'modified', ${merge.before ?? 1},
-          ${merge.after ?? 0}, ${merge.fileReason === undefined ? 1 : 0}, '${merge.fileReason ?? ""}')],
+        '${merge.evidence ?? "declarations_complete"}',
+        [('Linux/A/Proof.lean', 'Linux/A/Proof.lean', 'modified', ${complete ? before : "NULL"},
+          ${complete ? after : "NULL"}, ${complete ? 1 : 0}, ${declarations}, '${merge.fileReason ?? ""}')],
         ${sqlTime(publication.runAt)}, '${publication.version}')`);
+    }
   }
 }
 
@@ -257,7 +265,7 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
       sha: "unreadable",
       pr: 7,
       mergedAt: "2026-12-25T10:00:00Z",
-      evidence: "incomplete",
+      evidence: "declarations_incomplete",
     };
     const first = { ...merge, fileReason: "unsupported_lean_header" };
     const second = { ...merge, fileReason: "rocq_not_read" };
@@ -380,7 +388,14 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
         version: "v1",
         committed: true,
         runAt: "2026-12-27T01:00:00Z",
-        merges: [{ sha: "m1", pr: 7, mergedAt: "2026-12-25T10:00:00Z", evidence: "incomplete" }],
+        merges: [
+          {
+            sha: "m1",
+            pr: 7,
+            mergedAt: "2026-12-25T10:00:00Z",
+            evidence: "declarations_incomplete",
+          },
+        ],
       },
     ]);
     expect(counts(await viaStore(standin))).toEqual({ merges: 1, proofs: null, unknown: 1 });

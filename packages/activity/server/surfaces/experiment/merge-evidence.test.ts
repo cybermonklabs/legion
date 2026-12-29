@@ -8,6 +8,7 @@ import { type Experiment, experimentSchema } from "./contract";
 import { migrations, routes } from "./index";
 import { mergeFactsRefresh } from "./merge-facts";
 import { answering, commitRow, coverage, mergeRow, type Raw } from "./merge-facts.fixture";
+import { readMerges } from "./merges";
 import { day, experimentModel, fixtureProject } from "./read.fixture";
 import { withSettings } from "./settings.fixture";
 
@@ -87,6 +88,7 @@ type Expected = {
   sourceReason?: boolean;
   noPublication?: boolean;
   repositories?: string[];
+  withheldFor?: "saved" | "declarations" | "comparison_unavailable";
 } & (
   | { kind: null; counts: [null, null, null, null] }
   | { kind: "proof" | "unknown" | "other"; counts: [number, number | null, number | null, number] }
@@ -104,6 +106,9 @@ const unknown: Expected = {
   changedPaths: null,
   reason: true,
 };
+const withheld = { ...unknown, withheldFor: "saved" } satisfies Expected;
+const noDeclarations = { ...unknown, withheldFor: "declarations" } satisfies Expected;
+const unavailable = { ...unknown, withheldFor: "comparison_unavailable" } satisfies Expected;
 const survivor = { ...unknown, changedPaths: [{ path: survivorPath, reason: null }] };
 const unknownWindow: Expected = {
   counts: [null, null, null, null],
@@ -152,7 +157,12 @@ const dispatchCases: [name: string, observations: Observation[], expected: Expec
     [complete(definitions), complete(definitions)],
     { counts: [1, 0, 0, 0], kind: "other", changedPaths: null, reason: false },
   ],
-  ["comparison unavailable", [comparisonUnavailable, comparisonUnavailable], unknown],
+  ["comparison unavailable", [comparisonUnavailable, comparisonUnavailable], unavailable],
+  [
+    "an unavailable comparison beside a complete read",
+    [comparisonUnavailable, { ...complete(), registrationVersion: "4" }],
+    unavailable,
+  ],
   ["one measure lacks coverage", [complete(), { ...complete(), uncovered: true }], unknownWindow],
   [
     "agreement under two repository names",
@@ -264,6 +274,18 @@ async function refresh(model: Model, answers: Record<string, Raw[]>) {
   );
 }
 
+function clearComparisons(model: Model, experimentId: string | null = null) {
+  model.db.run(
+    "UPDATE experiment_merge_facts SET comparison = NULL WHERE ?1 IS NULL OR experiment_id = ?1",
+    [experimentId]
+  );
+  model.db.run(
+    `UPDATE experiment_merge_facts SET declaration_kind = NULL, declaration_gap = NULL
+     WHERE declaration_gap = 'declarations' AND (?1 IS NULL OR experiment_id = ?1)`,
+    [experimentId]
+  );
+}
+
 async function checkItem(
   observations: Observation[],
   expected: Expected,
@@ -280,14 +302,14 @@ async function checkItem(
         )
         .get()
     )
-      model.db.run("UPDATE experiment_merge_facts SET comparison = NULL");
+      clearComparisons(model);
     if (mode === "legacy") {
       model.db.run("UPDATE experiment_merge_facts SET segment = json_remove(segment, '$[3]')");
       model.db.run("UPDATE experiment_merge_files SET segment = json_remove(segment, '$[3]')");
       model.db.run("UPDATE experiment_merge_coverage SET segment = json_remove(segment, '$[3]')");
     }
   }
-  await expectItem(model, expected, [experiment], mode === "saved" && expected.kind === "unknown");
+  await expectItem(model, expected);
 }
 
 async function readItem(model: Model, ids: string[]) {
@@ -310,12 +332,7 @@ async function readItem(model: Model, ids: string[]) {
   return item;
 }
 
-async function expectItem(
-  model: Model,
-  expected: Expected,
-  ids = [experiment],
-  pushNeedsRefresh = false
-) {
+async function expectItem(model: Model, expected: Expected, ids = [experiment]) {
   const { delivered, sources } = await readItem(model, ids);
   const source = sources.merges;
   const {
@@ -385,10 +402,26 @@ async function expectItem(
               kind: expected.kind,
               sha: "push-a",
               committedAt: "2026-12-26T01:00:00.000Z",
-              ...(pushNeedsRefresh ? { changedPathsReason: expect.any(String) } : {}),
+              ...(expected.withheldFor ? { changedPathsReason: expect.any(String) } : {}),
             },
           ],
   });
+  if (expected.withheldFor) {
+    const read = readMerges(
+      model.db,
+      ids,
+      Date.parse(window.from),
+      Date.parse(window.to),
+      "g",
+      fixtureProject
+    );
+    expect(Object.entries(read.gaps).filter(([, count]) => count > 0)).toEqual([
+      [expected.withheldFor, 1],
+    ]);
+    expect(reason).toBe(read.delivered.reason);
+    expect(commits[0]?.changedPathsReason?.trim()).toBeTruthy();
+    expect(commits[0]?.changedPathsReason).toBe(read.delivered.commits[0]?.changedPathsReason);
+  }
   if (expected.sourceReason && !expected.noPublication)
     expect(source.reason).toBe(delivered.reason);
   if (expected.repositories !== undefined)
@@ -402,18 +435,18 @@ for (const [name, observations, expected] of dispatchCases) {
 }
 
 const beforeComparison: typeof dispatchCases = [
-  ["single measure", [complete()], proved],
-  ["two agreeing measures", [complete(), complete()], unknown],
-  ["two different counts", [complete(), complete(proof(2))], unknown],
+  ["single measure", [complete()], withheld],
+  ["two agreeing measures", [complete(), complete()], withheld],
+  ["two different counts", [complete(), complete(proof(2))], withheld],
   [
     "equal file counts with different declarations",
     [complete(withDefinition(1)), complete(withDefinition(2))],
-    unknown,
+    withheld,
   ],
   [
     "one named and one unnamed measure",
     [{ ...complete(withDefinition(1)), measure: null }, complete(withDefinition(2))],
-    unknown,
+    withheld,
   ],
   [
     "two names for one repository",
@@ -421,35 +454,176 @@ const beforeComparison: typeof dispatchCases = [
       { ...complete(), repo: laterName },
       { ...complete(), repo: earlierName },
     ],
-    { ...unknown, repo: "example/Alpha" },
+    { ...withheld, repo: "example/Alpha" },
   ],
 ];
 for (const [name, observations, expected] of beforeComparison)
   test(`saved without the file comparison, ${name}`, () =>
     checkItem(observations, expected, "saved"));
 
-test("earlier saved segment keys keep their filename-based verdict and paths", () =>
-  checkItem(
-    [
-      { evidence: "complete", files: [proof(1, "Sample/Read/Proof.lean")] },
+const legacyRead = "Sample/Read/Proof.lean";
+const legacyWrite = "Sample/Write/Proof.lean";
+function filenames(path = legacyRead): Observation {
+  return {
+    evidence: "complete",
+    files: [
       {
-        evidence: "complete",
-        files: [proof(1, "Sample/Write/Proof.lean")],
-        registrationVersion: "4",
+        old_path: path,
+        new_path: path,
+        status: "modified",
+        before_count: 1,
+        after_count: 0,
+        complete: 1,
       },
     ],
-    {
-      ...proved,
-      changedPaths: [
-        { path: "Sample/Read/Proof.lean", reason: null },
-        { path: "Sample/Write/Proof.lean", reason: null },
-      ],
-    },
+  };
+}
+
+test("saved filename-only evidence withheld with earlier segment keys", () =>
+  checkItem(
+    [filenames(), { ...filenames(legacyWrite), registrationVersion: "4" }],
+    withheld,
     "legacy"
   ));
 
-const legacyRead = "Sample/Read/Proof.lean";
-const legacyWrite = "Sample/Write/Proof.lean";
+test.each(["listed", "reversed"] as const)(
+  "fresh filename-only evidence withholds counts and paths, %s rows",
+  (order) => checkItem([filenames()], noDeclarations, order)
+);
+
+const taggedFilenames = {
+  ...filenames(readPath),
+  evidence: "declarations_complete",
+};
+
+for (const order of ["listed", "reversed"] as const) {
+  test(`a declaration tag without declarations withholds the revision, ${order}`, () =>
+    checkItem([taggedFilenames], noDeclarations, order));
+
+  test(`a tag without declarations cannot clear an unread file reason, ${order}`, () =>
+    checkItem(
+      [refused("file read failed"), { ...taggedFilenames, registrationVersion: "4" }],
+      noDeclarations,
+      order
+    ));
+
+  test(`a genuine unread file preserves its reason, ${order}`, () =>
+    checkItem(
+      [refused("file read failed")],
+      { ...unknown, changedPaths: [{ path: readPath, reason: "file read failed" }] },
+      order
+    ));
+
+  test(`a complete empty declaration list clears the file reason, ${order}`, () =>
+    checkItem(
+      [
+        refused("file read failed"),
+        { ...complete({ ...proof(0), declarations: [] }), registrationVersion: "4" },
+        { ...complete(proof(1, survivorPath)), registrationVersion: "5" },
+      ],
+      {
+        ...unknown,
+        changedPaths: [
+          { path: readPath, reason: null },
+          { path: survivorPath, reason: null },
+        ],
+      },
+      order
+    ));
+}
+
+test("a saved comparison with only counts on a completed file requires a fresh read", async () => {
+  using model = experimentModel();
+  await refresh(model, {
+    [experiment]: rowsOf([
+      refused("file read failed"),
+      { ...complete(), registrationVersion: "4" },
+    ]),
+  });
+  const oldComparison = JSON.stringify([
+    "declarations_complete",
+    [JSON.stringify([readPath, readPath, "modified", 1, 0, 1, null])],
+  ]);
+  model.db.run(
+    `UPDATE experiment_merge_facts SET comparison = ?, declaration_kind = 'unknown',
+       declaration_gap = 'count' WHERE json_extract(segment, '$[2]') = '4'`,
+    [oldComparison]
+  );
+  await expectItem(model, withheld);
+});
+
+for (const [name, declared, expected] of [
+  [
+    "definitions",
+    complete({ ...definitions, old_path: legacyRead, new_path: legacyRead }),
+    { counts: [1, 0, 0, 0], kind: "other", changedPaths: null, reason: false },
+  ],
+  [
+    "a theorem",
+    complete(proof(1, legacyRead)),
+    { ...proved, changedPaths: [{ path: legacyRead, reason: null }] },
+  ],
+] satisfies [string, Observation, Expected][]) {
+  test(`a scoped refresh counts proof work from ${name} after an unverified save`, async () => {
+    using model = experimentModel();
+    await refresh(model, { [experiment]: rowsOf([filenames()]) });
+    clearComparisons(model);
+    await expectItem(model, withheld);
+    await refresh(model, { [experiment]: rowsOf([declared]) });
+    await expectItem(model, expected);
+  });
+}
+
+test.each([false, true])(
+  "selected filename-only evidence with a verified observation, reversed: %s",
+  async (reverse) => {
+    using model = experimentModel();
+    launchSecondExperiment(model);
+    const selection = reverse ? [secondExperiment, experiment] : [experiment, secondExperiment];
+    const verified = rowsOf([complete()], secondExperiment);
+    await refresh(model, { [experiment]: rowsOf([filenames()]), [secondExperiment]: verified });
+    clearComparisons(model, experiment);
+    await expectItem(model, withheld, selection);
+    await expectItem(model, proved, [secondExperiment]);
+    await refresh(model, { [experiment]: rowsOf([complete()]), [secondExperiment]: verified });
+    await expectItem(model, proved, selection);
+  }
+);
+
+for (const [name, duplicate, wanted, savedWithoutComparison] of [
+  ["filenames", filenames(), noDeclarations, false],
+  ["a declaration tag without declarations", taggedFilenames, noDeclarations, false],
+  ["an unavailable comparison", comparisonUnavailable, unavailable, false],
+  ["a claimed complete read without files", { files: [] }, unavailable, false],
+  [
+    "a complete report of no proof-language files",
+    { evidence: "no_lean_or_rocq_file", files: [] },
+    survivor,
+    false,
+  ],
+  ["different declaration counts", complete(proof(2)), survivor, true],
+] satisfies [string, Observation, Expected, boolean][]) {
+  test.each([false, true])(
+    `a same-segment conflict with ${name} and an independently read path, reversed: %s`,
+    async (reverse) => {
+      using model = experimentModel();
+      const rows = rowsOf([
+        complete(),
+        { ...duplicate, measure: "proofs", uncovered: true },
+        { ...complete(proof(1, survivorPath)), repo: "example/renamed" },
+      ]);
+      await refresh(model, { [experiment]: reverse ? rows.toReversed() : rows });
+      await expectItem(model, wanted);
+      if (savedWithoutComparison) {
+        model.db.run(
+          "UPDATE experiment_merge_facts SET comparison = NULL WHERE evidence = 'disagree'"
+        );
+        await expectItem(model, withheld);
+      }
+    }
+  );
+}
+
 const pooledCases: [
   name: string,
   first: Observation,
@@ -462,16 +636,16 @@ const pooledCases: [
     "different declaration counts",
     complete(withDefinition(1)),
     complete(withDefinition(2)),
-    unknown,
+    withheld,
     unknown,
     [proved, proved],
   ],
-  ["agreeing declarations", complete(), complete(), unknown, proved, [proved, proved]],
+  ["agreeing declarations", complete(), complete(), withheld, proved, [proved, proved]],
   [
     "different repository names and registrations",
     { ...complete(), repo: laterName },
     { ...complete(proof(1, survivorPath)), repo: earlierName, registrationVersion: "4" },
-    { ...unknown, repo: earlierName, repositories: [earlierName, laterName] },
+    { ...withheld, repo: earlierName, repositories: [earlierName, laterName] },
     {
       ...proved,
       repo: earlierName,
@@ -488,26 +662,11 @@ const pooledCases: [
   ],
   [
     "legacy filenames",
-    { files: [proof(1, legacyRead)], evidence: "complete" },
-    { files: [proof(1, legacyWrite)], evidence: "complete" },
-    {
-      ...proved,
-      changedPaths: [
-        { path: legacyRead, reason: null },
-        { path: legacyWrite, reason: null },
-      ],
-    },
-    {
-      ...proved,
-      changedPaths: [
-        { path: legacyRead, reason: null },
-        { path: legacyWrite, reason: null },
-      ],
-    },
-    [
-      { ...proved, changedPaths: [{ path: legacyRead, reason: null }] },
-      { ...proved, changedPaths: [{ path: legacyWrite, reason: null }] },
-    ],
+    filenames(),
+    filenames(legacyWrite),
+    withheld,
+    noDeclarations,
+    [noDeclarations, noDeclarations],
   ],
 ];
 
@@ -531,9 +690,9 @@ for (const [name, first, second, before, after, singleton] of pooledCases) {
         [secondExperiment]: rowsOf([second], secondExperiment),
       };
       await refresh(model, answers);
-      model.db.run("UPDATE experiment_merge_facts SET comparison = NULL");
-      await expectItem(model, expectedSingle, single);
-      await expectItem(model, before, selection, before.kind === "unknown");
+      clearComparisons(model);
+      await expectItem(model, { ...withheld, repo: expectedSingle.repo }, single);
+      await expectItem(model, before, selection);
       await refresh(model, answers);
       await expectItem(model, expectedSingle, single);
       await expectItem(model, after, selection);
@@ -541,51 +700,77 @@ for (const [name, first, second, before, after, singleton] of pooledCases) {
   }
 }
 
-test("an unknown saved direct push explains withheld paths without affecting merge totals", async () => {
-  using model = experimentModel();
-  launchSecondExperiment(model);
-  const answers = {
-    [experiment]: rowsOf([complete()]).filter(({ kind }) => kind !== "merge"),
-    [secondExperiment]: rowsOf([complete()], secondExperiment).filter(
-      ({ kind }) => kind !== "merge"
-    ),
-  };
-  const selection = [experiment, secondExperiment];
-  await refresh(model, answers);
-  model.db.run("UPDATE experiment_merge_facts SET comparison = NULL");
-  const before = await readItem(model, selection);
-  expect(before.delivered).toMatchObject({
-    merges: 0,
-    proofs: 0,
-    proofChanges: 0,
-    unknown: 0,
-    reason: null,
-    pulls: [],
-    commits: [
+test.each(["saved declarations", "fresh filenames"] as const)(
+  "a push with %s explains withheld paths without affecting merge totals",
+  async (input) => {
+    using model = experimentModel();
+    launchSecondExperiment(model);
+    const answers = {
+      [experiment]: rowsOf([complete()]).filter(({ kind }) => kind !== "merge"),
+      [secondExperiment]: rowsOf([complete()], secondExperiment).filter(
+        ({ kind }) => kind !== "merge"
+      ),
+    };
+    const selection = [experiment, secondExperiment];
+    if (input === "fresh filenames") {
+      await refresh(model, {
+        [experiment]: rowsOf([filenames()]).filter(({ kind }) => kind !== "merge"),
+        [secondExperiment]: rowsOf([filenames()], secondExperiment).filter(
+          ({ kind }) => kind !== "merge"
+        ),
+      });
+    } else {
+      await refresh(model, answers);
+      model.db.run("UPDATE experiment_merge_facts SET comparison = NULL");
+    }
+    const before = await readItem(model, selection);
+    const pushReason = before.delivered.commits[0]?.changedPathsReason;
+    expect(before.delivered).toMatchObject({
+      merges: 0,
+      proofs: 0,
+      proofChanges: 0,
+      unknown: 0,
+      reason: null,
+      pulls: [],
+      commits: [
+        {
+          sha: "push-a",
+          committedAt: "2026-12-26T01:00:00.000Z",
+          kind: "unknown",
+          changedPaths: null,
+          changedPathsReason: expect.any(String),
+        },
+      ],
+    });
+    expect(pushReason?.trim()).toBeTruthy();
+    const state =
+      input === "fresh filenames"
+        ? { evidence: "complete", gap: "declarations", comparison: null }
+        : { evidence: "declarations_complete", gap: null, comparison: null };
+    expect(
+      model.db
+        .query(
+          `SELECT evidence, declaration_gap AS gap, comparison FROM experiment_merge_facts
+           WHERE kind = 'commit' AND sha = 'push-a'`
+        )
+        .all()
+    ).toEqual([state, state]);
+    expect(before.sources.merges.reason).toBeNull();
+    await refresh(model, answers);
+    const after = await readItem(model, selection);
+    expect(after.delivered.commits).toEqual([
       {
+        repo: "example/current",
+        repositoryId: 4001,
+        runKey: "one-launch-1",
         sha: "push-a",
         committedAt: "2026-12-26T01:00:00.000Z",
-        kind: "unknown",
-        changedPaths: null,
-        changedPathsReason: expect.any(String),
+        kind: "proof",
+        changedPaths: [{ path: readPath, reason: null }],
       },
-    ],
-  });
-  expect(before.sources.merges.reason).toBeNull();
-  await refresh(model, answers);
-  const after = await readItem(model, selection);
-  expect(after.delivered.commits).toEqual([
-    {
-      repo: "example/current",
-      repositoryId: 4001,
-      runKey: "one-launch-1",
-      sha: "push-a",
-      committedAt: "2026-12-26T01:00:00.000Z",
-      kind: "proof",
-      changedPaths: [{ path: readPath, reason: null }],
-    },
-  ]);
-});
+    ]);
+  }
+);
 
 const unnamedCases: typeof dispatchCases = [
   [

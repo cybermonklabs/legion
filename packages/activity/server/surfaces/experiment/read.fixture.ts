@@ -7,6 +7,7 @@ import type { StoreReader } from "../../sources/store";
 import type { Experiment } from "./contract";
 import { migrations } from "./index";
 import { mergeFactsSurface } from "./merges";
+import { merge, modified } from "./merges.fixture";
 import { experimentMessageRefresh, messageHoursSql } from "./message-presence";
 import { type ExperimentConfiguration, readExperiment } from "./read";
 
@@ -115,7 +116,8 @@ export async function publishMessages(
 }
 
 const readSince = day.from - 24 * hour;
-const segment = JSON.stringify([4001, "acme/linux-exp-a", "1"]);
+const repo = "acme/linux-exp-a";
+const segment = JSON.stringify([4001, repo, "1", "proofs"]);
 
 /** A consistent, covered merge facts read of `linux-exp-a` for the day, kept at `day.to + hour`. */
 export function mergesRead(model: Model) {
@@ -130,27 +132,18 @@ export function mergesRead(model: Model) {
     `INSERT INTO experiment_merge_coverage
        (experiment_id, requested_since, segment, repository_id, repo, registration_version,
         measure, covered_from, covered_until, extended_at, state, reason)
-     VALUES ('linux-exp-a', ?1, ?3, 4001, 'acme/linux-exp-a', '1', 'proofs', ?1, ?2, NULL,
+     VALUES ('linux-exp-a', ?1, ?3, 4001, ?4, '1', 'proofs', ?1, ?2, NULL,
        'complete', NULL)`,
-    [readSince, day.to + hour, segment]
+    [readSince, day.to + hour, segment, repo]
   );
 }
 
 export function proofMerged(model: Model, number: number, mergedAt: number) {
-  model.db.run(
-    `INSERT INTO experiment_merge_facts
-       (experiment_id, requested_since, segment, sha, kind, repository_id, repo, number,
-        merged_at, attribution, evidence)
-     VALUES ('linux-exp-a', ?, ?, ?, 'merge', 4001, 'acme/linux-exp-a', ?, ?, 'matched', 'complete')`,
-    [readSince, segment, `sha-${number}`, number, mergedAt]
-  );
-  model.db.run(
-    `INSERT INTO experiment_merge_files
-       (experiment_id, requested_since, segment, sha, kind, old_path, new_path, status,
-        sorry_before, sorry_after, complete)
-     VALUES ('linux-exp-a', ?, ?, ?, 'merge', 'F/Proof.lean', 'F/Proof.lean', 'modified', 1, 0, 1)`,
-    [readSince, segment, `sha-${number}`]
-  );
+  merge(model.db, number, mergedAt, [modified("F/Proof.lean", 1, 0)], {
+    experiment: "linux-exp-a",
+    since: readSince,
+    factRepo: repo,
+  });
 }
 
 /** The Experiment item read of `ids` over `window`, through the selection as the route reads it. */

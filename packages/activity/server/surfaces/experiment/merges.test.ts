@@ -24,6 +24,7 @@ import {
   copied,
   counts,
   covered,
+  declarationFiles,
   experimentId,
   experiments,
   type File,
@@ -50,146 +51,163 @@ import {
 } from "./merges.fixture";
 
 describe("the kind of each merge, by the published rule", () => {
+  const definition = (path: string, before: number, after: number): File => ({
+    ...modified(path, before, after),
+    declarationKind: "def",
+  });
   const rule: { from: string; files: File[]; kind: MergeKind; evidence?: string }[] = [
     {
-      from: "spec §3, rename of a proof file, same content: changes a proof",
+      from: "a renamed theorem with the same count changes a proof",
       files: [renamed("Linux/a/F/Proof.lean", "Linux/b/F/Proof.lean", 1, 1)],
       kind: "proofChange",
     },
     {
-      from: "spec §3, rename with edits: adds a proof if the count falls from the old path's count to the new path's",
+      from: "a renamed theorem whose count falls adds a proof",
       files: [renamed("Linux/a/F/Proof.lean", "Linux/b/F/Proof.lean", 1, 0)],
       kind: "proof",
     },
     {
-      from: "spec §3, rename with edits: otherwise changes a proof",
+      from: "a renamed theorem whose count rises changes a proof",
       files: [renamed("Linux/a/F/Proof.lean", "Linux/b/F/Proof.lean", 1, 2)],
       kind: "proofChange",
     },
     {
-      from: "spec §3, deleted proof file: changes a proof, never adds one",
+      from: "a deleted theorem changes a proof",
       files: [removed("Linux/a/F/Proof.lean", 1)],
       kind: "proofChange",
     },
     {
-      from: "spec §3, new proof file with no placeholder: adds a proof",
+      from: "a new theorem with no placeholder adds a proof",
       files: [added("Linux/a/F/Proof.lean", 0)],
       kind: "proof",
     },
     {
-      from: "spec §3, new proof file with placeholders: changes a proof",
+      from: "a new theorem with placeholders changes a proof",
       files: [added("Linux/a/F/Proof.lean", 2)],
       kind: "proofChange",
     },
     {
-      from: "spec §3, placeholder count rises: changes a proof",
+      from: "a rising placeholder count changes a proof",
       files: [modified("Linux/a/F/Proof.lean", 1, 2)],
       kind: "proofChange",
     },
     {
-      from: "spec §3, placeholder count rises, unless another proof file's count falls in the same merge (then it adds a proof)",
+      from: "a theorem's count falls even when another theorem's count rises",
       files: [modified("Linux/a/F/Proof.lean", 1, 2), modified("Linux/a/G/Proof.lean", 1, 0)],
       kind: "proof",
     },
     {
-      from: "spec §3, merge that touches only comments in a proof file: changes a proof",
+      from: "an edit that leaves a theorem count unchanged changes a proof",
       files: [modified("Linux/a/F/Proof.lean", 1, 1)],
       kind: "proofChange",
     },
     {
-      from: "spec §3, count falls: adds a proof, once per merge, however many files (#113)",
+      from: "one merge with several completed theorems adds one proof",
       files: ["A", "B", "C", "D", "E"].map((name) =>
         modified(`Linux/lib/${name}/Proof.lean`, 1, 0)
       ),
       kind: "proof",
     },
     {
-      from: "spec §3, proof file changed, count unchanged: changes a proof (#94)",
+      from: "an edit to a complete theorem changes a proof",
       files: [modified("Linux/a/F/Proof.lean", 0, 0)],
       kind: "proofChange",
     },
     {
-      from: "spec §3, a proof file's count is missing: unknown, incomplete evidence (#101)",
+      from: "a missing count leaves the verdict unknown",
       files: [modified("Linux/lib/tally/Count/Proof.lean", 1, null)],
       kind: "unknown",
     },
     {
-      from: "spec §1, a Spec.lean, Link.lean or helper file does not count",
+      from: "a change limited to definitions adds no proof",
       files: [
-        modified("Linux/a/F/Spec.lean", 1, 0),
-        modified("Linux/a/F/Link.lean", 1, 0),
-        modified("Linux/a/F/FactsF.lean", 1, 0),
+        definition("Linux/a/F/Spec.lean", 1, 0),
+        definition("Linux/a/F/Link.lean", 1, 0),
+        definition("Linux/a/F/FactsF.lean", 1, 0),
       ],
       kind: "other",
     },
     {
-      from: "spec §1, a file whose whole name is Proof.lean",
-      files: [modified("Linux/a/NotProof.lean", 2, 0), added("Linux/a/F/Proof.lean.bak", 0)],
+      from: "a file named Proof.lean can contain only definitions",
+      files: [definition("Linux/a/F/Proof.lean", 2, 0)],
       kind: "other",
     },
     {
-      from: "v-experiment-merge-facts, exact basename Proof.lean, except LinuxProof/**",
-      files: [modified("LinuxProof/T/Proof.lean", 1, 0)],
-      kind: "other",
+      from: "a completed theorem in an ordinary Lean file adds a proof",
+      files: [modified("Example/Facts.lean", 1, 0)],
+      kind: "proof",
     },
     {
-      from: "v-experiment-merge-facts, pair old and new paths before filtering: a rename away from a proof path touches a proof file",
+      from: "a theorem moved to a different path changes a proof",
       files: [renamed("Linux/a/F/Proof.lean", "Linux/a/F/Old.lean", 0, 0)],
       kind: "proofChange",
     },
     {
-      from: "v-experiment-merge-facts, pair old and new paths before filtering: a rename away needs no count on its new path",
-      files: [renamed("Linux/a/F/Proof.lean", "Linux/a/F/Old.lean", 1, null)],
+      from: "a rename outside the proof language only needs its old-side count",
+      files: [renamed("Linux/a/F/Proof.lean", "Linux/a/F/Old.txt", 1, null)],
       kind: "proofChange",
     },
     {
-      from: "v-experiment-merge-facts, pair old and new paths before filtering: a file renamed to Proof.lean is a new proof file with zero placeholders",
-      files: [renamed("Linux/a/F/Draft.lean", "Linux/a/F/Proof.lean", null, 0)],
+      from: "a theorem with no placeholder can be introduced as a file is renamed",
+      files: [
+        {
+          ...renamed("Linux/a/F/Draft.lean", "Linux/a/F/Proof.lean", 0, 0),
+          declarations: [{ side: "after", kind: "theorem", name: "Sample.newProof", count: 0 }],
+        },
+      ],
       kind: "proof",
     },
     {
-      from: "spec §3, new proof file with no placeholder: a copy to a new Proof.lean path with none adds a proof, whatever its source's count",
-      files: [copied("Linux/a/F/Proof.lean", "Linux/a/G/Proof.lean", 0, 0)],
+      from: "a copy that introduces a complete theorem adds a proof",
+      files: [
+        {
+          ...copied("Linux/a/F/Proof.lean", "Linux/a/G/Proof.lean", 0, 0),
+          declarations: [
+            { side: "before", kind: "theorem", name: "Sample.original", count: 0 },
+            { side: "after", kind: "theorem", name: "Sample.copy", count: 0 },
+          ],
+        },
+      ],
       kind: "proof",
     },
     {
-      from: "spec §3, new proof file with placeholders: a copy to a new Proof.lean path with some changes a proof",
+      from: "a copy carrying a theorem with placeholders changes a proof",
       files: [copied("Linux/a/F/Proof.lean", "Linux/a/G/Proof.lean", 2, 2)],
       kind: "proofChange",
     },
     {
-      from: "v-experiment-merge-facts, missing input is not zero: a deleted proof file with no count",
+      from: "a deleted theorem with no count is unknown",
       files: [removed("Linux/a/F/Proof.lean", null)],
       kind: "unknown",
     },
     {
-      from: "v-experiment-merge-facts, a complete diff with no proof path is distinct from missing evidence",
+      from: "a complete diff with no Lean or Rocq file has no proof",
       files: [],
       kind: "other",
-      evidence: "no_proof_path",
+      evidence: "no_lean_or_rocq_file",
     },
     {
-      from: "v-experiment-merge-facts, missing input is not zero: an incomplete row with no entries",
+      from: "a comparison that supplies no file evidence is unknown",
       files: [],
       kind: "unknown",
-      evidence: "incomplete",
+      evidence: "declarations_incomplete",
     },
     {
-      from: "v-experiment-merge-facts, missing input is not zero: an entry that is not complete",
+      from: "an unread proof file leaves the verdict unknown",
       files: [{ ...modified("Linux/a/F/Proof.lean", 1, 0), complete: 0 }],
       kind: "unknown",
     },
     {
-      from: "spec §3, a merge whose evidence is not complete is unknown: complete evidence that lists no proof file does not agree with itself",
+      from: "a diff that claims complete declaration evidence without a file is unknown",
       files: [],
       kind: "unknown",
-      evidence: "complete",
+      evidence: "declarations_complete",
     },
     {
-      from: "spec §3, a merge whose evidence is not complete is unknown: a list said to change no proof file that holds one",
+      from: "a diff that claims no Lean or Rocq file but lists one is unknown",
       files: [modified("Linux/a/F/Proof.lean", 1, 0)],
       kind: "unknown",
-      evidence: "no_proof_path",
+      evidence: "no_lean_or_rocq_file",
     },
     {
       from: "fix item 1, a status and path combination the rule does not define: added with an old path",
@@ -273,10 +291,17 @@ describe("the kind of each merge, by the published rule", () => {
     },
   ];
   for (const { from: clause, files: list, kind, evidence } of rule)
-    test(`${clause}: kind ${kind}`, () => {
-      const db = model();
-      merge(db, 1, "2026-12-25T10:00:00Z", list, evidence === undefined ? {} : { evidence });
-      expect(read(db).delivered.pulls.map((pull) => pull.kind)).toEqual([kind]);
+    test(`${clause}: kind ${kind}`, async () => {
+      const row = mergeRow("rule", 1, "2026-12-25 10:00:00.000", {
+        evidence: evidence ?? "declarations_complete",
+        files: declarationFiles(list),
+      });
+      using db = stepModel();
+      const delivered = await refreshed(
+        db,
+        answering({ [stepExperiment]: [coverage(), row] }).store
+      );
+      expect(delivered.pulls.map((pull) => pull.kind)).toEqual([kind]);
     });
 
   test("a delivered proof counts once, however many proof files it lowers", () => {
@@ -329,13 +354,16 @@ describe("the kind of each merge, by the published rule", () => {
       ...proofDrop[0],
       old_path: path,
       new_path: path,
+      before_count: complete ? proofDrop[0].before_count : null,
+      after_count: complete ? proofDrop[0].after_count : null,
+      declarations: complete ? proofDrop[0].declarations : [],
       complete,
     });
     const { store } = answering({
       [stepExperiment]: [
         coverage(),
         mergeRow("with-paths", 7, "2026-12-25 10:00:00.000", {
-          evidence: "incomplete",
+          evidence: "declarations_incomplete",
           files: [
             { ...proofFile("a/Proof.lean", 0), reason: "rule could not parse the header" },
             { ...proofFile("b/Proof.lean", 1), reason: "stale text" },
@@ -344,12 +372,12 @@ describe("the kind of each merge, by the published rule", () => {
           ],
         }),
         mergeRow("without-paths", 8, "2026-12-25 11:00:00.000", {
-          evidence: "incomplete",
+          evidence: "declarations_incomplete",
           files: [],
         }),
         {
           ...commitRow("removed-path", "direct", "2026-12-25 12:00:00.000"),
-          evidence: "incomplete",
+          evidence: "declarations_incomplete",
           files: [
             {
               ...proofFile("e/Proof.lean", 0),
@@ -389,7 +417,7 @@ describe("the kind of each merge, by the published rule", () => {
   test("merges whose evidence is not complete leave the counts unknown, and the merge count known", () => {
     const db = model();
     merge(db, 1, "2026-12-25T10:00:00Z", [modified("kernel/sched/Proof.lean", 1, 0)]);
-    merge(db, 2, "2026-12-25T11:00:00Z", [], { evidence: "incomplete" });
+    merge(db, 2, "2026-12-25T11:00:00Z", [], { evidence: "declarations_incomplete" });
     merge(db, 3, "2026-12-25T12:00:00Z", [modified("kernel/mm/Proof.lean", 1, null)]);
     expect(counts(db)).toEqual({ merges: 3, proofs: null, proofChanges: null, unknown: 2 });
     expect(read(db).delivered.pulls.map((pull) => pull.kind)).toEqual([
@@ -404,7 +432,7 @@ describe("the kind of each merge, by the published rule", () => {
     merge(db, 1, "2026-12-25T10:00:00Z", [modified("kernel/sched/Proof.lean", 1, 0)]);
     merge(db, 2, "2026-12-25T20:00:00Z", [modified("kernel/mm/Proof.lean", 0, 0)]);
     merge(db, 3, "2026-12-26T09:00:00Z", []);
-    merge(db, 4, "2026-12-26T10:00:00Z", [], { evidence: "incomplete" });
+    merge(db, 4, "2026-12-26T10:00:00Z", [], { evidence: "declarations_incomplete" });
     expect(read(db).delivered.days).toEqual([
       { day: "2026-12-25T00:00:00.000Z", merges: 2, proofs: 1, proofChanges: 1 },
       { day: "2026-12-26T00:00:00.000Z", merges: 2, proofs: null, proofChanges: null },
@@ -443,7 +471,6 @@ describe("merges whose attribution the facts do not settle", () => {
     const db = model();
     merge(db, null, at("2026-12-25T10:00:00Z"), [modified(proof, 1, 0)], {
       sha: "abc",
-      attribution: "unattributed",
     });
     expect(counts(db)).toEqual({ merges: 1, proofs: null, proofChanges: null, unknown: 1 });
     expect(read(db).delivered.pulls.map((pull) => [pull.number, pull.kind])).toEqual([
@@ -457,14 +484,14 @@ describe("merges whose attribution the facts do not settle", () => {
     expect(counts(db)).toEqual({ merges: 1, proofs: 1, proofChanges: 0, unknown: 0 });
   });
 
-  for (const [state, attribution] of [
-    ["no merge time", "unattributed"],
-    ["two merge times", "times"],
+  for (const [state, mergedAt] of [
+    ["no merge time", null],
+    ["two merge times", ["2026-12-25T11:00:00Z", "2026-12-25T12:00:00Z"]],
   ] as const)
     test(`a merge with ${state} could fall in any period, so every count of every window is unknown`, () => {
       const db = model();
       merge(db, 1, "2026-12-25T10:00:00Z", [modified(proof, 1, 0)]);
-      merge(db, 2, null, [modified(proof, 1, 0)], { attribution });
+      merge(db, 2, mergedAt, [modified(proof, 1, 0)]);
       expect(counts(db)).toEqual(unknownCounts);
       expect(read(db).delivered.reason).not.toBeNull();
     });
@@ -494,6 +521,10 @@ describe("merges whose attribution the facts do not settle", () => {
     using undated = model();
     merge(undated, 11, null, [modified(proof, 1, 0)]);
     merge(undated, 12, null, [modified(proof, 1, 0)]);
+    undated.run(
+      `UPDATE experiment_merge_facts SET attribution = 'matched'
+       WHERE kind = 'merge' AND sha IN ('sha-11', 'sha-12')`
+    );
     expect(counts(undated)).toEqual(unknownCounts);
     const two = read(undated).delivered.reason;
     expect(two).toMatch(standalone(2));
@@ -507,7 +538,6 @@ describe("the reason a merge's kind is unknown names its gap", () => {
       add: (db: Database, n: number) =>
         merge(db, null, from + n * 60_000, [modified(proof, 1, 0)], {
           sha: `a${n}`,
-          attribution: "unattributed",
         }),
       single: { attribution: 1, count: 0, files: 0, fit: 0, unresolved: 0 },
     },
@@ -517,7 +547,9 @@ describe("the reason a merge's kind is unknown names its gap", () => {
     },
     {
       add: (db: Database, n: number) =>
-        merge(db, n, from + n * 60_000, [], { evidence: "incomplete" }),
+        merge(db, n, from + n * 60_000, [modified(proof, 1, 0)], {
+          evidence: "declarations_incomplete",
+        }),
       single: { attribution: 0, count: 0, files: 1, fit: 0, unresolved: 0 },
     },
     {
@@ -682,7 +714,7 @@ describe("the merges of a window are known only where the read's coverage holds 
 
   test("a known merge with incomplete proof-file evidence is a merge of unknown kind, never an absent merge", () => {
     const db = model();
-    merge(db, 1, "2026-12-25T10:00:00Z", [], { evidence: "incomplete" });
+    merge(db, 1, "2026-12-25T10:00:00Z", [], { evidence: "declarations_incomplete" });
     expect(counts(db)).toEqual({ merges: 1, proofs: null, proofChanges: null, unknown: 1 });
   });
 });
@@ -877,7 +909,6 @@ describe("one pull request that the facts give two merge revisions", () => {
         merge(db, other, first, files, {
           sha: "m1",
           experiment: comparison,
-          attribution: other === null ? "unattributed" : "matched",
         });
         return both;
       },
@@ -888,7 +919,6 @@ describe("one pull request that the facts give two merge revisions", () => {
         merge(db, other, first, files, {
           sha: "m1",
           factRepo: "acme/old-name",
-          attribution: other === null ? "unattributed" : "matched",
         });
         return experiments;
       },
@@ -935,8 +965,8 @@ describe("one pull request that the facts give two merge revisions", () => {
     test("its control: two revisions with no pull request number are two merges of unknown kind", () => {
       const db = model({ cover: false });
       covered(db);
-      merge(db, null, first, files, { sha: "m1", attribution: "unattributed" });
-      merge(db, null, second, files, { sha: "m2", attribution: "unattributed" });
+      merge(db, null, first, files, { sha: "m1" });
+      merge(db, null, second, files, { sha: "m2" });
       expect(counts(db)).toEqual({ merges: 2, proofs: null, proofChanges: null, unknown: 2 });
     });
   });
@@ -1066,7 +1096,18 @@ describe("a kept row whose repository ID is not positive, as an older step store
 
     test(`a merge row with repository ID ${id} makes the merges unknown with a reason, and the answer fits the contract`, () => {
       const db = model();
-      merge(db, 1, "2026-12-25T10:00:00Z", [modified(proof, 1, 0)], { repositoryId: id });
+      merge(db, 1, "2026-12-25T10:00:00Z", [modified(proof, 1, 0)]);
+      db.run(
+        `UPDATE experiment_merge_facts
+         SET repository_id = ?1, segment = json_set(segment, '$[0]', ?1)
+         WHERE kind = 'merge' AND sha = 'sha-1'`,
+        [id]
+      );
+      db.run(
+        `UPDATE experiment_merge_files SET segment = json_set(segment, '$[0]', ?)
+         WHERE kind = 'merge' AND sha = 'sha-1'`,
+        [id]
+      );
       const { delivered } = read(db);
       expect([counts(db), delivered.reason?.includes(experimentId), fits(delivered)]).toEqual([
         unknownCounts,
@@ -1204,9 +1245,14 @@ describe("commits pushed outside a pull request", () => {
     ]);
   });
 
-  test("a confirmed direct push with no commit time is listed with its time unknown, and counts nothing", () => {
+  test("an undated direct push from older facts counts nothing", () => {
     const db = model();
     commit(db, "d3", "direct", null, [added("kernel/mm/Proof.lean", 0)]);
+    db.run(
+      `UPDATE experiment_merge_facts
+       SET evidence = 'complete', comparison = NULL, declaration_kind = NULL, declaration_gap = NULL
+       WHERE kind = 'commit' AND sha = 'd3'`
+    );
     const { delivered } = read(db);
     expect([
       counts(db),
@@ -1261,7 +1307,7 @@ describe("commits pushed outside a pull request", () => {
 
   test("an unresolved commit whose evidence is not complete may touch a proof file, so the proofs are unknown", () => {
     const db = model();
-    commit(db, "n2", "none", "2026-12-25T12:00:00Z", [], "incomplete");
+    commit(db, "n2", "none", "2026-12-25T12:00:00Z", [], "declarations_incomplete");
     expect(read(db).delivered.proofs).toBeNull();
   });
 

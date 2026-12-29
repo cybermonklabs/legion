@@ -7,11 +7,12 @@ const timestampSyntax = "Use an RFC 3339 timestamp with seconds and an offset.";
 
 function utcNanos(value: string): bigint | string {
   const match =
-    /^((?:\d{4}|[+-]\d{6})-\d{2}-\d{2})T((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(?:\.(\d{1,9}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.exec(
+    /^((?:\d{4}|[+-]\d{6})-\d{2}-\d{2})T((?:[01]\d|2[0-3]):[0-5]\d:(?:[0-5]\d|60))(?:\.(\d{1,9}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.exec(
       value
     );
   if (match === null) return timestampSyntax;
   const [, date = "", time = "", fraction = "", offset = "Z"] = match;
+  if (time.endsWith(":60")) return "leap seconds are not supported";
   const midnight = Date.parse(`${date}T00:00:00Z`);
   if (!Number.isFinite(midnight) || !new Date(midnight).toISOString().startsWith(`${date}T`))
     return `The date ${date} has an invalid day ${Number(date.slice(-2))}.`;

@@ -17,6 +17,8 @@ type DeclarationEvidence =
   | "declarations_incomplete"
   | "no_lean_or_rocq_file";
 
+export const declarationConflictComparison = JSON.stringify(["disagree", null]);
+
 export const isProofDeclaration = ({ kind }: { kind: string }) => Object.hasOwn(proofKinds, kind);
 
 export function isDeclarationEvidence(evidence: string): evidence is DeclarationEvidence {
@@ -26,6 +28,9 @@ export function isDeclarationEvidence(evidence: string): evidence is Declaration
     evidence === "no_lean_or_rocq_file"
   );
 }
+
+export const hasComparedFileList = (evidence: string, fileCount: number) =>
+  fileCount > 0 || evidence === "no_lean_or_rocq_file";
 
 export type DeclarationGap =
   | "comparison_unavailable"
@@ -56,7 +61,7 @@ interface DeclarationFile {
     | null;
 }
 
-export function fileChangeFits({ status, oldPath, newPath, before, after }: FileChange) {
+function fileChangeFits({ status, oldPath, newPath, before, after }: FileChange) {
   switch (status) {
     case "added":
       return oldPath === null && before === null && newPath !== null;

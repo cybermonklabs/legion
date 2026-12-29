@@ -79,7 +79,7 @@ describe("the Experiment routes' windows", () => {
     }
   });
 
-  test("both routes give the same result for RFC 3339 offsets and UTC", async () => {
+  test("both routes give the same result for RFC 3339 offsets and lowercase separators", async () => {
     using model = experimentModel();
     const { db } = model;
     db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
@@ -100,6 +100,8 @@ describe("the Experiment routes' windows", () => {
       expect([utc.status, windowOf(name, utc)]).toEqual([200, { from, to }]);
       for (const offset of [
         { from: from.replace("Z", "+00:00"), to: to.replace("Z", "-00:00") },
+        { from: from.replace("T", "t"), to: to.replace("Z", "z") },
+        { from: from.toLowerCase(), to: to.toLowerCase() },
         {
           from: "2026-12-26T05:30:00.999750001+05:30",
           to: "2026-12-26T05:30:01.000250001+05:30",
@@ -128,22 +130,43 @@ describe("the Experiment routes' windows", () => {
     }
   });
 
-  test.each(["2026-11-17T09:00:00+24:00", "2026-11-17T09:00:00+00:60", "2026-11-17T9:00:00Z"])(
-    "both routes reject the malformed RFC 3339 bound %s",
+  test.each([
+    "2026-11-17T09:00:00+24:00",
+    "2026-11-17T09:00:00+00:60",
+    "2026-11-17T9:00:00Z",
+    "2026-11-17 09:00:00Z",
+  ])("both routes reject the malformed RFC 3339 bound %s", async (value) => {
+    const bounds = { from: "2026-11-16T09:00:00.000Z", to: "2026-11-18T09:00:00.000Z" };
+    using model = experimentModel({
+      from: Date.parse("2026-11-15T00:00:00Z"),
+      to: Date.parse("2026-11-19T00:00:00Z"),
+    });
+    for (const name of ["item", "list"] as const) {
+      const read = routesByName[name];
+      const valid = await read(model, bounds);
+      expect([valid.status, windowOf(name, valid)]).toEqual([200, bounds]);
+      for (const field of ["from", "to"] as const) {
+        const invalid = await read(model, { ...bounds, [field]: value });
+        expect(refusal(invalid)).toEqual({ status: 400, code: "invalid_selection", field });
+        expect(invalid.body.error?.message.length).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  test.each(["2016-12-31T23:59:60Z", "2026-11-17T09:13:60Z", "2026-11-17t09:00:60.125+05:30"])(
+    "both routes explain why they refuse the leap second in %s",
     async (value) => {
-      const bounds = { from: "2026-11-16T09:00:00.000Z", to: "2026-11-18T09:00:00.000Z" };
-      using model = experimentModel({
-        from: Date.parse("2026-11-15T00:00:00Z"),
-        to: Date.parse("2026-11-19T00:00:00Z"),
-      });
-      for (const name of ["item", "list"] as const) {
-        const read = routesByName[name];
-        const valid = await read(model, bounds);
-        expect([valid.status, windowOf(name, valid)]).toEqual([200, bounds]);
+      using model = experimentModel();
+      const bounds = { from: "2026-11-16T09:00:00Z", to: "2026-11-18T09:00:00Z" };
+      for (const read of Object.values(routesByName)) {
         for (const field of ["from", "to"] as const) {
           const invalid = await read(model, { ...bounds, [field]: value });
-          expect(refusal(invalid)).toEqual({ status: 400, code: "invalid_selection", field });
-          expect(invalid.body.error?.message.length).toBeGreaterThan(0);
+          expect({ ...refusal(invalid), message: invalid.body.error?.message }).toEqual({
+            status: 400,
+            code: "invalid_selection",
+            field,
+            message: "leap seconds are not supported",
+          });
         }
       }
     }
