@@ -1,4 +1,5 @@
 from contextlib import redirect_stderr, redirect_stdout
+import hashlib
 import importlib.util
 import io
 import json
@@ -7,6 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import traceback
 import unittest
@@ -18,6 +20,29 @@ HELPER_SPEC = importlib.util.spec_from_file_location("test_target", HELPER)
 TEST_TARGET = importlib.util.module_from_spec(HELPER_SPEC)
 HELPER_SPEC.loader.exec_module(TEST_TARGET)
 LABEL = "//example:proof_test"
+INVOCATION = "cf60ae62-efd5-4b93-9468-e58237ec4a44"
+EARLIER_INVOCATION = "af38744a-7361-4349-b24b-34b5ed036284"
+
+
+def compact_xml_fixture(xml, invocation, *, retried=False):
+    def message(field, data):
+        if len(data) >= 128:
+            raise ValueError("compact fixture needs a one-byte message length")
+        return bytes([(field << 3) | 2, len(data)]) + data
+
+    def entry(field, data, prefix=b""):
+        payload = prefix + message(field, data)
+        return bytes([len(payload)]) + payload
+
+    output = message(6, b"\x28\x01") + message(7, LABEL.encode()) + message(8, b"TestRunner")
+    failed_attempt = entry(7, output + b"\x48\x01") if retried else b""
+    return b"".join((
+        entry(2, message(1, b"SHA-256") + message(4, invocation.encode())),
+        entry(3, message(1, b"testlogs/example/proof_test/test.xml") +
+              message(2, message(1, hashlib.sha256(xml.encode()).hexdigest().encode())), prefix=b"\x08\x01"),
+        failed_attempt,
+        entry(7, output),
+    ))
 
 
 class TestTargetSharedCache(unittest.TestCase):
@@ -64,8 +89,12 @@ class TestTargetSharedCache(unittest.TestCase):
                 returncode = 1
         return self.exited(subprocess.CompletedProcess(argv, returncode, stdout.getvalue(), stderr.getvalue()), succeeds)
 
-    def command_line(self, *args, succeeds=True):
-        result = subprocess.run([sys.executable, "-S", "-B", str(HELPER), *map(str, args)], text=True, capture_output=True)
+    def command_line(self, *args, succeeds=True, bazel_step_outcome="success"):
+        if args[0] == "collect" and bazel_step_outcome is not None:
+            args = (*args, f"--bazel-step-outcome={bazel_step_outcome}")
+        result = subprocess.run(
+            [sys.executable, "-S", "-B", str(HELPER), *map(str, args)], text=True, capture_output=True, timeout=10,
+        )
         return self.exited(result, succeeds)
 
     def exited(self, result, succeeds):
@@ -83,18 +112,19 @@ class TestTargetSharedCache(unittest.TestCase):
         executable.chmod(0o755)
         return str(tools) + os.pathsep + os.environ["PATH"]
 
-    def prepare(self, tested_sha=None, succeeds=True, evidence=None):
+    def prepare(self, tested_sha=None, succeeds=True, evidence=None, base_sha=None):
         evidence_args = [] if evidence is None else [f"--evidence={evidence}"]
+        base_args = [] if base_sha is None else [f"--base-sha={base_sha}"]
         self.command(
             "prepare", "--workflow-checkout", self.workflow,
             "--workflow-sha", self.workflow_sha,
             f"--tested-sha={tested_sha or self.tested_sha}",
             f"--labels={LABEL}", "--request-id=fixture-request",
-            *evidence_args,
+            *evidence_args, *base_args,
             "--output", self.output, succeeds=succeeds,
         )
 
-    def test_only_a_commit_of_this_repository_gets_the_shared_cache(self):
+    def test_repository_and_fork_commits_use_local_execution(self):
         self.prepare()
         path = self.fake_tool(
             "gh",
@@ -147,8 +177,10 @@ class TestTargetSharedCache(unittest.TestCase):
                     self.assertEqual(answer.read_text(), "")
                     self.assertFalse(decision.exists())
                 else:
-                    self.assertEqual(answer.read_text(), f"use={str(given).lower()}\n")
-                    self.assertEqual(json.loads(decision.read_text()), {"tested_sha": self.tested_sha, "shared_cache": given})
+                    self.assertEqual(answer.read_text(), "use=false\n")
+                    self.assertEqual(json.loads(decision.read_text()), {
+                        "tested_sha": self.tested_sha, "shared_cache": False, "repository_commit": given,
+                    })
 
     def test_moving_and_malformed_commit_inputs_are_refused(self):
         for sha in ("main", "HEAD", "a" * 39, "A" * 40):
@@ -168,7 +200,80 @@ class TestTargetSharedCache(unittest.TestCase):
         (self.tested / "input").write_text("modified source")
         self.command("check", "--tested-checkout", self.tested, "--output", self.output, succeeds=False)
 
-    def write_test_result(self, *, xml, exit_code=0, cached=False, include_result=True):
+    def test_exact_migration_label_reads_the_requested_ancestor_snapshot(self):
+        self.tested = self.root / "tested"
+        shutil.copytree(self.seeds / "tested", self.tested, copy_function=shutil.copyfile)
+        base = self.tested_sha
+        (self.tested / "MODULE.bazel").write_text(
+            'change_base(name = "dispatch_migrations_base", paths = ["input"])\n'
+        )
+        (self.tested / "input").write_text("changed source")
+        self.git(self.tested, "add", "MODULE.bazel", "input")
+        self.git(self.tested, "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                 "commit", "--quiet", "-m", "migration change")
+        head = self.git(self.tested, "rev-parse", "HEAD").strip()
+        label = "//packages/envoy:edited_migrations"
+        self.command(
+            "prepare", "--workflow-checkout", self.workflow, "--workflow-sha", self.workflow_sha,
+            f"--tested-sha={head}", f"--base-sha={base}", f"--labels={label}", "--output", self.output,
+        )
+        self.assertEqual(json.loads((self.output / "request.json").read_text())["base_sha"], base)
+        checkout_args = ["--tested-checkout", self.tested, "--output", self.output]
+        snapshots = self.output.with_name("test-target-change-base")
+        compact = self.root / "spawns.proto"
+        compact.write_bytes(compact_xml_fixture('<testsuite tests="1"><testcase name="comparison"/></testsuite>', INVOCATION))
+        self.fake_tool("zstd", "exec cat\n")
+        path = self.fake_tool("bazel", """
+base=
+snapshots=
+for option do
+  case "$option" in
+    "--repo_env=LEGION_BASE_SHA=$BASE") base=1 ;;
+    "--repo_env=LEGION_BASE_SNAPSHOTS=$SNAPSHOTS") snapshots=1 ;;
+  esac
+done
+[ "$base:$snapshots" = 1:1 ] && [ -f "$SNAPSHOTS/dispatch_migrations_base.tar" ] || exit 2
+case "$1" in
+  query) printf 'sh_test rule //packages/envoy:edited_migrations\\n' ;;
+  info) printf 'bazel-testlogs: %s/testlogs\\nexecution_root: %s\\n' "$PWD" "$PWD" ;;
+  test)
+    for option do
+      case "$option" in
+        --build_event_json_file=*)
+          printf '{"id":{"started":{}},"started":{"uuid":"%s"}}\\n' "$INVOCATION" > "${option#*=}" || exit 99 ;;
+        --execution_log_compact_file=*) cp "$COMPACT_LOG" "${option#*=}" || exit 99 ;;
+      esac
+    done ;;
+  *) exit 2 ;;
+esac
+""")
+        with patch.dict(os.environ, PATH=path, BASE=base, SNAPSHOTS=str(snapshots),
+                        COMPACT_LOG=str(compact), INVOCATION=INVOCATION):
+            self.command_line("run", *checkout_args, succeeds=False)
+            self.command_line("stage-base", *checkout_args)
+            with tarfile.open(snapshots / "dispatch_migrations_base.tar") as snapshot:
+                self.assertEqual(json.load(snapshot.extractfile("snapshot.json"))["commit"], base)
+                self.assertEqual(snapshot.extractfile("files/input").read(), b"source")
+            self.command_line("run", *checkout_args)
+        command = json.loads((self.output / "command.json").read_text())
+        self.assertEqual(command[-1], label)
+        self.assertIn(f"--repo_env=LEGION_BASE_SHA={base}", command)
+
+    def test_moving_or_self_comparison_base_is_refused(self):
+        outcome = self.command(
+            "prepare", "--workflow-checkout", self.workflow, "--workflow-sha", self.workflow_sha,
+            f"--tested-sha={self.tested_sha}", "--base-sha=main", f"--labels={LABEL}",
+            "--output", self.output, succeeds=False,
+        )
+        self.assertIn("base_sha must be a full 40-character lowercase commit SHA", outcome.stderr)
+        self.prepare(base_sha=self.tested_sha)
+        outcome = self.command_line(
+            "stage-base", "--tested-checkout", self.tested, "--output", self.output, succeeds=False,
+        )
+        self.assertIn("strict ancestor", outcome.stderr)
+        self.assertFalse(self.output.with_name("test-target-change-base").exists())
+
+    def write_test_result(self, *, xml, exit_code=0, cached=False, include_result=True, legacy=False):
         logs = self.root / "testlogs"
         report_dir = logs / "example" / "proof_test"
         report_dir.mkdir(parents=True)
@@ -183,7 +288,7 @@ class TestTargetSharedCache(unittest.TestCase):
         target = {"label": LABEL, "configuration": {"id": "fixture"}}
         attempt = {**target, "run": 1, "shard": 1, "attempt": 1}
         events = [
-            {"id": {"started": {}}, "started": {"command": "test"}},
+            {"id": {"started": {}}, "started": {"command": "test", "uuid": INVOCATION}},
             {"id": {"buildMetadata": {}}, "buildMetadata": {"metadata": {
                 "COMMIT_SHA": self.tested_sha, "WORKFLOW_COMMIT_SHA": self.workflow_sha,
             }}},
@@ -203,7 +308,26 @@ class TestTargetSharedCache(unittest.TestCase):
         }, "lastMessage": True})
         (self.output / "bep.json").write_text("".join(json.dumps(event) + "\n" for event in events))
         (self.output / "testlogs-path").write_text(str(logs) + "\n")
-        (self.output / "bazel.log").write_text("bazel test output\n")
+        (self.output / "bazel.log").write_text(
+            f"INFO: Invocation ID: {EARLIER_INVOCATION}\nINFO: Invocation ID: {INVOCATION}\n"
+            "INFO: Build Event Protocol files produced successfully.\n"
+        )
+        if legacy:
+            request_path = self.output / "request.json"
+            request = json.loads(request_path.read_text())
+            request.pop("requires_bazel_log_size", None)
+            request.pop("requires_bazel_invocation", None)
+            request.pop("requires_bazel_step_outcome", None)
+            request_path.write_text(json.dumps(request))
+        else:
+            log = self.output / "bazel.log"
+            (self.output / "bazel-log-size").write_text(f"{log.stat().st_size}\n")
+            digest_paths = [test_log] if xml is None else [test_log, report]
+            (self.output / "bazel-result.json").write_text(json.dumps({
+                "invocation": INVOCATION,
+                "console_sha256": hashlib.sha256(log.read_bytes()).hexdigest(),
+                "reports": {path.as_uri(): hashlib.sha256(path.read_bytes()).hexdigest() for path in digest_paths},
+            }))
         if exit_code is not None:
             (self.output / "bazel-exit-code").write_text(f"{exit_code}\n")
 
@@ -236,13 +360,18 @@ class TestTargetSharedCache(unittest.TestCase):
                 self.prepare()
                 self.write_test_result(xml=xml, exit_code=command_status, cached=cached, include_result=has_result)
                 result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
-                                           succeeds=accepted)
+                                           succeeds=accepted, bazel_step_outcome="failure" if command_status == 3 else "success")
                 proof = json.loads((self.output / "proof.json").read_text())
                 self.assertEqual(proof.get("execution_status"), execution)
                 self.assertEqual(proof.get("certification_status"), "accepted" if accepted else "refused")
                 self.assertEqual(proof["cases"], {LABEL: count} if count is not None else {})
                 if failure:
                     self.assertIn(failure, result.stderr)
+                if command_status == 3:
+                    self.assertIn("status=FAILED", result.stdout)
+                    self.assertEqual(proof["bazel_step_outcome"], "failure")
+                    retained, = (row for row in proof["unverified_reports"] if row["report"].endswith("/test.xml"))
+                    self.assertEqual((self.output / retained["report"]).read_text(), xml)
                 if xml == skipped:
                     row, = proof["xml_skips"]
                     self.assertEqual(row["label"], LABEL)
@@ -250,6 +379,476 @@ class TestTargetSharedCache(unittest.TestCase):
                     self.assertEqual((self.output / row["report"]).read_text(), skipped)
                 else:
                     self.assertEqual(proof["xml_skips"], [])
+
+    def test_collect_marks_failed_command_skips_without_an_event_digest_unverified(self):
+        self.prepare()
+        original = '<testsuite failures="1"><testcase name="TestFailure"><failure/></testcase></testsuite>'
+        self.write_test_result(xml=original, exit_code=3)
+        receipt_path = self.output / "bazel-result.json"
+        receipt = json.loads(receipt_path.read_text())
+        receipt["reports"] = {}
+        receipt_path.write_text(json.dumps(receipt))
+
+        report = self.root / "testlogs/example/proof_test/test.xml"
+        substituted = original.replace(
+            "</testsuite>", '<testcase name="TestAddedSkip"><skipped/></testcase></testsuite>',
+        )
+        report.write_text(substituted)
+        result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                   bazel_step_outcome="failure", succeeds=False)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["exit_code"], 3)
+        self.assertEqual(proof["execution_status"], "failed")
+        self.assertEqual(proof["certification_status"], "refused")
+        self.assertEqual(proof["cases"], {})
+        self.assertIn("status=FAILED", result.stdout)
+        row, = proof["xml_skips"]
+        self.assertEqual(row["cases"], [{"name": "TestAddedSkip", "classname": None}])
+        self.assertEqual(row.get("evidence"), "UNVERIFIED")
+        self.assertEqual((self.output / row["report"]).read_text(), substituted)
+        self.assertEqual(proof["report_evidence"], {})
+
+    def test_collect_reports_unverified_skips_when_exit_receipt_is_missing(self):
+        self.prepare()
+        xml = '<testsuite skipped="1"><testcase name="TestOptIn"><skipped/></testcase></testsuite>'
+        self.write_test_result(xml=xml, exit_code=None)
+        (self.output / "bazel-result.json").unlink()
+        (self.output / "bazel-run-id").write_text(INVOCATION + "\n")
+        result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                   succeeds=False)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertIn("missing Bazel command result", result.stderr)
+        self.assertEqual(proof["execution_status"], "unverified")
+        self.assertEqual(proof["cases"], {})
+        self.assertEqual(proof["report_evidence"], {})
+        row, = proof["xml_skips"]
+        self.assertEqual(row["label"], LABEL)
+        self.assertEqual(row["evidence"], "UNVERIFIED")
+        self.assertEqual(row["cases"], [{"name": "TestOptIn", "classname": None}])
+        self.assertEqual((self.output / row["report"]).read_text(), xml)
+        self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output, succeeds=False)
+        repeated = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(repeated["xml_skips"], [row])
+        next_xml = xml.replace("TestOptIn", "TestNewOptIn")
+        (self.root / "testlogs/example/proof_test/test.xml").write_text(next_xml)
+        (self.output / "bazel-run-id").write_text(EARLIER_INVOCATION + "\n")
+        self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output, succeeds=False)
+        retried = json.loads((self.output / "proof.json").read_text())
+        new_row, = retried["xml_skips"]
+        self.assertEqual(new_row["cases"], [{"name": "TestNewOptIn", "classname": None}])
+        self.assertEqual((self.output / new_row["report"]).read_text(), next_xml)
+        self.assertEqual((self.output / row["report"]).read_text(), xml)
+
+    def test_collect_binds_the_requested_parent_to_the_canonical_bazel_base(self):
+        first = "26ccbd71ab7dcd9561b4e84205216ea0c239cdf9"
+        second = "2cdef6009c01963882dde7aae03546057c106c3f"
+        xml = '<testsuite tests="1"><testcase name="TestMigration"/></testsuite>'
+        fixtures = self.root
+        for name, requested, used, accepted in (
+            ("substituted first parent", second, [first], False),
+            ("explicit second parent", second, [second], True),
+            ("explicit first parent", first, [first], True),
+            ("repeated matching base", second, [second, second], True),
+            ("missing base", second, [], False),
+            ("ambiguous base", second, [first, second], False),
+        ):
+            with self.subTest(name):
+                self.root = fixtures / name
+                self.output = self.root / "evidence"
+                self.prepare(base_sha=requested)
+                self.write_test_result(xml=xml)
+                bep = self.output / "bep.json"
+                events = bep.read_text().splitlines()
+                for kind, bases in (("original", [requested]), ("canonical", used)):
+                    events.insert(-1, json.dumps({
+                        "id": {"structuredCommandLine": {"commandLineLabel": kind}},
+                        "structuredCommandLine": {
+                            "commandLineLabel": kind,
+                            "sections": [{"optionList": {"option": [
+                                {"optionName": "repo_env", "optionValue": f"LEGION_BASE_SHA={base}"}
+                                for base in bases
+                            ]}}],
+                        },
+                    }))
+                bep.write_text("\n".join(events) + "\n")
+                command = ("collect", "--tested-checkout", self.tested, "--output", self.output)
+                result = self.command_line(*command, succeeds=accepted)
+                proof = json.loads((self.output / "proof.json").read_text())
+                self.assertEqual(proof["base_sha"], requested)
+                self.assertEqual(proof["cases"], {LABEL: 1} if accepted else {})
+                if not accepted:
+                    self.assertIn("BEP LEGION_BASE_SHA does not match the request", result.stderr)
+                    self.assertEqual(proof["certification_status"], "refused")
+                    self.assertNotIn("status=PASSED", result.stdout)
+                    continue
+                self.command_line(*command, "--replay", bazel_step_outcome=None)
+                proof_path = self.output / "proof.json"
+                del proof["base_sha"]
+                proof_path.write_text(json.dumps(proof))
+                self.command_line(*command, "--replay", bazel_step_outcome=None)
+                proof["base_sha"] = second if requested == first else first
+                proof_path.write_text(json.dumps(proof))
+                result = self.command_line(*command, "--replay", bazel_step_outcome=None, succeeds=False)
+                self.assertIn("archived proof belongs to a different request", result.stderr)
+
+    def test_collect_refuses_bad_start_identity_and_incomplete_console(self):
+        fixtures = self.root
+        native = '<testsuite tests="1"><testcase name="TestAssertion"/></testsuite>'
+        for problem in ("start identity", "mixed start", "log prefix", "log size", "missing log size", "log pipe"):
+            with self.subTest(problem):
+                self.root = fixtures / problem
+                self.output = self.root / "evidence"
+                self.prepare()
+                self.write_test_result(xml=native, legacy=problem == "log prefix")
+                bep = self.output / "bep.json"
+                log = self.output / "bazel.log"
+                if problem in {"start identity", "mixed start"}:
+                    events = bep.read_text().splitlines()
+                    start = json.loads(events[0])
+                    if problem == "start identity":
+                        start["id"] = {}
+                    else:
+                        start["buildMetadata"] = json.loads(events.pop(1))["buildMetadata"]
+                    events[0] = json.dumps(start)
+                    bep.write_text("\n".join(events) + "\n")
+                    error = "BEP started identity"
+                elif problem == "log prefix":
+                    log.write_bytes(log.read_bytes()[:16])
+                    error = "completion line"
+                elif problem == "log pipe":
+                    log.unlink()
+                    os.mkfifo(log)
+                    error = "regular file"
+                else:
+                    log.write_bytes(log.read_bytes().split(b"\n", 1)[1])
+                    if problem == "missing log size":
+                        (self.output / "bazel-log-size").unlink()
+                        error = "bazel-log-size"
+                    else:
+                        error = "console log size differs"
+                result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                           succeeds=False)
+                self.assertIn(error, result.stderr)
+                proof = json.loads((self.output / "proof.json").read_text())
+                self.assertEqual(proof["execution_status"], "unverified")
+                self.assertEqual(proof["cases"], {})
+
+    def test_collect_keeps_skips_without_reporting_attempts_from_an_incomplete_stream(self):
+        self.prepare()
+        xml = '<testsuite skipped="1"><testcase name="TestOptIn"><skipped/></testcase></testsuite>'
+        self.write_test_result(xml=xml)
+        with (self.output / "bep.json").open("ab") as stream:
+            stream.write(b'{"id":\n')
+        result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                   succeeds=False)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["execution_status"], "unverified")
+        self.assertEqual(proof["certification_status"], "refused")
+        self.assertEqual(proof["cases"], {})
+        self.assertEqual(proof["report_evidence"], {})
+        self.assertNotIn("status=PASSED", result.stdout)
+        row, = proof["xml_skips"]
+        self.assertEqual(row["cases"], [{"name": "TestOptIn", "classname": None}])
+        self.assertEqual(row["evidence"], "UNVERIFIED")
+        self.assertEqual((self.output / row["report"]).read_text(), xml)
+
+    def test_collect_requires_a_successful_hosted_step_or_explicit_replay(self):
+        self.prepare()
+        xml = '<testsuite tests="1"><testcase name="TestAssertion"/></testsuite>'
+        self.write_test_result(xml=xml)
+        command = ("collect", "--tested-checkout", self.tested, "--output", self.output)
+        proof_path = self.output / "proof.json"
+        replay_path = self.output / "replay-proof.json"
+        for outcome in ("failure", "cancelled", "skipped", "", "Success", None):
+            with self.subTest(outcome=outcome):
+                result = self.command_line(*command, bazel_step_outcome=outcome, succeeds=False)
+                original = proof_path.read_bytes()
+                proof = json.loads(original)
+                self.assertEqual(proof["exit_code"], 0)
+                self.assertEqual(proof["execution_status"], "unverified")
+                self.assertEqual(proof["certification_status"], "refused")
+                self.assertEqual(proof["cases"], {})
+                self.assertEqual(proof["bazel_step_outcome_raw"], outcome)
+                self.assertNotIn("status=PASSED", result.stdout)
+                row, = (row for row in proof["unverified_reports"] if row["report"].endswith("/test.xml"))
+                self.assertEqual((self.output / row["report"]).read_text(), xml)
+                result = self.command_line(*command, "--replay", bazel_step_outcome=None, succeeds=False)
+                self.assertNotIn("status=PASSED", result.stdout)
+                saved = json.loads(replay_path.read_text())
+                self.assertEqual(saved["certification_status"], "refused")
+                self.assertEqual(saved["bazel_step_outcome"], proof["bazel_step_outcome"])
+                self.assertEqual(saved["bazel_step_outcome_raw"], outcome)
+                self.assertEqual(saved["unverified_reports"], proof["unverified_reports"])
+                self.assertTrue(saved["replay"])
+                self.assertEqual(proof_path.read_bytes(), original)
+        self.command_line(*command, bazel_step_outcome="success")
+        original = proof_path.read_bytes()
+        self.command_line(*command, "--replay", bazel_step_outcome=None)
+        saved = json.loads(replay_path.read_text())
+        self.assertEqual(saved["cases"], {LABEL: 1})
+        self.assertEqual(saved["bazel_step_outcome"], "success")
+        self.assertTrue(saved["replay"])
+        self.assertEqual(proof_path.read_bytes(), original)
+
+    def test_replay_requires_recorded_outcome_for_new_evidence(self):
+        fixtures = self.root
+        native = '<testsuite tests="1"><testcase name="TestAssertion"/></testsuite>'
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                self.root = fixtures / str(legacy)
+                self.output = self.root / "evidence"
+                self.prepare()
+                self.write_test_result(xml=native, legacy=legacy)
+                self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                  "--replay", bazel_step_outcome=None, succeeds=legacy)
+                self.assertFalse((self.output / "proof.json").exists())
+                replay = json.loads((self.output / "replay-proof.json").read_text())
+                self.assertEqual(replay["cases"], {LABEL: 1} if legacy else {})
+                self.assertEqual(replay["certification_status"], "accepted" if legacy else "refused")
+                self.assertTrue(replay["replay"])
+
+    def test_collect_requires_xml_from_the_declared_shard(self):
+        self.prepare()
+        native = '<testsuite tests="1"><testcase name="TestAssertion"/></testsuite>'
+        self.write_test_result(xml=native)
+        target_logs = self.root / "testlogs/example/proof_test"
+        bep = self.output / "bep.json"
+        events = [json.loads(line) for line in bep.read_text().splitlines()]
+        first, = (event for event in events if "testResult" in event)
+        second = json.loads(json.dumps(first))
+        second["id"]["testResult"]["shard"] = 2
+        completed, = (event for event in events if "completed" in event)
+        completed["children"].append(second["id"])
+        summary, = (event["testSummary"] for event in events if "testSummary" in event)
+        summary.update(shardCount=2, totalRunCount=2)
+        paths = []
+        for shard, result in enumerate((first, second), 1):
+            directory = target_logs / f"shard_{shard}_of_2"
+            directory.mkdir()
+            for item in result["testResult"]["testActionOutput"]:
+                path = directory / item["name"]
+                shutil.copyfile(target_logs / item["name"], path)
+                item["uri"] = path.as_uri()
+                if item["name"] == "test.xml":
+                    paths.append(path)
+        events.insert(-1, second)
+        receipt_path = self.output / "bazel-result.json"
+        receipt = json.loads(receipt_path.read_text())
+        for path in paths:
+            receipt["reports"][path.as_uri()] = hashlib.sha256(path.read_bytes()).hexdigest()
+        receipt_path.write_text(json.dumps(receipt))
+        bep.write_text("".join(json.dumps(event) + "\n" for event in events))
+        args = ("collect", "--tested-checkout", self.tested, "--output", self.output)
+        self.command_line(*args)
+        proof_path = self.output / "proof.json"
+        self.assertEqual(json.loads(proof_path.read_text())["cases"], {LABEL: 2})
+
+        skipped = '<testsuite skipped="1"><testcase name="TestNeedsSetup"><skipped/></testcase></testsuite>'
+        paths[1].write_text(skipped)
+        receipt["reports"][paths[1].as_uri()] = hashlib.sha256(skipped.encode()).hexdigest()
+        receipt_path.write_text(json.dumps(receipt))
+        for item in second["testResult"]["testActionOutput"]:
+            if item["name"] == "test.xml":
+                item["uri"] = paths[0].as_uri()
+        bep.write_text("".join(json.dumps(event) + "\n" for event in events))
+        result = self.command_line(*args, succeeds=False)
+        self.assertIn("test.xml does not match its Bazel attempt path", result.stderr)
+        proof = json.loads(proof_path.read_text())
+        self.assertEqual(proof["certification_status"], "refused")
+        self.assertEqual(proof["cases"], {})
+        row, = proof["xml_skips"]
+        self.assertEqual((row["shard"], row["evidence"]), (2, "UNVERIFIED"))
+        self.assertEqual((self.output / row["report"]).read_text(), skipped)
+
+    def test_compact_log_does_not_certify_a_reused_retry_output(self):
+        xml = '<testsuite><testcase name="TestFirstAttempt"/></testsuite>'
+        compact = compact_xml_fixture(xml, INVOCATION, retried=True)
+        invocation, digests = TEST_TARGET.spawn_xml_digests(io.BytesIO(compact))
+        self.assertEqual(invocation, INVOCATION)
+        self.assertEqual(digests, {})
+
+    def test_collect_requires_current_invocation_and_recognized_strategy(self):
+        fixtures = self.root
+        native = '<testsuite tests="1"><testcase name="TestAssertion"/></testsuite>'
+        for problem, error in (
+            ("old invocation", "invocation"),
+            ("old invocation receipt with current console", "invocation"),
+            ("old legacy invocation", "invocation"),
+            ("old legacy invocation with truncated console", "invocation"),
+            ("missing invocation receipt", "invocation"),
+            ("missing execution info", "execution strategy"),
+            ("unknown execution strategy", "execution strategy"),
+        ):
+            with self.subTest(problem):
+                self.root = fixtures / problem
+                self.output = self.root / "evidence"
+                self.prepare()
+                self.write_test_result(xml=native, legacy=problem.startswith("old legacy invocation"))
+                bep = self.output / "bep.json"
+                events = [json.loads(line) for line in bep.read_text().splitlines()]
+                if problem.startswith("old "):
+                    events[0]["started"]["uuid"] = EARLIER_INVOCATION
+                    if problem.endswith("truncated console"):
+                        log = self.output / "bazel.log"
+                        log.write_bytes(b"\n".join(log.read_bytes().splitlines()[:-1]) + b"\n")
+                    if problem == "old invocation receipt with current console":
+                        receipt_path = self.output / "bazel-result.json"
+                        receipt = json.loads(receipt_path.read_text())
+                        receipt["invocation"] = EARLIER_INVOCATION
+                        old_console = (self.output / "bazel.log").read_bytes().replace(
+                            INVOCATION.encode(), EARLIER_INVOCATION.encode(),
+                        )
+                        receipt["console_sha256"] = hashlib.sha256(old_console).hexdigest()
+                        receipt_path.write_text(json.dumps(receipt))
+                elif problem == "missing invocation receipt":
+                    (self.output / "bazel-result.json").unlink()
+                else:
+                    attempt, = (event["testResult"] for event in events if "testResult" in event)
+                    if problem == "missing execution info":
+                        del attempt["executionInfo"]
+                    else:
+                        attempt["executionInfo"]["strategy"] = "unknown-runner"
+                bep.write_text("".join(json.dumps(event) + "\n" for event in events))
+                result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                           succeeds=False)
+                proof = json.loads((self.output / "proof.json").read_text())
+                self.assertIn(error, result.stderr)
+                self.assertEqual(proof["execution_status"], "unverified")
+                self.assertEqual(proof["certification_status"], "refused")
+                self.assertEqual(proof["cases"], {})
+                if "invocation" in problem:
+                    self.assertNotIn("status=PASSED", result.stdout)
+
+    def test_collect_refuses_xml_replaced_after_a_successful_command(self):
+        self.prepare()
+        self.write_test_result(xml='<testsuite skipped="1"><testcase name="TestOptIn"><skipped/></testcase></testsuite>')
+        (self.root / "testlogs/example/proof_test/test.xml").write_text(
+            '<testsuite tests="1"><testcase name="TestOptIn"/></testsuite>'
+        )
+        result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                   succeeds=False)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertIn("test.xml report differs from the Bazel invocation", result.stderr)
+        self.assertEqual(proof["execution_status"], "passed")
+        self.assertEqual(proof["certification_status"], "refused")
+        self.assertEqual(proof["cases"], {})
+
+    def test_collect_keeps_unverified_skips_from_an_unmatched_report(self):
+        self.prepare()
+        self.write_test_result(xml='<testsuite tests="1"><testcase name="TestOptIn"/></testsuite>')
+        xml = '<testsuite skipped="1"><testcase name="TestOptIn"><skipped/></testcase></testsuite>'
+        (self.root / "testlogs/example/proof_test/test.xml").write_text(xml)
+        result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                   succeeds=False)
+        self.assertIn("test.xml report differs from the Bazel invocation", result.stderr)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["certification_status"], "refused")
+        self.assertEqual(proof["cases"], {})
+        row, = proof["xml_skips"]
+        self.assertEqual(row["cases"], [{"name": "TestOptIn", "classname": None}])
+        self.assertEqual(row["evidence"], "UNVERIFIED")
+        self.assertEqual((self.output / row["report"]).read_text(), xml)
+
+    def test_collect_reports_failed_bazel_query_as_a_prerequisite(self):
+        self.prepare()
+        path = self.fake_tool("bazel", '[ "$1" = query ] || exit 99\nprintf "no such target\\n" >&2\nexit 7\n')
+        with patch.dict(os.environ, PATH=path):
+            run = self.command_line("run", "--tested-checkout", self.tested, "--output", self.output,
+                                    succeeds=False)
+        self.assertIn("bazel query failed", run.stderr)
+        self.assertIn("no such target", (self.output / "bazel.log").read_text())
+        result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                   succeeds=False)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["termination"], "prerequisite_failed")
+        self.assertEqual(proof["execution_status"], "unverified")
+        self.assertEqual(proof["cases"], {})
+        self.assertIsNone(proof["exit_code"])
+        self.assertIn(f"prerequisite failed: bazel query failed for {LABEL} (exit 7)", result.stderr)
+        self.assertNotIn("status=PASSED", result.stdout)
+
+    def test_failed_go_query_with_partial_output_is_reported(self):
+        self.prepare(evidence="go-cases")
+        path = self.fake_tool(
+            "bazel",
+            'case " $* " in\n'
+            '  *" --output=label_kind "*) printf "go_test rule //example:proof_test\\n";;\n'
+            '  *" --output=streamed_jsonproto "*) printf \'{"type":"RULE"}\\n\'; printf "query failed\\n" >&2; exit 7;;\n'
+            '  *) exit 99;;\nesac\n',
+        )
+        with patch.dict(os.environ, PATH=path):
+            self.command_line("run", "--tested-checkout", self.tested, "--output", self.output, succeeds=False)
+        self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output, succeeds=False)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["termination"], "prerequisite_failed")
+        self.assertIn("Go producer query failed", proof["errors"][0])
+        self.assertEqual(proof["cases"], {})
+
+    def test_successful_retry_replaces_failed_prerequisite(self):
+        self.prepare()
+        xml = '<testsuite><testcase name="TestAssertion"/></testsuite>'
+        self.write_test_result(xml=xml)
+        bep = self.root / "source-bep.json"
+        shutil.copyfile(self.output / "bep.json", bep)
+        spawn_log = self.root / "source-spawns.proto"
+        spawn_log.write_bytes(compact_xml_fixture(xml, EARLIER_INVOCATION))
+        self.fake_tool("zstd", 'exec cat\n')
+        path = self.fake_tool("bazel", '[ "$1" = query ] || exit 99\nexit 7\n')
+        with patch.dict(os.environ, PATH=path):
+            self.command_line("run", "--tested-checkout", self.tested, "--output", self.output, succeeds=False)
+        result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output, succeeds=False)
+        self.assertIn("prerequisite failed", result.stderr)
+        self.assertNotIn("status=PASSED", result.stdout)
+        path = self.fake_tool(
+            "bazel",
+            'case "$1" in\n'
+            '  query) printf "sh_test rule //example:proof_test\\n";;\n'
+            '  info) printf "bazel-testlogs: %s/testlogs\\nexecution_root: %s\\n" "$FIXTURE_ROOT" "$FIXTURE_ROOT";;\n'
+            '  test) for arg do case "$arg" in\n'
+            '    --build_event_json_file=*) output="${arg#*=}";;\n'
+            '    --execution_log_compact_file=*) spawns="${arg#*=}";;\n'
+            '  esac; done\n'
+            '  cp "$FIXTURE_ROOT/source-spawns.proto" "$spawns" || exit 99\n'
+            '  if [ "${FIXTURE_OLD_BEP:-}" = 1 ]; then\n'
+            '    cp "$FIXTURE_ROOT/source-bep.json" "$output" || exit 99\n'
+            '  else\n'
+            f'    sed "s/{INVOCATION}/{EARLIER_INVOCATION}/" "$FIXTURE_ROOT/source-bep.json" > "$output" || exit 99\n'
+            '  fi\n'
+            f'  printf "INFO: Invocation ID: {EARLIER_INVOCATION}\\nnew test output\\n";;\n'
+            '  *) exit 99;;\nesac\n',
+        )
+        with patch.dict(os.environ, PATH=path, FIXTURE_ROOT=str(self.root)):
+            self.command_line("run", "--tested-checkout", self.tested, "--output", self.output)
+        self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["termination"], "exited")
+        self.assertEqual(proof["cases"], {LABEL: 1})
+
+        skipped = '<testsuite skipped="1"><testcase name="TestOptIn"><skipped/></testcase></testsuite>'
+        spawn_log.write_bytes(compact_xml_fixture(skipped, EARLIER_INVOCATION))
+        with patch.dict(os.environ, PATH=path, FIXTURE_ROOT=str(self.root)):
+            self.command_line("run", "--tested-checkout", self.tested, "--output", self.output)
+        result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                   succeeds=False)
+        self.assertIn("test.xml report differs from the Bazel invocation", result.stderr)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["execution_status"], "passed")
+        self.assertEqual(proof["cases"], {})
+
+        (self.root / "testlogs/example/proof_test/test.xml").write_text(skipped)
+        with patch.dict(os.environ, PATH=path, FIXTURE_ROOT=str(self.root), FIXTURE_OLD_BEP="1"):
+            result = self.command_line("run", "--tested-checkout", self.tested, "--output", self.output,
+                                       succeeds=False)
+        self.assertIn("BEP invocation differs from the current Bazel execution log", result.stderr)
+        result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                   succeeds=False)
+        self.assertNotIn("status=PASSED", result.stdout)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["execution_status"], "unverified")
+        self.assertEqual(proof["cases"], {})
+        row, = proof["xml_skips"]
+        self.assertEqual(row["evidence"], "UNVERIFIED")
+        self.assertEqual((self.output / row["report"]).read_text(), skipped)
 
     def test_go_report_refusal_names_the_observed_problem(self):
         fixtures = self.root

@@ -10,6 +10,7 @@ package natscensus
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -50,8 +52,8 @@ const restartLimit = 3
 //
 // Wait is how long each request gathers answers, bus.RequestTimeout where it is 0. A PING is
 // answered by every server it reaches and no answer says it is the last, so every request waits all
-// of it: one for the account list, then, for each server, one per CONNZ page and one per account it
-// lists.
+// of it: one for the account list, then, for each server, one per CONNZ page and one for all the
+// accounts it lists, which are asked at the same time.
 type Options struct {
 	Servers, Accounts []string
 	PageSize, Overlap int
@@ -138,11 +140,11 @@ var errRestarted = errors.New("the pass starts again")
 // nats-server matches the name as a substring of another's, and with auth, without which it reports
 // neither the account nor the authorized user, in pages of rising connection id that each begin
 // Overlap entries before the page before them ended, until a page ends at the total; then the graph
-// of each account the server listed. An answer whose server_id is not the one the pass began with,
-// from a server that restarted, a page without the last connection of the page before it, or a
-// connection in an account the server's account list did not name, starts the server's pass again,
-// from its account list, judged as the first was, so an account it gained on a restart or a reload
-// is judged too.
+// of each account the server listed, all asked at the same time and judged by account name. An
+// answer whose server_id is not the one the pass began with, from a server that restarted, a page
+// without the last connection of the page before it, or a connection in an account the server's
+// account list did not name, starts the server's pass again, from its account list, judged as the
+// first was, so an account it gained on a restart or a reload is judged too.
 func Read(ctx context.Context, nc *nats.Conn, o Options) (Census, error) {
 	o, err := o.withDefaults()
 	if err != nil {
@@ -199,7 +201,7 @@ type pass struct {
 }
 
 func (r reader) accountLists(ctx context.Context) (map[string]pass, error) {
-	raws, err := r.ask(ctx, natsgrant.HoldCensusAccountz, struct{}{})
+	raws, err := r.ask(ctx, "", natsgrant.HoldCensusAccountz, struct{}{})
 	if err != nil {
 		return nil, err
 	}
@@ -345,9 +347,23 @@ func (r reader) undeclared(server string, accounts []string) error {
 
 func (r reader) accounts(ctx context.Context, server string, p pass) ([]AccountGraph, error) {
 	r.o.seam.beforeAccounts(server)
-	graphs := make([]AccountGraph, 0, len(p.accounts))
-	for _, account := range slices.Sorted(slices.Values(p.accounts)) {
-		a, err := r.one(ctx, server, natsgrant.HoldCensusAccountz, accountzRequest{Account: account, Server: server, ExactMatch: true})
+	accounts := slices.Sorted(slices.Values(p.accounts))
+	answers, errs := make([]answer, len(accounts)), make([]error, len(accounts))
+	var asks sync.WaitGroup
+	for i, account := range accounts {
+		asks.Go(func() {
+			answers[i], errs[i] = r.one(ctx, server, natsgrant.HoldCensusAccountz, accountzRequest{Account: account, Server: server, ExactMatch: true})
+		})
+	}
+	asks.Wait()
+	graphs := make([]AccountGraph, 0, len(accounts))
+	var quiet error
+	for i, account := range accounts {
+		a, err := answers[i], errs[i]
+		if errors.Is(err, ErrServerSilent) {
+			quiet = cmp.Or(quiet, err)
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -363,6 +379,9 @@ func (r reader) accounts(ctx context.Context, server string, p pass) ([]AccountG
 		}
 		graphs = append(graphs, graph)
 	}
+	if quiet != nil {
+		return nil, quiet
+	}
 	return graphs, nil
 }
 
@@ -371,7 +390,7 @@ func restartedAs(server, id, began string) error {
 }
 
 func (r reader) one(ctx context.Context, server, subject string, body any) (answer, error) {
-	raws, err := r.ask(ctx, subject, body)
+	raws, err := r.ask(ctx, server, subject, body)
 	if err != nil {
 		return answer{}, err
 	}
@@ -395,7 +414,7 @@ func (r reader) one(ctx context.Context, server, subject string, body any) (answ
 	return answer{}, fmt.Errorf("%w: %q answered %s %d times", ErrPartial, server, subject, len(answers))
 }
 
-func (r reader) ask(ctx context.Context, subject string, body any) ([][]byte, error) {
+func (r reader) ask(ctx context.Context, server, subject string, body any) ([][]byte, error) {
 	data, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -409,6 +428,16 @@ func (r reader) ask(ctx context.Context, subject string, body any) ([][]byte, er
 	if err := r.nc.PublishRequest(subject, inbox, data); err != nil {
 		return nil, fmt.Errorf("natscensus: send %s: %w", subject, err)
 	}
+	answers, err := r.listen(ctx, sub, subject)
+	for err == nil && r.o.seam.owed(server, subject, len(answers)) {
+		var more [][]byte
+		more, err = r.listen(ctx, sub, subject)
+		answers = append(answers, more...)
+	}
+	return answers, err
+}
+
+func (r reader) listen(ctx context.Context, sub *nats.Subscription, subject string) ([][]byte, error) {
 	wait, cancel := context.WithTimeout(ctx, r.o.Wait)
 	defer cancel()
 	var answers [][]byte
@@ -569,9 +598,14 @@ func quoted(names []string) string {
 }
 
 type seam struct {
+	Owed           func(server, subject string, answers int) bool
 	BeforePage     func(server string, page int, previous []Connection)
 	BeforeAccounts func(server string)
 	Restarted      func(server string)
+}
+
+func (s seam) owed(server, subject string, answers int) bool {
+	return s.Owed != nil && s.Owed(server, subject, answers)
 }
 
 func (s seam) beforePage(server string, page int, previous []Connection) {

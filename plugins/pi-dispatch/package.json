@@ -1,0 +1,39 @@
+{
+  "name": "@sjawhar/pi-dispatch",
+  "version": "0.0.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Dispatch for Oh My Pi: the dispatch command on PATH and the Dispatch skills",
+  "omp": {
+    "extensions": [
+      "src/extension.ts"
+    ],
+    "skills": [
+      "dist/skills"
+    ],
+    "bin": [
+      "bin"
+    ]
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/cybermonklabs/legion"
+  },
+  "files": [
+    "dist",
+    "bin"
+  ],
+  "scripts": {
+    "build": "bun build src/extension.ts --outfile dist/extension.js --target bun --format esm && ../../packages/envoy-client/scripts/build-dispatch-cli.sh dist",
+    "prepack": "../../scripts/pi-plugin-prepack.sh",
+    "postpack": "rm -rf dist/skills",
+    "typecheck": "bun x --no-install tsgo --noEmit"
+  },
+  "devDependencies": {
+    "@legion/envoy-client": "workspace:*",
+    "@legion/pi-shared": "workspace:*",
+    "@legion/test-fixtures": "workspace:*",
+    "@types/bun": "1.4.2",
+    "typescript": "^5.3.0"
+  }
+}

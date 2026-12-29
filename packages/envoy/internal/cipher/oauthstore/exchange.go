@@ -411,19 +411,9 @@ type CredentialAccount struct {
 }
 
 func (s *Store) CredentialApprover(ctx context.Context, credentialID string) (CredentialAccount, error) {
-	return s.credentialAccount(ctx, `select coalesce(approver_issuer, ''), coalesce(approver_subject, ''), created_at
-		from launcher_credentials where id = $1::uuid`, credentialID)
-}
-
-func (s *Store) SignInCreatedAt(ctx context.Context, person, thumbprint string) (time.Time, error) {
-	read, err := s.credentialAccount(ctx, `select '', '', created_at from person_signins
-		where person = $1 and thumbprint = $2 and revoked_at is null`, person, thumbprint)
-	return read.CreatedAt, err
-}
-
-func (s *Store) credentialAccount(ctx context.Context, query string, args ...any) (CredentialAccount, error) {
 	var read CredentialAccount
-	err := s.db(ctx).QueryRow(ctx, query, args...).Scan(&read.Issuer, &read.Subject, &read.CreatedAt)
+	err := s.db(ctx).QueryRow(ctx, `select coalesce(approver_issuer, ''), coalesce(approver_subject, ''), created_at
+		from launcher_credentials where id = $1::uuid`, credentialID).Scan(&read.Issuer, &read.Subject, &read.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CredentialAccount{}, nil
 	}
@@ -431,6 +421,20 @@ func (s *Store) credentialAccount(ctx context.Context, query string, args ...any
 		return CredentialAccount{}, fmt.Errorf("read what a token's credential records: %w", err)
 	}
 	return read, nil
+}
+
+// SignInRow answers the id and the creation time of person's live sign-in on a machine by the key of
+// thumbprint, "" and the zero time where there is none.
+func (s *Store) SignInRow(ctx context.Context, person, thumbprint string) (id string, createdAt time.Time, err error) {
+	err = s.db(ctx).QueryRow(ctx, `select id::text, created_at from person_signins
+		where person = $1 and thumbprint = $2 and revoked_at is null`, person, thumbprint).Scan(&id, &createdAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", time.Time{}, nil
+	}
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("read what a token's credential records: %w", err)
+	}
+	return id, createdAt, nil
 }
 
 func (s *Store) ReleasePodSessions(ctx context.Context, registrar string, sessions []string) (released int, err error) {

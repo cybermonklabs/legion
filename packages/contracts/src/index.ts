@@ -33,3 +33,4 @@ export * from "./step-answers";
 export * from "./subject";
 export * from "./subject-project";
 export * from "./tool-schema";
+export * from "./transcript-sources";

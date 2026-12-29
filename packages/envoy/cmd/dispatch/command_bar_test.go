@@ -44,14 +44,17 @@ func TestACommandBarGroupOfAnotherKindIsRefused(t *testing.T) {
 }
 
 func TestAnHttpEndpointIsTakenOnlyForAClusterLocalHost(t *testing.T) {
-	for _, endpoint := range []string{gatewayEndpoint, "http://model-gateway.model-gateway.svc:4000", "http://localhost:4000", "https://model-gateway.example"} {
+	for _, endpoint := range []string{gatewayEndpoint, "http://model-gateway.model-gateway.svc:4000", "http://Model-Gateway.model-gateway.SVC.:4000", "http://localhost:4000", "https://model-gateway.example"} {
 		if got := resolveWith(t, anthropicGroup(commandBarModel, map[string]string{commandBarModel + "ENDPOINT": endpoint})).Writing.CommandBarModel.Endpoint; got != endpoint {
 			t.Errorf("the endpoint %s resolved to %q", endpoint, got)
 		}
 	}
-	for _, endpoint := range []string{"http://model-gateway.example:4000", "http://10.0.0.7:4000"} {
+	for _, endpoint := range []string{"http://model-gateway.example:4000", "http://10.0.0.7:4000", "http://LOCALHOST:4000"} {
 		refusedWith(t, anthropicGroup(commandBarModel, map[string]string{commandBarModel + "ENDPOINT": endpoint}),
 			commandBarModel+"ENDPOINT="+strconv.Quote(endpoint)+" is http to a host outside the cluster, which would carry the command bar's model group's key in clear text")
+	}
+	for _, endpoint := range []string{"http://localhost.:4000", "http://127.0.0.1.:4000"} {
+		refusedWith(t, anthropicGroup(commandBarModel, map[string]string{commandBarModel + "ENDPOINT": endpoint}), "is http to a host outside the cluster")
 	}
 }
 
@@ -131,7 +134,7 @@ func firstCardRequest(t *testing.T, deployment string) map[string]any {
 	hit := going.Hit{Kind: "issue", ID: "DEMO-1", Title: "The pager handover", Href: "/issues/DEMO-1"}
 	request := going.Request{
 		Words:  "Who has the pager?",
-		Search: func(context.Context, string) ([]going.Hit, error) { return []going.Hit{hit}, nil },
+		Search: func(context.Context, string) (going.Found, error) { return going.Found{Hits: []going.Hit{hit}}, nil },
 		Bodies: func(context.Context, []going.Hit) (map[string]going.Body, error) {
 			return map[string]going.Body{hit.Key(): {Passage: "Ada has the pager this week."}}, nil
 		},

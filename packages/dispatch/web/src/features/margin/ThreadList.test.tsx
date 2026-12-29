@@ -123,7 +123,9 @@ test("Resolved (N) reveals resolved threads only when the toggle is on", async (
   });
   try {
     expect(screen.queryByRole("region", { name: "Resolved" })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Resolved (1)" }));
+    const toggle = screen.getByRole("button", { name: "Resolved (1)" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(toggle);
     expect(showResolved).toBe(true);
   } finally {
     view.unmount();
@@ -133,6 +135,10 @@ test("Resolved (N) reveals resolved threads only when the toggle is on", async (
 test("a toggled resolved section contains resolved comment threads", () => {
   const view = renderList({ showResolved: true });
   try {
+    expect(screen.getByRole("button", { name: "Resolved (1)" })).toHaveAttribute(
+      "aria-expanded",
+      "true"
+    );
     expect(screen.getByRole("region", { name: "Resolved" })).not.toBeNull();
     expect(screen.getByTestId("margin-comment-resolved")).not.toBeNull();
   } finally {
