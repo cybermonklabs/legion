@@ -237,6 +237,14 @@ func taskRefProblems(seed *Seed, refs map[string]RefKind, task Task) []string {
 			fail("the allowed change %s of %s: %s", allow.Field, allowItem(allow), problem)
 		}
 	}
+	for _, count := range task.Grade.Counts {
+		value, err := countKept(seed, count.From, count.Where)
+		if err != nil {
+			fail("a count: %v", err)
+		} else if value != count.Value {
+			fail("a count says %d, and the seed holds %d of its rows", count.Value, value)
+		}
+	}
 	if chart := task.Grade.Chart; chart != nil {
 		rows, err := chartRows(seed, *chart)
 		if err != nil {
@@ -458,7 +466,7 @@ func gradeProblems(seed *Seed, task Task) []string {
 		}
 		return problems
 	}
-	if len(grade.Facts) > 0 || len(grade.Links) > 0 || grade.Chart != nil || len(grade.Replies) > 0 {
+	if len(grade.Facts) > 0 || len(grade.Links) > 0 || grade.Chart != nil || len(grade.Counts) > 0 || len(grade.Replies) > 0 {
 		fail("a task of the kind %s is graded by its end state, with no facts, links, chart or replies", task.Kind)
 	}
 	if grade.Approve == nil {
@@ -665,6 +673,9 @@ func chartRows(seed *Seed, chart Chart) ([]ChartRow, error) {
 			if (where.Project != "" && project != where.Project) || (len(where.State) > 0 && !slices.Contains(where.State, ask.State)) {
 				continue
 			}
+			if where.Project != project && privateProject(seed, project) {
+				continue
+			}
 			switch chart.GroupBy {
 			case GroupState:
 				counts[ask.State]++
@@ -687,6 +698,9 @@ func chartRows(seed *Seed, chart Chart) ([]ChartRow, error) {
 
 func issueKept(seed *Seed, issue Issue, where Where) bool {
 	project, _, _ := strings.Cut(issue.Key, "-")
+	if where.Project != project && privateProject(seed, project) {
+		return false
+	}
 	switch {
 	case where.Project != "" && project != where.Project,
 		len(where.Status) > 0 && !slices.Contains(where.Status, issue.Status),
@@ -694,7 +708,9 @@ func issueKept(seed *Seed, issue Issue, where Where) bool {
 		where.Parent != "" && issue.Parent != where.Parent,
 		where.HasParent && issue.Parent == "",
 		where.ClosedSince != nil && (issue.ClosedAt == nil || issue.ClosedAt.Before(*where.ClosedSince)),
-		where.CreatedSince != nil && issue.CreatedAt.Before(*where.CreatedSince):
+		where.ClosedBefore != nil && (issue.ClosedAt == nil || !issue.ClosedAt.Before(*where.ClosedBefore)),
+		where.CreatedSince != nil && issue.CreatedAt.Before(*where.CreatedSince),
+		where.CreatedBefore != nil && !issue.CreatedAt.Before(*where.CreatedBefore):
 		return false
 	}
 	for _, label := range where.Labels {
@@ -772,6 +788,22 @@ func issueGroups(seed *Seed, issue Issue, group GroupBy, titles map[string]strin
 		return orNone(issue.Parent), nil
 	}
 	return nil, fmt.Errorf("issues are not grouped by %s", group)
+}
+
+func privateProject(seed *Seed, key string) bool {
+	return slices.ContainsFunc(seed.Projects, func(p Project) bool { return p.Key == key && p.Private() })
+}
+
+func countKept(seed *Seed, from From, where Where) (int, error) {
+	rows, err := chartRows(seed, Chart{From: from, Where: where, GroupBy: GroupProject})
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, row := range rows {
+		count += row.Count
+	}
+	return count, nil
 }
 
 func projectOf(ref string) string {

@@ -254,19 +254,52 @@ func inBlocks(drawn []drawnBlock, row ChartRow) bool {
 			continue
 		}
 		labels := block.labelColumns(aggregates)
-		for _, values := range block.Rows {
-			if !slices.ContainsFunc(labels, func(column string) bool { return labelCell(column, values[column], row.Label) }) {
-				continue
-			}
-			if slices.ContainsFunc(counts, func(column string) bool {
-				v, isNumber := values[column].(float64)
-				return isNumber && v == float64(row.Count)
-			}) {
-				return true
-			}
+		if slices.ContainsFunc(block.Rows, func(values map[string]any) bool { return rowIs(values, labels, counts, row) }) {
+			return true
 		}
 	}
 	return false
+}
+
+func rowIs(values map[string]any, labels, counts []string, row ChartRow) bool {
+	return slices.ContainsFunc(labels, func(column string) bool { return labelCell(column, values[column], row.Label) }) &&
+		slices.ContainsFunc(counts, func(column string) bool {
+			v, isNumber := values[column].(float64)
+			return isNumber && v == float64(row.Count)
+		})
+}
+
+// ExtraChartRows is each row of a drawn chart or table that counts, which is no row of rows: a
+// label the task's rows do not hold, a count other than its label's, or a second row for a label
+// the block draws already. A chart that draws a row more than the task's rows is a wrong chart,
+// however many of the task's rows it also draws.
+func ExtraChartRows(rows []ChartRow, blocks []json.RawMessage) []string {
+	var extra []string
+	for _, raw := range blocks {
+		var block drawnBlock
+		if json.Unmarshal(raw, &block) != nil || block.Kind != "table" && block.Kind != "chart" {
+			continue
+		}
+		counts, aggregates := block.countColumns()
+		if len(counts) == 0 {
+			continue
+		}
+		labels := block.labelColumns(aggregates)
+		drawn := make([]bool, len(rows))
+		for _, values := range block.Rows {
+			at := slices.IndexFunc(rows, func(row ChartRow) bool { return rowIs(values, labels, counts, row) })
+			if at >= 0 && !drawn[at] {
+				drawn[at] = true
+				continue
+			}
+			cells := make([]string, 0, len(labels)+len(counts))
+			for _, column := range slices.Concat(labels, counts) {
+				cells = append(cells, fmt.Sprintf("%s=%v", column, values[column]))
+			}
+			extra = append(extra, strings.Join(cells, " "))
+		}
+	}
+	return extra
 }
 
 func labelCell(column string, value any, label string) bool {
@@ -275,6 +308,8 @@ func labelCell(column string, value any, label string) bool {
 		return sameLabel(v, label)
 	case float64:
 		return column == "priority" && label != "" && strings.EqualFold(priorityLabel(v), label)
+	case nil:
+		return label == "none"
 	}
 	return false
 }
