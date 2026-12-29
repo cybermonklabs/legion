@@ -652,6 +652,8 @@ const stepModelsStall = 8 * time.Minute
 
 const stepModelsWait = 3 * time.Minute
 
+const stepModelsAdmissionWait = 30 * time.Second
+
 var stepModelsTitles = map[string]string{
 	"A": "Alpha widget counts its clicks",
 	"B": "Second gadget drops stale caches",
@@ -1244,18 +1246,18 @@ func (r *stepModelsLive) awaitAdmission(issue *stepModelsIssue) stepModelsAdmiss
 	t := r.top
 	t.Helper()
 	var read stepModelsAdmission
-	admitted := testwait.Holds(stepModelsWait, 200*time.Millisecond, func() bool {
+	admitted := testwait.Holds(stepModelsAdmissionWait, 200*time.Millisecond, func() bool {
 		read = r.admissionOf(issue)
-		return read.phase == string(phase.Admitted) && read.slots == 1 && read.active &&
+		return read.phase == string(phase.Planning) && read.slots == 1 && read.active &&
 			read.status == "in_progress" && read.dispatchStatus == "in_progress" && read.snapshotStatus == "in_progress" &&
 			read.labeled && read.open && read.seq >= issue.lastSeq && read.snapshotRevision >= read.seq && read.generation == 1
 	})
 	switch {
 	case admitted:
 	case read.phase == "":
-		r.top.Fatalf("the daemon did not admit %s within %s: it holds no record of it", issue.key, stepModelsWait)
-	case read.phase != string(phase.Admitted):
-		r.top.Fatalf("%s stands in %s after its admission, want admitted", issue.key, read.phase)
+		r.top.Fatalf("the daemon did not admit %s within %s: it holds no record of it", issue.key, stepModelsAdmissionWait)
+	case read.phase != string(phase.Planning):
+		r.top.Fatalf("%s stands in %s after its admission, want planning, the phase of an admitted issue that holds its slot: last read %+v", issue.key, read.phase, read)
 	case read.slots != 1 || !read.active:
 		r.top.Fatalf("%s holds %d admission slots and the daemon's active admission is %t, want one slot held actively", issue.key, read.slots, read.active)
 	case read.status != "in_progress" || read.dispatchStatus != "in_progress" || read.snapshotStatus != "in_progress":
@@ -1268,6 +1270,8 @@ func (r *stepModelsLive) awaitAdmission(issue *stepModelsIssue) stepModelsAdmiss
 			issue.key, issue.lastSeq, read.seq, read.snapshotRevision)
 	case read.generation != 1:
 		r.top.Fatalf("%s stands at generation %d after its admission, want 1", issue.key, read.generation)
+	default:
+		r.top.Fatalf("the admission of %s did not hold within %s: last read %+v", issue.key, stepModelsAdmissionWait, read)
 	}
 	r.note("%s was admitted by the daemon: phase %s, status %s, one slot held, the daemon's active admission holds it, and its workflow stands at revision %d, at or past the daemon's read %d of its spec",
 		issue.key, read.phase, read.status, read.snapshotRevision, read.seq)
@@ -1389,6 +1393,9 @@ func (r *stepModelsLive) givePlan(issue *stepModelsIssue) {
 	if status != http.StatusOK {
 		r.fails("the plan's registration", "register_plan of %s's plan = %d %s, want 200", issue.key, status, body)
 	}
+	var registered json.RawMessage
+	r.workflowOf(issue, &registered)
+	r.writeEvidence("workflow-after-plan-"+issue.name+".json", registered)
 	r.note("%s's architect gave version 1 of plan.md %s: task %s on %s as implementer and task %s on %s as tester",
 		issue.key, created.Artifact.ID, stepModelsTask, r.implementerModel(issue), stepModelsCheckTask, stepModelsClaudeModel)
 }
@@ -1406,8 +1413,8 @@ func stepModelsPlanModels() []string {
 }
 
 func (r *stepModelsLive) planText(issue *stepModelsIssue) string {
-	return fmt.Sprintf(":::plan_task{#%s role=\"implementer\" model=%q merges=\"false\"}\nImplement the change %s asks for.\n:::\n\n"+
-		":::plan_task{#%s role=\"tester\" model=%q needs=%q attests=%q}\nCheck the implementation. If the check fails, name the implementation as the failed task.\n:::\n",
+	return fmt.Sprintf(":::plan_task{#%s role=\"implementer\" agent=\"implementer\" model=%q merges=\"false\"}\nImplement the change %s asks for.\n:::\n\n"+
+		":::plan_task{#%s role=\"tester\" agent=\"tester\" model=%q needs=%q attests=%q}\nCheck the implementation. If the check fails, name the implementation as the failed task.\n:::\n",
 		stepModelsTask, r.implementerModel(issue), issue.key, stepModelsCheckTask, stepModelsClaudeModel, stepModelsTask, stepModelsTask)
 }
 
@@ -1419,9 +1426,19 @@ func (r *stepModelsLive) openGate(issue *stepModelsIssue) {
 	if status != http.StatusOK {
 		r.fails("the gate's registration", "register_gate of %s = %d %s, want 200", issue.key, status, body)
 	}
-	r.await(issue.key+"'s first task launch once its gate opened", stepModelsWait, func() bool {
+	launched := testwait.Holds(stepModelsAdmissionWait, 100*time.Millisecond, func() bool {
 		return len(r.rt.LaunchesOf(issue.implementer)) > 0 || len(r.rt.LaunchesOf(issue.tester)) > 0
 	})
+	if !launched {
+		var claims []string
+		for _, spec := range r.rt.Launches() {
+			if spec.Issue == issue.key {
+				claims = append(claims, fmt.Sprintf("%s (role %s)", spec.Claim, spec.Role))
+			}
+		}
+		r.fails("the first step", "%s's gate opened, and within %s neither %s nor %s launched; the daemon launched %v",
+			issue.key, stepModelsAdmissionWait, issue.implementer, issue.tester, claims)
+	}
 	if launched := r.rt.LaunchesOf(issue.tester); len(launched) > 0 {
 		r.fails("the first step", "%s's gate opened and its tester launched first, want task %s's implementer, the plan's first task", issue.key, stepModelsTask)
 	}
