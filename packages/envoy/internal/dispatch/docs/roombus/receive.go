@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-const dropCountPeriod = time.Second
+const dropCountPeriod = 3 * time.Second
 
 var queryBound = envoybus.QueueBound{Messages: 256, Bytes: 4 << 20}
 

@@ -51,6 +51,7 @@ type Owners struct {
 	probe   func(context.Context, string) error
 	mu      sync.Mutex
 	held    map[string]int64
+	closed  bool
 }
 
 // New returns the Owners of process, a UUID that no other run of a process has. probe asks whether
@@ -127,15 +128,26 @@ const takeStatement = `
 	select owner_fence from taken union all select owner_fence from opened
 `
 
+const overtakenGiveUpLimit = 2 * time.Second
+
 // Take makes this process the owner of the document that claim names, and raises the fence unless
 // it owns the document already. ErrFenced says that the row has changed since the claim was judged,
-// or that another transaction has it locked. After any other error the document can be this
-// process's, so it counts as held until a give-up settles it.
+// that another transaction has it locked, or that ReleaseAll has begun. A take that ReleaseAll
+// overtakes is given up here, on q, since ReleaseAll cannot see it. After any other error the
+// document can be this process's, so it counts as held until a give-up settles it.
 func (o *Owners) Take(ctx context.Context, q store.Queryer, claim Claim) (Held, error) {
+	o.mu.Lock()
+	closed := o.closed
+	o.mu.Unlock()
+	if closed {
+		return Held{}, ErrFenced
+	}
 	standing := claim.standing
 	if standing.Owner == o.process {
 		held := Held{room: standing.Room, process: o.process, fence: standing.Fence}
-		o.record(held.room, held.fence)
+		if !o.record(held.room, held.fence) {
+			return Held{}, ErrFenced
+		}
 		if err := o.confirm(ctx, q, held); err != nil {
 			return Held{}, err
 		}
@@ -146,11 +158,45 @@ func (o *Owners) Take(ctx context.Context, q store.Queryer, claim Claim) (Held, 
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Held{}, ErrFenced
 	}
-	o.record(held.room, held.fence)
+	recorded := o.record(held.room, held.fence)
 	if err != nil {
-		return Held{}, fmt.Errorf("take the document: %w", err)
+		err = fmt.Errorf("take the document: %w", err)
+	}
+	if !recorded {
+		if givenUp := giveUpOvertaken(ctx, q, held); givenUp != nil {
+			return Held{}, errors.Join(err, givenUp)
+		}
+		if err == nil {
+			err = ErrFenced
+		}
+	}
+	if err != nil {
+		return Held{}, err
 	}
 	return held, nil
+}
+
+func giveUpOvertaken(ctx context.Context, q store.Queryer, held Held) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), overtakenGiveUpLimit)
+	defer cancel()
+	for {
+		var settled bool
+		err := q.QueryRow(ctx, releaseStatement, held.room, held.process, held.fence).Scan(&settled)
+		if err == nil && settled {
+			return nil
+		}
+		if err == nil {
+			timer := time.NewTimer(25 * time.Millisecond)
+			select {
+			case <-timer.C:
+				continue
+			case <-ctx.Done():
+				timer.Stop()
+				err = ctx.Err()
+			}
+		}
+		return fmt.Errorf("give up document %s, taken while this process gave up every document: %w", held.room, err)
+	}
 }
 
 // Check refuses with ErrFenced a transaction whose held is no longer current. The row stays locked
@@ -259,9 +305,13 @@ func (o *Owners) ReleaseIf(ctx context.Context, q store.Queryer, room string, fe
 	return nil
 }
 
-// ReleaseAll gives up every document of this process, retrying locked rows until ctx ends.
-// An error names the documents whose release is unconfirmed. With none it sends nothing.
+// ReleaseAll gives up every document of this process, retrying locked rows until ctx ends. From its
+// first call on, this Owners takes no document. An error names the documents whose release is
+// unconfirmed. With none it sends nothing.
 func (o *Owners) ReleaseAll(ctx context.Context, q store.Queryer) error {
+	o.mu.Lock()
+	o.closed = true
+	o.mu.Unlock()
 	for {
 		err := o.release(ctx, q, func(string) bool { return true })
 		o.mu.Lock()
@@ -303,10 +353,14 @@ func (o *Owners) release(ctx context.Context, q store.Queryer, unused func(room 
 	return errors.Join(failures...)
 }
 
-func (o *Owners) record(room string, fence int64) {
+func (o *Owners) record(room string, fence int64) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if o.closed {
+		return false
+	}
 	o.held[room] = max(o.held[room], fence)
+	return true
 }
 
 func (o *Owners) forget(room string, fence int64) {

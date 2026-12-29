@@ -28,9 +28,16 @@ func TestACompactionLeavesADocumentWhoseOwnerReturnsDuringItsFold(t *testing.T) 
 				t.Fatalf("read the owner's ownership: %v", err)
 			}
 			rows := storedRows(t, database, artifactID)
+			pool, err := database.Pool.Compaction()
+			if err != nil {
+				t.Fatal(err)
+			}
 
 			gone, folds := true, 0
 			versioned.owners = roomowner.New(uuid.NewString(), func(context.Context, string) error {
+				if acquired := pool.Stat().AcquiredConns(); acquired != 0 {
+					t.Errorf("the ownership probe holds %d compaction connections, want none", acquired)
+				}
 				if gone {
 					return roombus.ErrOwnerGone
 				}

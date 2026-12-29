@@ -25,7 +25,7 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 	builds := newTwoBuilds(t)
 	previous := builds.startPrevious(t, nil)
 	current := builds.startCurrent(t, map[string]string{"DISPATCH_TEST_ROOM_REREAD": "off"})
-	project := uniqueProjectKey(t, "BRIDGE")
+	project := uniqueProjectKey(t, "BRDG")
 	current.createProject(t, project, "Two builds share rooms")
 	issue, artifactID := createDocument(t, current, project, "Both builds keep each edit", "Room bridge.\n")
 	sides := builds.documentSides(t)

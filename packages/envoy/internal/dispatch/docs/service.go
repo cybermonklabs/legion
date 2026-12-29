@@ -112,7 +112,8 @@ type Deps struct {
 	Logger                        *slog.Logger
 	Metrics                       *metrics.Registry
 	SettlementResumePeriod        time.Duration
-	NoCompactionQueue             bool
+	// kept for one release: decisions-step
+	NoCompactionQueue bool
 }
 
 type VersionedStore interface {
@@ -285,6 +286,7 @@ type Service struct {
 	roomFaults                  *roombus.Faults
 	roomReread                  *roomReread
 	roomOwners                  *roomowner.Owners
+	roomQuestionHistory         roomQuestionHistory
 	hostname                    string
 	logger                      *slog.Logger
 	beforePeerApply             func(room string)
@@ -874,6 +876,11 @@ func poolFigures(stat *pgxpool.Stat) PoolFigures {
 
 const ShutdownDrainBudget = 9 * time.Second
 
+const (
+	shutdownReleaseReserve = 2 * time.Second
+	shutdownFlushReserve   = 500 * time.Millisecond
+)
+
 func (s *Service) Shutdown(ctx context.Context) error {
 	if shutdownStartedHook != nil {
 		shutdownStartedHook(s)
@@ -883,20 +890,36 @@ func (s *Service) Shutdown(ctx context.Context) error {
 			shutdownServiceHook(s)
 		}
 	}()
+	caller := ctx
 	defer func() {
-		_ = s.awarenessRelay.Close()
+		limit := 5 * time.Second
+		if end, bounded := caller.Deadline(); bounded {
+			limit = min(limit, time.Until(end)-shutdownFlushReserve)
+		}
+		releasing, cancelRelease := context.WithTimeout(caller, limit)
+		defer cancelRelease()
+		var relay duty.Work
+		relay.Go(func() { _ = s.awarenessRelay.Close() })
 		if s.store != nil {
-			releasing, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
 			if err := s.roomOwners.ReleaseAll(releasing, s.store.Pool); err != nil {
 				s.log().Warn("dispatch: give up the document rooms at shutdown", "error", err)
 			}
 		}
-		flushing, cancel := context.WithTimeout(ctx, 2*time.Second)
+		_ = relay.WaitContext(releasing)
+		flushing, cancel := context.WithTimeout(caller, 2*time.Second)
 		defer cancel()
 		s.roomBus.Flush(flushing)
 		s.roomSyncSender.close()
 	}()
+	drainClock := s.clock
+	if !s.shutdownDrain.IsZero() {
+		drainClock = clock.Real()
+	}
+	if end, bounded := caller.Deadline(); bounded {
+		var stop context.CancelFunc
+		ctx, stop = drainClock.WithTimeout(caller, time.Until(end)-shutdownReleaseReserve)
+		defer stop()
+	}
 	s.compactions.shutDown()
 	defer s.compactions.awaitStopped(ctx)
 	type loadedRoom struct {
@@ -921,10 +944,6 @@ func (s *Service) Shutdown(ctx context.Context) error {
 		return true
 	})
 	s.stopAllSettleTimers()
-	drainClock := s.clock
-	if !s.shutdownDrain.IsZero() {
-		drainClock = clock.Real()
-	}
 	drainCtx, cancelDrain := s.shutdownDrain.WithTimeout(drainClock, ctx, ShutdownDrainBudget)
 	defer cancelDrain()
 	var rooms []string
@@ -1905,19 +1924,7 @@ func (s *Service) issueOpenChanged(ctx context.Context, issueKey string) {
 }
 
 func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if !s.roomHeld(artifactID) {
-		return nil
-	}
-	tx, err := s.store.Pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin the close of a deleted document's room: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
-	return s.closeDeletedRoomLocked(ctx, artifactID, owner, err)
+	return s.closeRemovedRoom(ctx, artifactID)
 }
 
 func (s *Service) closeDeletedRoomLocked(ctx context.Context, artifactID string, owner artifactOwner, err error) error {

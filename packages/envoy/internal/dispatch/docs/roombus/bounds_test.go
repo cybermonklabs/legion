@@ -11,9 +11,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -75,7 +77,8 @@ func TestAFloodPastEachReceiveBoundIsDroppedAndCounted(t *testing.T) {
 			consumer := newStopped()
 			defer consumer.release()
 			var relayDrops atomic.Int32
-			a := startProcess(t, url, "process-a", receiver{
+			countClock := clocktest.New(time.Now())
+			a := startProcessWith(t, url, "process-a", receiver{
 				relayed:      func(roombus.Relay) { consumer.handle() },
 				relayDropped: func(string) { relayDrops.Add(1) },
 				signalled:    func(roombus.Signal) { consumer.handle() },
@@ -84,7 +87,7 @@ func TestAFloodPastEachReceiveBoundIsDroppedAndCounted(t *testing.T) {
 					consumer.handle()
 					return roombus.Answer{}, true
 				},
-			})
+			}, roombus.Options{Clock: countClock})
 			b := connectRooms(t, url, "process-b")
 			body := []byte(row.body)
 			if pad := row.size - len(body) - len(`,"pad":""`); pad > 0 {
@@ -98,6 +101,7 @@ func TestAFloodPastEachReceiveBoundIsDroppedAndCounted(t *testing.T) {
 				require.NoError(t, b.Publish(row.subject, body))
 			}
 			testwait.Eventually(t, "each message past the bound to be dropped and counted", func() bool {
+				countClock.Advance(time.Minute)
 				return counted(t, a.registry, drops(row.kind)) == row.sent-row.queued
 			})
 			after := heapInUse()

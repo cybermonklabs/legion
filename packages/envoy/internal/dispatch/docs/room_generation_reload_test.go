@@ -92,23 +92,6 @@ func pruneAsTheBuildBefore(t *testing.T, database *store.Store, artifactID strin
 	}
 }
 
-// TestARoomReloadsWhenItsDocumentsGenerationRises:
-// process A holds a room it loaded at cursor V and history generation 0, with a browser on it,
-// and A's room sync is not running while process B changes the stored history - so both the
-// announcements and every sweep are missed, and nothing has decided anything when B is done.
-// Then A's room sync starts, and its first sweep makes the follower's real decision on what it
-// reads. The sweep crosses the reread and room-work queues before it reaches the catch-up lane,
-// so observing its stored read is the fence for its decision, not a lane marker alone.
-//
-// Each replacement row ends the same way: A's first instance closes, which ends its browser's
-// socket, and a browser connecting to A then reads the stored text and nothing of the branch the
-// replacement took out. Five of the rows - a prune that regrew past the room's cursor, one that
-// regrew to it, a rebuild whose seed stands at the cursor, a rebuild that regrew past it, and a
-// delete whose appends reuse the cursor's versions - leave bounds the room could be caught up from,
-// so only the generation the replacing transaction raised tells them apart; `same generation, higher head` is the control
-// inside the test, where the room stays open and takes the stored rows in; and `the build before's
-// prune` replaces the history with that build's own statements, writing no row, where the bounds
-// rule that stands beside the generation is what closes the room.
 func TestARoomReloadsWhenItsDocumentsGenerationRises(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -161,9 +144,18 @@ func TestARoomReloadsWhenItsDocumentsGenerationRises(t *testing.T) {
 	awaitFirstSweep := func(t *testing.T, pair processPair) {
 		t.Helper()
 		notes := watchCatchUps(t, pair.taskA)
+		catchUps := pair.taskA.catchUps
+		catchUps.mu.Lock()
+		catchUps.attempts[pair.artifactID] = 0
+		catchUps.mu.Unlock()
 		runRoomSync(t, newRoomSync(pair.taskA))
 		waitNote(t, notes.reads, pair.artifactID, "process A's first sweep to read the stored history")
-		awaitCatchUpLane(t, pair.taskA)
+		testwait.Eventually(t, "process A's first sweep to settle its decision", func() bool {
+			catchUps.mu.Lock()
+			defer catchUps.mu.Unlock()
+			_, undecided := catchUps.attempts[pair.artifactID]
+			return !undecided
+		})
 	}
 
 	requireRoomReloaded := func(t *testing.T, pair processPair, alice *docstest.Peer, first *crdt.Doc, what string) {

@@ -312,11 +312,12 @@ func TestAFormerOwnerIsRefused(t *testing.T) {
 	requireRow(t, database, room, row{other, 2, 0, 0}, "the former owner's give-up")
 
 	answers[other] = errGone
-	third := take(t, former, database, room)
-	if err := check(t, former, database, first); !errors.Is(err, roomowner.ErrFenced) {
+	returned := roomowner.New(self, probe)
+	third := take(t, returned, database, room)
+	if err := check(t, returned, database, first); !errors.Is(err, roomowner.ErrFenced) {
 		t.Fatalf("Check of the same process's earlier ownership answered %v, want %v", err, roomowner.ErrFenced)
 	}
-	if err := check(t, former, database, third); err != nil {
+	if err := check(t, returned, database, third); err != nil {
 		t.Fatalf("Check of the retaken document: %v", err)
 	}
 }
@@ -807,4 +808,146 @@ func TestATakeWhoseAnswerWasLostIsGivenUp(t *testing.T) {
 		t.Fatalf("give up every document: %v", err)
 	}
 	requireRow(t, database, room, row{"", 1, 0, 0}, "the give-up")
+}
+
+func TestReleaseAllRefusesALaterTake(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx, rooms := testwait.Context(t), createDocuments(t, database, 3)
+	noRow, noOwner, owned := rooms[0], rooms[1], rooms[2]
+	putRow(t, database, noOwner, row{"", 4, 3, 7})
+	owners := roomowner.New(self, answering(nil))
+	take(t, owners, database, owned)
+	var claims []roomowner.Claim
+	for _, room := range rooms {
+		claims = append(claims, judge(t, owners, database, room))
+	}
+	if err := owners.ReleaseAll(ctx, database.Pool); err != nil {
+		t.Fatalf("give up every document: %v", err)
+	}
+	for i, claim := range claims {
+		if _, err := owners.Take(ctx, database.Pool, claim); !errors.Is(err, roomowner.ErrFenced) {
+			t.Errorf("Take of document %s after ReleaseAll answered %v, want %v", rooms[i], err, roomowner.ErrFenced)
+		}
+		if owners.Owns(rooms[i]) {
+			t.Errorf("the process still counts document %s as its own after ReleaseAll", rooms[i])
+		}
+	}
+	if stands, found := readRow(t, database, noRow); found {
+		t.Errorf("a take after ReleaseAll opened the row %+v", stands)
+	}
+	requireRow(t, database, noOwner, row{"", 4, 3, 7}, "a take after ReleaseAll")
+	requireRow(t, database, owned, row{"", 1, 0, 0}, "the give-up and a take after it")
+}
+
+type cutAnswers struct {
+	store.Queryer
+	cut func()
+}
+
+func (q cutAnswers) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return followedRow{lostRow{q.Queryer.QueryRow(ctx, sql, args...)}, q.cut}
+}
+
+type followedRow struct {
+	pgx.Row
+	after func()
+}
+
+func (r followedRow) Scan(into ...any) error {
+	defer r.after()
+	return r.Row.Scan(into...)
+}
+
+func TestATakeOvertakenByReleaseAllIsGivenUp(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	cases := []struct {
+		name string
+		lost bool
+		want error
+	}{
+		{name: "the take is answered", want: roomowner.ErrFenced},
+		{name: "the take's context ends with its answer lost", lost: true, want: errLostAnswer},
+	}
+	rooms := createDocuments(t, database, len(cases))
+	for i, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			room := rooms[i]
+			owners := roomowner.New(self, answering(nil))
+			claim := judge(t, owners, database, room)
+			var answers store.Queryer = database.Pool
+			if c.lost {
+				answers = cutAnswers{database.Pool, cancel}
+			}
+			overtaken := interrupted{answers, func() {
+				if err := owners.ReleaseAll(testwait.Context(t), database.Pool); err != nil {
+					t.Errorf("give up every document while the take is on its way: %v", err)
+				}
+			}}
+			if _, err := owners.Take(ctx, overtaken, claim); !errors.Is(err, c.want) {
+				t.Fatalf("the overtaken Take answered %v, want %v", err, c.want)
+			}
+			requireRow(t, database, room, row{"", 1, 0, 0}, "the overtaken take")
+			if owners.Owns(room) {
+				t.Error("the process still counts the overtaken document as its own")
+			}
+		})
+	}
+}
+
+type lateCommit struct {
+	store.Queryer
+	take   store.Queryer
+	commit func()
+	sent   int
+}
+
+func (q *lateCommit) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	q.sent++
+	switch q.sent {
+	case 1:
+		return lostRow{q.take.QueryRow(ctx, sql, args...)}
+	case 2:
+		return followedRow{q.Queryer.QueryRow(ctx, sql, args...), q.commit}
+	default:
+		return q.Queryer.QueryRow(ctx, sql, args...)
+	}
+}
+
+func TestATakeThatCommitsDuringItsGiveUpIsGivenUp(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	cases := []struct {
+		name   string
+		stands *row
+		want   row
+	}{
+		{name: "the take opens the row", want: row{"", 1, 0, 0}},
+		{name: "the take changes the row", stands: &row{"", 4, 3, 7}, want: row{"", 5, 3, 7}},
+	}
+	rooms := createDocuments(t, database, len(cases))
+	for i, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			room := rooms[i]
+			if c.stands != nil {
+				putRow(t, database, room, *c.stands)
+			}
+			owners := roomowner.New(self, answering(nil))
+			claim := judge(t, owners, database, room)
+			tx := begin(t, database)
+			late := &lateCommit{Queryer: database.Pool, take: tx, commit: func() { commit(t, tx) }}
+			overtaken := interrupted{late, func() {
+				if err := owners.ReleaseAll(testwait.Context(t), database.Pool); err != nil {
+					t.Errorf("give up every document while the take is on its way: %v", err)
+				}
+			}}
+			if _, err := owners.Take(testwait.Context(t), overtaken, claim); !errors.Is(err, errLostAnswer) {
+				t.Fatalf("the overtaken Take answered %v, want %v", err, errLostAnswer)
+			}
+			requireRow(t, database, room, c.want, "the take that committed during its give-up")
+		})
+	}
 }

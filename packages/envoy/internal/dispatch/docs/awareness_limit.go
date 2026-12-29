@@ -39,6 +39,7 @@ type pageAwareness struct {
 	client uint64
 	known  bool
 	came   bool
+	left   bool
 	aw     *awareness.Awareness
 }
 
@@ -68,9 +69,7 @@ func (p *pageAwareness) announce(entry awarenessEntry) {
 }
 
 func (p *pageAwareness) leave() {
-	if p.came {
-		p.relay.leave(p)
-	}
+	p.relay.leave(p)
 }
 
 func beginsMessage(opcode byte) bool {

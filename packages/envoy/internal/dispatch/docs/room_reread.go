@@ -25,7 +25,8 @@ const (
 	roomRereadInterval = 10 * time.Second
 	roomWorkLimit      = 1_024
 	lockWaitPlaces     = 8
-	lockWaitSlice      = "100ms"
+	lockWaitSlice      = 100 * time.Millisecond
+	lockWaitSliceMax   = 2 * time.Second
 )
 
 const currentRoomsStatement = `
@@ -214,12 +215,21 @@ func (r *roomReread) perform(ctx context.Context, key roomWorkKey, work roomWork
 }
 
 func (s *Service) documentRemoved(ctx context.Context, room string) {
+	if err := s.closeRemovedRoom(ctx, room); err != nil && ctx.Err() == nil {
+		s.log().Error("dispatch: close the editor room of a removed document", "artifact", room, "error", err)
+	}
+}
+
+func (s *Service) closeRemovedRoom(ctx context.Context, room string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if !s.roomHeld(room) {
-		return
+		return nil
 	}
 	var owner artifactOwner
 	var ownerErr error
-	err := s.roomReread.underLock(ctx, func(tx pgx.Tx) error {
+	return s.roomReread.underLock(ctx, func(tx pgx.Tx) error {
 		owner, _, ownerErr = lockArtifactOwner(ctx, tx, room)
 		if errors.Is(ownerErr, pgx.ErrNoRows) {
 			return nil
@@ -228,22 +238,19 @@ func (s *Service) documentRemoved(ctx context.Context, room string) {
 	}, func(pgx.Tx) error {
 		return s.closeDeletedRoomLocked(ctx, room, owner, ownerErr)
 	})
-	if err != nil && ctx.Err() == nil {
-		s.log().Error("dispatch: close the editor room of a removed document", "artifact", room, "error", err)
-	}
 }
 
 func (r *roomReread) underLock(ctx context.Context, lock, held func(tx pgx.Tx) error) error {
 	return roomwork.Wait(ctx, func() error {
-		for {
-			if locked, err := r.tryUnderLock(ctx, lock, held); locked || err != nil {
+		for wait := lockWaitSlice; ; wait = min(2*wait, lockWaitSliceMax) {
+			if locked, err := r.tryUnderLock(ctx, wait, lock, held); locked || err != nil {
 				return err
 			}
 		}
 	})
 }
 
-func (r *roomReread) tryUnderLock(ctx context.Context, lock, held func(tx pgx.Tx) error) (locked bool, err error) {
+func (r *roomReread) tryUnderLock(ctx context.Context, wait time.Duration, lock, held func(tx pgx.Tx) error) (locked bool, err error) {
 	if err := r.lockWaits.Acquire(ctx, 1); err != nil {
 		return false, err
 	}
@@ -253,7 +260,7 @@ func (r *roomReread) tryUnderLock(ctx context.Context, lock, held func(tx pgx.Tx
 		return false, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, lockWaitSlice); err != nil {
+	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, fmt.Sprintf("%dms", wait.Milliseconds())); err != nil {
 		return false, fmt.Errorf("bound a wait for a document's lock: %w", err)
 	}
 	err = lock(tx)

@@ -12,7 +12,7 @@ import (
 var ErrOwnerGone = errors.New("roombus: the asked process has no responder on the bus")
 
 // ErrRefused says that the owner was past its bound of waiting queries and did not judge the query.
-var ErrRefused = errors.New("roombus: an asked process refused the query, past its bound of waiting queries")
+var ErrRefused = errors.New("roombus: the owner refused the query, past its bound of waiting queries")
 
 // Kind is the last token of a room message's subject.
 type Kind string

@@ -361,7 +361,6 @@ func (q *compactionQueue) awaitStopped(ctx context.Context) {
 	case <-q.done:
 	case <-ctx.Done():
 		q.cancel()
-		<-q.done
 	}
 }
 

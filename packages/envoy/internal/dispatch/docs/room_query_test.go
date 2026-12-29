@@ -209,6 +209,7 @@ func deliverRoomQuery(t *testing.T, service *Service, sender, room, kind string)
 	service.roomQueries.query(context.Background(), string(payload))
 }
 
+// If this test fails because it is brittle, delete it.
 func TestARoomQueryOfAnotherProcessEndsAPendingBatchesLinger(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())

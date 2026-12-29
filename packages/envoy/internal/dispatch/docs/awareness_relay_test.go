@@ -353,6 +353,46 @@ func relayedClients(service *Service, room string) int {
 	return len(relay.local[room])
 }
 
+func TestPendingAwarenessAtTheRecordBoundKeepsKnownChanges(t *testing.T) {
+	t.Parallel()
+	host := &oneRoomRelayHost{closingRelayHost: closingRelayHost{flushes: make(chan func(), 4)}, aw: awareness.New(0)}
+	relay := newAwarenessRelay(host)
+	removed, err := decodeAwarenessEntries(awarenessStates(10_000, maxAwarenessRecordsPerRoom-2, 1, "null"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay.record(limitRoom, host.aw, removed)
+	announce := func(client, at uint64) {
+		t.Helper()
+		update := awarenessStates(client, 1, at, floodState)
+		if err := host.aw.ApplyUpdate(update, nil); err != nil {
+			t.Fatal(err)
+		}
+		entries, err := decodeAwarenessEntries(update)
+		if err != nil {
+			t.Fatal(err)
+		}
+		relay.record(limitRoom, host.aw, entries)
+	}
+	announce(aliceClient, 1)
+	announce(bobClient, 1)
+	if _, queued := relay.pending[limitRoom][bobClient]; queued || relay.recordDrops.Load() != 1 {
+		t.Fatalf("a new client at the pending record bound was queued: %t, drops %d; want refused and one drop",
+			queued, relay.recordDrops.Load())
+	}
+	announce(aliceClient, 2)
+	if at := relay.local[limitRoom][aliceClient]; at != 2 {
+		t.Fatalf("a known client's renewal at the pending record bound has clock %d, want 2", at)
+	}
+	relay.record(limitRoom, host.aw, awarenessRemovalOf(t, aliceClient, 2))
+	if gone := relay.pending[limitRoom][aliceClient]; !gone.removed || gone.clock != 2 {
+		t.Fatalf("a known client's removal at the pending record bound was not queued: %+v", gone)
+	}
+	if _, listed := relay.local[limitRoom][aliceClient]; listed {
+		t.Fatal("a known client's removal at the pending record bound left it locally listed")
+	}
+}
+
 func TestAwarenessClientsThatLeaveFreeTheRoomsBoundAtOnce(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -534,6 +574,23 @@ func TestTheRelayForgetsARoomItsOwnPagesLeft(t *testing.T) {
 				page.leave()
 			},
 			sent: []string{"came true, removed true"},
+		},
+		{
+			name: "a page that announces again after it left",
+			acts: func(page *pageAwareness, flush func()) {
+				page.announce(here)
+				flush()
+				page.leave()
+				page.announce(moved)
+			},
+			sent: []string{"came true, removed false", "came false, removed true"},
+		},
+		{
+			name: "a page that leaves before its first announcement",
+			acts: func(page *pageAwareness, _ func()) {
+				page.leave()
+				page.announce(here)
+			},
 		},
 		{
 			name: "a page that took its cursor away before its arrival was sent",

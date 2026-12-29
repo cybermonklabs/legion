@@ -224,8 +224,8 @@ _EDIT_REBUILD = ["TestAnEditPastTheDecodeCapRebuildsTheDocument"]
 
 # keep
 _EDIT_REBUILD_REFUSALS = [
-    "TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait",
-    "TestAnEditsRebuildIsRefusedByARoomLoadingInAnotherProcess",
+    "TestAnEditsRebuildIgnoresASilentLegacyListener",
+    "TestAnEditsRebuildPassesARoomLoadingInAnotherProcess",
     "TestAnEditsRebuildRefusesWhereARoomMayBeOpen",
 ]
 

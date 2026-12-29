@@ -436,7 +436,11 @@ func (c *roomCatchUps) catchUpFor(ctx context.Context, room string, cause catchU
 		service.hooks.keepForLoadingRoom(service, room, cause)
 		return
 	}
-	outcome, err := service.catchUpRoom(ctx, service.store.Pool, room, live)
+	rooms, err := service.store.Pool.Rooms()
+	var outcome catchUpOutcome
+	if err == nil {
+		outcome, err = service.catchUpRoom(ctx, rooms, room, live)
+	}
 	switch {
 	case err != nil:
 		if ctx.Err() == nil {

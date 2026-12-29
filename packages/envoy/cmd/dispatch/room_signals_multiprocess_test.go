@@ -145,12 +145,18 @@ func (r rolesSignalRoom) requireUnchanged(t *testing.T, while string) {
 	}
 }
 
+// A new issue's spec owes a settlement, which reads the stored head into its room when it comes
+// due, so none comes due here: it would show the rooms a write whose signal is held or lost.
 func TestSignalsReachTheRoomsRole(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
-	pair.startEach(t, map[string]string{"DISPATCH_ROLES": "api"}, map[string]string{
+	pair.startEach(t, map[string]string{
+		"DISPATCH_ROLES":             "api",
+		"DISPATCH_TEST_SETTLE_DELAY": time.Hour.String(),
+	}, map[string]string{
 		"DISPATCH_ROLES":                 "rooms",
+		"DISPATCH_TEST_SETTLE_DELAY":     time.Hour.String(),
 		"DISPATCH_TEST_ROOM_REREAD":      "off",
 		"DISPATCH_TEST_ROOM_DROP_LEGACY": strings.Join(legacyRoomStateChannels, ","),
 	})

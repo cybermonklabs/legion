@@ -25,6 +25,7 @@ const (
 	awarenessCoalesceWindow    = 50 * time.Millisecond
 	awarenessExpiry            = 30 * time.Second
 	maxAwarenessClientsPerRoom = maxRoomConnections * maxAwarenessClientsPerSocket
+	maxAwarenessRecordsPerRoom = 2 * maxAwarenessClientsPerRoom
 	awarenessTombstoneAge      = time.Nanosecond
 	maxAwarenessBytesPerRoom   = maxAwarenessClientsPerRoom * roomSyncPayloadLimit
 	awarenessOrderKept         = 2 * time.Minute
@@ -147,9 +148,10 @@ func (o heardOwner) stands(now time.Time) bool {
 }
 
 type heardRoom struct {
-	states map[heardClient]heardState
-	owners map[uint64]heardOwner
-	untold map[uint64]struct{}
+	states   map[heardClient]heardState
+	owners   map[uint64]heardOwner
+	untold   map[uint64]struct{}
+	overflow time.Time
 }
 
 func (h heardRoom) follows(entry awarenessEntry, place browserPlace, came bool, now time.Time) bool {
@@ -172,19 +174,20 @@ type roomTurn struct {
 }
 
 type awarenessRelay struct {
-	host       awarenessHost
-	mu         sync.Mutex
-	pending    map[string]map[uint64]awarenessEntry
-	flushing   map[string]bool
-	inbound    map[string]map[uint64]int
-	local      map[string]map[uint64]uint64
-	heard      map[string]heardRoom
-	heardSwept time.Time
-	turns      map[string]*roomTurn
-	order      atomic.Uint64
-	busChanges atomic.Uint64
-	sends      duty.Work
-	oversized  atomic.Uint64
+	host        awarenessHost
+	mu          sync.Mutex
+	pending     map[string]map[uint64]awarenessEntry
+	flushing    map[string]bool
+	inbound     map[string]map[uint64]int
+	local       map[string]map[uint64]uint64
+	heard       map[string]heardRoom
+	heardSwept  time.Time
+	turns       map[string]*roomTurn
+	order       atomic.Uint64
+	busChanges  atomic.Uint64
+	sends       duty.Work
+	oversized   atomic.Uint64
+	recordDrops atomic.Uint64
 }
 
 func newAwarenessRelay(host awarenessHost) *awarenessRelay {
@@ -248,6 +251,8 @@ func (r *awarenessRelay) record(room string, aw *awareness.Awareness, entries []
 	if len(entries) == 0 {
 		return
 	}
+	dropped := 0
+	defer func() { r.dropRecords(room, dropped) }()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.sends.Stopped() {
@@ -260,6 +265,11 @@ func (r *awarenessRelay) record(room string, aw *awareness.Awareness, entries []
 	clients := r.local[room]
 	for _, entry := range entries {
 		held, listed := clients[entry.client]
+		_, queued := batch[entry.client]
+		if !listed && !queued && len(clients)+len(batch) >= maxAwarenessRecordsPerRoom {
+			dropped++
+			continue
+		}
 		if entry.removed {
 			if listed && entry.clock < held {
 				if _, live := awarenessClientStanding(r.host.log(), aw, entry.client); live {
@@ -300,6 +310,15 @@ func (r *awarenessRelay) record(room string, aw *awareness.Awareness, entries []
 		defer r.sends.Done()
 		r.flush(room)
 	})
+}
+
+func (r *awarenessRelay) dropRecords(room string, count int) {
+	if count == 0 {
+		return
+	}
+	dropped := r.recordDrops.Add(uint64(count))
+	r.host.log().Warn("dispatch: drop new awareness IDs at the room's coordination record bound",
+		"room", room, "dropped", count, "limit", maxAwarenessRecordsPerRoom, "dropped_total", dropped)
 }
 
 func awarenessClientStanding(logger *slog.Logger, aw *awareness.Awareness, client uint64) (uint64, bool) {
@@ -643,6 +662,9 @@ func (r *awarenessRelay) inject(ctx context.Context, room string, entries []awar
 
 func (r *awarenessRelay) announce(page *pageAwareness, entry awarenessEntry) {
 	defer r.takeTurn(page.room)()
+	if page.left {
+		return
+	}
 	aw, resident := r.host.roomAwareness(page.room)
 	if !resident {
 		return
@@ -663,9 +685,16 @@ func (r *awarenessRelay) announce(page *pageAwareness, entry awarenessEntry) {
 
 func (r *awarenessRelay) takes(page *pageAwareness, entry awarenessEntry, came bool) bool {
 	now := r.host.relayClock().Now()
+	dropped := 0
+	defer func() { r.dropRecords(page.room, dropped) }()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	room := r.heardIn(page.room)
+	_, waiting := room.untold[entry.client]
+	if came && !waiting && len(room.untold) >= maxAwarenessRecordsPerRoom {
+		dropped = 1
+		return false
+	}
 	if !room.follows(entry, browserPlace{page: page}, came, now) {
 		return false
 	}
@@ -677,6 +706,10 @@ func (r *awarenessRelay) takes(page *pageAwareness, entry awarenessEntry, came b
 
 func (r *awarenessRelay) leave(page *pageAwareness) {
 	defer r.takeTurn(page.room)()
+	page.left = true
+	if !page.came {
+		return
+	}
 	if !r.vacates(page) {
 		return
 	}
@@ -752,13 +785,16 @@ func (r *awarenessRelay) forget(name string) {
 		_, listed := r.local[name][client]
 		return !owned && !waits && !listed
 	})
-	if len(room.states) == 0 && len(room.owners) == 0 && len(room.untold) == 0 {
+	if len(room.states) == 0 && len(room.owners) == 0 && len(room.untold) == 0 &&
+		(room.overflow.IsZero() || r.host.relayClock().Now().Sub(room.overflow) >= awarenessExpiry) {
 		delete(r.heard, name)
 	}
 }
 
 func (r *awarenessRelay) unheard(message awarenessMessage, entries []awarenessEntry) []awarenessEntry {
 	now := r.host.relayClock().Now()
+	dropped := 0
+	defer func() { r.dropRecords(message.Room, dropped) }()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if now.Sub(r.heardSwept) >= awarenessExpiry {
@@ -770,9 +806,17 @@ func (r *awarenessRelay) unheard(message awarenessMessage, entries []awarenessEn
 		}
 	}
 	room := r.heardIn(message.Room)
-	return slices.DeleteFunc(entries, func(entry awarenessEntry) bool {
+	entries = slices.DeleteFunc(entries, func(entry awarenessEntry) bool {
 		client := heardClient{sender: message.Sender, client: entry.client}
-		before := room.states[client]
+		before, known := room.states[client]
+		if !known && len(room.states) >= maxAwarenessRecordsPerRoom {
+			dropped++
+			if !entry.removed {
+				room.overflow = now
+				r.heard[message.Room] = room
+			}
+			return true
+		}
 		if message.Order != 0 && message.Order <= before.order {
 			return true
 		}
@@ -787,13 +831,18 @@ func (r *awarenessRelay) unheard(message awarenessMessage, entries []awarenessEn
 		}
 		return false
 	})
+	return entries
 }
 
 func (r *awarenessRelay) hearsRemote(room string) bool {
 	now := r.host.relayClock().Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, state := range r.heard[room].states {
+	heard := r.heard[room]
+	if !heard.overflow.IsZero() && now.Sub(heard.overflow) < awarenessExpiry {
+		return true
+	}
+	for _, state := range heard.states {
 		if state.live && now.Sub(state.at) < awarenessExpiry {
 			return true
 		}

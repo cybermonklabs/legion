@@ -42,10 +42,16 @@ type process struct {
 
 func startProcess(t *testing.T, url, name string, hears receiver) *process {
 	t.Helper()
+	return startProcessWith(t, url, name, hears, roombus.Options{})
+}
+
+func startProcessWith(t *testing.T, url, name string, hears receiver, options roombus.Options) *process {
+	t.Helper()
 	faults, err := roombus.NewFaults(roombus.FaultSettings{})
 	require.NoError(t, err)
 	p := &process{rooms: connectRooms(t, url, name), faults: faults, registry: metrics.New()}
-	p.bus = roombus.New(roombus.Over(p.rooms), name, roombus.Options{Faults: faults, Metrics: p.registry, Logger: slog.New(slog.DiscardHandler)})
+	options.Faults, options.Metrics, options.Logger = faults, p.registry, slog.New(slog.DiscardHandler)
+	p.bus = roombus.New(roombus.Over(p.rooms), name, options)
 	ctx, stop := context.WithCancel(context.WithoutCancel(t.Context()))
 	ended := make(chan error, 1)
 	go func() { ended <- p.bus.Run(ctx, hears) }()

@@ -783,3 +783,88 @@ func TestRelayedAwarenessCannotClaimTheRoomsOwnClient(t *testing.T) {
 		t.Fatal("the expired browser is still heard")
 	}
 }
+
+func TestAwarenessAtTheRecordBoundKeepsKnownChangesAndReplaySafety(t *testing.T) {
+	t.Parallel()
+	const room = "00000000-0000-0000-0000-000000000007"
+	now := clocktest.New(time.Unix(1_800_000_000, 0))
+	host := &readingRelayHost{hearingRelayHost: hearingRelayHost{clock: now}, aw: awareness.New(0)}
+	relay := newAwarenessRelay(host)
+	hear := func(order uint64, entries ...[]byte) {
+		t.Helper()
+		host.applied = nil
+		relay.received(context.Background(), numberedAwareness(t, "another-process", room, order, true, entries...))
+	}
+	hear(1, relayStateEntry(aliceClient, 1, floodState))
+	hear(2, awarenessRemoval(aliceClient, 1))
+	removed := make([][]byte, maxAwarenessRecordsPerRoom-1)
+	for i := range removed {
+		removed[i] = awarenessRemoval(uint64(10_000+i), 1)
+	}
+	hear(3, removed...)
+	if relay.hearsRemote(room) {
+		t.Fatal("removed clients count as a browser still heard on another process")
+	}
+	hear(4, relayStateEntry(bobClient, 1, floodState))
+	if len(host.applied) != 0 || relay.recordDrops.Load() != 1 {
+		t.Fatalf("a new client at the record bound applied %d entries and counted %d drops, want no application and one drop",
+			len(host.applied), relay.recordDrops.Load())
+	}
+	hear(5, relayStateEntry(aliceClient, 2, floodState))
+	if state, held := host.aw.GetStates()[aliceClient]; !held || state.Clock != 2 {
+		t.Fatalf("a known client at the record bound was not renewed: held %t at clock %d", held, state.Clock)
+	}
+	hear(6, awarenessRemoval(aliceClient, 2))
+	if _, held := host.aw.GetStates()[aliceClient]; held {
+		t.Fatal("a known client at the record bound was not removed")
+	}
+	hear(5, relayStateEntry(aliceClient, 2, floodState))
+	if len(host.applied) != 0 {
+		t.Fatal("a replay at the record bound reapplied a client whose later removal was already heard")
+	}
+	if kept := len(relay.heard[room].states); kept != maxAwarenessRecordsPerRoom {
+		t.Fatalf("the room keeps %d replay records, want the admitted bound's %d", kept, maxAwarenessRecordsPerRoom)
+	}
+	now.Advance(awarenessOrderKept + time.Nanosecond)
+	hear(7, relayStateEntry(bobClient, 2, floodState))
+	if state, held := host.aw.GetStates()[bobClient]; !held || state.Clock != 2 {
+		t.Fatalf("a new client after the replay records expired was not admitted: held %t at clock %d", held, state.Clock)
+	}
+	if kept := len(relay.heard[room].states); kept != 1 {
+		t.Fatalf("the room keeps %d replay records after expiry, want the new client's one", kept)
+	}
+}
+
+func TestARoomAtTheAwarenessRecordBoundStillHearsADroppedBrowser(t *testing.T) {
+	t.Parallel()
+	const room, other = "00000000-0000-0000-0000-000000000007", "00000000-0000-0000-0000-000000000008"
+	now := clocktest.New(time.Unix(1_800_000_000, 0))
+	relay := newAwarenessRelay(&hearingRelayHost{clock: now})
+	removed := make([][]byte, maxAwarenessRecordsPerRoom)
+	for i := range removed {
+		removed[i] = awarenessRemoval(uint64(10_000+i), 1)
+	}
+	relay.received(context.Background(), numberedAwareness(t, "another-process", room, 1, false, removed...))
+	now.Advance(awarenessOrderKept - awarenessExpiry)
+	relay.received(context.Background(), numberedAwareness(t, "another-process", other, 2, false, awarenessRemoval(bobClient, 1)))
+	now.Advance(awarenessExpiry / 2)
+	relay.received(context.Background(), numberedAwareness(t, "another-process", room, 2, false, relayStateEntry(aliceClient, 1, floodState)))
+	if !relay.hearsRemote(room) || relay.recordDrops.Load() != 1 {
+		t.Fatalf("a live client refused at the record bound is heard: %t, drops %d; want heard and one drop",
+			relay.hearsRemote(room), relay.recordDrops.Load())
+	}
+	now.Advance(awarenessExpiry/2 + time.Nanosecond)
+	relay.received(context.Background(), numberedAwareness(t, "another-process", other, 3, false, awarenessRemoval(bobClient, 2)))
+	if !relay.hearsRemote(room) {
+		t.Fatal("sweeping the old replay records forgot the live browser refused less than an expiry ago")
+	}
+	now.Advance(awarenessExpiry/2 - time.Nanosecond)
+	if relay.hearsRemote(room) {
+		t.Fatal("the refused browser is still heard after an expiry without a renewal")
+	}
+	now.Advance(awarenessExpiry)
+	relay.received(context.Background(), numberedAwareness(t, "another-process", other, 4, false, awarenessRemoval(bobClient, 3)))
+	if _, kept := relay.heard[room]; kept {
+		t.Fatal("the room still has coordination records after its replay records and refused browser expired")
+	}
+}
