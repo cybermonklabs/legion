@@ -697,6 +697,7 @@ The last file locks events, state and rollout in writer order before comparing t
 It refuses removal while state-only mode is active, any state differs from its legacy event, or the target queue schema still exists.
 Run each down file in one transaction as [Migration guardrails](#migration-guardrails) requires.
 Each down file deletes its `schema_migrations` row so a later upgrade applies it again.
+The last file also clears `20261229191607`, so an upgrade reinstalls the insert-schedule function bodies.
 
 Measure the baseline, compatibility mode and state-only mode on separate isolated PostgreSQL databases with the same seeded history, owner distribution and publish outcomes.
 Keep seeding and bridge costs separate from steady settlement: record `pg_stat_user_tables.n_tup_upd`, `n_tup_hot_upd`, `n_dead_tup` for every delivery, mapping and target queue table and `events`, relation sizes and `pg_stat_wal.wal_bytes` before and after each phase.

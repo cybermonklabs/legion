@@ -33,15 +33,6 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"github_connections.refresh_token",
 	"github_pending_links.nonce",
 	"merge_bot_stagings.first_failure",
-	"outbox_task_reconciliation_queue.created_at",
-	"outbox_task_reconciliation_queue.id",
-	"outbox_task_reconciliation_queue.next_attempt_at",
-	"outbox_task_reconciliation_queue.owner",
-	"outbox_task_reconciliations.legacy_subject",
-	"outbox_task_reconciliations.source_event_id",
-	"outbox_task_reconciliations.target_event_id",
-	"outbox_task_reconciliations.target_issue",
-	"outbox_task_wake_sources.event_id",
 	"passkey_links.token_sha256",
 	"people.refresh_token",
 	"push_deliveries.endpoint",
@@ -58,7 +49,7 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"workflow_task_import_continuations.contents",
 	"workflow_task_imports.contents",
 	"workflow_task_slots.release_id",
-}, readerFormerReplayGrants)
+}, readerFormerReplayGrants, readerTaskReconciliationWithheld)
 
 // readerTaskWorkflowWithheld are the task workflow's columns that
 // 20261228210345_dispatch_reader_task_workflow_columns does not grant: the activation fence, the
@@ -76,12 +67,24 @@ var readerTaskWorkflowWithheld = []string{
 	"workflow_task_slots.release_id",
 }
 
+var readerTaskReconciliationWithheld = []string{
+	"outbox_task_reconciliation_queue.created_at",
+	"outbox_task_reconciliation_queue.id",
+	"outbox_task_reconciliation_queue.next_attempt_at",
+	"outbox_task_reconciliation_queue.owner",
+	"outbox_task_reconciliations.legacy_subject",
+	"outbox_task_reconciliations.source_event_id",
+	"outbox_task_reconciliations.target_event_id",
+	"outbox_task_reconciliations.target_issue",
+	"outbox_task_wake_sources.event_id",
+}
+
 var readerColumnsOfReplacedTexts = []string{
 	"server_processes.excerpts_owed_by_document",
 	"server_processes.keyword_spec_vectors",
 }
 
-var withheldAfterTheCutover = append([]string{"passkey_links.token_sha256", "workflow_run_launches.binding_id"}, readerTaskWorkflowWithheld...)
+var withheldAfterTheCutover = slices.Concat([]string{"passkey_links.token_sha256", "workflow_run_launches.binding_id"}, readerTaskWorkflowWithheld, readerTaskReconciliationWithheld)
 
 var readerColumnsBeforeTheCutover = []string{"priority_members.newest_event_hour", "pull_request_heads.ci_read_whole_sha"}
 

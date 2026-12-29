@@ -17,10 +17,17 @@ func TestPrivateIssueMessageIdentityAgreesWithItsPublicFormAndFastBatch(t *testi
 		{"private.BB.notifications.dispatch.record.BB.BB-1.plan.recorded", "private.BB.notifications.dispatch.record.BB.BB-1.plan.recorded"},
 		{"private.AA.notifications.dispatch.issue.BB.BB-1.issue.updated", "private.AA.notifications.dispatch.issue.BB.BB-1.issue.updated"},
 	} {
-		item := contracts.Envelope{Source: "dispatch", EventID: "dispatch-17", Topic: row.topic, Payload: "{}"}
+		item := contracts.Envelope{Source: "dispatch", EventID: "event-id-is-not-the-key", DedupeKey: "dispatch-17", Topic: row.topic, Payload: "{}"}
 		want := "dispatch-17:" + row.identity
 		if got := StoredMsgID(item); got != want {
 			t.Errorf("single identity for %s = %q, want %q", row.topic, got, want)
+		}
+		if row.topic != row.identity {
+			public := item
+			public.Topic = row.identity
+			if got := StoredMsgID(public); got != want {
+				t.Errorf("public identity for %s = %q, want %q", public.Topic, got, want)
+			}
 		}
 		message, err := batchMessage(item)
 		if err != nil {

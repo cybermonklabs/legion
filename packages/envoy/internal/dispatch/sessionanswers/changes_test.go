@@ -1486,3 +1486,25 @@ func TestAnAfterReadRefusesACursorTooFarBehindTheHorizon(t *testing.T) {
 		t.Fatalf("an after read with %d events after its cursor answers %v, want ErrCursorStale", maxAfterEvents+1, err)
 	}
 }
+
+func TestAnAfterReadCarriesAMentionDeliveredAfterTheCursor(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	comment := f.comment(fixtureComment{issue: "AN-2", author: alice, body: "@session-reader, the pool is resized.", at: time.Now()})
+	f.commentCreated(comment, roleTopic)
+	f.send()
+	cursor := f.position(t)
+	at := time.Now()
+	f.commentDelivery(comment, answersReader, "sent", at)
+	reader := answersReader
+	f.event(comment.owner, "comment.delivery", alice, model.CommentDeliveryEventPayload{
+		CommentID: comment.ID, Target: "session:" + answersReader, Attempt: 1, Delivery: "steer", SessionID: &reader, State: "sent",
+	}, at)
+	f.send()
+
+	change := f.changesSince(t, answersReader, cursor)
+	f.requireChanged(t, answersReader, change.Changed, model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID})
+	if len(change.Changed) == 1 && change.Changed[0].Relation != model.SessionAnswerRelationMentionedYou {
+		t.Fatalf("the mentioned comment's relation is %q, want %q", change.Changed[0].Relation, model.SessionAnswerRelationMentionedYou)
+	}
+}

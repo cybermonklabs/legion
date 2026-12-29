@@ -368,6 +368,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 			`grant select, update on events to ` + older,
 			`grant select on event_delivery_rollout to ` + writer + `, ` + older,
 			`grant select, insert, update, delete on event_delivery_state, event_delivery_queue, event_delivery_publications to ` + writer + `, ` + older,
+			`grant select, insert, update, delete on outbox_task_reconciliation_queue to ` + writer + `, ` + older,
 			`grant select on event_delivery, event_delivery_published, event_delivery_outstanding to ` + reader,
 			`grant ` + older + ` to ` + reader,
 			`grant select on events to ` + reader,

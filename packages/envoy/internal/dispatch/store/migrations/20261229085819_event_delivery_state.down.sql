@@ -1,6 +1,7 @@
 -- 20261229085819_event_delivery_state.down.sql
 -- Run after 20261229093646_outbox_task_reconciliations.down.sql and 20261229085820_event_delivery_record.down.sql.
 -- No process of a release that carries these migrations may be serving.
+-- Also clear 20261229191607 so an upgrade reinstalls the insert-schedule function bodies.
 lock table events, event_delivery_state, event_delivery_rollout in access exclusive mode;
 do $$
 begin
@@ -38,4 +39,4 @@ drop table event_delivery_rollout;
 drop table event_delivery_publications;
 drop table event_delivery_queue;
 drop table event_delivery_state;
-delete from schema_migrations where version = 20261229085819;
+delete from schema_migrations where version in (20261229085819, 20261229191607);
