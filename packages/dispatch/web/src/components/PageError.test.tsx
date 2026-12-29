@@ -220,7 +220,7 @@ test.each(Object.entries(BEFORE_THE_ANSWER))(
   }
 );
 
-test("an error whose button the reader has scrolled away from gives the focus back to a control of its place, and scrolls nothing", async () => {
+test("an error whose button the reader has scrolled away from gives the focus back to its region, not to a button out of sight, and scrolls nothing", async () => {
   jest.useFakeTimers();
   const stopFixup = emulateChromiumFocusFixup();
   const page = await errorAfterSave();
@@ -237,7 +237,7 @@ test("an error whose button the reader has scrolled away from gives the focus ba
   });
   try {
     await page.end(2, (read) => read.resolve("Loaded again"));
-    expect(focused()).toBe("Save");
+    expect(screen.getByRole("main")).toHaveFocus();
     expect(scrolled).toBe(false);
   } finally {
     stopWatching();

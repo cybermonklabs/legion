@@ -15,6 +15,7 @@ import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { focusedName, pressHeld } from "../../__tests__/held-press";
 import { refusal } from "../../__tests__/kept-page";
 import { boxTakes, serverTakes } from "../../__tests__/repository-rows";
+import { watchScrolls } from "../../__tests__/scroll-box";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -1261,6 +1262,88 @@ test("a letter pressed in the field that is locked while it saves is no typing, 
     putDeliverySettings.mockRestore();
   }
 });
+
+const SCROLLED_AWAY = {
+  "the save's own read failed after it": { fails: "own", scrolls: "before" },
+  "the save's own read failed, and Retry had the focus before it": {
+    fails: "own",
+    scrolls: "after",
+  },
+  "a later read failed after it": { fails: "later", scrolls: "before" },
+  "a later read failed, and Retry had the focus before it": { fails: "later", scrolls: "after" },
+} as const;
+
+test.each(Object.entries(SCROLLED_AWAY))(
+  "an error of the form gives the focus back to the page's main area, not to a button out of sight, and scrolls nothing, where the reader scrolled the form away: %s",
+  async (_order, { fails, scrolls }) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const saved = { ...record, updated_at: "2026-10-10T00:00:00Z" };
+    const own = Promise.withResolvers<DeliverySettings>();
+    const next = Promise.withResolvers<DeliverySettings>();
+    const down = () => new ApiError(503, { error: "down" });
+    const getDeliverySettings = spyOn(api, "getDeliverySettings").mockResolvedValueOnce(record);
+    const putDeliverySettings = spyOn(api, "putDeliverySettings").mockResolvedValue(saved);
+    const boxOf = spyOn(Element.prototype, "getBoundingClientRect");
+    const { scrollY } = window;
+    let scrolled = false;
+    const stopWatching = watchScrolls(() => {
+      scrolled = true;
+    });
+    const scrollAway = () => {
+      boxOf.mockImplementation(function (this: Element) {
+        return this.matches("button, input, textarea, form")
+          ? new DOMRect(0, -900, 100, 40)
+          : new DOMRect(0, 0, window.innerWidth, window.innerHeight);
+      });
+      Object.defineProperty(window, "scrollY", { configurable: true, value: 900, writable: true });
+      act(() => void document.dispatchEvent(new Event("scroll")));
+    };
+    try {
+      const client = renderForm({ inMain: true, outside: true });
+      await screen.findByDisplayValue("acme/widgets");
+      const readAgain = () =>
+        act(async () => void client.invalidateQueries({ queryKey: ["delivery-settings"] }));
+      getDeliverySettings.mockReturnValueOnce(own.promise);
+      act(() => field("Deploy workflow").focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(getDeliverySettings).toHaveBeenCalledTimes(2));
+      await afterFrameAndTasks();
+      if (scrolls === "before") scrollAway();
+      if (fails === "own") await act(async () => own.reject(down()));
+      else {
+        getDeliverySettings.mockRejectedValueOnce(down());
+        await act(async () => own.resolve(saved));
+        await afterFrameAndTasks();
+        await readAgain();
+      }
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      await waitFor(() => expect(retry).toHaveFocus());
+      getDeliverySettings.mockReturnValue(next.promise);
+      await readAgain();
+      await waitFor(() => expect(retry).toHaveTextContent("Retrying…"));
+      if (scrolls === "after") scrollAway();
+      scrolled = false;
+      await act(async () => next.resolve(saved));
+      await waitFor(() => expect(retry).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      expect(screen.getByRole("main")).toHaveFocus();
+      expect(scrolled).toBe(false);
+    } finally {
+      stopWatching();
+      boxOf.mockRestore();
+      Object.defineProperty(window, "scrollY", {
+        configurable: true,
+        value: scrollY,
+        writable: true,
+      });
+      cleanup();
+      stopFocusFixup();
+      getDeliverySettings.mockRestore();
+      putDeliverySettings.mockRestore();
+    }
+  }
+);
 
 test("a reader whose Enter in another field saves nothing is not moved to Retry when the Save's refresh fails", async () => {
   const user = userEvent.setup();

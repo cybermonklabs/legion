@@ -721,20 +721,25 @@ async function readPast(page: Page, box: Locator): Promise<() => Promise<number>
   return () => read.evaluate((node) => Math.round(node.getBoundingClientRect().top));
 }
 
-for (const scrolled of [false, true]) {
+for (const { scrolled, status } of [
+  { scrolled: false, status: 403 },
+  { scrolled: true, status: 403 },
+  { scrolled: true, status: 503 },
+]) {
   // SLOW(>=2s): A load of Settings, each of whose sections reads its own settings, and a save.
-  test(`a reader who saved the delivery settings ${scrolled ? "and scrolled on keeps what they read in place" : "sees Retry"} as Retry takes the focus when Dispatch refuses the read after the save`, async ({
+  test(`a reader who saved the delivery settings ${scrolled ? "and scrolled on keeps what they read in place" : "sees Retry"} as Retry takes the focus and gives it back, when Dispatch answers the read after the save with ${status}`, async ({
     page,
   }) => {
     await page.setViewportSize({ height: 500, width: WINDOW_WIDTH });
     const reread = Promise.withResolvers<void>();
     let saved = false;
     let asked = false;
+    let down = true;
     await page.route("**/api/v1/settings/delivery", async (route) => {
-      if (route.request().method() === "GET" && saved) {
+      if (route.request().method() === "GET" && saved && down) {
         asked = true;
         await reread.promise;
-        return route.fulfill({ json: { code: "FORBIDDEN", error: "not yours" }, status: 403 });
+        return route.fulfill({ json: { code: "NO_SETTINGS", error: "no settings" }, status });
       }
       saved ||= route.request().method() !== "GET";
       return route.fulfill({ json: DELIVERY_SETTINGS });
@@ -751,9 +756,23 @@ for (const scrolled of [false, true]) {
       .getByRole("alert")
       .filter({ hasText: "Couldn't load the delivery settings." });
     const retry = error.getByRole("button", { exact: true, name: "Retry" });
-    await expectFocus(retry, { message: "Retry has the focus", timeout: 5000 });
+    await expectFocus(retry, { message: "Retry has the focus", timeout: 20_000 });
     if (topOfWhatIsRead === undefined) await expect(retry).toBeInViewport({ ratio: 1 });
     else expect(await topOfWhatIsRead(), "what the reader reads stays where it is").toBe(before);
+
+    down = false;
+    await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+    await expect(error).toHaveCount(0);
+    if (topOfWhatIsRead === undefined) {
+      const onBody = () => page.evaluate(() => document.activeElement === document.body);
+      await expect.poll(onBody, { message: "the page body has the focus" }).toBe(false);
+      return;
+    }
+    await expectFocus(page.getByRole("main"), {
+      message: "the main area has the focus, so the space bar presses nothing",
+      timeout: 5000,
+    });
+    expect(await topOfWhatIsRead(), "what the reader reads stays where it is").toBe(before);
   });
 }
 

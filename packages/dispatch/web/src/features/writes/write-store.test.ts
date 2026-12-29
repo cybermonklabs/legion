@@ -2026,7 +2026,7 @@ test("409 KEY_COMMITTED is a landing: null, nothing kept, and every read refresh
   });
 });
 
-test("the press of a write that was made before lasts until the refresh of every read has an answer", async () => {
+test("the press of a write that was made before lasts for ACTION_BOUND_MS after the refresh of every read has an answer", async () => {
   await onFakeClock(async () => {
     const add = document.createElement("button");
     document.body.append(add);
@@ -2057,7 +2057,9 @@ test("the press of a write that was made before lasts until the refresh of every
       expect(pressLive(press)).toBe(true);
 
       reread.resolve(["bob"]);
-      await tick(ACTION_BOUND_MS + 1_000);
+      await tick(ACTION_BOUND_MS - 1_000);
+      expect(pressLive(press)).toBe(true);
+      await tick(2_000);
       expect(pressLive(press)).toBe(false);
     } finally {
       stop();
