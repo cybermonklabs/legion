@@ -1072,16 +1072,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                   <span aria-hidden="true">▤</span>
                 </button>
               ) : null}
-              {/* biome-ignore lint/plugin: the compact header's own markup, which draws its controls as plain buttons */}
-              <button
-                aria-expanded={barOpen}
-                aria-label="Search and actions"
-                className={`rounded-lg px-3 py-2 text-sm font-medium ${railHoverBg}`}
-                onClick={() => setBarOpen(true)}
-                type="button"
-              >
-                Search
-              </button>
               {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
               <button
                 aria-expanded={navigationOpen}

@@ -159,8 +159,8 @@ test("a key press with the bar open, twenty presses", async ({ browser }) => {
     for (let i = 0; i < 20; i++) {
       const expected = "q".repeat(i + 1);
       await box.evaluate((input, value) => {
-        if (!(input instanceof HTMLInputElement))
-          throw new Error("The command bar is not an input.");
+        if (!(input instanceof HTMLInputElement) && !(input instanceof HTMLTextAreaElement))
+          throw new Error("The command bar takes no typing.");
         delete input.dataset.keyPaintMs;
         input.addEventListener(
           "keydown",

@@ -100,6 +100,7 @@ export interface PlanBar {
 interface Ticket {
   cancelled: boolean;
   ending?: Promise<string | undefined>;
+  sent?: { readonly id: string | undefined };
   readonly continues: string | undefined;
   readonly key: string;
   readonly line: RunLine;
@@ -378,13 +379,14 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     words,
   }: Start) => {
     const ticket: Ticket = { cancelled: false, continues, key, line, typed, words };
+    const nothingCarried = (held: string | undefined) => held === undefined && turns.length > 1;
     setShown({
       choices,
       context,
       earlier,
       error: undefined,
       id: undefined,
-      lostEarlier,
+      lostEarlier: lostEarlier || (after === undefined && nothingCarried(continues)),
       lostPlan,
       opened: false,
       retryKey: undefined,
@@ -392,12 +394,17 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       ticket,
       turns,
     });
+    const direct = () => {
+      ticket.sent = { id: continues };
+      return startChangeRun({ context, continues, key, line, words }, input.login);
+    };
     const asked =
       after === undefined
-        ? startChangeRun({ context, continues, key, line, words }, input.login)
+        ? direct()
         : after.then((stopped) => {
             const held = continues === undefined && !carries ? undefined : (stopped ?? continues);
-            if (held === undefined && turns.length > 1) {
+            ticket.sent = { id: held };
+            if (nothingCarried(held)) {
               setShown((current) =>
                 current?.ticket === ticket ? { ...current, lostEarlier: true } : current
               );
@@ -687,7 +694,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
               start({
                 choices: shown.choices,
                 context: shown.context,
-                continues: ticket.continues,
+                continues: ticket.sent === undefined ? ticket.continues : ticket.sent.id,
                 earlier: shown.earlier,
                 key: shown.retryKey,
                 line: ticket.line,
