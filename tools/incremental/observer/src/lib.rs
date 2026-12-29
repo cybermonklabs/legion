@@ -136,7 +136,8 @@ pub struct Settings {
     /// one does not make a record incomplete, and every record that has one names it. See also [`PLUG_IN`].
     pub accepted: Vec<String>,
     /// The path at which the work says where a unit begins and ends: it looks at `<mark>/begin/<unit>` and
-    /// `<mark>/end/<unit>`, with the unit's name in the form of [`Mark::name`]. Nothing is ever there.
+    /// `<mark>/end/<unit>`, with the unit's name in the form of [`Mark::name`]. Nothing is ever there. For a third such look
+    /// see [`Watched::at_start`].
     pub mark: Option<PathBuf>,
     /// How to watch.
     pub way: Way,
@@ -286,6 +287,17 @@ impl Watched {
     /// the client answers, with all that is below them: nothing about them is a gap.
     pub fn seen(&self, unit: &str, results: &[PathBuf], parts: &[PathBuf]) -> Seen {
         self.world.seen_of(Some(unit), results, parts)
+    }
+
+    /// Which of these files, with all below them, the program of a unit used only to start, each named as in the questions. A
+    /// client that answers for those gives them to [`seen`](Self::seen) as `parts`.
+    ///
+    /// The program says that its start is over by a look at `<mark>/ready/<unit>` ([`Settings::mark`]) right before the unit's
+    /// own code. That counts from the process that made the begin mark or from one below it, once in the life of a process.
+    /// Where several units are open there it has to come for each of them, and the start was over at the first. A file that is used again after the look is none of these, whoever uses it and
+    /// by which path, and so is one that was open at the look. Without the look there are none.
+    pub fn at_start(&self, unit: &str, files: &[PathBuf]) -> Vec<String> {
+        self.world.at_start(unit, files)
     }
 
     /// Whether some process marked the begin of this unit.

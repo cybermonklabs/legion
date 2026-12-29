@@ -461,6 +461,88 @@ fn a_directory_that_the_plug_in_answers_for_has_to_be_accepted() {
     assert!(record.contains(r#"{"accepted":"plug-in: it answers for all below gone"}"#), "{record}");
 }
 
+/// A project with `prog`, the program of each unit `start:`, and two other names of that file: `alias` leads to it, and
+/// `other` is the same file.
+fn with_program(units: &[&'static str]) -> Project {
+    let project = Project::new(units, &["--watch"]);
+    fs::copy(env!("CARGO_BIN_EXE_marked-plugin"), project.scratch.path("prog")).unwrap();
+    symlink("prog", project.scratch.path("alias")).unwrap();
+    fs::hard_link(project.scratch.path("prog"), project.scratch.path("other")).unwrap();
+    project
+}
+
+/// Gives `prog` one more byte at its end, with which it still runs.
+fn edit_program(project: &Project) {
+    let mut prog = fs::OpenOptions::new().append(true).open(project.scratch.path("prog")).unwrap();
+    std::io::Write::write_all(&mut prog, b"\n").unwrap();
+}
+
+/// Tests 12 and 14 of the contract: a part of the start names the program's own file. Where the program used that file only to
+/// start, an edit of it runs nothing. Where it used the file again after its own code began, it runs: by its name, by another
+/// path to it, or by starting itself again, as a child that marks nothing or in the same process.
+#[test]
+fn a_program_that_uses_its_own_file_after_its_code_began_runs_when_that_changes_and_no_other() {
+    let units = [
+        "early=start:nothing",
+        "reads=start:read:prog",
+        "late=start:late",
+        "exe=start:read:/proc/self/exe",
+        "link=start:read:alias",
+        "named=start:read:other",
+        "child=start:child",
+        "again=start:again",
+    ];
+    let project = with_program(&units);
+    assert_eq!(project.ran().len(), units.len());
+    let again = project.run();
+    assert!(again.values().all(|how| how.starts_with("kept")), "{again:?}");
+    let record = project.records("early")[0].to_string();
+    assert!(!record.contains(r#"{"file":"prog"}"#) && record.contains(r#"{"own":["start","prog"]}"#), "{record}");
+    edit_program(&project);
+    assert_eq!(project.ran(), ["again", "child", "exe", "late", "link", "named", "reads"]);
+}
+
+/// Test 13 of the contract: the same part, and the program never looks at its `ready` mark. Then the part hides nothing.
+#[test]
+fn a_part_of_the_start_hides_nothing_where_the_program_never_looks() {
+    let project = with_program(&["never=start:never"]);
+    project.run();
+    assert_eq!(project.ran(), NONE);
+    let record = project.records("never")[0].to_string();
+    assert!(record.contains(r#"{"file":"prog"}"#), "{record}");
+    edit_program(&project);
+    assert_eq!(project.ran(), ["never"]);
+}
+
+/// Some runtimes ask where their program is before its own code begins. What lies there is of the start then, as the file is: it
+/// can be a link the next time.
+#[test]
+fn what_lies_at_a_file_of_the_start_counts_only_where_the_program_looked_after_its_code_began() {
+    let project = with_program(&["early=start:looks", "late=start:looks-late"]);
+    project.run();
+    assert_eq!(project.ran(), NONE);
+    let names_it = |unit| project.records(unit)[0].to_string().contains(r#"{"link":"prog"}"#);
+    assert_eq!([names_it("early"), names_it("late")], [false, true]);
+    fs::rename(project.scratch.path("prog"), project.scratch.path("far")).unwrap();
+    symlink("far", project.scratch.path("prog")).unwrap();
+    assert_eq!(project.ran(), ["late"]);
+    // Now a look at the path says nothing of the file.
+    fs::hard_link(project.scratch.path("far"), project.scratch.path("further")).unwrap();
+    fs::remove_file(project.scratch.path("prog")).unwrap();
+    symlink("further", project.scratch.path("prog")).unwrap();
+    assert_eq!(project.ran(), ["late"]);
+}
+
+/// Where one process does several units, the code of the first has run before the second one's look.
+#[test]
+fn a_part_of_the_start_hides_its_file_only_for_the_first_unit_of_a_process() {
+    let project = with_program(&["first=warm:", "second=warm:", "third=read:prog"]);
+    project.run();
+    assert_eq!(project.ran(), NONE);
+    edit_program(&project);
+    assert_eq!(project.ran(), ["second", "third"]);
+}
+
 /// Checks what only the plug-in read. Gives whether all was well, and the lines that it printed.
 fn check_beside(project: &Project) -> (bool, Vec<Value>, String) {
     let mut engine = project.engine("check");

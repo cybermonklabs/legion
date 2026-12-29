@@ -6,16 +6,18 @@ mod common;
 use common::{Scratch, Worker};
 
 /// The one call that a process makes in a unit is lost, and then it ends. So the recorder has seen no call of it in the
-/// unit, of some of these processes it never saw any, and `/proc` has nothing of them any more.
+/// unit, of some of these processes it never saw any, and `/proc` has nothing of them any more. Where another unit is open
+/// in the same process, it is a gap of that one too.
 #[test]
 fn a_lost_call_is_a_gap_of_its_unit_also_where_it_was_the_only_one_of_its_process() {
     if !observer::can_notify() {
         return println!("not tried: no signal ends a call that a tracer watches");
     }
     let mut silent = Vec::new();
-    for (shape, accepted) in ["stays", "rested", "thread", "below", "left", "replaced"]
+    for (shape, accepted, beside) in ["stays", "rested", "thread", "below", "left", "replaced"]
         .iter()
         .flat_map(|shape| [vec![], vec![observer::PLUG_IN.to_owned()]].map(|accepted| (shape, accepted)))
+        .flat_map(|(shape, accepted)| ["", "begin three"].map(|beside| (shape, accepted.clone(), beside)))
     {
         let try_it = || {
             let scratch = Scratch::new("only-one-lost");
@@ -33,15 +35,16 @@ fn a_lost_call_is_a_gap_of_its_unit_also_where_it_was_the_only_one_of_its_proces
                 worker.watched.seen(unit, &[], &[]).gaps
             };
             let one = gaps("one", ["begin one", &starts, "ask it", "end one"]);
-            let two = gaps("two", ["begin two", "ask-the-last it", "end two", ""]);
+            let two = gaps("two", ["begin two", beside, "ask-the-last it", "end two"]);
+            let three = if beside.is_empty() { two.clone() } else { gaps("three", ["end three", "", "", ""]) };
             worker.end();
             let was_ended = std::fs::read_to_string(scratch.at.join("said")).expect("it says that") == "ended";
-            was_ended.then_some((one, two))
+            was_ended.then_some((one, two, three))
         };
-        let (one, two) = std::iter::repeat_with(try_it).take(200).flatten().next().expect("a call was lost");
+        let (one, two, three) = std::iter::repeat_with(try_it).take(200).flatten().next().expect("a call was lost");
         let is_named = |gaps: &[String]| gaps.iter().any(|gap| gap.starts_with("signal: one ended a call"));
-        if !is_named(&two) || is_named(&one) {
-            silent.push((shape, accepted, one, two));
+        if !is_named(&two) || !is_named(&three) || is_named(&one) {
+            silent.push((shape, accepted, one, two, three));
         }
     }
     assert!(silent.is_empty(), "not named, or for the wrong unit: {silent:#?}");
