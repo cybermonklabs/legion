@@ -93,6 +93,16 @@ func TestMailWaitsWhereTheMailboxHoldsACopyAboveThePlace(t *testing.T) {
 	}
 }
 
+func TestTheOwnersComeInOneOrder(t *testing.T) {
+	t.Parallel()
+	owners, err := marks.ParseOwners("theorem-session,legion,alpha")
+	require.NoError(t, err)
+	require.Equal(t, []string{"alpha", "legion", "theorem-session"}, owners.Sorted())
+	none, err := marks.ParseOwners("")
+	require.NoError(t, err)
+	require.Empty(t, none.Sorted())
+}
+
 func TestParseOwnersReadsTheStacksSetting(t *testing.T) {
 	for value, want := range map[string][]string{
 		"":                       nil,

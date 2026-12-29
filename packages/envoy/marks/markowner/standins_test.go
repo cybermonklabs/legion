@@ -362,6 +362,11 @@ func (r *record) get() marks.Agent {
 	return r.agents[session]
 }
 
+// reportsBack is the record once its agent has given the report for which the record waits.
+func reportsBack(a marks.Agent) marks.Agent { return a.ReportBack(a.ReportsAsked) }
+
+func startsAndReports(a marks.Agent) marks.Agent { return reportsBack(a.Start()) }
+
 func (r *record) changes(change func(marks.Agent) marks.Agent) marks.Agent {
 	r.mu.Lock()
 	defer r.mu.Unlock()

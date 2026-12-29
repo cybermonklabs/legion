@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -277,3 +279,6 @@ func (o Owners) Has(owner string) bool {
 	_, ok := o[owner]
 	return ok
 }
+
+// Sorted returns the owners in the order of their names, for a caller that keeps the list or compares two of them.
+func (o Owners) Sorted() []string { return slices.Sorted(maps.Keys(o)) }

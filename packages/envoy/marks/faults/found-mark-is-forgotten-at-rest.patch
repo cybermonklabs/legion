@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/agent.go
++++ b/packages/envoy/marks/agent.go
+@@ -125,7 +125,7 @@
+ // IsAtRest reports whether the owner has nothing to look at for the agent: it runs, and nothing is left of its last
+ // suspend, neither a mark that is owed its end nor an answer to one (Rest).
+ func (a Agent) IsAtRest() bool {
+-	return a.State == AgentRunning && a.EndID() == "" && a.FoundID == "" && !a.MayHaveAnswers
++	return a.State == AgentRunning && a.EndID() == "" && !a.MayHaveAnswers
+ }
+ 
+ // IsOver reports whether the agent runs and is owed no end now, and an answer can be left.

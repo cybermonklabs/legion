@@ -687,17 +687,19 @@ func TestLoss17TheOwnersRecordsComeBackFromABackup(t *testing.T) {
 	t.Parallel()
 	c := begin(t)
 	sessions := []string{"a1", "a2", "a3", "a4", "a5"}
-	c.sleepers(sessions...)
+	c.sleepers(append(sessions, "a6")...)
 	c.owner.ends()
 	marked := func(session string) *marks.Agent {
 		slept := c.owner.book.see(session)
 		return &marks.Agent{State: marks.AgentSuspending, MarkID: slept.MarkID, MarkStore: slept.MarkStore, SuspendedAt: slept.SuspendedAt}
 	}
 	ended := c.owner.book.see("a4").MarkID
-	for session, as := range map[string]*marks.Agent{"a1": {}, "a2": marked("a2"), "a3": marked("a3"), "a4": {}, "a5": nil} {
+	for session, as := range map[string]*marks.Agent{"a1": {}, "a2": marked("a2"), "a3": marked("a3"), "a4": {}, "a5": nil, "a6": marked("a6")} {
 		c.owner.book.comesBack(session, as)
 	}
-	c.owner.book.becomes("a2", func(now *entry) { now.since = time.Now().Add(time.Hour) })
+	for _, session := range []string{"a2", "a6"} {
+		c.owner.book.becomes(session, func(now *entry) { now.since = time.Now().Add(time.Hour) })
+	}
 	text, err := native.EncodeMark(native.Mark{State: native.MarkStateEnded, ID: ended, At: time.Now(), Host: "host", Reason: native.MarkEndOperator})
 	require.NoError(t, err)
 	c.puts(markKey(ownerA, "a4"), string(text))
@@ -718,10 +720,13 @@ func TestLoss17TheOwnersRecordsComeBackFromABackup(t *testing.T) {
 	}
 	require.Equal(t, text, []byte(c.text(markKey(ownerA, "a4"))), "the owner writes no end while its agent sleeps")
 
+	require.Equal(t, marks.AgentSuspending, c.owner.book.see("a6").State, "the answers of a suspend from before that freeze no agent now")
+
 	c.owner.isBlind.Store(false)
 	for _, session := range sessions {
 		c.hasStarted(session, "now")
 	}
+	c.hasStarted("a6", "")
 	require.False(t, c.owner.book.see("a4").OperatorEndedAt.IsZero(), "the record keeps the time of his end")
 	require.Equal(t, ended, c.ended("a4").ID, "no mark goes again over the end of an operator")
 }
@@ -731,23 +736,29 @@ func TestLoss17TheOwnersRecordsComeBackFromABackup(t *testing.T) {
 func TestLoss18ARecordFromBeforeTheSuspendBesideAnEmptyStore(t *testing.T) {
 	t.Parallel()
 	c := begin(t)
-	c.sleepers("a1")
+	c.sleepers("a1", "a2")
 	c.owner.ends()
 	c.fanout.ends()
 	c.owner.book.comesBack("a1", &marks.Agent{})
+	c.owner.book.comesBack("a2", nil)
 	c.lose(marksStore)
-	c.losesKey(mailKey(ownerA, "a1"))
-	c.losesKey(rolesKey(ownerA, "a1"))
+	for _, session := range []string{"a1", "a2"} {
+		c.losesKey(mailKey(ownerA, session))
+		c.losesKey(rolesKey(ownerA, session))
+	}
 	c.fanout = c.startFanout("fanout-2", 0, 1)
-	c.publishes(directPrefix+"a1", "now")
 	c.owner = c.startOwner("owner-2", ownerA, c.owner.book, func(o *owner) { o.isBlind.Store(true); o.hasNoRoom.Store(true) })
 	c.passes(3)
 	require.Empty(t, c.text(completeKey(ownerA)), "an agent can sleep against its record")
 	c.owner.isBlind.Store(false)
-	c.stands("a1")
-	c.keepsRoles(errMarked, "a1")
+	for _, session := range []string{"a1", "a2"} {
+		c.stands(session)
+		c.keepsRoles(errMarked, session)
+		c.publishes(directPrefix+session, "now")
+	}
 	c.owner.hasNoRoom.Store(false)
 	c.hasStarted("a1", "now")
+	c.hasStarted("a2", "now")
 }
 
 // The record says that the agent is starting and that its start was sent, and the agent sleeps: that start had no effect, or
@@ -787,10 +798,18 @@ func TestLoss19WhatExplainsASuspendedAgent(t *testing.T) {
 	for _, session := range []string{"a1", "a2", "a3"} {
 		c.rests(session)
 	}
+	c.writes(ownerA, "a2", native.Mark{State: native.MarkStateStands, Title: "of a2"})
+	testwait.Eventually(t, "the record notes that mark", func() bool { return c.owner.book.see("a2").MustReport })
 	c.passes(3)
 	require.True(t, c.agents["a2"].frozen(), "maintenance goes on")
+	standing, _ := c.standing(ownerA, "a2")
+	require.Equal(t, marks.Stands, standing, "a2 has not reported back since")
 	require.True(t, c.agents["a3"].frozen(), "an agent that its owner deletes is not started")
 	require.Zero(t, c.agents["a3"].begun())
+	c.owner.book.becomes("a2", func(now *entry) { now.isHeld = false })
+	testwait.Eventually(t, "a2 runs once the maintenance is over", func() bool { return c.agents["a2"].begun() == 2 && !c.agents["a2"].frozen() })
+	c.ended("a2")
+	c.rests("a2")
 }
 
 func (c *rigCase) hasStarted(session, text string) {

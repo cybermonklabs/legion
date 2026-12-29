@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/agent.go
++++ b/packages/envoy/marks/agent.go
+@@ -281,7 +281,7 @@
+ // back after this (ReportBack). A look can also show a mark that ended long ago, from a server that is behind. So the agent
+ // is neither started nor given a new mark, and what the owner owes for the mark that the record has goes on.
+ func (a Agent) Adopts(mark native.Mark) Agent {
+-	a.FoundID, a.MustReport, a.MayHaveAnswers = cmp.Or(mark.ID, native.UndecodableMarkID), true, true
++	a = Agent{FoundID: cmp.Or(mark.ID, native.UndecodableMarkID), MustReport: true, MayHaveAnswers: true, ReportsAsked: a.ReportsAsked, OperatorEndedAt: a.OperatorEndedAt}
+ 	a.ReportsAsked++
+ 	return a
+ }

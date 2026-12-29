@@ -1,0 +1,14 @@
+--- a/packages/envoy/marks/agent.go
++++ b/packages/envoy/marks/agent.go
+@@ -330,10 +330,8 @@
+ 	switch {
+ 	case a.State == AgentRunning, a.MarkEndedAs != "", a.UnmarkedIn == store, a.MarkStore == store:
+ 		return true
+-	case a.State == AgentSuspending:
+-		return a.EndID() == "" || a.OpenStore == store
+ 	default:
+-		return false
++		return a.State == AgentSuspending && a.EndID() == "" || a.OpenStore == store
+ 	}
+ }
+ 

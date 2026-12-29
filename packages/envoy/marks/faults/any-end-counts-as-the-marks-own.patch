@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/agent.go
++++ b/packages/envoy/marks/agent.go
+@@ -272,7 +272,7 @@
+ func (a Agent) Over(id string) Agent {
+ 	a.MarkID = cmp.Or(a.MarkID, a.OpenID, id)
+ 	a.OpenID, a.OpenStore, a.FoundID, a.MustReport, a.MayHaveAnswers = "", "", "", false, true
+-	a.IsMarkOver = a.IsMarkOver || id != "" && id == a.MarkID
++	a.IsMarkOver = true
+ 	return a
+ }
+ 

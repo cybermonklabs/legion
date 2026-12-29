@@ -530,7 +530,7 @@ func (l *Loop) judgesOnce(ctx context.Context, look seen, before *note) error {
 	if err != nil {
 		return err
 	}
-	act := agent.JudgeAnswer(look.Key.Kind, look.Found, before.about(agent.MarkID, l.storeNow()))
+	act := agent.JudgeAnswer(look.Key.Kind, look.Found, before.about(agent.EndID(), l.storeNow()))
 	l.remembers(look, agent, act)
 	switch act {
 	case marks.ActKeep:
@@ -653,7 +653,7 @@ func (l *Loop) remembers(look seen, agent marks.Agent, act marks.Act) {
 	if act != marks.ActLookAgain {
 		delete(l.first, look.Key)
 	} else if _, isNoted := l.first[look.Key]; !isNoted {
-		l.first[look.Key] = note{found: look.Found, at: time.Now(), markID: agent.MarkID, store: l.store}
+		l.first[look.Key] = note{found: look.Found, at: time.Now(), markID: agent.EndID(), store: l.store}
 	}
 }
 
@@ -689,7 +689,7 @@ func (l *Loop) judgesMark(ctx context.Context, look seen, before *note) error {
 	if agent.State == marks.AgentSuspended || agent.State == marks.AgentStarting {
 		before = l.refusal(session, look.began)
 	}
-	act := agent.JudgeMark(store, look.Found, before.about(agent.MarkID, store))
+	act := agent.JudgeMark(store, look.Found, before.about(agent.EndID(), store))
 	l.remembers(look, agent, act)
 	switch act {
 	case marks.ActMark, marks.ActStart:
@@ -766,7 +766,7 @@ func (l *Loop) sets(ctx context.Context, row Row, agent marks.Agent, look seen, 
 	revision, err := l.keys.Set(ctx, store, look.Look, mark)
 	switch {
 	case isStoreRefusal(err) && look.Data == nil:
-		l.notesRefusal(session, agent.MarkID, store)
+		l.notesRefusal(session, agent.EndID(), store)
 	case err == nil || isStoreRefusal(err):
 		l.forgetsRefusal(session)
 	}
@@ -812,12 +812,13 @@ func (l *Loop) forgetsRefusal(session string) {
 // with the operator's end: in the store it always means an end that no owner has answered. A suspend is given up where its
 // agent has never been frozen. The end of any other mark says that the agent runs.
 func reasonOf(row Row, agent marks.Agent, id string) string {
+	isOfSuspend := agent.HasMark(id)
 	switch {
-	case agent.MarkEndedAs != "" && agent.MarkEndedAs != native.MarkEndOperator && id == agent.MarkID:
+	case agent.MarkEndedAs != "" && agent.MarkEndedAs != native.MarkEndOperator && isOfSuspend:
 		return agent.MarkEndedAs
 	case row == nil || agent.IsDeleted:
 		return native.MarkEndDeleted
-	case !agent.SuspendedAt.IsZero():
+	case !agent.SuspendedAt.IsZero() && isOfSuspend:
 		return native.MarkEndGaveUp
 	default:
 		return native.MarkEndResumed
@@ -829,7 +830,7 @@ func (l *Loop) adopts(ctx context.Context, row Row, agent marks.Agent, look seen
 		return l.ends(ctx, nil, agent, look, store)
 	}
 	mark, _ := native.DecodeMark(look.Data)
-	return row.Save(ctx, agent.Adopts(mark, marks.NewID(rand.Reader), store), "mark: stands, and the record does not name it")
+	return row.Save(ctx, agent.Adopts(mark), "mark: stands, and the record does not name it")
 }
 
 func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
@@ -841,7 +842,7 @@ func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look seen, 
 	if err != nil {
 		return err
 	}
-	return l.isOver(ctx, row, agent, look.Key.Session, store, revision)
+	return l.isOver(ctx, row, agent, look.Key.Session, store, found.ID, revision)
 }
 
 func (l *Loop) closes(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
@@ -850,26 +851,28 @@ func (l *Loop) closes(ctx context.Context, row Row, agent marks.Agent, look seen
 	revision, err := l.keys.Set(ctx, store, look.Look, end)
 	if err == nil {
 		l.forgetsRefusal(session)
-		return l.isOver(ctx, row, agent, session, store, revision)
+		return l.isOver(ctx, row, agent, session, store, end.ID, revision)
 	}
 	if isStoreRefusal(err) && look.Data == nil {
 		if l.refusal(session, look.began) != nil {
 			l.options.Unreadable(session)
 		}
-		l.notesRefusal(session, agent.MarkID, store)
+		l.notesRefusal(session, agent.EndID(), store)
 	}
-	if found, noMark := native.DecodeMark(look.Data); noMark == nil && row != nil && agent.MarkEndedAs == "" && isEndOf(found, agent) {
-		return errors.Join(err, row.Save(ctx, agent.Ended(found, ""), ""))
+	if found, noMark := native.DecodeMark(look.Data); noMark == nil && row != nil && isEndOf(found, agent) {
+		if ended := agent.Ended(found, ""); agent.MarkEndedAs == "" && ended.MarkEndedAs != "" {
+			return errors.Join(err, row.Save(ctx, ended, ""))
+		}
 	}
 	return err
 }
 
-func (l *Loop) isOver(ctx context.Context, row Row, agent marks.Agent, session, store string, revision uint64) error {
+func (l *Loop) isOver(ctx context.Context, row Row, agent marks.Agent, session, store, id string, revision uint64) error {
 	l.wrote(session, store, revision)
-	if row == nil || agent.IsAtRest() {
+	if row == nil {
 		return nil
 	}
-	return row.Save(ctx, agent.Over(), "")
+	return row.Save(ctx, agent.Over(id), "")
 }
 
 func endOf(row Row, agent marks.Agent, look markstore.Look) native.Mark {
@@ -880,13 +883,14 @@ func endOf(row Row, agent marks.Agent, look markstore.Look) native.Mark {
 		}
 		return found
 	}
-	return endUnder(agent.EndID(), row, reasonOf(row, agent, agent.EndID()))
+	id := cmp.Or(agent.EndID(), marks.NewID(rand.Reader))
+	return endUnder(id, row, reasonOf(row, agent, id))
 }
 
 // isEndOf reports whether found is an end of one of the agent's marks whose place the owner's own end takes as it is.
 // That of an operator is none: see reasonOf.
 func isEndOf(found native.Mark, agent marks.Agent) bool {
-	return found.State == native.MarkStateEnded && found.Reason != native.MarkEndOperator && agent.HasMark(found.ID)
+	return found.Reason != native.MarkEndOperator && agent.IsEndOf(found)
 }
 
 func endUnder(id string, row Row, reason string) native.Mark {
@@ -910,7 +914,7 @@ func (l *Loop) starts(ctx context.Context, row Row, agent marks.Agent, look seen
 	next, was := agent.Start(), row.Agent()
 	if next.State == was.State {
 		why = ""
-		if next.MarkEndedAs == was.MarkEndedAs && next.UnmarkedIn == was.UnmarkedIn && next.MarkStore == was.MarkStore && next.OpenID == was.OpenID {
+		if next.MarkEndedAs == was.MarkEndedAs && next.UnmarkedIn == was.UnmarkedIn && next.MarkID == was.MarkID && next.MarkStore == was.MarkStore && next.OpenID == was.OpenID {
 			return nil
 		}
 	}

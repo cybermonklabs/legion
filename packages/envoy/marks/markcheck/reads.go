@@ -428,8 +428,10 @@ type agent struct {
 	leaves   bool
 	listID   string
 	starts   int
-	// asked counts the owner's requests to start, and back is the last one that a heartbeat has followed.
+	// asked counts the owner's requests for a report, and back is the last one that a heartbeat has followed. number is what
+	// the record calls the last one.
 	asked, back int
+	number      uint64
 	got         []string
 	atFreeze    []string
 	gaps        int
@@ -508,22 +510,26 @@ func (a *agent) freezes() {
 	a.atFreeze = slices.Clone(a.got)
 }
 
-// startsAgain starts an agent that is frozen, and nothing where it runs. Either one reports back with its next heartbeat.
-func (a *agent) startsAgain() {
+// startsAgain starts an agent that is frozen, and nothing where it runs. Its next heartbeat is the report with number.
+func (a *agent) startsAgain(number uint64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.isFrozen {
 		a.starts++
 	}
 	a.isFrozen = false
-	a.asked++
+	a.asks(number)
 }
 
-// isAsked has the agent, which runs, report back with its next heartbeat.
-func (a *agent) isAsked() {
+// isAsked makes the next heartbeat of the agent, which runs, the report with number.
+func (a *agent) isAsked(number uint64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.asked++
+	a.asks(number)
+}
+
+func (a *agent) asks(number uint64) {
+	a.asked, a.number = a.asked+1, number
 }
 
 func (a *agent) endsSession() {
@@ -548,10 +554,14 @@ func (a *agent) follows(topics ...string) {
 	require.NoError(a.w.t, err)
 }
 
-func (a *agent) hasReportedBack() bool {
+// lastReport is the number of the report that the owner has asked for last, 0 until the agent has given it, and while it sleeps.
+func (a *agent) lastReport() uint64 {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return !a.isFrozen && a.back >= a.asked
+	if a.isFrozen || a.back < a.asked {
+		return 0
+	}
+	return a.number
 }
 
 func (a *agent) frozen() bool {

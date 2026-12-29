@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/agent.go
++++ b/packages/envoy/marks/agent.go
+@@ -300,7 +300,7 @@
+ 	}
+ 	a = a.leavesSuspending()
+ 	if a.State == AgentRunning && a.IsMarkOver && a.MarkEndedAs == "" {
+-		a = a.withoutMark()
++		a = Agent{OperatorEndedAt: a.OperatorEndedAt, ReportsAsked: a.ReportsAsked}
+ 	}
+ 	a.State, a.MustReport = AgentStarting, false
+ 	a.ReportsAsked++

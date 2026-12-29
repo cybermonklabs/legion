@@ -51,8 +51,8 @@ func (e *entry) becomes(next marks.Agent, pass int64) {
 			e.hasStarted, e.resumes, e.started = false, false, pass
 		}
 	}
-	if next.MustReport && !e.MustReport {
-		e.agent.isAsked()
+	if next.MustReport && next.ReportsAsked != e.ReportsAsked {
+		e.agent.isAsked(next.ReportsAsked)
 	}
 	if next.IsMarkOver && !e.IsMarkOver {
 		e.over = pass
@@ -276,11 +276,11 @@ func (o *owner) decides(session string) bool {
 	change := func(next marks.Agent) bool {
 		return (next.State != e.State || next.MustReport != e.MustReport) && o.book.changes(session, e, func(now *entry) { now.becomes(next, o.passes.Load()) })
 	}
+	if _, isAwaited := e.AwaitsReport(); isAwaited && change(e.ReportBack(e.agent.lastReport())) {
+		return true
+	}
 	switch e.State {
 	case marks.AgentRunning:
-		if e.MustReport {
-			return e.agent.hasReportedBack() && change(e.ReportBack())
-		}
 		return e.wants && !isOff && change(e.Suspend())
 	case marks.AgentSuspending:
 		return (isOff || time.Since(e.since) > o.w.ages.giveUp) && change(e.Start())
@@ -289,13 +289,10 @@ func (o *owner) decides(session string) bool {
 			change(e.Start())
 		}
 	case marks.AgentStarting:
-		if e.hasStarted {
-			return e.agent.hasReportedBack() && change(e.ReportBack())
-		}
-		if !o.hasNoRoom.Load() {
+		if !e.hasStarted && !e.isHeld && !o.hasNoRoom.Load() {
 			o.book.changes(session, e, func(now *entry) {
 				now.hasStarted = true
-				now.agent.startsAgain()
+				now.agent.startsAgain(now.ReportsAsked)
 			})
 		}
 	}
@@ -313,7 +310,7 @@ func (o *owner) compares(ctx context.Context, session string) error {
 		return nil
 	}
 	next := read.FoundSuspended()
-	if next.State == read.State && (read.State != marks.AgentStarting || !read.hasStarted) {
+	if next.State != marks.AgentStarting || read.State == marks.AgentStarting && !read.hasStarted {
 		return nil
 	}
 	o.book.changes(session, read, func(now *entry) {
@@ -350,7 +347,7 @@ func (r ownerRecords) Sessions(ctx context.Context) (sessions []string, _ error)
 func (r ownerRecords) Load(ctx context.Context, session string) (markowner.Row, bool, error) {
 	r.goesOn()
 	e := r.book.see(session)
-	if e.State == marks.AgentRunning {
+	if e.State == marks.AgentRunning || e.State == marks.AgentSuspending {
 		if r.isBlind.Load() {
 			return nil, false, fmt.Errorf("the runtime does not say what the agent of %s does", session)
 		}

@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/agent.go
++++ b/packages/envoy/marks/agent.go
+@@ -396,7 +396,7 @@
+ // after the record asked for the report with this number (AwaitsReport). A record that waits for no report, or for a later
+ // one, does not change. The agent is not at rest by that, since answers to a mark that its record had forgotten can be left.
+ func (a Agent) ReportBack(number uint64) Agent {
+-	if asked, isAwaited := a.AwaitsReport(); !isAwaited || number != asked {
++	if asked, isAwaited := a.AwaitsReport(); !isAwaited || number > asked {
+ 		return a
+ 	}
+ 	if a.State == AgentStarting {

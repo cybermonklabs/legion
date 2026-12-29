@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/agent.go
++++ b/packages/envoy/marks/agent.go
+@@ -139,7 +139,7 @@
+ 
+ // withoutMark leaves out what the record holds of the last suspend and its mark, and keeps what is owed for others.
+ func (a Agent) withoutMark() Agent {
+-	return Agent{State: a.State, OperatorEndedAt: a.OperatorEndedAt, MayHaveAnswers: a.MayHaveAnswers, FoundID: a.FoundID,
++	return Agent{State: a.State, MayHaveAnswers: a.MayHaveAnswers, FoundID: a.FoundID,
+ 		MustReport: a.MustReport, ReportsAsked: a.ReportsAsked, IsDeleted: a.IsDeleted}
+ }
+ 

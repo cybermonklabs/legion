@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/agent.go
++++ b/packages/envoy/marks/agent.go
+@@ -367,7 +367,7 @@
+ // end, and a mark that the owner's reader cannot bring would stand for good.
+ func (a Agent) Delete() Agent {
+ 	a = a.leavesSuspending()
+-	a.State, a.IsDeleted, a.MustReport = AgentRunning, true, false
++	a = Agent{IsDeleted: true, MayHaveAnswers: a.MayHaveAnswers, OperatorEndedAt: a.OperatorEndedAt, ReportsAsked: a.ReportsAsked}
+ 	return a
+ }
+ 

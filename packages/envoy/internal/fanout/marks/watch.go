@@ -57,7 +57,7 @@ type attachment struct {
 
 // NewWatch returns the watch over news and answers. owners are those of ENVOY_MARK_OWNERS.
 func NewWatch(news News, answers Answers, owners marks.Owners, now func() time.Time) *Watch {
-	return &Watch{AskEvery: AskEvery, ListEvery: CompareEvery, news: news, answers: answers, owners: slices.Sorted(maps.Keys(owners)), now: now,
+	return &Watch{AskEvery: AskEvery, ListEvery: CompareEvery, news: news, answers: answers, owners: owners.Sorted(), now: now,
 		slices: map[*Marks]*attachment{}, known: map[Name]struct{}{}, incomplete: map[string]bool{},
 		asks: make(chan struct{}, 1), lists: make(chan struct{}, 1)}
 }
