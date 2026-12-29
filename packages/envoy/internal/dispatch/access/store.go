@@ -20,18 +20,17 @@ import (
 // The refusals of the reads and writes below. Each is wrapped with what it names, so a caller
 // matches it with errors.Is and shows its text.
 var (
-	ErrProjectNotFound       = errors.New("no project has this key")
-	ErrGroupNotFound         = errors.New("no group has this name")
-	ErrOwnerNotAllowed       = errors.New("an owner is a full member who has signed in")
-	ErrGroupMemberRestricted = errors.New("a group holds full members only, and this person is a restricted member")
-	ErrPrincipalInput        = errors.New("a person is named by their email, and a group by its name")
-	ErrVisibilityInput       = errors.New("a project is public or private")
-	ErrListFull              = fmt.Errorf("an access list names at most %d people and groups", MaxPrincipals)
-	ErrGroupFull             = fmt.Errorf("a group holds at most %d members", MaxGroupMembers)
-	ErrSlackChannelInput     = errors.New("a Slack channel is named by its id, such as C0123456789")
-	ErrSlackChannelsFull     = fmt.Errorf("a project names at most %d Slack channels", MaxSlackChannels)
-	ErrGroupsPerOwnerFull    = fmt.Errorf("an owner holds at most %d groups", model.MaxGroupsPerOwner)
-	ErrSlackChannelShared    = errors.New("a Slack channel belongs to one private project")
+	ErrProjectNotFound    = errors.New("no project has this key")
+	ErrGroupNotFound      = errors.New("no group has this name")
+	ErrOwnerNotAllowed    = errors.New("an owner is a full member who has signed in")
+	ErrPrincipalInput     = errors.New("a person is named by their email, and a group by its name")
+	ErrVisibilityInput    = errors.New("a project is public or private")
+	ErrListFull           = fmt.Errorf("an access list names at most %d people and groups", MaxPrincipals)
+	ErrGroupFull          = fmt.Errorf("a group holds at most %d members", MaxGroupMembers)
+	ErrSlackChannelInput  = errors.New("a Slack channel is named by its id, such as C0123456789")
+	ErrSlackChannelsFull  = fmt.Errorf("a project names at most %d Slack channels", MaxSlackChannels)
+	ErrGroupsPerOwnerFull = fmt.Errorf("an owner holds at most %d groups", model.MaxGroupsPerOwner)
+	ErrSlackChannelShared = errors.New("a Slack channel belongs to one private project")
 )
 
 // The bounds of an access list and of a group.
@@ -228,7 +227,7 @@ func readProject(ctx context.Context, q store.Queryer, key, where string, args .
 // group: a full member who has signed in. Anyone else - a restricted member, or a login nobody has
 // signed in with - is ErrOwnerNotAllowed. Every write that names an owner holds it to this: a
 // transfer (SetOwner), a group's write (PutGroup), and a project's create, whose default assignee
-// the insert trigger stores as its owner (projects_owner_from_default; api's createProjectFrom). It
+// the insert trigger stores as its owner (projects_owner_from_default; createProject). It
 // reads the person's row for share, held until q's transaction ends, so a change of their kind
 // (SetMemberKind, which takes the row for update and then reads what they own) waits for the write
 // that makes them an owner and refuses them, or commits first and is read here. The access
@@ -315,7 +314,13 @@ func GiveOwnerless(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner
 // (api's writeAccessError), and the caller named the person.
 var errOwnerNotAllowed = fmt.Errorf("%w: the new owner is not one", ErrOwnerNotAllowed)
 
-// SetVisibility makes project key public or private. It appends project.access_changed in tx.
+// SetVisibility makes project key public or private, a person's switch, and records it as one: a
+// row newer than each other one of the project, committed or cancelled, so the pass over the
+// private-projects bucket (privateprojects.Writer) can tell the switch from a database that went
+// back. A revision has to stand for one switch. So no row changes its state, and where the clock is
+// not ahead of the newest row, the next revision is a random step above it: a database that was
+// restored can have given the very next number to another switch before. It appends
+// project.access_changed in tx.
 // Who may switch it is the caller's to decide first: the project's owner or an administrator
 // (api's project_access.go). A switch from public to private records the project as one each
 // session whose stored listener list names it reached, at the transaction's commit, through the
@@ -325,6 +330,21 @@ func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visib
 	if !slices.Contains(model.ProjectVisibilities, visibility) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
 	}
+	access, event, err := writeVisibility(ctx, tx, ev, key, visibility, by)
+	if err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	state := switchCancelled
+	if visibility == model.ProjectPrivate {
+		state = switchCommitted
+	}
+	if err := addSwitch(ctx, tx, key, state, by); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	return access, event, nil
+}
+
+func writeVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	if err := updateProject(ctx, tx, key, `update projects set visibility = $2 where key = $1`, visibility); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
@@ -585,9 +605,8 @@ func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, 
 
 // RemovePrincipal takes a person or a group off project key's access list; one the list does not
 // name leaves it as it was. It appends project.access_changed in tx. Each person the list admitted
-// through the principal - the person, or a group's full members (accessrule.PersonSeesProjectSQL's
-// group arm) - who no longer sees the project leaves it on every session tied to them as a project
-// it reached (accessrule.RecordReachedProjects).
+// through the principal who no longer sees the project leaves it on every session tied to them as
+// a project it reached (accessrule.RecordReachedProjects).
 func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	name, err := principalOf(kind, principal)
 	if err != nil {
@@ -609,7 +628,7 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 		select exists (select 1 from target),
 			case when not exists (select 1 from removed) then '{}'::text[]
 				when $2 = 'person' then array[$3::text]
-				else `+groupFullMembersSQL("$3")+` end
+				else `+admittedGroupMembersSQL("$3")+` end
 	`, key, kind, name).Scan(&project, &admitted); err != nil {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("take a %s off project %s: %w", kind, key, err)
 	}
@@ -630,11 +649,8 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 	return access, event, nil
 }
 
-// groupFullMembersSQL is the members of the group nameExpr names that it admits to a project, as
-// a text[]: those whose people row is a full member's (accessrule.PersonSeesProjectSQL's group arm).
-func groupFullMembersSQL(nameExpr string) string {
+func admittedGroupMembersSQL(nameExpr string) string {
 	return `array(select member.person from access_group_members member
-		join people full_member on full_member.email = member.person and full_member.member_kind = 'full'
 		where member.group_name = ` + nameExpr + `)`
 }
 
@@ -706,30 +722,68 @@ end
 `
 }
 
-// TieSession records, in a statement of its own, that session acts for the person login, the
-// canonical login (model.CanonicalLogin) of a broker-issued token that proved the session
-// (session_owners): the tie the live agent view reads (SessionContentClause). A pair a row holds
-// already is not written again; a statement that writes one announces it on
-// events.SessionAccessChannel. It takes login's accessrule.SessionOwnerLock shared for the statement,
-// so it is ordered with a change that takes a project from that person
-// (accessrule.RecordReachedProjects).
-func TieSession(ctx context.Context, q store.Queryer, session, login string) error {
-	var written int
-	if err := q.QueryRow(ctx, `
-		with locked as (
-			select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text))
-		), written as (
-			insert into session_owners (session_id, login)
-			select $1, $2 from locked
-			where not exists (
-				select 1 from session_owners recorded where recorded.session_id = $1 and recorded.login = $2)
-			returning 1
-		)
-		select count(*), (select `+events.AnnounceSessionAccess+` from written limit 1) from written
-	`, session, login, accessrule.SessionOwnerLock).Scan(&written, nil); err != nil {
+// TieSession records a broker-proved session's canonical login (model.CanonicalLogin). It
+// preserves every past owner for SessionContentClause and appends a tie only when login is not
+// the sole newest owner. The new tie is strictly later than the previous one, even if the
+// database clock did not advance. The person lock orders the tie with project access changes,
+// and the session lock orders proofs of the same session across processes. Both locks wait as
+// every lock of this package does (store.ExecLockWait). A separate statement reads the newest rows
+// after the locks are held, so it sees ties committed while it waited.
+// A committed change announces itself on events.SessionAccessChannel.
+func TieSession(ctx context.Context, pool *store.Pool, session, login string) error {
+	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if err := store.ExecLockWait(ctx, tx, `
+			with person_locked as (
+				select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2))
+			)
+			select pg_advisory_xact_lock(hashtext('dispatch-session-tie'), hashtext($1)) from person_locked
+		`, session, login, accessrule.SessionOwnerLock); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			with written as (
+				insert into session_owners (session_id, login, first_at)
+				select $1, $2, greatest(clock_timestamp(), max(first_at) + interval '1 microsecond')
+				from (`+newestSessionOwners("$1")+`) newest
+				having not coalesce(bool_and(login = $2), false)
+				returning 1
+			)
+			select `+events.AnnounceSessionAccess+` from written
+		`, session, login)
+		return err
+	})
+	if err != nil {
 		return fmt.Errorf("tie a session to its person: %w", err)
 	}
 	return nil
+}
+
+// newestSessionOwners selects the newest session_owners rows, login and first_at, of the session
+// the SQL expression session names: every row of its latest first_at, so two persons tied at one
+// time are both read.
+func newestSessionOwners(session string) string {
+	return `
+	select login, first_at from public.session_owners
+	where session_id = ` + session + ` order by first_at desc fetch first row with ties
+`
+}
+
+// SessionOfAnotherPersonSQL is SessionOfAnotherPerson as an SQL condition over two SQL
+// expressions, session and login, for a statement that judges many sessions at once (the event
+// log's reads of a direct conversation's events). A null session names no session and is false.
+func SessionOfAnotherPersonSQL(session, login string) string {
+	return `exists (select 1 from (` + newestSessionOwners(session) + `) newest where newest.login <> ` + login + `)`
+}
+
+// SessionOfAnotherPerson reports whether any newest tie names a person other than login.
+// An untied session answers false. If different people share the newest timestamp, each
+// is refused until a new proof records one owner. login is canonical (model.CanonicalLogin).
+func SessionOfAnotherPerson(ctx context.Context, q store.Queryer, session, login string) (bool, error) {
+	var another bool
+	if err := q.QueryRow(ctx, `select `+SessionOfAnotherPersonSQL("$1", "$2"), session, login).Scan(&another); err != nil {
+		return false, fmt.Errorf("read whose session %q is: %w", session, err)
+	}
+	return another, nil
 }
 
 // NamesPerson reports whether project key's access list names the person email, read in tx: a
@@ -858,13 +912,12 @@ func ListGroups(ctx context.Context, q store.Queryer, after string, limit int) (
 	return page, nil
 }
 
-// PutGroup makes group name, or writes it again: its owner, a full member, and exactly members,
-// each a person who is not a restricted member. It appends access_group.changed in tx. Who may
-// write the group is the caller's to decide first. A write that makes the group, or gives it to
-// another owner, is refused with ErrGroupsPerOwnerFull when that owner holds
-// model.MaxGroupsPerOwner groups already (roomForAGroup); a write that keeps the owner is not. Each
-// full member it takes out of the group who no longer sees a project whose list names the group
-// leaves that project on every session tied to them as a project it reached
+// PutGroup makes group name, or writes it again: its owner, a full member, and exactly members. It
+// appends access_group.changed in tx. Who may write the group is the caller's to decide first. A
+// write that makes the group, or gives it to another owner, is refused with ErrGroupsPerOwnerFull
+// when that owner holds model.MaxGroupsPerOwner groups already (roomForAGroup); a write that keeps
+// the owner is not. Each member it takes out of the group who no longer sees a project whose list
+// names the group leaves that project on every session tied to them as a project it reached
 // (accessrule.RecordReachedProjects).
 func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner string, members []string, by model.Actor) (model.AccessGroup, model.Event, error) {
 	if !ValidGroupName(name) {
@@ -890,15 +943,6 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 	if len(people) > MaxGroupMembers {
 		return model.AccessGroup{}, model.Event{}, fmt.Errorf("%w: %d given", ErrGroupFull, len(people))
 	}
-	var restricted []string
-	if err := tx.QueryRow(ctx, `
-		select array(select email from people where email = any($1) and member_kind = 'restricted' order by email collate "C")
-	`, people).Scan(&restricted); err != nil {
-		return model.AccessGroup{}, model.Event{}, fmt.Errorf("read the member kinds of group %s: %w", name, err)
-	}
-	if len(restricted) > 0 {
-		return model.AccessGroup{}, model.Event{}, fmt.Errorf("%w: %s", ErrGroupMemberRestricted, strings.Join(restricted, ", "))
-	}
 	var held string
 	switch err := tx.QueryRow(ctx, `select owner from access_groups where name = $1`, name).Scan(&held); {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -918,9 +962,6 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 	`, name, ownerLogin).Scan(&created); err != nil {
 		return model.AccessGroup{}, model.Event{}, fmt.Errorf("write group %s: %w", name, err)
 	}
-	// The members the write takes out of the group, each a full member it admitted to every
-	// project whose list names it, and those projects, which accessrule.RecordReachedProjects keeps on
-	// the sessions of each such member who no longer sees one.
 	var gone, listing []string
 	if err := tx.QueryRow(ctx, `
 		with gone as (
@@ -931,8 +972,7 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 			select $1, person from unnest($2::text[]) as person
 			on conflict do nothing
 		)
-		select array(select gone.person from gone
-				join people full_member on full_member.email = gone.person and full_member.member_kind = 'full'),
+		select array(select gone.person from gone),
 			array(select project_key from project_access where principal_kind = 'group' and principal = $1)
 	`, name, people).Scan(&gone, &listing); err != nil {
 		return model.AccessGroup{}, model.Event{}, fmt.Errorf("write the members of group %s: %w", name, err)
@@ -992,15 +1032,15 @@ func groupChangeEvent(name, change string, by model.Actor) model.Event {
 // event (recordProjectChanges: the project's owner and visibility) carries every write the lock
 // ordered first, and appends one project.access_changed for each project, in key order, and then
 // access_group.changed, all in tx. Who may delete the group is the caller's to decide first. Each
-// full member the group admitted to those projects who no longer sees one leaves it on every
-// session tied to them as a project it reached (accessrule.RecordReachedProjects); the members are
-// read before the delete, which takes them with the group.
+// member the group admitted to those projects who no longer sees one leaves it on every session
+// tied to them as a project it reached (accessrule.RecordReachedProjects); the members are read
+// before the delete, which takes them with the group.
 func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string, by model.Actor) ([]model.Event, error) {
 	if err := LockGroupName(ctx, tx, name); err != nil {
 		return nil, err
 	}
 	var admitted []string
-	if err := tx.QueryRow(ctx, `select `+groupFullMembersSQL("$1"), name).Scan(&admitted); err != nil {
+	if err := tx.QueryRow(ctx, `select `+admittedGroupMembersSQL("$1"), name).Scan(&admitted); err != nil {
 		return nil, fmt.Errorf("read the members of group %s: %w", name, err)
 	}
 	tag, err := tx.Exec(ctx, `delete from access_groups where name = $1`, name)

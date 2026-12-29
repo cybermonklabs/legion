@@ -16,6 +16,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import envelopeWithoutRole from "../../../contracts/fixtures/envelope-without-role.json";
 import noInterestsFixture from "../../../contracts/fixtures/envoy-session-no-interests.json";
 import { delivered } from "../../test/delivered";
+import { newProofEachTime, spendsEachProof } from "../../test/spent-proofs";
 import { consumerDelivery } from "../../test/subscribe-answer";
 import { bearerCredential, type RequestCredential } from "../bearer";
 import { type ConsumerDeliveryOptions, createConsumerDelivery } from "../consumer-delivery";
@@ -408,6 +409,43 @@ describe("EnvoyClient", () => {
         delivery: { mode: "consumer", stream_id: "s", gap: false },
       })
     ).toThrow(/answered delivery mode consumer/);
+  });
+
+  test("a keyed loss in a registration answer cannot be dropped or malformed", () => {
+    const interest = {
+      session_id: "ses_sender",
+      machine_id: "host-a",
+      dir: "/work",
+      topics: ["notifications.agent.ses_sender"],
+    };
+    const key = { stream_id: "lost-stream", sequence: 12 };
+    expect(
+      parseSubscribeAnswer({
+        ...interest,
+        delivery: { ...CONSUMER, gap: true, gap_key: key },
+      }).delivery
+    ).toMatchObject({ gap: true, gap_key: key });
+    for (const gap_key of [
+      { sequence: 12 },
+      { stream_id: "", sequence: 12 },
+      { stream_id: "s", sequence: 0 },
+      { stream_id: "s", sequence: -1 },
+      { stream_id: "s", sequence: 1.5 },
+      { stream_id: "s", sequence: Number.MAX_SAFE_INTEGER + 1 },
+    ]) {
+      expect(() =>
+        parseSubscribeAnswer({
+          ...interest,
+          delivery: { ...CONSUMER, gap: true, gap_key },
+        })
+      ).toThrow();
+    }
+    expect(() =>
+      parseSubscribeAnswer({
+        ...interest,
+        delivery: { ...CONSUMER, gap: false, gap_key: key },
+      })
+    ).toThrow();
   });
 
   test("registration proof ordering requires a bucket and revision even when the proof is absent", () => {
@@ -4042,6 +4080,28 @@ describe("a listener answer that redirects to another origin", () => {
       }
     }
   });
+});
+
+test("a session that the listener removed just before its kept connection broke is not reported as refused", async () => {
+  const listener = await spendsEachProof(2, {});
+  const client = createEnvoyClient({
+    baseUrl: listener.url,
+    fetch,
+    credential: newProofEachTime(),
+    retryDelayMs: 1,
+  });
+  await client.unregisterSession({ sessionID: "ses_first" });
+  const failure = await client.unregisterSession({ sessionID: "ses_closed" }).then(
+    () => undefined,
+    (error: unknown) => error
+  );
+  expect(failure).toBeUndefined();
+  const request = "DELETE /v1/sessions/ses_closed";
+  expect(listener.taken).toMatchObject([
+    { request: "DELETE /v1/sessions/ses_first", proof: "proof-1", outcome: "answered" },
+    { request, proof: "proof-2", outcome: "cut" },
+    { request, proof: "proof-3", outcome: "answered" },
+  ]);
 });
 
 describe("newClientInstanceID", () => {

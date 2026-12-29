@@ -12,10 +12,13 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 type fakePresence struct {
@@ -42,21 +45,40 @@ func (f *fakePresence) StreamPresence(context.Context) (bus.StreamPresence, erro
 	return state, nil
 }
 
-func (f *fakePresence) StoredMessageExists(_ context.Context, seq uint64) (bool, error) {
-	f.mu.Lock()
-	f.reads = append(f.reads, seq)
-	hold, held := f.holds[seq]
-	f.mu.Unlock()
-	if held {
-		close(hold.reached)
-		<-hold.release
+func (f *fakePresence) ReadSequencePresence(_ context.Context, _ bus.SequenceBinding, targets []bus.SequenceTarget) []bus.SequenceResult {
+	results := make([]bus.SequenceResult, len(targets))
+	var notFound []int
+	for i, target := range targets {
+		f.mu.Lock()
+		f.reads = append(f.reads, target.Sequence)
+		hold, held := f.holds[target.Sequence]
+		f.mu.Unlock()
+		if held {
+			close(hold.reached)
+			<-hold.release
+		}
+		f.mu.Lock()
+		err, missing := f.fail[target.Sequence], f.missing[target.Sequence]
+		f.mu.Unlock()
+		if err != nil {
+			for j := i; j < len(results); j++ {
+				results[j] = bus.SequenceResult{Sequence: targets[j].Sequence, Err: err}
+			}
+			for _, j := range notFound {
+				results[j].Err = err
+			}
+			return results
+		}
+		results[i] = bus.SequenceResult{Sequence: target.Sequence, Presence: bus.SequencePresent, Answered: true}
+		if missing {
+			results[i].Presence = bus.SequenceUnknown
+			notFound = append(notFound, i)
+		}
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if err := f.fail[seq]; err != nil {
-		return false, err
+	for _, i := range notFound {
+		results[i].Presence = bus.SequenceAbsent
 	}
-	return !f.missing[seq], nil
+	return results
 }
 
 func (f *fakePresence) hold(seq uint64) presenceHold {
@@ -116,6 +138,11 @@ func presenceStoredAt(seq uint64) time.Time {
 
 func newPresenceRig(t *testing.T, state bus.StreamPresence) *presenceRig {
 	t.Helper()
+	return newPresenceRigWithReads(t, state, nil)
+}
+
+func newPresenceRigWithReads(t *testing.T, state bus.StreamPresence, reads presenceReads) *presenceRig {
+	t.Helper()
 	met := metrics.New()
 	outcomes := newDeliveryOutcomes(met)
 	fake := clocktest.New(presenceStart)
@@ -129,8 +156,11 @@ func newPresenceRig(t *testing.T, state bus.StreamPresence) *presenceRig {
 		fake:   fake,
 		runs:   map[string]*relayRun{},
 	}
+	if reads == nil {
+		reads = rig.stream
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	done := startPresenceObserver(ctx, relays, rig.stream, rig.fake, presenceInterval, logging.NewWithWriter("test", rig.logs))
+	done := startPresenceObserver(ctx, relays, reads, rig.fake, presenceInterval, logging.NewWithWriter("test", rig.logs))
 	t.Cleanup(func() {
 		cancel()
 		testwait.Receive(t, "the presence observer to return", done)
@@ -168,6 +198,25 @@ func (r *presenceRig) acknowledge(sessionID, streamID string, seqs ...uint64) {
 	}
 }
 
+func (r *presenceRig) complete(record *relayRecord, identities ...*relayIdentity) {
+	r.relays.framesMu.Lock()
+	defer r.relays.framesMu.Unlock()
+	for _, identity := range identities {
+		r.relays.replyCountedLocked(&relayToken{}, record, identity, bus.RelayReplyDone, true, false, false, "")
+	}
+}
+
+func (r *presenceRig) identities(sessionID, streamID string, seqs ...uint64) (*relayRecord, []*relayIdentity) {
+	r.relays.framesMu.Lock()
+	defer r.relays.framesMu.Unlock()
+	record := r.runs[sessionID].relay
+	var held []*relayIdentity
+	for _, seq := range seqs {
+		held = append(held, record.identities[relayIdentityKey{streamID: streamID, seq: seq}])
+	}
+	return record, held
+}
+
 func (r *presenceRig) owedOf(sessionID string) []uint64 {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
@@ -191,7 +240,7 @@ func (r *presenceRig) cycle(t *testing.T) {
 func (r *presenceRig) requireReads(t *testing.T, what string, want ...uint64) {
 	t.Helper()
 	if got := r.stream.takeReads(); !slices.Equal(got, want) {
-		t.Fatalf("%s: the observer read %v, want %v", what, got, want)
+		t.Errorf("%s: the observer read %v, want %v", what, got, want)
 	}
 }
 
@@ -208,9 +257,6 @@ func seqsFrom(first uint64, n int) []uint64 {
 	return seqs
 }
 
-// An owed message below the stream's first sequence was removed: it counts one stream_removed with
-// no read of it, though the stream holds a hole the cycle reads for, and leaves both owed gauges;
-// the owed message at or above the first sequence stays owed. A second cycle counts it no more.
 func TestAnOwedIdentityBelowTheFirstSequenceExpiresWithNoRead(t *testing.T) {
 	t.Parallel()
 	rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 7, NumDeleted: 1})
@@ -229,10 +275,6 @@ func TestAnOwedIdentityBelowTheFirstSequenceExpiresWithNoRead(t *testing.T) {
 	rig.requireRemoved(t, 1)
 }
 
-// A stream with no message deleted from inside it (num_deleted 0) holds every owed message at or
-// above its first sequence, since its age limit removes the oldest first and it discards new
-// messages when full: a cycle reads none of them, and counts no expiry. The fake says the
-// message at 8 is gone, which only a read would find.
 func TestAStreamWithNoHoleCostsNoPresenceRead(t *testing.T) {
 	t.Parallel()
 	rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 7})
@@ -244,47 +286,296 @@ func TestAStreamWithNoHoleCostsNoPresenceRead(t *testing.T) {
 	requireCounts(t, rig.met, outcomeCounts{presenceBacklogMetric: 0, awaitingReceiptMetric: 2})
 }
 
-// TestInterestRetentionCostsNoPresenceRead counts the observer's reads of single owed messages
-// under interest retention, where num_deleted changes from one cycle to the next: no cycle reads
-// one, though 300 are owed and the fake says the one at 8 is gone. The owed message a DeleteMsg
-// removed (8) counts stream_removed only once the first sequence passes it, as the one below the
-// first sequence (5) does at the first cycle, with no read. Its control is the observer that reads
-// under interest retention as under limits retention: it reads presenceReadLimit owed messages at
-// every cycle whose num_deleted or first sequence changed.
-func TestInterestRetentionCostsNoPresenceRead(t *testing.T) {
+// Under interest retention num_deleted can change before every cycle, and each change makes every
+// owed message due for a read again. The cycles still reach a removed message behind more present
+// ones than a cycle reads, and one removed just after its read: each goes on where the one before it
+// stopped, reads no more than presenceReadLimit and begins the next sweep with no sequence read
+// twice. The first sequence stays below both removed messages all along. Control:
+// cycles that start at the oldest owed message read the same ones each time and never count the
+// removal behind them.
+func TestARemovalBehindTheReadBudgetCountsWhileEachCycleFindsANewHole(t *testing.T) {
 	t.Parallel()
-	rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 7, NumDeleted: 40, Interest: true})
-	const sessionID = "ses_presence_interest"
-	rig.owe(sessionID, presenceStream, 5)
-	rig.owe(sessionID, presenceStream, seqsFrom(7, 300)...)
-	rig.stream.remove(8, true)
-	type cycleCount struct {
-		reads   int
+	const owedMessages = 2*presenceReadLimit + 88
+	rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1, NumDeleted: 1})
+	const sessionID = "ses_presence_behind_budget"
+	owed := seqsFrom(1, owedMessages)
+	rig.owe(sessionID, presenceStream, owed...)
+	const passed = 5
+	rig.stream.remove(owedMessages, true)
+	for i, want := range []struct {
+		reads   []uint64
 		removed float64
-	}
-	var got []cycleCount
-	for _, state := range []bus.StreamPresence{
-		{StreamID: presenceStream, FirstSeq: 7, NumDeleted: 40, Interest: true},
-		{StreamID: presenceStream, FirstSeq: 7, NumDeleted: 41, Interest: true},
-		{StreamID: presenceStream, FirstSeq: 9, NumDeleted: 12, Interest: true},
+	}{
+		{owed[:presenceReadLimit], 0},
+		{owed[presenceReadLimit : 2*presenceReadLimit], 0},
+		{slices.Concat(owed[2*presenceReadLimit:], owed[:presenceReadLimit-88]), 2},
 	} {
-		rig.stream.set(state)
+		rig.stream.set(bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1, NumDeleted: uint64(i + 1)})
 		rig.cycle(t)
-		got = append(got, cycleCount{len(rig.stream.takeReads()), seriesValue(t, rig.met, expirySeries(expiryStreamRemoved))})
+		rig.requireReads(t, fmt.Sprintf("cycle %d", i+1), want.reads...)
+		rig.requireRemoved(t, want.removed)
+		requireCounts(t, rig.met, outcomeCounts{presenceBacklogMetric: owedMessages - presenceReadLimit})
+		rig.stream.remove(passed, true)
 	}
-	if want := []cycleCount{{0, 1}, {0, 1}, {0, 3}}; !slices.Equal(got, want) {
-		t.Fatalf("under interest retention the observer's reads of single owed messages and the stream_removed total, cycle by cycle, were %+v, want %+v", got, want)
+	if left := rig.owedOf(sessionID); !slices.Equal(left, slices.Concat(owed[:passed-1], owed[passed:owedMessages-1])) {
+		t.Fatalf("after the removals the relay owes %d messages, want the %d present ones", len(left), owedMessages-2)
 	}
-	if owed := rig.owedOf(sessionID); !slices.Equal(owed, seqsFrom(9, 298)) {
-		t.Fatalf("after the first sequence passed 8 the relay owes %d messages from %v, want the 298 from 9", len(owed), owed[:min(len(owed), 1)])
-	}
-	requireCounts(t, rig.met, outcomeCounts{presenceBacklogMetric: 0})
 }
 
-// A DeleteMsg inside the stream raises num_deleted, with the first sequence where it was: the
-// cycle reads each owed message at or above the first sequence once, oldest first, and the one the
-// stream no longer holds counts one stream_removed and leaves both owed gauges. A late copy of it
-// is no owed message, so the reads after the next hole leave it out and count it no second time.
+// New messages keep coming while a removed one waits behind the reads: before each cycle the
+// session completes what the last cycle read and is owed as many new messages, so the owed ones stay
+// more than a cycle reads. The sweep under way ends at the highest sequence owed when it began, so
+// it comes back to the removed message (5) in the third cycle. Control: a sweep with no end goes on
+// to the new messages each time and never comes back.
+func TestNewMessagesDoNotKeepTheReadsFromARemovalBehindThem(t *testing.T) {
+	t.Parallel()
+	const removed, block = 5, uint64(presenceReadLimit)
+	rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1, NumDeleted: 1})
+	const sessionID = "ses_presence_moving_end"
+	rig.owe(sessionID, presenceStream, seqsFrom(1, 600)...)
+	owedTo := uint64(600)
+	for i, want := range []struct {
+		reads   []uint64
+		removed float64
+	}{
+		{seqsFrom(1, presenceReadLimit), 0},
+		{seqsFrom(1+block, presenceReadLimit), 0},
+		{slices.Concat(seqsFrom(1+2*block, 88), []uint64{removed}, seqsFrom(601, presenceReadLimit-89)), 1},
+	} {
+		rig.stream.set(bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1, NumDeleted: uint64(i + 1)})
+		rig.cycle(t)
+		rig.requireReads(t, fmt.Sprintf("cycle %d", i+1), want.reads...)
+		rig.requireRemoved(t, want.removed)
+		rig.stream.remove(removed, true)
+		record, read := rig.identities(sessionID, presenceStream, slices.DeleteFunc(want.reads, func(seq uint64) bool { return seq == removed })...)
+		rig.complete(record, read...)
+		rig.owe(sessionID, presenceStream, seqsFrom(owedTo+1, presenceReadLimit)...)
+		owedTo += block
+	}
+}
+
+// Three cycles break off at a read that gets no answer, and a new message arrives after each: the
+// sweep under way still ends where it was to end when it began, since its end moves with the reads
+// that were made and not with those that a cycle had only selected. So the removed low message (2)
+// has its turn once the sweep's own messages are read. Control: an end that moves with the
+// selection takes in each new message, and the reads never come back to it.
+func TestCyclesThatBreakOffDoNotMoveTheEndOfTheirSweep(t *testing.T) {
+	t.Parallel()
+	rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1, NumDeleted: 1})
+	const sessionID = "ses_presence_breaks_off"
+	rig.owe(sessionID, presenceStream, 2, 3, 4)
+	for i, want := range []struct {
+		fails   uint64
+		reads   []uint64
+		removed float64
+	}{
+		{3, []uint64{2, 3}, 0},
+		{4, []uint64{4}, 0},
+		{5, []uint64{2, 3}, 0},
+		{6, []uint64{2}, 1},
+	} {
+		rig.stream.set(bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1, NumDeleted: uint64(i + 1)})
+		rig.stream.failRead(want.fails, natsgo.ErrTimeout)
+		rig.cycle(t)
+		rig.requireReads(t, fmt.Sprintf("cycle %d", i+1), want.reads...)
+		rig.requireRemoved(t, want.removed)
+		rig.stream.remove(2, true)
+		rig.owe(sessionID, presenceStream, uint64(5+i))
+	}
+}
+
+// Another message fails beside the removed ones (3, 4 and 5) at each visit of the sweep. A cycle that
+// broke off is followed by one that reads its answered, unproved messages alone. Where that one
+// breaks off too, the message that failed (4) leaves it and waits for its next turn, and the others
+// stay in it, read (3) or not yet (5). Then the sweep goes on where it had stopped, at 7. Control: a
+// sweep that just goes on reads each removed message only beside a fresh failure, and counts none.
+func TestAFreshFailureInEachCycleKeepsNoRemovalFromItsProof(t *testing.T) {
+	t.Parallel()
+	rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1, NumDeleted: 3})
+	const sessionID = "ses_presence_fresh_failure"
+	rig.owe(sessionID, presenceStream, 3, 4, 5, 6, 7)
+	for _, seq := range []uint64{3, 4, 5} {
+		rig.stream.remove(seq, true)
+	}
+	for i, want := range []struct {
+		fails   uint64
+		reads   []uint64
+		removed float64
+	}{
+		{6, []uint64{3, 4, 5, 6}, 0},
+		{4, []uint64{3, 4}, 0},
+		{8, []uint64{3, 5}, 2},
+		{8, []uint64{7, 4, 8}, 2},
+		{8, []uint64{4}, 3},
+	} {
+		rig.stream.failRead(want.fails, natsgo.ErrTimeout)
+		rig.cycle(t)
+		rig.requireReads(t, fmt.Sprintf("cycle %d", i+1), want.reads...)
+		rig.requireRemoved(t, want.removed)
+		rig.stream.failRead(want.fails, nil)
+		if i == 0 {
+			record, failed := rig.identities(sessionID, presenceStream, 6)
+			rig.complete(record, failed...)
+			rig.owe(sessionID, presenceStream, 8)
+		}
+	}
+}
+
+// A cycle with nothing to read ends a repeat that waits: its messages go into the next batch with
+// the others. Control: a repeat that outlives such a cycle reads its message (3) alone, and the
+// removed one beside it (5) counts a cycle later.
+func TestACycleWithNothingToReadEndsARepeat(t *testing.T) {
+	t.Parallel()
+	const first = "ses_presence_repeat_first"
+	for _, row := range []struct {
+		name    string
+		settled []uint64
+		holes   uint64
+	}{
+		{"no message is owed", []uint64{3, 4}, 1},
+		{"the stream has no hole", []uint64{4}, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1, NumDeleted: 1})
+			rig.owe(first, presenceStream, 3, 4)
+			rig.stream.remove(3, true)
+			rig.stream.failRead(4, natsgo.ErrTimeout)
+			rig.cycle(t)
+			rig.requireReads(t, "the cycle that breaks off", 3, 4)
+			record, settled := rig.identities(first, presenceStream, row.settled...)
+			rig.complete(record, settled...)
+			rig.stream.set(bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1, NumDeleted: row.holes})
+			rig.cycle(t)
+			rig.requireReads(t, "the cycle with nothing to read")
+			rig.stream.set(bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1, NumDeleted: 1})
+			rig.stream.remove(3, false)
+			rig.stream.remove(5, true)
+			rig.owe("ses_presence_repeat_later", presenceStream, 3, 5)
+			rig.cycle(t)
+			rig.requireReads(t, "the cycle after it", 3, 5)
+			rig.requireRemoved(t, 1)
+		})
+	}
+}
+
+// Over the bus's own reads of a real stream, a batch whose last read gets no answer asks for no
+// final proof, so nothing it found missing counts. Two owed messages (4 and 6) whose reads are never
+// answered stand among two removed ones (5 and 7), and a new hole before each cycle makes every
+// owed message due again: each removal still counts, since the cycle after one that broke off reads
+// what that one found missing, and nothing else. Control: a sweep that just goes on counts neither.
+func TestReadsThatAreNeverAnsweredKeepNoOtherRemovalFromItsProof(t *testing.T) {
+	t.Parallel()
+	rig := newExactPresenceRig(t)
+	for seq := uint64(10); seq <= 12; seq++ {
+		if ack, err := rig.js.Publish("notifications.agent.ses_presence_exact", []byte("stored")); err != nil || ack.Sequence != seq {
+			t.Fatalf("store sequence %d: %+v, %v", seq, ack, err)
+		}
+	}
+	const session = "ses_presence_silent"
+	rig.owe(session, rig.id, 4, 5, 6, 7)
+	for _, seq := range []uint64{5, 7} {
+		if err := rig.js.DeleteMsg(bus.Stream, seq); err != nil {
+			t.Fatalf("delete %d: %v", seq, err)
+		}
+	}
+	rig.fault.Before(func(read bustest.StoredRead) {
+		if read.Seq == 4 || read.Seq == 6 {
+			rig.unserved.Misdirect(0, 1, "test.presence.unserved")
+		}
+	})
+	seen := 0
+	for i, want := range []struct {
+		hole    uint64
+		reads   []uint64
+		removed float64
+	}{{3, []uint64{4}, 0}, {8, []uint64{5, 6}, 0}, {9, []uint64{5}, 1}, {10, []uint64{7, 4}, 1}, {11, []uint64{7}, 2}} {
+		if err := rig.js.DeleteMsg(bus.Stream, want.hole); err != nil {
+			t.Fatalf("delete %d: %v", want.hole, err)
+		}
+		rig.cycle(t)
+		var reads []uint64
+		for _, read := range rig.fault.Reads()[seen:] {
+			reads = append(reads, read.Seq)
+		}
+		seen += len(reads)
+		if !slices.Equal(reads, want.reads) {
+			t.Errorf("cycle %d read %v, want %v", i+1, reads, want.reads)
+		}
+		rig.requireRemoved(t, want.removed)
+	}
+	if owed := rig.owedOf(session); !slices.Equal(owed, []uint64{4, 6}) {
+		t.Fatalf("the relay owes %v, want the two whose reads got no answer", owed)
+	}
+}
+
+// The place where a cycle starts belongs to its stream: the first cycle over a stream made again
+// starts at that stream's oldest owed message, wherever the old stream's cycles had come to. The old
+// stream's sweep stops at 256 of 600, and the new stream owes more after 256 than one cycle reads.
+// Control: a cycle that goes on from 256 leaves the removed message (2) unread and counts nothing.
+func TestTheReadsOfANewStreamStartAtItsOldestOwedMessage(t *testing.T) {
+	t.Parallel()
+	const again = "stream-made-again"
+	rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1, NumDeleted: 1})
+	rig.owe("ses_presence_old_stream", presenceStream, seqsFrom(1, 600)...)
+	rig.cycle(t)
+	rig.requireReads(t, "the cycle over the old stream", seqsFrom(1, presenceReadLimit)...)
+	owed := append([]uint64{2}, seqsFrom(presenceReadLimit+1, 344)...)
+	rig.owe("ses_presence_new_stream", again, owed...)
+	rig.stream.remove(2, true)
+	rig.stream.set(bus.StreamPresence{StreamID: again, FirstSeq: 1, NumDeleted: 1})
+	rig.cycle(t)
+	rig.requireReads(t, "the first cycle over the new stream", owed[:presenceReadLimit]...)
+	rig.requireRemoved(t, 1)
+}
+
+// A real stream under interest retention, whose retention durable still wants every message, loses
+// two owed messages from its inside to a DeleteMsg: one the relay acknowledged (3) and one it did
+// not (4). The next cycle counts the second alone, while the stream's first sequence is still below
+// both and the owed message after them (9) stays, and reads neither the acknowledged one nor, in
+// the cycle after it, anything again. Control: a cycle that reads no single message under interest
+// retention counts nothing here.
+func TestAnInteriorRemovalUnderInterestRetentionCountsAtTheNextCycle(t *testing.T) {
+	t.Parallel()
+	rig := newExactPresenceRig(t)
+	retention := bus.RetentionDurableConfig()
+	if _, err := rig.js.AddConsumer(bus.Stream, &retention); err != nil {
+		t.Fatalf("create the retention durable: %v", err)
+	}
+	info, err := rig.js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read the stream: %v", err)
+	}
+	interest := info.Config
+	interest.Retention = natsgo.InterestPolicy
+	if _, err := rig.js.UpdateStream(&interest); err != nil {
+		t.Fatalf("switch the stream to interest retention: %v", err)
+	}
+	const session = "ses_presence_interest"
+	rig.acknowledge(session, rig.id, 3)
+	rig.owe(session, rig.id, 4, 9)
+	for _, seq := range []uint64{3, 4} {
+		if err := rig.js.DeleteMsg(bus.Stream, seq); err != nil {
+			t.Fatalf("delete %d: %v", seq, err)
+		}
+	}
+	for _, cycle := range []string{"the cycle after the removal", "the cycle after that"} {
+		rig.cycle(t)
+		rig.requireRemoved(t, 1)
+		if owed := rig.owedOf(session); !slices.Equal(owed, []uint64{3, 9}) {
+			t.Errorf("%s left owed %v, want the acknowledged 3 and the present 9", cycle, owed)
+		}
+		if reads := rig.fault.Reads(); len(reads) != 2 || reads[0].Seq != 4 || reads[1].Seq != 9 {
+			t.Errorf("after %s the exact reads are %+v, want 4 and 9 once each", cycle, reads)
+		}
+	}
+	requireCounts(t, rig.met, outcomeCounts{presenceBacklogMetric: 0})
+	state, err := rig.js.StreamInfo(bus.Stream)
+	if err != nil || state.Config.Retention != natsgo.InterestPolicy || state.State.FirstSeq != 1 || state.State.LastSeq != 9 {
+		t.Fatalf("control: the stream is %+v, %v; want interest retention over 1 to 9", state, err)
+	}
+}
+
 func TestAnInteriorOwedSequenceRemovedFromTheStreamExpiresOnce(t *testing.T) {
 	t.Parallel()
 	rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 7})
@@ -309,34 +600,49 @@ func TestAnInteriorOwedSequenceRemovedFromTheStreamExpiresOnce(t *testing.T) {
 	rig.requireRemoved(t, 1)
 }
 
-// The cycle applies each removal it proves at that read, before it reads the next owed message: a
-// done to the removed message that reaches the relay while a later read is under way meets a
-// message the stream already removed, so the removal counts one stream_removed and the done no
-// completion. Control: the removals applied after the cycle's last read let the done count the
-// completion first, and the removal then counts nothing.
-func TestARemovalProvedAtItsReadCountsThoughTheMessageCompletesDuringALaterRead(t *testing.T) {
+// The exact reads of a cycle prove no removal, and the one observation after them does. A done to a
+// removed message counts the message once on either side of it: one completion where it reaches the
+// relay before the proof, and one stream_removed where the removal was proved first. Controls: a
+// removal counted at its not-found read expires the first row's message while the proof is out, and
+// a done counted whatever ended the message completes the second row's.
+func TestADoneBesideARemovalCountsTheMessageOnce(t *testing.T) {
 	t.Parallel()
-	rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 7, NumDeleted: 1})
-	const sessionID = "ses_presence_at_read"
-	rig.owe(sessionID, presenceStream, 7, 8)
-	rig.stream.remove(7, true)
-	held := rig.stream.hold(8)
-	rig.fake.Set(rig.next)
-	rig.next = rig.next.Add(presenceInterval)
-	testwait.Receive(t, "the observer's read of the later owed message", held.reached)
-	rig.relays.framesMu.Lock()
-	record := rig.runs[sessionID].relay
-	rig.relays.replyCountedLocked(&relayToken{}, record, record.identities[relayIdentityKey{streamID: presenceStream, seq: 7}], bus.RelayReplyDone, true, false, false, "")
-	rig.relays.framesMu.Unlock()
-	close(held.release)
-	rig.fake.AwaitArmedAt(t, "the presence observer's cycle after the held read", rig.next)
-	rig.requireReads(t, "the cycle", 7, 8)
-	rig.requireRemoved(t, 1)
-	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 0})
+	for _, row := range []struct {
+		name          string
+		proofPending  bool
+		removed, done float64
+	}{
+		{"the done reaches the relay between the read and the proof", true, 0, 1},
+		{"the done reaches the relay after the proven removal", false, 1, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 7, NumDeleted: 1})
+			const sessionID = "ses_presence_done_beside"
+			rig.owe(sessionID, presenceStream, 7, 8)
+			rig.stream.remove(7, true)
+			record, removed := rig.identities(sessionID, presenceStream, 7)
+			if row.proofPending {
+				held := rig.stream.hold(8)
+				rig.fake.Set(rig.next)
+				rig.next = rig.next.Add(presenceInterval)
+				testwait.Receive(t, "the observer's read of the later owed message", held.reached)
+				rig.complete(record, removed...)
+				close(held.release)
+				rig.fake.AwaitArmedAt(t, "the presence observer's cycle after the held read", rig.next)
+			} else {
+				rig.cycle(t)
+				rig.requireRemoved(t, 1)
+				rig.complete(record, removed...)
+			}
+			rig.requireReads(t, "the cycle", 7, 8)
+			rig.cycle(t)
+			rig.requireRemoved(t, row.removed)
+			requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): row.done})
+		})
+	}
 }
 
-// A stream whose first sequence and num_deleted are as the last cycle read them, which read every
-// owed message present, is read no more: the next cycle reads nothing.
 func TestAnUnchangedStreamIsNotReadAgain(t *testing.T) {
 	t.Parallel()
 	rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 7, NumDeleted: 1})
@@ -348,8 +654,6 @@ func TestAnUnchangedStreamIsNotReadAgain(t *testing.T) {
 	rig.requireRemoved(t, 0)
 }
 
-// A first sequence that moved while num_deleted is above 0 has every owed message read again: the
-// stream changed since the reads that found them present.
 func TestAMovedFirstSequenceReadsTheOwedIdentitiesAgain(t *testing.T) {
 	t.Parallel()
 	rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 5, NumDeleted: 1})
@@ -364,8 +668,6 @@ func TestAMovedFirstSequenceReadsTheOwedIdentitiesAgain(t *testing.T) {
 	rig.requireRemoved(t, 0)
 }
 
-// A cycle reads at most presenceReadLimit owed messages, the oldest first, and serves how many it
-// left as the backlog gauge; the next cycle reads the rest, and no message is dropped.
 func TestPresenceReadsAreBoundedAndNoneIsDropped(t *testing.T) {
 	t.Parallel()
 	rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1, NumDeleted: 1})
@@ -414,9 +716,6 @@ func TestAcknowledgedOwedMessagesTakeNoPresenceRead(t *testing.T) {
 	})
 }
 
-// A read that times out or that the server refuses proves nothing: the message counts no expiry and
-// stays queued, with the owed messages after it, and one WARN names the failure. The cycle after
-// it reads the message again, and finds it removed.
 func TestAFailedPresenceReadDoesNotExpireAnOwedMessage(t *testing.T) {
 	t.Parallel()
 	for _, failure := range []struct {
@@ -436,21 +735,19 @@ func TestAFailedPresenceReadDoesNotExpireAnOwedMessage(t *testing.T) {
 			rig.requireReads(t, "the cycle whose read fails", 7)
 			rig.requireRemoved(t, 0)
 			requireCounts(t, rig.met, outcomeCounts{presenceBacklogMetric: 2, awaitingReceiptMetric: 2})
-			const warned = "presence observer could not read an owed message; it and the owed messages after it wait for the next cycle"
+			const warned = "presence observer could not resolve an owed message; unresolved messages wait for a later cycle"
 			if lines := linesIn(rig.logs.String(), warned, map[string]any{"stream_seq": float64(7), "error": failure.err.Error()}); len(lines) != 1 {
 				t.Fatalf("the failed read wrote %d lines naming it, want one WARN:\n%s", len(lines), rig.logs.String())
 			}
 			rig.stream.failRead(7, nil)
 			rig.cycle(t)
-			rig.requireReads(t, "the cycle after the failure", 7, 8)
+			rig.requireReads(t, "the cycle after the failure", 8, 7)
 			rig.requireRemoved(t, 1)
 			requireCounts(t, rig.met, outcomeCounts{presenceBacklogMetric: 0})
 		})
 	}
 }
 
-// Two sessions owed one stored message cost one read of it, and its removal counts one
-// stream_removed for each session's owed copy.
 func TestPresenceReadsAreSharedAcrossSessions(t *testing.T) {
 	t.Parallel()
 	rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 7, NumDeleted: 1})
@@ -463,10 +760,6 @@ func TestPresenceReadsAreSharedAcrossSessions(t *testing.T) {
 	requireCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 0})
 }
 
-// A new stream identity, the stream made again, retires every owed message of the old stream's, with
-// no expiry and no read: none of the new stream's messages is the old one's. The old stream's done
-// sequences stay for the copies the relay's run can still frame, and go at the relay's start on the
-// new stream.
 func TestANewStreamRetiresTheOldStreamsIdentities(t *testing.T) {
 	t.Parallel()
 	rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1, NumDeleted: 1})
@@ -670,16 +963,6 @@ func TestAStreamReadThatARelayStartOvertakesRetiresNothingOfTheRelaysStream(t *t
 	rig.requireRemoved(t, 0)
 }
 
-// TestTheHeldFirstSequenceFollowsTheStreamWithNoRegistration runs the listener's presence observer
-// on a clocktest.Fake over the listener's own reads of the stream (streamPresenceReads), and
-// registers no session at all. The observer's first cycle, one presenceInterval in, over a stream
-// that holds three messages, leaves the listener holding the stream's identity and exactly the
-// first sequence the stream's own info reports, not another of the sequences it holds. A purge
-// then raises the stream's first sequence: the held value stands until the clock moves one more
-// presenceInterval, and the cycle at that tick holds the new first sequence, so the listener holds
-// it within 60 seconds of the change on the observer's clock with no registration to read it.
-// Last, the stream is made again under a fresh identity (recreateStream), and the cycle at the
-// next tick holds that identity with the new stream's first sequence.
 func TestTheHeldFirstSequenceFollowsTheStreamWithNoRegistration(t *testing.T) {
 	t.Parallel()
 	const subject = "notifications.team.presence-held"
@@ -742,4 +1025,359 @@ func TestTheHeldFirstSequenceFollowsTheStreamWithNoRegistration(t *testing.T) {
 	if front := held(); front.streamID != remade || front.firstSeq != remadeFirst {
 		t.Errorf("the observer's cycle one presenceInterval after the stream was made again under %s left the listener holding %+v, want that identity at the stream's first sequence %d", remade, front, remadeFirst)
 	}
+}
+
+type exactPresenceRig struct {
+	*presenceRig
+	js    natsgo.JetStreamContext
+	fault *bustest.UnreadableReads
+	info  *bustest.StreamInfoReplies
+	id    string
+
+	unserved *testnats.UnansweredRelay
+}
+
+func newExactPresenceRig(t *testing.T) *exactPresenceRig {
+	t.Helper()
+	uri := testnats.URL(t)
+	cfg := bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{Replicas: 1})
+	conn := testnats.Connect(t, uri)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for seq := uint64(1); seq <= 9; seq++ {
+		if ack, err := js.Publish("notifications.agent.ses_presence_exact", []byte("stored")); err != nil || ack.Sequence != seq {
+			t.Fatalf("store sequence %d: %+v, %v", seq, ack, err)
+		}
+	}
+	if err := js.DeleteMsg(bus.Stream, 2); err != nil {
+		t.Fatal(err)
+	}
+	info := bustest.StartStreamInfoReplies(t, uri)
+	unserved := testnats.StartUnansweredRelayOn(t, info.URL(), "$JS.API.STREAM.MSG.GET."+bus.Stream)
+	fault := bustest.StartUnreadableReads(t, unserved.URL())
+	client := bustest.Client(t, fault.URL(), bustest.Answered(t)...)
+	consumers, err := bus.ConnectSessionConsumers([]string{fault.URL()}, 0, nil, bustest.Answered(t)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(consumers.Close)
+	reads := streamPresenceReads{consumers: consumers, client: client}
+	rig := newPresenceRigWithReads(t, bus.StreamPresence{}, reads)
+	return &exactPresenceRig{presenceRig: rig, js: js, fault: fault, info: info, id: cfg.Metadata[bus.StreamIDMetadataKey], unserved: unserved}
+}
+
+func TestPresenceUnreadableTargetWithUnrelatedHoleStaysOwed(t *testing.T) {
+	t.Parallel()
+	rig := newExactPresenceRig(t)
+	const session = "ses_presence_exact"
+	rig.owe(session, rig.id, 4)
+	rig.fault.Fail(bustest.SequenceRead, "", -1)
+	rig.cycle(t)
+	if owed := rig.owedOf(session); !slices.Equal(owed, []uint64{4}) {
+		t.Errorf("unreadable target left owed %v, want [4]", owed)
+	}
+	rig.requireRemoved(t, 0)
+	requireCounts(t, rig.met, outcomeCounts{presenceBacklogMetric: 1, awaitingReceiptMetric: 1})
+	const warning = "presence observer could not resolve an owed message; unresolved messages wait for a later cycle"
+	if lines := linesIn(rig.logs.String(), warning, map[string]any{"stream_seq": float64(4)}); len(lines) != 1 {
+		t.Errorf("unreadable target produced %d warnings naming sequence 4, want one:\n%s", len(lines), rig.logs.String())
+	}
+	if lines := linesIn(rig.logs.String(), warning, map[string]any{"stream_seq": float64(4)}); len(lines) == 1 {
+		if cause, ok := lines[0]["error"].(string); !ok || cause == "" {
+			t.Error("unresolved warning omitted the cause")
+		}
+	}
+	if got := rig.info.Detailed(); got != 1 {
+		t.Errorf("unreadable cycle used %d detailed snapshots, want one", got)
+	}
+	firstReads := len(rig.fault.Reads())
+	rig.fault.Heal()
+	rig.cycle(t)
+	if got := len(rig.fault.Reads()) - firstReads; got != 1 {
+		t.Errorf("healed cycle made %d exact reads, want one retry", got)
+	}
+	if owed := rig.owedOf(session); !slices.Equal(owed, []uint64{4}) {
+		t.Errorf("healed readable target left owed %v, want [4]", owed)
+	}
+	rig.requireRemoved(t, 0)
+	requireCounts(t, rig.met, outcomeCounts{presenceBacklogMetric: 0, awaitingReceiptMetric: 1})
+	if got := rig.info.Detailed(); got != 1 {
+		t.Errorf("healed positive GET requested another detailed snapshot: total=%d", got)
+	}
+	rig.cycle(t)
+	if got := len(rig.fault.Reads()) - firstReads; got != 1 {
+		t.Errorf("successful positive cache made %d reads after healing, want one", got)
+	}
+}
+
+func TestPresenceFinalMetadataControlsSettlement(t *testing.T) {
+	t.Parallel()
+	for _, row := range bustest.ExactAbsenceCases() {
+		if row.CIOnly {
+			continue
+		}
+		t.Run(row.Name, func(t *testing.T) {
+			t.Parallel()
+			rig := newExactPresenceRig(t)
+			const session = "ses_presence_exact"
+			rig.owe(session, rig.id, 4)
+			rig.fault.Fail(bustest.SequenceRead, "", -1)
+			rig.info.Hooks(nil, func(detailed bool, data []byte) ([]byte, error) {
+				if !detailed {
+					return data, nil
+				}
+				return row.Rewrite(data)
+			})
+			rig.cycle(t)
+			wantOwed, wantRemoved, wantBacklog := []uint64{4}, float64(0), float64(1)
+			if row.Absent {
+				wantOwed, wantRemoved, wantBacklog = nil, 1, 0
+			}
+			if owed := rig.owedOf(session); !slices.Equal(owed, wantOwed) {
+				t.Errorf("final metadata left owed %v, want %v", owed, wantOwed)
+			}
+			rig.requireRemoved(t, wantRemoved)
+			requireCounts(t, rig.met, outcomeCounts{presenceBacklogMetric: wantBacklog})
+			if got := rig.info.Detailed(); got != 1 {
+				t.Errorf("cycle used %d detailed snapshots, want one", got)
+			}
+			if !row.Absent {
+				if lines := linesIn(rig.logs.String(), "presence observer could not resolve an owed message; unresolved messages wait for a later cycle", map[string]any{"stream_seq": float64(4)}); len(lines) != 1 {
+					t.Errorf("unresolved sequence has %d warnings, want one:\n%s", len(lines), rig.logs.String())
+				}
+				if lines := linesIn(rig.logs.String(), "presence observer could not resolve an owed message; unresolved messages wait for a later cycle", map[string]any{"stream_seq": float64(4)}); len(lines) == 1 {
+					if cause, ok := lines[0]["error"].(string); !ok || cause == "" {
+						t.Error("unresolved warning omitted the cause")
+					}
+				}
+				rig.fault.Heal()
+				before := len(rig.fault.Reads())
+				rig.cycle(t)
+				if got := len(rig.fault.Reads()) - before; got != 1 {
+					t.Errorf("unresolved target made %d healed retries, want one", got)
+				}
+			}
+		})
+	}
+}
+
+func TestPresenceMultipleCandidatesUseOneFinalSnapshot(t *testing.T) {
+	t.Parallel()
+	rig := newExactPresenceRig(t)
+	for _, seq := range []uint64{4, 5} {
+		if err := rig.js.DeleteMsg(bus.Stream, seq); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rig.owe("ses_presence_first", rig.id, 4, 5, 6)
+	rig.owe("ses_presence_second", rig.id, 4)
+	rig.cycle(t)
+	rig.requireRemoved(t, 3)
+	if got := rig.info.Detailed(); got != 1 {
+		t.Errorf("multiple candidates used %d detailed snapshots, want one", got)
+	}
+	if reads := rig.fault.Reads(); len(reads) != 3 || reads[0].Seq != 4 || reads[1].Seq != 5 || reads[2].Seq != 6 {
+		t.Errorf("shared-sequence exact reads = %+v, want 4,5,6 once each", reads)
+	}
+	if owed := rig.owedOf("ses_presence_first"); !slices.Equal(owed, []uint64{6}) {
+		t.Errorf("first session owes %v, want [6]", owed)
+	}
+	if owed := rig.owedOf("ses_presence_second"); len(owed) != 0 {
+		t.Errorf("second session owes %v, want none", owed)
+	}
+	requireCounts(t, rig.met, outcomeCounts{presenceBacklogMetric: 0})
+}
+
+func TestPresenceFinalSnapshotFollowsEverySelectedGET(t *testing.T) {
+	t.Parallel()
+	for _, restored := range []bool{false, true} {
+		name := "delete_after_selected_gets"
+		if restored {
+			name = "restored_unreadable_after_older_deletion"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newExactPresenceRig(t)
+			const session = "ses_presence_ordered"
+			rig.owe(session, rig.id, 4, 5)
+			rig.fault.Fail(bustest.SequenceRead, "", -1)
+			var mu sync.Mutex
+			var events []string
+			rig.fault.Before(func(read bustest.StoredRead) {
+				if read.Kind == bustest.SequenceRead {
+					mu.Lock()
+					events = append(events, fmt.Sprintf("get:%d", read.Seq))
+					mu.Unlock()
+				}
+			})
+			rig.info.Hooks(func(detailed bool) error {
+				if !detailed {
+					return nil
+				}
+				mu.Lock()
+				events = append(events, "snapshot")
+				mu.Unlock()
+				if !restored {
+					if err := rig.js.DeleteMsg(bus.Stream, 4); err != nil {
+						return err
+					}
+					return rig.js.DeleteMsg(bus.Stream, 5)
+				}
+				return nil
+			}, func(detailed bool, data []byte) ([]byte, error) {
+				if !detailed || !restored {
+					return data, nil
+				}
+				mu.Lock()
+				late := slices.Contains(events, "get:5")
+				mu.Unlock()
+				if late {
+					return data, nil
+				}
+				return (bustest.ExactAbsenceCase{Change: func(r map[string]any) {
+					s := r["state"].(map[string]any)
+					s["messages"], s["num_deleted"], s["deleted"] = 6, 3, []uint64{2, 4, 5}
+				}}).Rewrite(data)
+			})
+			rig.cycle(t)
+			mu.Lock()
+			got := slices.Clone(events)
+			mu.Unlock()
+			if !slices.Equal(got, []string{"get:4", "get:5", "snapshot"}) {
+				t.Errorf("proof ordering = %v, want both selected GETs before the final snapshot", got)
+			}
+			if restored {
+				if owed := rig.owedOf(session); !slices.Equal(owed, []uint64{4, 5}) {
+					t.Errorf("restored unreadable targets left owed %v, want [4 5]", owed)
+				}
+				rig.requireRemoved(t, 0)
+				requireCounts(t, rig.met, outcomeCounts{presenceBacklogMetric: 2})
+			} else {
+				if owed := rig.owedOf(session); len(owed) != 0 {
+					t.Errorf("final snapshot retained genuinely deleted targets %v", owed)
+				}
+				rig.requireRemoved(t, 2)
+			}
+		})
+	}
+}
+
+func TestPresenceReadableAndPrefixControlsUseNoDetailedSnapshot(t *testing.T) {
+	t.Parallel()
+	for _, removal := range []string{"readable", "prefix", "empty"} {
+		t.Run(removal, func(t *testing.T) {
+			t.Parallel()
+			rig := newExactPresenceRig(t)
+			const session = "ses_presence_control"
+			rig.owe(session, rig.id, 4)
+			var err error
+			switch removal {
+			case "prefix":
+				err = rig.js.PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: 5})
+			case "empty":
+				err = rig.js.PurgeStream(bus.Stream)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			rig.cycle(t)
+			if removal == "readable" {
+				rig.requireRemoved(t, 0)
+				if owed := rig.owedOf(session); !slices.Equal(owed, []uint64{4}) {
+					t.Errorf("readable target left owed %v, want [4]", owed)
+				}
+			} else {
+				rig.requireRemoved(t, 1)
+				if owed := rig.owedOf(session); len(owed) != 0 {
+					t.Errorf("prefix sweep left owed %v, want none", owed)
+				}
+			}
+			if got := rig.info.Detailed(); got != 0 {
+				t.Errorf("%s control used %d detailed snapshots, want zero", removal, got)
+			}
+			before := len(rig.fault.Reads())
+			rig.cycle(t)
+			if got := len(rig.fault.Reads()) - before; got != 0 {
+				t.Errorf("unchanged %s control made %d extra reads, want zero", removal, got)
+			}
+		})
+	}
+}
+
+func TestPresenceAmbiguousBatchKeepsReadBudgetAndBacklog(t *testing.T) {
+	t.Parallel()
+	rig := newExactPresenceRig(t)
+	for seq := uint64(10); seq <= 303; seq++ {
+		if ack, err := rig.js.Publish("notifications.agent.ses_presence_budget", []byte("stored")); err != nil || ack.Sequence != seq {
+			t.Fatalf("store sequence %d: %+v, %v", seq, ack, err)
+		}
+	}
+	const session = "ses_presence_budget"
+	rig.owe(session, rig.id, seqsFrom(4, 300)...)
+	rig.fault.Fail(bustest.SequenceRead, "", -1)
+	rig.cycle(t)
+	reads := rig.fault.Reads()
+	if len(reads) != 256 {
+		t.Errorf("ambiguous pass made %d exact reads, want 256", len(reads))
+	}
+	if got := rig.info.Detailed(); got != 1 {
+		t.Errorf("ambiguous batch used %d detailed snapshots, want one", got)
+	}
+	if owed := rig.owedOf(session); len(owed) != 300 {
+		t.Errorf("ambiguous pass retained %d owed identities, want 300", len(owed))
+	}
+	rig.requireRemoved(t, 0)
+	requireCounts(t, rig.met, outcomeCounts{presenceBacklogMetric: 300, awaitingReceiptMetric: 300})
+	rig.fault.Heal()
+	before := len(reads)
+	rig.cycle(t)
+	if got := len(rig.fault.Reads()) - before; got != 256 {
+		t.Errorf("healed pass made %d exact reads, want 256", got)
+	}
+	requireCounts(t, rig.met, outcomeCounts{presenceBacklogMetric: 44})
+	before = len(rig.fault.Reads())
+	rig.cycle(t)
+	if got := len(rig.fault.Reads()) - before; got != 44 {
+		t.Errorf("next pass made %d exact reads, want remaining 44", got)
+	}
+	requireCounts(t, rig.met, outcomeCounts{presenceBacklogMetric: 0})
+	if got := rig.info.Detailed(); got != 1 {
+		t.Errorf("positive retries requested another detailed snapshot: total=%d", got)
+	}
+}
+
+func TestPresencePositiveResultSurvivesFinalSnapshotFailure(t *testing.T) {
+	t.Parallel()
+	rig := newExactPresenceRig(t)
+	const session = "ses_presence_mixed"
+	if err := rig.js.DeleteMsg(bus.Stream, 4); err != nil {
+		t.Fatal(err)
+	}
+	rig.owe(session, rig.id, 3, 4, 5)
+	rig.info.Hooks(nil, func(detailed bool, data []byte) ([]byte, error) {
+		if detailed {
+			return []byte(`{`), nil
+		}
+		return data, nil
+	})
+	rig.cycle(t)
+	if owed := rig.owedOf(session); !slices.Equal(owed, []uint64{3, 4, 5}) {
+		t.Errorf("failed snapshot settled an owed sequence: %v", owed)
+	}
+	rig.requireRemoved(t, 0)
+	requireCounts(t, rig.met, outcomeCounts{presenceBacklogMetric: 1})
+	before := len(rig.fault.Reads())
+	rig.info.Hooks(nil, nil)
+	rig.cycle(t)
+	if got := rig.fault.Reads()[before:]; len(got) != 1 || got[0].Seq != 4 {
+		t.Errorf("next cycle re-read cached positives %+v, want only unresolved sequence 4", got)
+	}
+	if owed := rig.owedOf(session); !slices.Equal(owed, []uint64{3, 5}) {
+		t.Errorf("retry after restored snapshot left owed %v, want [3 5]", owed)
+	}
+	rig.requireRemoved(t, 1)
+	requireCounts(t, rig.met, outcomeCounts{presenceBacklogMetric: 0})
 }

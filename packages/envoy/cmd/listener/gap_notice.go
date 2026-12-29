@@ -64,6 +64,14 @@ func (n *gapNotices) answerFound(sessionID string) {
 	}
 }
 
+func (n *gapNotices) answerExpected(sessionID string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.marks[sessionID].mark == gapNone {
+		n.setLocked(sessionID, gapPending)
+	}
+}
+
 func (n *gapNotices) answered(sessionID string, ok bool, revision uint64) {
 	if n == nil {
 		return
@@ -140,6 +148,14 @@ func (m *sessionDelivery) registrationGap(sessionID string) *registrationGap {
 		g.notices = m.gaps
 	}
 	return g
+}
+
+func (g *registrationGap) expected() {
+	if g == nil || g.notices == nil {
+		return
+	}
+	g.carried = true
+	g.notices.answerExpected(g.sessionID)
 }
 
 func (g *registrationGap) found() {

@@ -21,6 +21,7 @@ import {
   matchesPickerDoor,
   matchesQuery,
   REF_PICKER_DEFAULT_WORDS,
+  REF_PICKER_DOORS,
   REF_PICKER_QUERY_MIN,
   REF_PICKER_SEARCH_LIMIT,
   REF_PICKER_SEARCHED_KINDS,
@@ -58,6 +59,7 @@ export interface RefPickerOptions {
   readonly text: string;
   readonly caret: number;
   readonly delivers?: boolean;
+  readonly doors?: readonly RefPickerDoor[];
   readonly issueKey?: string;
   readonly project?: string;
   readonly enabled?: boolean;
@@ -271,6 +273,7 @@ function partiesState(live: {
 export function useRefPicker({
   caret,
   delivers = false,
+  doors = REF_PICKER_DOORS,
   enabled = true,
   issueKey,
   links = "markdown",
@@ -278,7 +281,7 @@ export function useRefPicker({
   text,
   words = REF_PICKER_DEFAULT_WORDS,
 }: RefPickerOptions): RefPicker {
-  const trigger = enabled ? readTrigger(text, caret, links) : undefined;
+  const trigger = enabled ? readTrigger(text, caret, links, doors) : undefined;
   const [dismissed, setDismissed] = useState<RefPickerTrigger | undefined>(undefined);
   const dismissedHere =
     dismissed !== undefined &&

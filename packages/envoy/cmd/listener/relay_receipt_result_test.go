@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"weak"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -201,6 +203,30 @@ func TestARoleReceiptsResultReadsItsMessageAtTheResult(t *testing.T) {
 				t.Errorf("E11 %s: with its role receipt %s, the dropped message is still found by its sequence after the result", name, role)
 			}
 		})
+	}
+}
+
+// An anonymous outbox message names its proved project only in the receipt it owes. A floor claims
+// that receipt with no frame, and it must still reach the project's report subject.
+func TestAnAnonymousMessagesReceiptClaimedAtAFloorReachesItsProvedProject(t *testing.T) {
+	t.Parallel()
+	c := newCellRig(t, cellState{phase: cellC, receipt: relayReceiptClosed, role: relayRoleOwed})
+	c.receipt.owed.Project, c.receipt.item.SourceSession = "EXAMPLE", ""
+	var published []string
+	c.m.cfg.publishDeadLetter = func(_ context.Context, topic string, _ contracts.Envelope, msgID string) error {
+		published = append(published, topic+" as "+msgID)
+		return nil
+	}
+	before := cellCounted(c.r.counts())
+	c.floor()
+	if !c.m.lines.wait(testwait.Context(t)) {
+		t.Fatal("the floor's receipt did not end")
+	}
+	if want := []string{bus.LegionReportSubject("EXAMPLE") + " as " + c.receipt.owed.ID}; !slices.Equal(published, want) {
+		t.Errorf("the floor published %q, want %q", published, want)
+	}
+	if got, want := cellDelta(before, cellCounted(c.r.counts())), (orderCounts{roleReceipts: 1}); got != want {
+		t.Errorf("the floor counted %+v, want %+v", got, want)
 	}
 }
 

@@ -236,6 +236,7 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		if m.beforeConsumerDelete != nil {
 			m.beforeConsumerDelete(sessionID)
 		}
+		m.keepSettledPosition(locked, sessionID)
 		if m.looks.remembers(sessionID) {
 			listed = nil
 		}

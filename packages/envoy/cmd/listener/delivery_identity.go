@@ -51,6 +51,7 @@ type relayRecord struct {
 	endFloorRead  context.CancelFunc
 	open          int
 	receiver      string
+	expiry        relayExpiry
 }
 
 type relayPositions struct {
@@ -254,6 +255,7 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 			m.outcomes().moved(record.move.kind)
 		}
 	}
+	record.startExpiryLocked(start, m.clk().Now())
 	record.consumer, record.pending = relayConsumer{created: start.CreatedAt, streamID: start.StreamID}, relayConsumerFloor{}
 	if start.StreamID != "" {
 		m.streamLeftLocked(record, start.StreamID)

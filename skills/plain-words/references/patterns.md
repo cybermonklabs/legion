@@ -17,39 +17,39 @@ Exclude these from findings:
 
 ## Content
 
-1. **Puffery.** A claim of importance stapled to an ordinary fact: "marks a turning point", "plays a vital role", "a testament to", "in today's landscape". Delete the claim and keep the fact.
-2. **Trailing -ing analysis.** A clause bolted on the end that explains significance: "highlighting", "ensuring", "reflecting", "showcasing", "underscoring". Delete the clause; the sentence survives.
-3. **Promotional adjectives.** "Vibrant", "seamless", "robust", "groundbreaking", "stunning", "thoughtfully designed", "powerful yet simple". State the property or delete the claim.
-4. **Vague attribution.** "Experts believe", "industry reports suggest", "widely regarded", "studies show". Name the source or cut the claim. Never invent a source.
+1. **Puffery.** Importance added to an ordinary fact, as in "marks a turning point", "plays a vital role", "a testament to" or "in today's landscape". Keep the fact and remove the claim of importance.
+2. **Trailing -ing analysis.** A closing clause says why the fact matters: "highlighting", "ensuring", "reflecting", "showcasing", "underscoring". Remove that clause. The sentence is complete without it.
+3. **Promotional adjectives.** Words that sell, such as "vibrant", "seamless", "robust", "groundbreaking", "stunning", "thoughtfully designed" or "powerful yet simple". Give the property, or remove the claim.
+4. **Vague attribution.** Claims attributed to unnamed or vague sources: "experts believe", "industry reports suggest", "widely regarded", "studies show". Name the source, or remove the claim. Do not make up a source.
 5. **Formulaic outlook.** "Despite challenges, continues to thrive"; a closing paragraph about the bright future. State any real limitation or plan in plain words. End on the last concrete fact.
 6. **Setup-reversal copy.** "Ten features. Zero headaches." "Everything changed. Your invoice didn't." State the facts directly. Cut the sentence if it has no facts.
-7. **Faux insight.** "The part everyone misses", "what nobody tells you", "the real question is", "at its core". Cut the setup and let the claim stand.
+7. **Faux insight.** Framing the claim as a hidden or deeper truth: "the part everyone misses", "what nobody tells you", "the real question is", "at its core". Remove the framing and give the claim alone.
 8. **Commentary on the writing.** "This matters more than it sounds", "the key point is", "as you can see", "in other words" when nothing was unclear. Delete the aside. If the point is unclear, give the support the source provides.
-9. **Rejecting an alternative no one raised.** "A tempting approach would be", "some might say", "this isn't about X". Remove the fake option and state the real constraint.
+9. **Rejecting an alternative no one raised.** Arguing against an option nobody proposed: "a tempting approach would be", "some might say", "this isn't about X". Remove that option and say what the real constraint is.
 
 ## Language
 
-10. **Model vocabulary.** Delve, tapestry, testament, underscore, showcase, garner, interplay, intricate, enduring, foster, crucial, pivotal, additionally, moreover, enhance, leverage, utilize, facilitate, landscape and realm and journey as abstractions. Use the plain word for the actual claim.
-11. **Long ways to say "is" or "has".** "Acts as", "functions as", "serves as", "offers", "boasts", "represents" where the sentence means "is" or "has". Use the short verb.
-12. **Not X but Y.** "It's not just a linter, it's a system." "The question isn't A, it's B." Nobody claimed X; state Y.
-13. **Forced triads.** Three adjectives, three examples, three beats added for rhythm. Keep the items that are true and specific.
-14. **Synonym cycling.** The same thing called three names in one passage. Pick one term and repeat it; in technical writing, repetition is precision.
-15. **A span that is really a list.** "From onboarding to billing" when onboarding and billing are two items, not the ends of anything. Name the items.
-16. **Filler.** "In order to" is "to". "Due to the fact that" is "because". "It is important to note that" is nothing. "At this point in time" is "now".
-17. **Stacked hedges.** "Could potentially possibly" is "may". One hedge, and only when the uncertainty is real.
-18. **Adverbs doing a verb's work.** "Runs quickly" becomes "finishes in 40 ms"; "significantly improves" becomes the measured change. When the adverb carries the meaning, replace the verb or supply the number.
-19. **Verbs turned into nouns.** "The demotion of the grid is the change" is "demote the grid". Prefer the verb.
-20. **Borrowed metaphors for ordinary operations.** Words from physics, strategy, or machinery standing in for a plain code action: a "vector" that is a method, a "surface" that is an API, a "primitive" that is a function, a "lever" or "wedge" that is a change, a "north star" that is a goal, a "flywheel" that is a feedback loop, "evacuating" code that is being moved, a "substrate" that is a base layer, "gold-plating" that is more than the job needs, a "ratchet" that is a limit that only tightens, an "endgame" that is the last phase. Name the operation or the thing.
-21. **Feeling instead of mechanism.** "Deploys feel effortless", "errors are handled gracefully", "the API gets out of your way". Name what the reader can do or check: "a failed deploy rolls back within one minute", "a malformed row is skipped and logged with its line number".
+10. **Model vocabulary.** Words language models overuse: delve, tapestry, testament, underscore, showcase, garner, interplay, intricate, enduring, foster, crucial, pivotal, additionally, moreover, enhance, leverage, utilize, facilitate, and landscape, realm or journey used as abstractions. Write the plain word for what the sentence claims.
+11. **Long ways to say "is" or "has".** "Acts as", "functions as", "serves as", "offers", "boasts" or "represents" used to mean "is" or "has". Write "is" or "has".
+12. **Not X but Y.** "It's not just a linter, it's a system." "The question isn't A, it's B." Nobody said X. Say Y.
+13. **Forced triads.** Three adjectives, examples or beats added for rhythm. Keep the items that are true and specific.
+14. **Synonym cycling.** One thing gets three names in one passage. Choose one term and use it each time. In technical text, the same word each time tells the reader that it is the same thing.
+15. **A span that is really a list.** "From onboarding to billing" used to list separate items. List the items.
+16. **Filler.** Write "to" for "in order to", "because" for "due to the fact that" and "now" for "at this point in time". Remove "it is important to note that".
+17. **Stacked hedges.** "Could potentially possibly" means "may". Use one hedge, and only when the uncertainty is real.
+18. **Adverbs doing a verb's work.** "Runs quickly" and "significantly improves" hide the measurement. Write "finishes in 40 ms", or give the measured change. If the adverb holds the meaning, change the verb or give the number.
+19. **Verbs turned into nouns.** "The demotion of the grid is the change" means "demote the grid". Prefer the verb.
+20. **Borrowed metaphors for ordinary operations.** Words from physics, strategy or machines for plain code actions. Examples: a "vector" for a method, a "surface" for an API, a "primitive" for a function, a "lever" or "wedge" for a change, a "north star" for a goal, a "flywheel" for a feedback loop, "evacuating" for moving code, a "substrate" for a base layer, "gold-plating" for more than the job needs, a "ratchet" for a limit that only gets tighter, an "endgame" for the last phase. Say the operation or the thing.
+21. **Feeling instead of mechanism.** "Deploys feel effortless", "errors are handled gracefully", "the API gets out of your way". Say what the reader can do or check, for example "a failed deploy rolls back within one minute" or "the parser skips a malformed row and logs its line number".
 
 ## Structure
 
-22. **Dense sentences.** A sentence the reader parses twice. One idea per sentence; a chain of semicolons becomes a list.
-23. **Passive hiding the actor.** "Queries are validated" leaves the reader guessing who validates; "the compiler validates queries" does not. Keep the passive when the actor is unknown or naming it adds nothing.
-24. **Buried decision.** The conclusion arrives after its rationale. Conclusion, then reason, then background.
-25. **Heading restated in the first sentence.** Delete the restatement; start with the content.
-26. **Summary-recap ending.** "In conclusion", "overall", a paragraph that repeats the piece. End on the last concrete point or the next action.
-27. **Dramatic fragments.** "No priors. No nostalgia. The old rules were gone." One short sentence can land a point; a row of them is a pose. Rewrite as sentences.
+22. **Dense sentences.** A sentence takes two readings to understand. Put one idea in each sentence. Change a chain of semicolons to a list.
+23. **Passive hiding the actor.** "Queries are validated" hides the actor named in "the compiler validates queries". Keep the passive when the actor is unknown or naming it adds nothing.
+24. **Buried decision.** Reasons before the conclusion. Give the conclusion first, then the reason, then the background.
+25. **Heading restated in the first sentence.** The first sentence repeats the heading. Remove that sentence and start with the content.
+26. **Summary-recap ending.** "In conclusion", "overall", or a closing paragraph that repeats the piece. Stop at the last concrete point or the next action.
+27. **Dramatic fragments.** "No priors. No nostalgia. The old rules were gone." One short sentence can make a point. A series of them is only for effect. Write full sentences.
 28. **Colon reveal.** "The detail that makes it work: a separate grader." A colon can introduce a list or quote. Do not use it to create suspense or join separate sentences.
 
 ## Formatting
@@ -62,6 +62,6 @@ Read `skill://plain-words/references/presentation.md#chat-artifacts` for rules 3
 
 ## Plain speech
 
-42. **Clipped sentences.** Dropped articles, missing verbs, symbols in place of words, or abbreviations that make the reader decode the line: "Retry fails → page on-call, no rollback." Write the sentence: "A failed retry pages the on-call engineer and does not roll back." This rewrite assumes an automatic page and an engineer on call. Expand only from what the source states. When a full sentence would need a guess, keep the source's words. A guess can be the actor, the tense, a cause, how certain the claim is, or what an abbreviation stands for. A clipped line the reader gets on the first pass stays, and so do fragments the format expects, such as table cells, commit subjects, and changelog lines.
-43. **Figurative phrasing.** A figure where a literal phrase exists: an aphorism ("ship it or kill it"), code given intent, knowledge, or judgment it does not have ("the config knows about the queue"), a verb borrowed from physical action ("the flag rides along", "retries sit on top of the queue"). Say what happens: "the config lists the queue". Verbs for a literal operation, such as reads, rejects, and validates, stay. Rule 20 covers the nouns.
-44. **Intensifiers.** "Critically", "genuinely", "actually", "simply", "deliberately", "explicitly" where the sentence says the same without them. Delete the word. Keep it when it changes the claim, as in "explicitly set" against a default or "deliberately skipped" against an accident.
+42. **Clipped sentences.** Omitted articles or verbs, symbols for words, or abbreviations the reader must decode: "Retry fails → page on-call, no rollback." Write the sentence: "A failed retry pages the on-call engineer and does not roll back." This rewrite assumes an automatic page and an engineer on call. Expand only from what the source states. When a full sentence would need a guess, keep the source's words. A guess can be the actor, the tense, a cause, how certain the claim is, or what an abbreviation stands for. A clipped line the reader gets on the first pass stays, and so do fragments the format expects, such as table cells, commit subjects, and changelog lines.
+43. **Figurative phrasing.** A figure of speech with a literal alternative. Examples: an aphorism ("ship it or kill it"); giving code intent, knowledge or judgment it lacks ("the config knows about the queue"); a verb of physical action ("the flag rides along", "retries sit on top of the queue"). Say what happens: "the config lists the queue". Keep verbs for a literal operation, such as reads, rejects and validates. Rule 20 covers the nouns.
+44. **Intensifiers.** "Critically", "genuinely", "actually", "simply", "deliberately" or "explicitly" where the sentence means the same without the word. Remove the word. Keep it when it changes the claim, as in "explicitly set" against a default, or "deliberately skipped" against an accident.
