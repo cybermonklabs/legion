@@ -20,6 +20,23 @@ func DistinctWords(n int, paragraph string) string {
 	return text.String()
 }
 
+// LimitEndsABatch raises statement_timeout's error when a batch writes more than most slow rows.
+// A sequence keeps evidence of an ended batch because rolling back does not undo nextval.
+func LimitEndsABatch(most int) string {
+	return fmt.Sprintf(`
+		create sequence batches_the_limit_ended;
+		create function limit_ends_a_batch() returns trigger language plpgsql as $$
+		begin
+			if (select count(*) from written where text like 'slow%%') > %d then
+				perform nextval('batches_the_limit_ended');
+				raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
+			end if;
+			return null;
+		end $$;
+		create trigger limit_ends_a_batch after insert on search_items
+			referencing new table as written for each statement execute function limit_ends_a_batch()`, most)
+}
+
 var ExpectedItemsQuery = `
 	select 'issue' as kind, i.key as id, i.project_key as project_key, i.key as issue_key, i.created_by::text as author,
 	       i.created_at as written_at, 'issue' as node_kind, i.key as node_id, i.key as first, i.title as second,

@@ -87,7 +87,7 @@ const searchItemsWorkerIdleQuery = `select set_config('idle_in_transaction_sessi
 // TryDrainSearchItemsQueue runs one batch of the search items worker (api.RunSearchItemsWorker) in a
 // transaction of its own. It answers how many queue rows it took, whether the worker goes on at once
 // with another batch (more), and whether it held the worker's lease, search-items-worker
-// (duty.TryTransactionLease). Where another process's worker batch holds that lease it answers held
+// (duty.TryTransactionLease). Where another process's worker batch holds that lease it answers leased
 // false at once, having taken no row, changed no size and waited on nothing: that batch drains the
 // queue's head for every process, and a second worker that waited on the search items lock for it
 // would hold a pooled connection, its backend and the waiting statement's snapshot, only to drain what
@@ -115,29 +115,29 @@ const searchItemsWorkerIdleQuery = `select set_config('idle_in_transaction_sessi
 // The transaction sets its idle timeout (SearchItemsWorkerIdleTimeout, or s.SearchItemsWorkerIdle
 // where a test sets one) before it tries for the lease, so no moment of it holds the lease without
 // the timeout.
-func (s *Store) TryDrainSearchItemsQueue(ctx context.Context, form versions.Form) (taken int, more, held bool, err error) {
+func (s *Store) TryDrainSearchItemsQueue(ctx context.Context, form versions.Form) (taken int, more, leased bool, err error) {
 	return s.drainSizedSearchItemsBatch(ctx, form, true)
 }
 
-func (s *Store) drainSizedSearchItemsBatch(ctx context.Context, form versions.Form, worker bool) (taken int, more, held bool, err error) {
+func (s *Store) drainSizedSearchItemsBatch(ctx context.Context, form versions.Form, worker bool) (taken int, more, leased bool, err error) {
 	asked := max(int(s.searchItemsQueueRows.Load()), 1)
-	taken, held, took, err := s.drainSearchItemsQueueBatch(ctx, form, asked, worker)
-	if !held || err != nil && (taken == 0 || ReadCancellation(ctx, err) != TimedOut) {
-		return 0, false, held, err
+	batch, err := s.drainSearchItemsQueueBatch(ctx, form, asked, worker)
+	if !batch.leased || err != nil && (batch.taken == 0 || ReadCancellation(ctx, err) != TimedOut) {
+		return 0, false, batch.leased, err
 	}
-	next := nextSearchItemsQueueBatch(asked, taken, took)
+	next := nextSearchItemsQueueBatch(asked, batch.taken, batch.held)
 	if err != nil {
-		next = max(min(next, taken/2), 1)
+		next = max(min(next, batch.taken/2), 1)
 	}
 	s.searchItemsQueueRows.Store(int64(next))
 	switch {
-	case err != nil && taken == 1:
+	case err != nil && batch.taken == 1:
 		return 0, false, true, err
 	case err != nil:
-		slog.Warn(searchItemsBatchEndedLine, "rows", taken, "held", took, "next", next, "error", err)
+		slog.Warn(searchItemsBatchEndedLine, "rows", batch.taken, "held", batch.held, "next", next, "error", err)
 		return 0, true, true, nil
 	}
-	return taken, taken == asked, true, nil
+	return batch.taken, batch.taken == asked, true, nil
 }
 
 func nextSearchItemsQueueBatch(asked, taken int, held time.Duration) int {
@@ -147,36 +147,41 @@ func nextSearchItemsQueueBatch(asked, taken int, held time.Duration) int {
 	return NextTimedBatch(taken, SearchItemsQueueBatch, held, SearchItemsQueueBatchTarget, false)
 }
 
-func (s *Store) drainSearchItemsQueueBatch(ctx context.Context, form versions.Form, rows int, worker bool) (taken int, held bool, took time.Duration, err error) {
+type searchItemsQueueBatchResult struct {
+	taken  int
+	leased bool
+	held   time.Duration
+}
+
+func (s *Store) drainSearchItemsQueueBatch(ctx context.Context, form versions.Form, rows int, worker bool) (searchItemsQueueBatchResult, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
-		return 0, false, 0, fmt.Errorf("begin a batch of the search items queue: %w", err)
+		return searchItemsQueueBatchResult{}, fmt.Errorf("begin a batch of the search items queue: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	if worker {
 		idle := cmp.Or(s.SearchItemsWorkerIdle, SearchItemsWorkerIdleTimeout)
 		if _, err := tx.Exec(ctx, searchItemsWorkerIdleQuery, strconv.FormatInt(idle.Milliseconds(), 10)); err != nil {
-			return 0, false, 0, fmt.Errorf("set the search items worker batch's idle timeout: %w", err)
+			return searchItemsQueueBatchResult{}, fmt.Errorf("set the search items worker batch's idle timeout: %w", err)
 		}
-		if held, err := duty.TryTransactionLease(ctx, tx, searchItemsWorkerLease); err != nil || !held {
-			return 0, false, 0, err
+		if leased, err := duty.TryTransactionLease(ctx, tx, searchItemsWorkerLease); err != nil || !leased {
+			return searchItemsQueueBatchResult{}, err
 		}
 	}
 	if err := lockSearchItems(ctx, tx); err != nil {
-		return 0, true, 0, err
+		return searchItemsQueueBatchResult{leased: true}, err
 	}
 	locked := s.clk().Now()
-	defer func() { took = s.clk().Now().Sub(locked) }()
 	savepoint, err := tx.Begin(ctx)
 	if err != nil {
-		return 0, true, 0, fmt.Errorf("set the savepoint of a batch of the search items queue: %w", err)
+		return searchItemsQueueBatchResult{leased: true}, fmt.Errorf("set the savepoint of a batch of the search items queue: %w", err)
 	}
-	batch, failed := DrainSearchItemsQueueIn(ctx, savepoint, form, rows)
+	batch, failed := drainSearchItemsQueueIn(ctx, savepoint, form, rows)
 	switch {
 	case failed == nil:
 		if err := savepoint.Commit(ctx); err != nil {
-			return 0, true, 0, fmt.Errorf("release the savepoint of a batch of the search items queue: %w", err)
+			return searchItemsQueueBatchResult{leased: true}, fmt.Errorf("release the savepoint of a batch of the search items queue: %w", err)
 		}
 	case batch.Taken == 1 && ReadCancellation(ctx, failed) == TimedOut:
 		err := savepoint.Rollback(ctx)
@@ -184,16 +189,16 @@ func (s *Store) drainSearchItemsQueueBatch(ctx context.Context, form versions.Fo
 			_, err = tx.Exec(ctx, moveSearchItemToQueueEndQuery, batch.first.kind, batch.first.id)
 		}
 		if err != nil {
-			return 0, true, 0, fmt.Errorf("move %s %s, whose search item the time limit ended alone, to the queue's end: %w", batch.first.kind, batch.first.id, err)
+			return searchItemsQueueBatchResult{leased: true}, fmt.Errorf("move %s %s, whose search item the time limit ended alone, to the queue's end: %w", batch.first.kind, batch.first.id, err)
 		}
 		failed = fmt.Errorf("write the search item of %s %s alone, which now waits at the queue's end: %w", batch.first.kind, batch.first.id, failed)
 	default:
-		return batch.Taken, true, 0, failed
+		return searchItemsQueueBatchResult{taken: batch.Taken, leased: true, held: s.clk().Now().Sub(locked)}, failed
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return 0, true, 0, fmt.Errorf("commit a batch of the search items queue: %w", err)
+		return searchItemsQueueBatchResult{leased: true}, fmt.Errorf("commit a batch of the search items queue: %w", err)
 	}
-	return batch.Taken, true, 0, failed
+	return searchItemsQueueBatchResult{taken: batch.Taken, leased: true, held: s.clk().Now().Sub(locked)}, failed
 }
 
 // SearchItemsBatch is what one batch of the search items worker took, a batch that failed included.
@@ -209,10 +214,14 @@ type SearchItemsBatch struct {
 // most of the time, and with statistics or a plan from then PostgreSQL can read such a list again for
 // each row of a backlog. It tries for no worker's lease, so a caller other than the worker, as
 // cmd/dispatch-seed is, waits for the search items lock whoever holds it.
-func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form, rows int) (batch SearchItemsBatch, err error) {
+func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form, rows int) (SearchItemsBatch, error) {
 	if err := lockSearchItems(ctx, tx); err != nil {
-		return batch, err
+		return SearchItemsBatch{}, err
 	}
+	return drainSearchItemsQueueIn(ctx, tx, form, rows)
+}
+
+func drainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form, rows int) (batch SearchItemsBatch, err error) {
 	queued, err := tx.Query(ctx, drainSearchItemsQueueQuery, rows)
 	if err != nil {
 		return batch, fmt.Errorf("take the search items queue: %w", err)
