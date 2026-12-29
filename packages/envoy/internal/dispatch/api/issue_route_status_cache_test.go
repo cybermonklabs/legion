@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -181,6 +184,16 @@ func TestAnIssueReadAfterTheTTLAsksTheListenerAgain(t *testing.T) {
 		t.Fatalf("the answer is stored for %s from its send, want the answered TTL %s, not the silence TTL %s",
 			expires.Sub(sent), served.rosters.ttl, served.rosters.silenceTTL)
 	}
+	var began time.Time
+	var batch pgx.Batch
+	batch.Queue(`select now() from pg_sleep(0.001)`).QueryRow(func(row pgx.Row) error { return row.Scan(&began) })
+	read := served.queueRouteRoster(&batch)
+	if err := served.deps.Store.Pool.SendBatchInOneTrip(t.Context(), &batch).Close(); err != nil {
+		t.Fatalf("read the stored answer behind another statement of its batch: %v", err)
+	}
+	if !read.now.After(began) {
+		t.Fatalf("the stored answer is judged at %s, when its batch began, not when its own statement ran", read.now)
+	}
 	roster.end("ses-sre")
 	expireStoredRoster(t, served)
 	if got := detailReach(t, handler, key); got != "no_holder null" {
@@ -291,6 +304,73 @@ func TestAnAnswersTTLCountsFromWhenItsCallWasSent(t *testing.T) {
 	_ = readRoster(t, served, context.Background())
 	if got := calls.Load(); got != 2 {
 		t.Fatalf("a read once the answer's TTL had run out made %d listener calls in all, want 2", got)
+	}
+}
+
+type heldSnapshot struct {
+	armed atomic.Bool
+	act   func()
+}
+
+func (*heldSnapshot) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (*heldSnapshot) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (*heldSnapshot) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (h *heldSnapshot) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if (data.SQL == inboxRowsQuery(false) || data.SQL == askSnapshotV2Query) && h.armed.CompareAndSwap(true, false) {
+		h.act()
+	}
+}
+
+func (*heldSnapshot) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func TestAnAskListAnswersNoKeptRouteThatExpiredWhileItHeldItsSnapshot(t *testing.T) {
+	t.Parallel()
+	for _, kept := range []struct {
+		name      string
+		expires   bool
+		wantRoute string
+		wantCalls int32
+	}{
+		{"the kept answer still holds", false, model.RouteLive, 1},
+		{"the kept answer has expired", true, model.RouteNoHolder, 2},
+	} {
+		for index, list := range []string{"the Inbox", "the ask list"} {
+			t.Run(kept.name+"/"+list, func(t *testing.T) {
+				t.Parallel()
+				roster, snapshot := &fakeRoster{}, &heldSnapshot{}
+				roster.set("s1")
+				handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: rosterListenerURL(t, roster), clock: clocktest.Held(), tracer: snapshot})
+				served.rosters.ttl = pastTheRun
+				openAskAs(t, handler, routedIssueKey(t, handler, "session:s1"), "s1", "Routed question?")
+				roundTripSeedRead[json.RawMessage](t, handler, "/api/v1/agents")
+				expireStoredRoster(t, served)
+				before := roster.lookups.Load()
+				snapshot.act = func() {
+					roundTripSeedRead[json.RawMessage](t, handler, "/api/v1/agents")
+					roster.end("s1")
+					if kept.expires {
+						served.rosters.ttl = time.Nanosecond
+					}
+				}
+				snapshot.armed.Store(true)
+				read := dispatchRequest(t, handler, http.MethodGet, routedListTargets[index], nil, "alice")
+				requireRoundTripSeedResponse(t, read, http.StatusOK, "read "+list)
+				if snapshot.armed.Load() {
+					t.Fatalf("%s never read its rows in a batch, so nothing was refreshed behind its snapshot", list)
+				}
+				calls := roster.lookups.Load() - before
+				if want := `"route_status":"` + kept.wantRoute + `"`; !strings.Contains(read.Body.String(), want) || calls != kept.wantCalls {
+					t.Errorf("%s made %d listener calls and answered %s, want %d and %s", list, calls, read.Body.String(), kept.wantCalls, want)
+				}
+			})
+		}
 	}
 }
 
