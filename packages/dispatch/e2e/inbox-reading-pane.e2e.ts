@@ -842,9 +842,11 @@ test("on a phone the reading view answers a decision block, steps and approves a
     await selectRow(page, seed.decisionAskId);
     const block = pane.locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
     await expect(block).toContainText(DECISION_QUESTION);
-    await (await headControls(page)).getByRole("button", { name: "Skip to the answer" }).click();
+    await (await openCardMore(await headControls(page)))
+      .getByRole("menuitem", { name: "Skip to the answer" })
+      .click();
     await expect(block).toBeInViewport();
-    const card = block.locator("article[data-testid^=ask-]");
+    const card = pane.getByTestId(`ask-${seed.decisionAskId}`);
     await card.getByRole("radio", { exact: true, name: "Ledger first" }).click();
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
     await expect
@@ -854,24 +856,29 @@ test("on a phone the reading view answers a decision block, steps and approves a
     await expect(page.locator(`[data-inbox-reading-row="${seed.approvalAskId}"]`)).toBeVisible();
     await expect(pane.getByRole("region", { name: "Document version 4" })).toBeVisible();
     await expect(pane.locator(".dispatch-change-block")).toHaveCount(CHANGED_BLOCKS);
-    await (await headControls(page))
-      .getByRole("button", { exact: true, name: "Next change" })
+    await (await openCardMore(await headControls(page)))
+      .getByRole("menuitem", { exact: true, name: "Next change" })
       .click();
     await expect(pane.locator(".dispatch-change-block").first()).toBeInViewport();
     await assertPageFits(page);
-    await (await headControls(page)).getByRole("button", { exact: true, name: "Approve" }).click();
+    await (await headControls(page))
+      .locator("[data-held-foot]")
+      .getByRole("button", { exact: true, name: "Approve" })
+      .click();
     await expect
       .poll(async () => (await getArtifact(seed.approvalArtifactId, { login: "alice" })).approval)
       .toMatchObject({ state: "approved", version: 4 });
 
     await selectRow(page, seed.firstApprovalAskId);
-    await (await headControls(page))
-      .getByRole("button", { exact: true, name: "Request changes" })
-      .click();
-    const reason = page.getByRole("dialog", { name: "Request changes" });
-    await reason.getByLabel("Reason").fill("Name the rollback path.");
-    await reason.getByRole("button", { exact: true, name: "Request changes" }).click();
-    await expect(reason).toHaveCount(0);
+    const foot = (await headControls(page)).locator("[data-held-foot]");
+    await foot.getByRole("button", { exact: true, name: "Request changes" }).click();
+    await foot
+      .getByRole("textbox", { exact: true, name: "Reason (required)" })
+      .fill("Name the rollback path.");
+    await foot.getByRole("button", { exact: true, name: "Send request for changes" }).click();
+    await expect(page.getByRole("textbox", { exact: true, name: "Reason (required)" })).toHaveCount(
+      0
+    );
     await expect
       .poll(
         async () =>
@@ -945,7 +952,9 @@ test("on a phone Skip to the answer slides the strip away @phone @phone-only", a
     await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
     const scroller = paneScroller(page);
     const start = await scroller.evaluate((element) => element.scrollTop);
-    await (await headControls(page)).getByRole("button", { name: "Skip to the answer" }).click();
+    await (await openCardMore(await headControls(page)))
+      .getByRole("menuitem", { name: "Skip to the answer" })
+      .click();
     await expect
       .poll(() => scroller.evaluate((element) => element.scrollTop))
       .toBeGreaterThan(start);
@@ -1321,13 +1330,13 @@ test("an approval whose Verification changed since its request is approved from 
         width + 0.5
       );
 
-      const specChip = head.locator('button[aria-haspopup="dialog"]');
-      await expect(specChip, "More does not show the approved spec's chip").toHaveText(
+      const specLine = head.locator("[data-inbox-approval-line] [data-inbox-approval-state]");
+      await expect(specLine, "the card's approval line does not show the approved spec").toHaveText(
         "Approved v1"
       );
-      await specChip.click();
+      await (await openCardMore(head)).locator("[data-ask-reviews]").click();
       const reviews = page.getByRole("dialog", { name: "Reviews" });
-      await expect(reviews, "More's spec chip does not open the Reviews dialog").toBeVisible();
+      await expect(reviews, "More's Reviews does not open the Reviews dialog").toBeVisible();
       await reviews.getByRole("button", { exact: true, name: "Close" }).click();
       await expect(reviews, "the Reviews dialog stays open after Close").toHaveCount(0);
     }
@@ -1430,6 +1439,11 @@ test("on a phone the item names a two-digit version whole and the strip keeps a 
             awaits,
             `${caseLabel}: the waiting state has the wrong title`
           ).toHaveAttribute("title", awaitsText);
+          await expect(
+            approvalItem(page).getByRole("region", { name: /^Document version \d+$/ }),
+            `${caseLabel}: the item draws no document`
+          ).toBeVisible();
+          await awaits.scrollIntoViewIfNeeded();
           const label = await awaits.evaluate(readDrawnText, { allowEllipsis: false, width });
           expect
             .soft(
@@ -1441,7 +1455,12 @@ test("on a phone the item names a two-digit version whole and the strip keeps a 
             .soft(label.right, `${caseLabel}: the waiting label ends past the screen`)
             .toBeLessThanOrEqual(width + 0.5);
 
+          await paneScroller(page).evaluate((scroller) => scroller.scrollTo({ top: 0 }));
           const strip = readingView(page).locator("[data-inbox-reading-bar]");
+          await expect(
+            strip,
+            `${caseLabel}: the strip stays away at the column's top`
+          ).not.toHaveAttribute("data-inbox-strip-hidden", "");
           await expect(
             strip.locator("[data-request-awaits]"),
             `${caseLabel}: the strip shows a waiting document`
@@ -1470,7 +1489,7 @@ test("on a phone the item names a two-digit version whole and the strip keeps a 
             if (titleBox === null || previous === null) {
               throw new Error("the strip lost its title or Previous control");
             }
-            const controls = ["Back", "Previous", "Next", "More"].map((name) => {
+            const controls = ["Back", "Previous", "Next"].map((name) => {
               const control = bar.querySelector(`[data-inbox-${name.toLowerCase()}]`);
               if (control === null) throw new Error(`the strip lost its ${name} control`);
               const { left, right, width: controlWidth, height } = control.getBoundingClientRect();
@@ -1503,6 +1522,15 @@ test("on a phone the item names a two-digit version whole and the strip keeps a 
             .soft(fit.titleRight, `${caseLabel}: the strip's title covers Previous`)
             .toBeLessThanOrEqual(fit.previousLeft + 0.5);
           expect.soft(fit.overlap, `${caseLabel}: parts of the strip overlap`).toBe(false);
+          const more = readingView(page).locator("[data-ask-card-head] [data-ask-more]");
+          await expect(more, `${caseLabel}: the card head's More is not visible`).toBeVisible();
+          const moreOnScreen = await more.evaluate((button, screen) => {
+            const { left, right, width: moreWidth, height } = button.getBoundingClientRect();
+            return moreWidth > 0 && height > 0 && left >= 0 && right <= screen + 0.5;
+          }, width);
+          expect
+            .soft(moreOnScreen, `${caseLabel}: the card head's More is not inside the screen`)
+            .toBe(true);
 
           const stripText = await strip.evaluate(readDrawnText, { allowEllipsis: true, width });
           expect
