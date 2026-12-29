@@ -134,10 +134,26 @@ func TestAListenerStartReadsEachSubscribedRecordOnce(t *testing.T) {
 	}
 }
 
-// A start refresh that finds a record already owing a read renews its lease and keeps its
-// sequence, so the answer of a query already in flight settles the record and GitHub is not asked
-// again.
-func TestAStartRefreshKeepsAReadInFlight(t *testing.T) {
+// headAnswers answers each query with the head GitHub has when the query reads it, and counts the
+// reads that GitHub answered with new-head.
+type headAnswers struct {
+	head  string
+	fresh int
+}
+
+func (h *headAnswers) read(asked []PullRequest) Read {
+	if h.head == "new-head" {
+		h.fresh += len(asked)
+	}
+	return readEach(asked, Answer{State: "OPEN", Head: h.head, Base: "main", Mergeable: Mergeable})
+}
+
+// A query that the reader sent before the listener could record webhooks can have read the head
+// before a push that the listener acknowledged while its merge-state store was not ready, so with
+// no debt. A start refresh that finds the record still at the sequence it listed owes a new read,
+// so that query's answer cannot settle the record, and GitHub is asked again and answers the new
+// head: one more read of the record, the named cost of a read in flight across the start.
+func TestAStartRefreshOwesAReadThatAQueryInFlightCannotSettle(t *testing.T) {
 	t.Parallel()
 	p := PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
 	r := newPacedRig(t)
@@ -145,30 +161,35 @@ func TestAStartRefreshKeepsAReadInFlight(t *testing.T) {
 	listener, _, _ := newTestListener(nil)
 	listener.Bucket, listener.Now = r.bucket, func() time.Time { return r.now }
 	listener.Subscribers = namespaceSubscribers{subject: p, session: "s1"}
-	refreshed := false
+	github, refreshed := &headAnswers{head: "old-head"}, false
 	r.answer = func(asked []PullRequest) (Read, error) {
+		read := github.read(asked)
 		if !refreshed {
-			refreshed = true
+			// The query read old-head. GitHub takes a push to new-head, which the listener
+			// acknowledges with no debt while its store is not ready; then the store opens and the
+			// listener starts, before the query's answer is written.
+			refreshed, github.head = true, "new-head"
 			if err := listener.RefreshSubscribed(t.Context()); err != nil {
 				t.Error(err)
 			}
 		}
-		return r.all(asked, Mergeable), nil
+		return read, nil
 	}
 	r.runResolving(2*time.Minute, nil)
 	if !refreshed {
 		t.Fatal("control: the reader sent no query, so no refresh ran while a read was in flight")
 	}
-	if reads := queriesNaming(r, p); reads != 1 || r.record(p).Owed {
-		t.Errorf("a start refresh during a read in flight cost %d reads of %s/%s#%s and left it owed=%t, want 1 read and the record settled",
-			reads, p.Owner, p.Repo, p.Number, r.record(p).Owed)
+	if reads := queriesNaming(r, p); reads != 2 || github.fresh != 1 || r.record(p).Owed {
+		t.Errorf("a start refresh during a read of old-head cost %d reads of %s/%s#%s, %d of them answered with new-head, and left it owed=%t, want 2 reads, 1 of new-head, and the record settled",
+			reads, p.Owner, p.Repo, p.Number, github.fresh, r.record(p).Owed)
 	}
 }
 
 // After a start whose refresh could not see the record's session, the first scan that sees it
-// finds the record already owing a read and a query for it in flight. The scan renews the lease and
-// keeps the sequence, so that answer settles the record and GitHub is not asked again.
-func TestAFirstScanAfterAColdStartKeepsAReadInFlight(t *testing.T) {
+// finds the record still at the sequence the start listed and a query for it in flight, which can
+// have read the head before a push the listener acknowledged with no debt. The scan owes a new
+// read, so that answer cannot settle the record, and GitHub is asked again for the new head.
+func TestAFirstScanAfterAColdStartOwesAReadThatAQueryInFlightCannotSettle(t *testing.T) {
 	t.Parallel()
 	p := PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
 	r := newPacedRig(t)
@@ -179,23 +200,24 @@ func TestAFirstScanAfterAColdStartKeepsAReadInFlight(t *testing.T) {
 		t.Fatal(err)
 	}
 	listener.Subscribers = namespaceSubscribers{subject: p, session: "s1"}
-	scanned := false
+	github, scanned := &headAnswers{head: "old-head"}, false
 	r.answer = func(asked []PullRequest) (Read, error) {
+		read := github.read(asked)
 		if !scanned {
-			scanned = true
+			scanned, github.head = true, "new-head"
 			if err := listener.Scan(); err != nil {
 				t.Error(err)
 			}
 		}
-		return r.all(asked, Mergeable), nil
+		return read, nil
 	}
 	r.runResolving(2*time.Minute, nil)
 	if !scanned {
 		t.Fatal("control: the reader sent no query, so no scan ran while a read was in flight")
 	}
-	if reads := queriesNaming(r, p); reads != 1 || r.record(p).Owed {
-		t.Errorf("the first scan after a cold start, during a read in flight, cost %d reads of %s/%s#%s and left it owed=%t, want 1 read and the record settled",
-			reads, p.Owner, p.Repo, p.Number, r.record(p).Owed)
+	if reads := queriesNaming(r, p); reads != 2 || github.fresh != 1 || r.record(p).Owed {
+		t.Errorf("the first scan after a cold start, during a read of old-head, cost %d reads of %s/%s#%s, %d of them answered with new-head, and left it owed=%t, want 2 reads, 1 of new-head, and the record settled",
+			reads, p.Owner, p.Repo, p.Number, github.fresh, r.record(p).Owed)
 	}
 }
 
@@ -518,15 +540,16 @@ func TestDiscoveryCannotHideASessionThatJoinedOrReturned(t *testing.T) {
 	}
 }
 
-// A record that owed a read at the start's first listing is covered by that read, and is not read
-// again for the start, also when the read settles before the refresh writes the record or before
-// the first scan that sees its session: the read was made after the listener started. A topic
-// record whose discovery was pending at that listing is not covered, since that discovery's
-// catalog can predate the start: the first scan sends the topic to discovery again, one lookup
-// more than the start needs when the catalog did not change. The refresh renews the lease of each
-// subscribed record it lists, so a covered record whose lease lapsed while the listener was down
-// is read at the start, before the first scan.
-func TestAReadOwedAtTheStartListingCoversTheStart(t *testing.T) {
+// A read owed at the start's first listing does not cover the start: its query may have read the
+// pull request before a push that the listener acknowledged while it could record nothing. The
+// start owes each listed canonical record a read at a new sequence, once, at the refresh or at the
+// first scan that sees its session. A read owed at the listing that settles before that costs one
+// more read. A topic record whose discovery was pending at that listing is not covered either,
+// since that discovery's catalog can predate the start: the first scan sends the topic to
+// discovery again, one lookup more than the start needs when the catalog did not change. The
+// refresh renews the lease of each subscribed record it lists, so an owed record whose lease lapsed
+// while the listener was down is read at the start, before the first scan.
+func TestAReadOwedAtTheStartListingDoesNotCoverTheStart(t *testing.T) {
 	t.Parallel()
 	canonical := PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
 	topic := canonical
@@ -534,11 +557,12 @@ func TestAReadOwedAtTheStartListingCoversTheStart(t *testing.T) {
 	for _, tc := range []struct {
 		name                                   string
 		cold, settleInRefresh, pending, lapsed bool
+		early, reads                           int
 	}{
-		{"the read settles between the refresh's listing and its write", false, true, false, false},
-		{"the read settles after a cold refresh, before the first scan", true, false, false, false},
-		{"discovery finishes after the listing, before the first scan", false, false, true, false},
-		{"the lease of the owed record lapsed while the listener was down", false, false, false, true},
+		{"the read settles between the refresh's listing and its write", false, true, false, false, 2, 2},
+		{"the read settles after a cold refresh, before the first scan", true, false, false, false, 1, 2},
+		{"discovery finishes after the listing, before the first scan", false, false, true, false, 1, 1},
+		{"the lease of the owed record lapsed while the listener was down", false, false, false, true, 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -579,9 +603,9 @@ func TestAReadOwedAtTheStartListingCoversTheStart(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.runResolving(ScanInterval, nil)
-			if reads := queriesNaming(r, canonical); reads != 1 || r.record(canonical).Owed {
-				t.Fatalf("the start read %s/%s#%s %d times before its first scan and left it owed=%t, want 1 read and the record settled",
-					canonical.Owner, canonical.Repo, canonical.Number, reads, r.record(canonical).Owed)
+			if reads := queriesNaming(r, canonical); reads != tc.early || r.record(canonical).Owed {
+				t.Fatalf("the start read %s/%s#%s %d times before its first scan and left it owed=%t, want %d reads and the record settled",
+					canonical.Owner, canonical.Repo, canonical.Number, reads, r.record(canonical).Owed, tc.early)
 			}
 			if tc.pending && (lookups != 1 || !r.record(topic).Resolved) {
 				t.Fatalf("control: discovery ran %d times before the first scan and left the topic resolved=%t, want 1 and true", lookups, r.record(topic).Resolved)
@@ -598,9 +622,9 @@ func TestAReadOwedAtTheStartListingCoversTheStart(t *testing.T) {
 			if tc.pending {
 				wantLookups = 2
 			}
-			if reads := queriesNaming(r, canonical); reads != 1 || lookups != wantLookups {
-				t.Errorf("a start and its next two scans read %s/%s#%s %d times and resolved its topic %d times, want 1 and %d",
-					canonical.Owner, canonical.Repo, canonical.Number, reads, lookups, wantLookups)
+			if reads := queriesNaming(r, canonical); reads != tc.reads || lookups != wantLookups {
+				t.Errorf("a start and its next two scans read %s/%s#%s %d times and resolved its topic %d times, want %d and %d",
+					canonical.Owner, canonical.Repo, canonical.Number, reads, lookups, tc.reads, wantLookups)
 			}
 		})
 	}
@@ -738,13 +762,13 @@ func TestADelayedFirstScanAfterAStartWithNoTopicRecordReadsAgain(t *testing.T) {
 	}
 }
 
-// While the write of one record of a topic keeps failing, the topic record stays missing, and each
-// scan that runs only after another record's 90-second lease lapsed takes that record for one whose
-// session returned: it reads it again with no change of session. This is a named limit, with this
-// bound: one more read of a record for each lease period of such a storage failure that a scan
-// starts only after the record's lease lapsed, none while the scans run on time, and one read of the
-// failing record when its writes succeed again. The test pins those counts.
-func TestASiblingWriteFailureReadsARecordAgainOnlyAfterItsLeaseLapsed(t *testing.T) {
+// A failed write of one record of a topic no longer keeps the topic record missing: the scan writes
+// the topic record and keeps in it the record whose return it could not write, so later scans owe
+// that record its return read and take no other record for one whose session returned. A start
+// with no topic record whose first scan runs after the lease of the record it read still reads that
+// record once more (TestADelayedFirstScanAfterAStartWithNoTopicRecordReadsAgain), but later scans
+// delayed past its lease do not, and the failing record is read once when its writes succeed again.
+func TestASiblingWriteFailureRepeatsNoReadOfAWrittenRecord(t *testing.T) {
 	t.Parallel()
 	topic := PullRequest{Owner: "acme", Repo: "site_io", Number: "1", TopicOnly: true}
 	served := PullRequest{Owner: "acme", Repo: "site.io", Number: "1"}
@@ -774,7 +798,7 @@ func TestASiblingWriteFailureReadsARecordAgainOnlyAfterItsLeaseLapsed(t *testing
 	failedScan := func() {
 		t.Helper()
 		if err := listener.Scan(); err == nil {
-			t.Fatal("control: the bucket refused no write, so the scan wrote the topic record")
+			t.Fatal("control: the bucket refused no write of acme/site_io#1")
 		}
 	}
 	for range 2 {
@@ -787,8 +811,8 @@ func TestASiblingWriteFailureReadsARecordAgainOnlyAfterItsLeaseLapsed(t *testing
 		failedScan()
 	}
 	r.runResolving(r.at()+ScanInterval, nil)
-	if s, f := reads(); s != 3 || f != 1 {
-		t.Errorf("two delayed scans and three on time while acme/site_io#1 could not be written read acme/site.io#1 %d times and acme/site_io#1 %d times in all, want 3 (the start's read and one for each delayed scan) and 1", s, f)
+	if s, f := reads(); s != 2 || f != 1 {
+		t.Errorf("two delayed scans and three on time while acme/site_io#1 could not be written read acme/site.io#1 %d times and acme/site_io#1 %d times in all, want 2 (the start's read and the first delayed scan's, with no topic record yet) and 1", s, f)
 	}
 	hooked.refuse[Key(failing)] = 0
 	for range 3 {
@@ -797,7 +821,38 @@ func TestASiblingWriteFailureReadsARecordAgainOnlyAfterItsLeaseLapsed(t *testing
 		}
 		r.runResolving(r.at()+ScanInterval, nil)
 	}
-	if s, f := reads(); s != 3 || f != 2 || lookups != 1 {
-		t.Errorf("once acme/site_io#1 could be written again, acme/site.io#1 was read %d times and acme/site_io#1 %d times in all, and their topic resolved %d times, want 3, 2 and 1", s, f, lookups)
+	if s, f := reads(); s != 2 || f != 2 || lookups != 1 {
+		t.Errorf("once acme/site_io#1 could be written again, acme/site.io#1 was read %d times and acme/site_io#1 %d times in all, and their topic resolved %d times, want 2, 2 and 1", s, f, lookups)
+	}
+}
+
+// A failed write of a record that exists holds back neither the topic record nor its discovery:
+// while every write of acme/site.io#1 fails, discovery finds acme/site_io#1, which has no record
+// yet, makes its record with the topic's session and lease, and the reader reads it.
+func TestAFailedRecordWriteHoldsBackNoDiscoveryOfAnotherRepository(t *testing.T) {
+	t.Parallel()
+	topic := PullRequest{Owner: "acme", Repo: "site_io", Number: "1", TopicOnly: true}
+	known := PullRequest{Owner: "acme", Repo: "site.io", Number: "1"}
+	added := PullRequest{Owner: "acme", Repo: "site_io", Number: "1"}
+	r := newPacedRig(t)
+	r.reader.NewResolver = resolverForPass(func(context.Context, PullRequest) ([]PullRequest, error) {
+		return []PullRequest{known, added}, nil
+	})
+	holdRecords(t, r.bucket, Record{PullRequest: known, Base: "main", OwedSeq: 1, Observed: []string{"s1"}})
+	hooked := &hookBucket{Bucket: r.bucket, refuse: map[string]int{Key(known): 1 << 20}}
+	listener, _, _ := newTestListener(nil)
+	listener.Bucket, listener.Now = hooked, func() time.Time { return r.now }
+	listener.Subscribers = topicSubscribers{subject: topic, sessions: []string{"s1"}}
+	if err := listener.RefreshSubscribed(t.Context()); err == nil {
+		t.Fatal("control: the bucket refused no write of acme/site.io#1 at the start")
+	}
+	for range 4 {
+		if err := listener.Scan(); err == nil {
+			t.Fatal("control: the bucket refused no write of acme/site.io#1")
+		}
+		r.runResolving(r.at()+ScanInterval, nil)
+	}
+	if reads := queriesNaming(r, added); reads != 1 {
+		t.Errorf("while every write of acme/site.io#1 failed, GitHub read acme/site_io#1, which only discovery could find, %d times, want 1", reads)
 	}
 }
