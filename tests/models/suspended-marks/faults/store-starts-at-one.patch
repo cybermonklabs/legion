@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -861,7 +861,7 @@
+@@ -877,7 +877,7 @@
      val isStarted = Set("marks", "mailbox", "log", "places").exists(k => stores.contains(k))
      val y = { ...x, losses: x.losses + 1,
        ids: STORES.mapBy(k => x.ids.get(k) + (if (stores.contains(k)) 1 else 0)),

@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -251,7 +251,7 @@
+@@ -257,7 +257,7 @@
    pure def leaves(r: Record): Record =
      if (r.st == "suspending" and r.open > 0) { ...r, id: r.open, store: 0, open: 0, openStore: 0 } else r
    // The record asks for a report. None from before that counts.

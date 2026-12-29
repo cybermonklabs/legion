@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -666,7 +666,7 @@
+@@ -682,7 +682,7 @@
        else drop(lookAt(x, f, Set(op.s)), f)
      } else {
        val st = if (op.verdict == "ended") "missing" else op.verdict

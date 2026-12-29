@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -639,7 +639,7 @@
+@@ -655,7 +655,7 @@
      val newest = x.newest.get(op.s)
      val isNone = op.answer.st == "none"
      if (about(op) == 0 or (op.serial >= 0 and op.answer.st != "missing" and isProvenEnd(op, x.ids.get("marks")))) "missing"

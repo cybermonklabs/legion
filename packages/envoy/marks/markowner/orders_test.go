@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -404,33 +405,61 @@ func TestNoFirstMarkBesideAnAnswerSeenWhileTheStoreIsAsked(t *testing.T) {
 	}
 }
 
-// The agent sleeps, and its record has come back from before the suspend. Somebody else has ended its mark D as moved. A service that
-// is away keeps an answer to D. The owner starts the agent, and protects its mail with a new mark until it has reported back. In the
-// end the answer to D gets the end of D, with the reason that it had.
+// The owner's record has come back from before the suspend with mark D, and somebody else has ended D as moved. The owner writes that
+// end again with its reason, whatever goes up before it. An agent that starts gets a new mark at once, which protects its mail and its
+// role until it has reported back. A suspend without a mark is given up, and the next one gets its mark.
 func TestARestoredRecordKeepsTheEndOfSomebodyElse(t *testing.T) {
 	t.Parallel()
 	mark, roles := keyOf(native.MarkKindMark, session), keyOf(native.MarkKindRoles, session)
-	for name, record := range map[string]marks.Agent{
-		"the record names D":               {State: marks.AgentStarting, ReportID: "1", MarkID: orderD, MarkStore: "one", MayHaveAnswers: true},
-		"the record is from before D":      {State: marks.AgentStarting, ReportID: "1", MayHaveAnswers: true},
-		"a restored suspend from before D": {State: marks.AgentSuspending, MayHaveAnswers: true},
+	for name, row := range map[string]struct {
+		record               marks.Agent
+		isAnswered, protects bool
+	}{
+		"starting, and the record names D":                 {marks.Agent{State: marks.AgentStarting, ReportID: "1", MarkID: orderD, MarkStore: "one", MayHaveAnswers: true}, true, false},
+		"starting, from before D":                          {marks.Agent{State: marks.AgentStarting, ReportID: "1", MayHaveAnswers: true}, true, true},
+		"starting, from before D, and no answer is left":   {marks.Agent{State: marks.AgentStarting, ReportID: "1", MayHaveAnswers: true}, false, true},
+		"suspending, from before D":                        {marks.Agent{State: marks.AgentSuspending, MayHaveAnswers: true}, true, false},
+		"suspending, from before D, and no answer is left": {marks.Agent{State: marks.AgentSuspending}, false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
+			var writes []string
 			begins(t, func(r *rig) {
 				r.keepsAnswers = true
 				r.revision = 9
 				r.values[mark] = marks.Found{Data: r.markData(orderD, native.MarkStateEnded, native.MarkEndMoved), Revision: 9}
-				r.values[roles] = marks.Found{Data: r.encoded(native.Answer{ID: orderD, State: native.AnswerStateNone}), Revision: 7}
-				r.record.agents[session] = record
+				if row.isAnswered {
+					r.values[roles] = marks.Found{Data: r.encoded(native.Answer{ID: orderD, State: native.AnswerStateNone}), Revision: 7}
+				}
+				r.record.agents[session] = row.record
+				r.overtakes = func(_ string, _ markstore.Look, m native.Mark) {
+					id := "new"
+					if m.ID == orderD {
+						id = "D"
+					}
+					writes = append(writes, id+" "+m.State+" "+m.Reason)
+				}
 			}, func(r *rig) {
 				r.after(20 * time.Second)
+				first := slices.Clone(writes)
 				for range 12 {
 					r.after(markowner.PassEvery)
 					r.record.changes(reportsBack)
 				}
-				id, reason := r.endStored()
-				require.Equal(r, []string{orderD, native.MarkEndMoved}, []string{id, reason}, "an answer waits for the end of that mark, which has a reason of its own")
+				r.keeps(false)
+				r.set(func() { delete(r.values, roles) })
+				r.after(4 * markowner.PassEvery)
+				isAtRest := r.record.get().IsAtRest()
+				all := slices.Clone(writes)
+				r.record.changes(marks.Agent.Suspend)
+				_ = r.loop.Look(r.Context(), session)
+				r.after(2 * markowner.PassEvery)
+				key, _ := native.DecodeMark(r.hub.values[mark].Data)
 				r.failures = nil
+				require.Contains(r, all, "D ended moved", "the owner writes that end again")
+				require.NotContains(r, all, "D ended resumed", "with its reason")
+				require.Equal(r, row.protects, slices.Contains(first, "new stands "), "a new mark protects an agent that starts, and no other")
+				require.True(r, isAtRest)
+				require.Equal(r, native.MarkStateStands, key.State, "the next suspend gets its mark")
 			})
 		})
 	}
@@ -676,4 +705,37 @@ func TestWhatAPassFindsIsKeptWhereItsSaveIsRefused(t *testing.T) {
 		require.True(r, rest)
 		require.Equal(r, orderD, id)
 	})
+}
+
+// The agent sleeps, and fan-out has ended its mark as moved. An old process of the owner had decided on an end before the servers lost
+// the last writes of the store without a word. Its write lands on a number that they have given out again, over fan-out's end. The
+// reason and the time of that end are lost. The agent starts all the same.
+func TestAnAgentStartsWhereAnOldEndHasReplacedTheOneOfItsMark(t *testing.T) {
+	t.Parallel()
+	mark := keyOf(native.MarkKindMark, session)
+	for name, isSame := range map[string]bool{"an old end of the same mark": true, "an old end of another mark": false} {
+		t.Run(name, func(t *testing.T) {
+			begins(t, nil, func(r *rig) {
+				r.freezes()
+				asleep := r.record.get().MarkID
+				id := orderX
+				if isSame {
+					id = asleep
+				}
+				r.set(func() {
+					r.revision++
+					r.values[mark] = marks.Found{Data: r.markData(asleep, native.MarkStateEnded, native.MarkEndMoved), Revision: r.revision}
+				})
+				_, err := r.hub.Set(r.Context(), r.hub.store, markstore.Look{Key: mark, Found: r.values[mark]}, native.Mark{State: native.MarkStateEnded, ID: id, At: time.Now(), Reason: native.MarkEndGaveUp})
+				require.NoError(r, err)
+				r.after(markowner.PassEvery + 10*time.Second)
+				require.Equal(r, marks.AgentStarting, r.record.get().State)
+				stands, _ := native.DecodeMark(r.hub.values[mark].Data)
+				require.Equal(r, native.MarkStateStands, stands.State, "a new mark keeps its role until it has reported back")
+				r.record.changes(reportsBack)
+				r.tenMinutes()
+				require.True(r, r.record.get().IsAtRest())
+			})
+		})
+	}
 }

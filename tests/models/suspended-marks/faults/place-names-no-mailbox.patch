@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -135,7 +135,7 @@
+@@ -136,7 +136,7 @@
      if (isBroken) { ...x, broken: x.broken.union(Set(property)) } else x
    pure def sees(x: World, situation: str, isReached: bool): World =
      if (isReached) { ...x, seen: x.seen.union(Set(situation)) } else x

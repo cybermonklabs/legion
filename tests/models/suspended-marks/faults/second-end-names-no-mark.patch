@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -536,7 +536,7 @@
+@@ -552,7 +552,7 @@
    pure def operatorEnds(x: World, s: str): World = begin(x, "O", { ...IDLE, kind: "end", s: s })
    pure def endStep(x: World, op: Op): World = {
      val mark = x.marks.get(op.s)

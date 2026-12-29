@@ -1,11 +1,11 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -419,7 +419,7 @@
+@@ -432,7 +432,7 @@
+       else if (r.st == "running" and r.mustReport and not(isUnanswered(r, op.mark))) drop(x, p)
        // An end by somebody else of a mark that the record does not name is written again in its place, before any other end.
-       else if (r.st == "running" and op.mark.st == "ended" and op.mark.stays and op.mark.word == 0 and not(names(r, op.mark.id)))
-         go(x, p, { ...op, verdict: "again" })
+       else if (r.st == "running" and isOthers(op.mark)) go(x, p, { ...op, was: nextEnd(r), id: op.mark.id, verdict: "again" })
 -      else if (r.st == "running" and isOn(op.mark))
 +      else if (Set("running", "started").contains(r.st) and isOn(op.mark))
-         go(y, p, { ...op, was: endId(r), id: own, verdict: if (own == op.mark.id) "end" else "over" })
+         go(y, p, { ...op, was: nextEnd(r), id: own, verdict: if (own == op.mark.id) "end" else "over" })
        else if (r.st == "running" and isUnanswered(r, op.mark)) {
          val z = named(x, op.s, op.mark)

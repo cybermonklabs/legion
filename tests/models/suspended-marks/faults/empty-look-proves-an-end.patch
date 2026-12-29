@@ -1,10 +1,10 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -429,7 +429,7 @@
-       }
-       else if (isOwed(r) and op.mark.st == "ended" and op.mark.id != endId(r) and isAwaited(x, op.s, op.mark.id))
-         drop(setRecord(x, op.s, owesKnown(r, op.mark.id)), p)
--      else if (isOwed(r)) go(y, p, { ...op, was: endId(r), id: own, verdict: "over" })
+@@ -443,7 +443,7 @@
+       // The last end that the store has taken stays there while an answer waits for it.
+       else if (isOwed(r) and op.mark.st == "ended" and op.mark.id != nextEnd(r) and isAwaited(x, op.s, op.mark.id))
+         drop(if (r.isOver and op.mark.id == r.id) x else setRecord(x, op.s, owesKnown(r, op.mark.id)), p)
+-      else if (isOwed(r)) go(y, p, { ...op, was: nextEnd(r), id: own, verdict: "over" })
 +      else if (isOwed(r)) drop(leavesNoStray(setRecord(x, op.s, over(r, endId(r))), op.s), p)
        else if (r.st == "running" and not(r.drains)) drop(x, p)
        else if (r.st == "running" and left == 0) (if (r.asks) go(x, p, { ...op, verdict: "rest" }) else drop(setRecord(x, op.s, { ...r, asks: true }), p))

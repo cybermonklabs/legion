@@ -1,11 +1,11 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -172,7 +172,7 @@
+@@ -177,7 +177,7 @@
    // owner has answered says nothing any more.
    pure def isUnanswered(r: Record, mark: Mark): bool = mark.st == "ended" and mark.word > 0 and mark.word != r.word
    pure def isEndedBy(r: Record, mark: Mark): bool =
 -    if (mark.word > 0) isUnanswered(r, mark) else mark.st == "ended" and mark.stays and names(r, mark.id)
 +    if (mark.word > 0) isUnanswered(r, mark) else mark.st == "ended" and names(r, mark.id)
-   pure def isOwed(r: Record): bool = r.st == "running" and ((ownId(r) > 0 and not(r.isOver)) or (r.found > 0 and not(r.mustReport)))
+   pure def isOwed(r: Record): bool = r.st == "running" and (dueId(r) > 0 or (r.found > 0 and not(r.mustReport)))
    // Only answers to its last marks can be left of an agent that runs and is owed no end. It is at rest without them.
    pure def isOwedNothing(r: Record): bool = r.st == "running" and not(isOwed(r))

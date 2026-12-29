@@ -50,6 +50,7 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
   Its reader can stop before a block of the store that its server cannot open, and then it brings no mark at all.
 
 - **The owner's record:** it names a mark before a process writes it, as the open one beside the mark in force.
+  It holds each end by somebody else that the owner has to write again, also one of a mark that it does not name, before a mark goes over that end.
   An end of either one ends the suspend.
   A suspend that is in progress has one mark, which one process writes once.
   Where a look does not show that mark, the suspend is given up.
@@ -70,7 +71,7 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
   Both processes begin acts, in any order, and either can begin one while the other pauses within its own.
   TLC visits every state that these steps reach, and takes states as one that differ only in what no later step reads.
   That merging takes one thing for granted: ids and revisions are compared only for being the same, never as higher or lower.
-  Five properties cannot break there, since it lacks the acts that they judge: `workingKeepsRole`, `endHolds`, `lateEndHarmless`, `listStays` and `wakesTold`.
+  Six properties cannot break there, since it lacks the acts that they judge: `workingKeepsRole`, `endHolds`, `lateEndHarmless`, `listStays`, `wakesTold` and `othersEndStays`.
 
 - **By chance:** everything else.
   A search takes random orders of steps from the start states in `WORLDS`, each with the acts that `SCENES` allows it.
@@ -96,7 +97,7 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
 | `wakesTold` | An agent hears of mail that ended unread or was lost while it slept. |
 | `answerStays` | No service removes its answer to the mark of a frozen agent, unless somebody had let that suspend go when the service read the mark. |
 | `answersGo` | Once the store of marks answers, the record of each agent that works comes to rest, also beside a reader of the owner that stands still. Once that reader goes on too, no answer of it is left. |
-| `othersEndStays` | The owner writes its own end over one that somebody else than an operator has written only under that one's id. Once every part runs, no such end is left beside an agent that works. |
+| `othersEndStays` | The owner writes its own end over one that somebody else than an operator has written only under that one's id. Once every part runs, no such end is left beside an agent that works, and each one over which a mark of the owner went has been written again. |
 | `foundEndsAfterAReport` | An owner that found a mark which its record did not name ends it only once the agent has reported since, also where an answer to that mark has come first. |
 | `wakesWithoutItsOwner` | While no process of the owner runs, mail that comes for a frozen agent is answered "mail waits", also after a loss of its mark. |
 
@@ -138,6 +139,15 @@ It then notes the mark beside its own in the record, and ends it after the agent
 While the owner's reader stands still, the mark and the answers to it stay.
 The model does not count that as proved: it names such sessions in `strays`, and demands the end as soon as the reader goes on.
 A mark that stands beside such a record for any other reason breaks the property at once.
+
+`othersEndStays` says nothing in two cases:
+
+- **A write that had read another value.**
+  The servers lose the last value of a key without a word, and give its number to an end by somebody else.
+  A write of the owner that was on its way over the lost value then lands over that end, and nobody has seen it.
+  This is a limit that is still open, not one that is accepted.
+
+- **A record that comes back from before the owner noted such an end.**
 
 ### The record and the runtime
 
@@ -254,10 +264,6 @@ A loss of the role service's leases together with its keys of suspended roles be
 
 - The mailbox of a session that this one replaced.
   Mail also waits while that mailbox is not finished, which the read service judges.
-
-- An end by somebody else of a mark that the record of a sleeping agent does not name, as after a restore of that record.
-  The owner notes that end before its new mark goes over it, and writes it again once the agent runs, which the two searches and the tests of `packages/envoy/marks` show.
-  In the model the new mark takes its place, and that end is over.
 
 - Answers that nobody can decode.
   The owner begins no suspend beside such an answer, which the tests of `packages/envoy/marks/markowner` show.

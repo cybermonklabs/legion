@@ -231,7 +231,24 @@ module suspended_marks_record_test {
     .expect(w.records.get("a").mustReport and kept(w, "a")).then(do(doze(w, "a"))).then(asks("P", "mark")).expect(w.records.get("a").st == "starting" and kept(w, "a"))
     .then(rests).expect(w.broken == Set())
 
+  // The record comes back from before the suspend, and fan-out has ended its mark. The agent sleeps, so a new mark goes over that end.
+  // Once the agent works, its owner writes that end again after its own.
+  run newMarkOwesTheEndUnderItTest = from(asleep).then(do(putEnded(w, "a", w.marks.get("a"), "session"))).then(do(restoreRecord(w, "a", "running", false)))
+    .then(asks("P", "mark")).expect(w.marks.get("a").st == "ended").then(asks("P", "mark")).expect(w.marks.get("a").st == "stands" and w.marks.get("a").id != 1)
+    .then(rests).expect(w.broken == Set())
+  // The same while the agent works, and its owner suspends it. The suspend is given up, since that end comes first.
+  run suspendGivesWayToTheEndOfAnotherMarkTest = from(asleep).then(do(forgotten(w))).then(do(putEnded(w, "a", w.marks.get("a"), "session")))
+    .then(do(suspend(w, "P"))).expect(w.records.get("a").st == "suspending").then(asks("P", "mark"))
+    .expect(w.records.get("a").st == "running" and w.marks.get("a").stays).then(asks("P", "mark")).expect(w.marks.get("a").id == 1 and not(w.marks.get("a").stays))
+    .then(rests).expect(w.broken == Set())
+  // The owner's end of its own mark is there, and an answer waits for it. Another end that it owes waits for that answer, and nothing is
+  // written meanwhile.
+  run takenEndStaysWhileAnAnswerWaitsTest = from({ ...asleep, sleeping: Set("b"), marks: asleep.marks.setBy("a", m => { ...m, st: "ended" }),
+      records: asleep.records.setBy("a", r => { ...rest(r), st: "running", id: 1, isOver: true, drains: true, debts: Set(9) }) })
+    .then(asks("P", "mark")).then(asks("P", "mark")).expect(w.marks.get("a").rev == asleep.marks.get("a").rev and w.records.get("a").isOver)
+    .then(rests).expect(w.broken == Set() and isAtRest(settle(w).records.get("a")))
+
   // Fan-out has ended a mark that the record does not know. Its owner writes that end again, and its own one only then.
   run endBySomebodyElseIsWrittenAgainTest = from(asleep).then(do(forgotten(w))).then(do(putEnded(w, "a", w.marks.get("a"), "session")))
-    .expect(w.marks.get("a").stays).then(asks("P", "mark")).expect(not(w.marks.get("a").stays) and w.marks.get("a").id == 1).then(rests).expect(w.broken == Set())
+    .expect(w.marks.get("a").stays).then(asks("P", "mark")).then(asks("P", "mark")).expect(not(w.marks.get("a").stays) and w.marks.get("a").id == 1).then(rests).expect(w.broken == Set())
 }

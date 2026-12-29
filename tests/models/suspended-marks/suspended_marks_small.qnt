@@ -37,7 +37,7 @@ module suspended_marks_small {
     if (op.kind == "idle" or (isStale and (op.at == 3 or op.verdict == "rest"))) S::IDLE
     else { ...op, isStale: isStale, mark: mark, complete: { ...op.complete, rev: if (op.complete.rev != x.complete.get("a").rev) OLD else if (op.complete.rev > 0) 1 else 0 },
       gen: 1,
-      was: if (op.was == (if (op.verdict == "mark") x.records.get("a").id else S::endId(x.records.get("a")))) op.was else 0 }
+      was: if (op.was == (if (op.verdict == "mark") x.records.get("a").id else S::nextEnd(x.records.get("a")))) op.was else 0 }
   }
   // Answers of one content are told apart by their order alone.
   pure def plainAnswer(answers: Set[S::Answer], a: S::Answer): S::Answer =
@@ -71,7 +71,7 @@ module suspended_marks_small {
     val oldRoles = older(r, x.oldRoles.get("a"))
     val mails = oldMail.union(Set(x.mail.get("a"), r.mail))
     val roles = oldRoles.union(Set(x.roles.get("a"), r.roles))
-    val ids = mails.union(roles).map(a => a.id).union(Set(r.id, r.open, r.found, m.id, b.id)).union(stale.map(l => l.id))
+    val ids = mails.union(roles).map(a => a.id).union(Set(r.id, r.open, r.found, m.id, b.id)).union(r.debts).union(x.replaced.get("a")).union(stale.map(l => l.id))
       .union(Set("P", "Q").map(t => ops.get(t).id)).union(Set("P", "Q").map(t => ops.get(t).was)).union(Set("P", "Q").map(t => ops.get(t).mark.id))
       .filter(i => i > 0 and i != S::DAMAGED)
     val words = Set(r.word, m.word, b.word).union(stale.map(l => l.word)).union(Set("P", "Q").map(t => ops.get(t).mark.word)).filter(i => i > 0)
@@ -82,6 +82,7 @@ module suspended_marks_small {
       news: S::ready.news, todo: S::ready.todo, follows: S::ready.follows, asked: S::ready.asked,
       age: 0, seen: Set(), ended: Set(), owed: x.owed, gap: S::ready.gap, told: if (r.st == "running") Set() else x.told,
       closed: if (r.st == "running") Set() else x.closed,
+      replaced: x.replaced.setBy("a", old => old.map(id => place(ids, id))),
       strange: x.strange.setBy("a", id => if (id == 0) 0 else 1), strays: x.strays, reported: if (S::awaits(r)) x.reported else Set(),
       lists: S::ready.lists, passed: S::ready.passed, nextSig: S::ready.nextSig, nextId: ids.size(),
       seqs: x.seqs.set("log", S::ready.passed).set("marks", if (m.rev == x.seqs.get("marks")) 2 else 3)
@@ -94,7 +95,7 @@ module suspended_marks_small {
       complete: x.complete.setBy("a", c => { ...c, rev: if (c.rev > 0) 1 else 0 }),
       mail: x.mail.setBy("a", a => answer(mails, a)), roles: x.roles.setBy("a", a => answer(roles, a)),
       oldMail: x.oldMail.set("a", oldMail.map(a => answer(mails, a))), oldRoles: x.oldRoles.set("a", oldRoles.map(a => answer(roles, a))),
-      records: x.records.set("a", { ...r, id: place(ids, r.id), open: place(ids, r.open), found: named(r.found), word: place(words, r.word), mail: answer(mails, r.mail), roles: answer(roles, r.roles) }),
+      records: x.records.set("a", { ...r, id: place(ids, r.id), open: place(ids, r.open), found: named(r.found), debts: r.debts.map(d => place(ids, d)), word: place(words, r.word), mail: answer(mails, r.mail), roles: answer(roles, r.roles) }),
       ops: x.ops.keys().mapBy(t => if (Set("P", "Q").contains(t)) { val op = ops.get(t)
         { ...op, id: place(ids, op.id), was: named(op.was), mark: { ...op.mark, id: place(ids, op.mark.id), word: word(op.mark) } } } else S::IDLE) }
   }

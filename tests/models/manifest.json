@@ -2436,6 +2436,12 @@
           "tests": ["damagedMarkHearsMailWithoutItsOwnerTest"]
         },
         {
+          "name": "new-mark-forgets-the-end-under-it",
+          "patch": "tests/models/suspended-marks/faults/new-mark-forgets-the-end-under-it.patch",
+          "violates": "holdsInEachRun",
+          "tests": ["newMarkOwesTheEndUnderItTest"]
+        },
+        {
           "name": "end-by-somebody-else-is-left",
           "patch": "tests/models/suspended-marks/faults/end-by-somebody-else-is-left.patch",
           "violates": "holdsInEachRun",
@@ -2934,6 +2940,7 @@
               "name": "save-faults",
               "part": "scripted",
               "members": [
+                "new-mark-forgets-the-end-under-it",
                 "save-over-a-changed-record"
               ]
             },

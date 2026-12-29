@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -392,7 +392,7 @@
+@@ -405,7 +405,7 @@
    }
    pure def leftOf(x: World, s: str): int = if (x.mail.get(s).st != "missing") x.mail.get(s).id else x.roles.get(s).id
    pure def markStep(from: World, p: str, op: Op): World = {

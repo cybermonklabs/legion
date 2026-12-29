@@ -1,9 +1,9 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -421,7 +421,7 @@
-         go(x, p, { ...op, verdict: "again" })
+@@ -434,7 +434,7 @@
+       else if (r.st == "running" and isOthers(op.mark)) go(x, p, { ...op, was: nextEnd(r), id: op.mark.id, verdict: "again" })
        else if (r.st == "running" and isOn(op.mark))
-         go(y, p, { ...op, was: endId(r), id: own, verdict: if (own == op.mark.id) "end" else "over" })
+         go(y, p, { ...op, was: nextEnd(r), id: own, verdict: if (own == op.mark.id) "end" else "over" })
 -      else if (r.st == "running" and isUnanswered(r, op.mark)) {
 +      else if (r.st == "running" and not(isAtRest(r)) and isUnanswered(r, op.mark)) {
          val z = named(x, op.s, op.mark)
