@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -209,6 +210,25 @@ func TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld(t 
 			}
 			if code := p.Cmd.ProcessState.ExitCode(); code != 1 {
 				t.Fatalf("Dispatch exited %d, want 1 from the Serve failure its closed socket made:\n%s", code, out)
+			}
+			var opened, closed githubrate.Receipt
+			for line := range strings.Lines(out) {
+				var receipt githubrate.Receipt
+				if json.Unmarshal([]byte(line), &receipt) != nil || receipt.Schema != githubrate.ReceiptSchema {
+					continue
+				}
+				switch receipt.Kind {
+				case "open":
+					opened = receipt
+				case "close":
+					closed = receipt
+				}
+			}
+			if opened.Instance == "" || opened.Instance != closed.Instance || closed.Sequence <= opened.Sequence {
+				t.Errorf("the forced exit lost its receipt close: open %+v, close %+v:\n%s", opened, closed, out)
+			}
+			if !strings.Contains(out, `level=WARN msg="dispatch: /metrics ends with the server's listener"`) {
+				t.Errorf("the closed listener did not report its failed metrics handover:\n%s", out)
 			}
 			t.Logf("Dispatch exited %s after its Serve failure and %s after SIGTERM", exited.Sub(failed), exited.Sub(signalled))
 			end := failed.Add(failedStopWrite)

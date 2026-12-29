@@ -32,13 +32,10 @@ import (
 )
 
 func (state *startupState) startAccessLines() func() {
-	lines := accesslog.NewLines(os.Stderr, state.met, accessLineCap, accessByteCap)
-	state.accessLines = lines
-	restore := accesslog.SetOutput(lines)
-	return func() {
-		lines.Close(accessDrainBound)
-		restore()
-	}
+	outcomes := accesslog.NewLineCounter(state.met, accesslog.LinesMetric, "Access lines")
+	state.accessLines = accesslog.NewLines(os.Stderr, outcomes, accessLineCap, accessByteCap)
+	accesslog.SetOutput(state.accessLines)
+	return func() { closeAccessLines(state.accessLines, accessDrainBound) }
 }
 
 func (state *startupState) listenWhileStarting() {
@@ -75,7 +72,7 @@ func (state *startupState) exitBoot() {
 	if state.registration != nil {
 		deregisterAfterDrain(state.registration)()
 	}
-	state.accessLines.Close(accessDrainBound)
+	closeAccessLines(state.accessLines, accessDrainBound)
 	if state.boot.MigrateStep && state.signals.Err() != nil {
 		slog.Info("dispatch: stopped before opening application routes")
 		state.exit(0)
@@ -321,7 +318,7 @@ func (state *startupState) serve() {
 		state.serveErr = startServing(ctx, cancel, state.server, state.listener)
 	}
 	exitDeadline, err := serveUntilStopped(ctx, cancel, state.server, state.serveErr, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe), state.accessLines)
+		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe), state.accessLines, state.beginStop)
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)

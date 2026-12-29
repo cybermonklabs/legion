@@ -137,6 +137,12 @@ const heldStandardErrorFD = 3
 
 const stopEndedLine = "dispatch: the ordered stop and its deferred cleanup ended"
 
+func (state *startupState) reportStopEnded() {
+	if state.holdLines {
+		slog.Info(stopEndedLine)
+	}
+}
+
 func (state *startupState) startEventLines() {
 	if state.holdLines {
 		holdStandardError()

@@ -3,14 +3,20 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"sync/atomic"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -71,6 +77,91 @@ const (
 
 const accessDrainBound = 5 * time.Second
 
+const (
+	logLineCap = 4096
+	logByteCap = 8 << 20
+)
+
+const logExitMargin = 500 * time.Millisecond
+
+type switchedLines struct {
+	current atomic.Pointer[accesslog.Lines]
+}
+
+func (s *switchedLines) Write(line []byte) (int, error) { return s.current.Load().Write(line) }
+
+func (state *startupState) startLogLines() func() {
+	outcomes := accesslog.NewLineCounter(state.met, accesslog.DiagnosticLinesMetric, "Log lines other than access lines")
+	state.diagnostics = accesslog.NewLines(os.Stderr, outcomes, logLineCap, logByteCap)
+	state.stopReport = accesslog.NewLines(os.Stderr, outcomes, logLineCap, logByteCap)
+	state.log.current.Store(state.diagnostics)
+	slog.SetDefault(slog.New(slog.NewTextHandler(&state.log, nil)))
+	return state.closeLogLines
+}
+
+func (state *startupState) closeLogLines() {
+	by := time.Now().Add(accessDrainBound)
+	if exit := state.exitDeadline.Add(shutdownExitReserve - logExitMargin); !state.exitDeadline.IsZero() && exit.Before(by) {
+		by = exit
+	}
+	state.log.current.Store(state.stopReport)
+	state.diagnostics.Close(max(0, time.Until(by)))
+	state.stopReport.Close(max(0, time.Until(by)))
+}
+
+func (state *startupState) beginStop() {
+	state.log.current.Store(state.stopReport)
+	if err := serveMetricsUntilExit(state.listener, state.met.Handler()); err != nil {
+		slog.Warn("dispatch: /metrics ends with the server's listener", "error", err)
+	}
+}
+
+func serveMetricsUntilExit(listener net.Listener, metrics http.Handler) error {
+	tcp, ok := listener.(*net.TCPListener)
+	if !ok {
+		return fmt.Errorf("a %T has no TCP socket to duplicate", listener)
+	}
+	socket, err := duplicateListenerSocket(tcp)
+	if err != nil {
+		return err
+	}
+	defer socket.Close()
+	kept, err := net.FileListener(socket)
+	if err != nil {
+		return err
+	}
+	mux := http.NewServeMux()
+	metricsPath.Handle(mux, metrics)
+	mux.HandleFunc("/", routes.RefuseWhileStarting)
+	server := newHTTPServer(refuseContentSniffing(mux), time.Now, nil)
+	go func() { _ = server.Serve(kept) }()
+	return nil
+}
+
+func duplicateListenerSocket(tcp *net.TCPListener) (*os.File, error) {
+	raw, err := tcp.SyscallConn()
+	if err != nil {
+		return nil, err
+	}
+	var fd int
+	var duplicateErr error
+	if err := raw.Control(func(original uintptr) {
+		fd, duplicateErr = unix.FcntlInt(original, unix.F_DUPFD_CLOEXEC, 0)
+	}); err != nil {
+		return nil, err
+	}
+	if duplicateErr != nil {
+		return nil, duplicateErr
+	}
+	return os.NewFile(uintptr(fd), "dispatch-metrics"), nil
+}
+
+func closeAccessLines(lines *accesslog.Lines, bound time.Duration) {
+	if abandoned := lines.Close(bound); abandoned > 0 {
+		slog.Warn("dispatch: access lines abandoned at shutdown", "lines", abandoned, "bound", bound.String())
+	}
+}
+
 func startServing(ctx context.Context, cancel context.CancelFunc, server *http.Server, listener net.Listener) <-chan error {
 	serveErr := make(chan error, 1)
 	if ctx.Err() != nil {
@@ -90,7 +181,7 @@ func startServing(ctx context.Context, cancel context.CancelFunc, server *http.S
 
 func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, serveErr <-chan error,
 	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds,
-	lines *accesslog.Lines) (time.Time, error) {
+	lines *accesslog.Lines, beginStop func()) (time.Time, error) {
 	var refused error
 	select {
 	case <-ctx.Done():
@@ -98,12 +189,13 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 		slog.Error("dispatch: this server process no longer shares its signing keys with a live server process", "error", refused)
 		cancel()
 	}
+	beginStop()
 	exitDeadline := time.Now().Add(stopGrace - shutdownExitReserve)
 	armExit(exitDeadline)
 	pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
 	shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, httpDrain, exitDeadline, probes)
-	lines.Close(max(0, min(accessDrainBound, time.Until(exitDeadline))))
+	closeAccessLines(lines, max(0, min(accessDrainBound, time.Until(exitDeadline))))
 	select {
 	case err := <-serveErr:
 		return exitDeadline, err

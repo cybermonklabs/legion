@@ -37,11 +37,27 @@ Join the token line's `grant_id` to `grant` on the broker's `broker: released a 
 
 ## Access writer
 
-A log pipe that stops reading holds no request on its access line: the lines wait in a bounded queue, and a goroutine of their own writes them.
-A full queue drops new lines, so an access line is no guarantee, and `envoy_dispatch_access_lines_total` counts each line under `written`, `dropped`, `failed` or `abandoned`.
-No scrape reads `abandoned`: it counts the lines still queued at the end of a shutdown, after the HTTP server has stopped, and one WARN line names their count.
-A SIGKILL or an out-of-memory kill loses the queued lines and counts none.
-Dispatch writes its other log lines synchronously, so a pipe that stops reading still stalls whatever writes one, the shutdown included, until Kubernetes ends the pod at its grace period.
+A log pipe that stops reading holds no request on its access line or on a diagnostic written to that pipe.
+Both use bounded queues with writer goroutines, rather than starting a goroutine for each line.
+The serving diagnostic queue and the stop-report queue each hold at most 4,096 lines or 8 MiB of queued data.
+The access queue has the same limits.
+Queued data is not the whole buffer allocation: a writer also holds its in-flight line and small buffers for reuse.
+Each writer bounds the sum of its line-buffer capacities at 24 MiB, or 72 MiB across the three writers, excluding allocator and queue bookkeeping overhead.
+Once drained, each retains at most 8 MiB plus 2 KiB of line-buffer capacity; buffers larger than 2 KiB are not kept for reuse.
+A full queue drops new lines, so an access line is no guarantee, and `envoy_dispatch_access_lines_total` counts each access line under `written`, `dropped`, `failed` or `abandoned`.
+Diagnostics and stop reports count separately in `envoy_dispatch_diagnostic_lines_total`, under the same four outcomes.
+Their queued writes can also be lost at a full queue, a failed write or the exit deadline.
+Scheduled architecture passes use the diagnostic queue, so a held pipe does not delay the pass or the release of its lease.
+
+Shutdown gives application requests and documents their existing drain budgets before closing the access writer.
+It counts lines left at the writer's drain bound as `abandoned` while the same HTTP endpoint can still answer `/metrics`.
+That endpoint stays available until the process exits, without waiting for a scraper.
+A SIGKILL or an out-of-memory kill loses queued lines and counts none.
+At stop entry, the default diagnostic logger switches to a separate, empty stop-report queue, so a full request-diagnostic queue does not consume its capacity.
+Callers enqueue stop diagnostics; a single reporter goroutine writes them to the pipe.
+Exit joins its writes only after access-line accounting, within the existing exit budget.
+The stop-report queue can also overflow or abandon lines at that bound, including reports from document shutdown.
+Neither the drain nor the possible metrics response waits for those pipe writes.
 
 ## Handler error lines
 
