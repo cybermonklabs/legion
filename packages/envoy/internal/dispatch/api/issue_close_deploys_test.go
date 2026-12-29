@@ -193,16 +193,23 @@ func (rig closeDeployRig) currentDeploy(t *testing.T) displaymodel.Deploy {
 func TestACloseThatReadsDeploysWaitsForItsOwnerWithNoTransactionID(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, program string
-		sampled       bool
+		name, program    string
+		sampled, several bool
 	}{
-		{"it names its program", closeDeployProgram, true},
-		{"it names no program", "", true},
-		{"no program is sampled", "", false},
+		{"it names its program", closeDeployProgram, true, false},
+		{"it names no program", "", true, false},
+		{"no program is sampled", "", false, false},
+		{"several programs are sampled", "", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newCloseDeployRig(t, tc.program, tc.sampled, false)
+			if tc.several {
+				seedExec(t, rig.database, "another sampled program", `insert into deploys
+					(repo, program, commit_sha, deployed_at, source, url, recorded_by, fanned_out_at)
+					values ($1, 'worker', $2, clock_timestamp() - interval '1 minute', 'route', '', $3, null)`,
+					closeRepo, afterMergeC1, closeDeployActor)
+			}
 			_, handler, pid := rig.serve(t, nil)
 			holder := holdKeyOwner(t, rig.database, rig.issue)
 			defer holder.Release()
@@ -215,7 +222,7 @@ func TestACloseThatReadsDeploysWaitsForItsOwnerWithNoTransactionID(t *testing.T)
 			}
 			holder.Release()
 			response := testwait.Receive(t, "the close once its owner is free", answered)
-			if tc.sampled {
+			if tc.sampled && !tc.several {
 				wantClosed(t, response, closeOutcomeClosed)
 			} else {
 				wantCloseRefused(t, response, apicode.CloseCheckPending, "live")

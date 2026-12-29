@@ -887,13 +887,8 @@ func (read *verifiedCloseCheckRead) lockDeployInputs(ctx context.Context, tx pgx
 		if err := delivery.LockCheckedDeploys(ctx, tx, repo, answer.programs); err != nil {
 			return err
 		}
-		if answer.implicit && len(answer.before) != 0 {
-			programs := make([]string, len(answer.before))
-			for i, deploy := range answer.before {
-				programs[i] = deploy.Program
-			}
-			slices.Sort(programs)
-			if err := delivery.LockCheckedDeploys(ctx, tx, repo, programs); err != nil {
+		if answer.implicit && len(answer.before) == 1 {
+			if err := delivery.LockCheckedDeploys(ctx, tx, repo, []string{answer.before[0].Program}); err != nil {
 				return err
 			}
 		}

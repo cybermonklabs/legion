@@ -2,10 +2,11 @@ kind: Fixed
 body: |-
   Closing an issue no longer waits for a deploy row held by deploy fan-out, and
   fan-out no longer skips a deployment because a close holds its row. A close
-  with a live check that names no program holds each sampled program's advisory
-  key through commit, so an older deploy recorder cannot change a sampled
-  deployment after the close checks it. Close answers and retry limits are
-  unchanged.
+  with a live check that names no program holds the sampled program's advisory
+  key through commit when the repository has exactly one program; such a check
+  has no standing pass when the repository has no program or several programs.
+  This excludes concurrent recording under that program's key until the close
+  commits. Close answers and retry limits are unchanged.
 time: 2026-12-29T11:00:00Z
 custom:
   Issue: INFRA-7304
