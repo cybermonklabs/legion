@@ -67,7 +67,7 @@ func TestTheHostsWordOutranksASocketsWithheldAnswer(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := edgeExpiryRig(t, relaySocketProject, "INFRA")
+			rig := edgeExpiryRig(t, "INFRA", relaySocketProject)
 			proxy := testnats.StartProxy(t, rig.url)
 			held := proxy.Withhold("", relayHeaderWithheld)
 			t.Cleanup(held.Release)
