@@ -74,6 +74,87 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 				}),
 			}
 		}},
+		{"Inbox read marks", func(t *testing.T, handler http.Handler) turnScene {
+			busy := turnIssue(t, handler, "TEST", "Busy", "alpha\n").Key
+			seedUnreadThread(t, handler, "/api/v1/issues/"+busy+"/comments", "Read this thread")
+			through := time.Now().UTC().Format(time.RFC3339Nano)
+			return turnScene{
+				holds: turnComment(busy, "the comment that holds the issue"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnRequest{
+						name: fmt.Sprintf("Inbox read %d", i), method: http.MethodPost, target: "/api/v1/me/inbox/read",
+						body: map[string]any{"read_through": through, "issue": busy},
+					}
+				}),
+			}
+		}},
+		{"Inbox dismissals", func(t *testing.T, handler http.Handler) turnScene {
+			busy := turnIssue(t, handler, "TEST", "Busy", "alpha\n").Key
+			thread := seedUnreadThread(t, handler, "/api/v1/issues/"+busy+"/comments", "Dismiss this thread")
+			return turnScene{
+				holds: turnComment(busy, "the comment that holds the issue"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnRequest{
+						name: fmt.Sprintf("Inbox dismissal %d", i), method: http.MethodPost, target: "/api/v1/me/inbox/dismiss",
+						body: map[string]any{"threads": []string{"reply:" + thread}},
+					}
+				}),
+			}
+		}},
+		{"named Inbox marks", func(t *testing.T, handler http.Handler) turnScene {
+			busy := turnIssue(t, handler, "TEST", "Busy", "alpha\n").Key
+			thread := seedUnreadThread(t, handler, "/api/v1/issues/"+busy+"/comments", "Mark this thread")
+			through := time.Now().UTC().Format(time.RFC3339Nano)
+			return turnScene{
+				holds: turnComment(busy, "the comment that holds the issue"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnRequest{
+						name: fmt.Sprintf("named mark %d", i), method: http.MethodPatch, target: "/api/v2/me/marks/thread/" + thread,
+						body: map[string]any{"read_through": through},
+					}
+				}),
+			}
+		}},
+		{"thread read marks", func(t *testing.T, handler http.Handler) turnScene {
+			busy := turnIssue(t, handler, "TEST", "Busy", "alpha\n").Key
+			thread := seedUnreadThread(t, handler, "/api/v1/issues/"+busy+"/comments", "Read this thread")
+			through := time.Now().UTC().Format(time.RFC3339Nano)
+			return turnScene{
+				holds: turnComment(busy, "the comment that holds the issue"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnRequest{
+						name: fmt.Sprintf("thread read %d", i), method: http.MethodPut, target: "/api/v1/me/threads/" + thread + "/read",
+						body: map[string]any{"read_through": through},
+					}
+				}),
+			}
+		}},
+		{"project access", func(t *testing.T, handler http.Handler) turnScene {
+			add := func(person string) turnRequest {
+				return turnRequest{
+					name: "give access to " + person, method: http.MethodPut,
+					target: "/api/v2/projects/TEST/access/persons/" + person,
+				}
+			}
+			return turnScene{
+				holds: add("holder@example.com"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return add(fmt.Sprintf("reader-%d@example.com", i))
+				}),
+			}
+		}},
+		{"test events", func(t *testing.T, handler http.Handler) turnScene {
+			busy := turnIssue(t, handler, "TEST", "Busy", "alpha\n").Key
+			return turnScene{
+				holds: turnComment(busy, "the comment that holds the issue"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnRequest{
+						name: fmt.Sprintf("test event %d", i), method: http.MethodPost,
+						target: "/api/v1/issues/" + busy + "/_test/events", body: map[string]any{"type": "artifact.restored"},
+					}
+				}),
+			}
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -89,7 +170,7 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 			waiting := process.sendAll(t, scene.wait)
 			count := process.awaitPlaces(t, "each writer of the busy owner to wait somewhere", waiting...)
 			if count.AtLock != 0 || count.ForConnection != 0 || count.InMemory != len(waiting) {
-				t.Errorf("of %d writers behind %s, %s; want all of them in memory", len(waiting), holder.name, count)
+				t.Fatalf("of %d writers behind %s, %s; want all of them in memory", len(waiting), holder.name, count)
 			}
 			if used := process.store.Pool.Stat().AcquiredConns(); used != 1 {
 				t.Errorf("%d of the pool's %d connections are in use while one writer works, want 1", used, turnPoolSize)
