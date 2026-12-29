@@ -260,6 +260,17 @@ impl Store {
         if Self::is_whole(dir)? { Self::open(dir).map(Some) } else { Ok(None) }
     }
 
+    /// Opens the store for a look that runs nothing, which leaves the project as it found it. Where no store is there, it
+    /// opens one of its own in a new directory of the system's temporary directory, which goes with what it gives beside the
+    /// store: a look writes no store where no run ever made one. Nothing is kept from it, and none of its records can serve.
+    pub fn open_for_look(dir: &Path) -> Result<(Self, Option<Apart>)> {
+        if Self::is_whole(dir)? {
+            return Ok((Self::open(dir)?, None));
+        }
+        let apart = Apart::new()?;
+        Ok((Self::open(&apart.0)?, Some(apart)))
+    }
+
     /// The newest record of a good run of this unit, to be carried to another machine. A directory that has this file below
     /// `records/`, these objects below `objects/`, and what was withdrawn below `withdrawals/`, which can be empty, is a store
     /// that [`Store::also_from`] reads. It is given also where it may not be used here, and then with the reason.
@@ -502,11 +513,13 @@ impl Store {
         }
     }
 
-    /// The time that the file system gives to a file that is written now. Where nothing can be written in the store, it is a
-    /// time before that: more counts as changed since then, and nothing that rests on it is kept, since nothing can be.
+    /// The time that the file system gives to a file that is written now: that of a file without a name, which leaves the
+    /// directory as it was, or, where the file system gives none, of a named file there for a moment ([`moment_in`]). Where
+    /// nothing can be written in the store, it is a time before that: more counts as changed since then, and nothing that
+    /// rests on it is kept, since nothing can be.
     pub fn moment(&self) -> Result<SystemTime> {
         let dir = self.clock_dir();
-        match moment_in(&dir) {
+        match unnamed_moment(&dir).or_else(|_| moment_in(&dir)) {
             Err(error) if is_shut(&error) => Ok(SystemTime::now() - Duration::from_secs(1)),
             moment => moment.on(dir.display()),
         }
@@ -1112,15 +1125,28 @@ fn is_shut(error: &io::Error) -> bool {
     matches!(error.kind(), PermissionDenied | QuotaExceeded | ReadOnlyFilesystem | StorageFull)
 }
 
+/// The key of the store in this directory, where one is there: nothing is made.
+fn key_there(dir: &Path) -> Result<Option<hidden::Key>> {
+    let path = dir.join("key");
+    match fs::read(&path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        bytes => Ok(hidden::Key::new(&bytes.on(path.display())?)),
+    }
+}
+
+/// The key with which a look that runs nothing hides the values of variables, for a host that has none of its own: that of
+/// the store in this directory, or, where it has none, one that nobody has and that nothing keeps. Such a store holds no
+/// value hidden with a key there either, so nothing is compared otherwise than with the key that a run makes.
+pub fn key_for_look(dir: &Path) -> Result<hidden::Key> {
+    key_there(dir)?.map_or_else(hidden::Key::random, Ok)
+}
+
 /// The key with which the values of variables are hidden in the store in this directory, for a host that has none of its own
 /// ([`hidden`]). The first who asks makes it. Nobody else may read it, and a copy of the store that goes
 /// elsewhere is better made without it.
 pub fn key_in(dir: &Path) -> Result<hidden::Key> {
     let path = dir.join("key");
-    let read = || match fs::read(&path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        bytes => Ok(hidden::Key::new(&bytes.on(path.display())?)),
-    };
+    let read = || key_there(dir);
     if let Some(key) = read()? {
         return Ok(key);
     }
@@ -1156,6 +1182,36 @@ pub fn moment_in(dir: &Path) -> io::Result<SystemTime> {
     let time = fs::metadata(&path).and_then(|there| there.modified());
     fs::remove_file(&path)?;
     time
+}
+
+/// [`moment_in`] from a file without a name, which leaves the directory and its times as they were.
+fn unnamed_moment(dir: &Path) -> io::Result<SystemTime> {
+    let file = fs::OpenOptions::new().write(true).mode(0o600).custom_flags(libc::O_TMPFILE).open(dir)?;
+    file.metadata()?.modified()
+}
+
+/// A directory of the system's temporary directory that nobody else has, which goes with all that is in it when this goes
+/// ([`Store::open_for_look`]).
+#[derive(Debug)]
+pub struct Apart(PathBuf);
+
+impl Apart {
+    /// Where it is, until it goes.
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn new() -> Result<Self> {
+        let path = scratch_in(&std::env::temp_dir().join("incremental-look"));
+        fs::create_dir_all(&path).on(path.display())?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for Apart {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 /// [`Store::write_whole`] with the directory of the notes of halves of a store.
