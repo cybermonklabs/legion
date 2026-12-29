@@ -1907,16 +1907,6 @@ func (r *stepModelsLive) watchStop(stop stepModelsStop) {
 				watch.failed, watch.why = "the stopped launch's read", err.Error()
 				return
 			}
-			for i := range snapshot.Attempts {
-				if snapshot.Attempts[i].ID != stop.attempt {
-					continue
-				}
-				for j := range snapshot.Attempts[i].Launches {
-					if snapshot.Attempts[i].Launches[j].EndedAt != nil {
-						snapshot.Attempts[i].Launches[j].Retired = true
-					}
-				}
-			}
 			watch.last, watch.counted = asked.Sub(stop.clock), true
 			seen, state, assertion, why := stepModelsStoppedLaunch(stop, snapshot)
 			seen.Claim, seen.AskedAt, seen.AnsweredAt = string(stop.token), asked.UTC(), answered.UTC()
