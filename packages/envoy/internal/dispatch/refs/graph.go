@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -890,9 +891,14 @@ func ExcerptedNodes(ctx context.Context, q store.Queryer, who model.Actor, targe
 // since only an issue's node carries one (resolvedNode); every other target carries no status.
 //
 // TargetNames answers no node who's viewer may not read (nodeKind.access): such a target answers
-// as an address no node holds.
+// as an address no node holds. A project that a generated status comment names, and that who's
+// viewer may not read, is hidden before Name is cut.
+//
+// Piece is that Name starts inside the target's text rather than at its start, so a U+FEFF it
+// starts with is its first character and no byte order mark.
 type TargetName struct {
 	Name         string
+	Piece        bool
 	Gone         bool
 	EditedAt     *time.Time
 	DeletedAt    *time.Time
@@ -939,11 +945,12 @@ func TargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets 
 	if err != nil {
 		return nil, err
 	}
+	hideStatusProjects(nodes, origins, who.Viewer)
 	names := make(map[Target]TargetName, len(nodes))
 	for key, node := range nodes {
 		name := TargetName{
 			Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
-			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status,
+			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status, Piece: node.piece,
 		}
 		if itemTarget(key[0]) && len(node.MadeBy) > 0 {
 			name.Author = &node.MadeBy[0]
@@ -982,12 +989,14 @@ type TargetNode struct {
 // kind, not per target.
 //
 // It answers no node who's viewer may not read (nodeKind.access): such a target answers as an
-// address no node holds.
+// address no node holds. A project that a generated status comment names, and that who's viewer may
+// not read, is hidden before the name is cut.
 func TargetNodes(ctx context.Context, q store.Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]TargetNode, error) {
 	nodes, err := resolveTargets(ctx, q, who, false, targets)
 	if err != nil {
 		return nil, err
 	}
+	hideStatusProjects(nodes, origins, who.Viewer)
 	resolved := make(map[Target]TargetNode, len(nodes))
 	for key, node := range nodes {
 		resolved[Target{Kind: key[0], ID: key[1]}] = TargetNode{
@@ -1008,6 +1017,31 @@ func resolveTargets(ctx context.Context, q store.Queryer, who model.Actor, byRef
 		rows[index] = edgeRow{otherKind: target.Kind, otherID: target.ID}
 	}
 	return resolveNodes(ctx, q, who, byRefKey, noScopes, rows)
+}
+
+func hideStatusProjects(nodes map[[2]string]resolvedNode, origins text.Origins, viewer *model.Viewer) {
+	if len(nodes) == 0 || access.SeesEveryRow(*viewer) {
+		return
+	}
+	sees := func(project string) bool { return project == "" || slices.Contains(viewer.Sees, project) }
+	for key, node := range nodes {
+		if !IsGeneratedStatusComment(&node.GraphNode) {
+			continue
+		}
+		shown, changed := contracts.RedactDispatchStatusComment(node.text, sees)
+		if !changed {
+			continue
+		}
+		if node.BlockID != "" {
+			shown = BlockExcerpt(shown, origins)
+		}
+		node.text = shown
+		nodes[key] = node
+	}
+}
+
+func IsGeneratedStatusComment(node *model.GraphNode) bool {
+	return len(node.MadeBy) == 1 && contracts.IsDispatchStatusCommentActor(node.MadeBy[0].Kind, node.MadeBy[0].ID)
 }
 
 // itemTarget reports whether kind, the kind a target is stored under (TargetOf), is an item's,
@@ -1160,6 +1194,7 @@ type resolvedNode struct {
 	askPart      string
 	documentName string
 	status       string
+	piece        bool
 }
 
 // name is the words shown for the node in place of its text: its own text's first excerptRunes

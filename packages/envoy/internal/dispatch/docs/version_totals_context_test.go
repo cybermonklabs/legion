@@ -65,3 +65,28 @@ func TestPersistedTotalsQueuedWriteKeepsMeasuredProvenance(t *testing.T) {
 	if err := json.Unmarshal(raw,&stored); err != nil { t.Fatal(err) }
 	if storedDigest != old.Digest() || stored.Uncreatable != 0 { t.Fatalf("stored digest=%s totals=%+v",storedDigest,stored) }
 }
+
+func TestPersistedTotalsUpgradeLegacyExceptionCounts(t *testing.T) {
+	t.Parallel()
+	service, id := newTestService(t)
+	seedServiceText(t, service, id, "First.\n\nSecond.\n")
+	tree, err := service.storedTree(t.Context(), id)
+	if err != nil { t.Fatal(err) }
+	markdown, layout, want := totalsContextReference(t, tree)
+	number, _ := newestVersion(t, service, id)
+	row, err := versionTotalsRowOf(id, number, markdown, layout)
+	if err != nil || row == nil { t.Fatalf("totals row=%v error=%v",row,err) }
+	tx, err := service.store.Pool.Begin(t.Context())
+	if err != nil { t.Fatal(err) }
+	defer func(){ _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(t.Context(),versionTotalsInsert,row.appendArgs(nil,id,number)...); err != nil { t.Fatal(err) }
+	if _, err := tx.Exec(t.Context(),`update document_version_totals set totals=totals-'stored_version'-'stored' where artifact_id=$1`,id); err != nil { t.Fatal(err) }
+	if _, held, err := readStoredTotals(t.Context(),tx,id,markdown,layout.Schema()); err != nil || held {
+		t.Fatalf("legacy incomplete totals held=%t error=%v",held,err)
+	}
+	read, err := readLoadTotals(t.Context(),tx,id,markdown,layout.Schema())
+	if err != nil || read.own != nil || !read.ownMismatch { t.Fatalf("legacy initialization state=%+v error=%v",read,err) }
+	if _, err := tx.Exec(t.Context(),versionTotalsInsert,row.appendArgs(nil,id,number)...); err != nil { t.Fatal(err) }
+	got, held, err := readStoredTotals(t.Context(),tx,id,markdown,layout.Schema())
+	if err != nil || !held || !reflect.DeepEqual(got,want) { t.Fatalf("upgraded totals=%+v held=%t error=%v",got,held,err) }
+}

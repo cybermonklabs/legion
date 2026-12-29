@@ -1,7 +1,6 @@
 package pmdoc
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -103,10 +102,11 @@ type compiledManifest struct {
 	maxSince int
 	// json is the manifest as GET /api/v1/schema/blocks serves it (SchemaJSON), held as compiled
 	// so a reader takes the whole manifest in one load rather than encoding it again per request.
-	json   []byte
-	source []byte
-	serial uint64
-	digest string
+	json     []byte
+	source   []byte
+	serial   uint64
+	digest   string
+	baseline string
 }
 
 // active holds the installed manifest, the one this process reads and writes by: the embedded
@@ -126,6 +126,7 @@ func init() {
 	if len(compiled.waitingOrder) != 1 {
 		panic("pmdoc: embedded block schema must declare exactly one waiting type")
 	}
+	compiled.baseline = compiled.digest
 	embedded = compiled
 	compiled.install()
 }
@@ -146,25 +147,53 @@ func (m *compiledManifest) install() {
 // manifest's own installs nothing either, so what the process keeps under that manifest
 // (ServedSchema) stays current.
 func Install(value BlockSchema) error {
+	compiled, err := compileStoredManifest(value)
+	if err != nil {
+		return err
+	}
+	previous := active.Load()
+	if previous.digest == compiled.digest {
+		return nil
+	}
+	compiled.baseline = previous.baseline
+	compiled.install()
+	return nil
+}
+
+// InstallWithBaseline installs the current schema and the immutable deployment baseline read
+// from the same database snapshot. Legacy stored values belong only to that baseline.
+func InstallWithBaseline(value, baseline BlockSchema) error {
+	current, err := compileStoredManifest(value)
+	if err != nil {
+		return err
+	}
+	legacy, err := compileStoredManifest(baseline)
+	if err != nil {
+		return fmt.Errorf("deployment block schema: %w", err)
+	}
+	previous := active.Load()
+	if previous.digest == current.digest && previous.baseline == legacy.digest {
+		return nil
+	}
+	current.baseline = legacy.digest
+	current.install()
+	return nil
+}
+
+func compileStoredManifest(value BlockSchema) (*compiledManifest, error) {
 	if built := embedded.schema.Version; value.Version > built {
 		value = asOfVersion(value, built)
 	}
 	value.Nodes, value.Marks = embeddedElements()
-	// The value is compiled from its encoding, which is also what SchemaJSON serves, so the
-	// manifest compileManifest normalizes in place shares no slice with value's caller.
 	encoded, err := json.Marshal(value)
 	if err != nil {
-		return fmt.Errorf("encode block schema: %w", err)
-	}
-	if bytes.Equal(active.Load().source, encoded) {
-		return nil
+		return nil, fmt.Errorf("encode block schema: %w", err)
 	}
 	compiled, err := compileManifest(encoded)
 	if err != nil {
-		return fmt.Errorf("block schema: %w", err)
+		return nil, fmt.Errorf("block schema: %w", err)
 	}
-	compiled.install()
-	return nil
+	return compiled, nil
 }
 
 // asOfVersion is value as a build of version reads it: at that version, holding each typed
@@ -361,6 +390,10 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 	if err := validateBlockSchema(value); err != nil {
 		return nil, fmt.Errorf("invalid: %w", err)
 	}
+	canonical, err := json.Marshal(value)
+	if err != nil {
+		return nil, fmt.Errorf("encode effective schema: %w", err)
+	}
 	compiled := &compiledManifest{
 		schema:                   value,
 		types:                    make(map[string]BlockTypeSchema, len(value.Types)),
@@ -377,7 +410,7 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 		json:                     raw,
 		source:                   raw,
 		serial:                   manifestSerials.Add(1),
-		digest:                   contentDigest(raw),
+		digest:                   contentDigest(canonical),
 	}
 	linkKinds := map[string]struct{}{}
 	declare := func(element Element, versions BlockElementVersions) error {

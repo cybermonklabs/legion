@@ -47,8 +47,8 @@ func (s *Service) takePreload(room string) (guardedLoadResult, admissionRenderin
 		return guardedLoadResult{}, admissionRendering{}, nil, false
 	}
 	loaded, rendered, doc := value.(*preloadedDocument).release()
-	head, err := s.persistence.Head(context.Background(), room)
-	if err != nil || head != loaded.Version {
+	stored, err := s.persistence.historyHead(context.Background(), room)
+	if err != nil || stored.head != int64(loaded.Version) || stored.generation != loaded.Generation {
 		return guardedLoadResult{}, admissionRendering{}, nil, false
 	}
 	return loaded, rendered, doc, true
@@ -425,7 +425,8 @@ func (s *Service) offerPreload(room string, loaded *guardedLoadResult, rendered 
 	}
 	s.unlockState(room, state)
 	if s.afterSocketPreload != nil {
-		s.afterSocketPreload(room, &loaded.LoadResult)
+		result := loaded.loadResult()
+		s.afterSocketPreload(room, &result)
 	}
 	if resident || lost {
 		return func() {}

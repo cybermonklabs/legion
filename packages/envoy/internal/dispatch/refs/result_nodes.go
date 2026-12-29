@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -73,7 +74,9 @@ func loadResultNodes(ctx context.Context, q store.Queryer, who model.Actor, _ st
 			}
 			summary = strings.TrimSpace(verdict + " " + short)
 		}
-		nodes[[2]string{ResultNodeKind, id}] = resolvedNode{GraphNode: node, text: summary}
+		nodes[[2]string{ResultNodeKind, id}] = resolvedNode{
+			GraphNode: node, text: summary, piece: strings.TrimLeftFunc(observed, unicode.IsSpace) != observed,
+		}
 	}
 	return rows.Err()
 }

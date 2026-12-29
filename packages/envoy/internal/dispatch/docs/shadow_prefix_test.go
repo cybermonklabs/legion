@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -24,7 +25,11 @@ func TestShadowPrefixUsesTheHeldTransactionAndRestoresItsTimeout(t *testing.T) {
 	if _, err := tx.Exec(ctx, `set local statement_timeout = '37s'`); err != nil {
 		t.Fatal(err)
 	}
-	shadow := &roomShadow{service: service, room: artifactID, prefix: persistence.Version(storedHead(t, service.store, artifactID)), readBound: time.Second}
+	history, err := readHistoryHead(ctx, tx, artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shadow := &roomShadow{service: service, room: artifactID, prefix: persistence.Version(history.head), generation: history.generation, readBound: time.Second}
 	state, err := shadow.readPrefix(prefixRead{ctx: ctx, conn: tx})
 	if err != nil {
 		t.Fatal(err)
@@ -43,6 +48,37 @@ func TestShadowPrefixUsesTheHeldTransactionAndRestoresItsTimeout(t *testing.T) {
 		t.Fatal("an invalid document id returned a prefix")
 	}
 	assertPrefixCallerTimeout(t, tx, "37s")
+}
+
+func TestShadowPrefixRejectsAReplacedGenerationAtTheSameHead(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
+	settleCurrentGeneration(t, service, artifactID)
+	closeDocumentRoom(t, service, artifactID)
+	before, err := service.persistence.historyHead(t.Context(), artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.persistence.PruneAfter(t.Context(), artifactID, persistence.Version(before.head), nil); err != nil {
+		t.Fatal(err)
+	}
+	after, err := service.persistence.historyHead(t.Context(), artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.head != before.head || after.generation <= before.generation {
+		t.Fatalf("history before=%+v after=%+v; want the same head and a newer generation", before, after)
+	}
+	shadow := &roomShadow{service: service, room: artifactID, prefix: persistence.Version(before.head), generation: before.generation, readBound: time.Second}
+	if _, err := shadow.readPrefix(prefixRead{ctx: t.Context()}); !errors.Is(err, errPrefixFolded) {
+		t.Fatalf("earlier generation prefix error=%v; want errPrefixFolded", err)
+	}
+	shadow.generation = after.generation
+	if _, err := shadow.readPrefix(prefixRead{ctx: t.Context()}); err != nil {
+		t.Fatalf("current generation prefix: %v", err)
+	}
 }
 
 func TestAPrefixReadOnAHeldConnectionEndsAtItsOneBound(t *testing.T) {
@@ -65,7 +101,11 @@ func TestAPrefixReadOnAHeldConnectionEndsAtItsOneBound(t *testing.T) {
 	if _, err := tx.Exec(ctx, `set local statement_timeout = '37s'`); err != nil {
 		t.Fatal(err)
 	}
-	shadow := &roomShadow{service: service, room: artifactID, prefix: persistence.Version(storedHead(t, service.store, artifactID)), readBound: bound}
+	history, err := readHistoryHead(ctx, tx, artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shadow := &roomShadow{service: service, room: artifactID, prefix: persistence.Version(history.head), generation: history.generation, readBound: bound}
 	letGo := func() {}
 	defer func() { letGo() }()
 	conn := &prefixStallingConn{shadowConn: tx, before: func(statement int) {

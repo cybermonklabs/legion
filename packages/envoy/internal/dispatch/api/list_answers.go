@@ -106,7 +106,7 @@ func (s *server) writeListAnswer(w http.ResponseWriter, key listAnswerKey, encod
 
 func (s *server) writeKeptListAnswer(w http.ResponseWriter, key listAnswerKey, body listAnswerBytes, gzipped, ownerHeld bool) {
 	if ownerHeld && gzipped == key.gzip {
-		s.listAnswers.keep(key, body)
+		keepDisplayResponse(w, func() { s.listAnswers.keep(key, body) })
 	}
 	writeListAnswerBytes(w, gzipped, body)
 }
@@ -170,22 +170,27 @@ func listAnswerSight(ctx context.Context) string {
 }
 
 func (s *server) listETag(hash hash.Hash, trees bool) string {
+	return s.listETagUnder(hash, trees, pmdoc.ServedSchema())
+}
+
+func (s *server) listETagUnder(hash hash.Hash, trees bool, schema pmdoc.Schema) string {
 	_, _ = fmt.Fprintf(hash, "trees=%t\nparser=%d\nschema=%q\nbuild=%q\n",
-		trees, pmdoc.DisplayTreeVersionNow(), pmdoc.ServedSchema().Digest(), s.deps.BuildCommit)
+		trees, pmdoc.DisplayTreeVersionNow(), schema.Digest(), s.deps.BuildCommit)
 	return `"` + hex.EncodeToString(hash.Sum(nil)) + `"`
 }
 
 func answerNotModified(w http.ResponseWriter, r *http.Request, etag string) bool {
 	w.Header().Set("ETag", etag)
-	var matches bool
-	if requestAPIVersion(r) == apiV1 {
-		matches = r.Header.Get("If-None-Match") == etag
-	} else {
-		matches = ifNoneMatchMatches(r.Header.Values("If-None-Match"), etag)
-	}
-	if !matches {
+	if !requestETagMatches(r, etag) {
 		return false
 	}
 	w.WriteHeader(http.StatusNotModified)
 	return true
+}
+
+func requestETagMatches(r *http.Request, etag string) bool {
+	if requestAPIVersion(r) == apiV1 {
+		return r.Header.Get("If-None-Match") == etag
+	}
+	return ifNoneMatchMatches(r.Header.Values("If-None-Match"), etag)
 }

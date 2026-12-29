@@ -43,6 +43,52 @@ func (s Schema) Digest() string {
 	return s.manifest.digest
 }
 
+// Version is the declared version of this captured schema, or zero for the zero Schema.
+func (s Schema) Version() int {
+	if s.manifest == nil {
+		return 0
+	}
+	return s.manifest.schema.Version
+}
+
+// StorageIdentity is empty only for the deployment baseline, whose stored values predate
+// schema-qualified keys. Every later effective schema uses its content digest.
+func (s Schema) StorageIdentity() string {
+	if s.manifest != nil && s.manifest.baseline == s.manifest.digest {
+		return ""
+	}
+	return s.Digest()
+}
+
+// MatchesStoredDigest compares a version's spelling provenance, treating an empty legacy stamp
+// as the immutable deployment baseline rather than the currently served schema.
+func (s Schema) MatchesStoredDigest(digest string) bool {
+	if s.manifest == nil {
+		return false
+	}
+	if digest == "" {
+		digest = s.manifest.baseline
+	}
+	return digest != "" && digest == s.manifest.digest
+}
+
+// DisplaySumDomain separates schema-qualified display keys from ordinary text sums.
+const DisplaySumDomain = "dispatch.display-tree.schema.v1:"
+
+// DisplaySum qualifies a text sum with this schema's stable storage identity. The deployment
+// baseline keeps its original sum so trees stored before deployment remain readable.
+func (s Schema) DisplaySum(sum [32]byte) [32]byte {
+	identity := s.StorageIdentity()
+	if identity == "" {
+		return sum
+	}
+	var input [len(DisplaySumDomain) + 64 + 32]byte
+	at := copy(input[:], DisplaySumDomain)
+	at += copy(input[at:], identity)
+	copy(input[at:], sum[:])
+	return sha256.Sum256(input[:])
+}
+
 // ErrSchemaChangedTwice answers work that two block schema installs overtook: one during its run
 // and one during its second run.
 var ErrSchemaChangedTwice = errors.New("the block schema changed twice during the work")

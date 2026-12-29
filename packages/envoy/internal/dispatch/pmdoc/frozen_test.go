@@ -338,7 +338,9 @@ func BenchmarkUpdateYText(b *testing.B) {
 			name   string
 			update func(*crdt.Transaction, *crdt.YXmlText, []*Node) error
 		}{
-			{name: "live", update: updateYText},
+			{name: "live", update: func(txn *crdt.Transaction, text *crdt.YXmlText, want []*Node) error {
+				return updateYText(txn, text, want, newStrictTexts())
+			}},
 			{name: "frozen", update: frozenUpdateYText},
 		} {
 			b.Run(fmt.Sprintf("%d/%s", runs, variant.name), func(b *testing.B) {
@@ -716,7 +718,7 @@ func FuzzUpdateYTextMatchesFrozen(f *testing.F) {
 			return
 		}
 		var liveErr, frozenErr error
-		liveDoc.Transact(func(txn *crdt.Transaction) { liveErr = updateYText(txn, liveText, want) })
+		liveDoc.Transact(func(txn *crdt.Transaction) { liveErr = updateYText(txn, liveText, want, newStrictTexts()) })
 		frozenDoc.Transact(func(txn *crdt.Transaction) { frozenErr = frozenUpdateYText(txn, frozenText, want) })
 		if fmt.Sprint(liveErr) != fmt.Sprint(frozenErr) {
 			t.Fatalf("updateYText(%q -> %q, salt %d) = %v, frozen %v", before, after, salt, liveErr, frozenErr)

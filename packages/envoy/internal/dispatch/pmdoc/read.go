@@ -54,21 +54,13 @@ func ReadInTransaction(txn *crdt.Transaction, frag *crdt.YXmlFragment) (*Node, e
 	if txn == nil {
 		return nil, fmt.Errorf("%w: ReadInTransaction requires transaction", ErrSchema)
 	}
-	return readDocument(frag, readTextInTransaction, true)
+	return readDocument(frag, newStrictTexts().read, true)
 }
 
 type textReader func(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error)
 
 func readLiveText(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
 	return textNodesOfDelta(text.ToDelta(), copyAttrs)
-}
-
-func readTextInTransaction(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
-	delta, err := yTextDeltaInTransaction(text)
-	if err != nil {
-		return nil, err
-	}
-	return textNodesOfDelta(delta, copyAttrs)
 }
 
 func readDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (*Node, error) {
