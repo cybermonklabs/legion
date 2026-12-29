@@ -44,12 +44,12 @@ func TestAnEditedEnvelopeAtAnUnchangedHeadReadsItsCommitListAndNothingElse(t *te
 		t.Helper()
 		standsAt.Store(head)
 		before := calls.Load()
-		payload := map[string]string{
+		payload := withTestIDs(map[string]string{
 			"kind": "pr", "action": action, "repo": "acme/widgets", "number": strconv.Itoa(number),
 			"title": title, "body": "", "head_ref": "fix/typo", "head_repo": "acme/widgets",
 			"head_sha": head, "base_ref": base, "state": "open", "merged": "false",
 			"url": "https://github.com/acme/widgets/pull/" + strconv.Itoa(number), "updated_at": "2026-12-16T12:00:00Z",
-		}
+		}, "acme/widgets", number)
 		if _, err := intake.handlePullRequestEnvelope(ctx, nil, payload); err != nil {
 			t.Fatalf("handle the %s envelope at %s on %s: %v", action, head[:7], base, err)
 		}

@@ -469,6 +469,8 @@ export const REFERENCE_TARGETS_MAX = 256;
  * states. A repeat under that key receives the refusal again and never writes the handoff after a
  * later settle.
  * Keys belong to the signed-in login that sent them and are kept `IDEMPOTENCY_KEY_TTL_MS`.
+ * A repeat of a failed sync of a project's architecture sources imports what the first attempt did
+ * not, and is never `409 IDEMPOTENCY_KEY_COMMITTED`.
  * Five routes answer a repeat from the record they made rather than the stored body: `POST
  * /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST
  * /api/v1/issues/{key}/messages`, `POST /api/v1/issues/{key}/comments` and `POST
@@ -479,7 +481,10 @@ export const REFERENCE_TARGETS_MAX = 256;
  * `409 IDEMPOTENCY_KEY_COMMITTED`. `POST /api/v1/issues/{key}/status-change` keeps a recovery
  * point too: a repeat of a finished call answers its `200` from what its steps stored, each issue
  * as its step's write answered it, and a repeat that takes the key of a call that stopped runs
- * only the steps the point does not hold. Where a first answer was a comment or an issue message,
+ * only the steps the point does not hold.
+ * A repeat of a `PUT /api/v2/going-runs/{id}/reversal` that answered a 5xx reverses the rows that
+ * still stand, and is never `409 IDEMPOTENCY_KEY_COMMITTED`.
+ * Where a first answer was a comment or an issue message,
  * eight routes answer its repeat with that post read afresh, under the first answer's status: a
  * comment's edit, resolve, reopen, accept and reject, an issue message's edit, and a session's
  * reply to a comment or a message. Any other stored success is not replayed once it holds a
@@ -498,8 +503,8 @@ export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
  *  the first request under the key rather than ran again. */
 export const IDEMPOTENCY_REPLAYED_HEADER = "Idempotency-Replayed";
 
-/** The code of the `409` (with `Retry-After: 1`) for a key whose first request is still running;
- *  nothing was run, and the client asks again under the same key. */
+/** The code of the `409` (with `Retry-After: 1`) for a key that another attempt holds: the outcome
+ *  of the request is not known yet, and the client asks again under the same key. */
 export const IDEMPOTENCY_KEY_IN_FLIGHT = "KEY_IN_FLIGHT";
 
 /** The code of the `409` for a key whose write landed before its answer was lost: Dispatch will
