@@ -9,19 +9,19 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
-import errno
 import hashlib
 import itertools
 import os
 import pathlib
-import posix
 import struct
 import tempfile
-from collections.abc import Callable, Generator, Iterator, Mapping
+from collections.abc import Generator, Iterator, Mapping
 
-from incremental_watch._hooks import quiet
 
 NOTES = "INCREMENTAL_WATCH"
+UNWATCHED = "nobody watched what {} used: {}"
+NO_LIBRARY = "there is no library here that could hear it"
+"""In each text about what only the library hears, where there is none."""
 LOST = "{} uses of C code or programs found no place in the notes"
 OWN_CALLS = "{} can use files that nobody hears: it calls the kernel itself"
 MODULES = "{} looked for modules, and nobody heard which: one that appears does not run this stage"
@@ -49,8 +49,6 @@ class Library:
         self._tables.argtypes, self._tables.restype = [], ctypes.c_int
         self._own_listing = held.watch_own_listing
         self._own_listing.argtypes, self._own_listing.restype = [ctypes.c_int], None
-        self._learn = held.watch_learn
-        self._learn.argtypes, self._learn.restype = [ctypes.c_int], ctypes.c_int
         self._keep = held.watch_keep
         self._keep.argtypes, self._keep.restype = [ctypes.c_char_p], ctypes.c_int
 
@@ -66,35 +64,9 @@ class Library:
             if not again:
                 if not self._was_first:
                     self.tables()
-                self._see_entries()
                 return notes
             error = error or again
         raise OSError(error, os.strerror(error), directory)
-
-    def _see_entries(self) -> None:
-        """Python announces no look by an entry of `os.scandir`. The library tells one by its place
-        in Python's code, which it sees here, once in a process, for each way to look."""
-        if self._learn(0):
-            return
-        ways: list[Callable[[os.DirEntry[str]], object]] = [
-            os.DirEntry.stat,
-            lambda entry: entry.stat(follow_symlinks=False),
-            os.DirEntry.is_dir,
-            os.DirEntry.is_file,
-        ]
-        with quiet():
-            folder = posix.open(_LINKS, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-            self._learn(1)
-            try:
-                for look, place in itertools.product(ways, (_LINKS, folder)):
-                    with posix.scandir(place) as entries:
-                        look(next(entry for entry in entries if entry.name == "exe"))
-            finally:
-                known = self._learn(0)
-                posix.close(folder)
-        if not known:
-            self.end()
-            raise OSError(errno.ENOSYS, "it can't tell the looks of os.scandir in this Python")
 
     def end(self) -> None:
         self._end()
@@ -104,8 +76,7 @@ class Library:
 
     @contextlib.contextmanager
     def own_listing(self) -> Generator[None]:
-        """While this thread lists a directory for the watch. The library takes a look at a path in
-        a directory that `os.scandir` listed for one at its size and time."""
+        """While this thread lists a directory for the watch."""
         self._own_listing(1)
         try:
             yield

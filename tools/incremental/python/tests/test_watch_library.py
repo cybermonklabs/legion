@@ -291,12 +291,37 @@ def test_an_open_is_noted(function: str, stage: Stage, programs, tmp_path: pathl
 
 @pytest.mark.parametrize(
     ("how", "kind"),
-    [("open-write", "w"), ("open-both", "b"), ("open-append", "b"), ("fopen-append", "b")],
+    [
+        ("open-write", "w"),
+        ("open-both", "b"),
+        ("open-append", "a"),
+        ("fopen-a", "a"),
+        ("fopen-append", "b"),
+    ],
 )
 @uses("open", "fopen")
 def test_an_open_says_how(how: str, kind: str, stage: Stage, programs, tmp_path: pathlib.Path):
     stage.run(programs["calls"], how, "file.txt", cwd=tmp_path)
     assert stage.kinds(kind) == [str(tmp_path / "file.txt")]
+
+
+@uses("open", "fopen")
+@pytest.mark.parametrize("how", ["shell", "fopen-a"])
+@pytest.mark.parametrize("there", [True, False], ids=["there", "new"])
+def test_a_write_at_the_end_of_a_file_is_no_read(
+    how: str, there: bool, stage: Stage, programs, tmp_path: pathlib.Path
+):
+    """What was in the file is not read; a new one still asks for the names of its directory, as one written anew."""
+    if there:
+        (tmp_path / "log.txt").write_text("old\n")
+    os.utime(tmp_path, (1, 1))
+    if how == "shell":
+        stage.run("sh", "-c", "echo x >> log.txt", cwd=tmp_path)
+    else:
+        assert stage.run(programs["calls"], how, "log.txt", cwd=tmp_path).stdout == "0 0\n"
+    notes = stage.read()[0]
+    assert [k for k, path in notes if path == str(tmp_path / "log.txt")] == ["a"]
+    assert any(k == "n" and path.startswith(f"{tmp_path}\0") for k, path in notes) == (not there)
 
 
 @uses("open")
@@ -314,7 +339,10 @@ def test_a_rename_that_failed_for_the_new_name_finds_the_old_one(
     stage: Stage, programs, tmp_path: pathlib.Path
 ):
     (tmp_path / "there").write_text("")
-    assert stage.run(programs["calls"], "rename", "there", "no-folder/x", cwd=tmp_path).stdout == "-1 2\n"
+    assert (
+        stage.run(programs["calls"], "rename", "there", "no-folder/x", cwd=tmp_path).stdout
+        == "-1 2\n"
+    )
     assert stage.kinds("s") == [str(tmp_path / "no-folder/x")]
     assert stage.kinds("l") == [str(tmp_path / "there")]
 
@@ -333,6 +361,104 @@ def test_an_open_that_asks_for_a_directory_reads_no_file(
     assert stage.kinds("l") == [str(tmp_path / "file.txt")]
     assert str(tmp_path / "folder") in stage.kinds("r")
     assert str(tmp_path / "file.txt") not in stage.kinds("r")
+
+
+# A path through a link of the process's own, as a program that was given a descriptor names it: `{dir}` is a
+# descriptor of the directory `d`, `{file}` one of `d/a.txt`, which is also the standard input.
+THROUGH_OWN_LINKS = [
+    ("open", "/proc/self/fd/{dir}/a.txt", "r"),
+    ("open", "/dev/fd/{dir}/a.txt", "r"),
+    ("stat", "/proc/thread-self/fd/{dir}/a.txt", "l"),
+    ("open", "/proc/self/fd/{file}", "r"),
+    ("open", "/dev/fd/{file}", "r"),
+    ("open", "/dev/stdin", "r"),
+    ("stat", "/proc/self/cwd/d/a.txt", "l"),
+    ("open", "/proc/$$/cwd/d/a.txt", "r"),
+    ("open", "/proc/self/root{place}/d/a.txt", "r"),
+]
+
+
+@uses("open", "stat")
+@pytest.mark.parametrize("function, named, kind", THROUGH_OWN_LINKS)
+def test_a_path_through_a_link_of_the_process_is_noted_where_it_leads(
+    function: str, named: str, kind: str, stage: Stage, programs, tmp_path: pathlib.Path
+):
+    (tmp_path / "d").mkdir()
+    (tmp_path / "d/a.txt").write_text("a")
+    want = str(tmp_path / "d/a.txt")
+    folder = os.open(tmp_path / "d", os.O_RDONLY)
+    try:
+        with open(want) as file:
+            named = named.format(dir=folder, file=file.fileno(), place=tmp_path)
+            found = stage.run(
+                "sh",
+                "-c",
+                f'exec "$0" "$1" "{named}"',
+                programs["calls"],
+                function,
+                cwd=tmp_path,
+                stdin=file,
+                pass_fds=(folder, file.fileno()),
+            )
+    finally:
+        os.close(folder)
+    assert found.stdout == "0 0\n"
+    notes = stage.read()[0]
+    assert (kind, want) in notes
+    assert [path for _, path in notes if path.startswith(("/proc/", "/dev/"))] == []
+
+
+@uses("open")
+@pytest.mark.parametrize("leads_to", ["a pipe", "a file that was taken away"])
+def test_a_link_of_the_process_that_leads_to_no_path_is_noted_as_named(
+    leads_to: str, stage: Stage, programs, tmp_path: pathlib.Path
+):
+    if leads_to == "a pipe":
+        given, other = os.pipe()
+    else:
+        given = other = os.open(tmp_path / "gone.txt", os.O_RDWR | os.O_CREAT)
+        os.unlink(tmp_path / "gone.txt")
+    try:
+        named = f"/proc/self/fd/{given}"
+        assert (
+            stage.run(programs["calls"], "open", named, cwd=tmp_path, pass_fds=(given,)).stdout
+            == "0 0\n"
+        )
+    finally:
+        os.close(given), given != other and os.close(other)
+    assert named in stage.kinds("r")
+
+
+@uses("open", "fopen")
+@pytest.mark.parametrize(
+    "function, named, written, kind",
+    [
+        ("open-write", "link", "file.txt", "w"),
+        ("open-both", "link", "file.txt", "b"),
+        ("open-append", "link", "file.txt", "a"),
+        ("fopen-append", "link", "file.txt", "b"),
+        ("open-write", "dead", "made.txt", "w"),
+        ("open-write", "file.txt", "file.txt", "w"),
+    ],
+)
+def test_a_write_through_a_symbolic_link_notes_the_link_and_the_file_it_leads_to(
+    function: str,
+    named: str,
+    written: str,
+    kind: str,
+    stage: Stage,
+    programs,
+    tmp_path: pathlib.Path,
+):
+    """Which file is written depends on where the link points; `dead` points to a file that is not there yet."""
+    (tmp_path / "file.txt").write_text("there")
+    (tmp_path / "link").symlink_to("file.txt")
+    (tmp_path / "dead").symlink_to("made.txt")
+    assert stage.run(programs["calls"], function, named, cwd=tmp_path).stdout == "0 0\n"
+    notes = stage.read()[0]
+    links = [] if named == written else [str(tmp_path / named)]
+    assert [path for k, path in notes if k == "l"] == links
+    assert [(k, path) for k, path in notes if k in "wab"] == [(kind, str(tmp_path / written))]
 
 
 WALKS = ("ftw", "ftw64", "nftw", "nftw64", "old_nftw", "old_nftw64", "fts_read", "fts64_read")
@@ -425,6 +551,51 @@ def test_two_names_that_were_swapped_are_both_written(stage: Stage, programs, tm
     stage.run(programs["calls"], "renameat2-exchange", "one", "two", cwd=tmp_path)
     assert sorted(stage.kinds("w")) == [str(tmp_path / "one"), str(tmp_path / "two")]
     assert stage.kinds("g") == []
+
+
+@uses("link", "linkat", "syscall")
+@pytest.mark.parametrize("how", ["link", "linkat", "syscall-link", "syscall-linkat"])
+def test_a_hard_link_reads_the_file_that_it_gives_a_new_name(
+    how: str, stage: Stage, programs, tmp_path: pathlib.Path
+):
+    """What is in the new name comes from the old one."""
+    (tmp_path / "a.txt").write_text("a")
+    assert stage.run(programs["calls"], how, "a.txt", "b.txt", cwd=tmp_path).stdout == "0 0\n"
+    inside = [(k, path) for k, path in stage.read()[0] if path.startswith(f"{tmp_path}/")]
+    assert [(k, path) for k, path in inside if k in "rwg"] == [
+        ("r", str(tmp_path / "a.txt")),
+        ("w", str(tmp_path / "b.txt")),
+    ]
+
+
+@uses("rename", "renameat", "renameat2", "syscall")
+@pytest.mark.parametrize(
+    "how",
+    [
+        "rename",
+        "renameat",
+        "renameat2",
+        "syscall-rename",
+        "syscall-renameat",
+        "syscall-renameat2",
+        "renameat2-exchange",
+    ],
+)
+def test_a_rename_reads_the_old_name_before_it_takes_it_away(
+    how: str, stage: Stage, programs, tmp_path: pathlib.Path
+):
+    """What is in the new name comes from the old one; the order tells whether the stage made the old one itself."""
+    (tmp_path / "a.txt").write_text("a")
+    (tmp_path / "b.txt").write_text("b")
+    assert stage.run(programs["calls"], how, "a.txt", "b.txt", cwd=tmp_path).stdout == "0 0\n"
+    inside = [(k, path) for k, path in stage.read()[0] if path.startswith(f"{tmp_path}/")]
+    a, b = str(tmp_path / "a.txt"), str(tmp_path / "b.txt")
+    wanted = (
+        [("r", a), ("r", b), ("w", b), ("w", a)]
+        if how.endswith("exchange")
+        else [("r", a), ("w", b), ("g", a)]
+    )
+    assert [(k, path) for k, path in inside if k in "rwg"] == wanted
 
 
 @pytest.mark.parametrize("function", ["unlink", "unlinkat", "rmdir", "remove"])
@@ -1136,6 +1307,23 @@ def test_a_removal_that_python_announces_is_left_out_and_others_are_not(
     assert [n for n in notes if n[0] in "gw"] == [("g", str(tmp_path / "d.txt"))]
 
 
+@uses("truncate")
+def test_a_cut_that_python_announces_is_left_out_and_others_are_not(
+    library: str, tmp_path: pathlib.Path
+):
+    for name in ("a.txt", "b.txt"):
+        (tmp_path / name).write_text("text")
+    (notes, _), _ = host(
+        library,
+        tmp_path,
+        """
+        os.truncate("a.txt", 1)
+        ctypes.CDLL(None).truncate(b"b.txt", ctypes.c_long(1))
+        """,
+    )
+    assert [n for n in notes if n[0] in "wb"] == [("b", str(tmp_path / "b.txt"))]
+
+
 # What the library tells to Python's hooks of the looks by entries of os.scandir, once it learned how these look.
 ENTRIES = """
     lib.watch_learn.argtypes = [ctypes.c_int]
@@ -1280,7 +1468,12 @@ STARTED_PYTHON = {
     ),
     "installed-packages": ("tool.py", "import helper\n" + PACKAGES, None, "helper.py"),
     "installed-packages-of-the-backport": ("tool.py", "import importlib_metadata\n", None, None),
-    "listdir-after-installed-packages": ("tool.py", PACKAGES + "import os\nos.listdir('.')\n", ".", None),
+    "listdir-after-installed-packages": (
+        "tool.py",
+        PACKAGES + "import os\nos.listdir('.')\n",
+        ".",
+        None,
+    ),
 }
 
 
@@ -1307,7 +1500,9 @@ def test_a_started_python_lists_the_project_only_where_its_code_does(
     assert read is None or str(root / read) in stage.kinds("r")
 
 
-@pytest.mark.parametrize("code", [PACKAGES, "import importlib_metadata\n"], ids=["stdlib", "backport"])
+@pytest.mark.parametrize(
+    "code", [PACKAGES, "import importlib_metadata\n"], ids=["stdlib", "backport"]
+)
 @uses("opendir")
 def test_a_started_python_that_looks_for_the_installed_packages_notes_each_place(
     code: str, stage: Stage, tmp_path: pathlib.Path
@@ -1319,6 +1514,52 @@ def test_a_started_python_that_looks_for_the_installed_packages_notes_each_place
     stage.run(sys.executable, "tool.py", cwd=tmp_path)
     assert f"{tmp_path}/importlib.metadata" in stage.kinds("i")
     assert str(tmp_path) not in stage.kinds("d")
+
+
+# case: (the program's code, the places noted for a module, the places not noted); helper.py is in the program's directory.
+MODULES = {
+    "missing": ("try:\n    import plugin\nexcept ImportError:\n    pass\n", ["{root}/plugin"], []),
+    "find_spec": (
+        "import importlib.util\nimportlib.util.find_spec('plugin')\n",
+        ["{root}/plugin"],
+        [],
+    ),
+    "before-another": (
+        "import sys\nsys.path.insert(0, {first!r})\nimport helper\n",
+        ["{first}/helper", "{root}/helper"],
+        [],
+    ),
+    "found-first": (
+        "import sys\nsys.path.append({second!r})\nimport helper\n",
+        ["{root}/helper"],
+        ["{second}/helper"],
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(MODULES))
+@uses("stat64")
+def test_a_started_python_notes_each_place_where_it_looks_for_a_module(
+    case: str, stage: Stage, tmp_path: pathlib.Path
+):
+    code, noted, not_noted = MODULES[case]
+    places = {
+        "root": str(tmp_path),
+        "first": str(tmp_path / "first"),
+        "second": str(tmp_path / "second"),
+    }
+    (tmp_path / "first").mkdir()
+    (tmp_path / "second").mkdir()
+    (tmp_path / "helper.py").write_text("")
+    (tmp_path / "tool.py").write_text(code.format(**places))
+    assert stage.run(sys.executable, "tool.py", cwd=tmp_path).returncode == 0
+    modules = stage.kinds("i")
+    assert [
+        place.format(**places) for place in noted if place.format(**places) not in modules
+    ] == []
+    assert [
+        place.format(**places) for place in not_noted if place.format(**places) in modules
+    ] == []
 
 
 STAGE_WITH_A_PYTHON = """
@@ -1635,7 +1876,9 @@ def test_threads_that_find_the_functions_at_once_do_not_race(stage: Stage, progr
 
 
 @uses("dlopen")
-def test_a_dlopen_finds_by_the_runpath_and_origin_of_its_caller(stage: Stage, tmp_path: pathlib.Path):
+def test_a_dlopen_finds_by_the_runpath_and_origin_of_its_caller(
+    stage: Stage, tmp_path: pathlib.Path
+):
     (tmp_path / "sub").mkdir()
     (tmp_path / "inner.c").write_text("int inner(void) { return 7; }\n")
     (tmp_path / "outer.c").write_text(
@@ -1656,7 +1899,10 @@ def test_a_dlopen_finds_by_the_runpath_and_origin_of_its_caller(stage: Stage, tm
     runpath = "-Wl,--enable-new-dtags,-rpath,$ORIGIN/sub"
     compile_c(tmp_path / "libouter.so", "-shared", "-fPIC", runpath, tmp_path / "outer.c")
     compile_c(tmp_path / "main", tmp_path / "main.c")
-    assert subprocess.run([tmp_path / "main"], cwd=tmp_path, capture_output=True, text=True).stdout == "3\n"
+    assert (
+        subprocess.run([tmp_path / "main"], cwd=tmp_path, capture_output=True, text=True).stdout
+        == "3\n"
+    )
     assert stage.run(tmp_path / "main", cwd=tmp_path).stdout == "3\n"
     assert str(tmp_path / "libouter.so") in map(os.path.normpath, stage.kinds("r"))
 
@@ -1796,9 +2042,6 @@ NO_FILE = Limit("what is no file, directory, variable or program")
 SYSTEM = Limit("a file of the system or of what is installed")
 LIMITS = " ".join((CRATE / "incremental_watch/__init__.py").read_text().split())
 
-# The findings whose repairs are to fill the cells that fail.
-SOL13 = "sol 13: the library does not stand in for this function"
-FINDING2 = "finding 2: syscall() with this number notes nothing"
 UNLISTED = "a limit that incremental_watch/__init__.py does not list"
 
 
@@ -1812,7 +2055,9 @@ TABLE: dict[str, Cell] = {}
 
 
 def cell(names: str, answer: str, *wants: Note | Limit, to_come: str = "") -> None:
-    unlisted = (UNLISTED,) if any(isinstance(w, Limit) and w.words not in LIMITS for w in wants) else ()
+    unlisted = (
+        (UNLISTED,) if any(isinstance(w, Limit) and w.words not in LIMITS for w in wants) else ()
+    )
     for name in names.split():
         assert f"{name} {answer}" not in TABLE, name
         TABLE[f"{name} {answer}"] = Cell(wants, (to_come,) * bool(to_come) + unlisted)
@@ -1836,23 +2081,23 @@ ACCESS = "access faccessat euidaccess eaccess"
 looks(f"{STATS} {ACCESS}")
 looks(syscalls("stat lstat newfstatat statx access faccessat faccessat2"))
 looks("realpath old_realpath __realpath_chk canonicalize_file_name")
-looks("statfs statfs64 statvfs statvfs64 pathconf name_to_handle_at", NO_FILE, to_come=SOL13)
-looks(syscalls("statfs name_to_handle_at"), NO_FILE, to_come=FINDING2)
-looks("inotify_add_watch", to_come=SOL13)
-looks("chmod fchmodat chown lchown fchownat", RIGHTS, to_come=SOL13)
-looks(syscalls("chmod fchmodat chown lchown fchownat"), RIGHTS, to_come=FINDING2)
-looks("utime utimes lutimes futimesat utimensat", TIME, to_come=SOL13)
-looks(syscalls("utime utimes futimesat utimensat"), TIME, to_come=FINDING2)
+looks("statfs statfs64 statvfs statvfs64 pathconf name_to_handle_at", NO_FILE)
+looks(syscalls("statfs name_to_handle_at"), NO_FILE)
+looks("inotify_add_watch")
+looks("chmod fchmodat chown lchown fchownat", RIGHTS)
+looks(syscalls("chmod fchmodat chown lchown fchownat"), RIGHTS)
+looks("utime utimes lutimes futimesat utimensat", TIME)
+looks(syscalls("utime utimes futimesat utimensat"), TIME)
 XATTRS = "getxattr lgetxattr listxattr llistxattr setxattr lsetxattr removexattr lremovexattr"
-looks(XATTRS, ATTRIBUTES, to_come=SOL13)
-looks(syscalls(XATTRS), ATTRIBUTES, to_come=FINDING2)
-for row, to_come in (
-    ("readlink readlinkat syscall-readlink syscall-readlinkat", ""),
-    ("__readlink_chk __readlinkat_chk", SOL13),
+looks(XATTRS, ATTRIBUTES)
+looks(syscalls(XATTRS), ATTRIBUTES)
+for row in (
+    "readlink readlinkat syscall-readlink syscall-readlinkat",
+    "__readlink_chk __readlinkat_chk",
 ):
-    cell(row, "yes", asks("link"), to_come=to_come)
-    cell(row, "no", asks("absent"), to_come=to_come)
-    cell(row, "error", asks("file"), to_come=to_come)
+    cell(row, "yes", asks("link"))
+    cell(row, "no", asks("absent"))
+    cell(row, "error", asks("file"))
 
 READS = "open open64 openat openat64 __open_2 __open64_2 __openat_2 __openat64_2 __open __open64 fopen fopen64 freopen"
 READS += " freopen64 syscall-open syscall-openat syscall-openat2 open-path mmap posix_spawn_file_actions_addopen"
@@ -1865,7 +2110,8 @@ cell("open-write creat creat64 syscall-creat fopen-w", "error", asks("dir"))
 cell("open-new fopen-x", "yes", Note("w", "new"))
 cell("open-new fopen-x", "no", asks("absent/new"))
 cell("open-new fopen-x", "error", asks("file"))
-cell("open-both open-append fopen-a open-change fopen-r+", "yes", Note("b", "file"))
+cell("open-append fopen-a", "yes", Note("a", "file"))
+cell("open-both open-change fopen-r+", "yes", Note("b", "file"))
 cell("open-both open-append fopen-a", "no", asks("absent/new"))
 cell("open-change fopen-r+", "no", asks("absent"))
 cell("open-both open-append fopen-a open-change fopen-r+", "error", asks("dir"))
@@ -1876,36 +2122,47 @@ cell("open-tmpfile", "yes", asks("dir"))
 cell("open-tmpfile", "no", asks("absent"))
 cell("open-tmpfile", "error", asks("file"))
 MKSTEMPS = "mkstemp mkstemp64 mkostemp mkostemp64 mkstemps mkstemps64 mkostemps mkostemps64"
-cell(MKSTEMPS, "yes", Note("w", "dir/t*"), to_come=SOL13)
-cell("mkstemp mkdtemp", "no", asks("absent*"), to_come=SOL13)
-cell("mkstemp mkdtemp", "error", asks("file*"), to_come=SOL13)
-cell("mkdtemp", "yes", Note("m", "dir/t*"), to_come=SOL13)
-cell("mktemp", "yes", asks("dir/t*"), to_come=SOL13)
+cell(MKSTEMPS, "yes", Note("w", "dir/t*"))
+cell("mkstemp mkdtemp", "no", asks("absent*"))
+cell("mkstemp mkdtemp", "error", asks("file*"))
+cell("mkdtemp", "yes", Note("m", "dir/t*"))
+cell("mktemp", "yes", asks("dir/t*"))
 cell("tmpfile tmpfile64", "yes", SYSTEM)
 
-cell("opendir scandir fdopendir scandir64 scandirat glob glob64 old_glob old_glob64", "yes", Note("d", "dir"))
+cell(
+    "opendir scandir fdopendir scandir64 scandirat glob glob64 old_glob old_glob64",
+    "yes",
+    Note("d", "dir"),
+)
 cell("opendir scandir glob", "no", asks("absent"))
 cell("opendir scandir", "error", asks("file"))
-cell("scandirat64", "yes", Note("d", "dir"), to_come=SOL13)
-cell("scandirat64", "no", asks("absent"), to_come=SOL13)
-cell("ftw ftw64 nftw nftw64 old_nftw old_nftw64 fts_read fts64_read", "yes", Note("d", "dir"), Note("d", "dir/sub"))
+cell("scandirat64", "yes", Note("d", "dir"))
+cell("scandirat64", "no", asks("absent"))
+cell(
+    "ftw ftw64 nftw nftw64 old_nftw old_nftw64 fts_read fts64_read",
+    "yes",
+    Note("d", "dir"),
+    Note("d", "dir/sub"),
+)
 cell("ftw fts_read", "no", asks("absent"))
 cell("getdents64 syscall-getdents64", "yes", Note("d", "dir"))
-cell("syscall-getdents", "yes", Note("d", "dir"), to_come=FINDING2)
-cell("getdirentries getdirentries64", "yes", Note("d", "dir"), to_come=SOL13)
+cell("syscall-getdents", "yes", Note("d", "dir"))
+cell("getdirentries getdirentries64", "yes", Note("d", "dir"))
 
 cell("mkdir mkdirat syscall-mkdir syscall-mkdirat", "yes", Note("m", "new"))
 cell("mkdir mkdirat syscall-mkdir", "no", asks("absent/new"))
 cell("mkdir mkdirat syscall-mkdir", "error", asks("file"))
-cell("mkfifo mkfifoat mknod mknodat", "yes", Note("w", "new"), to_come=SOL13)
-cell("syscall-mknod syscall-mknodat", "yes", Note("w", "new"), to_come=FINDING2)
-cell("mkfifo mknod", "no", asks("absent/new"), to_come=SOL13)
-cell("mkfifo mknod", "error", asks("file"), to_come=SOL13)
+cell("mkfifo mkfifoat mknod mknodat", "yes", Note("w", "new"))
+cell("syscall-mknod syscall-mknodat", "yes", Note("w", "new"))
+cell("mkfifo mknod", "no", asks("absent/new"))
+cell("mkfifo mknod", "error", asks("file"))
 cell("rename renameat renameat2 syscall-rename", "yes", Note("w", "new"), Note("g", "file"))
 cell("rename renameat renameat2 syscall-rename", "no", asks("absent"))
 cell("rename renameat syscall-rename", "error", asks("dir"))
 cell("renameat2", "error", asks("link"))
-LINKS = "link linkat syscall-link syscall-linkat symlink symlinkat syscall-symlink syscall-symlinkat"
+LINKS = (
+    "link linkat syscall-link syscall-linkat symlink symlinkat syscall-symlink syscall-symlinkat"
+)
 cell(LINKS, "yes", Note("w", "new"))
 cell("link linkat syscall-link", "no", asks("absent"))
 cell("symlink symlinkat syscall-symlink", "no", asks("absent/new"))
@@ -1915,19 +2172,23 @@ cell("rmdir syscall-rmdir", "yes", Note("g", "empty"))
 cell("unlink unlinkat remove syscall-unlink rmdir syscall-rmdir", "no", asks("absent"))
 cell("unlink syscall-unlink", "error", asks("dir"))
 cell("unlinkat remove rmdir syscall-rmdir", "error", Note("d", "dir"))
-cell("truncate truncate64", "yes", Note("w", "file"), to_come=SOL13)
-cell("truncate-keep", "yes", Note("b", "file"), to_come=SOL13)
-cell("truncate", "no", asks("absent"), to_come=SOL13)
-cell("truncate", "error", asks("dir"), to_come=SOL13)
-cell("syscall-truncate", "yes", Note("w", "file"), to_come=FINDING2)
-cell("syscall-truncate", "no", asks("absent"), to_come=FINDING2)
+cell("truncate truncate64", "yes", Note("w", "file"))
+cell("truncate-keep", "yes", Note("b", "file"))
+cell("truncate", "no", asks("absent"))
+cell("truncate", "error", asks("dir"))
+cell("syscall-truncate", "yes", Note("w", "file"))
+cell("syscall-truncate", "no", asks("absent"))
 cell("chdir syscall-chdir", "yes", asks("dir"))
 cell("chdir syscall-chdir", "no", asks("absent"))
 cell("chdir", "error", asks("file"))
 cell("fchdir", "yes", asks("dir"))
 cell("chroot", "error", NO_FILE)
 
-cell("execve execv execl execle execveat syscall-execve syscall-execveat fexecve execvp", "yes", Note("XS", "prog"))
+cell(
+    "execve execv execl execle execveat syscall-execve syscall-execveat fexecve execvp",
+    "yes",
+    Note("XS", "prog"),
+)
 cell("execve execv execl execveat syscall-execve execvp", "no", asks("absent"))
 cell("execve posix_spawn", "error", RIGHTS)
 cell("execvp-path execvpe-path execlp-path", "yes", Note("XS", "bin2/prog2"), asks("bin1/prog2"))
@@ -1943,20 +2204,38 @@ cell("dlopen", "error", Note("rb", "plain"))
 cell("dlmopen", "yes", Note("U", "*"))
 cell("getenv secure_getenv", "yes", Note("v", "WATCH_SET"))
 cell("getenv secure_getenv", "no", Note("v", "WATCH_ABSENT"))
-cell("__secure_getenv", "yes", Note("v", "WATCH_SET"), to_come=SOL13)
-cell("__secure_getenv", "no", Note("v", "WATCH_ABSENT"), to_come=SOL13)
-cell("syscall-io_uring_setup", "yes", Note("UL", "*"), to_come=FINDING2)
+cell("__secure_getenv", "yes", Note("v", "WATCH_SET"))
+cell("__secure_getenv", "no", Note("v", "WATCH_ABSENT"))
+cell("syscall-io_uring_setup", "yes", Note("UL", "*"))
 
 # Functions that a row uses beside its own, for tests/leave_out.py.
 ALSO = {
     **dict.fromkeys(
-        ("fdopendir yes", "getdents64 yes", "fchdir yes", "fexecve yes", "mmap yes", "mmap no", "mmap error"), "open"
+        (
+            "fdopendir yes",
+            "getdents64 yes",
+            "fchdir yes",
+            "fexecve yes",
+            "mmap yes",
+            "mmap no",
+            "mmap error",
+        ),
+        "open",
     ),
     **dict.fromkeys(
-        ("syscall-getdents64 yes", "syscall-getdents yes", "getdirentries yes", "getdirentries64 yes"), "open"
+        (
+            "syscall-getdents64 yes",
+            "syscall-getdents yes",
+            "getdirentries yes",
+            "getdirentries64 yes",
+        ),
+        "open",
     ),
     **dict.fromkeys(("system yes", "system no", "popen yes", "popen no"), "execve"),
-    **{f"posix_spawn_file_actions_addopen {answer}": "posix_spawn" for answer in ("yes", "no", "error")},
+    **{
+        f"posix_spawn_file_actions_addopen {answer}": "posix_spawn"
+        for answer in ("yes", "no", "error")
+    },
 }
 
 
@@ -2049,16 +2328,28 @@ class NotNoted(Exception):
 
 @pytest.mark.parametrize(
     ("row", "function", "also"),
-    [pytest.param(row, row.split(" ")[0].split("-")[0], ALSO.get(row, ""), id=row) for row in rows()],
+    [
+        pytest.param(row, row.split(" ")[0].split("-")[0], ALSO.get(row, ""), id=row)
+        for row in rows()
+    ],
 )
 def test_a_cell_of_the_table(
-    row: str, function: str, also: str, request, watcher: Watcher, library: str, cells, tmp_path: pathlib.Path
+    row: str,
+    function: str,
+    also: str,
+    request,
+    watcher: Watcher,
+    library: str,
+    cells,
+    tmp_path: pathlib.Path,
 ):
     """`function` and `also` are for tests/leave_out.py. A cell that waits for a finding fails as expected only where
     its notes are not yet as it wants (NotNoted), never where the program got another answer."""
     wanted = TABLE[row]
     if wanted.to_come:
-        request.applymarker(pytest.mark.xfail(reason="; ".join(wanted.to_come), raises=NotNoted, strict=True))
+        request.applymarker(
+            pytest.mark.xfail(reason="; ".join(wanted.to_come), raises=NotNoted, strict=True)
+        )
     place, argv = tmp_path / "cell", [cells["cells"], *row.split(" ")]
     try:
         cell_directory(place, cells)
@@ -2082,15 +2373,21 @@ def test_a_cell_of_the_table(
             (place / "closed").chmod(0o755)
     (answers, variables), (heard_answers, heard_variables) = got(bare), got(heard)
     assert heard_answers == answers
-    assert sorted({name for _, name, _ in variables ^ heard_variables}) == [], "variables that differ with the library"
+    assert sorted({name for _, name, _ in variables ^ heard_variables}) == [], (
+        "variables that differ with the library"
+    )
     assert lost == 0
     found = as_found(notes, place)
     missing = [
         want
         for want in wanted.wants
         if isinstance(want, Note)
-        and not any(kind in want.kinds and fnmatch.fnmatchcase(text, want.path) for kind, text in found)
+        and not any(
+            kind in want.kinds and fnmatch.fnmatchcase(text, want.path) for kind, text in found
+        )
     ]
-    unlisted = [want.words for want in wanted.wants if isinstance(want, Limit) and want.words not in LIMITS]
+    unlisted = [
+        want.words for want in wanted.wants if isinstance(want, Limit) and want.words not in LIMITS
+    ]
     if missing or unlisted:
         raise NotNoted(f"missing {missing}, limits not listed {unlisted}; noted {sorted(found)}")
