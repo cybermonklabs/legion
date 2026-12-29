@@ -449,7 +449,7 @@ func goingEffectVisible(ctx context.Context, reader *planBackend, effect *goingp
 }
 
 func goingReversalArtifactVisible(ctx context.Context, reader *planBackend, effect *goingplan.Effect) (bool, error) {
-	if effect.Kind != "suggestion" {
+	if effect.Kind != "suggestion" && !goingOnProject(effect) {
 		return true, nil
 	}
 	err := goingEffectVisible(ctx, reader, effect)

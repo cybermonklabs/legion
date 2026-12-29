@@ -3,11 +3,14 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -286,6 +289,49 @@ func TestCommandBarWritesANewDocumentOfAProjectThatUndoKeeps(t *testing.T) {
 	}
 	if read := f.readPlan(t, path); read.Rows[0].Result != "" || read.Rows[0].Reason != goingDocumentOfProject {
 		t.Fatalf("the plan row does not say why the project's document was kept: %+v", read.Rows[0])
+	}
+}
+
+func TestKeyedReversalChecksTheProjectOfItsHeldDocument(t *testing.T) {
+	t.Parallel()
+	f := seedNewDocument(t)
+	_, plan, client := f.write(t, newDocumentChange(t, "project", commandWitnessProject))
+	applyCommandRows(t, client, plan.Run, []int{0})
+	send := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, commandBarRuns+"/"+plan.Run+"/reversal", nil)
+		req.Header.Set(contracts.IdempotencyKeyHeader, "reverse-project-document")
+		res := httptest.NewRecorder()
+		f.alice.ServeHTTP(res, req)
+		return res
+	}
+	first := send()
+	requireCommandStatus(t, "Undo with the project visible", first, http.StatusOK)
+	requireUndoLine(t, first.Body.String(), false, goingDocumentOfProject)
+	if again := send(); again.Code != http.StatusOK || !replayed(again) || again.Body.String() != first.Body.String() {
+		t.Fatalf("same-key Undo did not replay the receipt: %d %s", again.Code, again.Body)
+	}
+	tx, err := f.db.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	seedMember(t, f.db, f.server.deps, commandWitnessBob, "full", "")
+	by := model.Actor{Kind: "user", ID: commandWitnessBob}
+	if _, _, err := access.SetOwner(t.Context(), tx, f.server.deps.Events, commandWitnessProject, commandWitnessBob, by); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := access.SetVisibility(t.Context(), tx, f.server.deps.Events, commandWitnessProject, model.ProjectPrivate, by); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	requireCommandStatus(t, "Alice no longer sees the project",
+		dispatchRequest(t, f.alice, http.MethodGet, "/api/v2/projects/"+commandWitnessProject+"/artifacts", nil, ""), http.StatusNotFound)
+	hidden := send()
+	requireCommandStatus(t, "do not replay a receipt for a project the person no longer sees", hidden, http.StatusNotFound)
+	if replayed(hidden) {
+		t.Fatalf("the refusal was marked as a replay: %s", hidden.Body)
 	}
 }
 
