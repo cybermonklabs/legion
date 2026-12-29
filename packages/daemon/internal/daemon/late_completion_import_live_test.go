@@ -314,9 +314,30 @@ func (r *lateCompletionLive) turnReaches(token claim.Token, call *paneCall, boun
 		if len(request) > 1500 {
 			request = request[:1500]
 		}
-		t.Fatalf("the turn of %s did not reach the stand-in's armed call %q in %s: the claim stands %s; its last model request was %s",
-			token, call.marker, bound, r.retainedClaimStanding(token), request)
+		t.Fatalf("the turn of %s did not reach the stand-in's armed call %q in %s: the claim stands %s; its last model request was %s; every request it answered:%s",
+			token, call.marker, bound, r.retainedClaimStanding(token), request, r.turnsSeen(token))
 	}
+}
+
+func (r *lateCompletionLive) turnsSeen(token claim.Token) string {
+	stand := r.panes[token]
+	stand.modelStandin.mu.Lock()
+	defer stand.modelStandin.mu.Unlock()
+	var read strings.Builder
+	for i, raw := range stand.requests {
+		var request messagesRequest
+		if err := json.Unmarshal([]byte(raw), &request); err != nil {
+			fmt.Fprintf(&read, "\n  request %d: no Messages request (%v)", i+1, err)
+			continue
+		}
+		text := blocksText(turnOf(request))
+		if len(text) > 400 {
+			text = text[:400]
+		}
+		fmt.Fprintf(&read, "\n  request %d: %d messages, legion at %d, deferred %q, turn %q",
+			i+1, len(request.Messages), stand.legionAt(request), deferredLegion(request), text)
+	}
+	return read.String()
 }
 
 func (r *lateCompletionLive) retainedLaunchOf(held api.OperatorClaim) retainedLaunch {
