@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestADeletedCommentIsNoSourceOfTheAnswerAfterIt(t *testing.T) {
@@ -127,5 +128,29 @@ func TestARunThatNamesNothingItsReaderLostKeepsItsWords(t *testing.T) {
 	w.setVisibility(t, "VAULT", model.ProjectPrivate, commandWitnessAlice)
 	if says := barRunSays(t, w.bob, run); !strings.Contains(says, "on its way") || strings.Contains(says, goingWordsHidden) {
 		t.Errorf("a run that names nothing bob lost says:\n%s\nwant its answer", says)
+	}
+}
+
+func TestARunStartedAgainFinishesTheAnswerItShowed(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable for the winter")
+	run := startBarRun(t, w.bob, goingRunInput{Words: "close " + issue, Line: "do"})
+	// What a run that was stopped while it answered leaves behind: a block on the page, and no
+	// reply under it. The judgment below answers that the request asks nothing.
+	if _, err := w.db.Pool.Exec(t.Context(), `insert into going_run_events (run_id, sequence, name, data)
+		values ($1::uuid, 1, 'block', jsonb_build_object('block', jsonb_build_object('kind', 'table')))`, run); err != nil {
+		t.Fatal(err)
+	}
+	startChangePlanner(t, w.server, &scriptedDecisions{yes: []string{"op:status"}, picks: map[string]string{"status:" + issue: "done"}}, "",
+		func(a *AgentListener) { a.s.deps.ChangeWriter = &recordedWriter{answer: harbourAnswer} })
+	testwait.Until(t, "the run to answer or to wait for its person", func() (string, bool) {
+		res := dispatchRequest(t, w.bob, http.MethodGet, commandBarRuns+"/"+run, nil, "")
+		requireCommandStatus(t, "read the run", res, http.StatusOK)
+		read := decodeBody[struct{ State, Reply string }](t, res)
+		return read.State + " " + read.Reply, read.Reply != "" || read.State == "waiting" || read.State == "done" || read.State == "failed"
+	})
+	if reply := barRunReply(t, w.bob, run); reply == "" {
+		t.Error("a run started again after it showed a block writes no words under the block")
 	}
 }
