@@ -1971,11 +1971,11 @@ func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 	first := newFakeLiveConn()
 	rig.hub.Subscribe(first, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	first.snapshot(t, "t")
-	relaytest.WaitListening(t, database, "the hub's listener holding a LISTEN", &hubDials)
+	relaytest.WaitListening(t, database.Pool, "the hub's listener holding a LISTEN", &hubDials)
 	horizontest.PollInProcess(t, "the relay's generation, started for the hub's feed", database, func() bool {
 		return relaySubscribers(rig.relay) > 0
 	})
-	relaytest.WaitListening(t, database, "the relay's listener holding a LISTEN", relayDials)
+	relaytest.WaitListening(t, database.Pool, "the relay's listener holding a LISTEN", relayDials)
 	rig.hub.Close(first)
 	testwait.Returns(t, "every goroutine of the hub to return after the last view's drop", rig.hub.running.Wait)
 	testwait.Returns(t, "every goroutine of the relay to return after the last view's drop", rig.relay.AwaitIdleForTest)

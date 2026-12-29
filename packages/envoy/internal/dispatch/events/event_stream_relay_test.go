@@ -291,7 +291,7 @@ func TestEventStreamRelayReadsNothingWithoutASubscriber(t *testing.T) {
 	idle("before anyone subscribed")
 
 	subscription, cancel, head := subscribeRelay(t, relay)
-	relaytest.WaitListening(t, database, "the relay's listener holding a LISTEN", dials)
+	relaytest.WaitListening(t, database.Pool, "the relay's listener holding a LISTEN", dials)
 	last := commitHorizonEvent(t.Context(), t, database)
 	receiveRelayedThroughOn(t, fake, subscription, head, last)
 	cancel()
@@ -314,7 +314,7 @@ func TestEventStreamRelayReadsEachCommitOnceForEverySubscriber(t *testing.T) {
 	for index := range subscriptions {
 		subscriptions[index], _, _ = subscribeRelay(t, relay)
 	}
-	relaytest.WaitListening(t, database, "the relay's listener holding a LISTEN", dials)
+	relaytest.WaitListening(t, database.Pool, "the relay's listener holding a LISTEN", dials)
 	quietRelayReads(t, fake, relay, database, reads)
 
 	committed := commitHorizonEvent(t.Context(), t, database)
@@ -367,7 +367,7 @@ func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *tes
 	held := reportRelayReads(relay)
 	dials := recordRelayDials(relay, deps)
 	subscription, _, opened := subscribeRelay(t, relay)
-	relaytest.WaitListening(t, database, "the relay's listener holding a LISTEN", dials)
+	relaytest.WaitListening(t, database.Pool, "the relay's listener holding a LISTEN", dials)
 	fake.MoveTo(t, "the relay's initial catch-up coalescing window", fake.Now().Add(relay.window()))
 	testwait.Receive(t, "the relay's initial catch-up read to finish", held)
 	quietRelayReads(t, fake, relay, database, reads)

@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -61,13 +60,17 @@ func PIDsOf(conns []*pgx.Conn) []int32 {
 	return pids
 }
 
+type queryRower interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
 // WaitListening waits until a connection of dials holds a LISTEN.
-func WaitListening(t *testing.T, database *store.Store, what string, dials *ListenerDials) {
+func WaitListening(t *testing.T, database queryRower, what string, dials *ListenerDials) {
 	t.Helper()
 	testwait.Until(t, what+" (how many of its backends hold one)", func() (int, bool) {
 		pids := dials.PIDs()
 		var count int
-		if err := database.Pool.QueryRow(context.Background(),
+		if err := database.QueryRow(context.Background(),
 			`select count(*) from pg_stat_activity where pid = any($1) and (query like 'listen %' or query = '-- ping')`, pids,
 		).Scan(&count); err != nil {
 			t.Fatalf("count the backends of %s: %v", what, err)

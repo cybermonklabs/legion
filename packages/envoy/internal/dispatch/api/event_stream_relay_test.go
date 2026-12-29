@@ -138,6 +138,17 @@ func TestTheServersHorizonTakesNoSharedConnectionWhileAnEventWriteIsOpen(t *test
 	}
 }
 
+func TestTheEventStreamRelayUsesTheServersLogger(t *testing.T) {
+	t.Parallel()
+	logged, logger := serverLog()
+	_, _, _, served := newRegisteredTestServer(t, testServerOptions{logger: logger})
+	subscribeRelay(t, served.eventRelay)
+	testwait.Until(t, "the event stream relay's lag line on the server's logger", func() (string, bool) {
+		output := logged.String()
+		return output, strings.Contains(output, events.RelayLagMeasurement)
+	})
+}
+
 // A relay whose wait has begun refuses every later subscribe with SHUTTING_DOWN, though the
 // server's lifetime has not ended, and starts no generation for it: shutdown waits for the
 // relay's goroutines before the pool closes (server.waitBackground), and a generation started once

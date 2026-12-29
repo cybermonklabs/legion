@@ -1,5 +1,5 @@
 diff --git a/.dispatch/architecture/dispatch-events.md b/.dispatch/architecture/dispatch-events.md
-index c7707d8c3cfff025f91d5270e11b9268aa37fc07..87e4ce38b4a955d7a51a7685b17880f1016b3907 100644
+index c7707d8c3cfff025f91d5270e11b9268aa37fc07..ea0a46c912c7fe7b5091849b2e78f395263c5f22 100644
 --- a/.dispatch/architecture/dispatch-events.md
 +++ b/.dispatch/architecture/dispatch-events.md
 @@ -1,6 +1,10 @@
@@ -11,9 +11,9 @@ index c7707d8c3cfff025f91d5270e11b9268aa37fc07..87e4ce38b4a955d7a51a7685b17880f1
  paths: [packages/envoy/internal/dispatch/events, packages/envoy/internal/dispatch/envoy]
  ---
 +
-+The event stream relay and its marks live in `events`.
-+The API supplies its pool, horizon, boot mark, log reader, encoder, replay limit, logger and shutdown error through `RelayDeps`.
-+The relay imports nothing from `api`.
++The relay shares its process's safe horizon and observation marks with the other live event readers, so each can reuse proof that earlier event writers have ended.
++The API supplies that state rather than letting the relay create an independent horizon or set of marks.
++The API depends on `events`, while the relay takes caller-supplied operations and imports no API code, keeping event transport below HTTP policy and server lifecycle.
 diff --git a/bazel/casecap/fragments/packages/envoy/internal/dispatch/api/api_no_database_test.tsv b/bazel/casecap/fragments/packages/envoy/internal/dispatch/api/api_no_database_test.tsv
 index 855abc32c6088eabe46db559d24bac847fd5a604..bf2e1c8eb14296f11a2f59310f159b9661eafa47 100644
 --- a/bazel/casecap/fragments/packages/envoy/internal/dispatch/api/api_no_database_test.tsv
@@ -106,16 +106,17 @@ index 8b7d045b6f4a3934f4e82a126640c9807cff752a..69f2eea35fee6b35aafaaf7f059178a8
  So an event write of Dispatch's database holds the frame back only when it took its transaction id before that observation took its own, and the observation saw an id above the horizon already proven.
  A write that took its transaction id after the observation's, or one open while every id the observation saw is already proven, delays nothing.
 diff --git a/packages/envoy/ARCHITECTURE.md b/packages/envoy/ARCHITECTURE.md
-index 29422d50cb1ac1c4e0fa542c20cdf32a614efc66..4cac26308ef7f6453d114d75b6a9e9f38c6249c6 100644
+index 29422d50cb1ac1c4e0fa542c20cdf32a614efc66..47d0f0c5c311125bfa52a3014c75e037d425723f 100644
 --- a/packages/envoy/ARCHITECTURE.md
 +++ b/packages/envoy/ARCHITECTURE.md
-@@ -303,6 +303,10 @@ The three share one module, which pins their dependency versions, and one image;
+@@ -303,6 +303,11 @@ The three share one module, which pins their dependency versions, and one image;
    The Legion facts consumer and keyword fill retry a held event horizon (`horizonRetry` and `rereadFirst`): the transaction holding it back can roll back, and PostgreSQL sends notifications only at commit, so a rollback wakes neither loop.
    A deadline passing and a process dying write nothing that a change source carries, so the maintenance sweep (`api.RunMaintenanceSweep`) finds on a timer the request keys and DPoP proofs past their windows and the answer runs past their deadline, and the delivery sweep (`api.RunDeliveryResume`) the owed mentions that can no longer be sent.
  
-+- The event stream relay and its marks live in `internal/dispatch/events`.
-+  The API supplies the relay's pool, horizon, boot mark, shared marks, log reader, encoder, replay limit, logger and shutdown error through `events.RelayDeps`.
-+  The relay imports nothing from `api`.
++- A process's live event readers and relay share one safe horizon and one set of observation marks, so they can reuse proof that earlier event writers have ended.
++  The API supplies that shared state to the relay in `internal/dispatch/events`.
++  A separate horizon or set of marks would repeat observations and break that reuse.
++  The API depends on `events`, while the relay depends on caller-supplied operations rather than API types, so event transport does not own HTTP policy or server lifecycle.
 +
  - A check's `ci_check` names an individual CI job, not a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`): their verdict depends on approved heads, so waiting for either as approval evidence would create a cycle.
    Dispatch accepts an agent result only at the repository and commit where it verified that the job had no runs or only skipped runs.
@@ -341,7 +342,7 @@ index eacb9b4a47fff4bfad8eb0248ac70150746216e2..0f04481330971759fcc020a4932913eb
  }
  
 diff --git a/packages/envoy/internal/dispatch/api/delivery_live_hub_test.go b/packages/envoy/internal/dispatch/api/delivery_live_hub_test.go
-index d6a54341962d0e929def4cd7c54165df8e60b988..d29d72b8fe6ec695ff959a05d9487902cc4c9cb2 100644
+index d6a54341962d0e929def4cd7c54165df8e60b988..edfc16bce24b0d73bcd831c7b9cdd524da8d24fe 100644
 --- a/packages/envoy/internal/dispatch/api/delivery_live_hub_test.go
 +++ b/packages/envoy/internal/dispatch/api/delivery_live_hub_test.go
 @@ -25,6 +25,7 @@ import (
@@ -524,12 +525,12 @@ index d6a54341962d0e929def4cd7c54165df8e60b988..d29d72b8fe6ec695ff959a05d9487902
  	rig.hub.Subscribe(first, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
  	first.snapshot(t, "t")
 -	waitListening(t, database, "the hub's listener holding a LISTEN", &hubDials)
-+	relaytest.WaitListening(t, database, "the hub's listener holding a LISTEN", &hubDials)
++	relaytest.WaitListening(t, database.Pool, "the hub's listener holding a LISTEN", &hubDials)
  	horizontest.PollInProcess(t, "the relay's generation, started for the hub's feed", database, func() bool {
  		return relaySubscribers(rig.relay) > 0
  	})
 -	waitListening(t, database, "the relay's listener holding a LISTEN", relayDials)
-+	relaytest.WaitListening(t, database, "the relay's listener holding a LISTEN", relayDials)
++	relaytest.WaitListening(t, database.Pool, "the relay's listener holding a LISTEN", relayDials)
  	rig.hub.Close(first)
  	testwait.Returns(t, "every goroutine of the hub to return after the last view's drop", rig.hub.running.Wait)
 -	testwait.Returns(t, "every goroutine of the relay to return after the last view's drop", rig.relay.running.Wait)
@@ -788,7 +789,7 @@ index 0000000000000000000000000000000000000000..fa4d9c5b84bfeb2600a88c2ef5105f56
 +		fmt.Sprintf("the reset that overtook the relay's held read, after the events it published through %d", committed))
 +}
 diff --git a/packages/envoy/internal/dispatch/api/event_stream_relay_test.go b/packages/envoy/internal/dispatch/api/event_stream_relay_test.go
-index 86118e83b6906abf313e4b14afdfe5cf0a4b0ef7..6e238358866f169a7df38ae24139fe3aba25b217 100644
+index 86118e83b6906abf313e4b14afdfe5cf0a4b0ef7..3fdd2a824230bbd9ecc44bd52ea1924f69a95c1e 100644
 --- a/packages/envoy/internal/dispatch/api/event_stream_relay_test.go
 +++ b/packages/envoy/internal/dispatch/api/event_stream_relay_test.go
 @@ -2,17 +2,13 @@ package api
@@ -830,7 +831,7 @@ index 86118e83b6906abf313e4b14afdfe5cf0a4b0ef7..6e238358866f169a7df38ae24139fe3a
  	t.Helper()
  	second := storetest.SecondProcess(t, database)
  	broker := events.NewBroker()
-@@ -89,359 +85,57 @@ func TestEventCommittedOnAnotherProcessReachesAnOpenEventFeed(t *testing.T) {
+@@ -89,359 +85,68 @@ func TestEventCommittedOnAnotherProcessReachesAnOpenEventFeed(t *testing.T) {
  	}
  }
  
@@ -1022,15 +1023,15 @@ index 86118e83b6906abf313e4b14afdfe5cf0a4b0ef7..6e238358866f169a7df38ae24139fe3a
  	}
 -	testcleanup.Add(t, subscription.cancel)
 -	return subscription.events, subscription.cancel, subscription.head
--}
--
--type relayReceipt struct {
--	event relayedEvent
--	open  bool
 +	testcleanup.Add(t, subscription.Cancel)
 +	return subscription.Events, subscription.Cancel, subscription.Head
  }
  
+-type relayReceipt struct {
+-	event relayedEvent
+-	open  bool
+-}
+-
 -func receiveRelayedOn(t *testing.T, fake *relayClock, database *store.Store, subscription <-chan relayedEvent) relayedEvent {
 -	t.Helper()
 -	var receipt relayReceipt
@@ -1212,12 +1213,22 @@ index 86118e83b6906abf313e4b14afdfe5cf0a4b0ef7..6e238358866f169a7df38ae24139fe3a
 -	cancel()
 -	waitRelayStopped(t, database, relay, dials, "after its last subscriber left")
 -	drainRelayReads(reads)
--
++}
+ 
 -	idle("after its last subscriber left")
++func TestTheEventStreamRelayUsesTheServersLogger(t *testing.T) {
++	t.Parallel()
++	logged, logger := serverLog()
++	_, _, _, served := newRegisteredTestServer(t, testServerOptions{logger: logger})
++	subscribeRelay(t, served.eventRelay)
++	testwait.Until(t, "the event stream relay's lag line on the server's logger", func() (string, bool) {
++		output := logged.String()
++		return output, strings.Contains(output, events.RelayLagMeasurement)
++	})
  }
  
  // A relay whose wait has begun refuses every later subscribe with SHUTTING_DOWN, though the
-@@ -453,79 +147,25 @@ func TestASubscribeAfterTheRelayClosedIsRefusedShuttingDown(t *testing.T) {
+@@ -453,79 +158,25 @@ func TestASubscribeAfterTheRelayClosedIsRefusedShuttingDown(t *testing.T) {
  	_, _, deps := newTestServer(t, testServerOptions{})
  	relay := newEventStreamRelay(directServer(deps), t.Context())
  	dials := recordRelayDials(relay, deps)
@@ -1302,7 +1313,7 @@ index 86118e83b6906abf313e4b14afdfe5cf0a4b0ef7..6e238358866f169a7df38ae24139fe3a
  // TestOutOfOrderCommitsOnAnotherProcessReachAnOpenSubscriptionInIDOrder: process A commits two
  // events out of id order -- tx A appends on issue X (id a) and stays open while tx B appends on
  // issue Y (id b > a) and commits -- and the page's socket is on process B. B's relay hears B's
-@@ -554,259 +194,6 @@ func TestOutOfOrderCommitsOnAnotherProcessReachAnOpenSubscriptionInIDOrder(t *te
+@@ -554,259 +205,6 @@ func TestOutOfOrderCommitsOnAnotherProcessReachAnOpenSubscriptionInIDOrder(t *te
  	expectEventsInOrder(t, client, "events", low, high)
  }
  
@@ -1562,7 +1573,7 @@ index 86118e83b6906abf313e4b14afdfe5cf0a4b0ef7..6e238358866f169a7df38ae24139fe3a
  // TestEventLogResetClearsTheRelaysHorizon: a reset log hands out ids from 1 again, far below the
  // horizon the relay read the old log through (this test truncates the log with `restart identity`;
  // e2e/reset.ts deletes its rows and restarts its ids between browser scenarios). The relay forgets
-@@ -958,7 +345,7 @@ func newRefusedAcquires(t *testing.T, database *store.Store) *refusedAcquires {
+@@ -958,7 +356,7 @@ func newRefusedAcquires(t *testing.T, database *store.Store) *refusedAcquires {
  }
  
  // TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock: a generation's read that fails is read
@@ -1571,7 +1582,7 @@ index 86118e83b6906abf313e4b14afdfe5cf0a4b0ef7..6e238358866f169a7df38ae24139fe3a
  // The relay reads through a pool of its own that refuses every connection while the test says
  // (refusedAcquires), which it says only while the generation waits out the coalescing window of
  // the read its LISTEN woke, so that read is the one that fails. The relay then arms its retry on
-@@ -971,21 +358,27 @@ func TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock(t *testing.T) {
+@@ -971,21 +369,27 @@ func TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock(t *testing.T) {
  	refused := newRefusedAcquires(t, database)
  	held := clocktest.Held()
  	deps.Store, deps.Clock = refused.store, held
@@ -1605,7 +1616,7 @@ index 86118e83b6906abf313e4b14afdfe5cf0a4b0ef7..6e238358866f169a7df38ae24139fe3a
  	polls.AwaitArmedAt(t, "the relay's retry of the read its pool refused", retry)
  	refused.refusing.Store(false)
  	if reads, done := begun.Load(), len(ended); reads != 1 || done != 0 {
-@@ -995,7 +388,7 @@ func TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock(t *testing.T) {
+@@ -995,7 +399,7 @@ func TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock(t *testing.T) {
  		t.Fatalf("the relay's server's own clock has %v armed, want nothing: the relay's retry runs on the relay's clock", armed)
  	}
  
@@ -3472,7 +3483,7 @@ index 569a7a656c4ddcf4ac937864b292114599382d85..570b288c6d1057c868792959fd1a69ca
  	at := -1
 diff --git a/packages/envoy/internal/dispatch/events/event_stream_relay_test.go b/packages/envoy/internal/dispatch/events/event_stream_relay_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..f6cc8f33558d1ead203ade72586daa8f93ecfd71
+index 0000000000000000000000000000000000000000..3f4d3a0b8720e41b965dd9a73223918898094367
 --- /dev/null
 +++ b/packages/envoy/internal/dispatch/events/event_stream_relay_test.go
 @@ -0,0 +1,533 @@
@@ -3769,7 +3780,7 @@ index 0000000000000000000000000000000000000000..f6cc8f33558d1ead203ade72586daa8f
 +	idle("before anyone subscribed")
 +
 +	subscription, cancel, head := subscribeRelay(t, relay)
-+	relaytest.WaitListening(t, database, "the relay's listener holding a LISTEN", dials)
++	relaytest.WaitListening(t, database.Pool, "the relay's listener holding a LISTEN", dials)
 +	last := commitHorizonEvent(t.Context(), t, database)
 +	receiveRelayedThroughOn(t, fake, subscription, head, last)
 +	cancel()
@@ -3792,7 +3803,7 @@ index 0000000000000000000000000000000000000000..f6cc8f33558d1ead203ade72586daa8f
 +	for index := range subscriptions {
 +		subscriptions[index], _, _ = subscribeRelay(t, relay)
 +	}
-+	relaytest.WaitListening(t, database, "the relay's listener holding a LISTEN", dials)
++	relaytest.WaitListening(t, database.Pool, "the relay's listener holding a LISTEN", dials)
 +	quietRelayReads(t, fake, relay, database, reads)
 +
 +	committed := commitHorizonEvent(t.Context(), t, database)
@@ -3845,7 +3856,7 @@ index 0000000000000000000000000000000000000000..f6cc8f33558d1ead203ade72586daa8f
 +	held := reportRelayReads(relay)
 +	dials := recordRelayDials(relay, deps)
 +	subscription, _, opened := subscribeRelay(t, relay)
-+	relaytest.WaitListening(t, database, "the relay's listener holding a LISTEN", dials)
++	relaytest.WaitListening(t, database.Pool, "the relay's listener holding a LISTEN", dials)
 +	fake.MoveTo(t, "the relay's initial catch-up coalescing window", fake.Now().Add(relay.window()))
 +	testwait.Receive(t, "the relay's initial catch-up read to finish", held)
 +	quietRelayReads(t, fake, relay, database, reads)
@@ -4011,10 +4022,10 @@ index 0000000000000000000000000000000000000000..f6cc8f33558d1ead203ade72586daa8f
 +}
 diff --git a/packages/envoy/internal/dispatch/events/relaytest/BUILD.bazel b/packages/envoy/internal/dispatch/events/relaytest/BUILD.bazel
 new file mode 100644
-index 0000000000000000000000000000000000000000..8e04ac13bd8df045f23026cccdfcca42a2728d1d
+index 0000000000000000000000000000000000000000..bd171350db1f048c2a335400203f1b3eec14431f
 --- /dev/null
 +++ b/packages/envoy/internal/dispatch/events/relaytest/BUILD.bazel
-@@ -0,0 +1,18 @@
+@@ -0,0 +1,17 @@
 +load("//bazel/go:defs.bzl", "go_library")
 +
 +go_library(
@@ -4027,7 +4038,6 @@ index 0000000000000000000000000000000000000000..8e04ac13bd8df045f23026cccdfcca42
 +    visibility = ["//packages/envoy:__subpackages__"],
 +    deps = [
 +        "//packages/envoy/clock/clocktest",
-+        "//packages/envoy/internal/dispatch/store",
 +        "//packages/envoy/internal/pglisten",
 +        "//packages/envoy/internal/testwait",
 +        "@com_github_jackc_pgx_v5//:pgx",
@@ -4252,10 +4262,10 @@ index 0000000000000000000000000000000000000000..975a5ca149e8c644e8a5ed74aadbdee3
 +}
 diff --git a/packages/envoy/internal/dispatch/events/relaytest/dials.go b/packages/envoy/internal/dispatch/events/relaytest/dials.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..6094083db55ea5591a9f13a857f411053a7fc475
+index 0000000000000000000000000000000000000000..ec6fe0d84c3780401a77c1d696da42680838d50e
 --- /dev/null
 +++ b/packages/envoy/internal/dispatch/events/relaytest/dials.go
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,80 @@
 +package relaytest
 +
 +import (
@@ -4266,7 +4276,6 @@ index 0000000000000000000000000000000000000000..6094083db55ea5591a9f13a857f41105
 +
 +	"github.com/jackc/pgx/v5"
 +
-+	"github.com/sjawhar/envoy/internal/dispatch/store"
 +	"github.com/sjawhar/envoy/internal/testwait"
 +)
 +
@@ -4319,13 +4328,17 @@ index 0000000000000000000000000000000000000000..6094083db55ea5591a9f13a857f41105
 +	return pids
 +}
 +
++type queryRower interface {
++	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
++}
++
 +// WaitListening waits until a connection of dials holds a LISTEN.
-+func WaitListening(t *testing.T, database *store.Store, what string, dials *ListenerDials) {
++func WaitListening(t *testing.T, database queryRower, what string, dials *ListenerDials) {
 +	t.Helper()
 +	testwait.Until(t, what+" (how many of its backends hold one)", func() (int, bool) {
 +		pids := dials.PIDs()
 +		var count int
-+		if err := database.Pool.QueryRow(context.Background(),
++		if err := database.QueryRow(context.Background(),
 +			`select count(*) from pg_stat_activity where pid = any($1) and (query like 'listen %' or query = '-- ping')`, pids,
 +		).Scan(&count); err != nil {
 +			t.Fatalf("count the backends of %s: %v", what, err)
