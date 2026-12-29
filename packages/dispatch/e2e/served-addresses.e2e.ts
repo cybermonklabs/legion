@@ -296,7 +296,7 @@ servedTest.skip(
 
 // SLOW(>=2s): it starts a Dispatch server twice.
 servedTest(
-  "a link at a served or former address opens at the page's own origin, and is an ordinary link under a server that lists no former address",
+  "a link at a served or former address opens at the page's own origin, and is an ordinary link under a server that lists no former address, and a page draws at a host that no setting names",
   async ({ browser, rig }, testInfo) => {
     const stackDatabase = stackValue(process.env, "DATABASE_URL");
     if (stackDatabase === undefined) throw new Error("this stack names no DATABASE_URL");
@@ -382,6 +382,13 @@ servedTest(
         `${former}${path}`
       );
       await expect(old.locator(".dispatch-reference")).toHaveCount(0);
+
+      const unnamed = await context.newPage();
+      const answer = await unnamed.goto(other);
+      expect(answer?.headers()["content-security-policy"]).toContain(
+        ` ${new URL(other).host}/assets/ `
+      );
+      await expect(unnamed.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
     } finally {
       await context.close();
       for (const server of servers) await server.stop();
