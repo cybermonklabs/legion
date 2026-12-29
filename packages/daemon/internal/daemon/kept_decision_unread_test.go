@@ -23,10 +23,11 @@ import (
 type keptFateState string
 
 const (
-	keptRead   keptFateState = "read"
-	keptLost   keptFateState = "taken, its answer lost"
-	keptStored keptFateState = "stored"
-	keptEnded  keptFateState = "ended unread"
+	keptRead     keptFateState = "read"
+	keptLost     keptFateState = "taken, its answer lost"
+	keptStored   keptFateState = "stored"
+	keptTimedOut keptFateState = "taken, its receipt timed out"
+	keptEnded    keptFateState = "ended unread"
 )
 
 type keptFate struct {
@@ -37,30 +38,39 @@ type keptFate struct {
 	reason   string
 	told     bool
 	heard    int
+	heardAt  int64
+	gaveBack []string
+	reported bool
+	taken    int
 	restarts int
 }
 
-type keptUnreadCounts map[string]int
+type keptUntoldRead struct {
+	row int64
+	was keptFateState
+}
 
-func (c *keptUnreadCounts) add(other keptUnreadCounts) {
+type keptTally map[string]int
+
+func (c *keptTally) add(other keptTally) {
 	for what, count := range other {
 		c.note(what, count)
 	}
 }
 
-func (c *keptUnreadCounts) note(what string, count int) {
+func (c *keptTally) note(what string, count int) {
 	if *c == nil {
-		*c = keptUnreadCounts{}
+		*c = keptTally{}
 	}
 	(*c)[what] += count
 }
 
-func (c keptUnreadCounts) String() string {
+func (c keptTally) String() string {
 	var said []string
 	for _, what := range slices.Sorted(maps.Keys(c)) {
 		said = append(said, fmt.Sprintf("%d %s", c[what], what))
 	}
-	return "of the catch-ups that ended unread: " + strings.Join(said, ", ")
+	return strings.Join(said, ", ")
 }
 
 const (
@@ -69,7 +79,23 @@ const (
 	keptHeard           = "ends heard"
 	keptHeardAgain      = "ends heard again"
 	keptRestartInTheGap = "ends heard after a restart that followed the telling"
-	keptReadAfterStored = "stored catch-ups read later"
+	keptToldAgainFirst  = "ends heard again once what the first end gave back was told again"
+	keptRowWaits        = "ends heard while the catch-up waits for its next send"
+	keptCopyWaits       = "ends heard while a copy waits for its send"
+	keptReportedLate    = "ended catch-ups that a late report asked to send again"
+	keptReplacedRead    = "replaced catch-ups whose answer was lost, read"
+	keptReplacedEnded   = "replaced catch-ups whose answer was lost, ended unread"
+
+	keptReadBesideStored  = "of an earlier message that Envoy stored"
+	keptReadBesideLost    = "of an earlier message whose answer was lost"
+	keptReadTakenBack     = "of a start's task that the machine took back and sent again"
+	keptReadAfterFailure  = "after a telling whose write failed"
+	keptReadInTheTreeLeft = "by the architect of a tree that the issue left"
+)
+
+var (
+	keptUntoldReads   = map[keptFateState]string{keptStored: keptReadBesideStored, keptLost: keptReadBesideLost}
+	keptFurtherCauses = []string{keptReadBesideStored, keptReadBesideLost, keptReadTakenBack, keptReadAfterFailure}
 )
 
 func keptUnreadBy(reason, what string) string { return reason + " " + what }
@@ -81,8 +107,14 @@ func keptUnreadElsewhere(stands keptStanding, settled bool) string {
 func (c keptCounts) unreached() []string {
 	reached := map[string]int{"sends answered stored": c.publishes[keptStores], "sends answered ended": c.publishes[keptEnds],
 		"sends whose answer was lost": c.publishes[keptLosesAnswer]}
+	for _, cause := range keptFurtherCauses {
+		reached["further reads "+cause] = c.reads[cause]
+	}
+	for _, what := range []string{keptReportedLate, keptReplacedRead, keptReplacedEnded} {
+		reached[what] = c.unread[what]
+	}
 	for _, reason := range keptUnreadReasons {
-		wanted := []string{keptEndedUnread, keptHeardAgain, keptRestartInTheGap}
+		wanted := []string{keptEndedUnread, keptHeardAgain, keptRestartInTheGap, keptToldAgainFirst, keptRowWaits, keptCopyWaits}
 		for _, stands := range keptStandingsElsewhere {
 			wanted = append(wanted, keptUnreadElsewhere(stands, true), keptUnreadElsewhere(stands, false))
 		}
@@ -93,12 +125,14 @@ func (c keptCounts) unreached() []string {
 	return slices.DeleteFunc(slices.Sorted(maps.Keys(reached)), func(what string) bool { return reached[what] > 0 })
 }
 
-func (p *keptPublisher) settled(sent outboxPublish) (keptPublishMode, bool) {
+func (p *keptPublisher) settled(sent outboxPublish, mode keptPublishMode) (keptPublishMode, bool) {
 	fate := p.fates[keptRowOfKey(sent.key)]
 	if fate == nil {
 		return 0, false
 	}
 	switch fate.state {
+	case keptRead:
+		return keptDelivers, mode >= keptListenerModes
 	case keptLost:
 		return keptDelivers, true
 	case keptStored:
@@ -109,19 +143,50 @@ func (p *keptPublisher) settled(sent outboxPublish) (keptPublishMode, bool) {
 	return 0, false
 }
 
-func (p *keptPublisher) take(sent outboxPublish, mode keptPublishMode) (notify.Published, error) {
+func (p *keptPublisher) fateOf(sent outboxPublish) *keptFate {
 	row := keptRowOfKey(sent.key)
-	fate := p.fates[row]
+	if fate := p.fates[row]; fate != nil {
+		return fate
+	}
+	notice, ok := sent.payload.(record.Notice)
+	if !ok || keptCount(notice.CatchUp.Kept) == 0 {
+		return nil
+	}
+	fate := &keptFate{row: row, sent: sent, restarts: p.restarts}
+	for _, decision := range notice.CatchUp.Kept.Decisions {
+		fate.refs = append(fate.refs, decision.Ref)
+	}
+	p.fates[row] = fate
+	return fate
+}
+
+func (p *keptPublisher) timesOut(sent outboxPublish) {
+	if fate := p.fateOf(sent); fate != nil && fate.state == "" {
+		fate.state = keptTimedOut
+	}
+}
+
+func (p *keptPublisher) noteSendAfterAnEnd(key string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if fate := p.fates[keptRowOfKey(key)]; fate != nil && fate.heard > 0 {
+		p.pastEnd = append(p.pastEnd, key)
+	}
+}
+
+func (p *keptPublisher) sentAfterAnEnd() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.pastEnd)
+}
+
+func (p *keptPublisher) take(sent outboxPublish, mode keptPublishMode) (notify.Published, error) {
+	fate := p.fateOf(sent)
 	if fate == nil {
-		notice, ok := sent.payload.(record.Notice)
-		if !ok || keptCount(notice.CatchUp.Kept) == 0 {
-			return notify.Published{}, nil
-		}
-		fate = &keptFate{row: row, sent: sent, restarts: p.restarts}
-		for _, decision := range notice.CatchUp.Kept.Decisions {
-			fate.refs = append(fate.refs, decision.Ref)
-		}
-		p.fates[row] = fate
+		return notify.Published{}, nil
+	}
+	if fate.state != keptEnded {
+		fate.sent = sent
 	}
 	switch mode {
 	case keptLosesAnswer:
@@ -224,19 +289,153 @@ func (r *keptRun) hearEnd(fate *keptFate) {
 
 func (r *keptRun) hearEndErr(fate *keptFate) error {
 	r.noteWhereTheDecisionsStand(fate)
-	fate.heard++
-	if err := applyKeptEnd(r.ctx, r.pool, r.runner, fmt.Sprintf("kept-end:%d:%d", fate.row, fate.heard), fate.sent, fate.reason); err != nil {
+	heard, before := fate.heard+1, r.holdersOf(fate.refs)
+	waits, copies := r.waitsForItsSend(fate.row), r.copiesOf(fate.row)
+	if err := applyKeptEnd(r.ctx, r.pool, r.runner, fmt.Sprintf("kept-end:%d:%d", fate.row, heard), fate.sent, fate.reason); err != nil {
 		return fmt.Errorf("row %d: %w", fate.row, err)
 	}
+	r.publisher.mu.Lock()
+	fate.heard, fate.heardAt = heard, r.lastRow()
+	r.publisher.mu.Unlock()
+	if err := r.judgeEnd(fate, before, r.holdersOf(fate.refs)); err != nil {
+		return err
+	}
 	r.counts.unread.note(keptUnreadBy(fate.reason, keptHeard), 1)
-	if fate.heard > 1 {
+	switch {
+	case heard > 1:
 		r.counts.unread.note(keptUnreadBy(fate.reason, keptHeardAgain), 1)
+	case copies > 0:
+		r.counts.unread.note(keptUnreadBy(fate.reason, keptCopyWaits), 1)
+	case waits:
+		r.counts.unread.note(keptUnreadBy(fate.reason, keptRowWaits), 1)
 	}
 	if fate.reason == listenerwire.ReasonRecipientRefused {
 		r.startLaterFor(fate)
 	}
 	r.tracef("hear-end row %d reason=%s time=%d last-row=%d", fate.row, fate.reason, fate.heard, r.lastRow())
 	return nil
+}
+
+func (r *keptRun) judgeEnd(fate *keptFate, before, after map[string]keptHolder) error {
+	toldAgain := false
+	for _, ref := range fate.refs {
+		was, now := before[ref], after[ref]
+		if was.claim != "" && (now.claim != was.claim || now.delivery != was.delivery) {
+			return fmt.Errorf("row %d: the end took %s from the start that holds it: %+v, then %+v", fate.row, ref, was, now)
+		}
+		if fate.heard == 1 {
+			if !was.kept && now.kept {
+				fate.gaveBack = append(fate.gaveBack, ref)
+			}
+			continue
+		}
+		if !was.kept && now.kept {
+			return fmt.Errorf("row %d: its end, heard again, gave %s back a second time", fate.row, ref)
+		}
+		toldAgain = toldAgain || !was.kept && slices.Contains(fate.gaveBack, ref)
+	}
+	if toldAgain {
+		r.counts.unread.note(keptUnreadBy(fate.reason, keptToldAgainFirst), 1)
+	}
+	return nil
+}
+
+func (r *keptRun) holdersOf(refs []string) map[string]keptHolder {
+	holders := make(map[string]keptHolder, len(refs))
+	for _, ref := range refs {
+		holders[ref] = r.holderOf(ref)
+	}
+	return holders
+}
+
+func (r *keptRun) waitsForItsSend(row int64) bool {
+	var waits bool
+	if err := r.pool.QueryRow(r.ctx, "select exists (select 1 from outbox where id = $1)", row).Scan(&waits); err != nil {
+		r.fatalf("read whether outbox row %d waits: %v", row, err)
+	}
+	return waits
+}
+
+func (r *keptRun) heldAfterEachEnd() {
+	if sent := r.publisher.sentAfterAnEnd(); len(sent) > 0 {
+		r.fatalf("the catch-up published under %s went out after the daemon heard that nobody read it", sent[0])
+	}
+	ended := map[int64]int64{}
+	for _, fate := range r.fatesWhere(func(fate *keptFate) bool { return fate.heard > 0 }) {
+		ended[fate.row] = fate.heardAt
+	}
+	if len(ended) == 0 {
+		return
+	}
+	rows, err := r.pool.Query(r.ctx, "select id, (payload->>'resend_of')::bigint from outbox where (payload->>'resend_of')::bigint = any($1)",
+		slices.Collect(maps.Keys(ended)))
+	if err != nil {
+		r.fatalf("read the copies of the catch-ups that ended unread: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, original int64
+		if err := rows.Scan(&id, &original); err != nil {
+			r.fatalf("scan a copy of a catch-up that ended unread: %v", err)
+		}
+		if id > ended[original] {
+			r.fatalf("outbox row %d copies the catch-up of row %d, which the daemon had heard that nobody read", id, original)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		r.fatalf("read the copies of the catch-ups that ended unread: %v", err)
+	}
+}
+
+func (r *keptRun) heldAtEachTake() {
+	for _, fate := range r.fatesWhere(func(fate *keptFate) bool { return fate.taken == 0 && keptUntoldReads[fate.state] != "" }) {
+		fate.taken = r.step
+		tree := r.treeTopic(fate.sent.topic)
+		for _, ref := range r.refsRead(fate) {
+			for _, telling := range r.told[ref] {
+				if tree != nil && telling.tree == tree.key && telling.step < r.step && (telling.prompt || !r.records.tellingFailed(telling.row)) {
+					r.fatalf("the catch-up of row %d names %s, which the daemon had recorded as told at step %d by %s", fate.row, ref, telling.step, telling.how)
+				}
+			}
+		}
+	}
+}
+
+func (r *keptRun) refsRead(fate *keptFate) []string {
+	notice, ok := fate.sent.payload.(record.Notice)
+	if !ok || notice.CatchUp == nil {
+		return nil
+	}
+	return r.refsIn(notice.CatchUp.Decided)
+}
+
+func (r *keptRun) readsOf(ref string) int {
+	reads := len(r.fatesWhere(func(fate *keptFate) bool { return fate.state == keptRead && slices.Contains(r.refsRead(fate), ref) }))
+	for _, tree := range r.roots {
+		tasks := map[string]bool{}
+		for _, prompt := range tree.conn.Prompts() {
+			if strings.Contains(prompt.Message, ref) {
+				tasks[prompt.DeliveryID] = true
+			}
+		}
+		reads += len(tasks)
+	}
+	return reads
+}
+
+func (r *keptRun) heldReads(ref string, further []string) {
+	for _, read := range r.untold[ref] {
+		if slices.ContainsFunc(r.told[ref], func(telling keptTelling) bool { return !telling.prompt && telling.row == read.row }) {
+			r.fatalf("%s was read twice in the catch-up of row %d and its copies", ref, read.row)
+		}
+		further = append(further, keptUntoldReads[read.was])
+	}
+	if reads := r.readsOf(ref); reads != 1+len(further) {
+		r.fatalf("%s was read %d times, want once and %d times more: %s", ref, reads, len(further), keptElsewhere(further))
+	}
+	for _, cause := range further {
+		r.counts.reads.note(cause, 1)
+	}
 }
 
 func applyKeptEnd(ctx context.Context, pool *store.Pool, runner *outbox, id string, sent outboxPublish, reason string) error {
@@ -336,20 +535,80 @@ func (r *keptRun) startLaterFor(fate *keptFate) {
 
 func (r *keptRun) readStored(fate *keptFate) {
 	r.publisher.mu.Lock()
+	was := fate.state
 	fate.state = keptRead
 	r.publisher.mu.Unlock()
-	r.counts.unread.note(keptReadAfterStored, 1)
+	if r.recordedTold(fate.row) {
+		r.fatalf("the daemon recorded the catch-up of row %d as told, whose send was %s", fate.row, was)
+	}
+	for _, ref := range r.refsRead(fate) {
+		r.untold[ref] = append(r.untold[ref], keptUntoldRead{row: fate.row, was: was})
+	}
 	r.startLaterFor(fate)
-	r.tracef("read-stored row %d: the suspended architect came back and read it, and the daemon hears nothing of it", fate.row)
+	r.tracef("read-stored row %d, %s: the suspended architect came back and read it, and the daemon hears nothing of it", fate.row, was)
+}
+
+func (r *keptRun) recordedTold(row int64) bool {
+	var told bool
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		told, err = r.records.Processed(ctx, tx, record.KeptToldSource, record.OutboxKey(row))
+		return err
+	}); err != nil {
+		r.fatalf("read whether the catch-up of row %d is recorded as told: %v", row, err)
+	}
+	return told
+}
+
+func (r *keptRun) replaced(states ...keptFateState) []*keptFate {
+	return slices.DeleteFunc(r.fatesWhere(func(fate *keptFate) bool { return slices.Contains(states, fate.state) }), func(fate *keptFate) bool {
+		return r.waitsForItsSend(fate.row) || r.copiesOf(fate.row) > 0
+	})
+}
+
+func (r *keptRun) settleWhatIsLeft() bool {
+	return r.endWhatIsStored() || r.hearEnds(1) || r.reportEachEndLate()
 }
 
 func (r *keptRun) endWhatIsStored() bool {
 	for _, fate := range r.storedUnread() {
 		r.endUnread(fate)
 	}
-	ends := r.fatesWhere(func(fate *keptFate) bool { return fate.state == keptEnded && fate.heard == 0 })
+	for _, fate := range r.replaced(keptTimedOut) {
+		r.endUnread(fate)
+	}
+	lost := r.replaced(keptLost)
+	for _, fate := range lost {
+		if r.rng.IntN(2) == 0 {
+			r.readStored(fate)
+			r.counts.unread.note(keptReplacedRead, 1)
+			continue
+		}
+		r.endUnread(fate)
+		r.counts.unread.note(keptReplacedEnded, 1)
+	}
+	return r.hearEnds(0) || len(lost) > 0
+}
+
+func (r *keptRun) hearEnds(heard int) bool {
+	ends := r.fatesWhere(func(fate *keptFate) bool { return fate.state == keptEnded && fate.heard == heard })
 	for _, fate := range ends {
 		r.hearEnd(fate)
 	}
 	return len(ends) > 0
+}
+
+func (r *keptRun) reportEachEndLate() bool {
+	late := r.fatesWhere(func(fate *keptFate) bool { return fate.state == keptEnded && !fate.reported })
+	for _, fate := range late {
+		fate.reported = true
+		report := laneReport{fmt.Sprintf("kept-late:%d", fate.row), "delivery_failed", fate.sent.topic, fate.sent.message, fate.sent.payload, fate.sent.key, ""}
+		if err := r.runner.rehold(r.ctx, report.envelope(r.t)); err != nil {
+			r.fatalf("apply the listener's late report of the catch-up of row %d: %v", fate.row, err)
+		}
+		r.counts.unread.note(keptReportedLate, 1)
+		r.tracef("report-late row %d last-row=%d", fate.row, r.lastRow())
+	}
+	r.heldAfterEachEnd()
+	return len(late) > 0
 }

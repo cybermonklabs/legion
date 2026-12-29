@@ -138,6 +138,7 @@ type keptPublisher struct {
 	answered  [keptModes]int
 	fates     map[int64]*keptFate
 	restarts  int
+	pastEnd   []string
 
 	raceMu sync.Mutex
 	race   *keptRace
@@ -162,6 +163,7 @@ func (p *keptPublisher) publish(topic, message string, payload any, key string, 
 	var raced *keptRace
 	if catchUp {
 		p.noteGeneration(topic, key)
+		p.noteSendAfterAnEnd(key)
 		raced = p.disarm()
 	}
 	if raced != nil {
@@ -178,12 +180,15 @@ func (p *keptPublisher) publish(topic, message string, payload any, key string, 
 	sent := outboxPublish{topic: topic, message: message, key: key, payload: payload, keep: keep}
 	mode, err := p.answer(topic, payload, key, raced)
 	if catchUp {
-		if settled, known := p.settled(sent); known {
+		if settled, known := p.settled(sent, mode); known {
 			mode, err = settled, nil
 		}
 		p.answered[mode]++
 	}
 	if err != nil {
+		if catchUp && mode == keptReceiptTimeout {
+			p.timesOut(sent)
+		}
 		return notify.Published{}, err
 	}
 	var taken notify.Published
@@ -463,7 +468,8 @@ type keptCounts struct {
 	refusedConfirmations int
 	lateRefusals         int
 	interruptedTasks     int
-	unread               keptUnreadCounts
+	unread               keptTally
+	reads                keptTally
 	publishes            [keptModes]int
 }
 
@@ -491,6 +497,7 @@ func (c *keptCounts) add(other keptCounts) {
 	c.lateRefusals += other.lateRefusals
 	c.interruptedTasks += other.interruptedTasks
 	c.unread.add(other.unread)
+	c.reads.add(other.reads)
 	for mode := range c.publishes {
 		c.publishes[mode] += other.publishes[mode]
 	}
@@ -505,14 +512,14 @@ func (c keptCounts) String() string {
 		"%d restarts met a streaming agent, %d foreign turns, %d receipt timeouts the re-hold queued no copy for, "+
 		"%d hand-overs inside a catch-up's publish, %d hand-overs between a held task and its confirmation; "+
 		"%d sends refused busy after a turn of the agent's own confirmed them, %d replayed refusals took a confirmation back, "+
-		"%d processes died in a task's turn; %s; "+
+		"%d processes died in a task's turn; of the catch-ups that ended unread: %s; further reads of a decision: %s; "+
 		"catch-up publishes answered: %d delivered, %d no-holder, %d refused, %d receipt-timeout, %d denied, %d delivery-failed, "+
 		"%d stored, %d ended, %d answers lost",
 		c.refusedLaunches, c.failedClaim, c.retriedFailed, c.endedCatchUps, c.endedByFailure,
 		c.raced, c.together, c.handovers, c.handoversWithoutRun, c.orphans, c.adoptions, c.closes,
 		c.mergeReadyParks, c.mergeReadyHandOvers,
 		c.streamed, c.foreign, c.supersededTimeouts, c.handedInPublish, c.handedBeforeConfirm,
-		c.refusedConfirmations, c.lateRefusals, c.interruptedTasks, c.unread,
+		c.refusedConfirmations, c.lateRefusals, c.interruptedTasks, c.unread, c.reads,
 		c.publishes[keptDelivers], c.publishes[keptNoHolder], c.publishes[keptRefuses],
 		c.publishes[keptReceiptTimeout], c.publishes[keptDenied], c.publishes[keptDeliveryFailed],
 		c.publishes[keptStores], c.publishes[keptEnds], c.publishes[keptLosesAnswer])
@@ -577,6 +584,7 @@ type keptRun struct {
 	treeBefore                       map[string]string
 	owedBefore                       map[string]bool
 	nobodyRead                       map[string]bool
+	untold                           map[string][]keptUntoldRead
 	unreadEnds                       bool
 	rowsBefore                       int64
 	closeLog                         *keptLog
@@ -636,7 +644,7 @@ func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 		})
 	})
 	t.Logf("%d seeds of %d steps: %s", seeds, steps, all)
-	t.Logf("the hand-overs before an unread end: %s", handedOver.unread)
+	t.Logf("the hand-overs before an unread end: %s; further reads of a decision: %s", handedOver.unread, handedOver.reads)
 	reached.add(all)
 	reached.add(handedOver)
 	if none := reached.unreached(); len(none) > 0 && seeds == keptPropertyRuns && steps == keptPropertySteps && !t.Failed() {
@@ -705,6 +713,7 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 		treeBefore: map[string]string{},
 		owedBefore: map[string]bool{},
 		nobodyRead: map[string]bool{},
+		untold:     map[string][]keptUntoldRead{},
 		closeLog:   closeLog,
 		closed:     map[uint64]bool{},
 		rowGen:     map[int64]uint64{},
@@ -2586,7 +2595,7 @@ func (r *keptRun) quiesce() {
 		r.noteBefore()
 		actions := r.drainingSteps(0)
 		if len(actions) == 0 {
-			if r.endWhatIsStored() || r.relaunchAfterRefusal() {
+			if r.settleWhatIsLeft() || r.relaunchAfterRefusal() {
 				continue
 			}
 			r.tracef("quiesced")
@@ -2731,13 +2740,18 @@ func (r *keptRun) held() {
 	for _, tracked := range r.tracked {
 		owedTo, stands := r.owedTree[tracked.ref], r.treeOf(tracked.issue)
 		var owed, retold int
-		var elsewhere, overheard []string
+		var elsewhere, overheard, further []string
 		told := map[string]bool{}
 		for _, telling := range r.told[tracked.ref] {
 			line := fmt.Sprintf("at step %d by %s, the architect of %s, while %s stood in the tree of %s",
 				telling.step, telling.how, telling.tree, tracked.issue, telling.issueTree)
 			if (telling.retold || telling.afterFailedWrite) && told[telling.tree] {
 				retold++
+				cause := keptReadAfterFailure
+				if telling.retold {
+					cause = keptReadTakenBack
+				}
+				further = append(further, cause)
 				continue
 			}
 			told[telling.tree] = true
@@ -2747,11 +2761,13 @@ func (r *keptRun) held() {
 			}
 			if r.leftBefore(tracked.issue, telling) {
 				overheard = append(overheard, line)
+				further = append(further, keptReadInTheTreeLeft)
 				continue
 			}
 			elsewhere = append(elsewhere, line)
 		}
 		if owed == 1 && len(elsewhere) == 0 && len(overheard) <= 1 {
+			r.heldReads(tracked.ref, further)
 			continue
 		}
 		r.fatalf("%s, an ask of %s, which stands in the tree of %s and owes its answer to the architect of %s, was told %d times to that "+
@@ -2881,6 +2897,8 @@ func (r *keptRun) observe() {
 				how: fmt.Sprintf("the catch-up published under %s", delivered.key)})
 		}
 	}
+	r.heldAtEachTake()
+	r.heldAfterEachEnd()
 }
 
 func (r *keptRun) architectToHear(key string) bool {

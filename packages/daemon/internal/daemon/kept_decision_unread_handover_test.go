@@ -129,10 +129,6 @@ func (r *keptRun) hearTheUnreadEndOnce(over keptUnreadHandOver) {
 	r.steps += r.step
 	r.drive()
 	r.quiesce()
-	if catchUp.heard == 1 {
-		r.act(func() { r.hearEnd(catchUp) })
-		r.quiesce()
-	}
 	r.held()
 }
 
