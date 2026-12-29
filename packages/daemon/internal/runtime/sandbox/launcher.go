@@ -134,6 +134,7 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 				close(s.ready)
 			}
 			s.mu.Unlock()
+			s.agentStateTold(value)
 			if s.owner.reported != nil {
 				s.owner.reported(s.token)
 			}

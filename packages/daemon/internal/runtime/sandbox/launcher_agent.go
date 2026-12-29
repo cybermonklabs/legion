@@ -19,10 +19,22 @@ const (
 var errTurnEndsNotSaved = errors.New("this daemon saves no turn ends")
 
 // AgentRuns decides what the launcher of an agent program asks. TurnEnded returns nil only after the
-// end is saved, because the launcher then forgets it.
+// end is saved, because the launcher then forgets it. AgentStateTold runs in the reader of the
+// launcher's connection, so it must not wait for anything.
 type AgentRuns interface {
 	StartTask(ctx context.Context, token claim.Token, ask shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer
 	TurnEnded(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded) error
+	AgentStateTold(token claim.Token, podUID string, child shimwire.LauncherChild)
+}
+
+// agentStateTold passes the child of a launcher that runs an agent program to the daemon, which
+// reads the agent's login and its turns from it. A launcher that runs none tells nothing: its agent
+// has a shim of its own, which tells the daemon on its own connection.
+func (s *launcherSession) agentStateTold(state shimwire.LauncherState) {
+	if len(s.agentPrograms) == 0 || s.owner.agentRuns == nil || state.Child == nil {
+		return
+	}
+	s.owner.agentRuns.AgentStateTold(s.token, s.podUID, *state.Child)
 }
 
 func (s *launcherSession) startTask(ctx context.Context, ask shimwire.LauncherStartTask) {

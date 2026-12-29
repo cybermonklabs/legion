@@ -113,18 +113,19 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 }
 
 // agentRunsOf holds the runs the launcher speaks to, and nothing while the deployment names no such
-// role or its runtime cannot run one. It says once for each reason that the roles keep the old way.
-func agentRunsOf(cfg config.Config, rt runtime.Runtime, log *slog.Logger) *taskway.Registry {
+// role. A deployment that names one and runs a runtime without an agent program of its own gets no
+// silent old way: it is told what to change.
+func agentRunsOf(cfg config.Config, rt runtime.Runtime, log *slog.Logger) (*taskway.Registry, error) {
 	if len(cfg.ACPRoles) == 0 {
-		return nil
+		return nil, nil
 	}
 	if _, ok := rt.(taskway.Launcher); !ok {
-		log.Warn("taskway: this runtime runs no agent program of its own, so every role of acp_roles takes its task the way it did",
-			"runtime", cfg.Runtime.Name, "roles", cfg.ACPRoles)
-		return nil
+		return nil, fmt.Errorf("acp_roles names %s, and the %s runtime runs no agent program of its own: "+
+			"run this project under runtime.kubernetes, or take those roles out of acp_roles",
+			runtime.JoinRoles(cfg.ACPRoles), cfg.Runtime.Name)
 	}
 	log.Info("taskway: the launcher runs the program of these roles, which read their task from Dispatch", "roles", cfg.ACPRoles)
-	return taskway.NewRegistry()
+	return taskway.NewRegistry(), nil
 }
 
 func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
@@ -192,7 +193,12 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	conns, specs := stagedSupervision(listener,
 		launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
 		sup, log)
-	agentRuns := agentRunsOf(cfg, rt, log)
+	agentRuns, err := agentRunsOf(cfg, rt, log)
+	if err != nil {
+		cancel()
+		endDrain()
+		return nil, err
+	}
 	if agentRuns != nil {
 		conns = taskway.Conns(conns, agentRuns, rt.(taskway.Launcher))
 	}

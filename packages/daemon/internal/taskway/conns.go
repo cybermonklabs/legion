@@ -2,6 +2,7 @@ package taskway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -86,12 +87,20 @@ func (c agentConn) GetState(context.Context) (runtime.ConnState, error) {
 	return runtime.ConnState{IsStreaming: open}, nil
 }
 
+// ErrLauncherReadsWorkspace marks a read this layer leaves to the launcher of the pod. A caller that
+// has no fall back of its own for ErrShimCannotReadWorkspace reads it to ask the launcher instead.
+var ErrLauncherReadsWorkspace = errors.New("the launcher of this run reads its pod's workspace")
+
+func (c agentConn) workspaceRefusal() error {
+	return fmt.Errorf("%w: %w of %s", runtime.ErrShimCannotReadWorkspace, ErrLauncherReadsWorkspace, c.token)
+}
+
 func (c agentConn) WorkspaceWork(context.Context, string, time.Duration, []string) (runtime.WorkspaceWork, error) {
-	return runtime.WorkspaceWork{}, fmt.Errorf("%w: the launcher of %s reads its pod's workspace", runtime.ErrShimCannotReadWorkspace, c.token)
+	return runtime.WorkspaceWork{}, c.workspaceRefusal()
 }
 
 func (c agentConn) ReadUnpushed(context.Context, runtime.UnpushedRead, time.Duration) (runtime.UnpushedWork, error) {
-	return runtime.UnpushedWork{}, fmt.Errorf("%w: the launcher of %s reads its pod's workspace", runtime.ErrShimCannotReadWorkspace, c.token)
+	return runtime.UnpushedWork{}, c.workspaceRefusal()
 }
 
 func (c agentConn) ModelTotals(context.Context) (runtime.LaunchTotals, error) {
