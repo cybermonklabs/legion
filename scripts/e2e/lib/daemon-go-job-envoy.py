@@ -54,7 +54,7 @@ def target_selection(directory, names, allowances, whole):
         if test.package != str(directory):
             continue
         if not test.opt_in:
-            builds.add((test.package, test.build[0], test.race))
+            builds.add((test.package, test.gotags, test.race))
 
         if test.tag is not None:
             continue
