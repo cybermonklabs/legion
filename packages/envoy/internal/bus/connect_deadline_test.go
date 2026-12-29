@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"bufio"
 	"context"
 	"io"
 	"log/slog"
@@ -19,20 +20,113 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 )
 
+type countingDialer struct{ dialled, open, most atomic.Int32 }
+
+type countedConn struct {
+	net.Conn
+	closed atomic.Bool
+	open   *atomic.Int32
+}
+
+func (c *countedConn) Close() error {
+	if c.closed.CompareAndSwap(false, true) {
+		c.open.Add(-1)
+	}
+	return c.Conn.Close()
+}
+
+func (d *countingDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
+	if err != nil {
+		return nil, err
+	}
+	d.dialled.Add(1)
+	d.most.Store(max(d.most.Load(), d.open.Add(1)))
+	return &countedConn{Conn: conn, open: &d.open}, nil
+}
+
 // nats.go sets no deadline of its own until the TLS handshake of a wss:// connection has ended.
-func TestAConnectWhoseTLSHandshakeIsNeverAnsweredEndsAtItsTimeout(t *testing.T) {
+func TestAConnectWhoseTLSHandshakeIsNeverAnsweredEndsAtItsTimeoutWithNoConnection(t *testing.T) {
 	t.Parallel()
 	silent := tlstimeouttest.Silent(t)
+	dials := &countingDialer{}
 	ended := make(chan error, 1)
 	go func() {
-		_, err := connectTrying(context.Background(), 1, 0, clock.Real(), newCallbackLines(slog.Default(), "mute-tls"), "mute-tls",
-			[]string{"wss://" + silent}, nats.Timeout(time.Second), nil, connectCallbacks{}, nil)
+		_, err := connectTrying(context.Background(), 2, 0, clock.Real(), newCallbackLines(slog.Default(), "mute-tls"), "mute-tls",
+			[]string{"wss://" + silent}, nats.Timeout(time.Second), &socks5Dialer{proxy: dials, timeout: time.Second, lastErr: new(atomic.Pointer[error])}, connectCallbacks{}, nil)
 		ended <- err
 	}()
 	require.ErrorIs(t, testwait.Receive(t, "the connect to end at its timeout", ended), os.ErrDeadlineExceeded)
+	require.EqualValues(t, []int32{2, 1, 0}, []int32{dials.dialled.Load(), dials.most.Load(), dials.open.Load()}, "the dials, the connections at once and those left open")
+}
+
+func refuseEachLoginButTheFirst(t *testing.T) (address string, refused <-chan struct{}) {
+	t.Helper()
+	listener, err := testport.ListenLoopback()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	refusals := make(chan struct{}, 1024)
+	go func() {
+		for logins := 1; ; logins++ {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				_, _ = io.WriteString(conn, `INFO {"server_id":"refuses","version":"2.10.0","max_payload":1024}`+"\r\n")
+				if line, _ := bufio.NewReader(conn).ReadString('\n'); line == "" {
+					return
+				}
+				if logins == 1 {
+					_, _ = io.WriteString(conn, "PONG\r\n")
+					return
+				}
+				_, _ = io.WriteString(conn, "-ERR 'Authorization Violation'\r\n")
+				refusals <- struct{}{}
+				_, _ = io.Copy(io.Discard, conn)
+			}()
+		}
+	}()
+	return listener.Addr().String(), refusals
+}
+
+func TestAClientWhoseLoginIsRefusedAtEachReconnectHoldsOneConnection(t *testing.T) {
+	t.Parallel()
+	address, refused := refuseEachLoginButTheFirst(t)
+	dials := &countingDialer{}
+	conn, err := connectTrying(testwait.Context(t), 1, 0, clock.Real(), newCallbackLines(slog.Default(), "refused"), "refused", []string{"nats://" + address},
+		allOf(nats.Timeout(time.Minute), nats.ReconnectWait(time.Millisecond), nats.MaxReconnects(-1), nats.IgnoreAuthErrorAbort()),
+		&socks5Dialer{proxy: dials, timeout: time.Minute, lastErr: new(atomic.Pointer[error])}, connectCallbacks{}, nil)
+	require.NoError(t, err)
+	t.Cleanup(conn.Close)
+	for range 5 {
+		testwait.Receive(t, "the server to refuse a login", refused)
+	}
+	require.EqualValues(t, 1, dials.most.Load(), "the connections at once in %d dials", dials.dialled.Load())
+	conn.Close()
+	require.Zero(t, dials.open.Load(), "the connections open after the client was closed")
+}
+
+func TestAClientMadeFromTheOptionsOfAnotherLeavesItsConnection(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	first, err := connectTrying(testwait.Context(t), 1, 0, clock.Real(), newCallbackLines(slog.Default(), "first"), "first", []string{url}, nil, nil, connectCallbacks{}, nil)
+	require.NoError(t, err)
+	t.Cleanup(first.Close)
+	second, err := natsconn.Connect("", func(o *nats.Options) error {
+		o.Servers, o.Timeout, o.CustomDialer, o.SkipHostLookup = first.Opts.Servers, first.Opts.Timeout, first.Opts.CustomDialer, first.Opts.SkipHostLookup
+		return nil
+	})
+	require.NoError(t, err)
+	t.Cleanup(second.Close)
+	require.NoError(t, first.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, second.FlushWithContext(testwait.Context(t)))
+	require.Zero(t, first.Stats().Reconnects, "the first client had to connect again")
 }
 
 type deadlineConn struct {
@@ -67,10 +161,7 @@ func (d deadlineDialer) DialContext(ctx context.Context, network, address string
 	return dialed, nil
 }
 
-// The dial, the TLS handshake and the exchange with the server each have the client's whole connect
-// timeout at the first connect and at each reconnect, also when the connect's caller had less time
-// left. A connected client has no deadline.
-func TestEachPartOfAConnectHasTheWholeTimeoutAndAConnectedClientNoDeadline(t *testing.T) {
+func TestNoDeadlineOfAConnectIsBelowItsTimeoutAndAConnectedClientHasNone(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	dials, reconnected := make(deadlineDialer, 8), make(chan struct{}, 8)
