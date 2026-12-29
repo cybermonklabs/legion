@@ -740,6 +740,10 @@ func (s *Postgres) ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) 
 // ReleaseNoticeClaims releases what outbox row source of issue, or a copy of it, claims of named. A
 // claim of any other row stands. It locks what is named before it reads the copies: a copy that takes
 // the claims over at that moment has either committed, and is read, or finds none left to take.
+//
+// It locks every decision of the trees that its caller can owe a catch-up, in the order of issue and ref, before an
+// approval, as each release and ForgetKeptDecisions do. A start's task locks its decisions first and then the approval
+// too, outside every tree lock, so two transactions that took them in different orders would wait for each other.
 func (s *Postgres) ReleaseNoticeClaims(ctx context.Context, tx pgx.Tx, issue string, source int64, named KeptDecisions) error {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return err
@@ -838,12 +842,6 @@ func releasedTrees(ctx context.Context, tx pgx.Tx, release string, args ...any) 
 	return trees, rows.Err()
 }
 
-// ForgetKeptDecisions deletes what outbox row named to tree and answers what it deleted. A decision
-// whose issue has left tree, or that another row claims, is not deleted.
-// lockDecisions locks each decision of the trees of issues, of what marks name and of what outbox row claims, in the
-// order of issue and ref. A transaction calls it before it locks an approval, and before it queues catch-ups for more
-// than one tree. A start's task locks its decisions first and then the approval too, outside every tree lock, so two
-// transactions that took them in different orders would wait for each other.
 func lockDecisions(ctx context.Context, tx pgx.Tx, row int64, marks []DecisionMark, issues ...string) error {
 	refs := make([]string, 0, len(marks))
 	for _, mark := range marks {
@@ -858,6 +856,8 @@ func lockDecisions(ctx context.Context, tx pgx.Tx, row int64, marks []DecisionMa
 	return nil
 }
 
+// ForgetKeptDecisions deletes what outbox row named to tree and answers what it deleted. A decision
+// whose issue has left tree, or that another row claims, is not deleted.
 func (s *Postgres) ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) (KeptDecisions, error) {
 	var forgotten KeptDecisions
 	if len(kept.Decisions) > 0 {
