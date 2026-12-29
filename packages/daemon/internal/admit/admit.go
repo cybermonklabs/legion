@@ -553,7 +553,6 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 			return returned, nil, err
 		}
 		if _, confirmed := fact.(intake.TaskConfirmed); confirmed {
-			a.fact.owes = true
 			return nil, nil, nil
 		}
 		a.oweWritten(ctx)
