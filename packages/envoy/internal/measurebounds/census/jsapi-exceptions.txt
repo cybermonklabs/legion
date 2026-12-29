@@ -2,7 +2,8 @@
 # package, its function and its callee as SITE lines print them, and why the answer gets no line
 # there.
 github.com/sjawhar/envoy/internal/bus PrivateProjects.write bus.KeyValue.UpdateWithin a KV write, whose answer is its publish's acknowledgement, which the census leaves out with the publishes; the bus helper handles the answers of its own reads inside it
-github.com/sjawhar/envoy/internal/bus PrivateProjects.sync bus.KeyValue.PutWithin a KV write, whose answer is its publish's acknowledgement, which the census leaves out with the publishes; the bus helper handles the answers of its own reads inside it
+github.com/sjawhar/envoy/internal/bus PrivateProjects.sync bus.KeyValue.UpdateWithin a KV write, whose answer is its publish's acknowledgement, which the census leaves out with the publishes; the bus helper handles the answers of its own reads inside it
+github.com/sjawhar/envoy/internal/bus PrivateProjects.MayWrite bus.KeyValue.UpdateWithin a KV write, whose answer is its publish's acknowledgement, which the census leaves out with the publishes; the bus helper handles the answers of its own reads inside it
 github.com/sjawhar/envoy/cmd/listener spentProofs.CheckAndSetDPoPProofUsed bus.KeyValue.CreateWithin a KV write, whose answer is its publish's acknowledgement, which the census leaves out with the publishes; the bus helper handles the answers of its own reads inside it
 github.com/sjawhar/envoy/internal/cistore Store.casState bus.KeyValue.Update a KV write, whose answer is its publish's acknowledgement, which the census leaves out with the publishes; the bus helper handles the answers of its own reads inside it
 github.com/sjawhar/envoy/internal/cistore Store.notePending bus.KeyValue.CreateWithin a KV write, whose answer is its publish's acknowledgement, which the census leaves out with the publishes; the bus helper handles the answers of its own reads inside it

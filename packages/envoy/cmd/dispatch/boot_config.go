@@ -36,6 +36,7 @@ type bootConfig struct {
 	Admins                        []string
 	AccessAccounts                []api.ServiceSubject
 	PrivacyStores                 api.PrivacyStores
+	PrivateSwitch                 bool
 	ParentStatusRuleProjects      []string
 	NewIssueLabel                 string
 	NewIssueSession               string
@@ -76,6 +77,7 @@ type bootConfig struct {
 	SettleDelay                   time.Duration
 	SettlementResumePeriod        time.Duration
 	StreamKeepPeriod              time.Duration
+	NATSConnectTimeout            time.Duration
 	MarkWait                      time.Duration
 	UnrecordedMarkTTL             time.Duration
 	RoomQueryDeadline             clock.Deadline

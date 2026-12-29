@@ -78,6 +78,8 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "Time between passes to resume owed document settlements. It does not change the minimum age of an owed settlement or its deadline. Accepts a positive Go duration; requires `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_STREAM_KEEP_PERIOD", Default: "`30s`", Required: "no",
 			Description: "Time between stream keeper passes if the connection has a keeper. It does not give the Dispatch publisher stream ownership. Accepts a positive Go duration; requires `DISPATCH_TEST_HOOKS=1`."},
+		{Name: "DISPATCH_TEST_NATS_CONNECT_TIMEOUT", Default: "`5s`", Required: "no",
+			Description: "The longest a test process's start waits for the first comparison of the list of private projects with the database before it serves. A value above `5s` leaves the wait at `5s`. Accepts a positive Go duration; requires `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_MARK_WAIT", Default: "`1s`", Required: "no",
 			Description: "How long a mark a browser says it wrote is waited for before the server answers that the document does not hold it, for an end-to-end test process; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_UNRECORDED_MARK_TTL", Default: "`1m0s`", Required: "no",

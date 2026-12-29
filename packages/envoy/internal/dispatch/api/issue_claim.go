@@ -315,7 +315,8 @@ func (s *server) boundClaimWalk() string {
 }
 
 func (s *server) claimLegionManagedStatus(ctx context.Context, tx pgx.Tx, key string) *bool {
-	walkCtx := context.WithoutCancel(ctx)
+	walkCtx, endWalk := outliving(ctx)
+	defer endWalk()
 	var managed bool
 	readErr, lostErr := readOnSavepoint(walkCtx, tx, readUnderBound(walkCtx, s.boundClaimWalk(), func(walk pgx.Tx) error {
 		var err error

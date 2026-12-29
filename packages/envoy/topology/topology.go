@@ -56,6 +56,10 @@ const (
 	PresenceBucket = "envoy_presence"
 )
 
+// RecoveryMetadataPrefix starts each metadata key that an operator's recovery writes on a store that
+// carries an identity (Store.CarriesStreamID). The provisioner keeps those keys.
+const RecoveryMetadataPrefix = "envoy_recovery."
+
 const measureSubjects = "envoy-measure.>"
 
 const measureMaxBytes = 1 << 20
@@ -342,6 +346,13 @@ func (s Store) Config() nats.StreamConfig {
 		return objectStream(s.Object)
 	}
 	return *s.Stream
+}
+
+// CarriesStreamID reports whether the provisioner gives each making of the row's store an identity of
+// its own, in the metadata key consumernames.StreamIdentityMetadataKey, by which a reader tells a
+// store made again from the one it replaced. Config does not hold the identity.
+func (s Store) CarriesStreamID() bool {
+	return s.Name() == "KV_"+PrivateProjectsBucket
 }
 
 func bucketStream(kv *nats.KeyValueConfig) nats.StreamConfig {

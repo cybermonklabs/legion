@@ -115,29 +115,32 @@ func (c comparison[C]) differences(stream, consumer string) []Difference {
 	return differences
 }
 
-func compareStream(store topology.Store, held rawConfig) (comparison[nats.StreamConfig], error) {
-	declared := store.Config()
-	deployed, err := legacyConfig[nats.StreamConfig](held)
+func compareStream(store topology.Store, held heldConfig) (comparison[nats.StreamConfig], error) {
+	deployed, err := legacyConfig[nats.StreamConfig](held.Config)
 	if err != nil {
 		return comparison[nats.StreamConfig]{}, err
 	}
-	keys, err := keyDifferences(streamRules, held, declared.Metadata)
+	declared, err := declaredFor(store, deployed, held.Created)
 	if err != nil {
 		return comparison[nats.StreamConfig]{}, err
 	}
-	return comparison[nats.StreamConfig]{held: held, deployed: deployed, fields: streamFields(declared, deployed), keys: keys}, nil
+	keys, err := keyDifferences(streamRules, held.Config, declared.Metadata)
+	if err != nil {
+		return comparison[nats.StreamConfig]{}, err
+	}
+	return comparison[nats.StreamConfig]{held: held.Config, deployed: deployed, fields: streamFields(declared, deployed), keys: keys}, nil
 }
 
-func compareConsumer(consumer topology.Consumer, held rawConfig, streamReplicas int) (comparison[nats.ConsumerConfig], error) {
-	deployed, err := legacyConfig[nats.ConsumerConfig](held)
+func compareConsumer(consumer topology.Consumer, held heldConfig, streamReplicas int) (comparison[nats.ConsumerConfig], error) {
+	deployed, err := legacyConfig[nats.ConsumerConfig](held.Config)
 	if err != nil {
 		return comparison[nats.ConsumerConfig]{}, err
 	}
-	keys, err := keyDifferences(consumerRules, held, consumer.Config.Metadata)
+	keys, err := keyDifferences(consumerRules, held.Config, consumer.Config.Metadata)
 	if err != nil {
 		return comparison[nats.ConsumerConfig]{}, err
 	}
-	return comparison[nats.ConsumerConfig]{held: held, deployed: deployed, fields: consumerFields(consumer.Config, deployed, streamReplicas), keys: keys}, nil
+	return comparison[nats.ConsumerConfig]{held: held.Config, deployed: deployed, fields: consumerFields(consumer.Config, deployed, streamReplicas), keys: keys}, nil
 }
 
 type field[C any] struct {

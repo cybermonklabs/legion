@@ -147,7 +147,11 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id, in
 	}
 	s.publish(ctx, event)
 	partialWriteRecipients(ctx)
-	s.detached.Go(func() { s.runAskRewrite(s.postContext(), run) })
+	s.detached.Go(func() {
+		rewriting, endRewriting := withinRunLimitOf(ctx, s.postContext())
+		defer endRewriting()
+		s.runAskRewrite(rewriting, run)
+	})
 	return askRewriteStart{askID: ask.ID, started: true, rewrite: rewrite}, project, true, nil
 }
 
@@ -159,7 +163,7 @@ func (s *server) postContext() context.Context {
 	return poolguard.WithTransactionTracking(lifetime)
 }
 
-func (s *server) recordRewriteRequest(person model.Actor, project, route string) {
+func (s *server) recordRewriteRequest(request context.Context, person model.Actor, project, route string) {
 	event := store.WritingCheckEvent{
 		Route: route, Method: http.MethodPost, ActorKind: person.Kind, ActorID: person.ID,
 		Outcome: store.WritingCheckRewriteRequested, Reader: person.ID, Project: project,
@@ -167,7 +171,9 @@ func (s *server) recordRewriteRequest(person model.Actor, project, route string)
 	if person.Act != nil {
 		event.ActSession, event.TokenID = person.Act.Session, person.Act.TokenID
 	}
-	s.recordWritingCheck(s.postContext(), event)
+	recording, endRecording := withinRunLimitOf(request, s.postContext())
+	defer endRecording()
+	s.recordWritingCheck(recording, event)
 }
 
 func (s *server) recordWritingCheck(ctx context.Context, event store.WritingCheckEvent) {
@@ -272,10 +278,10 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 		slog.Warn("dispatch: read the record of an ask to rewrite", "ask", run.askID, "error", err)
 		return
 	}
-	asking := s.postContext()
+	asking, endAsking := withinRunLimitOf(ctx, s.postContext())
 	waiting, stopWaiting := context.WithCancel(asking)
 	defer stopWaiting()
-	answers := s.askRewriteSideQuestion(asking, waiting, run, subject, deadline)
+	answers := s.askRewriteSideQuestion(asking, endAsking, waiting, run, subject, deadline)
 	rd := s.deps.RewriteDefine
 	rewritten, err := reviewer.Rewrite(ctx, run.model, rd.config.Rules, record, reviewer.Answer{}, run.instructions, func(text reviewer.Text) {
 		drafts.put(ctx, text)
@@ -431,9 +437,10 @@ type sideAnswer struct {
 	message string
 }
 
-func (s *server) askRewriteSideQuestion(ctx, waiting context.Context, run askRewriteRun, subject reviewer.Subject, deadline time.Time) <-chan sideAnswer {
+func (s *server) askRewriteSideQuestion(ctx context.Context, end context.CancelFunc, waiting context.Context, run askRewriteRun, subject reviewer.Subject, deadline time.Time) <-chan sideAnswer {
 	answers := make(chan sideAnswer, 1)
 	s.detached.Go(func() {
+		defer end()
 		switch {
 		case run.waiting != nil:
 			answers <- s.awaitRewriteAnswer(waiting, subject.Writer, *run.waiting)
@@ -739,6 +746,11 @@ func (s *server) askRewriteRefusal(err error) string {
 }
 
 func (s *server) failAskRewrite(ctx context.Context, run askRewriteRun, reason string) {
+	if ctx.Err() != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(s.postContext(), limitedRunEnding)
+		defer cancel()
+	}
 	if err := s.writeAskRewriteFailure(ctx, run, reason); err != nil {
 		slog.Warn("dispatch: record a failed rewrite", "ask", run.askID, "reason", reason, "error", err)
 	}

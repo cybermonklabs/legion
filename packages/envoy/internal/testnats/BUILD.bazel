@@ -22,6 +22,7 @@ go_library(
         "fixture_write.go",
         "gate.go",
         "grant.go",
+        "granted_authorization.go",
         "handshake_hold.go",
         "header_block.go",
         "hooks.go",

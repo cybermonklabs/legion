@@ -93,7 +93,11 @@ func (s *server) finishRouteRoster(ctx context.Context, roster routeRoster, fres
 		}
 		fetch = &rosterFetch{done: make(chan struct{})}
 		cache.fetch = fetch
-		s.goReadWorker(func() { s.fetchRouteRoster(s.lifetime, fetch, now) })
+		s.goReadWorker(func() {
+			fetching, endFetching := withinRunLimitOf(ctx, s.lifetime)
+			defer endFetching()
+			s.fetchRouteRoster(fetching, fetch, now)
+		})
 	}
 	cache.waiting.Add(1)
 	cache.mu.Unlock()

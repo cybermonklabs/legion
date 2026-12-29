@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
+	"github.com/sjawhar/envoy/internal/dispatch/runlimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -399,4 +401,33 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 			t.Errorf("the refresh answered %+v and no error, want the error of an outcome it could not read", next)
 		}
 	})
+}
+
+type revokeWith func(ctx context.Context) error
+
+func (revokeWith) Refresh(context.Context, string) (githuboauth.Tokens, error) {
+	return githuboauth.Tokens{}, errors.New("no refresh is asked for")
+}
+
+func (revoke revokeWith) Revoke(ctx context.Context, _ string) error { return revoke(ctx) }
+
+func TestARevokeOutlivesItsClientAndEndsAtItsRequestsLimit(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+	runs := clocktest.New(start)
+	client, leave := context.WithCancel(t.Context())
+	defer leave()
+	request, end := (runlimit.Limit{Clock: runs, Until: start.Add(10 * time.Minute)}).End(client)
+	defer end()
+	var left, limited error
+	(&GitHubConnections{}).revokeToken(request, revokeWith(func(ctx context.Context) error {
+		leave()
+		left = ctx.Err()
+		runs.Advance(10 * time.Minute)
+		limited = ctx.Err()
+		return nil
+	}), 7, "token", "a test's token")
+	if left != nil || !errors.Is(limited, context.DeadlineExceeded) {
+		t.Fatalf("the revoke ended with %v as its client left and %v at the limit, want nil and its deadline passed", left, limited)
+	}
 }

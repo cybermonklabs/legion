@@ -20,6 +20,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/internal/dispatch/runlimit",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/oauthrefusal",
         "//packages/envoy/internal/redact",
@@ -53,6 +54,7 @@ go_test(
         "keys_order_test.go",
         "keys_test.go",
         "reason_test.go",
+        "run_limit_test.go",
         "unreadable_key_set_test.go",
         "verifier_test.go",
         "workspace_domains_test.go",
@@ -65,6 +67,7 @@ go_test(
     shard_count = 3,  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/dispatch/runlimit",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testport",

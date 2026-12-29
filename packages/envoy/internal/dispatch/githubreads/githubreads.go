@@ -9,7 +9,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/runlimit"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -238,7 +240,7 @@ func Finish(caller context.Context, attempt *Attempt, record Recorder, logger *s
 	if !sent && !failed {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(caller), recordTimeout)
+	ctx, cancel := runlimit.OutlivingFor(caller, clock.Real(), recordTimeout)
 	defer cancel()
 	if err := record(ctx, read, !failed, cause); err != nil {
 		if logger == nil {

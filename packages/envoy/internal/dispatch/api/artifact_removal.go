@@ -234,7 +234,9 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	s.publish(ctx, event)
 	s.deps.Docs.CountRoomSyncSends(sent)
-	if err := s.deps.Docs.Evict(context.WithoutCancel(ctx), artifact.ID); err != nil {
+	evicting, endEvicting := outliving(ctx)
+	defer endEvicting()
+	if err := s.deps.Docs.Evict(evicting, artifact.ID); err != nil {
 		slog.Error("dispatch: close the editor room of a removed document", "artifact", artifact.ID, "error", err)
 	}
 	w.WriteHeader(http.StatusNoContent)

@@ -1,0 +1,221 @@
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnatsstream"
+)
+
+func privateSwitchOn() map[string]string {
+	return map[string]string{
+		"DISPATCH_PRIVATE_SWITCH": "on",
+		"DISPATCH_PRIVACY_STORES": "archive/system:serviceaccount:stores:archive",
+	}
+}
+
+func provisionSwitchHub(t *testing.T, server *testnats.Granted) string {
+	t.Helper()
+	bustest.ProvisionStream(t, []string{server.AdminURL}, testnatsstream.Settings{})
+	_, js := streamCheckBus(t, server.AdminURL)
+	if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
+		t.Fatalf("provision the private-projects bucket: %v", err)
+	}
+	return server.URL()
+}
+
+func TestAStartWithTheSwitchOnRefusesALoginThatCannotWriteTheList(t *testing.T) {
+	t.Parallel()
+	granted := natsgrant.Dispatch("example-dispatch")
+	grant := testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: granted.Publish, Deny: granted.PublishDeny},
+		Subscribe: testnats.GrantRules{Allow: granted.Subscribe, Deny: granted.SubscribeDeny},
+	}
+	for _, refused := range []struct {
+		name string
+		says string
+		hub  func(t *testing.T, env map[string]string) string
+	}{
+		{"no NATS", "runs without NATS", func(*testing.T, map[string]string) string { return "" }},
+		{"a static NATS user", "connects as a static NATS user", func(t *testing.T, env map[string]string) string {
+			seed, public := testnats.User(t)
+			env[bus.NkeySeedEnvVar] = seed
+			writes := grant
+			writes.Publish.Allow = append(slices.Clone(grant.Publish.Allow), natsgrant.PrivateProjectsWrite()...)
+			return provisionSwitchHub(t, testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: writes}))
+		}},
+		{"a login that may only read the list", "may not write Envoy's list", func(t *testing.T, _ map[string]string) string {
+			reads := grant
+			reads.Publish.Allow = append(slices.Clone(grant.Publish.Allow), natsgrant.PrivateProjectsRead()...)
+			return provisionSwitchHub(t, testnats.StartGrantedAnonymously(t, reads))
+		}},
+	} {
+		t.Run(refused.name, func(t *testing.T) {
+			t.Parallel()
+			env := privateSwitchOn()
+			hub := refused.hub(t, env)
+			process := startDispatchProcessWith(t, databaseURLOf(t, storetest.Open(t)), dispatchOptions{NATSURL: hub, SkipProvision: true, Env: env})
+			if process.healthy(t) == nil {
+				t.Errorf("Dispatch serves with the switch on:\n%s", process.Output.String())
+				process.Terminate(t)
+			}
+			process.WaitExit(t, "its refused start")
+			lines := process.logLines("level=ERROR", "dispatch: refusing the start", "DISPATCH_PRIVATE_SWITCH is on", refused.says)
+			if code := process.Cmd.ProcessState.ExitCode(); code != 1 || len(lines) != 1 {
+				t.Errorf("exit code %d and %d lines that name the setting and %q, want exit 1 and one line:\n%s", code, len(lines), refused.says, process.Output.String())
+			}
+		})
+	}
+}
+
+func TestAStartTellsTheAccessAnswersWhatItsListWasComparedWith(t *testing.T) {
+	t.Parallel()
+	for _, started := range []struct {
+		name     string
+		on       bool
+		bucket   bool
+		missing  []string
+		answered string
+	}{
+		{"the switch on, and the list compared", true, true, nil, "PRIVATE_SWITCH_ROW_RULES"},
+		{"the switch on, and no list", true, false, []string{"Envoy"}, "PRIVATE_SWITCH_ROW_RULES"},
+		{"the switch off, and the list compared", false, true, nil, "PRIVATE_SWITCH_UNAVAILABLE"},
+	} {
+		t.Run(started.name, func(t *testing.T) {
+			t.Parallel()
+			restored := newRestoredStart(t)
+			for _, statement := range []string{
+				`update projects set visibility = 'private' where key = 'ONE'`,
+				`insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+					values ('ONE', 6, 'preparing', '` + privateStartOwner + `', now() - interval '1 hour'),
+						('ONE', 7, 'committed', '` + privateStartOwner + `', now())`,
+				`insert into projects (key, name, default_assignee) values ('TWO', 'Two', '` + privateStartOwner + `')`,
+			} {
+				if _, err := restored.database.Pool.Exec(t.Context(), statement); err != nil {
+					t.Fatalf("%s: %v", statement, err)
+				}
+			}
+			_, js := streamCheckBus(t, restored.admin)
+			if started.bucket {
+				bucket, err := js.KeyValue(bus.PrivateProjectsBucket)
+				if err != nil {
+					t.Fatalf("open the private-projects bucket: %v", err)
+				}
+				if _, err := bucket.Put("ONE", []byte("7 committed")); err != nil {
+					t.Fatalf("put the key of ONE: %v", err)
+				}
+			} else if err := js.DeleteKeyValue(bus.PrivateProjectsBucket); err != nil {
+				t.Fatalf("delete the bucket: %v", err)
+			}
+			if started.on {
+				restored.env = privateSwitchOn()
+			}
+			process, first := restored.start(t, restored.nats)
+			first.require(t, process, http.StatusNotFound)
+			closing := func() *model.ProjectClosing {
+				answer := process.send(t, http.MethodGet, "/api/v2/projects/ONE/access", "", asUser(privateStartOwner))
+				var record model.ProjectAccess
+				if err := json.Unmarshal(answer.body, &record); err != nil || answer.status != http.StatusOK {
+					t.Fatalf("the owner reads ONE's access: %d %s (%v)", answer.status, answer.body, err)
+				}
+				return record.Closing
+			}
+			if started.missing == nil {
+				testwait.Eventually(t, "ONE to read as private and no more as closing", func() bool { return closing() == nil })
+			} else if now := closing(); now == nil || !slices.Equal(now.Missing, started.missing) {
+				t.Errorf("ONE's closing = %+v, want one that waits for %v", now, started.missing)
+			}
+			click := process.send(t, http.MethodPut, "/api/v2/projects/TWO/access", `{"visibility":"private"}`, asUser(privateStartOwner))
+			if click.status != http.StatusConflict || click.code() != started.answered {
+				t.Errorf("the owner makes TWO private: %d %s, want 409 %s", click.status, click.body, started.answered)
+			}
+			if lines := process.logLines("dispatch: refusing the start"); len(lines) != 0 {
+				t.Errorf("Dispatch refused a start it made:\n%s", strings.Join(lines, "\n"))
+			}
+		})
+	}
+}
+
+func TestAStartWithTheSwitchOnServesWhileNATSIsAway(t *testing.T) {
+	t.Parallel()
+	restored := newRestoredStart(t)
+	restored.env = privateSwitchOn()
+	proxy := testnats.StartProxy(t, restored.nats)
+	relay := holdConnectionNamed(t, proxy.URL(), "dispatch-private-projects")
+	go func() {
+		<-relay.reached
+		proxy.Freeze()
+	}()
+	process, first := restored.start(t, relay.url)
+	first.require(t, process, http.StatusOK)
+	const unchecked = "dispatch: starting without having checked that Dispatch may write Envoy's list of private projects"
+	if lines := process.logLines("level=WARN", unchecked); len(lines) != 1 {
+		t.Errorf("%d lines say that the login was not checked, want one:\n%s", len(lines), process.Output.String())
+	}
+	process.waited(t, notComparedLine)
+	if lines := process.logLines("dispatch: refusing the start"); len(lines) != 0 {
+		t.Errorf("Dispatch refused a start it made:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+func TestTheCountAsksTheEventStoreAsTheReadLogin(t *testing.T) {
+	t.Parallel()
+	const reader, readerPassword = "example_reader", "example-reader-password"
+	for _, configured := range []struct {
+		name  string
+		env   map[string]string
+		login string
+	}{
+		{"with a read login", map[string]string{"DISPATCH_CLICKHOUSE_READ_USER": reader, "DISPATCH_CLICKHOUSE_READ_PASSWORD": readerPassword}, reader + " " + readerPassword},
+		{"without one", nil, telemetrytest.Schema.User + " " + telemetrytest.Schema.Password},
+	} {
+		t.Run(configured.name, func(t *testing.T) {
+			t.Parallel()
+			asked := make(chan string, 1)
+			eventStore := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				statement, _ := io.ReadAll(r.Body)
+				if strings.Contains(string(statement), "groupArray(project_key) FROM events.public_projects") {
+					select {
+					case asked <- r.Header.Get("X-ClickHouse-User") + " " + r.Header.Get("X-ClickHouse-Key"):
+					default:
+					}
+				}
+				http.Error(w, "this event store answers nothing", http.StatusServiceUnavailable)
+			}))
+			testcleanup.Add(t, eventStore.Close)
+			restored := newRestoredStart(t)
+			for _, statement := range []string{
+				`update projects set visibility = 'private' where key = 'ONE'`,
+				`insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+					values ('ONE', 7, 'preparing', '` + privateStartOwner + `', now())`,
+			} {
+				if _, err := restored.database.Pool.Exec(t.Context(), statement); err != nil {
+					t.Fatalf("%s: %v", statement, err)
+				}
+			}
+			restored.env = privateSwitchOn()
+			maps.Copy(restored.env, eventStoreSettings(eventStore.URL))
+			maps.Copy(restored.env, configured.env)
+			process, first := restored.start(t, restored.nats)
+			first.require(t, process, http.StatusNotFound)
+			if login := testwait.Receive(t, "the count to ask the event store what it shows as public", asked); login != configured.login {
+				t.Errorf("the count asks the event store as %q, want %q", login, configured.login)
+			}
+		})
+	}
+}

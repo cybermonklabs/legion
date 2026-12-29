@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/runlimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -298,7 +300,7 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		writeCodeError(w, http.StatusInternalServerError, "the pending link could not be read", codeGitHubLinkFailed)
 		return
 	}
-	work, cancel := context.WithTimeout(context.WithoutCancel(req.Context()), githubLinkCompletionTimeout)
+	work, cancel := runlimit.OutlivingFor(req.Context(), clock.Real(), githubLinkCompletionTimeout)
 	defer cancel()
 	tokens, err := client.Exchange(work, code, flow.Verifier, r.ctx.GitHubLink.CallbackURL)
 	if err != nil {

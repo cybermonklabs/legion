@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/runlimit"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -432,4 +433,27 @@ type refresherFunc func(ctx context.Context, refreshToken string) (oidc.Session,
 
 func (f refresherFunc) Refresh(ctx context.Context, refreshToken string) (oidc.Session, error) {
 	return f(ctx, refreshToken)
+}
+
+func TestAMembershipRefreshOutlivesItsClientAndEndsAtItsRequestsLimit(t *testing.T) {
+	t.Parallel()
+	rig := newMembershipRig(t)
+	rig.now = rig.now.Add(MembershipMaxAge + time.Minute)
+	runs := clocktest.New(cacheStart)
+	client, leave := context.WithCancel(t.Context())
+	defer leave()
+	request, end := (runlimit.Limit{Clock: runs, Until: cacheStart.Add(10 * time.Minute)}).End(client)
+	defer end()
+	seen := make(chan [2]error, 1)
+	rig.membership.SignIn = refresherFunc(func(ctx context.Context, _ string) (oidc.Session, error) {
+		leave()
+		left := ctx.Err()
+		runs.Advance(10 * time.Minute)
+		seen <- [2]error{left, ctx.Err()}
+		return oidc.Session{}, ctx.Err()
+	})
+	_, _ = rig.membership.Confirm(request, memberEmail)
+	if got := testwait.Receive(t, "the membership refresh", seen); got[0] != nil || !errors.Is(got[1], context.DeadlineExceeded) {
+		t.Fatalf("the refresh ended with %v as its client left and %v at the limit, want nil and its deadline passed", got[0], got[1])
+	}
 }

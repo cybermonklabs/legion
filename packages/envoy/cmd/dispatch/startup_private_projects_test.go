@@ -15,6 +15,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -270,6 +271,33 @@ func TestAStartThatCannotCompareThePrivateProjectsServes(t *testing.T) {
 			t.Errorf("Dispatch waited %s for a silent NATS, want %s", waited, limit)
 		}
 	})
+}
+
+func TestTheWaitForTheComparisonIsTheShorterOfTheTwoBounds(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		bound, want time.Duration
+	}{
+		{"no test bound", 0, 5 * time.Second},
+		{"a shorter test bound", time.Second, time.Second},
+		{"a longer test bound", time.Minute, 5 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				state := &startupState{
+					boot: bootConfig{NATSConnectTimeout: row.bound}, ctx: t.Context(),
+					privateProjectsCompared: make(chan error),
+				}
+				started := time.Now()
+				state.awaitPrivateProjects()
+				if waited := time.Since(started); waited != row.want {
+					t.Errorf("the start waited %s, want %s", waited, row.want)
+				}
+			})
+		})
+	}
 }
 
 func TestAStartStoppedDuringTheComparisonServesNothing(t *testing.T) {

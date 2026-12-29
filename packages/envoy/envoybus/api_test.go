@@ -19,9 +19,13 @@ func TestThePackageHandsOutNoRawHandle(t *testing.T) {
 	require.Empty(t, leaks, "public API mentions raw types")
 	want := []string{
 		"BucketMissing", "ConnectPrivateProjects", "ConnectRoleService", "ConnectRooms", "ConnectsAsStaticUser", "DispatchPostEventID", "ErrClosed", "ErrLostWithConnection", "ErrNoDeadline", "ErrNoResponders", "ErrNobodyListens", "ErrNotRoleServiceEndpoint", "ErrNotRoomSubject", "ErrReconnecting", "ErrRefused", "ErrRepliesDropped", "ErrTooLarge", "KeptAttemptMsgID",
-		"PrivateProjects", "PrivateProjects.AwaitConnected", "PrivateProjects.Close", "PrivateProjects.Connected", "PrivateProjects.Sync",
-		"PrivateProjectsSync", "PrivateProjectsSync.Compared", "PrivateProjectsSync.Deleted", "PrivateProjectsSync.Put", "PrivateProjectsSync.Unexplained",
-		"ProjectPrivacy", "ProjectPrivacy.Explained", "ProjectPrivacy.Newest", "ProjectPrivacy.NewestState", "PublishDedupePrefix",
+		"MissingProject", "MissingProject.Project", "MissingProject.Revision", "MissingProject.State", "PreparePrivacy",
+		"PrivateProjectEntry", "PrivateProjectEntry.Revision", "PrivateProjectEntry.State", "PrivateProjectEntry.SlackChannels",
+		"PrivateProjects", "PrivateProjects.AwaitConnected", "PrivateProjects.Close", "PrivateProjects.Confirm", "PrivateProjects.Connected", "PrivateProjects.Copies", "PrivateProjects.MayWrite", "PrivateProjects.Sync",
+		"PrivateProjectsCopies", "PrivateProjectsCopies.Behind", "PrivateProjectsCopies.Leader", "PrivateProjectsCopies.LeaderSince", "PrivateProjectsCopies.SameTerm",
+		"PrivateProjectsSync", "PrivateProjectsSync.Again", "PrivateProjectsSync.Compared", "PrivateProjectsSync.Deleted", "PrivateProjectsSync.Entries", "PrivateProjectsSync.Missing", "PrivateProjectsSync.MissingRows", "PrivateProjectsSync.Put", "PrivateProjectsSync.StoreID", "PrivateProjectsSync.Unexplained",
+		"ProjectPrivacy", "ProjectPrivacy.Deferred", "ProjectPrivacy.Explained", "ProjectPrivacy.Newest", "ProjectPrivacy.NewestAt", "ProjectPrivacy.NewestState", "ProjectPrivacy.SlackChannels", "PublishDedupePrefix",
+		"StoredPrivateProject", "StoredPrivateProject.Revision", "StoredPrivateProject.Entry",
 		"QueueBound", "QueueBound.Bytes", "QueueBound.Messages",
 		"Replies", "Replies.Dropped", "Replies.Read",
 		"RepliesConfirmed", "RepliesNotConnected", "RepliesPending", "RepliesRefused", "ReplyState",
@@ -35,7 +39,7 @@ func TestThePackageHandsOutNoRawHandle(t *testing.T) {
 		"RoomSubscription.Dropped", "RoomSubscription.Lost", "RoomSubscription.PeakRetained", "RoomSubscription.Retained",
 		"Rooms", "Rooms.Close", "Rooms.Connected", "Rooms.ConnectionChanged", "Rooms.MaxPayload", "Rooms.Publish", "Rooms.Reply", "Rooms.Request", "Rooms.Subscribe",
 		"ServerRefusal", "UnexplainedProject", "UnexplainedProject.Project", "UnexplainedProject.Revision", "UnexplainedProject.State",
-		"WithRoleServiceClock",
+		"WithPrivateProjectsWriteBudget", "WithRoleServiceClock",
 	}
 	slices.Sort(want)
 	require.Equal(t, want, names, "review any change to the public API")

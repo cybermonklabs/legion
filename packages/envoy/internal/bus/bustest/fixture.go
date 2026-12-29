@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -41,9 +42,18 @@ func ProvisionOn(t testing.TB, conn *natsgo.Conn, replicas int) error {
 func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
 	for _, row := range topology.Declared() {
 		if row.Name() == "KV_"+topology.PrivateProjectsBucket {
-			config := row.Config()
+			config := reconcile.NewStream(row)
 			config.Replicas = replicas
 			_, err := js.AddStream(&config)
+			if !errors.Is(err, natsgo.ErrStreamNameAlreadyInUse) {
+				return err
+			}
+			held, err := js.StreamInfo(config.Name)
+			if err != nil {
+				return fmt.Errorf("read %s again after its create: %w", config.Name, err)
+			}
+			config.Metadata[bus.StreamIDMetadataKey] = held.Config.Metadata[bus.StreamIDMetadataKey]
+			_, err = js.AddStream(&config)
 			return err
 		}
 	}

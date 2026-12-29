@@ -240,6 +240,12 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	problems.invalid("DISPATCH_ACCESS_ACCOUNTS", err)
 	boot.PrivacyStores, err = privacyStores(env.get(privacyStoresSetting), boot.OIDCIssuers, issuersJudged)
 	problems.invalid(privacyStoresSetting, err)
+	storesListed := err != nil || !issuersJudged || len(boot.PrivacyStores) > 0
+	boot.PrivateSwitch, err = strictOnOffSetting(env, privateSwitchSetting)
+	if boot.PrivateSwitch && !storesListed {
+		err = fmt.Errorf("%s=on needs a store in %s: a project is private only once each listed store has closed its readers", privateSwitchSetting, privacyStoresSetting)
+	}
+	problems.invalid(privateSwitchSetting, err)
 	boot.ExclusionRosterReaders, err = exclusionRosterReaders(env.get("DISPATCH_EXCLUSION_ROSTER_READERS"))
 	problems.invalid("DISPATCH_EXCLUSION_ROSTER_READERS", err)
 

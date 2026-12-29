@@ -315,7 +315,7 @@ func GiveOwnerless(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner
 var errOwnerNotAllowed = fmt.Errorf("%w: the new owner is not one", ErrOwnerNotAllowed)
 
 // SetVisibility makes project key public or private, a person's switch, and records it as one: a
-// row newer than each other one of the project, committed or cancelled, so the pass over the
+// row newer than each other one of the project, preparing or cancelled, so the pass over the
 // private-projects bucket (privateprojects.Writer) can tell the switch from a database that went
 // back. A revision has to stand for one switch. So no row changes its state, and where the clock is
 // not ahead of the newest row, the next revision is a random step above it: a database that was
@@ -330,13 +330,23 @@ func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visib
 	if !slices.Contains(model.ProjectVisibilities, visibility) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
 	}
+	if err := lockProject(ctx, tx, key); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	current, err := readProjectWritten(ctx, tx, key)
+	if err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	if current.Visibility == visibility {
+		return current, model.Event{}, nil
+	}
 	access, event, err := writeVisibility(ctx, tx, ev, key, visibility, by)
 	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	state := switchCancelled
 	if visibility == model.ProjectPrivate {
-		state = switchCommitted
+		state = switchPreparing
 	}
 	if err := addSwitch(ctx, tx, key, state, by); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
@@ -369,7 +379,7 @@ var slackChannel = regexp.MustCompile(`^[CG][A-Z0-9]{8,20}$`)
 // now() would be its start, before those waits. The same list leaves the time.
 //
 // A Slack channel belongs to one private project. So every call takes the project's owner lock,
-// then the channel lock (lockSlackChannels), before it reads anything, and a private project's
+// then the channel lock (LockSlackChannels), before it reads anything, and a private project's
 // write naming a channel another private project lists is refused with ErrSlackChannelShared,
 // which names that project only to a viewer who sees it (refuseSharedSlackChannel); a public
 // project's write is never refused for it. by is the person the write records, and viewer what
@@ -389,12 +399,10 @@ func SetSlackChannels(ctx context.Context, tx pgx.Tx, ev *events.Broker, key str
 	if len(named) > MaxSlackChannels {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w: %d given", ErrSlackChannelsFull, len(named))
 	}
-	// The project's owner lock and then the channel lock, in the order every access write takes its
-	// locks: a caller that took the first already (LockForAccessWrite) takes it again at once.
 	if err := lockProject(ctx, tx, key); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
-	if err := lockSlackChannels(ctx, tx); err != nil {
+	if err := LockSlackChannels(ctx, tx); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	var visibility string
@@ -424,12 +432,9 @@ func SetSlackChannels(ctx context.Context, tx pgx.Tx, ev *events.Broker, key str
 	return appendProjectChange(ctx, tx, ev, key, model.AccessSlackChannelsChanged, "", by)
 }
 
-// lockSlackChannels takes, for the rest of tx, the one lock every write of a project's Slack
-// channels takes before it reads any project's list, so two writes naming one channel for two
-// private projects cannot both read the other's list as it was and both commit. It comes after the
-// project's owner lock (lockProject, which LockForAccessWrite also takes) in the order every access
-// write takes its locks, and a project's row is written only under that project's owner lock.
-func lockSlackChannels(ctx context.Context, tx pgx.Tx) error {
+// LockSlackChannels serializes channel-list writes and switches to private after the project's
+// owner lock, so two private projects cannot both claim a channel from the other's old list.
+func LockSlackChannels(ctx context.Context, tx pgx.Tx) error {
 	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-slack-channel'), 0)`); err != nil {
 		return fmt.Errorf("lock the Slack channels: %w", err)
 	}
@@ -437,7 +442,7 @@ func lockSlackChannels(ctx context.Context, tx pgx.Tx) error {
 }
 
 // refuseSharedSlackChannel answers ErrSlackChannelShared when a private project other than key
-// lists one of channels, and nil when none does. Sound only under lockSlackChannels. The refusal
+// lists one of channels, and nil when none does. Sound only under LockSlackChannels. The refusal
 // names that project only when viewer sees it (Sees, or All), the viewer the request resolved
 // before its transaction opened, so nothing is resolved here and no person's own sight stands in
 // for the credential's: an agent credential that lists no project sees only public ones, so it

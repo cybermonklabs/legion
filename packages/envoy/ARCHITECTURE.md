@@ -68,6 +68,10 @@ The three share one module, which pins their dependency versions, and one image;
   HTTP application assembly owns the router and the dashboard assets it mounts, alongside the startup and release code that uses them.
   Platform owns reusable routing primitives, not the application assembly or its domain dependencies.
 
+- Every ordinary HTTP request carries one limit of ten minutes from its arrival, including work that outlives its client.
+  A shorter operation limit still applies, and a read's connection write deadline bounds a client that stops taking the answer.
+  Event streams, WebSockets and the server's own health and metrics routes keep their own lifetimes.
+
 - One binary runs as roles: `DISPATCH_ROLES` names `api`, `rooms` and `worker`, or `all`, the default, which runs all three.
   `api` serves every route but the document socket, `rooms` serves the document socket, and `worker` runs the background loops that work for the whole fleet; every role is a member of room sync and serves its health and metrics routes.
   The job table (`cmd/dispatch/roles.go`) is where each job's roles are decided, and the pool table (`internal/dispatch/store/role_pools.go`) is where each pool's are.
@@ -590,6 +594,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A leader that cannot open the block that holds a message still lists its key and finds no message there, so a head's record that it lists and does not read is an error (`kvwatch.ReadListed`) and no absent record.
 
 - The topology provisioner owns `envoy_private_projects`; Dispatch alone writes one key per project that is private or turns private, and the completion marker `synced`.
+  The provisioner also gives the bucket its identity (`envoy_stream_id`), a new one at each making, and Dispatch only reads it: a bucket without one completes no switch to private.
   Only a person's act removes a project from it, and the list can make a project private in Dispatch's database, never public: a restore of the database from an older backup must not open a private project.
   A switch's revision never stands for another switch, also after a restore, and no switch changes its state: that a key's switch is missing is the only sign that the database lost it.
   Every listener but an edge listener and the listener beside Dispatch holds each broker token to the private projects it names from a synced listing; the listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) takes no broker token, since its start refuses broker authentication beside the setting, and relays no session, so it reads no listing.
@@ -606,6 +611,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Every Dispatch process, whatever its roles, writes `envoy_private_projects` with no lease, since a process that serves requests must compare the two stores before it serves them.
   A pass reads the keys before the database and writes or deletes each key only over the revision it read, or a first write over no delete that is newer than its list, so a slow pass undoes no newer key, and the next pass writes what another process's write kept it from writing.
+  A missing committed entry starts a newer preparation before any entry is written, and a restore preserves the entry's historical row before adding its newer preparation.
+  A preparation ends only after the process has read its exact stored entry and observed thirty uninterrupted minutes of current copies in one leader term, with a fresh quiet answer at the end.
+  The process then checks the event store and database prerequisites and confirms the entry again under the project's lock before appending its committed row.
+  Missing prerequisites leave the switch unfinished, and every process runs the overdue-switch timer independently of the comparison pass.
 
 - A role's holder generation lives in one Cloud Storage object outside NATS (`rolegeneration`), which a recovery raises before the role service serves again.
   Every update is a compare-and-set on the object's Cloud Storage generation, so a write lands only on the copy it was decided from.

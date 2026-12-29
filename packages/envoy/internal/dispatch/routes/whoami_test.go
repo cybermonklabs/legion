@@ -63,7 +63,7 @@ func storeRouter(t *testing.T, database *store.Store) http.Handler {
 	})
 }
 
-func storeRouterWith(t *testing.T, database *store.Store, signIn func(*peoplestore.PgPeopleStore) identity.Identity) http.Handler {
+func storeRouterWith(t *testing.T, database *store.Store, signIn func(*peoplestore.PgPeopleStore) identity.Identity, set ...func(*AppContext)) http.Handler {
 	t.Helper()
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
@@ -80,6 +80,9 @@ func storeRouterWith(t *testing.T, database *store.Store, signIn func(*peoplesto
 	})
 	if err != nil {
 		t.Fatalf("build context: %v", err)
+	}
+	for _, apply := range set {
+		apply(ctx)
 	}
 	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)

@@ -110,7 +110,7 @@ Choose exactly one credential flag.
 `check` reads the configuration of each declared stream and of each declared durable as nats-server returns it, and compares every key of it.
 A key the table declares differs from its declared value.
 Any other key differs where the hub holds a value other than the one nats-server gives a create that omits it.
-The only keys it skips are the metadata keys that start `_nats.`, which the server sets itself.
+The only keys it skips are the metadata keys that start `_nats.`, which the server sets itself, and the identity and recovery keys of `KV_envoy_private_projects`, which `apply` keeps.
 `check` sends no create, update or delete and prints one line per difference, naming the key by its JSON name (`max_bytes`, `allow_msg_ttl`, `metadata.<key>`).
 A source, mirror, republish or subject transform is a difference, and so is a key that `check` has no rule for.
 
@@ -121,6 +121,14 @@ It refuses to lower a byte limit, message limit, bucket history, age, replica co
 An unlimited byte, message or age limit counts as greater than a finite one.
 It also refuses a retention change, a change the server cannot make in place (turning per-message TTLs off among them) and a key that `check` has no rule for.
 It prints each refusal on its own line and exits 1.
+
+`KV_envoy_private_projects` carries an identity in its metadata key `envoy_stream_id`, by which Dispatch tells a bucket that was made again from the one it replaced.
+While the bucket has no identity, Dispatch completes no project's switch to private.
+`apply` makes the bucket with a new random identity, and keeps the identity that an existing bucket holds.
+To a bucket without one it gives an identity derived from the bucket's name and creation time, so two applies at once give the same one; until then `check` names `metadata.envoy_stream_id`.
+`apply` also keeps each metadata key of this bucket that starts `envoy_recovery.`, where an operator's recovery records the identity before it.
+It gives no new identity to a bucket that holds one, so a restored snapshot comes back with the identity it had.
+An `apply` of a release that does not know these keys removes them, so run none on the hub after this release's.
 
 Each create or update waits at most 10 seconds for the hub's answer.
 If a deadline, cancellation or connection failure leaves the outcome unknown, `apply` names the request and exits 1 without resending it.

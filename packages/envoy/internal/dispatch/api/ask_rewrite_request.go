@@ -133,7 +133,7 @@ func (s *server) serveAskRewrite(w http.ResponseWriter, r *http.Request, person 
 	}
 	start, project, found, err := s.startAskRewrite(r.Context(), person, r.PathValue("id"), instructions, chosen)
 	if found {
-		s.recordRewriteRequest(person, project, route)
+		s.recordRewriteRequest(r.Context(), person, project, route)
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)

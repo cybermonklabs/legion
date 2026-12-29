@@ -950,12 +950,12 @@ listing that project, which reads F's check as the stack's row does. It takes no
 Dispatch URL, since nothing of the session half reads one.
 
 Dispatch's access writes cannot make this run's rows: `PUT /api/v1/projects/{key}/access`
-refuses a switch to private in this release (`409 PRIVATE_SWITCH_UNAVAILABLE`), and its
+refuses a switch to private here, where `DISPATCH_PRIVATE_SWITCH` is off (`409 PRIVATE_SWITCH_UNAVAILABLE`), and its
 owner and list writes need the project's owner or an administrator (`DISPATCH_ADMINS`)
 signed in, which this run is not. So the run writes Dispatch's rows directly, reads them
 back, and says so on its output. The writes are two functions:
 `standin_put_access_private` makes PRIV private with carol its owner and bob on its
-list, what `PUT /api/v1/projects/PRIV/access {"visibility":"private"}`, which this release
+list, what `PUT /api/v1/projects/PRIV/access {"visibility":"private"}`, which this Dispatch
 refuses, and `PUT /api/v1/projects/PRIV/access/persons/bob@example.com` would write; and,
 in the airlock row, `standin_put_access_owner` gives PRIV to bob, what `PUT
 /api/v1/projects/PRIV/access {"owner":"bob@example.com"}` writes. The rows need the access

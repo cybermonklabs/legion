@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/runlimit"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -58,7 +59,7 @@ func (m *Membership) confirm(ctx context.Context, email string, cancelWait bool)
 		if c == nil {
 			c = clock.Real()
 		}
-		refreshCtx, cancel := c.WithTimeout(context.WithoutCancel(ctx), refreshTimeout)
+		refreshCtx, cancel := runlimit.OutlivingFor(ctx, c, refreshTimeout)
 		defer cancel()
 		return m.refresh(refreshCtx, email)
 	}
