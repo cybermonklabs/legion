@@ -27,9 +27,9 @@ func refusedByTheGate(route apiRoute, response *httptest.ResponseRecorder) bool 
 		return true
 	}
 	if route.Sight == sightPath || route.Sight == sightProjectSettings {
-		notFound, noun := sightNotFound(route.ProjectOf, route.IDs)
+		notFound, message := sightNotFound(route.ProjectOf, route.IDs)
 		name, status, _ := codePair(route.Version, notFound)
-		return response.Code == status && refusal.Code == name && refusal.Error == noun+" not found"
+		return response.Code == status && refusal.Code == name && refusal.Error == message
 	}
 	return response.Code == forbidden && refusal.Code == restricted
 }
@@ -69,6 +69,8 @@ func answersEveryBrowserItsRule(route apiRoute) bool {
 
 func refusesEveryBrowserLate(rule callerRule) bool {
 	switch rule.Kind {
+	case callerFenceRaiser:
+		return true
 	case callerExclusionRosterReader, callerAccessAccount, callerAdmin, callerAdminApprove, callerSessionMoveConsumer, callerBoxSession,
 		callerProvenSession, callerPrivacyStore:
 		return true

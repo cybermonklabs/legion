@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
 // TestTheMountedServerHoldsAHiddenViewerOnEveryRow walks every row the registered server mounts but
@@ -57,6 +58,9 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	})
 	const privateReportText = "private-report-body-for-the-sight-walk"
 	privateReport := seedStepReportRead(t, f.rig, reportIssue, sightControl, `{"summary":"`+privateReportText+`"}`)
+	if _, err := legion.RaiseFence(t.Context(), tour.database.Pool, sightHidden, 1, sightHiddenSession, legion.RaiseHooks{}); err != nil {
+		t.Fatalf("raise HIDDEN's fence to 1: %v", err)
+	}
 	reportPaths := privateReport.paths()
 	for name := range reportPaths {
 		f.walkValues[name+" {key}"] = privateReport.Issue

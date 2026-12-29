@@ -249,7 +249,7 @@ const roomsApplicationName = "dispatch-rooms"
 // It cannot deadlock. A batch holds its connection and the document's advisory lock and takes no
 // other connection (poolguard.HoldsConnection stays on its context, so a read of the shared pool under
 // it is refused), and no holder of a document lock ever waits for a connection of this pool:
-// settlements, live writes and the other withRoomLock callers take theirs where they always have,
+// settlements, live writes and the other withRoomTx callers take theirs where they always have,
 // so every holder of a lock a batch can wait on finishes without one of these connections.
 const roomAppendsPoolSize = 8
 
@@ -1880,7 +1880,7 @@ func (p *Pool) guard(ctx context.Context) error {
 // Query runs a query on a pooled connection. The rows hold that connection until they close,
 // so the caller counts as holding one for as long as they are open. A cursor is one of this
 // pool's three connection-holders - a transaction, an open cursor, and a connection taken
-// with Acquire (the durable append's withRoomLock, marked with HoldsConnection) - and work
+// with Acquire (a document room writer's, which holdRoom marks with HoldsConnection) - and work
 // done inside the loop - a publish, a follower lookup, a write per row - is exactly the shape
 // that wedges the pool.
 func (p *Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
@@ -2039,6 +2039,12 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 
 // BeforeCommit is a step a transaction takes just before COMMIT, inside that transaction.
 // An error rolls the transaction back, and Commit returns that error.
+// What a step writes commits with the transaction's own writes or not at all. A request's context
+// holds steps in three slots, which a transaction takes in this order: the Legion fence's
+// (WithFenceStep), the request-write steps (WithBeforeRequestWriteCommit), and the ordinary steps
+// (WithBeforeCommit), the keyed layer's commit mark among them. A ReadSnapshot takes none of them.
+// After an error no COMMIT is sent and no later step runs, and Commit returns the error wrapped in
+// a *BeforeCommitError.
 type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
 
 // BeforeCommitError is the failure of a transaction's BeforeCommit step: the transaction rolled
@@ -2057,12 +2063,10 @@ func (e *BeforeCommitError) Unwrap() error { return e.Err }
 type beforeCommitKey struct{}
 type beforeRequestWriteCommitKey struct{}
 
-// beforeCommitOf is the step BeginTx installs on a transaction opened under ctx: its request-write
-// steps, in installation order, then its ordinary steps, in installation order.
 func beforeCommitOf(ctx context.Context) BeforeCommit {
 	ordinary, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
-	return chainBeforeCommit(requestWrite, ordinary)
+	return chainBeforeCommit(FenceStepOf(ctx), chainBeforeCommit(requestWrite, ordinary))
 }
 
 func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
@@ -2090,6 +2094,7 @@ func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) contex
 }
 
 // WithoutRequestWriteCommit leaves ordinary before-commit steps on a side effect's context.
+// It leaves the fence's step (WithFenceStep) too.
 func WithoutRequestWriteCommit(ctx context.Context) context.Context {
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
 }
@@ -2116,6 +2121,12 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 // transaction of each row with it (Store.InsertWritingCheckEvent): the row is the check's record
 // of the request's write and no part of that write, so its transaction must not take the step
 // that marks the request's key committed.
+// The records of a write's related checks and suggestions (api's insertRelatedChecks and
+// persistSuggestions), of a going run's posts and of each search (api's execRecord) take it too.
+// It leaves the fence's step (WithFenceStep): the conditional-edit queue's and the records'
+// transactions still commit for the request, so a daemon write's transaction of each kind checks
+// the Legion fence before it commits. The writing-check log uses a detached context without the
+// request's fence.
 func WithoutBeforeCommit(ctx context.Context) context.Context {
 	return context.WithValue(WithoutRequestWriteCommit(ctx), beforeCommitKey{}, BeforeCommit(nil))
 }

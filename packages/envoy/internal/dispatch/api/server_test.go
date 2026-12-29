@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"maps"
@@ -99,6 +100,7 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
+	accesslog.SetOutput(io.Discard)
 	storetest.SetDefaultDecorators(asof.Decorate, panicOnARefusalAtACut)
 	if err := sendDefaultLoggerToFile(); err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
@@ -302,6 +304,11 @@ type testServerOptions struct {
 	dispatchChecks               cievents.DispatchChecks
 	githubRate                   *githubrate.Counter
 	stagedCI                     bool
+
+	afterConditionalEditAdmission func(artifactID string)
+	afterSettleVersionWrite       func(room string) error
+
+	afterFenceCheck, afterFenceGate, afterRaiseGate func()
 }
 
 const testTakeoverWindow = 750 * time.Millisecond
@@ -477,6 +484,12 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		NoCompactionQueue:             options.noCompactionQueue, Metrics: options.metrics, RoomIdleTimeout: options.documentRoomIdle,
 		SafeDeleteHooks: safeDeleteHooks, TestHooks: options.documentTestHooks,
 	})
+	if options.afterConditionalEditAdmission != nil {
+		documentService.AfterConditionalEditAdmissionForTest(options.afterConditionalEditAdmission)
+	}
+	if options.afterSettleVersionWrite != nil {
+		documentService.AfterSettleVersionWriteForTest(options.afterSettleVersionWrite)
+	}
 	atEnd(func() {
 		finishTestServerCleanup(t, "shutdown document service", documentService.Shutdown)
 	})
@@ -622,6 +635,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.claimWalkBound = options.claimWalkBound
 	served.processLiveWindow = options.processLiveWindow
 	served.afterIssueLoad = options.afterIssueLoad
+	served.afterFenceCheck, served.afterFenceGate, served.afterRaiseGate = options.afterFenceCheck, options.afterFenceGate, options.afterRaiseGate
 	if options.questionBlocksCache != nil {
 		served.questionBlocksCache = options.questionBlocksCache
 	}
@@ -1292,6 +1306,10 @@ type failingLoadStore struct {
 
 func (failingLoadStore) Load(context.Context, string) (persistence.LoadResult, error) {
 	return persistence.LoadResult{}, errors.New("persistence unavailable")
+}
+
+func (failingLoadStore) LoadRoom(context.Context, string) (docs.StoredLoad, error) {
+	return docs.StoredLoad{}, errors.New("persistence unavailable")
 }
 
 func (failingLoadStore) DocumentStamp(context.Context, string) (docs.DocumentStamp, error) {
