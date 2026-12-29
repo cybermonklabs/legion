@@ -57,7 +57,10 @@ func httpObs(delta map[string]float64, method, route, code string, latencies ...
 	histObs(delta, httpDurationMetric, map[string]string{"method": method, "route": route, "code": code}, latencies...)
 }
 
-var winStart = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+var (
+	winStart = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	winEnd   = winStart.Add(2 * judgeScrapeInterval)
+)
 
 func hasMeasure(measures []measure, id string) bool {
 	for _, m := range measures {

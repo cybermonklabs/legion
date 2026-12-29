@@ -15,12 +15,15 @@ const (
 	measureLoadDayRPS            = "load.day_rps"
 	measureLoadLiveSessions      = "load.live_sessions"
 	measureLoadSessionsScheduled = "load.live_sessions_over_scheduled"
+	measureLoadRegistered        = "load.registered_sessions"
+	measureLoadRegisteredShare   = "load.registered_sessions_over_scheduled"
 	floorsTenfold                = "tenfold"
 	tenfoldBoundHours            = 24
 	tenfoldPeakOfferedRPS        = 3340
 	tenfoldSentOverOffered       = 0.95
 	tenfoldDayRPS                = 1819
 	tenfoldLiveSessions          = 22890
+	tenfoldRegisteredSessions    = tenfoldLiveSessions / 10
 	tenfoldSessionsOverScheduled = 0.95
 	unitHours                    = "h"
 	unitPerSecond                = "requests/s"
@@ -43,6 +46,9 @@ type loadFacts struct {
 	SessionsHeld        *int64    `json:"sessions_held,omitempty"`
 	SessionsHeldReason  string    `json:"sessions_held_reason,omitempty"`
 	SessionsScheduled   int       `json:"sessions_scheduled"`
+	RegisteredScheduled int       `json:"registered_scheduled,omitempty"`
+	SessionsListed      *int64    `json:"sessions_listed,omitempty"`
+	SessionsListedNote  string    `json:"sessions_listed_note,omitempty"`
 	Subscribers         *int64    `json:"subscribers,omitempty"`
 	SubscribersReason   string    `json:"subscribers_reason,omitempty"`
 }
@@ -128,6 +134,21 @@ func loadMeasures(in judgeInput) []measure {
 	default:
 		held = new(float64(*f.SessionsHeld))
 		heldReason = fmt.Sprintf("the listener's live sessions at the window's end; the schedule named %d", f.SessionsScheduled)
+	}
+	if f.RegisteredScheduled > 0 {
+		var share *float64
+		if held != nil {
+			share = new(*held / float64(f.RegisteredScheduled))
+		}
+		var listed *float64
+		if f.SessionsListed != nil {
+			listed = new(float64(*f.SessionsListed))
+		}
+		registered := fmt.Sprintf("%s; the run was to register %d of its %d sessions", heldReason, f.RegisteredScheduled, f.SessionsScheduled)
+		return append(out,
+			line(measureLoadLiveSessions, unitSessions, compareAtLeast, tenfoldLiveSessions, listed, f.SessionsListedNote),
+			line(measureLoadRegistered, unitSessions, compareAtLeast, tenfoldRegisteredSessions, held, registered),
+			line(measureLoadRegisteredShare, unitRatio, compareAtLeast, tenfoldSessionsOverScheduled, share, registered))
 	}
 	out = append(out, line(measureLoadLiveSessions, unitSessions, compareAtLeast, tenfoldLiveSessions, held, heldReason))
 	switch {

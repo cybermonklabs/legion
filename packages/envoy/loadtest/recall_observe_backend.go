@@ -66,10 +66,12 @@ type writerRecallObserveActivity struct{}
 
 func observeSQLString(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
 
+// A clone keeps the mark of the copy it was cloned from, so the mark names a scratch instance and
+// not always this one: the address is what tells the target.
 func recallObserveGuardSQL(t recallBackendTarget) string {
 	return `begin; set local statement_timeout='5000ms'; do $guard$ begin
 if (select inet_server_addr() = ` + observeSQLString(t.Address) + `::inet and inet_server_addr() <> ` + observeSQLString(t.ProductionAddress) + `::inet and current_database()='dispatch'
-and (select count(*)=1 and min(instance)=` + observeSQLString(t.Instance) + ` from copy_scratch.marker)
+and (select count(*)=1 and bool_and(left(instance,length(` + observeSQLString(t.InstancePrefix) + `))=` + observeSQLString(t.InstancePrefix) + `) from copy_scratch.marker)
 and left(` + observeSQLString(t.Instance) + `,length(` + observeSQLString(t.InstancePrefix) + `))=` + observeSQLString(t.InstancePrefix) + `
 and not exists(select 1 from pg_database where datname not in ('dispatch','dispatch_rank','postgres','template0','template1','cloudsqladmin') and left(datname,length(` + observeSQLString(t.NeighbourPrefix) + `))<>` + observeSQLString(t.NeighbourPrefix) + `)) is not true then raise exception 'scratch observation target refused'; end if; end $guard$;
 `

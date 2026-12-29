@@ -77,6 +77,52 @@ func TestCampaignRunsTheFirstShapeAloneUntilItsWord(t *testing.T) {
 	}
 }
 
+func TestCampaignRunsAFirstPairUntilItsWord(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, nil)
+	made := func(j *campaignJob) bool { return j.State != jobQueued }
+	err := tc.run(append(slices.Clone(tc.start), "-first-alone", "prod-32,large-48")...)
+	var exit exitStatusError
+	if !errors.As(err, &exit) || exit.status != campaignExitWaits || !strings.Contains(err.Error(), "-first-passed") {
+		t.Fatalf("the campaign ended with %v, want a wait for -first-passed; it printed:\n%s", err, &tc.out)
+	}
+	runs := testShapeJobs(tc, made)
+	slices.Sort(runs)
+	if !slices.Equal(runs, []string{"large-48/first", "prod-32/first"}) {
+		t.Errorf("before the word the campaign made %v, want the first runs of the pair alone", runs)
+	}
+	unknown := newTestCampaign(t, nil)
+	if err := unknown.run(append(slices.Clone(unknown.start), "-first-alone", "prod-32,no-shape")...); err == nil || !strings.Contains(err.Error(), "no-shape") {
+		t.Errorf("a pair with an unknown shape ended with %v, want its refusal by name", err)
+	}
+}
+
+func TestCampaignLeavesANamedRunsInstance(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		outcome map[string][]string
+		left    bool
+	}{{nil, true}, {map[string][]string{"shared-64/first": {"pod-dies"}}, false}} {
+		tc := newTestCampaign(t, c.outcome)
+		if err := tc.run(append(testDryRunStart(tc.start), "-leave-instance", "shared-64")...); err != nil {
+			t.Fatalf("the dry run ended with %v; it printed:\n%s", err, &tc.out)
+		}
+		jobs := tc.stateNow().Jobs
+		i := slices.IndexFunc(jobs, func(j *campaignJob) bool { return j.Shape == "shared-64" && j.Kind == shapeKindFirst })
+		if i < 0 || !slices.Contains(jobs[i].Args, "--keep-instance") {
+			t.Fatalf("shared-64's first run was not started with --keep-instance: %+v", jobs)
+		}
+		deleted := slices.ContainsFunc(jobs, func(j *campaignJob) bool { return j.Role == campaignRoleDelete && j.Host == jobs[i].Name })
+		if deleted == c.left {
+			t.Errorf("with the outcome %v the campaign deleted the instance that it was to leave: %t, want %t", c.outcome, deleted, !c.left)
+		}
+	}
+	tc := newTestCampaign(t, nil)
+	if err := tc.run(append(testDryRunStart(tc.start), "-leave-instance", "no-shape")...); err == nil || !strings.Contains(err.Error(), "no-shape") {
+		t.Errorf("-leave-instance of an unknown shape ended with %v, want its refusal by name", err)
+	}
+}
+
 // A dry run judges a run as soon as its mark is fetched.
 func TestCampaignJudgesARunOnceItsJudgesInputIsFetched(t *testing.T) {
 	t.Parallel()
