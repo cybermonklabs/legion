@@ -144,7 +144,7 @@ func TestATakeoversLetterForAnOutgrownCopyHidesAFormerHolder(t *testing.T) {
 		return bus.StoredAck{}, &bus.MessageTooLargeError{Size: 2, MaxPayload: 1}
 	}
 
-	rig.passHandover(t, role, former, sizedHolder)
+	passHandover(t, rig.harness.client, rig.cfg, role, former, sizedHolder)
 
 	letters := sentTo(t, rig.harness.client, sizedSender)
 	if len(letters) != 1 || letters[0].SourceEventID != item.EventID {
