@@ -12,6 +12,16 @@ ALONE = [
     "TestTheIdentityStepsRunOnceTheQueueFirstEmbeds",
 ]
 
+# keep
+REPORT = [
+    "TestARoundAfterTheActivationAsksForNoRecountOfTheKeptCounts",
+    "TestARoundCountsTheItemsOfEveryProjectAndNamesNone",
+    "TestARoundThatCannotReadTheReportWritesOneErrorAndNoCounts",
+    "TestARoundWhoseWorkerStopsWhileItReadsIsLeftToTheNextWorker",
+    "TestTheReportFindsTheKindsThatWaitTooLongAndTheFailedOnes",
+    "TestTwoWorkersWriteEachRoundOnce",
+]
+
 # The coverage scale measurement creates and drops databases, so it needs a dedicated
 # PostgreSQL server. packages/envoy/scripts/coverage-scale.sh starts that server and
 # passes its URL in DISPATCH_COVERAGE_SCALE_URL.
@@ -29,6 +39,7 @@ go_library(
         "coverage.go",
         "queue.go",
         "repair.go",
+        "report.go",
         "run.go",
         "store.go",
         "testhooks.go",
@@ -50,6 +61,7 @@ go_library(
         "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
     ],
 )
@@ -86,6 +98,8 @@ go_test(
         "pace_test.go",
         "queue_backoff_test.go",
         "queue_test.go",
+        "report_hooks_test.go",
+        "report_test.go",
         "sqlstate_sites_test.go",
         "upkeep_recount_schedule_test.go",
         "vector_versions_test.go",
@@ -93,7 +107,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(ALONE + MEASUREMENTS),
+        anchored(ALONE + MEASUREMENTS + REPORT),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/embedqueue/embedqueue_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -157,6 +171,20 @@ go_test_part(
         "cpu:16",
         "exclusive-if-local",
     ],
+)
+
+# keep
+go_test_part(
+    name = "embedqueue_report_test",
+    size = "small",
+    timeout = "short",
+    of = "embedqueue_test",
+    args = [
+        "-test.run",
+        anchored(REPORT),
+    ],
+    data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
+    deadline = 60,
 )
 
 # keep

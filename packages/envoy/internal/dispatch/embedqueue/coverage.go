@@ -91,6 +91,16 @@ const foreignRowsLeft = `
 
 var coverageKinds = append([]string{issueKind}, windowCoverageKinds...)
 
+func countsByKind(kinds *model.SearchCoverageKinds) map[string]*model.SearchCoverageCounts {
+	return map[string]*model.SearchCoverageCounts{
+		issueKind:        &kinds.Issue,
+		"document_block": &kinds.DocumentBlock,
+		"comment_block":  &kinds.CommentBlock,
+		"message_block":  &kinds.MessageBlock,
+		"ask_part":       &kinds.AskPart,
+	}
+}
+
 var coverageKindsIn = "kind in ('" + strings.Join(coverageKinds, "', '") + "')"
 
 func foreignRowsExist(ctx context.Context, deps Deps, identity string) (bool, error) {
@@ -532,13 +542,7 @@ func queryCoverage(ctx context.Context, tx pgx.Tx, statement, identity string, e
 		place, name := embed.IdentityPlace(identity)
 		report.Identity, report.Place, report.Model = &identity, &place, &name
 	}
-	kinds := map[string]*model.SearchCoverageCounts{
-		"issue":          &report.Kinds.Issue,
-		"document_block": &report.Kinds.DocumentBlock,
-		"comment_block":  &report.Kinds.CommentBlock,
-		"message_block":  &report.Kinds.MessageBlock,
-		"ask_part":       &report.Kinds.AskPart,
-	}
+	kinds := countsByKind(&report.Kinds)
 	report.NotIndexed = make([]model.SearchCoverageNotIndexed, len(notIndexedKinds))
 	for position, kind := range notIndexedKinds {
 		report.NotIndexed[position].Kind = kind.kind
