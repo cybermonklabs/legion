@@ -245,18 +245,19 @@ export function AssignToMe({
   const held = useHeldThroughAnswer(write.pending);
   return (
     <>
-      <Button
-        aria-label={write.pending ? `Assigning ${issueKey} to you…` : `Assign ${issueKey} to me`}
-        data-inbox-assign=""
-        onClick={(event) => {
-          armHeldClick(event);
-          write.submit(viewer);
-        }}
-        pending={held}
-        variant="secondary-compact"
-      >
-        {write.pending ? "Assigning…" : "Assign to me"}
-      </Button>
+      <span className="inline-flex items-center xl:any-pointer-coarse:min-h-11">
+        <Button
+          aria-label={write.pending ? `Assigning ${issueKey} to you…` : `Assign ${issueKey} to me`}
+          data-inbox-assign=""
+          onClick={(event) => {
+            armHeldClick(event);
+            write.submit(viewer);
+          }}
+          pending={held}
+        >
+          {write.pending ? "Assigning…" : "Assign to me"}
+        </Button>
+      </span>
       {write.failed ? (
         <div className="basis-full">
           <QueryError

@@ -511,7 +511,7 @@ test("Decline to answer keeps the focus inside its dialog while the decline is o
   }
 });
 
-test("on the issue page Decline is disabled past the bound, and holds with Cancel while the decline is out", async () => {
+test("in the new issue page's colours Decline is disabled past the bound, and holds with Cancel while the decline is out", async () => {
   const user = userEvent.setup();
   const out = Promise.withResolvers<Ask>();
   const sent: DeclineAskInput[] = [];
