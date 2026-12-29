@@ -1,0 +1,14 @@
+# nats-session-path-login-schema-with-capitals: a search_path with capitals is taken, though Postgres reads it in small letters, so the tables are made in one schema and looked for in another.
+# package: ./internal/cipher/logindb/
+# must fail: TestTheTablesStandInTheOneSchemaOfTheAddress
+--- a/packages/envoy/internal/cipher/logindb/logindb.go
++++ b/packages/envoy/internal/cipher/logindb/logindb.go
+@@ -251,7 +251,7 @@
+ 	if err != nil {
+ 		return "", err
+ 	}
+-	if schema == "" || strings.Trim(schema, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" {
++	if schema == "" || strings.Trim(schema, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != "" {
+ 		return "", fmt.Errorf("%s: its search_path is not the name of one schema, in which the tables of the NATS login stand, of the letters a to z, digits and _ alone", setting)
+ 	}
+ 	return schema, nil

@@ -1,0 +1,9 @@
+["TestAHeldScopeReachedGitHubBySendingOrByAFailure"]	300
+["TestAHeldScopesNotesReachTheAttemptOnlyWhenKept"]	300
+["TestANoteThatCannotBeTheCauseMakesNoText"]	300
+["TestBeginNamesThePassesCallerKindAndTheReadFinishRecords"]	300
+["TestCauseCutsAStorableTextToTheLimitOnARuneBoundary"]	300
+["TestCauseLeavesOutWholeAMultibyteCharacterAcrossTheCut"]	300
+["TestCopyLoadsAtStartAndAfterAWakeAndKeepsItsCopyOnAFailedLoad"]	300
+["TestFinishRecordsTheAttemptsOutcome"]	300
+["TestTheCauseIsTheFirstFailureNoted"]	300

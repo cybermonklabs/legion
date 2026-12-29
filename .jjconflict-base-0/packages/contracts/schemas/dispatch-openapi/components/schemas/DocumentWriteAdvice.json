@@ -1,0 +1,30 @@
+{
+  "properties": {
+    "decision_block_checks": {
+      "items": {
+        "$ref": "#/components/schemas/DecisionBlockCheck"
+      },
+      "type": "array"
+    },
+    "decision_blocks": {
+      "type": "integer"
+    },
+    "decision_blocks_added": {
+      "type": "integer"
+    },
+    "moved_approval_request": {
+      "$ref": "#/components/schemas/MovedApprovalRequest"
+    },
+    "superseded_approval": {
+      "$ref": "#/components/schemas/SupersededApproval"
+    },
+    "unparsed_openers": {
+      "$ref": "#/components/schemas/UnparsedOpeners"
+    }
+  },
+  "required": [
+    "decision_blocks",
+    "decision_blocks_added"
+  ],
+  "type": "object"
+}

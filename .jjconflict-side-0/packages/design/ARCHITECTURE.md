@@ -1,0 +1,91 @@
+# Design architecture
+
+`@legion/design` is the private Bun workspace package for the look and controls of the Dispatch web app.
+[Dispatch](../dispatch/ARCHITECTURE.md) and its [document editor](../proof-editor/ARCHITECTURE.md) are the only workspace packages that import it.
+The editor takes the DOM forms alone.
+Dispatch imports the theme into its Tailwind stylesheet, bundles the controls it renders with Vite, and runs the design checks in its tests.
+This package has no `AGENTS.md`.
+
+## Parts
+
+- `@legion/design/theme.css` defines the light and dark colour roles as Tailwind v4 theme variables, the stacking layers of popups, modals and notices, and shared line height and spacing.
+  A consumer imports it into its Tailwind stylesheet, and its `@source` directives tell that build to emit the utilities of the controls, the DOM forms, the forms and the compositions, with their unit tests left out.
+
+- `@legion/design/ui` provides React controls such as buttons, fields, menus, dialogs, popovers and tooltips.
+  Many of the controls, including dialogs and popovers, wrap Base UI and share focus and layering behaviour.
+  A pending or refused `Button` stays focusable and suppresses activation.
+
+- `@legion/design/dom` builds a button, a menu list and its items, a field and a file input with plain DOM, for a consumer without React such as the proof editor inside a ProseMirror view.
+  They take their classes from the modules the React controls use (`src/ui/button-look.ts`, `src/ui/field-look.ts` and `src/ui/list-row.ts`) and import neither React nor a component file, and a unit test compares their markup with the React controls'.
+  They draw the look alone, in the theme's colours: they have no pending, refused or error state and carry no `PaletteScope` name, and the caller keeps the focus, the keys, the position and the layer.
+
+- `@legion/design/forms` renders typed values of an issue, including its kind, a person, its priority and urgency, its status, a timestamp, and a link to an issue or pull request.
+  The person, priority and time displays use the shared tooltip from `@legion/design/ui`.
+
+- `@legion/design/compositions` builds `CardHeader`, `Row` and the empty state from the controls and forms.
+  Callers map their records to the display values and supply links and action callbacks, so routing, data loading and writes stay in the application.
+  The consumer page is the only app that currently renders the forms and compositions.
+
+- `@legion/design/checks` exports functions that read source and built CSS so consumers can test their own code against the design rules.
+  The checks flag text whose contrast against its background is too low, and classes or theme tokens missing from the build.
+  They use TypeScript to read source, Tailwind's scanner and compiler to resolve utilities, and PostCSS to parse stylesheets.
+  The built stylesheet token reader and contrast helpers also have separate entry points at `@legion/design/checks/built-css-tokens` and `@legion/design/checks/contrast`.
+
+- The consumer page is a standalone Vite app that exercises the public exports by rendering each control and composition in both schemes for the browser tests.
+
+## Invariants
+
+- The Biome design plugins in `scripts/biome-design/` refuse a native `<button>`, `<dialog>`, `<input>`, `<select>` or `<textarea>` outside the exceptions they name and point to this package's controls.
+  They also refuse spacing, corners, layers, type sizes or colours outside the design's scale and roles.
+  CI runs them only over the files a change adds or edits in Dispatch's web sources and the proof editor's sources, with test files and fixtures left out, so a file that no change has touched since can still break them.
+
+- A colour names a theme role so that each scheme can set its own values for those roles.
+  The Biome plugins and the raw-colour check flag palette colours and literal values where roles belong.
+  Dispatch tests the `.ts` and `.tsx` files of its web sources, excluding test files and its `theme/` directory, where it keeps its own roles.
+  This package applies the same check to the consumer page's sources and leaves its library `src/` outside the check.
+
+- A popup that closes gives the focus back to its trigger through `usePopupFinalFocus` in `src/ui/layers.ts`, unless the focus has already moved to the page or to a popup that was open before this one, such as a text box that a press beside the popup focused.
+  A popup opened after this one counts as part of it, and so does a list inside it, such as an inline combobox's, also when the popup stays mounted while closed.
+  A focus that is on the control that had it when the popup opened, such as a combobox's input or a text box under a `keepSelection` menu, goes where the caller's `restoreFocusTo` names, and stays where it is when the caller names no target.
+  A `Menu` is not modal by default, so a press beside it reaches the page, while a `Select` or a `Dialog` is modal and takes that press.
+
+- A popup takes its stacking layer from `src/ui/layers.ts`.
+  A popup opened inside a modal goes above the modal, and any other popup goes below it.
+
+- `PaletteScope` names the palette of the controls it wraps, for a page with colours of its own, and a user's stylesheet gives that name its colours.
+  It goes around the page's own controls, not around the page, since a part that the page shares with other pages keeps the theme's colours.
+  A control puts the name on its own element, not on a wrapper, since a popup can open outside the page's element.
+  A shared part drawn inside a scope goes in `<PaletteScope name={null}>`, which ends the scope: the controls in it and its text have the theme's colours.
+  Buttons, fields, `InlineTextarea`, `Select`, `Combobox`, check boxes, radio buttons, tabs, menus and popovers carry the name; another control draws in the theme's colours until it carries it too.
+
+- A check of built CSS fails when it cannot read what it checks.
+  The design rules refuse a stylesheet that gives the classes no utility.
+  Builds of the consumer page with a changed text role and a changed font prove that a check fails its own test if it misses such a change.
+
+- The package depends only on packages outside the workspace and declares React and React DOM as peers, so the controls render with the consumer's React.
+
+- A module of this package only defines its exports when it loads: `sideEffects` in `package.json` lists the stylesheets alone, and a bundler drops every other module that a page does not use.
+  A module that must act when it loads joins that list.
+
+- The Envoy image builds Dispatch's web app from a copy of the theme and the controls alone (`packages/envoy/docker/Dockerfile`), so the web app's shipped code imports nothing else from this package.
+
+## Build and run
+
+The package is not built or released separately.
+Consumers import the TypeScript and CSS sources and build them with their own bundler.
+From `packages/design`, `bun run typecheck` checks this package, and `bun run test` builds the instrumented consumer pages and runs the unit and check tests.
+`bun run consumer` serves the consumer page in the Vite development server.
+Under Bazel, `:typecheck` and `:bun_test` run the type check and Bun tests respectively, and `//packages/design:dist` builds the instrumented consumer pages for the Bun checks of emitted styles and assets.
+The `:consumer_browser_shard_*` targets run Playwright tests of the built consumer page in Chromium and WebKit, in the `browser` class.
+
+## Where to start
+
+- `src/ui/index.ts` exports the controls consumers may import.
+
+- `src/theme.css` defines the colour roles and the layers.
+
+- `checks/index.ts` exports the checks that consumers run in their tests.
+
+## Component notes
+
+[Design package component note](../../.dispatch/architecture/design.md)

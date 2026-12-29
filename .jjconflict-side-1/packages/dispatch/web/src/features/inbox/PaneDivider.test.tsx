@@ -1,0 +1,101 @@
+import { afterEach, expect, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+
+import { userPreferenceStorageKey } from "../shell/userPreference";
+import { PaneDivider } from "./PaneDivider";
+import { clampListWidth, useListWidth } from "./useInboxLayout";
+
+afterEach(() => {
+  cleanup();
+  window.localStorage.clear();
+});
+
+const STORAGE_KEY = userPreferenceStorageKey("alice", "inbox.list-width");
+
+function Columns(): ReactNode {
+  const [width, setWidth] = useListWidth();
+  return (
+    <div>
+      <PaneDivider onWidthChange={setWidth} width={width} />
+      <span data-testid="width">{width}</span>
+    </div>
+  );
+}
+
+function renderDivider(): void {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  render(
+    <QueryClientProvider client={client}>
+      <Columns />
+    </QueryClientProvider>
+  );
+}
+
+function standsAt(): number {
+  return Number(screen.getByTestId("inbox-pane-divider").getAttribute("aria-valuenow"));
+}
+
+test("the list starts at its default width, and nothing is kept until the reader moves the line", () => {
+  renderDivider();
+  expect(screen.getByTestId("width").textContent).toBe("520");
+  expect(standsAt()).toBe(520);
+  expect(window.localStorage.getItem(STORAGE_KEY)).toBeNull();
+});
+
+test("the arrow keys move the line 24 px, left narrowing the list, and keep the width in the browser", async () => {
+  const user = userEvent.setup();
+  renderDivider();
+  const divider = screen.getByTestId("inbox-pane-divider");
+  const initialWidth = standsAt();
+  divider.focus();
+  await user.keyboard("{ArrowLeft}");
+  expect(standsAt()).toBe(initialWidth - 24);
+  await user.keyboard("{ArrowRight}");
+  expect(standsAt()).toBe(initialWidth);
+  await user.keyboard("{ArrowRight}");
+  expect(standsAt()).toBe(initialWidth + 24);
+  expect(window.localStorage.getItem(STORAGE_KEY)).toBe(String(initialWidth + 24));
+  await user.keyboard("{Enter}");
+  expect(standsAt()).toBe(initialWidth + 24);
+});
+
+test("a double-click puts the line back where it started", async () => {
+  const user = userEvent.setup();
+  renderDivider();
+  const divider = screen.getByTestId("inbox-pane-divider");
+  const initialWidth = standsAt();
+  divider.focus();
+  await user.keyboard("{ArrowLeft}{ArrowLeft}");
+  expect(standsAt()).toBe(initialWidth - 2 * 24);
+  await user.dblClick(divider);
+  expect(standsAt()).toBe(initialWidth);
+  expect(window.localStorage.getItem(STORAGE_KEY)).toBe(String(initialWidth));
+});
+
+test("the width the reader set is read back on the next load, never below the list's minimum", () => {
+  window.localStorage.setItem(STORAGE_KEY, "600");
+  renderDivider();
+  expect(standsAt()).toBe(600);
+  cleanup();
+
+  window.localStorage.setItem(STORAGE_KEY, "120");
+  renderDivider();
+  expect(standsAt()).toBe(320);
+  cleanup();
+
+  window.localStorage.setItem(STORAGE_KEY, "not a width");
+  renderDivider();
+  expect(standsAt()).toBe(520);
+});
+
+test("a list width is held between the list's minimum and the widest that leaves the pane its own", () => {
+  expect(clampListWidth(100, 700)).toBe(320);
+  expect(clampListWidth(900, 700)).toBe(700);
+  expect(clampListWidth(500.4, 700)).toBe(500);
+  expect(clampListWidth(500, 200)).toBe(320);
+  expect(clampListWidth(Number.NaN, 700)).toBe(520);
+});

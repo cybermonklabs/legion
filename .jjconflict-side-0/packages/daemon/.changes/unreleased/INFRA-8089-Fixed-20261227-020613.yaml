@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  The daemon's test waits leave the same reserve before the test binary's deadline: 30 s, or a
+  quarter of the binary's -test.timeout where that is shorter. Before, `Context`, `Eventually`,
+  `Until` and `Remaining` always gave up 30 s before it, while `Receive` and `Returns` kept the
+  quarter, so under a 60-second target's timeout a wait gave up with half the test's time left. A
+  reply's spare is now half that reserve, so a request still outlasts an ordinary wait and ends
+  before the deadline. The idle rig's registered cleanup waits for the daemon to stop until the
+  teardown deadline, not the ordinary cutoff that a failed body wait has already passed. The
+  throttled-relaunch burst test now stops with a named failure when relaunches fail or a pod is
+  missing, instead of panicking. No target timeout, size, shard or case cap changes.
+time: 2026-12-27T02:06:13Z
+custom:
+  Issue: INFRA-8089

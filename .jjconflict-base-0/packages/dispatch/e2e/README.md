@@ -1,0 +1,126 @@
+# The Dispatch browser suite
+
+In this file, "this package" is `packages/dispatch`, a path is from `packages/dispatch` where that directory holds it and from the repository root otherwise, and each command runs where its own text says.
+
+## Checking planted faults
+
+From `packages/dispatch`, run `bun e2e/tools/planted-fault.ts --patch <file> --expect <json>`.
+The command applies the patch without fuzz in a scratch worktree and runs the Bazel targets named
+in `--expect`. It fails if an expected row passes or fails with a different assertion.
+
+## End-to-end tests
+
+`bun run e2e` builds `@legion/contracts` and the SPA and drives Playwright
+against the real Go Dispatch
+server and Postgres. Playwright starts the harness itself: `e2e/global-setup.ts`,
+its `globalSetup`, starts one stack per worker (`e2e/harness-pool.ts`:
+the fakes, then `e2e/run-server.sh`, then the
+plain-HTTP proxy) unless `PLAYWRIGHT_BASE_URL` selects a deployed server, and
+`e2e/global-teardown.ts` stops them.
+
+`bun run e2e` and the other local e2e scripts run `build:contracts` first.
+Before running Playwright directly, run `bun run build:contracts` once.
+
+`CODEX_BROWSER_HOST_FRAMES`, the absolute path of the evidence a run of `packages/claude-envoy/tests/codex-conversation-kinds.test.ts` wrote with `CODEX_KIND_FRAME_EVIDENCE` (`packages/claude-envoy/README.md`, "Codex conversation frames"), runs the row of `e2e/agent-codex-kinds.e2e.ts` on that host's own frames instead of the committed ones.
+
+Run the local harness with its isolated database available:
+
+```bash
+cd packages/dispatch
+DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password=dispatch&sslmode=disable' \
+  bun run e2e
+```
+
+One spec is `bun run e2e -- e2e/claim.e2e.ts --project=chromium`, which builds the contracts and
+the SPA first, or the Playwright command itself, as in
+`bunx playwright test --config e2e/playwright.config.ts --project=chromium e2e/broadcast.e2e.ts`,
+which builds nothing. Playwright stops the harness
+when the run ends, a Ctrl-C included, and exits with its own status.
+
+For a spec you add or change, run the Bazel target that owns it at the proposed head.
+
+`bazel test //packages/dispatch:e2e_full_suite` runs the numbered real and stub groups.
+Their assignments are in `browser-groups.bzl`; standalone targets such as
+`//packages/dispatch:e2e_chromium_bus` are declared separately in `BUILD.bazel`.
+
+Two-process mode runs two Dispatch servers against the one database, behind a round-robin proxy, the way a rolling release serves a browser from two builds at once:
+
+```bash
+cd packages/dispatch
+DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password=dispatch&sslmode=disable' \
+  bun run e2e:multiprocess
+```
+
+### Supplied server builds
+
+Set `DISPATCH_E2E_SERVER_BIN` to a prebuilt server, or `DISPATCH_E2E_BINARY_B` to the second server in two-process mode.
+The previous-release floor remains `legion-envoy-v56.2.3`.
+`run-server.sh` passes only the `DISPATCH_TEST_*` settings the server lists, retaining `DISPATCH_TEST_HOOKS=1` while a supported build needs that runtime switch, whether or not it has the Go tag `testhooks`.
+The IAP test executable is not probed because asking it for settings would run its tests.
+Only the known exit-2 unknown-`settings` response permits the legacy fallback; other probe failures stop the launch with their diagnostic.
+The launcher passes the extracted test-setting names to its final filter, not the full settings document, which can exceed the kernel's limit on one argument.
+The launcher supplies RUM and generated model settings as complete groups and preserves a complete caller-owned Rewrite model group when it omits unsupported generated settings.
+
+For a build that lists no test-hook settings, select `DISPATCH_E2E_NO_TEST_HOOKS=1` and an explicit safe embedder mode: `DISPATCH_E2E_EMBEDDER=1` with dev sign-in, or `DISPATCH_E2E_EMBEDDER=fake` with its local stand-in.
+OIDC and IAP do not gain dev sign-in from the embedder setting.
+Managed listeners refuse a hooks-reset expectation for a build that lists no hooks; a standalone shell launch has no managed expectation unless its caller supplies one.
+The hookless reset stops the server before SQL and restarts it on its held port with its signing key, rather than ignoring a missing quiesce hook.
+Stopping first prevents a document room from writing into emptied tables; keeping the signing key preserves cookies cached across resets.
+`acceptance/release-smoke.sh` already selects this mode and the local development embedder.
+The one-server control refuses a `binary` override before stopping the running server; ordinary restart retains its original executable, and two-server replacement remains available.
+
+### The c-doc-links driver
+
+From `packages/dispatch`:
+
+```bash
+mkdir -p "$TMPDIR/doc-links/base" &&
+  DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DOC_LINKS_MODE=base \
+  DOC_LINKS_OUT="$TMPDIR/doc-links/base" \
+  bun run e2e -- --project=chromium --workers=1 --retries=0 \
+  --output="$TMPDIR/doc-links/base/playwright" e2e/doc-links.e2e.ts \
+  2>"$TMPDIR/doc-links/base/run.stderr"
+mkdir -p "$TMPDIR/doc-links/head" &&
+  DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DOC_LINKS_MODE=head \
+  DOC_LINKS_OUT="$TMPDIR/doc-links/head" DOC_LINKS_BASE="$TMPDIR/doc-links/base/doc-links-base.json" \
+  bun run e2e -- --project=chromium --workers=1 --retries=0 \
+  --output="$TMPDIR/doc-links/head/playwright" e2e/doc-links.e2e.ts \
+  2>"$TMPDIR/doc-links/head/run.stderr"
+```
+
+The base checkout needs copies of `doc-links.e2e.ts`, `doc-links-network.ts`, `doc-links-seed.ts`, `doc-links-page.ts` and `doc-links-focus.ts` under `e2e/` before it runs.
+`DOC_LINKS_OUT` is an absolute output directory; `DOC_LINKS_BASE` names the base ledger in head mode.
+
+## Projects
+
+`e2e/playwright.config.ts` declares the projects.
+In a one-process run, `chromium` leaves out the plain-HTTP, multiprocess, wall-clock, bus, nesting-layout, visual, and stubbed specs. The `stub` and `stub-phone` projects use recorded responses.
+Within the specs it selects, `chromium` leaves out the `@phone-only` rows.
+
+`iphone` runs, from those same specs, only the tests tagged `@phone` (written at the end of the
+test's or its `test.describe`'s title). A phone width is one under 768 px. A test takes the tag
+only where the phone can change what it asserts: its layout, touch (`e2e/touch.ts`), a surface
+only a phone has, a row only a phone runs, or a request count `iphone` got wrong; not where it
+only reaches the same control by another route. `iphone` does not replace the check on a real
+phone (packages/dispatch/README.md, "Phone check"). `iphone`, `webkit` and `firefox` pick rows by title tag, so a test
+that loses its tag drops out of them with no failure: read a project's rows with
+`bunx playwright test --config e2e/playwright.config.ts --project=<name> --list`. The iPhone
+project uses Chromium with iPhone 13 viewport, touch, and user-agent emulation.
+
+`bun run e2e:install` installs all three browsers.
+
+## The Playwright configuration
+
+Each paragraph below holds the record of one setting of `e2e/playwright.config.ts`, named by the setting.
+
+`stub-phone`:
+`stub-phone` selects `@phone` and `@phone-only`; `stub` excludes `@phone-only`. Both exclude `@engine-only`.
+
+`stub-webkit`, `stub-webkit-iphone` and `stub-firefox`:
+The stubbed layer in the engines that are not Chromium, each the twin of a real-stack project
+and selecting its rows by that project's own `grep`: `stub-webkit` is Desktop Safari with
+`webkit`'s `@webkit`, `stub-firefox` Desktop Firefox with `firefox`'s `@firefox`, and
+`stub-webkit-iphone` WebKit on an iPhone 13 with `webkit-iphone`'s titles, `webkitPhoneRows`,
+the one list both projects read.
+A row only the twins run carries `@engine-only`, which the Chromium stub projects exclude.
+The Bazel group runs `//packages/dispatch:e2e_stub_webkit`, `:e2e_stub_webkit_iphone` and `:e2e_stub_firefox` separately from the Chromium shards.

@@ -1,0 +1,48 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "computed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "issue_key": {
+      "type": "string"
+    },
+    "issue_type": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "minutes": {
+      "format": "double",
+      "type": "number"
+    },
+    "open": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "project": {
+      "type": "string"
+    },
+    "segment": {
+      "type": "string"
+    },
+    "segments": {
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "project",
+    "issue_key",
+    "issue_type",
+    "kind",
+    "segment",
+    "segments",
+    "minutes",
+    "open",
+    "computed_at"
+  ],
+  "type": "object"
+}

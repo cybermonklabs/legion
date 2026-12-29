@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "lint-baseline_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/tools/lintbaseline/cmd/lint-baseline",
+    visibility = ["//visibility:private"],
+    deps = ["//tools/lintbaseline"],
+)
+
+go_binary(
+    name = "lint-baseline",
+    embed = [":lint-baseline_lib"],
+    visibility = ["//visibility:public"],
+)

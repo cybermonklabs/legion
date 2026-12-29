@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The architect prompt directs architects to read repository strategy and architecture before designing and to put guide conflicts and strategy questions in the spec as decisions for the person. The spec requires the tree's pull request to make the resulting guide edits. In Legion's repository, the architect also reads the affected Dispatch component notes.
+  The controller prompt directs controllers to read `AGENTS.md` from the project's default repository at startup and to read strategy and architecture guides before asking a person in Dispatch.
+time: 2026-12-28T01:47:16Z
+custom:
+    Issue: INFRA-6331

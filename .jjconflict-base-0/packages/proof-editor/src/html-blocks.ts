@@ -1,0 +1,36 @@
+import { codes } from "micromark-util-symbol";
+import type { Extension } from "micromark-util-types";
+import type { Processor } from "unified";
+
+import { htmlFlowStrict } from "./html-flow.js";
+import type { MdastNode } from "./typed-block-drawing.js";
+
+export const strictHtmlFlowSyntax: Extension = {
+  flow: { [codes.lessThan]: htmlFlowStrict },
+  disable: { null: ["htmlFlow"] },
+};
+
+export function remarkStrictHtmlFlow(this: Processor): void {
+  const data = this.data();
+  data.micromarkExtensions ??= [];
+  data.micromarkExtensions.push(strictHtmlFlowSyntax);
+}
+
+const phrasingParents: Record<string, true> = { paragraph: true, heading: true, tableCell: true };
+
+function drawHtmlBlocks(nodes: MdastNode[]): void {
+  for (const [index, node] of nodes.entries()) {
+    if (node.type === "html") {
+      const tag = { ...node, value: (node.value ?? "").replace(/^[ \t]+/, "") };
+      nodes[index] = { type: "paragraph", children: [tag], position: node.position };
+    } else if (node.children !== undefined && phrasingParents[node.type] !== true) {
+      drawHtmlBlocks(node.children);
+    }
+  }
+}
+
+export function remarkHtmlBlockParagraphs() {
+  return (tree: MdastNode): void => {
+    if (tree.children !== undefined) drawHtmlBlocks(tree.children);
+  };
+}

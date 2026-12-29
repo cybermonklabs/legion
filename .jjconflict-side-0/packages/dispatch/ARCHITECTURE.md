@@ -1,0 +1,146 @@
+# Dispatch web app architecture
+
+The React app in which a person works Dispatch: the Inbox, issues, documents and agents.
+Its requests go to the Dispatch server, which serves its build (`packages/envoy/ARCHITECTURE.md`, "The Dispatch server"); every record it shows is the server's.
+`AGENTS.md` says how to work in it, and `README.md` has the commands.
+
+## Parts
+
+- Each page or surface is a feature of its own, and every record it shows is the server's; a page may show a pending change before the server answers, and takes it back on a refusal.
+  What every page shares, the requests, the query cache, the live socket that says what changed and the controls, sits outside the features, so a page adds no transport or control of its own (Modules).
+
+- `e2e/` is the Playwright suite, over a real Dispatch server and the fakes, apart from the stubbed layer (`e2e/stub/`), which runs in a browser against recorded answers with no server.
+
+- API types come from `@legion/contracts`, generated from the server's Go route table.
+  Browser runtime helpers and Going constants come from schema-free contracts subpaths rather than the schema barrels.
+  The browser does not load Zod or configure its schema compiler.
+  The editor is `@legion/proof-editor`, whose live edits reach the server's document room over Hocuspocus.
+
+- The edits a browser saved of a document and cannot send are kept until the person discards them: no page deletes such a row.
+  A row is kept when its document is gone (the by-id text read answers `404 ARTIFACT_TEXT_NOT_FOUND`, or `404 ARTIFACT_NOT_FOUND` from a server of a build before that code) or deleted (`410 ARTIFACT_DELETED`), when it was stamped below the document's count of deletes, and when it parks on a writable restore.
+  `features/kept-edits/` shows them, by artifact id, at `/unsent-edits`, which the Inbox's line, a document's connection dot and a document address's not-found branch open.
+  Each row records the signed-in login and shows only to it; a row with no login, as an older build's tab writes, shows to whoever is signed in.
+  The Inbox's line reads the store through `@legion/proof-editor/pending-store`, which loads no Yjs.
+
+## Modules
+
+Each concern goes through one module (paths under `web/src/`):
+
+- Requests: `api/client.ts`, which holds deadlines, idempotency keys, headers and the refusal body.
+
+- Content writes: the store in `features/writes/`, which retries a write under one key and keeps it across a reload, so no write is lost or made twice.
+  What the ending of a write leaves open is decided once, by `endingOf` in `keyed-write.ts`: a write of which a send got no answer may have been saved, unless a handler of Dispatch refuses a later send under the same key, since Dispatch looks the key up first and names it on such an answer (`ApiError.beforeKey`).
+  One refusal of a handler names no key, `THREAD_FORBIDDEN` for a comment that has no issue and no document, so after it the write may still have been saved.
+  The store keeps that fact with the write, over a reload and a Retry, and each row of Pending changes, but one that names a conflict, and each alert of an unsubscribe or an unfollow reads it through `endedWithoutVerdict` and `retryNote`.
+  The alert of "Stop turn" reads it through `endedWithoutVerdict` too.
+  The alerts of other features go by the last answer and by whether the reader stopped the write.
+  A list that unsubscribes or unfollows its agents draws the press from the stored write (`useListedWrite`), not from the press of its own page, so its alert and its held buttons go by the same outcome as the row in Pending changes, also after a reload and after a Retry in either place.
+  The list draws its newest refusal alone, and none that is older than a press it has seen taken since; the row stays until the reader retries it, discards it or presses the same agent again.
+
+- The words of an unsubscribe: `features/issue/unsubscribe-words.ts`, since a person's unsubscribe is a request until the agent's own program reports it, and no page says "unsubscribed" before that report.
+
+- Refreshes: `api/event-refresh.ts` alone maps an event to the reads it can change, `eventRefreshTargets` for an event this build reads and `unknownEventTargets` for one it cannot; query keys are literal arrays reused for the same data, so a key prefix reaches every read of it.
+
+- The address in Agents, Architecture, Artifacts, Inbox, Priorities, Project and Search: `lib/page-address.ts`, so every parameter follows one rule.
+
+- Controls: a page draws search, sort and filter controls, tables, panels, chips, radio or check menus and radio groups with the shared components of `components/`.
+
+- Choosing a person: a button or field whose work is to choose a person draws `components/PeoplePicker.tsx`, so every page offers the same list, shows an address in whole, and takes no person's address in a field of its own.
+  An "@" in a text, a table's own filters, which offer what stands in its rows, and the owner of a priority, which names a controller or a tree more often than a person, are not such fields.
+
+- Timestamp order: `compareTimestamps` (`lib/timestamps.ts`), since the server's fractions vary in width, which text sorts wrongly, and `Date.parse` drops microseconds.
+
+- Nearness of a long list's cards to the reader's screen: `lib/near-cards.ts`, one rule for the Conversation's cards, a long Inbox thread's earlier replies and the agent live view's turns, so a card far from the screen holds its work the same way in each; a list drawn in a scroller of its own measures nearness against that scroller, in its own heights; the live view also lets a turn's work go once the reader leaves it far behind, so a transcript read through whole keeps only the turns near the reader drawn in full.
+
+- The reader's own scroll: `features/doc/readers-scroll.ts`, one answer to whether the reader has moved on for the document's, the Inbox answer's and the agent live view's keepers of the reader's place, so none fights a scroll that may still be moving the page, which WebKit's animated wheel scroll ends at the first write; the issue list's anchor (`features/shell/ViewportAnchor.tsx`) is outside it.
+
+- Keys: `useKeymap` (`features/shell/keymap.ts`), one stack of scopes, so an open dialog's keys win.
+
+- Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
+
+- Focus: a control that cannot act is held (`components/held-press.ts`), not disabled, which would drop the reader's focus; a press that removes a control hands focus on through `components/focus-place.ts`.
+  The press follows its write (`pressFollowsWrite` in `features/writes/write-store.ts`): it stays live while the write is out, however late, then until the reads that its callbacks start have an answer, and it moves the focus only from where it put it; where the ending leaves open whether the write was made, it stays until `ACTION_BOUND_MS` after that end, or until those reads have an answer where that is later; a refusal that is Dispatch's verdict, or a control held with nothing to do, keeps no press live.
+  A keyed write ends with its callbacks, and its press lasts until Dispatch has answered the reads that they start: each read that its `onSuccess`, `onSettled` or `reread` starts before its first `await`, and its `onError` where the write may have been made (`notingReads` in `api/query-client.ts`).
+  What counts is the answer to the write's own read, also where it is queued behind an earlier one that a hidden tab or a lost network has paused, or the next answer where it got none: so the control can be pressed again while a late read can still take it away, and the focus is handed on when it does.
+  A send of the composer, a change to the kept edits and an answered pick of an issue's field do not go through `useKeyedWrite`, and keep their press the same way through `pressThroughReads`; so do a `useReadBound` hold (`api/read-bound.ts`) and a press on a list of agents (`useListedWrite`), whose read the write store starts.
+  A press also ends when the reader goes to another path, by a "Go to" shortcut (`goTo` in `app.tsx`) or by Back or Forward; a "Go to" the page already shown leaves the reader there, and the Inbox's own Back changes only the query, so both keep the press that their hand-off needs.
+  A reader who moves the focus out of the press's places leaves the press: it moves the focus no more, even once the focus comes back, since a focus moved back by a key or a script grants it nothing (`leftPress` in `components/focus-place.ts`).
+  An action that a held control accepts after the reader left its press starts a press of its own (`armAcceptedPress` and `armAcceptedHandOff` in `components/focus-place.ts`), and one while the reader stays joins the live press; a focus that only comes back starts none.
+  A native label press belongs to its associated held control, except when the reader presses an independently interactive descendant of the label.
+  A site whose own hand-off places the focus registers as an owner of a press's loss of a control inside it (`useFocusLossOwner`); once a press's control has left the page, and before that module walks the page for the loss, it asks the owners around the lost control from the nearest outward, and the first that takes the loss answers it, so the walk of a press that its write keeps live does not override the site's own hand-off; a control that its landing only disables goes straight to the walk.
+  Before the agent workspace's generic pane fallback (`features/agent-view/workspace-focus.ts`) answers a lost control, `resolveHeldControlLoss` (`components/focus-place.ts`) resolves that exact loss through the active press's saved place and site owners; explicit workspace structural and resize hand-offs retain priority, and a pending claim defers to the site's request-settlement handler instead of starting a workspace fallback.
+  An editor or composer that the reader closes gives the focus back to the control that opened it while that control is drawn, else to a control or region that stays (`hooks/useFocusHandOff.ts`; the issue page's composer through its own give-back in `features/issue-page/IssueComposer.tsx`); a close they did not make moves nothing.
+
+## Layout
+
+1. A component that shows several elements in a row puts them in named groups in a fixed order.
+   Each element belongs to one group.
+
+2. When a row is too narrow, a whole group moves to the next line.
+   Entries may wrap inside a group.
+   Text wraps or truncates inside its element, leaving space for the next element.
+   A truncated element exposes the whole text as its title.
+
+3. A closed list of chips from data shows at most 10 entries and a `+N` control that reveals the rest in place.
+   `web/src/components/CappedGroup.tsx` implements the disclosure and marks the group with `data-layout-group`.
+
+4. Content fits horizontally or truncates with an ellipsis.
+   A code block, a picture, a data table, a board marked `data-layout-scroll="board"` or an issue map marked `data-layout-scroll="map"` may scroll inside its own box.
+
+5. A header or row shows an element when the reader acts on it there, when it reports something wrong now or when it shows the item's place in a tree or an order, such as its parent or priority.
+   Put each other property in Details as a label and value.
+   Show a property once if it is already visible on the page at every width outside a closed disclosure.
+   Remove a property that seems to serve no reader only after its page's owner decides and the decision is recorded in Dispatch.
+   At narrow widths all properties remain reachable as their groups wrap to the next line.
+
+6. A change in what is shown or where it appears follows a state the reader can see or set.
+   The reader sets the width and opens each disclosure.
+
+## Page design
+
+- Give each screen one primary element and place the surrounding controls after it.
+  Use `22px`, `15px`, `text-sm` and `text-xs` for type, and space elements in 4px steps.
+  Use colour to indicate state.
+
+- Explain how to use the app on a help page, with those explanations kept out of text below controls, placeholders and tooltips.
+  When an icon or a control's position communicates its purpose, omit visible text and keep an accessible name (`aria-label`).
+
+## What not to do
+
+- Do not import the editor stack (`prosemirror-*`, `yjs`, `y-prosemirror`, `y-protocols`, `@milkdown/*`, `@hocuspocus/*`) outside `features/doc/editor.ts`; this package declares none of it.
+  It comes through `@legion/proof-editor` and its entries (`@legion/proof-editor/testing` in tests), so editor code, and each fix of an editor gap, stays in `packages/proof-editor`.
+
+- Do not write a class into editor DOM, which ProseMirror reads as an edit; use `ProofEditorHandle` decorations.
+
+- Do not load a script or a worker from outside the build or from a `blob:` address, load an image or a font from another site, or turn text into code (`eval`, `new Function`).
+  The server sends each page a policy that refuses them (`packages/envoy/internal/dispatch/routes/page_headers.go`), and the page then lacks that part with no error of its own.
+  A worker follows the policy of its own script, which alone may compile WebAssembly.
+  A form that the browser sends by itself may not lead to another site, also not through a redirect: the server answers it with a page that goes on (`writeOnwardPage` in `github_link.go` beside that file).
+  A Vite development server sends no policy, so only the browser suite shows a refusal (`e2e/csp.e2e.ts`).
+
+## Build and deploy
+
+`bun run build:web` writes `web/dist`.
+The Envoy image (`packages/envoy/docker/Dockerfile`) builds and ships it; it has no release of its own.
+In Bazel, the route budget reads the production bundle and its Vite manifest; the image packages the same files without the manifest.
+The browser tests use a separate bundle that includes their test hooks.
+In a rolling release a tab can meet the other build's server, which the suite's two-process mode checks (`e2e/README.md`).
+
+The notification worker does not handle page or asset requests, so installing it leaves the rolling-release notice and failed-download recovery in the page.
+Its script has no build-specific imports or data, so the same worker runs through a rolling release.
+
+## Where to start
+
+- `web/src/route-data.ts`: every page.
+
+- `web/src/api/client.ts` and `web/src/features/writes/`: how the app reads and writes.
+
+## Component notes
+
+The notes in `.dispatch/architecture/` at the repository root that describe this package:
+
+- [`dispatch-web.md`](../../.dispatch/architecture/dispatch-web.md) describes this web app.
+
+- `.dispatch/architecture/dispatch-agent-conversations.md`: the live view of an agent, `web/src/features/agent-view/`.
+
+- `.dispatch/architecture/dispatch-broadcast.md`: one person's message to several sessions, sent from the Agents page, `web/src/features/agents/`.

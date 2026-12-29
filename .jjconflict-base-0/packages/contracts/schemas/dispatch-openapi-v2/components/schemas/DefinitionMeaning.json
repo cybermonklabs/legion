@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "links": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "meaning": {
+      "type": "string"
+    },
+    "words": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "words",
+    "meaning",
+    "links"
+  ],
+  "type": "object"
+}

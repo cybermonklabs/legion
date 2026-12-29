@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -400,6 +401,91 @@ func TestStoredOrderReadsAVersionOfAnotherRendererVersionAsTheTreeItSpells(t *te
 				t.Fatalf("mismatch = %+v, want version 2 at update 1 holding other text than the fold", mismatch)
 			}
 		})
+	}
+}
+
+type storedOrderQuery struct {
+	sql  string
+	args []any
+}
+
+type storedOrderQueryRecorder struct {
+	mu      sync.Mutex
+	queries []storedOrderQuery
+}
+
+func (r *storedOrderQueryRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	r.mu.Lock()
+	r.queries = append(r.queries, storedOrderQuery{sql: data.SQL, args: slices.Clone(data.Args)})
+	r.mu.Unlock()
+	return ctx
+}
+
+func (r *storedOrderQueryRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (r *storedOrderQueryRecorder) Queries() []storedOrderQuery {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.queries)
+}
+
+func TestStoredOrderPagesVersionTextReadsBy128(t *testing.T) {
+	t.Parallel()
+	history := newCraftedHistory(t, looseList)
+	const totalAdded = 140
+	another := pmdoc.RendererVersion - 1
+	if _, err := history.database.Pool.Exec(context.Background(), `
+		with inserted as (
+			insert into artifact_versions (artifact_id, number, markdown, authors, doc_update_version, renderer_version)
+			select $1, n, $2, '[]'::jsonb, 1, $3
+			from generate_series(2, $4) n
+			returning id
+		)
+		insert into artifact_version_forms (version_id, schema_version)
+		select id, 1 from inserted`,
+		history.artifactID, respelledLooseList, another, totalAdded+1); err != nil {
+		t.Fatalf("seed 140 respelled versions: %v", err)
+	}
+
+	recorder := &storedOrderQueryRecorder{}
+	traced := storetest.Traced(t, history.database.Pool, recorder, nil)
+	report, err := CheckStoredOrder(context.Background(), traced, history.artifactID, time.Time{})
+	if err != nil {
+		t.Fatalf("CheckStoredOrder: %v", err)
+	}
+	if !report.Clean() || report.VersionsChecked != totalAdded {
+		t.Fatalf("report = %+v, want clean check of %d versions", report, totalAdded)
+	}
+
+	readPages, respelledPages, begins := 0, 0, 0
+	for _, q := range recorder.Queries() {
+		switch {
+		case strings.HasPrefix(strings.ToLower(strings.TrimSpace(q.sql)), "begin"):
+			begins++
+		case strings.Contains(q.sql, "v.doc_update_version") && strings.Contains(q.sql, "artifact_versions"):
+			readPages++
+		case strings.Contains(q.sql, "v.number = any($2::int[])"):
+			respelledPages++
+			if len(q.args) < 2 {
+				t.Fatalf("respelled query missing numbers arg: %v", q.args)
+			}
+			nums, ok := q.args[1].([]int)
+			if !ok {
+				t.Fatalf("respelled numbers arg type = %T, want []int", q.args[1])
+			}
+			if len(nums) > 128 {
+				t.Errorf("judgeRespelledVersions queried %d versions in one statement, want at most 128", len(nums))
+			}
+		}
+	}
+	if begins != 1 {
+		t.Errorf("CheckStoredOrder opened %d transactions, want 1", begins)
+	}
+	if readPages < 2 {
+		t.Errorf("readStoredVersions issued %d queries for %d versions, want at least 2 at 128 rows per page", readPages, totalAdded+1)
+	}
+	if respelledPages < 2 {
+		t.Errorf("judgeRespelledVersions issued %d queries for %d respelled versions, want at least 2 at 128 rows per page", respelledPages, totalAdded)
 	}
 }
 

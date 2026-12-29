@@ -1,0 +1,4 @@
+-- replaces: 20261125125703_btree_gin.up.sql sha256:5b78e8a04d9118e6400eba5d8be0f1636d906ff17b0e7ef7f838a39a9d51364f
+-- replaces: 20261125125703_btree_gin.up.sql sha256:d8687183b902a1de558c5c677b31ffc4987f70ccd90a32913b891e7e831c65e9
+-- replaces: 20261125125703_btree_gin.up.sql sha256:b401e23c0a746d5a8021b97e52d90e2f63fb461a6051033b9245db1f629ffd49
+create extension if not exists btree_gin;

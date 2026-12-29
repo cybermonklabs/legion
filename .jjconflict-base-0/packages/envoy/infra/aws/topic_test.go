@@ -1,0 +1,290 @@
+package aws_test
+
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+)
+
+var alarmTopicComponents = []string{"listener", "dispatch", "broker"}
+
+type topicInputs struct {
+	encryption              string
+	topicArn                pulumi.StringInput
+	admins                  []string
+	unprotected, disposable bool
+	readers                 []string
+	readersSid              string
+}
+
+type alarmTopicRun struct {
+	children        map[string]pulumitest.Registration
+	topic, key      string
+	keyArn          string
+	account, region string
+}
+
+func runAlarmTopic(t *testing.T, component string, in topicInputs) (alarmTopicRun, error) {
+	t.Helper()
+	off := false
+	switch component {
+	case "listener":
+		args := minimalListenerArgs()
+		args.AlarmTopicEncryption, args.AlarmTopicArn, args.Administrators = in.encryption, in.topicArn, in.admins
+		if err := args.Validate(); err != nil {
+			return alarmTopicRun{}, err
+		}
+		return alarmTopicRun{runListenerWithRandom(t, args), "example-listener-alarms", "example-listener-alarms-key",
+			"arn:example:example-listener-alarms-key", mockAccount, providerRegion}, nil
+	case "dispatch":
+		args := minimalDispatchArgs()
+		args.AlarmTopicEncryption, args.AlarmTopicArn = in.encryption, in.topicArn
+		if in.admins != nil {
+			args.SecretDeployers, args.SecretAdministrators = in.admins[1:], in.admins[:1]
+		}
+		if in.unprotected {
+			args.DeletionProtection = &off
+		}
+		args.Disposable = in.disposable
+		children, err := runDefaultDispatch(t, args)
+		return alarmTopicRun{children, "dispatch-alarms", "dispatch-alarms-key", "arn:aws:test::dispatch-alarms-key", oracleAccount, oracleRegion}, err
+	default:
+		args := minimalBrokerArgs()
+		args.AlarmTopicEncryption, args.AlarmTopicArn, args.Administrators = in.encryption, in.topicArn, in.admins
+		args.MetadataReaders, args.KmsMetadataReadsSid = in.readers, in.readersSid
+		if in.unprotected {
+			args.DeletionProtection = &off
+		}
+		args.Disposable = in.disposable
+		children, err := runDefaultBroker(t, args)
+		return alarmTopicRun{children, "agent-secrets-alarms", "agent-secrets-alarms-key", "arn:aws:test::agent-secrets-alarms-key",
+			oracleAccount, oracleRegion}, err
+	}
+}
+
+func madeTopic(t *testing.T, component string, in topicInputs) alarmTopicRun {
+	t.Helper()
+	run, err := runAlarmTopic(t, component, in)
+	require.NoError(t, err)
+	return run
+}
+
+func keyStatements(t *testing.T, run alarmTopicRun) map[string]map[string]any {
+	t.Helper()
+	var policy struct{ Statement []map[string]any }
+	require.NoError(t, json.Unmarshal([]byte(inputsOf(t, run.children, run.key)["policy"].(string)), &policy))
+	statements := map[string]map[string]any{}
+	for _, s := range policy.Statement {
+		statements[s["Sid"].(string)] = s
+	}
+	return statements
+}
+
+func principalArns(statement map[string]any, op string) any {
+	return statement["Condition"].(map[string]any)[op].(map[string]any)["aws:PrincipalArn"]
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAlarmTopicKeyLetsCloudWatchPublish(t *testing.T) {
+	for _, component := range alarmTopicComponents {
+		t.Run(component, func(t *testing.T) {
+			run := madeTopic(t, component, topicInputs{})
+			requireRegistered(t, run.children, kmsKeyType, run.key)
+			require.Equal(t, run.keyArn, inputsOf(t, run.children, run.topic)["kmsMasterKeyId"])
+			require.Equal(t, true, inputsOf(t, run.children, run.key)["enableKeyRotation"])
+			require.Equal(t, map[string]any{
+				"Sid": "CloudWatchAlarmsPublish", "Effect": "Allow",
+				"Principal": map[string]any{"Service": "cloudwatch.amazonaws.com"},
+				"Action":    []any{"kms:GenerateDataKey*", "kms:Decrypt"}, "Resource": "*",
+				"Condition": map[string]any{
+					"StringEquals": map[string]any{"aws:SourceAccount": run.account},
+					"ArnLike":      map[string]any{"aws:SourceArn": "arn:aws:cloudwatch:" + run.region + ":" + run.account + ":alarm:*"},
+				},
+			}, keyStatements(t, run)["CloudWatchAlarmsPublish"])
+			require.Equal(t, map[string]any{"aws:PrincipalServiceName": "cloudwatch.amazonaws.com"},
+				keyStatements(t, run)["DenyEveryoneElse"]["Condition"].(map[string]any)["StringNotEquals"])
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAlarmTopicKeyAdministrators(t *testing.T) {
+	admins := []string{"arn:aws:iam::000000000000:role/example-admin", "arn:aws:iam::000000000000:role/example-deployer"}
+	for _, row := range []struct {
+		component string
+		in        topicInputs
+		want      []string
+	}{
+		{"listener", topicInputs{}, callerPatterns(mockAccount, "example-applier")},
+		{"dispatch", topicInputs{admins: admins}, admins},
+		{"broker", topicInputs{admins: admins[:1]}, admins[:1]},
+	} {
+		t.Run(row.component, func(t *testing.T) {
+			statements := keyStatements(t, madeTopic(t, row.component, row.in))
+			want := make([]any, len(row.want))
+			for i, a := range row.want {
+				want[i] = a
+			}
+			require.Equal(t, want, principalArns(statements["AgentSecretsAdministrators"], "ArnLike"))
+			require.Equal(t, want, principalArns(statements["DenyEveryoneElse"], "ArnNotLike"))
+			require.Len(t, statements, 3, "administrators, CloudWatch and the deny, nothing else")
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAlarmTopicBrokerKeyAdmitsMetadataReaders(t *testing.T) {
+	readers := []string{"arn:aws:iam::000000000000:role/example-reader"}
+	for _, row := range []struct{ name, sid, want string }{
+		{"default statement id", "", "MetadataReads"},
+		{"named statement id", "ExampleReads", "ExampleReads"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			statements := keyStatements(t, madeTopic(t, "broker", topicInputs{readers: readers, readersSid: row.sid}))
+			require.Equal(t, map[string]any{
+				"Sid": row.want, "Effect": "Allow",
+				"Principal": map[string]any{"AWS": "arn:aws:iam::" + oracleAccount + ":root"},
+				"Action":    []any{"kms:DescribeKey", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:ListResourceTags"},
+				"Resource":  "*",
+				"Condition": map[string]any{"ArnLike": map[string]any{"aws:PrincipalArn": []any{readers[0]}}},
+			}, statements[row.want])
+			require.Len(t, statements, 4, "administrators, CloudWatch, the metadata reads and the deny")
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAlarmTopicListenerNamedAdministrators(t *testing.T) {
+	admins := []string{"arn:aws:iam::000000000000:role/team/*", "arn:aws:iam::000000000000:role/deployer"}
+	statements := keyStatements(t, madeTopic(t, "listener", topicInputs{admins: admins}))
+	require.Equal(t, []any{admins[0], admins[1]}, principalArns(statements["AgentSecretsAdministrators"], "ArnLike"))
+	require.NotContains(t, principalArns(statements["AgentSecretsAdministrators"], "ArnLike"), callerPatterns(mockAccount, "example-applier")[0])
+	require.Equal(t, []any{admins[0], admins[1]}, principalArns(statements["DenyEveryoneElse"], "ArnNotLike"))
+}
+
+func TestAlarmTopicListenerRefusesInvalidAdministrators(t *testing.T) {
+	for _, value := range []string{"", "not-an-arn", " arn:aws:iam::000000000000:role/admin"} {
+		t.Run(value, func(t *testing.T) {
+			args := minimalListenerArgs()
+			args.Administrators = []string{value}
+			requireInputError(t, args.Validate(), "administrators[0]")
+		})
+	}
+}
+
+func TestAlarmTopicListenerRefusesAdministratorsWithoutMadeKey(t *testing.T) {
+	for _, row := range []struct {
+		name       string
+		encryption string
+		topic      pulumi.StringInput
+		admins     []string
+	}{
+		{"named topic", "", pulumi.String(alarmTopicArn), []string{"arn:aws:iam::000000000000:role/admin"}},
+		{"unencrypted topic", "none", nil, []string{"arn:aws:iam::000000000000:role/admin"}},
+		{"explicit empty list with named topic", "", pulumi.String(alarmTopicArn), []string{}},
+		{"explicit empty list with unencrypted topic", "none", nil, []string{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := minimalListenerArgs()
+			args.AlarmTopicEncryption, args.AlarmTopicArn, args.Administrators = row.encryption, row.topic, row.admins
+			requireInputError(t, args.Validate(), "administrators")
+		})
+	}
+}
+
+func TestBrokerRefusesSeedsInNewStringInputs(t *testing.T) {
+	for _, input := range []string{"databaseClientImage", "alarmTopicEncryption"} {
+		t.Run(input, func(t *testing.T) {
+			args := minimalBrokerArgs()
+			if input == "databaseClientImage" {
+				args.DatabaseClientImage = testSeed
+			} else {
+				args.AlarmTopicEncryption = testSeed
+			}
+			_, err := runDefaultBroker(t, args)
+			require.ErrorContains(t, err, input+" holds an nkey seed")
+			require.NotContains(t, err.Error(), testSeed)
+		})
+	}
+}
+
+func callerPatterns(account, role string) []string {
+	return []string{
+		"arn:aws:iam::" + account + ":role/" + role, "arn:aws:iam::" + account + ":role/*/" + role,
+		"arn:aws:sts::" + account + ":assumed-role/" + role + "/*",
+	}
+}
+
+func TestAlarmTopicKeyIsKeptAsTheComponentsKeys(t *testing.T) {
+	for _, component := range alarmTopicComponents {
+		t.Run(component, func(t *testing.T) {
+			run := madeTopic(t, component, topicInputs{})
+			require.True(t, run.children[run.key].RPC.GetProtect())
+			require.True(t, run.children[run.key].RPC.GetRetainOnDelete())
+			require.Equal(t, 30.0, inputsOf(t, run.children, run.key)["deletionWindowInDays"])
+		})
+	}
+	for _, component := range []string{"dispatch", "broker"} {
+		for _, row := range []struct {
+			name            string
+			in              topicInputs
+			protect, retain bool
+			window          float64
+		}{
+			{"unprotected and disposable", topicInputs{unprotected: true, disposable: true}, false, false, 7},
+			{"unprotected and kept", topicInputs{unprotected: true}, false, true, 30},
+			{"protected and disposable", topicInputs{disposable: true}, true, false, 7},
+		} {
+			t.Run(component+" "+row.name, func(t *testing.T) {
+				run := madeTopic(t, component, row.in)
+				require.Equal(t, row.protect, run.children[run.key].RPC.GetProtect())
+				require.Equal(t, row.retain, run.children[run.key].RPC.GetRetainOnDelete())
+				require.Equal(t, row.window, inputsOf(t, run.children, run.key)["deletionWindowInDays"])
+			})
+		}
+	}
+}
+
+func TestAlarmTopicEncryptionNoneMakesNoKey(t *testing.T) {
+	for _, component := range alarmTopicComponents {
+		t.Run(component, func(t *testing.T) {
+			run := madeTopic(t, component, topicInputs{encryption: "none"})
+			require.NotContains(t, run.children, run.key)
+			require.Equal(t, map[string]any{"tags": inputsOf(t, run.children, run.topic)["tags"]}, inputsOf(t, run.children, run.topic))
+		})
+	}
+}
+
+func TestAlarmTopicEncryptionRefusals(t *testing.T) {
+	for _, component := range alarmTopicComponents {
+		for _, row := range []struct {
+			name string
+			in   topicInputs
+		}{
+			{"none beside alarmTopicArn", topicInputs{encryption: "none", topicArn: pulumi.String(alarmTopicArn)}},
+			{"key beside alarmTopicArn", topicInputs{encryption: "key", topicArn: pulumi.String(alarmTopicArn)}},
+			{"another value", topicInputs{encryption: "aws-managed"}},
+		} {
+			t.Run(component+"/"+row.name, func(t *testing.T) {
+				_, err := runAlarmTopic(t, component, row.in)
+				requireInputError(t, err, "alarmTopicEncryption")
+			})
+		}
+	}
+}
+
+func TestAlarmTopicArnMakesNoKey(t *testing.T) {
+	for _, component := range alarmTopicComponents {
+		t.Run(component, func(t *testing.T) {
+			run := madeTopic(t, component, topicInputs{topicArn: pulumi.String(alarmTopicArn)})
+			require.NotContains(t, run.children, run.key)
+			require.NotContains(t, run.children, run.topic)
+			keyed := madeTopic(t, component, topicInputs{encryption: "key"})
+			require.Contains(t, keyed.children, keyed.key)
+		})
+	}
+}

@@ -1,0 +1,27 @@
+import { readFile } from "node:fs/promises"
+import { hasErrnoCode } from "@legion/envoy-client/errors"
+import type { z } from "zod"
+
+export async function readStateFile<T>(
+  file: string,
+  schema: z.ZodType<T>,
+  empty: T,
+  refusal: string,
+): Promise<T> {
+  let text: string
+  try {
+    text = await readFile(file, "utf8")
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT")) return empty
+    throw error
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    throw new Error(`${file} is not JSON`)
+  }
+  const state = schema.safeParse(parsed)
+  if (!state.success) throw new Error(`${file} ${refusal}`)
+  return state.data
+}

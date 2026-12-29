@@ -1,0 +1,812 @@
+{
+  "lines": [
+    {
+      "name": "a turn with plain text",
+      "reader": "Request",
+      "is": "TurnRequest",
+      "line": {
+        "v": 1,
+        "id": "r-1",
+        "kind": "turn",
+        "conversation": "7a0c1b52-6a0e-4a86-8d5c-1f0c6d1f3e11",
+        "message": "01JG5XWQ0V7T1N3H8Y2M4K6P9R",
+        "blocks": [{ "type": "text", "text": "A task waits for you.\nRun `dispatch start-task`." }]
+      }
+    },
+    {
+      "name": "a turn for a message that the conversation shows, with the row that shows it",
+      "reader": "Request",
+      "is": "TurnRequest",
+      "line": {
+        "v": 1,
+        "id": "r-2",
+        "kind": "turn",
+        "conversation": "7a0c1b52-6a0e-4a86-8d5c-1f0c6d1f3e11",
+        "message": "01JG5XWQ0V7T1N3H8Y2M4K6P9R",
+        "blocks": [{ "type": "text", "text": "A task waits for you." }],
+        "existing": { "turn": "turn-6", "row": "5f0d8a52-0b57-4b0c-9a39-6a5f3cf6f0c2" }
+      }
+    },
+    {
+      "name": "a turn for a message that the conversation shows, with no row",
+      "reader": "Request",
+      "is": "TurnRequest",
+      "line": {
+        "v": 1,
+        "id": "r-3",
+        "kind": "turn",
+        "conversation": "7a0c1b52-6a0e-4a86-8d5c-1f0c6d1f3e11",
+        "message": "01JG5XWQ0V7T1N3H8Y2M4K6P9R",
+        "blocks": [{ "type": "text", "text": "A task waits for you." }],
+        "existing": { "turn": "turn-6" }
+      }
+    },
+    {
+      "name": "a turn for a message whose row the plugin knows, and not its turn",
+      "reader": "Request",
+      "is": "TurnRequest",
+      "line": {
+        "v": 1,
+        "id": "r-3",
+        "kind": "turn",
+        "conversation": "7a0c1b52-6a0e-4a86-8d5c-1f0c6d1f3e11",
+        "message": "01JG5XWQ0V7T1N3H8Y2M4K6P9R",
+        "blocks": [{ "type": "text", "text": "A task waits for you." }],
+        "existing": { "row": "5f0d8a52-0b57-4b0c-9a39-6a5f3cf6f0c2" }
+      }
+    },
+    {
+      "name": "a turn for a message that the conversation shows at a place that the plugin does not know",
+      "reader": "Request",
+      "is": "TurnRequest",
+      "line": {
+        "v": 1,
+        "id": "r-3",
+        "kind": "turn",
+        "conversation": "7a0c1b52-6a0e-4a86-8d5c-1f0c6d1f3e11",
+        "message": "01JG5XWQ0V7T1N3H8Y2M4K6P9R",
+        "blocks": [{ "type": "text", "text": "A task waits for you." }],
+        "existing": {}
+      }
+    },
+    {
+      "name": "a turn with each content block of ACP and each of their fields",
+      "reader": "Request",
+      "is": "TurnRequest",
+      "line": {
+        "v": 1,
+        "id": "r-4",
+        "kind": "turn",
+        "conversation": "7a0c1b52-6a0e-4a86-8d5c-1f0c6d1f3e11",
+        "message": "01JG5XZB3C4D5E6F7G8H9J0K1M",
+        "blocks": [
+          {
+            "type": "text",
+            "text": "Lines end here:\u2028 <b>&</b> \"é\" 漢字 🙂",
+            "annotations": {
+              "audience": ["user", "assistant"],
+              "lastModified": "2026-12-28T06:52:42Z",
+              "priority": 0.5,
+              "_meta": { "dev.theorem.legion/from": "envoy" }
+            },
+            "_meta": { "dev.theorem.legion/seq": 9007199254740991 }
+          },
+          {
+            "type": "image",
+            "data": "iVBORw0KGgo=",
+            "mimeType": "image/png",
+            "uri": "file:///tmp/screen.png",
+            "annotations": { "priority": 1 },
+            "_meta": { "dev.theorem.legion/width": 640 }
+          },
+          {
+            "type": "audio",
+            "data": "UklGRg==",
+            "mimeType": "audio/wav",
+            "annotations": { "audience": ["assistant"] },
+            "_meta": { "dev.theorem.legion/seconds": 1.5 }
+          },
+          {
+            "type": "resource_link",
+            "name": "spec.md",
+            "uri": "file:///work/spec.md",
+            "title": "The spec",
+            "description": "What the task must do",
+            "mimeType": "text/markdown",
+            "size": 2048,
+            "annotations": { "audience": ["user"] },
+            "_meta": { "dev.theorem.legion/version": 23 }
+          },
+          {
+            "type": "resource",
+            "resource": {
+              "uri": "file:///work/notes.txt",
+              "text": "line one\nline two",
+              "mimeType": "text/plain",
+              "_meta": { "dev.theorem.legion/lines": 2 }
+            },
+            "annotations": { "priority": 0 },
+            "_meta": { "dev.theorem.legion/kept": true }
+          },
+          {
+            "type": "resource",
+            "resource": {
+              "uri": "file:///work/core.bin",
+              "blob": "AAEC",
+              "mimeType": "application/octet-stream",
+              "_meta": { "dev.theorem.legion/bytes": 3 }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "the conversation, from a plugin that knows no end of a turn",
+      "reader": "Request",
+      "is": "ConversationRequest",
+      "line": { "v": 1, "id": "r-5", "kind": "conversation" }
+    },
+    {
+      "name": "the conversation, after the last end that the plugin knows",
+      "reader": "Request",
+      "is": "ConversationRequest",
+      "line": { "v": 1, "id": "r-6", "kind": "conversation", "after": "turn-6" }
+    },
+    {
+      "name": "the stop of a turn",
+      "reader": "Request",
+      "is": "StopRequest",
+      "line": {
+        "v": 1,
+        "id": "r-7",
+        "kind": "stop",
+        "conversation": "7a0c1b52-6a0e-4a86-8d5c-1f0c6d1f3e11",
+        "turn": "turn-7"
+      }
+    },
+    {
+      "name": "who am I",
+      "reader": "Request",
+      "is": "AgentRequest",
+      "line": { "v": 1, "id": "r-8", "kind": "agent" }
+    },
+    {
+      "name": "may I start",
+      "reader": "Request",
+      "is": "StartTaskRequest",
+      "line": { "v": 1, "id": "r-9", "kind": "start-task" }
+    },
+    {
+      "name": "pass my saved wait on",
+      "reader": "Request",
+      "is": "DeclareWaitRequest",
+      "line": {
+        "v": 1,
+        "id": "r-10",
+        "kind": "declare-wait",
+        "key": "0b9f3c0e-52f5-4f0b-8f5a-2d8f6a3b7c10"
+      }
+    },
+    {
+      "name": "the launcher started a turn for the message",
+      "reader": "TurnAnswer",
+      "is": "TurnStarted",
+      "line": { "id": "r-1", "state": "started", "turn": "turn-7", "proof": "turn" }
+    },
+    {
+      "name": "a model request contained the message",
+      "reader": "TurnAnswer",
+      "is": "TurnStarted",
+      "line": { "id": "r-2", "state": "started", "turn": "turn-6", "proof": "read" }
+    },
+    {
+      "name": "another turn runs",
+      "reader": "TurnAnswer",
+      "is": "TurnBusy",
+      "line": { "id": "r-1", "state": "busy", "turn": "turn-6" }
+    },
+    {
+      "name": "the conversation is not open yet, so ask again",
+      "reader": "TurnAnswer",
+      "is": "TurnRefused",
+      "line": { "id": "r-1", "state": "refused", "code": "not-open" }
+    },
+    {
+      "name": "the agent has left this conversation",
+      "reader": "TurnAnswer",
+      "is": "TurnRefused",
+      "line": { "id": "r-1", "state": "refused", "code": "other-conversation" }
+    },
+    {
+      "name": "the agent is being ended",
+      "reader": "TurnAnswer",
+      "is": "TurnRefused",
+      "line": { "id": "r-1", "state": "refused", "code": "closing" }
+    },
+    {
+      "name": "a person stopped the turn of the message before a model read it",
+      "reader": "TurnAnswer",
+      "is": "TurnRefused",
+      "line": { "id": "r-1", "state": "refused", "code": "stopped" }
+    },
+    {
+      "name": "a turn in a version that the launcher does not know",
+      "reader": "TurnAnswer",
+      "is": "VersionRefused",
+      "line": { "id": "r-1", "state": "refused", "code": "version", "supported": [1] }
+    },
+    {
+      "name": "the conversation is not open yet, and the open one follows",
+      "reader": "ConversationAnswer",
+      "is": "ConversationNotOpen",
+      "line": { "id": "r-5", "state": "not-open" }
+    },
+    {
+      "name": "the conversation, where no turn runs and none has ended",
+      "reader": "ConversationAnswer",
+      "is": "ConversationOpen",
+      "line": {
+        "id": "r-5",
+        "state": "open",
+        "conversation": "7a0c1b52-6a0e-4a86-8d5c-1f0c6d1f3e11",
+        "cwd": "/work/legion"
+      }
+    },
+    {
+      "name": "a turn runs",
+      "reader": "ConversationAnswer",
+      "is": "ConversationOpen",
+      "line": {
+        "id": "r-5",
+        "state": "open",
+        "conversation": "7a0c1b52-6a0e-4a86-8d5c-1f0c6d1f3e11",
+        "cwd": "/work/legion",
+        "turn": "turn-7"
+      }
+    },
+    {
+      "name": "a turn ended well",
+      "reader": "ConversationAnswer",
+      "is": "ConversationOpen",
+      "line": {
+        "id": "r-5",
+        "state": "open",
+        "conversation": "7a0c1b52-6a0e-4a86-8d5c-1f0c6d1f3e11",
+        "cwd": "/work/legion",
+        "ended": { "turn": "turn-7", "reason": "completed" }
+      }
+    },
+    {
+      "name": "a person stopped the turn",
+      "reader": "ConversationAnswer",
+      "is": "ConversationOpen",
+      "line": {
+        "id": "r-6",
+        "state": "open",
+        "conversation": "7a0c1b52-6a0e-4a86-8d5c-1f0c6d1f3e11",
+        "cwd": "/work/legion",
+        "ended": { "turn": "turn-7", "reason": "stopped" }
+      }
+    },
+    {
+      "name": "a turn failed, and the next one runs",
+      "reader": "ConversationAnswer",
+      "is": "ConversationOpen",
+      "line": {
+        "id": "r-6",
+        "state": "open",
+        "conversation": "7a0c1b52-6a0e-4a86-8d5c-1f0c6d1f3e11",
+        "cwd": "/work/legion",
+        "turn": "turn-9",
+        "ended": { "turn": "turn-8", "reason": "failed" }
+      }
+    },
+    {
+      "name": "the launcher does not know the turn that the plugin named",
+      "reader": "ConversationAnswer",
+      "is": "ConversationOpen",
+      "line": {
+        "id": "r-6",
+        "state": "open",
+        "conversation": "7a0c1b52-6a0e-4a86-8d5c-1f0c6d1f3e11",
+        "cwd": "/work/legion",
+        "ended": { "turn": "turn-12", "reason": "interrupted" },
+        "gap": true
+      }
+    },
+    {
+      "name": "the conversation in a version that the launcher does not know",
+      "reader": "ConversationAnswer",
+      "is": "VersionRefused",
+      "line": { "id": "r-5", "state": "refused", "code": "version", "supported": [1] }
+    },
+    {
+      "name": "the turn stopped",
+      "reader": "StopAnswer",
+      "is": "StopResult",
+      "line": { "id": "r-7", "state": "stopped" }
+    },
+    {
+      "name": "that turn does not run",
+      "reader": "StopAnswer",
+      "is": "StopResult",
+      "line": { "id": "r-7", "state": "nothing" }
+    },
+    {
+      "name": "the program did not say that the turn stopped",
+      "reader": "StopAnswer",
+      "is": "StopResult",
+      "line": { "id": "r-7", "state": "not-known" }
+    },
+    {
+      "name": "a stop in a version that the launcher does not know",
+      "reader": "StopAnswer",
+      "is": "VersionRefused",
+      "line": { "id": "r-7", "state": "refused", "code": "version", "supported": [1] }
+    },
+    {
+      "name": "an agent with a task of another issue than its own",
+      "reader": "AgentAnswer",
+      "is": "AgentIdentity",
+      "line": {
+        "id": "r-8",
+        "state": "ok",
+        "issue": "LEGION-208",
+        "role": "implementer",
+        "session": "f2a7a0a4-6c55-4f0e-8a3a-0f3b9f0e2d61",
+        "task_issue": "LEGION-311",
+        "attempt": "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
+        "launch": 2,
+        "binding_id": "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0",
+        "saved": "/work/.legion/saved"
+      }
+    },
+    {
+      "name": "an agent between two tasks",
+      "reader": "AgentAnswer",
+      "is": "AgentIdentity",
+      "line": {
+        "id": "r-8",
+        "state": "ok",
+        "issue": "LEGION-208",
+        "role": "implementer",
+        "session": "f2a7a0a4-6c55-4f0e-8a3a-0f3b9f0e2d61",
+        "saved": "/work/.legion/saved"
+      }
+    },
+    {
+      "name": "the controller, which has no issue",
+      "reader": "AgentAnswer",
+      "is": "AgentIdentity",
+      "line": {
+        "id": "r-8",
+        "state": "ok",
+        "role": "controller",
+        "session": "0c7d5f0e-9b7a-4f43-9a55-bb1d5d7a9e02",
+        "saved": "/work/.legion/saved"
+      }
+    },
+    {
+      "name": "who am I, in a version that the launcher does not know",
+      "reader": "AgentAnswer",
+      "is": "VersionRefused",
+      "line": { "id": "r-8", "state": "refused", "code": "version", "supported": [1] }
+    },
+    {
+      "name": "the agent may start its task",
+      "reader": "StartTaskAnswer",
+      "is": "MayStart",
+      "line": {
+        "id": "r-9",
+        "state": "may-start",
+        "issue": "LEGION-311",
+        "task": "build-api",
+        "attempt": "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
+        "launch": 2,
+        "binding_id": "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0"
+      }
+    },
+    {
+      "name": "the agent has nothing to do now",
+      "reader": "StartTaskAnswer",
+      "is": "MustWait",
+      "line": {
+        "id": "r-9",
+        "state": "wait",
+        "reason": "The project is paused. You get a message when your task can start."
+      }
+    },
+    {
+      "name": "no task waits",
+      "reader": "StartTaskAnswer",
+      "is": "NoTask",
+      "line": { "id": "r-9", "state": "none" }
+    },
+    {
+      "name": "may I start, in a version that the launcher does not know",
+      "reader": "StartTaskAnswer",
+      "is": "VersionRefused",
+      "line": { "id": "r-9", "state": "refused", "code": "version", "supported": [1] }
+    },
+    {
+      "name": "the final answer to the wait",
+      "reader": "DeclareWaitAnswer",
+      "is": "WaitAnswered",
+      "line": {
+        "id": "r-10",
+        "state": "answered",
+        "status": 200,
+        "body": "{\"id\":\"0b9f3c0e-52f5-4f0b-8f5a-2d8f6a3b7c10\",\"current\":true}\n"
+      }
+    },
+    {
+      "name": "the wait is saved and has no final answer yet",
+      "reader": "DeclareWaitAnswer",
+      "is": "WaitSaved",
+      "line": { "id": "r-10", "state": "saved" }
+    },
+    {
+      "name": "a wait in a version that the launcher does not know",
+      "reader": "DeclareWaitAnswer",
+      "is": "VersionRefused",
+      "line": { "id": "r-10", "state": "refused", "code": "version", "supported": [1] }
+    },
+    {
+      "name": "the file of a report",
+      "reader": "SavedRequest",
+      "is": "SavedReport",
+      "line": {
+        "v": 1,
+        "key": "9d2f6b1a-7c3e-4d58-a1b2-c3d4e5f60718",
+        "kind": "report",
+        "method": "PUT",
+        "path": "/api/v2/issues/LEGION-311/runs/3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d/report",
+        "body": "{\"launch\": 2, \"summary\": \"Built <the> API & its tests\",\n  \"body\": \"\"}",
+        "issue": "LEGION-311",
+        "attempt": "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
+        "launch": 2,
+        "binding_id": "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0",
+        "session": "f2a7a0a4-6c55-4f0e-8a3a-0f3b9f0e2d61",
+        "saved_at": "2026-12-28T06:52:42.123Z"
+      }
+    },
+    {
+      "name": "the file of a declared wait",
+      "reader": "SavedRequest",
+      "is": "SavedWait",
+      "line": {
+        "v": 1,
+        "key": "0b9f3c0e-52f5-4f0b-8f5a-2d8f6a3b7c10",
+        "kind": "wait",
+        "body": "{\"waiting_on\":\"the check result\",\"wake_at\":\"2026-12-28T08:00:00Z\",\"own_job\":false}",
+        "issue": "LEGION-311",
+        "attempt": "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
+        "launch": 2,
+        "binding_id": "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0",
+        "session": "f2a7a0a4-6c55-4f0e-8a3a-0f3b9f0e2d61",
+        "saved_at": "2026-12-28T06:52:42Z"
+      }
+    },
+    {
+      "name": "the body of a wait for something outside the pod",
+      "reader": "WaitBody",
+      "is": "WaitBody",
+      "line": {
+        "waiting_on": "the check result",
+        "wake_at": "2026-12-28T08:00:00Z",
+        "own_job": false
+      }
+    },
+    {
+      "name": "the body of a wait for the agent's own job, with a time in another zone",
+      "reader": "WaitBody",
+      "is": "WaitBody",
+      "line": {
+        "waiting_on": "the benchmark",
+        "wake_at": "2026-12-28T10:00:00+02:00",
+        "own_job": true
+      }
+    },
+    {
+      "name": "the file of a final answer",
+      "reader": "SavedAnswer",
+      "is": "SavedAnswer",
+      "line": {
+        "status": 422,
+        "body": "{\"error\":\"summary is required\",\"code\":\"MISSING_FIELD\"}\n",
+        "at": "2026-12-28T06:52:43Z"
+      }
+    },
+    {
+      "name": "a request with fields that the launcher does not know",
+      "reader": "Request",
+      "is": "ConversationRequest",
+      "line": {
+        "v": 1,
+        "V": 2,
+        "id": "r-5",
+        "ID": "r-6",
+        "kind": "conversation",
+        "later": { "a": [1] }
+      },
+      "reads": { "v": 1, "id": "r-5", "kind": "conversation" }
+    },
+    {
+      "name": "an answer with fields that the plugin does not know",
+      "reader": "ConversationAnswer",
+      "is": "ConversationOpen",
+      "line": {
+        "id": "r-5",
+        "state": "open",
+        "conversation": "7a0c1b52-6a0e-4a86-8d5c-1f0c6d1f3e11",
+        "cwd": "/work/legion",
+        "ended": { "turn": "turn-7", "reason": "completed", "cost": 0.25 },
+        "later": null
+      },
+      "reads": {
+        "id": "r-5",
+        "state": "open",
+        "conversation": "7a0c1b52-6a0e-4a86-8d5c-1f0c6d1f3e11",
+        "cwd": "/work/legion",
+        "ended": { "turn": "turn-7", "reason": "completed" }
+      }
+    },
+    {
+      "name": "an answer with a field that differs from a known one only in its capitals",
+      "reader": "TurnAnswer",
+      "is": "TurnBusy",
+      "line": { "id": "r-1", "state": "busy", "turn": "turn-6", "Turn": "turn-5" },
+      "reads": { "id": "r-1", "state": "busy", "turn": "turn-6" }
+    }
+  ],
+  "refused": [
+    {
+      "name": "a turn in a later version, whose other fields can have changed",
+      "reader": "Request",
+      "line": { "v": 2, "id": "r-20", "kind": "turn", "prompt": "hello" },
+      "version": 2
+    },
+    {
+      "name": "a request of a kind that only a later version has",
+      "reader": "Request",
+      "line": { "v": 2, "id": "r-21", "kind": "compact" },
+      "version": 2
+    },
+    {
+      "name": "a saved request of a later version",
+      "reader": "SavedRequest",
+      "line": { "v": 2, "key": "9d2f6b1a-7c3e-4d58-a1b2-c3d4e5f60718", "kind": "report" },
+      "version": 2
+    },
+    {
+      "name": "a saved report of a launch that is not from 1",
+      "reader": "SavedRequest",
+      "line": {
+        "v": 1,
+        "key": "k",
+        "kind": "report",
+        "method": "PUT",
+        "path": "/p",
+        "body": "{}",
+        "issue": "LEGION-208",
+        "attempt": "a",
+        "launch": 0,
+        "binding_id": "b",
+        "session": "s",
+        "saved_at": "2026-12-28T06:52:42Z"
+      }
+    },
+    {
+      "name": "a saved report with a time that is not RFC 3339",
+      "reader": "SavedRequest",
+      "line": {
+        "v": 1,
+        "key": "k",
+        "kind": "report",
+        "method": "PUT",
+        "path": "/p",
+        "body": "{}",
+        "issue": "LEGION-208",
+        "attempt": "a",
+        "launch": 1,
+        "binding_id": "b",
+        "session": "s",
+        "saved_at": "today"
+      }
+    },
+    {
+      "name": "a saved wait of a launch that is not from 1",
+      "reader": "SavedRequest",
+      "line": {
+        "v": 1,
+        "key": "k",
+        "kind": "wait",
+        "body": "{}",
+        "issue": "LEGION-208",
+        "attempt": "a",
+        "launch": 0,
+        "binding_id": "b",
+        "session": "s",
+        "saved_at": "2026-12-28T06:52:42Z"
+      }
+    },
+    {
+      "name": "a saved wait with a time that is not RFC 3339",
+      "reader": "SavedRequest",
+      "line": {
+        "v": 1,
+        "key": "k",
+        "kind": "wait",
+        "body": "{}",
+        "issue": "LEGION-208",
+        "attempt": "a",
+        "launch": 1,
+        "binding_id": "b",
+        "session": "s",
+        "saved_at": "today"
+      }
+    },
+    {
+      "name": "a request with no version",
+      "reader": "Request",
+      "line": { "id": "r-22", "kind": "agent" }
+    },
+    {
+      "name": "a request with no id",
+      "reader": "Request",
+      "line": { "v": 1, "kind": "agent" }
+    },
+    {
+      "name": "a kind that version 1 does not have, with the fields of each kind that it has",
+      "reader": "Request",
+      "line": {
+        "v": 1,
+        "id": "r-23",
+        "kind": "compact",
+        "conversation": "c",
+        "message": "m",
+        "blocks": [],
+        "turn": "turn-7",
+        "key": "k"
+      }
+    },
+    {
+      "name": "a turn whose message is null",
+      "reader": "Request",
+      "line": {
+        "v": 1,
+        "id": "r-24",
+        "kind": "turn",
+        "conversation": "c",
+        "message": null,
+        "blocks": []
+      }
+    },
+    {
+      "name": "a turn with a block that ACP does not have",
+      "reader": "Request",
+      "line": {
+        "v": 1,
+        "id": "r-25",
+        "kind": "turn",
+        "conversation": "c",
+        "message": "m",
+        "blocks": [
+          {
+            "type": "video",
+            "text": "t",
+            "data": "AAEC",
+            "mimeType": "video/mp4",
+            "name": "n",
+            "uri": "file:///v.mp4",
+            "resource": { "uri": "file:///v.mp4", "blob": "AAEC" }
+          }
+        ]
+      }
+    },
+    {
+      "name": "started with no proof",
+      "reader": "TurnAnswer",
+      "line": { "id": "r-1", "state": "started", "turn": "turn-7" }
+    },
+    {
+      "name": "started with a proof that nobody defined",
+      "reader": "TurnAnswer",
+      "line": { "id": "r-1", "state": "started", "turn": "turn-7", "proof": "shown" }
+    },
+    {
+      "name": "refused with a code that nobody defined",
+      "reader": "TurnAnswer",
+      "line": { "id": "r-1", "state": "refused", "code": "asleep" }
+    },
+    {
+      "name": "busy with no turn",
+      "reader": "TurnAnswer",
+      "line": { "id": "r-1", "state": "busy" }
+    },
+    {
+      "name": "an answer that belongs to another request, with the fields of each answer to turn",
+      "reader": "TurnAnswer",
+      "line": {
+        "id": "r-1",
+        "state": "stopped",
+        "turn": "turn-7",
+        "proof": "turn",
+        "code": "closing",
+        "supported": [1]
+      }
+    },
+    {
+      "name": "an end of a turn with a reason that nobody defined",
+      "reader": "ConversationAnswer",
+      "line": {
+        "id": "r-5",
+        "state": "open",
+        "conversation": "c",
+        "cwd": "/",
+        "ended": { "turn": "turn-7", "reason": "tired" }
+      }
+    },
+    {
+      "name": "an optional field that is null",
+      "reader": "ConversationAnswer",
+      "line": { "id": "r-5", "state": "open", "conversation": "c", "cwd": "/", "turn": null }
+    },
+    {
+      "name": "may-start with no launch, so the task could be read for an older one",
+      "reader": "StartTaskAnswer",
+      "line": { "id": "r-9", "state": "may-start", "issue": "LEGION-208", "task": "build-api" }
+    },
+    {
+      "name": "may-start with a launch that is not from 1",
+      "reader": "StartTaskAnswer",
+      "line": {
+        "id": "r-9",
+        "state": "may-start",
+        "issue": "LEGION-208",
+        "task": "build-api",
+        "attempt": "a",
+        "launch": 0,
+        "binding_id": "b"
+      }
+    },
+    {
+      "name": "a launch that is not from 1",
+      "reader": "AgentAnswer",
+      "line": {
+        "id": "r-8",
+        "state": "ok",
+        "role": "tester",
+        "session": "s",
+        "attempt": "a",
+        "launch": 0,
+        "binding_id": "b",
+        "saved": "/s"
+      }
+    },
+    {
+      "name": "a time to wake at with no seconds, which Go cannot read",
+      "reader": "WaitBody",
+      "line": { "waiting_on": "the check result", "wake_at": "2026-12-28T08:00Z", "own_job": false }
+    },
+    {
+      "name": "a wait that does not say whether it is for the agent's own job",
+      "reader": "WaitBody",
+      "line": { "waiting_on": "the benchmark", "wake_at": "2026-12-28T08:00:00Z" }
+    },
+    {
+      "name": "a wait that says as a text whether it is for the agent's own job",
+      "reader": "WaitBody",
+      "line": {
+        "waiting_on": "the benchmark",
+        "wake_at": "2026-12-28T08:00:00Z",
+        "own_job": "true"
+      }
+    },
+    {
+      "name": "a saved time that is not RFC 3339",
+      "reader": "SavedAnswer",
+      "line": { "status": 200, "body": "{}", "at": "28 December 2026" }
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "jsaudit",
+    srcs = ["jsaudit.go"],
+    importpath = "github.com/sjawhar/envoy/internal/jsaudit",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "jsaudit_test",
+    size = "small",
+    srcs = ["jsaudit_test.go"],
+    deps = [
+        ":jsaudit",
+        "@com_github_nats_io_nats_server_v2//server",
+        "@com_github_stretchr_testify//require",
+    ],
+)

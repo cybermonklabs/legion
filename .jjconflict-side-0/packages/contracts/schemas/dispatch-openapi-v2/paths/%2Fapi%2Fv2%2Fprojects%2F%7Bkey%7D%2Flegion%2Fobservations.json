@@ -1,0 +1,117 @@
+{
+  "get": {
+    "description": "Recorded Legion field changes, without calling a daemon or writing state. Stored history stays readable without a configured daemon. Required RFC3339 from and to select [from,to): from is inclusive, to exclusive, equal bounds select nothing, and reversed bounds are refused. Stored times have microsecond precision: each bound is rounded upward to a microsecond for comparison, preserving exact half-open boundaries with finer fractional seconds. Optional compare_from and compare_to must be paired and select the union of both half-open windows, with overlapping rows returned once. Optional issue and field are exact filters on both windows, with no trimming or normalization; absent issue selects all issues and present issue= selects the project-level empty key. Unknown issues and fields remain readable. Values stay JSON, including strings, numbers, booleans, arrays, objects and null tombstones. Each item contains only issue, field, value and observed_at, ordered by observed_at then internal insertion id, both ascending; id is not exposed. The response is {items,total,limit,offset}, with items always an array, total counting the full matching union before SQL paging, limit 1 to 1000 (default 1000), and offset 0 or more (default 0). An empty or out-of-range page retains total and items []. The count and page use separate read-committed statements, not a shared snapshot across counts or requests; late inserts can shift offset pages. For completeness, restart the same bounded window and deduplicate by (issue,field,observed_at). This returns recorded changes only, with no automatic opening snapshot or invented state. 400 INVALID_QUERY for missing, empty, malformed or reversed windows, an incomplete comparison pair, malformed query encoding or repeated window/filter keys; 400 INVALID_LIMIT or INVALID_OFFSET for invalid or repeated paging; 400 INVALID_PROJECT for a malformed project key, and 404 PROJECT_NOT_FOUND for an unknown project. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+    "operationId": "getApiV2ProjectsByKeyLegionObservations",
+    "parameters": [
+      {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "from",
+        "in": "query",
+        "required": true,
+        "schema": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      {
+        "name": "to",
+        "in": "query",
+        "required": true,
+        "schema": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      {
+        "name": "compare_from",
+        "in": "query",
+        "schema": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      {
+        "name": "compare_to",
+        "in": "query",
+        "schema": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      {
+        "name": "issue",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "field",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "limit",
+        "in": "query",
+        "schema": {
+          "default": 1000,
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "offset",
+        "in": "query",
+        "schema": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/PageOfLegionObservationItem"
+            }
+          }
+        }
+      },
+      "304": {
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+      }
+    },
+    "x-auth": "any"
+  }
+}

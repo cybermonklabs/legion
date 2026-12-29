@@ -1,0 +1,9 @@
+kind: Added
+body: >-
+  The `DispatchEvent` union and `DISPATCH_EVENT_TYPES` hold `pull_request.finalized`, whose payload
+  is `PullRequestFinalizedPayload`, and an issue event's payload may carry `close`, the
+  `IssueClosedDisposition` of an `issue.closed`. A `plan.recorded` plan's task may carry
+  `fixes_defect`, the defect report the task fixes.
+time: 2026-12-25T05:45:52Z
+custom:
+  Issue: INFRA-3570

@@ -301,6 +301,43 @@ func installNow(t *testing.T, service *Service, schema pmdoc.BlockSchema) {
 	}
 }
 
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAReadOfARoomWhoseLoadAnInstallOvertookAnswersTheInstalledSchemasSpelling(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, sizeSchema(t, true))
+	service, id := newResidentReadService(t, schemaInstallReplayDocument)
+	respelling := sizeSchema(t, false)
+	rendered, installed := false, false
+	service.afterLoadRendered = func(room string) {
+		rendered = rendered || room == id
+	}
+	service.afterLoadDeletesVerified = func(room string) {
+		if room != id || !rendered || installed {
+			return
+		}
+		installed = true
+		if err := pmdoc.Install(respelling); err != nil {
+			t.Errorf("install the schema that respells the task's size: %v", err)
+		}
+	}
+	if err := service.warmLiveDocument(t.Context(), id); err != nil {
+		t.Fatalf("load the room: %v", err)
+	}
+	if !installed {
+		t.Fatal("the room loaded with no install after its load's render")
+	}
+	room := service.srv.GetDoc(id)
+	if room == nil {
+		t.Fatal("the load left no resident room")
+	}
+	markdown, _, err := service.TextWithBlocks(t.Context(), id)
+	if want := strings.Replace(schemaInstallReplayDocument, `size="30"`, `size="30m"`, 1); err != nil || markdown != want {
+		t.Errorf("the read after the install answered %q (%v), want %q", markdown, err, want)
+	}
+	if service.srv.GetDoc(id) != room {
+		t.Error("the read was not of the room the install overtook")
+	}
+}
+
 // A resident room whose document stood outside the schema a commit was measured under admits a
 // socket once an install lets a callout hold a list again: the room's verdict from before the
 // install answers nothing after it.

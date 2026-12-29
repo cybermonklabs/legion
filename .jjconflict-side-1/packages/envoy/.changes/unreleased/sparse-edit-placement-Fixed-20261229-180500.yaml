@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Agent edits keep untouched Yjs items when blocks move around them. Conditional table
+  placement checks preserve their original refusal on a cold document, and a placement
+  trial no longer changes the original block IDs. Replaying an edit's own updates keeps
+  its authoring client while abandoned operations and external client collisions still
+  select a new client. Block-level mention reads preserve the whole reader's front-matter
+  context when used with the updated text reader.
+time: 2026-12-29T18:05:00Z

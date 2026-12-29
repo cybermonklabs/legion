@@ -1,0 +1,256 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestSessionDeliveryFramesStripThreadLoginsPerRecipient(t *testing.T) {
+	t.Parallel()
+	const subscriber = "frame-subscriber@example.com"
+	const named = "frame-named@example.com"
+	const sessions = `[
+		{"session_id":"s1","title":"limited","capabilities":["btw","aside","steer"],"last_seen":300},
+		{"session_id":"s2","title":"full","capabilities":["btw","aside","steer"],"last_seen":200},
+		{"session_id":"s3","title":"unbound","capabilities":["btw","aside","steer"],"last_seen":100}
+	]`
+	type deliveredFrame struct {
+		Target  string `json:"target_session"`
+		Payload struct {
+			Event struct {
+				Type    string `json:"type"`
+				Payload struct {
+					ThreadLogins []string `json:"thread_logins"`
+				} `json:"payload"`
+			} `json:"event"`
+		} `json:"payload"`
+	}
+	var mu sync.Mutex
+	var deliveries []deliveredFrame
+	listener, _ := newBroadcastListener(t, sessions, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
+			return false
+		}
+		var frame deliveredFrame
+		var request struct {
+			Target  string `json:"target_session"`
+			Payload string `json:"payload"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode session delivery request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return true
+		}
+		frame.Target = request.Target
+		if err := json.Unmarshal([]byte(request.Payload), &frame.Payload); err != nil {
+			t.Errorf("decode the event frame: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return true
+		}
+		mu.Lock()
+		deliveries = append(deliveries, frame)
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"event_id":"envelope-` + frame.Target + `","recipient":"` + frame.Target + `"}`))
+		return true
+	})
+	f := newAccessFixture(t, testServerOptions{envoyURL: listener.URL})
+	relayBesideServing(t, f.handler)
+	for _, login := range []string{subscriber, named} {
+		seedMember(t, f.database, f.deps, login, "full", "")
+	}
+	issue := f.project(t, "FRAMES")
+	for _, login := range []string{accessRestricted, subscriber, named} {
+		namedPersonStatus(t, "list frame participant", f.send(t, http.MethodPut,
+			"/api/v2/projects/FRAMES/access/persons/"+login, nil, accessOwner), http.StatusOK)
+	}
+	f.makePrivate(t, "FRAMES")
+	seedExec(t, f.database, "record authenticated session ties", `insert into session_owners (session_id, login) values ('s1', $1), ('s2', $2)`, accessRestricted, accessOwner)
+	for _, kind := range []string{"comment", "message"} {
+		path := "/api/v1/issues/" + issue + "/" + kind + "s"
+		root := f.send(t, http.MethodPost, path, map[string]string{
+			"body": "For [@Reader](dispatch://person/" + named + ").",
+		}, accessOwner)
+		namedPersonStatus(t, "store the readable thread with a visible name", root, http.StatusCreated)
+		var id string
+		if kind == "comment" {
+			id = decodeBody[model.Comment](t, root).ID
+		} else {
+			id = decodeBody[model.Message](t, root).ID
+		}
+		seedExec(t, f.database, "subscribe without naming the login", `
+			insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through, replied_at, last_reply_id)
+			values ($1, $2, $3, 'FRAMES', $4, now() - interval '1 day', now(), $2)
+		`, subscriber, id, kind, issue)
+		for _, session := range []string{"s1", "s2", "s3"} {
+			var input map[string]any
+			if kind == "comment" {
+				input = map[string]any{"body": "Read the notes.", "reply_to": id,
+					"mentions": []map[string]string{{"target": "session:" + session, "delivery": "btw"}}}
+			} else {
+				input = map[string]any{"body": "Read the notes.", "in_reply_to": id, "target": "session:" + session, "delivery": "steer"}
+			}
+			namedPersonStatus(t, "send the "+kind+" reply", f.send(t, http.MethodPost, path, input, accessOwner), http.StatusCreated)
+		}
+	}
+	testwait.Until(t, "the six targeted session frames to arrive", func() (int, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(deliveries), len(deliveries) >= 6
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	for _, kind := range []string{"comment", "message"} {
+		for _, session := range []string{"s1", "s2", "s3"} {
+			at := slices.IndexFunc(deliveries, func(frame deliveredFrame) bool {
+				return frame.Target == session && strings.HasPrefix(frame.Payload.Event.Type, kind+".")
+			})
+			if at < 0 {
+				t.Errorf("missing %s frame for %s: %+v", kind, session, deliveries)
+				continue
+			}
+			logins := deliveries[at].Payload.Event.Payload.ThreadLogins
+			if kind == "message" {
+				if len(logins) != 0 {
+					t.Errorf("message frame for %s unexpectedly carries logins %q", session, logins)
+				}
+				continue
+			}
+			if slices.Contains(logins, subscriber) != (session == "s2") || slices.Contains(logins, named) != (session != "s3") || session == "s3" && len(logins) != 0 {
+				t.Errorf("%s frame for %s carries %q; want known names only, full audience for s2 and none for s3", kind, session, logins)
+			}
+		}
+	}
+}
+
+func TestTheRelayChecksItsDeadlineAfterReadingTheSessionAudience(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	listener, received := newMentionListener(t)
+	f := newAccessFixture(t, testServerOptions{envoyURL: listener.URL})
+	const subscriber = "deadline-subscriber@example.com"
+	seedMember(t, f.database, f.deps, subscriber, "full", "")
+	issue := f.project(t, "FRAMEBOUND")
+	path := "/api/v1/issues/" + issue + "/comments"
+	root := f.send(t, http.MethodPost, path, map[string]string{
+		"body": "For [@Reader](dispatch://person/" + accessFull + ").",
+	}, accessOwner)
+	namedPersonStatus(t, "store the audience-bearing thread", root, http.StatusCreated)
+	rootID := decodeBody[model.Comment](t, root).ID
+	seedExec(t, f.database, "subscribe to the thread without naming the login", `
+		insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through, replied_at, last_reply_id)
+		values ($1, $2, 'comment', 'FRAMEBOUND', $3, now() - interval '1 day', now(), $2)
+	`, subscriber, rootID, issue)
+	seedExec(t, f.database, "record the receiving session's authenticated person", `
+		insert into session_owners (session_id, login) values ('s1', $1)
+	`, accessOwner)
+	reply := f.send(t, http.MethodPost, path, map[string]any{
+		"body": "Read the notes.", "reply_to": rootID,
+		"mentions": []map[string]string{{"target": "session:s1", "delivery": "btw"}},
+	}, accessOwner)
+	namedPersonStatus(t, "commit the mentioned reply without running the relay", reply, http.StatusCreated)
+	replyID := decodeBody[model.Comment](t, reply).ID
+	logins, carried := threadLoginsOf(t, f.database, "comment.created", replyID)
+	if !carried || !slices.Contains(logins, subscriber) {
+		t.Fatalf("the reply's event carries thread_logins %q (present %v), want the subscriber %q", logins, carried, subscriber)
+	}
+	var now time.Time
+	if err := f.database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+		t.Fatalf("read the database clock: %v", err)
+	}
+	created := now.Add(-72*time.Hour + time.Minute)
+	seedExec(t, f.database, "date the untried attempt to one minute before its send bound", `
+		update comment_deliveries set created_at = $2, claimed_at = null where comment_id = $1
+	`, replyID, created)
+	seedExec(t, f.database, "date the untried intent to the same write", `
+		update delivery_intents set created_at = $2, claimed_at = null where post_id = $1
+	`, replyID, created)
+	intents := intentsOf(t, f.database, replyID)
+	if len(intents) != 1 {
+		t.Fatalf("the mentioned reply has %d intents, want one", len(intents))
+	}
+	intent := intents[0]
+	if intent.State != model.IntentPending || intent.AttemptCount != 0 || intent.FirstTriedAt != nil {
+		t.Fatalf("the intent before its first relay is %+v, want pending and untried", intent)
+	}
+	fake := clocktest.New(now)
+	callStore, pid := oneConnectionStoreOn(t, f.database.Pool.Config())
+	deps := f.deps
+	deps.Store, deps.Clock = callStore, fake
+	relay := relayOf(deps)
+	holder, err := f.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the audience query's lock holder: %v", err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `lock table public.session_owners in access exclusive mode`); err != nil {
+		t.Fatalf("hold the actual receiving-session audience query: %v", err)
+	}
+	type relayResult struct {
+		outcome model.IntentOutcome
+		err     error
+	}
+	answered := make(chan relayResult, 1)
+	done := make(chan struct{})
+	relayCtx, cancel := context.WithCancel(ctx)
+	testcleanup.Add(t, func() {
+		cancel()
+		_ = holder.Rollback(ctx)
+		testwait.Receive(t, "the audience-held relay to stop", done)
+	})
+	go func() {
+		defer close(done)
+		outcome, err := relay(relayCtx, intent, nil, model.Fence{})
+		answered <- relayResult{outcome: outcome, err: err}
+	}()
+	if answer, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
+		t.Fatalf("the relay answered %+v, %v before its actual audience query queued behind the lock", answer.outcome, answer.err)
+	}
+	var query string
+	if err := holder.QueryRow(ctx, `
+		select query from pg_stat_activity where datname = current_database() and pid = $1
+	`, pid).Scan(&query); err != nil {
+		t.Fatalf("read the held relay's statement: %v", err)
+	}
+	if !strings.Contains(query, "from public.session_owners tied") {
+		t.Fatalf("the relay waits in %q, want its receiving-session audience query", query)
+	}
+	fake.Set(created.Add(72*time.Hour + time.Second))
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release the audience query after the send bound: %v", err)
+	}
+	answer := testwait.Receive(t, "the relay to settle after its audience query crosses the send bound", answered)
+	if answer.err != nil {
+		t.Fatalf("relay the audience-held intent: %v", answer.err)
+	}
+	if sends := received.sent(); len(sends) != 0 {
+		t.Errorf("the listener received %d send request(s) after audience preparation crossed the 72-hour bound, want none: %+v", len(sends), sends)
+	}
+	if !answer.outcome.Settled || answer.outcome.State != model.IntentFailed || answer.outcome.Retry {
+		t.Errorf("the relay answered %+v, want a settled failed intent without a retry", answer.outcome)
+	}
+	const pastBound = "not sent: the relay could not send it within 72 hours of its write"
+	stored := intentsOf(t, f.database, replyID)[0]
+	if stored.State != model.IntentFailed || stored.SettledAt == nil || stored.NextAttemptAt != nil ||
+		stored.LastError == nil || !strings.HasPrefix(*stored.LastError, pastBound) {
+		t.Errorf("the intent after the audience query is %+v, want past-bound failure with %q", stored, pastBound)
+	}
+	attempt, err := loadCommentDelivery(ctx, f.database.Pool, replyID, "session:s1", intent.Attempt)
+	if err != nil {
+		t.Fatalf("read the audience-held attempt: %v", err)
+	}
+	if attempt.State != model.DeliveryStateFailed || attempt.Error == nil || !strings.HasPrefix(*attempt.Error, pastBound) {
+		t.Errorf("the attempt after the audience query is %+v, want past-bound failure with %q", attempt, pastBound)
+	}
+}

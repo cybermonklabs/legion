@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Current issue lists accept `include=billing_owner_email` and return the nullable billing owner
+  on each issue in the page.
+time: 2026-12-25T04:52:43Z
+custom:
+    Issue: INFRA-4518

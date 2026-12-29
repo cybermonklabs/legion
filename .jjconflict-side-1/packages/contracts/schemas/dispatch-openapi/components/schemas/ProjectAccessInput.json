@@ -1,0 +1,17 @@
+{
+  "properties": {
+    "owner": {
+      "description": "The email of the full member, signed in, to give the project to.",
+      "type": "string"
+    },
+    "visibility": {
+      "description": "public: every full member sees the project. private: its owner and the people its list names alone see it; refused 409 PRIVATE_SWITCH_UNAVAILABLE in this release.",
+      "enum": [
+        "public",
+        "private"
+      ],
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

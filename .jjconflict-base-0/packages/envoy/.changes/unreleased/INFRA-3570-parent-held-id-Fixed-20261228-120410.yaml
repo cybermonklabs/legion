@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  Dispatch credits a parent's pull request read through a fork to the fork's issue again. Since
+  attribution holds an issue only by the GitHub repository id the issue's project recorded, such a
+  pull request carried the parent's id, which the fork's project does not record, so Dispatch
+  credited it to no issue. A pull request held to its head repository (a parent's pull request read
+  through the fork its head is in, also where the App is installed on the parent) is now held by
+  GitHub's id of its head repository: a head in the fork whose id the project recorded credits the
+  issue, and a head in another repository that took the fork's name, or a head GitHub names no id
+  of, credits none. The head row stores that id in the new column
+  `pull_request_heads.held_repository_id` (migration `20261228115931`), and the pass over stored
+  pull requests holds such a row by it in place of the pull request's own repository id.
+time: 2026-12-28T12:04:10Z
+custom:
+    Issue: INFRA-3570

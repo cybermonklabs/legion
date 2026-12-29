@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The bundled `dispatch config` command reads and changes Dispatch settings.
+  `dispatch project-update` and the add and remove actions of `dispatch architecture-source` and
+  `dispatch spec-source` are retired: `dispatch config` makes those writes.
+time: 2026-12-22T06:30:31Z
+custom:
+  Issue: pr11919

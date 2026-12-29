@@ -14,8 +14,11 @@ body: |-
   the write the loss check of the text it wrote, so an edit's `lost_ops` and a later version's
   refusal of lost text answer as they did before. Footnote reads return the retryable refusal
   instead of omitting definitions.
-  Overtaken index and excerpt work stays owed
-  without failure backoff. A settlement that has stamped ids but written no repairs stores the
+  After an install, browser commits classify content with the previous rendering's document
+  context, preserving footnote labels and unchanged blocks' spelling. The room retains the
+  whole rendering under the installed schema. Overtaken index and excerpt work stays owed
+  without failure backoff; excerpt work requests another pass at the worker's minimum gap,
+  without needing another wake. A settlement that has stamped ids but written no repairs stores the
   stamp alone and schedules its next pass without closing the room or counting a failure.
   After repairs, it retries the version stage once more and keeps the ordinary abandon path if
   that stage is overtaken again. A history

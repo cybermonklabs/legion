@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -560,7 +561,7 @@ func (s *Service) RunReferenceExcerptReconciliation(ctx context.Context, leases 
 func (s *Service) runReferenceExcerptReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}, schedule excerptSchedule) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	marked := false
-	duty.RunWoken(ctx, duty.WokenLoop{
+	duty.RunWokenFenced(ctx, duty.WokenLoop{
 		Lease:   ReferenceExcerptLease,
 		Leases:  leases,
 		Logger:  s.logger,
@@ -600,7 +601,7 @@ func (s *Service) markStaleExcerpts(ctx context.Context) bool {
 }
 
 func (s *Service) reconcileExcerptPass(ctx context.Context, schedule excerptSchedule) time.Time {
-	documents, full, err := s.reconcileReferenceExcerpts(ctx, schedule.retryBase)
+	documents, full, undeferred, overtaken, err := s.reconcileReferenceExcerpts(ctx, schedule.retryBase)
 	if documents > 0 {
 		s.log().Info("dispatch: reconciled reference excerpts", "documents", documents)
 	}
@@ -610,19 +611,10 @@ func (s *Service) reconcileExcerptPass(ctx context.Context, schedule excerptSche
 	case err != nil:
 		s.log().Error("dispatch: reconcile reference excerpts", "error", err)
 		return s.clock.Now().Add(schedule.retryBase)
-	case full:
+	case full || overtaken:
 		return s.clock.Now()
 	}
-	var next time.Time
-	if judged := s.excerptMoment(); judged == nil {
-		next, err = refs.NextExcerptRetry(ctx, s.store.Pool)
-	} else {
-		var wait time.Duration
-		var owed bool
-		if wait, owed, err = refs.NextExcerptRetryAt(ctx, s.store.Pool, judged); err == nil && owed {
-			next = s.clock.Now().Add(wait)
-		}
-	}
+	next, err := s.nextExcerptRetry(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
 			return time.Time{}
@@ -630,7 +622,38 @@ func (s *Service) reconcileExcerptPass(ctx context.Context, schedule excerptSche
 		s.log().Error("dispatch: reconcile reference excerpts", "error", err)
 		return s.clock.Now().Add(schedule.retryBase)
 	}
+	if retry := s.clock.Now().Add(schedule.retryBase); undeferred && (next.IsZero() || retry.Before(next)) {
+		return retry
+	}
 	return next
+}
+
+func (s *Service) nextExcerptRetry(ctx context.Context) (time.Time, error) {
+	tx, err := duty.BeginFenced(ctx, s.store.Pool, pgx.TxOptions{})
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var next time.Time
+	if judged := s.excerptMoment(); judged == nil {
+		next, err = refs.NextExcerptRetry(ctx, tx)
+	} else {
+		var wait time.Duration
+		var owed bool
+		if wait, owed, err = refs.NextExcerptRetryAt(ctx, tx, judged); err == nil && owed {
+			next = s.clock.Now().Add(wait)
+		}
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	return next, tx.Commit(ctx)
+}
+
+type fencedExecer struct{ db duty.Writer }
+
+func (f fencedExecer) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	return duty.ExecFenced(ctx, f.db, sql, args...)
 }
 
 func (s *Service) excerptMoment() *time.Time {
@@ -638,17 +661,20 @@ func (s *Service) excerptMoment() *time.Time {
 }
 
 func (s *Service) ReconcileReferenceExcerpts(ctx context.Context) (documents int, full bool, err error) {
-	return s.reconcileReferenceExcerpts(ctx, referenceExcerptSchedule.retryBase)
+	documents, full, _, _, err = s.reconcileReferenceExcerpts(ctx, referenceExcerptSchedule.retryBase)
+	return documents, full, err
 }
 
-func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time.Duration) (documents int, full bool, err error) {
+func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time.Duration) (documents int, full, undeferred, overtaken bool, err error) {
 	drifted, err := refs.DriftedExcerptsAt(ctx, s.store.Pool, referenceExcerptBatch, s.excerptMoment())
 	if err != nil {
-		return 0, false, err
+		return 0, false, false, false, err
 	}
+	writes := fencedExecer{s.store.Pool}
 	moved := 0
 	deferDocument := func(document refs.ExcerptDrift) {
-		if err := refs.DeferExcerptsAt(ctx, s.store.Pool, document.FromID, document.Version, retryBase, referenceExcerptRetryCeiling, s.excerptMoment()); err != nil {
+		if err := refs.DeferExcerptsAt(ctx, writes, document.FromID, document.Version, retryBase, referenceExcerptRetryCeiling, s.excerptMoment()); err != nil {
+			undeferred = true
 			if ctx.Err() == nil {
 				s.log().Error("dispatch: reference excerpt reconciliation could not defer a document; the next batch reads it again",
 					"artifact", document.FromID, "error", err)
@@ -664,8 +690,9 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 		markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, document.FromID)
 		switch {
 		case ctx.Err() != nil:
-			return documents, false, ctx.Err()
-		case errors.Is(err, ErrSchemaChangedDuringRead):
+			return documents, false, undeferred, overtaken, ctx.Err()
+		case errors.Is(err, ErrSchemaChangedDuringRead), err != nil && pmdoc.ServedSchema() != schema:
+			overtaken = true
 			continue
 		case errors.Is(err, ErrDocNewerContent):
 			s.log().Warn("dispatch: reference excerpt reconciliation deferred a document holding an element this build cannot read; its mentions stay owed for a build that reads it",
@@ -684,7 +711,11 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 			record, err := refs.ReadIndexedVersion(ctx, s.store.Pool, document.FromID, document.Version)
 			if err != nil {
 				if ctx.Err() != nil {
-					return documents, false, ctx.Err()
+					return documents, false, undeferred, overtaken, ctx.Err()
+				}
+				if pmdoc.ServedSchema() != schema {
+					overtaken = true
+					continue
 				}
 				s.log().Error("dispatch: reference excerpt reconciliation deferred a document whose version's writer it could not read",
 					"artifact", document.FromID, "version", document.Version, "error", err)
@@ -701,10 +732,14 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 			s.afterExcerptRead(document.FromID)
 		}
 		outcome, err := s.recordReconciledExcerpts(ctx, document, excerpts, cut, schema)
+		if err != nil && ctx.Err() != nil {
+			return documents, false, undeferred, overtaken, ctx.Err()
+		}
+		if (err != nil || outcome == excerptReadMismatch) && pmdoc.ServedSchema() != schema {
+			overtaken = true
+			continue
+		}
 		if err != nil {
-			if ctx.Err() != nil {
-				return documents, false, ctx.Err()
-			}
 			s.log().Error("dispatch: reference excerpt reconciliation deferred a document it could not record",
 				"artifact", document.FromID, "error", err)
 			deferDocument(document)
@@ -715,6 +750,7 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 			moved++
 			continue
 		case excerptOvertaken:
+			overtaken = true
 			continue
 		case excerptReadMismatch:
 			s.log().Warn("dispatch: reference excerpt reconciliation deferred a document whose read was not the text of the version it listed; its mentions stay as they were",
@@ -725,13 +761,13 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 		documents++
 		moved++
 		if document.BackedOff {
-			if err := refs.ClearExcerptBackoff(ctx, s.store.Pool, document.FromID); err != nil && ctx.Err() == nil {
+			if err := refs.ClearExcerptBackoff(ctx, writes, document.FromID); err != nil && ctx.Err() == nil {
 				s.log().Error("dispatch: reference excerpt reconciliation could not clear a document's backoff",
 					"artifact", document.FromID, "error", err)
 			}
 		}
 	}
-	return documents, len(drifted) == referenceExcerptBatch && moved > 0, nil
+	return documents, len(drifted) == referenceExcerptBatch && moved > 0, undeferred, overtaken, nil
 }
 
 type excerptRecordOutcome int
