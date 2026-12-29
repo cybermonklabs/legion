@@ -159,6 +159,8 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The wrapper sets `PLAYWRIGHT_BROWSERS_PATH` to the repository's root, so Playwright launches the declared browser and downloads nothing.
   Bazel also fetches the Debian libraries and fonts in `bazel/chromium-runtime.lock.json` by SHA-256.
   The Chromium launchers use those runfiles without changing what other test processes load.
+  Every browser launcher that `bazel/chromium.bzl` writes, Firefox's and WebKit's included, sets `FONTCONFIG_FILE` to its repository's own `fonts.conf` and unsets `FONTCONFIG_PATH` and `FONTCONFIG_SYSROOT`, so an inherited `FONTCONFIG_FILE` reaches no browser and the build machine's fonts never draw a page.
+  A test that needs another set of fonts, such as the Inbox test that draws each thread type's mark in a browser with no font installed (`packages/dispatch/e2e/inbox-thread-type.e2e.ts`), names its own file in `LEGION_TEST_FONTCONFIG_FILE` in the environment it launches the browser with; the launcher takes that file in place of the repository's, and every other test keeps the declared fonts.
   Fetching the repository needs no libraries or fonts from the build machine.
   To run Chromium, the machine still supplies Linux and its glibc loader and runtime.
   It has an x86_64 build alone, so a test that names it carries the `x86_64` tag; the Dispatch browser targets that run Playwright on the host through `bazel/bun/runner.sh` name it (`packages/dispatch/BUILD.bazel#_HOST_BROWSER_TOOLS`).
