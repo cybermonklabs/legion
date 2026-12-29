@@ -119,8 +119,8 @@ To read where it stands:
 
 `envoy-dispatch versions-repack-check --source-url-file <path> --pg-bin <dir> [--documents 100] [--min-versions 10000] [--max-text-bytes 32GiB] [--batch-bytes 16MiB] [--connect-for 30m] [--stop-after 2]` runs the pass over a copy of the documents of a database that hold the most versions, in a PostgreSQL cluster of its own that it makes from the binaries `--pg-bin` names and removes at its end, and compares what each version reads before and after.
 Of those documents it copies each one whose text fits within `--max-text-bytes` beside the ones before it, leaves out one whose text would pass it, and goes on to the next.
-At its start it deletes the directories that a killed run of the same user left: `versions-repack-check-…` under `$TMPDIR`, and `/tmp/vrc-…` where that run had its socket there.
-It leaves a directory that holds a file no run makes, and names it on standard error.
+At its start it names on standard error each directory that a killed run of the same user left: `versions-repack-check-…` under `$TMPDIR`, and `/tmp/vrc-…` where that run had its socket there.
+The one under `$TMPDIR` can hold document text, so delete each directory that the command names.
 It reads the source database's URL only from the file `--source-url-file` names, and prints how many documents it copied and how many it left out for size, counts, byte totals, the time to read the oldest version of the longest run of equal versions, and digests, never a version's text.
 It reads the source on one connection, in short `SELECT` statements outside any transaction, each read whole before the copy is written: the choice of documents, then each document's versions up to the highest the choice read, in batches of at most `--batch-bytes` of stored bytes.
 The stored-byte total includes every variable-size column of the copied version rows, including summaries, authors and task-run maps when the source schema holds them; a row larger than the batch limit is read alone.

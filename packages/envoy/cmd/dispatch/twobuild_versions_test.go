@@ -16,7 +16,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -788,14 +787,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	builds := newTwoBuildsOnThePreviousSchema(t)
-	restore := readBackRestores(t)
-	var tools storetest.Clients
-	if restore {
-		dispatchSlots.reserve(t, 3)
-		tools = storetest.RequireClients(t, builds.database)
-	} else {
-		dispatchSlots.reserve(t, 2)
-	}
+	dispatchSlots.reserve(t, 2)
 	env := map[string]string{blockIndexWakeSetting: "1"}
 	previous := builds.startPrevious(t, env)
 	previousRecords := hasTable(t, builds.database, "artifact_version_forms")
@@ -889,6 +881,36 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	previousReading := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, previous))
 	world.requirePlanTaskIdentities(t, "the current build after the pass", currentReading)
 	world.requirePlanTaskIdentities(t, "the previous build beside it after the pass", previousReading)
+	t.Run("the plan's task identities read through deltas without saved starts", func(t *testing.T) {
+		if _, err := builds.database.Pool.Exec(ctx, `
+			update artifact_version_forms f set task_run_starts = null
+			from artifact_versions v where v.id = f.version_id and v.artifact_id = $1::uuid
+		`, world.plan.id); err != nil {
+			t.Fatalf("remove the plan's saved task run starts: %v", err)
+		}
+		requireNoStarts := func() {
+			t.Helper()
+			var saved int
+			if err := builds.database.Pool.QueryRow(ctx, `
+				select count(*) from artifact_version_forms f join artifact_versions v on v.id = f.version_id
+				where v.artifact_id = $1::uuid and f.task_run_starts is not null
+			`, world.plan.id).Scan(&saved); err != nil || saved != 0 {
+				t.Fatalf("the plan holds %d saved task run maps, want none: %v", saved, err)
+			}
+		}
+		var identities []versionRead
+		for _, read := range reads {
+			if strings.Contains(read.target, "task-identities=true") {
+				identities = append(identities, read)
+			}
+		}
+		requireNoStarts()
+		for _, reader := range []*dispatchProcess{current, previous} {
+			reading := readEvery(identities, world.readThroughPlanIndexGap(t, builds.database, reader))
+			world.requirePlanTaskIdentities(t, "the "+builds.buildName(reader)+" without saved task run starts", reading)
+			requireNoStarts()
+		}
+	})
 	releasePlanIndex()
 	var problems []string
 	currentLines, additions := manifest.differences(currentReading, acrossBuilds)
@@ -994,12 +1016,6 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	if hash := approvalHash(t, builds, world.chain.id, approved.number, readBackReviewer); hash != hex.EncodeToString(approvedSum[:]) {
 		t.Errorf("%s version %d, written at the head through %s and approved by %s: the approval holds the content hash %q, where its text's SHA-256 is %s",
 			world.chain.name, approved.number, approved.how, readBackReviewer, hash, hex.EncodeToString(approvedSum[:]))
-	}
-
-	if restore {
-		checkTheRestore(t, builds, tools, world, reads, written)
-	} else {
-		t.Logf("%s=off: no restore subtest or its control here, beside the previous release, whose writes and reads leave the shard too little time for them; dispatch_twobuild_same_test runs them", readBackRestoreSetting)
 	}
 
 	t.Run("control: a manifest entry changed by one byte fails the comparison, naming its version and route", func(t *testing.T) {
@@ -1593,19 +1609,29 @@ func assertVersionForms(t *testing.T, database *store.Store) {
 	t.Logf("every version of %d documents is stored in the form the storage rule gives it, %d of them as deltas", len(documents), deltas)
 }
 
-const readBackRestoreSetting = "DISPATCH_TWOBUILD_READ_BACK_RESTORE"
-
-func readBackRestores(t *testing.T) bool {
-	t.Helper()
-	switch value := os.Getenv(readBackRestoreSetting); value {
-	case "":
-		return true
-	case "off":
-		return false
-	default:
-		t.Fatalf("%s=%q: want off, or unset", readBackRestoreSetting, value)
-		return false
+func TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore(t *testing.T) {
+	t.Parallel()
+	builds := newTwoBuildsOnThePreviousSchema(t)
+	dispatchSlots.reserve(t, 3)
+	tools := storetest.RequireClients(t, builds.database)
+	builds.startPrevious(t, map[string]string{blockIndexWakeSetting: "1"})
+	world := writePreviousWorld(t, builds)
+	awaitNothingOwed(t, builds.database)
+	builds.migrateLane(t, builds.executable)
+	env := versionPassEvery200ms()
+	env[blockIndexWakeSetting] = "1"
+	builds.startCurrent(t, env)
+	waitForVersionPass(t, builds.database)
+	assertVersionForms(t, builds.database)
+	awaitNothingOwed(t, builds.database)
+	awaitKeywordFillPast(t, builds.database, world.cut, store.TextVersionsRules)
+	for _, approval := range world.approvals {
+		approveVersion(t, builds.current(), readBackReviewer, approval.document.id, approval.number)
 	}
+	written, _ := writeHeadVersions(t, builds, world)
+	waitForVersionPass(t, builds.database)
+	assertVersionForms(t, builds.database)
+	checkTheRestore(t, builds, tools, world, world.reads(t), written)
 }
 
 func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, world *previousWorld, reads []versionRead, written []headVersion) {

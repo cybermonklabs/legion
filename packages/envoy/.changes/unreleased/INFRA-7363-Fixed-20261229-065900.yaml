@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `envoy-dispatch versions-repack-check` deletes nothing at its start: it names on standard error each directory that a killed run of the same user left, says which one can hold document text, and leaves each for the operator to delete.
+  It guessed before which of those directories a run had made, so it could delete a person's file in one, or leave copied text without saying so.
+  It puts its cluster's socket under `/tmp` for each `$TMPDIR` that is not an absolute path; before, such a run could not connect to its cluster, and a `$TMPDIR` that starts with `@` opened the cluster to the machine's other users until the run gave up.
+time: 2026-12-29T06:59:00Z
+custom:
+  Issue: INFRA-7363

@@ -23,6 +23,19 @@ import (
 
 var repackCheckCounts = regexp.MustCompile(`(?m)^versions-repack-check: documents=(\d+) versions=(\d+) old_form_before=(\d+) old_form_after=(\d+) changed=(\d+) longest_equal_run=(\d+)$`)
 
+func repackPgBin(t *testing.T) string {
+	t.Helper()
+	pgConfig, err := exec.LookPath("pg_config")
+	if err != nil {
+		testdb.SkipOutsideCI(t, "no pg_config on the PATH names PostgreSQL's binaries for the repack check's cluster: %v", err)
+	}
+	bindir, err := exec.Command(pgConfig, "--bindir").Output()
+	if err != nil {
+		t.Fatalf("pg_config --bindir: %v", err)
+	}
+	return strings.TrimSpace(string(bindir))
+}
+
 // TestTheRepackCheckRepacksACopyAndPrintsNoText runs the real binary's versions-repack-check on a
 // source database of the test's own: three documents of 40 versions, one of them a project's
 // document, whose texts each hold the word zanzibar and the version's number. The command reads
@@ -33,14 +46,7 @@ var repackCheckCounts = regexp.MustCompile(`(?m)^versions-repack-check: document
 // none out for size, never prints zanzibar, and leaves nothing under its TMPDIR.
 func TestTheRepackCheckRepacksACopyAndPrintsNoText(t *testing.T) {
 	t.Parallel()
-	pgConfig, err := exec.LookPath("pg_config")
-	if err != nil {
-		testdb.SkipOutsideCI(t, "no pg_config on the PATH names PostgreSQL's binaries for the repack check's cluster: %v", err)
-	}
-	bindir, err := exec.Command(pgConfig, "--bindir").Output()
-	if err != nil {
-		t.Fatalf("pg_config --bindir: %v", err)
-	}
+	pgBin := repackPgBin(t)
 	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	source := storetest.Open(t)
 	ctx := context.Background()
@@ -95,7 +101,7 @@ func TestTheRepackCheckRepacksACopyAndPrintsNoText(t *testing.T) {
 	home := t.TempDir()
 
 	command := exec.Command(binary, "versions-repack-check", "--source-url-file", urlFile,
-		"--pg-bin", strings.TrimSpace(string(bindir)), "--min-versions", "100")
+		"--pg-bin", pgBin, "--min-versions", "100")
 	command.Dir = home
 	command.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home, "TMPDIR=" + tmp}
 	output, err := command.CombinedOutput()
@@ -140,5 +146,37 @@ func TestTheRepackCheckRepacksACopyAndPrintsNoText(t *testing.T) {
 	}
 	for _, entry := range left {
 		t.Errorf("versions-repack-check left %s in its TMPDIR", entry.Name())
+	}
+}
+
+// TestTheClusterOfARelativeTMPDIRServesAndLeavesNoDirectory: under a relative TMPDIR that starts
+// with @, the command's own cluster takes a connection on a socket under the short base, and once it
+// has stopped, neither its directory nor its socket's directory is left.
+func TestTheClusterOfARelativeTMPDIRServesAndLeavesNoDirectory(t *testing.T) {
+	pgBin := repackPgBin(t)
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("@scratch", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", "@scratch")
+
+	var said strings.Builder
+	cluster, err := startRepackCluster(t.Context(), pgBin)
+	if cluster != nil {
+		cluster.stop(&said)
+	}
+	if err != nil {
+		t.Fatalf("start a cluster under TMPDIR=@scratch: %v\n%s", err, said.String())
+	}
+	if base := filepath.Dir(cluster.socket); base != repackSocketBase {
+		t.Errorf("under TMPDIR=@scratch the cluster's socket was in %s, want it under %s", cluster.socket, repackSocketBase)
+	}
+	for _, path := range []string{cluster.dir, cluster.socket} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("%s is still there after the cluster stopped (%v), want it deleted", path, err)
+		}
+	}
+	if said.Len() != 0 {
+		t.Errorf("the cluster did not stop cleanly:\n%s", said.String())
 	}
 }

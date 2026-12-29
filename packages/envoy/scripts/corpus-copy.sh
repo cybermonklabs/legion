@@ -268,7 +268,6 @@ filter_dump() {
       exit 1
     }
     copying {
-      # pg_dump escapes CR and cannot store NUL. Keep the COPY boundary identical for awk and psql.
       if (index($0, "\r") || index($0, nul)) refuse("unexpected byte in COPY data")
       if ($0 == "\\.") copying = 0
       else if (mode == "versions") {
@@ -374,7 +373,6 @@ FROM corpus_restore.keys ORDER BY child::text, name;
 SELECT format('ALTER TABLE %s DROP CONSTRAINT %I', child, name) FROM corpus_restore.keys
 \gexec
 
--- Indexes owned by an identity constraint (primary, UNIQUE or EXCLUDE) are not secondary.
 CREATE TABLE corpus_restore.indexes AS
   SELECT i.indexrelid::regclass AS idx, pg_get_indexdef(i.indexrelid) AS definition
   FROM pg_index i JOIN corpus_restore.tables t ON t.rel = i.indrelid
@@ -382,7 +380,6 @@ CREATE TABLE corpus_restore.indexes AS
 SELECT format('DROP INDEX %s', idx) FROM corpus_restore.indexes
 \gexec
 
--- Follow the remaining inbound keys, exactly as TRUNCATE CASCADE does after the drop.
 WITH RECURSIVE reached(rel) AS (
   SELECT rel::oid FROM corpus_restore.tables
   UNION
@@ -410,6 +407,29 @@ load_rows() {
     fi
   done
   rm -f -- "$pg_data/corpus-copy-psql.log"
+  restore_version_texts
+}
+
+restore_version_texts() {
+  psql_copy >/dev/null <<'SQL'
+UPDATE public.artifact_version_forms f SET delta_base = newest.number
+  FROM public.artifact_versions v
+  JOIN (SELECT artifact_id, max(number) AS number FROM public.artifact_versions
+         WHERE markdown IS NOT NULL GROUP BY artifact_id) newest USING (artifact_id)
+ WHERE v.id = f.version_id AND v.markdown IS NULL AND f.delta_base > newest.number;
+DO $$
+DECLARE
+  v record;
+BEGIN
+  FOR v IN SELECT artifact_id, number FROM public.artifact_versions ORDER BY artifact_id, number LOOP
+    PERFORM public.artifact_version_text(v.artifact_id, v.number);
+  END LOOP;
+EXCEPTION WHEN OTHERS THEN
+  RAISE EXCEPTION 'cannot read document % version %: %', v.artifact_id, v.number,
+    CASE WHEN SQLSTATE = 'XX001' THEN SQLERRM ELSE 'SQLSTATE ' || SQLSTATE END
+    USING ERRCODE = SQLSTATE;
+END $$;
+SQL
 }
 
 reset_sequences() {

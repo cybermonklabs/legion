@@ -119,11 +119,8 @@ func repackReaderURL(t *testing.T, source *store.Store, settings map[string]stri
 			t.Errorf("drop role %s: %v", role, err)
 		}
 	})
-	statements := []string{"grant dispatch_reader to " + role}
 	for setting, value := range settings {
-		statements = append(statements, "alter role "+role+" set "+setting+" = '"+value+"'")
-	}
-	for _, statement := range statements {
+		statement := "alter role " + role + " set " + setting + " = '" + value + "'"
 		if _, err := source.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
