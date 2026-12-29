@@ -92,6 +92,7 @@ import {
   type ToolArgumentsByOperation,
   type ToolSpec,
   toMessageMetadata,
+  withSpelledExpectsReply,
 } from "@legion/envoy-client/tool-contract"
 import {
   createEnvoyClient,
@@ -120,9 +121,10 @@ import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
-import { connect } from "nats"
+import { connect } from "@nats-io/transport-node"
 import { z } from "zod"
 import {
+  MOD_PLUGIN_NAME,
   type ModContentBlock,
   type ModEvent,
   WITHDRAWABLE_MESSAGE_LIMIT,
@@ -130,6 +132,7 @@ import {
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 }
+import { CARD_HEAD, pluginWords } from "./agent-stream-claude"
 import { type AgentStreamRunner, startAgentStream } from "./agent-stream-runner"
 import { rememberBounded } from "./bounded-set"
 import {
@@ -150,11 +153,13 @@ import {
   deliveryIdentity,
 } from "./channel-topics"
 import {
+  type ClaudeSessionEnvironment,
   claudeProjectDirectory,
   claudeSessionId,
   configuredValue,
   findClaudeTranscript,
   pluginDataDirectory,
+  transcriptSessionId,
 } from "./claude-session"
 import { bridgeSupportsStop, type ClaudeStopHost, createClaudeStop } from "./claude-stop"
 import { claudeTimelineRow } from "./claude-transcript-events"
@@ -379,20 +384,40 @@ function receiptEntryMatch(
   answer: DeliveryReceiptAnswer,
   content: string,
 ): boolean {
-  const timeline = claudeTimelineRow(data, sessionId)
+  const timeline = deliveredRow(data, sessionId)
   if (timeline === undefined) return false
-  if (timeline.compaction !== undefined) return false
-  if (data["isMeta"] === true) return false
-  if (data["isCompactSummary"] === true) return false
-  const type = data["type"]
-  if (type !== "attachment" && type !== "user") return false
   if (answer.as === "row") {
     return timeline.uuid === answer.uuid && pluginDeliveryContainsText(data, content)
   }
   return timeline.type === "user" && pluginDeliveryContainsText(data, content)
 }
 
+function pluginRowWords(data: Record<string, unknown>): string | undefined {
+  const { origin, message } = data
+  if (typeof origin !== "object" || origin === null) return undefined
+  const { kind, name, asUser } = origin as Record<string, unknown>
+  if (kind !== "plugin" || name !== MOD_PLUGIN_NAME || asUser === true) return undefined
+  if (typeof message !== "object" || message === null || !("content" in message)) return undefined
+  const { content } = message
+  const text = Array.isArray(content) ? content[0]?.text : content
+  return typeof text === "string" ? pluginWords(text) : undefined
+}
+
+function deliveredRow(
+  data: Record<string, unknown>,
+  sessionId: string,
+): ReturnType<typeof claudeTimelineRow> {
+  const { type } = data
+  if (type !== "attachment" && type !== "user") return undefined
+  if (data["isCompactSummary"] === true) return undefined
+  if (data["isMeta"] === true && pluginRowWords(data) === undefined) return undefined
+  const timeline = claudeTimelineRow(data, sessionId)
+  return timeline?.compaction === undefined ? timeline : undefined
+}
+
 function pluginDeliveryContainsText(data: Record<string, unknown>, text: string): boolean {
+  const words = pluginRowWords(data)
+  if (words?.startsWith(text) || (words?.startsWith(CARD_HEAD) && words.includes(text))) return true
   const attachment = data["attachment"]
   if (typeof attachment === "object" && attachment !== null && "content" in attachment) {
     if (fieldContainsText(attachment.content, text)) return true
@@ -631,25 +656,8 @@ async function findDurableEventInTranscript(
           if (line.includes(eventId)) {
             const data = parseLine(line)
             if (data !== undefined) {
-              const type = data["type"]
-              if (type !== "attachment" && type !== "user") {
-                from = nl + 1
-                continue
-              }
-              if (data["isCompactSummary"] === true) {
-                from = nl + 1
-                continue
-              }
-              if (data["isMeta"] === true) {
-                from = nl + 1
-                continue
-              }
-              const timeline = claudeTimelineRow(data, sessionId)
-              if (
-                timeline !== undefined &&
-                timeline.compaction === undefined &&
-                pluginDeliveryContainsText(data, needle)
-              ) {
+              const timeline = deliveredRow(data, sessionId)
+              if (timeline !== undefined && pluginDeliveryContainsText(data, needle)) {
                 const answer: DeliveryReceiptAnswer =
                   timeline.type === "user" ? { as: "prompt" } : { as: "row", uuid: timeline.uuid }
                 return {
@@ -691,6 +699,23 @@ export function claudeFindDurableEvent(configDir: string, sessionId: string): Fi
   }
 }
 
+function notifierPerSession(
+  sessionId: () => string,
+  notifierOf: (sessionId: string) => ChannelNotifier,
+): ChannelNotifier {
+  let served = { sessionId: sessionId(), notifier: notifierOf(sessionId()) }
+  return {
+    ...served.notifier,
+    notification(message, relayDeliveryKey) {
+      const current = sessionId()
+      if (served.sessionId !== current) {
+        served = { sessionId: current, notifier: notifierOf(current) }
+      }
+      return served.notifier.notification(message, relayDeliveryKey)
+    },
+  }
+}
+
 export function claudeNotifier(
   claude: Pick<ModSession, "connected" | "show" | "showStatus">,
   receipt?: DeliveryReceipt,
@@ -701,6 +726,27 @@ export function claudeNotifier(
     ...(pane ?? terminalNotifier(claude, receipt, findDurable)),
     note: (content) => (claude.connected() ? claude.showStatus(content) : undefined),
   }
+}
+
+/** Shows a session its messages, and confirms each from the transcript that Claude Code writes. */
+export function claudeSessionNotifier(options: {
+  readonly claude: Pick<ModSession, "connected" | "show" | "showStatus">
+  readonly configDir: string
+  readonly environment: ClaudeSessionEnvironment
+  readonly pane?: ChannelNotifier | undefined
+  readonly sessionId: () => string
+  readonly signal: AbortSignal
+}): ChannelNotifier {
+  const { claude, configDir, environment, pane, sessionId, signal } = options
+  return notifierPerSession(sessionId, (served) => {
+    const transcript = transcriptSessionId(served, environment)
+    return claudeNotifier(
+      claude,
+      claudeDeliveryReceipt(configDir, transcript, signal),
+      claudeFindDurableEvent(configDir, transcript),
+      pane,
+    )
+  })
 }
 
 export interface ChannelWithdrawal {
@@ -923,7 +969,9 @@ function parseArguments<Operation extends EnvoyToolOperation>(
   spec: ToolSpec & { readonly operation: Operation },
   input: unknown,
 ): ToolArgumentsByOperation[Operation] {
-  return argumentsSchema(spec).parse(input) as ToolArgumentsByOperation[Operation]
+  return argumentsSchema(spec).parse(
+    withSpelledExpectsReply(input),
+  ) as ToolArgumentsByOperation[Operation]
 }
 
 export function mcpResult(value: unknown): {
@@ -3972,12 +4020,17 @@ export async function runEnvoyChannelServer(): Promise<void> {
   const booting = new AbortController()
   const receiptConfigDir =
     configuredValue(process.env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude")
-  const notifier = claudeNotifier(
+  const notifier = claudeSessionNotifier({
     claude,
-    claudeDeliveryReceipt(receiptConfigDir, claudeRuntimeId, booting.signal),
-    claudeFindDurableEvent(receiptConfigDir, claudeRuntimeId),
-    paneCards,
-  )
+    configDir: receiptConfigDir,
+    environment: {
+      ENVOY_SESSION_ID: overrideSessionId,
+      CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"],
+    },
+    pane: paneCards,
+    sessionId: () => identity.id,
+    signal: booting.signal,
+  })
   const capabilities = (): readonly DeliveryCapability[] =>
     sessionCapabilities({ pane: inboxSocket !== undefined, mod: modLink?.connected() === true })
 

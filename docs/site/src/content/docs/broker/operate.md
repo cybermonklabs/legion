@@ -1724,10 +1724,10 @@ entry that names a project and no person: an entry that names a project names it
 account entry's token that names a project is personless. A broker of a build older than the entry
 naming no person refuses to start on one, and an Envoy listener or a Dispatch of a build older than
 it answers such a token `401`, so deploy the broker, Dispatch and every Envoy listener before you
-write one. For the same reason, before you roll the broker, Dispatch or an Envoy listener back to a
+write one. For the same reason, before you roll the broker or an Envoy listener back to a
 build older than this release, remove every entry that names no person and redeploy the broker: an
-older broker refuses to start on such an entry and restarts in a loop, and an older Dispatch or
-listener answers the account's tokens `401`. Bring the session images' pi-envoy and claude-envoy
+older broker refuses to start on such an entry and restarts in a loop, and an older listener
+answers the account's tokens `401`. Bring the session images' pi-envoy and claude-envoy
 builds that carry the same release's `dispatch` command there first too: an older `dispatch whoami`
 ignores Dispatch's `sign_in_required` and tells such a session that its writes are refused, though
 they succeed.
@@ -2630,8 +2630,7 @@ stop the broker. The check does not print response content. Remove the setting a
 collecting the result.
 
 Deploy Dispatch's route restriction before adding the `dispatch-judge` exchange entry.
-If rolling back Dispatch after adding the entry, remove the entry first. Before removing
-the route restriction, wait for any issued judge tokens to expire or revoke them.
+Before removing the route restriction, wait for any issued judge tokens to expire or revoke them.
 
 ## Moving the store to another prefix
 

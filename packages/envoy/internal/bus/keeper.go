@@ -43,7 +43,7 @@ func WithStartHangGuard(d time.Duration) ConnectOption {
 func (c *Client) startKeeper(cfg nats.StreamConfig, buckets []string, interval time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.stopped() {
+	if c.stopped() || c.operatorMade {
 		return
 	}
 	c.keeperDone = make(chan struct{})

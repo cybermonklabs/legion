@@ -253,7 +253,7 @@ func repairDatabase(t *testing.T, prefix string) (string, *pgx.Conn) {
 		}
 	}
 	if _, err := admin.Exec(ctx, "INSERT INTO public.omp_session_files (path, content, mtime_ms, byte_len) VALUES ($1, $2, $3, $4)",
-		podSessionFile, session, podSessionWritten, len(session)); err != nil {
+		podSessionFile, podSession, podSessionWritten, len(podSession)); err != nil {
 		t.Fatal(err)
 	}
 	return dsn, admin
@@ -509,7 +509,7 @@ func TestALostConnectionIsTriedAgainBeforeCommitAndNotAfter(t *testing.T) {
 		content, found, err := Read(ctx, conn, podSessionFile)
 		trace.hook(nil)
 		sent, connects := trace.take()
-		if !ended || err != nil || !found || string(content) != session {
+		if !ended || err != nil || !found || string(content) != podSession {
 			t.Fatalf("Read with its first work statement's backend ended (ended %t) = %q, %t, %v; want the session whole, "+
 				"nothing kept from the failed try", ended, content, found, err)
 		}
@@ -685,9 +685,11 @@ func TestAWriteUnderAReadOnlyDefaultRefusesAndKeepsItsConnection(t *testing.T) {
 				_, err := Import(ctx, conn, sessionPath, []byte(session), time.Now())
 				return err
 			}},
-			{"Append", func() error { return Append(ctx, conn, podSessionFile, int64(len(session)), claudeContent, time.Now()) }},
+			{"Append", func() error {
+				return Append(ctx, conn, podSessionFile, int64(len(podSession)), claudeContent, time.Now())
+			}},
 			{"Replace", func() error {
-				return Replace(ctx, conn, podSessionFile, int64(len(session)), claudeContent, time.Now())
+				return Replace(ctx, conn, podSessionFile, int64(len(podSession)), claudeContent, time.Now())
 			}},
 		} {
 			err := write.run()
@@ -710,10 +712,10 @@ func TestAWriteUnderAReadOnlyDefaultRefusesAndKeepsItsConnection(t *testing.T) {
 		if at, found, err := Written(ctx, conn, podSessionFile); err != nil || !found || at.UnixMilli() != podSessionWritten {
 			t.Errorf("Written under a read-only default = %v, %t, %v; want the row's %d", at, found, err, podSessionWritten)
 		}
-		if path, found, err := FindByID(ctx, conn, podSessionID); err != nil || !found || path != podSessionFile {
+		if path, found, _, err := FindByID(ctx, conn, podSessionID); err != nil || !found || path != podSessionFile {
 			t.Errorf("FindByID under a read-only default = %q, %t, %v; want %s", path, found, err, podSessionFile)
 		}
-		if content, found, err := Read(ctx, conn, podSessionFile); err != nil || !found || string(content) != session {
+		if content, found, err := Read(ctx, conn, podSessionFile); err != nil || !found || string(content) != podSession {
 			t.Errorf("Read under a read-only default = %q, %t, %v; want the session", content, found, err)
 		}
 		if _, connects := trace.take(); connects != 0 || raw(conn).PgConn().PID() != pid || !alive(t, admin, pid) {
@@ -837,7 +839,7 @@ func TestTheOpeningStopsALeftTransactionTimeout(t *testing.T) {
 			content, found, err := Read(ctx, conn, podSessionFile)
 			trace.hook(nil)
 			_, connects := trace.take()
-			if err != nil || !found || string(content) != session {
+			if err != nil || !found || string(content) != podSession {
 				t.Fatalf("Read paused %s under a left transaction_timeout of 300ms = %q, %t, %v; want the session", pause, content, found, err)
 			}
 			if connects != 0 || conn.IsClosed() || raw(conn).PgConn().PID() != pid {
@@ -849,7 +851,7 @@ func TestTheOpeningStopsALeftTransactionTimeout(t *testing.T) {
 					time.Sleep(pause)
 				}
 			})
-			err = Replace(ctx, conn, podSessionFile, int64(len(session)), []byte(session), leftReplacedAt)
+			err = Replace(ctx, conn, podSessionFile, int64(len(podSession)), []byte(session), leftReplacedAt)
 			trace.hook(nil)
 			_, connects = trace.take()
 			if err != nil || connects != 0 || conn.IsClosed() || raw(conn).PgConn().PID() != pid {

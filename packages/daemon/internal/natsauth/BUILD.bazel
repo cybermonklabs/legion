@@ -30,6 +30,7 @@ go_test(
         "export_test.go",
         "natsauth_test.go",
         "printed_test.go",
+        "prompt_reconnect_test.go",
         "reconnectbuffer_test.go",
         "service_test.go",
         "silentcut_test.go",

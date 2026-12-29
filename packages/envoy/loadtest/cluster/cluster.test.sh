@@ -489,8 +489,8 @@ case $verb in
         fi
         ;;
       # Dispatch's migrations give its role a 30 s statement_timeout, which a vacuum of a whole seed passes.
-      psql*"vacuum analyze")
-        if [[ $c != *" -c set statement_timeout = 0 -c vacuum analyze" ]]; then
+      psql*"vacuum analyze" | psql*loadtest_event_commits*)
+        if [[ $c != *" -c set statement_timeout = 0 -c "* ]]; then
           echo 'ERROR:  canceling statement due to statement timeout' >&2
           exit 1
         fi

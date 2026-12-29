@@ -6,6 +6,7 @@ go_library(
         "connect.go",
         "connection.go",
         "own_deliveries.go",
+        "redial.go",
     ],
     importpath = "github.com/sjawhar/envoy/natsconn",
     visibility = ["//visibility:public"],
@@ -22,6 +23,7 @@ go_test(
         "connect_test.go",
         "connection_test.go",
         "own_deliveries_test.go",
+        "redial_test.go",
     ],
     embed = [":natsconn"],
     deps = [

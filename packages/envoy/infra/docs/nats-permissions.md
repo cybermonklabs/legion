@@ -187,7 +187,9 @@ It publishes to:
   limits each purge to one key, up to the revision it read, so a newer generation stays.
   The listener with the GitHub webhook route creates `envoy_merge_state` when it first opens it,
   as it creates `legion_agents`: no listener keeps a watcher-fed copy of it, so `envoy-infra buckets`
-  does not create it. Apply the bucket's nine calls above to every listener's and Dispatch's user,
+  does not create it. With `ENVOY_STREAMS_OPERATOR_MADE=1` it creates neither: the topology Job makes the
+  first and the hub's session listener the second.
+  Apply the bucket's nine calls above to every listener's and Dispatch's user,
   and this purge to the listener users, before a listener or an `envoy-dispatch` that reads merge
   states deploys: a `DispatchPermissions` update gives no listener user the purge, and the
   webhook listener takes it through its listener set. A listener whose grant lacks the bucket's
@@ -368,7 +370,7 @@ The topology service receives the stream's info, create and update calls from th
 The auth service grants listeners and webhook listeners the five reads (`natsgrant.PrivateProjectsRead`); an edge listener receives neither grant.
 Static serving users receive neither grant.
 Each Dispatch process writes without a lease and retries when the provisioned bucket is missing.
-Before a listener has seen a synced listing, a missing or unsynced bucket is absent and no project is private; a refused read is unknown.
+Before a listener has seen a synced listing, a missing or unsynced bucket is absent and no project is private; a refused read is unknown, and with `ENVOY_STREAMS_OPERATOR_MADE=1` so is a missing or unsynced bucket.
 After a synced listing, a missing, unsynced or refused bucket is unknown until another synced listing.
 The provisioner, Dispatch, auth service and listeners may roll out in any order; see
 [Private projects rollout](../../deploy/README.md#private-projects-rollout) for states and checks.

@@ -27,6 +27,7 @@ go_test(
     srcs = [
         "fixtures_test.go",
         "page_test.go",
+        "source_plan_test.go",
     ],
     data = [
         "//:go_work",  # keep
@@ -42,5 +43,6 @@ go_test(
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/explaintest",
     ],
 )

@@ -225,6 +225,23 @@ tool_harness_test(
 )
 
 harness_test(
+    name = "daemon_go_job_test_selection_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/lib",
+        "daemon_go_job_test_selection_test",
+    ],
+    data = [
+        "daemon_go_job_test_selection.py",
+        "daemon_go_job_test_selection_test.py",
+        "//bazel:bazel_patterns.py",
+        "//bazel/go:go_build_tags.py",
+        "//bazel/go:go_name_lists.py",
+    ],
+)
+
+harness_test(
     name = "go_caches_test",
     size = "small",
     src = "go-caches.test.sh",
@@ -500,6 +517,7 @@ exports_files(
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
+        "//plugins/pi-dispatch:__pkg__",
     ],
 )
 
@@ -520,6 +538,14 @@ exports_files(
 exports_files(
     ["process-tree.sh"],
     visibility = ["//packages/dispatch:__pkg__"],
+)
+
+exports_files(
+    [
+        "target-go-main.go.txt",
+        "target-go.go.txt",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
 )
 
 filegroup(

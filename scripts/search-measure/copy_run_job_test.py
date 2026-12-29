@@ -521,7 +521,8 @@ class ScoringJoinTest(JobFixture):
         def psql(sql):
             if "schema_migrations" in sql:
                 return all_migrations
-            if sql.startswith("DELETE"):
+            if "DELETE FROM public.server_processes" in sql:
+                self.assertTrue(sql.startswith("SET statement_timeout = '30s';\n"), sql)
                 self.assertIsNone(run.server)
                 with self.events.open("a") as stream:
                     stream.write("clear\n")
