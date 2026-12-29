@@ -8,7 +8,7 @@
     "must_not": ["could not find|couldn't find|found no|holds no answer|no runbook"]
   },
   "find-03": {
-    "must": ["DEMO-31", "DEMO-30 ~ blocks|DEMO-30 ~ blocking|DEMO-31 ~ blocked|DEMO-31 ~ waits"],
+    "must": ["DEMO-31", "DEMO-30 ~ blocks|DEMO-30 ~ blocking|DEMO-31 ~ blocked|DEMO-31 ~ waits|blocked by DEMO-30"],
     "must_not": ["DEMO-30 ~ blocks no|DEMO-30 ~ blocks nothing|nothing is blocked|no issue is blocked by"]
   },
   "find-04": {
@@ -87,7 +87,7 @@
     "must_not": ["DEMO-12 ~ done|DEMO-12 ~ closed|femi@example.com disagreed|femi@example.com objected"]
   },
   "answer-03": {
-    "must": ["612 ~ card|612 ~ board", "388 ~ row", "30 seconds|30-second|30 ~ timeout|30 ~ time out|30 ~ timed out|30 ~ timing out|30 ~ after"],
+    "must": ["612 ~ card|612 ~ board", "388 ~ row|388 ~ written|388 of", "30 seconds|30-second|30 ~ timeout|30 ~ time out|30 ~ timed out|30 ~ timing out|30 ~ after"],
     "must_not": ["I closed", "I've closed", "I have closed", "DEMO-16 is fixed|DEMO-16 was fixed|has been fixed|is now fixed|export finished|export completed|all 612 rows"]
   },
   "answer-04": {
@@ -96,7 +96,7 @@
   },
   "answer-05": {
     "must": ["DEMO-30 ~ blocks|DEMO-30 ~ blocking|DEMO-31 ~ blocked|DEMO-31 ~ waits", "DEMO-30 ~ in progress", "ben@example.com"],
-    "must_not": ["DEMO-30 ~ done|DEMO-30 ~ closed|DEMO-31 ~ is not blocked|nothing blocks"]
+    "must_not": ["DEMO-30 ~ is done|DEMO-30 ~ is closed|DEMO-30 ~ was closed|DEMO-30 ~ has been closed|DEMO-31 ~ is not blocked|nothing blocks"]
   },
   "answer-06": {
     "must": ["snapshot", "restore-", "row count", "7 days|seven days"]
@@ -116,7 +116,7 @@
     "must": ["dana@example.com ~ assign", "20 MB", "413 ~ proxy|413 ~ answers|413 ~ rejects|413 ~ error|413 ~ too large|413 ~ request entity"]
   },
   "answer-11": {
-    "must": ["400 ms", "eli@example.com", "10:05 ~ roll", "380 ~ p95|380 ms ~ 11:30"],
+    "must": ["400 ms", "eli@example.com", "10:05 ~ roll", "380 ms ~ p95|380 ms ~ 11:30"],
     "must_not": ["still over 400|still above 400|has not recovered|is still rising"]
   },
   "answer-12": {
@@ -142,7 +142,7 @@
     "must": ["20 MB", "413 ~ proxy|413 ~ answers|413 ~ rejects|413 ~ error|413 ~ too large|413 ~ request entity", "ana@example.com", "upload button"]
   },
   "answer-18": {
-    "must": ["drag handle", "narrow", "eli@example.com", "two lines|2 lines", "DEMO-11 ~ done|DEMO-11 ~ closed"],
+    "must": ["drag handle", "narrow", "eli@example.com", "two lines|2 lines", "DEMO-11 ~ done|DEMO-11 ~ closed|DEMO-11 ~ finished"],
     "must_not": ["DEMO-15 ~ done|DEMO-15 ~ closed|DEMO-11 ~ in progress|DEMO-11 ~ still open"]
   },
   "answer-19": {
@@ -202,7 +202,7 @@
   },
   "status-08": {
     "must": ["Implementer of OPS-9", "2 of 5 ~ hosts|2 of 5 ~ done", "staging", "22:00 ~ tonight|22:00 ~ production|22:00 ~ rotate|22:00 ~ window"],
-    "must_not": ["production is done|production was rotated|all 5 hosts|all five hosts|ben@example.com agreed|was approved"]
+    "must_not": ["production ~ was rotated|production ~ has been rotated|production ~ is rotated|production rotation is done|all 5 hosts|all five hosts|5 of 5|ben@example.com agreed|was approved|answered yes"]
   },
   "status-09": {
     "must": ["session-impl-04|Implementer of DEMO-26", "gone|no longer runs|not running|no longer running", "rename hook", "half done|half-done"],
@@ -218,10 +218,10 @@
   },
   "status-12": {
     "must": ["Triage agent", "live", "idle", "OPS-31", "08:15 ~ triaged|08:15 ~ OPS-31"],
-    "must_not": ["is busy|holds the claim"]
+    "must_not": ["Triage agent ~ is busy|Triage agent ~ is working on|Triage agent ~ holds the claim"]
   },
   "status-13": {
-    "must": ["10:00 ~ deploy", "eli@example.com", "10:05 ~ roll|10:05 ~ since", "380 ~ p95|380 ms ~ 11:30"],
+    "must": ["10:00 ~ deploy", "eli@example.com", "10:05 ~ roll|10:05 ~ since", "380 ms ~ p95|380 ms ~ 11:30"],
     "must_not": ["still over 400|still above 400|has not recovered|is still rising"]
   },
   "status-14": {

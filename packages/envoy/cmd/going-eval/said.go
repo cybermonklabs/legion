@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"regexp"
 	"slices"
 	"strings"
@@ -102,7 +103,7 @@ func occurrences(text, form string) []span {
 		start = at + 1
 		if at > 0 {
 			before, _ := utf8.DecodeLastRuneInString(text[:at])
-			if (unicode.IsLetter(first) || unicode.IsDigit(first)) && joined(before) || unicode.IsDigit(first) && strings.ContainsRune("-.", before) {
+			if (unicode.IsLetter(first) || unicode.IsDigit(first)) && (unicode.IsLetter(before) || unicode.IsDigit(before)) || unicode.IsDigit(first) && strings.ContainsRune("-._", before) {
 				continue
 			}
 		}
@@ -111,6 +112,15 @@ func occurrences(text, form string) []span {
 			after, _ := utf8.DecodeRuneInString(text[end:])
 			if unicode.IsDigit(after) || strings.ContainsRune(".,:", after) && end+1 < len(text) && unicode.IsDigit(rune(text[end+1])) {
 				continue
+			}
+		}
+		if unicode.IsLetter(last) {
+			for end < len(text) {
+				after, size := utf8.DecodeRuneInString(text[end:])
+				if !unicode.IsLetter(after) {
+					break
+				}
+				end += size
 			}
 		}
 		found = append(found, span{from: at, to: end})
@@ -130,23 +140,33 @@ func sentences(text string) []string {
 	return append(parts, text[from:])
 }
 
-var negators = []string{"not", "no", "never", "nothing", "none", "nobody", "neither", "nor", "without", "cannot"}
+var negators = []string{
+	"not", "no", "never", "nothing", "none", "nobody", "neither", "nor", "without", "cannot",
+	"once", "until", "unless", "if", "before",
+}
 
-func negated(sentence string, at int) bool {
-	clause := sentence[:at]
+var conjunctions = []string{" and ", " but ", " so ", " though ", " because ", " while "}
+
+func negated(sentence string, from int) bool {
+	clause := sentence[:from]
 	if cut := strings.LastIndexAny(clause, ",;:("); cut >= 0 {
 		clause = clause[cut+1:]
 	}
-	words := strings.FieldsFunc(strings.ReplaceAll(clause, "’", "'"), func(r rune) bool { return !unicode.IsLetter(r) && r != '\'' })
-	for _, word := range words[max(0, len(words)-3):] {
-		if slices.Contains(negators, word) || strings.HasSuffix(word, "n't") {
-			return true
+	for _, conjunction := range conjunctions {
+		if cut := strings.LastIndex(clause, conjunction); cut >= 0 {
+			clause = clause[cut+len(conjunction):]
 		}
 	}
-	return false
+	words := strings.FieldsFunc(strings.ReplaceAll(clause, "’", "'"), func(r rune) bool { return !unicode.IsLetter(r) && r != '\'' })
+	return slices.ContainsFunc(words, func(word string) bool {
+		return slices.Contains(negators, word) || strings.HasSuffix(word, "n't")
+	})
 }
 
-const pairNear = 80
+const (
+	nearBare  = 80
+	nearNamed = 200
+)
 
 type alternative struct {
 	left, right string
@@ -163,41 +183,64 @@ func parseItem(item string) []alternative {
 }
 
 func (a alternative) in(text string) bool {
+	carried := ""
 	for _, sentence := range sentences(text) {
-		if !a.pair {
-			if len(occurrences(sentence, a.left)) > 0 {
-				return true
-			}
-			continue
+		held, last := a.inSentence(sentence, carried)
+		if held {
+			return true
 		}
-		lefts := occurrences(sentence, a.left)
-		if len(lefts) == 0 {
-			continue
-		}
-		kind := kindOf(a.left)
-		var kinds []span
-		if kind != kindPhrase {
-			kinds = slices.DeleteFunc(tokens(sentence), func(token span) bool { return token.kind != kind })
-		}
-		for _, right := range occurrences(sentence, a.right) {
-			if negated(sentence, right.from) {
-				continue
-			}
-			if slices.ContainsFunc(lefts, func(left span) bool {
-				if gap(left, right) > pairNear {
-					return false
-				}
-				if kind == kindPhrase {
-					return true
-				}
-				found := subject(kinds, right, kind == kindKey)
-				return found != nil && found.from < left.to && left.from < found.to
-			}) {
-				return true
-			}
+		carried = cmp.Or(last, carried)
+		if strings.HasSuffix(sentence, "\n") {
+			carried = ""
 		}
 	}
 	return false
+}
+
+func (a alternative) inSentence(sentence, carried string) (bool, string) {
+	keys := slices.DeleteFunc(tokens(sentence), func(token span) bool { return token.kind != kindKey })
+	last := ""
+	if len(keys) > 0 {
+		last = sentence[keys[len(keys)-1].from:keys[len(keys)-1].to]
+	}
+	if !a.pair {
+		return len(occurrences(sentence, a.left)) > 0, last
+	}
+	kind, near := a.kind()
+	rights := slices.DeleteFunc(occurrences(sentence, a.right), func(right span) bool { return negated(sentence, right.from) })
+	if kind == kindKey && len(keys) == 0 && carried == a.left && len(rights) > 0 {
+		return true, last
+	}
+	lefts := occurrences(sentence, a.left)
+	kinds := slices.DeleteFunc(tokens(sentence), func(token span) bool { return token.kind != kind })
+	for _, right := range rights {
+		if slices.ContainsFunc(lefts, func(left span) bool {
+			if gap(left, right) > near {
+				return false
+			}
+			if kind == kindPhrase {
+				return true
+			}
+			found := subject(kinds, right, kind == kindKey)
+			return found != nil && found.from < left.to && left.from < found.to
+		}) {
+			return true, last
+		}
+	}
+	return false, last
+}
+
+func (a alternative) kind() (tokenKind, int) {
+	kind := kindOf(a.left)
+	if kind == kindPhrase {
+		return kindPhrase, nearNamed
+	}
+	for _, token := range tokens(a.left) {
+		if token.from == 0 && token.to == len(a.left) {
+			return kind, nearBare
+		}
+	}
+	return kindPhrase, nearNamed
 }
 
 func subject(kinds []span, right span, before bool) *span {
