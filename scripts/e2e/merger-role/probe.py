@@ -140,7 +140,12 @@ def synthetic_archive(case, ci, attempt, started):
         files['bep.json'] = stream('test', bazel_started, {'name': 'SUCCESS'})
         if guard := case.get('guard'):
             # ci.yaml runs the Go workspace guard in a test invocation of its own between the tests and the
-            # build (phases=(test-build test guard build)), which leaves a stream and no ending record.
+            # build (phases=(test-build test guard build)). ci-build-and-test.sh records that invocation
+            # wherever it started, in ci-failed-targets-guard.json, and uploads its stream with the rest.
+            failed_guard = [{'label': '//bazel/go:check_go_work_sum', 'kind': 'test_failure', 'phase': 'test',
+                             'status': 'FAILED'}] if guard == 'failed' else []
+            files['ci-failed-targets-guard.json'] = ending('test', 'exited', 3 if guard == 'failed' else 0,
+                                                           True, failed_guard)
             files['go-work-sum-bep.json'] = stream(
                 'test', bazel_started + timedelta(minutes=18),
                 {'name': 'TESTS_FAILED', 'code': 3} if guard == 'failed' else {'name': 'SUCCESS'},
