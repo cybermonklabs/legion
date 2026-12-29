@@ -168,6 +168,21 @@ func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
 	return withWrittenReadBack(doc)
 }
 
+// ParseWrittenWithoutImageLinks reads an upload as ParseWritten does, each image without the link
+// around it. The links go before the blocks take the ids of live, which the caller gives without
+// its image links too, so a block with an image matches the live one that differs in the link alone.
+func ParseWrittenWithoutImageLinks(markdown string, live *Node) (*Node, WrittenReadBack, error) {
+	doc, definitions, err := parseWrite(markdown, dropLeadingMark, true, "", NewWriteBudget())
+	if err != nil {
+		return nil, WrittenReadBack{}, err
+	}
+	doc, _ = WithoutImageLinks(doc)
+	if doc, err = identifiedForWrite(doc, live, live, definitions.found); err != nil {
+		return nil, WrittenReadBack{}, err
+	}
+	return withWrittenReadBack(doc)
+}
+
 func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) {
 	doc, definitions, err := parseWrite(markdown, dropLeadingMark, true, "", NewWriteBudget())
 	if err != nil {
@@ -230,22 +245,27 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 	if err != nil {
 		return nil, found, err
 	}
+	doc, err = identifiedForWrite(doc, live, held, found)
+	return doc, found, err
+}
+
+func identifiedForWrite(doc, live, held *Node, found bool) (*Node, error) {
 	if err := writtenContentError(doc); err != nil {
-		return nil, found, err
+		return nil, err
 	}
 	if err := RepeatedBlockID(live, doc, doc); err != nil {
-		return nil, found, fmt.Errorf("%w: %w", ErrSchema, err)
+		return nil, fmt.Errorf("%w: %w", ErrSchema, err)
 	}
 	refuse := refuseUncreatable
 	if live != held {
 		refuse = refuseUncreatableFragment
 	}
 	if err := refuse([]*Node{doc}, func() *Node { return held }); err != nil {
-		return nil, found, err
+		return nil, err
 	}
 	carryBlockIDs(doc, live)
 	EnsureBlockIDs(doc)
-	return settledWithoutDefinitions(doc, found), found, nil
+	return settledWithoutDefinitions(doc, found), nil
 }
 
 func LineFeeds(text string) string {

@@ -503,7 +503,7 @@ func TestAWriteThatDropsItsImageLinksSaysThatItStillComputes(t *testing.T) {
 				return err
 			}
 		}},
-		{"an upload over the document", "Before.\n", 2, 4, func(t *testing.T, service *Service, artifactID string) func(ctx context.Context) error {
+		{"an upload over the document", "Before.\n", 3, 3, func(t *testing.T, service *Service, artifactID string) func(ctx context.Context) error {
 			precondition, err := replacementPrecondition(context.Background(), service, artifactID)
 			if err != nil {
 				t.Fatal(err)
@@ -536,7 +536,7 @@ func TestAWriteThatDropsItsImageLinksSaysThatItStillComputes(t *testing.T) {
 				t.Fatalf("the write = %v, want it taken, and its transaction free to sit idle", err)
 			}
 			if steps != write.steps {
-				t.Errorf("the write said %d times that it still computes, want %d: before each rendering without the links, before it changes the document, and before the text is judged again", steps, write.steps)
+				t.Errorf("the write said %d times that it still computes, want %d: before the first reading, and between each two steps over the whole text without its links", steps, write.steps)
 			}
 		})
 		t.Run(write.name+" that loses its session", func(t *testing.T) {

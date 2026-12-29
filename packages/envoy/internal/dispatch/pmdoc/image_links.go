@@ -16,3 +16,13 @@ func WithoutImageLinks(tree *Node) (unlinked *Node, links int) {
 	})
 	return unlinked, links
 }
+
+func ImageLinks(tree *Node) (links int) {
+	Walk(tree, func(node *Node) bool {
+		if _, _, linked := imageLink(node); linked {
+			links++
+		}
+		return true
+	})
+	return links
+}

@@ -273,6 +273,9 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	}
 	previous := renderedTree{tree: weighedFrom, markdown: beforeMarkdown}
 	written := renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets, layout: layout}
+	if opts.rendered != nil {
+		written.droppedLinks = opts.rendered.droppedLinks
+	}
 	excused, err := judge(previous, written)
 	if err != nil {
 		working := s.stillWorkingIn(ctx)
@@ -747,11 +750,20 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 				return err
 			}
 		}
-		var target *pmdoc.Node
-		target, read, err = parseWrittenReplacing(current, markdown)
-		if err != nil {
-			return &textRefusalError{err}
+		working := s.stillWorkingIn(ctx)
+		if err := working(); err != nil {
+			return err
 		}
+		upload, err := readUpload(pmdoc.ParseWritten, current, markdown)
+		if err != nil {
+			return err
+		}
+		if upload, err = upload.withoutImageLinksWhereTooLarge(markdown, currentMarkdown, working); err != nil {
+			return err
+		}
+		current, written, read = upload.live, upload.stored, upload.read
+		target := written.tree
+		canonical = written.markdown
 		if repairing {
 			if err := validateWrittenAskBlocks(target); err != nil {
 				return &ErrInvalidAskBlock{Reason: err}
@@ -770,12 +782,6 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			}
 			roomRead = current
 		}
-		var offsets []pmdoc.BlockOffset
-		var layout *pmdoc.Layout
-		if canonical, offsets, layout, err = renderTreeWithLayout(target); err != nil {
-			return &textRefusalError{err}
-		}
-		written = renderedTree{tree: target, markdown: canonical, offsets: offsets, layout: layout}
 		if !repairing && currentMarkdown == canonical {
 			unchanged = true
 			return nil
@@ -864,9 +870,6 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		if err != nil {
 			return Stored{}, err
 		}
-	}
-	if written.markdown != canonical {
-		canonical, read = written.markdown, pmdoc.WrittenReadBack{}
 	}
 	ledger := ledgerFrom(ctx)
 	ledger.wroteReadBack(artifactID, read)

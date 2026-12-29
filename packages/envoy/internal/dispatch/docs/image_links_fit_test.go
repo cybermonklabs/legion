@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -288,5 +290,150 @@ func TestAByteMoreInTheOnlyBlockTakesTheLinkOutAtTheBound(t *testing.T) {
 				t.Errorf("the %s stores %d bytes with link=%t and ending %.20q, want the edit without the picture's link", method, len(stored), strings.Contains(stored, "https://u.test"), stored[max(0, len(stored)-20):])
 			}
 		})
+	}
+}
+
+func TestAWriteThatDropsItsImageLinksKeepsItsBlocksIDsAndComments(t *testing.T) {
+	t.Parallel()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	const intro, leaver, beside = "Intro unique words.\n\n", "Leaver unique words.\n\n", "Beside unique words "
+	prose := strings.TrimSpace(strings.Repeat("word ", 6_000)) + "\n"
+	picture := func(index int) string {
+		return fmt.Sprintf("[![](i%d)](https://u.com/%s)", index, strings.Repeat("a", 9_900))
+	}
+	var pictures strings.Builder
+	for index := range 101 {
+		pictures.WriteString(picture(index) + "\n\n")
+	}
+	kept := beside + picture(101) + "\n\n" +
+		":::callout{kind=\"note\" title=\"T\"}\nInside " + picture(102) + " words.\n:::\n\n" +
+		":::ask{urgency=\"med\" multiple=\"false\"}\nShip " + picture(103) + " it?\n\n- Ship: Release it\n- Hold: Wait for review\n:::\n\n" +
+		pictures.String()
+	blocks := func(tree *pmdoc.Node) (ids map[string]string, links int) {
+		ids = map[string]string{}
+		for _, block := range tree.Children {
+			key := block.Type + " " + pmdoc.TextContent(block)
+			pmdoc.Walk(block, func(node *pmdoc.Node) bool {
+				if image, ok := node.Attrs.Core.(pmdoc.ImageAttrs); ok {
+					key += " " + image.Src.Value()
+				}
+				return true
+			})
+			ids[key] = block.ID()
+		}
+		return ids, pmdoc.ImageLinks(tree)
+	}
+	upload := func(service *Service, artifactID string) error {
+		_, err := joinedReplaceText(service, artifactID, intro+kept+prose, alice)
+		return err
+	}
+	for _, write := range []struct {
+		name string
+		run  func(service *Service, artifactID, leaverID string) error
+	}{
+		{"an upload that leaves out a block", func(service *Service, artifactID, _ string) error { return upload(service, artifactID) }},
+		{"an edit that deletes a block", func(service *Service, artifactID, leaverID string) error {
+			_, err := joinedApplyOps(service, artifactID, []model.EditOp{
+				{Op: "delete", Block: leaverID}, {Op: "insert", After: "end", Markdown: prose},
+			}, alice, nil)
+			return err
+		}},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, intro+kept+leaver)
+			settleCurrentGeneration(t, service, artifactID)
+			before, links := blocks(liveTree(t, service, artifactID))
+			if links != 104 {
+				t.Fatalf("the document before the write holds %d linked images, want 104", links)
+			}
+			on := func(quote string) string {
+				for block, id := range before {
+					if strings.Contains(block, quote) {
+						return id
+					}
+				}
+				t.Fatalf("no block holds %q", quote)
+				return ""
+			}
+			comments := map[string]string{"Intro unique": "00000000-0000-4000-8000-0000000000c1", "Beside unique": "00000000-0000-4000-8000-0000000000c2"}
+			for quote, id := range comments {
+				insertAnchoredCommentWithID(t, service, artifactID, id, quote)
+			}
+			gone := insertAnchoredCommentWithID(t, service, artifactID, "00000000-0000-4000-8000-0000000000c3", "Leaver unique")
+			leaverID := on("Leaver unique")
+			requireKept := func(tree *pmdoc.Node) {
+				t.Helper()
+				after, links := blocks(tree)
+				if links != 0 {
+					t.Errorf("the document holds %d linked images, want none", links)
+				}
+				for block, id := range before {
+					if id != leaverID && after[block] != id {
+						t.Errorf("the block %.60q has the id %q after the write, want the %q it held", block, after[block], id)
+					}
+				}
+				for quote, id := range comments {
+					var marked []string
+					for _, block := range tree.Children {
+						if _, found := pmdoc.FindMarkAttrs(block, string(MarkComment), id); found {
+							marked = append(marked, block.ID())
+						}
+					}
+					if orphaned := loadCommentAnchor(t, service, id).Orphaned; orphaned || !slices.Equal(marked, []string{on(quote)}) {
+						t.Errorf("the comment on %q marks the blocks %q, orphaned=%t; want the block %q alone", quote, marked, orphaned, on(quote))
+					}
+				}
+			}
+
+			if err := write.run(service, artifactID, leaverID); err != nil {
+				t.Fatalf("the write = %v, want it taken without its links", err)
+			}
+			settleCurrentGeneration(t, service, artifactID)
+			requireKept(liveTree(t, service, artifactID))
+			if !loadCommentAnchor(t, service, gone).Orphaned {
+				t.Error("the comment on the block that is gone is not orphaned")
+			}
+
+			updates := func() (count int) {
+				if err := service.store.Pool.QueryRow(context.Background(), `select count(*) from doc_updates where artifact_id = $1::uuid`, artifactID).Scan(&count); err != nil {
+					t.Fatal(err)
+				}
+				return count
+			}
+			stored := updates()
+			if err := upload(service, artifactID); err != nil {
+				t.Fatalf("the upload of the text with its links over the document stored without them = %v, want it taken", err)
+			}
+			settleCurrentGeneration(t, service, artifactID)
+			requireKept(liveTree(t, service, artifactID))
+			if wrote := updates() - stored; wrote != 0 {
+				t.Errorf("the second upload of the same text wrote %d updates, want none", wrote)
+			}
+		})
+	}
+}
+
+func TestAnUploadTooLargeInBothReadingsIsRefused(t *testing.T) {
+	t.Parallel()
+	callout := func(id, picture string) string {
+		return ":::callout{" + id + "kind=\"note\" title=\"T\"}\nSee " + picture + " here.\n:::\n\n"
+	}
+	held := callout("#"+strings.Repeat("c", 64)+" ", "![](i)")
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, held+"Before.\n")
+	before, err := service.Text(context.Background(), artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filler := strings.Repeat("a", pmdoc.MaxDocumentBytes+20-len(held)-1) + "\n"
+	stored, err := joinedReplaceText(service, artifactID, callout("", "[![](i)](https://u.c)")+filler, model.Actor{Kind: "user", ID: "alice"})
+	if !errors.Is(err, ErrDocumentTooLarge) {
+		t.Errorf("the upload answers %d bytes opening %.120q (%v), want it refused: with the id that its callout holds it is 20 bytes too large without its link", len(stored), stored, err)
+	}
+	if after, err := service.Text(context.Background(), artifactID); err != nil || after != before {
+		t.Errorf("after the refused upload the document reads %d bytes opening %.120q (%v), want it as before", len(after), after, err)
 	}
 }
