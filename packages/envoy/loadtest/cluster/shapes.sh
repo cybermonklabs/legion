@@ -1662,7 +1662,6 @@ replay_arm_prewarm() {
   accepting_pid=$!
   if [ "$kind" = stop ]; then
     scratch_sql_run stop "$inst"
-    scratch_sql_run start "$inst"
   else
     scratch_sql_run restart "$inst"
   fi
