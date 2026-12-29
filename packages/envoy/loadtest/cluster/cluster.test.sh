@@ -511,8 +511,9 @@ EOF
     name != "" && /^ *parse "/ { if ($0 !~ /^ *parse "([^"]* )?run[ "]/) print name >without; name = "" }
   ' all="$tmp/all" without="$tmp/without" "$here/cluster.sh"
   want=$(sort -u "$tmp/without")
-  named=$("$here/cluster.sh" --help | awk '/^ *--run ID /{ print; on = 1; next } on && !/^ {12}/{ exit } on' |
-    tr -cs 'a-z-' '\n' | grep -xF -f "$tmp/all" | sort -u)
+  "$here/cluster.sh" --help >"$tmp/out"
+  awk '/^ *--run ID /{ print; on = 1; next } !/^ {12}/{ on = 0 } on' "$tmp/out" | tr -cs 'a-z-' '\n' >"$tmp/words"
+  named=$(sort -u "$tmp/all" | comm -12 - <(sort -u "$tmp/words"))
   [ "$named" = "$want" ] ||
     help_fail "cluster.sh --help: the entry of --run names these subcommands: ${named//$'\n'/ }; the ones that do not take it: ${want//$'\n'/ }"
   printf 'PASS: cluster.sh --help names the subcommands that take no --run\n'

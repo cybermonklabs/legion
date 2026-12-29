@@ -170,8 +170,9 @@ So interleave at least five runs of each build on one quiet machine in one sessi
 `loadgen run`, `seed`, `seed-refs`, `refs-shape` and `refs-fetch` resolve endpoints and tokens from `stack.json` and refuse differing endpoint flags unless `-allow-foreign` is given; with it, endpoints and tokens come from their own flags.
 `refs-census` instead sends the token in `--token-file` to the explicit HTTP(S) `--dispatch` endpoint without comparing it with the stack.
 On another stack, a command using people's tokens needs `-tokens` or `-tokens-out`.
-Before writing, `run` and `seed` check the NATS name and both services' tokens.
-Credentials come from mode-600 files, never command-line values.
+Before writing, `run` and `seed` check both tokens; with `-allow-foreign`, set `-nats-server-name` to check NATS too.
+Use mode-600 credential files; modes are not checked.
+Avoid credentials in foreign NATS URLs: they reach process arguments.
 
 ### Differences from production
 

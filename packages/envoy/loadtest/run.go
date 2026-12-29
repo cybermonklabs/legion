@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"math/big"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -1263,32 +1264,78 @@ func (st *step) requestGroup(at time.Time) (group int, judged bool) {
 	return 0, false
 }
 
-func (st *step) populationRequestTarget(p *population) float64 {
-	judged := st.groups
-	if len(judged) == 0 {
-		judged = []groupSpan{{From: st.winStart, To: st.winEnd}}
+func (st *step) judgedShare(p *population) float64 {
+	if len(st.groups) == 0 || p.routes.groupCount() == 0 {
+		return 1
 	}
-	plan := st.requestPlan(p)
-	window := st.winEnd.Sub(st.winStart).Seconds()
-	target := 0.0
-	for _, s := range judged {
-		for i, seg := range plan {
-			from, to := seg.from, s.To
-			if from.Before(s.From) {
-				from = s.From
-			}
-			if i+1 < len(plan) && plan[i+1].from.Before(to) {
-				to = plan[i+1].from
-			}
-			if from.Before(to) {
-				target += seg.rate * (to.Sub(from).Seconds() / window)
-			}
+	judged := 0.0
+	for _, s := range st.groups {
+		judged += p.routes.running(s.Group) * s.To.Sub(s.From).Seconds()
+	}
+	return judged / (p.routes.total * st.winEnd.Sub(st.winStart).Seconds())
+}
+
+func exactNanoseconds(d time.Duration) *big.Rat { return new(big.Rat).SetInt64(int64(d)) }
+
+func overlapIntegral(plan []rateSegment, s groupSpan) *big.Rat {
+	sum := new(big.Rat)
+	for i, seg := range plan {
+		from, to := seg.from, s.To
+		if from.Before(s.From) {
+			from = s.From
+		}
+		if i+1 < len(plan) && plan[i+1].from.Before(to) {
+			to = plan[i+1].from
+		}
+		if from.Before(to) {
+			rate := new(big.Rat).SetFloat64(seg.rate)
+			sum.Add(sum, rate.Mul(rate, exactNanoseconds(to.Sub(from))))
 		}
 	}
+	return sum
+}
+
+func (st *step) targetIsProduct(p *population) bool {
+	if len(st.groups) == 0 {
+		return true
+	}
+	factors := st.ratePlan(1)
+	scheduled := overlapIntegral(factors, groupSpan{From: st.winStart, To: st.winEnd})
+	judged, running := new(big.Rat), new(big.Rat)
+	if p.routes.groupCount() == 0 {
+		for _, s := range st.groups {
+			judged.Add(judged, overlapIntegral(factors, s))
+		}
+		return judged.Cmp(scheduled) == 0
+	}
+	for _, s := range st.groups {
+		weight := new(big.Rat).SetFloat64(p.routes.running(s.Group))
+		judged.Add(judged, new(big.Rat).Mul(weight, overlapIntegral(factors, s)))
+		running.Add(running, weight.Mul(weight, exactNanoseconds(s.To.Sub(s.From))))
+	}
+	judged.Mul(judged, exactNanoseconds(st.winEnd.Sub(st.winStart)))
+	return judged.Cmp(running.Mul(running, scheduled)) == 0
+}
+
+func (st *step) populationRequestTarget(p *population) float64 {
+	plan := st.requestPlan(p)
+	overflowed := p.routes.groupCount() > 0 && !finite(p.routes.total) ||
+		slices.ContainsFunc(plan, func(seg rateSegment) bool { return !finite(seg.rate) })
+	if overflowed || st.targetIsProduct(p) {
+		return p.requests * st.judgedShare(p) * st.cfg.schedule.meanFactor()
+	}
+	expected := new(big.Rat)
+	for _, s := range st.groups {
+		expected.Add(expected, overlapIntegral(plan, s))
+	}
+	target, _ := expected.Quo(expected, exactNanoseconds(st.winEnd.Sub(st.winStart))).Float64()
 	return target
 }
 
 func (st *step) requestTarget() float64 {
+	if len(st.groups) == 0 {
+		return st.cfg.requests * st.cfg.schedule.meanFactor()
+	}
 	target := 0.0
 	for _, p := range st.pops {
 		target += st.populationRequestTarget(p)

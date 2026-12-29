@@ -85,19 +85,22 @@
 # The flags of a replay step (loadgen run's defaults in parentheses):
 #
 #   --replay             replay the LINUX bundle instead of the generated load (below); no value.
-#   --rate F             the share of issues replayed, each issue's writes whole: 0 < F <= 1 (0.05).
+#   --rate F             probability of selecting each whole issue: 0 < F <= 1 (0.05).
 #   --reads RHO          read actions before each write; a fraction is a Bernoulli draw (1).
 #   --read-mix M         the read actions' mix, kind=weight,...
-#   --uploads U          the share of named versions with a diff re-sent as whole-document uploads
-#                        (0.25).
+#   --uploads U          probability of sending each named version event with a diff as a
+#                        whole-document upload (0.25).
 #   --from D, --to D     the sub-window, as offsets from the bundle's instant (0 and 39m).
 #   --roster N           sessions registered with the listener, the bundle's roster first (762).
-#   --keys-file FILE     replay only the issues FILE lists.
+#   --keys-file FILE     further restrict selection to listed issues; --rate still samples them.
 #   --gomaxprocs N       Dispatch's GOMAXPROCS (sets LOADTEST_GOMAXPROCS).
 #   --dispatch-commit REV  build envoy-dispatch from that commit of this checkout.
 #   --manifest FILE      the replay's manifest (default replay-2026-10-26.json; below).
 #   --rng-seed, --warmup, --heap-samples, --out, --preflight, --before-window and
 #   --before-generators as for the generated load.
+#
+# F and U are configured probabilities; the observed shares can differ. With --keys-file, the
+# Replay table's CPU divided by F extrapolates only the restricted workload.
 #
 # From a fresh checkout it sets up, starts and seeds the stack (stack.sh). Then, every step that is
 # not part of a series: it rebuilds the binaries from this checkout (stack.sh setup, incremental) and
