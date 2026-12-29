@@ -1399,7 +1399,7 @@ A step that names a role neither Legion, the plan nor a role file of the reposit
 An owner's launch tells it, beside Legion's five step roles, each role the role files of its issue's repository define at the commit its default branch stands at, `<name> (<type>)` and ` with the model <model>` where the file names one, where it names no model or one the deployment lists; a file that defines no role is left out and logged, and a read that fails tells it none and is logged, since `register_plan` reads each file a plan names anyway.
 
 `role_types` lists additional type labels in the deployment's settings. It does not limit the types a plan block or repository role file can name: any label that follows the role grammar is valid.
-`worker_backends` takes Legion's issue roles alone, `role_config_files` and `worker_stall_backstop_hours` take those and the controller, and a hook's `roles` takes the planner, the implementer, the tester, the reviewer and the merger.
+`worker_backends` takes Legion's issue roles alone, `role_config_files` takes those and the controller, and a hook's `roles` takes the planner, the implementer, the tester, the reviewer and the merger.
 The project's `default_steps` and the operator's `legion claims spawn` take Legion's roles, never a role an issue's plan or a repository's file defines; a default step of another role is refused as none of the roles of Legion's a project's default steps may name.
 
 A step of a role an issue's plan defines runs at the phase `step`, at the place the task's steps give it.
@@ -1658,14 +1658,16 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `GIT_COMMITTER_NAME` | sets | The same identity for a plain `git commit`'s committer. |
 | `GIT_COMMITTER_EMAIL` | sets | The same identity's address for a plain `git commit`'s committer. |
 | `LEGION_REVIEW_HEAD` | sets | On a reviewer's pane, the head of the issue's pull request the daemon records, the commit the reviewer reads in the issue's shared workspace; empty where the daemon records no head. |
-| `LEGION_REVIEW_BASE` | sets | On a reviewer's pane, the base tip of that same pull request, read from the forge, against which the reviewer reads the change. |
+| `LEGION_REVIEW_BASE` | sets | The exact base commit observed for the recorded pull request head, when known. |
+| `LEGION_REVIEW_BASE_REF` | sets | The recorded pull request's base branch name. It does not supply a base commit. |
 | `LEGION_REVIEW_GIT` | sets | On a reviewer's pane, the compiled git the daemon put the two commits into the shared object store with, which the optional `legion review-read` runs; empty where the daemon records no head. |
+| `LEGION_REVIEW_FETCH_REPOSITORY` | sets | The repository the worker uses for on-demand review fetches when a deployment Git origin is absent. It can differ from the repository named in the issue after a rename. |
 | `LEGION_STALL_ARCHITECT_AFTER` | sets | How many delivered reminders in a row change nothing before the pane's plugin tells the architect; told only where the daemon's own environment holds it. |
-| `LEGION_STALL_CALL_BOUND_MS` | sets | The bound the pane's plugin gives a tool call that no deadline judges; told only where the daemon's own environment holds it. |
-| `LEGION_STALL_CALL_GRACE_MS` | sets | The grace the pane's plugin gives a tool call over the deadline the call declared for itself; told only where the daemon's own environment holds it. |
+| `LEGION_STALL_CALL_BOUND_MS` | sets | The native per-call deadline for a claimed Oh My Pi controller. The daemon forwards it when set in its environment. |
+| `LEGION_STALL_CALL_GRACE_MS` | sets | Forwarded when set in the daemon environment. |
 | `LEGION_STALL_REMINDER_MS` | sets | How long after a settle that earned a reminder the pane's plugin delivers it; told only where the daemon's own environment holds it. |
 | `LEGION_STALL_RESUME_MS` | sets | How long after a resume the pane's plugin waits before it asks the daemon whether the claim owes work; told only where the daemon's own environment holds it. |
-| `LEGION_STALL_STEP_MS` | sets | The gap between the steps of the pane's plugin's recovery ladder for an overdue tool call; told only where the daemon's own environment holds it. |
+| `LEGION_STALL_STEP_MS` | sets | Forwarded when set in the daemon environment. |
 | `HOME` | sets | Under a pane user, that user's home, where the pane keeps its Oh My Pi profile and sessions: the daemon's own home is the daemon user's, which the pane user cannot write. |
 | `USER` | sets | Under a pane user, that user's name: the pane's processes run as that account, and the daemon's own name would tell them they run as the daemon's user. |
 | `LOGNAME` | sets | Under a pane user, the same name, for a program that reads `LOGNAME` rather than `USER`. |
@@ -1790,15 +1792,13 @@ A name in no row of this table is the pane's as the daemon holds it.
   value. One such member costs the pane every attribute of the variable, the operator's own among
   them, because the detector's caller catches the throw with an empty hand.
 - **`pi_config_files`** paths resolve against `legion.yaml`'s directory and may not hold `:`.
-  Legion adds no overlay of its own to the list, since it writes none. The operator's come first,
-  then a role's own (`role_config_files`), then those of each experiment arm the pane's unit was
-  drawn into. The
-  boot plugin gate probes Oh My Pi under the same overlays and variables.
+  The boot plugin check reads the configured overlays and variables. See `role_config_files` for the launch order.
 - **`role_config_files`**, a top-level key beside the block, gives one role's panes overlays no
   other role's get (`role_config_files: {implementer: [/etc/legion-operator/fallback.yml]}`, the
-  controller's pane under `controller: daemon` too). Such a pane's `PI_CONFIG_FILES` is
-  `pi_config_files`, then the role's own in order, then those of each experiment arm its unit was
-  drawn into. Each
+  controller's pane under `controller: daemon` too). The runtime lists `pi_config_files` first,
+  then the role's own files, then any experiment overlays. For an Oh My Pi issue role, it stages
+  a pane-readable settings file and lists it last. The file sets `bash.autoBackground.enabled`
+  and `eval.autoBackground.enabled` to `true`, overriding any earlier values. Each configured
   path must be absolute; boot and `legion config check` refuse one the host does not hold
   as a file a pane can read, naming the role and the path, and a pane of a role the key
   leaves out is told what it was told without it.
@@ -2037,17 +2037,15 @@ A name in no row of this table is the pane's as the daemon holds it.
   gh directory empty.
 - **The daemon replaces its own controller's session** under `controller: daemon`, under either
   runtime. After two launches of one session in a row end before the session finishes a turn — a
-  death the daemon charges, before or after ready, or a turn the daemon ended — the next launch
-  starts a fresh session. `controller_turn_bound_minutes` (90 by default, `0` off) is how long a
-  controller turn may stay open, steps or none, before the daemon ends that launch and counts the
-  end. `controller_session_max_age_hours` (72 by default, `0` off) is how old the session, read
-  from its id, may grow before a launch the daemon makes of it starts a fresh session instead of
-  resuming it: every launch of the controller that no operator's request raised, a death's, a
-  launch failure's, a pod update's or displacement's, a stale-plugin refresh's, a turn ended past
-  its bound, the keeper's start or retry, and the boot relaunch of an unfinished launch among
-  them. The daemon stops no live controller for its age. The operator's retry of a controller
-  held for failed launches keeps the session. Each replacement writes one Warn line naming the
-  claim, the old session and the
+  death the daemon charges, before or after ready, or a retirement at the registration deadline —
+  the next launch starts a fresh session. `controller_session_max_age_hours` (72 by default, `0`
+  off) is how old the session, read from its id, may grow before a launch the daemon makes of it
+  starts a fresh session instead of resuming it: every launch of the controller that no
+  operator's request raised, a death's, a launch failure's, a pod update's or displacement's, a
+  stale-plugin refresh's, the keeper's start or retry, and the boot relaunch of an unfinished
+  launch among them. The daemon stops no live controller for its age. The operator's retry of a
+  controller held for failed launches keeps the session. Each replacement writes one Warn line
+  naming the claim, the old session and the
   reason, and the fresh session's ready one line naming both sessions; the fresh session's first
   prompt names the old session and the reason and says that messages sent to the old session may
   be lost. The old session's transcript stays in the session store. A session that never finished
@@ -2344,9 +2342,7 @@ nothing of the daemon's is written where it leads.
 A deployment that names no pane user writes as it always did, every symlink of an operator's own
 followed.
 
-A pane's own `LEGION_STATE_DIR` is `<state_dir>/panes`, not the state directory, since that is
-the directory of the two the pane user may write; the plugin's stall-exit records and attribution
-files land there.
+A pane's `LEGION_STATE_DIR` points to `<state_dir>/panes`, where the pane user can write attribution files.
 A pane carries the pane user's `HOME`, `USER` and `LOGNAME`, and none of the daemon account's own
 names: `TMPDIR`, `MAIL`, `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK` and every `XDG_*` are
 dropped, since each names a resource of the daemon's user that the pane user cannot use.
@@ -2612,12 +2608,12 @@ Fresh and resumed review roles use the same workspace launch path as other issue
 A resume uses the backend's ordinary session-resume path, with no reviewer-specific directory or flag check.
 A review role can inspect and edit tracked and untracked files, build, run tests and debug with normal tools.
 
-The recorded head is the head of the review role's current task pull request: the pull request of the task whose step the claim's agent runs as that role, a task branch's included.
+The recorded head names the pull request selected for the review role. A native task uses its confirmed placement. A retained phase review can use the architect's recorded `assign_review` target.
 A claim whose agent runs a step of another role is given no head.
 While no pull request is recorded, a role of type `review` that the issue's plan defines is given no head at its own step before its task's implementer step, when its agent runs no step, and for an issue with no plan rows or no record.
 Its own step after that implementer step is refused a launch with no pull request, as a built-in reviewer is in every state.
 When the agent runs no step, including after its review step in accepting, merging or retro, it is given the issue pull request's head and base.
-The daemon takes the pull request's base tip from the same GitHub response that confirms its recorded head.
+Dispatch confirms the base observed for a native task's exact head. A retained phase review reads the base with the recorded head from GitHub.
 Before it starts the review role, the daemon fills missing commits in the issue's object store with the existing read credential.
 It fetches each commit by its full ID, never by a branch, so the last head of a merged pull request whose branch was deleted is still read.
 The fetch does not change shared refs, the index or the working tree.
@@ -2628,9 +2624,13 @@ On tmux, preparation and verified reads use the same compiled Git executable.
 If the daemon's workspace Git is a wrapper, the review uses the first compiled Git on the daemon's absolute `PATH` entries.
 If none is available, the review role's launch stops and names `LEGION_GIT_PATH`.
 
-Review evidence identifies the recorded head in `LEGION_REVIEW_HEAD`, the base tip in `LEGION_REVIEW_BASE`, and the exact range.
-The reviewer can read recorded files with `git show "$LEGION_REVIEW_HEAD:<path>"` and the full change with `git diff "$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD"`.
-It reads the repository rules at the recorded base, for example with `git show "$LEGION_REVIEW_BASE:<path>"`.
+`LEGION_REVIEW_HEAD` names the recorded head, and `LEGION_REVIEW_BASE` names the exact base commit when it is known.
+For a task review, confirmation keeps the observed base or its absence for retries of the same launch.
+The current launcher checks the recorded snapshots and fetches missing snapshots with depth one without walking the range at startup.
+The reviewer can read recorded files with `git show "$LEGION_REVIEW_HEAD:<path>"`.
+When an exact base is available, `git show "$LEGION_REVIEW_BASE:<path>"` reads its repository rules.
+Ordinary `git diff "$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD"` also needs enough history to find the merge base.
+A base branch name alone does not establish an exact review range.
 For each build, test or debug run, it records the command, output, source commit and tracked or untracked local edits.
 Output from a locally edited checkout is not evidence from the untouched recorded commit.
 Shared writes require coordination, and a kept session does not preserve uncommitted files or running jobs.
@@ -2638,8 +2638,9 @@ Shared writes require coordination, and a kept session does not preserve uncommi
 The optional `legion review-read` helper reads recorded files, paths and diffs.
 `legion review-read file --base <path>` and `legion review-read ls --base` read the recorded base.
 The helper verifies the Git objects it reads without loading workspace Git configuration or running repository programs.
-Its input bounds and verification checks apply to the helper alone.
-A helper failure does not prevent ordinary inspection, testing or a verdict supported by those tools.
+When Dispatch records a comparison, `legion review-read diff` uses its unique merge base or a proved preceding review revision.
+The reader verifies the required snapshots, trees and changed blobs locally. It can fetch missing snapshots without moving refs or editing the worktree.
+If Dispatch cannot prove the requested range, the reader returns the reason. A retained launch without comparison evidence uses the verified on-demand history reader.
 
 The reviewer uses the runtime's normal Git path and configuration, without a reviewer-only shim or command filter.
 Ordinary Git configuration can select external diff commands and text conversions.
