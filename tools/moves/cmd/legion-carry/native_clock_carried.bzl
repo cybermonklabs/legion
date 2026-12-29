@@ -1,4 +1,4 @@
-"""The pinned carried tree of the native clock proof (tools/moves/README.md, "Native clock proof").
+"""The pinned carried tree of the native clock proof (tools/moves/sealed-bazel.md, "Native clock proof").
 
 native_clock_carried_tree holds the pinned output of the carry that
 //tools/moves/cmd/legion-carry:native_clock_carried makes, whose packages main's graph builds.
@@ -28,7 +28,7 @@ _ABSENT = ".native-clock-pin/absent"
 _ABSENT_MESSAGE = (
     "The native clock proof builds a pinned older tree that imports the Go module @%s, and no go.mod of this repository requires that module any more. " +
     "Take the import out of the tree in tools/moves/cmd/legion-carry/native_clock_compatibility.diff, then pin it again: " +
-    "tools/moves/cmd/legion-carry/native-clock-pin.sh fixtures/native-clock-carried-<next n> (tools/moves/README.md, \"Native clock proof\")."
+    "tools/moves/cmd/legion-carry/native-clock-pin.sh fixtures/native-clock-carried-<next n> (tools/moves/sealed-bazel.md, \"Native clock proof\")."
 )
 
 def go_module_repos(module_bazel):

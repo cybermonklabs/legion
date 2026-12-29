@@ -1,4 +1,4 @@
-"""The pinned inputs of the native clock proof (tools/moves/README.md, "Native clock proof").
+"""The pinned inputs of the native clock proof (tools/moves/sealed-bazel.md, "Native clock proof").
 
 native_clock_inputs holds what the action //tools/moves/cmd/legion-carry:native_clock_carried
 needs to carry the whole tree of cybermonklabs/legion#6877's head and to check it with that tree's
