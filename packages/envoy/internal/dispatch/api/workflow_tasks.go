@@ -1224,6 +1224,8 @@ func (s *server) validateTaskMergeReport(ctx context.Context, write *runReportWr
 	return nil
 }
 
+// validateMergerReturn accepts a bound merger's return for a required check failure or an
+// unresolved conflict at the assigned open pull's unchanged head and current base (R13, R23).
 func (s *server) validateMergerReturn(write *runReportWrite, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts) error {
 	source, pull, failed := workflow.MergerReturnChecks(attempt)
 	if source == nil || source.Report == nil || !source.Current || source.Delivered || source.Decision != report.TaskPass {

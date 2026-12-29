@@ -244,6 +244,7 @@ func TestWorkflowPullCutReadsDependencyAndJoinerPulls(t *testing.T) {
 		(repo, number, issue_key, head_sha, head_ref, base_ref, state, merge_commit_sha)
 		values ('example/repo', 41, $1, 'own-head', $2, 'main', 'open', ''),
 		       ('example/repo', 42, $1, 'joiner-head', 'unrelated', 'main', 'merged', 'joined-merge'),
+		       ('example/dependency', 40, $1, 'input-merge', 'unrelated', 'main', 'open', ''),
 		       ('example/dependency', 43, $1, 'input-head', 'unrelated', 'main', 'merged', 'input-merge')`, issue, "legion/"+issue+".work")
 	if err != nil {
 		t.Fatal(err)
@@ -271,7 +272,11 @@ func TestWorkflowPullCutReadsDependencyAndJoinerPulls(t *testing.T) {
 	if !own || !joined || !dependency {
 		t.Fatalf("missing resolved pull: own=%t joined=%t dependency=%t: %+v", own, joined, dependency, observations)
 	}
-	cut := NewPullCut([]PullReference{{"example/repo", 42}, {"example/dependency", 43}}, observations, nil)
+	hidden := []PullReference{{"example/repo", 42}, {"example/dependency", 40}}
+	if got := NewPullCut(hidden, observations, nil).Workflow(w.TaskWorkflow, nil); len(got.Tasks[0].DependencyInputs) != 1 {
+		t.Fatalf("the input was cut although a visible pull holds its commit: %+v", got.Tasks[0])
+	}
+	cut := NewPullCut(append(hidden, PullReference{"example/dependency", 43}), observations, nil)
 	got := cut.Workflow(w.TaskWorkflow, nil)
 	if len(got.PullRequests) != 1 || len(got.Tasks[0].DependencyInputs) != 0 {
 		t.Fatalf("joiner's identity was assigned to the task's own pull or input escaped the cut: %+v", got)

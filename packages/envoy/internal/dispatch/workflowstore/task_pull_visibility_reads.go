@@ -148,16 +148,19 @@ func (w *TaskWorkflow) ReadAnswerPullObservations(ctx context.Context, q store.Q
 			id, _ := strconv.ParseInt(input.Evidence, 10, 64)
 			issues, attempts, inputRepos, revisions, evidence = append(issues, input.Issue), append(attempts, input.Attempt), append(inputRepos, input.Repository), append(revisions, input.Revision), append(evidence, id)
 		}
-		rows, err := q.Query(ctx, `select coalesce(e.payload->>'repository', r.result_pull_request->>'repository', l.placement->>'repository', p.repo, ''),
-			coalesce((e.payload->>'number')::int, (r.result_pull_request->>'number')::int, nullif((l.placement->>'pull_request')::int, 0), p.number, 0), i.revision
-			from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::bigint[]) i(issue, attempt, repo, revision, evidence)
+		rows, err := q.Query(ctx, `with i as (
+				select * from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::bigint[]) i(issue, attempt, repo, revision, evidence))
+			select coalesce(e.payload->>'repository', r.result_pull_request->>'repository', l.placement->>'repository', ''),
+			coalesce((e.payload->>'number')::int, (r.result_pull_request->>'number')::int, (l.placement->>'pull_request')::int, 0), i.revision
+			from i
 			left join events e on e.id = i.evidence and e.type = 'pull_request.finalized'
 			left join lateral (select result_pull_request from workflow_run_reports r where r.issue_key = i.issue and r.run_id::text = i.attempt
 				and r.state in ('accepted', 'applied') order by seq desc limit 1) r on true
 			left join lateral (select placement from workflow_run_launches l where l.issue_key = i.issue and l.run_id::text = i.attempt
 				order by launch desc limit 1) l on true
-			left join lateral (select h.repo, h.number from pull_request_heads h where lower(h.repo) = lower(i.repo)
-				and (h.head_sha = i.revision or h.merge_commit_sha = i.revision) order by h.number limit 1) p on true`, issues, attempts, inputRepos, revisions, evidence)
+			union
+			select h.repo, h.number, i.revision from i join pull_request_heads h on lower(h.repo) = lower(i.repo)
+				and (h.head_sha = i.revision or h.merge_commit_sha = i.revision)`, issues, attempts, inputRepos, revisions, evidence)
 		if err != nil {
 			return nil, err
 		}
