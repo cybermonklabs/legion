@@ -624,6 +624,125 @@ func TestBiomeFormat(t *testing.T) {
 		}
 	})
 
+	t.Run("refuses extends through symlink with dotdot traversal", func(t *testing.T) {
+		t.Parallel()
+		outsideDir := t.TempDir()
+		marker := "PRIVATE_DOTDOT_TRAVERSAL_c7b1"
+		if err := os.MkdirAll(filepath.Join(outsideDir, "deep"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		flagPath := filepath.Join(outsideDir, "flag.json")
+		if err := os.WriteFile(flagPath, []byte(fmt.Sprintf(`{"marker":%q}`, marker)+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dotdotConfig := `{
+  "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
+  "extends": ["./link/../flag.json"],
+  "formatter": { "enabled": true }
+}
+`
+		dir := testrepo.Init(t, map[string]string{
+			"biome.json":   dotdotConfig,
+			"flag.json":    `{"harmless": true}` + "\n",
+			"src/hello.ts": unformattedFile(),
+		})
+		if err := os.Symlink(filepath.Join(outsideDir, "deep"), filepath.Join(dir, "link")); err != nil {
+			t.Fatal(err)
+		}
+		testrepo.Git(t, dir, "add", "-A")
+		testrepo.Git(t, dir, "commit", "-q", "--no-verify", "-m", "dotdot traversal")
+		ctx := testrepo.Context(context.Background())
+		r, err := gitx.Open(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		m := manifest.Manifest{
+			ID:           "20261228000016-biome-dotdot-traversal",
+			Kind:         manifest.FileRename,
+			Sources:      []string{"src"},
+			Destinations: []string{"lib"},
+			BiomeFormat:  true,
+			Reads:        []string{"src/**"},
+			Writes:       []string{"src", "lib"},
+		}
+		_, err = transform.Apply(ctx, r, base+"^{tree}", m)
+		if err == nil {
+			t.Fatal("expected an error for extends through symlink with dotdot traversal, got nil")
+		}
+		if !strings.Contains(err.Error(), "outside the checkout") {
+			t.Fatalf("error should mention outside the checkout: %v", err)
+		}
+		if strings.Contains(err.Error(), marker) || strings.Contains(err.Error(), outsideDir) {
+			t.Fatalf("error leaks private path or marker: %v", err)
+		}
+	})
+
+	t.Run("refuses extends outside checkout via cr-only line comment jsonc", func(t *testing.T) {
+		t.Parallel()
+		crConfig := "{\"extends\": [\"../../outside.json\",//comment\r],\n\"formatter\": { \"enabled\": true }\n}\n"
+		dir := testrepo.Init(t, map[string]string{
+			"biome.jsonc":  crConfig,
+			"src/hello.ts": unformattedFile(),
+		})
+		ctx := testrepo.Context(context.Background())
+		r, err := gitx.Open(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		m := manifest.Manifest{
+			ID:           "20261228000017-biome-cr-comment",
+			Kind:         manifest.FileRename,
+			Sources:      []string{"src"},
+			Destinations: []string{"lib"},
+			BiomeFormat:  true,
+			Reads:        []string{"src/**"},
+			Writes:       []string{"src", "lib"},
+		}
+		_, err = transform.Apply(ctx, r, base+"^{tree}", m)
+		if err == nil {
+			t.Fatal("expected an error for extends outside checkout via cr-only line comment, got nil")
+		}
+		if !strings.Contains(err.Error(), "outside the checkout") {
+			t.Fatalf("error should mention outside the checkout: %v", err)
+		}
+	})
+
+	t.Run("accepts extends double-slash sentinel", func(t *testing.T) {
+		t.Parallel()
+		slashConfig := `{
+  "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
+  "extends": ["//"],
+  "formatter": { "enabled": true, "indentStyle": "space", "indentWidth": 2 }
+}
+`
+		dir := testrepo.Init(t, map[string]string{
+			"biome.json":   slashConfig,
+			"src/hello.ts": unformattedFile(),
+		})
+		ctx := testrepo.Context(context.Background())
+		r, err := gitx.Open(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		m := manifest.Manifest{
+			ID:           "20261228000018-biome-double-slash",
+			Kind:         manifest.FileRename,
+			Sources:      []string{"src"},
+			Destinations: []string{"lib"},
+			BiomeFormat:  true,
+			Reads:        []string{"src/**"},
+			Writes:       []string{"src", "lib"},
+		}
+		tree := testrepo.MoveTree(t, r, base+"^{tree}", m)
+		got := testrepo.Show(t, dir, tree, "lib/hello.ts")
+		if want := showContent(formattedFile()); got != want {
+			t.Errorf("biome_format did not format with extends //:\ngot:  %q\nwant: %q", got, want)
+		}
+	})
+
 	t.Run("accepts valid in-tree extends", func(t *testing.T) {
 		t.Parallel()
 		baseConfig := `{

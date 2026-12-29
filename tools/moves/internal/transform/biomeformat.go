@@ -151,6 +151,9 @@ func checkBiomeExtends(cleanRoot, root, configPath string, data []byte) error {
 	}
 	dir := filepath.Dir(configPath)
 	for _, p := range paths {
+		if p == "//" {
+			continue
+		}
 		native := filepath.FromSlash(p)
 		if filepath.IsAbs(native) {
 			rel, _ := filepath.Rel(root, configPath)
@@ -161,7 +164,8 @@ func checkBiomeExtends(cleanRoot, root, configPath string, data []byte) error {
 			rel, _ := filepath.Rel(root, configPath)
 			return fmt.Errorf("biome_format: %s extends %q, which resolves outside the checkout", rel, p)
 		}
-		real, err := filepath.EvalSymlinks(resolved)
+		uncleaned := dir + string(filepath.Separator) + native
+		real, err := filepath.EvalSymlinks(uncleaned)
 		if err != nil {
 			rel, _ := filepath.Rel(root, configPath)
 			return fmt.Errorf("biome_format: %s extends %q, which cannot be resolved", rel, p)
@@ -217,7 +221,7 @@ func stripJSONC(data []byte) []byte {
 			}
 		case i+1 < len(data) && data[i] == '/' && data[i+1] == '/':
 			i += 2
-			for i < len(data) && data[i] != '\n' {
+			for i < len(data) && data[i] != '\n' && data[i] != '\r' {
 				i++
 			}
 		case i+1 < len(data) && data[i] == '/' && data[i+1] == '*':
@@ -236,7 +240,7 @@ func stripJSONC(data []byte) []byte {
 			for k+1 < len(data) && data[k] == '/' {
 				if data[k+1] == '/' {
 					k += 2
-					for k < len(data) && data[k] != '\n' {
+					for k < len(data) && data[k] != '\n' && data[k] != '\r' {
 						k++
 					}
 				} else if data[k+1] == '*' {
