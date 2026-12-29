@@ -12,6 +12,7 @@ import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
 import { useWithinIssue } from "../inbox/within-issue";
 import { issuePriority, type PriorityView } from "../issue/issue-priority";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 
 type ThreadHeadOwner = OpenAskOwner | { session: { id: string; name: string } } | null;
 
@@ -46,6 +47,7 @@ export function ThreadHead({
   reference,
 }: ThreadHeadProps): ReactNode {
   const inReadingView = useContext(ReadingViewSlotsContext) !== null;
+  const handset = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const issue = owner !== null && "issue" in owner ? owner.issue : undefined;
   const document = owner !== null && "document" in owner ? owner.document : undefined;
   const session = owner !== null && "session" in owner ? owner.session : undefined;
@@ -80,6 +82,7 @@ export function ThreadHead({
             reference,
             sessionAuthor,
           },
+          mute: dismissThread === undefined ? undefined : { inMenu: inReadingView && handset },
         },
         flow: "line",
         issue: showOwner

@@ -1,5 +1,6 @@
 import { type ReactNode, useId, useRef, useState } from "react";
 
+import type { MyReplyRow } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { dsGhostControl, dsPageGhostControl, MoreIcon } from "../../components/design-controls";
 import { firstFocusableIn } from "../../components/focus-place";
@@ -15,6 +16,7 @@ import { CopyRefButton } from "../refs/CopyRefButton";
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type AssignFacts, HeadAssign } from "./AssignToMe";
+import { DismissControl } from "./DismissControl";
 
 function answerControlNear(
   from: HTMLElement | null,
@@ -39,6 +41,7 @@ export function AskMoreMenu({
   askId,
   assign,
   label,
+  mute,
   namesQuestion,
   onNextChange,
   onSkipToAnswer,
@@ -51,6 +54,7 @@ export function AskMoreMenu({
   askId?: string;
   assign?: AssignFacts;
   label: string;
+  mute?: MyReplyRow;
   namesQuestion: boolean;
   onNextChange?: () => void;
   onSkipToAnswer?: () => void;
@@ -81,6 +85,7 @@ export function AskMoreMenu({
   });
   if (
     assign === undefined &&
+    mute === undefined &&
     onNextChange === undefined &&
     onSkipToAnswer === undefined &&
     openPage === undefined &&
@@ -142,6 +147,13 @@ export function AskMoreMenu({
           <span className="flex px-2">
             <RefusalHost.Provider value={refusalIn ?? null}>
               <HeadAssign {...assign} inMenu />
+            </RefusalHost.Provider>
+          </span>
+        )}
+        {mute === undefined ? null : (
+          <span className="flex px-2">
+            <RefusalHost.Provider value={refusalIn ?? null}>
+              <DismissControl place="menu" thread={mute} />
             </RefusalHost.Provider>
           </span>
         )}

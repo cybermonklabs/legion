@@ -397,6 +397,8 @@ function rowAround(node: Element | null): HTMLElement | null {
 
 const NO_ROWS_LEFT: ReadonlySet<string> = new Set();
 
+const NO_MUTE_NOTES: ReadonlySet<string> = new Set();
+
 /** The checkbox a row draws for its mark (`MarkCheckbox`), the one checkbox every row has. */
 const MARK_SELECTOR = 'input[type="checkbox"]';
 
@@ -2095,15 +2097,30 @@ function InboxBody({
       if (!mute || canMute) dismissThread(row, target, mute);
     };
   });
+  const [muteNotes, setMuteNotes] = useState<ReadonlySet<string>>(NO_MUTE_NOTES);
+  const takeMuteNote = useCallback((id: string) => {
+    setMuteNotes((drawn) => new Set(drawn).add(id));
+    return () =>
+      setMuteNotes((drawn) => {
+        const left = new Set(drawn);
+        left.delete(id);
+        return left;
+      });
+  }, []);
   const rowDismiss = useMemo<RowDismiss>(
     () => ({
       dismiss: (row, mute) => dismissDrawn.current(row, undefined, mute),
       canMute,
+      muteRefusal: dismissWrite.muteRefusal,
       pending: dismissWrite.pending,
       show,
+      takeMuteNote,
     }),
-    [canMute, dismissWrite.pending, show]
+    [canMute, dismissWrite.muteRefusal, dismissWrite.pending, show, takeMuteNote]
   );
+  const muteRefusalUnseen =
+    dismissWrite.muteRefusal !== undefined &&
+    !dismissWrite.muteRefusal.ids.some((id) => muteNotes.has(id));
   const step = (delta: 1 | -1, onFocus?: (id: string) => void) => {
     const current = rowAround(document.activeElement);
     if (!done) {
@@ -4483,9 +4500,9 @@ function InboxBody({
   // from the view as well.
   const notices = (rowsLeft: boolean) => (
     <>
-      {dismissWrite.refusal === undefined ? null : (
+      {dismissWrite.refusal === undefined && !muteRefusalUnseen ? null : (
         <p className={`text-sm ${dangerText}`} data-inbox-dismiss-refused="" role="alert">
-          {dismissWrite.refusal}
+          {dismissWrite.refusal ?? dismissWrite.muteRefusal?.note}
         </p>
       )}
       {threads.answersError === undefined ? null : (
