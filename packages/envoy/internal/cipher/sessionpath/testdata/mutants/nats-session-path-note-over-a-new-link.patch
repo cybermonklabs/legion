@@ -3,9 +3,9 @@
 # must fail: TestALoginUnderWayBringsNoOlderLinkBack/a-new-link-while-its-note-waits
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -265,13 +265,13 @@
- // for a change's lock would keep a path that lapsed meanwhile, since Postgres asks again only where the
- // row was changed, and the change has answered that the session has no path.
+@@ -262,13 +262,13 @@
+ }
+ 
  func (s Store) updateNote() string {
 -	return `with p as (select path, used_at from ` + s.table("session_paths") + ` where session = $1 and link = $2 for update)
 +	return `with p as (select path, used_at from ` + s.table("session_paths") + ` where session = $1 and $2 <> '' for update)

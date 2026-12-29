@@ -1009,7 +1009,9 @@ func routes() []apiRoute {
 		// without one, or unknown for a word that this release does not know, the path's random id
 		// (link), what the session's program last said that it can run, both paths for an actor, and
 		// each change of the path, with its own from_path_ends and from_path_ended. {session} is the
-		// session's id, percent-encoded, and its capitals count.
+		// session's id, percent-encoded, and its capitals count. The read waits for a login or a change
+		// that holds the path; a wait that lasts as long as the request may, and a store that cannot be
+		// read, are 503 try_again with Retry-After.
 		{http.MethodGet, "/v1/nats/sessions/{session}/path", sessionMoveAuth((*server).readSessionPath)},
 		// Change one session's mail path for the move that the body's transfer names, from the path it
 		// expects to the one it wants. after is the link of the stored path as the move read it at its

@@ -261,9 +261,6 @@ func (s Store) noteRequest(ctx context.Context, r TokenRequest, programs []Path)
 	}
 }
 
-// updateNote locks the row before it judges the row's age. An update that judges the age and then waits
-// for a change's lock would keep a path that lapsed meanwhile, since Postgres asks again only where the
-// row was changed, and the change has answered that the session has no path.
 func (s Store) updateNote() string {
 	return `with p as (select path, used_at from ` + s.table("session_paths") + ` where session = $1 and link = $2 for update)
 		update ` + s.table("session_paths") + ` kept set
@@ -320,6 +317,10 @@ func (s Store) PrepareAdmit(ctx context.Context, conn *pgx.Conn) error {
 // It reads the path in one statement of its own, with a shared lock: the read waits for each change
 // that has its time and is not committed, and no login keeps a lock that the next change waits for.
 // Postgres logs that lock, which need not outlive a crash, so the statement does not wait for the disk.
+//
+// The write that notes the login locks the row before it judges the row's age. A write that judged the
+// age and then waited for a change's lock would keep a path that lapsed meanwhile, since Postgres asks
+// again only where the row was changed, and the change has answered that the session has no path.
 func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Refused, error) {
 	if rules.Offer == Restoring {
 		return Admission{}, &Refused{Code: RefusedTryAgain}, nil
