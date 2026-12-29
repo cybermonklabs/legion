@@ -36,9 +36,20 @@ type TurnLimits struct {
 	Requests int
 	// Places is how many writers, for all locks together, wait at a lock in Postgres, each with a connection.
 	Places int
+	// GiveWay is how long a step of the server lets each write go before it (Pool.InBackground).
+	GiveWay time.Duration
+	// Round is how long such a step waits for several locks before it begins again with fewer.
+	Round time.Duration
+	// Partial is how long it waits in Postgres with some of its locks.
+	Partial time.Duration
+	// Hold is how long it keeps its locks where it states no time of its own.
+	Hold time.Duration
 }
 
-var defaultTurnLimits = TurnLimits{Wait: 10 * time.Second, Requests: 32, Places: 8}
+var defaultTurnLimits = TurnLimits{
+	Wait: 10 * time.Second, Requests: 32, Places: 8,
+	GiveWay: 5 * time.Second, Round: 10 * time.Second, Partial: 5 * time.Second, Hold: 5 * time.Second,
+}
 
 type turnQueue struct {
 	mu     sync.Mutex
@@ -47,7 +58,8 @@ type turnQueue struct {
 	places int
 	byLock map[turnLock][]*turn
 
-	metrics *turnMetrics
+	holdsEnded map[[2]string]holdEnds
+	metrics    *turnMetrics
 }
 
 type turn struct {
@@ -63,10 +75,12 @@ type turn struct {
 	granted time.Time
 	holds   int
 	ended   bool
+	outside bool
+	placed  bool
 }
 
 func newTurnQueue() *turnQueue {
-	return &turnQueue{limits: defaultTurnLimits, byLock: map[turnLock][]*turn{}}
+	return &turnQueue{limits: defaultTurnLimits, byLock: map[turnLock][]*turn{}, holdsEnded: map[[2]string]holdEnds{}}
 }
 
 func (q *turnQueue) join(request *turnRequest) *turn {
@@ -136,12 +150,14 @@ func (q *turnQueue) claim(t *turn, locks []turnLock, mode turnMode) bool {
 func (q *turnQueue) claimKnown(t *turn, inLine bool) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if !q.mayGo(t) || inLine && q.places >= q.limits.Places {
+	if !q.mayGo(t) || inLine && !t.outside && q.places >= q.limits.Places {
 		return false
 	}
 	t.state = turnTrying
 	if inLine {
-		t.state = turnInLine
+		t.state, t.placed = turnInLine, !t.outside
+	}
+	if t.placed {
 		q.places++
 		q.metrics.placesInUse(q.places)
 	}
@@ -161,7 +177,8 @@ func (q *turnQueue) giveBack(t *turn) {
 }
 
 func (q *turnQueue) leavePlace(t *turn) {
-	if t.state == turnInLine {
+	if t.placed {
+		t.placed = false
 		q.places--
 		q.metrics.placesInUse(q.places)
 	}
@@ -300,6 +317,9 @@ func (q *turnQueue) knownInOrder(t *turn) []turnWant {
 		wants = append(wants, turnWant{lock: lock, mode: t.known[lock]})
 	}
 	slices.SortStableFunc(wants, func(a, b turnWant) int {
+		if a.lock.rank() == 0 && b.lock.rank() == 0 {
+			return 0
+		}
 		return cmp.Or(cmp.Compare(a.lock.rank(), b.lock.rank()), cmp.Compare(a.lock.name(), b.lock.name()))
 	})
 	return wants
