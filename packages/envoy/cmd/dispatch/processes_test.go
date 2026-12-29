@@ -39,6 +39,10 @@ func multiprocessNATS(t *testing.T) (*testnats.Server, string) {
 	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
 		t.Fatalf("provision CI evidence streams: %v", err)
 	}
+	durable := envoybustest.ClickHouseDurableConfig()
+	if _, err := js.AddConsumer(testnatsstream.NotificationsStream, &durable); err != nil {
+		t.Fatalf("provision the GitHub rate reader's durable: %v", err)
+	}
 	return server, url
 }
 
@@ -69,11 +73,6 @@ func newRollingPair(t *testing.T, binary string) *dispatchPair {
 	t.Helper()
 	pair := newPair(t)
 	pair.binary = binary
-	_, js := streamCheckBus(t, pair.nats)
-	durable := envoybustest.ClickHouseDurableConfig()
-	if _, err := js.AddConsumer(testnatsstream.NotificationsStream, &durable); err != nil {
-		t.Fatalf("provision the GitHub rate reader's durable: %v", err)
-	}
 	return pair
 }
 
