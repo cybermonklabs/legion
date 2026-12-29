@@ -262,6 +262,8 @@ func (r *StoreReport) Refused() bool {
 // transaction is read only, and every statement it runs is a select, but for the settings it opens
 // with (`set local`: no JIT, no statement_timeout and a longer idle limit, store.CommandReadIdle)
 // and the savepoint the growth pass reads the store's type nodes in (installStoreBlockSchema).
+// Each kind is one statement of a few dozen subplans that runs once, and a Postgres built with JIT
+// spends seconds compiling it as soon as a table's statistics count its rows.
 //
 // A difference is reported by its cause and by the row it was found at, in both directions: a
 // projection row naming no node, naming a node the store does not hold or naming one it holds
@@ -294,20 +296,11 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 		return nil, err
 	}
 	defer conn.Close(ctx)
-	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := beginCensus(ctx, conn, "graph store")
 	if err != nil {
-		return nil, fmt.Errorf("open the census snapshot: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `set local jit = off`); err != nil {
-		return nil, fmt.Errorf("turn JIT off for the census snapshot: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
-		return nil, fmt.Errorf("turn statement_timeout off for the census snapshot: %w", err)
-	}
-	if err := store.AllowIdle(ctx, tx, store.CommandReadIdle); err != nil {
 		return nil, err
 	}
+	defer tx.Rollback(ctx)
 	report := &StoreReport{}
 	if report.AbsentBecause, err = storeAbsence(ctx, tx); err != nil {
 		return nil, err
