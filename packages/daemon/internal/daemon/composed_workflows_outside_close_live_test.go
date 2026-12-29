@@ -9,11 +9,13 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -391,5 +393,127 @@ func assertComposedOutsideCloseCustody(t *testing.T, f *composedOutside, view co
 		launches[0].spec.Claim != worker.start.Claim || launches[0].spec.Generation != worker.start.Generation ||
 		launches[0].spec.Repository.String() != composedSourceRepo {
 		t.Fatalf("the original task did not have exactly one launch in the source repository: %+v", launches)
+	}
+}
+
+func TestFormerImplementerCanUploadUntilVerifiedClose(t *testing.T) {
+	f := newComposedOutside(t, "former-implementer-open-items")
+	r := f.home
+	f.sourceApp(r)
+	issue := r.create(asPerson, "Publish the ledger audit", map[string]any{"force": true, "assignee": "smoke"})
+	r.setStatus(issue.Key, "backlog")
+	const check = "ledger-proof"
+	verification := r.uploadDocument(issue.Key, "verification.md",
+		":::check{#"+check+" when=\"after_merge\"}\nCheck the report from the protected merge.\n:::\n")
+	r.approve(verification)
+	const (
+		name    = "open-items.md"
+		initial = "- Reconcile the pending ledger entries.\n"
+		updated = "- Reconciled every ledger entry in the protected merge.\n"
+		late    = "- This line was attempted after verified close.\n"
+	)
+	path := "/api/v1/issues/" + issue.Key + "/artifacts"
+	textPath := path + "/open-items-md/text"
+	type upload struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+		Version struct {
+			Number  int            `json:"number"`
+			Authors []scratchActor `json:"authors"`
+		} `json:"version"`
+	}
+	var seed upload
+	dispatchCall(t, f.board.base, http.MethodPost, path, map[string]string{"name": name, "content": initial}, &seed)
+	if seed.Artifact.ID == "" || seed.Version.Number != 1 {
+		t.Fatalf("the initial Open Items document was not created: %+v", seed)
+	}
+
+	listener := f.deliveryListener()
+	pull := f.openDeliveryPull(listener, issue.Key, claim.IssueBranch(issue.Key), "main")
+	f.ownerPlan("own-issue-plan", issue.Key, f.document(issue.Key, "work", "check"),
+		1, composedDeliveryTasks(pull, "work", "check")...)
+	r.boot()
+	f.admitWithApprovedSpec(r, issue)
+	worker := f.worker(r, issue.Key, claim.RoleImplementer)
+	f.assertStart(worker, issue.Key, f.workflow("own-worker-started", issue.Key).slot(t, "work"))
+	result := f.report(worker, report.Facts{Summary: "Reconciled the ledger.", Commit: pull.head, PullRequest: pull.result()})
+	f.completed("own-worker-reported", issue.Key, worker, result)
+	f.passDeliveryCheck(pull, "check")
+	landed := f.landDeliveryPull(listener, "own-protected-merge", pull, true)
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the open issue to name its mandatory after-merge check", func() bool {
+		pending := f.readClose("own-issue-awaits-post-merge-check", issue.Key)
+		if pending.State != "open" || pending.Disposition != nil {
+			t.Fatalf("the issue closed before its after-merge pass: %+v", pending)
+		}
+		return slices.ContainsFunc(pending.Blockers, func(blocker composedCloseBlocker) bool {
+			return blocker.Rule == "CLOSE_CHECK_PENDING" && slices.Equal(blocker.Keys, []string{check})
+		})
+	})
+
+	transport, err := composedRoleTransport(f.broker.URL, worker.start.Session, getenvOf(map[string]string{
+		cipherclient.IdentityVar: cipherclient.IdentityKubernetes, cipherclient.MachineTokenFileVar: worker.role.subject,
+		cipherclient.KeyDirVar: worker.role.keyDir,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: transport, Timeout: 30 * time.Second}
+	readText := func(want string) string {
+		t.Helper()
+		var live struct {
+			Token    string `json:"token"`
+			Markdown string `json:"markdown"`
+		}
+		dispatchCall(t, f.board.base, http.MethodGet, textPath, nil, &live)
+		if live.Token == "" || !strings.Contains(live.Markdown, want) {
+			t.Fatalf("read Open Items with content %q: %+v", want, live)
+		}
+		return live.Token
+	}
+	uploadAsWorker := func(key, token, content string) (int, []byte) {
+		t.Helper()
+		return dispatchAnswerWithClient(t, client, f.origin, http.MethodPost, path, map[string]any{
+			"name": name, "content": content,
+			"precondition": map[string]string{"document": token},
+		}, func(req *http.Request) { req.Header.Set("Idempotency-Key", key) })
+	}
+	status, body := uploadAsWorker("open-items-before-close", readText(strings.TrimSpace(initial)), updated)
+	var version upload
+	author := scratchActor{Kind: "session", ID: worker.start.Session}
+	if status != http.StatusCreated || json.Unmarshal(body, &version) != nil || version.Artifact.ID != seed.Artifact.ID ||
+		version.Version.Number != 2 || !slices.Contains(version.Version.Authors, author) {
+		t.Fatalf("former implementer %s could not upload its own pending issue's document version 2: HTTP %d %s", author.ID, status, body)
+	}
+
+	status, body = dispatchAnswerAs(t, f.board.base, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results", map[string]string{
+		"check": check, "verdict": "pass", "commit": landed.Merge,
+		"observed": "The checked main revision includes the ledger report.",
+		"negative_control": "Withhold the pass and observe the exact check blocking verified close.",
+	}, asPerson)
+	if status != http.StatusCreated {
+		t.Fatalf("record the pass for %s at %s: HTTP %d %s", check, landed.Merge, status, body)
+	}
+	var close composedCloseState
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the required check to yield a verified close", func() bool {
+		close = f.readClose("own-issue-after-post-merge-check", issue.Key)
+		return close.State == "closed"
+	})
+	daemon := scratchActor{Kind: "session", ID: dispatch.DaemonSession(r.cfg.Project)}
+	if close.Disposition == nil || *close.Disposition != "verified" || close.Request == nil || close.Request.Actor != daemon || close.Request.RequestID == "" {
+		t.Fatalf("missing verified close receipt from the owning daemon: %+v", close)
+	}
+	f.verifiedCloseEvent(issue.Key, close.Request.RequestID, daemon)
+
+	token := readText(strings.TrimSpace(updated))
+	status, body = uploadAsWorker("open-items-after-close", token, updated+late)
+	var refused struct {
+		Code string `json:"code"`
+	}
+	if status != http.StatusConflict || json.Unmarshal(body, &refused) != nil || refused.Code != "ISSUE_CLOSED" {
+		t.Fatalf("same session's fresh upload key after verified close: HTTP %d %s, want ISSUE_CLOSED", status, body)
+	}
+	if final := readText(strings.TrimSpace(updated)); final != token {
+		t.Fatalf("the refused upload changed the document's edit token: %q to %q", token, final)
 	}
 }
