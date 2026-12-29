@@ -206,11 +206,9 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   With `BROKER_ENVOY_WAKE_LANE=brokerwake` the path is the lane: `Lane.send` publishes on `notifications.envoy.brokerwake.<session id>` as `brokerwake.<nonce>` with the stream named in `Nats-Expected-Stream`, and waits for the stream's acknowledgement on an inbox under `_INBOX_envoy._broker_wake`.
   The envelope's topic stays the session's agent subject, as on the other path.
   With the setting empty the path is the listener's send route, `Envoy.send`, keyed by the nonce, and each send logs the stored event's id and the session.
-  An answer that names no event is a failed send, whatever its status.
   A tick claims one due row at a time and moves its `send_after` on before it sends, so two brokers do not send one row together, and a broker that dies mid-send leaves the row due again.
-  It claims only a row whose path this broker has a connection for, and leaves any other row as it is for a broker that has one.
-  A stored wake's row is deleted; so is one the listener refused, any `4xx` but `429`, and one a minute short of the stream's duplicate window (`contracts.DeliveryDuplicateWindow`), past which a repeat could be stored twice.
-  A tick that sends nothing answers the failure of the last send, so the sweep's failure line is followed by its recovery line only once a wake is stored.
+  A stored wake's row is deleted; so is one the listener refused, any `4xx` but `401`, `403` and `429`, and one as old as the stream's duplicate window (`contracts.DeliveryDuplicateWindow`), past which a repeat could be stored twice.
+  A `401` or `403` judges the broker's token and not the wake, so the row stays and its repeat reads the token again.
   A broker of a build before the table sends its own wakes at once and reads no row, so during a roll each request's wake is sent by the broker that ended it, or by a later one of the new build.
 
 - Session replies: each relay frame's reply subject is the listener's reply inbox, then the session's id, then a random token (`bus.SessionReplySubject`, `crypto/rand.Text`), so no session can work out the token of a frame sent to another from its own. The relay moves a frame only on a reply whose subject names the session the frame was sent to: a reply that names another session, on the frame's token, moves nothing (`sessionRelays.onReply`). The first such reply is logged at WARN, then at most one each `relayRefusedReplyLogEvery`, each line counting in `held` the replies held back before it. The send route's connection probe and Dispatch's agent stream replay (`agentstream.NATS.Replay`), the other two requests a session answers, ask on such a subject too, each on a reply inbox of its own, so neither reaches the relay's reply handler.
@@ -3061,14 +3059,14 @@ an issue's lock. The pass's other writes to `outbox_role_copy_expiries` are sing
 check the hold themselves.
 
 A comment or a message to a role that ends undelivered gets such a comment too, in the transaction
-that ends its attempt. Two ends count: the relay's limit with no final answer
-(`model.IntentMaxRetryAge`), and an expiry notice of the copy that was kept for it. A refusal of the
-listener stays on the delivery line alone. The comment gives the time of the post's first try
-(`delivery_intents.first_tried_at`), or says that it was never tried or that the time is not known.
-Where one of its tries may have arrived (`rolesend.PossiblyDeliveredCauses`), the comment says that
-Dispatch does not know, whatever the last answer was. No comment is written where the post, its
-mention or its document is gone, or where another attempt of it for the role is on its way or
-arrived. One function of the API writes the comment for the relay and for the outbox
+that ends its attempt. Three ends count: the relay's limit with no final answer
+(`model.IntentMaxRetryAge`), an expiry notice of the copy that was kept for it, and a refusal of the
+role service. A refusal of the listener stays on the delivery line alone. The comment gives the time
+of the post's first try (`delivery_intents.first_tried_at`), or says that it was never tried or that
+the time is not known. Where one of its tries may have arrived (`rolesend.PossiblyDeliveredCauses`),
+the comment says that Dispatch does not know, whatever the last answer was. No comment is written
+where the post, its mention or its document is gone, or where another attempt of it for the role is
+on its way or arrived. One function of the API writes the comment for the relay and for the outbox
 (`queueUndelivered`), and the words are in `rolesend.UndeliveredSend`.
 
 The comment is stored once for everybody who reads its issue or document, so it tells nothing of
@@ -3076,6 +3074,26 @@ another project. A role whose name holds one is not named, nor is an event about
 such a role the reason stands only where it is Dispatch's own sentence (`rolesend.Account.Own`), since
 a text of Envoy or of the listener can hold the role's name. The line in the log that goes with the
 comment has the role, the event's id and the reason.
+
+Where Dispatch has a role sender (`RoleSender` in the API's and the outbox's `Deps`), each comment,
+message and event's copy for a role goes to Envoy's role service, and never back to the listener's
+publish route or to the outbox's own forwards and keeps. `internal/dispatch/rolesend` holds the
+rules that both sides follow. No production start sets a role sender. Every try has the same key, so
+the stream drops a repeat: `publish.<dedupe id>` for a post, and the event's own dedupe key for an
+event's copy. A copy that is kept again has a publication id of its own (`bus.KeptAttemptMsgID`).
+The answer decides:
+
+| Answer | What Dispatch does |
+| --- | --- |
+| `delivered`, `stored` | The send is settled. |
+| `refused` | The send ends with a comment. `forbidden_caller` and `topic_not_in_project` are faults of the deployment, so they end nothing, and the send is tried again. |
+| `ended` | An earlier try was stored and has ended since. The send ends with a comment, and nothing of it is sent again. |
+| `unavailable` | The send is tried again: a post until its limit, and an event's copy on the outbox's back-off with no limit, counted under `role_service`. |
+
+Envoy keeps a copy for a silent holder too, so only a holder that could not be read holds an event
+back. A copy that is too large goes once more with its payload left out, under the same id, and only a
+refusal of that copy ends it. An event of the controller feed goes to a running session alone
+(`connected_only`): while none holds the role it waits, with no attempt counted.
 
 A build before the comment noted such an event in `outbox_role_undelivered_notes` for one message per
 role, issue and hour. Nothing writes that table now. The outbox still posts the notes that such a

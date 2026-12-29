@@ -71,11 +71,11 @@ func (e *Envoy) send(ctx context.Context, owed owedWake) (eventID string, err er
 		return "", fmt.Errorf("send to the listener: %w", redact.Error(err, e.URL))
 	}
 	defer resp.Body.Close()
-	switch {
-	case resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests:
-		return "", refusedError{fmt.Errorf("the listener answered status %d", resp.StatusCode)}
-	case resp.StatusCode < 200 || resp.StatusCode >= 300:
-		return "", fmt.Errorf("the listener answered status %d", resp.StatusCode)
+	switch code := resp.StatusCode; {
+	case code >= 400 && code < 500 && code != http.StatusUnauthorized && code != http.StatusForbidden && code != http.StatusTooManyRequests:
+		return "", refusedError{fmt.Errorf("the listener answered status %d", code)}
+	case code < 200 || code >= 300:
+		return "", fmt.Errorf("the listener answered status %d", code)
 	}
 	var sent listenerwire.SendResponse
 	if err := json.NewDecoder(resp.Body).Decode(&sent); err != nil {

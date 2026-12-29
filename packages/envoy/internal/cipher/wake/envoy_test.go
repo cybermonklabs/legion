@@ -53,7 +53,6 @@ type listenerStandIn struct {
 	mu       sync.Mutex
 	sends    []listenerSend
 	statuses []int
-	bodies   []string
 }
 
 func startListener(t *testing.T, statuses ...int) *listenerStandIn {
@@ -71,12 +70,8 @@ func startListener(t *testing.T, statuses ...int) *listenerStandIn {
 		if len(l.statuses) > 0 {
 			status, l.statuses = l.statuses[0], l.statuses[1:]
 		}
-		body := `{"event_id":"stored-` + send.IdempotencyKey + `"}`
-		if len(l.bodies) > 0 {
-			body, l.bodies = l.bodies[0], l.bodies[1:]
-		}
 		w.WriteHeader(status)
-		_, _ = w.Write([]byte(body))
+		_, _ = w.Write([]byte(`{"event_id":"stored-` + send.IdempotencyKey + `"}`))
 	}))
 	t.Cleanup(l.server.Close)
 	return l
@@ -133,26 +128,25 @@ func TestAWakeWithNoLaneGoesThroughTheListener(t *testing.T) {
 	}
 }
 
-// A listener that failed, was busy or named no event it stored is sent the wake again under the same
-// key. One that refused it is not: the wake ends with a warning that names it.
+// A listener that failed, was busy or did not admit the broker's token is sent the wake again under
+// the same key. One that refused the wake itself is not: the wake ends with a warning that names it.
 func TestTheListenersAnswerSaysWhetherAWakeIsSentAgain(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		status int
-		body   string
 		again  bool
 	}{
-		{http.StatusInternalServerError, "", true},
-		{http.StatusServiceUnavailable, "", true},
-		{http.StatusTooManyRequests, "", true},
-		{http.StatusOK, "{}", true},
-		{http.StatusBadRequest, "", false},
-		{http.StatusNotFound, "", false},
+		{http.StatusInternalServerError, true},
+		{http.StatusServiceUnavailable, true},
+		{http.StatusTooManyRequests, true},
+		{http.StatusUnauthorized, true},
+		{http.StatusForbidden, true},
+		{http.StatusBadRequest, false},
+		{http.StatusNotFound, false},
 	} {
-		t.Run(http.StatusText(row.status)+row.body, func(t *testing.T) {
+		t.Run(http.StatusText(row.status), func(t *testing.T) {
 			t.Parallel()
 			listener, now := startListener(t, row.status), time.Now()
-			listener.bodies = []string{row.body}
 			capture := &logtest.Recorder{}
 			w := &Wakes{Pool: storetest.Open(t).Pool, Listener: listener.envoy(), Log: slog.New(capture)}
 			record(t, w, "sess-123", requestID, "expired", now)

@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 )
@@ -20,7 +19,6 @@ const (
 	passWait      = 10 * time.Second
 	shortestPause = 30 * time.Second
 	longestPause  = 5 * time.Minute
-	repeatsFor    = contracts.DeliveryDuplicateWindow - time.Minute
 )
 
 // Wakes keeps the wakes the broker owes its sessions (the table session_wakes) and sends them. Each
@@ -30,20 +28,15 @@ const (
 //
 // OnLane says which path a wake recorded from now on takes: the broker's own lane, or the
 // listener's send route. Lane and Listener send the wakes of each path, and either can be nil: a
-// broker whose setting names no lane keeps its Lane for the wakes first published there, and a wake
-// whose path this broker does not have is left to a broker that has it. With OnLane false and no
-// Listener, Record records nothing.
+// broker whose setting names no lane keeps its Lane for the wakes first published there. With
+// OnLane false and no Listener, Record records nothing.
 type Wakes struct {
 	Pool     *pgxpool.Pool
 	OnLane   bool
 	Lane     *Lane
 	Listener *Envoy
 	Log      *slog.Logger
-
-	unsent error
 }
-
-const owedColumns = `nonce, event_id, dedupe_key, session_id, request_id::text as request_id, state, lane, recorded_at`
 
 type owedWake struct {
 	Nonce, EventID, DedupeKey string
@@ -74,25 +67,24 @@ func (w *Wakes) Record(ctx context.Context, tx pgx.Tx, sessionID, requestID, sta
 	if !w.OnLane && w.Listener == nil {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, recordWake, id.New(), id.New(), bus.PublishDedupePrefix+id.New(), sessionID, requestID, state, w.OnLane, now); err != nil {
+	if _, err := tx.Exec(ctx, recordWake, id.New(), id.New(), "publish."+id.New(), sessionID, requestID, state, w.OnLane, now); err != nil {
 		return fmt.Errorf("record the wake of request %s: %w", requestID, err)
 	}
 	return nil
 }
 
-// SendOwed sends each wake that is due at now on a path this broker has, and deletes each that was
-// stored or refused. A wake that failed any other way stays and is due again after a pause that grows
-// with its age. The answer is the count of those and the first one's failure. A call that sent
-// nothing answers the failure of the last send it knows of, since only a stored wake shows that wakes
-// go out again. A wake is deleted unsent one minute before the stream's duplicate window is over for
-// it, since the stream could store a later repeat a second time. Calls run one at a time.
+// SendOwed sends each wake that is due at now, and deletes each that was stored or refused. The
+// listener refuses a wake by any 4xx but 401 and 403, which judge the broker's token, and 429. A wake
+// that failed any other way stays and is due again after a pause that grows with its age. The
+// answer is the count of those and the first one's failure. A wake as old as the stream's duplicate
+// window is deleted unsent, since the stream could store its repeat a second time.
 func (w *Wakes) SendOwed(ctx context.Context, now time.Time) error {
 	ctx, cancel := context.WithTimeout(ctx, passWait)
 	defer cancel()
 	if err := w.giveUp(ctx, now); err != nil {
 		return err
 	}
-	stored, failed := 0, 0
+	failures := 0
 	var first error
 	for {
 		owed, err := w.claim(ctx, now)
@@ -102,45 +94,38 @@ func (w *Wakes) SendOwed(ctx context.Context, now time.Time) error {
 		if err != nil {
 			return errors.Join(first, err)
 		}
-		var refused refusedError
-		switch err := w.send(ctx, owed); {
-		case err == nil:
-			stored++
-		case errors.As(err, &refused):
+		if err := w.send(ctx, owed); err != nil {
+			var refused refusedError
+			if !errors.As(err, &refused) {
+				failures++
+				if first == nil {
+					first = fmt.Errorf("session %s, request %s: %w", owed.SessionID, owed.RequestID, err)
+				}
+				continue
+			}
 			w.logger().Warn("broker: a wake was refused, so its session is not woken", "session", owed.SessionID,
 				"request", owed.RequestID, "state", owed.State, "error", err)
-		default:
-			failed++
-			if first == nil {
-				first = fmt.Errorf("session %s, request %s: %w", owed.SessionID, owed.RequestID, err)
-				w.unsent = first
-			}
-			continue
 		}
 		if _, err := w.Pool.Exec(ctx, `delete from session_wakes where nonce = $1`, owed.Nonce); err != nil {
 			return errors.Join(first, fmt.Errorf("end the wake of request %s: %w", owed.RequestID, err))
 		}
 	}
-	switch {
-	case failed > 0:
-		return fmt.Errorf("%d wakes were not sent and are sent again, the first: %w", failed, first)
-	case stored > 0:
-		w.unsent = nil
+	if first != nil {
+		return fmt.Errorf("%d wakes were not sent and are sent again, the first: %w", failures, first)
 	}
-	return w.unsent
+	return nil
 }
 
 const claimWake = `update session_wakes set send_after = $1::timestamptz + least(greatest($1::timestamptz - recorded_at, $2::interval), $3::interval)
-	where nonce = (select nonce from session_wakes where send_after <= $1 and case when lane then $4::boolean else $5::boolean end
-		order by send_after, nonce limit 1 for update skip locked)
-	returning ` + owedColumns
+	where nonce = (select nonce from session_wakes where send_after <= $1 order by send_after, nonce limit 1 for update skip locked)
+	returning nonce, event_id, dedupe_key, session_id, request_id::text, state, lane, recorded_at`
 
 func (w *Wakes) claim(ctx context.Context, now time.Time) (owedWake, error) {
-	rows, err := w.Pool.Query(ctx, claimWake, now, shortestPause, longestPause, w.Lane != nil, w.Listener != nil)
+	rows, err := w.Pool.Query(ctx, claimWake, now, shortestPause, longestPause)
 	if err != nil {
 		return owedWake{}, fmt.Errorf("claim an owed wake: %w", err)
 	}
-	owed, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[owedWake])
+	owed, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[owedWake])
 	if err != nil {
 		return owedWake{}, fmt.Errorf("claim an owed wake: %w", err)
 	}
@@ -148,16 +133,17 @@ func (w *Wakes) claim(ctx context.Context, now time.Time) (owedWake, error) {
 }
 
 func (w *Wakes) giveUp(ctx context.Context, now time.Time) error {
-	rows, err := w.Pool.Query(ctx, `delete from session_wakes where recorded_at <= $1 returning `+owedColumns, now.Add(-repeatsFor))
+	rows, err := w.Pool.Query(ctx, `delete from session_wakes where recorded_at <= $1
+		returning nonce, event_id, dedupe_key, session_id, request_id::text, state, lane, recorded_at`, now.Add(-contracts.DeliveryDuplicateWindow))
 	if err != nil {
 		return fmt.Errorf("end the wakes past their repeats: %w", err)
 	}
-	ended, err := pgx.CollectRows(rows, pgx.RowToStructByName[owedWake])
+	ended, err := pgx.CollectRows(rows, pgx.RowToStructByPos[owedWake])
 	if err != nil {
 		return fmt.Errorf("end the wakes past their repeats: %w", err)
 	}
 	for _, owed := range ended {
-		w.logger().Warn("broker: gave up on a wake with no confirmed send, so its session may not have been woken", "session", owed.SessionID,
+		w.logger().Warn("broker: gave up on a wake of which no send was confirmed, so its session may not be woken", "session", owed.SessionID,
 			"request", owed.RequestID, "state", owed.State, "recorded_at", owed.RecordedAt)
 	}
 	return nil
@@ -165,7 +151,13 @@ func (w *Wakes) giveUp(ctx context.Context, now time.Time) error {
 
 func (w *Wakes) send(ctx context.Context, owed owedWake) error {
 	if owed.Lane {
+		if w.Lane == nil {
+			return errors.New("it goes on the broker's wake lane, and this broker holds no connection for that lane")
+		}
 		return w.Lane.send(ctx, owed)
+	}
+	if w.Listener == nil {
+		return errors.New("it goes through the listener, and this broker names none")
 	}
 	eventID, err := w.Listener.send(ctx, owed)
 	if err != nil {
