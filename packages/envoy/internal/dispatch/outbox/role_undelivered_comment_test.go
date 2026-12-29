@@ -120,15 +120,15 @@ func TestARoleNobodyTakesGetsOneCommentAfterThreeKeeps(t *testing.T) {
 		t.Fatalf("event %d's last expiry is settled %q, want %s", event.ID, outcome, expiryUndelivered)
 	}
 	const messageID = "8f14e45f-ceea-467a-9c1e-000000000001"
-	want := "Dispatch did not deliver `message.created` about dispatch://TT-1/message/" + messageID + " to the role `" + role + "`. " +
+	want := "Dispatch did not deliver `message.created` about dispatch://TT-1/comment/" + messageID + " to the role `" + role + "`. " +
 		"It was first kept at 2026-11-03 10:02 UTC, and Dispatch stopped at " + stopped.UTC().Format("2006-01-02 15:04") + " UTC: " +
 		"it waited for this role three times, for an hour each, and no session took it. " +
 		"To deliver it, find the session that should hold this role, and send it the work again."
 	if comment.body != want {
 		t.Fatalf("the comment on TT-1 is\n%s\nwant\n%s", comment.body, want)
 	}
-	if linked := text.Extract(comment.body, text.Origins{}); len(linked) != 1 || linked[0].Kind != "message" || linked[0].ID != messageID {
-		t.Fatalf("the comment links %+v, want the event's message %s alone", linked, messageID)
+	if linked := text.Extract(comment.body, text.Origins{}); len(linked) != 1 || linked[0].Kind != "comment" || linked[0].ID != messageID {
+		t.Fatalf("the comment links %+v, want the event's post %s alone", linked, messageID)
 	}
 	if comment.notify {
 		t.Fatal("the comment's event notifies, want one that wakes no route")
@@ -174,7 +174,7 @@ func TestTheCommentDoesNotDenyACopyThatMayHaveArrived(t *testing.T) {
 	comment, _ := endAfterEveryKeep(t, rig, outbox, role, event.ID, true)
 
 	_, stopped := lastExpiry(t, rig.database, event.ID, role)
-	want := "Dispatch does not know whether `message.created` about dispatch://TT-1/message/8f14e45f-ceea-467a-9c1e-000000000001 reached the role `" + role + "`. " +
+	want := "Dispatch does not know whether `message.created` about dispatch://TT-1/comment/8f14e45f-ceea-467a-9c1e-000000000001 reached the role `" + role + "`. " +
 		"It was first kept at 2026-11-03 10:02 UTC, and Dispatch stopped at " + stopped.UTC().Format("2006-01-02 15:04") + " UTC: " +
 		"it waited for this role three times, for an hour each, and Envoy did not confirm whether the last copy arrived. " +
 		"An agent that held this role may have received it and acted on it. Check whether the work is done before you ask for it again."
@@ -281,7 +281,7 @@ func TestTheCommentGoesToTheOwnerOfTheEvent(t *testing.T) {
 		}},
 		{name: "a closed issue", seed: func(t *testing.T, rig *roleRig) (int64, undeliveredComment, func()) {
 			event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-			return event.ID, undeliveredComment{issue: "T-1", body: "`message.created` about dispatch://T-1/message/8f14e45f-ceea-467a-9c1e-000000000001"}, func() {
+			return event.ID, undeliveredComment{issue: "T-1", body: "`message.created` about dispatch://T-1/comment/8f14e45f-ceea-467a-9c1e-000000000001"}, func() {
 				if _, err := rig.database.Pool.Exec(context.Background(), `update issues set status = 'done', closed_at = now() where key = 'T-1'`); err != nil {
 					t.Fatalf("close T-1: %v", err)
 				}

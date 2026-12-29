@@ -363,7 +363,7 @@ test("only comment authors edit root and reply text in Conversation", async ({ b
 });
 
 // SLOW(>=2s): two threads, seeded with delivered mentions and a resolver, read in the Conversation
-test("on a touch screen 1440 px wide, a tap on an agent's name over Resolve or Edit, or under Edit, takes the agent, not the link", async ({
+test("on a touch screen 1440 px wide, a tap on an agent's name over Resolve or Edit, or under Edit or Send again, takes the agent, not the link", async ({
   browser,
 }) => {
   await setLiveSessions([plannerSession]);
@@ -401,17 +401,23 @@ test("on a touch screen 1440 px wide, a tap on an agent's name over Resolve or E
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
     const card = await expandedThread(page, root.id);
-    const recipients = card
+    const deliveries = card
       .getByRole("list", { name: "Mention deliveries" })
-      .getByRole("link", { name: plannerSession.title });
+      .getByRole("listitem");
     const edits = card.getByRole("button", { exact: true, name: "Edit" });
-    await expect(recipients).toHaveCount(2);
+    await expect(deliveries).toHaveCount(2);
     await expect(edits).toHaveCount(2);
     const resolve = card.getByRole("button", { exact: true, name: "Resolve" });
-    expect(await tappedBeside(page, recipients.first(), resolve)).toContain(plannerSession.title);
-    expect(await tappedBeside(page, recipients.last(), edits.last())).toContain(
-      plannerSession.title
-    );
+    for (const [delivery, link] of [
+      [deliveries.first(), resolve],
+      [deliveries.last(), edits.last()],
+    ] as const) {
+      const names = delivery.getByRole("link", { name: plannerSession.title });
+      await expect(names, "the recipient, and who takes no Send").toHaveCount(2);
+      const again = delivery.getByRole("button", { exact: true, name: "Send again" });
+      expect(await tappedBeside(page, names.first(), link)).toContain(plannerSession.title);
+      expect(await tappedBeside(page, names.last(), again)).toContain(plannerSession.title);
+    }
 
     const resolved = await expandedThread(page, settled.id);
     const resolver = resolved
