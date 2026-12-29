@@ -5071,8 +5071,8 @@ test("with the agent list refused, the project List's header filters keep each c
 test.describe("with touch on, as on a phone", () => {
   test.use({ hasTouch: true });
 
-  // SLOW(>=2s): an issue seeded, then the project page and the Inbox loaded, and a panel of filters opened on each.
-  test("a press on a control of the open Issues filter panel at 1440, or of the panel of the filters the Inbox's bar has no room for at 1280, lands on that control and on no neighbour", async ({
+  // SLOW(>=2s): an issue seeded, then the project page loaded twice, and a panel of filters opened on each.
+  test("at 1440 a press on a control of the open Issues filter panel, or of the panel of the filters its bar has no room for, lands on that control and on no neighbour", async ({
     page,
   }) => {
     await page.setViewportSize({ height: 900, width: 1440 });
@@ -5088,10 +5088,8 @@ test.describe("with touch on, as on a phone", () => {
       .soft(await designFindings(page, '[role="dialog"][aria-label="Filter"]', "presses"))
       .toEqual([]);
 
-    await page.setViewportSize({ height: 800, width: 1280 });
-    await page.goto(
-      "/?priority=P0,P1,P2,P3&urgency=blocking,high,med,low&type=question,decision,approval,reply"
-    );
+    const labels = Array.from({ length: 6 }, (_, index) => `label=customer-request-${index}`);
+    await page.goto(`/projects/CORE/issues?${labels.join("&")}`);
     await page.getByRole("button", { name: MORE_CHIPS }).click();
     const rest = page.getByRole("dialog", { name: MORE_CHIPS });
     await expect(rest.getByRole("button", { name: REMOVE_CHIP }).nth(1)).toBeVisible();
