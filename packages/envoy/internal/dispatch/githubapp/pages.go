@@ -29,7 +29,7 @@ func WithInstallationReadRetry(ctx context.Context, retry PageRetry) context.Con
 }
 
 func readInstallation[K comparable, V any](ctx context.Context, cache *ttlCache[K, V], key K, fetch func(context.Context) (V, error)) (V, error) {
-	ctx = context.WithValue(ctx, unconditionalKey{}, nil)
+	ctx = context.WithValue(ctx, unconditionalKey{}, false)
 	retry, _ := ctx.Value(installationReadRetryKey{}).(PageRetry)
 	if retry == nil {
 		return cache.get(ctx, key, installationLookupCalls, fetch)
@@ -149,8 +149,6 @@ func replayedPage(response *github.Response) bool {
 	call, _ := response.Request.Context().Value(restCallKey{}).(*restCall)
 	return call != nil && call.replayed
 }
-
-const numberedPerPage = 100
 
 func (c *Client) readListPage(ctx context.Context, token, target string, options restOptions, retry PageRetry) ([]byte, int, http.Header, *github.Response, error) {
 	var response *github.Response

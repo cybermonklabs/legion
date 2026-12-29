@@ -235,16 +235,24 @@ func TestTheGlobalReadsLeaveControllerCopiesOnTheirRoleRoute(t *testing.T) {
 		map[string]string{"project": "FEED", "title": "Work for the FEED controller"}, "alice")
 	requireTaken(t, "create the issue whose copy we protect", created, http.StatusCreated)
 	issue := decodeBody[model.Issue](t, created)
+	const directSession = "ses_alices_private_conversation"
+	seedExec(t, rig.database, "record the owner of Alice's session",
+		`insert into session_owners (session_id, login) values ($1, 'alice')`, directSession)
+	direct := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/agents/"+directSession+"/messages",
+		map[string]string{"body": "For Alice's session", "delivery": "btw"}, "alice")
+	requireTaken(t, "send a direct message to Alice's session", direct, http.StatusCreated)
+	message := decodeBody[model.Message](t, direct)
 	renameIssue(t, rig.handler, issue.Key, "Visible project event after the copy")
-	var copyID, controlID int64
+	var copyID, directID, controlID int64
 	if err := rig.database.Pool.QueryRow(t.Context(), `
 		select (select id from events where id > $1 and project_key = 'FEED' and type = 'controller.feed'),
+		       (select id from events where issue_key is null and type = 'message.created' and payload->>'id' = $3),
 		       (select id from events where id > $1 and issue_key = $2 and type = 'issue.updated')
-	`, since, issue.Key).Scan(&copyID, &controlID); err != nil {
-		t.Fatalf("read the committed controller copy and the ordinary event after it: %v", err)
+	`, since, issue.Key, message.ID).Scan(&copyID, &directID, &controlID); err != nil {
+		t.Fatalf("read the committed controller copy, direct message and ordinary event: %v", err)
 	}
-	if copyID >= controlID {
-		t.Fatalf("controller copy %d does not precede the control event %d", copyID, controlID)
+	if copyID >= directID || directID >= controlID {
+		t.Fatalf("want controller copy %d before direct message %d before ordinary event %d", copyID, directID, controlID)
 	}
 	checkSocket := func(client *socketClient, sub string) {
 		t.Helper()
@@ -283,6 +291,27 @@ func TestTheGlobalReadsLeaveControllerCopiesOnTheirRoleRoute(t *testing.T) {
 	v2 := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/events", nil, "bob")
 	requireTaken(t, "read the v2 global log", v2, http.StatusOK)
 	checkLog("v2 global log", decodeBody[logPage[feedEvent]](t, v2).Items)
+
+	query := "?after=" + strconv.FormatInt(copyID-1, 10) + "&limit=1"
+	for _, reader := range []struct {
+		login string
+		want  int64
+	}{{"bob", controlID}, {"alice", directID}} {
+		token := mintPersonalToken(t, rig.handler, reader.login, "event page", []string{}).Token
+		for _, route := range []string{"/api/v1/events/log", "/api/v2/events"} {
+			response := agentRequest(t, rig.handler, http.MethodGet, route+query, nil, token)
+			requireTaken(t, reader.login+"'s first event on "+route, response, http.StatusOK)
+			var page []feedEvent
+			if route == "/api/v1/events/log" {
+				page = decodeBody[[]feedEvent](t, response)
+			} else {
+				page = decodeBody[logPage[feedEvent]](t, response).Items
+			}
+			if len(page) != 1 || page[0].ID != reader.want {
+				t.Errorf("%s as %s returned %+v, want only event %d", route+query, reader.login, page, reader.want)
+			}
+		}
+	}
 }
 
 // A person's socket and a bearer's are both served the feed.

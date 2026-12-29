@@ -259,6 +259,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence, marked 
 	attrsOf := func(held expiredCopy) []any {
 		return []any{"event_id", held.eventID, "role", held.role, "next_attempt", held.attempt + 1}
 	}
+	deps.holdDeadline = hold.Deadline
 	sender := deps.Publisher.WindowUntil(hold.Deadline)
 	handed := newKeptHandovers()
 	maySend := func(keep sentKeep) bool {
@@ -305,12 +306,13 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence, marked 
 		return true
 	}
 	var sent []sentKeep
+	turns := map[string]<-chan bool{}
 	for _, held := range claimed {
 		if ctx.Err() != nil {
 			release(held, 0)
 			continue
 		}
-		event, taken, err := eventKeptAgain(ctx, deps, held)
+		event, forward, taken, err := eventKeptAgain(ctx, deps, held)
 		switch {
 		case errors.Is(err, errIntentCopyWaits):
 			release(held, mentionPendingDelay)
@@ -328,8 +330,6 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence, marked 
 			records = append(records, expiryRecord{held: held, outcome: expirySkipped})
 			continue
 		}
-		resolution, err := resolveRole(ctx, deps, held.role)
-		forward := eventRoleForward(event.event.Type, held.role, event.item, roleResolution{resolution: resolution, err: err, at: time.Now()})
 		forward.settledKeys, forward.keepAttempt = event.item.MentionDedupeKeys, held.attempt+1
 		if forward.err != nil {
 			deps.countRoleForwardHeld(forward.heldState)
@@ -338,8 +338,13 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence, marked 
 			fail(held)
 			continue
 		}
-		keep := sentKeep{held: held, item: event.item, forward: forward,
-			guarded: deps.ControllerDeliveryGate && forward.keptFor == "" && routineRoleDelivery(event.item)}
+		keep := sentKeep{held: held, item: event.item, forward: forward}
+		if forward.service != nil {
+			keep.answer, turns[held.role] = forward.keepAgainInTurn(ctx, deps, keep.item, turns[held.role], attrsOf(held))
+			sent = append(sent, keep)
+			continue
+		}
+		keep.guarded = deps.ControllerDeliveryGate && forward.keptFor == "" && routineRoleDelivery(event.item)
 		if (forward.skip == "" || held.deferredForOrdinaryHolder) && !maySend(keep) {
 			continue
 		}
@@ -366,7 +371,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence, marked 
 		}
 		var verdict sendVerdict
 		if !item.standIn {
-			if verdict = judgeSend(ctx, deps, err, "expired copy", attrs...); verdict.outcome == sendRefused {
+			if verdict = judgeSend(ctx, deps, err, "expired copy", attrs...); verdict.outcome == sendRefused && item.forward.service == nil {
 				if !sendStandIn(&item) {
 					continue
 				}
@@ -388,9 +393,13 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence, marked 
 		}
 		switch verdict.outcome {
 		case sendReached:
-			if item.forward.keptFor != "" {
+			kept := item.forward.keptFor != "" || item.forward.storedByRoleService()
+			switch {
+			case kept && item.held.deferredForOrdinaryHolder:
+				release(item.held, keptExpiryReadEvery)
+			case kept:
 				records = append(records, expiryRecord{held: item.held, outcome: expiryKept})
-			} else {
+			default:
 				records = append(records, expiryRecord{held: item.held, outcome: expiryForwarded})
 			}
 		case sendRefused:
@@ -399,6 +408,9 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence, marked 
 				continue
 			}
 			cannot = append(cannot, cannotKeep{held: item.held, known: rolesend.Account{Arrival: rolesend.NotDelivered, Why: undeliveredRefused(err)}})
+		case sendEnded:
+			answer, _ := endedForGood(err)
+			cannot = append(cannot, cannotKeep{held: item.held, known: rolesend.TellAnswer("", answer)})
 		case sendReleased:
 			release(item.held, verdict.delay)
 		default:
@@ -422,28 +434,41 @@ type cannotKeep struct {
 	known rolesend.Account
 }
 
-func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy) (event *batchEvent, taken bool, err error) {
+func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy) (event *batchEvent, forward *roleForward, taken bool, err error) {
 	read, err := readEvents(ctx, deps.Store.Pool, []int64{held.eventID})
 	if err != nil || len(read) == 0 {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	event = read[0]
 	if event.item, err = envelope(event.event, event.slug, nil); err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	event.item.Topic = contracts.RoleTopicPrefix + held.role
 	event.item.DedupeKey = held.dedupeKey
+	resolution, resolveErr := resolveRole(ctx, deps, held.role)
+	resolved := roleResolution{resolution: resolution, err: resolveErr, at: deps.now()}
+	if held.deferredForOrdinaryHolder && !resolved.live() {
+		deps.RoleSender = nil
+	}
+	forward = eventRoleForward(deps, event.event, held.role, event.item, resolved)
+	holder := ""
+	if forward.service != nil {
+		holder = forward.holder
+		if held.deferredForOrdinaryHolder {
+			forward.service.connectedOnly = true
+		}
+	}
 	if !carriesMentionIntents(event.event) {
-		return event, false, nil
+		return event, forward, false, nil
 	}
 	found := &lookups{eventIntents: map[int64][]eventIntent{}}
 	if err := loadEventIntents(ctx, deps.Store.Pool, []int64{held.eventID}, found); err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	if targets := intentTargetsOf(found.intentsOfEvent(held.eventID)); len(targets) > 0 {
-		taken, event.item.MentionDedupeKeys, err = decideKeptIntentCopy(ctx, deps, payloadString(event.event.Payload, "id"), held.role, targets)
+		taken, event.item.MentionDedupeKeys, err = decideRoleIntentCopy(ctx, deps, payloadString(event.event.Payload, "id"), held.role, holder, targets)
 	}
-	return event, taken, err
+	return event, forward, taken, err
 }
 
 // expiryClaim is how long a pass's claim keeps an expired copy's row out of every other pass: the

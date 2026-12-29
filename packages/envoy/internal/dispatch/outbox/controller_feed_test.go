@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
@@ -168,6 +169,53 @@ func TestAFeedCopyIsForwardedToTheControllerRoleHolder(t *testing.T) {
 	requireFeedFrame(t, item, event, contracts.RoleForwardDedupePrefix+fmt.Sprintf("dispatch-%d", event.ID))
 	if item.KeptAt != nil || len(keptCopies(t, rig.client, feedRole)) != 0 {
 		t.Fatal("the live holder's feed should not take the kept lane")
+	}
+}
+
+func TestAControllerFeedRecordsTheRoleServicesExactPlacement(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newRoleRig(t)
+	seedProject(t, rig.database)
+	const actual = "ses_feed_actual_holder"
+	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
+	sender := &toldRoles{}
+	deps := rig.deps()
+	deps.RoleSender = sender
+	outbox := holding(t, deps)
+	for _, holder := range []string{actual, ""} {
+		event := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
+		item, err := envelope(event, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		item.Topic = feedTopic
+		if holder != "" {
+			subject := contracts.LegacyAgentSubject(holder)
+			item.DedupeKey = contracts.RoleForwardDedupeKey(item, holder)
+			if err := rig.client.PublishStoredAs(ctx, subject, item, bus.ForwardMsgID(item.DedupeKey, subject)); err != nil {
+				t.Fatalf("store the frame before the replayed service answer: %v", err)
+			}
+		}
+		sender.tell(rolesend.Answer{Outcome: rolesend.Delivered, EventID: item.EventID, Holder: holder})
+		outbox.scan(ctx, unfenced{})
+
+		var due controllerFeedPlacement
+		if err := rig.database.Pool.QueryRow(ctx, `
+			select holder_session, sent_since from outbox_controller_feeds
+			where event_id = $1 and accepted_at is null
+		`, event.ID).Scan(&due.holder, &due.at); err != nil {
+			t.Fatalf("read outstanding feed custody for event %d: %v", event.ID, err)
+		}
+		if due.holder != holder {
+			t.Fatalf("outstanding feed custody holder = %q, want %q", due.holder, holder)
+		}
+		if holder != "" {
+			retained, err := retainedControllerFeed(ctx, rig.client, bus.ControllerFeedReceiptIDs(item), due.holder, due.at)
+			if err != nil || !retained {
+				t.Fatalf("find the exact stored frame from %s on %q: found %t, error %v", due.at, due.holder, retained, err)
+			}
+		}
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -100,7 +101,7 @@ func (c *Client) commitDeliveryPermit(ctx context.Context, permit DeliveryPermit
 	if err := c.checkSend(&effect); err != nil {
 		return StoredAck{}, err
 	}
-	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, PublishBound)
+	ctx, cancel := clock.WithShownTimeout(c.publishAcknowledgementClock, ctx, PublishBound)
 	defer cancel()
 	watch, err := c.watchForSend(ctx)
 	if err != nil {
