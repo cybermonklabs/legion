@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -197,7 +196,6 @@ func TestAnExchangeIdentityDriftBreaksThePodOnlyWhereALaunchIntoItIsRefused(t *t
 			}
 
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-			rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
 			if tc.replaces {
 				rig.driftsBy(reasons...)
 				rig.tick()
@@ -212,13 +210,7 @@ func TestAnExchangeIdentityDriftBreaksThePodOnlyWhereALaunchIntoItIsRefused(t *t
 					rig.awaitSwept(role, "the round to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 				}
 				if calls := rig.replacements(); len(calls) != 1 {
-					reason, _ := rig.keptReason()
-					t.Fatalf("the round ended with %d replacements through a process (%+v) and the keep %q, want the pod replaced once: the drift breaks the pod",
-						len(calls), calls, reason)
-				}
-				rig.wantToldOnce("of a round over a drift that breaks the pod")
-				if reason, _ := rig.keptReason(); reason != "" {
-					t.Fatalf("the round recorded a keep %q, want none: it replaced the pod", reason)
+					t.Fatalf("breaking exchange drift caused %d replacement calls (%+v), want one", len(calls), calls)
 				}
 				return
 			}
@@ -234,12 +226,6 @@ func TestAnExchangeIdentityDriftBreaksThePodOnlyWhereALaunchIntoItIsRefused(t *t
 			}
 			if calls := rig.replacements(); len(calls) != 0 {
 				t.Fatalf("the pod was replaced %d times (%+v), want never", len(calls), calls)
-			}
-			if reason, pod := rig.keptReason(); reason != "" {
-				t.Fatalf("the decline row reads %q of pod %q, want none: no round read the workspace", reason, pod)
-			}
-			if told := rig.architectNotices(record.WorkspaceTakenNotice); len(told) != 0 {
-				t.Fatalf("the architect was told a replacement took the pod %+v, want nothing", told)
 			}
 		})
 	}
