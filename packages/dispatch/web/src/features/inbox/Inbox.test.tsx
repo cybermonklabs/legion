@@ -45,7 +45,6 @@ import {
 } from "../../__tests__/list-picks";
 import { statesOf } from "../../__tests__/registry-states";
 import { keptBeforeReload, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
-import { expectSameElements } from "../../__tests__/same-elements";
 import { endWindowScroll, type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerArtifactReviews,
@@ -2810,25 +2809,40 @@ test("the assignee control's trigger counts a selection of several rather than n
   }
 });
 
-test("the people are read on the assignee control's first open and then kept, never on a render", async () => {
+test("the assignee control reads people on opening and refreshes on reopening, never on ordinary renders", async () => {
   const user = userEvent.setup();
   const rows = filterRows();
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const listUsers = mockPeople();
-  const { unmount } = renderInbox();
+  const { queryClient, unmount } = renderInbox();
   try {
     await screen.findByText("Which approach?");
+    expect(listUsers).not.toHaveBeenCalled();
+    await act(async () => {
+      queryClient.setQueryData(
+        ["inbox"],
+        rows.map((row) => (row.id === "ask-mine" ? { ...row, question: "Which approach now?" } : row))
+      );
+    });
+    await screen.findAllByText("Which approach now?");
     expect(listUsers).not.toHaveBeenCalled();
 
     const trigger = await openAssignee(user);
     await screen.findByRole("option", { name: /bob/ });
     expect(listUsers).toHaveBeenCalledTimes(1);
+    const search = screen.getByRole("combobox", { name: "Search people" });
+    await user.type(search, "bo");
+    await user.clear(search);
+    expect(listUsers).toHaveBeenCalledTimes(1);
 
     await user.click(trigger);
+    listUsers.mockResolvedValue([{ login: "alice" }, { login: "bob" }, { login: "bea" }]);
     await user.click(trigger);
-    await screen.findByRole("option", { name: /bob/ });
-    expect(listUsers).toHaveBeenCalledTimes(1);
+    await screen.findByRole("option", { name: /bea/ });
+    expect(listUsers).toHaveBeenCalledTimes(2);
+    await user.type(screen.getByRole("combobox", { name: "Search people" }), "be");
+    expect(listUsers).toHaveBeenCalledTimes(2);
   } finally {
     unmount();
     listUsers.mockRestore();
@@ -3435,6 +3449,62 @@ test("Assign to me hands the focus on once its write lands", async () => {
   }
 });
 
+test("Assign to me pressed again after a stopped save, from another row, hands the focus on once its write lands", async () => {
+  const narrow = widenToReadingPane();
+  const orphan = (id: string, key: string) =>
+    issueAsk(
+      { id, issue: { assignee: null, key, title: "Unassigned issue" }, issue_key: key },
+      null
+    );
+  const first = orphan("ask-a", "CORE-1");
+  const second = orphan("ask-b", "CORE-2");
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([first, second]);
+  const getAsk = mockAskReads([first, second]);
+  const getIssue = mockIssueReads();
+  const patch = answerIssuePatches().mockRejectedValue(
+    new RequestTimeoutError("/api/v1/issues/CORE-1", KEYED_SEND_ATTEMPT_MS)
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  const { queryClient, unmount } = renderInbox("/?item=ask-a&assignee=unassigned");
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const button = within(pane).getByRole("button", { name: "Assign CORE-1 to me" });
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    act(() => button.focus());
+    await user.keyboard("{Enter}");
+    act(() => screen.getByRole("checkbox", { name: /CORE-2/ }).focus());
+    await stopTheLateWrite(queryClient);
+    const attempts = patch.mock.calls.length;
+    expect(selectedIds()).toEqual(["ask-a"]);
+
+    const save = Promise.withResolvers<Issue>();
+    patch.mockReturnValue(save.promise);
+    act(() => button.focus());
+    await user.keyboard("{Enter}");
+    await tick(1_000);
+    expect(patch).toHaveBeenCalledTimes(attempts + 1);
+    expect(button).toHaveFocus();
+
+    const assigned = narrowIssueOf(first, "alice");
+    getInbox.mockResolvedValue([{ ...first, issue: assigned, waiting_on_person: "alice" }, second]);
+    await act(async () => save.resolve(assigned));
+    await tick(2_000);
+    expect(rowIds()).toEqual(["ask-b"]);
+    expect(button).not.toBeInTheDocument();
+    expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
+  } finally {
+    realClock();
+    unmount();
+    stopFixup();
+    narrow();
+    patch.mockRestore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 test("a refused Assign to me keeps its row under the Unassigned filter, with the reason and a working Retry", async () => {
   const user = userEvent.setup();
   const orphan = issueAsk(
@@ -3711,7 +3781,7 @@ test("Hand to hands the focus on once its write lands", async () => {
     await user.click(more);
     await user.click(await screen.findByRole("menuitem", { name: "Hand this question to…" }));
     const picker = await screen.findByRole("dialog", { name: "Hand this question to" });
-    await user.click(await within(picker).findByRole("button", { name: /^bob\b/ }));
+    await user.click(await within(picker).findByRole("option", { name: /^bob\b/ }));
     expect(handAskTo).toHaveBeenCalledTimes(1);
     expect(more).toHaveFocus();
     await afterFrameAndTasks();
