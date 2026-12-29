@@ -18,7 +18,7 @@ type StoredBlockReading struct {
 	Block    int32                     `json:"block"`
 	Misreads []StoredReadingDifference `json:"misreads,omitempty"`
 	Spreads  []string                  `json:"spreads,omitempty"`
-	Measure  *StoredBlockMeasure        `json:"measure,omitempty"`
+	Measure  *StoredBlockMeasure       `json:"measure,omitempty"`
 }
 
 type StoredReadingDifference struct {
@@ -479,4 +479,3 @@ func keptLabels(records []blockLabels, runs []BlockRun) []string {
 	}
 	return labels
 }
-

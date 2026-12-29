@@ -54,7 +54,6 @@ func (b *sparseBatch) checkPrecondition(document string, precondition model.Edit
 	return compareEditPrecondition(document, blocks, precondition)
 }
 
-
 func checkReviewedTransaction(ctx context.Context, txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
 	expected := reviewedDocument(ctx)
 	if expected == "" {

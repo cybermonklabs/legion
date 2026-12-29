@@ -8,7 +8,6 @@ workspace_sources(name = "tree")
 go_library(
     name = "docs",
     srcs = [
-        "batch_rendering.go",
         "accept.go",
         "anchor_blocks.go",
         "anchor_refresh.go",
@@ -35,6 +34,7 @@ go_library(
         "ask_wording.go",
         "awareness_limit.go",
         "awareness_relay.go",
+        "batch_rendering.go",
         "block_index.go",
         "block_index_roll.go",
         "block_readback.go",
@@ -143,8 +143,8 @@ go_library(
         "tree.go",
         "typed_sources.go",
         "upload_rebuild.go",
-        "version_task_identities.go",
         "version_states.go",
+        "version_task_identities.go",
         "version_totals.go",
         "websocket.go",
         "write_pauses.go",
@@ -239,6 +239,7 @@ go_test(
     size = "medium",  # keep
     timeout = "moderate",  # keep
     srcs = [
+        "accept_sparse_test.go",
         "adapter_verdict_test.go",
         "anchor_blocks_test.go",
         "anchor_mark_flush_test.go",
@@ -277,6 +278,7 @@ go_test(
         "ask_roll_window_hooks_test.go",
         "ask_roll_window_test.go",
         "ask_row_line_feeds_test.go",
+        "ask_sparse_test.go",
         "ask_text_hooks_test.go",
         "ask_text_test.go",
         "asked_text_resident_test.go",
@@ -615,8 +617,8 @@ go_test(
         "socket_end_awareness_test.go",
         "socket_end_test.go",
         "socket_log_test.go",
-        "sparse_batch_test.go",
         "socket_record_test.go",
+        "sparse_batch_test.go",
         "stale_write_page_test.go",
         "statement_bounds_test.go",
         "status_frame_page_test.go",
@@ -674,8 +676,8 @@ go_test(
         "version_index_bench_test.go",
         "version_line_feeds_test.go",
         "version_schema_admission_test.go",
-        "version_task_identities_test.go",
         "version_states_test.go",
+        "version_task_identities_test.go",
         "version_totals_context_test.go",
         "version_totals_room_test.go",
         "waits_on_person_test.go",

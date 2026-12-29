@@ -8,11 +8,11 @@ import (
 )
 
 type growth struct {
-	before, after string
+	before, after             string
 	beforeLayout, afterLayout *pmdoc.Layout
-	unchanged     bool
-	anchors       anchorWatch
-	serverState   func() bool
+	unchanged                 bool
+	anchors                   anchorWatch
+	serverState               func() bool
 }
 
 func refuseGrowth(g growth) error {
@@ -112,9 +112,9 @@ const maxAnchorBytes = maxMarginBytes
 func MaxAnchorSizeText() string { return binarySize(maxAnchorBytes) }
 
 type anchorWatch struct {
-	before, after *pmdoc.Node
+	before, after       *pmdoc.Node
 	beforeSum, afterSum int
-	summed bool
+	summed              bool
 }
 
 func (w anchorWatch) refusal() error {

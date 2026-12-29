@@ -209,7 +209,7 @@ func TestDocumentTotalsOwnExceptionalMeasure(t *testing.T) {
 	element := Element{Kind: TypedBlockElement, Name: "future"}
 	block := measuredBlock{
 		record: blockRecord{spanless: 3, written: 2, tasks: 2, checked: 1},
-		since: 2, uncreatable: []Element{element},
+		since:  2, uncreatable: []Element{element},
 		stored: blockStored{found: []misread{{id: "held", differs: "attribute", kind: "paragraph"}}},
 	}
 	var totals DocumentTotals
@@ -245,17 +245,29 @@ func TestDocumentTotalsRejectIncompleteStoredExceptionFacts(t *testing.T) {
 		t.Fatal("plain complete totals are invalid")
 	}
 	for _, row := range []struct {
-		name string
+		name   string
 		mutate func(*DocumentTotals)
 	}{
 		{"legacy counts without exception completeness", func(totals *DocumentTotals) { totals.StoredVersion = 0 }},
 		{"future exception format", func(totals *DocumentTotals) { totals.StoredVersion = 2 }},
-		{"out-of-range block", func(totals *DocumentTotals) { totals.Stored = []StoredBlockReading{{Block: 2, Spreads: []string{"a"}, Measure: &StoredBlockMeasure{Since: 1}}}; totals.Spreading = 1 }},
-		{"repeated block", func(totals *DocumentTotals) { totals.Stored = []StoredBlockReading{{Block: 1, Spreads: []string{"a"}, Measure: &StoredBlockMeasure{Since: 1}}, {Block: 1, Spreads: []string{"b"}, Measure: &StoredBlockMeasure{Since: 1}}}; totals.Spreading = 2 }},
-		{"empty exceptional record", func(totals *DocumentTotals) { totals.Stored = []StoredBlockReading{{Block: 1, Measure: &StoredBlockMeasure{Since: 1}}} }},
+		{"out-of-range block", func(totals *DocumentTotals) {
+			totals.Stored = []StoredBlockReading{{Block: 2, Spreads: []string{"a"}, Measure: &StoredBlockMeasure{Since: 1}}}
+			totals.Spreading = 1
+		}},
+		{"repeated block", func(totals *DocumentTotals) {
+			totals.Stored = []StoredBlockReading{{Block: 1, Spreads: []string{"a"}, Measure: &StoredBlockMeasure{Since: 1}}, {Block: 1, Spreads: []string{"b"}, Measure: &StoredBlockMeasure{Since: 1}}}
+			totals.Spreading = 2
+		}},
+		{"empty exceptional record", func(totals *DocumentTotals) {
+			totals.Stored = []StoredBlockReading{{Block: 1, Measure: &StoredBlockMeasure{Since: 1}}}
+		}},
 		{"missing spread facts", func(totals *DocumentTotals) { totals.Spreading = 1 }},
-		{"unaccounted spread facts", func(totals *DocumentTotals) { totals.Stored = []StoredBlockReading{{Block: 1, Spreads: []string{"a"}, Measure: &StoredBlockMeasure{Since: 1}}} }},
-		{"missing difference kind", func(totals *DocumentTotals) { totals.Stored = []StoredBlockReading{{Block: 1, Misreads: []StoredReadingDifference{{ID: "a", Differs: "custom attr"}}, Measure: &StoredBlockMeasure{Since: 1}}} }},
+		{"unaccounted spread facts", func(totals *DocumentTotals) {
+			totals.Stored = []StoredBlockReading{{Block: 1, Spreads: []string{"a"}, Measure: &StoredBlockMeasure{Since: 1}}}
+		}},
+		{"missing difference kind", func(totals *DocumentTotals) {
+			totals.Stored = []StoredBlockReading{{Block: 1, Misreads: []StoredReadingDifference{{ID: "a", Differs: "custom attr"}}, Measure: &StoredBlockMeasure{Since: 1}}}
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			totals := base.clone()
@@ -273,14 +285,14 @@ func TestDocumentTotalsRejectIncompleteExceptionalMeasure(t *testing.T) {
 		Blocks: 1, Written: 1, Reads: 1, Since: []SinceBlocks{{Since: 1, Blocks: 1}}, StoredVersion: 1,
 		Stored: []StoredBlockReading{{
 			Misreads: []StoredReadingDifference{{ID: "held", Differs: "custom attr", Kind: "paragraph"}},
-			Measure: &StoredBlockMeasure{Since: 1},
+			Measure:  &StoredBlockMeasure{Since: 1},
 		}},
 	}
 	if !base.valid() {
 		t.Fatal("complete exceptional measure is invalid")
 	}
 	for _, row := range []struct {
-		name string
+		name   string
 		mutate func(*StoredBlockMeasure)
 	}{
 		{"spanless below refusal sentinel", func(measure *StoredBlockMeasure) { measure.Spanless = -2 }},

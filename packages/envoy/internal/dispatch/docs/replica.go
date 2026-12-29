@@ -106,12 +106,12 @@ func (s *Service) residentVerdict(ctx context.Context, room string) (schemaVerdi
 }
 
 type layoutRendering struct {
-	schema   pmdoc.Schema
-	markdown string
-	layout   *pmdoc.Layout
-	offsets  []pmdoc.BlockOffset
+	schema      pmdoc.Schema
+	markdown    string
+	layout      *pmdoc.Layout
+	offsets     []pmdoc.BlockOffset
 	totalsCause string
-	indexHeld bool
+	indexHeld   bool
 }
 
 func layoutRenderingWith(schema pmdoc.Schema, markdown string, offsets []pmdoc.BlockOffset, layout *pmdoc.Layout) *layoutRendering {

@@ -823,7 +823,7 @@ func seedRendering(markdown string) (renderedTree, pmdoc.WrittenReadBack, error)
 	if err := refuseCheckBranches(checks, nil); err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
-	return renderedTree{tree: tree, markdown: canonical, offsets: offsets, layout:layout, schema:schema}, read, nil
+	return renderedTree{tree: tree, markdown: canonical, offsets: offsets, layout: layout, schema: schema}, read, nil
 }
 
 func ReplacementRendering(markdown string) (string, error) {
@@ -866,7 +866,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 		if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, seeded.tree, nil); err != nil {
 			return seedWrite{}, err
 		}
-		update,state,err := encodeDocumentTreeState(seeded.tree,nil,nil)
+		update, state, err := encodeDocumentTreeState(seeded.tree, nil, nil)
 		seeded.state = state
 		if err != nil {
 			return seedWrite{}, fmt.Errorf("seed live document tree: %w", err)
@@ -1398,7 +1398,7 @@ func (s *Service) TextWithSchemaVersion(ctx context.Context, artifactID string) 
 func (s *Service) latestText(ctx context.Context, artifactID string, withToken bool) (versions.Stored, string, error) {
 	type latestRead struct {
 		stored versions.Stored
-		token string
+		token  string
 	}
 	read, err := underOneSchema(ctx, func(ctx context.Context, _ pmdoc.Schema) (latestRead, error) {
 		stored, token, err := s.latestTextUnder(ctx, artifactID, withToken)
@@ -2094,24 +2094,24 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 }
 
 type batchWrite struct {
-	ops          []model.EditOp
-	batch        editBatch
-	valid        pmdoc.ValidSparseDocument
-	snapshots    []tableAnchorSnapshot
-	written      renderedTree
-	precondition *model.EditPrecondition
-	before       string
-	from         *pmdoc.Layout
-	anchors      anchorWatch
-	stored       pmdoc.StoredVerdict
-	cause        string
-	excused      []pmdoc.StoredMisread
-	stamped      []stampedAsk
-	tableChecks  []batchTableAnchor
-	repaired     bool
-	whole        bool
-	retryBefore  *pmdoc.Node
-	attributes   *pmdoc.Node
+	ops             []model.EditOp
+	batch           editBatch
+	valid           pmdoc.ValidSparseDocument
+	snapshots       []tableAnchorSnapshot
+	written         renderedTree
+	precondition    *model.EditPrecondition
+	before          string
+	from            *pmdoc.Layout
+	anchors         anchorWatch
+	stored          pmdoc.StoredVerdict
+	cause           string
+	excused         []pmdoc.StoredMisread
+	stamped         []stampedAsk
+	tableChecks     []batchTableAnchor
+	repaired        bool
+	whole           bool
+	retryBefore     *pmdoc.Node
+	attributes      *pmdoc.Node
 	priorAttributes *pmdoc.Node
 }
 
@@ -2481,7 +2481,6 @@ func startTree(current pmdoc.ValidDocument, txn *crdt.Transaction) (pmdoc.ValidD
 	return treeInTransaction(txn)
 }
 
-
 // kept for one release: roll-window-attributes
 // kept for one release: stored-ask-state
 func (s *Service) KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor model.Actor) error {
@@ -2613,7 +2612,6 @@ func (s *Service) serviceTransact(transact func(func(*crdt.Transaction))) (wrapp
 	}
 	return wrapped, release
 }
-
 
 func (s *Service) registerStampedAskBlocks(ctx context.Context, room string, stamped []stampedAsk) {
 	if len(stamped) == 0 {
@@ -3426,7 +3424,6 @@ func reviewedDocumentChanged(expected, current string) error {
 		}},
 	}
 }
-
 
 // PreviewEdit runs the same structural operations and guard checks as ApplyOps
 // on a read-only tree. It returns the canonical before and proposed renderings.

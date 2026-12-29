@@ -72,8 +72,8 @@ func onlyAnEmptyParagraphLayout() *Layout {
 	return &Layout{
 		ends: []uint32{0}, flags: []blockFlags{blockEmptyParagraph},
 		wholeCause: causeFewerThanTwoBlocks,
-		records: &layoutRecords{schema: ServedSchema(), rootEmpty: true, readAlone: true},
-		census:  &[]blockCarryUnit{},
+		records:    &layoutRecords{schema: ServedSchema(), rootEmpty: true, readAlone: true},
+		census:     &[]blockCarryUnit{},
 	}
 }
 

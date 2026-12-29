@@ -58,7 +58,7 @@ type settlement struct {
 	reconciled     *pmdoc.Node
 	reconciledAt   settlementRead
 	versioned      *pmdoc.Node
-	versionState *versionState
+	versionState   *versionState
 	reconciliation settlementReconciliation
 	readHead       int64
 	snapshotCursor int64

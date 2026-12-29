@@ -18,8 +18,8 @@ import (
 
 type heldTotals struct {
 	markdown string
-	schema pmdoc.Schema
-	totals pmdoc.DocumentTotals
+	schema   pmdoc.Schema
+	totals   pmdoc.DocumentTotals
 }
 
 type totalsQueryer interface {
@@ -81,7 +81,7 @@ func markdownSHA256(markdown string) [sha256.Size]byte {
 	hash := sha256.New()
 	var buffer [4096]byte
 	for at := 0; at < len(markdown); at += len(buffer) {
-		_, _ = hash.Write(buffer[:copy(buffer[:],markdown[at:])])
+		_, _ = hash.Write(buffer[:copy(buffer[:], markdown[at:])])
 	}
 	var sum [sha256.Size]byte
 	hash.Sum(sum[:0])
@@ -94,10 +94,10 @@ func markdownSum(markdown string) string {
 }
 
 type versionTotalsRow struct {
-	sum string
-	totals []byte
+	sum           string
+	totals        []byte
 	schemaVersion int
-	schemaDigest string
+	schemaDigest  string
 }
 
 const versionTotalsInsert = `
@@ -109,80 +109,114 @@ const versionTotalsInsert = `
 
 const versionRowsInsert = `with totals as (` + versionTotalsInsert + `)` + versionStateInsertAfterTotals
 
-func (row *versionTotalsRow) appendArgs(args []any,id string,number int) []any {
-	return append(args,id,row.sum,row.schemaVersion,row.schemaDigest,pmdoc.RendererVersion,number,row.totals)
+func (row *versionTotalsRow) appendArgs(args []any, id string, number int) []any {
+	return append(args, id, row.sum, row.schemaVersion, row.schemaDigest, pmdoc.RendererVersion, number, row.totals)
 }
 
-func versionTotalsRowOf(id string,number int,markdown string,layout *pmdoc.Layout)(*versionTotalsRow,error) {
-	totals,held := layout.DocumentTotals()
-	if !held { return nil,nil }
+func versionTotalsRowOf(id string, number int, markdown string, layout *pmdoc.Layout) (*versionTotalsRow, error) {
+	totals, held := layout.DocumentTotals()
+	if !held {
+		return nil, nil
+	}
 	schema := layout.Schema()
-	if schema.Digest() == "" { return nil,fmt.Errorf("document %s version %d totals have no measured schema",id,number) }
-	raw,err := json.Marshal(totals)
-	if err != nil { return nil,fmt.Errorf("encode document %s version %d totals: %w",id,number,err) }
-	return &versionTotalsRow{sum:markdownSum(markdown),totals:raw,schemaVersion:schema.Version(),schemaDigest:schema.Digest()},nil
+	if schema.Digest() == "" {
+		return nil, fmt.Errorf("document %s version %d totals have no measured schema", id, number)
+	}
+	raw, err := json.Marshal(totals)
+	if err != nil {
+		return nil, fmt.Errorf("encode document %s version %d totals: %w", id, number, err)
+	}
+	return &versionTotalsRow{sum: markdownSum(markdown), totals: raw, schemaVersion: schema.Version(), schemaDigest: schema.Digest()}, nil
 }
 
-func readStoredTotals(ctx context.Context,q store.Queryer,id,markdown string,schema pmdoc.Schema)(pmdoc.DocumentTotals,bool,error) {
+func readStoredTotals(ctx context.Context, q store.Queryer, id, markdown string, schema pmdoc.Schema) (pmdoc.DocumentTotals, bool, error) {
 	var raw []byte
-	err := q.QueryRow(ctx,`
+	err := q.QueryRow(ctx, `
 		select totals from document_version_totals
 		where artifact_id=$1 and markdown_sha256=$2 and schema_version=$3 and schema_digest=$4 and renderer_version=$5`,
-		id,markdownSum(markdown),schema.Version(),schema.Digest(),pmdoc.RendererVersion).Scan(&raw)
-	if errors.Is(err,pgx.ErrNoRows) { return pmdoc.DocumentTotals{},false,nil }
-	if err != nil { return pmdoc.DocumentTotals{},false,fmt.Errorf("read document %s's measured totals: %w",id,err) }
+		id, markdownSum(markdown), schema.Version(), schema.Digest(), pmdoc.RendererVersion).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return pmdoc.DocumentTotals{}, false, nil
+	}
+	if err != nil {
+		return pmdoc.DocumentTotals{}, false, fmt.Errorf("read document %s's measured totals: %w", id, err)
+	}
 	var totals pmdoc.DocumentTotals
-	if err := json.Unmarshal(raw,&totals); err != nil { return totals,false,fmt.Errorf("decode document %s's measured totals: %w",id,err) }
-	if totals.StoredVersion != 1 { return totals,false,nil }
-	if !totals.Valid() { return totals,false,fmt.Errorf("document %s has invalid complete totals",id) }
-	return totals,true,nil
+	if err := json.Unmarshal(raw, &totals); err != nil {
+		return totals, false, fmt.Errorf("decode document %s's measured totals: %w", id, err)
+	}
+	if totals.StoredVersion != 1 {
+		return totals, false, nil
+	}
+	if !totals.Valid() {
+		return totals, false, fmt.Errorf("document %s has invalid complete totals", id)
+	}
+	return totals, true, nil
 }
 
-func storeVersionRows(ctx context.Context,tx pgx.Tx,id string,number int,totals *versionTotalsRow,state *versionStateRow) error {
+func storeVersionRows(ctx context.Context, tx pgx.Tx, id string, number int, totals *versionTotalsRow, state *versionStateRow) error {
 	switch {
 	case totals != nil && state != nil:
-		args := totals.appendArgs(make([]any,0,15),id,number)
-		return writeExec(ctx,tx,"store a version's totals and state",versionRowsInsert,state.appendArgsAfterTotals(args)...)
+		args := totals.appendArgs(make([]any, 0, 15), id, number)
+		return writeExec(ctx, tx, "store a version's totals and state", versionRowsInsert, state.appendArgsAfterTotals(args)...)
 	case totals != nil:
-		return writeExec(ctx,tx,"store a version's totals",versionTotalsInsert,totals.appendArgs(make([]any,0,7),id,number)...)
+		return writeExec(ctx, tx, "store a version's totals", versionTotalsInsert, totals.appendArgs(make([]any, 0, 7), id, number)...)
 	case state != nil:
-		return writeExec(ctx,tx,"store a version's state",versionStateInsert,state.appendArgs(make([]any,0,11),id,number)...)
+		return writeExec(ctx, tx, "store a version's state", versionStateInsert, state.appendArgs(make([]any, 0, 11), id, number)...)
 	}
 	return nil
 }
 
-func storeVersionTotals(ctx context.Context,tx pgx.Tx,id string,number int,markdown string,layout *pmdoc.Layout) error {
-	row,err := versionTotalsRowOf(id,number,markdown,layout)
-	if err != nil { return err }
-	return storeVersionRows(ctx,tx,id,number,row,nil)
+func storeVersionTotals(ctx context.Context, tx pgx.Tx, id string, number int, markdown string, layout *pmdoc.Layout) error {
+	row, err := versionTotalsRowOf(id, number, markdown, layout)
+	if err != nil {
+		return err
+	}
+	return storeVersionRows(ctx, tx, id, number, row, nil)
 }
 
-func recordVersionRows(ctx context.Context,tx pgx.Tx,id string,number int,markdown string,tree *pmdoc.SparseDocument,layout *pmdoc.Layout,state *versionState) error {
-	stored,measuredMarkdown,measured,err := versionTotalsForSchema(markdown,tree,layout)
-	if err != nil { return err }
-	totals,err := versionTotalsRowOf(id,number,measuredMarkdown,measured)
-	if err != nil { return err }
-	return storeVersionRows(ctx,tx,id,number,totals,versionStateRowOf(markdown,stored,state))
+func recordVersionRows(ctx context.Context, tx pgx.Tx, id string, number int, markdown string, tree *pmdoc.SparseDocument, layout *pmdoc.Layout, state *versionState) error {
+	stored, measuredMarkdown, measured, err := versionTotalsForSchema(markdown, tree, layout)
+	if err != nil {
+		return err
+	}
+	totals, err := versionTotalsRowOf(id, number, measuredMarkdown, measured)
+	if err != nil {
+		return err
+	}
+	return storeVersionRows(ctx, tx, id, number, totals, versionStateRowOf(markdown, stored, state))
 }
 
-func recordVersionTotals(ctx context.Context,tx pgx.Tx,id string,number int,markdown string,tree *pmdoc.SparseDocument,layout *pmdoc.Layout)(*pmdoc.Layout,error) {
-	stored,measuredMarkdown,measured,err := versionTotalsForSchema(markdown,tree,layout)
-	if err != nil { return nil,err }
-	return stored,storeVersionTotals(ctx,tx,id,number,measuredMarkdown,measured)
+func recordVersionTotals(ctx context.Context, tx pgx.Tx, id string, number int, markdown string, tree *pmdoc.SparseDocument, layout *pmdoc.Layout) (*pmdoc.Layout, error) {
+	stored, measuredMarkdown, measured, err := versionTotalsForSchema(markdown, tree, layout)
+	if err != nil {
+		return nil, err
+	}
+	return stored, storeVersionTotals(ctx, tx, id, number, measuredMarkdown, measured)
 }
 
-func versionTotalsForSchema(markdown string,sparse *pmdoc.SparseDocument,layout *pmdoc.Layout)(stored *pmdoc.Layout,measuredMarkdown string,measured *pmdoc.Layout,err error) {
-	if _,held := layout.DocumentTotals(); held || sparse == nil { return layout,markdown,layout,nil }
-	tree,err := sparse.Whole()
-	if err != nil { return layout,"",nil,nil }
+func versionTotalsForSchema(markdown string, sparse *pmdoc.SparseDocument, layout *pmdoc.Layout) (stored *pmdoc.Layout, measuredMarkdown string, measured *pmdoc.Layout, err error) {
+	if _, held := layout.DocumentTotals(); held || sparse == nil {
+		return layout, markdown, layout, nil
+	}
+	tree, err := sparse.Whole()
+	if err != nil {
+		return layout, "", nil, nil
+	}
 	stored = layout
 	if layout == nil {
-		rendered,_,own,err := pmdoc.RenderWithLayout(tree)
-		if err != nil { return nil,"",nil,nil }
-		if rendered == markdown { stored = own }
-		markdown,layout = rendered,own
+		rendered, _, own, err := pmdoc.RenderWithLayout(tree)
+		if err != nil {
+			return nil, "", nil, nil
+		}
+		if rendered == markdown {
+			stored = own
+		}
+		markdown, layout = rendered, own
 	}
-	measured,err = layout.Schema().MeasureOwnedTotals(layout,markdown,func(index int)(*pmdoc.Node,error){ return tree.Children[index],nil })
-	if err != nil { return stored,"",nil,nil }
-	return stored,markdown,measured,nil
+	measured, err = layout.Schema().MeasureOwnedTotals(layout, markdown, func(index int) (*pmdoc.Node, error) { return tree.Children[index], nil })
+	if err != nil {
+		return stored, "", nil, nil
+	}
+	return stored, markdown, measured, nil
 }

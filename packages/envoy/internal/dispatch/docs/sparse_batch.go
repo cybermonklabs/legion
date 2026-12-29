@@ -12,18 +12,18 @@ const wholeCauseRefusedContent = "content the transaction reader refuses"
 const wholeCauseLocatorMiss = "locator miss"
 
 type sparseBatch struct {
-	txn *crdt.Transaction
-	schema pmdoc.Schema
-	fragment *crdt.YXmlFragment
-	write *liveWrite
-	elements []*crdt.YXmlElement
-	census pmdoc.BlockIDCensus
-	doc *pmdoc.SparseDocument
-	layout *pmdoc.Layout
-	markdown string
+	txn       *crdt.Transaction
+	schema    pmdoc.Schema
+	fragment  *crdt.YXmlFragment
+	write     *liveWrite
+	elements  []*crdt.YXmlElement
+	census    pmdoc.BlockIDCensus
+	doc       *pmdoc.SparseDocument
+	layout    *pmdoc.Layout
+	markdown  string
 	wholeFill bool
-	ids []string
-	named []uint64
+	ids       []string
+	named     []uint64
 }
 
 func (s *Service) newSparseBatch(write *liveWrite, txn *crdt.Transaction, fragment *crdt.YXmlFragment, schema pmdoc.Schema, layout *pmdoc.Layout, markdown string, strictRepair bool) (*sparseBatch, error) {
@@ -374,7 +374,7 @@ type editLocator interface {
 }
 
 type wholeLocator struct {
-	valid pmdoc.ValidDocument
+	valid  pmdoc.ValidDocument
 	quotes *pmdoc.QuoteFinder
 }
 
@@ -392,10 +392,10 @@ func (w wholeLocator) Heading(title string, occurrence *int) (pmdoc.Range, error
 }
 
 type sparseLocator struct {
-	finder *pmdoc.LiveFinder
+	finder  *pmdoc.LiveFinder
 	counted *int
-	batch *sparseBatch
-	doc *pmdoc.SparseDocument
+	batch   *sparseBatch
+	doc     *pmdoc.SparseDocument
 }
 
 func (b *sparseBatch) locator(doc *pmdoc.SparseDocument) sparseLocator {

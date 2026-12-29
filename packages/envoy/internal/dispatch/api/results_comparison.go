@@ -172,11 +172,11 @@ func newComparisonReader(s *server, at string, readOnly bool, repos map[string]r
 		askedPulls:     map[[2]string]bool{},
 		spellings:      map[string]string{},
 		completionMark: s.commitPulls.Completions(),
-		prefetched:    map[[2]string]commitPullRead{},
-		ciRuns:        map[ciHeadKey]ciHeadRead{},
-		ciRecords:     map[ciRecordKey]ciRecordObservation{},
-		ciEvidence:    map[ciHeadKey]ciEvidenceObservation{},
-		ciCounted:     map[ciHeadKey]bool{},
+		prefetched:     map[[2]string]commitPullRead{},
+		ciRuns:         map[ciHeadKey]ciHeadRead{},
+		ciRecords:      map[ciRecordKey]ciRecordObservation{},
+		ciEvidence:     map[ciHeadKey]ciEvidenceObservation{},
+		ciCounted:      map[ciHeadKey]bool{},
 	}
 	reader.fills.readOnly, reader.fills.answers, reader.fills.messages = reader.readOnly, &reader.answers, &reader.messages
 	return reader

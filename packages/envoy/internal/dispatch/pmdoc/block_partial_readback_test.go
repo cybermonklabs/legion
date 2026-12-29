@@ -73,15 +73,21 @@ func TestPartialReadbackUsesOnlyMeasuredChangedBlocks(t *testing.T) {
 func TestPartialSpliceSubtractsOldBytesAndRerenderedMarkers(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		tree *Node
+		name   string
+		tree   *Node
 		change func(*Node) blockChange
 	}{
-		{"changed block", blocksAlone([]*Node{paragraph("one"), paragraph("two"), paragraph("three")}), func(doc *Node) blockChange { return newBlockChanger(doc, "changed", "replace").keep(1).replace(paragraph("edited")).done() }},
+		{"changed block", blocksAlone([]*Node{paragraph("one"), paragraph("two"), paragraph("three")}), func(doc *Node) blockChange {
+			return newBlockChanger(doc, "changed", "replace").keep(1).replace(paragraph("edited")).done()
+		}},
 		{"deleted table", blocksAlone([]*Node{paragraph("one"), spliceSpanTable(), paragraph("three")}), func(doc *Node) blockChange { return newBlockChanger(doc, "deleted", "delete").keep(1).remove().done() }},
-		{"marker rerender", blocksAlone([]*Node{bulletList(false, listItem(false, paragraph("one"))), paragraph("between"), bulletList(false, listItem(false, paragraph("two")))}), func(doc *Node) blockChange { return newBlockChanger(doc, "changed", "empty").keep(1).replace(paragraph("")).done() }},
+		{"marker rerender", blocksAlone([]*Node{bulletList(false, listItem(false, paragraph("one"))), paragraph("between"), bulletList(false, listItem(false, paragraph("two")))}), func(doc *Node) blockChange {
+			return newBlockChanger(doc, "changed", "empty").keep(1).replace(paragraph("")).done()
+		}},
 		{"new first", blocksAlone([]*Node{paragraph("intro"), paragraph("\ufeffkept"), paragraph("last")}), func(doc *Node) blockChange { return newBlockChanger(doc, "deleted", "first").remove().done() }},
-		{"old first", blocksAlone([]*Node{paragraph("\ufeffkept"), paragraph("last")}), func(doc *Node) blockChange { return newBlockChanger(doc, "inserted", "first").insert(paragraph("intro")).done() }},
+		{"old first", blocksAlone([]*Node{paragraph("\ufeffkept"), paragraph("last")}), func(doc *Node) blockChange {
+			return newBlockChanger(doc, "inserted", "first").insert(paragraph("intro")).done()
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			markdown, offsets, from := partialReadbackLayout(t, row.tree)

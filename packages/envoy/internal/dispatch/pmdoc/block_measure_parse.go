@@ -4,9 +4,9 @@ import "errors"
 
 type blockMeasure struct {
 	weight, nodes, padding int
-	read                  error
-	paddingRefused        bool
-	counted               bool
+	read                   error
+	paddingRefused         bool
+	counted                bool
 }
 
 func blockReadingBudget() *WriteBudget {
@@ -97,7 +97,7 @@ func readBackBlock(block *Node, index, spanCells int, labels FootnoteLabelKeys) 
 	}
 	return blockReadBack{
 		asWritten: readDifference(asWritten(doc), &Node{Type: "doc", Children: nodes}, skip{}) == "",
-		padding: measure.padding,
-		nodes: nodes,
+		padding:   measure.padding,
+		nodes:     nodes,
 	}
 }

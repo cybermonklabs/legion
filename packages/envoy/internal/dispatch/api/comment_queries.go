@@ -80,14 +80,14 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who m
 }
 
 type commentListResponse struct {
-	key listAnswerKey
-	etag string
+	key         listAnswerKey
+	etag        string
 	notModified bool
-	cached listAnswerBytes
-	rows *commentList
-	encoded listAnswerBytes
-	keep bool
-	atCut bool
+	cached      listAnswerBytes
+	rows        *commentList
+	encoded     listAnswerBytes
+	keep        bool
+	atCut       bool
 }
 
 func (s *server) readCommentListResponse(r *http.Request, who model.Actor, owner owner, artifactFilter, name string, page *threadPage, schema pmdoc.Schema) (commentListResponse, error) {
@@ -393,7 +393,7 @@ func commentNotFoundV2(id string) error {
 func (s *server) readCommentThread(ctx context.Context, who model.Actor, id string, opts commentThreadOptions) (commentRead, *displaymodel.ItemBlocks, error) {
 	type threadRead struct {
 		comment commentRead
-		blocks *displaymodel.ItemBlocks
+		blocks  *displaymodel.ItemBlocks
 	}
 	answer, _, err := prepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) (threadRead, error) {
 		read, blocks, err := s.readCommentThreadUnder(ctx, who, id, opts)

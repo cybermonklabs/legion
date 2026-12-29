@@ -160,13 +160,13 @@ func paritySpannedTable(colspan, rowspan, rows int, text string) *Node {
 }
 
 type parityFacts struct {
-	texts, lines, headings []string
+	texts, lines, headings          []string
 	tops, items, typed, tables, all []string
-	lists [][]parityListItem
-	markers, retypable, removable []string
+	lists                           [][]parityListItem
+	markers, retypable, removable   []string
 }
 
-type parityListItem struct { id, text string }
+type parityListItem struct{ id, text string }
 
 func parityFactsOf(tree *Node) (parityFacts, error) {
 	var facts parityFacts
@@ -183,36 +183,60 @@ func parityFactsOf(tree *Node) (parityFacts, error) {
 				facts.typed = append(facts.typed, id)
 			}
 		}
-		if block.Type != "bullet_list" && block.Type != "ordered_list" { continue }
+		if block.Type != "bullet_list" && block.Type != "ordered_list" {
+			continue
+		}
 		var items []parityListItem
 		for _, item := range block.Children {
-			if item.ID() == "" || len(item.Children) == 0 { continue }
+			if item.ID() == "" || len(item.Children) == 0 {
+				continue
+			}
 			var text strings.Builder
-			for _, child := range item.Children[0].Children { text.WriteString(child.Text) }
-			if text.Len() > 0 { items = append(items, parityListItem{id: item.ID(), text: text.String()}) }
+			for _, child := range item.Children[0].Children {
+				text.WriteString(child.Text)
+			}
+			if text.Len() > 0 {
+				items = append(items, parityListItem{id: item.ID(), text: text.String()})
+			}
 		}
-		if len(items) > 0 { facts.lists = append(facts.lists, items) }
+		if len(items) > 0 {
+			facts.lists = append(facts.lists, items)
+		}
 	}
 	Walk(tree, func(node *Node) bool {
-		if node.Type == "list_item" && node.ID() != "" { facts.items = append(facts.items, node.ID()) }
-		if !isTextblock(node.Type) { return true }
+		if node.Type == "list_item" && node.ID() != "" {
+			facts.items = append(facts.items, node.ID())
+		}
+		if !isTextblock(node.Type) {
+			return true
+		}
 		var text strings.Builder
-		for _, child := range node.Children { text.WriteString(child.Text) }
+		for _, child := range node.Children {
+			text.WriteString(child.Text)
+		}
 		if text.Len() > 0 {
 			facts.texts = append(facts.texts, text.String())
-			if node.Type == "heading" { facts.headings = append(facts.headings, text.String()) }
+			if node.Type == "heading" {
+				facts.headings = append(facts.headings, text.String())
+			}
 		}
 		return true
 	})
 	markdown, err := Render(tree)
-	if err != nil { return facts, err }
+	if err != nil {
+		return facts, err
+	}
 	for line := range strings.SplitSeq(markdown, "\n") {
 		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, ":::") && !strings.HasPrefix(line, "| -") {
 			facts.lines = append(facts.lines, line)
-			if ParseListItemQuote(line).Text != "" { facts.markers = append(facts.markers, line) }
+			if ParseListItemQuote(line).Text != "" {
+				facts.markers = append(facts.markers, line)
+			}
 		}
 	}
-	if len(facts.texts) == 0 || len(facts.retypable) == 0 { return facts, fmt.Errorf("the document holds no text or no block id beside its task:\n%s", markdown) }
+	if len(facts.texts) == 0 || len(facts.retypable) == 0 {
+		return facts, fmt.Errorf("the document holds no text or no block id beside its task:\n%s", markdown)
+	}
 	facts.all = slices.Concat(facts.tops, facts.items)
 	facts.removable = slices.Concat(facts.retypable, facts.items)
 	return facts, nil
@@ -222,7 +246,9 @@ func parityPick(rng *rand.Rand, values []string) string { return values[rng.IntN
 
 func parityWords(rng *rand.Rand, text string) string {
 	words := strings.Fields(text)
-	if len(words) < 2 { return text }
+	if len(words) < 2 {
+		return text
+	}
 	from := rng.IntN(len(words))
 	return strings.Join(words[from:from+1+rng.IntN(len(words)-from)], " ")
 }
@@ -230,11 +256,16 @@ func parityWords(rng *rand.Rand, text string) string {
 func (f parityFacts) quote(rng *rand.Rand) string {
 	text := parityPick(rng, f.texts)
 	switch rng.IntN(6) {
-	case 0: return text
-	case 1: return parityWords(rng, text)
-	case 2: return strings.TrimRight(text, " ") + "\n"
+	case 0:
+		return text
+	case 1:
+		return parityWords(rng, text)
+	case 2:
+		return strings.TrimRight(text, " ") + "\n"
 	case 3:
-		if words := strings.Fields(text); len(words) > 0 { return parityPick(rng, words) }
+		if words := strings.Fields(text); len(words) > 0 {
+			return parityPick(rng, words)
+		}
 		return text
 	case 4:
 		if len(f.markers) > 0 {
@@ -242,28 +273,37 @@ func (f parityFacts) quote(rng *rand.Rand) string {
 			return parityPick(rng, []string{line, "- " + ParseListItemQuote(line).Text, "1. " + ParseListItemQuote(line).Text})
 		}
 		fallthrough
-	default: return parityWords(rng, parityPick(rng, f.lines))
+	default:
+		return parityWords(rng, parityPick(rng, f.lines))
 	}
 }
 
 func parityOccurrence(rng *rand.Rand) *int {
-	if rng.IntN(2) == 0 { return nil }
+	if rng.IntN(2) == 0 {
+		return nil
+	}
 	occurrence := rng.IntN(3)
 	return &occurrence
 }
 
 func (f parityFacts) anchor(rng *rand.Rand) (string, bool) {
-	if len(f.headings) > 0 && rng.IntN(4) == 0 { return parityPick(rng, f.headings), true }
+	if len(f.headings) > 0 && rng.IntN(4) == 0 {
+		return parityPick(rng, f.headings), true
+	}
 	return f.quote(rng), false
 }
 
 func (f parityFacts) listItemMove(rng *rand.Rand) (block, quote string, ok bool) {
-	if len(f.lists) < 2 || rng.IntN(2) == 0 { return "", "", false }
+	if len(f.lists) < 2 || rng.IntN(2) == 0 {
+		return "", "", false
+	}
 	from := rng.IntN(len(f.lists))
 	to := (from + 1 + rng.IntN(len(f.lists)-1)) % len(f.lists)
 	moved := f.lists[from][rng.IntN(len(f.lists[from]))]
 	quote = f.lists[to][rng.IntN(len(f.lists[to]))].text
-	if rng.IntN(2) == 0 { quote = strings.TrimRight(quote, " ") + "\n" }
+	if rng.IntN(2) == 0 {
+		quote = strings.TrimRight(quote, " ") + "\n"
+	}
 	return moved.id, quote, true
 }
 
@@ -278,23 +318,35 @@ func (f parityFacts) operation(rng *rand.Rand) (parityOp, bool) {
 		op.quote, op.heading = f.anchor(rng)
 		op.with = parityPick(rng, []string{"## New heading", "New paragraph.", "- new item", "| a | b |\n| --- | --- |\n| 1 | 2 |", "[^a]: Added.", "> Quoted.", ":::callout{kind=\"note\" title=\"T\"}\nInserted callout.\n:::", "Ship it.&#32;"})
 	case "insert_into":
-		if len(f.typed) == 0 { return op, false }
+		if len(f.typed) == 0 {
+			return op, false
+		}
 		op.block = parityPick(rng, f.typed)
 		op.with = parityPick(rng, []string{"Inserted into.", "- Option"})
-	case "delete_block": op.block = parityPick(rng, f.removable)
-	case "delete_text": op.quote = f.quote(rng)
+	case "delete_block":
+		op.block = parityPick(rng, f.removable)
+	case "delete_text":
+		op.quote = f.quote(rng)
 	case "move":
-		if block, quote, ok := f.listItemMove(rng); ok { op.block, op.quote = block, quote; break }
+		if block, quote, ok := f.listItemMove(rng); ok {
+			op.block, op.quote = block, quote
+			break
+		}
 		op.block = parityPick(rng, f.all)
 		op.quote, op.heading = f.anchor(rng)
 	case "retype":
 		op.block = parityPick(rng, f.retypable)
 		op.retype, op.attrs = "callout", map[string]any{"kind": "warning", "title": "Retyped"}
 	case "delete_row", "delete_column":
-		if len(f.tables) == 0 { return op, false }
+		if len(f.tables) == 0 {
+			return op, false
+		}
 		op.block, op.index = parityPick(rng, f.tables), rng.IntN(3)
-	case "install": op.mid = rng.IntN(2) == 0
+	case "install":
+		op.mid = rng.IntN(2) == 0
 	}
-	if op.quote != "" { op.occurrence = parityOccurrence(rng) }
+	if op.quote != "" {
+		op.occurrence = parityOccurrence(rng)
+	}
 	return op, true
 }

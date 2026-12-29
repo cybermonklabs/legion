@@ -148,7 +148,7 @@ func (sh *roomShadow) rebuilt(read prefixRead, room string) (*crdt.Doc, error) {
 const (
 	shadowCausePrefixFolded  = "prefix folded"
 	shadowCauseRebuildFailed = "rebuild failed"
-	shadowCauseReleased     = "shadow released"
+	shadowCauseReleased      = "shadow released"
 )
 
 type shadowMeasureCounts struct {
@@ -174,7 +174,7 @@ func (s *Service) ShadowMeasureCausesForTest() []byte {
 	for cause, count := range map[string]uint64{
 		shadowCausePrefixFolded:  s.shadowMeasures.prefixFolded.Load(),
 		shadowCauseRebuildFailed: s.shadowMeasures.rebuildFailed.Load(),
-		shadowCauseReleased:     s.shadowMeasures.released.Load(),
+		shadowCauseReleased:      s.shadowMeasures.released.Load(),
 	} {
 		if count != 0 {
 			counts[cause] = count

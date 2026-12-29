@@ -17,38 +17,38 @@ import (
 )
 
 var (
-	paritySeed = flag.Uint64("parity.seed", 7430, "the fixed seed for generated whole/incremental parity")
+	paritySeed  = flag.Uint64("parity.seed", 7430, "the fixed seed for generated whole/incremental parity")
 	parityCases = flag.Int("parity.cases", 1000, "the number of generated whole/incremental sequences")
 )
 
 type parityOp struct {
 	kind, quote, with, block, retype string
-	occurrence *int
-	heading, after, creatable, mid bool
-	index int
-	attrs map[string]any
+	occurrence                       *int
+	heading, after, creatable, mid   bool
+	index                            int
+	attrs                            map[string]any
 }
 
 type parityAnswer struct {
 	found, refusal, verdict, stored, markdown, token string
-	ends []uint32
-	flags []blockFlags
-	offsets []BlockOffset
-	records []string
-	size DocumentSize
-	tasks TaskProgress
-	tasksHeld bool
-	totals DocumentTotals
-	totalsHeld bool
+	ends                                             []uint32
+	flags                                            []blockFlags
+	offsets                                          []BlockOffset
+	records                                          []string
+	size                                             DocumentSize
+	tasks                                            TaskProgress
+	tasksHeld                                        bool
+	totals                                           DocumentTotals
+	totalsHeld                                       bool
 }
 
 type parityCase struct {
-	name string
-	attrs Attrs
+	name      string
+	attrs     Attrs
 	creatable bool
-	blocks []*Node
-	ops []parityOp
-	work *parityWork
+	blocks    []*Node
+	ops       []parityOp
+	work      *parityWork
 }
 
 type paritySide interface {
@@ -92,78 +92,132 @@ func parityApply(side paritySide, op parityOp, answer *parityAnswer) (out *Spars
 	switch op.kind {
 	case "replace":
 		r, err := locate()
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 		inline, err := ParseInline(op.with, NewWriteBudget())
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 		valid, err := side.valid("Splice")
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 		return valid.Splice(r, &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: inline}}})
 	case "insert":
 		target, err := locate()
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 		valid, err := side.valid("InsertAt")
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 		boundary, err := valid.BlockBoundary(target, op.after)
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 		parent := ""
-		if boundary.Holder != nil && IsTypedBlock(boundary.Holder.Type) { parent = boundary.Holder.Type }
+		if boundary.Holder != nil && IsTypedBlock(boundary.Holder.Type) {
+			parent = boundary.Holder.Type
+		}
 		with, err := side.parse(op.with, parent == "" && boundary.Position == 0, parent)
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 		if ListContent(with) {
 			boundary, err = valid.ListBoundary(target, op.after)
-			if err != nil { return nil, err }
+			if err != nil {
+				return nil, err
+			}
 		}
 		return valid.InsertAt(boundary, with)
 	case "insert_into":
-		if err := side.needBlock(op.block); err != nil { return nil, err }
+		if err := side.needBlock(op.block); err != nil {
+			return nil, err
+		}
 		valid, err := side.valid("InsertInto")
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 		out, _, err := valid.InsertInto(op.block, func(parent string) (*Node, error) { return side.parse(op.with, false, parent) })
 		return out, err
 	case "delete_block":
-		if err := side.needBlock(op.block); err != nil { return nil, err }
+		if err := side.needBlock(op.block); err != nil {
+			return nil, err
+		}
 		valid, err := side.valid("DeleteBlock")
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 		ids, err := valid.BlockDescendantIDs(op.block)
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 		held := make(map[string]struct{}, len(ids))
-		for _, id := range ids { held[id] = struct{}{} }
+		for _, id := range ids {
+			held[id] = struct{}{}
+		}
 		return valid.DeleteBlockKeeping(op.block, held)
 	case "delete_text":
 		r, err := locate()
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 		valid, err := side.valid("DeleteTextblock")
-		if err != nil { return nil, err }
-		if out, removed, err := valid.DeleteTextblock(r); err != nil || removed { return out, err }
+		if err != nil {
+			return nil, err
+		}
+		if out, removed, err := valid.DeleteTextblock(r); err != nil || removed {
+			return out, err
+		}
 		return valid.Splice(r, &Node{Type: "doc", Children: []*Node{{Type: "paragraph"}}})
 	case "move":
 		target, err := locate()
-		if err != nil { return nil, err }
-		if err := side.needBlock(op.block); err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
+		if err := side.needBlock(op.block); err != nil {
+			return nil, err
+		}
 		valid, err := side.valid("MoveBlock")
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 		return valid.move(op.block, target, op.after)
 	case "retype":
-		if err := side.needBlock(op.block); err != nil { return nil, err }
+		if err := side.needBlock(op.block); err != nil {
+			return nil, err
+		}
 		valid, err := side.valid("RetypeBlock")
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 		return valid.RetypeBlock(op.block, op.retype, maps.Clone(op.attrs))
 	case "delete_row", "delete_column":
-		if err := side.needBlock(op.block); err != nil { return nil, err }
+		if err := side.needBlock(op.block); err != nil {
+			return nil, err
+		}
 		valid, err := side.valid("DeleteTable")
-		if err != nil { return nil, err }
-		if op.kind == "delete_row" { return valid.DeleteTableRow(op.block, op.index) }
+		if err != nil {
+			return nil, err
+		}
+		if op.kind == "delete_row" {
+			return valid.DeleteTableRow(op.block, op.index)
+		}
 		return valid.DeleteTableColumn(op.block, op.index)
 	}
 	return nil, fmt.Errorf("unknown parity operation %q", op.kind)
 }
 
 func parityError(err error) string {
-	if err == nil { return "" }
+	if err == nil {
+		return ""
+	}
 	var classes []string
 	for _, class := range []struct {
 		name string
-		err error
+		err  error
 	}{{"schema", ErrSchema}, {"stand-in", ErrStandIn}, {"target not found", ErrTargetNotFound}, {"move inside itself", ErrMoveInsideItself}} {
 		if errors.Is(err, class.err) {
 			classes = append(classes, class.name)
@@ -177,18 +231,24 @@ func parityCascade(quote string, occurrence *int, written, listItem, spelling fu
 		for _, lookup := range []func(string, *int) (Range, error){written, listItem} {
 			r, err := lookup(quote, occurrence)
 			var missing *ErrQuoteNotFound
-			if err == nil || !errors.As(err, &missing) || missing.Matches != 0 { return r, err }
+			if err == nil || !errors.As(err, &missing) || missing.Matches != 0 {
+				return r, err
+			}
 		}
 	}
 	return spelling(quote, occurrence)
 }
 
-type wholeParitySide struct { before *Node }
+type wholeParitySide struct{ before *Node }
 
 func (w *wholeParitySide) locate(quote string, heading bool, occurrence *int) (Range, error) {
 	valid, err := ValidateDocument(w.before, "FindQuote")
-	if err != nil { return Range{}, err }
-	if heading { return valid.FindHeading(quote, occurrence) }
+	if err != nil {
+		return Range{}, err
+	}
+	if heading {
+		return valid.FindHeading(quote, occurrence)
+	}
 	finder := valid.EditQuoteFinder()
 	return parityCascade(quote, occurrence, finder.FindWritten, func(quote string, occurrence *int) (Range, error) {
 		r, _, err := finder.FindListItem(quote, occurrence)
@@ -199,18 +259,20 @@ func (w *wholeParitySide) locate(quote string, heading bool, occurrence *int) (R
 	})
 }
 
-func (*wholeParitySide) need(Range) error { return nil }
+func (*wholeParitySide) need(Range) error       { return nil }
 func (*wholeParitySide) needBlock(string) error { return nil }
 func (w *wholeParitySide) valid(operation string) (parityValid, error) {
 	valid, err := ValidateDocument(w.before, operation)
 	return wholeParityValid{valid}, err
 }
 func (w *wholeParitySide) parse(markdown string, opens bool, parent string) (*Node, error) {
-	if parent != "" { return ParseFragmentInto(markdown, parent, NewWriteBudget(), w.before) }
+	if parent != "" {
+		return ParseFragmentInto(markdown, parent, NewWriteBudget(), w.before)
+	}
 	return ParseFragmentHolding(markdown, opens, NewWriteBudget(), w.before)
 }
 
-type wholeParityValid struct { ValidDocument }
+type wholeParityValid struct{ ValidDocument }
 
 func (v wholeParityValid) Splice(r Range, with *Node) (*SparseDocument, error) {
 	out, err := v.ValidDocument.Splice(r, with)
@@ -250,45 +312,61 @@ func (v wholeParityValid) move(id string, target Range, after bool) (*SparseDocu
 }
 
 type incrementalParitySide struct {
-	txn *crdt.Transaction
-	fragment *crdt.YXmlFragment
-	elements []*crdt.YXmlElement
-	doc *SparseDocument
-	layout *Layout
-	markdown string
-	offsets []BlockOffset
+	txn       *crdt.Transaction
+	fragment  *crdt.YXmlFragment
+	elements  []*crdt.YXmlElement
+	doc       *SparseDocument
+	layout    *Layout
+	markdown  string
+	offsets   []BlockOffset
 	wholeFill bool
 }
 
 func (s *incrementalParitySide) begin() error {
 	bounds, err := NewLiveFinder(s.txn, s.fragment).BlockBounds(nil)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	s.elements = nil
 	s.fragment.EachChild(func(_ int, child crdt.XMLNode) bool {
 		element, _ := child.(*crdt.YXmlElement)
 		s.elements = append(s.elements, element)
 		return true
 	})
-	if len(s.elements) != len(bounds) { return fmt.Errorf("%w: %d elements and %d bounds", ErrStandIn, len(s.elements), len(bounds)) }
+	if len(s.elements) != len(bounds) {
+		return fmt.Errorf("%w: %d elements and %d bounds", ErrStandIn, len(s.elements), len(bounds))
+	}
 	s.doc, err = NewSparseDocument(bounds)
 	return err
 }
 func (s *incrementalParitySide) fill(index int) error {
-	if _, held := s.doc.Block(index); held { return nil }
-	if index < 0 || index >= len(s.elements) || s.elements[index] == nil { return ErrStandIn }
+	if _, held := s.doc.Block(index); held {
+		return nil
+	}
+	if index < 0 || index >= len(s.elements) || s.elements[index] == nil {
+		return ErrStandIn
+	}
 	block, _, err := ReadBlockInTransaction(s.txn, s.elements[index])
-	if err != nil { return err }
-	if err := s.doc.Fill(index, block); err != nil { return err }
+	if err != nil {
+		return err
+	}
+	if err := s.doc.Fill(index, block); err != nil {
+		return err
+	}
 	if s.layout.HoldsDocumentTotals() && !s.wholeFill {
 		filled, _ := s.doc.Block(index)
-		if err := s.layout.MeasureBlock(s.markdown, index, filled); err != nil { return err }
+		if err := s.layout.MeasureBlock(s.markdown, index, filled); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 func (s *incrementalParitySide) fillAll() error {
 	s.wholeFill = true
 	for index := range s.elements {
-		if err := s.fill(index); err != nil { return err }
+		if err := s.fill(index); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -298,13 +376,23 @@ func (s *incrementalParitySide) finder() *LiveFinder {
 }
 func (s *incrementalParitySide) locate(quote string, heading bool, occurrence *int) (Range, error) {
 	finder := s.finder()
-	if heading { return finder.Heading(quote, occurrence) }
+	if heading {
+		return finder.Heading(quote, occurrence)
+	}
 	spelled := func(r Range, needle string, err error) (Range, error) {
-		if err != nil || needle == "" { return r, err }
-		if err := s.need(r); err != nil { return Range{}, err }
+		if err != nil || needle == "" {
+			return r, err
+		}
+		if err := s.need(r); err != nil {
+			return Range{}, err
+		}
 		at, ok := s.doc.ContainingTextblock(r.From)
-		if !ok { return Range{}, fmt.Errorf("%w: streamed match has no textblock", ErrSchema) }
-		if _, ok := at.SpellingOf(r, needle); !ok { return Range{}, fmt.Errorf("%w: streamed match has no spelling", ErrSchema) }
+		if !ok {
+			return Range{}, fmt.Errorf("%w: streamed match has no textblock", ErrSchema)
+		}
+		if _, ok := at.SpellingOf(r, needle); !ok {
+			return Range{}, fmt.Errorf("%w: streamed match has no spelling", ErrSchema)
+		}
 		return r, nil
 	}
 	return parityCascade(quote, occurrence, finder.FindWritten, func(quote string, occurrence *int) (Range, error) {
@@ -315,28 +403,46 @@ func (s *incrementalParitySide) locate(quote string, heading bool, occurrence *i
 }
 func (s *incrementalParitySide) need(r Range) error {
 	first, last, err := s.finder().BlockIndexes(r)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	for index := first; index <= last && index < s.doc.Blocks(); index++ {
-		if _, held := s.doc.Block(index); held { continue }
+		if _, held := s.doc.Block(index); held {
+			continue
+		}
 		if live, stands := s.doc.LiveIndex(index); stands {
-			if err := s.fill(live); err != nil { return err }
+			if err := s.fill(live); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 func (s *incrementalParitySide) needBlock(id string) error {
-	if id == "" { return nil }
+	if id == "" {
+		return nil
+	}
 	held := false
 	s.doc.WalkRead(func(node *Node) bool {
 		held = node.ID() == id
 		return !held
 	})
-	if held { return nil }
+	if held {
+		return nil
+	}
 	index, held, err := s.finder().BlockIndex(id, false)
-	if err != nil { return err }
-	if !held { return ErrTargetNotFound }
-	if _, read := s.doc.Block(index); read { return nil }
-	if live, stands := s.doc.LiveIndex(index); stands { return s.fill(live) }
+	if err != nil {
+		return err
+	}
+	if !held {
+		return ErrTargetNotFound
+	}
+	if _, read := s.doc.Block(index); read {
+		return nil
+	}
+	if live, stands := s.doc.LiveIndex(index); stands {
+		return s.fill(live)
+	}
 	return nil
 }
 func (s *incrementalParitySide) valid(operation string) (parityValid, error) {
@@ -348,30 +454,50 @@ func (s *incrementalParitySide) parse(markdown string, opens bool, parent string
 }
 func (s *incrementalParitySide) read(after *SparseDocument) func(int) (*Node, error) {
 	return func(index int) (*Node, error) {
-		if block, held := after.Block(index); held { return block, nil }
+		if block, held := after.Block(index); held {
+			return block, nil
+		}
 		live, stands := after.LiveIndex(index)
-		if !stands { return nil, ErrStandIn }
-		if err := s.fill(live); err != nil { return nil, err }
+		if !stands {
+			return nil, ErrStandIn
+		}
+		if err := s.fill(live); err != nil {
+			return nil, err
+		}
 		block, _ := after.Block(index)
 		return block, nil
 	}
 }
 
-type sparseParityValid struct { ValidSparseDocument; side *incrementalParitySide }
+type sparseParityValid struct {
+	ValidSparseDocument
+	side *incrementalParitySide
+}
+
 func (v sparseParityValid) move(id string, target Range, after bool) (*SparseDocument, error) {
 	out, err := v.MoveBlock(id, target, after)
-	if !errors.Is(err, ErrStandIn) { return out, err }
-	if err := v.side.fillAll(); err != nil { return nil, err }
+	if !errors.Is(err, ErrStandIn) {
+		return out, err
+	}
+	if err := v.side.fillAll(); err != nil {
+		return nil, err
+	}
 	valid, err := v.side.layout.ValidateSparseDocument(v.side.doc, "MoveBlock")
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	return valid.MoveBlock(id, target, after)
 }
 
 func parityToken(tree *Node) (string, error) {
 	valid, err := ValidateDocument(tree, "TokenJSON")
-	if err != nil { return "", err }
+	if err != nil {
+		return "", err
+	}
 	encoded, err := valid.TokenJSON(nil)
-	if err != nil { return "", err }
+	if err != nil {
+		return "", err
+	}
 	sum := sha256.Sum256(encoded)
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
@@ -404,165 +530,280 @@ func (c parityCase) run(t *testing.T, schema [2]BlockSchema, totals bool) (work 
 			t.Fatalf("parity path panicked: %v\n%s", recovered, debug.Stack())
 		}
 	}()
-	if err := Install(schema[1]); err != nil { t.Fatal(err) }
+	if err := Install(schema[1]); err != nil {
+		t.Fatal(err)
+	}
 	wholeDoc, incrementalDoc := crdt.New(crdt.WithClientID(1)), crdt.New(crdt.WithClientID(1))
 	defer wholeDoc.Destroy()
 	defer incrementalDoc.Destroy()
 	wholeFragment, incrementalFragment := wholeDoc.GetXmlFragment("prosemirror"), incrementalDoc.GetXmlFragment("prosemirror")
 	seed := &Node{Type: "doc", Attrs: c.attrs, Children: c.blocks}
-	for _, pair := range []struct{ doc *crdt.Doc; fragment *crdt.YXmlFragment }{{wholeDoc, wholeFragment}, {incrementalDoc, incrementalFragment}} {
-		if err := pair.doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, pair.fragment, seed) }); err != nil { t.Fatal(err) }
+	for _, pair := range []struct {
+		doc      *crdt.Doc
+		fragment *crdt.YXmlFragment
+	}{{wholeDoc, wholeFragment}, {incrementalDoc, incrementalFragment}} {
+		if err := pair.doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, pair.fragment, seed) }); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var heldMarkdown string
 	var heldOffsets []BlockOffset
 	var heldLayout *Layout
-	if err := Install(schema[boolInt(c.creatable)]); err != nil { t.Fatal(err) }
+	if err := Install(schema[boolInt(c.creatable)]); err != nil {
+		t.Fatal(err)
+	}
 	var pending *bool
 	creatable := c.creatable
 	wholeNames, incrementalNames := map[string]string{}, map[string]string{}
 	for step, op := range c.ops {
 		if op.kind == "install" {
-			if err := Install(schema[boolInt(op.creatable)]); err != nil { t.Fatal(err) }
+			if err := Install(schema[boolInt(op.creatable)]); err != nil {
+				t.Fatal(err)
+			}
 			before, err := ReadForRendering(wholeFragment)
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			old, err := Render(before)
-			if err != nil { t.Fatal(err) }
-			if err := Install(schema[boolInt(!op.creatable)]); err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := Install(schema[boolInt(!op.creatable)]); err != nil {
+				t.Fatal(err)
+			}
 			other, err := Render(before)
-			if err != nil || other == old { t.Fatalf("install did not respell generated minutes: %v", err) }
+			if err != nil || other == old {
+				t.Fatalf("install did not respell generated minutes: %v", err)
+			}
 			if op.mid {
 				target := op.creatable
 				pending = &target
-				if err := Install(schema[boolInt(creatable)]); err != nil { t.Fatal(err) }
+				if err := Install(schema[boolInt(creatable)]); err != nil {
+					t.Fatal(err)
+				}
 			} else {
 				creatable = op.creatable
-				if err := Install(schema[boolInt(creatable)]); err != nil { t.Fatal(err) }
+				if err := Install(schema[boolInt(creatable)]); err != nil {
+					t.Fatal(err)
+				}
 			}
 			installs++
 			continue
 		}
-		if err := Install(schema[boolInt(creatable)]); err != nil { t.Fatal(err) }
+		if err := Install(schema[boolInt(creatable)]); err != nil {
+			t.Fatal(err)
+		}
 		minted := fmt.Sprintf("op%d", step)
 		mint := func() func() string { return parityMint(minted) }
 		mid := func() {}
 		if pending != nil {
 			target := *pending
-			mid = func() { if err := Install(schema[boolInt(target)]); err != nil { t.Fatal(err) } }
+			mid = func() {
+				if err := Install(schema[boolInt(target)]); err != nil {
+					t.Fatal(err)
+				}
+			}
 		}
 		var want, got parityAnswer
 		if err := paritySchemaTransaction(wholeDoc, &want, mint, mid, func(txn *crdt.Transaction, check func() bool) error {
 			var apply func() error
 			err := func() error {
 				before, err := ReadInTransaction(txn, wholeFragment)
-				if err != nil { return err }
+				if err != nil {
+					return err
+				}
 				out, err := parityApply(&wholeParitySide{before}, op, &want)
-				if err != nil { return err }
+				if err != nil {
+					return err
+				}
 				after, err := out.Whole()
-				if err != nil { return err }
+				if err != nil {
+					return err
+				}
 				want.verdict = parityError(RefuseMisreadWrite(before, after))
-				if want.verdict != "" { return nil }
+				if want.verdict != "" {
+					return nil
+				}
 				previous, _, _ := measuredReadbackLayout(t, before)
 				markdown, offsets, layout := measuredReadbackLayout(t, after)
 				verdict, err := RefuseMisreadStored(before, previous, after, markdown)
-				if err != nil { return err }
+				if err != nil {
+					return err
+				}
 				want.stored = fmt.Sprint(verdict.Block, parityError(verdict.Refusal), verdict.Excused)
-				if verdict.Refusal != nil { return nil }
+				if verdict.Refusal != nil {
+					return nil
+				}
 				valid, err := ValidateDocument(after, "UpdateDocument")
-				if err != nil { return err }
+				if err != nil {
+					return err
+				}
 				apply = func() error {
-					if err := UpdateDocument(txn, wholeFragment, valid, before); err != nil { return err }
+					if err := UpdateDocument(txn, wholeFragment, valid, before); err != nil {
+						return err
+					}
 					stored, err := ReadInTransaction(txn, wholeFragment)
-					if err != nil { return err }
+					if err != nil {
+						return err
+					}
 					want.token, err = parityToken(stored)
-					if err != nil { return err }
+					if err != nil {
+						return err
+					}
 					parityLayoutOf(markdown, offsets, layout, &want)
 					return nil
 				}
 				return nil
 			}()
-			if check() { return nil }
-			if err != nil { want.refusal = parityError(err); return nil }
+			if check() {
+				return nil
+			}
+			if err != nil {
+				want.refusal = parityError(err)
+				return nil
+			}
 			if apply != nil {
-				if err := apply(); err != nil { want.refusal = parityError(err) }
+				if err := apply(); err != nil {
+					want.refusal = parityError(err)
+				}
 			}
 			return nil
-		}); err != nil { t.Fatal(err) }
-		if err := Install(schema[boolInt(creatable)]); err != nil { t.Fatal(err) }
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := Install(schema[boolInt(creatable)]); err != nil {
+			t.Fatal(err)
+		}
 		if err := paritySchemaTransaction(incrementalDoc, &got, mint, mid, func(txn *crdt.Transaction, check func() bool) error {
 			var apply func() error
 			err := func() error {
 				priorMarkdown, priorOffsets, priorLayout := heldMarkdown, heldOffsets, heldLayout
 				if priorLayout == nil || priorLayout.Schema() != ServedSchema() {
 					before, err := ReadInTransaction(txn, incrementalFragment)
-					if err != nil { return err }
+					if err != nil {
+						return err
+					}
 					priorMarkdown, priorOffsets, priorLayout = parityRendering(t, before, totals)
 				}
 				priorLayout = priorLayout.ForEdit()
 				side := &incrementalParitySide{txn: txn, fragment: incrementalFragment, layout: priorLayout, markdown: priorMarkdown, offsets: priorOffsets}
-				if err := side.begin(); err != nil { return err }
+				if err := side.begin(); err != nil {
+					return err
+				}
 				out, err := parityApply(side, op, &got)
-				if err != nil { return err }
+				if err != nil {
+					return err
+				}
 				runs, _ := out.Runs(len(side.elements))
 				markdown, offsets, layout, ok, _, _ := side.layout.AgentSplice(side.markdown, side.offsets, runs, side.read(out))
 				if !ok {
-					if err := side.fillAll(); err != nil { return err }
+					if err := side.fillAll(); err != nil {
+						return err
+					}
 					after, err := out.Whole()
-					if err != nil { return err }
+					if err != nil {
+						return err
+					}
 					markdown, offsets, layout = parityRendering(t, after, totals)
 				}
 				fromBlocks := side.layout.WriteReadsBackWithLayout(layout, side.doc, out, runs)
 				if !fromBlocks {
-					if err := side.fillAll(); err != nil { return err }
+					if err := side.fillAll(); err != nil {
+						return err
+					}
 					got.verdict = parityError(side.layout.RefuseMisreadWrite(side.doc, out, runs))
 				}
-				if got.verdict != "" { return nil }
+				if got.verdict != "" {
+					return nil
+				}
 				verdict, cause := layout.StoredVerdictFromBlocks(side.layout, side.doc, out)
 				if cause != "" {
-					if err := side.fillAll(); err != nil { return err }
+					if err := side.fillAll(); err != nil {
+						return err
+					}
 					before, err := side.doc.Whole()
-					if err != nil { return err }
+					if err != nil {
+						return err
+					}
 					after, err := out.Whole()
-					if err != nil { return err }
+					if err != nil {
+						return err
+					}
 					verdict, err = RefuseMisreadStored(before, side.markdown, after, markdown)
-					if err != nil { return err }
+					if err != nil {
+						return err
+					}
 				}
 				got.stored = fmt.Sprint(verdict.Block, parityError(verdict.Refusal), verdict.Excused)
-				if verdict.Refusal != nil { return nil }
+				if verdict.Refusal != nil {
+					return nil
+				}
 				valid, err := side.layout.ValidateSparseDocument(out, "UpdateDocumentBlocks")
-				if err != nil { return err }
+				if err != nil {
+					return err
+				}
 				apply = func() error {
-					if err := UpdateDocumentBlocks(txn, incrementalFragment, valid, runs); err != nil { return err }
+					if err := UpdateDocumentBlocks(txn, incrementalFragment, valid, runs); err != nil {
+						return err
+					}
 					got.token, err = StreamDocumentToken(txn, incrementalFragment, nil, nil)
-					if err != nil { return err }
+					if err != nil {
+						return err
+					}
 					parityLayoutOf(markdown, offsets, layout, &got)
 					heldMarkdown, heldOffsets, heldLayout = markdown, offsets, layout
 					work.written++
-					if ok { work.spliced++ }
-					if fromBlocks { work.fromBlocks++ }
-					if !side.layout.blocksReadAlone() { work.unmeasured++ }
+					if ok {
+						work.spliced++
+					}
+					if fromBlocks {
+						work.fromBlocks++
+					}
+					if !side.layout.blocksReadAlone() {
+						work.unmeasured++
+					}
 					return nil
 				}
 				return nil
 			}()
-			if check() { return nil }
-			if err != nil { got.refusal = parityError(err); return nil }
+			if check() {
+				return nil
+			}
+			if err != nil {
+				got.refusal = parityError(err)
+				return nil
+			}
 			if apply != nil {
-				if err := apply(); err != nil { got.refusal = parityError(err) }
+				if err := apply(); err != nil {
+					got.refusal = parityError(err)
+				}
 			}
 			return nil
-		}); err != nil { t.Fatal(err) }
+		}); err != nil {
+			t.Fatal(err)
+		}
 		want, got = want.renamed(wholeNames, minted), got.renamed(incrementalNames, minted)
-		if pending != nil { creatable, pending = *pending, nil }
+		if pending != nil {
+			creatable, pending = *pending, nil
+		}
 		if got.refusal != "" || got.verdict != "" || got.stored != "" && len(got.records) == 0 {
-			if !reflect.DeepEqual(want, got) { t.Fatalf("%s step %d %s: whole %+v, incremental %+v", c.name, step, op.kind, want, got) }
+			if !reflect.DeepEqual(want, got) {
+				t.Fatalf("%s step %d %s: whole %+v, incremental %+v", c.name, step, op.kind, want, got)
+			}
 			continue
 		}
-		if len(got.records) != len(want.records) { t.Fatalf("different record counts: whole %d, incremental %d", len(want.records), len(got.records)) }
+		if len(got.records) != len(want.records) {
+			t.Fatalf("different record counts: whole %d, incremental %d", len(want.records), len(got.records))
+		}
 		for index, record := range got.records {
-			if (!totals || record != "") && record != want.records[index] { t.Fatalf("%s step %d block %d: whole record %s, incremental %s", c.name, step, index, want.records[index], record) }
+			if (!totals || record != "") && record != want.records[index] {
+				t.Fatalf("%s step %d block %d: whole record %s, incremental %s", c.name, step, index, want.records[index], record)
+			}
 		}
 		want.records, got.records = nil, nil
-		if !reflect.DeepEqual(want, got) { t.Fatalf("%s step %d %s: whole %+v, incremental %+v", c.name, step, op.kind, want, got) }
+		if !reflect.DeepEqual(want, got) {
+			t.Fatalf("%s step %d %s: whole %+v, incremental %+v", c.name, step, op.kind, want, got)
+		}
 	}
 	return
 }
@@ -570,28 +811,41 @@ func (c parityCase) run(t *testing.T, schema [2]BlockSchema, totals bool) (work 
 func paritySchemas(t *testing.T) [2]BlockSchema {
 	t.Helper()
 	var base BlockSchema
-	if err := json.Unmarshal(SchemaJSON(), &base); err != nil { t.Fatal(err) }
+	if err := json.Unmarshal(SchemaJSON(), &base); err != nil {
+		t.Fatal(err)
+	}
 	var schemas [2]BlockSchema
 	for index := range schemas {
 		encoded, err := json.Marshal(base)
-		if err != nil { t.Fatal(err) }
-		if err := json.Unmarshal(encoded, &schemas[index]); err != nil { t.Fatal(err) }
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(encoded, &schemas[index]); err != nil {
+			t.Fatal(err)
+		}
 		found := false
 		for typ := range schemas[index].Types {
-			if schemas[index].Types[typ].Name != "plan_task" { continue }
+			if schemas[index].Types[typ].Name != "plan_task" {
+				continue
+			}
 			for attr := range schemas[index].Types[typ].Attributes {
 				attribute := &schemas[index].Types[typ].Attributes[attr]
-				if attribute.Name != "size" { continue }
+				if attribute.Name != "size" {
+					continue
+				}
 				attribute.CreatableSince = attribute.Since
-				if index == 0 { attribute.CreatableSince = base.Version + 1 }
+				if index == 0 {
+					attribute.CreatableSince = base.Version + 1
+				}
 				found = true
 			}
 		}
-		if !found { t.Fatal("plan_task has no size attribute") }
+		if !found {
+			t.Fatal("plan_task has no size attribute")
+		}
 	}
 	return schemas
 }
-
 
 //nolint:paralleltest // It installs process-wide schemas and assigns deterministic block IDs.
 func TestTheIncrementalPathAnswersWhatTheWholePathAnswers(t *testing.T) {
@@ -604,7 +858,9 @@ func TestTheIncrementalPathAnswersWhatTheWholePathAnswers(t *testing.T) {
 	diagnosed := false
 	for trial := range *parityCases {
 		c, err := generateParityCase(t, schemas, *paritySeed, trial)
-		if err != nil { t.Fatalf("generate case %d of seed %d: %v", trial, *paritySeed, err) }
+		if err != nil {
+			t.Fatalf("generate case %d of seed %d: %v", trial, *paritySeed, err)
+		}
 		t.Run(fmt.Sprintf("generated/%d", trial), func(t *testing.T) {
 			ran, installed, failed := c.runArms(t, schemas)
 			for arm, next := range ran {
@@ -630,8 +886,9 @@ func TestTheIncrementalPathAnswersWhatTheWholePathAnswers(t *testing.T) {
 		t.Run("regression/"+c.name, func(t *testing.T) { c.runArms(t, schemas) })
 	}
 	for arm, ran := range work {
-		if ran.written == 0 || ran.spliced == 0 || ran.fromBlocks == 0 || installs == 0 { t.Fatalf("%s missing path: %+v installs=%d", parityArms[arm], ran, installs) }
+		if ran.written == 0 || ran.spliced == 0 || ran.fromBlocks == 0 || installs == 0 {
+			t.Fatalf("%s missing path: %+v installs=%d", parityArms[arm], ran, installs)
+		}
 		t.Logf("seed=%d S=%d arm=%s work=%+v schema installs=%d", *paritySeed, *parityCases, parityArms[arm], ran, installs)
 	}
 }
-

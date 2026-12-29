@@ -1310,7 +1310,7 @@ type settlementRead struct {
 	tree    *pmdoc.Node
 	point   roomPoint
 	through uint64
-	source *versionState
+	source  *versionState
 }
 
 func (s *Service) readSettlementTree(state *roomState, doc *crdt.Doc, room string, afterTake func(room string), followUp bool) (settlementRead, error) {

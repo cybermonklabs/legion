@@ -71,7 +71,7 @@ func TestStreamedEditFinderPreservesRangesAndSpelling(t *testing.T) {
 	zero, one, past := 0, 1, 7
 	for _, row := range []struct {
 		name, markdown, quote, method string
-		occurrence *int
+		occurrence                    *int
 	}{
 		{"normalized inside beats exact span", "A\n\nB\n\nA  B\n", "A B", "written", &zero},
 		{"span ignores occurrence", "A\n\nB\n", "A B", "written", &past},
@@ -87,41 +87,65 @@ func TestStreamedEditFinderPreservesRangesAndSpelling(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			tree, err := ParseRendering(row.markdown)
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			doc, fragment := writeTree(t, tree)
 			whole, err := ReadUnshared(fragment)
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			finder := whole.EditQuoteFinder()
 			var want Range
 			var spelling Spelling
 			switch row.method {
-			case "written": want, err = finder.FindWritten(row.quote, row.occurrence)
-			case "list": want, spelling, err = finder.FindListItem(row.quote, row.occurrence)
-			default: want, spelling, err = finder.FindSpelling(row.quote, row.occurrence, nil)
+			case "written":
+				want, err = finder.FindWritten(row.quote, row.occurrence)
+			case "list":
+				want, spelling, err = finder.FindListItem(row.quote, row.occurrence)
+			default:
+				want, spelling, err = finder.FindSpelling(row.quote, row.occurrence, nil)
 			}
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			if err := doc.TransactE(func(txn *crdt.Transaction) error {
 				live := NewLiveFinder(txn, fragment)
 				var got Range
 				var needle string
 				var err error
 				switch row.method {
-				case "written": got, err = live.FindWritten(row.quote, row.occurrence)
-				case "list": got, needle, err = live.FindListItem(row.quote, row.occurrence)
-				default: got, needle, err = live.FindSpelling(row.quote, row.occurrence, nil)
+				case "written":
+					got, err = live.FindWritten(row.quote, row.occurrence)
+				case "list":
+					got, needle, err = live.FindListItem(row.quote, row.occurrence)
+				default:
+					got, needle, err = live.FindSpelling(row.quote, row.occurrence, nil)
 				}
-				if err != nil { return err }
-				if got != want || live.WholeReads() != 0 { t.Fatalf("range %+v, reads %d; want %+v, no whole read", got, live.WholeReads(), want) }
+				if err != nil {
+					return err
+				}
+				if got != want || live.WholeReads() != 0 {
+					t.Fatalf("range %+v, reads %d; want %+v, no whole read", got, live.WholeReads(), want)
+				}
 				var actual Spelling
 				if needle != "" {
 					at, ok := ContainingTextblock(whole.Node(), got.From)
-					if !ok { t.Fatal("missing selected textblock") }
+					if !ok {
+						t.Fatal("missing selected textblock")
+					}
 					actual, ok = at.SpellingOf(got, needle)
-					if !ok { t.Fatal("missing local spelling") }
+					if !ok {
+						t.Fatal("missing local spelling")
+					}
 				}
-				if !reflect.DeepEqual(actual, spelling) { t.Fatalf("spelling %+v; want %+v", actual, spelling) }
+				if !reflect.DeepEqual(actual, spelling) {
+					t.Fatalf("spelling %+v; want %+v", actual, spelling)
+				}
 				return nil
-			}); err != nil { t.Fatal(err) }
+			}); err != nil {
+				t.Fatal(err)
+			}
 		})
 	}
 }
@@ -182,22 +206,32 @@ func sameStreamedFindError(got, want error) bool {
 func TestStreamedTokenIncludesUntouchedAttributes(t *testing.T) {
 	t.Parallel()
 	tree, err := Parse("[before](https://example.com/one)\n\nkept\n")
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	doc, fragment := writeTree(t, tree)
 	var before, after string
 	if err := doc.TransactE(func(txn *crdt.Transaction) error {
 		var err error
 		before, err = StreamDocumentToken(txn, fragment, nil, nil)
 		return err
-	}); err != nil { t.Fatal(err) }
+	}); err != nil {
+		t.Fatal(err)
+	}
 	tree.Children[0].Children[0].Marks[0].Attrs.Core = LinkAttrs{Href: Some("https://example.com/two")}
 	if err := doc.TransactE(func(txn *crdt.Transaction) error {
-		if err := Update(txn, fragment, tree); err != nil { return err }
+		if err := Update(txn, fragment, tree); err != nil {
+			return err
+		}
 		var err error
 		after, err = StreamDocumentToken(txn, fragment, nil, nil)
 		return err
-	}); err != nil { t.Fatal(err) }
-	if before == after { t.Fatal("changing the untouched link href did not change the token") }
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if before == after {
+		t.Fatal("changing the untouched link href did not change the token")
+	}
 }
 
 func TestStreamedFinderExtendsNormalizedMatchThroughTrailingWhitespace(t *testing.T) {
@@ -206,9 +240,13 @@ func TestStreamedFinderExtendsNormalizedMatchThroughTrailingWhitespace(t *testin
 	doc, fragment := writeTree(t, tree)
 	if err := doc.TransactE(func(txn *crdt.Transaction) error {
 		got, err := NewLiveFinder(txn, fragment).FindWritten("去吧 \n", nil)
-		if err != nil || got != (Range{From: 4, To: 9}) { t.Fatalf("range %+v, %v; want [4,9)", got, err) }
+		if err != nil || got != (Range{From: 4, To: 9}) {
+			t.Fatalf("range %+v, %v; want [4,9)", got, err)
+		}
 		return nil
-	}); err != nil { t.Fatal(err) }
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestStreamedFinderJoinsSplitUTF8OnlyWithinOneTextRun(t *testing.T) {
@@ -220,52 +258,60 @@ func TestStreamedFinderJoinsSplitUTF8OnlyWithinOneTextRun(t *testing.T) {
 		want  Range
 	}{
 		{
-			name: "two byte rune",
+			name:  "two byte rune",
 			items: func() []*crdt.Item { return []*crdt.Item{stringItem("\xc3"), stringItem("\xa9!")} },
 			quote: "é!",
-			want: Range{From: 1, To: 3},
+			want:  Range{From: 1, To: 3},
 		},
 		{
 			name: "three byte runes",
-			items: func() []*crdt.Item { return []*crdt.Item{stringItem("\xe5"), stringItem("\x8e"), stringItem("\xbb\xe5\x90"), stringItem("\xa7!")} },
+			items: func() []*crdt.Item {
+				return []*crdt.Item{stringItem("\xe5"), stringItem("\x8e"), stringItem("\xbb\xe5\x90"), stringItem("\xa7!")}
+			},
 			quote: "去吧!",
-			want: Range{From: 1, To: 4},
+			want:  Range{From: 1, To: 4},
 		},
 		{
 			name: "four byte rune before later text",
-			items: func() []*crdt.Item { return []*crdt.Item{stringItem("\xf0"), stringItem("\x9f"), stringItem("\x98"), stringItem("\x80 "), formatItem("strong", map[string]any{}), stringItem("去吧")} },
+			items: func() []*crdt.Item {
+				return []*crdt.Item{stringItem("\xf0"), stringItem("\x9f"), stringItem("\x98"), stringItem("\x80 "), formatItem("strong", map[string]any{}), stringItem("去吧")}
+			},
 			quote: "去吧",
-			want: Range{From: 4, To: 6},
+			want:  Range{From: 4, To: 6},
 		},
 		{
-			name: "invalid continuation after prefix",
+			name:  "invalid continuation after prefix",
 			items: func() []*crdt.Item { return []*crdt.Item{stringItem("\xe2"), stringItem("\x82"), stringItem("X!")} },
 			quote: "\uFFFD\uFFFDX!",
-			want: Range{From: 1, To: 5},
+			want:  Range{From: 1, To: 5},
 		},
 		{
-			name: "incomplete final rune",
+			name:  "incomplete final rune",
 			items: func() []*crdt.Item { return []*crdt.Item{stringItem("A\xe2"), stringItem("\x82")} },
 			quote: "A\uFFFD\uFFFD",
-			want: Range{From: 1, To: 4},
+			want:  Range{From: 1, To: 4},
 		},
 		{
 			name: "format boundary ends incomplete rune",
-			items: func() []*crdt.Item { return []*crdt.Item{stringItem("\xe5"), formatItem("strong", map[string]any{}), stringItem("\x8e\xbb!")} },
+			items: func() []*crdt.Item {
+				return []*crdt.Item{stringItem("\xe5"), formatItem("strong", map[string]any{}), stringItem("\x8e\xbb!")}
+			},
 			quote: "\uFFFD\uFFFD\uFFFD!",
-			want: Range{From: 1, To: 5},
+			want:  Range{From: 1, To: 5},
 		},
 		{
-			name: "embed boundary ends incomplete rune",
+			name:  "embed boundary ends incomplete rune",
 			items: func() []*crdt.Item { return []*crdt.Item{stringItem("\xc3"), embedItem("\xa9"), stringItem("!")} },
 			quote: "\uFFFD\uFFFD!",
-			want: Range{From: 1, To: 4},
+			want:  Range{From: 1, To: 4},
 		},
 		{
 			name: "normalized trailing space after split rune",
-			items: func() []*crdt.Item { return []*crdt.Item{stringItem("\xf0\x9f"), stringItem("\x98\x80 去"), stringItem("吧 \t")} },
+			items: func() []*crdt.Item {
+				return []*crdt.Item{stringItem("\xf0\x9f"), stringItem("\x98\x80 去"), stringItem("吧 \t")}
+			},
 			quote: "去吧 \n",
-			want: Range{From: 4, To: 8},
+			want:  Range{From: 4, To: 8},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -297,7 +343,9 @@ func TestStreamedFinderJoinsSplitUTF8OnlyWithinOneTextRun(t *testing.T) {
 func TestStreamedTokenRefusesMissingTransaction(t *testing.T) {
 	t.Parallel()
 	_, fragment := writeTree(t, &Node{Type: "doc", Children: []*Node{{Type: "paragraph"}}})
-	if _, err := StreamDocumentToken(nil, fragment, nil, nil); !errors.Is(err, ErrSchema) { t.Fatalf("error %v; want schema refusal", err) }
+	if _, err := StreamDocumentToken(nil, fragment, nil, nil); !errors.Is(err, ErrSchema) {
+		t.Fatalf("error %v; want schema refusal", err)
+	}
 }
 
 func BenchmarkStreamedFindAndToken(b *testing.B) {
@@ -307,24 +355,55 @@ func BenchmarkStreamedFindAndToken(b *testing.B) {
 		doc, fragment := writeTree(b, tree)
 		b.Run(stringSize(size)+"/whole-token", func(b *testing.B) {
 			b.ReportAllocs()
-			for b.Loop() { valid, err := ReadUnshared(fragment); if err != nil { b.Fatal(err) }; encoded, err := valid.TokenJSON(nil); if err != nil { b.Fatal(err) }; _ = sha256.Sum256(encoded) }
+			for b.Loop() {
+				valid, err := ReadUnshared(fragment)
+				if err != nil {
+					b.Fatal(err)
+				}
+				encoded, err := valid.TokenJSON(nil)
+				if err != nil {
+					b.Fatal(err)
+				}
+				_ = sha256.Sum256(encoded)
+			}
 		})
 		b.Run(stringSize(size)+"/stream-token", func(b *testing.B) {
 			b.ReportAllocs()
-			for b.Loop() { if err := doc.TransactE(func(txn *crdt.Transaction) error { _, err := StreamDocumentToken(txn, fragment, nil, nil); return err }); err != nil { b.Fatal(err) } }
+			for b.Loop() {
+				if err := doc.TransactE(func(txn *crdt.Transaction) error { _, err := StreamDocumentToken(txn, fragment, nil, nil); return err }); err != nil {
+					b.Fatal(err)
+				}
+			}
 		})
 		b.Run(stringSize(size)+"/whole-find", func(b *testing.B) {
 			b.ReportAllocs()
-			for b.Loop() { valid, err := ReadUnshared(fragment); if err != nil { b.Fatal(err) }; if _, err := valid.EditQuoteFinder().FindWritten("unique target", nil); err != nil { b.Fatal(err) } }
+			for b.Loop() {
+				valid, err := ReadUnshared(fragment)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if _, err := valid.EditQuoteFinder().FindWritten("unique target", nil); err != nil {
+					b.Fatal(err)
+				}
+			}
 		})
 		b.Run(stringSize(size)+"/stream-find", func(b *testing.B) {
 			b.ReportAllocs()
-			for b.Loop() { if err := doc.TransactE(func(txn *crdt.Transaction) error { _, err := NewLiveFinder(txn, fragment).FindWritten("unique target", nil); return err }); err != nil { b.Fatal(err) } }
+			for b.Loop() {
+				if err := doc.TransactE(func(txn *crdt.Transaction) error {
+					_, err := NewLiveFinder(txn, fragment).FindWritten("unique target", nil)
+					return err
+				}); err != nil {
+					b.Fatal(err)
+				}
+			}
 		})
 	}
 }
 
 func stringSize(size int) string {
-	if size == 100<<10 { return "100KiB" }
+	if size == 100<<10 {
+		return "100KiB"
+	}
 	return "1MiB"
 }

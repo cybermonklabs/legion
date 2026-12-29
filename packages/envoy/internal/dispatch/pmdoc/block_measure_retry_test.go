@@ -51,7 +51,7 @@ func TestMeasuredReadbackDiscardsAnOvertakenSchemaStep(t *testing.T) {
 				step := measuredSchemaStep{
 					markdown: markdown, offsets: offsets, layout: layout,
 					written: from.WriteReadsBackWithLayout(layout, WholeDocument(before), WholeDocument(after), runs),
-					stored: stored, schema: schema,
+					stored:  stored, schema: schema,
 				}
 				if attempts == 1 {
 					discarded = step

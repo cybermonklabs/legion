@@ -9,18 +9,32 @@ func TestMeasuredReadbackFollowsStructuralSplices(t *testing.T) {
 	t.Parallel()
 	definition := footnoteDefinition("n", paragraph("note"))
 	for _, row := range []struct {
-		name string
-		doc *Node
+		name   string
+		doc    *Node
 		change func(*Node) blockChange
 	}{
 		{"leading mark becomes first", blocksAlone([]*Node{paragraph("intro"), paragraph("\ufeffkept"), paragraph("last")}), func(doc *Node) blockChange { return newBlockChanger(doc, "deleted", "first deleted").remove().done() }},
-		{"leading mark stops being first", blocksAlone([]*Node{paragraph("\ufeffkept"), paragraph("last")}), func(doc *Node) blockChange { return newBlockChanger(doc, "inserted", "new first").insert(paragraph("intro")).done() }},
-		{"definition text changes", blocksAlone([]*Node{paragraph("intro"), definition, paragraph("last")}), func(doc *Node) blockChange { return newBlockChanger(doc, "changed", "definition changed").keep(1).replace(footnoteDefinition("n", paragraph("longer note"))).done() }},
-		{"duplicate definition inserted", blocksAlone([]*Node{paragraph("intro"), definition, paragraph("last")}), func(doc *Node) blockChange { return newBlockChanger(doc, "inserted", "duplicate inserted").keep(2).insert(footnoteDefinition("n", paragraph("another note"))).done() }},
-		{"duplicate definition deleted", blocksAlone([]*Node{paragraph("intro"), definition, footnoteDefinition("n", paragraph("another note")), paragraph("last")}), func(doc *Node) blockChange { return newBlockChanger(doc, "deleted", "duplicate deleted").keep(2).remove().done() }},
-		{"charged table deleted", blocksAlone([]*Node{paragraph("intro"), spliceSpanTable(), paragraph("last")}), func(doc *Node) blockChange { return newBlockChanger(doc, "deleted", "table deleted").keep(1).remove().done() }},
-		{"charged table replaced", blocksAlone([]*Node{paragraph("intro"), spliceSpanTable(), paragraph("last")}), func(doc *Node) blockChange { return newBlockChanger(doc, "changed", "table replaced").keep(1).replace(spliceSpanTable()).done() }},
-		{"charged table inserted", blocksAlone([]*Node{paragraph("intro"), paragraph("last")}), func(doc *Node) blockChange { return newBlockChanger(doc, "inserted", "table inserted").keep(1).insert(spliceSpanTable()).done() }},
+		{"leading mark stops being first", blocksAlone([]*Node{paragraph("\ufeffkept"), paragraph("last")}), func(doc *Node) blockChange {
+			return newBlockChanger(doc, "inserted", "new first").insert(paragraph("intro")).done()
+		}},
+		{"definition text changes", blocksAlone([]*Node{paragraph("intro"), definition, paragraph("last")}), func(doc *Node) blockChange {
+			return newBlockChanger(doc, "changed", "definition changed").keep(1).replace(footnoteDefinition("n", paragraph("longer note"))).done()
+		}},
+		{"duplicate definition inserted", blocksAlone([]*Node{paragraph("intro"), definition, paragraph("last")}), func(doc *Node) blockChange {
+			return newBlockChanger(doc, "inserted", "duplicate inserted").keep(2).insert(footnoteDefinition("n", paragraph("another note"))).done()
+		}},
+		{"duplicate definition deleted", blocksAlone([]*Node{paragraph("intro"), definition, footnoteDefinition("n", paragraph("another note")), paragraph("last")}), func(doc *Node) blockChange {
+			return newBlockChanger(doc, "deleted", "duplicate deleted").keep(2).remove().done()
+		}},
+		{"charged table deleted", blocksAlone([]*Node{paragraph("intro"), spliceSpanTable(), paragraph("last")}), func(doc *Node) blockChange {
+			return newBlockChanger(doc, "deleted", "table deleted").keep(1).remove().done()
+		}},
+		{"charged table replaced", blocksAlone([]*Node{paragraph("intro"), spliceSpanTable(), paragraph("last")}), func(doc *Node) blockChange {
+			return newBlockChanger(doc, "changed", "table replaced").keep(1).replace(spliceSpanTable()).done()
+		}},
+		{"charged table inserted", blocksAlone([]*Node{paragraph("intro"), paragraph("last")}), func(doc *Node) blockChange {
+			return newBlockChanger(doc, "inserted", "table inserted").keep(1).insert(spliceSpanTable()).done()
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			markdown, offsets, layout := measuredReadbackLayout(t, row.doc)

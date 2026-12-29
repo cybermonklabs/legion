@@ -82,8 +82,8 @@ func TestBlockIDCensusMatchesWholeCountsAndRepairs(t *testing.T) {
 func TestSparseBlockIDRepairsPreserveBeforeTreeAndAccounting(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		ids []string
+		name        string
+		ids         []string
 		wantRepairs []int
 	}{
 		{name: "untouched ID-less block", ids: []string{"first", "", "last"}, wantRepairs: []int{1}},

@@ -74,20 +74,20 @@ func (r *displayTreeReader) primeDisplayTrees(schema pmdoc.Schema, stored map[te
 }
 
 type readDisplayText struct {
-	text    string
-	key     texttrees.Key
-	tree    json.RawMessage
-	fields  []*displaymodel.DisplayTree
-	into    []func(json.RawMessage)
-	exact   []**bool
+	text      string
+	key       texttrees.Key
+	tree      json.RawMessage
+	fields    []*displaymodel.DisplayTree
+	into      []func(json.RawMessage)
+	exact     []**bool
 	projected []displayProjection
-	verdict bool
+	verdict   bool
 }
 
 type displayProjection struct {
 	field *displaymodel.DisplayTree
 	build func(pmdoc.Schema, json.RawMessage) json.RawMessage
-	tree json.RawMessage
+	tree  json.RawMessage
 }
 
 func (s *server) readDisplayTrees(ctx context.Context, trees bool) *displayTreeReader {

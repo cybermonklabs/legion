@@ -267,11 +267,11 @@ func encodeDocumentTree(tree *pmdoc.Node) ([]byte, error) {
 }
 
 func encodeDocumentTreeHolding(tree, held *pmdoc.Node, margin map[string]any) ([]byte, error) {
-	update,_,err := encodeDocumentTreeState(tree,held,margin)
-	return update,err
+	update, _, err := encodeDocumentTreeState(tree, held, margin)
+	return update, err
 }
 
-func encodeDocumentTreeState(tree,held *pmdoc.Node,margin map[string]any)([]byte,*versionState,error) {
+func encodeDocumentTreeState(tree, held *pmdoc.Node, margin map[string]any) ([]byte, *versionState, error) {
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment(fragmentName)
 	marks := doc.GetMap(marksMapName)
@@ -281,9 +281,9 @@ func encodeDocumentTreeState(tree,held *pmdoc.Node,margin map[string]any)([]byte
 		}
 		return pmdoc.UpdateHolding(transaction, fragment, tree, held)
 	}); err != nil {
-		return nil,nil,err
+		return nil, nil, err
 	}
-	return crdt.EncodeStateAsUpdateV1(doc,nil),versionStateOf(doc),nil
+	return crdt.EncodeStateAsUpdateV1(doc, nil), versionStateOf(doc), nil
 }
 
 var errDocUnloaded = errors.New("document is not loaded")

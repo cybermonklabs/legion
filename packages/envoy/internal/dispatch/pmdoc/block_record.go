@@ -71,9 +71,9 @@ func (l *Layout) writesItsBytes(index int, written, source *Node, own string, ch
 	r := &renderer{
 		footnoteLabels: l.footnotes.set, breakLineHTML: htmlOnBreakLines(source, written),
 		otherListMarker: l.flags[index]&blockOtherListMarker != 0,
-		bareEmptyCode: l.records.bareEmptyCode,
-		spanBudget: maxSpanCells - l.spanCells + charge,
-		asteriskRule: index == 0 && written.Type == "hr" && own == "***",
+		bareEmptyCode:   l.records.bareEmptyCode,
+		spanBudget:      maxSpanCells - l.spanCells + charge,
+		asteriskRule:    index == 0 && written.Type == "hr" && own == "***",
 	}
 	if index > 0 {
 		r.b.WriteString("\n\n")
