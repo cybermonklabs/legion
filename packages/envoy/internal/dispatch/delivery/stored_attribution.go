@@ -110,6 +110,14 @@ type storedJudgement struct {
 	write          storedWrite
 	followed       *string
 	mover          int
+	unidentified   bool
+}
+
+func (j storedJudgement) storedIssue() *string {
+	if j.head != nil {
+		return j.head.issue
+	}
+	return j.issue
 }
 
 type followedHead struct {
@@ -173,13 +181,53 @@ func (a *Attributor) judgeStoredPullRequests(ctx context.Context, tx pgx.Tx, lim
 		if headRepo != nil {
 			j.head = &followedHead{repo: *headRepo, state: *headState, ref: *headRef, issue: headIssue, complete: *headComplete}
 		}
-		j.write, j.followed = j.wants()
 		judged = append(judged, j)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("judge stored pull requests: %w", err)
 	}
+	if err := markUnidentified(ctx, tx, judged); err != nil {
+		return nil, err
+	}
+	for i := range judged {
+		judged[i].write, judged[i].followed = judged[i].wants()
+	}
 	return judged, nil
+}
+
+var storedIssuesUnidentified = `with recursive src as (
+		select repo, number, key from unnest($1::text[], $2::int[], $3::text[]) as moving(repo, number, key)
+	), subjects as (select distinct key from src), ` + refs.IssueRepoTerms + `
+	select src.repo, src.number from src join issues i on i.key = src.key ` + refs.IssueRepoJoin + `
+	where ` + issueUnidentified(attributionRowColumns.HeldRepositoryID)
+
+func markUnidentified(ctx context.Context, tx pgx.Tx, judged []storedJudgement) error {
+	var repos, issues []string
+	var numbers []int
+	for i := range judged {
+		j := &judged[i]
+		j.unidentified = false
+		write, _ := j.wants()
+		if issue := j.storedIssue(); issue != nil && (write == writeMoveHead || write == writeMoveUnheaded) && headInOwnRepository(j.repo, j.headRepository()) {
+			repos, numbers, issues = append(repos, j.repo), append(numbers, j.number), append(issues, *issue)
+		}
+	}
+	if len(repos) == 0 {
+		return nil
+	}
+	rows, err := tx.Query(ctx, storedIssuesUnidentified, repos, numbers, issues)
+	if err != nil {
+		return fmt.Errorf("read which stored issues have no GitHub repository id: %w", err)
+	}
+	unidentified := map[PullRequestKey]bool{}
+	var pull PullRequestKey
+	if _, err := pgx.ForEachRow(rows, []any{&pull.Repo, &pull.Number}, func() error { unidentified[pull] = true; return nil }); err != nil {
+		return fmt.Errorf("read which stored issues have no GitHub repository id: %w", err)
+	}
+	for i := range judged {
+		judged[i].unidentified = unidentified[PullRequestKey{Repo: judged[i].repo, Number: judged[i].number}]
+	}
+	return nil
 }
 
 func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudgement) error {
@@ -290,7 +338,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 			}
 		}
 	}
-	return nil
+	return markUnidentified(ctx, tx, judged)
 }
 
 func decideStoredWrites(judged []storedJudgement) {
@@ -388,10 +436,10 @@ func (j storedJudgement) wants() (storedWrite, *string) {
 			return writeFollow, j.owner.issue
 		}
 	case j.head == nil:
-		if !sameText(j.issue, to) {
+		if !sameText(j.issue, to) && !j.unidentified {
 			return writeMoveUnheaded, nil
 		}
-	case j.isOwner() && j.head.state == "merged" && !sameText(j.head.issue, to):
+	case j.isOwner() && j.head.state == "merged" && !sameText(j.head.issue, to) && !j.unidentified:
 		return writeMoveHead, nil
 	case (j.head.complete || j.head.state == "merged") && !sameText(j.issue, j.head.issue):
 		return writeFollow, j.head.issue

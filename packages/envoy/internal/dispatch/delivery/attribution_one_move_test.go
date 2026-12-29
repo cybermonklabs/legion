@@ -280,19 +280,15 @@ func TestAProjectsDefaultRepositoryMovesAMergedPullRequestWithItsEvents(t *testi
 		title: "feat: the work", body: "Works on it.", branch: "legion/gdgt-48", commits: []string{"Do the work"},
 	})
 	m.credited(number, "the merge", m.issues.own)
-	defaultRepository := func(repo string) {
-		t.Helper()
-		if _, err := m.pool.Exec(m.ctx, `update projects set default_repo = $1 where key = 'GDGT'`, repo); err != nil {
-			t.Fatalf("set GDGT's default repository to %s: %v", repo, err)
-		}
-	}
-	defaultRepository("acme/elsewhere")
+	seedProjectRepositoryID(t, m.ctx, m.pool, "GDGT", "acme/elsewhere", testRepositoryID("acme/elsewhere"))
+	gadgets, elsewhere := "acme/gadgets", "acme/elsewhere"
+	m.defaultRepository(&elsewhere)
 	m.pass()
 	m.credited(number, "the default repository moved", "")
 	m.moved("the default repository moved", number, m.issues.own, "", sourceNone, map[string]int{m.issues.own: 2})
 	m.pass()
 	m.moved("a pass that changes nothing", number, m.issues.own, "", sourceNone, map[string]int{m.issues.own: 2})
-	defaultRepository("acme/gadgets")
+	m.defaultRepository(&gadgets)
 	m.pass()
 	m.credited(number, "the default repository back", m.issues.own)
 	m.moved("the default repository back", number, "", m.issues.own, sourceBranch, map[string]int{m.issues.own: 3})
