@@ -1157,43 +1157,21 @@ func (c *Consumers) checkTaskDispatchPosition(ctx context.Context) {
 }
 
 func (c *Consumers) WatchTaskDispatchConnection(ctx context.Context) {
-	connections := map[*nats.Conn]bool{c.js.Conn(): true}
-	if names, ok := c.names.(*durableNames); ok {
-		c.mu.Lock()
-		lanes := slices.Clone(c.lanes)
-		c.mu.Unlock()
-		for _, lane := range lanes {
-			if !lane.dispatch {
-				continue
+	conn := c.js.Conn()
+	states := conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
+	defer conn.RemoveStatusListener(states)
+	c.checkTaskDispatchPosition(ctx)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case state, open := <-states:
+			if !open || state == nats.CLOSED {
+				return
 			}
-			js, err := names.on(ctx, lane.consumer.CachedInfo().Name)
-			if err != nil {
-				c.spec.Logger.Warn("intake: could not observe the Dispatch consumer's connection", "consumer", lane.progress.name, "error", err)
-				continue
-			}
-			connections[js.Conn()] = true
+			c.checkTaskDispatchPosition(ctx)
 		}
 	}
-	var watchers sync.WaitGroup
-	for conn := range connections {
-		states := conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
-		watchers.Go(func() {
-			defer conn.RemoveStatusListener(states)
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case state, open := <-states:
-					if !open || state == nats.CLOSED {
-						return
-					}
-					c.checkTaskDispatchPosition(ctx)
-				}
-			}
-		})
-	}
-	c.checkTaskDispatchPosition(ctx)
-	watchers.Wait()
 }
 
 func (r consumerRun) acknowledgeTaskSource(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage, failed bool) bool {

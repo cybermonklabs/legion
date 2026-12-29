@@ -11,6 +11,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -121,7 +122,7 @@ type HandoffHandler func(ctx context.Context, handoff Handoff, raw []byte) (drop
 
 type Handoffs struct {
 	token    string
-	names    consumerNaming
+	stream   jetstream.Stream
 	consumer jetstream.Consumer
 	run      consumerRun
 }
@@ -140,32 +141,32 @@ func OpenHandoffs(ctx context.Context, js jetstream.JetStream, pool store.TxPool
 	}
 	logical := handoffConsumerName(token)
 	remade := &remadeFailures{}
-	stream, names, err := openConsumerNaming(ctx, js, pool, spec, remade, logical)
+	stream, err := openIntakeStream(ctx, js, spec)
 	if err != nil {
 		return nil, err
 	}
-	consumer, err := names.open(ctx, jetstream.ConsumerConfig{
+	consumer, err := openConsumer(ctx, js, stream, pool, spec, remade, jetstream.ConsumerConfig{
 		Durable:       logical,
 		FilterSubject: listenerwire.LegionHandoffSubject(token, ">"),
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		AckWait:       spec.AckWait,
 	})
 	if err != nil {
-		names.close()
 		return nil, fmt.Errorf("open the hand-off durable consumer: %w", err)
 	}
 	run := consumerRun{spec: spec, pool: pool, maxAge: stream.CachedInfo().Config.MaxAge, names: &issueNames{}, remade: remade}
-	return &Handoffs{token: token, names: names, consumer: consumer, run: run}, nil
-}
-
-func (h *Handoffs) Close() {
-	if h != nil && h.names != nil {
-		h.names.close()
-	}
+	return &Handoffs{token: token, stream: stream, consumer: consumer, run: run}, nil
 }
 
 func (h *Handoffs) failureSweep() *failureSweep {
-	return &failureSweep{spec: h.run.spec, pool: h.run.pool, info: h.names.info,
+	return &failureSweep{spec: h.run.spec, pool: h.run.pool, info: func(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
+		consumer, err := h.stream.Consumer(ctx, name)
+		eventline.APIError("Handoffs.failureSweep", "CONSUMER.INFO", err)
+		if err != nil {
+			return nil, err
+		}
+		return consumer.CachedInfo(), nil
+	},
 		names: []string{handoffConsumerName(h.token)}}
 }
 
@@ -175,7 +176,6 @@ func (h *Handoffs) Run(ctx context.Context, handle HandoffHandler) error {
 	group.Go(func() error {
 		return h.failureSweep().run(running, failureSweepEvery)
 	})
-	group.Go(func() error { return h.names.watch(running) })
 	return group.Wait()
 }
 

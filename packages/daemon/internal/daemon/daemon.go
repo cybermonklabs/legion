@@ -107,7 +107,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		log = slog.Default()
 	}
 	ctx = withBootTimeout(ctx, o.bootTimeout)
-	logConsumerNames(log, cfg.ConsumerNames)
 	runID := uuid.NewString()
 	plan, err := prepare(cfg, log, o)
 	if err != nil {
