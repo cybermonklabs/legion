@@ -2,6 +2,7 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "ciphertokentest",
+    testonly = True,  # keep
     srcs = ["ciphertokentest.go"],
     importpath = "github.com/sjawhar/envoy/ciphertoken/ciphertokentest",
     visibility = ["//visibility:public"],

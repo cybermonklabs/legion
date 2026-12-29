@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -29,6 +30,7 @@ type replayRig struct {
 func newReplayRig(t *testing.T, token string, origins ...string) *replayRig {
 	t.Helper()
 	database := storetest.Open(t)
+	now := time.Now()
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
 	path := filepath.Join(t.TempDir(), "token")
@@ -41,6 +43,7 @@ func newReplayRig(t *testing.T, token string, origins ...string) *replayRig {
 		Origins:   origins,
 		Replay:    NewDPoPProofs(database.Pool),
 		Address:   func(r *http.Request) string { return r.RemoteAddr },
+		Now:       func() time.Time { return now },
 	})
 	if err != nil {
 		t.Fatalf("ciphertoken.New: %v", err)
@@ -49,12 +52,12 @@ func newReplayRig(t *testing.T, token string, origins ...string) *replayRig {
 		Active:       true,
 		Session:      "ses_a1b2c3",
 		Person:       "sjawhar",
-		ProjectScope: ciphertoken.ProjectScopeNamed,
+		ProjectScope: cipheroauth.ProjectScopeNamed,
 		Projects:     []string{"INFRA"},
 		Scope:        "dispatch.write",
-		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+		ExpiresAt:    now.Add(time.Hour).Unix(),
 		ValidFor:     new(int64(8)),
-		ClientID:     ciphertoken.ExchangeClientID,
+		ClientID:     cipheroauth.ExchangeClientID,
 		Thumbprint:   caller.JKT(),
 	})
 	return &replayRig{broker: broker, caller: caller, verifier: verifier}

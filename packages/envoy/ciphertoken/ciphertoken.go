@@ -1,3 +1,5 @@
+// Package ciphertoken publishes the verifier of the broker's access tokens. The facts that a token
+// carries, such as its scopes and its CI run, are cipheroauth's.
 package ciphertoken
 
 import (
@@ -12,7 +14,6 @@ type (
 	Account           = internal.Account
 	AccountToken      = internal.AccountToken
 	AccountTokenError = internal.AccountTokenError
-	CIRun             = internal.CIRun
 	Caller            = internal.Caller
 	Introspection     = internal.Introspection
 	Options           = internal.Options
@@ -37,27 +38,6 @@ const (
 )
 
 const IntrospectPath = internal.IntrospectPath
-
-const (
-	ProjectScopeNamed     = internal.ProjectScopeNamed
-	ProjectScopePerson    = internal.ProjectScopePerson
-	ProjectScopeNone      = internal.ProjectScopeNone
-	ProjectScopeResults   = internal.ProjectScopeResults
-	ProjectScopePublic    = internal.ProjectScopePublic
-	ProjectScopeDeploys   = internal.ProjectScopeDeploys
-	ProjectScopeConsented = internal.ProjectScopeConsented
-)
-
-const (
-	ScopeRead                 = internal.ScopeRead
-	ScopeResults              = internal.ScopeResults
-	ScopeDeploys              = internal.ScopeDeploys
-	ScopeApprove              = internal.ScopeApprove
-	ScopeLegionStatus         = internal.ScopeLegionStatus
-	ScopeIssueCreate          = internal.ScopeIssueCreate
-	LegionDaemonSessionPrefix = internal.LegionDaemonSessionPrefix
-	ExchangeClientID          = internal.ExchangeClientID
-)
 
 func New(options Options) (*Verifier, error) { return internal.New(options) }
 

@@ -2,6 +2,7 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "brokercontract",
+    testonly = True,  # keep
     srcs = ["brokercontract.go"],
     importpath = "github.com/sjawhar/envoy/internal/cipher/ciphertest/brokercontract",
     visibility = ["//packages/envoy:__subpackages__"],

@@ -18,6 +18,9 @@ const (
 	Scope                      = oauthwire.Scope
 	ScopeDispatch              = oauthwire.ScopeDispatch
 	ScopeRead                  = oauthwire.ScopeRead
+	ScopeApprove               = oauthwire.ScopeApprove
+	ScopeResults               = oauthwire.ScopeResults
+	ScopeDeploys               = oauthwire.ScopeDeploys
 	ScopePerson                = oauthwire.ScopePerson
 	ScopeSettings              = oauthwire.ScopeSettings
 	ScopeIssueCreate           = oauthwire.ScopeIssueCreate
@@ -25,7 +28,14 @@ const (
 	ClientID                   = oauthwire.ClientID
 	ExchangeClientID           = oauthwire.ExchangeClientID
 	SubjectTokenTypeKubernetes = oauthwire.SubjectTokenTypeKubernetes
+	ProjectScopeNamed          = oauthwire.ProjectScopeNamed
+	ProjectScopePerson         = oauthwire.ProjectScopePerson
 	ProjectScopeReadPerson     = oauthwire.ProjectScopeReadPerson
+	ProjectScopeNone           = oauthwire.ProjectScopeNone
+	ProjectScopeResults        = oauthwire.ProjectScopeResults
+	ProjectScopePublic         = oauthwire.ProjectScopePublic
+	ProjectScopeDeploys        = oauthwire.ProjectScopeDeploys
+	ProjectScopeConsented      = oauthwire.ProjectScopeConsented
 	DispatchJudge              = oauthwire.DispatchJudge
 	MaxValidFor                = oauthwire.MaxValidFor
 	NotHeldUntilPassed         = oauthwire.NotHeldUntilPassed

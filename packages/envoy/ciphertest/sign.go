@@ -7,16 +7,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/dpopproof"
-	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
 // AuthorizationDetail is the detail a test fills in a request it signs with SignRequest.
 type AuthorizationDetail = record.AuthorizationDetail
 
 const KindLauncherCredential = record.KindLauncherCredential
-
-// Limit is the address limit a test sets in a verifier's options (ciphertoken.Options.AddressLimit).
-type Limit = ratelimit.Limit
 
 func NewKey() (*ecdsa.PrivateKey, error) { return proof.NewKey() }
 
