@@ -492,14 +492,17 @@ test("Escape does nothing to a kept plan that has not been read yet", async () =
   const bar = openBar();
   try {
     await planSeen(bar);
-    bar.reopen();
+    const read = Promise.withResolvers<void>();
+    bar.readHold.current = read.promise;
+    bar.reopen({ forgetReads: true });
     await flush();
-    bar.readHold.current = new Promise(() => undefined);
     await openKept(bar);
+    expect(screen.queryByRole("region", { name: "Plan" })).toBeNull();
     await bar.user.keyboard("{Escape}");
     await flush();
     expect(writes(bar, "PUT", stateOf("run-1"))).toEqual([]);
     bar.readHold.current = undefined;
+    await act(async () => read.resolve());
     bar.reopen();
     await flush();
     expect(keptLines()[0]?.textContent).toContain(`Your plan waits: “${ASKED}”`);

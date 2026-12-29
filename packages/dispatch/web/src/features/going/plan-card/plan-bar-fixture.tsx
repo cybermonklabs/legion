@@ -58,6 +58,7 @@ export interface Sent {
 export type Answer = (body: unknown) => unknown;
 
 export interface Reopening {
+  readonly forgetReads?: boolean;
   readonly login?: string;
   readonly path?: string;
 }
@@ -197,8 +198,9 @@ export function openBar({
     readFault,
     readHold,
     reads,
-    reopen: ({ login, path }: Reopening = {}) => {
+    reopen: ({ forgetReads = false, login, path }: Reopening = {}) => {
       view.unmount();
+      if (forgetReads) queryClient.removeQueries({ queryKey: ["going-run"] });
       if (login !== undefined) signIn(login);
       view = palette(path);
     },
