@@ -51,11 +51,28 @@ check() {
   [ ! -s "$work/faults" ]
 }
 
+check_packages() (
+  local tree=$1 package packages=0
+  failed=0
+  while IFS= read -r package || [ -n "$package" ]; do
+    packages=$((packages + 1))
+    if [ ! -f "$tree/$package/.changie.yaml" ]; then
+      fail "$package has no .changie.yaml here, so its fragments go unread; in Bazel, add //$package:changelog to the data"
+    elif ! check "$tree/$package" >&2; then
+      fail "$package has a changelog fragment that its release cannot render"
+    fi
+  done < "$tree/.github/changelog-packages" || exit 1
+  [ "$packages" -gt 0 ] || fail '.github/changelog-packages names no package'
+  exit "$failed"
+)
+
 failed=0
 fail() {
   printf 'FAIL: %s\n' "$1" >&2
   failed=1
 }
+
+check_packages "$root" || exit 1
 
 mkdir -p "$work/good/.changes/unreleased"
 cp "$root/packages/daemon/.changie.yaml" "$work/good/"
@@ -86,15 +103,16 @@ refuses 'a misspelled body' misspelled.yaml 'it has no body' $'kind: Added\nbdy:
 refuses 'a file of another extension' note.md 'takes only .yaml files' 'text'
 refuses 'a fragment in a directory' nested/deep.yaml 'takes only .yaml files' $'kind: Added\nbody: text'
 
-packages=0
-while IFS= read -r package || [ -n "$package" ]; do
-  packages=$((packages + 1))
-  if [ ! -f "$root/$package/.changie.yaml" ]; then
-    fail "$package has no .changie.yaml here, so its fragments go unread; in Bazel, add //$package:changelog to the data"
-  elif ! check "$root/$package" >&2; then
-    fail "$package has a changelog fragment that its release cannot render"
-  fi
-done < "$root/.github/changelog-packages"
-[ "$packages" -gt 0 ] || fail '.github/changelog-packages names no package'
+list_fixture=$work/package-list
+mkdir -p "$list_fixture/.github" "$list_fixture/packages/first" "$list_fixture/packages/final"
+printf 'packages/first\npackages/final' > "$list_fixture/.github/changelog-packages"
+cp "$work/good/.changie.yaml" "$list_fixture/packages/first/"
+if output=$(check_packages "$list_fixture" 2>&1); then
+  fail 'missing configuration for the final package is taken'
+elif [[ $output != *'//packages/final:changelog'* ]]; then
+  fail "missing configuration for the final package is refused with: $output"
+fi
+cp "$work/good/.changie.yaml" "$list_fixture/packages/final/"
+check_packages "$list_fixture" || fail 'the final package with its configuration is refused'
 
 exit "$failed"
