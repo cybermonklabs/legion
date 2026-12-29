@@ -9,6 +9,7 @@ import { discoverSocketPath } from "../../src/discover";
 import { getPeerCredentials } from "../../src/peercred";
 import { startHostAbiServer } from "../../src/server";
 import { HOST_ABI_MAJOR, HOST_ABI_POINTER_FILENAME } from "../../src/types";
+import { waitForFiles } from "../fixtures/wait-for-file";
 
 const PROJECT_ROOT = resolve(import.meta.dir, "..", "..", "..", "..");
 
@@ -219,14 +220,33 @@ describe("real Claude Code host-spawned plugins (two sessions)", () => {
   let claudeHome: string;
 
   beforeAll(async () => {
+    const deadline = Date.now() + 4500;
+
     mockApiProc = Bun.spawn(["bun", "run", MOCK_API_FIXTURE], {
-      env: { ...process.env, MOCK_API_DELAY_MS: "4000" },
+      env: { ...process.env, MOCK_API_DELAY_MS: "100" },
       stdout: "pipe",
       stderr: "pipe",
     });
     const mockApiPort = await readFirstLine(mockApiProc.stdout as ReadableStream<Uint8Array>);
 
     claudeHome = mkdtempSync(join(tmpdir(), "accept-claude-host-"));
+
+    const envoyDataFile = join(
+      claudeHome,
+      ".claude",
+      "plugins",
+      "data",
+      "host-abi-test-envoy-inline",
+      "envoy-info.json"
+    );
+    const dispatchDataFile = join(
+      claudeHome,
+      ".claude",
+      "plugins",
+      "data",
+      "host-abi-test-dispatch-inline",
+      "dispatch-result.json"
+    );
 
     const claudeProc = Bun.spawn(
       [
@@ -254,8 +274,17 @@ describe("real Claude Code host-spawned plugins (two sessions)", () => {
       }
     );
 
+    const ac = new AbortController();
+    claudeProc.exited.then(() => ac.abort());
+
+    const missing = await waitForFiles([envoyDataFile, dispatchDataFile], deadline, ac.signal);
+    if (missing.length > 0) {
+      await claudeProc.exited;
+      throw new Error(`plugin data files not written: ${missing.join(", ")}`);
+    }
+
     await claudeProc.exited;
-  }, 30_000);
+  });
 
   afterAll(async () => {
     mockApiProc.kill();
@@ -365,12 +394,16 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     ].join("\n");
     writeFileSync(join(codexHome, "config.toml"), configToml);
 
+    const envoyPath = join(envoyDataDir, "envoy-info.json");
+    const dispatchPath = join(dispatchDataDir, "dispatch-result.json");
+
     const driverProc = Bun.spawn(["bun", "run", CODEX_DRIVER_FIXTURE], {
       env: {
         ...process.env,
         CODEX_BIN: CODEX_BIN,
         CODEX_HOME: codexHome,
-        CODEX_DRIVER_TIMEOUT_MS: "15000",
+        CODEX_DRIVER_TIMEOUT_MS: "4000",
+        CODEX_DRIVER_EXPECTED_FILES: [envoyPath, dispatchPath].join(","),
       },
       stdout: "pipe",
       stderr: "pipe",
@@ -380,17 +413,19 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     await driverProc.exited;
 
     const driverResult = JSON.parse(driverOutput.trim());
+    if (driverResult.error) {
+      throw new Error(`codex-driver failed: ${driverResult.error}`);
+    }
+    if (driverResult.missingFiles) {
+      throw new Error(
+        `codex-driver: expected files not written: ${(driverResult.missingFiles as string[]).join(", ")}`
+      );
+    }
     codexPid = driverResult.codexPid;
 
-    const envoyPath = join(envoyDataDir, "envoy-info.json");
-    if (existsSync(envoyPath)) {
-      envoyInfo = JSON.parse(readFileSync(envoyPath, "utf8"));
-    }
-    const dispatchPath = join(dispatchDataDir, "dispatch-result.json");
-    if (existsSync(dispatchPath)) {
-      dispatchResult = JSON.parse(readFileSync(dispatchPath, "utf8"));
-    }
-  }, 30_000);
+    envoyInfo = JSON.parse(readFileSync(envoyPath, "utf8"));
+    dispatchResult = JSON.parse(readFileSync(dispatchPath, "utf8"));
+  });
 
   test("envoy plugin was spawned by Codex app-server", () => {
     expect(envoyInfo).toBeDefined();
