@@ -4213,16 +4213,15 @@ export async function runEnvoyChannelServer(): Promise<void> {
   const shellAdapter = (): ShellHostAdapter => {
     const session: ShellSessionState = {
       sessionId: identity.id,
-      isShuttingDown: () => vars.shuttingDown,
-      isSessionOpen: (sid) =>
-        !vars.shuttingDown && vars.relay !== undefined && vars.relay.sessionID === sid,
-      isSessionCurrent: (sid) => !vars.shuttingDown && identity.id === sid,
-      getWorkingDirectory: () => claudeProjectDirectory() ?? process.cwd(),
+      isShuttingDown: () => stopping,
+      isSessionOpen: (sid) => !stopping && identity.id === sid,
+      isSessionCurrent: (sid) => !stopping && identity.id === sid,
+      getWorkingDirectory: () => directory,
     }
     return {
       session,
       shellConfig: () => ({
-        shell: process.env.SHELL ?? "/bin/bash",
+        shell: process.env["SHELL"] ?? "/bin/bash",
         env: { ...process.env } as Record<string, string | undefined>,
       }),
       async onContextInject(_sessionId, report, _messageId) {
