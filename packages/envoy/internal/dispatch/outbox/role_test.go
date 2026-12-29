@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -737,13 +738,188 @@ func TestGateOffLeavesARoutineRoleCopyPendingAndDeliversADeliberateCopy(t *testi
 		t.Errorf("ordinary holder got %v, want no unreserved copy while the gate is off", got)
 	}
 	owed, next, _, _ := eventRecord(t, rig.database, routine.ID)
-	if next == nil || !slices.Contains(owed, contracts.RoleTopicPrefix+role) || publishedAt(t, rig.database, routine.ID) != nil {
+	if next == nil || !slices.Contains(owed, model.OwedRoutineTargetPrefix+contracts.RoleTopicPrefix+role) || publishedAt(t, rig.database, routine.ID) != nil {
 		t.Errorf("routine role copy owes %v with next attempt %v, want an unpublished retry for role %s", owed, next, role)
 	}
 	got := addressedReceiver.receivedNow(t, rig.client)
 	if len(got) != 1 || got[0].EventID != envelopeKey(deliberate.ID) ||
 		got[0].DispatchDeliveryClass() != contracts.ControllerDeliveryDeliberate || publishedAt(t, rig.database, deliberate.ID) == nil {
 		t.Errorf("addressee got %v, want deliberate event %d exactly once and settled", got, deliberate.ID)
+	}
+}
+
+func TestGateOffRoutineDebtDoesNotHoldDeliberateMail(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		routineFirst bool
+	}{
+		{name: "routine first", routineFirst: true},
+		{name: "deliberate first"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newRoleRig(t)
+			ctx := t.Context()
+			const issue, role, holder = "TT-1", "reviewer", "ses_gate_off_same_recipient"
+			rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+			recv := rig.receiver(t, holder)
+			seedIssue(t, rig.database, issue, new("role:"+role))
+			author := model.Actor{Kind: "user", ID: "alice"}
+			routine := model.Event{
+				IssueKey: new(issue), Type: "message.created", Actor: author,
+				Payload: model.Message{ID: "8f14e45f-ceea-467a-9c1e-000000000001", IssueKey: new(issue), Body: "for the role"},
+			}
+			deliberate := model.Event{
+				IssueKey: new(issue), Type: "subscription.remove_requested", Actor: model.Actor{Kind: "session", ID: holder},
+				Payload: map[string]any{"session_id": holder, "topics": []any{"notifications.dispatch.issue.TT-1.>"}},
+			}
+			first, second := deliberate, routine
+			if tc.routineFirst {
+				first, second = routine, deliberate
+			}
+			events := appendEvents(t, rig.database, rig.broker, first, second, deliberate)
+			routineEvent, firstDeliberate := events[1], events[0]
+			if tc.routineFirst {
+				routineEvent, firstDeliberate = events[0], events[1]
+			}
+			outbox := holding(t, rig.deps())
+			requireDelivered := func(want ...model.Event) {
+				t.Helper()
+				copies := recv.receivedNow(t, rig.client)
+				var got []string
+				for _, copy := range copies {
+					got = append(got, copy.EventID)
+					if copy.DispatchDeliveryClass() != contracts.ControllerDeliveryDeliberate {
+						t.Errorf("event %s carried class %q, want deliberate", copy.EventID, copy.DispatchDeliveryClass())
+					}
+				}
+				var ids []string
+				for _, event := range want {
+					ids = append(ids, envelopeKey(event.ID))
+					if publishedAt(t, rig.database, event.ID) == nil {
+						t.Errorf("deliberate event %d did not settle", event.ID)
+					}
+				}
+				if !slices.Equal(got, ids) {
+					t.Errorf("holder received %v, want %v in order without the unreserved routine copy", got, ids)
+				}
+			}
+
+			outbox.scan(ctx, unfenced{})
+			requireDelivered(firstDeliberate, events[2])
+			owed, retry, attempts, _ := eventRecord(t, rig.database, routineEvent.ID)
+			if retry == nil || attempts != 1 || len(owed) == 0 || publishedAt(t, rig.database, routineEvent.ID) != nil {
+				t.Errorf("routine event %d has debt %v, retry %v, attempts %d, want one unsettled attempt", routineEvent.ID, owed, retry, attempts)
+			}
+			if _, err := rig.database.Pool.Exec(ctx, `
+				update events set next_attempt_at = now() + interval '1 hour' where id = $1
+			`, routineEvent.ID); err != nil {
+				t.Fatalf("keep the routine event in backoff for the next scan: %v", err)
+			}
+			later := appendEvent(t, rig.database, rig.broker, deliberate)
+			outbox.scan(ctx, unfenced{})
+			requireDelivered(firstDeliberate, events[2], later)
+			_, _, attempts, _ = eventRecord(t, rig.database, routineEvent.ID)
+			if attempts != 1 {
+				t.Errorf("routine event has %d attempts, want 1 while it is in backoff", attempts)
+			}
+			subject := contracts.LegacyAgentSubject(holder)
+			holds := sessionHoldsRole(rig.deps(), subject)
+			by, err := copyrule.Holder(ctx, rig.database.Pool, later.ID, subject, holds)
+			if err != nil || by != nil {
+				t.Errorf("adopting a deliberate intent reads blocker %v, error %v, want no blocker", by, err)
+			}
+			by, err = copyrule.Holder(ctx, rig.database.Pool, later.ID, "routine-target:"+subject, holds)
+			if err != nil || by == nil || by.EventID != routineEvent.ID {
+				t.Errorf("adopting a routine intent reads blocker %v, error %v, want event %d", by, err, routineEvent.ID)
+			}
+		})
+	}
+}
+
+func TestUnreadableControllerClaimsDoNotHoldDeliberateMail(t *testing.T) {
+	t.Parallel()
+	for _, corrupt := range []bool{false, true} {
+		name := "healthy_claims"
+		if corrupt {
+			name = "unrelated_corrupt_claim"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			const holder = "ses_unreadable_claim_route"
+			subject := contracts.LegacyAgentSubject(holder)
+			target := "session:" + holder
+			rig := newRoleRig(t)
+			seedIssue(t, rig.database, relayIssue, &target)
+			receiver := rig.receiver(t, holder)
+			deps := rig.deps()
+			claims := deps.RoleClaims.(*roleresolution.Buckets)
+			controller := contracts.ControllerRoleToken("unrelated")
+			if corrupt {
+				js, err := rig.conn.JetStream(testnats.MaxWait(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				kv, err := js.KeyValue(envoybustest.RoleClaimBucket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := kv.Put(controller, []byte(`{"holder_session_id":7}`)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if holders, err := claims.ReadControllerHolders(ctx); corrupt {
+				if err == nil || !strings.Contains(err.Error(), "read claim of "+controller) {
+					t.Fatalf("controller scan = %v, %v, want error from unrelated claim %s", holders, err, controller)
+				}
+			} else if err != nil || len(holders) != 0 {
+				t.Fatalf("controller scan = %v, %v, want a healthy scan with no controller holders", holders, err)
+			}
+			listener := newStandInListener(t, map[string]string{holder: answersStored}, nil)
+			handler, background := relayAPI(t, rig.database, rig.broker, listener.url)
+			deps.Intents = background.RelayIntent
+			actor := model.Actor{Kind: "user", ID: "alice"}
+			routine := appendEvent(t, rig.database, rig.broker, model.Event{
+				IssueKey: new(relayIssue), Type: "issue.updated", Actor: actor, Notify: true,
+				Payload: map[string]any{"changed": []string{"title"}, "title": "A routine issue update."},
+			})
+			batched := appendEvent(t, rig.database, rig.broker, model.Event{
+				IssueKey: new(relayIssue), Type: "subscription.remove_requested", Actor: model.Actor{Kind: "session", ID: holder},
+				Payload: map[string]any{"session_id": holder, "topics": []any{"notifications.dispatch.issue.T-1.>"}},
+			})
+
+			post := createdID(t, "a later deliberate message", dispatchAs(t, handler, http.MethodPost,
+				"/api/v1/issues/"+relayIssue+"/messages", map[string]any{
+					"body": "A deliberate message for the dedicated relay pass.", "target": target, "delivery": "steer",
+				}))
+			intent := requireCommittedIntents(t, rig.database, post, 1)[0]
+			if intent.EventID == nil {
+				t.Fatal("the deliberate intent did not record its issue event")
+			}
+			if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, *intent.EventID); err != nil {
+				t.Fatalf("make the deliberate event eligible for the dedicated pass: %v", err)
+			}
+			box := holding(t, deps)
+			if end, err := scanBatch(ctx, box.deps, unfenced{}, box.instance); err != nil || end.fenced || end.natsLost {
+				t.Fatalf("scan batch = %+v, %v", end, err)
+			}
+			if got := receiver.receivedNow(t, rig.client); len(got) != 1 || got[0].EventID != envelopeKey(batched.ID) ||
+				got[0].DispatchDeliveryClass() != contracts.ControllerDeliveryDeliberate {
+				t.Errorf("session received %v, want the deliberate batch event %d once and no routine copy", got, batched.ID)
+			}
+			owed, retry, attempts, _ := eventRecord(t, rig.database, routine.ID)
+			if retry == nil || attempts != 1 || !slices.Equal(owed, []string{"routine-target:" + subject}) {
+				t.Errorf("routine event recorded keys %v, retry %v, attempts %d, want only its known routine recipient owed", owed, retry, attempts)
+			}
+			_, failed, fenced, _ := box.relayDueIntents(ctx, unfenced{}, false)
+			if failed || fenced {
+				t.Fatalf("dedicated intent pass failed=%t fenced=%t", failed, fenced)
+			}
+			if got := intentByID(t, rig.database, intent.ID); got.State != model.IntentSent || len(listener.sendsUnder(intent.DedupeID)) != 1 {
+				t.Errorf("dedicated pass left the deliberate intent %s with sends %v, want one sent copy",
+					got.State, listener.sendsUnder(intent.DedupeID))
+			}
+		})
 	}
 }
 

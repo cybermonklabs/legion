@@ -432,10 +432,14 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	setBack := func(verdict passVerdict, copied, handed int) (takeoverPassResult, error) {
 		writes := true
 		switch {
+		case record.AutomaticNext != 0 && verdict != passWaits:
+			writes = !lifeOver && due
 		case lifeOver && !(handover && verdict == passWaits):
 			record.Finished = true
+			record.AutomaticNext, record.ScanFinished = 0, false
 		case record.Next != 0 || record.FloorMissed:
-			record.Next, record.FloorMissed = 0, false
+			record.Next, record.AutomaticNext, record.FloorMissed = 0, 0, false
+			record.ScanFinished = false
 		default:
 			writes = due
 		}
@@ -456,7 +460,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 				slog.Bool("finished", record.Finished))
 		}
 		var pending error
-		if verdict == passPending && !record.Finished {
+		if verdict == passPending && !lifeOver {
 			pending = handoverPending(reads, cfg, record, successor, started, lifeFrom.Add(life))
 		}
 		if !writes {
@@ -468,7 +472,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		return written(record, true, pending)
 	}
-	bounded := lifeOver && !handover
+	bounded := lifeOver && !handover && !record.ScanFinished
 	var last uint64
 	if bounded {
 		var err error
@@ -476,7 +480,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		if err != nil {
 			return result, err
 		}
-		if last == 0 || last < record.Next {
+		if (last == 0 || last < record.Next) && record.AutomaticNext == 0 {
 			record.Finished = true
 			return settle(record, true, nil)
 		}
@@ -502,7 +506,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	if verdict != passCopies {
 		return setBack(verdict, 0, 0)
 	}
-	if handover && lifeOver {
+	if handover && lifeOver && !record.ScanFinished {
 		newest, err := lastTakenSequence(reads, cfg.client, record.Previous)
 		if err != nil && !errors.Is(err, bus.ErrUnreadableSubject) {
 			return result, err
@@ -527,7 +531,8 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		next = start
 	}
-	copied, handed, reachedEnd := 0, 0, false
+	copied, handed, reachedEnd := 0, 0, record.ScanFinished
+	retryAutomatic := record.AutomaticNext != 0
 	var others []string
 	defer func() {
 		for _, role := range others {
@@ -541,13 +546,65 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		record.Next = next
 		return settle(record, false, err)
 	}
-	beforeCopy := func(seq uint64) error {
+	beforeCopy := func(seq uint64) (passVerdict, error) {
 		if hook := cfg.takeoverFaults.faults().beforeCopy; hook != nil {
-			return hook(record.Role, record.Previous, seq)
+			if err := hook(record.Role, record.Previous, seq); err != nil {
+				return passCopies, err
+			}
+		}
+		if fence != nil {
+			return fence.judge(ctx)
+		}
+		return passCopies, nil
+	}
+	attemptCopy := func(frame roleframe.Frame, kind takenKind, item contracts.Envelope, message bus.StoredMessage) error {
+		if kind == takenDirectCopy {
+			err := handOverDirectFrame(ctx, cfg, record.Previous, successor, frame, message)
+			if originCopyTooLarge(err) {
+				ended := endedOriginCopy{path: originCopyHandover, replaced: record.Previous, origin: message.Keep.Origin, sequence: message.Sequence, item: item, refusal: err}
+				return ended.end(ctx, cfg)
+			}
+			if err == nil {
+				handed++
+			}
+			return err
+		}
+		result.mayHaveCopied = result.mayHaveCopied || frame.Role == record.Role
+		accepted, err := controllerFeedAccepted(ctx, cfg.client, item)
+		if err != nil || accepted {
+			return err
+		}
+		keep := takenFrameKeep(message.Keep, item, message.Time)
+		_, err = keepTakenRoleFrame(ctx, cfg, originCopyTakeover, frame.Role, item, message.Sequence, keep)
+		if originCopyTooLarge(err) {
+			ended := endedOriginCopy{path: originCopyTakeover, role: frame.Role, origin: keep.Origin, sequence: message.Sequence, item: item, refusal: err}
+			return ended.end(ctx, cfg)
+		}
+		if err != nil {
+			return err
+		}
+		copied++
+		if frame.Role != record.Role && !slices.Contains(others, frame.Role) {
+			others = append(others, frame.Role)
 		}
 		return nil
 	}
-	for i, scanBound := 0, cfg.keptScanBound(); i < scanBound && (!bounded || next <= last); i++ {
+	reportDeferred := func(item contracts.Envelope, seq uint64, err error) {
+		cfg.logger.LogEvent(slog.LevelDebug, "listener takeover kept a copy owed on the previous session",
+			slog.String("role", record.Role),
+			slog.String("previous_session_id", record.Previous),
+			slog.String("session_id", successor),
+			slog.String("event_id", item.EventID),
+			slog.Uint64("sequence", seq),
+			slog.String("error", err.Error()))
+	}
+	retainRefusedDirect := func(item contracts.Envelope, seq uint64, err error) {
+		if record.RefusedDirectFrom == 0 || seq < record.RefusedDirectFrom {
+			record.RefusedDirectFrom = seq
+		}
+		reportDeferred(item, seq, err)
+	}
+	for i, scanBound := 0, cfg.keptScanBound(); !reachedEnd && i < scanBound && (!bounded || next <= last); i++ {
 		message, err := scan.next(reads, next)
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			reachedEnd = true
@@ -566,66 +623,74 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			next = message.Sequence + 1
 			continue
 		}
-		if err := beforeCopy(message.Sequence); err != nil {
+		verdict, err := beforeCopy(message.Sequence)
+		if err != nil {
 			return stop(err)
 		}
-		if fence != nil {
-			verdict, err := fence.judge(ctx)
-			if err != nil {
-				return stop(err)
-			}
-			if verdict != passCopies {
-				return setBack(verdict, copied, handed)
-			}
+		if verdict != passCopies {
+			return setBack(verdict, copied, handed)
 		}
-		switch kind {
-		case takenRoleCopy:
-			result.mayHaveCopied = result.mayHaveCopied || frame.Role == record.Role
-			item := frame.Envelope()
-			accepted, err := controllerFeedAccepted(ctx, cfg.client, item)
-			if err != nil {
-				return stop(err)
-			}
-			if accepted {
-				next = message.Sequence + 1
-				continue
-			}
-			keep := takenFrameKeep(message.Keep, item, message.Time)
-			_, err = keepTakenRoleFrame(ctx, cfg, originCopyTakeover, frame.Role, item, message.Sequence, keep)
-			if originCopyTooLarge(err) {
-				ended := endedOriginCopy{path: originCopyTakeover, role: frame.Role, origin: keep.Origin, sequence: message.Sequence, item: item, refusal: err}
-				if err := ended.end(ctx, cfg); err != nil {
+		item := frame.Envelope()
+		automatic, refused := takeoverCopyRetry(frame, kind, item, message)
+		switch {
+		case refused != nil:
+			retainRefusedDirect(item, message.Sequence, refused)
+		case !automatic || record.AutomaticNext == 0:
+			if err := attemptCopy(frame, kind, item, message); err != nil {
+				if !automatic {
 					return stop(err)
 				}
-				break
+				record.AutomaticNext = message.Sequence
+				reportDeferred(item, message.Sequence, err)
 			}
-			if err != nil {
-				return stop(err)
-			}
-			copied++
-			if frame.Role != record.Role && !slices.Contains(others, frame.Role) {
-				others = append(others, frame.Role)
-			}
-		case takenDirectCopy:
-			err := handOverDirectFrame(ctx, cfg, record.Previous, successor, frame, message)
-			if originCopyTooLarge(err) {
-				ended := endedOriginCopy{path: originCopyHandover, replaced: record.Previous, origin: message.Keep.Origin, sequence: message.Sequence, item: frame.Envelope(), refusal: err}
-				if err := ended.end(ctx, cfg); err != nil {
-					return stop(err)
-				}
-				break
-			}
-			if err != nil {
-				return stop(err)
-			}
-			handed++
 		}
 		next = message.Sequence + 1
 	}
+	if retryAutomatic && record.AutomaticNext < next {
+		retry := newTakenSubjectScan(cfg.client, record.Previous, next-1, scan.mail)
+		for i, bound := 0, cfg.keptScanBound(); i < bound && record.AutomaticNext < next; i++ {
+			message, err := retry.next(reads, record.AutomaticNext)
+			if errors.Is(err, nats.ErrMsgNotFound) {
+				record.AutomaticNext = next
+				break
+			}
+			if err != nil {
+				return stop(fmt.Errorf("read %s's deferred takeover copies from %d: %w", record.Previous, record.AutomaticNext, err))
+			}
+			frame, kind := takenMessage(message, record, handover, base)
+			if kind != takenNone && bus.LaneMessageRefusal(message) == "" {
+				item := frame.Envelope()
+				automatic, refused := takeoverCopyRetry(frame, kind, item, message)
+				if refused != nil {
+					retainRefusedDirect(item, message.Sequence, refused)
+				} else if automatic {
+					record.AutomaticNext = message.Sequence
+					verdict, err := beforeCopy(message.Sequence)
+					if err != nil {
+						return stop(err)
+					}
+					if verdict != passCopies {
+						return setBack(verdict, copied, handed)
+					}
+					if err := attemptCopy(frame, kind, item, message); err != nil {
+						reportDeferred(item, message.Sequence, err)
+						break
+					}
+				}
+			}
+			record.AutomaticNext = message.Sequence + 1
+		}
+		if record.AutomaticNext == next {
+			record.AutomaticNext = 0
+		}
+	}
 	reachedEnd = reachedEnd || (bounded && next > last)
 	record.Next = next
-	record.Finished = reachedEnd && lifeOver
-	if reachedEnd && !record.Finished && changesRecord(record) {
+	if reachedEnd && (lifeOver || record.ScanFinished) {
+		record.Finished = record.AutomaticNext == 0
+		record.ScanFinished = !record.Finished
+	}
+	if reachedEnd && !record.ScanFinished && !lifeOver && changesRecord(record) {
 		record.Next = max(next, scan.mail.settledPlace(ctx, cfg, record))
 	}
 	switch {
@@ -647,6 +712,14 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			slog.Bool("finished", record.Finished))
 	}
 	return settle(record, reachedEnd, nil)
+}
+
+func takeoverCopyRetry(frame roleframe.Frame, kind takenKind, item contracts.Envelope, message bus.StoredMessage) (automatic bool, refused error) {
+	if kind == takenDirectCopy {
+		return directHandoverRetry(item, message)
+	}
+	_, feed := bus.ControllerFeedOf(item)
+	return feed || ordinaryRoleDelivery(classifyLegacyRoleCopy(item, frame.Role)), nil
 }
 
 type passVerdict uint8

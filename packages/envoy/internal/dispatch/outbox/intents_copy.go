@@ -21,6 +21,23 @@ import (
 // decided again on the next try, when the mention has settled. It is an error of the relay's
 // own, never a bus.* sentinel.
 var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is still pending"}
+var errMentionCopyOrderChanged = errors.New("the comment's mention copy belongs in another delivery lane")
+
+type postIntentCopyDecision struct {
+	skip              bool
+	dedupeKey         string
+	pendingDeliberate bool
+}
+
+func deliberateMentionActor(kind string) bool {
+	return model.ClassifyIntentDelivery(model.DeliveryIntent{
+		PostKind: model.IntentPostComment, Reason: model.IntentReasonMention,
+	}, model.Actor{Kind: kind}) == contracts.ControllerDeliveryDeliberate
+}
+
+func (d postIntentCopyDecision) deliberate(event model.Event) bool {
+	return deliberateMentionActor(event.Actor.Kind) && (d.dedupeKey != "" || d.pendingDeliberate)
+}
 
 // decidePostIntentCopy evaluates D4's mention rule for a copy of an event whose comment has
 // delivery intents, right before that copy is sent on the chain behind its mention intent(s).
@@ -45,10 +62,10 @@ var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is
 // two of those reads could match no row.
 func decidePostIntentCopy(
 	ctx context.Context, deps Deps, commentID, sessionID string, targets []string,
-) (skip bool, dedupeKey string, err error) {
+) (postIntentCopyDecision, error) {
 	named := intentCopyTargets(sessionID, targets)
 	if len(named) == 0 {
-		return false, "", nil
+		return postIntentCopyDecision{}, nil
 	}
 	var attempts []intentCopyAttempt
 	if err := deps.lanes.statement(func() error {
@@ -58,8 +75,9 @@ func decidePostIntentCopy(
 			       d.state,
 			       d.session_id is null and d.target like 'role:%',
 			       `+model.MentionAbandonedSQL("d")+`,
-			       coalesce(i.dedupe_id, '')
-			from comment_deliveries d
+			       coalesce(i.dedupe_id, ''),
+			       coalesce(coalesce(nullif(d.requested_by, 'null'::jsonb), c.author) ->> 'kind', '')
+			from comment_deliveries d join comments c on c.id = d.comment_id
 			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
 			`+intentOfAttempt+`
 			where d.comment_id = $1
@@ -74,16 +92,16 @@ func decidePostIntentCopy(
 		}
 		attempts, qErr = pgx.CollectRows(rows, func(row pgx.CollectableRow) (intentCopyAttempt, error) {
 			var read intentCopyAttempt
-			return read, row.Scan(&read.target, &read.mode, &read.state, &read.unpinnedRole, &read.abandoned, &read.dedupeID)
+			return read, row.Scan(&read.target, &read.mode, &read.state, &read.unpinnedRole, &read.abandoned, &read.dedupeID, &read.actorKind)
 		})
 		return qErr
 	}); err != nil {
-		return false, "", err
+		return postIntentCopyDecision{}, err
 	}
 	// The role reads below are made with no statement lane and no cursor held, and only for a
 	// role whose newest attempt is pending: a settled one decides the copy on its own.
 	seenNewest := map[string]bool{}
-	taken, pending := false, false
+	taken, pending, pendingDeliberate := false, false, false
 	var failed intentCopyAttempt
 	for _, read := range attempts {
 		if model.DeliveryTaken(read.state) {
@@ -97,6 +115,7 @@ func decidePostIntentCopy(
 		case model.DeliveryStatePending:
 			if copyWaitsForIntentAttempt(ctx, deps, read, sessionID) {
 				pending = true
+				pendingDeliberate = pendingDeliberate || (!read.unpinnedRole && deliberateMentionActor(read.actorKind))
 			}
 		case model.DeliveryStateFailed:
 			if failed.target == "" || read.target < failed.target {
@@ -106,13 +125,13 @@ func decidePostIntentCopy(
 	}
 	switch {
 	case taken:
-		return true, "", nil
+		return postIntentCopyDecision{skip: true}, nil
 	case pending:
-		return false, "", errIntentCopyWaits
+		return postIntentCopyDecision{pendingDeliberate: pendingDeliberate}, errIntentCopyWaits
 	case failed.target != "":
-		return false, mentionKey(deps, commentID, failed.target, failed.mode, failed.dedupeID, sessionID), nil
+		return postIntentCopyDecision{dedupeKey: mentionKey(deps, commentID, failed.target, failed.mode, failed.dedupeID, sessionID)}, nil
 	}
-	return false, "", nil
+	return postIntentCopyDecision{}, nil
 }
 
 // intentCopyAttempt is one comment_deliveries row the copy decision read: its mention's target
@@ -126,6 +145,7 @@ type intentCopyAttempt struct {
 	unpinnedRole bool
 	abandoned    bool
 	dedupeID     string
+	actorKind    string
 }
 
 const intentOfAttempt = `left join delivery_intents i
@@ -226,16 +246,21 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 		send.intentDecided = err == nil && decision == unsent
 		return decision, err
 	}
-	skip, key, err := decidePostIntentCopy(ctx, deps, send.dest.postIntentComment, sessionID, send.dest.postIntentTargets)
-	switch {
-	case errors.Is(err, errIntentCopyWaits):
-		return waiting, nil
-	case err != nil:
+	copy, err := decidePostIntentCopy(ctx, deps, send.dest.postIntentComment, sessionID, send.dest.postIntentTargets)
+	if err != nil && !errors.Is(err, errIntentCopyWaits) {
 		return unsent, err
-	case skip:
+	}
+	if copy.skip {
 		return skipped, nil
 	}
-	send.intentKey = key
+	if planned := send.dest.mentionCopyDeliberate; planned != nil && *planned != copy.deliberate(send.event.event) {
+		*planned = copy.deliberate(send.event.event)
+		return waiting, errMentionCopyOrderChanged
+	}
+	if err != nil {
+		return waiting, nil
+	}
+	send.intentKey = copy.dedupeKey
 	send.intentDecided = true
 	return unsent, nil
 }

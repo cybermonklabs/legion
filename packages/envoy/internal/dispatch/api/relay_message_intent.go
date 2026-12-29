@@ -91,6 +91,11 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		}
 		return relayAttemptState{}, err
 	}
+	if !deleted {
+		if err := checkDeliberateIntentOrder(ctx, tx, intent); err != nil {
+			return relayAttemptState{}, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return relayAttemptState{}, err
 	}
@@ -100,6 +105,25 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		state.refuseReason = deletedPostDeliveryError
 	}
 	return state, nil
+}
+
+var unorderedDeliberateIntentSQL = `select exists (
+	select 1 from delivery_intents d where d.id = $1 and ` +
+	model.EarlierPendingIntentSQL("d", `not (earlier.id::text = any(coalesce($2::text[], '{}')))`) + `
+)`
+
+func checkDeliberateIntentOrder(ctx context.Context, tx pgx.Tx, intent model.DeliveryIntent) error {
+	if !intent.ControllerDeliveryRead || intent.ControllerDelivery != contracts.ControllerDeliveryDeliberate || intent.GivesUp() {
+		return nil
+	}
+	var pending bool
+	if err := tx.QueryRow(ctx, unorderedDeliberateIntentSQL, intent.ID, intent.OrderTurn.EarlierIntentIDs()).Scan(&pending); err != nil {
+		return err
+	}
+	if pending {
+		return model.ErrEarlierDeliberateIntent
+	}
+	return nil
 }
 
 func (m *messageRelay) resolve(ctx context.Context) ResolvedMention {
@@ -163,19 +187,8 @@ func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 }
 
 func classifyIntentDelivery(intent model.DeliveryIntent, actor model.Actor, claim attemptClaim) (string, *relaySettle) {
-	switch {
-	case intent.PostKind == model.IntentPostMessage && intent.Reason == model.IntentReasonSearchIntake:
-		return contracts.ControllerDeliverySearch, nil
-	case intent.PostKind == model.IntentPostBroadcast && intent.Reason == model.IntentReasonBroadcast && actor.Kind == "user":
-		return contracts.ControllerDeliveryDeliberate, nil
-	case intent.PostKind == model.IntentPostMessage && intent.Reason == model.IntentReasonDirect,
-		intent.PostKind == model.IntentPostComment && intent.Reason == model.IntentReasonMention:
-		switch actor.Kind {
-		case "user", "session":
-			return contracts.ControllerDeliveryDeliberate, nil
-		case "system":
-			return contracts.ControllerDeliveryRoutine, nil
-		}
+	if class := model.ClassifyIntentDelivery(intent, actor); class != "" {
+		return class, nil
 	}
 	failure := fmt.Sprintf("Dispatch %s %s attempt %d cannot classify delivery reason %q from actor kind %q",
 		intent.PostKind, intent.PostID, intent.Attempt, intent.Reason, actor.Kind)

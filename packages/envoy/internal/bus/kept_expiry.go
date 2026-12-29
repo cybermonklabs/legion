@@ -24,24 +24,26 @@ const KeptKeepForHeader = "Envoy-Keep-For"
 const KeptKeepKeyHeader = "Envoy-Keep-Key"
 
 type Keep struct {
-	For      time.Duration
-	Key      string
-	Since    time.Time
-	Receipts bool
-	Receipt  KeptReceipt
-	Origin   string
+	For                time.Duration
+	Key                string
+	Since              time.Time
+	Receipts           bool
+	Receipt            KeptReceipt
+	Origin             string
+	ForwardUnconfirmed bool
 	// OriginDropped runs before each send of a copy that goes out without Origin, since only that
 	// header took it past the server's max payload, and is given that copy. No header carries it.
 	OriginDropped func(contracts.Envelope)
 }
 
 const (
-	KeptSinceHeader          = "Envoy-Keep-Since"
-	KeptReceiptsHeader       = "Envoy-Keep-Receipts"
-	KeptReceiptIDHeader      = "Envoy-Receipt-Id"
-	KeptReceiptKeyHeader     = "Envoy-Receipt-Key"
-	KeptReceiptRoleHeader    = "Envoy-Receipt-Role"
-	KeptReceiptProjectHeader = "Envoy-Receipt-Project"
+	KeptSinceHeader              = "Envoy-Keep-Since"
+	KeptReceiptsHeader           = "Envoy-Keep-Receipts"
+	KeptReceiptIDHeader          = "Envoy-Receipt-Id"
+	KeptReceiptKeyHeader         = "Envoy-Receipt-Key"
+	KeptReceiptRoleHeader        = "Envoy-Receipt-Role"
+	KeptReceiptProjectHeader     = "Envoy-Receipt-Project"
+	KeptForwardUnconfirmedHeader = "Envoy-Kept-Forward-Unconfirmed"
 )
 
 type KeptReceipt struct {
@@ -65,6 +67,9 @@ func ForwardKeep(origin string, keep Keep) Keep {
 
 func KeepOf(subject string, header nats.Header) Keep {
 	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true", Origin: subject}
+	if strings.HasPrefix(subject, KeptRoleOrdinaryPrefix+"role.") {
+		keep.ForwardUnconfirmed = header.Get(KeptForwardUnconfirmedHeader) == "true"
+	}
 	if millis, err := strconv.ParseInt(header.Get(KeptSinceHeader), 10, 64); err == nil && millis > 0 {
 		keep.Since = time.UnixMilli(millis)
 	}
@@ -96,7 +101,7 @@ func (k Keep) header() nats.Header {
 			KeptKeepKeyHeader: {k.Key},
 		}
 	}
-	if k.Receipts || k.Receipt.ID != "" || !k.Since.IsZero() || k.Origin != "" {
+	if k.Receipts || k.Receipt.ID != "" || !k.Since.IsZero() || k.Origin != "" || k.ForwardUnconfirmed {
 		if header == nil {
 			header = make(nats.Header, 6)
 		}
@@ -105,6 +110,9 @@ func (k Keep) header() nats.Header {
 		}
 		if k.Receipts {
 			header.Set(KeptReceiptsHeader, "true")
+		}
+		if k.ForwardUnconfirmed {
+			header.Set(KeptForwardUnconfirmedHeader, "true")
 		}
 		if k.Receipt.ID != "" {
 			header.Set(KeptReceiptIDHeader, k.Receipt.ID)

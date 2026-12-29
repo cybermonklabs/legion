@@ -304,10 +304,23 @@ func MentionAbandonedSQL(row string) string {
 // asks (MentionCopyRolesSQL), as the outbox reads it again at each batch, so a holder that changed
 // between the record and the copy is the one asked about.
 const (
-	OwedTopicFamily    = "topic-family"
-	OwedAnySession     = "any-session"
-	OwedIssueArchitect = "issue-architect"
+	OwedTopicFamily              = "topic-family"
+	OwedAnySession               = "any-session"
+	OwedIssueArchitect           = "issue-architect"
+	OwedRoutineTargetPrefix      = "routine-target:"
+	OwedSearchTargetPrefix       = IntentReasonSearchIntake + ":"
+	OwedUnclassifiedTargetPrefix = "unclassified:"
 )
+
+// OwedDestinationParts separates a stored destination's ordering prefix from its broker subject.
+func OwedDestinationParts(key string) (string, string) {
+	for _, prefix := range [...]string{OwedRoutineTargetPrefix, OwedSearchTargetPrefix, OwedUnclassifiedTargetPrefix} {
+		if subject, ok := strings.CutPrefix(key, prefix); ok {
+			return prefix, subject
+		}
+	}
+	return "", key
+}
 
 const readByABatchSQL = `n.published_at is distinct from n.created_at and (n.payload ->> 'pending') is distinct from 'true'`
 
@@ -410,12 +423,13 @@ const MentionCopyRolesSQL = `select distinct on (owed.owed_key) owed.owed_key, k
 		  and k.id < c.id
 		  and k.published_at is null
 		  and (k.payload ->> 'pending') is distinct from 'true'
-		  and starts_with(owed.owed_key, '` + contracts.RoleTopicPrefix + `')
+		  and starts_with(owed.owed_key, $3::text || '` + contracts.RoleTopicPrefix + `')
 		order by owed.owed_key, k.id`
 
 // MentionCopyRuleSQL is the copy rule as one statement, so in one snapshot: MentionCopyHolderSQL's
 // row, with an empty role topic, and, only when that answers none, MentionCopyRolesSQL's rows, in
-// role topic order. $1 and $2 are MentionCopyHolderSQL's. Read as two statements, a write between
+// role topic order. $1 and $2 are MentionCopyHolderSQL's. $3 selects the role debts in the same
+// delivery class as $2. Read as two statements, a write between
 // them could move what an earlier event owes from a role route the copy's session holds to that
 // session's own key - a route moved to the session, which a batch then records - and the second
 // statement would find no role owed while the first found no key: the copy would pass an event

@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -27,9 +28,18 @@ func TestAHandOverEndsAFormsMessageItCannotCopyAndStopsAtAnyOther(t *testing.T) 
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			const role, previous, successor, sender = "form-large", "ses_form_large_old", "ses_form_large_new", "ses_form_large_sender"
-			harness := newListenerDeliveryHarness(t)
+			url := testnats.URL(t)
+			var options []bus.ConnectOption
+			if row.form {
+				provisionOriginSizeNoticeStream(t, url)
+				options = originSizeAdmissionOptions()
+			}
+			harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, url, options...))
 			ctx := testwait.Context(t)
 			cfg := harness.config
+			if row.form {
+				enableOriginSizeNoticeAdmission(t, &cfg, harness.client)
+			}
 			cfg.known = openKnownSessionsOn(t, harness.client.Conn, time.Now)
 			registerScoped(t, cfg.known, "person:ada@example.com", nil, previous, successor)
 			if _, _, err := harness.registry.SetRole(successor, cfg.machineID, role, false); err != nil {
@@ -285,7 +295,12 @@ func requireOriginCopiesEnded(t *testing.T, harness listenerDeliveryHarness, lev
 func TestTheRelayEndsAFormsRoleMessageItCannotCopy(t *testing.T) {
 	t.Parallel()
 	const role, reader, holder, sender = "form-relay", "ses_form_relay_old", "ses_form_relay_new", "ses_form_relay_sender"
-	rig := newRelayRig(t)
+	url := testnats.URL(t)
+	provisionOriginSizeNoticeStream(t, url)
+	harness := newListenerDeliveryHarnessOn(t, relayRigClient(t, url, originSizeAdmissionOptions()...))
+	enableOriginSizeNoticeAdmission(t, &harness.config, harness.client)
+	rig := relayRigOver(t, newSessionConsumerRigOnHarness(t, harness, url, url, nil, nil), url, relayPauseFirst, relayPauseMax, nil)
+	rig.relays.setOwned(true)
 	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayCopy: func(string, uint64) error {
 		return &bus.OriginTooLargeError{MessageTooLargeError: bus.MessageTooLargeError{Size: 2, MaxPayload: 1}, Origin: formSubject(t, "INFRA", reader)}
 	}})

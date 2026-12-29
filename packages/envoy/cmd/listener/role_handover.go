@@ -459,12 +459,55 @@ func messageToSession(frame roleframe.Frame, subject, session string) bool {
 	return err == nil && topic != "" && slices.Contains(contracts.TopicForms(topic), contracts.LegacyAgentSubject(session))
 }
 
+func directHandoverClass(item contracts.Envelope, message bus.StoredMessage) (string, error) {
+	if item.ValidateDispatchDeliveryClass() != nil {
+		return "", bus.ControllerDeliveryClassError(message.Subject, item)
+	}
+	class := item.DispatchDeliveryClass()
+	switch class {
+	case contracts.ControllerDeliveryArchitect:
+		return class, nil
+	case "", contracts.ControllerDeliveryDeliberate, contracts.ControllerDeliveryRoutine, contracts.ControllerDeliverySearch:
+	default:
+		return "", bus.ControllerDeliveryClassError(message.Subject, item)
+	}
+	if class == "" && item.Source == "dispatch" {
+		return "", bus.ControllerDeliveryClassError(message.Subject, item)
+	}
+	if len(message.HeaderBlock) != 0 {
+		header, err := nats.DecodeHeadersMsg(message.HeaderBlock)
+		if err != nil {
+			return "", fmt.Errorf("read delivery admission for handover of sequence %d: %w", message.Sequence, err)
+		}
+		if !automaticHandoverClass(class) && header.Get(bus.ControllerDeliveryEpochHeader) != "" {
+			return "", bus.ControllerDeliveryClassError(message.Subject, item)
+		}
+	}
+	return class, nil
+}
+
+func automaticHandoverClass(class string) bool {
+	return class == contracts.ControllerDeliveryRoutine || class == contracts.ControllerDeliverySearch
+}
+
+func directHandoverRetry(item contracts.Envelope, message bus.StoredMessage) (automatic bool, refused error) {
+	class, err := directHandoverClass(item, message)
+	if err != nil && item.Source == "dispatch" {
+		return false, err
+	}
+	return automaticHandoverClass(class) || class == contracts.ControllerDeliveryArchitect, nil
+}
+
 func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleframe.Frame, message bus.StoredMessage) error {
 	item := frame.Envelope()
-	if item.ValidateDispatchDeliveryClass() != nil {
-		return bus.ControllerDeliveryClassError(message.Subject, item)
+	class, err := directHandoverClass(item, message)
+	if err != nil {
+		return err
 	}
-	if item.DispatchDeliveryClass() == bus.ControllerDeliveryArchitect {
+	if class == contracts.ControllerDeliveryArchitect {
+		capped, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleForwardBound())
+		defer cancel()
+		ctx = capped
 		streamID, err := cfg.client.StreamID(ctx)
 		if err != nil {
 			return err
@@ -473,40 +516,29 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 			SessionID: previous, StreamID: streamID, Sequence: message.Sequence, Handover: true, MessageID: message.MsgID,
 		})
 	}
-	var guarded bool
-	switch item.DispatchDeliveryClass() {
-	case contracts.ControllerDeliveryRoutine, contracts.ControllerDeliverySearch:
-		guarded = true
-	case "", contracts.ControllerDeliveryDeliberate:
-	default:
-		return bus.ControllerDeliveryClassError(message.Subject, item)
-	}
-	if len(message.HeaderBlock) != 0 {
-		header, err := nats.DecodeHeadersMsg(message.HeaderBlock)
-		if err != nil {
-			return fmt.Errorf("read delivery admission for handover of sequence %d: %w", message.Sequence, err)
-		}
-		if !guarded && header.Get(bus.ControllerDeliveryEpochHeader) != "" {
-			return bus.ControllerDeliveryClassError(message.Subject, item)
-		}
-	}
 	handed := item
 	handed.Topic = contracts.LegacyAgentSubject(successor)
+	guarded := automaticHandoverClass(class)
+	if guarded {
+		if err := cfg.checkRoleForwardDelivery(handed.Topic, handed); err != nil {
+			return err
+		}
+		capped, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleForwardBound())
+		defer cancel()
+		ctx = capped
+	}
 	handed.DedupeKey = takenFrameDedupeKey(item.DedupeKey, item.Source, message.Sequence)
 	if handed.EventID == "" {
 		handed.EventID = handedOverEventID(previous, message.Sequence)
 	}
 	msgID, keep := handedOverMsgID(successor, handed.EventID), bus.ForwardKeep(message.Keep.Origin, bus.Keep{})
 	keep.OriginDropped = originDropReport(cfg, originCopyHandover, keep.Origin)
-	_, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
+	_, err = publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
 		if guarded {
 			return cfg.client.PublishAutomaticEnvelope(ctx, successor, handed.Topic, handed, msgID, keep)
 		}
 		return cfg.keepPublish(ctx, handed.Topic, handed, msgID, keep)
 	})
-	if guarded && errors.Is(err, bus.ErrAutomaticDeliveryIneligible) && !errors.Is(err, bus.ErrUnacknowledged) {
-		return nil
-	}
 	if err != nil {
 		return fmt.Errorf("hand %s's message %s over to %s: %w", previous, handed.EventID, successor, err)
 	}

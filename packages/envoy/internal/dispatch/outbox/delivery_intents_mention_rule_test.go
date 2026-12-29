@@ -8,13 +8,19 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent: a session whose mention's intent
@@ -54,6 +60,7 @@ import (
 func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 	t.Parallel()
 	const session = "s-d4"
+	const documentClaimant = "s-d4-claimant"
 	mentioned := model.Actor{Kind: "session", ID: session}
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	// Each seed prepares the issue for one way the comment is owed to s-d4 and answers the
@@ -80,7 +87,7 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 	// documentCreditsSQL). The document is uploaded through the API, so its live tree is one the
 	// anchor's quote resolves in.
 	documentCredit := func(t *testing.T, rig *relayRig) map[string]any {
-		claimIssue(t, rig.database, relayIssue, model.Actor{Kind: "session", ID: "s-d4-claimant"})
+		claimIssue(t, rig.database, relayIssue, model.Actor{Kind: "session", ID: documentClaimant})
 		uploaded := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/artifacts",
 			map[string]any{"name": "notes.md", "content": "# Notes\n\nThe order the publisher keeps.\n"})
 		if uploaded.Code != http.StatusCreated {
@@ -120,9 +127,10 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 		return map[string]any{"reply_to": root}
 	}
 	for _, row := range []struct {
-		name    string
-		seed    func(t *testing.T, rig *relayRig) map[string]any
-		refused bool
+		name        string
+		seed        func(t *testing.T, rig *relayRig) map[string]any
+		refused     bool
+		otherCopyTo string
 	}{
 		{name: "a follower whose mention fails", seed: follower, refused: true},
 		{name: "a follower whose mention is sent", seed: follower},
@@ -130,8 +138,8 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 		{name: "the claimant whose mention is sent", seed: claimant},
 		{name: "the route whose mention fails", seed: route, refused: true},
 		{name: "the route whose mention is sent", seed: route},
-		{name: "a document credit whose mention fails", seed: documentCredit, refused: true},
-		{name: "a document credit whose mention is sent", seed: documentCredit},
+		{name: "a document credit whose mention fails", seed: documentCredit, refused: true, otherCopyTo: documentClaimant},
+		{name: "a document credit whose mention is sent", seed: documentCredit, otherCopyTo: documentClaimant},
 		{name: "a thread leaver whose mention fails", seed: threadLeaver, refused: true},
 		{name: "a thread leaver whose mention is sent", seed: threadLeaver},
 	} {
@@ -161,11 +169,36 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 				return strings.Join(states, ",")
 			})
 
-			rig.runRelay(t, nil)
+			deps := rig.deps(t)
+			var broker *envoybustest.Client
+			if row.otherCopyTo != "" {
+				broker = startMentionCopyBroker(t)
+				authority := roleRig{client: broker, conn: broker.Connection(), database: rig.database}
+				authority.serveDeliveryAuthority(t, nil)
+				type automaticCopies interface {
+					PublishAutomaticEnvelope(context.Context, string, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error)
+				}
+				deps.Publisher = struct {
+					*lanePublisher
+					automaticCopies
+				}{rig.published, broker}
+				deps.ControllerDeliveryGate = true
+			}
+			rig.runRelayOn(t, deps, nil)
 			settled := awaitIntentSettled(t, rig.database, intent.ID)
 			waitFor(t, fmt.Sprintf("the comment's event %d published", created), func() bool {
 				return publishedAt(t, rig.database, created) != nil
 			})
+			if broker != nil {
+				subject := contracts.LegacyAgentSubject(row.otherCopyTo)
+				copy, err := broker.JS().GetLastMsg(testnatsstream.NotificationsStream, subject)
+				if err != nil {
+					t.Fatalf("read the admitted claimant copy on %s: %v", subject, err)
+				}
+				if got := envelopeEventID(t, copy.Data); got != created {
+					t.Fatalf("the claimant received event %d, want the new comment's event %d", got, created)
+				}
+			}
 
 			key := model.CommentMentionIdempotencyKey(comment, "session:"+session, "steer")
 			lane := listener.lanes.of(session)
@@ -309,4 +342,140 @@ func TestACopyWaitingForItsMentionsIntentBlocksItsEventAndCountsNoFailure(t *tes
 		t.Fatalf("%s's subject holds %d copies of the comment's event, want none beside the mention it was sent",
 			session, copies)
 	}
+}
+
+func TestFailedExplicitMentionFallbackKeepsItsDeliberateOrder(t *testing.T) {
+	t.Parallel()
+	const session = "s-failed-mention-fallback"
+	const target = "session:" + session
+	const fallbackBody = "An explicit mention of the route's session."
+	ctx := t.Context()
+	listener := newStandInListener(t, map[string]string{session: answersModeRefused}, nil)
+	rig := newRelayRig(t, listener)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := rig.database.Pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`update issues set route = $2 where key = $1`, relayIssue, target)
+	routinePost := rig.mention(t, "An ordinary issue comment for the route.", nil)
+	routineEvent := eventOfPost(t, rig.database, "comment.created", routinePost)
+	box := holding(t, rig.deps(t))
+	run := func() {
+		t.Helper()
+		end, err := scanBatch(ctx, box.deps, unfenced{}, box.instance)
+		if err != nil || end.fenced || end.natsLost {
+			t.Fatalf("scan batch = %+v, %v", end, err)
+		}
+	}
+	rig.published.setRefuse(func(item contracts.Envelope) error {
+		if to, _ := subjectnames.AgentSession(item.Topic); to == session && item.EventID == envelopeKey(routineEvent) {
+			return fmt.Errorf("the ordinary route is unavailable")
+		}
+		return nil
+	})
+	run()
+	if attempts, due := nextAttempt(t, rig.database, routineEvent); attempts != 1 || due == nil ||
+		publishedAt(t, rig.database, routineEvent) != nil {
+		t.Fatalf("ordinary route event has attempts=%d due=%v; want a real pending back-off", attempts, due)
+	}
+	exec(`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, routineEvent)
+
+	comment := rig.mention(t, fallbackBody, nil, target)
+	mention := requireCommittedIntents(t, rig.database, comment, 1)[0]
+	fallbackEvent := eventOfPost(t, rig.database, "comment.created", comment)
+	if outcome, err := rig.relay(ctx, mention, nil, model.Fence{}); err != nil || !outcome.Settled || outcome.State != model.IntentFailed {
+		t.Fatalf("the real mention relay returned %+v, %v; want the listener's terminal refusal", outcome, err)
+	}
+	listener.answer(session, answersStored)
+	message := createdID(t, "later deliberate message", dispatchAs(t, rig.handler, http.MethodPost,
+		"/api/v1/issues/"+relayIssue+"/messages", map[string]any{"target": target, "delivery": "steer", "body": "Later mail."}))
+	later := requireCommittedIntents(t, rig.database, message, 1)[0]
+
+	var reachedFallback atomic.Bool
+	rig.published.setRefuse(func(item contracts.Envelope) error {
+		if to, _ := subjectnames.AgentSession(item.Topic); to == session && item.EventID == envelopeKey(fallbackEvent) {
+			reachedFallback.Store(true)
+			return fmt.Errorf("the fallback destination did not acknowledge")
+		}
+		return nil
+	})
+	run()
+	if got := intentByID(t, rig.database, later.ID); !reachedFallback.Load() || got.State != model.IntentPending ||
+		got.FirstTriedAt != nil || len(listener.sendsUnder(later.DedupeID)) != 0 {
+		t.Fatalf("fallback attempted=%t; later deliberate mail=%+v sends=%v; want the fallback tried first and the later mail still untried",
+			reachedFallback.Load(), got, listener.sendsUnder(later.DedupeID))
+	}
+	var owesRecipient bool
+	if err := rig.database.Pool.QueryRow(ctx, `select $2 = any(owed_keys) from events where id = $1`,
+		fallbackEvent, contracts.LegacyAgentSubject(session)).Scan(&owesRecipient); err != nil || !owesRecipient {
+		t.Fatalf("failed fallback owes the deliberate recipient=%t, error=%v", owesRecipient, err)
+	}
+
+	broker := startMentionCopyBroker(t)
+	window := broker.WindowUntil(unfenced{}.Deadline)
+	rig.published.setRefuse(func(item contracts.Envelope) error {
+		if to, _ := subjectnames.AgentSession(item.Topic); to == session && item.EventID == envelopeKey(fallbackEvent) {
+			select {
+			case err := <-window.PublishAsync(item):
+				return err
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return nil
+	})
+	dueNow(t, rig.database, fallbackEvent)
+	dueNow(t, rig.database, *later.EventID)
+	run()
+	lane := listener.lanes.of(session)
+	fallbackIndex := indexOf(lane, envelopeKey(fallbackEvent))
+	laterIndex := indexOf(lane, sendOf(later.DedupeID))
+	if fallbackIndex < 0 || laterIndex <= fallbackIndex ||
+		lane[fallbackIndex].key != contracts.AgentSendDedupeKey(session, mention.DedupeID) ||
+		countOfCopies(lane, envelopeKey(routineEvent)) != 0 {
+		t.Fatalf("session stored %+v; want the failed mention's fallback under its dedupe key, then the deliberate message", lane)
+	}
+
+	run()
+	subject := contracts.LegacyAgentSubject(session)
+	if count := storedCopies(t, broker, subject); count != 1 {
+		t.Fatalf("JetStream holds %d copies on %s after another scan, want exactly one", count, subject)
+	}
+	raw, err := broker.JS().GetLastMsg(testnatsstream.NotificationsStream, subject)
+	if err != nil {
+		t.Fatalf("read the recovered JetStream copy on %s: %v", subject, err)
+	}
+	var recovered contracts.Envelope
+	if err := json.Unmarshal(raw.Data, &recovered); err != nil {
+		t.Fatalf("decode the recovered JetStream copy: %v", err)
+	}
+	if raw.Subject != subject || recovered.Topic != subject || recovered.Source != "dispatch" ||
+		recovered.EventID != envelopeKey(fallbackEvent) || recovered.SourceEventID != fmt.Sprint(fallbackEvent) ||
+		recovered.DedupeKey != contracts.AgentSendDedupeKey(session, mention.DedupeID) ||
+		recovered.DispatchDeliberate == 0 || recovered.DispatchDeliveryClass() != contracts.ControllerDeliveryDeliberate {
+		t.Fatalf("unexpected stored fallback on %s: %+v", raw.Subject, recovered)
+	}
+	var source model.Event
+	if err := json.Unmarshal([]byte(recovered.Payload), &source); err != nil {
+		t.Fatalf("decode the fallback's source event: %v", err)
+	}
+	if source.ID != fallbackEvent || source.Type != "comment.created" ||
+		payloadString(source.Payload, "id") != comment || payloadString(source.Payload, "body") != fallbackBody {
+		t.Fatalf("stored fallback source = %+v, want the original comment %s and its body", source, comment)
+	}
+	t.Logf("JetStream sequence %d holds one deliberate copy of event %s on %s under %s", raw.Sequence, recovered.EventID, raw.Subject, recovered.DedupeKey)
+}
+
+func startMentionCopyBroker(t *testing.T) *envoybustest.Client {
+	t.Helper()
+	_, url := testnats.Start(t)
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := envoybustest.Connect([]string{url})
+	if err != nil {
+		t.Fatalf("connect the outbox publisher to JetStream: %v", err)
+	}
+	t.Cleanup(func() { envoybustest.Close(t, client) })
+	return client
 }

@@ -490,6 +490,7 @@ async function bootDirectSession(
     readonly sendUserInput?: (text: string, options: unknown) => Promise<UserInputResult>;
     readonly getCommands?: () => readonly HostSlashCommand[];
     readonly idle?: () => boolean;
+    readonly hasPendingMessages?: SessionContext["hasPendingMessages"];
     readonly abort?: SessionContext["abort"];
     readonly mode?: "rpc" | "tui";
     readonly withdrawQueued?: SessionContext["withdrawQueued"];
@@ -623,6 +624,9 @@ async function bootDirectSession(
       ...base,
       ...(options.mode !== undefined && { mode: options.mode }),
       ...(options.idle !== undefined && { isIdle: options.idle }),
+      ...(options.hasPendingMessages !== undefined && {
+        hasPendingMessages: options.hasPendingMessages,
+      }),
       ...(options.withdrawQueued !== undefined && { withdrawQueued: options.withdrawQueued }),
       ...(options.contextUsage !== undefined && { getContextUsage: options.contextUsage }),
       ...(options.cwd !== undefined && { cwd: options.cwd }),
@@ -10013,6 +10017,148 @@ describe("envoy OMP extension", () => {
     } finally {
       release.resolve();
     }
+  });
+
+  function guardedDefinitionBtw(key: string, body: string, bodyTruncated = false): string {
+    const frame = directDispatchEnvelope("btw", key, {
+      actor: { kind: "system", id: "dispatch-reviewer" },
+      body,
+      bodyTruncated,
+    });
+    return JSON.stringify({
+      ...(JSON.parse(frame) as Record<string, unknown>),
+      controller_delivery: "routine",
+    });
+  }
+
+  for (const late of [false, true]) {
+    const handoff = late ? "an idle host sees its late card" : "its side turn starts";
+    test(`a guarded definition BTW is refused before ${handoff}`, async () => {
+      const key = late ? "guarded-definition-idle" : "guarded-definition-live";
+      const reply = `_INBOX.${key}`;
+      const question = "What does the delivery epoch mean?";
+      let claimed = false;
+      const epochs: string[] = [];
+      const prompts: string[] = [];
+      const { agent, fixture, replies, sends } = await bootDirectSession(key, {
+        dispatch: (url) => {
+          if (url.pathname === "/v1/registry/ses_delivery/controller-delivery") {
+            const epoch = claimed ? "2" : "1";
+            epochs.push(epoch);
+            return response({ epoch, controller: claimed, pending: false });
+          }
+          if (url.pathname === `/api/v1/messages/${DIRECT_MESSAGE_ID}`) {
+            claimed = true;
+            return response({ message: { body: question, id: DIRECT_MESSAGE_ID }, replies: [] });
+          }
+          return undefined;
+        },
+        ...(late && { idle: () => true, hasPendingMessages: () => false }),
+        sideTurn: (prompt) => {
+          prompts.push(prompt);
+          return "A number for the current delivery state.";
+        },
+      });
+      const answers = () =>
+        natsState.published
+          .filter(({ subject }) => subject === reply)
+          .map(({ data }) => new TextDecoder().decode(data));
+      agent.push(guardedDefinitionBtw(key, "What does", true), reply, {
+        [RelayHeader.delivered]: late ? "2" : "1",
+        [RelayHeader.controllerDeliveryEpoch]: "1",
+      });
+      await until(
+        "Pi refuses the question, starts the side turn, or shows the late card",
+        () => answers().includes("nak") || prompts.length > 0 || sends.length > 0
+      );
+      expect(prompts).toEqual([]);
+      expect(sends).toEqual([]);
+      expect(replies).toEqual([]);
+      expect(answers()).toContain("nak");
+      expect(answers()).not.toContain("done");
+      expect(epochs).toEqual(["1", "2"]);
+      expect(fixture.entries).not.toContainEqual(
+        expect.objectContaining({
+          customType: REPLAY_DELIVERED_ENTRY,
+          data: expect.objectContaining({ event_id: `dispatch-${key}` }),
+        })
+      );
+
+      const deliberate = directDispatchEnvelope("btw", `${key}-deliberate`, {
+        messageID: NEXT_MESSAGE_ID,
+      });
+      agent.push(deliberate, `${reply}.deliberate`, { [RelayHeader.delivered]: late ? "2" : "1" });
+      if (late) {
+        await until("Pi shows the deliberate late card", () => sends.length > 0);
+        expect(sends).toEqual([
+          {
+            content: expect.stringContaining(DIRECT_MESSAGE_BODY),
+            options: { deliverAs: "steer", triggerTurn: false },
+          },
+        ]);
+        expect(prompts).toEqual([]);
+      } else {
+        await until("Pi posts the deliberate side turn's answer", () => replies.length > 0);
+        expect(prompts).toEqual([expect.stringContaining(DIRECT_MESSAGE_BODY)]);
+        expect(replies[0]?.body).toMatchObject({
+          body: "A number for the current delivery state.",
+        });
+      }
+      expect(epochs).toEqual(["1", "2"]);
+    });
+  }
+
+  test("a queued guarded definition BTW is refused when its late card drains", async () => {
+    const key = "guarded-definition-queued";
+    const reply = `_INBOX.${key}`;
+    const question = "What does the writer register?";
+    const heartbeats: (() => void)[] = [];
+    let idle = false;
+    let pending = false;
+    const prompts: string[] = [];
+    const { agent, sends } = await bootDirectSession(key, {
+      dispatch: (url) =>
+        url.pathname === "/v1/registry/ses_delivery/controller-delivery"
+          ? response({ epoch: "1", controller: false, pending })
+          : undefined,
+      idle: () => idle,
+      hasPendingMessages: () => false,
+      setInterval: (run) => heartbeats.push(run),
+      sideTurn: (prompt) => {
+        prompts.push(prompt);
+        return "The writer registers its session.";
+      },
+    });
+    const answers = () =>
+      natsState.published
+        .filter(({ subject }) => subject === reply)
+        .map(({ data }) => new TextDecoder().decode(data));
+    agent.push(guardedDefinitionBtw(key, question), reply, {
+      [RelayHeader.delivered]: "2",
+      [RelayHeader.controllerDeliveryEpoch]: "1",
+    });
+    agent.push(
+      forwardedRoleEnvelope("legion-acme-reviewer", "Card after the question", `${key}-after`)
+    );
+    await until("the following card confirms the late question's handoff finished", () =>
+      sends.some(({ content }) => String(content).includes("Card after the question"))
+    );
+    expect(answers()).toEqual(["received"]);
+    expect(sends).toHaveLength(1);
+
+    const heartbeat = heartbeats[0];
+    if (heartbeat === undefined) throw new Error("no heartbeat was registered");
+    pending = true;
+    idle = true;
+    heartbeat();
+    await until(
+      "the settled host refuses or shows the queued late card",
+      () => answers().includes("nak") || sends.length > 1
+    );
+    expect(sends).toHaveLength(1);
+    expect(prompts).toEqual([]);
+    expect(answers()).toContain("nak");
+    expect(answers()).not.toContain("done");
   });
 
   test("Pi refuses an unclassified Dispatch session copy before showing it", async () => {

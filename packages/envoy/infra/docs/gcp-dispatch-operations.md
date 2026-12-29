@@ -385,19 +385,18 @@ An entry with an `autoscaler` gives no count, so its releases leave the count to
 ### Activating controller delivery reservations
 
 Merging the code does not change the running deployment.
-After the classified build is running with `DISPATCH_CONTROLLER_DELIVERY_GATE=off`, deliberate sends still work.
-Routine automatic sends stay owed or parked until the reservation authority can admit them.
+Once the classified writer and listener are running with `DISPATCH_CONTROLLER_DELIVERY_GATE=off`, deliberately addressed sends can proceed while routine delivery waits for admission.
+Routine automatic sends stay owed or parked until the reservation authority can admit them. Origin-size notices use the listener log while the gate is off.
 Leave controller feed writes off until their separate rollout checks pass.
 
 An older Dispatch writer omits the delivery class on direct sends and role publishes.
-To keep its HTTP route available during a transition, give the old workload's account to `ENVOY_LEGACY_DISPATCH_PRINCIPAL` and give the classified workload a distinct `ENVOY_DISPATCH_PRINCIPAL`.
-List both accounts in the listener's verified identity configuration during this phase.
-Bind each account to the workload that runs its image.
+During a transition, give the old workload's account to `ENVOY_LEGACY_DISPATCH_PRINCIPAL` and give the classified workload a distinct `ENVOY_DISPATCH_PRINCIPAL`.
+Bind each account to its workload's image and list both accounts in the listener's verified identity configuration.
 Two images that present one account cannot be distinguished at the listener.
 The listener names the below-floor identity in its startup log and refuses to start with reservations on while that identity is configured.
-Only the request's verified legacy identity selects the legacy class.
-A classified writer that omits its class receives HTTP 400 and stores no copy.
-Leaving an old writer on the classified identity can therefore stop deliberately addressed messages.
+The principal identifies the writer. An unclassified request receives HTTP 400 and stores no copy, including when the request uses the legacy identity.
+New Search writers send to `/v1/messages/send/search-v1` with `search_intake: true`.
+A listener that lacks this route leaves the Search intent pending. The writer will not resend it to `/v1/messages/send`.
 
 New deliberate publications place `dispatch_deliberate: true` on the broker envelope and leave `controller_delivery` absent.
 Readers that ignore the new field see the same unguarded wire shape they saw before.
@@ -405,6 +404,9 @@ An intermediate reader that interprets every present `controller_delivery` value
 Resolve those exact retained copies before that reader takes custody.
 New architect custody needs one compatible Dispatch service and listener set.
 An older Dispatch replica on the request queue can answer a custody operation as unknown, and an older listener can acknowledge an architect copy without its acceptance record.
+Replace all listeners that write the same role takeover and session handover records before relying on routine-copy recovery.
+An older listener omits the routine retry position and the earliest refused direct copy when it rewrites a record.
+Before rolling back those listeners, drain deferred takeover and handover copies and ordinary kept-role copies with compatible listeners.
 
 Before applying the new writer, take a read-only backlog sample from the Dispatch database:
 

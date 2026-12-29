@@ -494,7 +494,13 @@ func (c *Client) listenerTransport() *http.Transport {
 func (c *Client) roundTrip(request *http.Request) (*http.Response, error) {
 	parent := request.Context()
 	ctx, cancel := c.callDeadline.WithTimeout(c.clock, parent, c.window)
-	response, err := c.httpClient.Do(request.WithContext(ctx))
+	client := c.httpClient
+	if strings.HasSuffix(request.URL.Path, searchSendRoute) {
+		searchClient := *client
+		searchClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &searchClient
+	}
+	response, err := client.Do(request.WithContext(ctx))
 	if err != nil {
 		err = c.windowEnded(err, ctx, parent)
 		cancel()
@@ -1086,8 +1092,10 @@ func deliveryBody(source, text string, payload *string, key, urgency string, exp
 }
 
 const (
-	sendRoute    = "/v1/messages/send"
-	publishRoute = "/v1/messages/publish"
+	sendRoute                  = "/v1/messages/send"
+	searchSendRoute            = "/v1/messages/send/search-v1"
+	publishRoute               = "/v1/messages/publish"
+	searchSendCapabilityHeader = "Envoy-Search-Send"
 )
 
 const sendSource = "dispatch"
@@ -1150,13 +1158,17 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 		return SendResult{}, fmt.Errorf("Dispatch send to %s with key %q has invalid controller_delivery %q",
 			input.TargetSession, input.IdempotencyKey, input.ControllerDelivery)
 	}
-	automatic := input.ControllerDelivery == contracts.ControllerDeliverySearch ||
-		input.ControllerDelivery == contracts.ControllerDeliveryRoutine
+	search := input.ControllerDelivery == contracts.ControllerDeliverySearch
+	automatic := search || input.ControllerDelivery == contracts.ControllerDeliveryRoutine
 	if automatic {
 		body.Handoff = new(false)
 	}
 	guarded := automatic && input.GuardAutomaticDelivery
-	response, err := c.post(ctx, sendRoute, listenerwire.SendRequest{
+	route := sendRoute
+	if search {
+		route = searchSendRoute
+	}
+	response, err := c.post(ctx, route, listenerwire.SendRequest{
 		MessageBody:            body,
 		TargetSession:          input.TargetSession,
 		ConnectedOnly:          input.ConnectedOnly,
@@ -1164,18 +1176,22 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 		Role:                   input.Role,
 		ControllerDelivery:     input.ControllerDelivery,
 		GuardAutomaticDelivery: guarded,
-		SearchIntake:           guarded && input.ControllerDelivery == contracts.ControllerDeliverySearch,
+		SearchIntake:           search,
 	})
 	if err != nil {
 		return SendResult{}, err
 	}
 	defer response.Body.Close()
+	if search && unsupportedSearchSend(response) {
+		return SendResult{}, controllerDeliveryUnavailableError{unreachable(fmt.Errorf(
+			"%w: POST %s returned %d without serving the guarded Search send", ErrUnavailable, route, response.StatusCode))}
+	}
 	switch {
 	case response.StatusCode == http.StatusAccepted:
 		return keptSend(response)
 	case response.StatusCode == http.StatusUnauthorized:
 		return SendResult{}, fmt.Errorf("%w: POST %s (%s): the listener refused Dispatch's identity token (ENVOY_ACCOUNT_TOKEN_FILE or ENVOY_ACCOUNT_GOOGLE_AUDIENCE) on two tries, and every send is made on that identity alone; the listener verifies it with its ENVOY_OIDC_ISSUER/ENVOY_OIDC_AUDIENCE or ENVOY_OIDC_GOOGLE_AUDIENCE/ENVOY_OIDC_GOOGLE_ACCOUNTS and takes the source dispatch and the role mark from ENVOY_DISPATCH_PRINCIPAL alone: %w",
-			ErrUnavailable, sendRoute, input.described(), listenerResponseError(response))
+			ErrUnavailable, route, input.described(), listenerResponseError(response))
 	case response.StatusCode != http.StatusOK:
 		err := listenerResponseError(response)
 		if response.StatusCode == http.StatusNotFound && !errors.Is(err, ErrUnavailable) && !errors.Is(err, ErrRoleNotKept) {
@@ -1185,12 +1201,21 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 	}
 	var answer listenerwire.SendResponse
 	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
-		return SendResult{}, fmt.Errorf("%w: decode POST %s response: %v", ErrUnavailable, sendRoute, err)
+		return SendResult{}, fmt.Errorf("%w: decode POST %s response: %v", ErrUnavailable, route, err)
 	}
 	return SendResult{
 		EnvelopeID: answer.EventID, Recipient: answer.Recipient, Duplicate: answer.Duplicate,
 		State: answer.State,
 	}, nil
+}
+
+func unsupportedSearchSend(response *http.Response) bool {
+	switch response.StatusCode {
+	case http.StatusNotFound, http.StatusMethodNotAllowed:
+		return response.Header.Get(searchSendCapabilityHeader) != "1"
+	default:
+		return response.StatusCode >= 300 && response.StatusCode < 400
+	}
 }
 
 // RolePublishInput is a targeted Dispatch delivery published to a role's topic through the

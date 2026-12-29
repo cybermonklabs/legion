@@ -19,10 +19,10 @@ import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_WATCH_INTERVAL_MS,
+  AGENT_TOPIC_PREFIX,
   type AgentStreamCommand,
   type AgentStreamControlMessage,
   type AgentStreamInterruptAnswer,
-  AGENT_TOPIC_PREFIX,
   agentStreamControlSubject,
   agentStreamFramesSubject,
   DELIVERY_CAPABILITIES,
@@ -3778,9 +3778,21 @@ function showLateBtw(
       readonly identity: DedupeIdentity | undefined;
       readonly claim: RelayDeliveryClaim;
       readonly cardSession: () => string;
+      readonly canHandGuardedFrame: (() => Promise<boolean>) | undefined;
     }
 ): void {
-  const { noteBtw, unwritten, vars, held, relayed, rendered, identity, claim, cardSession } = scope;
+  const {
+    noteBtw,
+    unwritten,
+    vars,
+    held,
+    relayed,
+    rendered,
+    identity,
+    claim,
+    cardSession,
+    canHandGuardedFrame,
+  } = scope;
   if (vars.shuttingDown) {
     held.release();
     relayed.nak("shutdown");
@@ -3793,7 +3805,8 @@ function showLateBtw(
     "inert",
     identity,
     claim,
-    rendered.delivery
+    rendered.delivery,
+    canHandGuardedFrame
   );
 }
 
@@ -4180,7 +4193,8 @@ function installDelivery(
     const recordedClass = envelope?.controller_delivery;
     const deliberate = envelope?.dispatch_deliberate;
     const classification = deliberate === true ? "deliberate" : recordedClass;
-    const invalidMarker = deliberate !== undefined && (deliberate !== true || recordedClass !== undefined);
+    const invalidMarker =
+      deliberate !== undefined && (deliberate !== true || recordedClass !== undefined);
     const epoch = relayed.controllerDeliveryEpoch;
     const addressedDispatch =
       feed === undefined &&
@@ -4469,6 +4483,7 @@ function installDelivery(
             !state.pending
           )
             return true;
+          owner.waitingHandoffs.delete(held);
           held.release();
           relayed.nak(open ? "claim_release" : closedRelayRefusal());
           return false;
@@ -4585,6 +4600,7 @@ function installDelivery(
       )
         return;
       if (rendered.delivery?.mode === "btw" && relayed.late === true) {
+        if (canHandGuardedFrame !== undefined && !(await canHandGuardedFrame())) return;
         showLateBtw({
           noteBtw,
           unwritten,
@@ -4595,12 +4611,14 @@ function installDelivery(
           identity,
           claim,
           cardSession,
+          canHandGuardedFrame,
         });
       } else if (rendered.delivery?.mode === "btw") {
-        noteBtw(identity?.event_id);
-        if (identity?.event_id !== undefined) {
-          await recordTaken({ event_id: identity.event_id });
-        }
+        if (canHandGuardedFrame !== undefined && !(await canHandGuardedFrame())) return;
+        const eventID = identity?.event_id;
+        noteBtw(eventID);
+        const recorded = eventID === undefined ? undefined : recordTaken({ event_id: eventID });
+        if (!guardedDelivery && recorded !== undefined) await recorded;
         if (returnBtw?.() === true) return;
         owner.waitingHandoffs.delete(held);
         const delivery = rendered.delivery;
@@ -4618,6 +4636,7 @@ function installDelivery(
           refuse,
           taken,
         });
+        if (guardedDelivery && recorded !== undefined) await recorded;
       } else if (
         cut !== undefined &&
         rendered.delivery !== undefined &&

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -274,7 +275,9 @@ func checkDeployedDispatchTargetedMessages(t *testing.T) {
 	reader := rig.warm.client
 	subject := contracts.LegacyAgentSubject(recipient)
 	token := rig.issuer.token(t, rigDispatchPrincipal)
-	send := func(key string, extra map[string]any) *httptest.ResponseRecorder {
+	rig.cold.legacyDispatchPrincipal = listenerListedSubject
+	legacyToken := rig.issuer.token(t, listenerListedSubject)
+	send := func(token, key string, extra map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
 		body := map[string]any{
 			"target_session": recipient, "message": key, "source": "dispatch", "idempotency_key": key,
@@ -291,13 +294,13 @@ func checkDeployedDispatchTargetedMessages(t *testing.T) {
 		return got
 	}
 
-	answer := send("old-direct", nil)
+	answer := send(token, "old-direct", nil)
 	requireRefusalNaming(t, "old Dispatch direct send", answer.Code, answer.Body.String(),
 		http.StatusBadRequest, "controller_delivery")
 	require.Empty(t, copies())
 
 	legacySearch := map[string]any{"search_intake": true}
-	answer = send("old-search-without-authority", legacySearch)
+	answer = send(legacyToken, "old-search-without-authority", legacySearch)
 	require.Equal(t, http.StatusServiceUnavailable, answer.Code, answer.Body.String())
 	require.Empty(t, copies())
 
@@ -318,7 +321,7 @@ func checkDeployedDispatchTargetedMessages(t *testing.T) {
 	t.Cleanup(registry.StopWatch)
 	waitForRegistry(t, registry)
 
-	answer = send("old-search-to-ordinary-session", legacySearch)
+	answer = send(legacyToken, "old-search-to-ordinary-session", legacySearch)
 	require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
 	var accepted listenerwire.SendResponse
 	require.NoError(t, json.Unmarshal(answer.Body.Bytes(), &accepted))
@@ -345,7 +348,7 @@ func checkDeployedDispatchTargetedMessages(t *testing.T) {
 	_, claim, err := registry.SetRole(recipient, rigMachineID, role, false)
 	require.NoError(t, err)
 	require.Equal(t, recipient, claim.HolderSessionID)
-	answer = send("old-search-to-controller", legacySearch)
+	answer = send(legacyToken, "old-search-to-controller", legacySearch)
 	require.Equal(t, http.StatusConflict, answer.Code, answer.Body.String())
 	var refusal listenerwire.APIError
 	require.NoError(t, json.Unmarshal(answer.Body.Bytes(), &refusal))
@@ -355,7 +358,7 @@ func checkDeployedDispatchTargetedMessages(t *testing.T) {
 	require.Len(t, stillStored, 1)
 	require.Equal(t, found[0].Sequence, stillStored[0].Sequence)
 
-	answer = send("new-deliberate-to-controller", map[string]any{"controller_delivery": "deliberate"})
+	answer = send(token, "new-deliberate-to-controller", map[string]any{"controller_delivery": "deliberate"})
 	require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
 	require.NoError(t, json.Unmarshal(answer.Body.Bytes(), &accepted))
 	require.Equal(t, contracts.ControllerDeliveryDeliberate, accepted.ControllerDelivery)
@@ -411,16 +414,37 @@ func TestDispatchWriterFloorDistinguishesTheAuthenticatedLegacyAccount(t *testin
 	missing := send(currentToken, "classified-writer-omits-its-class", "")
 	require.Equal(t, http.StatusBadRequest, missing.Code, missing.Body.String())
 	require.Empty(t, copies())
-	compatible := send(legacyToken, "verified-legacy-direct", "")
-	require.Equal(t, http.StatusOK, compatible.Code, compatible.Body.String())
-	stored := copies()
-	require.Len(t, stored, 1)
-	var item contracts.Envelope
-	require.NoError(t, json.Unmarshal(stored[0].Data, &item))
-	require.Equal(t, contracts.ControllerDeliveryDeliberate, item.DispatchDeliveryClass())
+	t.Run("classless_Search_send", func(t *testing.T) {
+		path := os.Getenv("ENVOY_PINNED_SEARCH_REQUEST")
+		if path == "" {
+			path = "testdata/pinned-search-without-gate.json.txt"
+		}
+		legacySearch, err := os.ReadFile(path)
+		require.NoError(t, err)
+		var oldRequest listenerwire.SendRequest
+		require.NoError(t, json.Unmarshal(legacySearch, &oldRequest))
+		require.Equal(t, recipient, oldRequest.TargetSession)
+		require.Equal(t, "dispatch", oldRequest.Source)
+		require.False(t, oldRequest.SearchIntake)
+		require.Empty(t, oldRequest.ControllerDelivery)
+
+		legacyReply := postMessage(rig.listener, "send", legacyToken, legacySearch)
+		if stored := copies(); len(stored) != 0 {
+			var item contracts.Envelope
+			require.NoError(t, json.Unmarshal(stored[0].Data, &item))
+			t.Errorf("the classless Search stored %d copies, the first with class %q", len(stored), item.DispatchDeliveryClass())
+		}
+		requireRefusalNaming(t, "the old Dispatch Search send with its gate off", legacyReply.Code, legacyReply.Body.String(),
+			http.StatusBadRequest, "controller_delivery")
+	})
+
 	require.Equal(t, http.StatusBadRequest, publish(currentToken, "current-writer-no-class").Code)
-	legacyRole := publish(legacyToken, "verified-legacy-role")
-	require.Equal(t, http.StatusAccepted, legacyRole.Code, legacyRole.Body.String())
+	t.Run("classless_role_publish", func(t *testing.T) {
+		legacyRole := publish(legacyToken, "verified-legacy-role")
+		requireRefusalNaming(t, "the old Dispatch role publish without a class", legacyRole.Code, legacyRole.Body.String(),
+			http.StatusBadRequest, "controller_delivery")
+		assertNothingKept(t, rig.warm.client, "verified-legacy-role")
+	})
 
 	require.NoError(t, validateDispatchWriterFloor(current, "", true))
 	rig.cold.legacyDispatchPrincipal = ""
@@ -429,8 +453,12 @@ func TestDispatchWriterFloorDistinguishesTheAuthenticatedLegacyAccount(t *testin
 	missing = send(currentToken, "classified-writer-still-missing-class", "")
 	require.Equal(t, http.StatusForbidden, publish(legacyToken, "former-legacy-role").Code)
 	require.Equal(t, http.StatusBadRequest, missing.Code, missing.Body.String())
-	require.Len(t, copies(), 1)
+	require.Empty(t, copies())
 	marked := send(currentToken, "classified-deliberate", contracts.ControllerDeliveryDeliberate)
 	require.Equal(t, http.StatusOK, marked.Code, marked.Body.String())
-	require.Len(t, copies(), 2)
+	stored := copies()
+	require.Len(t, stored, 1)
+	var item contracts.Envelope
+	require.NoError(t, json.Unmarshal(stored[0].Data, &item))
+	require.Equal(t, contracts.ControllerDeliveryDeliberate, item.DispatchDeliveryClass())
 }

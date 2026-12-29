@@ -66,8 +66,12 @@ type listenerRequest struct {
 	role, idempotencyKey string
 }
 
+func isListenerSendPath(path string) bool {
+	return path == "/v1/messages/send" || path == "/v1/messages/send/search-v1"
+}
+
 func (r listenerRequest) String() string {
-	if r.path == "/v1/messages/send" {
+	if isListenerSendPath(r.path) {
 		return fmt.Sprintf("%s %s (message %q to session %q role %q, key %q)", r.method, r.path, r.message, r.session, r.role, r.idempotencyKey)
 	}
 	return r.method + " " + r.path
@@ -84,7 +88,7 @@ func newListenerLog(t *testing.T, upstream string) *listenerLog {
 	l := &listenerLog{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		request := listenerRequest{method: r.Method, path: r.URL.Path}
-		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
+		if r.Method == http.MethodPost && isListenerSendPath(r.URL.Path) {
 			body, err := io.ReadAll(r.Body)
 			if err != nil {
 				t.Errorf("read a send at the listener's front: %v", err)
@@ -133,7 +137,7 @@ func (l *listenerLog) sendsOf(message string) []listenerRequest {
 	defer l.mu.Unlock()
 	var sends []listenerRequest
 	for _, request := range l.requests {
-		if request.path == "/v1/messages/send" && request.message == message {
+		if isListenerSendPath(request.path) && request.message == message {
 			sends = append(sends, request)
 		}
 	}

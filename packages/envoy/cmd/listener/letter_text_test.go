@@ -157,7 +157,7 @@ func refuseCopiesOf(cfg *listenerDeliveryHandlerConfig, origin, payload string) 
 func TestASecondHandOversLetterNamesTheSessionTheSenderAddressed(t *testing.T) {
 	t.Parallel()
 	const role, first, second, third, sender = "letter-hops", "ses_letter_first", "ses_letter_second", "ses_letter_third", "ses_letter_hop_sender"
-	rig := newSizedRig(t)
+	rig := newAdmittedSizedRig(t)
 	subject := formSubject(t, "INFRA", first)
 	item := listenerTestEnvelope(contracts.LegacyAgentSubject(first), "letter-hops-"+id.New())
 	item.SourceSession, item.Payload = sender, "the message of two hops"
@@ -184,7 +184,7 @@ func TestASecondHandOversLetterNamesTheSessionTheSenderAddressed(t *testing.T) {
 func TestTheLetterOfARepeatedRoleMessageSaysThatAHolderMayHaveTheFirst(t *testing.T) {
 	t.Parallel()
 	const role, holder, sender, calibration = "letter-repeat", "ses_repeat_holder", "ses_letter_repeat_sender", 300
-	rig := newSizedRig(t)
+	rig := newAdmittedSizedRig(t)
 	lane, own := bus.KeptRoleSubject(role), contracts.LegacyAgentSubject(holder)
 	message := func(payload int) contracts.Envelope {
 		item := listenerCopy(role, sender, "the message")

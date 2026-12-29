@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
@@ -18,11 +20,207 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
+
+func TestKeptRoleDeliberateCopyPassesBlockedRoutineCopy(t *testing.T) {
+	t.Parallel()
+	for _, fault := range []string{"gate_off", "holder_snapshot_failed", "authority_unavailable"} {
+		t.Run(fault, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			harness := newListenerDeliveryHarness(t)
+			cfg, client := harness.config, harness.client
+			const role, holder = "kept-reviewer", "ses_kept_cursor_holder"
+			_, _, err := harness.registry.SetRole(holder, cfg.machineID, role, false)
+			require.NoError(t, err)
+			lane := keptLane{role: role}
+			ordinary := keptLane{role: role, ordinaryOnly: true}
+			subject := contracts.LegacyAgentSubject(holder)
+
+			routine := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-routine-copy")
+			routine.EventID, routine.Source = routine.DedupeKey, "dispatch"
+			routine.ControllerDelivery = contracts.ControllerDeliveryRoutine
+			routine.Payload = `{"type":"issue.updated","issue_key":"TT-1"}`
+			since := time.Now().Truncate(time.Millisecond)
+			keep := bus.Keep{Since: since, For: time.Hour, Key: "original-kept-key", Origin: routine.Topic}
+			lane.keepFor = keep.For
+			first, err := client.PublishStoredAckKeptFor(ctx, lane.subject(), routine, routine.DedupeKey, keep)
+			require.NoError(t, err)
+			require.NotZero(t, first.Sequence)
+
+			cfg.controllerDeliveryGate = fault != "gate_off"
+			switch fault {
+			case "gate_off":
+				require.ErrorContains(t, cfg.checkRoleForwardDelivery(subject, routine), routine.EventID)
+			case "holder_snapshot_failed":
+				controller := contracts.ControllerRoleToken("tt")
+				_, err := registryRoleKV(t, harness.registry).Put(controller, []byte(`{"holder_session_id":7}`))
+				require.NoError(t, err)
+				_, err = roles.NewBuckets(client, roles.Windows{}).ReadControllerHolders(ctx)
+				require.ErrorContains(t, err, "read claim of "+controller)
+			case "authority_unavailable":
+				_, err := client.ControllerDeliveryState(ctx, holder)
+				require.ErrorIs(t, err, nats.ErrNoResponders)
+			}
+
+			walk := func(lane keptLane) error {
+				t.Helper()
+				head, err := readKeptLaneHead(ctx, client, lane)
+				require.NoError(t, err)
+				_, err = walkKeptRole(ctx, cfg, lane, holder, liveRoleActEntry, head, cfg.now, reportsInline)
+				return err
+			}
+			firstFailure := walk(lane)
+			copies, err := readStored(ctx, client, subject)
+			require.NoError(t, err)
+			require.Empty(t, copies, "the holder received the refused copy %s", routine.EventID)
+
+			deliberate := listenerTestEnvelope(routine.Topic, "kept-deliberate-copy")
+			deliberate.EventID, deliberate.Source = deliberate.DedupeKey, "dispatch"
+			deliberate.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+			later, err := client.PublishStoredAckKeptFor(ctx, lane.subject(), deliberate, deliberate.DedupeKey, keep)
+			require.NoError(t, err)
+			sources, err := readStored(ctx, client, lane.subject())
+			require.NoError(t, err)
+			require.Len(t, sources, 2)
+			require.Equal(t, first.Sequence, sources[0].Sequence)
+			require.Equal(t, later.Sequence, sources[1].Sequence)
+
+			retryFailure := walk(lane)
+			copies, err = readStored(ctx, client, subject)
+			require.NoError(t, err)
+			require.Len(t, copies, 1, "holder after passes: first error %v, retry error %v", firstFailure, retryFailure)
+			frame, err := roleframe.Read(copies[0].Data)
+			require.NoError(t, err)
+			require.Equal(t, deliberate.EventID, frame.Envelope().EventID)
+			require.Equal(t, contracts.ControllerDeliveryDeliberate, frame.Envelope().DispatchDeliveryClass())
+
+			parked, err := readStored(ctx, client, ordinary.subject())
+			require.NoError(t, err)
+			require.Len(t, parked, 1)
+			require.Greater(t, parked[0].Sequence, first.Sequence)
+			require.Equal(t, fmt.Sprintf("envoy.kept-ordinary.%d.1", first.Sequence), parked[0].MsgID)
+			require.Equal(t, keep.For, parked[0].Keep.For)
+			require.Equal(t, keep.Key, parked[0].Keep.Key)
+			require.Equal(t, since.UnixMilli(), parked[0].Keep.Since.UnixMilli())
+			require.Equal(t, keep.Origin, parked[0].Keep.Origin)
+			frame, err = roleframe.Read(parked[0].Data)
+			require.NoError(t, err)
+			require.Equal(t, routine, frame.Envelope())
+			_ = walk(ordinary)
+			ordinaryCursor, err := client.ReadKeptRoleCursorAt(ctx, role, ordinary.cursorSubject())
+			require.NoError(t, err)
+			require.Zero(t, ordinaryCursor.Cursor.Kept, "the retry must leave the parked copy owed")
+			sourceCursor, err := client.ReadKeptRoleCursorAt(ctx, role, lane.cursorSubject())
+			require.NoError(t, err)
+			require.Equal(t, later.Sequence, sourceCursor.Cursor.Kept)
+			copies, err = readStored(ctx, client, subject)
+			require.NoError(t, err)
+			require.Len(t, copies, 1, "retry of %s delivered another session copy", routine.EventID)
+		})
+	}
+}
+
+func TestKeptRoleDeliberateCopyPassesAnUnconfirmedRoutineForward(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	gate := dispatchstore.NewControllerDeliveryGate(storetest.Open(t).Pool)
+	require.NoError(t, gate.Initialize(ctx, nil))
+	_, uri := testnats.Start(t)
+	reader := bustest.Client(t, uri, answeredClient(t)...)
+	js, err := jetstream.New(reader.Conn)
+	require.NoError(t, err)
+	_, err = js.CreateStream(ctx, jetstream.StreamConfig{
+		Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Storage: jetstream.FileStorage,
+		Retention: jetstream.LimitsPolicy, AllowAtomicPublish: true,
+	})
+	require.NoError(t, err)
+	serveKeptControllerDelivery(t, reader, gate)
+
+	const role, holder = "kept-reviewer", "ses_kept_unconfirmed_holder"
+	lane := keptLane{role: role}
+	ordinary := keptLane{role: role, ordinaryOnly: true}
+	subject := contracts.LegacyAgentSubject(holder)
+	reads := bustest.StartUnreadableReads(t, uri)
+	replies := testnats.StartReplyHold(t, reads.URL())
+	writer := bustest.Client(t, replies.URL(), answeredClient(t)...)
+	harness := newListenerDeliveryHarnessOver(t, writer, reader.Conn, nil,
+		[]store.OpenOption{store.WithControllerDeliveryClaims(reader)})
+	_, claim, err := harness.registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
+		Role: role, SessionID: holder, MachineID: harness.config.machineID,
+	})
+	require.NoError(t, err)
+	require.Equal(t, holder, claim.HolderSessionID)
+	cfg := harness.config
+	cfg.controllerDeliveryGate = true
+	topic := contracts.RoleTopicPrefix + role
+	routine := listenerTestEnvelope(topic, "unconfirmed-kept-routine")
+	routine.EventID, routine.Source = routine.DedupeKey, "dispatch"
+	routine.ControllerDelivery = contracts.ControllerDeliveryRoutine
+	deliberate := listenerTestEnvelope(topic, "next-kept-deliberate")
+	deliberate.EventID, deliberate.Source = deliberate.DedupeKey, "dispatch"
+	deliberate.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	keep := bus.Keep{For: time.Hour}
+	_, err = reader.PublishStoredAckKeptFor(ctx, lane.subject(), routine, routine.DedupeKey, keep)
+	require.NoError(t, err)
+	later, err := reader.PublishStoredAckKeptFor(ctx, lane.subject(), deliberate, deliberate.DedupeKey, keep)
+	require.NoError(t, err)
+	walk := func(lane keptLane) error {
+		head, err := readKeptLaneHead(ctx, writer, lane)
+		if err != nil {
+			return err
+		}
+		_, err = walkKeptRole(ctx, cfg, lane, holder, liveRoleActEntry, head, time.Now, reportsInline)
+		return err
+	}
+
+	reads.Fail(bustest.SequenceRead, "", -1)
+	held := replies.Hold(subject)
+	done := make(chan error, 1)
+	go func() { done <- walk(lane) }()
+	testwait.Receive(t, "the broker reply after committing the routine copy", held.Withheld())
+	replies.Release()
+	committed, err := reader.LastStoredMessage(ctx, subject)
+	require.NoError(t, err)
+	var frame contracts.Envelope
+	require.NoError(t, json.Unmarshal(committed.Data, &frame))
+	require.Equal(t, routine.EventID, frame.EventID)
+	passErr := testwait.Receive(t, "the shared kept-role walk to complete", done)
+	require.True(t, slices.ContainsFunc(reads.Reads(), func(read bustest.StoredRead) bool {
+		return read.Unread && read.Seq == committed.Sequence
+	}), "the listener did not try to confirm the real committed effect")
+
+	copies, err := readStored(ctx, reader, subject)
+	require.NoError(t, err)
+	require.Len(t, copies, 2, "the unread routine acknowledgement stopped deliberate mail: %v", passErr)
+	require.NoError(t, passErr)
+	var nextFrame contracts.Envelope
+	require.NoError(t, json.Unmarshal(copies[1].Data, &nextFrame))
+	require.Equal(t, deliberate.EventID, nextFrame.EventID)
+	cursor, err := reader.ReadKeptRoleCursorAt(ctx, role, lane.cursorSubject())
+	require.NoError(t, err)
+	require.Equal(t, later.Sequence, cursor.Cursor.Kept)
+	parked, err := reader.LastStoredMessage(ctx, ordinary.subject())
+	require.NoError(t, err)
+	var parkedFrame contracts.Envelope
+	require.NoError(t, json.Unmarshal(parked.Data, &parkedFrame))
+	require.Equal(t, routine, parkedFrame)
+	require.True(t, parked.Keep.ForwardUnconfirmed)
+
+	reads.Heal()
+	require.NoError(t, walk(ordinary))
+	cursor, err = reader.ReadKeptRoleCursorAt(ctx, role, ordinary.cursorSubject())
+	require.NoError(t, err)
+	require.Equal(t, parked.Sequence, cursor.Cursor.Kept)
+	copies, err = readStored(ctx, reader, subject)
+	require.NoError(t, err)
+	require.Len(t, copies, 2, "recovering the routine copy must reconcile the original write")
+}
 
 func TestKeptRoleControllerDeliveryCommit(t *testing.T) {
 	t.Parallel()

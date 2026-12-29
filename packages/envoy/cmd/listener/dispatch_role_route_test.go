@@ -67,7 +67,7 @@ type watchedSend struct {
 
 func (s *sendWatch) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/messages/send" {
+		if r.URL.Path != sendRoute && r.URL.Path != "/v1/messages/send/search-v1" {
 			next.ServeHTTP(w, r)
 			return
 		}

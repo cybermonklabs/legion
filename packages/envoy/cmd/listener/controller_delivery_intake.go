@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -145,6 +147,14 @@ func (m *sessionRelays) controllerDeliveryFrame(ctx context.Context, sessionID, 
 		}
 		return framePasses()
 	}
+	if isOriginSizeNotice(sessionID, msg, item) {
+		if m.cfg.controllerDeliveryGate && item.DispatchDeliveryClass() == contracts.ControllerDeliveryRoutine && epoch != "" {
+			if verdict := m.ordinaryControllerDeliveryFrame(ctx, sessionID, streamID, msg, item, epoch); verdict.action == framePass {
+				return verdict
+			}
+		}
+		return frameDrops("origin_size_notice_refused")
+	}
 	switch item.DispatchDeliveryClass() {
 	case "":
 		if epoch == "" && !bus.RequiresControllerDeliveryClass(msg.Subject, item) {
@@ -163,6 +173,32 @@ func (m *sessionRelays) controllerDeliveryFrame(ctx context.Context, sessionID, 
 			slog.Any("error", bus.ControllerDeliveryClassError(msg.Subject, item)))
 	}
 	return frameGivesBack()
+}
+
+func isOriginSizeNotice(sessionID string, msg bus.SessionMessage, item contracts.Envelope) bool {
+	if item.Source != "envoy" || item.SourceSession != "" || item.Role != "" ||
+		msg.Subject != contracts.LegacyAgentSubject(sessionID) || item.Topic != msg.Subject {
+		return false
+	}
+	if digest, ok := strings.CutPrefix(item.DedupeKey, originSizeNoticeKeyPrefix); ok {
+		return isOriginSizeDigest(digest) && item.EventID == id.Keyed(item.DedupeKey)
+	}
+	digest, handed := strings.CutPrefix(item.DedupeKey, takenFrameKeyPrefix)
+	if !handed || !isOriginSizeDigest(digest) || !isOriginSizeDigest(item.EventID) ||
+		msg.Header.Get("Nats-Msg-Id") != handedOverMsgID(sessionID, item.EventID) {
+		return false
+	}
+	lines := strings.SplitN(item.Payload, "\n", 4)
+	return len(lines) == 4 && lines[1] == "The event ID of the message is "+item.SourceEventID+"." &&
+		lines[2] == originSizeNoticeExplanation && strings.HasSuffix(item.PayloadSummary, ": it is too large for the message bus.")
+}
+
+func isOriginSizeDigest(digest string) bool {
+	if len(digest) != 32 || digest != strings.ToLower(digest) {
+		return false
+	}
+	_, err := hex.DecodeString(digest)
+	return err == nil
 }
 
 func (m *sessionRelays) ordinaryControllerDeliveryFrame(

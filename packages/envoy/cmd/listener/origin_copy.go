@@ -30,6 +30,9 @@ const (
 	originCopyTooLargeLine = "listener ended a message whose copy is too large with the header that names the subject it was first published on"
 	originDroppedLine      = "listener sends a copy without the header that names the subject it was first published on, since only that header took it past the server's max payload"
 	publishersHandOverLine = "listener handed over a publisher's copy that was first published on an agent subject"
+
+	originSizeNoticeKeyPrefix   = rolenotice.KeyPrefix + "origin."
+	originSizeNoticeExplanation = "The message fits the message bus only without the header that says where it was first published. A reader needs that header to tell who may see the message, so Envoy does not deliver it without the header."
 )
 
 func newOriginCopiesTooLargeCounter(met *metrics.Registry) *metrics.FixedCounter {
@@ -117,14 +120,7 @@ func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerCon
 	level := slog.LevelError
 	if _, publishers := contracts.PublisherOf(e.item.Source); e.item.SourceSession != "" && !publishers {
 		letter, key := e.deadLetter(cfg.now())
-		refusal := deadLetterRefusal(e.item.SourceSession, letter)
-		if refusal == nil {
-			refusal = cfg.publishDeadLetter(ctx, letter.Topic, letter, key)
-			if refusal != nil && !forwardRefused(refusal) {
-				return fmt.Errorf("send %s the dead letter of its message %s to %s: %w", e.item.SourceSession, e.item.EventID, e.sentTo(), refusal)
-			}
-		}
-		if refusal != nil {
+		if refusal := publishOriginSizeNotice(ctx, cfg, e.item.SourceSession, letter, key); refusal != nil {
 			attrs = append(attrs, slog.String("dead_letter_refused", refusal.Error()))
 		} else {
 			level = slog.LevelWarn
@@ -135,8 +131,25 @@ func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerCon
 	return nil
 }
 
+func publishOriginSizeNotice(ctx context.Context, cfg listenerDeliveryHandlerConfig, sender string, letter contracts.Envelope, key string) error {
+	if err := deadLetterRefusal(sender, letter); err != nil {
+		return err
+	}
+	if !cfg.controllerDeliveryGate {
+		return fmt.Errorf("automatic origin-size notice requires controller delivery admission while %s is off", bus.ControllerDeliveryGateEnvVar)
+	}
+	letter.ControllerDelivery = contracts.ControllerDeliveryRoutine
+	if err := cfg.client.RelayFrameTooLarge(letter.Topic, letter, key, bus.Keep{}); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, roleForwardBound())
+	defer cancel()
+	_, err := cfg.client.PublishAutomaticEnvelope(ctx, sender, letter.Topic, letter, key, bus.Keep{})
+	return err
+}
+
 func (e endedOriginCopy) deadLetter(at time.Time) (contracts.Envelope, string) {
-	key := rolenotice.KeyPrefix + "origin." + id.Keyed(e.sentTo()+"\x00"+e.item.EventID)
+	key := originSizeNoticeKeyPrefix + id.Keyed(e.sentTo()+"\x00"+e.item.EventID)
 	addressed, received := e.told()
 	eventID := rolenotice.ShownEventID(e.item.EventID)
 	ended, remedy := "dropped", rolenotice.SendAgain(true, received != "")
@@ -157,7 +170,7 @@ func (e endedOriginCopy) deadLetter(at time.Time) (contracts.Envelope, string) {
 		Payload: strings.Join([]string{
 			"Envoy " + ended + " a message to " + addressed + " that names your session as its sender.",
 			"The event ID of the message is " + eventID + ".",
-			"The message fits the message bus only without the header that says where it was first published. A reader needs that header to tell who may see the message, so Envoy does not deliver it without the header.",
+			originSizeNoticeExplanation,
 			remedy,
 		}, "\n"),
 		TraceID: id.New(),

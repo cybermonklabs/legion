@@ -584,6 +584,8 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 				if sender == "dispatch" {
 					want = bus.KeptCopyDispatchDelivery
 					item.Source, item.SourceEventID, item.SourceSession = "dispatch", bus.DispatchPostEventID(deliveredPost), ""
+					item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+					item = item.ForBroker()
 				}
 				if kind := bus.ClassifyKeptCopy(item); kind != want {
 					t.Fatalf("the copy is kind %d, want %d, a copy that %s answers for", kind, want, sender)

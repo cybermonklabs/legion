@@ -45,6 +45,69 @@ func TestSearchIntakeRetainsAnUnconfirmedStoreAfterControllerClaim(t *testing.T)
 	searchIntakeStopsAtControllerClaim(t, false, true)
 }
 
+func TestSearchIntakeStaysPendingWithoutGuardedListener(t *testing.T) {
+	ctx := testwait.Context(t)
+	const recipient = "ses_search_floor_pending"
+	rig := newRoleRouteRig(t)
+	rig.register(t, recipient, "Search compatibility recipient")
+	var searchPosts, legacyPosts atomic.Int32
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/messages/send/search-v1":
+			searchPosts.Add(1)
+			writeJSONError(w, http.StatusNotFound, "not found")
+			return
+		case "/v1/messages/send":
+			legacyPosts.Add(1)
+		}
+		rig.listener.ServeHTTP(w, r)
+	}))
+	t.Cleanup(listener.Close)
+	token := accountTokenFile(t, rig.issuer.token(t, rigDispatchPrincipal))
+	database := migratedDispatchDatabase(t)
+	dispatch := &dispatchRig{database: database}
+	dispatch.dispatch = roleRouteDispatchMux(t, database, listener.URL, rig.warm.client, func(input *dispatchapi.DepsInput) {
+		presentAccountToken(input, token)
+		input.NewIssueSession = recipient
+		input.ControllerHolders = func(context.Context) (map[string]struct{}, error) { return nil, nil }
+		input.ControllerDeliveryGate = true
+	})
+	issue := dispatch.issueKey(t, "Search pending across the listener floor")
+	testwait.Until(t, "the Search intent relay to acquire its lease", func() (string, bool) {
+		token, _, err := duty.HoldToken(ctx, database.Pool, "dispatch-outbox")
+		return token, err == nil && strings.HasPrefix(token, model.SearchIntakeRelayTokenPrefix)
+	})
+
+	response := dispatch.asHuman(t, http.MethodPost, "/api/v2/issues/"+issue+"/search-intake",
+		map[string]string{"session": recipient, "body": "A Search offer awaiting a guarded listener"})
+	require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
+	post := decodeRigBody[rigMessage](t, response)
+	testwait.Eventually(t, "the transient Search refusal to be recorded", func() bool {
+		var intentState, attemptState, failure, envelope string
+		var scheduled bool
+		require.NoError(t, database.Pool.QueryRow(ctx, `
+			select i.state, d.state, coalesce(i.last_error, ''), coalesce(d.envelope_id, ''),
+			       i.next_attempt_at is not null and i.attempt_count > 0
+			from delivery_intents i
+			join message_deliveries d on d.message_id = i.post_id and d.attempt = i.attempt
+			where i.post_kind = 'message' and i.post_id = $1 and i.reason = $2`,
+			post.ID, model.IntentReasonSearchIntake).Scan(&intentState, &attemptState, &failure, &envelope, &scheduled))
+		require.Equal(t, model.IntentPending, intentState, failure)
+		require.Equal(t, model.DeliveryStatePending, attemptState, failure)
+		require.Empty(t, envelope)
+		if failure == "" {
+			return false
+		}
+		require.Contains(t, failure, "guarded Search send")
+		return scheduled
+	})
+	require.Positive(t, searchPosts.Load())
+	require.Zero(t, legacyPosts.Load())
+	copies, err := readStored(ctx, rig.warm.client, contracts.LegacyAgentSubject(recipient))
+	require.NoError(t, err)
+	require.Empty(t, copies)
+}
+
 func TestSearchIntakeHandoverChecksSuccessor(t *testing.T) {
 	t.Parallel()
 	for _, path := range []struct {
@@ -459,7 +522,7 @@ func searchIntakeUnconfirmedResponse(t *testing.T, listener http.Handler, holder
 	claimed := make(chan struct{})
 	endWait := sync.OnceFunc(func() { close(claimed) })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/messages/send" || responseReplaced.Load() {
+		if r.URL.Path != "/v1/messages/send/search-v1" || responseReplaced.Load() {
 			listener.ServeHTTP(w, r)
 			return
 		}

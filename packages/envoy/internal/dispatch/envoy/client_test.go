@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -793,6 +794,88 @@ func TestUnsubscribeReportsUnavailableListener(t *testing.T) {
 		t.Fatalf("500: err = %v, want ErrUnavailable", err)
 	}
 }
+
+func TestSearchSendRequiresTheVersionedListenerRoute(t *testing.T) {
+	const (
+		searchPath = "/v1/messages/send/search-v1"
+		recipient  = "ses_search_wire_floor"
+	)
+	for _, tc := range []struct {
+		name    string
+		guard   bool
+		status  int
+		capable bool
+		want    error
+	}{
+		{name: "gate off on an earlier listener", status: http.StatusNotFound, want: ErrControllerDeliveryUnavailable},
+		{name: "gate on on an earlier listener", guard: true, status: http.StatusNotFound, want: ErrControllerDeliveryUnavailable},
+		{name: "an earlier listener rejects the method", guard: true, status: http.StatusMethodNotAllowed, want: ErrControllerDeliveryUnavailable},
+		{name: "redirect to an unguarded route", guard: true, status: http.StatusTemporaryRedirect, want: ErrControllerDeliveryUnavailable},
+		{name: "a capable listener has no record of the recipient", guard: true, status: http.StatusNotFound, capable: true, want: ErrNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := make(chan []byte, 2)
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != searchPath {
+					t.Errorf("Search used %s %s instead of POST %s", r.Method, r.URL.Path, searchPath)
+					_, _ = w.Write([]byte(`{"event_id":"unguarded-copy"}`))
+					return
+				}
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Errorf("read Search request: %v", err)
+					return
+				}
+				requests <- body
+				switch {
+				case tc.capable:
+					w.Header().Set("Envoy-Search-Send", "1")
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(`{"error":"no live session ses_search_wire_floor"}`))
+				case tc.status == http.StatusTemporaryRedirect:
+					http.Redirect(w, r, "/v1/messages/send", tc.status)
+				default:
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(`{"error":"not found"}`))
+				}
+			}))
+			defer listener.Close()
+
+			sender := New(listener.URL, sendIdentity(t))
+			_, err := sender.Send(t.Context(), SendInput{
+				TargetSession: recipient, Message: "An automated Search offer",
+				IdempotencyKey: "search-wire-floor:aside", ControllerDelivery: contracts.ControllerDeliverySearch,
+				GuardAutomaticDelivery: tc.guard,
+			})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("Search send = %v, want %v", err, tc.want)
+			}
+			if tc.want == ErrControllerDeliveryUnavailable && (!errors.Is(err, ErrUnreachable) || errors.Is(err, ErrNotFound)) {
+				t.Fatalf("the unsupported route must leave Search retryable without entering the no-live-session path: %v", err)
+			}
+			if len(requests) != 1 {
+				t.Fatalf("the listener received %d Search requests, want one", len(requests))
+			}
+			body := <-requests
+			var wire map[string]any
+			if err := json.Unmarshal(body, &wire); err != nil {
+				t.Fatal(err)
+			}
+			if wire["search_intake"] != true || wire["handoff"] != false || wire["controller_delivery"] != "search" {
+				t.Fatalf("Search wire request = %s, want the legacy flag, handoff opt-out and Search class", body)
+			}
+			if guarded, _ := wire["guard_automatic_delivery"].(bool); guarded != tc.guard {
+				t.Fatalf("Search wire request = %s, want guard_automatic_delivery = %t", body, tc.guard)
+			}
+			if path := os.Getenv("ENVOY_SEARCH_REQUEST_CAPTURE"); path != "" && !tc.guard {
+				if err := os.WriteFile(path, body, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func TestRoleAndSendPreserveTheListenerDeliveryContract(t *testing.T) {
 	var sent map[string]any
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -15,12 +17,15 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -168,6 +173,13 @@ func searchIntakeRetriesClaimRead(t *testing.T, offline bool) {
 			return nil, nil
 		},
 	})
+	published := publisher.Published
+	if offline {
+		broker := newOfflineSearchPublisher(t, rig.database)
+		rig.served.deps.ControllerDeliveryGate = true
+		rig.served.deps.AgentPublisher = broker
+		published = func() []contracts.Envelope { return storedOfflineSearchCopies(t, broker, session) }
+	}
 	settings := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/settings/new-issue", nil, "alice")
 	if settings.Code != http.StatusOK {
 		t.Fatalf("read Search settings: %d %s", settings.Code, settings.Body)
@@ -212,7 +224,7 @@ func searchIntakeRetriesClaimRead(t *testing.T, offline bool) {
 	if offline {
 		wantSends, intentState, attemptState = 1, model.IntentQueued, model.DeliveryStateQueued
 	}
-	if sends, queued := rig.listened.sendsOf(body), publisher.Published(); len(sends) != wantSends || len(queued) != 0 {
+	if sends, queued := rig.listened.sendsOf(body), published(); len(sends) != wantSends || len(queued) != 0 {
 		t.Fatalf("while claims were unavailable, listener requests = %v, queued copies = %v, want %d requests and no queued copy", sends, queued, wantSends)
 	}
 
@@ -228,11 +240,115 @@ func searchIntakeRetriesClaimRead(t *testing.T, offline bool) {
 	if sends := rig.listened.sendsOf(body); len(sends) != wantSends+1 || sends[len(sends)-1].session != session {
 		t.Fatalf("after the role read recovered, listener requests = %v, want %d with the last to %s", sends, wantSends+1, session)
 	}
-	queued := publisher.Published()
+	queued := published()
 	if offline && (len(queued) != 1 || queued[0].Topic != contracts.LegacyAgentSubject(session) || deref(attempts[0].EnvelopeID) != queued[0].EventID) {
 		t.Fatalf("the original attempt queued %v, want the recorded envelope for %s", queued, session)
 	} else if !offline && len(queued) != 0 {
 		t.Fatalf("online intake also queued %v", queued)
+	}
+	if offline {
+		var committed int
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select count(*) from controller_delivery_reservations where session_id = $1 and result = $2`,
+			session, bus.DeliveryPermitCommitted).Scan(&committed); err != nil {
+			t.Fatal(err)
+		}
+		if committed != 1 {
+			t.Fatalf("the recovered Search delivery left %d committed reservations for %s, want one", committed, session)
+		}
+	}
+}
+
+func newOfflineSearchPublisher(t *testing.T, database *store.Store) *bus.Client {
+	t.Helper()
+	ctx := testwait.Context(t)
+	_, addr := testnats.Start(t)
+	client, err := bus.ConnectOwningStream([]string{addr}, bus.WithReplicas(1), bus.WithEnvironment(func(name string) (string, bool) {
+		if name == bus.ControllerDeliveryGateEnvVar {
+			return "on", true
+		}
+		return "", false
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	gate := store.NewControllerDeliveryGate(database.Pool)
+	if err := gate.Initialize(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	sub, err := client.ServeControllerDelivery(t.Context(), func(ctx context.Context, operation string, body []byte) bus.ControllerDeliveryAnswer {
+		var value any = struct{}{}
+		var err error
+		switch operation {
+		case bus.ControllerDeliveryStateOperation:
+			var request bus.ControllerDeliveryStateRequest
+			if err = json.Unmarshal(body, &request); err == nil {
+				value, err = gate.State(ctx, request.SessionID)
+			}
+		case bus.ControllerDeliveryReserveOperation:
+			var request bus.ControllerDeliveryReserveRequest
+			if err = json.Unmarshal(body, &request); err == nil {
+				err = gate.Reserve(ctx, request.SessionID, request.Epoch, request.Permit)
+			}
+		case bus.ControllerDeliveryFinishOperation:
+			var request bus.ControllerDeliveryFinishRequest
+			if err = json.Unmarshal(body, &request); err == nil {
+				err = gate.FinishReservation(ctx, request.Permit, request.Result)
+			}
+		default:
+			err = fmt.Errorf("unexpected Search delivery operation %q", operation)
+		}
+		if err != nil {
+			answer := bus.ControllerDeliveryAnswer{Error: err.Error()}
+			if errors.Is(err, store.ErrControllerDeliveryMember) {
+				answer.Code = "ineligible"
+			}
+			return answer
+		}
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return bus.ControllerDeliveryAnswer{Error: err.Error()}
+		}
+		return bus.ControllerDeliveryAnswer{Value: encoded}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if err := client.Connection().FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+func storedOfflineSearchCopies(t *testing.T, client *bus.Client, recipient string) []contracts.Envelope {
+	t.Helper()
+	ctx := testwait.Context(t)
+	subject := contracts.LegacyAgentSubject(recipient)
+	var copies []contracts.Envelope
+	for next := uint64(1); ; {
+		stored, err := client.NextStoredMessage(ctx, subject, next)
+		if errors.Is(err, natsgo.ErrMsgNotFound) {
+			return copies
+		}
+		if err != nil {
+			t.Fatalf("read Search delivery to %s after sequence %d: %v", recipient, next, err)
+		}
+		var item contracts.Envelope
+		if err := json.Unmarshal(stored.Data, &item); err != nil {
+			t.Fatalf("decode Search copy at sequence %d: %v", stored.Sequence, err)
+		}
+		header, err := natsgo.DecodeHeadersMsg(stored.HeaderBlock)
+		if err != nil {
+			t.Fatalf("decode Search copy headers at sequence %d: %v", stored.Sequence, err)
+		}
+		if item.Source != "dispatch" || item.DispatchDeliveryClass() != contracts.ControllerDeliverySearch || header.Get(bus.ControllerDeliveryEpochHeader) == "" {
+			t.Fatalf("Search delivery to %s at sequence %d has source %q, class %q and epoch %q",
+				recipient, stored.Sequence, item.Source, item.DispatchDeliveryClass(), header.Get(bus.ControllerDeliveryEpochHeader))
+		}
+		copies = append(copies, item)
+		next = stored.Sequence + 1
 	}
 }
 

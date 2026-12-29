@@ -448,6 +448,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	}
 	observeAcceptedControllerFeeds(ctx, deps, events)
 	resolveRoleHolders(ctx, deps, events)
+	planMentionCopyOrder(ctx, deps, events)
 	chains := planChains(events)
 
 	changed := deps.Publisher.ConnectionChanged()
@@ -836,14 +837,13 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 		if (dest.forward != nil && dest.forward.skip != "") || event.skippedSubject(dest.subject) {
 			continue
 		}
-		key := dest.key()
+		key := dest.orderKey(event)
+		prefix, _ := model.OwedDestinationParts(key)
 		switch {
-		case dest.intent != nil:
-			if role := intentRole(*dest.intent); role != "" {
-				key = contracts.RoleTopicPrefix + role
-			}
+		case dest.intent != nil && intentRole(*dest.intent) != "":
+			key = prefix + contracts.RoleTopicPrefix + intentRole(*dest.intent)
 		case dest.role != "":
-			key = subjectnames.OldForm(dest.subject)
+			key = prefix + subjectnames.OldForm(dest.subject)
 		case key == ownerTopicKey:
 			key = model.OwedTopicFamily
 		}

@@ -51,9 +51,10 @@ type destination struct {
 	// under the failed mention's key where the newest ended failed, and holds it where one is
 	// still pending. A copy that decision skips settles in sendState skipped, which sends nothing
 	// and records nothing.
-	postIntentComment string
-	postIntentTargets []string
-	messageReplyID    string
+	postIntentComment     string
+	postIntentTargets     []string
+	mentionCopyDeliberate *bool
+	messageReplyID        string
 	// followsThread is whether this copy of a comment event goes to a session because it follows
 	// the comment's thread, which the copy says (followerFrame).
 	followsThread bool
@@ -85,15 +86,10 @@ func recordedKeyLane(key string) string {
 	return key
 }
 
-// key is the destination's key (destinationKey). A role route's forward goes to its holder's agent
-// subject, so its key is that subject, the key of every other route to the same session: a role
-// forward and a session, author or follower route to one session share one chain, and an earlier
-// event whose role route has not reached the holder holds the holder's later events back. What the
-// role route records once reached is its role topic, not the holder's subject: a role route reached
-// is reached for good, so a retry of its event skips the forward even when the role has moved to
-// another holder since, and the role topic is the one subject every later read of the event knows
-// that route by (planChains, resolveRoleHolders). A role route with no holder known - its claim
-// could not be read, or churned - is keyed on its role topic.
+// key names the destination's subject family. A role forward uses its holder's agent subject so
+// it shares order with other routes to that session in the same delivery class. A role without
+// a resolved holder uses its own topic. Successful role delivery always records the role topic,
+// so a retry does not repeat the forward when the holder changes (planChains, resolveRoleHolders).
 func (d destination) key() string {
 	if d.intent != nil {
 		return intentKey(*d.intent, d.intentHolder)
@@ -102,6 +98,17 @@ func (d destination) key() string {
 		return contracts.LegacyAgentSubject(d.forward.holder)
 	}
 	return destinationKey(d.subject)
+}
+
+func (d destination) orderKey(event *batchEvent) string {
+	key := d.key()
+	if d.mentionCopyDeliberate != nil && *d.mentionCopyDeliberate {
+		return key
+	}
+	if d.intent == nil && guardedDestination(event, d) {
+		return routineOutboxKey(key)
+	}
+	return key
 }
 
 type batchEvent struct {
@@ -194,8 +201,8 @@ const (
 	// still being sent to that session, and the copy behind it cannot be decided until that
 	// mention settles (decidePostIntentCopy, errIntentCopyWaits, D4). Nothing was offered to
 	// NATS and nothing failed, so the event settles blocked rather than backed off (settleEvent):
-	// no attempt is counted, no publish failure is counted and no ERROR is logged. The destination
-	// is still owed, and the rest of its chain is held behind it, as a failed send holds it.
+	// no attempt or failure is counted. The destination is still owed. Its chain waits except
+	// when the relay found it belongs to a different chain.
 	waiting
 )
 
@@ -301,10 +308,13 @@ func (s *chainSend) sent() bool {
 	return !s.fenced
 }
 
-// passed reports whether the chain goes on past this send: its destination was reached, NATS
-// refused it for good, or the batch made no send to it at all (skipped). Every other state -
-// unsent, held, failed, lost - stops the chain where it is.
+// passed reports whether the chain goes on past this send. A reclassified intent stays pending
+// in its new lane, so its old chain goes on as it does past a reached, refused or skipped send.
 func (s *chainSend) passed() bool {
+	if s.state == waiting {
+		_, orderChanged := errors.AsType[*model.IntentOrderChanged](s.err)
+		return orderChanged || errors.Is(s.err, errMentionCopyOrderChanged)
+	}
 	return s.state == reached || s.state == refused || s.state == skipped
 }
 
@@ -351,6 +361,8 @@ type chain struct {
 // it has. A destination that stalls - its send failed, its event is waiting out a back-off with
 // that destination unreached, or its copy waits on a mention - holds back that destination's later
 // events of that owner, and nothing else unless it is the owner's topic family.
+// Routine and deliberate copies on a session subject have different keys, including role and
+// intent routes to the same session. The publisher records pending debt using the same class.
 //
 // The owner's topic family holds back every key. Each session that follows the owner receives on
 // that family beside its own agent subject, and its relay hands it both in stream order, so a later
@@ -438,7 +450,7 @@ func planChains(events []*batchEvent) []*chain {
 				}
 				continue
 			}
-			key := dest.key()
+			key := dest.orderKey(event)
 			if !event.due {
 				if _, ok := blocked[event.owner][key]; !ok {
 					blocked[event.owner][key] = blocker{until: event.nextAttempt}
@@ -484,7 +496,7 @@ func planChains(events []*batchEvent) []*chain {
 				if event.delivered.has(dest.subject) {
 					continue
 				}
-				hold.named[dest.key()] = struct{}{}
+				hold.named[dest.orderKey(event)] = struct{}{}
 			}
 			for key := range event.delivered {
 				hold.named[recordedKeyLane(key)] = struct{}{}
@@ -493,6 +505,27 @@ func planChains(events []*batchEvent) []*chain {
 		}
 	}
 	return chains
+}
+
+func planMentionCopyOrder(ctx context.Context, deps Deps, events []*batchEvent) {
+	for _, event := range events {
+		if !deliberateMentionActor(event.event.Actor.Kind) {
+			continue
+		}
+		for index := range event.destinationsOf {
+			dest := &event.destinationsOf[index]
+			if dest.postIntentComment == "" || dest.forward != nil || event.delivered.has(dest.subject) ||
+				!guardedDestination(event, *dest) {
+				continue
+			}
+			session, ok := subjectnames.AgentSession(dest.subject)
+			if !ok {
+				continue
+			}
+			copy, _ := decidePostIntentCopy(ctx, deps, dest.postIntentComment, session, dest.postIntentTargets)
+			dest.mentionCopyDeliberate = new(copy.deliberate(event.event))
+		}
+	}
 }
 
 // sendChains runs chains through sender, one window: the first send of every chain at once, in the
@@ -593,7 +626,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			if send.dest.intent == nil || (send.after != nil && !send.after.passed()) || stopped || ctx.Err() != nil {
 				return
 			}
-			send.turn = model.NewSendTurn(c.sends[k-1].turn)
+			send.turn = model.NewIntentSendTurn(c.sends[k-1].turn, send.dest.intent.ID)
 			send.answer = relayIntentDestination(ctx, deps, hold, holder, *send.dest.intent, send.turn)
 			send.launchedAhead = true
 		}
@@ -615,7 +648,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			// A send launched ahead is relaying already, its answer unread: the chain takes it on
 			// as its next as it is.
 			if !send.launchedAhead {
-				send.turn = model.NewSendTurn(nil)
+				send.turn = model.NewIntentSendTurn(nil, send.dest.intent.ID)
 				send.answer = relayIntentDestination(ctx, deps, hold, holder, *send.dest.intent, send.turn)
 			}
 			inflight = append(inflight, c)
@@ -770,9 +803,17 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		send := c.sends[c.next]
 		send.err = err
 		send.fenced = errors.Is(err, bus.ErrWindowDeadline) || errors.Is(err, errIntentFenced)
+		orderChange, orderChanged := errors.AsType[*model.IntentOrderChanged](err)
 		switch {
 		case send.state == skipped, send.state == waiting:
 			// No send was made. The copy was suppressed or it waits for a mention.
+		case send.dest.intent != nil && orderChanged:
+			// The relay took a value copy and has returned. This pointer is shared with the
+			// event's destinations, so its remaining debt is recorded under the current class.
+			send.dest.intent.ControllerDelivery = orderChange.Class
+			send.state = waiting
+		case errors.Is(err, model.ErrEarlierDeliberateIntent), errors.Is(err, errMentionCopyOrderChanged):
+			send.state = waiting
 		case err == nil:
 			if send.standIn != nil {
 				// Logged here, where the stand-in is answered, rather than where it was made:
@@ -868,7 +909,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		}
 		c.next++
 		switch {
-		case send.state == failed, send.state == waiting:
+		case send.state == failed, send.state == waiting && !send.passed():
 			holdRest(c, send.event)
 		case !send.passed():
 			c.next = len(c.sends)

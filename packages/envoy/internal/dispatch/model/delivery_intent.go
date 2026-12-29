@@ -3,10 +3,14 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // DeliveryIntent is one row of delivery_intents: one delivery of one post to one addressee, which
@@ -72,6 +76,12 @@ type DeliveryIntent struct {
 	// PastBound is no column of delivery_intents: the outbox reads it from the database's clock
 	// when it selects an intent, and the relay checks the clock again before sending.
 	PastBound bool
+	// ControllerDelivery is the outbox's read-time class for ordering, empty if unclassified.
+	ControllerDelivery string
+	// ControllerDeliveryRead is true when the outbox selected a class, including an unknown class.
+	ControllerDeliveryRead bool
+	// OrderTurn identifies the predecessors already enforced by the outbox's send turn.
+	OrderTurn *SendTurn
 }
 
 // GivesUp reports whether the intent had reached its bound when the outbox read it.
@@ -82,6 +92,42 @@ func (intent DeliveryIntent) GivesUp() bool {
 // IntentMaxRetryAge is the bound from an intent's commit. An intent still pending at the bound
 // settles failed without another send, whether or not it was tried before.
 const IntentMaxRetryAge = 24 * time.Hour
+
+// IntentPastBoundSQL tests whether a delivery_intents row has reached the relay's retry bound.
+func IntentPastBoundSQL(row string) string {
+	return fmt.Sprintf("(%s.created_at <= now() - interval '%d seconds')", row, IntentMaxRetryAge/time.Second)
+}
+
+// NewerPendingIntentSQL tests whether a newer pending attempt holds this exact delivery's key.
+func NewerPendingIntentSQL(row string) string {
+	return `exists (
+		      select 1 from delivery_intents newer
+		      where newer.post_kind = ` + row + `.post_kind
+		        and newer.post_id = ` + row + `.post_id
+		        and newer.target = ` + row + `.target
+		        and newer.dedupe_id = ` + row + `.dedupe_id
+		        and newer.state = 'pending'
+		        and newer.attempt > ` + row + `.attempt
+		  )`
+}
+
+// EarlierPendingIntentSQL reads earlier intents that can hold the row's ordering position.
+// filter further selects which of the earlier rows the caller cannot already order.
+func EarlierPendingIntentSQL(row, filter string) string {
+	return fmt.Sprintf(`exists (
+		      select 1 from delivery_intents earlier
+		      where earlier.state = 'pending'
+		        and %s
+		        and not %s
+		        and earlier.target = %s.target
+		        and %s = %s
+		        and coalesce(earlier.event_owner, '') = coalesce(%s.event_owner, '')
+		        and (coalesce(earlier.event_seq, 0), coalesce(earlier.event_id, 0), earlier.created_at, earlier.id)
+		          < (coalesce(%s.event_seq, 0), coalesce(%s.event_id, 0), %s.created_at, %s.id)
+		        and not %s
+		  )`, filter, IntentPastBoundSQL("earlier"), row, IntentDeliveryClassSQL("earlier"), IntentDeliveryClassSQL(row),
+		row, row, row, row, row, NewerPendingIntentSQL("earlier"))
+}
 
 // The kinds of post a delivery intent delivers (DeliveryIntent.PostKind).
 const (
@@ -99,6 +145,86 @@ const (
 	IntentReasonBroadcast    = "broadcast"
 	IntentReasonSearchIntake = "search-intake"
 )
+
+type intentActorClass struct {
+	kind  string
+	class string
+}
+
+var addressedIntentActorClasses = []intentActorClass{
+	{"user", contracts.ControllerDeliveryDeliberate},
+	{"session", contracts.ControllerDeliveryDeliberate},
+	{"system", contracts.ControllerDeliveryRoutine},
+}
+
+var intentDeliveryRules = [...]struct {
+	postKind string
+	reason   string
+	class    string
+	actors   []intentActorClass
+}{
+	{IntentPostMessage, IntentReasonSearchIntake, contracts.ControllerDeliverySearch, nil},
+	{IntentPostMessage, IntentReasonDirect, "", addressedIntentActorClasses},
+	{IntentPostComment, IntentReasonMention, "", addressedIntentActorClasses},
+	{IntentPostBroadcast, IntentReasonBroadcast, "", []intentActorClass{{"user", contracts.ControllerDeliveryDeliberate}}},
+}
+
+// ClassifyIntentDelivery returns the class the relay may send, or empty for an unknown combination.
+func ClassifyIntentDelivery(intent DeliveryIntent, actor Actor) string {
+	for _, rule := range intentDeliveryRules {
+		if intent.PostKind != rule.postKind || intent.Reason != rule.reason {
+			continue
+		}
+		if rule.class != "" {
+			return rule.class
+		}
+		for _, allowed := range rule.actors {
+			if actor.Kind == allowed.kind {
+				return allowed.class
+			}
+		}
+	}
+	return ""
+}
+
+// IntentDeliveryClassSQL classifies a delivery_intents row for ordering using the relay's
+// exact attempt requester when present and the post author otherwise. The relay checks its
+// authoritative actor again at send time.
+// The comment relay treats a JSON null requester as absent. The message relay does so only for SQL NULL.
+func IntentDeliveryClassSQL(row string) string {
+	var sql strings.Builder
+	sql.WriteString("(case")
+	for _, rule := range intentDeliveryRules {
+		fmt.Fprintf(&sql, " when %s.post_kind = '%s' and %s.reason = '%s' then ", row, rule.postKind, row, rule.reason)
+		if rule.class != "" {
+			fmt.Fprintf(&sql, "'%s'", rule.class)
+			continue
+		}
+		sql.WriteString("case ")
+		sql.WriteString(intentActorKindSQL(row, rule.postKind))
+		for _, actor := range rule.actors {
+			fmt.Fprintf(&sql, " when '%s' then '%s'", actor.kind, actor.class)
+		}
+		sql.WriteString(" else '' end")
+	}
+	sql.WriteString(" else '' end)")
+	return sql.String()
+}
+
+func intentActorKindSQL(row, postKind string) string {
+	if postKind == IntentPostComment {
+		return fmt.Sprintf(`(
+			select coalesce(nullif(a.requested_by, 'null'::jsonb), p.author) ->> 'kind'
+			from comment_deliveries a join comments p on p.id = a.comment_id
+			where a.comment_id = %[1]s.post_id and a.target = %[1]s.target and a.attempt = %[1]s.attempt
+		)`, row)
+	}
+	return fmt.Sprintf(`(
+		select coalesce(a.requested_by, p.author) ->> 'kind'
+		from message_deliveries a join messages p on p.id = a.message_id
+		where a.message_id = %[1]s.post_id and a.attempt = %[1]s.attempt
+	)`, row)
+}
 
 // SearchIntakeRelayTokenPrefix starts the outbox hold token of a relay that reads
 // IntentReasonSearchIntake; the database refuses a search intake while no such relay holds the
@@ -156,6 +282,19 @@ type IntentOutcome struct {
 	Error             string
 	AwaitsRoleService bool
 }
+
+// IntentOrderChanged leaves the attempt pending for the outbox to select under Class.
+// The relay made no send and its old ordering lane can continue.
+type IntentOrderChanged struct {
+	Class string
+}
+
+func (e *IntentOrderChanged) Error() string {
+	return fmt.Sprintf("delivery intent now reads as class %q", e.Class)
+}
+
+// ErrEarlierDeliberateIntent leaves this intent pending behind a predecessor missing from its turn.
+var ErrEarlierDeliberateIntent = errors.New("an earlier deliberate delivery intent still holds this recipient")
 
 // RelayFunc relays one delivery intent: it sends the intent's post to its addressee through the
 // Envoy listener and settles the intent and its attempt row on the answer (dispatch://INFRA-7343).
@@ -228,6 +367,7 @@ func (f Fence) Delivered(destination string) {
 // behind a send that did not settle.
 type SendTurn struct {
 	after    *SendTurn
+	intentID string
 	released chan struct{}
 	once     sync.Once
 	sent     bool
@@ -241,6 +381,27 @@ var ErrSendTurnStopped = errors.New("delivery intent relay: an earlier intent on
 // it, nil for the first intent of the chain.
 func NewSendTurn(after *SendTurn) *SendTurn {
 	return &SendTurn{after: after, released: make(chan struct{})}
+}
+
+// NewIntentSendTurn associates a turn with the intent the outbox put in that lane.
+func NewIntentSendTurn(after *SendTurn, intentID string) *SendTurn {
+	turn := NewSendTurn(after)
+	turn.intentID = intentID
+	return turn
+}
+
+// EarlierIntentIDs returns the predecessors whose sends Await already orders before this turn.
+func (t *SendTurn) EarlierIntentIDs() []string {
+	if t == nil {
+		return nil
+	}
+	var ids []string
+	for before := t.after; before != nil; before = before.after {
+		if before.intentID != "" {
+			ids = append(ids, before.intentID)
+		}
+	}
+	return ids
 }
 
 // Await waits for t's turn: it answers nil at once for a nil turn or the first of its chain, nil

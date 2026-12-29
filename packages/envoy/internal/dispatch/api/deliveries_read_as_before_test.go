@@ -929,6 +929,9 @@ func newReadAsBeforeListener(t *testing.T, sessions map[string]readAsBeforeSessi
 				}
 			}
 			_ = json.NewEncoder(w).Encode(rows)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send/search-v1":
+			w.Header().Set("Envoy-Search-Send", "1")
+			listener.writeSend(t, w, r)
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			listener.writeSend(t, w, r)
 		default:

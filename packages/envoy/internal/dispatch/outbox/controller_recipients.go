@@ -86,10 +86,6 @@ func (d *destinations) allowsRoutineSession(sessionID string) bool {
 		d.want.copyPolicy = true
 		return true
 	}
-	if d.unread != nil {
-		d.copyErr = d.unread
-		return false
-	}
 	return !d.controllerSession(sessionID)
 }
 

@@ -17,7 +17,8 @@ type Querier interface {
 func Holder(
 	ctx context.Context, db Querier, eventID int64, key string, holds func(ctx context.Context, role string) bool,
 ) (*model.MentionCopyHolder, error) {
-	rows, err := db.Query(ctx, model.MentionCopyRuleSQL, eventID, key)
+	prefix, _ := model.OwedDestinationParts(key)
+	rows, err := db.Query(ctx, model.MentionCopyRuleSQL, eventID, key, prefix)
 	if err != nil {
 		return nil, fmt.Errorf("read the earlier event that holds event %d's copy for %s: %w", eventID, key, err)
 	}
@@ -33,7 +34,8 @@ func Holder(
 		if o.roleTopic == "" {
 			return &o.by, nil
 		}
-		if role, ok := subjectnames.RoleClaim(o.roleTopic); ok && holds != nil && holds(ctx, role) {
+		_, subject := model.OwedDestinationParts(o.roleTopic)
+		if role, ok := subjectnames.RoleClaim(subject); ok && holds != nil && holds(ctx, role) {
 			return &o.by, nil
 		}
 	}

@@ -639,9 +639,10 @@ type standInListener struct {
 	roleOutages map[string]bool
 	// held is the gate of each idempotency key whose sends the stand-in holds (hold), closed
 	// when the test releases it.
-	held      map[string]chan struct{}
-	sends     []standInSend
-	envelopes int
+	held       map[string]chan struct{}
+	refuseSend func(listenerwire.SendRequest) bool
+	sends      []standInSend
+	envelopes  int
 }
 
 // standInSend is one send the stand-in took: the session and the role it named, its idempotency
@@ -671,9 +672,16 @@ func (s standInSend) String() string {
 // as answers says, and the roles holders names, each held by its session.
 func newStandInListener(t *testing.T, answers, holders map[string]string) *standInListener {
 	t.Helper()
+	return newStandInListenerWithRefusal(t, answers, holders, nil)
+}
+
+func newStandInListenerWithRefusal(
+	t *testing.T, answers, holders map[string]string, refuse func(listenerwire.SendRequest) bool,
+) *standInListener {
+	t.Helper()
 	l := &standInListener{
 		lanes: newAgentLanes(), answers: map[string]string{}, holders: map[string]string{},
-		roleOutages: map[string]bool{}, held: map[string]chan struct{}{},
+		roleOutages: map[string]bool{}, held: map[string]chan struct{}{}, refuseSend: refuse,
 	}
 	maps.Copy(l.answers, answers)
 	maps.Copy(l.holders, holders)
@@ -800,6 +808,14 @@ func (l *standInListener) writeSend(t *testing.T, w http.ResponseWriter, r *http
 	envelope := fmt.Sprintf("envelope-%s-%d", send.TargetSession, l.envelopes)
 	l.mu.Unlock()
 	switch {
+	case l.refuseSend != nil && l.refuseSend(send):
+		taken.answered = sendOutage
+		record(taken)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(listenerwire.APIError{
+			Code: listenerwire.CodeControllerDeliveryUnavailable, Error: "controller delivery authority is unavailable",
+		})
+		return
 	case answer == answersModeRefused:
 		taken.answered = sendModeRefused
 		record(taken)

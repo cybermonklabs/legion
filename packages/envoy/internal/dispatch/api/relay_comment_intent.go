@@ -100,10 +100,6 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		}
 		return relayAttemptState{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return relayAttemptState{}, err
-	}
-
 	state := relayAttemptState{claim: attemptClaim{attempt: attempt.Attempt, claimedAt: renewed}}
 	switch {
 	case commentDeleted:
@@ -115,6 +111,18 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	case deliveredLater:
 		state.refuseReason = mentionSupersededError
 		c.superseded = true
+	default:
+		if intent.ControllerDeliveryRead && !intent.GivesUp() {
+			if class := model.ClassifyIntentDelivery(intent, c.actor); class != intent.ControllerDelivery {
+				return relayAttemptState{}, &model.IntentOrderChanged{Class: class}
+			}
+		}
+		if err := checkDeliberateIntentOrder(ctx, tx, intent); err != nil {
+			return relayAttemptState{}, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return relayAttemptState{}, err
 	}
 	return state, nil
 }

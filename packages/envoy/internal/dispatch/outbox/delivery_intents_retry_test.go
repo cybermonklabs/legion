@@ -2,8 +2,10 @@ package outbox
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // mentionSupersededText is the cause the base settles an attempt with when a later attempt of the
@@ -219,4 +222,129 @@ func TestARetryIsSentAtOnceBesideAPendingAttempt(t *testing.T) {
 			t.Fatalf("attempt 1's intent settled as %+v, want sent by its answer", settled)
 		}
 	})
+}
+
+func TestDeliberateIntentWaitsForAnEarlierMentionRetriedBeforeClaim(t *testing.T) {
+	t.Parallel()
+	const session = "s-mention-promoted-before-claim"
+	const target = "session:" + session
+	for _, tc := range []struct {
+		name    string
+		batch   bool
+		message bool
+	}{
+		{name: "pass_mention_then_mention"},
+		{name: "batch_mention_then_message", batch: true, message: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
+			rig := newRelayRig(t, listener)
+			exec := func(sql string, args ...any) {
+				t.Helper()
+				if _, err := rig.database.Pool.Exec(ctx, sql, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			firstPost := rig.mention(t, "The earlier mention.", nil, target)
+			var nextPost string
+			if tc.message {
+				nextPost = createdID(t, "later deliberate message", dispatchAs(t, rig.handler, http.MethodPost,
+					"/api/v1/issues/"+relayIssue+"/messages", map[string]any{"target": target, "delivery": "steer", "body": "Later."}))
+			} else {
+				nextPost = rig.mention(t, "The later deliberate mention.", nil, target)
+			}
+			first := requireCommittedIntents(t, rig.database, firstPost, 1)[0]
+			next := requireCommittedIntents(t, rig.database, nextPost, 1)[0]
+			if first.EventID == nil || next.EventID == nil || first.EventOwner == "" || first.EventOwner != next.EventOwner ||
+				first.Target != target || next.Target != target || first.EventSeq >= next.EventSeq || next.ClaimedAt == nil {
+				t.Fatalf("want ordered intents of one owner and target with a claim on the later intent, got %+v and %+v", first, next)
+			}
+			exec(`update delivery_intents set claimed_at = now() - $2::interval where id = $1`, first.ID, 2*model.DeliveryClaimLapse)
+			exec(`update comment_deliveries set requested_by = '{"kind":"system","id":"dispatch"}',
+				claimed_at = (select claimed_at from delivery_intents where id = $2)
+				where comment_id = $1 and target = $3 and attempt = $4`, firstPost, first.ID, target, first.Attempt)
+			if !tc.batch {
+				exec(`update events set published_at = now() where id in ($1, $2)`, *first.EventID, *next.EventID)
+			}
+
+			firstEntered, nextEntered := make(chan struct{}, 1), make(chan struct{}, 1)
+			resumeFirst, resumeNext := make(chan struct{}), make(chan struct{})
+			var firstPaused, nextPaused, nextReturned atomic.Bool
+			deps := rig.deps(t)
+			deps.Intents = func(ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence) (model.IntentOutcome, error) {
+				var entered chan<- struct{}
+				var resume <-chan struct{}
+				switch {
+				case intent.ID == first.ID && firstPaused.CompareAndSwap(false, true):
+					entered, resume = firstEntered, resumeFirst
+				case intent.ID == next.ID && nextPaused.CompareAndSwap(false, true):
+					entered, resume = nextEntered, resumeNext
+					defer nextReturned.Store(true)
+				}
+				if entered != nil {
+					entered <- struct{}{}
+					select {
+					case <-resume:
+					case <-ctx.Done():
+						return model.IntentOutcome{}, ctx.Err()
+					}
+				}
+				return rig.relay(ctx, intent, turn, fence)
+			}
+			box := holding(t, deps)
+			run := func() error {
+				if tc.batch {
+					end, err := scanBatch(ctx, box.deps, unfenced{}, box.instance)
+					if err == nil && (end.fenced || end.natsLost) {
+						err = fmt.Errorf("event batch ended %+v", end)
+					}
+					return err
+				}
+				_, failed, fenced, _ := box.relayDueIntents(ctx, unfenced{}, false)
+				if failed || fenced {
+					return fmt.Errorf("intent pass failed=%t fenced=%t", failed, fenced)
+				}
+				return nil
+			}
+			finished := make(chan error, 1)
+			go func() { finished <- run() }()
+			testwait.Receive(t, "earlier routine admission before claim", firstEntered)
+			testwait.Receive(t, "later deliberate admission before claim", nextEntered)
+			response := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/comments/"+firstPost+"/deliveries",
+				map[string]any{"target": target, "delivery": first.Delivery})
+			if attempt := createdAttempt(t, "the earlier mention's Retry", response); attempt != first.Attempt {
+				t.Fatalf("Retry opened attempt %d, want the original attempt %d", attempt, first.Attempt)
+			}
+			retried := requireCommittedIntents(t, rig.database, firstPost, 1)[0]
+			if retried.ID != first.ID || retried.DedupeID != first.DedupeID || retried.ClaimedAt == nil {
+				t.Fatalf("the Retry left %+v, want the same pending intent and dedupe key", retried)
+			}
+			close(resumeNext)
+			waitFor(t, "the later relay to return or renew its claim while the earlier relay is paused", func() bool {
+				read := intentByID(t, rig.database, next.ID)
+				return nextReturned.Load() || (read.ClaimedAt != nil && !read.ClaimedAt.Equal(*next.ClaimedAt))
+			})
+			got := intentByID(t, rig.database, next.ID)
+			if got.State != model.IntentPending || got.FirstTriedAt != nil || got.AttemptCount != 0 ||
+				got.ClaimedAt == nil || !got.ClaimedAt.Equal(*next.ClaimedAt) ||
+				len(listener.sendsUnder(next.DedupeID)) != 0 {
+				t.Fatalf("the later intent crossed the earlier committed Retry: state=%+v sends=%v", got, listener.sendsUnder(next.DedupeID))
+			}
+			close(resumeFirst)
+			if err := testwait.Receive(t, "first stale pass to return", finished); err != nil {
+				t.Fatal(err)
+			}
+			if tc.batch {
+				dueNow(t, rig.database, *first.EventID)
+				dueNow(t, rig.database, *next.EventID)
+			}
+			if err := run(); err != nil {
+				t.Fatal(err)
+			}
+			rig.requireSentInOrder(t, session, []model.DeliveryIntent{first, next})
+		})
+	}
 }

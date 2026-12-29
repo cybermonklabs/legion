@@ -10,6 +10,37 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+func routineOutboxKey(key string) string {
+	return model.OwedRoutineTargetPrefix + key
+}
+
+func outboxSubjectKey(key string) string {
+	_, subject := model.OwedDestinationParts(key)
+	return subject
+}
+
+// guardedDestination keeps a copy that needs admission off the deliberate destination's
+// chain. A fallback that later borrows a mention's dedupe key carries that evidence only
+// after the mention settles. Its pending copy still belongs with the guarded deliveries.
+func guardedDestination(event *batchEvent, dest destination) bool {
+	item := event.item
+	if dest.envelope != nil {
+		item = *dest.envelope
+	}
+	if dest.role != "" {
+		return item.Source == "dispatch" && event.event.Type != model.ControllerFeedEventType &&
+			classifyOutboxRoleCopy(item, event.event, dest.role).DispatchDeliveryClass() != contracts.ControllerDeliveryDeliberate
+	}
+	if !bus.RequiresControllerDeliveryClass(dest.subject, item) {
+		return false
+	}
+	class := item.DispatchDeliveryClass()
+	if class == "" {
+		class = dest.controllerDelivery
+	}
+	return class != contracts.ControllerDeliveryDeliberate
+}
+
 func deliberateMentionCopy(event model.Event, key string) bool {
 	return key != "" && (event.Actor.Kind == "user" || event.Actor.Kind == "session")
 }

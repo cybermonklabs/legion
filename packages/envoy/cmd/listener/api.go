@@ -522,9 +522,13 @@ func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *req
 	return true
 }
 
-const controllerDeliveryField = "controller_delivery"
+const (
+	controllerDeliveryField    = "controller_delivery"
+	searchSendRoute            = "/v1/messages/send/search-v1"
+	searchSendCapabilityHeader = "Envoy-Search-Send"
+)
 
-func classifyDispatchSend(w http.ResponseWriter, record *requestRecord, request listenerwire.SendRequest, item *contracts.Envelope, legacyWriter bool) bool {
+func classifyDispatchSend(w http.ResponseWriter, record *requestRecord, request listenerwire.SendRequest, item *contracts.Envelope) bool {
 	item.ControllerDelivery = request.ControllerDelivery
 	if request.SearchIntake {
 		switch item.ControllerDelivery {
@@ -536,8 +540,6 @@ func classifyDispatchSend(w http.ResponseWriter, record *requestRecord, request 
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error()+"; search_intake=true requires search", controllerDeliveryField)
 			return false
 		}
-	} else if legacyWriter && item.ControllerDelivery == "" {
-		item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 	}
 	if !contracts.IsDispatchDeliveryClass(item.ControllerDelivery) ||
 		(item.ControllerDelivery == contracts.ControllerDeliverySearch && item.Role != "") ||
@@ -565,6 +567,10 @@ func (d *listenerDeps) manualDirectSend(r *http.Request, record *requestRecord, 
 func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		record, w := beginMessageRoute(w, r, logger, sendRoute)
+		searchRoute := r.URL.Path == searchSendRoute
+		if searchRoute {
+			w.Header().Set(searchSendCapabilityHeader, "1")
+		}
 		if r.Method != http.MethodPost {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
 			return
@@ -579,6 +585,11 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		body = request.MessageBody
+		if searchRoute && (body.Source != "dispatch" || request.ControllerDelivery != contracts.ControllerDeliverySearch || !request.SearchIntake) {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "the Search send route requires source dispatch, controller_delivery search, and search_intake true",
+				"source", controllerDeliveryField, "search_intake")
+			return
+		}
 		targetSession = strings.TrimSpace(request.TargetSession)
 		record.lane = targetSession
 		record.role = request.Role
@@ -673,7 +684,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source")
 				return
 			}
-			if !classifyDispatchSend(w, record, request, &item, d.legacyDispatchWriter(r)) {
+			if !classifyDispatchSend(w, record, request, &item) {
 				return
 			}
 		default:
@@ -692,7 +703,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		searchIntake := item.ControllerDelivery == contracts.ControllerDeliverySearch
 		automatic := searchIntake || item.ControllerDelivery == contracts.ControllerDeliveryRoutine
-		guarded := automatic && (request.GuardAutomaticDelivery || request.SearchIntake ||
+		legacySearch := request.SearchIntake && request.ControllerDelivery == ""
+		guarded := automatic && (request.GuardAutomaticDelivery || legacySearch ||
 			(d.delivery != nil && d.delivery.controllerDeliveryGate))
 		if automatic && !guarded && item.Role == "" {
 			record.refuseWith(w, http.StatusServiceUnavailable, outcomeBusUnavailable, listenerwire.APIError{
@@ -1260,9 +1272,6 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		record.item = &item
 		if takenFromDispatch {
 			item.ControllerDelivery = request.ControllerDelivery
-			if item.ControllerDelivery == "" && d.legacyDispatchWriter(r) {
-				item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
-			}
 			if !contracts.IsDispatchDeliveryClass(item.ControllerDelivery) || item.ControllerDelivery == contracts.ControllerDeliverySearch {
 				err := bus.ControllerDeliveryClassError(item.Topic, item)
 				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error(), controllerDeliveryField)
@@ -3883,6 +3892,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 	v1.Handle("/v1/sessions/", deleteSessionHandler(d, logger))
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
 	v1.HandleFunc(sendRoute, sendHandler(d, logger))
+	v1.HandleFunc(searchSendRoute, sendHandler(d, logger))
 	v1.HandleFunc(publishRoute, publishHandler(d, logger))
 	v1.HandleFunc("/v1", func(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "not found")
