@@ -62,7 +62,7 @@ test("at a desktop width the margin is drawn only on issue and document routes, 
   );
 });
 
-test("on a child issue whose tree is empty the switch draws today's page, margin included; a parent issue, or a child with a tree, draws the tree with no margin", () => {
+test("on a child issue whose tree is empty, or whose read is in flight, the switch draws today's page, margin included; a parent issue, or a child with a tree, draws the tree with no margin", () => {
   const path = `/issues/${KEY}/conversation?conversation=tree`;
   const known = (parent: string | null, nodes: ReturnType<typeof sampleNodes> | undefined) => {
     const client = new QueryClient();
@@ -81,5 +81,5 @@ test("on a child issue whose tree is empty the switch draws today's page, margin
     draws(DESKTOP_WIDTH, path, known("CORE-0", undefined)),
     draws(DESKTOP_WIDTH, path, known(null, [])),
     draws(390, path, known("CORE-0", [])),
-  ]).toEqual([true, false, false, false, true]);
+  ]).toEqual([true, false, true, false, true]);
 });

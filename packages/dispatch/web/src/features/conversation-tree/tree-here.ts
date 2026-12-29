@@ -9,12 +9,16 @@ export function holdsNodes(read: ConversationPages): boolean {
   return read.pages.some((page) => page.nodes.length > 0);
 }
 
+// treeDrawn reports whether the switch draws the tree here. A child issue holds a tree only where
+// somebody wrote one, so its own page stands until the read says the tree holds nodes: a page that
+// drew the tree while the read was in flight would take it away again on the answer, and nothing
+// moves on arrival.
 export function treeDrawn(
   switched: boolean,
   parent: string | null | undefined,
   filled: boolean | undefined
 ): boolean {
-  return switched && (typeof parent !== "string" || filled !== false);
+  return switched && (typeof parent !== "string" || filled === true);
 }
 
 export function useConversationTreeHere(pathname: string, search: string): boolean {

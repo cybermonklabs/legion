@@ -22,6 +22,7 @@ import {
   treeNode,
 } from "./tree-fixtures";
 import { TREE_WORDS } from "./tree-words";
+import { POST_PAUSE_MS } from "./useTreeLines";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -620,3 +621,33 @@ test("[[ in a tree row offers this tree's requirements and checks, and the picke
     );
   });
 });
+
+test(
+  "a line that saved itself while the caret stayed in it moves its stored row with Tab, through the server",
+  async () => {
+    const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+    await withTree(store, async ({ row, user }) => {
+      const rule = row(`requirement/${IDS.r3}`);
+      act(() => rule.focus());
+      await waitFor(() => expect(rule.getAttribute("aria-selected")).toBe("true"));
+      await user.keyboard("{Enter}");
+      const line = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>("[data-tree-line]");
+        if (found === null) throw new Error("Enter opened no row");
+        return found;
+      });
+      await user.keyboard("A thought that saves itself after the pause.");
+      /** The line saves itself after POST_PAUSE_MS and keeps the caret, so it stays a line. */
+      await waitFor(() => expect(store.sent).toHaveLength(1), { timeout: POST_PAUSE_MS + 10_000 });
+      await waitFor(() => expect(store.nodes.some((node) => node.id === "c-new-0")).toBe(true));
+      expect(document.querySelector("[data-tree-line]")).toBe(line);
+      await user.keyboard("{Tab}");
+      await waitFor(() =>
+        expect(store.sent.at(-1)?.body.ops).toMatchObject([
+          { node: `dispatch://${KEY}/comment/c-new-0`, op: "move" },
+        ])
+      );
+    });
+  },
+  POST_PAUSE_MS + 30_000
+);
