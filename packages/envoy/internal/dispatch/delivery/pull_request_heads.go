@@ -1681,22 +1681,7 @@ func HeadStoredAt(ctx context.Context, q store.Queryer, repoFull, sha, issueKey 
 // itself counts as before. The current rows are read with the request's answers laid on
 // (headStoredAtAnswers keeps the answers of the pull requests that held the commit).
 const headStoredAtQuery = `
-	select count(*) > 0 or (
-			exists (
-				select from public.pull_request_former_heads former
-				join pull_request_heads pull
-					on lower(pull.repo) = lower(former.repo) and pull.number = former.number
-				where lower(former.repo) = lower($1) and former.head_sha = $2
-					and pull.state in ('open', 'merged')
-			) and not exists (
-				select from public.pull_request_former_heads former
-				join pull_request_heads pull
-					on lower(pull.repo) = lower(former.repo) and pull.number = former.number
-				where lower(former.repo) = lower($1) and former.head_sha = $2
-					and pull.state in ('open', 'merged')
-					and not pull.attribution_complete and pull.issue_key is distinct from $3::text
-			)
-		),
+	select count(*) > 0,
 		coalesce(bool_or(not attribution_complete and issue_key is distinct from $3::text), false)
 	from pull_request_heads
 	where lower(repo) = lower($1) and head_sha = $2 and state in ('open', 'merged')`
