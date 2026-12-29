@@ -305,8 +305,8 @@ func TestTheResultsReadAtAPastTimeDrawsEachChecksTextAtThatTime(t *testing.T) {
 	save := func(word string) {
 		t.Helper()
 		uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
-			":::check{#c1 surface=\"cli\" run=\"go test ./...\"}\nThe **"+word+"** server answers.\n\n- one "+word+" item\n:::\n\n"+
-				"> :::check{#c2 surface=\"cli\" run=\"go test ./...\"}\n> The quoted **"+word+"** server answers.\n>\n> - one "+word+" item\n> :::\n")
+			":::check{#c1 surface=\"cli\" run=\"go test ./...\"}\nThe **"+word+"** server answers.\n\nThen the "+word+" client reads.\n:::\n\n"+
+				"> :::check{#c2 surface=\"cli\" run=\"go test ./...\"}\n> The quoted **"+word+"** server answers.\n>\n> Then the quoted "+word+" client reads.\n> :::\n")
 	}
 	target := "/api/v1/issues/" + issue.Key + "/results"
 	paths := []string{"checks.0.text_tree", "checks.1.text_tree"}
