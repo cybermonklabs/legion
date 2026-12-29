@@ -1330,8 +1330,13 @@ func underTheSharedWait(t *testing.T, what string, handler http.Handler) http.Ha
 
 func cutSinceRead(t *testing.T, fake *clocktest.Fake, handler http.Handler, query url.Values, what string) model.GraphReferences {
 	t.Helper()
+	return decodeBody[model.GraphReferences](t, cutHorizonRead(t, fake, handler, "/api/v1/references?"+query.Encode(), what))
+}
+
+func cutHorizonRead(t *testing.T, fake *clocktest.Fake, handler http.Handler, target, what string) *httptest.ResponseRecorder {
+	t.Helper()
 	due := fake.Now().Add(referencesSinceWait)
-	answered := startRead(t, handler, "/api/v1/references?"+query.Encode())
+	answered := startRead(t, handler, target)
 	answeredEarly := func() {
 		select {
 		case early := <-answered:
@@ -1351,7 +1356,35 @@ func cutSinceRead(t *testing.T, fake *clocktest.Fake, handler http.Handler, quer
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
 	}
-	return decodeBody[model.GraphReferences](t, response)
+	return response
+}
+
+func requireLateEventOnceInOrder(
+	t *testing.T, fake *clocktest.Fake, handler http.Handler, low, high int64, commitLow func(),
+	target func(after int64) string, positions func(*httptest.ResponseRecorder) []int64,
+) {
+	t.Helper()
+	after := low - 1
+	what := fmt.Sprintf("GET %s while event %d is open", target(after), low)
+	if held := positions(cutHorizonRead(t, fake, handler, target(after), what)); len(held) != 0 {
+		t.Fatalf("%s answered events %v, want none, not even the committed %d: a reader that moved past it would never be answered %d", what, held, high, low)
+	}
+
+	commitLow()
+	for _, want := range [][]int64{{low}, {high}, nil} {
+		what := fmt.Sprintf("GET %s once event %d has committed", target(after), low)
+		response := dispatchRequest(t, underTheSharedWait(t, what, handler), http.MethodGet, target(after), nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
+		}
+		got := positions(response)
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s answered events %v, want %v", what, got, want)
+		}
+		if len(got) > 0 {
+			after = got[len(got)-1]
+		}
+	}
 }
 
 func awaitHorizonRead[T any](t *testing.T, database *store.Store, what string, read func() T, holds func(T) bool, show func(T) string) T {
@@ -1430,11 +1463,8 @@ func TestReferencesSinceAnswersAMentionCommittedBeforeTheReadOnAQuietServer(t *t
 	}
 }
 
-func TestReferencesSinceWithholdsEveryMentionAboveAnOpenLowerEvent(t *testing.T) {
-	t.Parallel()
-	fake := clocktest.New(time.Now())
-	handler, database, deps := newTestServer(t, testServerOptions{clock: fake})
-	broker := deps.Events
+func mentionOutOfOrder(t *testing.T, handler http.Handler, database *store.Store, broker *events.Broker) (targetRef string, low, high int64, commitLow func()) {
+	t.Helper()
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := func(title string) model.Issue {
 		t.Helper()
@@ -1449,7 +1479,7 @@ func TestReferencesSinceWithholdsEveryMentionAboveAnOpenLowerEvent(t *testing.T)
 	secondIssue := issue("Repaint the office lobby")
 	first := createReferenceAPIComment(t, handler, firstIssue.Key, "No reference yet.")
 	second := createReferenceAPIComment(t, handler, secondIssue.Key, "No reference yet.")
-	targetRef := "dispatch://" + target.Key
+	targetRef = "dispatch://" + target.Key
 
 	ctx := t.Context()
 	mention := func(tx pgx.Tx, issueKey string, comment model.Comment) int64 {
@@ -1483,19 +1513,32 @@ func TestReferencesSinceWithholdsEveryMentionAboveAnOpenLowerEvent(t *testing.T)
 		t.Fatalf("begin the lower event's transaction: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = open.Rollback(context.Background()) })
-	low := mention(open, firstIssue.Key, first)
+	low = mention(open, firstIssue.Key, first)
 	committed, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the higher event's transaction: %v", err)
 	}
 	defer func() { _ = committed.Rollback(context.Background()) }()
-	high := mention(committed, secondIssue.Key, second)
+	high = mention(committed, secondIssue.Key, second)
 	if err := committed.Commit(ctx); err != nil {
 		t.Fatalf("commit the higher event: %v", err)
 	}
 	if high <= low {
 		t.Fatalf("event ids %d (open) and %d (committed) are not out of commit order, so this test proves nothing", low, high)
 	}
+	return targetRef, low, high, func() {
+		t.Helper()
+		if err := open.Commit(ctx); err != nil {
+			t.Fatalf("commit the lower event: %v", err)
+		}
+	}
+}
+
+func TestReferencesSinceWithholdsEveryMentionAboveAnOpenLowerEvent(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	handler, database, deps := newTestServer(t, testServerOptions{clock: fake})
+	targetRef, low, high, commitLow := mentionOutOfOrder(t, handler, database, deps.Events)
 
 	query := url.Values{"to": {targetRef}, "since": {strconv.FormatInt(low-1, 10)}}
 	for read := 1; read <= 2; read++ {
@@ -1505,9 +1548,7 @@ func TestReferencesSinceWithholdsEveryMentionAboveAnOpenLowerEvent(t *testing.T)
 		}
 	}
 
-	if err := open.Commit(ctx); err != nil {
-		t.Fatalf("commit the lower event: %v", err)
-	}
+	commitLow()
 	read := wholeSinceRead(t, "since "+strconv.FormatInt(low-1, 10)+" ?to= "+targetRef+", wanting both mentions once the lower event has committed", handler,
 		func(bounded http.Handler) model.GraphReferences { return graphEdges(t, bounded, query) },
 		func(read model.GraphReferences) bool { return len(read.Edges) == 2 })
@@ -1522,6 +1563,26 @@ func TestReferencesSinceWithholdsEveryMentionAboveAnOpenLowerEvent(t *testing.T)
 	if !slices.Equal(seqs, []int64{low, high}) {
 		t.Fatalf("since %d after both commits answers mentions of events %v; want %d and %d", low-1, seqs, low, high)
 	}
+}
+
+func TestV2ReferencesAfterAnswersAMentionThatCommitsLateOnceAndInOrder(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	handler, database, deps := newTestServer(t, testServerOptions{clock: fake})
+	targetRef, low, high, commitLow := mentionOutOfOrder(t, handler, database, deps.Events)
+
+	requireLateEventOnceInOrder(t, fake, handler, low, high, commitLow, func(after int64) string {
+		return "/api/v2/references?" + url.Values{"to": {targetRef}, "after": {strconv.FormatInt(after, 10)}, "limit": {"1"}}.Encode()
+	}, func(response *httptest.ResponseRecorder) []int64 {
+		var seqs []int64
+		for _, edge := range decodeBody[struct{ Items []model.GraphEdge }](t, response).Items {
+			if edge.Kind != "mentions" || edge.SourceSeq == nil {
+				t.Fatalf("edge %#v; want a mention with its source_seq", edge)
+			}
+			seqs = append(seqs, *edge.SourceSeq)
+		}
+		return seqs
+	})
 }
 
 func TestReferencesIncludeStructuralEdgesAndDocumentBlockExcerpts(t *testing.T) {

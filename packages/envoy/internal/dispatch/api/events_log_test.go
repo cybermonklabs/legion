@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -178,6 +181,36 @@ func TestEventLogPagesByAfterWithoutGapOrRepeat(t *testing.T) {
 	rest, _ := readEventLogPage(t, handler, fmt.Sprintf("?after=%d", from))
 	if len(rest) != len(whole)-2 || rest[0].ID != whole[2].ID {
 		t.Fatalf("after=%d answered %+v; want the events after it, starting at id %d", from, rest, whole[2].ID)
+	}
+}
+
+func TestEventLogAnswersAnEventThatCommitsLateOnceAndInOrder(t *testing.T) {
+	t.Parallel()
+	for _, base := range []string{"/api/v1/events/log", "/api/v2/events"} {
+		t.Run(base, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Now())
+			handler, database, deps := newTestServer(t, testServerOptions{clock: fake})
+			first := createPlainIssue(t, handler, "TEST")
+			second := createPlainIssue(t, handler, "OTHER")
+			low, high, commitLow := appendOutOfOrder(t, database, deps.Events, first, second)
+
+			requireLateEventOnceInOrder(t, fake, handler, low, high, commitLow, func(after int64) string {
+				return fmt.Sprintf("%s?after=%d&limit=1", base, after)
+			}, func(response *httptest.ResponseRecorder) []int64 {
+				var rows []eventLogRow
+				if base == "/api/v2/events" {
+					rows = decodeBody[logPage[eventLogRow]](t, response).Items
+				} else {
+					rows = decodeBody[[]eventLogRow](t, response)
+				}
+				var ids []int64
+				for _, row := range rows {
+					ids = append(ids, row.ID)
+				}
+				return ids
+			})
+		})
 	}
 }
 

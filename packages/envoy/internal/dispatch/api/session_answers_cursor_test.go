@@ -2,16 +2,22 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func (f *answersFixture) newestEvent(t *testing.T) (int64, time.Time) {
@@ -156,6 +162,96 @@ func TestAnAfterReadAnswersWhatAPersonWroteSinceTheCursor(t *testing.T) {
 	quiet := f.changesAfter(t, answersSession, edits.Cursor)
 	if len(quiet.Changed) != 0 || len(quiet.Removed) != 0 {
 		t.Fatalf("a read with nothing new answers %+v, want nothing", quiet)
+	}
+}
+
+func TestAnAfterReadAnswersItemsWhoseEventsCommitLateOnceInListOrder(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	f := newAnswersFixtureOn(t, fake)
+	commentOn := func(issue string) model.SessionAnswerRef {
+		f.issue = issue
+		f.route(t, "session:"+answersSession)
+		return model.SessionAnswerRef{Kind: "comment", ID: f.comment(t, map[string]any{"body": "The queue needs an index."}, "alice")}
+	}
+	first := f.issue
+	second := createInteractionIssue(t, f.handler, "TWO", "The other issue", "The issue's spec.").Key
+	late, early := commentOn(first), commentOn(second)
+	if _, err := f.database.Pool.Exec(t.Context(), `
+		update comments set created_at = case when id::text = $1 then $3::timestamptz - interval '1 minute' else $3::timestamptz end
+		where id::text in ($1, $2)
+	`, late.ID, early.ID, fake.Now().Add(-time.Minute)); err != nil {
+		t.Fatalf("give the comments distinct creation times: %v", err)
+	}
+	f.publishOutbox(t)
+	cursor := f.list(t, answersSession, "").Cursor
+
+	ctx := t.Context()
+	edited := func(tx pgx.Tx, issue string, comment model.SessionAnswerRef) int64 {
+		t.Helper()
+		event, err := f.deps.Events.Append(ctx, tx, model.Event{
+			IssueKey: new(issue), Type: "comment.edited", Actor: model.Actor{Kind: "user", ID: "alice"},
+			Payload: map[string]any{"id": comment.ID},
+		})
+		if err != nil {
+			t.Fatalf("append the edit of comment %s: %v", comment.ID, err)
+		}
+		return event.ID
+	}
+	open, err := f.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the lower id's transaction: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = open.Rollback(context.Background()) })
+	low := edited(open, first, late)
+	committed, err := f.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the higher id's transaction: %v", err)
+	}
+	defer func() { _ = committed.Rollback(context.Background()) }()
+	high := edited(committed, second, early)
+	if err := committed.Commit(ctx); err != nil {
+		t.Fatalf("commit the higher id: %v", err)
+	}
+	if high <= low {
+		t.Fatalf("event ids %d (open) and %d (committed) are not out of commit order, so this test proves nothing", low, high)
+	}
+
+	full := decodeBody[displaymodel.SessionAnswersResponse](t, cutHorizonRead(t, fake, f.handler,
+		"/api/v1/agents/"+answersSession+"/answers", fmt.Sprintf("the full read while event %d is open", low)))
+
+	changed := func(read displaymodel.SessionAnswersChanges) []model.SessionAnswerRef {
+		t.Helper()
+		if len(read.Removed) != 0 {
+			t.Fatalf("the after read removed %+v, want nothing removed", read.Removed)
+		}
+		var refs []model.SessionAnswerRef
+		for _, item := range read.Changed {
+			refs = append(refs, model.SessionAnswerRef{Kind: item.Kind, ID: item.ID})
+		}
+		return refs
+	}
+	held := decodeBody[displaymodel.SessionAnswersChanges](t, cutHorizonRead(t, fake, f.handler,
+		"/api/v1/agents/"+answersSession+"/answers?after="+url.QueryEscape(cursor), fmt.Sprintf("the after read while event %d is open", low)))
+	if got := changed(held); len(got) != 0 {
+		t.Fatalf("the after read while event %d is open answered %+v, want nothing, including the comment of committed event %d", low, got, high)
+	}
+	if err := open.Commit(ctx); err != nil {
+		t.Fatalf("commit the lower id: %v", err)
+	}
+	next := f.changesAfter(t, answersSession, held.Cursor)
+	if got, want := changed(next), []model.SessionAnswerRef{early, late}; !slices.Equal(got, want) {
+		t.Fatalf("the after read once event %d has committed answered %+v, want %+v in newest-first list order", low, got, want)
+	}
+	if got := changed(f.changesAfter(t, answersSession, next.Cursor)); len(got) != 0 {
+		t.Fatalf("the after read from the next cursor answered %+v again, want nothing", got)
+	}
+	fromFull := f.changesAfter(t, answersSession, full.Cursor)
+	if got, want := changed(fromFull), []model.SessionAnswerRef{early, late}; !slices.Equal(got, want) {
+		t.Fatalf("the after read from a full-read cursor taken while event %d was open answered %+v, want %+v in newest-first list order", low, got, want)
+	}
+	if got := changed(f.changesAfter(t, answersSession, fromFull.Cursor)); len(got) != 0 {
+		t.Fatalf("the after read from the full read's next cursor answered %+v again, want nothing", got)
 	}
 }
 
