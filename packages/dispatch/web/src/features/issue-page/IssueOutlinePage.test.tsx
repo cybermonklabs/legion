@@ -167,15 +167,28 @@ const ENDS_OF_A_QUESTION: Record<string, (card: HTMLElement, user: UserEvent) =>
   },
 };
 
-test.each(
-  Object.keys(ENDS_OF_A_QUESTION).flatMap((way) => [
+const ACTS_BEFORE_THE_READS: Record<string, (user: UserEvent, card: HTMLElement) => Promise<void>> =
+  {
+    "a click on plain text before the reads after it": (user) =>
+      user.click(screen.getByText("What does the line say when nothing waits?")),
+    "a Tab before the reads after it": async (user, card) => {
+      do await user.tab();
+      while (card.contains(document.activeElement));
+    },
+    "the space bar on the page before the reads after it": (user) => user.keyboard(" "),
+  };
+
+test.each([
+  ...Object.keys(ENDS_OF_A_QUESTION).flatMap((way) => [
     [way, "with another question below it", "a control of the next question", 2] as const,
     [way, "as the last question", "Dashboard", 1] as const,
-    [way, "with a Tab before the reads after it answer", "no other control", 2] as const,
-  ])
-)(
+    [way, "a Tab before the reads after it", "no other control", 2] as const,
+  ]),
+  ["Answer", "a click on plain text before the reads after it", "no other control", 2] as const,
+  ["Answer", "the space bar on the page before the reads after it", "no other control", 2] as const,
+])(
   "%s on the Dashboard, %s, hands the focus to %s once its card goes",
-  async (way, _where, lands, count) => {
+  async (way, where, lands, count) => {
     const user = userEvent.setup();
     const stopFocusFixup = emulateChromiumFocusFixup();
     const page = openOutlinePage();
@@ -216,19 +229,19 @@ test.each(
       await ENDS_OF_A_QUESTION[way]?.(card, user);
       await waitFor(() => expect(ended).toBe(true));
       await afterFrameAndTasks();
-      if (lands === "no other control") {
-        do await user.tab();
-        while (card.contains(document.activeElement));
-      }
+      if (lands === "no other control") await ACTS_BEFORE_THE_READS[where]?.(user, card);
       const went = document.activeElement;
       await act(async () => readAgain.resolve());
       await waitFor(() => expect(card).not.toBeInTheDocument());
       await afterFrameAndTasks();
       await afterFrameAndTasks();
       const focused = document.activeElement;
+      if (lands === "no other control") {
+        expect(focused).toBe(went);
+        return;
+      }
       expect(focused).not.toBe(main);
-      if (lands === "no other control") expect(focused).toBe(went);
-      else if (below == null) expect(focused).toHaveAccessibleName(lands);
+      if (below == null) expect(focused).toHaveAccessibleName(lands);
       else expect(below).toContainElement(focused as HTMLElement);
     } finally {
       for (const read of reads) read.mockRestore();

@@ -1165,7 +1165,6 @@ function Unarmed({
       })
       .catch(() => undefined);
   const trigger = useRef<HTMLButtonElement>(null);
-  const titleBox = useRef<HTMLInputElement>(null);
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.key === "2") save.mutate("key");
@@ -1189,15 +1188,11 @@ function Unarmed({
       >
         Close issue
       </button>
-      <button onClick={() => titleBox.current?.focus()} type="button">
-        Edit title
-      </button>
       <input
         aria-label="Title"
         onKeyDown={(event) => {
           if (event.key === "Enter") save.mutate("title");
         }}
-        ref={titleBox}
       />
       <input aria-label="Route" onBlur={() => save.mutate("route")} />
       <button onClick={() => run("straight", "indicator")} type="button">
@@ -1563,10 +1558,8 @@ test.each(Object.keys(UNARMED_WRITES))(
       const user = userOnFakeClock();
       if (from !== "") {
         const control =
-          from === "main"
-            ? screen.getByRole("main")
-            : (screen.queryByRole("textbox", { name: from }) ??
-              screen.getByRole("button", { name: from }));
+          screen.queryByRole("textbox", { name: from }) ??
+          screen.getByRole("button", { name: from });
         act(() => control.focus());
       }
       if (click === undefined) await user.keyboard(key);

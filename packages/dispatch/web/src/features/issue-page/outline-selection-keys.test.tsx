@@ -252,7 +252,6 @@ function detailsModel(): MarginSheetModel {
       onEdit: async () => undefined,
       onEditingChange: () => {},
       onRetryAction: () => {},
-      onRetryAnsweredAsk: undefined,
       onRetryIssue: () => {},
       onToggleResolved: () => {},
       onToggleThread: () => {},
@@ -267,6 +266,7 @@ function detailsModel(): MarginSheetModel {
       answeredAsksPending: false,
       arriving: false,
       commentsFailure: undefined,
+      decisionsFailure: undefined,
       commentsPending: false,
       decisions: [],
       foldedAskCount: 0,
@@ -283,6 +283,7 @@ function detailsModel(): MarginSheetModel {
       pendingActionIds: new Set<string>(),
       pinned: [],
       pinnedConversations: [],
+      pinnedFailure: undefined,
       pinnedIds: [],
       resolvedThreads: [],
       threads: [

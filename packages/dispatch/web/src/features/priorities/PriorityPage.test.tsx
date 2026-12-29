@@ -597,36 +597,87 @@ test.each([
 ] as const)(
   "%s hands the focus to the error's Retry when Dispatch answers the read after it with %i, its write %s",
   async (name, status, answer) => {
-    const user = userEvent.setup({ delay: null });
-    restores.push(emulateChromiumFocusFixup());
-    const view = page("rocq-lean", [], true, "", undefined, appQueryClient, true);
-    const written = Promise.withResolvers<Priority>();
-    view.patch.mockReturnValue(written.promise);
-    await waitFor(titleHeading);
-    const editor = await view.description();
-    const press = await PRIORITY_PRESSES[name]({ editor, user, view });
-    const read = Promise.withResolvers<Priorities>();
-    view.priorities.mockClear();
-    view.priorities.mockReturnValue(read.promise);
-    await press();
-    await waitFor(() => expect(view.patch).toHaveBeenCalledTimes(1));
-    await afterFrameAndTasks();
-    await afterFrameAndTasks();
-    await act(async () => {
-      if (answer === "saved before") written.reject(savedBefore);
-      else written.resolve(saved("rocq-lean"));
-    });
-    await waitFor(() => expect(view.priorities).toHaveBeenCalled());
-    await afterFrameAndTasks();
-    await afterFrameAndTasks();
-    expect(document.activeElement).not.toBe(document.body);
-    await act(async () => read.reject(new ApiError(status, { error: "not yours" })));
-    await screen.findByText("Could not load the priority.");
-    await screen.findByRole("button", { name: "Retry" });
-    await afterFrameAndTasks();
+    await refuseReadAfter(name, { answer, status });
     expectReplaced("Could not load the priority.");
   }
 );
+
+const TYPING_ON = {
+  "Owner, its typing at rest,": ({ user }: PriorityPress) => user.keyboard("s"),
+  "the description, its typing at rest,": async ({ editor }: PriorityPress) => {
+    act(() => writeAtEnd(editor.handle, " More."));
+    fireEvent.input(editor.handle.view.dom);
+  },
+  "the title, its typing at rest,": ({ user }: PriorityPress) => user.keyboard("s"),
+} as const;
+
+test.each(Object.keys(TYPING_ON) as (keyof typeof TYPING_ON)[])(
+  "%s saved, hands no focus on when Dispatch refuses the read after it while the reader types on",
+  async (name) => {
+    await refuseReadAfter(name, { typesOn: TYPING_ON[name] });
+    expect(document.activeElement).toBe(document.body);
+  }
+);
+
+test("the title, saved again at the next rest while its first press lasts, hands the focus to the error's Retry when Dispatch refuses the read after it", async () => {
+  await refuseReadAfter("the title, its typing at rest,", {
+    goesOn: async ({ user, view }) => {
+      const saves = view.patch.mock.calls.length;
+      await user.keyboard("s");
+      await waitFor(() => expect(view.patch.mock.calls.length).toBeGreaterThan(saves));
+      await afterFrameAndTasks();
+    },
+  });
+  expectReplaced("Could not load the priority.");
+});
+
+async function refuseReadAfter(
+  name: keyof typeof PRIORITY_PRESSES,
+  {
+    answer = "saved now",
+    goesOn,
+    status = 403,
+    typesOn,
+  }: {
+    readonly answer?: "saved now" | "saved before";
+    readonly goesOn?: (page: PriorityPress) => Promise<void>;
+    readonly status?: number;
+    readonly typesOn?: (page: PriorityPress) => Promise<void>;
+  }
+): Promise<void> {
+  const user = userEvent.setup({ delay: null });
+  restores.push(emulateChromiumFocusFixup());
+  const view = page("rocq-lean", [], true, "", undefined, appQueryClient, true);
+  const written = Promise.withResolvers<Priority>();
+  view.patch.mockReturnValue(written.promise);
+  await waitFor(titleHeading);
+  const editor = await view.description();
+  const press = await PRIORITY_PRESSES[name]({ editor, user, view });
+  const read = Promise.withResolvers<Priorities>();
+  view.priorities.mockClear();
+  view.priorities.mockReturnValue(read.promise);
+  await press();
+  await waitFor(() => expect(view.patch).toHaveBeenCalledTimes(1));
+  await afterFrameAndTasks();
+  await afterFrameAndTasks();
+  await act(async () => {
+    if (answer === "saved before") written.reject(savedBefore);
+    else written.resolve(saved("rocq-lean"));
+  });
+  await waitFor(() => expect(view.priorities).toHaveBeenCalled());
+  await afterFrameAndTasks();
+  await afterFrameAndTasks();
+  expect(document.activeElement).not.toBe(document.body);
+  await goesOn?.({ editor, user, view });
+  await act(async () => read.reject(new ApiError(status, { error: "not yours" })));
+  while (typesOn !== undefined && screen.queryByText("Could not load the priority.") === null) {
+    await typesOn({ editor, user, view });
+    await afterFrameAndTasks();
+  }
+  await screen.findByText("Could not load the priority.");
+  await screen.findByRole("button", { name: "Retry" });
+  await afterFrameAndTasks();
+}
 
 test("a change made while an earlier change to the priority is out waits for it", async () => {
   const user = userEvent.setup({ delay: null });

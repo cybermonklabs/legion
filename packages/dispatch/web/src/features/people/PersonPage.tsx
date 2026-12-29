@@ -7,6 +7,7 @@ import { nextOffsetPage } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
+import { PageError } from "../../components/PageError";
 import { LabelPill } from "../../components/Pill";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { nextPageRead, retryPages } from "../../components/read-button";
@@ -15,7 +16,6 @@ import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   card,
-  dangerText,
   linkHoverText,
   linkText,
   textPrimaryOnCanvas,
@@ -53,9 +53,10 @@ export function PersonPage(): ReactNode {
   });
   if (read.replaced) {
     return (
-      <p className={dangerText}>
-        Could not load this page: {apiErrorMessage(read.error, "network error")}
-      </p>
+      <PageError
+        message={`Could not load this page: ${apiErrorMessage(read.error, "network error")}`}
+        reads={[read]}
+      />
     );
   }
   if (nodes.data === undefined) return <LoadingSkeleton label="Loading this person's nodes" />;

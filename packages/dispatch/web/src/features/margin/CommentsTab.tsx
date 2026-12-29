@@ -6,8 +6,6 @@ import { issueAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
-import { QueryError } from "../../components/QueryError";
-import type { ButtonRead } from "../../components/read-button";
 import { SectionError } from "../../components/SectionError";
 import { useSending } from "../../hooks/useSending";
 import { highlightRing, textPrimaryOnSurface } from "../../theme/classes";
@@ -43,11 +41,12 @@ export interface MarginComposer {
 
 interface CommentsTabProps {
   actionFailure: CommentActionFailure | undefined;
-  answeredAsksFailure: ButtonRead | undefined;
+  answeredAsksFailure: PageRead | undefined;
   answeredAsksPending: boolean;
   arriving: boolean;
   artifactSlug: string;
   commentsFailure: PageRead | undefined;
+  decisionsFailure: PageRead | undefined;
   commentsPending: boolean;
   decisions: readonly DecisionMarginItem[];
   expandedThreadKey: string | undefined;
@@ -65,7 +64,6 @@ interface CommentsTabProps {
   onAction: (id: string, action: MarginItemAction) => void;
   onEdit: SaveCommentEdit;
   onRetryAction: () => void;
-  onRetryAnsweredAsk: (() => void) | undefined;
   onSelectCard: (id: string, blockID: string | undefined) => void;
   onToggleThread: (key: string) => void;
   onToggleResolved: () => void;
@@ -231,6 +229,7 @@ export function CommentsTab({
   arriving,
   artifactSlug,
   commentsFailure,
+  decisionsFailure,
   commentsPending,
   decisions,
   expandedThreadKey,
@@ -248,7 +247,6 @@ export function CommentsTab({
   onAction,
   onEdit,
   onRetryAction,
-  onRetryAnsweredAsk,
   onSelectCard,
   onToggleResolved,
   onToggleThread,
@@ -301,11 +299,7 @@ export function CommentsTab({
       >
         {askRows}
         {answeredAsksFailure === undefined ? null : (
-          <QueryError
-            message="Could not load this document's asks."
-            onRetry={onRetryAnsweredAsk}
-            reads={[answeredAsksFailure]}
-          />
+          <SectionError message="Could not load this document's asks." read={answeredAsksFailure} />
         )}
         {commentsFailure !== undefined ? (
           <SectionError message="Could not load this document's comments." read={commentsFailure} />
@@ -339,7 +333,12 @@ export function CommentsTab({
               viewerLogin={viewerLogin}
             />
             {}
-            {owner.kind === "issue" ? (
+            {decisionsFailure !== undefined ? (
+              <SectionError
+                message="Could not load this issue's decisions."
+                read={decisionsFailure}
+              />
+            ) : owner.kind === "issue" ? (
               <DecisionList
                 blockPlacements={blockPlacements}
                 decisions={decisions}
@@ -355,6 +354,7 @@ export function CommentsTab({
             historicalAsks.length === 0 &&
             needsYou.length === 0 &&
             decisions.length === 0 &&
+            decisionsFailure === undefined &&
             !commentsPending &&
             !answeredAsksPending ? (
               <EmptyState

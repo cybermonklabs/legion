@@ -64,7 +64,6 @@ export interface MarginSheetModel {
     discardKeptDraft: (away: AwayDraft) => void;
     onUnpin: (eventId: number) => void;
     onUnpinConversation: (id: string) => void;
-    onRetryAnsweredAsk: (() => void) | undefined;
     onRetryIssue: () => void;
     onToggleThread: (key: string) => void;
     onEditingChange: (id: string | undefined) => void;
@@ -73,10 +72,11 @@ export interface MarginSheetModel {
   composer: MarginComposer | undefined;
   items: {
     actionFailure: CommentActionFailure | undefined;
-    answeredAsksFailure: ButtonRead | undefined;
+    answeredAsksFailure: PageRead | undefined;
     answeredAsksPending: boolean;
     arriving: boolean;
     commentsFailure: PageRead | undefined;
+    decisionsFailure: PageRead | undefined;
     commentsPending: boolean;
     decisions: readonly DecisionMarginItem[];
     historicalAsks: Ask[];
@@ -92,6 +92,7 @@ export interface MarginSheetModel {
     pendingActionIds: ReadonlySet<string>;
     pinned: DispatchEvent[];
     pinnedConversations: PinnedConversationCard[];
+    pinnedFailure: PageRead | undefined;
     pinnedIds: string[];
     resolvedThreads: Thread[];
     foldedAskCount: number;
@@ -158,6 +159,7 @@ export function MarginSheet({
       answeredAsksPending,
       arriving,
       commentsFailure,
+      decisionsFailure,
       commentsPending,
       decisions,
       historicalAsks,
@@ -171,6 +173,7 @@ export function MarginSheet({
       pendingActionIds,
       pinned,
       pinnedConversations,
+      pinnedFailure,
       pinnedIds,
       needsYou,
       onSelectCard,
@@ -408,6 +411,7 @@ export function MarginSheet({
                 <PinnedTab
                   conversations={pinnedConversations}
                   events={pinned}
+                  failure={pinnedFailure}
                   onUnpin={actions.onUnpin}
                   onUnpinConversation={actions.onUnpinConversation}
                   pinnedIds={pinnedIds}
@@ -475,6 +479,7 @@ export function MarginSheet({
               arriving={arriving}
               artifactSlug={visibleArtifact.slug}
               commentsFailure={commentsFailure}
+              decisionsFailure={decisionsFailure}
               commentsPending={commentsPending}
               decisions={decisions}
               expandedThreadKey={selection.expandedThreadKey}
@@ -492,7 +497,6 @@ export function MarginSheet({
               onAction={actions.onAction}
               onEdit={actions.onEdit}
               onRetryAction={actions.onRetryAction}
-              onRetryAnsweredAsk={actions.onRetryAnsweredAsk}
               onSelectCard={onSelectCard}
               onToggleResolved={actions.onToggleResolved}
               onToggleThread={actions.onToggleThread}

@@ -33,21 +33,31 @@ import { sentRequest, stopSend, stopTheLateWrite } from "../../__tests__/stop-la
 import { ApiError, api, commentBodyRequest } from "../../api/client";
 import { issueAsksQuery, issueDocumentAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Ask, AskRead, Comment, IssueAskRow, IssueDetails } from "../../api/types";
+import type {
+  Ask,
+  AskRead,
+  Comment,
+  DispatchEvent,
+  IssueAskRow,
+  IssueDetails,
+} from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { SendMovedError } from "../conversation/send-request";
+import { decision } from "../decision-card/decision-fixture";
 import type { RetypeOutcome } from "../doc/editor";
 import { ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
 import { heldLanding } from "../inbox/held-landing-fixture";
 import { issueAsk } from "../inbox/inbox-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { decisionsRead, shaped } from "../issue-page/decisions-filter/decisions-fixtures";
 import { DetailsDrawerShell, detailsDrawerClient } from "../issue-page/details-drawer-fixture";
 import { type MarginFill, useFillMarginSlot } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
+import { plainWrite, writesOf } from "../writes/write-store";
 import { Margin } from "./Margin";
 import {
   type DocumentBridge,
@@ -4222,6 +4232,152 @@ test.each(["comments", "asks"] as const)(
     }
   }
 );
+
+const savePriority = (client: QueryClient) =>
+  act(() =>
+    writesOf(client).run({
+      detail: null,
+      inline: true,
+      kind: plainWrite,
+      label: "Priority",
+      method: "PATCH",
+      presentation: "indicator",
+      write: async () => null,
+    })
+  );
+
+function retryBeside(message: string): HTMLElement {
+  const alert = screen.getByText(message).closest<HTMLElement>('[role="alert"]');
+  if (alert === null) throw new Error(`"${message}" stands in no alert`);
+  return within(alert).getByRole("button", { name: "Retry" });
+}
+
+const PINNED_EVENT = {
+  actor: { id: "alice", kind: "user" },
+  created_at: "2026-09-10T00:00:00Z",
+  id: 7,
+  issue_key: issue.key,
+  payload: { from: "todo", to: "in_progress" },
+  seq: 7,
+  type: "issue.status_changed",
+} as unknown as DispatchEvent;
+
+const MARGIN_LISTS = {
+  "pinned items": {
+    control: async (user) => {
+      await user.click(screen.getByRole("tab", { name: "Pinned" }));
+      return screen.findByRole("button", { name: "Unpin" });
+    },
+    message: "Could not load the pinned items.",
+    read: "events",
+  },
+  questions: {
+    control: async () =>
+      within(await marginAskCard(anchoredAsk.id, "needs-you")).getAllByRole("button")[0],
+    message: "Could not load this document's asks.",
+    read: "asks",
+  },
+} satisfies Record<
+  string,
+  {
+    readonly control: (user: UserEvent) => Promise<HTMLElement | undefined>;
+    readonly message: string;
+    readonly read: string;
+  }
+>;
+
+test.each(Object.keys(MARGIN_LISTS) as (keyof typeof MARGIN_LISTS)[])(
+  "the margin's %s, refused after a save while the reader is on one of them, hand the focus to their error's Retry, and that to the error of the page refused next",
+  async (list) => {
+    const user = userEvent.setup();
+    const { control, message, read } = MARGIN_LISTS[list];
+    const whole = openWholePage("the old issue page", {
+      address: buildIssuePath({ key: issue.key, kind: "spec" }),
+      asks: [anchoredAsk],
+    });
+    spyOn(api, "getMyState").mockResolvedValue({
+      [issue.key]: { dismissed: ["pinned_items:event:7"], last_read_seq: 0, pinned: false, seq: 0 },
+    });
+    const reads = [
+      spyOn(api, "getIssueEvents").mockResolvedValue([PINNED_EVENT]),
+      spyOn(api, "listIssueAsks"),
+    ];
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const readAgain = async (kind: string) => {
+      await act(() => whole.client.invalidateQueries({ queryKey: [kind] }));
+      await afterFrameAndTasks();
+    };
+    try {
+      await whole.syncDocuments();
+      await readAgain("user-state");
+      const held = await control(user);
+      act(() => held?.focus());
+      expect(held).toHaveFocus();
+      await savePriority(whole.client);
+
+      for (const each of reads) each.mockRejectedValue(new ApiError(404, { error: "not yours" }));
+      await readAgain(read);
+      expect(focusAt(retryBeside(message), "Retry")).toBe("Retry");
+      expect(screen.queryByText("No pinned items.")).toBeNull();
+
+      whole.holdRereads("page");
+      const pageRead = readAgain("issue");
+      await whole.refuseRereads(404);
+      await pageRead;
+      const back = await errorControlOf("the old issue page", "page", 404);
+      await afterFrameAndTasks();
+      expect(focusAt(back, "Back to inbox")).toBe("Back to inbox");
+    } finally {
+      whole.restore();
+      stopFocusFixup();
+    }
+  }
+);
+
+function PlacedDocument(): ReactNode {
+  const { setMarkPlacements } = useMargin();
+  useEffect(() => setMarkPlacements(new Map()), [setMarkPlacements]);
+  return <RegisterDocument />;
+}
+
+test("the margin's decisions, refused after a save while the reader is on one of them, hand the focus to their error's Retry", async () => {
+  const client = marginClient([]);
+  const link = shaped(`${specArtifact.ref_key}#p1`);
+  const links = [{ ...link, to: { ...link.to, block_id: "p1" } }];
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(
+    decisionsRead([decision("d-1", { links })])
+  );
+  const reads = [
+    decisions,
+    spyOn(api, "getMyState").mockResolvedValue({}),
+    spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never),
+    spyOn(api, "listIssueAsks").mockResolvedValue([]),
+    spyOn(api, "getIssue").mockResolvedValue(issue),
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
+  ];
+  const restoreViewport = stubViewport(DESKTOP_WIDTH);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const view = render(marginPage(client, <PlacedDocument />));
+  try {
+    const card = await screen.findByRole("article", { name: /^Decision: / });
+    const held = within(card).getAllByRole("link")[0];
+    act(() => held?.focus());
+    expect(held).toHaveFocus();
+    await savePriority(client);
+
+    decisions.mockRejectedValue(new ApiError(404, { error: "not yours" }));
+    await act(() => client.invalidateQueries({ queryKey: ["decisions"] }));
+    await afterFrameAndTasks();
+    expect(held).not.toBeInTheDocument();
+    expect(focusAt(retryBeside("Could not load this issue's decisions."), "Retry")).toBe("Retry");
+  } finally {
+    view.unmount();
+    stopFocusFixup();
+    restoreViewport();
+    for (const read of reads) read.mockRestore();
+  }
+});
 
 test("the margin's error over comments that got no answer stays with the focus while somebody corrects one of them, and its Retry reads them again", async () => {
   const user = userEvent.setup();

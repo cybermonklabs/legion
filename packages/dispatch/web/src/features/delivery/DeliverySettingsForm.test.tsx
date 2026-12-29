@@ -1197,6 +1197,21 @@ for (const [press, name, control, previous] of [
   });
 }
 
+test("a reader who types on in the field they saved from is not moved to Retry when the Save's refresh fails", async () => {
+  const user = userEvent.setup();
+  const form = renderHeldReread();
+  try {
+    const pressed = await form.save(user, () => field("Deploy workflow"));
+    expect(pressed).toHaveFocus();
+    await user.keyboard("more");
+    const retry = await form.failReread();
+    expect(pressed).not.toBeInTheDocument();
+    expect(focusedName(retry, "Retry")).toBe("BODY");
+  } finally {
+    form.release();
+  }
+});
+
 test("clicking back into a field without submitting hands focus to Retry when the first Save's refresh fails", async () => {
   const user = userEvent.setup();
   const form = renderHeldReread();

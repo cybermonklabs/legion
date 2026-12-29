@@ -222,7 +222,6 @@ function Host({ attempt, row }: { attempt: () => Promise<unknown>; row: DialogRo
       <button onClick={() => setOpen(true)} type="button">
         Open
       </button>
-      <button type="button">Next</button>
       {open
         ? row.dialog({
             close,
@@ -295,7 +294,6 @@ test("a request for changes, sent from its dialog, hands the focus to an error t
     const page = (
       <main>
         <ApprovalChip artifact={document_} read={["artifact", document_.id]} variant="header" />
-        <button type="button">Next</button>
       </main>
     );
     const fill = (dialog: ReturnType<typeof within>, user: UserEvent) =>

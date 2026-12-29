@@ -1210,7 +1210,7 @@ test("where a site keeps the focus to its own press, an error after the press le
 
 test.each([
   ["no write", () => undefined],
-  ["a write that Dispatch refused", () => pressWriteOut(pressOfWrite())()],
+  ["a write that Dispatch refused", () => pressSaveOut(pressOfWrite())(false)],
 ])(
   "a press that ends with %s leaves nothing for an error that replaces its page",
   async (_how, write) => {

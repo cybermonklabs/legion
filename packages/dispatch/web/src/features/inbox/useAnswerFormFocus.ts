@@ -42,13 +42,22 @@ function landWithQuestion(form: HTMLElement, lost: HTMLElement, main: HTMLElemen
   const beside = [row?.nextElementSibling, row?.previousElementSibling];
   const toNearest = returnFromPlaceOf(lost);
   const card = () => (form.isConnected ? form : main.querySelector(shown));
+  const acts = new AbortController();
   const land = () => {
-    if (document.activeElement !== main) return;
+    const acted = acts.signal.aborted;
+    acts.abort();
+    if (acted || document.activeElement !== main) return;
     if (!landIn([card()]) && !landIn(beside)) toNearest();
   };
   queueMicrotask(() => {
-    if (card() === null) land();
-    else afterSavesOfPage(land);
+    if (card() === null) {
+      land();
+      return;
+    }
+    for (const act of ["keydown", "pointerdown"]) {
+      window.addEventListener(act, () => acts.abort(), { capture: true, signal: acts.signal });
+    }
+    afterSavesOfPage(land);
   });
 }
 

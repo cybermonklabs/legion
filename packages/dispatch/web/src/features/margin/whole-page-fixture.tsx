@@ -157,6 +157,7 @@ export function openWholePage(
     </MemoryRouter>
   );
   return {
+    client,
     holdRereads: (named: RereadOf) => {
       for (const each of named.split(" and ") as Reread[]) {
         for (const read of rereads[each]) read.mockReturnValue(reread.promise);

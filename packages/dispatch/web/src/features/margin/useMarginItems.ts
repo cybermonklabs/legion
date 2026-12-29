@@ -427,7 +427,7 @@ export function useMarginItems(
       return fetchPinnedEvents(api.getIssueEvents.bind(api), owner.key, pinnedIds);
     },
   });
-  const pinnedReplaced = usePageRead(pinnedKey, pinned).replaced;
+  const pinnedEventsRead = usePageRead(pinnedKey, pinned);
   const showsDecisions =
     owner?.kind === "issue" && visibleArtifact?.primary === true && documentShown;
   const answeredAsks = useAnsweredAsks(owner, visibleArtifact?.id, {
@@ -452,9 +452,8 @@ export function useMarginItems(
       return Promise.all(pinnedMessageIds.map((id) => api.getMessage(owner.key, id)));
     },
   });
-  const pinnedMessageRows = usePageRead(pinnedMessagesKey, pinnedMessages).replaced
-    ? undefined
-    : pinnedMessages.data;
+  const pinnedMessagesRead = usePageRead(pinnedMessagesKey, pinnedMessages);
+  const pinnedMessageRows = pinnedMessagesRead.replaced ? undefined : pinnedMessages.data;
   const scopedComments = useMemo(
     () => new Map((commentRows ?? []).map((comment) => [comment.id, comment])),
     [commentRows]
@@ -624,9 +623,8 @@ export function useMarginItems(
   );
   const decisionsRead = issueDecisionsQuery(issueKey ?? "", showsDecisions, "spec-marks");
   const decisionsView = useQuery({ ...decisionsRead, ...freshness });
-  const decisionEntries = usePageRead(decisionsRead.queryKey, decisionsView).replaced
-    ? undefined
-    : decisionsView.data?.entries;
+  const decisionsState = usePageRead(decisionsRead.queryKey, decisionsView);
+  const decisionEntries = decisionsState.replaced ? undefined : decisionsView.data?.entries;
   const specRefKey = visibleArtifact?.ref_key;
   const decisions = useMemo<DecisionMarginItem[]>(() => {
     if (!showsDecisions) return [];
@@ -735,13 +733,9 @@ export function useMarginItems(
     },
   });
 
-  const answeredAskError = answeredAsks.error;
-  const retryAnsweredAsk =
-    answeredAskError === undefined ? undefined : () => void answeredAskError.refetch();
-
   return {
     actionFailure,
-    answeredAsksFailure: answeredAskError,
+    answeredAsksFailure: answeredAsks.error,
     answeredAsksPending:
       answeredAsks.pending ||
       (answeredAsks.error !== undefined && answeredAsks.error.fetchStatus !== "idle"),
@@ -749,6 +743,8 @@ export function useMarginItems(
     commentsPending: readsComments && comments.isPending,
     commentRecords: commentRows ?? [],
     decisions,
+    decisionsFailure:
+      showsDecisions && decisionsState.kind === "refused" ? decisionsState : undefined,
     editComment: (async (id, save) => {
       const saved = await save();
       void readAfterOwnEdit(queryClient, commentsQueryKey, id);
@@ -760,12 +756,14 @@ export function useMarginItems(
     mutateItem,
     openAskCount,
     pendingActionIds,
-    pinned: pinnedIds.length === 0 || pinnedReplaced ? [] : (pinned.data ?? []),
+    pinned: pinnedIds.length === 0 || pinnedEventsRead.replaced ? [] : (pinned.data ?? []),
     pinnedConversations: pinnedCards,
+    pinnedFailure: [pinnedEventsRead, pinnedMessagesRead, ...pinnedCommentReads].find(
+      (read) => read.replaced
+    ),
     pinnedIds,
     resolvedThreads,
     isClosed: owner?.kind === "document" ? false : undefined,
-    retryAnsweredAsk,
     retryItem,
     threads,
   };

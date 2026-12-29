@@ -10,6 +10,7 @@ import { api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { IssueReferenceSummary, PersonNode, PersonNodes } from "../../api/types";
 import { PERSON_PATH } from "../../app-route-paths";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { PersonPage } from "./PersonPage";
@@ -318,6 +319,48 @@ test("the page stays, under its line, when a later read gets no answer, and goes
     await view.findByText(/^Could not load this page:/);
     expect(view.queryByRole("list", { name: "Person nodes" })).toBeNull();
   } finally {
+    view.unmount();
+    client.clear();
+    listPersonNodes.mockRestore();
+  }
+});
+
+test("Show more that Dispatch refuses hands the focus to the Retry of the error in the page's place", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const more = Promise.withResolvers<never>();
+  const listPersonNodes = spyOn(api, "listPersonNodes").mockImplementation((_login, page) =>
+    (page?.offset ?? 0) === 0
+      ? Promise.resolve({
+          limit: 1,
+          offset: 0,
+          person: "alice",
+          rows: [{ ...node, title: "Ask first." }],
+          total: 2,
+        })
+      : more.promise
+  );
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/people/alice"]}>
+        <main tabIndex={-1}>
+          <Routes>
+            <Route element={<PersonPage />} path={PERSON_PATH} />
+          </Routes>
+        </main>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  try {
+    const pressed = await view.findByRole("button", { name: "Show more" });
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    await act(async () => more.reject(refusal()));
+    await view.findByText(/^Could not load this page:/);
+    await waitFor(() => expect(view.getByRole("button", { name: "Retry" })).toHaveFocus());
+  } finally {
+    stopFocusFixup();
     view.unmount();
     client.clear();
     listPersonNodes.mockRestore();
