@@ -308,9 +308,9 @@ test("IssuePage keeps the document and a route draft across a save response", as
     await user.clear(route);
 
     await waitFor(() =>
-      expect(
-        (screen.getByRole("button", { name: "Save route" }) as HTMLButtonElement).disabled
-      ).toBe(false)
+      expect(screen.getByRole("button", { name: "Save route" })).not.toHaveAttribute(
+        "aria-disabled"
+      )
     );
     expect(
       screen.queryByText("Could not load this issue's primary document.")
@@ -555,7 +555,7 @@ test("IssuePage restores the previous priority after a failed save", async () =>
       save.reject(new Error("offline"));
     });
     await screen.findByRole("alert");
-    expect(priority).toHaveAccessibleName("Priority of CORE-1 Priority");
+    expect(priority).toHaveAccessibleName("Priority of CORE-1 No priority");
     expect(priority).not.toHaveAttribute("aria-disabled");
     expect((priority as HTMLButtonElement).disabled).toBe(false);
   } finally {

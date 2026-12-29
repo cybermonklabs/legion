@@ -42,7 +42,7 @@ func TestAMemberTheWindowHoldsLeavesItsStagingAndItsLanding(t *testing.T) {
 				if ready || !judged || len(notReady) != 1 || notReady[0].Number != 1 || notReady[0].Reason != LeftNotReady || notReady[0].Run != 7 || notReady[0].Test != tc.fact {
 					t.Fatalf("conclusion = %+v, ready %t, judged %t; want #1 alone, not ready at run 7 for %q", notReady, ready, judged, tc.fact)
 				}
-				if err := b.landingMemberReady(t.Context(), s, b.latest[repo], s.Members[0]); err == nil || !strings.Contains(err.Error(), tc.landing) {
+				if _, err := b.landingMemberReady(t.Context(), s, b.latest[repo], s.Members[0]); err == nil || !strings.Contains(err.Error(), tc.landing) {
 					t.Fatalf("landing recheck = %v, want a refusal naming %q", err, tc.landing)
 				}
 			})

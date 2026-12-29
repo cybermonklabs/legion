@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -272,13 +271,13 @@ func (r *rig) smokeRoleMessage(token claim.Token) {
 	}
 	topic := notify.RoleTopicPrefix + string(token)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	holder, err := notify.New(r.front.url, strings.TrimSpace(string(daemonToken))).Publish(ctx, topic, "rig smoke "+marker,
+	taken, err := notify.New(r.front.url, strings.TrimSpace(string(daemonToken))).Publish(ctx, topic, "rig smoke "+marker,
 		map[string]string{"kind": "rig-smoke", "claim": string(token), "reason": marker}, "rig-smoke-"+marker)
 	cancel()
 	if err != nil {
 		r.fails("publish", "publish to %s: %v", topic, err)
 	}
-	r.note("the publish to %s answered 200, stored for the holder %q", topic, holder)
+	r.note("the publish to %s answered 200, stored for the holder %q", topic, taken.Holder)
 	var cards []string
 	if !testwait.Holds(2*time.Minute, time.Second, func() bool {
 		cards = rigCards(r.claim(token).SessionFile, marker)
@@ -582,33 +581,6 @@ func (r *rig) registered(assertion string, token claim.Token) (session string) {
 	}
 	r.note("the listener lists %s's session: %s", token, row.raw)
 	return session
-}
-
-func rigChildRunning(pid int, path string) int {
-	want, err := filepath.Abs(path)
-	if err == nil {
-		want, err = filepath.EvalSymlinks(want)
-	}
-	if err != nil {
-		return 0
-	}
-	lists, _ := filepath.Glob(filepath.Join("/proc", strconv.Itoa(pid), "task", "*", "children"))
-	for _, list := range lists {
-		children, err := os.ReadFile(list)
-		if err != nil {
-			continue
-		}
-		for _, field := range strings.Fields(string(children)) {
-			child, err := strconv.Atoi(field)
-			if err != nil {
-				continue
-			}
-			if exe, err := os.Readlink(filepath.Join("/proc", field, "exe")); err == nil && exe == want {
-				return child
-			}
-		}
-	}
-	return 0
 }
 
 func rigCards(path, text string) []string {

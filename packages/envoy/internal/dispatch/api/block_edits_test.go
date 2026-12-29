@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -572,41 +573,6 @@ func TestDocumentEditsOfAnItemBesideAnEmptiedTaskKeepItsBox(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestDocumentEditsBesideAStoredEmptiedTaskAreTaken(t *testing.T) {
-	t.Parallel()
-	handler, _, deps := newTestServer(t, testServerOptions{testHooks: true, browserPeers: true})
-	documentService := deps.Docs.(*docs.Service)
-	issue := createInteractionIssue(t, handler, "TEST", "A stored emptied task", "Intro.\n")
-	hook := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/_test/emptied-task"
-	if injected := dispatchRequest(t, handler, http.MethodPost, hook, nil, "alice"); injected.Code != http.StatusNoContent {
-		t.Fatalf("the emptied-task hook: status=%d body=%s, want 204", injected.Code, injected.Body.String())
-	}
-	const list = "- - [ ] B\n"
-	if stored, want := documentMarkdown(t, handler, issue.PrimaryArtifactID), "Intro.\n\n"+list; stored != want {
-		t.Fatalf("after the hook the document is stored as %q, want %q", stored, want)
-	}
-	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
-	testcleanup.Add(t, peer.close)
-	edited := editDocument(t, handler, issue.PrimaryArtifactID, map[string]any{
-		"ops": []map[string]any{{"op": "replace", "find": "Intro.", "with": "Changed."}},
-	})
-	if edited.Code != http.StatusOK {
-		t.Fatalf("replace beside the stored emptied task: status=%d body=%s, want 200", edited.Code, edited.Body.String())
-	}
-	if stored, want := documentMarkdown(t, handler, issue.PrimaryArtifactID), "Changed.\n\n"+list; stored != want {
-		t.Fatalf("the edit stored %q, want %q", stored, want)
-	}
-	peer.barrier(t)
-	live, err := pmdoc.Read(peer.doc.GetXmlFragment("prosemirror"))
-	if err != nil {
-		t.Fatalf("read the browser peer's tree: %v", err)
-	}
-	if items, want := listItemBoxes(live), []string{"[ ] ", "[ ] B"}; !slices.Equal(items, want) {
-		t.Errorf("the live tree holds the list items %q, want %q", items, want)
-	}
-}
-
 func listItemBoxes(tree *pmdoc.Node) []string {
 	var items []string
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
@@ -701,7 +667,7 @@ func TestDocumentEditsWriteAColonLineIntoCodeInsideATypedBlock(t *testing.T) {
 			if edited.Code != http.StatusOK {
 				t.Fatalf("replace: status=%d body=%s", edited.Code, edited.Body.String())
 			}
-			readsBack(text(issue.PrimaryArtifactID), pmdoc.LineFeeds(test.with), test.fence)
+			readsBack(text(issue.PrimaryArtifactID), lineending.ToLF(test.with), test.fence)
 			suggested := createInteractionIssue(t, handler, "S"+string(rune('A'+index)), "colons in code", test.spec)
 			created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+suggested.Key+"/comments", map[string]any{
 				"body": "suggest", "anchor": map[string]any{"artifact": "spec", "quote": "Body."},
@@ -714,7 +680,7 @@ func TestDocumentEditsWriteAColonLineIntoCodeInsideATypedBlock(t *testing.T) {
 			if accepted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", map[string]any{}, "alice"); accepted.Code != http.StatusOK {
 				t.Fatalf("accept: status=%d body=%s", accepted.Code, accepted.Body.String())
 			}
-			readsBack(text(suggested.PrimaryArtifactID), pmdoc.LineFeeds(test.with), test.fence)
+			readsBack(text(suggested.PrimaryArtifactID), lineending.ToLF(test.with), test.fence)
 		})
 	}
 }

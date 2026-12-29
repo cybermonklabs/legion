@@ -12,7 +12,13 @@ import (
 func TestLedgerReadContextResolvesARowTheLedgerHasOnlyQueued(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
-	tx, ledger := joinProbe(t, service)
+	tx, err := service.store.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(context.Background())
+	_, ledger := service.Join(context.Background(), tx)
+	defer ledger.Discard()
 	ledger.RegisterPendingIssue("LEDGER-7")
 	mentions := func(ctx context.Context) []text.Located {
 		reader := refs.NewReader(ctx, tx, model.Actor{}, "comment", "4a7f3b22-0f1c-4a6b-9a1e-2b7c8d9e0f11", service.origins)

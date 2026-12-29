@@ -93,7 +93,7 @@ def parent_of(proc_root, pid):
 
 def pids_of(proc_root):
     try:
-        return [entry for entry in os.listdir(proc_root) if entry.isdigit()]
+        return [entry for entry in dict.fromkeys(os.listdir(proc_root)) if entry.isdigit()]
     except OSError as error:
         fail("could not list %s: %s" % (proc_root, error))
 

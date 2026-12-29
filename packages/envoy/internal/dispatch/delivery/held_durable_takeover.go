@@ -11,12 +11,15 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 func (d *heldDurable) consumerInfo(call context.Context) (*natsgo.ConsumerInfo, error) {
-	return d.nats.JS().ConsumerInfo(bus.Stream, d.name, natsgo.Context(call))
+	info, err := d.nats.JS().ConsumerInfo(bus.Stream, d.name, natsgo.Context(call))
+	eventline.APIError("heldDurable.consumerInfo", "CONSUMER.INFO", err)
+	return info, err
 }
 
 func onConnection[T any](ctx context.Context, client *bus.Client, request func(context.Context) (T, error)) (T, error) {
@@ -68,9 +71,7 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 		plan = takeOverStart(info, ends)
 		if plan.keep && !info.PushBound {
 			if kept, ok := keptConfig(info, wanted); ok {
-				if d.runBeforeTakeOver(ctx) {
-					d.keepDurable(kept, info, plan.start)
-				}
+				d.keepDurable(kept, info, plan.start)
 				return
 			}
 		}
@@ -86,24 +87,7 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 		d.recorded = pending
 		deleteFirst = true
 	}
-	if !d.runBeforeTakeOver(ctx) {
-		return
-	}
 	d.finishTakeOver(create, deleteFirst, plan.pastEnd)
-}
-
-func (d *heldDurable) runBeforeTakeOver(ctx context.Context) bool {
-	if d.beforeTakeOver == nil {
-		return true
-	}
-	before, cancel := d.tuning.takeDeadline.WithTimeout(d.holdClock, ctx, takeOverCallTimeout)
-	err := d.beforeTakeOver(before)
-	cancel()
-	if err != nil {
-		d.tuning.log.Error("dispatch delivery: the step before the take-over failed; the next attempt takes the durable over", "name", d.name, "error", err)
-		return false
-	}
-	return true
 }
 
 const (
@@ -116,7 +100,9 @@ const (
 func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst bool, pastEnd uint64) {
 	deleteDurable := func(call context.Context) error {
 		_, err := onConnection(call, d.nats, func(request context.Context) (struct{}, error) {
-			return struct{}{}, d.nats.JS().DeleteConsumer(bus.Stream, d.name, natsgo.Context(request))
+			err := d.nats.JS().DeleteConsumer(bus.Stream, d.name, natsgo.Context(request))
+			eventline.APIError("heldDurable.finishTakeOver", "CONSUMER.DELETE", err)
+			return struct{}{}, err
 		})
 		if err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
 			return err
@@ -198,7 +184,7 @@ func (d *heldDurable) subscribeHeld(finish context.Context, config natsgo.Consum
 }
 
 func (d *heldDurable) handlingContext(call context.Context) (context.Context, context.CancelFunc, error) {
-	if !d.tuning.fencedHold {
+	if !d.fencedHold {
 		handling, abandon := context.WithCancel(context.Background())
 		return handling, abandon, nil
 	}

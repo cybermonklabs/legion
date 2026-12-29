@@ -471,6 +471,50 @@ func TestANarrowedProfilesAllowStaysInsideItsKind(t *testing.T) {
 	})
 }
 
+func TestANarrowedProfileCannotWidenAnExactKindRow(t *testing.T) {
+	const kind = `[{"name":"example","hosts":["api.example.com"],"ways":["swap"],` +
+		`"allow":[{"method":"GET","pathExact":"/v1/item","queryExact":"view=full"}]}]`
+	source := policytest.Narrowed(policytest.Proxied(policytest.Secret("EXAMPLE_READ", appOwner, policy.TierAgent, "example-v1"), "example"))
+	load := func(t *testing.T, row string) *policy.Set {
+		t.Helper()
+		return kindsProfiled(t, kind, []memory.Secret{source}, `{"name":"EXAMPLE_READ","allow":[{"method":"GET",`+row+`}]}`)
+	}
+	set := load(t, `"pathExact":"/v1/item","queryExact":"view=full"`)
+	accepted := servedProfile(t, set, "EXAMPLE_READ")
+	if got := policy.RowWords(accepted.ProxyAllow()[0]); got != `GET exact path "/v1/item" with raw query "view=full"` {
+		t.Errorf("the exact row is rendered as %q", got)
+	}
+	request := &proxyrules.Request{
+		ConnectHost: "api.example.com", ConnectPort: 443, SNI: "api.example.com", HostHeader: "api.example.com",
+		Method: "GET", Path: "/v1/item", RawPath: "/v1/item", Query: "view=full",
+	}
+	rules := set.ProxyRules()
+	grant := proxyrules.Grant{Secret: "EXAMPLE_READ", Placeholder: "example-placeholder"}
+	if ok, why := proxyrules.Decide(rules, grant, "example-value", request); !ok {
+		t.Fatalf("the loaded policy denied the matching request: %s", why)
+	}
+	request.Query = "view=summary"
+	if ok, why := proxyrules.Decide(rules, grant, "example-value", request); ok || why != "not allowed by rule" {
+		t.Errorf("the loaded policy returned %t, %q for a different query", ok, why)
+	}
+	for _, c := range []struct {
+		name, row, rendered string
+	}{
+		{"prefix", `"pathPrefix":"/v1/item"`, "GET /v1/item"},
+		{"descendant", `"pathExact":"/v1/item/details","queryExact":"view=full"`, `GET exact path "/v1/item/details" with raw query "view=full"`},
+		{"unrestricted query", `"pathExact":"/v1/item"`, `GET exact path "/v1/item"`},
+		{"empty query", `"pathExact":"/v1/item","queryExact":""`, `GET exact path "/v1/item" with raw query ""`},
+		{"different query", `"pathExact":"/v1/item","queryExact":"view=summary"`, `GET exact path "/v1/item" with raw query "view=summary"`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			refusal := refusedProfile(t, load(t, c.row), "EXAMPLE_READ", policy.ReasonProfileAllowOutsideKind)
+			if !strings.Contains(refusal.Detail, c.rendered) {
+				t.Errorf("refusal detail = %q, want the row rendered as %q", refusal.Detail, c.rendered)
+			}
+		})
+	}
+}
+
 // TestAProfileOfASourceOnlyTheProxyScopesNeedsAKind: GITHUB_ENTERPRISE_ADMIN's
 // source carrying no proxy tag, and its profile no proxy string, refuses the profile and the source
 // by that name, profile-source-not-proxied; control, the same file with the tag serves it.

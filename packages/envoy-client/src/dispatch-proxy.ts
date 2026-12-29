@@ -172,7 +172,9 @@ export async function runDispatchProxy(run: DispatchProxyRun): Promise<number> {
     child = started;
     const exited = await started.exited;
     const signal = started.signalCode;
-    return signal === null ? (started.exitCode ?? exited) : 128 + constants.signals[signal];
+    return signal === null
+      ? (started.exitCode ?? exited)
+      : 128 + (typeof signal === "number" ? signal : constants.signals[signal]);
   } finally {
     for (const [signal, handler] of handlers) process.off(signal, handler);
     if (made) {
@@ -449,6 +451,7 @@ async function serve(
       headers: { ...headers, ...presented },
       ...(body === undefined ? {} : { body }),
       redirect: "manual",
+      keepalive: false,
       decompress: false,
       signal: upstream.signal,
     });

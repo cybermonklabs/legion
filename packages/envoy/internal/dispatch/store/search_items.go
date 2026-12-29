@@ -292,9 +292,10 @@ const BM25CountsFillBatch = 200
 // p95, and the worker's one-second tick takes up to half of it before any batch runs. How long a
 // batch holds the lock is set by the size of its items, not by their count - a document's text is
 // its whole markdown - and a count that is short for issues and comments is long for documents of
-// hundreds of KB. 250 ms, an eighth of the two seconds, leaves the tick, the worker's own batch and
-// the one fill batch it can wait behind well inside them, and is still long beside the fixed costs
-// each batch pays, which a shorter target would pay for fewer items.
+// hundreds of KB. 250 ms, an eighth of the two seconds, leaves the tick, a worker batch of ordinary
+// items and the one fill batch it can wait behind well inside them, and is still long beside the
+// fixed costs each batch pays, which a shorter target would pay for fewer items. A worker batch of
+// long items can hold the lock for the two seconds by itself (SearchItemsQueueBatchTarget).
 const BM25CountsFillBatchTarget = 250 * time.Millisecond
 
 const bm25CountsFillProgressEvery = 30 * time.Second

@@ -126,6 +126,7 @@ func TestCensusRequiresSnapshotAcknowledgmentOnEachSafetyRead(t *testing.T) {
 						return true
 					}
 					result := w.run(t)
+					w.requireNoJobLeft(t)
 					if acknowledgment.reads {
 						require.NotNil(t, result.Reading)
 						require.Equal(t, 2, reads)

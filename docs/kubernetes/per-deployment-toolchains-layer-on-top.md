@@ -19,8 +19,10 @@ when a command needs such a variable, install it as a wrapper in `/usr/local/bin
 What the deployment adds churns on its own schedule, not Legion's release schedule, and the deployment's repo owns its reproducibility.
 
 From dispatch://INFRA-3257 on, the base image carries the Google Cloud SDK's `gcloud` and `bq` and azure-cli's `az`, so a deployment layer that installed them for its repositories no longer needs to.
+From dispatch://INFRA-5857 on, it also carries `gke-gcloud-auth-plugin`.
 A layer that still installs them collides with the base's:
-an SDK unpacked at `/opt/google-cloud-sdk` writes over the base's tree, and a `gcloud`, `bq` or `az` linked into `/usr/local/bin` meets the base's link of that name, where `ln -s` without `-f` fails the build and a forced link or a copy replaces the base's program.
+an SDK unpacked at `/opt/google-cloud-sdk` writes over the base's tree, and a `gcloud`, `bq`, `gke-gcloud-auth-plugin` or `az` linked into `/usr/local/bin` meets the base's link of that name, where `ln -s` without `-f` fails the build and a forced link or a copy replaces the base's program.
+A `COPY` to that full name writes through the link into the SDK's own file: a layer that puts a script of its own there removes the link first.
 A stock SDK trusts the CA files it ships, which hold the compromised emSign and AAA roots: measured on 2026-11-18, gcloud 589.0.0 and bq 2.1.40 accepted the emSign chain ([Worker image](worker-image.md#worker-image)), so the layer's program would trust what the base's refuses.
 Drop such a step.
 A deployment that needs its own copy of the SDK first removes the base's tree (`rm -rf /opt/google-cloud-sdk`), then installs its copy at that path with `core/custom_ca_certs_file` set to Debian's bundle, as `packages/daemon/docker/worker.Dockerfile` does, so the base's links in `/usr/local/bin` run that copy.

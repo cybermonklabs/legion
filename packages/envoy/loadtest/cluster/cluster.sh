@@ -75,13 +75,10 @@
 #       cores over 30 s in the sampler's cgroup reads); stops both, runs vacuum analyze and
 #       loadgen replay-checksum, and renames the database to dispatch_replay. Writes
 #       <run>/replay-prepared.json, and keeps the manifest as <run>/replay-manifest.json. A
-#       template of the same seed dump is reused. If the build holds any retired-fill creator,
-#       it refuses, before starting Dispatch, a restored seed whose fills are not confirmed
-#       finished, and refuses to reuse an unfinished template (README, The replay on the copy).
+#       template of the same seed dump is reused.
 #   cluster.sh replay --namespace NS NAME [--from 0] [--to 39m] [--typing [--typing-peers 2]
 #                     [--typing-rate 5] [--typing-docs 20]] [--open-docs M]
-#       The reset from dispatch_replay (refused without it, or, for builds holding any retired-fill
-#       creator, while its fills are not confirmed finished), the bundle into the runner, then
+#       The reset from dispatch_replay (refused without it), the bundle into the runner, then
 #       loadgen run -allow-foreign -source replay at rate 1 over the sub-window, then the step's
 #       after-work and loadgen codepaths beside the outage (11.1-13.8 cores, 13.8 GiB, the
 #       residual <run>/replay-residual.md: replay-residual.md's lines, then the seed check's anchors
@@ -160,7 +157,7 @@
 # Prebuilt binaries: a build is heavy work for the pod that drives the copy, so these variables let
 # the caller build elsewhere (a cluster Job) and name the results. LOADTEST_CLUSTER_LOADGEN names a
 # static loadgen, which up copies to the run's loadgen in place of its go build of ./loadtest, and
-# checks before the lock as it checks the one it builds (loadgen_mints, loadgen_finishes).
+# checks before the lock as it checks the one it builds (loadgen_mints).
 # LOADTEST_CLUSTER_FIXTUREBUCKETS names the static fixturebuckets command, which up copies instead
 # of building it to provision the copy's NATS.
 # LOADTEST_CLUSTER_CHECKER names a static envoy-dispatch built from the tree the checker would be
@@ -368,9 +365,9 @@
 # directory ${LOADTEST_CLUSTER_ROOT:-$TMPDIR/dispatch-loadtest-cluster}/<run id>/ (state.json, mode
 # 600, holds the digests and the run's random credentials; cgroup.jsonl; steps/; logs/); --run ID
 # names the run instead. Needs kubectl, jq, curl, gh, go, setsid, timeout, tar, gzip, base64,
-# sha256sum, uv (collect), git (up), dispatch (collect --upload-issue), and LOADTEST_REPLAY_ISSUE
-# with DISPATCH_URL and DISPATCH_TOKEN_FILE (replay-prepare's downloads; the issue even with
-# --from-dir, since the manifest names none).
+# sha256sum, uv (collect), git (up), python3 3.9 or later (up --stored-order-source), dispatch
+# (collect --upload-issue), and LOADTEST_REPLAY_ISSUE with DISPATCH_URL and DISPATCH_TOKEN_FILE
+# (replay-prepare's downloads; the issue even with --from-dir, since the manifest names none).
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -923,7 +920,7 @@ endpoints() {
     -url "http://dispatch.$NS.svc:8766" -token-file "$JOB_SECRETS/dispatch-token"
     -listener "http://listener.$NS.svc:9020" -listener-token-file "$JOB_SECRETS/listener-token"
     -nats "nats://nats.$NS.svc:4222" -nats-mon "http://nats-0.nats-headless.$NS.svc:8222"
-    -pprof "http://dispatch-pprof.$NS.svc:6061" -metrics "http://dispatch-metrics.$NS.svc:6062"
+    -pprof "http://dispatch-pprof.$NS.svc:6061" -metrics "http://dispatch.$NS.svc:8766"
     -pg-file "$JOB_SECRETS/pg-url" -nats-server-name nats-0
   )
 }
@@ -1247,7 +1244,7 @@ psql_at() {
   kube_read exec postgres-0 -c postgres -- psql -X -U dispatch -d "$1" -v ON_ERROR_STOP=1 -At -c "$2"
 }
 psql_write() {
-  postgres_exec psql -X -U dispatch -d "$1" -v ON_ERROR_STOP=1 -At -c "$2"
+  postgres_exec psql -X -U dispatch -d "$1" -v ON_ERROR_STOP=1 -At -c 'set statement_timeout = 0' -c "$2"
 }
 
 copy_exec() {
@@ -1585,13 +1582,6 @@ loadgen_mints() {
     die "up: the loadgen up would run ($1) answers no 'oidc-mint -sub <subject>=<file>', which mints the copy's token issuer once the lock is taken; give a loadgen built from a tree that has loadgen oidc-mint"
 }
 
-loadgen_finishes() {
-  local help
-  help=$("$1" seed-finish -h 2>&1 || true)
-  [[ $help == *-boot-fills* ]] ||
-    die "up: the loadgen up would run ($1) takes no 'seed-finish -boot-fills', which ends the seed of this copy; give a loadgen built from a tree that has it"
-}
-
 mint_identity() {
   local token key
   token=$(umask 077 && mktemp "$RUN_DIR/tmp/account-token.XXXXXX") || die "up: making a file for Dispatch's minted token failed"
@@ -1802,9 +1792,15 @@ prebuilt_valid() {
 }
 
 build_at_commit() {
-  local commit=$1 pkg=$2 out=$3 source=${4:-} src rc=0
+  local commit=$1 pkg=$2 out=$3 source=${4:-} src rc=0 module_files path
+  local archive_paths=(packages/envoy)
+  module_files=$(git -C "$REPO_DIR" ls-tree --name-only "$commit" -- go.mod go.sum) || return 1
+  while IFS= read -r path; do
+    [ -z "$path" ] || archive_paths+=("$path")
+  done <<<"$module_files"
   src=$(mktemp -d "${out%/*}/.build-src.XXXXXX") || return 1
-  { git -C "$REPO_DIR" archive "$commit" packages/envoy | tar -C "$src" -xf - &&
+  { git -C "$REPO_DIR" archive "$commit" "${archive_paths[@]}" | tar -C "$src" -xf - &&
+    in_tree_go_module "$src" "$commit" &&
     { [ -z "$source" ] || stored_order_overlay "$src" "$commit" "$source"; } &&
     (cd -- "$src/packages/envoy" && CGO_ENABLED=0 GOWORK=off go build -buildvcs=false -o "$out" "$pkg"); } || rc=$?
   rm -rf -- "$src"
@@ -1844,7 +1840,8 @@ stored_order_register() {
 }
 
 stored_order_overlay() {
-  local dir=$1 commit=$2 source=$3 entry
+  local dir=$1 commit=$2 source=$3 entry envoy_prefix
+  local target_go_dir=${1%/*}/.target-go
   if ! entry=$(stored_order_entry "$source"); then
     printf "the overlay: source commit %s's %s holds no single stored-order entry to register\n" "$source" "$STORED_ORDER_REGISTRY" >&2
     return 1
@@ -1853,6 +1850,13 @@ stored_order_overlay() {
     printf 'the overlay: git archive of %s from source commit %s failed\n' "${STORED_ORDER_FILES[*]}" "$source" >&2
     return 1
   fi
+  # shellcheck source=scripts/e2e/lib/target-go.sh
+  declare -F target_go_prefix >/dev/null || . "$ENVOY_DIR/../../scripts/e2e/lib/target-go.sh"
+  envoy_prefix=$(target_go_prefix "$dir" packages/envoy) || return 1
+  local -a sources=()
+  target_go_pairs sources "$dir" "$dir" "${STORED_ORDER_FILES[@]}"
+  target_go_rewrite github.com/sjawhar/envoy "$envoy_prefix" "${sources[@]}" || return 1
+  target_go_rewrite github.com/cybermonklabs/legion/packages/envoy "$envoy_prefix" "${sources[@]}" || return 1
   stored_order_register "$dir/$STORED_ORDER_REGISTRY" "$entry" "$commit"
 }
 
@@ -3232,11 +3236,6 @@ replay_prepare_move_ids() {
   note "replay-prepare: moved the seed's loadtest.replay_ids and loadtest.replay_anchors to public.loadtest_replay_ids and public.loadtest_replay_anchors, the names loadgen reads (the seed is older than their move into public), and $left"
 }
 
-replay_fills_refusal() {
-  printf 'replay-prepare: %s %s\n' "$(retired_fills_refusal "$1")" \
-    "replay-prepare restores the manifest's seed dump into a new database each time, so finish the fills in a database restored from that dump, dump it, and give replay-prepare the manifest of the new dump (--manifest)"
-}
-
 replay_prepare_run() {
   local manifest=$1 from_dir=$2 rdir=$RUN_DIR/replay rec=$RUN_DIR/replay-prepared.json
   local dump_sha t0 total0=$EPOCHREALTIME
@@ -3246,7 +3245,6 @@ replay_prepare_run() {
   dump_sha=$(jq -er .seed.dump_sha256 "$manifest")
   cp -- "$manifest" "$RUN_DIR/replay-manifest.json"
   if [ -f "$rec" ] && [ "$(jq -r .seed_dump_sha256 "$rec")" = "$dump_sha" ] && db_exists "$REPLAY_TEMPLATE"; then
-    retired_fills_finished psql_at "$REPLAY_TEMPLATE" "$build_versions" || die "$(replay_fills_refusal "$REPLAY_TEMPLATE")"
     seed_template_check psql_at "$REPLAY_TEMPLATE" "$build_versions"
     note "replay-prepare: the template $REPLAY_TEMPLATE of seed dump $dump_sha exists ($rec); reused"
     return 0
@@ -3290,7 +3288,6 @@ replay_prepare_run() {
   before=$(psql_at dispatch 'select max(version) from schema_migrations') || die "reading the restored seed's migration failed"
   want_before=$(jq -r .seed.migration "$manifest")
   [ "$before" = "$want_before" ] || die "the restored seed is at migration $before, the manifest says $want_before"
-  retired_fills_finished psql_at dispatch "$build_versions" || die "$(replay_fills_refusal dispatch)"
   seed_template_check psql_at dispatch "$build_versions"
   replay_prepare_move_ids
   s_restore=$(elapsed_since "$t0")
@@ -3366,7 +3363,7 @@ replay_codepaths() {
 }
 
 run_replay() {
-  local name=$1 from=$2 to=$3 phase=$4 window build_versions
+  local name=$1 from=$2 to=$3 phase=$4 window
   valid step "$name" || die "step name '$name' may hold only letters, digits, '.', '_' and '-'"
   valid offset "$from" || die "--from '$from' is not 0 or a whole number of s, m or h"
   valid duration "$to" || die "--to '$to' is not a whole number of s, m or h"
@@ -3375,9 +3372,7 @@ run_replay() {
   local dir=$RUN_DIR/steps/$name rec=$RUN_DIR/replay-prepared.json
   [ ! -e "$dir" ] || die "$dir exists: name another step, or remove it"
   { [ -f "$rec" ] && [ -f "$RUN_DIR/replay/bundle/bundle.meta.json" ]; } || die "no prepared replay ($rec and the bundle): cluster.sh replay-prepare first"
-  build_versions=$(commit_migration_versions "$REPO_DIR" "$(state .dispatch_commit)")
-  retired_fills_finished psql_at "$REPLAY_TEMPLATE" "$build_versions" ||
-    die "replay $name: the one-time fills that Dispatch no longer runs are not confirmed finished in template $REPLAY_TEMPLATE; run cluster.sh replay-prepare, which makes the template or says how to finish its seed"
+  seed_template_check psql_at "$REPLAY_TEMPLATE" "$(commit_migration_versions "$REPO_DIR" "$(state .dispatch_commit)")"
   if [ -n "$OPEN_DOCS" ]; then
     OPEN_DOCS_PROJECT=$(jq -r '.project // empty' "$RUN_DIR/replay/bundle/state.json" 2>/dev/null || true)
     valid project "$OPEN_DOCS_PROJECT" ||
@@ -3695,7 +3690,6 @@ up_run() {
     (cd -- "$ENVOY_DIR" && CGO_ENABLED=0 go build -o "$CHECKER_TMP/loadgen" ./loadtest) || die "up: go build of loadgen failed"
   fi
   loadgen_mints "$CHECKER_TMP/loadgen"
-  loadgen_finishes "$CHECKER_TMP/loadgen"
 
   set_run "lt-$(date -u +%Y%m%dt%H%M%S)-$(random_hex 2)"
   kube_lock_take
@@ -3801,8 +3795,8 @@ cmd_seed() {
 seed_run() {
   [ ! -f "$RUN_DIR/seed.json" ] || die "run $RUN is seeded already ($RUN_DIR/seed.json)"
   ! db_exists dispatch_seed || die "the copy's Postgres already holds the template database dispatch_seed"
-  local started t0 rc boot_fills
-  boot_fills=$(commit_boot_fills "$REPO_DIR" "$(state .dispatch_commit)") || exit 1
+  commit_migration_versions "$REPO_DIR" "$(state .dispatch_commit)" >/dev/null
+  local started t0 rc
   ensure_daemons
   started=$(utc_now) t0=$EPOCHREALTIME
   wait_dispatch_healthy
@@ -3818,7 +3812,7 @@ seed_run() {
   rc=$(runner_wait seed-refs 5400)
   [ "$rc" = 0 ] || die "loadgen seed-refs ended with $rc; see $RUN_DIR/logs/seed-refs.log"
   endpoints seed-finish
-  runner_start -c "$JOB_SECRETS" seed-finish /work/loadgen seed-finish -pg-file "$JOB_SECRETS/pg-url" -boot-fills "$boot_fills" -timeout 15m
+  runner_start -c "$JOB_SECRETS" seed-finish /work/loadgen seed-finish -pg-file "$JOB_SECRETS/pg-url" -timeout 15m
   rc=$(runner_wait seed-finish 2400)
   [ "$rc" = 0 ] || die "loadgen seed-finish ended with $rc; see $RUN_DIR/logs/seed-finish.log"
   kube_read exec runner -c runner -- cat /work/seed.json >"$RUN_DIR/seed.json.tmp" || die "copying seed.json back failed"

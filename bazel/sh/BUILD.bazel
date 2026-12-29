@@ -6,6 +6,7 @@ exports_files(
         "checkout.sh",
         "deadline.sh",
         "harness.sh",
+        "load-function.sh",
         "python-unittest.sh",
         "test-lib.sh",
     ],

@@ -2,6 +2,11 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 SPLIT_TESTS = ["TestTransformedBaseCarrySplit"]
 
+WHOLE_PATCH_TESTS = [
+    "TestCarrySplitWholePatchRecovery",
+    "TestCarrySplitWholePatchMergesOverTheMergeBaseNotPatchesBase",
+]
+
 go_library(
     name = "carry",
     srcs = [
@@ -39,7 +44,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(SPLIT_TESTS),
+        anchored(SPLIT_TESTS + WHOLE_PATCH_TESTS),
     ],  # keep
     data = [
         "//tools/moves/cmd/legion-carry",
@@ -78,6 +83,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored(SPLIT_TESTS),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+go_test_part(
+    name = "carry_whole_patch_test",
+    of = "carry_test",
+    args = [
+        "-test.run",
+        anchored(WHOLE_PATCH_TESTS),
     ],
     deadline = 60,
     shared = True,

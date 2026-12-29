@@ -51,7 +51,7 @@ func (s *server) uploadRefusal(err error) error {
 var drainKeptHeaders = [...]string{"Deprecation", "Link", "Sunset", tokenExpiresHeader}
 
 func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	version, limit, tooLarge := route.Version, route.BodyLimit.Bytes, route.BodyLimit.TooLarge
+	version, limit, tooLarge := route.Version, route.BodyLimit.Bytes, bodyLimitRefusal(route.BodyLimit)
 	if tooLarge == errUploadTooLarge {
 		tooLarge = uploadTooLarge(s.deps.LargeFileStorage)
 	}

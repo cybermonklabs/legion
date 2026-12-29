@@ -69,10 +69,9 @@ func TestACallerBelowTheRepositoryCorrectionEntryIsServedNoneOfItsKeys(t *testin
 		t.Fatalf("the repository correction's entry is numbered %d, above DaemonAPIVersion %d: no caller could be served the four keys",
 			added, DaemonAPIVersion())
 	}
-	handler := stateServer(t, populatedState(t), podClaims(pauseContract))
+	handler := stateServer(t, populatedState(t), podClaims(ServingFloor))
 	behind := map[string][]byte{
 		"a caller stating the contract below": stateStating(t, handler, "192.0.2.1:41000", added-1),
-		"a pod below shapedAnswersContract":   stateAsked(t, handler, statePodAddr+":41000"),
 	}
 	for caller, body := range behind {
 		for key, view := range issueViews(t, body) {

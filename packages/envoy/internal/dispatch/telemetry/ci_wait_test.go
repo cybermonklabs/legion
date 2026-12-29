@@ -111,13 +111,8 @@ func runStoreCases(t *testing.T, store *telemetrytest.Store, cases ...storeCase)
 func resetEventRows(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	store.Settle(t)
-	const tables = `SELECT DISTINCT table FROM system.parts
-WHERE active AND database = 'events' AND table != 'legion_schema_versions'`
-	admin := store.Client(telemetrytest.Admin)
-	for table := range strings.FieldsSeq(store.Query(t, telemetrytest.Admin, tables)) {
-		if err := admin.Exec(t.Context(), "TRUNCATE TABLE events."+table+" SYNC"); err != nil {
-			t.Fatalf("reset events.%s: %v", table, err)
-		}
+	if err := telemetrytest.EmptyTables(t.Context(), store.Client(telemetrytest.Admin)); err != nil {
+		t.Fatal(err)
 	}
 }
 

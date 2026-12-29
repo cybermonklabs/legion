@@ -67,6 +67,7 @@ _EDITOR_TEST_DATA = glob(
     ],
 ) + [
     "//packages/contracts:srcs",
+    "//packages/design:srcs",
     "//packages/envoy/internal/dispatch/pmdoc:reads_proof_editor",
     "//packages/test-fixtures:srcs",
 ]
@@ -285,6 +286,7 @@ bun_script_test(
         "//packages/contracts:api_documents",
         "//packages/contracts:fixtures/minutes-attribute-values.json",
         "//packages/contracts:srcs",
+        "//packages/design:srcs",
         "//packages/test-fixtures:srcs",
     ],
     tools = ["node"],
@@ -307,6 +309,7 @@ filegroup(
         "tests/pending-raw.ts",
         "tsconfig.json",
         "//packages/contracts:srcs",
+        "//packages/design:srcs",
     ],
     visibility = ["//visibility:public"],
 )
@@ -356,10 +359,7 @@ filegroup(
 )
 
 exports_files(
-    [
-        "ARCHITECTURE.md",
-        "package.json",
-    ],
+    ["package.json"],
     visibility = ["//visibility:public"],
 )
 

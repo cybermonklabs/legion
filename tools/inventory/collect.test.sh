@@ -299,208 +299,221 @@ collect() {
   [ "$status" = "$want" ] || cat "$work/$fault.log" >&2
 }
 
-out=$work/out-complete
-collect complete 0 --test-arg -test.v --run-id fixture-run //demo:alpha_test //demo:beta_test
+# A gather with nothing wrong in it, and the forms its flags take.
+whole() {
+  out=$work/out-complete
+  collect complete 0 --test-arg -test.v --run-id fixture-run //demo:alpha_test //demo:beta_test
 
-for file in rules.jsonl plan.json bep.json bazel-test.log labels.tsv unknown.txt \
-  census.jsonl cases.jsonl bun-rows.json inventory.json observations.json \
-  testlogs/demo/alpha_test/test.xml testlogs/demo/beta_test/test.xml \
-  lists/__demo_alpha_test.txt lists/__demo_beta_test.txt shard-lists/__demo_beta_test.txt \
-  run-lists/__demo_alpha_test.txt run-lists/__demo_beta_test.txt \
-  run-lists/__demo_beta_test.shard.txt; do
-  check "complete: writes $file" "$(test -f "$out/$file" && echo true || echo false)"
-done
+  for file in rules.jsonl plan.json bep.json bazel-test.log labels.tsv unknown.txt \
+    census.jsonl cases.jsonl bun-rows.json inventory.json observations.json \
+    testlogs/demo/alpha_test/test.xml testlogs/demo/beta_test/test.xml \
+    lists/__demo_alpha_test.txt lists/__demo_beta_test.txt shard-lists/__demo_beta_test.txt \
+    run-lists/__demo_alpha_test.txt run-lists/__demo_beta_test.txt \
+    run-lists/__demo_beta_test.shard.txt; do
+    check "complete: writes $file" "$(test -f "$out/$file" && echo true || echo false)"
+  done
 
-check "complete: the reports name the run that wrote them" \
-  "$(is "$(cat "$out/testlogs/INVOCATION" 2>/dev/null)" stub-invocation)"
-check "complete: no unknown item" "$(is "$(wc -c < "$out/unknown.txt")" 0)"
-check "complete: the labels map names each label" \
-  "$(is "$(LC_ALL=C sort "$out/labels.tsv")" "$(printf '__demo_alpha_test\t//demo:alpha_test\n__demo_beta_test\t//demo:beta_test')")"
-check "complete: the unsharded listing holds every test" \
-  "$(is "$(cat "$out/lists/__demo_alpha_test.txt")" "$(printf 'TestOne\nTestTwo')")"
-check "complete: the sharded listing holds the shard's tests" \
-  "$(is "$(cat "$out/shard-lists/__demo_beta_test.txt")" TestOne)"
-check "complete: the undeclared outputs of a directory are copied" \
-  "$(is "$(cat "$out/run-lists/__demo_alpha_test.txt")" "$(printf 'TestOne\nTestTwo')")"
-check "complete: the undeclared outputs of an archive are copied" \
-  "$(is "$(cat "$out/run-lists/__demo_beta_test.shard.txt")" TestOne)"
-check "complete: the file Bazel runs for each target is gathered" \
-  "$(is "$(cat "$out/executables.tsv")" "$(printf '//demo:alpha_test\tdemo/alpha_test\n//demo:beta_test\tdemo/beta_test')")"
-check "complete: a request is written for each Go target" \
-  "$(is "$(wc -l < "$out/census.jsonl")" 2)"
-check "complete: the cases scan reads the same requests" \
-  "$(is "$(wc -l < "$out/cases.jsonl")" 2)"
-check "complete: no bun target gives no bun row" "$(is "$(cat "$out/bun-rows.json")" '{}')"
+  check "complete: the reports name the run that wrote them" \
+    "$(is "$(cat "$out/testlogs/INVOCATION" 2>/dev/null)" stub-invocation)"
+  check "complete: no unknown item" "$(is "$(wc -c < "$out/unknown.txt")" 0)"
+  check "complete: the labels map names each label" \
+    "$(is "$(LC_ALL=C sort "$out/labels.tsv")" "$(printf '__demo_alpha_test\t//demo:alpha_test\n__demo_beta_test\t//demo:beta_test')")"
+  check "complete: the unsharded listing holds every test" \
+    "$(is "$(cat "$out/lists/__demo_alpha_test.txt")" "$(printf 'TestOne\nTestTwo')")"
+  check "complete: the sharded listing holds the shard's tests" \
+    "$(is "$(cat "$out/shard-lists/__demo_beta_test.txt")" TestOne)"
+  check "complete: the undeclared outputs of a directory are copied" \
+    "$(is "$(cat "$out/run-lists/__demo_alpha_test.txt")" "$(printf 'TestOne\nTestTwo')")"
+  check "complete: the undeclared outputs of an archive are copied" \
+    "$(is "$(cat "$out/run-lists/__demo_beta_test.shard.txt")" TestOne)"
+  check "complete: the file Bazel runs for each target is gathered" \
+    "$(is "$(cat "$out/executables.tsv")" "$(printf '//demo:alpha_test\tdemo/alpha_test\n//demo:beta_test\tdemo/beta_test')")"
+  check "complete: a request is written for each Go target" \
+    "$(is "$(wc -l < "$out/census.jsonl")" 2)"
+  check "complete: the cases scan reads the same requests" \
+    "$(is "$(wc -l < "$out/cases.jsonl")" 2)"
+  check "complete: no bun target gives no bun row" "$(is "$(cat "$out/bun-rows.json")" '{}')"
 
-log=$(cat "$STUB_BAZEL_LOG")
-check "complete: the run is uncached" "$(contains "$log" '--nocache_test_results')"
-check "complete: the run uses the CI configuration" "$(contains "$log" '--config=ci')"
-check "complete: the run writes the build event file" \
-  "$(contains "$log" "--build_event_json_file=$out/bep.json")"
-check "complete: the run does not convert build event paths" \
-  "$(contains "$log" '--nobuild_event_json_file_path_conversion')"
-check "complete: --test-arg reaches the run" "$(contains "$log" '--test_arg=-test.v')"
+  log=$(cat "$STUB_BAZEL_LOG")
+  check "complete: the run is uncached" "$(contains "$log" '--nocache_test_results')"
+  check "complete: the run uses the CI configuration" "$(contains "$log" '--config=ci')"
+  check "complete: the run writes the build event file" \
+    "$(contains "$log" "--build_event_json_file=$out/bep.json")"
+  check "complete: the run does not convert build event paths" \
+    "$(contains "$log" '--nobuild_event_json_file_path_conversion')"
+  check "complete: --test-arg reaches the run" "$(contains "$log" '--test_arg=-test.v')"
 
-inner_log=$(cat "$STUB_INNER_LOG")
-check "complete: the listing runs in the runfiles tree" \
-  "$(contains "$inner_log" "$STUB_BIN/demo/alpha_test.runfiles/_main ")"
-check "complete: the listing asks for the runnable tests" \
-  "$(contains "$inner_log" '-test.list ^(Test|Fuzz|Example)')"
-check "complete: the listing turns off the rules_go wrapper" "$(contains "$inner_log" 'GO_TEST_WRAP=0')"
-check "complete: the listing sets the race exit option" "$(contains "$inner_log" 'atexit_sleep_ms=0')"
-check "complete: the listing carries the target's own environment" \
-  "$(contains "$inner_log" 'DEMO_ENV=from-graph')"
-check "complete: the listing carries the environment of the run rule" \
-  "$(contains "$inner_log" 'DEMO_SHARDED=yes')"
-check "complete: a path in the environment is expanded" \
-  "$(contains "$inner_log" 'LEGION_SOURCE=demo/alpha.txt')"
-check "complete: the unsharded listing hides Bazel's shard variables" \
-  "$(contains "$inner_log" 'shards=unset index=unset')"
-check "complete: the sharded listing sets the shard as the wrapper does" \
-  "$(contains "$inner_log" 'shards=2 index=0')"
+  inner_log=$(cat "$STUB_INNER_LOG")
+  check "complete: the listing runs in the runfiles tree" \
+    "$(contains "$inner_log" "$STUB_BIN/demo/alpha_test.runfiles/_main ")"
+  check "complete: the listing asks for the runnable tests" \
+    "$(contains "$inner_log" '-test.list ^(Test|Fuzz|Example)')"
+  check "complete: the listing turns off the rules_go wrapper" "$(contains "$inner_log" 'GO_TEST_WRAP=0')"
+  check "complete: the listing sets the race exit option" "$(contains "$inner_log" 'atexit_sleep_ms=0')"
+  check "complete: the listing carries the target's own environment" \
+    "$(contains "$inner_log" 'DEMO_ENV=from-graph')"
+  check "complete: the listing carries the environment of the run rule" \
+    "$(contains "$inner_log" 'DEMO_SHARDED=yes')"
+  check "complete: a path in the environment is expanded" \
+    "$(contains "$inner_log" 'LEGION_SOURCE=demo/alpha.txt')"
+  check "complete: the unsharded listing hides Bazel's shard variables" \
+    "$(contains "$inner_log" 'shards=unset index=unset')"
+  check "complete: the sharded listing sets the shard as the wrapper does" \
+    "$(contains "$inner_log" 'shards=2 index=0')"
 
-cli_log=$(cat "$STUB_CLI_LOG")
-check "complete: the plan is made from the saved rules" "$(contains "$cli_log" "plan --rules $out/rules.jsonl")"
-check "complete: the saved rules keep the commit they are of" \
-  "$(is "$(cat "$out/rules.jsonl.commit" 2> /dev/null)" stub-commit)"
-check "complete: the plan reads the file Bazel runs for each target" \
-  "$(contains "$cli_log" "plan .*--executables $out/executables.tsv")"
-check "complete: the configured graph is asked with the flags of the run" \
-  "$(contains "$log" 'cquery --config=ci --nocache_test_results --test_arg=-test.v --output=starlark')"
-check "complete: a batch nothing refuses is asked once" \
-  "$(is "$(grep -c '^cquery ' "$STUB_BAZEL_LOG")" 1)"
-check "complete: the inventory reads every gathered file" \
-  "$(contains "$cli_log" "build .*--census $out/census.jsonl.*--lists $out/lists")"
-check "complete: the inventory reads the hand-written list" \
-  "$(contains "$cli_log" '--hand tools/inventory/unreported-cases.tsv')"
-check "complete: the inventory reads the run's own events" \
-  "$(contains "$cli_log" "build .*--bep $out/bep.json")"
-check "complete: the inventory reads what the gatherer could not read" \
-  "$(contains "$cli_log" "build .*--unreadable $out/unknown.txt")"
-check "complete: the observations read what the gatherer could not read" \
-  "$(contains "$cli_log" "observe .*--unreadable $out/unknown.txt")"
-check "complete: the observations read the build event file" \
-  "$(contains "$cli_log" "observe .*--bep $out/bep.json")"
-check "complete: the run identifier reaches the observations" "$(contains "$cli_log" '--run-id fixture-run')"
+  cli_log=$(cat "$STUB_CLI_LOG")
+  check "complete: the plan is made from the saved rules" "$(contains "$cli_log" "plan --rules $out/rules.jsonl")"
+  check "complete: the saved rules keep the commit they are of" \
+    "$(is "$(cat "$out/rules.jsonl.commit" 2> /dev/null)" stub-commit)"
+  check "complete: the plan reads the file Bazel runs for each target" \
+    "$(contains "$cli_log" "plan .*--executables $out/executables.tsv")"
+  check "complete: the configured graph is asked with the flags of the run" \
+    "$(contains "$log" 'cquery --config=ci --nocache_test_results --test_arg=-test.v --output=starlark')"
+  check "complete: a batch nothing refuses is asked once" \
+    "$(is "$(grep -c '^cquery ' "$STUB_BAZEL_LOG")" 1)"
+  check "complete: the inventory reads every gathered file" \
+    "$(contains "$cli_log" "build .*--census $out/census.jsonl.*--lists $out/lists")"
+  check "complete: the inventory reads the hand-written list" \
+    "$(contains "$cli_log" '--hand tools/inventory/unreported-cases.tsv')"
+  check "complete: the inventory reads the run's own events" \
+    "$(contains "$cli_log" "build .*--bep $out/bep.json")"
+  check "complete: the inventory reads what the gatherer could not read" \
+    "$(contains "$cli_log" "build .*--unreadable $out/unknown.txt")"
+  check "complete: the observations read what the gatherer could not read" \
+    "$(contains "$cli_log" "observe .*--unreadable $out/unknown.txt")"
+  check "complete: the observations read the build event file" \
+    "$(contains "$cli_log" "observe .*--bep $out/bep.json")"
+  check "complete: the run identifier reaches the observations" "$(contains "$cli_log" '--run-id fixture-run')"
 
-read_field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]))' "$1" "$2"; }
-check "complete: the observations name the role of the run" \
-  "$(is "$(read_field "$out/observations.json" role)" under-test)"
-check "complete: the observations name the configuration the run ran in" \
-  "$(contains "$(read_field "$out/observations.json" configuration)" '--config=ci.*--nocache_test_results.*--test_arg=-test.v')"
-check "complete: the observations name the commit of the tree" \
-  "$(is "$(read_field "$out/observations.json" commit)" "$(git -C "$root" rev-parse HEAD)")"
+  read_field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]))' "$1" "$2"; }
+  check "complete: the observations name the role of the run" \
+    "$(is "$(read_field "$out/observations.json" role)" under-test)"
+  check "complete: the observations name the configuration the run ran in" \
+    "$(contains "$(read_field "$out/observations.json" configuration)" '--config=ci.*--nocache_test_results.*--test_arg=-test.v')"
+  check "complete: the observations name the commit of the tree" \
+    "$(is "$(read_field "$out/observations.json" commit)" "$(git -C "$root" rev-parse HEAD)")"
 
-summary=$(cat "$work/complete.log")
-check "complete: the summary counts the tests of each label" \
-  "$(contains "$summary" '//demo:alpha_test.*2')"
+  summary=$(cat "$work/complete.log")
+  check "complete: the summary counts the tests of each label" \
+    "$(contains "$summary" '//demo:alpha_test.*2')"
+  check "complete: no word of a test argument that leaves tests out" \
+    "$(is "$(grep -cE 'replaces the target|leaves Bun tests' "$out/unknown.txt" || true)" 0)"
 
-collect missing-report 2 //demo:alpha_test //demo:beta_test
-check "missing-report: the label with no report is named" \
-  "$(contains "$(cat "$work/out-missing-report/unknown.txt")" '//demo:beta_test')"
-check "missing-report: the run says which items are unknown" \
-  "$(contains "$(cat "$work/missing-report.log")" '//demo:beta_test')"
-check "missing-report: the report that exists is still copied" \
-  "$(test -f "$work/out-missing-report/testlogs/demo/alpha_test/test.xml" && echo true || echo false)"
+  rm -rf "$work/out-equals" "$STUB_TESTLOGS" "$STUB_BAZEL_LOG" "$STUB_INNER_LOG" "$STUB_CLI_LOG"
+  equals_status=0
+  # An earlier gather left its rules here, of another commit, and these rules say none.
+  mkdir -p "$work/out-equals"
+  echo earlier-commit > "$work/out-equals/rules.jsonl.commit"
+  cp "$root/rules.jsonl" "$work/unstamped.jsonl"
+  STUB_FAULT=complete PATH=$stubs:$PATH \
+    "$root/tools/inventory/collect.sh" "--out=$work/out-equals" "--rules=$work/unstamped.jsonl" \
+    --test-arg=-test.v --run-id=fixture-run //demo:alpha_test //demo:beta_test \
+    > "$work/equals.log" 2>&1 || equals_status=$?
+  check "one-word flags: exit 0" "$(is "$equals_status" 0)"
+  [ "$equals_status" = 0 ] || cat "$work/equals.log" >&2
+  check "one-word flags: the inventory is written" \
+    "$(test -f "$work/out-equals/inventory.json" && echo true || echo false)"
+  check "rules of no commit: the commit of an earlier gather's rules is not theirs" \
+    "$(is "$(cat "$work/out-equals/rules.jsonl.commit" 2> /dev/null)" "")"
+  check "one-word flags: --test-arg reaches the run" \
+    "$(contains "$(cat "$STUB_BAZEL_LOG")" '--test_arg=-test.v')"
+  check "one-word flags: the run identifier reaches the observations" \
+    "$(contains "$(cat "$STUB_CLI_LOG")" '--run-id fixture-run')"
+  check "one-word flags: the role reaches the observations" \
+    "$(is "$(read_field "$work/out-equals/observations.json" role)" under-test)"
 
-collect listing-fails 2 //demo:alpha_test //demo:beta_test
-check "listing-fails: the failing listing is named with its message" \
-  "$(contains "$(cat "$work/out-listing-fails/unknown.txt")" 'the stub test binary refused to list its tests')"
-check "listing-fails: the other listing is still written" \
-  "$(test -s "$work/out-listing-fails/lists/__demo_alpha_test.txt" && echo true || echo false)"
-check "listing-fails: the inventory is still built" \
-  "$(test -f "$work/out-listing-fails/inventory.json" && echo true || echo false)"
+  rm -rf "$work/out-reference" "$STUB_TESTLOGS" "$STUB_BAZEL_LOG" "$STUB_INNER_LOG" "$STUB_CLI_LOG"
+  reference_status=0
+  STUB_FAULT=complete PATH=$stubs:$PATH \
+    "$root/tools/inventory/collect.sh" "--out=$work/out-reference" "--rules=$root/rules.jsonl" \
+    --role=reference --run-id=reference-run //demo:alpha_test //demo:beta_test \
+    > "$work/reference.log" 2>&1 || reference_status=$?
+  check "role: a reference run exits 0" "$(is "$reference_status" 0)"
+  [ "$reference_status" = 0 ] || cat "$work/reference.log" >&2
+  check "role: the reference run records its role" \
+    "$(is "$(read_field "$work/out-reference/observations.json" role)" reference)"
 
-collect cquery-fails 2 //demo:alpha_test //demo:beta_test
-check "cquery-fails: the refused query is named" \
-  "$(contains "$(cat "$work/out-cquery-fails/unknown.txt")" 'bazel cquery of the test executables failed')"
-check "cquery-fails: each target of the refused query is named" \
-  "$(is "$(grep -c 'bazel cquery of //demo:.*exited 2' "$work/out-cquery-fails/unknown.txt")" 2)"
-check "cquery-fails: the plan is given no answer of the configured graph" \
-  "$(is "$(grep -c '^plan ' "$STUB_CLI_LOG") $(grep -c '^plan .*--executables' "$STUB_CLI_LOG" || true)" '1 0')"
-check "cquery-fails: no empty answer is left behind" \
-  "$(test ! -e "$work/out-cquery-fails/executables.tsv" && echo true || echo false)"
+  role_status=0
+  STUB_FAULT=complete PATH=$stubs:$PATH \
+    "$root/tools/inventory/collect.sh" "--out=$work/out-bad-role" "--rules=$root/rules.jsonl" \
+    --role=whatever //demo:alpha_test > "$work/bad-role.log" 2>&1 || role_status=$?
+  check "role: a role that is no role is refused" "$(is "$role_status" 64)"
+  check "role: the refusal names the roles it takes" \
+    "$(contains "$(cat "$work/bad-role.log")" 'reference, under-test, decision or control')"
+}
 
-# A batch Bazel refuses is split and asked again, down to one target. The answered targets keep
-# their answer and the refused one is UNKNOWN and named: a gather that lost the whole batch, or
-# one that reported the refused target as a target with no file of its own, reads alike otherwise.
-collect cquery-batch-fails 2 //demo:alpha_test //demo:beta_test
-check "cquery-batch-fails: the target the batch was refused for is named" \
-  "$(contains "$(cat "$work/out-cquery-batch-fails/unknown.txt")" '//demo:beta_test exited 33.*nothing names the file Bazel runs for it')"
-check "cquery-batch-fails: the answered target keeps its answer" \
-  "$(is "$(cat "$work/out-cquery-batch-fails/executables.tsv")" "$(printf '//demo:alpha_test\tdemo/alpha_test')")"
-check "cquery-batch-fails: the refused batch is split and each half asked again" \
-  "$(is "$(grep -c '^cquery ' "$STUB_BAZEL_LOG")" 3)"
-check "cquery-batch-fails: the plan still reads the answer the gather holds" \
-  "$(contains "$(cat "$STUB_CLI_LOG")" 'plan .*--executables')"
+# A gather with one fault in it each time.
+faults() {
+  collect missing-report 2 //demo:alpha_test //demo:beta_test
+  check "missing-report: the label with no report is named" \
+    "$(contains "$(cat "$work/out-missing-report/unknown.txt")" '//demo:beta_test')"
+  check "missing-report: the run says which items are unknown" \
+    "$(contains "$(cat "$work/missing-report.log")" '//demo:beta_test')"
+  check "missing-report: the report that exists is still copied" \
+    "$(test -f "$work/out-missing-report/testlogs/demo/alpha_test/test.xml" && echo true || echo false)"
 
-collect nothing 2 //demo:alpha_test
-check "nothing: the run says it gathered nothing" \
-  "$(contains "$(cat "$work/nothing.log")" 'gathered nothing')"
+  collect listing-fails 2 //demo:alpha_test //demo:beta_test
+  check "listing-fails: the failing listing is named with its message" \
+    "$(contains "$(cat "$work/out-listing-fails/unknown.txt")" 'the stub test binary refused to list its tests')"
+  check "listing-fails: the other listing is still written" \
+    "$(test -s "$work/out-listing-fails/lists/__demo_alpha_test.txt" && echo true || echo false)"
+  check "listing-fails: the inventory is still built" \
+    "$(test -f "$work/out-listing-fails/inventory.json" && echo true || echo false)"
 
-collect unreadable-inventory 2 //demo:alpha_test
-check "unreadable-inventory: the summary step reports what it could not read" \
-  "$(contains "$(cat "$work/unreadable-inventory.log")" 'summary')"
-check "unreadable-inventory: the summary step adds nothing to the items both documents read" \
-  "$(is "$(grep -c summary "$work/out-unreadable-inventory/unknown.txt" || true)" 0)"
-check "unreadable-inventory: the run says it gathered nothing" \
-  "$(contains "$(cat "$work/unreadable-inventory.log")" 'gathered nothing')"
+  collect cquery-fails 2 //demo:alpha_test //demo:beta_test
+  check "cquery-fails: the refused query is named" \
+    "$(contains "$(cat "$work/out-cquery-fails/unknown.txt")" 'bazel cquery of the test executables failed')"
+  check "cquery-fails: each target of the refused query is named" \
+    "$(is "$(grep -c 'bazel cquery of //demo:.*exited 2' "$work/out-cquery-fails/unknown.txt")" 2)"
+  check "cquery-fails: the plan is given no answer of the configured graph" \
+    "$(is "$(grep -c '^plan ' "$STUB_CLI_LOG") $(grep -c '^plan .*--executables' "$STUB_CLI_LOG" || true)" '1 0')"
+  check "cquery-fails: no empty answer is left behind" \
+    "$(test ! -e "$work/out-cquery-fails/executables.tsv" && echo true || echo false)"
 
-collect bun 2 //demo:alpha_test //demo:beta_test //demo:gamma_test
-check "bun: the unreadable bun scan is named" \
-  "$(contains "$(cat "$work/out-bun/unknown.txt")" 'demo/gamma.test.ts')"
-check "bun: the Go listings are still written" \
-  "$(test -s "$work/out-bun/lists/__demo_alpha_test.txt" && echo true || echo false)"
+  # A batch Bazel refuses is split and asked again, down to one target. The answered targets keep
+  # their answer and the refused one is UNKNOWN and named: a gather that lost the whole batch, or
+  # one that reported the refused target as a target with no file of its own, reads alike otherwise.
+  collect cquery-batch-fails 2 //demo:alpha_test //demo:beta_test
+  check "cquery-batch-fails: the target the batch was refused for is named" \
+    "$(contains "$(cat "$work/out-cquery-batch-fails/unknown.txt")" '//demo:beta_test exited 33.*nothing names the file Bazel runs for it')"
+  check "cquery-batch-fails: the answered target keeps its answer" \
+    "$(is "$(cat "$work/out-cquery-batch-fails/executables.tsv")" "$(printf '//demo:alpha_test\tdemo/alpha_test')")"
+  check "cquery-batch-fails: the refused batch is split and each half asked again" \
+    "$(is "$(grep -c '^cquery ' "$STUB_BAZEL_LOG")" 3)"
+  check "cquery-batch-fails: the plan still reads the answer the gather holds" \
+    "$(contains "$(cat "$STUB_CLI_LOG")" 'plan .*--executables')"
 
-collect filtered 2 --test-arg -test.skip=^TestTwo$ --test-arg -t --test-arg '^adds$' \
-  //demo:alpha_test //demo:beta_test
-check "filtered: the run says its test argument replaces the target's own filter" \
-  "$(contains "$(cat "$work/out-filtered/unknown.txt")" 'replaces the target.s own filter.*no reference')"
-check "filtered: the run says its Bun test argument leaves tests out by name" \
-  "$(contains "$(cat "$work/out-filtered/unknown.txt")" 'leaves Bun tests out by name.*no reference')"
-check "filtered: a run with no such argument says nothing of the kind" \
-  "$(is "$(grep -cE 'replaces the target|leaves Bun tests' "$out/unknown.txt" || true)" 0)"
+  collect nothing 2 //demo:alpha_test
+  check "nothing: the run says it gathered nothing" \
+    "$(contains "$(cat "$work/nothing.log")" 'gathered nothing')"
 
-rm -rf "$work/out-equals" "$STUB_TESTLOGS" "$STUB_BAZEL_LOG" "$STUB_INNER_LOG" "$STUB_CLI_LOG"
-equals_status=0
-# An earlier gather left its rules here, of another commit, and these rules say none.
-mkdir -p "$work/out-equals"
-echo earlier-commit > "$work/out-equals/rules.jsonl.commit"
-cp "$root/rules.jsonl" "$work/unstamped.jsonl"
-STUB_FAULT=complete PATH=$stubs:$PATH \
-  "$root/tools/inventory/collect.sh" "--out=$work/out-equals" "--rules=$work/unstamped.jsonl" \
-  --test-arg=-test.v --run-id=fixture-run //demo:alpha_test //demo:beta_test \
-  > "$work/equals.log" 2>&1 || equals_status=$?
-check "one-word flags: exit 0" "$(is "$equals_status" 0)"
-[ "$equals_status" = 0 ] || cat "$work/equals.log" >&2
-check "one-word flags: the inventory is written" \
-  "$(test -f "$work/out-equals/inventory.json" && echo true || echo false)"
-check "rules of no commit: the commit of an earlier gather's rules is not theirs" \
-  "$(is "$(cat "$work/out-equals/rules.jsonl.commit" 2> /dev/null)" "")"
-check "one-word flags: --test-arg reaches the run" \
-  "$(contains "$(cat "$STUB_BAZEL_LOG")" '--test_arg=-test.v')"
-check "one-word flags: the run identifier reaches the observations" \
-  "$(contains "$(cat "$STUB_CLI_LOG")" '--run-id fixture-run')"
-check "one-word flags: the role reaches the observations" \
-  "$(is "$(read_field "$work/out-equals/observations.json" role)" under-test)"
+  collect unreadable-inventory 2 //demo:alpha_test
+  check "unreadable-inventory: the summary step reports what it could not read" \
+    "$(contains "$(cat "$work/unreadable-inventory.log")" 'summary')"
+  check "unreadable-inventory: the summary step adds nothing to the items both documents read" \
+    "$(is "$(grep -c summary "$work/out-unreadable-inventory/unknown.txt" || true)" 0)"
+  check "unreadable-inventory: the run says it gathered nothing" \
+    "$(contains "$(cat "$work/unreadable-inventory.log")" 'gathered nothing')"
 
-rm -rf "$work/out-reference" "$STUB_TESTLOGS" "$STUB_BAZEL_LOG" "$STUB_INNER_LOG" "$STUB_CLI_LOG"
-reference_status=0
-STUB_FAULT=complete PATH=$stubs:$PATH \
-  "$root/tools/inventory/collect.sh" "--out=$work/out-reference" "--rules=$root/rules.jsonl" \
-  --role=reference --run-id=reference-run //demo:alpha_test //demo:beta_test \
-  > "$work/reference.log" 2>&1 || reference_status=$?
-check "role: a reference run exits 0" "$(is "$reference_status" 0)"
-[ "$reference_status" = 0 ] || cat "$work/reference.log" >&2
-check "role: the reference run records its role" \
-  "$(is "$(read_field "$work/out-reference/observations.json" role)" reference)"
+  collect bun 2 //demo:alpha_test //demo:beta_test //demo:gamma_test
+  check "bun: the unreadable bun scan is named" \
+    "$(contains "$(cat "$work/out-bun/unknown.txt")" 'demo/gamma.test.ts')"
+  check "bun: the Go listings are still written" \
+    "$(test -s "$work/out-bun/lists/__demo_alpha_test.txt" && echo true || echo false)"
 
-role_status=0
-STUB_FAULT=complete PATH=$stubs:$PATH \
-  "$root/tools/inventory/collect.sh" "--out=$work/out-bad-role" "--rules=$root/rules.jsonl" \
-  --role=whatever //demo:alpha_test > "$work/bad-role.log" 2>&1 || role_status=$?
-check "role: a role that is no role is refused" "$(is "$role_status" 64)"
-check "role: the refusal names the roles it takes" \
-  "$(contains "$(cat "$work/bad-role.log")" 'reference, under-test, decision or control')"
+  collect filtered 2 --test-arg -test.skip=^TestTwo$ --test-arg -t --test-arg '^adds$' \
+    //demo:alpha_test //demo:beta_test
+  check "filtered: the run says its test argument replaces the target's own filter" \
+    "$(contains "$(cat "$work/out-filtered/unknown.txt")" 'replaces the target.s own filter.*no reference')"
+  check "filtered: the run says its Bun test argument leaves tests out by name" \
+    "$(contains "$(cat "$work/out-filtered/unknown.txt")" 'leaves Bun tests out by name.*no reference')"
+}
+
+# Each half is a Bazel target: the twelve gathers of both took a slow machine's whole 60 s.
+case ${1:-both} in
+  whole | faults) "$1" ;;
+  both) whole && faults ;;
+  *) echo "usage: collect.test.sh [whole | faults]" >&2 && exit 64 ;;
+esac
 
 summary collect.test.sh

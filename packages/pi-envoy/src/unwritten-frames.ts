@@ -139,7 +139,7 @@ export class UnwrittenFrames {
     return unwrittenCardKeys(ledgerIdentity(identity)).some((key) => this.#cards.has(key));
   }
 
-  sendNotice(content: string): void {
+  sendNotice(content: string): "stored" | undefined {
     const notice: HeldNotice = {
       id: crypto.randomUUID(),
       sessionID: this.#host.sessionID(),
@@ -147,11 +147,12 @@ export class UnwrittenFrames {
       recorded: false,
     };
     this.#notices.push(notice);
-    if (this.#host.settled()) this.#handNotices();
+    this.handNotices();
     if (!this.#notices.includes(notice)) return;
     try {
       this.#host.recordNotice(notice.id, content);
       notice.recorded = true;
+      return "stored";
     } catch (error) {
       this.#host.recordNoticeFailed(error);
     }
@@ -259,7 +260,7 @@ export class UnwrittenFrames {
     const since = this.#moments;
     this.#moments += 1;
     if (!this.#host.settled()) return;
-    this.#handNotices();
+    this.handNotices();
     const sessionID = this.#host.sessionID();
     for (const card of new Set(this.#cards.values())) {
       if (card.sessionID !== sessionID) continue;
@@ -293,7 +294,8 @@ export class UnwrittenFrames {
     this.#notices = this.#notices.filter((notice) => notice.sessionID === sessionID);
   }
 
-  #handNotices(): void {
+  handNotices(): void {
+    if (!this.#host.settled()) return;
     const sessionID = this.#host.sessionID();
     for (let index = 0; index < this.#notices.length; ) {
       const notice = this.#notices[index];

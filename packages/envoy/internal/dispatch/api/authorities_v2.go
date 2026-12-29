@@ -8,13 +8,11 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-type sessionAddressing interface {
-	sessionsAddressed(r *http.Request) []string
-}
-
-var sessionAddressingType = reflect.TypeFor[sessionAddressing]()
+var sessionAddressingType = reflect.TypeFor[routing.SessionAddressing]()
 
 func bodyTypes(body requestBody) []reflect.Type {
 	var types []reflect.Type
@@ -27,7 +25,17 @@ func bodyTypes(body requestBody) []reflect.Type {
 }
 
 func addressesSessions(body requestBody) bool {
-	return slices.ContainsFunc(bodyTypes(body), func(typ reflect.Type) bool { return typ.Implements(sessionAddressingType) })
+	return slices.ContainsFunc(bodyTypes(body), func(typ reflect.Type) bool { return reflect.PointerTo(typ).Implements(sessionAddressingType) })
+}
+
+// sessionsAddressedBy asks a pointer to body, so that it finds the method of either receiver.
+func sessionsAddressedBy(body any, r *http.Request) []string {
+	value := reflect.New(reflect.TypeOf(body))
+	value.Elem().Set(reflect.ValueOf(body))
+	if addressing, ok := value.Interface().(routing.SessionAddressing); ok {
+		return addressing.SessionsAddressed(r)
+	}
+	return nil
 }
 
 // is 403 OAUTH_SCOPE_REQUIRED naming the scope, under the challenge refuseMissingScope gives it; a
@@ -44,7 +52,7 @@ func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) htt
 			return
 		}
 		for _, rule := range rules {
-			if !rule.holdsFor(decoded) {
+			if !holdsFor(rule, decoded) {
 				continue
 			}
 			actor, _, ok := s.admittedCaller(w, r)
@@ -73,8 +81,8 @@ func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) htt
 				return
 			}
 		}
-		if addressing, ok := decoded.body.(sessionAddressing); ok {
-			for _, session := range addressing.sessionsAddressed(r) {
+		if sessions {
+			for _, session := range sessionsAddressedBy(decoded.body, r) {
 				if s.refusesSessionOtherThanProved(w, r, method, pattern, session) {
 					return
 				}
@@ -84,7 +92,7 @@ func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) htt
 	}
 }
 
-func (rule authorityRule) holdsFor(decoded *v2Request) bool {
+func holdsFor(rule AuthorityRule, decoded *v2Request) bool {
 	if rule.Where.In == partQuery {
 		values, present := decoded.values[rule.Where.Name]
 		if rule.Absent {
@@ -113,13 +121,13 @@ func memberValue(raw json.RawMessage) string {
 
 // String names what the rule holds a request to, for its refusal: `state answered`, `the member
 // asked_of`, `waiting_on=me`.
-func (rule authorityRule) String() string {
+func (rule AuthorityRule) String() string {
 	switch {
-	case rule.Where.In == partQuery && rule.Absent:
+	case rule.Where.In == PartQuery && rule.Absent:
 		return "a read with no " + rule.Where.Name
-	case rule.Where.In == partQuery && rule.Value != "":
+	case rule.Where.In == PartQuery && rule.Value != "":
 		return rule.Where.Name + "=" + rule.Value
-	case rule.Where.In == partQuery:
+	case rule.Where.In == PartQuery:
 		return "the query key " + rule.Where.Name
 	case rule.Value != "":
 		return rule.Where.Name + " " + rule.Value
@@ -138,11 +146,11 @@ func (d *v2Decoder) authorityFaults(route apiRoute) []string {
 		case rule.Absent && (rule.Where.In != partQuery || rule.Value != ""):
 			fault = "holds a key's absence, which only a query key with no Value reads"
 		case rule.Where.In == partQuery:
-			field, declared := d.query.field(rule.Where.Name)
+			field, declared := d.query.Field(rule.Where.Name)
 			switch {
 			case !declared:
 				fault = "reads a query key the route's Query does not declare"
-			case rule.Value != "" && field.enum != nil && !slices.Contains(field.enum, rule.Value):
+			case rule.Value != "" && field.Enum != nil && !slices.Contains(field.Enum, rule.Value):
 				fault = "names a value the key's enum does not list"
 			}
 		case rule.Where.In != partBody:

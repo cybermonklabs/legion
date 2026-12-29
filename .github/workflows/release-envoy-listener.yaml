@@ -24,25 +24,27 @@ on:
 permissions: {}
 
 jobs:
-  publish:
+  # The commit indexes and their commit tags belong to one commit, so this job holds no queue.
+  # The version tag waits for the queued job, so a run that a newer release supersedes writes no
+  # version name.
+  publish_indexes:
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    concurrency:
-      group: release-production
-      cancel-in-progress: false
-      queue: max
     environment:
       name: release
       deployment: false
     cache-mode: none
     permissions:
-      contents: write
+      contents: read
       packages: write
       attestations: write
       id-token: write
     env:
       VERSION: ${{ inputs.version }}
+    outputs:
+      image: ${{ steps.image.outputs.name }}
+      digest: ${{ steps.listener.outputs.digest }}
     steps:
       - name: Check the caller
         run: |
@@ -67,12 +69,12 @@ jobs:
             current=true|current=false) printf '%s\n' "$result" >> "$GITHUB_OUTPUT" ;;
             *) exit 1 ;;
           esac
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: '*-image-oci-*'
           path: ${{ runner.temp }}/oci
           merge-multiple: true
-      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -132,12 +134,65 @@ jobs:
           tag_commit "$IMAGE" "$LISTENER_DIGEST" "$LISTENER_SIGNED"
           tag_commit "$IMAGE-merge-window" "$MERGE_WINDOW_DIGEST" "$MERGE_WINDOW_SIGNED"
           tag_commit "$IMAGE-intake-receiver" "$INTAKE_DIGEST" "$INTAKE_SIGNED"
+
+  # The version tag, the release, the latest image and the release pin run after the guard in the
+  # Listener's own queue, so a run that a newer release supersedes writes none of them.
+  publish:
+    needs: publish_indexes
+    if: >-
+      always() && !cancelled() && github.event_name == 'push' && inputs.version != '' &&
+      needs.publish_indexes.result == 'success' && needs.publish_indexes.outputs.digest != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency:
+      group: release-publish-listener
+      cancel-in-progress: false
+      queue: max
+    environment:
+      name: release
+      deployment: false
+    cache-mode: none
+    permissions:
+      contents: write
+      packages: write
+      attestations: write
+      id-token: write
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Check the caller
+        run: |
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Check the release source before publishing
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" legion-envoy-v --tag "legion-envoy-v$VERSION")
+          case "$result" in
+            current=true|current=false) printf '%s\n' "$result" >> "$GITHUB_OUTPUT" ;;
+            *) exit 1 ;;
+          esac
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
       - name: Tag the verified Listener image
         if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          IMAGE: ${{ steps.image.outputs.name }}
-          DIGEST: ${{ steps.listener.outputs.digest }}
+          IMAGE: ${{ needs.publish_indexes.outputs.image }}
+          DIGEST: ${{ needs.publish_indexes.outputs.digest }}
         run: |
           held=$("$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" "$IMAGE:$VERSION" release-envoy-listener.yaml "$DIGEST")
           if [ -z "$held" ]; then
@@ -148,18 +203,18 @@ jobs:
         with:
           artifact: envoy-release-notes
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.version != ''
         with:
           pattern: legion-envoy-*
           merge-multiple: true
           path: assets
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.version != ''
         with:
           name: agent-secrets-assets
           path: assets
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.notes
         with:
           name: envoy-release-notes
@@ -180,8 +235,8 @@ jobs:
       - name: Advance the latest Listener image
         if: inputs.version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         env:
-          IMAGE: ${{ steps.image.outputs.name }}
-          DIGEST: ${{ steps.listener.outputs.digest }}
+          IMAGE: ${{ needs.publish_indexes.outputs.image }}
+          DIGEST: ${{ needs.publish_indexes.outputs.digest }}
         run: |
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
             echo "::error::$GITHUB_SHA is not an ancestor of main; not moving $IMAGE:latest." >&2
@@ -273,13 +328,21 @@ jobs:
               shift
               metadata=$(curl --fail --silent --show-error --max-time 20 \
                 "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/git/trees/$tree") || return
-              entry=$(jq -er --arg sha "$tree" --arg name "$component" '
-                select(.sha == $sha and .truncated == false and (.tree | type == "array"))
+              entry=$(jq -ers --arg sha "$tree" --arg name "$component" '
+                select(length == 1) | .[0]
+                | select(type == "object" and .sha == $sha and .truncated == false and (.tree | type == "array"))
+                | if all(.tree[];
+                    type == "object"
+                    and (.path | type == "string" and length > 0)
+                    and (.type == "blob" or .type == "tree" or .type == "commit")
+                    and (.sha | type == "string" and test("\\A[0-9a-f]{40}\\z")))
+                  then .
+                  else error("Invalid Git tree entry")
+                  end
                 | [.tree[] | select(.path == $name)]
                 | if length == 0 then "missing"
-                  elif length == 1 and (.[0].sha | test("^[0-9a-f]{40}$"))
-                  then .[0] | [.type, .sha] | @tsv
-                  else error("Invalid Git tree entry")
+                  elif length == 1 then .[0] | [.type, .sha] | @tsv
+                  else error("Ambiguous Git tree path")
                   end
               ' <<< "$metadata") || return
               if [[ $entry == missing ]]; then
@@ -297,15 +360,16 @@ jobs:
           }
           postgres=$(recipe_required bazel images postgres BUILD.bazel)
           loadtest=$(recipe_required packages envoy docker loadtest.Dockerfile)
-          printf 'postgres=%s\nloadtest=%s\n' "$postgres" "$loadtest" >> "$GITHUB_OUTPUT"
+          dist=$(recipe_required bazel images legion-dist BUILD.bazel)
+          printf 'postgres=%s\nloadtest=%s\ndist=%s\n' "$postgres" "$loadtest" "$dist" >> "$GITHUB_OUTPUT"
       # Consume only archives from the identified build run; do not check out its source.
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: '*-oci*'
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/oci
-      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -316,14 +380,54 @@ jobs:
           RELEASE_SHA: ${{ steps.source.outputs.commit }}
           POSTGRES_REQUIRED: ${{ steps.recipes.outputs.postgres }}
           LOADTEST_REQUIRED: ${{ steps.recipes.outputs.loadtest }}
+          DIST_REQUIRED: ${{ steps.recipes.outputs.dist }}
         run: |
           digest_of() {
-            tar -xOf "$RUNNER_TEMP/oci/$1" "$2" |
-              jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))'
+            local archive="$RUNNER_TEMP/oci/$1"
+            if ! tar --quoting-style=escape -tf "$archive" |
+              jq -Res --arg name "$2" '
+                def root_index:
+                  reduce split("/")[] as $part ([]; if $part == ".." then .[:-1]
+                    elif $part == "" or $part == "." then . else . + [$part] end)
+                  | . == ["index.json"];
+                split("\n") | map(select(root_index)) | . == [$name]
+              ' > /dev/null; then
+              printf 'Expected one %s member in %s.\n' "$2" "$1" >&2
+              return 1
+            fi
+            tar --no-recursion --occurrence=1 --to-command=cat -xf "$archive" "$2" |
+              jq -ers '
+                def unambiguous($key):
+                  [keys_unsorted[] | select(test("\\A" + $key + "\\z"; "i"))] == [$key];
+                select(length == 1) | .[0] | select(type == "object" and unambiguous("manifests"))
+                | .manifests | select(type == "array" and length == 1)
+                | .[0] | select(type == "object" and unambiguous("digest"))
+                | .digest | select(test("\\Asha256:[0-9a-f]{64}\\z"))
+              ' ||
+              { printf 'Invalid OCI index in %s.\n' "$1" >&2; return 1; }
+          }
+          staging=$(mktemp -d "$RUNNER_TEMP/checked-images.XXXXXXXX")
+          trap 'rm -rf -- "$staging"' EXIT
+          declare -A archive_digests=() archive_sources=()
+          stage_archive() {
+            local archive=$1 index=$2
+            shift 2
+            local tarball="$RUNNER_TEMP/oci/$archive" layout="$staging/${archive%.oci.tar}"
+            local source="oci:$layout/image:verified" expected copied
+            expected=$(digest_of "$archive" "$index")
+            mkdir -p "$layout"
+            skopeo copy --all --preserve-digests "$@" --digestfile "$layout/digest" "oci-archive:$tarball" "$source"
+            copied=$(< "$layout/digest")
+            if [[ $copied != "$expected" ]]; then
+              printf '%s copied digest %s; expected %s.\n' "$archive" "$copied" "$expected" >&2
+              return 1
+            fi
+            archive_digests[$archive]=$copied
+            archive_sources[$archive]=$source
+            rm -- "$tarball"
           }
           copy_image() {
-            skopeo copy --all --preserve-digests \
-              "oci-archive:$RUNNER_TEMP/oci/$1" "docker://$2"
+            skopeo copy --all --preserve-digests "${archive_sources[$1]}" "docker://$2"
           }
           record() {
             local image=$1 tag=$2 expected=$3 stored
@@ -335,17 +439,16 @@ jobs:
             printf "\`%s\` → \`%s@%s\`\n\n" "$image:$tag" "$image" "$stored" >> "$GITHUB_STEP_SUMMARY"
           }
           publish_archive() {
-            local image=$1 tag=$2 archive=$3 index=$4 digest
-            digest=$(digest_of "$archive" "$index")
+            local image=$1 tag=$2 archive=$3
             copy_image "$archive" "$image:$tag"
-            record "$image" "$tag" "$digest"
+            record "$image" "$tag" "${archive_digests[$archive]}"
           }
           publish_index() {
             local image=$1 tag=$2 artifact=$3 archive=$4 arch path digest annotation manifest sum
             local -a refs=()
             for arch in amd64 arm64; do
               path="$artifact-$arch/$archive-$arch.oci.tar"
-              digest=$(digest_of "$path" index.json)
+              digest=${archive_digests[$path]}
               refs+=("$image@$digest")
               copy_image "$path" "$image@$digest"
             done
@@ -356,30 +459,30 @@ jobs:
             record "$image" "$tag" "sha256:${sum%% *}"
           }
 
+          worker_archive=worker-oci/worker.oci.tar
+          nats_archive=nats-hub-oci/nats-hub.oci.tar
+          declare -A native_artifacts=(
+            [envoy]=envoy-image-oci
+            [loadtest]=loadtest-oci
+            [envoy-merge-window]=merge-window-image-oci
+            [envoy-intake-receiver]=intake-receiver-image-oci
+          )
+          native_images=(envoy)
           case "$LOADTEST_REQUIRED" in
-            true)
-              for arch in amd64 arm64; do
-                archive="loadtest-oci-$arch/loadtest-$arch.oci.tar"
-                if [[ ! -f "$RUNNER_TEMP/oci/$archive" ]]; then
-                  echo "::error::Missing required loadtest archive: $archive." >&2
-                  exit 1
-                fi
-              done
-              ;;
+            true) native_images+=(loadtest) ;;
             false) ;;
             *) echo "::error::Loadtest recipe applicability was not determined."; exit 1 ;;
           esac
+          native_images+=(envoy-merge-window envoy-intake-receiver)
 
-          # Validate the entire required fixture locally before writing any registry tag.
+          stage_archive "$worker_archive" index.json --dest-oci-accept-uncompressed-layers
+          stage_archive "$nats_archive" ./index.json --dest-oci-accept-uncompressed-layers
+
           postgres_archive=postgres-fixture-oci/postgres-fixture.oci.tar
-          postgres_source="oci:$RUNNER_TEMP/postgres-fixture-checked:fixture"
           case "$POSTGRES_REQUIRED" in
             true)
-              postgres_digest=$(digest_of "$postgres_archive" ./index.json)
-              skopeo copy --all --preserve-digests --dest-oci-accept-uncompressed-layers \
-                --digestfile "$RUNNER_TEMP/postgres-fixture.digest" \
-                "oci-archive:$RUNNER_TEMP/oci/$postgres_archive" "$postgres_source"
-              test "$(< "$RUNNER_TEMP/postgres-fixture.digest")" = "$postgres_digest"
+              stage_archive "$postgres_archive" ./index.json --dest-oci-accept-uncompressed-layers
+              postgres_source=${archive_sources[$postgres_archive]}
               skopeo inspect --raw "$postgres_source" | jq -e '
                 .schemaVersion == 2 and .mediaType == "application/vnd.oci.image.index.v1+json"
                 and ([.manifests[].platform | [.os, .architecture]] | sort == [["linux","amd64"],["linux","arm64"]])
@@ -393,18 +496,37 @@ jobs:
             *) echo "::error::PostgreSQL recipe applicability was not determined."; exit 1 ;;
           esac
 
+          dist_archive=legion-dist-oci/dist.oci.tar
+          case "$DIST_REQUIRED" in
+            true)
+              stage_archive "$dist_archive" ./index.json
+              skopeo inspect --config "${archive_sources[$dist_archive]}" |
+                jq -e --arg commit "$RELEASE_SHA" '
+                  .os == "linux" and .architecture == "amd64" and .config.Labels["org.opencontainers.image.revision"] == $commit
+                ' > /dev/null
+              ;;
+            false) ;;
+            *) echo "::error::Distribution image recipe applicability was not determined."; exit 1 ;;
+          esac
+
+          for image in "${native_images[@]}"; do
+            for arch in amd64 arm64; do
+              stage_archive "${native_artifacts[$image]}-$arch/$image-$arch.oci.tar" index.json \
+                --dest-oci-accept-uncompressed-layers
+            done
+          done
+
           tag="test-$RELEASE_SHA"
           registry="ghcr.io/$GITHUB_REPOSITORY"
-          publish_archive "$registry-worker" "$tag" worker-oci/worker.oci.tar index.json
-          publish_index "$registry/envoy" "$tag" envoy-image-oci envoy
-          if [[ $LOADTEST_REQUIRED == true ]]; then
-            publish_index "$registry/loadtest" "$tag" loadtest-oci loadtest
+          publish_archive "$registry-worker" "$tag" "$worker_archive"
+          if [[ $DIST_REQUIRED == true ]]; then
+            publish_archive "$registry-dist" "$tag" "$dist_archive"
           fi
-          publish_index "$registry/envoy-merge-window" "$tag" merge-window-image-oci envoy-merge-window
-          publish_index "$registry/envoy-intake-receiver" "$tag" intake-receiver-image-oci envoy-intake-receiver
-          publish_archive "$registry/ci" "$tag" nats-hub-oci/nats-hub.oci.tar ./index.json
+          for image in "${native_images[@]}"; do
+            publish_index "$registry/$image" "$tag" "${native_artifacts[$image]}" "$image"
+          done
+          publish_archive "$registry/ci" "$tag" "$nats_archive"
           # NATS already uses ci:test-<commit>, so the fixture needs its own package.
           if [[ $POSTGRES_REQUIRED == true ]]; then
-            skopeo copy --all --preserve-digests "$postgres_source" "docker://$registry/postgres-fixture:$tag"
-            record "$registry/postgres-fixture" "$tag" "$postgres_digest"
+            publish_archive "$registry/postgres-fixture" "$tag" "$postgres_archive"
           fi

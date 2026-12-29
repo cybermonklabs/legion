@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -36,7 +37,7 @@ func apiV1EndRouter(t *testing.T, database *store.Store, end time.Time, now *tim
 	}
 	standInEventLog(ctx, 0)
 	ctx.now = func() time.Time { return *now }
-	handler, background := New(ctx, roles.All)
+	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	return handler
 }
@@ -234,7 +235,7 @@ func requireNoAPIV1Headers(t *testing.T, path string, headers http.Header) {
 	}
 }
 
-//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureAccessLog).
+//nolint:paralleltest // captureAccessLog replaces the default logger and accesslog output.
 func TestTheEndOfAPIV1WritesAnAccessLogLine(t *testing.T) {
 	now := testAPIV1End.Add(24 * time.Hour)
 	handler := apiV1EndRouter(t, nil, testAPIV1End, &now)
@@ -256,10 +257,18 @@ func TestTheEndOfAPIV1WritesAnAccessLogLine(t *testing.T) {
 		if len(lines) != 1 {
 			t.Fatalf("%s %s after the end wrote %d access-log lines under route %s, want one; the log holds %q", request.method, request.path, len(lines), request.route, logged.String())
 		}
-		for _, want := range []string{"method=" + request.method, "path=" + request.path, "status=410", "user_agent=legacy-client/1.0"} {
-			if !strings.Contains(lines[0], want) {
-				t.Errorf("%s %s after the end: access-log line %q does not carry %q", request.method, request.path, lines[0], want)
-			}
+		var line struct {
+			Method    string `json:"method"`
+			Path      string `json:"path"`
+			Status    int    `json:"status"`
+			UserAgent string `json:"user_agent"`
+		}
+		if err := json.Unmarshal([]byte(lines[0]), &line); err != nil {
+			t.Fatalf("%s %s after the end: access-log line %q does not read as its members, the status a number: %v", request.method, request.path, lines[0], err)
+		}
+		if line.Method != request.method || line.Path != request.path || line.Status != http.StatusGone || line.UserAgent != "legacy-client/1.0" {
+			t.Errorf("%s %s after the end: access-log line %q names method %q, path %q, status %d and user_agent %q, want %s, %s, 410 and legacy-client/1.0",
+				request.method, request.path, lines[0], line.Method, line.Path, line.Status, line.UserAgent, request.method, request.path)
 		}
 	}
 }

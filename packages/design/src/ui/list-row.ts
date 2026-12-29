@@ -8,7 +8,11 @@ export const LIST_MARK = "inline-flex size-4 shrink-0 items-center justify-cente
 export const CHECK_PATH = "m3 8 3 3 7-7";
 
 export const PICKER_FIELD =
-  "min-w-0 rounded-md border border-border-strong bg-bg px-2 text-sm text-text placeholder:text-text-muted";
+  "min-w-0 rounded-md border border-border-strong bg-bg px-2 text-sm text-text placeholder:text-empty-state";
 
 export const SCROLL_LIST =
   "min-h-0 overflow-y-auto overscroll-contain [background-image:linear-gradient(var(--color-surface)_40%,transparent),linear-gradient(transparent,var(--color-surface)_60%),radial-gradient(farthest-side_at_50%_0%,var(--color-border-strong),transparent),radial-gradient(farthest-side_at_50%_100%,var(--color-border-strong),transparent)] [background-attachment:local,local,scroll,scroll] [background-position:top,bottom,top,bottom] [background-size:100%_1.5rem,100%_1.5rem,100%_0.5rem,100%_0.5rem] bg-no-repeat";
+
+export const MENU_POPUP = `${POPUP_SURFACE} ${SCROLL_LIST} flex max-h-(--available-height) min-w-0 flex-col`;
+
+export const MENU_ROW = `${LIST_ROW} cursor-pointer`;

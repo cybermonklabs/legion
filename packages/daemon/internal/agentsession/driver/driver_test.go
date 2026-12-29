@@ -28,6 +28,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/clock/clocktest"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
@@ -238,13 +239,16 @@ func TestACancelDuringAModelFallbackStopsTheCall(t *testing.T) {
 
 func TestHungExecutorDoesNotBlockTheLoop(t *testing.T) {
 	const timeout = time.Second
+	// Each case hangs the first reconcile of its kind: the resume's carries no call, and the
+	// renewal's and the one after the failed Run carry the started call. Counting requests instead
+	// would hang the resume's second try when a busy host times out its first.
 	for _, tc := range []struct {
 		name      string
-		reconcile int32
+		withCalls bool
 	}{
-		{"renewal", 2},
-		{"afterFailedRun", 2},
-		{"resume", 1},
+		{"renewal", true},
+		{"afterFailedRun", true},
+		{"resume", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t, rigOptions{})
@@ -262,13 +266,13 @@ func TestHungExecutorDoesNotBlockTheLoop(t *testing.T) {
 			}
 			hung := make(chan executor.Reconcile, 1)
 			disconnected := make(chan struct{})
-			var reconciles atomic.Int32
+			var hangs atomic.Bool
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				if req.URL.Path == "/run" && tc.name == "afterFailedRun" {
 					w.WriteHeader(http.StatusServiceUnavailable)
 					return
 				}
-				if req.URL.Path == "/reconcile" && reconciles.Add(1) == tc.reconcile {
+				if req.URL.Path == "/reconcile" {
 					body, err := io.ReadAll(req.Body)
 					var rec executor.Reconcile
 					if err == nil {
@@ -278,53 +282,59 @@ func TestHungExecutorDoesNotBlockTheLoop(t *testing.T) {
 						http.Error(w, err.Error(), http.StatusBadRequest)
 						return
 					}
-					hung <- rec
-					<-req.Context().Done()
-					close(disconnected)
-					return
+					if (len(rec.Calls) > 0) == tc.withCalls && hangs.CompareAndSwap(false, true) {
+						hung <- rec
+						<-req.Context().Done()
+						close(disconnected)
+						return
+					}
+					req.Body = io.NopCloser(bytes.NewReader(body))
 				}
 				real.ServeHTTP(w, req)
 			}))
 			t.Cleanup(server.Close)
 			reg := sessionlog.Executor{ID: r.ws.ExecutorID, URL: server.URL, Token: "token"}
+			// The fixture hangs a reconcile, and the driver sends every reconcile through
+			// CurrentExecutor, so that directory gets the short timeout; it also carries the second
+			// try of a Kill the first directory could not reach. Run and the first Kill keep the
+			// default timeout, so a slow host does not time out the Run that starts the tool.
+			runs := NewExecutorDirectory(r.log, 0)
 			var sid uuid.UUID
 			if tc.name == "renewal" {
 				_, sid, _, _ = startCallAcrossRenewals(t, r, reg, func(c *Config) {
 					dir := NewExecutorDirectory(r.log, timeout)
-					c.Executor, c.CurrentExecutor = dir.Cached, dir.Current
+					c.Executor, c.CurrentExecutor = runs.Cached, dir.Current
 				})
 				registerForRenewalTest(t, r, reg)
 			} else {
 				registerForRenewalTest(t, r, reg)
 				dir := NewExecutorDirectory(r.log, timeout)
 				r.start("driver", func(c *Config) {
-					c.Executor, c.CurrentExecutor = dir.Cached, dir.Current
+					c.Executor, c.CurrentExecutor = runs.Cached, dir.Current
+					c.Stop = renewalTestStop
 				})
 				sid = r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 				r.send(sid, "start", "go")
 			}
-			rec := testwait.ReceiveWithin(t, 10*time.Second, "the executor to receive the "+tc.name+" reconciliation", "the request did not reach the fixture", hung)
-			if rec.Session != sid || (len(rec.Calls) == 0) != (tc.name == "resume") {
-				t.Fatalf("wrong reconciliation hit the fixture: %+v", rec)
+			rec := testwait.Receive(t, "the executor to receive the "+tc.name+" reconciliation", hung)
+			if rec.Session != sid {
+				t.Fatalf("a reconciliation of another session hit the fixture: %+v", rec)
 			}
 			deadline := time.Now().Add(timeout + time.Second)
 			cancel := mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel"})
 			if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, cancel, sessionlog.AppendOpts{}); err != nil {
 				t.Fatal(err)
 			}
+			// The client leaving the hung request is what shows the loop got it back. After that the
+			// loop may send more executor requests, each under the same timeout (the next renewal
+			// sends the failed reconcile again), and the executor and the log may be slow on a busy
+			// host, so the test waits for the turn's end with no fixed time. The end must come under
+			// the epoch that sent the hung request: a loop that stopped instead and left the session
+			// to a later lease does not pass.
 			testwait.ReceiveWithin(t, time.Until(deadline), "the HTTP client to leave the unanswered request", "a hung executor blocked the session loop", disconnected)
-			if !testwait.Holds(time.Until(deadline), testwait.Poll, func() bool {
-				for _, ev := range r.events(sid) {
-					if turnEnded(1)(ev) {
-						if got := decode[event.TurnEnded](t, ev).Code; got != event.CodeCancelled {
-							t.Fatalf("turn ended %s; want cancelled", got)
-						}
-						return true
-					}
-				}
-				return false
-			}) || time.Now().After(deadline) {
-				t.Fatal("a hung executor blocked the session loop: the turn did not cancel within the client timeout plus one second")
+			end := r.await(sid, "the cancelled turn to end", turnEnded(1))
+			if got := decode[event.TurnEnded](t, end).Code; got != event.CodeCancelled || end.Epoch != rec.Epoch {
+				t.Fatalf("turn ended %s at epoch %d; want cancelled at epoch %d, which sent the hung reconcile", got, end.Epoch, rec.Epoch)
 			}
 		})
 	}
@@ -411,6 +421,7 @@ func TestAfterARefusedRunTheDriverReconcilesWithTheCurrentExecutor(t *testing.T)
 				return calls(toolCall{"call", "bash", `{"command":"echo never run"}`}), nil
 			}
 			r.start("driver", func(c *Config) {
+				c.Stop = renewalTestStop
 				if name == "token" {
 					c.Executor, c.CurrentExecutor = dir.Cached, dir.Current
 				} else {
@@ -421,7 +432,7 @@ func TestAfterARefusedRunTheDriverReconcilesWithTheCurrentExecutor(t *testing.T)
 			sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 			r.send(sid, "start", "go")
 			var result event.ToolResult
-			testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the refused call to end", func() bool {
+			testwait.Eventually(t, "the refused call to end", func() bool {
 				for _, ev := range r.events(sid) {
 					if ev.Kind == event.KindToolResult {
 						result = decode[event.ToolResult](t, ev)
@@ -470,6 +481,13 @@ func (o observedRunReply) Run(ctx context.Context, run executor.Run) error {
 	return err
 }
 
+// renewalTestStop is the Stop of the eight executor tests (EXECUTOR_TESTS in BUILD.bazel). Their
+// start-up reconciles with an executor, and most start a tool through it, while the driver renews
+// every 100 to 150 ms on the rig's small pool. On a busy host the database stalled past the rig's
+// 900 ms Stop there, the lease was lost before the test began, and the run failed for a reason
+// none of these tests is about.
+const renewalTestStop = DefaultStop
+
 func startCallAcrossRenewals(t *testing.T, r *rig, reg sessionlog.Executor, endpoints func(*Config)) (*Driver, uuid.UUID, event.Event, *incarnationReads) {
 	t.Helper()
 	if reg.ID != "" {
@@ -486,7 +504,7 @@ func startCallAcrossRenewals(t *testing.T, r *rig, reg sessionlog.Executor, endp
 	reads := &incarnationReads{Log: r.log}
 	runReply := make(chan error, 1)
 	d, _ := r.start("driver", func(c *Config) {
-		c.Renew = 100 * time.Millisecond
+		c.Renew, c.Stop = 100*time.Millisecond, renewalTestStop
 		c.Log = reads
 		endpoints(c)
 		resolve := c.Executor
@@ -554,7 +572,7 @@ func restartWithoutRecord(t *testing.T, r *rig, sid uuid.UUID, started event.Eve
 func waitForMayHaveRun(t *testing.T, r *rig, sid uuid.UUID, started event.Event) {
 	t.Helper()
 	call := decode[event.ToolStarted](t, started).CallID
-	testwait.WithinPolling(t, 2*time.Second, 20*time.Millisecond, "the call to end on the same lease", func() bool {
+	testwait.Eventually(t, "the call to end on the same lease", func() bool {
 		for _, ev := range r.events(sid) {
 			if ev.Kind != event.KindToolResult {
 				continue
@@ -582,7 +600,7 @@ func TestARenewalReconcilesCallsOfARestartedExecutor(t *testing.T) {
 			return current, nil
 		}
 	})
-	testwait.WithinPolling(t, 2*time.Second, 20*time.Millisecond, "three registry reads including resume", func() bool {
+	testwait.Eventually(t, "three registry reads including resume", func() bool {
 		return reads.count.Load() >= 3
 	})
 	if n := current.open.Load(); n != 0 {
@@ -614,7 +632,7 @@ func TestARestartAtTheSameAddressIsReconciledOnce(t *testing.T) {
 		c.Executor, c.CurrentExecutor = dir.Cached, dir.Current
 	})
 	registerForRenewalTest(t, r, reg)
-	testwait.WithinPolling(t, 2*time.Second, 20*time.Millisecond, "the first Reconcile at the unchanged address", func() bool {
+	testwait.Eventually(t, "the first Reconcile at the unchanged address", func() bool {
 		return current.open.Load() > 0
 	})
 	first := reads.count.Load()
@@ -626,11 +644,16 @@ func TestARestartAtTheSameAddressIsReconciledOnce(t *testing.T) {
 	}
 }
 
+// A renewal that finds the executor's registration gone looks the executor up once and settles
+// the call as may_have_run under the same lease. The notice of the driver's own turn_ended can
+// arrive after the driver let the session go; the test sends it then, on every run, and it must
+// start no loop, which would take the next lease and look the executor up again. Control: a driver
+// that forgets what it read when it lets a session go takes the session again for that notice.
 func TestARenewalSettlesCallsOfARemovedExecutor(t *testing.T) {
 	r := newRig(t, rigOptions{})
 	reg := sessionlog.Executor{ID: r.ws.ExecutorID, URL: "http://127.0.0.1:1", Token: "token"}
 	var absent atomic.Int32
-	_, sid, started, _ := startCallAcrossRenewals(t, r, reg, func(c *Config) {
+	d, sid, started, _ := startCallAcrossRenewals(t, r, reg, func(c *Config) {
 		c.CurrentExecutor = func(ctx context.Context, id string) (executor.Commander, error) {
 			_, err := r.log.ResolveExecutor(ctx, id)
 			if errors.Is(err, sessionlog.ErrNoExecutor) {
@@ -643,6 +666,12 @@ func TestARenewalSettlesCallsOfARemovedExecutor(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForMayHaveRun(t, r, sid, started)
+	ended := r.await(sid, "the turn to end", turnEnded(1))
+	testwait.Eventually(t, "the driver to let the session go", func() bool { return d.Held() == 0 })
+	d.notice(testwait.Context(t), sessionlog.Notice{Session: sid, Seq: ended.Seq})
+	if d.Held() != 0 {
+		t.Fatal("the notice of the driver's own turn_ended, read after it let the session go, started a loop")
+	}
 	if absent.Load() != 1 {
 		t.Fatalf("looked up the absent executor %d times; want once", absent.Load())
 	}
@@ -701,7 +730,7 @@ func TestAnUnregisteredExecutorIsNotReconciledOnEveryRenewal(t *testing.T) {
 	_, sid, _, reads := startCallAcrossRenewals(t, r, sessionlog.Executor{}, func(c *Config) {
 		c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) { return current, nil }
 	})
-	testwait.WithinPolling(t, 2*time.Second, 20*time.Millisecond, "three registry reads including resume", func() bool {
+	testwait.Eventually(t, "three registry reads including resume", func() bool {
 		return reads.count.Load() >= 3
 	})
 	if n := current.open.Load(); n != 0 {
@@ -740,7 +769,7 @@ func TestARenewalSettlementErrorStopsTheSession(t *testing.T) {
 	if err := r.log.RemoveExecutor(testwait.Context(t), reg.ID); err != nil {
 		t.Fatal(err)
 	}
-	testwait.WithinPolling(t, 2*time.Second, 20*time.Millisecond, "the session to stop after the failed settlement", func() bool {
+	testwait.Eventually(t, "the session to stop after the failed settlement", func() bool {
 		return fault.fired.Load() && d.Held() == 0
 	})
 	for _, ev := range r.events(sid) {
@@ -785,6 +814,10 @@ func TestACancelAfterATokenChangeKillsTheTool(t *testing.T) {
 	}
 }
 
+// A notice of the turn_ended the driver wrote takes no second lease, whether it comes while the
+// driver releases the session or after the driver forgot it. Controls: a driver that does not
+// check the seq while it releases, or that forgets what it read once it let the session go, takes
+// the session again for one of the two notices, and the test fails.
 func TestNoReacquireAfterTheDriverLetsASessionGo(t *testing.T) {
 	r := newRig(t, rigOptions{})
 	r.agent("coder", "You code.")
@@ -811,6 +844,10 @@ func TestNoReacquireAfterTheDriverLetsASessionGo(t *testing.T) {
 	d.notice(t.Context(), sessionlog.Notice{Session: sid, Seq: end.Seq})
 	allowRelease()
 	testwait.Eventually(t, "the driver to let the session go", func() bool { return d.Held() == 0 })
+	d.notice(t.Context(), sessionlog.Notice{Session: sid, Seq: end.Seq})
+	if d.Held() != 0 {
+		t.Fatal("a notice of the turn_ended the driver had read started a loop after it forgot the session")
+	}
 	other := r.session(sessionlog.SessionSpec{Agent: "coder"})
 	r.send(other, "start", "go")
 	r.await(other, "the second session's turn to end", turnEnded(1))
@@ -818,6 +855,118 @@ func TestNoReacquireAfterTheDriverLetsASessionGo(t *testing.T) {
 	d.Wait()
 	if n := l.acquires.Load(); n != 2 {
 		t.Fatalf("the driver acquired %d times for two sessions; want one each", n)
+	}
+}
+
+// After the driver lets a session go, a notice of a later seq is new work: the driver takes the
+// session again and runs the next turn, while a notice of the seq it had read starts nothing. The
+// test hands the driver its notices itself, so no other notice reaches it. Control: a driver that
+// drops every notice of a session it let go never starts the second turn.
+func TestANoticeOfNewWorkTakesASessionTheDriverLetGo(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.")
+	r.model.script = func(context.Context, request) (agentloop.CallResult, error) { return say("done"), nil }
+	wakes := make(chan sessionlog.Notice, 4)
+	l := &wakeTestLog{Log: r.log, wakes: wakes}
+	d, _ := r.start("driver", func(c *Config) { c.Log = l })
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	first := r.send(sid, "start", "go")
+	wakes <- sessionlog.Notice{Session: sid, Seq: first}
+	end := r.await(sid, "the first turn to end", turnEnded(1))
+	testwait.Eventually(t, "the driver to let the session go", func() bool { return d.Held() == 0 })
+	d.notice(t.Context(), sessionlog.Notice{Session: sid, Seq: end.Seq})
+	if d.Held() != 0 {
+		t.Fatal("a notice of the seq the driver had read started a loop")
+	}
+	second := r.send(sid, "again", "go on")
+	wakes <- sessionlog.Notice{Session: sid, Seq: second}
+	r.await(sid, "the second turn to end", turnEnded(2))
+	if n := l.acquires.Load(); n != 2 {
+		t.Fatalf("the driver acquired %d times for two turns; want one each", n)
+	}
+}
+
+// The driver keeps the seq a forgotten session's loop had read for forgetWindow, at most
+// forgetLimit of them, the oldest going first; a notice of that seq or an earlier one is stale,
+// and any other notice of the session (a later seq, or a kick's or a sweep's seq 0) ends the
+// record.
+func TestTheDriverForgetsWithinItsBounds(t *testing.T) {
+	fake := clocktest.New(time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC))
+	d := &Driver{cfg: Config{Clock: fake}, forgotten: map[uuid.UUID]forgotten{}}
+	stale := func(sid uuid.UUID, seq int64) bool {
+		return d.stale(sessionlog.Notice{Session: sid, Seq: seq})
+	}
+	a := uuid.New()
+	d.forget(a, 9)
+	if !stale(a, 9) || !stale(a, 7) {
+		t.Fatal("a notice of a seq the loop had read is not stale")
+	}
+	if stale(a, 10) || stale(a, 9) {
+		t.Fatal("a notice of a later seq is stale, or did not end the record")
+	}
+	d.forget(a, 9)
+	if stale(a, 0) || stale(a, 9) {
+		t.Fatal("a notice of seq 0 is stale, or did not end the record")
+	}
+	d.forget(a, 9)
+	fake.Advance(forgetWindow - time.Nanosecond)
+	if !stale(a, 9) {
+		t.Fatal("the record ended before forgetWindow")
+	}
+	fake.Advance(time.Nanosecond)
+	if stale(a, 9) || len(d.forgotten) != 0 {
+		t.Fatalf("the record outlived forgetWindow: %d records", len(d.forgotten))
+	}
+	ids := make([]uuid.UUID, forgetLimit+1)
+	for i := range ids {
+		ids[i] = uuid.New()
+		d.forget(ids[i], 1)
+		fake.Advance(time.Millisecond)
+	}
+	if len(d.forgotten) != forgetLimit || stale(ids[0], 1) || !stale(ids[1], 1) || !stale(ids[forgetLimit], 1) {
+		t.Fatalf("%d records after %d forgets; want %d, the oldest dropped", len(d.forgotten), len(ids), forgetLimit)
+	}
+	fake.Advance(forgetWindow)
+	d.forget(a, 9)
+	if len(d.forgotten) != 1 {
+		t.Fatalf("a forget left %d records; want the expired ones dropped and its own kept", len(d.forgotten))
+	}
+}
+
+// Run drops expired records every forgetWindow, so a driver that forgets nothing more and hears no
+// notice holds no record after twice the window. The test waits for two such drops in a row.
+// Controls: a Run without its prune timer keeps the first record, and one that does not re-arm
+// the timer keeps the second; either way the wait gives up.
+func TestRunDropsExpiredForgottenRecords(t *testing.T) {
+	fake := clocktest.New(time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC))
+	d, err := New(Config{
+		Log:      &wakeTestLog{wakes: make(chan sessionlog.Notice)},
+		Executor: func(context.Context, string) (executor.Commander, error) { return nil, sessionlog.ErrNoExecutor },
+		Owner:    "driver",
+		Agents:   func(string) ([]byte, string, error) { return nil, "", errors.New("no agents") },
+		Clock:    fake,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- d.Run(ctx) }()
+	for i := range 2 {
+		d.mu.Lock()
+		d.forget(uuid.New(), 1)
+		d.mu.Unlock()
+		testwait.Eventually(t, fmt.Sprintf("Run to drop expired record %d", i+1), func() bool {
+			fake.Advance(forgetWindow)
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			return len(d.forgotten) == 0
+		})
+	}
+	cancel()
+	if err := testwait.Receive(t, "Run to return", done); err != nil {
+		t.Fatal(err)
 	}
 }
 

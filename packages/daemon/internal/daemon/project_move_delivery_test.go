@@ -94,6 +94,7 @@ func (m *projectMove) releaseRoleMessage(t *testing.T) {
 	})
 	r.agents.setPlan(m.clean.key, string(m.clean.role), idleRigPlan{TakeTurn: true})
 	m.awaitMovedRole(t, r.token(m.clean))
+	m.deliveryHeld.Store(nil)
 }
 
 func (m *projectMove) awaitMovedRole(t *testing.T, token claim.Token) {
@@ -102,8 +103,8 @@ func (m *projectMove) awaitMovedRole(t *testing.T, token claim.Token) {
 	session := r.api.claim(token).Session
 	listener := notify.New(r.listener.url, "")
 	moveEventually(t, "the clean pod's restarted session to take its role", func() bool {
-		holder, state, err := listener.RoleHolder(t.Context(), string(token))
-		return err == nil && holder != "" && holder == session && state == notify.StateLive
+		holder, err := listener.RoleHolder(t.Context(), string(token))
+		return err == nil && holder.Session != "" && holder.Session == session && holder.State == notify.StateLive
 	})
 }
 

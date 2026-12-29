@@ -13,7 +13,7 @@ import (
 	"sort"
 )
 
-type routeAnswer struct {
+type StatusBody struct {
 	Status      int
 	Body        any
 	Advice      any

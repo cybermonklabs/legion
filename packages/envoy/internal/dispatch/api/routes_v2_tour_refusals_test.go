@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -17,11 +19,15 @@ import (
 	"github.com/google/uuid"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
+
+const tourNewerContentVersion = "Before.\n\n:::" + docs.UnknownElementForTest + "{#newer-1}\nWritten by a newer build.\n:::\n"
 
 type tourRefusal struct {
 	Name             string
@@ -31,6 +37,9 @@ type tourRefusal struct {
 }
 
 var tourRefusals = map[string][]tourRefusal{
+	"POST /api/v2/going-runs": {
+		{Name: "a personal token naming a session a broker token proved for another person", Change: refusalSessionOfAnotherPerson, Code: apicode.ActorSessionMismatch},
+	},
 	"PUT /api/v2/going-runs/{id}/plan-review": {
 		{Name: "a personal token cannot approve a plan", Change: refusalCommandPersonalToken, Code: apicode.OAuthScopeRequired, ExplicitResponse: true},
 	},
@@ -54,6 +63,23 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a session_id that is not a UUID", Change: refusalPath("session_id", "no session"), Code: apicode.SessionIDInput},
 		{Name: "an empty cursor", Change: refusalQueryReplaced("before", ""), Code: apicode.InvalidQuery},
 		{Name: "a cursor the session did not answer", Change: refusalQueryReplaced("before", "unanswered"), Code: apicode.AgentHistoryNoAnswer},
+	},
+	"GET /api/v2/agents/{session_id}/unsubscribe-requests": {
+		{Name: "a session_id that is no session id", Change: refusalPath("session_id", "no session"), Code: apicode.InvalidSessionID},
+		{Name: "a person's cookie", Change: refusalAsBob, Code: apicode.SessionScope},
+		{Name: "a credential proving a session, naming another in session=", Change: refusalQuery("session", "ses_other"), Code: apicode.ActorSessionMismatch},
+	},
+	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report": {
+		{Name: "a malformed event_id", Change: refusalPath("event_id", "dispatch-007"), Code: apicode.UnsubscribeRequestNotFound},
+		{Name: "a person's cookie", Change: refusalAsBob, Code: apicode.SessionScope},
+	},
+	"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}": {
+		{Name: "a page that names its build and not the capability", Change: refusalHeader(contracts.DispatchWebBuildHeader, earlierPageBuild), Code: apicode.EarlierPageRefused},
+		{Name: "the shared token naming the session", Change: refusalUnprovenSession, Code: apicode.OAuthScopeRequired},
+	},
+	"DELETE /api/v2/issues/{key}/subscribers/{session_id}": {
+		{Name: "a page that names its build and not the capability", Change: refusalHeader(contracts.DispatchWebBuildHeader, earlierPageBuild), Code: apicode.EarlierPageRefused},
+		{Name: "the shared token naming the session", Change: refusalUnprovenSession, Code: apicode.OAuthScopeRequired},
 	},
 	"GET /api/v2/artifacts/{id}/versions/{number}": {
 		{Name: "the blocks of a version holding an element a newer build wrote", Change: refusalStoredVersion(tourNewerContentVersion), Code: apicode.DocNewerContent},
@@ -99,11 +125,23 @@ var tourRefusals = map[string][]tourRefusal{
 	"GET /api/v2/reference-targets": {
 		{Name: "a ref that is no reference", Change: refusalQuery("ref", "not a ref"), Code: apicode.InvalidReference},
 	},
+	outsideTaskGrantsReadRow: {
+		{Name: "another project's proven daemon", Change: func(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+			request.As = outageByItsDaemon(t, tour, tour.project(t), nil).As
+			return request
+		}, Code: apicode.RunReportForbidden},
+		{Name: "a key of no project, whose daemon the caller cannot prove: the caller rule refuses before the project is read",
+			Change: refusalPath("key", "NOPE"), Code: apicode.RunReportForbidden},
+	},
 	"DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": {
 		{Name: "a repo that is no GitHub name", Change: refusalPath("repo", "bad repo"), Code: apicode.SourceInput},
 	},
 	"PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": {
 		{Name: "a blank branch", Change: refusalBody("branch", "  "), Code: apicode.SourceInput},
+	},
+	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": {
+		{Name: "a key of no issue, whose project's daemon the caller cannot prove: the caller rule refuses before the issue is read",
+			Change: refusalPath("key", "NOPE-404"), Code: apicode.RunReportForbidden},
 	},
 	"POST /api/v2/projects": {
 		{Name: "a key that is no project key", Change: refusalBody("key", "lower"), Code: apicode.InvalidProject},
@@ -241,10 +279,8 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 }
 
-// If this test fails because it is brittle, delete it.
-func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
-	t.Parallel()
-	tour := newRouteTour(t)
+func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []apiRoute) {
+	tour := newRouteTour(t).walking(table)
 	contract := newTourContract(t)
 	steps := tourSteps()
 	first := map[string]tourStep{}
@@ -262,7 +298,7 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 			})
 			for _, missing := range step.Missing {
 				t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
-					request := missing.naming(route, setup)
+					request := missing.naming(t, tour, route, setup)
 					contract.holdRefusal(t, route, tour, request, missing.Code)
 				})
 			}
@@ -377,6 +413,12 @@ func refusalAsBob(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
 	return request
 }
 
+func refusalUnprovenSession(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+	request.As = tourBearer("agent-token")
+	request.Body = map[string]any{"actor": map[string]any{"kind": "session", "id": request.Path["session_id"]}}
+	return request
+}
+
 func refusalHeader(name, value string) func(*testing.T, *routeTour, tourRequest) tourRequest {
 	return func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
 		request.Header = request.Header.Clone()
@@ -435,6 +477,19 @@ func refusalAnotherSession(t *testing.T, tour *routeTour, request tourRequest) t
 	return request
 }
 
+// refusalSessionOfAnotherPerson keeps the step's credential, a personal token, and names in
+// `session=` a session that a broker token proved for another person: the tie such a proof writes
+// (access.TieSession) is written here directly.
+func refusalSessionOfAnotherPerson(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	session := "session-tour-of-another-person-" + uuid.NewString()
+	if err := access.TieSession(t.Context(), tour.database.Pool, session, "another-person-of-the-tour@d.example"); err != nil {
+		t.Fatalf("tie %s to another person: %v", session, err)
+	}
+	request.Query = withQueryValue(request.Query, "session", session)
+	return request
+}
+
 func refusalCreateInAPrivateProject(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 	t.Helper()
 	body := maps.Clone(request.Body.(map[string]any))
@@ -482,8 +537,6 @@ func madePrivateUntilHeld(t *testing.T, tour *routeTour, key string) {
 		`, key, owner, visibility)
 	})
 }
-
-const tourNewerContentVersion = "Before.\n\n:::" + docs.UnknownElementForTest + "{#newer-1}\nWritten by a newer build.\n:::\n"
 
 func refusalStoredVersion(markdown string) func(*testing.T, *routeTour, tourRequest) tourRequest {
 	return func(t *testing.T, tour *routeTour, request tourRequest) tourRequest {

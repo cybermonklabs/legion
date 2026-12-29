@@ -445,7 +445,7 @@ type forwardStore struct {
 	keys      []string
 }
 
-func (l *forwardStore) Publish(_ context.Context, _, _ string, payload any, key string) (string, error) {
+func (l *forwardStore) Publish(_ context.Context, _, _ string, payload any, key string) (notify.Published, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	notice := unmarked(payload).(record.Notice)
@@ -458,7 +458,7 @@ func (l *forwardStore) Publish(_ context.Context, _, _ string, payload any, key 
 	}
 	var notDelivered notify.ErrNotDelivered
 	if errors.As(answer, &notDelivered) && notDelivered.Reason == notify.ReasonReceiptTimeout {
-		return "", answer
+		return notify.Published{}, answer
 	}
 	if _, repeat := l.stored[key]; !repeat {
 		if l.stored == nil {
@@ -466,12 +466,11 @@ func (l *forwardStore) Publish(_ context.Context, _, _ string, payload any, key 
 		}
 		l.stored[key] = notice
 	}
-	return "", answer
+	return notify.Published{}, answer
 }
 
-func (l *forwardStore) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, string, error) {
-	holder, err := l.Publish(ctx, topic, message, payload, key)
-	return false, holder, err
+func (l *forwardStore) PublishKept(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+	return l.Publish(ctx, topic, message, payload, key)
 }
 
 func (l *forwardStore) read(key string) (record.Notice, bool) {

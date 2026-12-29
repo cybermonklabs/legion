@@ -37,16 +37,18 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
-func encodeAnswer(issuer nkeys.KeyPair, req Request, anchor time.Time, decision Decision, refusal error) (string, error) {
+func encodeAnswer(issuer nkeys.KeyPair, req Request, now time.Time, decision Decision, refusal error) (string, error) {
 	inventory, err := natsgrant.NewProtectedConsumers([]string{"INFRA", "EXAMPLE", "PRIV"}, []string{"example-hub", "example-webhook", "example-dispatch", "edge-a"})
 	if err != nil {
 		return "", err
 	}
-	user, refused := admit(config.GlobalNATSAccount, inventory, req, anchor, decision, asRefusal(refusal))
+	user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), req, now, decision, asRefusal(refusal))
 	return sign(issuer, req, user, refused)
 }
 
@@ -254,6 +256,67 @@ func TestAServiceTokenGetsItsKindsGrant(t *testing.T) {
 			decision, err := Decide(t.Context(), deps, exampleServices, serviceRequest(raw))
 			require.NoError(t, err)
 			require.Equal(t, want, decision)
+		})
+	}
+}
+
+func TestDaemonDashGrantUsesTheVerifiedAccountsExchangeProjects(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	deps := Deps{
+		ServiceToken: serviceTokens(map[string]platformToken{
+			"daemon-token": {account: daemonAccount, issued: now, expiry: now.Add(30 * time.Minute)},
+		}),
+		DaemonProjects: func(account, _ string) ([]string, bool) {
+			require.Equal(t, daemonAccount, account)
+			return []string{"ACME"}, true
+		},
+	}
+	for _, marker := range []string{"-", "*"} {
+		services, err := config.ParseNATSServices("daemon/-/"+marker+"="+daemonAccount, boot.Settings{})
+		require.NoError(t, err)
+		got, err := Decide(t.Context(), deps, services, serviceRequest("daemon-token"))
+		require.NoError(t, err)
+		require.Equal(t, natsgrant.DaemonOwner(), got.Owner)
+		if marker == "*" {
+			require.Equal(t, natsgrant.Daemon(), got.Grant)
+		} else {
+			require.Contains(t, got.Grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-wake-project.private.ACME.notifications.legion.acme.wake")
+			require.NotContains(t, got.Grant.Publish, "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS")
+			require.Contains(t, got.Grant.Subscribe, natsgrant.InboxPrefix(daemonAccount)+".>")
+		}
+	}
+	services, err := config.ParseNATSServices("daemon/-/-="+daemonAccount, boot.Settings{})
+	require.NoError(t, err)
+	request := serviceRequest("daemon-token")
+	const generation = "0123456789abcdefghijkl"
+	request.ClientName = "legion-go-ACME-github/" + generation
+	got, err := Decide(t.Context(), deps, services, request)
+	require.NoError(t, err)
+	require.Contains(t, got.Grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-github~"+generation+".notifications.github.>")
+	require.NotContains(t, got.Grant.Publish, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-github")
+	request.ClientName = "legion-go-PEER-github/" + generation
+	_, err = Decide(t.Context(), deps, services, request)
+	require.Error(t, err)
+	request.ClientName = "legion-go-ACME-github/*"
+	_, err = Decide(t.Context(), deps, services, request)
+	require.Error(t, err)
+	request.ClientName = ""
+	for _, test := range []struct {
+		name    string
+		resolve func(account, issuer string) ([]string, bool)
+		want    string
+	}{
+		{"empty exchange list", func(string, string) ([]string, bool) { return nil, true }, "daemon account has no exchange projects"},
+		{"no resolver", nil, "held to exchange projects"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			against := deps
+			against.DaemonProjects = test.resolve
+			denied, err := Decide(t.Context(), against, services, request)
+			require.ErrorContains(t, err, test.want)
+			require.Empty(t, denied.Grant.Publish)
+			require.Empty(t, denied.Grant.Subscribe)
 		})
 	}
 }
@@ -869,7 +932,7 @@ func TestTheUserExpiresWithItsCredential(t *testing.T) {
 		"service": {serviceRequest("daemon-token"), now.Add(12 * time.Minute).Unix()},
 	} {
 		t.Run(name, func(t *testing.T) {
-			row.req.UserNkey, row.req.ServerID = userKey, serverID
+			row.req.UserNkey, row.req.ServerID, row.req.IssuedAt = userKey, serverID, now
 			decision, err := Decide(t.Context(), deps, exampleServices, row.req)
 			require.NoError(t, err)
 			encoded, err := encodeAnswer(issuer, row.req, now, decision, nil)
@@ -931,7 +994,7 @@ func TestAGrantNamingASystemSubjectIsRefused(t *testing.T) {
 			response, err := jwt.DecodeAuthorizationResponseClaims(encoded)
 			require.NoError(t, err)
 			require.Equal(t, row.refusal, response.Error)
-			_, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), Request{UserNkey: userKey}, now, Decision{Grant: grant, Expires: now.Add(time.Hour)}, nil)
+			_, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: userKey}, now, Decision{Grant: grant, Expires: now.Add(time.Hour)}, nil)
 			if row.refusal != "" {
 				require.Empty(t, response.Jwt, "a user was encoded for a grant naming a system subject")
 				require.NotNil(t, refused)
@@ -1041,4 +1104,19 @@ func must[T any](value T, err error) T {
 		panic(err)
 	}
 	return value
+}
+
+func TestAnAdmittedUserHoldsEachSubjectOnce(t *testing.T) {
+	t.Parallel()
+	_, userKey := testnats.User(t)
+	now := time.Now()
+	user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: userKey}, now, Decision{
+		Grant:   natsgrant.Permissions{Publish: []string{"b", "a", "b"}, Subscribe: []string{"c", "c"}, PublishDeny: []string{"a.x", "a.x"}, SubscribeDeny: []string{"c.x", "c.x"}},
+		Expires: now.Add(time.Hour),
+	}, nil)
+	require.Nil(t, refused, "%+v", refused)
+	for _, list := range []jwt.StringList{user.Pub.Allow, user.Sub.Allow, user.Pub.Deny, user.Sub.Deny} {
+		require.NotEmpty(t, list)
+		require.Len(t, slices.Compact(slices.Sorted(slices.Values(list))), len(list), "%q", list)
+	}
 }

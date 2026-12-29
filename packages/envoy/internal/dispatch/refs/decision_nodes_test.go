@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -128,7 +127,7 @@ func answeredAsk(t *testing.T, d parentDocument, blockID string, at time.Time) s
 	person := model.Actor{Kind: "user", ID: "bob"}
 	if err := graphstore.Write(ctx, tx, []graphstore.Node{graphstore.AskNode(id, parentProject("REC"), nil, person, at)}, []graphstore.Tuple{{
 		FromKind: graphstore.KindAsk, FromID: id, Kind: graphstore.TupleAnswerState,
-		ToKind: graphstore.KindValue, ToID: asks.StateAnswered, At: at, Who: person, Asserted: true,
+		ToKind: graphstore.KindValue, ToID: "answered", At: at, Who: person, Asserted: true,
 	}}); err != nil {
 		t.Fatalf("write the ask's node: %v", err)
 	}
@@ -161,7 +160,7 @@ func writerSources(tx pgx.Tx, artifactID string, author model.Actor) TypedSource
 				                 where t.from_kind = $4 and t.from_id = k.id::text and t.kind = $5
 				                 order by t.seq desc limit 1), false)
 				from asks k where k.block_artifact_id = $1 and k.block_id = any($2)
-			`, artifactID, ids, asks.StateAnswered, graphstore.KindAsk, graphstore.TupleAnswerState)
+			`, artifactID, ids, "answered", graphstore.KindAsk, graphstore.TupleAnswerState)
 			if err != nil {
 				return nil, err
 			}

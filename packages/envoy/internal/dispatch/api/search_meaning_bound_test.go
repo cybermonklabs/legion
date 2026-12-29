@@ -409,6 +409,7 @@ func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "BOUND", title, "Routine upkeep notes.")
 	endSearchStatementsAt(t, served, 100*time.Millisecond)
+	served.searchFallbackBudget = pastTheRun
 	release := holdMeaningStatements(t, database)
 	answer := searchBeforeTheBinaryDeadline(t, handler, aliceSearch(t.Context(), "/api/v1/search", "q="+query))
 	release()
@@ -1331,6 +1332,25 @@ func statementWaitsOrSearchAnswers(t *testing.T, database *store.Store, trace *s
 		return fmt.Sprintf("backend %d runs it, %s, waiting on a lock: %t", pid, state, waiting), waiting
 	})
 	return pid, answer
+}
+
+func endHeldMeaningStatement(t *testing.T, database *store.Store, trace *statementTrace, mark int,
+	meaning, keyword string, hedged bool, answered <-chan *httptest.ResponseRecorder,
+) {
+	t.Helper()
+	pid, early := statementWaitsOrSearchAnswers(t, database, trace, mark, meaning, answered)
+	if early != nil {
+		t.Fatalf("the search answered %d %s before its meaning statement waited on embeddings", early.Code, early.Body.String())
+	}
+	if hedged {
+		testwait.Until(t, "the keyword statement the hedge started to answer beside the held meaning statement", func() (string, bool) {
+			return "it has not answered", statementTraceAt(trace.recorded()[mark:], keyword, true) >= 0
+		})
+	}
+	var cancelled bool
+	if err := database.Pool.QueryRow(t.Context(), `select pg_cancel_backend($1)`, int64(pid)).Scan(&cancelled); err != nil || !cancelled {
+		t.Fatalf("cancel the meaning statement on backend %d: cancelled %t, %v", pid, cancelled, err)
+	}
 }
 
 func holdWaitingKeywordStatement(t *testing.T, answer *httptest.ResponseRecorder, answered <-chan *httptest.ResponseRecorder,

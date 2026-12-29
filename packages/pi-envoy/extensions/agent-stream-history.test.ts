@@ -137,15 +137,22 @@ describe("envoy OMP extension", () => {
       publishHistory(AGENT_STREAM_HISTORY_PROBE, "inbox-history-probe");
       const probe = await until("the history probe answer", () => answerOn("inbox-history-probe"));
       const decoder = new TextDecoder();
+      // A viewer armed again hears the present notice once more, the same frame.
       const notices = () =>
-        natsState.published
-          .filter(({ subject }) => subject === agentStreamFramesSubject(session))
-          .map(({ data }) => JSON.parse(decoder.decode(data)))
+        [
+          ...new Set(
+            natsState.published
+              .filter(({ subject }) => subject === agentStreamFramesSubject(session))
+              .map(({ data }) => decoder.decode(data))
+          ),
+        ]
+          .map((frame) => JSON.parse(frame))
           .filter(({ changed, kind }) => changed === true && kind === "conversation");
       expect(JSON.parse(decoder.decode(probe.data))).toEqual({
         frames: [],
         kind: "history",
         session_id: session,
+        transcriptSources: { kind: "incomplete", sessions: [] },
         v: 1,
       });
       expect(branchReads).toBe(readsAfterReplay);
@@ -170,6 +177,7 @@ describe("envoy OMP extension", () => {
         ],
         kind: "history",
         session_id: session,
+        transcriptSources: { kind: "incomplete", sessions: [] },
         v: 1,
       });
       expect(historyBodyReads).toBe(1);

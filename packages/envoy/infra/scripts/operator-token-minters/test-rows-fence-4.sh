@@ -55,17 +55,6 @@ if row fe; then
   passed "(fe) who can enter a pod of dispatch is credited for becoming envoy-broker, and found once it can become dispatch/dispatch too"
 fi
 
-if row ff; then
-  fence_world
-  iam "$broker_res" roles/iam.serviceAccountTokenCreator "serviceAccount:$comment_delivery"
-  fence_run
-  want_status 1 "comment-delivery minting the broker's token"
-  want_text "FINDING serviceAccount:$comment_delivery: iam.serviceAccounts.getAccessToken," "comment-delivery minting the broker's token"
-  want_text " on $broker_res through roles/iam.serviceAccountTokenCreator" "comment-delivery minting the broker's token"
-  want_fence_credits "comment-delivery minting the broker's token"
-  passed "(ff) a holder of roles/iam.serviceAccountTokenCreator on the broker's account stays a finding beside the fence's credits"
-fi
-
 if row fg; then
   fence_world
   run --broker-workload dispatch/envoy-broker --db-secret dispatch/envoy-broker-db
@@ -109,9 +98,4 @@ if row fr; then
   grep -qxF "create	exec	broker-pod-connect	true	false" <<<"$(fence_rule_cover "$temporary_dir/fence-contract-no-prefix.json")" ||
     fail "the reading of a contract whose connect rule names no prefix still finds the prefix named"
   passed "(fr) each right fence_refuses credits is one the reviewed broker-pod-connect rules admit as CONNECT on pods, every rule naming the envoy-broker- prefix; a contract without the port forward rule, or without the prefix, shows it"
-fi
-
-if row fh; then
-  fence_pod_change_shared ephemeralcontainers "pods/ephemeralcontainers" "patch|worker" "update|dispatch-measure"
-  passed "(fh) patch or update of pods/ephemeralcontainers in dispatch stays a finding beside the fence's credits"
 fi

@@ -6,9 +6,9 @@
 # must fail: TestTheRenderRefusesWhatTheVerifierRefuses/static-dispatch-direct-get
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -467,19 +467,6 @@
- // from the containment cut, no service import into an account that holds a Dispatch, fan-out or
- // catch-up storage occupant, on the exported subject it reaches.
+@@ -428,19 +428,6 @@
+ }
+ 
  func controlDirectGet(j *judge) {
 -	reachesGet := func(grant natsgrant.Permissions) bool {
 -		return slices.ContainsFunc(controlGets, func(get string) bool { return publishes(grant, get) })

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -65,17 +67,6 @@ func storedBlockID(t *testing.T, database *store.Store, artifactID string) strin
 	return ""
 }
 
-var outsideSchemaCorruptions = slices.Concat(docs.OutsideSchemaCorruptionsForTest, []docs.OutsideSchemaCorruptionForTest{
-	{Name: "a tree one level past the depth bound", Corrupt: appendDeepChain(pmdoc.MaxTreeDepth + 1),
-		Refusal: "a node 1001 levels deep; a document nests at most 1000 levels"},
-	{Name: "a mark nested past the bound on text at the depth bound", Corrupt: func(ctx context.Context, database *store.Store, artifactID string) error {
-		if err := appendDeepChain(pmdoc.MaxTreeDepth)(ctx, database, artifactID); err != nil {
-			return err
-		}
-		return docs.AppendNestedLinkForTest(ctx, database, artifactID)
-	}, Refusal: `mark "link" attribute "nested" nests more than 99 arrays and objects`},
-})
-
 func createCorruptedDocument(t *testing.T, handler http.Handler, database *store.Store, deps Deps, issueKey, name string, corrupt func(context.Context, *store.Store, string) error) model.Artifact {
 	t.Helper()
 	artifact := createBeforeDocument(t, handler, issueKey, name)
@@ -116,6 +107,17 @@ func createAnchoredComment(t *testing.T, handler http.Handler, issueKey, artifac
 		"body": body, "anchor": map[string]any{"artifact": artifactID, "quote": "before"},
 	}, "alice")
 }
+
+var outsideSchemaCorruptions = slices.Concat(docs.OutsideSchemaCorruptionsForTest, []docs.OutsideSchemaCorruptionForTest{
+	{Name: "a tree one level past the depth bound", Corrupt: appendDeepChain(pmdoc.MaxTreeDepth + 1),
+		Refusal: "a node 1001 levels deep; a document nests at most 1000 levels"},
+	{Name: "a mark nested past the bound on text at the depth bound", Corrupt: func(ctx context.Context, database *store.Store, artifactID string) error {
+		if err := appendDeepChain(pmdoc.MaxTreeDepth)(ctx, database, artifactID); err != nil {
+			return err
+		}
+		return docs.AppendNestedLinkForTest(ctx, database, artifactID)
+	}, Refusal: `mark "link" attribute "nested" nests more than 99 arrays and objects`},
+})
 
 func TestEveryRouteAnswersAStoredTreeOutsideTheSchemaAlike(t *testing.T) {
 	t.Parallel()

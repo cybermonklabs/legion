@@ -1,7 +1,7 @@
 import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
-import { statusGlyph } from "../../components/list/status-glyph";
+import { StatusGlyph } from "../../components/list/status";
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { IssueLine } from "./BlockedByControl";
@@ -177,7 +177,7 @@ export function PropertySection({
 
 export const SMALL_GLYPH = "⊘";
 
-export const STATUS_ROW_SHAPE = statusGlyph("in_progress");
+export const STATUS_ROW_GLYPH = <StatusGlyph decorative status="in_progress" testId={false} />;
 
 export function Row({
   children,
@@ -209,7 +209,8 @@ export function Row({
         <div className={`flex min-w-0 items-start gap-[7px] ${pageQuietText}`}>
           <span
             aria-hidden="true"
-            className={`w-3.5 shrink-0 text-center ${glyph === SMALL_GLYPH ? "text-[9px]" : ""}`}
+            // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's glyph size, kept as is so the small glyph stays inside its column
+            className={`w-4 shrink-0 text-center ${glyph === SMALL_GLYPH ? "text-[9px]" : ""}`}
           >
             {glyph}
           </span>

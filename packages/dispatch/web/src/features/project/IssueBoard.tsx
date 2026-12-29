@@ -11,6 +11,7 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -23,7 +24,7 @@ import { useOpenedGroups } from "../../components/CappedGroup";
 import { Chip } from "../../components/Chip";
 import { EmptyState } from "../../components/EmptyState";
 import { useFocusLossOwner } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { ControlRow } from "../../components/list/ControlRow";
 import { IssueCard } from "../../components/list/IssueCard";
@@ -141,7 +142,7 @@ const BoardColumnView = memo(function BoardColumnView({
           // biome-ignore lint/plugin: a text size outside the type scale; the shared design's migration replaces it
           className={`flex items-center justify-between gap-2 text-base font-semibold ${textPrimaryOnSurface}`}
         >
-          <StatusPill>{statusLabel(column.status)}</StatusPill>
+          <StatusPill status={column.status}>{statusLabel(column.status)}</StatusPill>
           <Pill>{column.total ?? "–"}</Pill>
         </div>
       </header>
@@ -175,23 +176,23 @@ const BoardColumnView = memo(function BoardColumnView({
         </SortableContext>
       )}
       {read.hasMore ? (
-        // biome-ignore lint/plugin: a native button; the shared design's migration replaces it
-        <button
-          // biome-ignore lint/plugin/literal-style: a rounded-xl corner outside the scale; the shared design's migration replaces it
-          className={`mt-3 w-full rounded-xl border px-3 py-2 text-sm refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${listFocusRing}`}
-          data-board-next
-          {...heldPress(read.reading !== undefined, () => {
-            void read.loadMore({ cancelRefetch: false });
-          })}
-          ref={end}
-          type="button"
-        >
-          {read.reading === "next-page"
-            ? `Loading more ${statusLabel(column.status)} cards…`
-            : read.reading === "refresh"
-              ? `Refreshing ${statusLabel(column.status)} cards…`
-              : `Load more ${statusLabel(column.status)} cards`}
-        </button>
+        <div className="mt-3 grid">
+          <Button
+            data-board-next
+            onClick={(event) => {
+              armHeldClick(event);
+              void read.loadMore({ cancelRefetch: false });
+            }}
+            pending={read.reading !== undefined}
+            ref={end}
+          >
+            {read.reading === "next-page"
+              ? `Loading more ${statusLabel(column.status)} cards…`
+              : read.reading === "refresh"
+                ? `Refreshing ${statusLabel(column.status)} cards…`
+                : `Load more ${statusLabel(column.status)} cards`}
+          </Button>
+        </div>
       ) : null}
     </section>
   );

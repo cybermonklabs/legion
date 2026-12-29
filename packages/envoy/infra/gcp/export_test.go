@@ -1,8 +1,6 @@
 package gcp
 
 import (
-	"slices"
-
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
@@ -64,6 +62,8 @@ func RefuseProtectedSubjects(auth core.Authorization, listenerPath string) error
 // AuthorizationRefusal is both hubs' naming of a refusal of their authorization's render.
 var AuthorizationRefusal = authorizationRefusal
 
+// ClusteredNatsHubSettings are a clustered hub's resolved settings. PodAnnotations are the
+// pod-template annotations the hub's authorization calls for.
 type ClusteredNatsHubSettings struct {
 	Name, Namespace, ServiceName, ServiceURL    string
 	NatsImage, ReloaderImage, ExporterImage     string
@@ -246,10 +246,15 @@ func DispatchRoleConnections(args *DispatchArgs) ([]DispatchRoleConnectionTerm, 
 	if err != nil {
 		return nil, 0, err
 	}
-	terms := slices.Collect(dispatchRoleConnectionTerms(s))
+	var previous map[string]int
+	if args.ConnectionBudget != nil {
+		previous = args.ConnectionBudget.PreviousReplicas
+	}
+	var terms []dispatchRoleConnectionTerm
 	var total int
-	for _, term := range terms {
-		total += int(term.held().Int64())
+	for w := range dispatchWorkloads(s, previous) {
+		terms = append(terms, w.term)
+		total += int(w.term.held().Int64())
 	}
 	return terms, total, nil
 }

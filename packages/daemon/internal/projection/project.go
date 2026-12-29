@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,10 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -139,20 +136,16 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			shownKeys = []string{in.Issue}
 		}
 	}
-	pullRequests, err := in.Store.ProjectionPullRequests(ctx, in.Tx, shownKeys)
-	if err != nil {
-		return api.State{}, err
-	}
 	runs, err := in.Store.OpenRuns(ctx, in.Tx, shownKeys)
 	if err != nil {
 		return api.State{}, err
 	}
-	runsByIssue := byIssue(runs)
-	entryRuns, err := in.Store.EntryRuns(ctx, in.Tx, keys)
+	runsByIssue := byIssue(runs, func(run record.Run) string { return run.Ref.Issue() })
+	entryRuns, err := in.Store.ProjectionEntryRuns(ctx, in.Tx, keys)
 	if err != nil {
 		return api.State{}, err
 	}
-	entriesByIssue := byIssue(entryRuns)
+	entriesByIssue := byIssue(entryRuns, func(run record.ProjectedRun) string { return run.Ref.Issue() })
 	gatesOf, err := in.Store.Gates(ctx, in.Tx, keys)
 	if err != nil {
 		return api.State{}, err
@@ -249,11 +242,6 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 				view.HoldReason = string(issue.Hold.Reason)
 			}
 		}
-		closeWait, err := closeWaitView(issue)
-		if err != nil {
-			return api.State{}, err
-		}
-		view.CloseWait = closeWait
 		if goal, found := goals[issue.Key]; found && claim.IsTreeRoot(issue.Key, issue.Tree) {
 			view.Goal = &api.GoalView{OpenedAt: goal.OpenedAt, NextCheckAt: goal.DueAt}
 		}
@@ -308,32 +296,13 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			view.EntryQueuedAt, view.EntryConfirmedAt = handshakeTimes(workerEntry(handshakeRole).handshake, issue.Generation)
 		}
 
-		prs := pullRequests[issue.Key]
-		merge, set := prs.Merge, prs.Set
-		pr := issuePullRequest(set, merge)
-		own := merge
-		if own == nil {
-			own = pr
-		}
-		var reviewer record.PhaseRow
-		switch {
-		case len(tasks) == 0:
-			reviewer = record.TaskRowNow(rows, entriesByIssue[issue.Key], issue.Key, plan.DefaultTask, claim.RoleReviewer)
-		case own != nil:
-			reviewer = reviewerOfTask(rows, entriesByIssue[issue.Key], issue.Key, own.Task)
-		}
-		view.PullRequest = pullRequestView(own, reviewerOn(reviewer, own, merge))
-		view.PullRequests = setPullRequestViews(set, reviewer, merge)
-		if len(tasks) == 0 {
-			waitPR := roundPullRequest(set, merge)
-			view.MergeWait = mergeWaitView(issue, reviewerOn(reviewer, waitPR, merge), waitPR)
-		} else {
-			var merging, verifying string
-			var merges, mergingRead, verifies, verifyingRead bool
+		if len(tasks) != 0 {
+			var verifying string
+			var verifies, verifyingRead bool
 			view.Tasks = make([]api.TaskView, len(tasks))
 			for i := range tasks {
 				task := &tasks[i]
-				view.Tasks[i] = taskView(&issue, task, acts[issue.Key][task.Task], prs.Tasks[task.Task], rows, entriesByIssue[issue.Key], issueRuns, projectToken)
+				view.Tasks[i] = taskView(&issue, task, acts[issue.Key][task.Task], entriesByIssue[issue.Key], issueRuns, projectToken)
 				if task.State == record.TaskRunning {
 					shown := &view.Tasks[i]
 					shown.PhaseEntry, shown.GivenEntry, shown.PhaseEntryRole = taskEntry(&issue, task.Task, rows, issueRuns, claimsByToken, projectToken)
@@ -345,15 +314,6 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 					}
 					if verifies {
 						view.Tasks[i].WaitsFor = &api.AgentStepView{Task: verifying}
-					}
-				}
-				if view.Tasks[i].MergeWait != nil {
-					if !mergingRead {
-						merging, merges = (&record.StoredPlan{Tasks: tasks}).MergingTask()
-						mergingRead = true
-					}
-					if merges && task.Task == merging {
-						view.MergeWait = view.Tasks[i].MergeWait
 					}
 				}
 			}
@@ -550,11 +510,11 @@ func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 	for _, issue := range issues {
 		keys = append(keys, issue.Key)
 	}
-	entryRuns, err := in.Store.EntryRuns(ctx, in.Tx, keys)
+	entryRuns, err := in.Store.ProjectionEntryRuns(ctx, in.Tx, keys)
 	if err != nil {
 		return api.State{}, err
 	}
-	entriesByIssue := byIssue(entryRuns)
+	entriesByIssue := byIssue(entryRuns, func(run record.ProjectedRun) string { return run.Ref.Issue() })
 	slots, err := in.Store.Slots(ctx, in.Tx)
 	if err != nil {
 		return api.State{}, err
@@ -594,16 +554,16 @@ type shownWorker struct {
 	ran   bool
 }
 
-func byIssue(runs []record.Run) map[string][]record.Run {
-	grouped := make(map[string][]record.Run)
+func byIssue[R any](runs []R, issue func(R) string) map[string][]R {
+	grouped := make(map[string][]R)
 	for _, run := range runs {
-		key := run.Ref.Issue()
+		key := issue(run)
 		grouped[key] = append(grouped[key], run)
 	}
 	return grouped
 }
 
-func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entryRuns map[string][]record.Run, slots []record.Slot, claims []supervise.Claim, projectToken string, fullClaimViews map[claim.Token]api.ClaimView, showIssue func(string) bool) (map[string]listedIssue, []string) {
+func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entryRuns map[string][]record.ProjectedRun, slots []record.Slot, claims []supervise.Claim, projectToken string, fullClaimViews map[claim.Token]api.ClaimView, showIssue func(string) bool) (map[string]listedIssue, []string) {
 	byToken := make(map[claim.Token]*supervise.Claim, len(claims))
 	for i := range claims {
 		byToken[claims[i].Token] = &claims[i]
@@ -615,7 +575,7 @@ func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entr
 		runs := entryRuns[issue.Key]
 		for _, role := range record.IssueRoles(rows) {
 			var now record.PhaseRow
-			var chose record.Run
+			var chose record.ProjectedRun
 			var ran bool
 			if role == claim.RoleArchitect {
 				now = record.ArchitectRow(rows)
@@ -874,24 +834,6 @@ func checkView(check record.ProductionCheck) api.CheckView {
 	return view
 }
 
-func mergeWaitView(issue record.Issue, reviewer record.PhaseRow, pr *record.PullRequest) *api.MergeWaitView {
-	if !classify.RoundWaitsOnMergeState(issue.Phase, issue.ReviewRoundOpen(), reviewer, pr) {
-		return nil
-	}
-	view := &api.MergeWaitView{WaitsOn: pr.HeadSHA, MergeState: string(pr.MergeState)}
-	if read := pr.StateReadAt; !read.IsZero() {
-		view.StateReadAt = &read
-	}
-	if updated := pr.HeadUpdatedAt; !updated.IsZero() {
-		view.HeadUpdatedAt = &updated
-	}
-	view.CheckRuns = len(classify.HeadRuns(*pr))
-	if reviewer.Decision != nil {
-		view.ToldHead, view.ToldState = reviewer.Decision.ToldStuckHead, string(reviewer.Decision.ToldStuckState)
-	}
-	return view
-}
-
 func countedTask(key string, generation uint64, tasks []record.PlanTask, worker shownWorker) *record.PlanTask {
 	id := worker.row.StepTask
 	if id == "" {
@@ -906,21 +848,6 @@ func countedTask(key string, generation uint64, tasks []record.PlanTask, worker 
 		}
 	}
 	return nil
-}
-
-func reviewerOfTask(rows []record.PhaseRow, runs []record.Run, issue, task string) record.PhaseRow {
-	var latest record.Run
-	for _, run := range runs {
-		if run.Ref.Issue() == issue && run.Ref.Task().String() == task && run.Role == claim.RoleReviewer &&
-			run.Entry.Entry > latest.Entry.Entry {
-			latest = run
-		}
-	}
-	if latest.Ref.Kind() == "" {
-		return record.PhaseRow{}
-	}
-	row, _ := record.StepRowOf(rows, latest.Role, latest.Ref.Task().String(), latest.Ref.Place().Place)
-	return row
 }
 
 func stepClaim(project, key string, act record.RunningStep, open []record.Run) claim.Token {
@@ -970,7 +897,7 @@ func taskEntry(issue *record.Issue, task string, rows []record.PhaseRow, open []
 	return entry, given, role
 }
 
-func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep, pr *record.PullRequest, rows []record.PhaseRow, runs, open []record.Run, project string) api.TaskView {
+func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep, runs []record.ProjectedRun, open []record.Run, project string) api.TaskView {
 	joinedReview := slices.Contains(issue.JoinedReviewTasks, task.Task)
 	if act.Phase == "" && joinedReview {
 		latest := int64(-1)
@@ -1020,88 +947,5 @@ func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep
 	if task.State == record.TaskPassed && task.StepWait == record.StepWaitVerifying {
 		view.Wait = string(task.StepWait)
 	}
-	if pr != nil {
-		reviewer := reviewerOfTask(rows, runs, issue.Key, task.Task)
-		view.PullRequest = pullRequestView(pr, reviewer)
-		if task.State == record.TaskRunning && task.StepWait == record.StepWaitNone && (act.Phase == phase.Reviewing || joinedReview) {
-			round := record.Issue{Phase: act.Phase}
-			if joinedReview {
-				round.JoinedReviewTasks = []string{task.Task}
-			}
-			view.MergeWait = mergeWaitView(round, reviewer, pr)
-		}
-	}
 	return view
-}
-
-func pullRequestView(pr *record.PullRequest, reviewer record.PhaseRow) *api.PullRequestView {
-	if pr == nil {
-		return nil
-	}
-	view := &api.PullRequestView{
-		Repo:       pr.Repo,
-		Number:     pr.Number,
-		Head:       pr.HeadSHA,
-		State:      string(pr.State),
-		MergeState: string(pr.MergeState),
-	}
-	if reviewer.Decision != nil {
-		view.ReviewDecision = reviewer.Decision.State
-	}
-	return view
-}
-
-func issuePullRequest(set []record.PullRequest, merge *record.PullRequest) *record.PullRequest {
-	var newest *record.PullRequest
-	for at := range set {
-		if pr := &set[at]; pr.State == record.PullRequestOpen && (newest == nil || pr.ChangedAfter(newest)) {
-			newest = pr
-		}
-	}
-	if newest != nil {
-		return newest
-	}
-	return merge
-}
-
-func roundPullRequest(set []record.PullRequest, merge *record.PullRequest) *record.PullRequest {
-	var newest *record.PullRequest
-	for at := range set {
-		pr := &set[at]
-		if pr.State != record.PullRequestOpen || pr.Draft && pr.Linked &&
-			(merge == nil || pr.Number != merge.Number || !strings.EqualFold(pr.Repo, merge.Repo)) {
-			continue
-		}
-		if newest == nil || pr.ChangedAfter(newest) {
-			newest = pr
-		}
-	}
-	if newest != nil {
-		return newest
-	}
-	return merge
-}
-
-func reviewerOn(reviewer record.PhaseRow, pr, merge *record.PullRequest) record.PhaseRow {
-	switch {
-	case pr == nil, merge == nil && !pr.Linked,
-		merge != nil && pr.Number == merge.Number && strings.EqualFold(pr.Repo, merge.Repo):
-		return reviewer
-	case pr.Linked:
-		reviewer.Decision = pr.ReviewDecision
-		return reviewer
-	}
-	return record.PhaseRow{}
-}
-
-func setPullRequestViews(set []record.PullRequest, reviewer record.PhaseRow, merge *record.PullRequest) []api.SetPullRequestView {
-	if len(set) == 0 {
-		return nil
-	}
-	views := make([]api.SetPullRequestView, len(set))
-	for at := range set {
-		pr := &set[at]
-		views[at] = api.SetPullRequestView{PullRequestView: *pullRequestView(pr, reviewerOn(reviewer, pr, merge)), Task: pr.Task, Linked: pr.Linked}
-	}
-	return views
 }

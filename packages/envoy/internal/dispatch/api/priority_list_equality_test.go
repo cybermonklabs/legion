@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -32,19 +34,18 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswers(t *testing.T) {
 		t.Log(corpus.String())
 		const limit, offset = 50, 100
 		target := fmt.Sprintf("/api/v1/issues?advances=%s&limit=%d&offset=%d", corpus.priorities[0], limit, offset)
-		for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
-			plan := newForcedPlan(t, corpus.database, mode)
-			response, sent := listingRequest(t, plan.handler, plan.trace, target)
-			if sent.sql != priorityPageTexts.atOffset {
-				t.Fatalf("%s did not send the resolved indexed page under %s", target, mode)
-			}
-			page := decodeBody[displaymodel.IssueSummaryPage](t, response)
-			if len(page.Issues) != limit || page.Total != listCorpusLargest || page.Offset != offset || page.NextAfter == "" {
-				t.Fatalf("%s under %s answers %d of %d issues at offset %d with cursor %q, want %d of %d at offset %d and a cursor",
-					target, mode, len(page.Issues), page.Total, page.Offset, page.NextAfter, limit, listCorpusLargest, offset)
-			}
-			requirePriorityPageRowsFromTheIndex(t, plan.explain(t, sent, 1), mode, offset+limit+1)
+		plan := newForcedPlan(t, corpus.database, "force_custom_plan")
+		response, sent := listingRequest(t, plan.handler, plan.trace, target)
+		if sent.sql != priorityListings.atOffset {
+			t.Fatalf("%s did not send the keys of an indexed page", target)
 		}
+		page := decodeBody[displaymodel.IssueSummaryPage](t, response)
+		if len(page.Issues) != limit || page.Total != listCorpusLargest || page.Offset != offset || page.NextAfter == "" {
+			t.Fatalf("%s answers %d of %d issues at offset %d with cursor %q, want %d of %d at offset %d and a cursor",
+				target, len(page.Issues), page.Total, page.Offset, page.NextAfter, limit, listCorpusLargest, offset)
+		}
+		requirePriorityPageRowsFromTheIndex(t, plan.explain(t, sent, 1), target, offset+limit+1)
+		requirePlannedForItsValues(t, corpus.database, target, listingReadStatements)
 	})
 }
 
@@ -97,10 +98,10 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T) {
 	trace := &speedTrace{}
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
 	for _, check := range []struct{ target, called, text string }{
-		{"/api/v1/issues?advances=" + listGraphLargest, "the indexed complete listing", priorityPageTexts.unpaged},
-		{"/api/v1/issues?advances=" + listGraphLargest + "&limit=50", "the indexed page", priorityPageTexts.atOffset},
-		{"/api/v1/issues?limit=50", "the walking page", listingTextsV1.walk.paged},
-		{"/api/v1/issues?own=true&limit=50", "the walking page", listingTextsV1.walk.paged},
+		{"/api/v1/issues?advances=" + listGraphLargest, "the keys of one priority's issues", priorityListings.keys},
+		{"/api/v1/issues?advances=" + listGraphLargest + "&limit=50", "the keys of its page", priorityListings.atOffset},
+		{"/api/v1/issues?limit=50", "the general page", listingTextsV1.now.every.page},
+		{"/api/v1/issues?own=true&limit=50", "the general page", listingTextsV1.now.every.page},
 	} {
 		if _, sent := listingRequest(t, handler, trace, check.target); sent.sql != check.text {
 			t.Fatalf("%s sent a statement that is not %s", check.target, check.called)
@@ -270,14 +271,14 @@ func refuseRepoPastTheCap(t *testing.T, handler http.Handler, trace *speedTrace,
 	}
 	mainErr := func() error {
 		main := mainListing(t, listings[0])
-		_, err := mergeBase.scanIssueSummaries(ctx, main.sql, main.arguments)
+		_, _, err := scanMainListing(ctx, mergeBase, main.sql, main.arguments, false)
 		return err
 	}()
 	for _, run := range []struct {
 		what string
 		s    *server
 	}{{"its text", mergeBase}, {"its text under the generic plan", generic}} {
-		_, err := run.s.scanIssueSummaries(ctx, listings[0].sql, listings[0].arguments)
+		_, _, err := readKeyedListing(ctx, run.s, listings[0].sql, listings[0].arguments, nil)
 		if mainErr == nil || err == nil || err.Error() != mainErr.Error() {
 			t.Errorf("%s: %s refuses with %v, and main's text with %v; want both to refuse alike", target, run.what, err, mainErr)
 		}
@@ -387,12 +388,12 @@ func TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart(t *testing.T) {
 				target += "?" + both
 			}
 			want, sent := compareWithMergeBase(t, tracedHandler, trace, mergeBase, generic, target)
-			source := listingWalk
-			if query != "" {
-				source = listingResolved
+			text := listingTextsV1.now.every.page
+			if paging == "" {
+				text = listingTextsV1.now.every.keys
 			}
-			if text := listingTextsV1.selectText(false, paging != "", source); sent.sql != text {
-				t.Fatalf("%s sent a statement that is not the text it must send (source %d)", target, source)
+			if sent.sql != text {
+				t.Fatalf("%s sent a statement that is not the text it must send", target)
 			}
 			if (paging == "" || paging == "limit=50") && !slices.Equal(want.keys, wantOrder) {
 				t.Fatalf("%s answered keys %v, want %v (en_US tie-break AB1-1 before AB-2, C-order ranks)", target, want.keys, wantOrder)
@@ -478,7 +479,7 @@ func compareWithMergeBase(t *testing.T, handler http.Handler, trace *speedTrace,
 	if err != nil {
 		t.Fatalf("read the page of %s: %v", target, err)
 	}
-	main, priorityPage := mainListing(t, listing), isPriorityListingText(listing.sql)
+	main, priorityPage := mainListing(t, listing), isPriorityPageText(listing.sql)
 	want := listStatementAnswer(t, mergeBase, main.sql, main.arguments, page, priorityPage)
 	served := listAnswer{body: response.Body.Bytes()}
 	if !bytes.Equal(served.body, want.body) {
@@ -490,20 +491,45 @@ func compareWithMergeBase(t *testing.T, handler http.Handler, trace *speedTrace,
 	return want, listing
 }
 
+func readKeyedListing(ctx context.Context, s *server, statement string, arguments []any, page *issuePage) ([]displaymodel.IssueSummary, int, error) {
+	var issues []displaymodel.IssueSummary
+	total := 0
+	err := s.inReadSnapshot(ctx, func(tx pgx.Tx) error {
+		keys, err := readIssueKeys(ctx, tx, statement, arguments...)
+		if err != nil {
+			return err
+		}
+		total = len(keys)
+		if page != nil {
+			keys = keys[:min(len(keys), page.limit)]
+			if err := tx.QueryRow(ctx, keyedListingCounts[statement], arguments[:len(arguments)-2]...).Scan(&total); err != nil {
+				return err
+			}
+		}
+		moved := len(arguments) >= issueListFiltersParameters && arguments[issueListMovedArgument].(bool)
+		issues, err = readIssuesByKey(ctx, tx, keys, moved)
+		return err
+	})
+	return issues, total, err
+}
+
+const issueListMovedArgument = 13
+
 func listStatementAnswer(t *testing.T, s *server, statement string, arguments []any, page *issuePage, nextAfter bool) listAnswer {
 	t.Helper()
 	var (
 		issues []displaymodel.IssueSummary
 		total  int
-		more   bool
 		err    error
 	)
+	_, keyed := keyedListingCounts[statement]
 	switch {
-	case isPriorityListingText(statement):
-		issues, total, more, err = s.scanPriorityPage(context.Background(), statement, arguments, page)
+	case isMainListingText(statement):
+		issues, total, err = scanMainListing(t.Context(), s, statement, arguments, page != nil)
+	case keyed:
+		issues, total, err = readKeyedListing(t.Context(), s, statement, arguments, page)
 	case page != nil:
 		issues, total, err = s.scanIssuePage(context.Background(), statement, arguments)
-		more = page.offset+len(issues) < total
 	default:
 		issues, err = s.scanIssueSummaries(context.Background(), statement, arguments)
 		total = len(issues)
@@ -517,14 +543,13 @@ func listStatementAnswer(t *testing.T, s *server, statement string, arguments []
 	}
 	finished := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues", nil).WithContext(withHeldViewer(context.Background(), viewer))
-	issues, ok := s.finishIssueListing(finished, request, issues, page != nil, "", nil)
-	if !ok {
+	if !s.finishIssueListing(finished, request, issues, page != nil, nil) {
 		t.Fatalf("finish the listing statement's rows as the listing handler does for alice: %d %s", finished.Code, finished.Body)
 	}
 	response := httptest.NewRecorder()
 	if page != nil {
 		answer := page.holding(issues, total)
-		if nextAfter && more && len(issues) > 0 {
+		if nextAfter && page.offset+len(issues) < total && len(issues) > 0 {
 			answer.NextAfter = priorityPageCursorOf(issues[len(issues)-1])
 		}
 		WriteJSON(response, http.StatusOK, answer)

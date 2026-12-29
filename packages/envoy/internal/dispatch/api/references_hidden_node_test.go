@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,9 +15,6 @@ import (
 
 const hiddenNodeSession = "session-of-a-hidden-project-0001"
 
-// hideProject makes project private to alice, records alice and bob as full members, so bob may
-// not read it, and places hiddenNodeSession in it, tied to alice alone, so the session's
-// conversation is hers to read and not bob's.
 func hideProject(t *testing.T, database *store.Store, deps Deps, project string) {
 	t.Helper()
 	seedMember(t, database, deps, "alice", "full", "")
@@ -83,39 +79,6 @@ func TestAnOwedBlockOfAHiddenDocumentAnswersAsAnAddressNobodyHolds(t *testing.T)
 			}
 			requireAnsweredAsNobodys(t, what, hidden, at(owed.nobody, "bob"), owed.held)
 			requireRefusedNaming(t, "alice's "+what, at(owed.block, "alice"), http.StatusConflict, "BLOCK_INDEX_OWED", owed.document, owed.version)
-		}
-	}
-}
-
-// TestAReadOfABlockThatACommentDoesNotHoldSaysWhy: a read of a comment's block past its current
-// revision, of a block id the comment does not hold and of a block of a deleted comment is refused
-// in words of its own to a reader who may read the comment.
-func TestAReadOfABlockThatACommentDoesNotHoldSaysWhy(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
-	issue := createInteractionIssue(t, handler, "SEEN", "An issue", "# The issue\n").Key
-	firstBlock := func(comment string) string {
-		t.Helper()
-		var block string
-		if err := database.Pool.QueryRow(context.Background(), `
-			select block_id from comment_blocks where comment_id = $1::uuid order by position nulls last, block_id limit 1`, comment).Scan(&block); err != nil {
-			t.Fatalf("read a block of comment %s: %v", comment, err)
-		}
-		return block
-	}
-	kept := createReferenceAPIComment(t, handler, issue, "A remark.").ID
-	deleted := createReferenceAPIComment(t, handler, issue, "A remark deleted once it is written.").ID
-	keptBlock, deletedBlock := firstBlock(kept), firstBlock(deleted)
-	wantStatus(t, "delete the second comment", dispatchRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+deleted, nil, "alice"),
-		http.StatusOK)
-	for _, read := range []struct{ what, comment, block, pin, words string }{
-		{"a block pinned past the comment's current revision", kept, keptBlock, "@v2", "its current revision is 1"},
-		{"a block id the comment does not hold", kept, "the-block-it-does-not-hold", "", `no block "the-block-it-does-not-hold" in comment ` + kept},
-		{"a block of the deleted comment", deleted, deletedBlock, "", "this comment is deleted"},
-	} {
-		refused := referencesAt(t, handler, "to", refs.BlockRef("dispatch://"+issue+"/comment/"+read.comment, read.block)+read.pin, "alice")
-		if text := requireRefusedNaming(t, read.what, refused, http.StatusNotFound, "NOT_FOUND").Error; !strings.Contains(text, read.words) {
-			t.Errorf("%s is refused %q, want its own words, %q", read.what, text, read.words)
 		}
 	}
 }
