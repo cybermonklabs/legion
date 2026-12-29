@@ -14,10 +14,10 @@ import {
   type ServerResponse,
 } from "node:http";
 import type { AddressInfo } from "node:net";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { type CodexHost, marker } from "./host-records-codex-host";
 import { inspect, type ProcessInfo } from "./host-records-codex-process";
-import { type Rollout, shownRows } from "./host-records-codex-rollout";
+import { conversation, type Rollout, type ShownRow, shownRows } from "./host-records-codex-rollout";
 import type { CodexScenarios } from "./host-records-codex-scenarios";
 import { registeredProcess } from "./host-records-host";
 import { endHost, type Json, jsonl, present, record, Refusal, until } from "./host-records-runtime";
@@ -916,6 +916,93 @@ export async function codexLoadedNewResume(scenarios: CodexScenarios, dir: strin
   }
 }
 
+type SourceCard = { words: string; eventId: string; delivery: Json };
+type ForkCards = { whole: Json[]; own: Json[] };
+
+const header = (delivery: Json, name: string): string => [delivery.headers[name]].flat()[0];
+
+async function sourceCard(
+  scenarios: CodexScenarios, source: string, words: string
+): Promise<SourceCard> {
+  const delivery = await scenarios.relay.settled(source, words);
+  assert.equal(header(delivery, "Envoy-Subject"), `notifications.agent.${source}`,
+    "The source's handled card did not come by the source's own address");
+  return { words, eventId: JSON.parse(delivery.data).event_id, delivery };
+}
+
+function forkCards(host: CodexHost, { words, eventId }: SourceCard): ForkCards {
+  const places = (rows: readonly ShownRow[]): Json[] => rows
+    .filter(({ text }) => text.includes(words) || text.includes(eventId))
+    .map(({ rollout, start, end, row, text }) => ({
+      path: rollout.path, rolloutId: rollout.rolloutId, start, end, ordinal: row.ordinal, text,
+    }));
+  return { whole: places(conversation(host.allRollouts(), host.id)), own: places(host.shown("")) };
+}
+
+function copiedCard(host: CodexHost, child: Rollout, card: SourceCard): Json {
+  const { whole, own } = forkCards(host, card);
+  const [copy] = whole;
+  const { base } = child;
+  record(join(host.dir, "fork-topics.jsonl"), {
+    at: Date.now(), step: "copied-card-before-its-repeat", source: card.delivery.session,
+    child: child.thread, historyBase: base, eventId: card.eventId, words: card.words,
+    subject: header(card.delivery, "Envoy-Subject"),
+    sequence: header(card.delivery, "Envoy-Stream-Seq"), whole, own,
+  });
+  if (!base || !copy || whole.length !== 1 || own.length !== 0 ||
+    copy.rolloutId !== base.thread_id || copy.end > base.end_byte_offset ||
+    !Number.isInteger(copy.ordinal) || copy.ordinal >= base.end_ordinal_exclusive ||
+    !copy.text.startsWith("envoy:\n") || !copy.text.includes(`\n  id: ${card.eventId}\n`) ||
+    !copy.text.includes(card.words))
+    throw new Refusal(
+      "The native fork's history does not hold its source's handled card exactly once before its cutoff");
+  return copy;
+}
+
+function assertCopied({ whole, own }: ForkCards, copy: Json, moment: string): void {
+  assert.equal(own.length, 0, `The fork showed its copied card again ${moment}`);
+  assert.deepEqual(whole, [copy], `The fork's conversation did not keep its one copied card ${moment}`);
+}
+
+async function repeatToFork(
+  scenarios: CodexScenarios, host: CodexHost, card: SourceCard, copy?: Json
+): Promise<void> {
+  const { relay } = scenarios;
+  const before = forkCards(host, card);
+  const sourceRows = shownInThread(host, card.delivery.session, card.words);
+  if (copy) assertCopied(before, copy, "before its repeat");
+  else if (before.whole.length > 0 || before.own.length > 0 || sourceRows.length !== 1)
+    throw new Refusal("The uncopied control is not a card that only the fork's source has shown");
+  const since = relay.deliveries.length;
+  await relay.replay(card.delivery, host.id);
+  const delivery = await relay.settled(host.id, card.words, since);
+  assert.equal(delivery.data, card.delivery.data, "The fork's repeat carried another envelope");
+  assert.equal(header(delivery, "Envoy-Subject"), `notifications.agent.${host.id}`,
+    "The repeat did not come by the fork's own address");
+  const sequence = Number(header(delivery, "Envoy-Stream-Seq"));
+  const originalSequence = Number(header(card.delivery, "Envoy-Stream-Seq"));
+  assert(sequence > originalSequence, "The repeat did not come from a later place in the stream");
+  if (!copy) await scenarios.shown(host, card.words);
+  await host.idle();
+  const after = forkCards(host, card);
+  record(join(host.dir, "fork-topics.jsonl"), {
+    at: Date.now(), step: copy ? "copied-card-repeated-to-fork" : "uncopied-card-repeated-to-fork",
+    source: card.delivery.session, session: host.id, eventId: card.eventId, words: card.words,
+    originalSequence, sequence, sourceRows, before, after,
+    completions: scenarios.completions(host, delivery),
+  });
+  if (copy) assertCopied(after, copy, "after its repeat");
+  else assert.equal(after.own.length, 1,
+    "The fork did not show once a card that only its source had shown");
+  const completion = await scenarios.committed(host, delivery);
+  relay.assertRecordedFirst(delivery, completion.id);
+  const shown = copy ?? after.own[0]!;
+  const named = completion.payload.outcome.effect?.row?.location ?? {};
+  assert.deepEqual([basename(String(named.fileId)), named.startByte, named.endByteExclusive],
+    [basename(shown.path), shown.start, shown.end],
+    "The fork's own completion names another row than the card in its conversation");
+}
+
 export async function codexForkTopics(scenarios: CodexScenarios, dir: string): Promise<void> {
   const host = scenarios.host(dir);
   host.requireProofHook();
@@ -925,8 +1012,10 @@ export async function codexForkTopics(scenarios: CodexScenarios, dir: string): P
     gate.route(host);
     const topics = teamTopics();
     const sourceAnchor = await prepareSource(scenarios, host, topics);
+    const handled = await sourceCard(scenarios, host.id, sourceAnchor);
     const since = gate.arm(host, false);
     const { source, child, engine } = await nativeFork(host);
+    const copy = copiedCard(host, child, handled);
     await host.prompt(marker("first-prompt-in-real-fork"));
     await host.awaitRegistered();
     sameProcess(engine, host, "The fork's first prompt");
@@ -935,12 +1024,16 @@ export async function codexForkTopics(scenarios: CodexScenarios, dir: string): P
     const forkAnchor = await topicRound(scenarios, host,
       [topics.a, topics.b], [topics.b], "fork-keeps-B-not-ended-A");
     assertSavedBeforeRegistration(registration, topics);
+    await repeatToFork(scenarios, host, handled, copy);
     await nativeResume(host, source, sourceAnchor, forkAnchor);
     const sourceLatest = await topicRound(scenarios, host,
       [topics.a, topics.b], [topics.b], "resumed-original-source-retains-own-B-not-ended-A");
+    const uncopied = await sourceCard(scenarios, source, sourceLatest);
     await nativeResume(host, child.thread, forkAnchor, sourceLatest);
     await topicRound(scenarios, host,
       [topics.a, topics.b], [topics.b], "returned-fork-still-has-own-B");
+    assertCopied(forkCards(host, handled), copy, "after the fork's return");
+    await repeatToFork(scenarios, host, uncopied);
     await host.kill();
     await scenarios.relay.deleteInterestRow(host.id);
     assert.equal((await host.interests()).length, 0,
@@ -949,6 +1042,7 @@ export async function codexForkTopics(scenarios: CodexScenarios, dir: string): P
     await host.resume();
     const anchor = await topicRound(scenarios, host,
       [topics.a, topics.b], [topics.b], "restarted-fork-retains-own-B");
+    assertCopied(forkCards(host, handled), copy, "after the fork's restart");
     await newAndOtherSession(scenarios, host, topics, child.thread, anchor);
     failed = false;
   } finally {
