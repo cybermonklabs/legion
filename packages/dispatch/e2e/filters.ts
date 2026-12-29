@@ -23,41 +23,28 @@ export async function showStatusColumns(page: Page) {
   const panel = page.getByRole("dialog", { name: "Columns" });
   const hidden: string[] = [];
   for (const box of await panel.getByRole("checkbox").all()) {
-    const name = await box.evaluate((input) => input.closest("label")?.textContent?.trim());
+    const name = await box.evaluate(input => input.closest("label")?.textContent?.trim());
     if (!name || name === "Key" || name === "Status" || !(await box.isChecked())) continue;
-    await box.locator("xpath=ancestor::label").click();
-    await expect(box).not.toBeChecked();
+    await box.uncheck();
     hidden.push(name);
   }
   await page.keyboard.press("Escape");
   return async () => {
     await button.click();
-    for (const name of hidden) {
-      const box = panel.getByRole("checkbox", { name, exact: true });
-      await box.locator("xpath=ancestor::label").click();
-      await expect(box).toBeChecked();
-    }
+    for (const name of hidden) await panel.getByRole("checkbox", { name, exact: true }).check();
     await page.keyboard.press("Escape");
   };
 }
 
 export async function revealStatusMark(mark: Locator) {
-  await mark.evaluate((node) =>
-    node.scrollIntoView({ block: "center", inline: "end", behavior: "instant" })
-  );
+  await mark.evaluate(node => node.scrollIntoView({ block: "center", inline: "end", behavior: "instant" }));
   await expect(mark).toBeInViewport({ ratio: 1 });
-  await expect
-    .poll(
-      () =>
-        mark.evaluate((node) => {
-          const box = node.getBoundingClientRect();
-          const cell = node.closest("td");
-          const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
-          return cell !== null && cell === hit?.closest("td");
-        }),
-      { message: "The issue status is covered by another column" }
-    )
-    .toBe(true);
+  await expect.poll(() => mark.evaluate(node => {
+    const box = node.getBoundingClientRect();
+    const cell = node.closest("td");
+    const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+    return cell !== null && cell === hit?.closest("td");
+  }), { message: "The issue status is covered by another column" }).toBe(true);
 }
 
 export function rowControls(within: Locator | Page): Locator {
