@@ -3173,7 +3173,9 @@ whichever consumer it is: a successor started past the message (a relaunch's, a 
 the floor) was started there because the session had acknowledged through it, and no consumer starts
 past a message on its session's subject that the session was not handed. A message the consumer took is acknowledged and counted `skipped`,
 whatever the session's record says by then. A message it did not take gets the session's wake
-report, keyed on the message's dedupe key as below. That is the window between a Legion role's
+report, keyed on the message's dedupe key as below. So does a message whose read got no answer, with
+WARN `listener got no answer when it asked how far the session's consumer has read, so the listener
+reports the session's wake now`. That is the window between a Legion role's
 process ending and the daemon's clean stop of its session reaching the listener: the record still
 stood, so the message was acknowledged at once before this hold and nothing woke the role
 (dispatch://INFRA-9190). The hold counts against the cap below (64 held at once): a message that

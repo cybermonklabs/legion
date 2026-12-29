@@ -320,7 +320,7 @@ func (r *holdRig) requireNoConsumerRead(t *testing.T) {
 			t.Errorf("the server refused a read of %s's consumer by the listener beside envoy-dispatch: %s", r.target, line)
 		}
 	}
-	if logs := r.harness.logs.String(); strings.Contains(logs, "listener could not read how far the session's consumer has read") {
+	if logs := r.harness.logs.String(); strings.Contains(logs, `"consumer_unread"`) {
 		t.Errorf("the listener beside envoy-dispatch logged a consumer read that did not answer:\n%s", logs)
 	}
 }
