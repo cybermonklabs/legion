@@ -20,10 +20,10 @@ import (
 func TestPlanWithLoneImplementerRuns(t *testing.T) {
 	t.Parallel()
 	r, client := newTypedPlanRig(t)
-	artifact := r.document("plan.md", `:::plan_task{#a role="implementer" merges="false"}
+	artifact := r.document("plan.md", taskForm(t, r.dispatch.base, r.key, `:::plan_task{#a role="implementer" merges="false"}
 Implement the change.
 :::
-`)
+`))
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 		t.Fatalf("register_plan version 1 = %d %s, want 200", status, body)
 	}

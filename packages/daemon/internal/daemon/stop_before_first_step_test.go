@@ -15,7 +15,7 @@ func TestAnArchitectStopsTheSelectedDispatchTaskBeforeLaunch(t *testing.T) {
 	t.Parallel()
 	r, client := newTypedPlanRig(t)
 	const task = "document"
-	artifact := r.document("plan.md", ":::plan_task{#document role=\"implementer\" merges=\"false\"}\nDocument the widget.\n:::\n")
+	artifact := r.document("plan.md", taskForm(t, r.dispatch.base, r.key, ":::plan_task{#document role=\"implementer\" merges=\"false\"}\nDocument the widget.\n:::\n"))
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 		t.Fatalf("register the typed plan = %d %s, want 200", status, body)
 	}

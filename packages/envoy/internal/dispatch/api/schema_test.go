@@ -86,8 +86,8 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 		{"requirement", "kind", pmdoc.BlockAttributeEnum, []string{"behavior", "structure", "property"}, 23, 27},
 		{"check", "statement", pmdoc.BlockAttributeString, nil, 23, 27},
 		{"conclusion", "difference", pmdoc.BlockAttributeEnum, []string{"files_differ", "code_breaks", "check_wrong", "statement_wrong"}, 23, 27},
-		{"plan_task", "fixes_defect", pmdoc.BlockAttributeString, nil, 24, 25},
-		{"plan_task", "role", pmdoc.BlockAttributeString, nil, 25, 25},
+		{"plan_task", "fixes_defect", pmdoc.BlockAttributeString, nil, 24, 27},
+		{"plan_task", "role", pmdoc.BlockAttributeString, nil, 25, 27},
 	} {
 		typ := served.Types[slices.Index(names, row.block)]
 		attr, declared := typ.Attributes.Lookup(row.name)

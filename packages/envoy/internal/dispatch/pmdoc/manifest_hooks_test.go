@@ -238,12 +238,12 @@ func TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAndCreatedAtN(t *testing.
 	if versions, declared := (Element{Kind: NodeAttributeElement, Block: "image", Name: "link"}).Versions(); declared {
 		t.Errorf("a build at version %d declares the image's link at %+v, which version %d adds", raises-1, versions, raises)
 	}
-	role, declared := Element{Kind: AttributeElement, Block: "plan_task", Name: "role"}.Versions()
+	newest, declared := Element{Kind: AttributeElement, Block: "check", Name: "branches"}.Versions()
 	if !declared {
-		t.Fatalf("a build at version %d declares no plan_task role", raises-1)
+		t.Fatalf("a build at version %d declares no branches of a check", raises-1)
 	}
-	if got := SchemaCreatable(); got != role.Since {
-		t.Errorf("a build at version %d creates up to %d, want %d, the since of plan_task's role", raises-1, got, role.Since)
+	if got := SchemaCreatable(); got != newest.Since {
+		t.Errorf("a build at version %d creates up to %d, want %d, the since of a check's branches", raises-1, got, newest.Since)
 	}
 	if got := LiveDocumentSince(linked); got != 1 {
 		t.Errorf("a build at version %d: LiveDocumentSince(a linked image) = %d, want 1: it declares no image attribute", raises-1, got)
@@ -254,9 +254,9 @@ func TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAndCreatedAtN(t *testing.
 //nolint:paralleltest // it installs the process-wide manifest.
 func TestANodeAttributeCountsTowardTheCreatableVersionOnlyWhereCreated(t *testing.T) {
 	version := SchemaVersion()
-	role, declared := Element{Kind: AttributeElement, Block: "plan_task", Name: "role"}.Versions()
-	if !declared || role.Since >= version || role.CreatableSince > version {
-		t.Fatalf("plan_task role = %+v, %t; want it declared, read before version %d and created by it", role, declared, version)
+	newest, declared := Element{Kind: AttributeElement, Block: "check", Name: "branches"}.Versions()
+	if !declared || newest.Since >= version || newest.CreatableSince > version {
+		t.Fatalf("a check's branches = %+v, %t; want it declared, read before version %d and created by it", newest, declared, version)
 	}
 	if got := SchemaCreatable(); got != version {
 		t.Fatalf("SchemaCreatable() of the shipped manifest = %d, want its version %d", got, version)
@@ -284,8 +284,8 @@ func TestANodeAttributeCountsTowardTheCreatableVersionOnlyWhereCreated(t *testin
 				t.Fatalf("install the manifest: %v", err)
 			}
 			t.Cleanup(restore)
-			if got := SchemaCreatable(); got != role.Since {
-				t.Errorf("SchemaCreatable() = %d, want %d, the since of plan_task's role", got, role.Since)
+			if got := SchemaCreatable(); got != newest.Since {
+				t.Errorf("SchemaCreatable() = %d, want %d, the since of a check's branches", got, newest.Since)
 			}
 			if _, err := ParseForWrite(plainImageMarkdown, nil); err != nil {
 				t.Errorf("a write of a plain image = %v, want it taken", err)

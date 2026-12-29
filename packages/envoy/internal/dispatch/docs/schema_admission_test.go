@@ -302,11 +302,7 @@ func newBeforeLinkedImagesServer(t *testing.T) (*Service, string, *httptest.Serv
 
 func useManifestBeforeLinkedImages(t *testing.T) {
 	t.Helper()
-	manifest, err := pmdoc.ManifestAsOfForTest(pmdoctest.BeforeLinkedImagesSchemaVersion)
-	if err != nil {
-		t.Fatalf("build the manifest of the release before linked images: %v", err)
-	}
-	restore, err := pmdoc.UseManifestForTest(manifest)
+	restore, err := pmdoc.UseManifestForTest(pmdoctest.BeforeLinkedImagesManifest(t))
 	if err != nil {
 		t.Fatalf("install the manifest of the release before linked images: %v", err)
 	}

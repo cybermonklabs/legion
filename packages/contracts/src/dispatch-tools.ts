@@ -797,7 +797,7 @@ const PLAN_TASK_WRITE_RULES =
   'Set plan_task size to a whole number of minutes from 1 to 10000, such as size="90". Omit signs and units. ' +
   "The plan_task issue attribute names one issue as dispatch://<KEY>. The attests attribute names plan_task blocks in the same document. " +
   "Set workspace to issue for the issue's working copy, worktree for its own working copy, or pod for its own pod. " +
-  "Omitting workspace uses issue. To add attests, use block schema 25 or later. To add pull_request or workspace, use schema 27 or later. " +
+  "Omitting workspace uses issue. Creating a plan_task with pull_request, workspace, attests, fixes_defect, role, agent, or model requires block schema 27 or later. " +
   "Reads show attests and pull_request from schema 20, and workspace from schema 22. " +
   PLAN_ROLE_WRITE_RULE;
 

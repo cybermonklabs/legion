@@ -230,6 +230,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   - This build serves and creates manifest version 26.
     A `plan_task`'s `fixes_defect` names the UUID of a defect report and is readable from version 24.
     Its `role`, `agent` and `model` are readable from version 25.
+    This build keeps these four and `attests` where a document holds them, and creates none of the five: their creation starts at version 27.
     Each field's `since` prevents an older build from issuing a writable document that would drop the field on an edit.
 
   - An image's `link` and `linkTitle` are read and created from version 26, with no version that only reads them, so every document editor is read-only while a process of 25 serves beside one of 26.
