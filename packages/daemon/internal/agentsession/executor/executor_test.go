@@ -714,7 +714,11 @@ func TestTheResultSaysHowTheCallEnded(t *testing.T) {
 			t.Fatal(err)
 		}
 		pgid := r.writtenPID("pid")
-		if err := syscall.Kill(r.record("orphan").Supervisor, syscall.SIGKILL); err != nil {
+		rec := r.record("orphan")
+		if rec == nil {
+			t.Fatal("the call ended before its toolwrap could be killed: the test stalled past the call's deadline")
+		}
+		if err := syscall.Kill(rec.Supervisor, syscall.SIGKILL); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) })
