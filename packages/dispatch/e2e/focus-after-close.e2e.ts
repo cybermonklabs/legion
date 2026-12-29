@@ -8,7 +8,15 @@ import { setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, listMyReplies, userHeaders } from "./api";
 import { tabTo } from "./focus";
 import { holdRequests } from "./held-press";
-import { inboxList, inboxPane, inboxRow, paneScroller, readingView, selectRow } from "./inbox-pane";
+import {
+  headControls,
+  inboxList,
+  inboxPane,
+  inboxRow,
+  paneScroller,
+  readingView,
+  selectRow,
+} from "./inbox-pane";
 import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
@@ -161,12 +169,15 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
 }
 
 for (const action of ["Dismiss", "Move to Inbox"] as const) {
-  for (const surface of ["e key on a focused thread row", "reading view at 1024 px"] as const) {
-    const inReadingView = surface === "reading view at 1024 px";
+  for (const surface of ["e key on a focused thread row", "reading view"] as const) {
+    const inReadingView = surface === "reading view";
     for (const position of ["next row", "previous row", "empty list"] as const) {
-      const label = `${action} ${inReadingView ? "in the" : "using the"} ${surface} with ${position}`;
+      const where = inReadingView
+        ? `in the ${surface} at ${PHONE_LAYOUT_WIDTH} px`
+        : `using the ${surface}`;
+      const label = `${action} ${where} with ${position}`;
       test(`${label} hands off focus`, async ({ page }) => {
-        if (inReadingView) await page.setViewportSize({ height: 900, width: 1024 });
+        if (inReadingView) await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
         await setLiveSessions([THREAD_SESSION]);
         await createProject({ key: "CORE", name: "Core" });
         const issue = await createIssue({ project: "CORE", title: "Replay budget" });
@@ -197,7 +208,7 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
         const held = await holdRequests(page, "POST", new RegExp(`${dismissPath}$`));
         try {
           if (inReadingView) {
-            const button = view.locator(`[data-inbox-dismiss="${id}"]`);
+            const button = (await headControls(page)).locator(`[data-inbox-dismiss="${id}"]`);
             await expect(button, `${label}: reading view action`).toHaveText(action);
             await button.press("Enter");
           } else {

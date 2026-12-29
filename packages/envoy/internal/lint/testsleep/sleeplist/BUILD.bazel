@@ -1,15 +1,3 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 
-go_library(
-    name = "sleeplist_lib",
-    srcs = ["main.go"],
-    importpath = "github.com/sjawhar/envoy/internal/lint/testsleep/sleeplist",
-    visibility = ["//visibility:private"],
-    deps = ["//packages/envoy/internal/lint/testsleep"],
-)
-
-go_binary(
-    name = "sleeplist",
-    embed = [":sleeplist_lib"],
-    visibility = ["//visibility:public"],
-)
+all_files()
