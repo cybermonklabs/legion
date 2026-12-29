@@ -2717,9 +2717,9 @@ listener stays on the delivery line alone. The comment gives the time of the pos
 Where one of its tries may have arrived (`rolesend.PossiblyDeliveredCauses`), the comment says that
 Dispatch does not know, whatever the last answer was. No comment is written where the post, its
 mention or its document is gone, or where another attempt of it for the role is on its way or
-arrived, nor about an event's copy while a later release still sends the role that comment as a
-mention. One function of the API writes the comment for the relay and for the outbox
-(`queueUndelivered`), and the words are in `rolesend.UndeliveredSend`.
+arrived. An attempt that nobody sends any more (`model.MentionAbandonedSQL`) is not on its way. One
+function of the API writes the comment for the relay and for the outbox (`queueUndelivered`), and the
+words are in `rolesend.UndeliveredSend`.
 
 The comment is stored once for everybody who reads its issue or document, so it tells nothing of
 another project. A role whose name holds one is not named, nor is an event about an issue of one. For
