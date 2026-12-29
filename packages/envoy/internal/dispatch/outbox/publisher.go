@@ -442,7 +442,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			deps.lanes.release(owner)
 		}
 	}()
-	if err := resolveDestinations(ctx, deps, events); err != nil {
+	if err := resolveDestinations(ctx, deps, holder, events); err != nil {
 		return batchResult{}, err
 	}
 	resolveRoleHolders(ctx, deps, events)
@@ -1340,7 +1340,9 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 // because ctx ended - a recipient read the process's stop cancelled (loadLookups) - marks its event
 // resolveLost, which releases it as a send the stop cut off does (settleEvent). An event whose list
 // ends at a recipient read that failed is incomplete (unansweredRecipients, batchEvent.incomplete).
-func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) error {
+// The static recipients of every other event with no mark are fixed here, as holder's
+// (settleRecipients): a batch that cannot fix them sends nothing.
+func resolveDestinations(ctx context.Context, deps Deps, holder uuid.UUID, events []*batchEvent) error {
 	var resolvable []*batchEvent
 	dependencySources := make(map[string]struct{})
 	ownSources := make(map[string]struct{})
@@ -1401,6 +1403,9 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 		}
 		return nil
 	}); err != nil {
+		return err
+	}
+	if err := settleRecipients(ctx, deps, holder, resolvable, found); err != nil {
 		return err
 	}
 	for _, event := range resolvable {
@@ -1646,6 +1651,9 @@ type destinations struct {
 	list           []destination
 	seen           map[string]struct{}
 	directRefusals map[string]struct{}
+	// unsendable are the recipients behind directRefusals, which settleRecipients records with the
+	// rest so that a later try refuses them too.
+	unsendable []eventRecipient
 	// intentTargets are the targets of this event's delivery intents (D4), the mentions it
 	// carries, and commentID the id of its comment, for a comment event that has intents. The
 	// comment's other copies go on their chains behind those intents, where the attempts of these
@@ -1688,6 +1696,7 @@ func (d *destinations) addDirectSession(sessionID, label, id, reason string) {
 			d.directRefusals = make(map[string]struct{})
 		}
 		d.directRefusals[contracts.LegacyAgentSubject(sessionID)] = struct{}{}
+		d.unsendable = append(d.unsendable, eventRecipient{Kind: model.RecipientKindSession, Addressee: sessionID, Reason: reason, Place: len(d.list) + 1})
 		return
 	}
 	dest := destination{subject: contracts.LegacyAgentSubject(sessionID), label: label, id: id, reason: reason}
@@ -1719,7 +1728,8 @@ func (d *destinations) addSessions(sessionIDs []string, label, reason string) {
 // notifies and is not a targeted message - its owner's route, its claimant route, its primary
 // document's sessions and its author routes, then its follower routes, the agents and roles an
 // answer's text names and the previous claimant's notice. For a marked event those recipients are
-// the rows its write recorded, in their places, with no lookup of any of them (addRecipients). A
+// the rows its write or its first batch recorded (settleRecipients), in their places, with no
+// lookup of any of them (addRecipients). A
 // session a mention of the comment is on its way to, or reached, is listed all the same: its copy is
 // decided once its turn comes behind that mention (decidePostIntentCopy). A lookup that fails, or a
 // route that does not parse, ends the list there: the destinations before it are returned with the
