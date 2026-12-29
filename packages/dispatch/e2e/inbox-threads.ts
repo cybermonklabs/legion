@@ -173,21 +173,25 @@ type BulkReplyThreads = {
   session?: FakeSession;
 };
 
-function bulkReplyThreadsInsert({
-  count,
-  issueKey,
-  login = "alice",
-  olderThan = 0,
-  prefix,
-  session = THREAD_SESSION,
-}: BulkReplyThreads): string {
+function bulkReplyThreadsInsert(
+  {
+    count,
+    issueKey,
+    login = "alice",
+    olderThan = 0,
+    prefix,
+    session = THREAD_SESSION,
+  }: BulkReplyThreads,
+  first = 1,
+  last = count
+): string {
   return `
     with roots as (
       insert into comments (issue_key, author, body, created_at)
       select '${issueKey}', ${authorLiteral({ id: login, kind: "user" })},
              '${prefix} root ' || g,
              now() - ((${olderThan} + 2 * g + 1) || ' minutes')::interval
-      from generate_series(1, ${count}) g
+      from generate_series(${first}, ${last}) g
       returning id, body, created_at
     )
     insert into comments (issue_key, author, body, reply_to, created_at)
@@ -202,25 +206,10 @@ export async function seedBulkReplyThreads(seed: BulkReplyThreads): Promise<void
   await sql(bulkReplyThreadsInsert(seed));
 }
 
-const COMMENT_QUEUE_TRIGGERS = [
-  "comments_item_blocks_owed",
-  "comments_refs_forms_owed_insert",
-  "comments_refs_grammar_owed_insert",
-  "comments_search_items_queue",
-  "comments_search_term_queue",
-];
-
-export async function quietBulkReplyThreads(seed: BulkReplyThreads): Promise<void> {
-  const each = (verb: string) =>
-    COMMENT_QUEUE_TRIGGERS.map((name) => `alter table comments ${verb} trigger ${name}`);
-  await sql(
-    "begin",
-    ...each("disable"),
-    bulkReplyThreadsInsert(seed),
-    "set constraints all immediate",
-    ...each("enable"),
-    "commit"
-  );
+export async function batchedBulkReplyThreads(seed: BulkReplyThreads, batch: number): Promise<void> {
+  for (let first = 1; first <= seed.count; first += batch) {
+    await sql(bulkReplyThreadsInsert(seed, first, Math.min(first + batch - 1, seed.count)));
+  }
 }
 
 export async function seedBulkAgentThreads({

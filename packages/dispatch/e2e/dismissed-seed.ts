@@ -5,28 +5,28 @@ import type { MyRepliesResponse } from "../web/src/api/types";
 import { dismissInbox, listMyReplies } from "./api";
 import {
   agentRowId,
-  quietBulkReplyThreads,
+  batchedBulkReplyThreads,
   replyRowId,
   seedBulkReplyThreads,
 } from "./inbox-threads";
 
 export async function seedDismissedThreads({
+  batch,
   count,
   issueKey,
   login = "alice",
   olderThan = 0,
   prefix,
-  quiet = false,
 }: {
+  batch?: number;
   count: number;
   issueKey: string;
   login?: string;
   olderThan?: number;
   prefix: string;
-  quiet?: boolean;
 }): Promise<void> {
-  const seed = quiet ? quietBulkReplyThreads : seedBulkReplyThreads;
-  await seed({ count, issueKey, login, olderThan, prefix });
+  const seed = { count, issueKey, login, olderThan, prefix };
+  await (batch === undefined ? seedBulkReplyThreads(seed) : batchedBulkReplyThreads(seed, batch));
   const { dismissed } = await dismissInbox(
     { dismiss_through: new Date().toISOString(), issue: issueKey },
     { login }
