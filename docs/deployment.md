@@ -527,7 +527,7 @@ Find the `Publish test images · build <run-id>` run for the build and use the i
 Production releases run only on a push to `main`.
 Retry only the newest push-triggered release after this cutover with `gh run rerun <run-id> --failed`.
 A rerun uses its original workflow and source; the versioned publisher rechecks its reserved tag and newer public releases before writing.
-Before planning, an automatic run inside `release-production` ends without reserving anything if a non-completed main-push run of the same workflow is at a strict descendant.
+Before it queues for `release-production`, an automatic run ends without planning or reserving anything if a non-completed main-push run of the same workflow is at a strict descendant of its source; inside the queue it checks again before planning.
 An unreadable run list or commit comparison fails that run.
 Each signer publishes in a queue of its own, so a slow publisher holds up neither planning nor the other signers.
 A publishing job whose source a newer public release supersedes skips its versioned writes, and the run succeeds and names that release in the run summary; images tagged only with their commit may already be pushed.
