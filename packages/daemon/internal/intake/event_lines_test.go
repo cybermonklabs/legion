@@ -79,6 +79,31 @@ func TestTheGitHubRecreateWritesTheLineOfItsStreamRead(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestTheProjectWakeCreateRefusalWritesOneAPIErrorLine(t *testing.T) {
+	ctx := testwait.Context(t)
+	lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", time.Hour)
+	js := testnats.InProcessJetStream(t)
+	stream := testnats.CreateStream(t, js, wakeTestConfig())
+	pool := testpg.ForProject(migratedPool(t))
+	spec := consumerSpec(&lockedBuffer{})
+	config := jetstream.ConsumerConfig{Durable: wakeTestProject, FilterSubject: legionWakeSubject,
+		AckPolicy: jetstream.AckExplicitPolicy, DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: 1}
+	if _, err := stream.CreateConsumer(ctx, config); err != nil {
+		t.Fatal(err)
+	}
+	config.FilterSubject = wakeTestPrivate
+	_, err := createConsumer(ctx, js, stream, pool, spec, &remadeFailures{}, config)
+	var refusal *jetstream.APIError
+	if !errors.As(err, &refusal) || refusal.ErrorCode != 10148 {
+		t.Fatalf("create the existing project wake durable with a different filter: %v, want JetStream error 10148", err)
+	}
+	want := []eventlinetest.APIError{{Family: "CONSUMER.CREATE", Caller: "createConsumer", Code: 10148}}
+	if got := lines.APIErrors(t); !slices.Equal(got, want) {
+		t.Errorf("project wake create wrote API error lines %+v, want %+v", got, want)
+	}
+}
+
 // A scoped daemon's consumers each read one filter. The acknowledgement of a project event the
 // daemon does not follow and that of a private Dispatch event write one line each, with the lane's
 // logical name and the family dispatch.

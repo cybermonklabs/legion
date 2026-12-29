@@ -666,6 +666,158 @@ func TestWakeTrustGivesBackAWakeUntilItsStreamCanBeVerified(t *testing.T) {
 	})
 }
 
+type wakeStreamRead struct {
+	jetstream.JetStream
+	beforeRead func(context.Context) error
+}
+
+func (r wakeStreamRead) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	if err := r.beforeRead(ctx); err != nil {
+		return nil, err
+	}
+	return r.JetStream.Stream(ctx, name)
+}
+
+func TestWakeTrustReplayAcceptsAGiveUpAfterVerificationRecovers(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	js := testnats.InProcessJetStream(t)
+	stream := testnats.CreateStream(t, js, wakeTestConfig())
+	pool := migratedPool(t)
+	logs := &lockedBuffer{}
+	spec := consumerSpec(logs)
+	spec.AckWait = 5 * time.Second
+	spec.GiveUpDeliveries, spec.GiveUpAfter = 3, time.Nanosecond
+	spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
+	writeWakeTrustRecord(t, spec.WakeTrustFile, wakeTestRecord(0))
+	readers := openIntake(t, js, pool, spec)
+	defer readers.Close()
+	var firstRead sync.Once
+	readers.js = wakeStreamRead{js, func(context.Context) (err error) {
+		firstRead.Do(func() {
+			err = &jetstream.APIError{Code: 503, ErrorCode: 10008, Description: "stream read temporarily unavailable"}
+		})
+		return err
+	}}
+
+	const report = "verified-after-redelivery"
+	var attempted []string
+	stop := runConsumers(t, readers, handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
+		attempted = append(attempted, fact.(ListenerWake).Report)
+		return Result{}, errAlwaysFails
+	}))
+	defer stop()
+	wake := publishWakeTestFact(t, js, wakeTestPrivate, report)
+	given := waitGivenUp(t, pool, wakeTestProject, wake.Sequence)
+	assertAcknowledgedThrough(t, stream, wakeTestProject, wake)
+	stop()
+	if line := logLine(logs.String(), "project wake stream could not be verified", "stream read temporarily unavailable", "deliveries=1"); line == "" {
+		t.Fatalf("the first delivery did not report the transient STREAM.INFO error:\n%s", logs)
+	}
+	if !slices.Equal(attempted, []string{report, report}) ||
+		given.GiveUpReason != record.GiveUpBound || given.Deliveries != 3 || !strings.Contains(given.LastError, errAlwaysFails.Error()) {
+		t.Fatalf("give-up = %q on delivery %d with error %q, handler attempts %v; want the bound after two verified handler failures",
+			given.GiveUpReason, given.Deliveries, given.LastError, attempted)
+	}
+	if given.WakeStreamID != wakeTestStreamID {
+		t.Errorf("give-up stream identity = %q, want the verified identity %q", given.WakeStreamID, wakeTestStreamID)
+	}
+	applied := make(chan string, 1)
+	replay, err := NewGiveUps(readers.Records(), wakeTestHandler(applied))
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := replay.Replay(ctx, record.IntakeSelector{ID: given.ID}, "operator")
+	if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != ReplayApplied {
+		t.Fatalf("operator replay after verification recovered = %+v, %v; want the wake applied", answer, err)
+	}
+	requireWakeTestFact(t, applied, report)
+}
+
+func TestWakeTrustLeavesACancelledStreamCheckForTheNextStart(t *testing.T) {
+	t.Parallel()
+	js := testnats.InProcessJetStream(t)
+	config := wakeTestConfig()
+	config.MaxAge = time.Hour
+	stream := testnats.CreateStream(t, js, config)
+	pool := migratedPool(t)
+	spec := consumerSpec(&lockedBuffer{})
+	spec.AckWait = 2 * time.Second
+	spec.NakDelay = 2 * time.Second
+	spec.RetentionMargin = config.MaxAge - time.Second
+	spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
+	writeWakeTrustRecord(t, spec.WakeTrustFile, wakeTestRecord(0))
+	readers := openIntake(t, js, pool, spec)
+	defer readers.Close()
+	entered := make(chan struct{}, 1)
+	interrupted := make(chan error, 1)
+	readers.js = wakeStreamRead{js, func(ctx context.Context) error {
+		entered <- struct{}{}
+		<-ctx.Done()
+		err := ctx.Err()
+		interrupted <- err
+		return fmt.Errorf("read project wake stream: %w", err)
+	}}
+
+	const report = "judge-after-restart"
+	applied := make(chan string, 2)
+	stop := runConsumers(t, readers, wakeTestHandler(applied))
+	defer stop()
+	wake := publishWakeTestFact(t, js, wakeTestPrivate, report)
+	testwait.Receive(t, "the first delivery's stream check", entered)
+	stop()
+	readers.Close()
+	if err := testwait.Receive(t, "the interrupted stream check", interrupted); !errors.Is(err, context.Canceled) {
+		t.Fatalf("stream check ended with %v, want cancellation by the stop", err)
+	}
+	if failure, ok := intakeRecordOf(t, pool, wakeTestProject, wake.Sequence); ok {
+		t.Errorf("cancelled stream check wrote failure %d (give-up reason %q, identity %q), want no failure record",
+			failure.ID, failure.GiveUpReason, failure.WakeStreamID)
+	}
+	info := heldInfo(t, stream, wakeTestProject)
+	if info.AckFloor.Stream >= wake.Sequence || info.NumAckPending != 1 || len(applied) != 0 {
+		t.Fatalf("after the stop: ack floor %d, ack pending %d, handler calls %d; want the wake left pending",
+			info.AckFloor.Stream, info.NumAckPending, len(applied))
+	}
+
+	defer startConsume(t, js, spec, pool, wakeTestHandler(applied))()
+	assertAcknowledgedThrough(t, stream, wakeTestProject, wake)
+	requireWakeTestFact(t, applied, report)
+}
+
+func TestASeededScopedSplitLaneRestartsAtItsStoredTime(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	js := testnats.InProcessJetStream(t)
+	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream,
+		Subjects: []string{"notifications.>", "private.*.notifications.>"}})
+	pool := migratedPool(t)
+	spec := consumerSpec(&lockedBuffer{})
+	spec.Scoped = true
+	openIntake(t, js, pool, spec).Close()
+	const split = "legion-go-CAPTURE-private-wake"
+	if err := stream.DeleteConsumer(ctx, split); err != nil {
+		t.Fatal(err)
+	}
+	publishWakeTestFact(t, js, "private.CAPTURE.notifications.legion.wake", "earlier-split-lane")
+	point := publishWakeTestFact(t, js, "private.CAPTURE.notifications.legion.wake", "stored-split-lane")
+	message, err := stream.GetMsg(ctx, point.Sequence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := message.Time.Truncate(time.Microsecond)
+	if _, err := pool.Exec(ctx, `insert into consumer_positions (consumer, stream_seq, stream_time) values ($1, $2, $3)`,
+		split, int64(point.Sequence), start); err != nil {
+		t.Fatal(err)
+	}
+	openIntake(t, js, pool, spec).Close()
+	got := heldInfo(t, stream, split).Config
+	if got.DeliverPolicy != jetstream.DeliverByStartTimePolicy || got.OptStartTime == nil || !got.OptStartTime.Equal(start) || got.OptStartSeq != 0 {
+		t.Errorf("recreated split lane starts with policy %v, time %v, sequence %d; want start time %v and no sequence",
+			got.DeliverPolicy, got.OptStartTime, got.OptStartSeq, start)
+	}
+}
+
 func TestWakeTrustGivesUpAWakeWhoseStreamStaysUnverified(t *testing.T) {
 	t.Parallel()
 	for _, lane := range []struct {

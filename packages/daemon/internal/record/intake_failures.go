@@ -249,7 +249,8 @@ func (s *Postgres) NoteRedelivery(ctx context.Context, tx pgx.Tx, message Intake
 	return noteIntakeFailure(ctx, tx, message, `insert into intake_failures (project, consumer, subject, stream_seq, stored_at,
 		headers, payload, event_source, event_id, first_failed_at, updated_at, deliveries, stream_created, wake_stream_id)
 		values ($1, $2, $3, $4, $5, $6, $7, nullif($8, ''), nullif($9, ''), $10, $10, $11, $12, $13)
-		on conflict (consumer, stream_seq, stored_at) do update set updated_at = excluded.updated_at, deliveries = excluded.deliveries
+		on conflict (consumer, stream_seq, stored_at) do update set updated_at = excluded.updated_at, deliveries = excluded.deliveries,
+			wake_stream_id = coalesce(nullif(excluded.wake_stream_id, ''), intake_failures.wake_stream_id)
 		where intake_failures.project = excluded.project and intake_failures.given_up_at is null
 		returning `+intakeGiveUpColumns, append(messageArgs(message), storetext.Text(message.EventSource), storetext.Text(message.EventID),
 		now, delivered, streamCreatedArg(message), message.WakeStreamID)...)
@@ -260,7 +261,8 @@ func (s *Postgres) NoteFailure(ctx context.Context, tx pgx.Tx, message IntakeMes
 		headers, payload, event_source, event_id, first_failed_at, updated_at, deliveries, ended_delivery, last_error, stream_created, wake_stream_id)
 		values ($1, $2, $3, $4, $5, $6, $7, nullif($8, ''), nullif($9, ''), $10, $10, $11, $11, $12, $13, $14)
 		on conflict (consumer, stream_seq, stored_at) do update set updated_at = excluded.updated_at,
-			deliveries = excluded.deliveries, ended_delivery = excluded.ended_delivery, last_error = excluded.last_error
+			deliveries = excluded.deliveries, ended_delivery = excluded.ended_delivery, last_error = excluded.last_error,
+			wake_stream_id = coalesce(nullif(excluded.wake_stream_id, ''), intake_failures.wake_stream_id)
 		where intake_failures.project = excluded.project and intake_failures.given_up_at is null
 		returning `+intakeGiveUpColumns, append(messageArgs(message), storetext.Text(message.EventSource), storetext.Text(message.EventID),
 		now, delivered, storetext.FarSideError(lastError), streamCreatedArg(message), message.WakeStreamID)...)

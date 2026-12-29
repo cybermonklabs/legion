@@ -604,11 +604,13 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 			config.DeliverPolicy = jetstream.DeliverByStartSequencePolicy
 		}
 	}
-	if config.OptStartSeq > 0 {
+	if config.Durable == projectWakeConsumerName(spec.Project) && config.OptStartSeq > 0 {
 		if err := readRemadeFailures(ctx, pool, spec.Project, config.Durable, remade); err != nil {
 			return nil, err
 		}
-		return stream.CreateConsumer(ctx, config)
+		consumer, err := stream.CreateConsumer(ctx, config)
+		eventline.APIError("createConsumer", "CONSUMER.CREATE", err)
+		return consumer, err
 	}
 	start, stored, err := storedStreamTime(ctx, pool, config.Durable)
 	if err != nil {
@@ -1215,6 +1217,9 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 		if p := c.projectWake.Load(); p != nil && progress == p.progress {
 			run.projectWake = p
 			run.wakeStreamID, run.unverified = c.projectWakeEvidence(ctx, p, metadata)
+			if stopped := ctx.Err(); stopped != nil && errors.Is(run.unverified, stopped) {
+				return
+			}
 			if run.unverified != nil {
 				logProjectWake(ctx, c.spec.Logger, slog.LevelWarn, "intake: project wake stream could not be verified",
 					progress.name, p.subject, metadata, run.unverified)
