@@ -3256,24 +3256,36 @@ func TestANakOfACompletedMessagesReplayNamesTheMessage(t *testing.T) {
 }
 
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
-func TestARefusedCopyOfAnotherSessionsFormIsTheSessionsOutcome(t *testing.T) {
-	lines := eventlinetest.Install(t, eventline.Listener, "another-sessions-form", time.Hour)
-	rig := startOutcomeRig(t)
-	const sessionID, other = "ses_outcome_form_line", "ses_outcome_form_line_other"
-	startSessionStandIn(t, rig.url, sessionID, answerDone)
-	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", "notifications.dispatch.>"))
-	item := listenerTestEnvelope(contracts.RoleSubject("INFRA", "reviewer"), "another-sessions-form-"+id.New())
-	if _, err := rig.harness.client.JS().Publish(formSubject(t, "INFRA", other), marshalListenerEnvelope(t, item)); err != nil {
-		t.Fatalf("store the role message on another session's form: %v", err)
-	}
-	awaitCounts(t, rig.met, outcomeCounts{refusalSeries(withheldAnotherSessionForm): 1})
-	var got []string
-	for _, entry := range lines.Entries(t) {
-		if entry["event"] == "envoy.delivery" {
-			got = append(got, fmt.Sprintf("%v for %v %v", entry["outcome"], entry["recipient_kind"], entry["recipient"]))
-		}
-	}
-	if want := []string{"refused for session " + sessionID}; !slices.Equal(got, want) {
-		t.Errorf("the refused copy wrote %q, want %q", got, want)
+func TestACopyRefusedByItsSubjectIsTheSessionsOutcome(t *testing.T) {
+	const sessionID = "ses_outcome_subject_line"
+	for _, row := range []struct{ name, subject, reason string }{
+		{"another session's form", formSubject(t, "INFRA", "ses_outcome_subject_line_other"), withheldAnotherSessionForm},
+		{"the session's list", bus.ListTopicPrefix + sessionID, withheldSessionList},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			lines := eventlinetest.Install(t, eventline.Listener, "refused-by-subject", time.Hour)
+			rig := startOutcomeRig(t)
+			startSessionStandIn(t, rig.url, sessionID, answerDone)
+			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", "notifications.dispatch.>"))
+			if row.reason == withheldSessionList {
+				addStreamSubject(t, rig.harness.client.JS(), bus.ListTopicPrefix+">")
+				rig.awaitStarted(t, sessionID)
+				filterOnLists(t, rig.sessionConsumerRig, sessionID, row.subject)
+			}
+			item := listenerTestEnvelope(contracts.RoleSubject("INFRA", "reviewer"), "refused-by-subject-"+id.New())
+			if _, err := rig.harness.client.JS().Publish(row.subject, marshalListenerEnvelope(t, item)); err != nil {
+				t.Fatalf("store the role message on %s: %v", row.subject, err)
+			}
+			awaitCounts(t, rig.met, outcomeCounts{refusalSeries(row.reason): 1})
+			var got []string
+			for _, entry := range lines.Entries(t) {
+				if entry["event"] == "envoy.delivery" {
+					got = append(got, fmt.Sprintf("%v for %v %v", entry["outcome"], entry["recipient_kind"], entry["recipient"]))
+				}
+			}
+			if want := []string{"refused for session " + sessionID}; !slices.Equal(got, want) {
+				t.Errorf("the refused copy wrote %q, want %q", got, want)
+			}
+		})
 	}
 }

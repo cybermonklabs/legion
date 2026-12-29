@@ -2489,7 +2489,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		case frameDrop:
 			m.endGiveBacks(sessionID, verdict)
 			role := read.Role
-			if verdict.reason == withheldAnotherSessionForm {
+			if verdict.reason == withheldAnotherSessionForm || verdict.reason == withheldSessionList {
 				role = ""
 			}
 			m.refuse(run, streamID, msg, role, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
