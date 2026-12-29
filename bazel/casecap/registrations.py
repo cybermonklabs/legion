@@ -274,9 +274,9 @@ def align_scopes(row, before, after):
             else:
                 old_order, old_budgets = before.profiles(entry, prior_path, title, old)
                 new_order, new_budgets = after.profiles(entry, head_path, title, new)
-                if {key: len(siblings) for key, siblings in old_budgets.items()} == {
-                    key: len(siblings) for key, siblings in new_budgets.items()
-                }:
+                if (old_order is not None and new_order is not None
+                        and {key: len(siblings) for key, siblings in old_budgets.items()}
+                        == {key: len(siblings) for key, siblings in new_budgets.items()}):
                     signature, siblings = next((key, group) for key, group in new_budgets.items() if ordinal in group)
                     match = old_budgets[signature][siblings.index(ordinal)]
                 elif old_order is not None and old_order == new_order:

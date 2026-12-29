@@ -147,6 +147,7 @@ tool_harness_test(
         "//bazel/bun:registration-mode.sh",
         "//bazel/bun:registrations.ts",
         "//bazel/casecap:capture_bun_registrations.py",
+        "//bazel/casecap:registrations.py",
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],

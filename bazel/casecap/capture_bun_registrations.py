@@ -2,11 +2,14 @@
 
 import argparse
 from contextlib import contextmanager
+import fcntl
 from hashlib import sha256
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import runpy
+import signal
 import stat
 import subprocess
 import sys
@@ -17,6 +20,8 @@ from uuid import uuid4
 
 DRIVER = "bazel/casecap/capture_bun_registrations.py"
 GRAPH_READER = "bazel/bazel_patterns.py"
+RECEIPT_READER = "bazel/casecap/registrations.py"
+WORKFLOW_FILES = ("base.snapshot", "head.snapshot", "manifest.json", "packages.json")
 GRAPH_QUERY = "//..."
 BUN_VERSION = "1.4.4"
 OUTPUT = "test.outputs/registrations.json"
@@ -351,11 +356,13 @@ def check_receipt(data, label):
 
 @contextmanager
 def disposable_tree(root, tree, commit):
-    git(root, "worktree", "add", "--quiet", "--detach", tree, commit)
     try:
+        git(root, "worktree", "add", "--quiet", "--detach", tree, commit)
         yield
     finally:
-        git(root, "worktree", "remove", "--force", tree)
+        registered = git(root, "worktree", "list", "--porcelain", "-z").split(b"\0")
+        if b"worktree " + os.fsencode(tree) in registered:
+            git(root, "worktree", "remove", "--force", tree)
 
 
 def checkout_snapshot(tree, commit):
@@ -365,23 +372,46 @@ def checkout_snapshot(tree, commit):
 
 
 @contextmanager
-def bazel_server(tree, output_base):
+def lease_output_base(private, shared):
+    if shared is None:
+        yield private, ()
+        return
+    output_base = shared.resolve(strict=True)
+    with (output_base / ".legion-bun-capture.lock").open("a") as lease:
+        fcntl.flock(lease, fcntl.LOCK_EX)
+        yield output_base, ("env", f"LEGION_BAZEL_LEASE_PID={os.getpid()}",
+                            f"LEGION_BAZEL_LEASE_FD={lease.fileno()}")
+
+
+@contextmanager
+def bazel_server(tree, output_base, lease):
     startup = ()
 
     def command(executable):
         nonlocal startup
-        startup = (executable, "--max_idle_secs=60", f"--output_base={output_base}")
+        requested = (*lease, executable, "--max_idle_secs=60", f"--output_base={output_base}")
+        if requested != startup:
+            check_output_base(requested, tree, output_base)
+            startup = requested
         return startup
 
     try:
         yield command
     finally:
         if startup:
-            subprocess.run([*startup, "shutdown"], cwd=tree, check=True, timeout=15)
+            subprocess.run([*startup, "shutdown"], cwd=tree, check=True, timeout=10)
 
 
 def bazel_path(value):
     return str(Path(value).resolve()) if "/" in value else value
+
+
+def check_output_base(startup, tree, expected):
+    actual = Path(subprocess.check_output(
+        [*startup, "info", "output_base"], cwd=tree, text=True,
+    ).strip()).resolve(strict=True)
+    if actual != expected.resolve():
+        raise CaptureError(f"Bazel used {actual} instead of the capture output base {expected}")
 
 
 def capture_side(root, work, bundle, side, commit, trusted, recorder, labels, tree, output_base, startup, *, legacy):
@@ -447,6 +477,102 @@ def prepare_graph(reader, tree, startup, query_file, output, side, snapshot, con
     return graph
 
 
+def recorder_source(root, base, head):
+    files = git(root, "ls-tree", "--name-only", "-z", base, "--", DRIVER, *RECORDER)
+    present = set(files.rstrip(b"\0").split(b"\0")) if files else set()
+    if present and present != {os.fsencode(name) for name in (DRIVER, *RECORDER)}:
+        raise CaptureError("the comparison base has a partial Bun registration protocol")
+    return (base, False) if present else (head, True)
+
+
+def committed_module(root, revision, name, workspace):
+    path = workspace / Path(name).name
+    path.write_bytes(read_blob(root, revision, name))
+    return runpy.run_path(str(path))
+
+
+def workflow_identity():
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    run_id = os.environ.get("GITHUB_RUN_ID", "")
+    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+    if (not re.fullmatch(r"[\w.-]+/[\w.-]+", repository, re.ASCII)
+            or any(not re.fullmatch(r"[1-9][0-9]*", value) for value in (run_id, attempt))):
+        raise CaptureError("missing or invalid GitHub workflow run identity")
+    return {"repository": repository, "id": run_id, "attempt": attempt}
+
+
+def artifact_file(root, name):
+    path = root / name
+    if path.resolve() != path or not path.is_file():
+        raise CaptureError(f"workflow artifact is missing a regular {name}")
+    return path
+
+
+def file_hashes(bundle):
+    return {name: sha256(artifact_file(bundle, name).read_bytes()).hexdigest() for name in WORKFLOW_FILES}
+
+
+def write_workflow_binding(bundle, identity, trusted, manifest):
+    binding = {
+        "format": 1, "run": identity, "recorder": trusted,
+        "invocations": {side: manifest[side]["invocation"] for side in ("base", "head")},
+        "hashes": file_hashes(bundle),
+    }
+    (bundle / "workflow.json").write_text(json.dumps(binding, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def workflow_recorder(root, base, head):
+    trusted, legacy = recorder_source(root, base, head)
+    if legacy and os.environ.get("GITHUB_ACTIONS") == "true":
+        raise CaptureError("the comparison base has no trusted workflow capture protocol")
+    return trusted, legacy
+
+
+def verify_workflow_artifact(args):
+    root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).rstrip("\n"))
+    base, head = (git_id(root, revision, "commit") for revision in (args.base, args.head))
+    bundle = args.verify_workflow_artifact.resolve()
+    if not bundle.is_dir():
+        raise CaptureError("the required workflow capture artifact is missing")
+    binding = decode_json(artifact_file(bundle, "workflow.json").read_bytes())
+    if (not isinstance(binding, dict) or binding.keys() != {"format", "run", "recorder", "invocations", "hashes"}
+            or type(binding["format"]) is not int or binding["format"] != 1):
+        raise CaptureError("the workflow capture artifact has an invalid format")
+    if binding.get("run") != workflow_identity():
+        raise CaptureError("the capture artifact belongs to a different workflow run or attempt")
+    trusted, _ = workflow_recorder(root, base, head)
+    if binding.get("recorder") != trusted:
+        raise CaptureError("the workflow artifact does not identify the trusted recorder commit")
+    manifest = decode_json(artifact_file(bundle, "manifest.json").read_bytes())
+    if (not isinstance(manifest, dict) or any(not isinstance(manifest.get(side), dict) for side in ("base", "head"))
+            or binding["invocations"] != {side: manifest[side].get("invocation") for side in ("base", "head")}):
+        raise CaptureError("the workflow artifact's invocations do not match its receipts")
+    hashes = binding.get("hashes")
+    actual_hashes = file_hashes(bundle)
+    if not isinstance(hashes, dict) or hashes.keys() != actual_hashes.keys():
+        raise CaptureError("the workflow artifact's file bindings are incomplete")
+    for name, digest in actual_hashes.items():
+        if digest != hashes[name]:
+            raise CaptureError(f"the workflow artifact's {name} digest does not match")
+    trees = tuple(git_id(root, commit, "tree") for commit in (base, head))
+    with tempfile.TemporaryDirectory(prefix="bun-artifact-reader-") as temporary:
+        work = Path(temporary)
+        reader = committed_module(root, base, GRAPH_READER, work)["RuleGraph"]
+        graphs = tuple(read_saved_graph(artifact_file(bundle, f"{side}.rules"), reader, side=side, snapshot=tree)
+                       for side, tree in zip(("base", "head"), trees, strict=True))
+        known = tuple(packages_at(root, commit) for commit in (base, head))
+        packages = changed_packages(root, base, head, known, graphs)
+        if sorted(packages) != decode_json(artifact_file(bundle, "packages.json").read_bytes()):
+            raise CaptureError("the workflow artifact's affected packages do not match the compared snapshots")
+        expected = resolve_selections(graphs, None, packages)
+        recorder = tuple(read_blob(root, trusted, name) for name in RECORDER)
+        read_bundle = committed_module(root, trusted, RECEIPT_READER, work)["read_bundle"]
+        read_bundle(bundle, "head", *trees, *expected, recorder_digest=sha256(b"\0".join(recorder)).hexdigest(),
+                    allow_empty=True)
+    print(f"Test inventory: verified the workflow capture artifact for {len(expected[0])} base and "
+          f"{len(expected[1])} head actions", flush=True)
+
+
 def capture(args):
     root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).rstrip("\n"))
     base, head = (git_id(root, revision, "commit") for revision in (args.base, args.head))
@@ -454,31 +580,30 @@ def capture(args):
     if out.is_symlink() or (out.exists() and (not out.is_dir() or any(out.iterdir()))):
         raise CaptureError("the output directory must be absent or empty")
     out.parent.mkdir(parents=True, exist_ok=True)
-    protocol_files = git(root, "ls-tree", "--name-only", "-z", base, "--", DRIVER, *RECORDER)
-    present = set(protocol_files.rstrip(b"\0").split(b"\0")) if protocol_files else set()
-    if present and present != {os.fsencode(name) for name in (DRIVER, *RECORDER)}:
-        raise CaptureError("the comparison base has a partial Bun registration protocol")
-    trusted = base if present else head
-    recorder = tuple(read_blob(root, trusted, name) for name in RECORDER)
+    identity = workflow_identity() if args.workflow_artifact else None
+    if not args.graphs_only:
+        trusted, legacy = workflow_recorder(root, base, head) if identity else recorder_source(root, base, head)
+        recorder = tuple(read_blob(root, trusted, name) for name in RECORDER)
     bazel = bazel_path(os.environ.get("BAZEL", "bazel"))
     base_bazel = bazel_path(os.environ.get("LEGION_TARGET_BAZEL") or bazel)
     with tempfile.TemporaryDirectory(prefix="bun-registration-", dir=out.parent.resolve()) as scratch:
         work = Path(scratch)
         bundle = work / "bundle"
         bundle.mkdir(mode=0o700)
-        graph_reader = work / "bazel_patterns.py"
-        graph_reader.write_bytes(read_blob(root, base, GRAPH_READER))
-        reader = runpy.run_path(str(graph_reader))["RuleGraph"]
+        reader = committed_module(root, base, GRAPH_READER, work)["RuleGraph"]
+        graph_paths = (bundle / "base.rules", bundle / "head.rules") if identity else (args.base_rules, args.head_rules)
         sides = (("base", base, base_bazel), ("head", head, bazel))
-        tree, output_base = work / "tree", work / "bazel"
+        tree = work / "tree"
         packages = None
         graphs = []
         manifest = {"format": 1}
-        with disposable_tree(root, tree, base), bazel_server(tree, output_base) as command:
-            if args.prepare_rules:
+        with (disposable_tree(root, tree, base),
+              lease_output_base(work / "bazel", args.output_base) as (output_base, lease),
+              bazel_server(tree, output_base, lease) as command):
+            if args.prepare_rules or identity:
                 query_file = work / "inventory.query"
                 query_file.write_text(GRAPH_QUERY + "\n", encoding="utf-8")
-                for (side, commit, executable), path in zip(sides, (args.base_rules, args.head_rules), strict=True):
+                for (side, commit, executable), path in zip(sides, graph_paths, strict=True):
                     checkout_snapshot(tree, commit)
                     print(f"Test inventory: querying the complete {side} rule graph", flush=True)
                     cache = args.base_repo_contents_cache if side == "base" else None
@@ -493,9 +618,11 @@ def capture(args):
                                                  packages_at(root, commit) & packages, work / f"{side}.query"))
             else:
                 for (side, commit, _), path in zip(sides, (args.base_rules, args.head_rules), strict=True):
-                    snapshot = git_id(root, commit, "tree") if args.target is None else None
+                    snapshot = git_id(root, commit, "tree")
                     graphs.append(read_saved_graph(path, reader, side=side, snapshot=snapshot))
-            if args.changed_packages_out is not None:
+            if args.graphs_only:
+                return
+            if args.changed_packages_out is not None or identity:
                 known = tuple(packages_at(root, commit) for _, commit, _ in sides)
                 packages = changed_packages(root, base, head, known, graphs)
             if packages is not None:
@@ -504,15 +631,15 @@ def capture(args):
             for (side, commit, executable), labels in zip(sides, labels_by_side, strict=True):
                 checkout_snapshot(tree, commit)
                 print(f"Bun registration capture on {side}: {len(labels)} public test actions", flush=True)
-                startup, effective_output = (), output_base
+                startup = ()
                 if labels:
                     startup = command(executable)
-                    effective_output = Path(subprocess.check_output(
-                        [*startup, "info", "output_base"], cwd=tree, text=True,
-                    ).strip()).resolve(strict=True)
                 manifest[side] = capture_side(root, work, bundle, side, commit, trusted, recorder, labels,
-                                              tree, effective_output, startup, legacy=not present and side == "base")
+                                              tree, output_base, startup, legacy=legacy and side == "base")
         (bundle / "manifest.json").write_text(json.dumps(manifest, sort_keys=True) + "\n", encoding="utf-8")
+        if identity:
+            (bundle / "packages.json").write_text(json.dumps(sorted(packages)) + "\n", encoding="utf-8")
+            write_workflow_binding(bundle, identity, trusted, manifest)
         bundle.replace(out)
         for item in out.rglob("*"):
             item.chmod(0o500 if item.is_dir() else 0o400)
@@ -523,6 +650,10 @@ def capture(args):
             args.changed_packages_out.chmod(0o400)
 
 
+def terminate_capture(signal_number, _frame):
+    raise CaptureError(f"capture interrupted by {signal.Signals(signal_number).name}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", required=True)
@@ -531,26 +662,41 @@ def main():
     parser.add_argument("--head-rules", type=Path)
     parser.add_argument("--prepare-rules", action="store_true", help="query and save both complete snapshot graphs")
     parser.add_argument("--base-repo-contents-cache", type=Path)
-    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--graphs-only", action="store_true", help="prepare the graphs without running tests")
+    parser.add_argument("--workflow-artifact", action="store_true", help="produce a workflow-bound artifact")
+    parser.add_argument("--verify-workflow-artifact", type=Path, metavar="DIRECTORY")
+    parser.add_argument("--output-base", type=Path, default=os.environ.get("LEGION_BUN_CAPTURE_OUTPUT_BASE"),
+                        help="lease a pre-existing local Bazel output base for this capture")
     capture_scope = parser.add_mutually_exclusive_group()
     capture_scope.add_argument("--target", help="capture one exact eligible public Bazel label on both sides")
     capture_scope.add_argument("--changed-packages-out", type=Path, metavar="FILE",
                                help="capture the affected packages from the two complete saved graphs")
     args = parser.parse_args()
+    if args.verify_workflow_artifact is None and args.out is None:
+        parser.error("--out is required for capture")
+    if args.workflow_artifact and (args.base_rules is not None or args.target is not None
+                                   or args.changed_packages_out is not None or args.graphs_only or args.prepare_rules):
+        parser.error("--workflow-artifact prepares and scopes its own complete graphs")
+    if args.graphs_only and not args.prepare_rules:
+        parser.error("--graphs-only requires --prepare-rules")
     if (args.base_rules is None) != (args.head_rules is None):
         parser.error("--base-rules and --head-rules must be supplied together")
     if args.prepare_rules and (args.base_rules is None or args.target is not None):
         parser.error("--prepare-rules requires two graph output paths and covers the full snapshots")
-    if args.base_repo_contents_cache is not None and not args.prepare_rules:
-        parser.error("--base-repo-contents-cache requires --prepare-rules")
-    if args.base_rules is None and args.target is None:
-        parser.error("supply both saved graphs or --target")
+    if args.base_repo_contents_cache is not None and not (args.prepare_rules or args.workflow_artifact):
+        parser.error("--base-repo-contents-cache requires preparing rule graphs")
+    if args.base_rules is None and args.target is None and not (args.workflow_artifact or args.verify_workflow_artifact):
+        parser.error("supply both graph paths, --target, or a workflow artifact mode")
     if args.changed_packages_out is not None and args.base_rules is None:
         parser.error("--changed-packages-out requires both full saved graphs")
     if args.target is not None and (not args.target.startswith("//") or ":" not in args.target):
         parser.error("--target must be an exact public label, such as //scripts:bun_test_same_code")
     try:
-        capture(args)
+        if args.verify_workflow_artifact is not None:
+            verify_workflow_artifact(args)
+        else:
+            capture(args)
     except (CaptureError, OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
         print(f"Bun registration capture UNKNOWN: {error}", file=sys.stderr)
         return 1
@@ -558,4 +704,5 @@ def main():
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, terminate_capture)
     sys.exit(main())

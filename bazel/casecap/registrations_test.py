@@ -286,16 +286,26 @@ class RegistrationComparisonTest(TestCase):
         self.assertTrue(any("ambiguous suite identity" in problem and "5000 to 20000" in problem
                             for problem in problems))
 
-    def test_same_title_reorder_spends_the_same_budgets_without_source_frames(self):
+    def test_repeated_suite_without_frames_cannot_exchange_budgets(self):
         first = [{**suite("same", 1, 10), "site": None}]
         second = [{**suite("same", 2, 20), "site": None}]
         before = [{**row(20000, first), "site": None}, {**row(5000, second), "site": None}]
         after = [{**row(5000, first), "site": None}, {**row(20000, second), "site": None}]
-        self.assertEqual(self.compare(before, after), [])
-        problems = self.compare(before, [{**row(20000, first), "site": None}])
-        self.assertTrue(any(f"{ENTRY}: Bun case same > case" in problem
-                            and "5000 to 20000" in problem and "ambiguous suite identity" in problem
-                            for problem in problems))
+        removed = [{**row(20000, first), "site": None}]
+        for changed in (after, removed):
+            with self.subTest(changed=changed):
+                problems = self.compare(before, changed)
+                self.assertEqual(problems, [
+                    f"{ENTRY}: Bun case same > case in {TARGET}: timeout rose from 5000 to 20000 ms "
+                    "with ambiguous suite identity",
+                ])
+
+    def test_same_title_reorder_with_shared_origins_preserves_the_budget_multiset(self):
+        first, second = [suite("same", 1, 10)], [suite("same", 2, 10)]
+        before = [row(20000, first), row(5000, second)]
+        after = [row(5000, first), row(20000, second)]
+        anchors = {tuple(location(10)): "shared suite site", tuple(location(30)): "shared row site"}
+        self.assertEqual(self.compare(before, after, before_anchors=anchors, head_anchors=anchors), [])
 
     def test_ordinary_hooks_keep_their_own_declaration_budgets(self):
         before = receipt([

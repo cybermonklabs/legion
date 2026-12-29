@@ -60,6 +60,9 @@ if [[ $command == query ]]; then
   fi
   printf '%s\t%s\t%s\t%s\t%s\n' "$PWD" "$version" "$cache" "$output_base" "$persistent" >> "$QUERY_LOG"
   printf '{"type":"RULE","rule":{"name":"//a:%s_test","ruleClass":"sh_test"}}\n' "$version"
+elif [[ $command == info && ${!#} == output_base ]]; then
+  mkdir -p "$output_base"
+  printf '%s\n' "$output_base"
 fi
 STUB
 chmod +x "$work/bazel"
@@ -157,6 +160,13 @@ base=$(git -C "$root" rev-parse HEAD)
 cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ -v EXPECT_BUN_ARTIFACT ]]; then
+  [[ $LEGION_BUN_RECEIPTS == "$EXPECT_BUN_ARTIFACT" && $LEGION_BUN_RECEIPT_SIDE == head &&
+     $LEGION_BUN_RECEIPT_PACKAGES == "$EXPECT_BUN_ARTIFACT/packages.json" &&
+     $* == "--rules $EXPECT_BUN_ARTIFACT/head.rules --base-rules $EXPECT_BUN_ARTIFACT/base.rules" ]]
+else
+  [[ ! -v LEGION_BUN_RECEIPTS && ! -v LEGION_BUN_RECEIPT_SIDE && ! -v LEGION_BUN_RECEIPT_PACKAGES ]]
+fi
 "$BAZEL" build //a:tool
 if [[ $(<bazel/query-input.py) != '# candidate' ]]; then
   printf '%s\n' '{"file":"bazel/query-input.py","message":"the checker read dirty source bytes"}' > "$LEGION_INVENTORY_FINDINGS"
@@ -167,7 +177,7 @@ fi
 echo "test inventory: complete"
 INVENTORY
 mkdir -p "$root/bazel/casecap" "$root/bazel/bun"
-cp "$script_dir/casecap/capture_bun_registrations.py" "$root/bazel/casecap/"
+cp "$script_dir/casecap/"{capture_bun_registrations.py,registrations.py} "$root/bazel/casecap/"
 cp "$script_dir/bun/"{registration-mode.sh,registrations.ts} "$root/bazel/bun/"
 printf '# candidate\n' > "$root/bazel/query-input.py"
 git -C "$root" add -- bazel/casecap bazel/bun
@@ -179,6 +189,7 @@ printf '# dirty\n' > "$root/bazel/query-input.py"
 : > "$QUERY_LOG"
 status=0
 output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+  LEGION_BUN_RECEIPTS=stale LEGION_BUN_RECEIPT_SIDE=head LEGION_BUN_RECEIPT_PACKAGES=stale \
   bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
 
 commands() { awk -F '\t' -v tree="$1" '$1 == tree && $2 != "clean" { print $2 }' "$STUB_LOG" | LC_ALL=C sort | paste -sd ' ' -; }
@@ -189,7 +200,8 @@ echo "case: a change to a checker file"
 check "the base checker uses the saved graph without querying again" "$(is "$(commands base-tree)" "build info")"
 check "the candidate checker uses a detached tree without querying again" "$(is "$(commands candidate-tree)" build)"
 check "the trusted head checker uses the saved graph without querying again" "$(is "$(commands head-tree)" "build info")"
-check "the capture workspace queries once per exact snapshot and shuts down once" "$(is "$(commands tree)" "query query shutdown")"
+check "the graph preparation queries once per exact snapshot and never runs tests" \
+  "$(is "$(commands tree)" "info query query shutdown")"
 check "the queries read the base and the candidate in order" "$(is "$(cut -f2 "$QUERY_LOG" | paste -sd ' ' -)" "base candidate")"
 check "both queries use the same checkout and server startup" "$(is "$(cut -f1,4,5 "$QUERY_LOG" | sort -u | wc -l)" 1)"
 check "both queries use a persistent Bazel server" "$(is "$(cut -f5 "$QUERY_LOG" | sort -u)" true)"
@@ -213,7 +225,8 @@ output=$(GITHUB_WORKSPACE="$work/trusted" LEGION_TARGET_BAZEL="$work/bazel" \
   LEGION_INVENTORY_BAZEL="$work/bazel" BAZEL="$work/inventory-bazel" LEGION_BASE_SHA="$old_base" \
   bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
 check "both replays build and find the compiler in the trusted checkout" "$(is "$(commands trusted)" "build build info info")"
-check "the capture workspace prepares both snapshots once" "$(is "$(commands tree)" "query query shutdown")"
+check "the graph preparation queries both snapshots once with their launchers" \
+  "$(is "$(commands tree)" "info info query query shutdown")"
 check "the older checker still performs its own comparison query" "$(is "$(commands base-tree)" query)"
 check "the comparison queries use a contents cache in scratch" "$(scratch_cache "$(caches base-tree)")"
 check "the comparison queries do not also use the shared cache" "$(is "$(caches base-tree | wc -l)" 1)"
@@ -239,6 +252,43 @@ check "the check names the base whose inventory writes no records" "$(contains "
   "::error::The checker of the change base: the inventory of $annotation_base writes no finding records; comparison UNKNOWN.")"
 check "no inventory runs" "$(is "$(grep -c '^::group::Test inventory on' <<< "$output" || true)" 0)"
 check "the check fails" "$(is "$status" 1)"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: the workflow requires an artifact and none was downloaded"
+: > "$QUERY_LOG"
+status=0
+output=$(env -u LEGION_BUN_WORKFLOW_ARTIFACT LEGION_BUN_REQUIRE_ARTIFACT=1 \
+  BAZEL="$work/bazel" LEGION_BASE_SHA="$base" bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+check "missing required evidence fails with its own reason" "$(contains "$output" 'the required workflow capture artifact is missing')"
+check "missing required evidence stops before any graph query" "$(is "$(<"$QUERY_LOG")" '')"
+check "missing required evidence fails the check" "$(is "$status" 1)"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: workflow mode consumes its verified graphs and supplies the verified receipt directory"
+export GITHUB_REPOSITORY=example/fixture GITHUB_RUN_ID=123456 GITHUB_RUN_ATTEMPT=1
+artifact=$work/artifact
+head=$(git -C "$root" rev-parse HEAD)
+(cd "$root" && env -u GITHUB_ACTIONS -u LEGION_TARGET_BAZEL BAZEL="$work/bazel" \
+  python3 -I bazel/casecap/capture_bun_registrations.py --base "$base" --head "$head" \
+  --workflow-artifact --out "$artifact")
+: > "$QUERY_LOG"
+status=0
+output=$(env -u GITHUB_ACTIONS -u LEGION_TARGET_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+  LEGION_BUN_REQUIRE_ARTIFACT=1 LEGION_BUN_WORKFLOW_ARTIFACT="$artifact" EXPECT_BUN_ARTIFACT="$artifact" \
+  bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+check "the consumer verifies the producer's artifact" "$(contains "$output" 'verified the workflow capture artifact')"
+check "the consumer does not re-query the graphs" "$(is "$(<"$QUERY_LOG")" '')"
+check "the verified artifact replays successfully" "$(is "$status" 0)"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: workflow mode refuses stale evidence"
+status=0
+output=$(env -u GITHUB_ACTIONS -u LEGION_TARGET_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+  GITHUB_RUN_ATTEMPT=2 LEGION_BUN_REQUIRE_ARTIFACT=1 LEGION_BUN_WORKFLOW_ARTIFACT="$artifact" \
+  bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+check "the consumer rejects a different workflow attempt" "$(contains "$output" 'different workflow run or attempt')"
+check "stale evidence stops before any inventory replay" "$(is "$(grep -c '^::group::Test inventory on' <<< "$output" || true)" 0)"
+check "stale evidence fails the check" "$(is "$status" 1)"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
 summary "check-inventory.sh"

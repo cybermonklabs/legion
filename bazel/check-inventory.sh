@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+artifact=${LEGION_BUN_WORKFLOW_ARTIFACT:-}
 if (( $# != 0 )); then
-  echo 'usage: bazel/check-inventory.sh' >&2
-  exit 2
+  if (( $# != 2 )) || [[ $1 != --bun-artifact || -z $2 ]]; then
+    echo 'usage: bazel/check-inventory.sh [--bun-artifact DIRECTORY]' >&2
+    exit 2
+  fi
+  artifact=$2
+fi
+if [[ -n $artifact && $artifact != /* ]]; then
+  artifact=$PWD/$artifact
 fi
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -106,9 +113,13 @@ run_inventory() {
   local tree=$1 where=$2 name=$3 result_dir=$4 side=$5 status=0 started=$SECONDS
   shift 5
   local log=$result_dir/$name.log records=$result_dir/$name.jsonl
-  (cd "$tree" && TMPDIR=$result_dir LEGION_INVENTORY_FINDINGS=$records PYTHONSAFEPATH=1 \
-    LEGION_BUN_RECEIPTS=$receipts LEGION_BUN_RECEIPT_SIDE=$side \
-    LEGION_BUN_RECEIPT_PACKAGES=$receipt_packages \
+  local -a receipt_env=()
+  if [[ -n $artifact ]]; then
+    receipt_env=("LEGION_BUN_RECEIPTS=$artifact" "LEGION_BUN_RECEIPT_SIDE=$side"
+      "LEGION_BUN_RECEIPT_PACKAGES=$artifact/packages.json")
+  fi
+  (cd "$tree" && env -u LEGION_BUN_RECEIPTS -u LEGION_BUN_RECEIPT_SIDE -u LEGION_BUN_RECEIPT_PACKAGES \
+    TMPDIR="$result_dir" LEGION_INVENTORY_FINDINGS="$records" PYTHONSAFEPATH=1 "${receipt_env[@]}" \
     timeout --kill-after=10s 360 bash bazel/test-inventory.sh "$@") > "$log" 2>&1 || status=$?
   printf '::group::Test inventory on %s, exit %s, elapsed %s s\n' "$where" "$status" "$((SECONDS - started))"
   if [[ $name == head ]]; then
@@ -141,6 +152,10 @@ unknown() {
   printf '::error::The checker of the change base: %s; comparison UNKNOWN.\n' "$1" >&2
   exit 1
 }
+
+if [[ ${LEGION_BUN_REQUIRE_ARTIFACT:-} == 1 && -z $artifact ]]; then
+  unknown 'the required workflow capture artifact is missing'
+fi
 
 start=$SECONDS
 git diff --no-renames --name-only -z "$base" "$head" -- bazel/ | checker_paths > "$scratch/changed" ||
@@ -180,6 +195,9 @@ driver=bazel/casecap/capture_bun_registrations.py
 driver_revision=$base
 driver_mode=$(git --literal-pathspecs ls-tree "$base" -- "$driver" | cut -d' ' -f1)
 if [[ -z $driver_mode ]]; then
+  if [[ -n $artifact && ${GITHUB_ACTIONS:-} == true ]]; then
+    unknown 'the comparison base has no trusted workflow capture protocol'
+  fi
   driver_revision=$head
   driver_mode=$(git --literal-pathspecs ls-tree "$head" -- "$driver" | cut -d' ' -f1)
 fi
@@ -187,17 +205,19 @@ fi
   unknown 'the trusted Bun registration capture driver is missing or is not a regular file'
 git show "$driver_revision:$driver" > "$scratch/capture-bun-registrations.py" ||
   unknown 'could not read the trusted Bun registration capture driver'
-receipts=$scratch/registrations
-receipt_packages=$scratch/registration-packages.json
-graph_started=$SECONDS
-if ! python3 -I "$scratch/capture-bun-registrations.py" --base "$base" --head "$head" --out "$receipts" \
-  --prepare-rules --base-rules "$graph_for_base" --head-rules "$graph_for_head" \
-  --base-repo-contents-cache "$scratch/base-repo-contents" \
-  --changed-packages-out "$receipt_packages"; then
-  unknown 'could not prepare both full rule graphs and Bun registrations'
+if [[ -n $artifact ]]; then
+  [[ -d $artifact ]] || unknown 'the required workflow capture artifact is missing'
+  python3 -I "$scratch/capture-bun-registrations.py" --base "$base" --head "$head" \
+    --verify-workflow-artifact "$artifact" || unknown 'could not verify the workflow capture artifact'
+  graph_for_base=$artifact/base.rules
+  graph_for_head=$artifact/head.rules
+else
+  graph_started=$SECONDS
+  python3 -I "$scratch/capture-bun-registrations.py" --base "$base" --head "$head" --out "$scratch/graphs" \
+    --graphs-only --prepare-rules --base-rules "$graph_for_base" --head-rules "$graph_for_head" \
+    --base-repo-contents-cache "$scratch/base-repo-contents" || unknown 'could not prepare both full rule graphs'
+  printf 'test inventory: prepared both full rule graphs in %s s\n' "$((SECONDS - graph_started))"
 fi
-printf 'test inventory: prepared both full rule graphs and scoped Bun registrations in %s s\n' \
-  "$((SECONDS - graph_started))"
 git worktree add --quiet --detach "$head_tree" "$head" || unknown 'could not check out the candidate'
 own_trees+=("$head_tree")
 git worktree add --quiet --detach "$base_tree" "$base" || unknown 'could not check out the comparison base'
@@ -205,6 +225,8 @@ own_trees+=("$base_tree")
 graph_compatible=false
 if [[ -f $head_tree/bazel/bazel_patterns.py ]] && cmp -s "$head_tree/bazel/bazel_patterns.py" "$scratch/base-graph-reader.py"; then
   graph_compatible=true
+elif [[ -n $artifact ]]; then
+  unknown 'the workflow graph schema differs from the candidate checker'
 fi
 
 candidate_tree=$head_tree
@@ -238,16 +260,7 @@ if [[ $checker_changed == true ]]; then
     unknown "the inventory of $base writes no finding records"
 fi
 
-candidate_scratch=$(mktemp -d)
-head_arguments=()
-if [[ $graph_compatible == true ]]; then
-  head_arguments=(--rules "$graph_for_head" --base-rules "$graph_for_base")
-fi
-(
-  run_inventory "$candidate_tree" 'the candidate tree' head "$candidate_scratch" head "${head_arguments[@]}"
-  printf '%s\n' "$inventory_status" > "$scratch/head-status"
-) > "$scratch/head.output" 2>&1 &
-replay_pids+=("$!")
+new_findings=
 if [[ $checker_changed == true ]]; then
   replay_base=()
   if grep -qF -- '--base-rules)' "$scratch/base-inventory"; then
@@ -259,21 +272,25 @@ if [[ $checker_changed == true ]]; then
   BAZEL=$base_bazel run_inventory "$base_tree" 'the comparison tree using the base checker' base-checker-base "$scratch" base \
     --rules "$graph_for_base" "${replay_base[@]}" > "$scratch/base-checker-base.output" 2>&1 &
   replay_pids+=("$!")
-fi
-replay_failed=0
-finish_jobs || replay_failed=1
-if [[ $checker_changed == true ]]; then
+  replay_failed=0
+  finish_jobs || replay_failed=1
   cat "$scratch/base-checker-tree.output" "$scratch/base-checker-base.output"
+  ((replay_failed == 0)) || exit 1
+  new_findings=$(LC_ALL=C comm -23 "$scratch/base-checker-tree-errors" "$scratch/base-checker-base-errors")
 fi
-cat "$scratch/head.output"
-((replay_failed == 0)) || exit 1
-read -r head_status < "$scratch/head-status"
+readonly new_findings
+
+candidate_scratch=$(mktemp -d)
+head_arguments=()
+if [[ $graph_compatible == true ]]; then
+  head_arguments=(--rules "$graph_for_head" --base-rules "$graph_for_base")
+fi
+run_inventory "$candidate_tree" 'the candidate tree' head "$candidate_scratch" head "${head_arguments[@]}"
+head_status=$inventory_status
 if [[ $checker_changed == false ]]; then
   printf 'test inventory: the checker is unchanged; elapsed %s s\n' "$((SECONDS - start))"
   exit "$head_status"
 fi
-new_findings=$(LC_ALL=C comm -23 "$scratch/base-checker-tree-errors" "$scratch/base-checker-base-errors")
-
 if [[ -n $new_findings ]]; then
   jq -r --arg base "$base" '
     "The checker of the change base (\($base)) finds in this tree: "
