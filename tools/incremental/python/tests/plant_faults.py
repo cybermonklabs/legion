@@ -23,14 +23,24 @@ LOCK = """static void put(char kind, const struct part *parts, int count) {
 # name: (what the source says, what the fault makes of it, the tests that are to see it)
 FAULTS = {
     "no listing is the import system's": (
-        'int found = text && size >= 17 && !memcmp(text, "<frozen importlib", 17);',
-        "int found = 0;",
+        "unsigned found = text ? asker(text, (size_t)size) : 0;",
+        "unsigned found = 0;",
         "started_python",
     ),
     "every listing is the import system's": (
-        'int found = text && size >= 17 && !memcmp(text, "<frozen importlib", 17);',
-        "int found = 1;",
+        "unsigned found = text ? asker(text, (size_t)size) : 0;",
+        "unsigned found = LISTS;",
         "started_python",
+    ),
+    "who looks for the installed packages lists the project": (
+        "for (int i = 0; i < 2; i++) {\n        size_t end",
+        "for (int i = 0; i < 0; i++) {\n        size_t end",
+        "started_python or installed_packages",
+    ),
+    "a listing for the installed packages notes no place": (
+        "had & PACKAGES ? 2 : 1;",
+        "had & PACKAGES ? 1 : 1;",
+        "installed_packages",
     ),
     "no library is of the project": (
         "int project = !installed(info->dlpi_name);",
@@ -235,9 +245,8 @@ FAULTS = {
         "listing_is_noted",
     ),
     "a listing counts as an import's once one import listed the directory": (
-        "    if (!listening() || !path || !*path || left_out(what, dir, from)) return;",
-        "    if (!listening() || !path || !*path) return;\n"
-        "    if (left_out(what, dir, from)) return (void)seen_before(hash_of(1469598103934665603u ^ (unsigned char)kind, path, strlen(path)));",
+        "    if (out == 1) return;\n",
+        "    if (out == 1) return (void)seen_before(hash_of(1469598103934665603u ^ (unsigned char)kind, path, strlen(path)));\n",
         "counts_beside_an_import or started_python",
     ),
     "a rename leaves its old name there": (
