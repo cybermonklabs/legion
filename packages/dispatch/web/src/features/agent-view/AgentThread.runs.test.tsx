@@ -16,6 +16,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentThread } from "./AgentThread";
 import { applyFrames, EMPTY_CONVERSATION, toThreadMessages } from "./conversation";
 import { type KeyedMessage, turnKey } from "./dispatch-marks";
+import type { GapControl } from "./useAgentStream";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -26,7 +27,13 @@ afterEach(() => {
   realClock();
 });
 
-function Harness({ messages }: { messages: KeyedMessage[] }): ReactNode {
+function Harness({
+  gaps,
+  messages,
+}: {
+  gaps?: ReadonlyMap<string, GapControl>;
+  messages: KeyedMessage[];
+}): ReactNode {
   const runtime = useExternalStoreRuntime({
     convertMessage: (message: ThreadMessageLike) => message,
     isRunning: false,
@@ -41,6 +48,7 @@ function Harness({ messages }: { messages: KeyedMessage[] }): ReactNode {
         contentIds={messages.map((message) => turnKey(message.metadata?.custom ?? {}, message.id))}
         empty="Nothing yet."
         front
+        gapControls={gaps}
         held={false}
         initialPlace={null}
         modes={["steer"]}
@@ -61,13 +69,9 @@ function Harness({ messages }: { messages: KeyedMessage[] }): ReactNode {
 
 type CallPart = Extract<AgentStreamPart, { type: "tool-call" }>;
 
-function callFrame(parts: CallPart[]): AgentStreamFrame {
-  return {
-    kind: "message",
-    message: { at: 10, id: "a10", parts, role: "assistant", streaming: false },
-    seq: 1,
-    v: 1,
-  };
+interface Turn {
+  readonly parts: AgentStreamPart[];
+  readonly role: "assistant" | "user";
 }
 
 function command(id: string): CallPart {
@@ -111,26 +115,57 @@ function ended(
   };
 }
 
-function frames(parts: CallPart[], results: Omit<AgentStreamToolResult, "at">[]) {
+const MODEL = "anthropic/claude-opus-5-6";
+
+function frames(turns: Turn[], results: Omit<AgentStreamToolResult, "at">[]): AgentStreamFrame[] {
   return [
-    callFrame(parts),
+    ...turns.map(
+      ({ parts, role }, index): AgentStreamFrame => ({
+        kind: "message",
+        message: {
+          at: 10 + index,
+          id: `${role === "user" ? "u" : "a"}${index + 1}`,
+          parts,
+          role,
+          streaming: false,
+          ...(role === "assistant" ? { model: MODEL } : {}),
+        },
+        seq: index + 1,
+        v: 1,
+      })
+    ),
     ...results.map(
       (result, index): AgentStreamFrame => ({
         kind: "tool-result",
-        result: { at: 20, ...result },
-        seq: index + 2,
+        result: { at: 100 + index, ...result },
+        seq: turns.length + index + 1,
         v: 1,
       })
     ),
   ];
 }
 
+function reply(...parts: AgentStreamPart[]): Turn {
+  return { parts, role: "assistant" };
+}
+
+function drawn(
+  turns: Turn[],
+  results: Omit<AgentStreamToolResult, "at">[],
+  gaps?: ReadonlyMap<string, GapControl>
+): ReactNode {
+  return (
+    <Harness
+      gaps={gaps}
+      messages={toThreadMessages(applyFrames(EMPTY_CONVERSATION, frames(turns, results)))}
+    />
+  );
+}
+
 function draw(parts: CallPart[], results: Omit<AgentStreamToolResult, "at">[]): RenderResult {
   jest.useFakeTimers();
   jest.setSystemTime(6_000);
-  return render(
-    <Harness messages={toThreadMessages(applyFrames(EMPTY_CONVERSATION, frames(parts, results)))} />
-  );
+  return render(drawn([reply(...parts)], results));
 }
 
 function redraw(
@@ -138,9 +173,23 @@ function redraw(
   parts: CallPart[],
   results: Omit<AgentStreamToolResult, "at">[]
 ): void {
-  view.rerender(
-    <Harness messages={toThreadMessages(applyFrames(EMPTY_CONVERSATION, frames(parts, results)))} />
-  );
+  view.rerender(drawn([reply(...parts)], results));
+}
+
+function drawTurns(
+  turns: Turn[],
+  results: Omit<AgentStreamToolResult, "at">[],
+  gaps?: ReadonlyMap<string, GapControl>
+): RenderResult {
+  jest.useFakeTimers();
+  jest.setSystemTime(6_000);
+  return render(drawn(turns, results, gaps));
+}
+
+function turnElement(id: string): HTMLElement {
+  const element = document.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
+  if (element === null) throw new Error(`no turn ${id}`);
+  return element;
 }
 
 function words(button: HTMLElement): string[] {
@@ -254,4 +303,104 @@ test("calls with no kind never fold, even when their tool names match", () => {
   const rows = screen.getAllByTestId("agent-tool-call");
   expect(rows).toHaveLength(3);
   expect(rows.map((row) => row.dataset.kind)).toEqual([undefined, undefined, undefined]);
+});
+
+function rowNamed(scope: HTMLElement | Document, title: string): HTMLElement {
+  const row = within(scope instanceof Document ? scope.body : scope)
+    .getAllByTestId("agent-tool-call")
+    .find((candidate) => rowTitle(candidate) === title);
+  if (row === undefined) throw new Error(`no row ${title}`);
+  return row;
+}
+
+test("a lone row that a person opened stays open when its run grows, and so does the run", async () => {
+  const calls = [command("lint"), command("build")];
+  const view = draw(calls, [ended("lint")]);
+  await user().click(within(rowNamed(document, "Run lint")).getByTestId("agent-tool-header"));
+  expect(within(rowNamed(document, "Run lint")).queryByTestId("agent-tool-body")).not.toBeNull();
+
+  redraw(view, calls, [ended("lint"), ended("build")]);
+  const run = screen.getByTestId("agent-tool-run");
+  expect(runLine(run)).toEqual(["Ran 2 commands", "done"]);
+  const line = within(run).getByTestId("agent-tool-run-header");
+  expect(line.getAttribute("aria-expanded")).toBe("true");
+  expect(within(rowNamed(run, "Run lint")).queryByTestId("agent-tool-body")).not.toBeNull();
+  expect(within(rowNamed(run, "Run build")).queryByTestId("agent-tool-body")).toBeNull();
+});
+
+test("a row opened inside a run is still open after the run is closed and opened again", async () => {
+  draw([command("lint"), command("build")], [ended("lint"), ended("build")]);
+  const run = screen.getByTestId("agent-tool-run");
+  const line = within(run).getByTestId("agent-tool-run-header");
+  await user().click(line);
+  await user().click(within(rowNamed(run, "Run build")).getByTestId("agent-tool-header"));
+  await user().click(line);
+  expect(screen.queryAllByTestId("agent-tool-call")).toEqual([]);
+  await user().click(line);
+  expect(within(rowNamed(run, "Run build")).queryByTestId("agent-tool-body")).not.toBeNull();
+  expect(within(rowNamed(run, "Run lint")).queryByTestId("agent-tool-body")).toBeNull();
+});
+
+test("finished calls of one kind fold across replies when nothing stands between them, and stay open as more replies come", async () => {
+  const turns = [
+    reply({ text: "I run each check.", type: "text" }, command("lint")),
+    reply(command("build")),
+    reply(command("test")),
+  ];
+  const results = [ended("lint"), ended("build", "failed"), ended("test")];
+  const view = drawTurns(turns, results);
+  const run = screen.getByTestId("agent-tool-run");
+  expect(runLine(run)).toEqual(["Ran 3 commands", "1 failed"]);
+  expect(turnElement("a1").contains(run)).toBe(true);
+  expect(screen.queryAllByTestId("agent-tool-call")).toEqual([]);
+  expect(screen.getAllByTestId("agent-message-model")).toHaveLength(1);
+  expect([turnElement("a2").textContent, turnElement("a3").textContent]).toEqual(["", ""]);
+
+  await user().click(within(run).getByTestId("agent-tool-run-header"));
+  expect(rowTitles(run)).toEqual(["Run lint", "Run build", "Run test"]);
+
+  const more = [...turns, reply(command("pack"))];
+  view.rerender(drawn(more, [...results, ended("pack")]));
+  const grown = screen.getByTestId("agent-tool-run");
+  expect(runLine(grown)).toEqual(["Ran 4 commands", "1 failed"]);
+  expect(within(grown).getByTestId("agent-tool-run-header").getAttribute("aria-expanded")).toBe(
+    "true"
+  );
+  expect(rowTitles(grown)).toEqual(["Run lint", "Run build", "Run test", "Run pack"]);
+
+  view.rerender(
+    drawn(
+      [...more, reply({ text: "Every check ran.", type: "text" }, command("tag"))],
+      [...results, ended("pack"), ended("tag")]
+    )
+  );
+  expect(runLine(screen.getByTestId("agent-tool-run"))).toEqual(["Ran 4 commands", "1 failed"]);
+  expect(within(turnElement("a5")).getByText("Every check ran.")).toBeTruthy();
+  expect(rowNamed(turnElement("a5"), "Run tag")).toBeTruthy();
+});
+
+test("a run does not fold across text, reasoning, a person's message or missing turns", () => {
+  const turns: Turn[] = [
+    reply(command("one")),
+    reply({ text: "Then the build.", type: "text" }, command("two")),
+    reply({ text: "The tests come next.", type: "reasoning" }, command("three")),
+    { parts: [{ text: "Stop after this.", type: "text" }], role: "user" },
+    reply(command("four")),
+    reply(command("five")),
+    reply(command("six")),
+  ];
+  drawTurns(
+    turns,
+    ["one", "two", "three", "four", "five", "six"].map((id) => ended(id)),
+    new Map([["a6", { beforeMessageId: "a6", kind: "unavailable" as const }]])
+  );
+  const run = screen.getByTestId("agent-tool-run");
+  expect(runLine(run)).toEqual(["Ran 2 commands", "done"]);
+  expect(turnElement("a6").contains(run)).toBe(true);
+  expect(screen.getAllByTestId("agent-tool-call").map(rowTitle)).toEqual([
+    "Run one",
+    "Run two",
+    "Run three",
+    "Run four",
+  ]);
 });
