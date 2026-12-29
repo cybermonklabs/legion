@@ -530,8 +530,6 @@ func ReindexOwed(ctx context.Context, pool Pool, source Owed, origins text.Origi
 	if afterReindexPlan != nil {
 		afterReindexPlan()
 	}
-	// The plan parsed the text's blocks while this schema was served; one an install overtook may
-	// hold blocks of two schemas, so the row stays owed for the next pass.
 	if pmdoc.ServedSchema() != schema {
 		return false, nil
 	}
@@ -614,6 +612,7 @@ func (p reindexPlan) queue(b *store.WriteBatch) {
 }
 
 func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins text.Origins) (bool, error) {
+	schema := pmdoc.ServedSchema()
 	unlocked, _, found, err := SourceText(ctx, pool, kind, id)
 	if err != nil || !found || !HoldsQuestionCandidate(unlocked, origins) {
 		return false, err
@@ -640,6 +639,12 @@ func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins
 	plan, err := planReindex(ctx, tx, kind, id, body, origins, author, writtenAt, true)
 	if err != nil {
 		return false, err
+	}
+	if afterReindexPlan != nil {
+		afterReindexPlan()
+	}
+	if pmdoc.ServedSchema() != schema {
+		return false, nil
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		plan.queue(b)

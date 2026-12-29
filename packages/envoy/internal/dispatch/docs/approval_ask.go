@@ -74,7 +74,13 @@ func MoveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, arti
 }
 
 func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, stored versions.Stored, tree *pmdoc.Node, mover model.Actor, keptEditor *model.Actor, bySettlement bool, origins text.Origins) error {
-	if err := refuseMovedSchema(ctx); err != nil {
+	tree, err := underWriteSchema(ctx, tree, nil, func() (*pmdoc.Node, error) {
+		if tree == nil {
+			return nil, nil
+		}
+		return pmdoc.ParseRendering(stored.Text)
+	})
+	if err != nil {
 		return err
 	}
 	ask, err := openApprovalAsk(ctx, tx, artifactID)

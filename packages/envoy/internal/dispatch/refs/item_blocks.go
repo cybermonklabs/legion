@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -1443,6 +1444,7 @@ func OwedItemBlocks(ctx context.Context, q store.Queryer, limit int) ([]OwedItem
 // holds for the item after every delete it made (RefsFormsOwed), which rebuild-refs leaves owed
 // until this index runs.
 func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, origins text.Origins) (bool, error) {
+	schema := pmdoc.ServedSchema()
 	tables, err := item.Kind.tables()
 	if err != nil {
 		return false, err
@@ -1461,6 +1463,12 @@ func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, ori
 	indexed, err := IndexItemIfOwed(ctx, tx, item.Kind, item.ID, origins)
 	if err != nil {
 		return false, err
+	}
+	if afterReindexPlan != nil {
+		afterReindexPlan()
+	}
+	if pmdoc.ServedSchema() != schema {
+		return false, nil
 	}
 	return indexed, tx.Commit(ctx)
 }

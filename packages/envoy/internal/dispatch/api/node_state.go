@@ -386,7 +386,11 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wantsTrees := wantsDisplayTrees(r)
-	footnotes := s.proposedFootnotes(ctx, targets, resolved, wantsTrees)
+	footnotes, err := s.proposedFootnotes(ctx, targets, resolved, wantsTrees)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	read := issueProposed{Issue: key, Nodes: []proposedNode{}}
 	shapeBuilt(wantsTrees, func(trees *displayTreeReader) {
 		for _, target := range targets {
@@ -403,9 +407,9 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, read)
 }
 
-func (s *server) proposedFootnotes(ctx context.Context, targets []refs.Target, resolved map[refs.Target]refs.ExcerptedNode, trees bool) map[refs.Target]blockTreeSource {
+func (s *server) proposedFootnotes(ctx context.Context, targets []refs.Target, resolved map[refs.Target]refs.ExcerptedNode, trees bool) (map[refs.Target]blockTreeSource, error) {
 	if !trees {
-		return nil
+		return nil, nil
 	}
 	var keys []refs.Target
 	var texts map[refs.Target]drawnText
@@ -425,10 +429,10 @@ func (s *server) proposedFootnotes(ctx context.Context, targets []refs.Target, r
 		texts[target] = drawnText{block: cutFrom, text: node.Excerpt.Text}
 	}
 	if len(keys) == 0 {
-		return nil
+		return nil, nil
 	}
 	var documents footnoteDocuments
-	called, _ := calledFootnotes(ctx, s, keys, texts, 0, &documents)
+	called, _, err := calledFootnotes(ctx, s, keys, texts, 0, &documents)
 	documents.warnUnread("GET /api/v1/issues/{key}/proposed")
-	return called
+	return called, err
 }

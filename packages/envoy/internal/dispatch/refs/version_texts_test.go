@@ -2,7 +2,6 @@ package refs
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -133,27 +132,6 @@ func (s storeOfOneVersion) Query(context.Context, string, ...any) (pgx.Rows, err
 	return nil, errors.New("the store is not read here")
 }
 
-func calloutKindSchema(t *testing.T, since int) pmdoc.BlockSchema {
-	t.Helper()
-	var schema pmdoc.BlockSchema
-	if err := json.Unmarshal(pmdoc.SchemaJSON(), &schema); err != nil {
-		t.Fatalf("decode the served block schema: %v", err)
-	}
-	for index := range schema.Types {
-		if schema.Types[index].Name != "callout" {
-			continue
-		}
-		for attr := range schema.Types[index].Attributes {
-			if attribute := &schema.Types[index].Attributes[attr]; attribute.Name == "kind" {
-				attribute.CreatableSince = since
-				return schema
-			}
-		}
-	}
-	t.Fatal("the served schema declares no callout kind attribute")
-	return schema
-}
-
 func renderedBlockText(t *testing.T, markdown, blockID string) string {
 	t.Helper()
 	tree, err := pmdoc.ParseRendering(markdown)
@@ -180,7 +158,7 @@ func renderedBlockText(t *testing.T, markdown, blockID string) string {
 func TestABlockTextReadAfterASchemaInstallAnswersTheInstalledSchemasRendering(t *testing.T) {
 	const document = "00000000-0000-4000-8000-000000000002"
 	const markdown = ":::callout{#c1}\nInside the callout.\n:::\n\nA paragraph.\n"
-	pmdoctest.UseBlockSchema(t, calloutKindSchema(t, pmdoc.BuiltSchemaVersion()+1))
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 	versionStore := storeOfOneVersion{row: storedVersionRow{number: 1, text: markdown}}
 	var cache VersionTexts
 	before, held, err := cache.BlockText(context.Background(), versionStore, document, 1, "c1")
@@ -188,7 +166,7 @@ func TestABlockTextReadAfterASchemaInstallAnswersTheInstalledSchemasRendering(t 
 		t.Fatalf("block c1 before the install answers %q, held %t, error %v; want %q", before, held, err, renderedBlockText(t, markdown, "c1"))
 	}
 	installed := pmdoc.SchemaVersion()
-	if err := pmdoc.Install(calloutKindSchema(t, 1)); err != nil {
+	if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
 		t.Fatalf("install the schema that makes callout's kind creatable: %v", err)
 	}
 	want := renderedBlockText(t, markdown, "c1")

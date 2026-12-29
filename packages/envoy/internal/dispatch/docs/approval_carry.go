@@ -89,8 +89,14 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 }
 
 func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node, newest model.ArtifactReview, origins text.Origins, steps decisionStepCases, sink func(model.Event)) error {
-	if err := refuseMovedSchema(ctx); err != nil {
+	tree, err := underWriteSchema(ctx, tree, nil, func() (*pmdoc.Node, error) {
+		return pmdoc.ParseRendering(markdown)
+	})
+	if errors.Is(err, ErrSchemaChangedDuringWrite) {
 		return err
+	}
+	if err != nil {
+		return skipUnreadableVersion(logger, artifactID, number, err)
 	}
 	// The parent's decision names the child's exact versions, even after an equivalent edit.
 	if newest.Kind == ReviewKindParentOwner {

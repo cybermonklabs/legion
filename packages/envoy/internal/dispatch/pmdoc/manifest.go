@@ -103,11 +103,10 @@ type compiledManifest struct {
 	maxSince int
 	// json is the manifest as GET /api/v1/schema/blocks serves it (SchemaJSON), held as compiled
 	// so a reader takes the whole manifest in one load rather than encoding it again per request.
-	json []byte
-	// source is the encoding this manifest was compiled from, which json is not for a manifest
-	// UseManifestForTest installs: that one carries the previous manifest's json.
+	json   []byte
 	source []byte
 	serial uint64
+	digest string
 }
 
 // active holds the installed manifest, the one this process reads and writes by: the embedded
@@ -378,6 +377,7 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 		json:                     raw,
 		source:                   raw,
 		serial:                   manifestSerials.Add(1),
+		digest:                   contentDigest(raw),
 	}
 	linkKinds := map[string]struct{}{}
 	declare := func(element Element, versions BlockElementVersions) error {

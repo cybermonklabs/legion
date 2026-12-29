@@ -166,105 +166,114 @@ func (s *server) takeParentApproval(ctx context.Context, key, project string, ac
 	var documents []parentApprovalDocument
 	var notice, refusal string
 	var refused parentApprovalDocument
-	for _, target := range []struct {
-		kind, label, refName string
-		version              int
-		links                parentApprovalLinks
-	}{
-		{"requirement", "spec", "spec", int(input.SpecVersion), input.Divides},
-		{"check", "Verification", "", int(input.VerificationVersion), input.Carries},
-	} {
-		if target.version == 0 {
-			continue
-		}
-		var childDoc model.Artifact
-		if target.kind == "requirement" {
-			childDoc, err = parentApprovalSpec(ctx, tx, key)
-		} else {
-			childDoc, _, err = s.verificationDocument(ctx, tx, key, "")
-		}
-		if err != nil {
-			return response, "", err
-		}
-		if childDoc.ID == "" || childDoc.Kind != "doc" || childDoc.DeletedAt != nil {
-			if notice == "" {
-				notice = fmt.Sprintf("No approval recorded. %s has no %s document to review.", key, target.label)
+	judge := func() error {
+		documents, notice, refusal, refused = nil, "", "", parentApprovalDocument{}
+		for _, target := range []struct {
+			kind, label, refName string
+			version              int
+			links                parentApprovalLinks
+		}{
+			{"requirement", "spec", "spec", int(input.SpecVersion), input.Divides},
+			{"check", "Verification", "", int(input.VerificationVersion), input.Carries},
+		} {
+			if target.version == 0 {
+				continue
 			}
-			continue
-		}
-		latest, err := settledVersionNumber(ctx, tx, childDoc.ID)
-		if err != nil {
-			return response, "", err
-		}
-		if latest != target.version {
-			if notice == "" {
-				if latest == 0 {
-					notice = fmt.Sprintf("No approval recorded. %s (document %s) has no stored version.", childDoc.Name, childDoc.ID)
-				} else {
-					notice = fmt.Sprintf("No approval recorded. %s (document %s) is at version %d. Review that version first.", childDoc.Name, childDoc.ID, latest)
-				}
-			}
-			continue
-		}
-		documents = append(documents, parentApprovalDocument{artifact: childDoc, version: target.version})
-		standing, err := readNewestDesignReview(ctx, tx, childDoc.ID)
-		if err != nil {
-			return response, "", err
-		}
-		if standing != nil && standing.State == "changes_requested" {
-			refusal = fmt.Sprintf("A person requested changes to version %d of %s. A person must approve the document before you approve a later version.", standing.Version, childDoc.Name)
-			refused = documents[len(documents)-1]
-			break
-		}
-		if standing != nil && standing.Version == target.version {
-			documents[len(documents)-1].existing = standing
-			continue
-		}
-		var parentDoc model.Artifact
-		if len(target.links) != 0 {
+			var childDoc model.Artifact
+			var err error
 			if target.kind == "requirement" {
-				parentDoc, err = parentApprovalSpec(ctx, tx, parent)
+				childDoc, err = parentApprovalSpec(ctx, tx, key)
 			} else {
-				parentDoc, _, err = s.verificationDocument(ctx, tx, parent, "")
+				childDoc, _, err = s.verificationDocument(ctx, tx, key, "")
 			}
 			if err != nil {
-				return response, "", err
+				return err
 			}
-		}
-		refName := target.refName
-		if refName == "" {
-			refName = parentDoc.Slug
-		}
-		verdict, err := s.judgeParentDocument(ctx, tx, parent, target.kind, refName, parentDoc, childDoc, target.version, target.links)
-		if err != nil {
-			var unavailable parentApprovalNotice
-			if errors.As(err, &unavailable) {
+			if childDoc.ID == "" || childDoc.Kind != "doc" || childDoc.DeletedAt != nil {
 				if notice == "" {
-					notice = string(unavailable)
+					notice = fmt.Sprintf("No approval recorded. %s has no %s document to review.", key, target.label)
 				}
 				continue
 			}
-			return response, "", err
+			latest, err := settledVersionNumber(ctx, tx, childDoc.ID)
+			if err != nil {
+				return err
+			}
+			if latest != target.version {
+				if notice == "" {
+					if latest == 0 {
+						notice = fmt.Sprintf("No approval recorded. %s (document %s) has no stored version.", childDoc.Name, childDoc.ID)
+					} else {
+						notice = fmt.Sprintf("No approval recorded. %s (document %s) is at version %d. Review that version first.", childDoc.Name, childDoc.ID, latest)
+					}
+				}
+				continue
+			}
+			documents = append(documents, parentApprovalDocument{artifact: childDoc, version: target.version})
+			standing, err := readNewestDesignReview(ctx, tx, childDoc.ID)
+			if err != nil {
+				return err
+			}
+			if standing != nil && standing.State == "changes_requested" {
+				refusal = fmt.Sprintf("A person requested changes to version %d of %s. A person must approve the document before you approve a later version.", standing.Version, childDoc.Name)
+				refused = documents[len(documents)-1]
+				break
+			}
+			if standing != nil && standing.Version == target.version {
+				documents[len(documents)-1].existing = standing
+				continue
+			}
+			var parentDoc model.Artifact
+			if len(target.links) != 0 {
+				if target.kind == "requirement" {
+					parentDoc, err = parentApprovalSpec(ctx, tx, parent)
+				} else {
+					parentDoc, _, err = s.verificationDocument(ctx, tx, parent, "")
+				}
+				if err != nil {
+					return err
+				}
+			}
+			refName := target.refName
+			if refName == "" {
+				refName = parentDoc.Slug
+			}
+			verdict, err := s.judgeParentDocument(ctx, tx, parent, target.kind, refName, parentDoc, childDoc, target.version, target.links)
+			if err != nil {
+				var unavailable parentApprovalNotice
+				if errors.As(err, &unavailable) {
+					if notice == "" {
+						notice = string(unavailable)
+					}
+					continue
+				}
+				return err
+			}
+			refusal = verdict.refusal
+			if refusal != "" {
+				refused = documents[len(documents)-1]
+				break
+			}
+			documents[len(documents)-1].reason = verdict.reason
 		}
-		refusal = verdict.refusal
-		if refusal != "" {
-			refused = documents[len(documents)-1]
-			break
+		if refusal != "" || notice != "" {
+			return nil
 		}
-		documents[len(documents)-1].reason = verdict.reason
+		named := make([]model.AskApprovalDocument, len(documents))
+		for i, document := range documents {
+			named[i] = document.named()
+		}
+		_, err := s.deps.SpecForm.refuseSpecForm(ctx, tx, named, specform.ActParentApproval)
+		return err
+	}
+	if err := docs.UnderWriteSchema(ctx, judge); err != nil {
+		return response, "", err
 	}
 	if refusal != "" {
 		return response, fmt.Sprintf("%s (document %s) v%d: %s", refused.artifact.Name, refused.artifact.ID, refused.version, refusal), nil
 	}
 	if notice != "" {
 		return unrecordedParentApproval(notice), "", nil
-	}
-	named := make([]model.AskApprovalDocument, len(documents))
-	for i, document := range documents {
-		named[i] = document.named()
-	}
-	if _, err := s.deps.SpecForm.refuseSpecForm(ctx, tx, named, specform.ActParentApproval); err != nil {
-		return response, "", err
 	}
 	response.Reviews = make([]model.ArtifactReview, len(documents))
 	for i, document := range documents {

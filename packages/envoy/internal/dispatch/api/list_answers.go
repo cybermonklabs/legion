@@ -170,8 +170,8 @@ func listAnswerSight(ctx context.Context) string {
 }
 
 func (s *server) listETag(hash hash.Hash, trees bool) string {
-	_, _ = fmt.Fprintf(hash, "trees=%t\nparser=%d\nschema=%d\nbuild=%q\n",
-		trees, pmdoc.DisplayTreeVersionNow(), pmdoc.ServedSchema().Serial(), s.deps.BuildCommit)
+	_, _ = fmt.Fprintf(hash, "trees=%t\nparser=%d\nschema=%q\nbuild=%q\n",
+		trees, pmdoc.DisplayTreeVersionNow(), pmdoc.ServedSchema().Digest(), s.deps.BuildCommit)
 	return `"` + hex.EncodeToString(hash.Sum(nil)) + `"`
 }
 

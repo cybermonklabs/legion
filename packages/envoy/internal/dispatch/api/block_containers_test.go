@@ -338,7 +338,8 @@ func placeRequestAsDocument(markdown, outer string, texts []string) []string {
 			continue
 		}
 		if !parsed {
-			nested, parsed = footnoteParseOf(markdown, "document", true).Nested, true
+			parse, _ := footnoteParseOf(markdown, "document", true)
+			nested, parsed = parse.Nested, true
 		}
 		if prefix, found := rangedPrefix(markdown, nested, texts[index]); found {
 			prefixes[index] = prefix
@@ -378,7 +379,7 @@ func TestARequestPlacesBlocksWithManyCopiesAsTheirDocumentDoes(t *testing.T) {
 				t.Fatalf("the document is %d bytes and %d elements (counted %t), past the %d bytes and %d elements one upload may send",
 					size.Bytes, size.Elements, size.Counted, pmdoc.MaxDocumentBytes, pmdoc.MaxDocumentElements)
 			}
-			nested := footnoteParseOf(markdown, "document", true).Nested
+			nested := mustFootnoteParse(t, markdown, "document", true).Nested
 			parsed := make([]string, len(texts))
 			for index, text := range texts {
 				prefix, found := rangedPrefix(markdown, nested, text)
@@ -410,7 +411,7 @@ func BenchmarkARequestPlacingBlocksWithManyCopiesInOneContainer(b *testing.B) {
 				shape.document = shape.list + "\n"
 				shape.size = pmdoc.MeasureDocument(shape.document)
 				b.Logf("the document is %d bytes and %d elements (counted %t)", shape.size.Bytes, shape.size.Elements, shape.size.Counted)
-				nested := footnoteParseOf(shape.document, "document", true).Nested
+				nested := mustFootnoteParse(b, shape.document, "document", true).Nested
 				shape.parsed = make([]string, len(shape.texts))
 				for index, text := range shape.texts {
 					prefix, found := rangedPrefix(shape.document, nested, text)
@@ -427,7 +428,7 @@ func BenchmarkARequestPlacingBlocksWithManyCopiesInOneContainer(b *testing.B) {
 			if shape.unranged > 0 {
 				b.Fatalf("the parse of the document gives %d of its %d paragraphs no range", shape.unranged, len(shape.texts))
 			}
-			footnoteParseOf(shape.document, "document", true)
+			mustFootnoteParse(b, shape.document, "document", true)
 			b.ReportAllocs()
 			b.ResetTimer()
 			for range b.N {
@@ -521,7 +522,7 @@ func TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes(t *t
 		}
 	}
 
-	nested := footnoteParseOf(document, uploaded.ID, true).Nested
+	nested := mustFootnoteParse(t, document, uploaded.ID, true).Nested
 	for index, text := range texts {
 		what := "placed"
 		if unplaced[index] {

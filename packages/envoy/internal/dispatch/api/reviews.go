@@ -448,8 +448,11 @@ func (s *server) queueApprovalReviews(
 	reason *string,
 	askID *string,
 ) (*model.ArtifactReview, []*model.Event, error) {
-	documents, err := s.deps.SpecForm.approvalDocuments(ctx, tx, request, document, state)
-	if err != nil {
+	var documents []model.AskApprovalDocument
+	if err := docs.UnderWriteSchema(ctx, func() (err error) {
+		documents, err = s.deps.SpecForm.approvalDocuments(ctx, tx, request, document, state)
+		return err
+	}); err != nil {
 		return nil, nil, err
 	}
 	named := new(model.ArtifactReview)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"reflect"
@@ -182,6 +183,9 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		code, status := refusalPair(r, apicode.ForeignChildOpen)
 		WriteJSON(w, status, open.body(code))
 		return
+	}
+	if errors.Is(err, pmdoc.ErrSchemaChangedTwice) && !errors.Is(err, docs.ErrServiceUnavailable) {
+		err = fmt.Errorf("%w: %w", docs.ErrSchemaChangedDuringRead, err)
 	}
 	documentCode, documentError := documentErrorCode(err)
 	switch {

@@ -82,7 +82,8 @@ func (s *Service) storedText(ctx context.Context, artifactID string) (versions.S
 	if *renderer != pmdoc.RendererVersion || *head != stamp.Version || *row != stamp.Row {
 		return versions.Stored{}, "", false, nil
 	}
-	if rendering := s.renderingOf(live); rendering == nil || !rendering.allClassified() {
+	rendering := s.renderingOf(live)
+	if rendering == nil || !rendering.allClassified() || rendering.loadedUnder != pmdoc.ServedSchema() {
 		return versions.Stored{}, "", false, nil
 	}
 	if hook := s.commitHooks.beforeStoredTextCounts.Load(); hook != nil {

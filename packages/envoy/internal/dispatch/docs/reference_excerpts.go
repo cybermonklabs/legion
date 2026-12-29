@@ -682,6 +682,7 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 	for _, document := range drifted {
 		var excerpts map[refs.Target]model.GraphExcerpt
 		var cut *string
+		schema := pmdoc.ServedSchema()
 		markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, document.FromID)
 		switch {
 		case ctx.Err() != nil:
@@ -719,7 +720,7 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 		if s.afterExcerptRead != nil {
 			s.afterExcerptRead(document.FromID)
 		}
-		outcome, err := s.recordReconciledExcerpts(ctx, document, excerpts, cut)
+		outcome, err := s.recordReconciledExcerpts(ctx, document, excerpts, cut, schema)
 		if err != nil {
 			if ctx.Err() != nil {
 				return documents, false, ctx.Err()
@@ -732,6 +733,8 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 		switch outcome {
 		case excerptSkipped:
 			moved++
+			continue
+		case excerptOvertaken:
 			continue
 		case excerptReadMismatch:
 			s.log().Warn("dispatch: reference excerpt reconciliation deferred a document whose read was not the text of the version it listed; its mentions stay as they were",
@@ -757,9 +760,10 @@ const (
 	excerptRecorded excerptRecordOutcome = iota
 	excerptSkipped
 	excerptReadMismatch
+	excerptOvertaken
 )
 
-func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt, cut *string) (excerptRecordOutcome, error) {
+func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt, cut *string, schema pmdoc.Schema) (excerptRecordOutcome, error) {
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return excerptRecorded, err
@@ -794,6 +798,9 @@ func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.Ex
 	}
 	if _, err := refs.RecordExcerpts(ctx, tx, document.FromID, document.Version, excerpts); err != nil {
 		return excerptRecorded, err
+	}
+	if s.overtaken(document.FromID, schema) {
+		return excerptOvertaken, nil
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return excerptRecorded, err

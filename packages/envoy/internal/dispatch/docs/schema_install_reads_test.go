@@ -372,19 +372,6 @@ func TestAnInstallOfTheServedSchemaKeepsTheResidentRendering(t *testing.T) {
 	}
 }
 
-func calloutContentSchema(t *testing.T, content pmdoc.BlockContentRule) pmdoc.BlockSchema {
-	t.Helper()
-	schema := installedSchema(t)
-	for index := range schema.Types {
-		if schema.Types[index].Name == "callout" {
-			schema.Types[index].Content = content
-			return schema
-		}
-	}
-	t.Fatal("the served schema declares no callout type")
-	return schema
-}
-
 // A resident room whose document stood outside the schema a commit was measured under admits a
 // socket once an install lets a callout hold a list again: the room's verdict from before the
 // install answers nothing after it.
@@ -398,7 +385,7 @@ func TestASocketAfterAnInstallIsAdmittedUnderTheInstalledSchema(t *testing.T) {
 	id := createDocument(t, database, "# First")
 	seedServiceText(t, service, id, ":::callout{#c1}\n- the first item\n- the second item\n:::\n\nOutside paragraph.\n")
 	peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
-	installNow(t, service, calloutContentSchema(t, pmdoc.BlockContentParagraphs))
+	installNow(t, service, pmdoctest.CalloutContentSchema(t, pmdoc.BlockContentParagraphs))
 	peer.sync()
 	item := peer.text("the first item")
 	peer.send(func(tx *crdt.Transaction) {
@@ -408,6 +395,6 @@ func TestASocketAfterAnInstallIsAdmittedUnderTheInstalledSchema(t *testing.T) {
 	if verdict, err := service.residentVerdict(t.Context(), id); err != nil || verdict != verdictOutsideSchema {
 		t.Fatalf("under a schema whose callout holds paragraphs alone the room's verdict is %s (%v), want outside", verdict, err)
 	}
-	installNow(t, service, calloutContentSchema(t, pmdoc.BlockContentBlocks))
+	installNow(t, service, pmdoctest.CalloutContentSchema(t, pmdoc.BlockContentBlocks))
 	admitSocket(t, server.URL, id, "a socket opened after the install that lets a callout hold a list")
 }

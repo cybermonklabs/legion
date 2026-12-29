@@ -8,10 +8,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// ErrSchemaChangedDuringWrite refuses a write that a block schema install overtook before it
-// appended, stored or committed anything: nothing of it is kept, and the same write sent again
-// runs whole under the installed schema.
-var ErrSchemaChangedDuringWrite = fmt.Errorf("%w: the block schema changed during this write, which stored nothing; send the same request again", ErrServiceUnavailable)
+// ErrSchemaChangedDuringWrite answers a request's write that two block schema installs overtook:
+// one during a schema-dependent step, and one while the step rendered whole again under the
+// installed schema. Nothing of the write is kept, and the same write sent again runs under the
+// schema served then.
+var ErrSchemaChangedDuringWrite = fmt.Errorf("%w: the block schema changed twice during this write, which stored nothing; send the same request again", ErrServiceUnavailable)
 
 // ErrSchemaChangedDuringRead answers a read that two block schema installs overtook, one during
 // the read and one during its second run: nothing of it is kept, and the same read sent again
@@ -26,20 +27,6 @@ func withPinnedSchema(ctx context.Context, schema pmdoc.Schema) context.Context 
 	return context.WithValue(ctx, pinnedSchemaKey{}, schema)
 }
 
-func pinnedSchema(ctx context.Context) (pmdoc.Schema, bool) {
-	if schema, pinned := ctx.Value(pinnedSchemaKey{}).(pmdoc.Schema); pinned {
-		return schema, true
-	}
-	return joinedSchema(ctx)
-}
-
-func joinedSchema(ctx context.Context) (pmdoc.Schema, bool) {
-	if ledger := ledgerFrom(ctx); ledger != nil && ledger.pinned {
-		return ledger.schema, true
-	}
-	return pmdoc.Schema{}, false
-}
-
 func schemaMovedFrom(schema pmdoc.Schema) error {
 	if pmdoc.ServedSchema() != schema {
 		return errSchemaMoved
@@ -47,52 +34,54 @@ func schemaMovedFrom(schema pmdoc.Schema) error {
 	return nil
 }
 
-// refuseMovedSchema refuses a request's write once an install replaced the schema its transaction
-// joined under (Service.Join), before the write appends, stores or commits; the ledger's commit
-// refuses it too where an install lands after this check (Ledger.refuseMovedSchema).
-func refuseMovedSchema(ctx context.Context) error {
-	schema, joined := joinedSchema(ctx)
-	if !joined {
-		return nil
-	}
+func underWriteSchema[T any](ctx context.Context, made T, madeErr error, rerender func() (T, error)) (T, error) {
 	ledger := ledgerFrom(ctx)
-	ledger.dependent = true
-	if hook := ledger.service.commitHooks.beforeWriteSchemaCheck.Load(); hook != nil {
-		(*hook)()
+	if ledger == nil || !ledger.pinned {
+		return made, madeErr
 	}
-	if pmdoc.ServedSchema() != schema {
-		return ErrSchemaChangedDuringWrite
+	ledger.beforeSchemaCheck()
+	if pmdoc.ServedSchema() == ledger.schema {
+		return made, madeErr
 	}
-	return nil
+	served := pmdoc.ServedSchema()
+	again, err := rerender()
+	if err != nil {
+		return again, err
+	}
+	ledger.beforeSchemaCheck()
+	if pmdoc.ServedSchema() != served {
+		var zero T
+		return zero, ErrSchemaChangedDuringWrite
+	}
+	ledger.schema = served
+	return again, nil
 }
 
-// underOneSchema runs operate under the schema served when it starts, which operate checks is
-// still the served one before it publishes or keeps what it made (schemaMovedFrom). Where an
-// install landed before that check, it runs operate once more under the schema served then, and a
-// second install during that run answers ErrSchemaChangedDuringRead. A read inside another read
-// runs under the outer read's schema and leaves the run again to it; a read inside a request's
-// write runs under the schema the write joined under and refuses the write where it moved.
+// UnderWriteSchema runs step, a schema-dependent step of the write joined on ctx, and runs it
+// once more where an install replaced the write's schema during it, as Join says; a second
+// install during that run answers ErrSchemaChangedDuringWrite. Outside a joined write it runs
+// step once.
+func UnderWriteSchema(ctx context.Context, step func() error) error {
+	err := step()
+	_, err = underWriteSchema(ctx, struct{}{}, err, func() (struct{}, error) { return struct{}{}, step() })
+	return err
+}
+
+func (l *Ledger) beforeSchemaCheck() {
+	if hook := l.service.commitHooks.beforeWriteSchemaCheck.Load(); hook != nil {
+		(*hook)()
+	}
+}
+
 func underOneSchema[T any](ctx context.Context, operate func(context.Context, pmdoc.Schema) (T, error)) (T, error) {
-	var zero T
 	if schema, pinned := ctx.Value(pinnedSchemaKey{}).(pmdoc.Schema); pinned {
 		return operate(ctx, schema)
 	}
-	if schema, joined := joinedSchema(ctx); joined {
-		result, err := operate(ctx, schema)
-		if errors.Is(err, errSchemaMoved) {
-			return zero, ErrSchemaChangedDuringWrite
-		}
-		return result, err
+	made, _, err := pmdoc.UnderOneSchema(func(schema pmdoc.Schema) (T, error) {
+		return operate(withPinnedSchema(ctx, schema), schema)
+	})
+	if errors.Is(err, pmdoc.ErrSchemaChangedTwice) {
+		return made, ErrSchemaChangedDuringRead
 	}
-	schema := pmdoc.ServedSchema()
-	result, err := operate(withPinnedSchema(ctx, schema), schema)
-	if !errors.Is(err, errSchemaMoved) {
-		return result, err
-	}
-	schema = pmdoc.ServedSchema()
-	result, err = operate(withPinnedSchema(ctx, schema), schema)
-	if errors.Is(err, errSchemaMoved) {
-		return zero, ErrSchemaChangedDuringRead
-	}
-	return result, err
+	return made, err
 }

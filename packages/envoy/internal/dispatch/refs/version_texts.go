@@ -3,7 +3,6 @@ package refs
 import (
 	"container/list"
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"sync"
@@ -39,51 +38,45 @@ type VersionTexts struct {
 
 func (c *VersionTexts) BlockText(ctx context.Context, q store.Queryer, artifactID string, version int, blockID string) (text string, held bool, err error) {
 	var stored *versions.Stored
-	for range 2 {
-		key := versionKey{artifactID: artifactID, version: version, schema: pmdoc.ServedSchema()}
-		texts, found := c.get(key)
-		if !found {
-			if stored == nil {
-				read, err := versions.Text(ctx, q, artifactID, version)
-				if err != nil {
-					return "", false, fmt.Errorf("read the markdown of version %d of %s: %w", version, artifactID, err)
-				}
-				stored = &read
+	texts, _, err := pmdoc.UnderOneSchema(func(schema pmdoc.Schema) (map[string]string, error) {
+		key := versionKey{artifactID: artifactID, version: version, schema: schema}
+		if texts, found := c.get(key); found {
+			return texts, nil
+		}
+		if stored == nil {
+			read, err := versions.Text(ctx, q, artifactID, version)
+			if err != nil {
+				return nil, fmt.Errorf("read the markdown of version %d of %s: %w", version, artifactID, err)
 			}
-			texts, found = c.parse(key, *stored)
+			stored = &read
 		}
-		if found {
-			text, held = texts[blockID]
-			return text, held, nil
-		}
+		return c.parse(key, *stored), nil
+	})
+	if err != nil {
+		return "", false, fmt.Errorf("read the blocks of version %d of %s: %w", version, artifactID, err)
 	}
-	return "", false, fmt.Errorf("read the blocks of version %d of %s: the block schema changed twice during the read; read them again", version, artifactID)
+	text, held = texts[blockID]
+	return text, held, nil
 }
 
 func (c *VersionTexts) Parses() uint64 {
 	return c.parses.Load()
 }
 
-func (c *VersionTexts) parse(key versionKey, stored versions.Stored) (texts map[string]string, kept bool) {
-	parsed, err, _ := c.parsing.Do(key.artifactID+"@"+strconv.Itoa(key.version)+"/"+strconv.FormatUint(key.schema.Serial(), 10), func() (any, error) {
+func (c *VersionTexts) parse(key versionKey, stored versions.Stored) map[string]string {
+	parsed, _, _ := c.parsing.Do(key.artifactID+"@"+strconv.Itoa(key.version)+"/"+strconv.FormatUint(key.schema.Serial(), 10), func() (any, error) {
 		if texts, found := c.get(key); found {
 			return texts, nil
 		}
 		texts := versionTextsOf(stored)
 		c.parses.Add(1)
-		if pmdoc.ServedSchema() != key.schema {
-			return nil, errVersionTextsSchemaMoved
+		if pmdoc.ServedSchema() == key.schema {
+			c.put(key, texts)
 		}
-		c.put(key, texts)
 		return texts, nil
 	})
-	if err != nil {
-		return nil, false
-	}
-	return parsed.(map[string]string), true
+	return parsed.(map[string]string)
 }
-
-var errVersionTextsSchemaMoved = errors.New("the block schema changed while the version's blocks were read")
 
 func (c *VersionTexts) get(key versionKey) (map[string]string, bool) {
 	c.mu.Lock()

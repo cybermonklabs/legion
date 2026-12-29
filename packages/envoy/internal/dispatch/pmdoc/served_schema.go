@@ -1,6 +1,16 @@
 package pmdoc
 
-import "sync/atomic"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"sync/atomic"
+)
+
+func contentDigest(source []byte) string {
+	sum := sha256.Sum256(source)
+	return hex.EncodeToString(sum[:])
+}
 
 // Schema is one block schema manifest this process installed. An installed manifest never
 // changes, so what is made under one (a rendering, a parse, a cached answer) can name it, and two
@@ -22,6 +32,35 @@ func (s Schema) Serial() uint64 {
 		return 0
 	}
 	return s.manifest.serial
+}
+
+// Digest names the content of the manifest s names, so two processes serving one schema give it
+// one Digest, where their Serials can differ; the zero Schema's is "".
+func (s Schema) Digest() string {
+	if s.manifest == nil {
+		return ""
+	}
+	return s.manifest.digest
+}
+
+// ErrSchemaChangedTwice answers work that two block schema installs overtook: one during its run
+// and one during its second run.
+var ErrSchemaChangedTwice = errors.New("the block schema changed twice during the work")
+
+// UnderOneSchema runs work under the schema served when it starts, and answers what work made
+// with that schema once the schema is still served when work returns, so nothing work read was
+// read under two schemas. Where an install landed during work, it runs work once more; a second
+// install during that run answers ErrSchemaChangedTwice.
+func UnderOneSchema[T any](work func(Schema) (T, error)) (T, Schema, error) {
+	for range 2 {
+		schema := ServedSchema()
+		made, err := work(schema)
+		if ServedSchema() == schema {
+			return made, schema, err
+		}
+	}
+	var zero T
+	return zero, Schema{}, ErrSchemaChangedTwice
 }
 
 var manifestSerials atomic.Uint64

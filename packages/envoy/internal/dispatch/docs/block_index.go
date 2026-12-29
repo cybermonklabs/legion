@@ -460,6 +460,7 @@ func (s *Service) windowDrift(ctx context.Context, cursors map[string]string, ti
 }
 
 func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string) (bool, error) {
+	schema := pmdoc.ServedSchema()
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -469,7 +470,17 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 	if err != nil {
 		return false, err
 	}
+	if s.overtaken(id, schema) {
+		return false, nil
+	}
 	return windowed, tx.Commit(ctx)
+}
+
+func (s *Service) overtaken(owner string, schema pmdoc.Schema) bool {
+	if s.beforeIndexCheck != nil {
+		s.beforeIndexCheck(owner)
+	}
+	return pmdoc.ServedSchema() != schema
 }
 
 var latestDocumentText = `
@@ -492,6 +503,7 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 			return false, nil
 		}
 	}
+	schema := pmdoc.ServedSchema()
 	markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, artifactID)
 	unreadable := false
 	switch {
@@ -546,6 +558,9 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	}
 	if err := refs.WriteDocumentWindows(ctx, tx, artifactID, markdown, blocks); err != nil {
 		return false, err
+	}
+	if s.overtaken(artifactID, schema) {
+		return false, nil
 	}
 	return true, tx.Commit(ctx)
 }

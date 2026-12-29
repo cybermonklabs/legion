@@ -29,16 +29,18 @@ type roomRendering struct {
 	instance  *roomInstance
 	sizeHolds *heldSizes
 
-	rendering *layoutRendering
-	fragment  *crdt.YXmlFragment
-	blocks    []roomBlock
-	asks      map[string]struct{}
-	seq       uint64
-	lastTaken takenRendering
-	scratch   noteScratch
-	notes     [][]byte
-	resident  residentRendering
-	verdict   atomic.Uint64
+	rendering   *layoutRendering
+	fragment    *crdt.YXmlFragment
+	blocks      []roomBlock
+	asks        map[string]struct{}
+	asksSchema  pmdoc.Schema
+	loadedUnder pmdoc.Schema
+	seq         uint64
+	lastTaken   takenRendering
+	scratch     noteScratch
+	notes       [][]byte
+	resident    residentRendering
+	verdict     atomic.Uint64
 
 	paths  *renderPathCounts
 	hooks  *commitHooks
@@ -295,6 +297,9 @@ type commitHooks struct {
 func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value any) {
 	served := pmdoc.ServedSchema()
 	r.rendering = r.heldRendering()
+	if r.asksSchema != served {
+		r.asks, r.asksSchema = nil, served
+	}
 	r.seq++
 	if r.instance != nil {
 		r.instance.delivery.committed.Store(r.seq)
@@ -356,7 +361,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 			r.finish(blocks, fragmentChanged, inFragment)
 			return note
 		}
-	case !inFragment && before.madeUnder(served):
+	case !inFragment && before.madeUnder(served) && r.asks != nil:
 		r.paths.noteUntouched.Add(1)
 		note.asks, note.verdict = r.asks, verdictInsideSchema
 		return note
@@ -699,6 +704,9 @@ func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFra
 		}
 		verdict := verdictOf(err)
 		r.rendering, r.asks = nil, nil
+		r.resident.mu.Lock()
+		r.resident.rendering = nil
+		r.resident.mu.Unlock()
 		r.measureVerdict(verdict, schema)
 		note.contentChanged, note.asks, note.verdict = true, nil, verdict
 		return
@@ -853,7 +861,7 @@ type pointRead struct {
 
 func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog, loaded *layoutRendering, tree *pmdoc.Node, renderErr error, schema pmdoc.Schema) *roomRendering {
 	fragment := live.GetXmlFragment(fragmentName)
-	rendering := &roomRendering{room: room, log: log, fragment: fragment, paths: &s.renderPaths, hooks: &s.commitHooks, logger: s.logger}
+	rendering := &roomRendering{room: room, log: log, fragment: fragment, loadedUnder: schema, paths: &s.renderPaths, hooks: &s.commitHooks, logger: s.logger}
 	rendering.rendering, rendering.resident.rendering = loaded, loaded
 	switch {
 	case loaded != nil:
@@ -865,7 +873,7 @@ func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog
 		blocks := appendChildBlocks(nil, view, fragment)
 		rendering.blocks = blocks
 		if loaded != nil {
-			rendering.asks = asksOfTree(view, blocks, tree)
+			rendering.asks, rendering.asksSchema = asksOfTree(view, blocks, tree), loaded.schema
 		}
 	})
 	listResident(&s.renderings, live, weak.Make(rendering))
