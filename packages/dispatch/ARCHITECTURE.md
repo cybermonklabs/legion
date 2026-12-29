@@ -179,16 +179,22 @@ Each concern goes through one module (paths under `web/src/`):
 
 ## What not to do
 
-- Do not import the editor stack (`prosemirror-*`, `yjs`, `y-prosemirror`, `y-protocols`, `@milkdown/*`, `@hocuspocus/*`) outside `features/doc/editor.ts`; this package declares none of it.
-  It comes through `@legion/proof-editor` and its entries (`@legion/proof-editor/testing` in tests), so editor code, and each fix of an editor gap, stays in `packages/proof-editor`.
-
-- Do not write a class into editor DOM, which ProseMirror reads as an edit; use `ProofEditorHandle` decorations.
-
 - Do not write Markdown into a `window.confirm` question: the browser draws it as plain text, so a command in it stands in quotes.
 
 - Do not hide a datalist's arrow without giving it a width of zero (`features/issue/RepoControl.tsx`): Chromium keeps the arrow's room in the box even where it draws none.
 
 - Do not draw the margin's comments in the order of their pages (`features/margin/useMarginItems.ts`): a reply moves its thread to another page, so the margin sorts what it reads by time.
+
+- Do not import the editor stack (`prosemirror-*`, `yjs`, `y-prosemirror`, `y-protocols`, `@milkdown/*`, `@hocuspocus/*`) outside `features/doc/editor.ts`; this package declares none of it.
+  It comes through `@legion/proof-editor` and its entries (`@legion/proof-editor/testing` in tests), so editor code, and each fix of an editor gap, stays in `packages/proof-editor`.
+
+- Do not write a class into editor DOM, which ProseMirror reads as an edit; use `ProofEditorHandle` decorations.
+
+- Do not load a script or a worker from outside the build or from a `blob:` address, load an image or a font from another site, or turn text into code (`eval`, `new Function`).
+  The server sends each page a policy that refuses them (`packages/envoy/internal/dispatch/routes/page_headers.go`), and the page then lacks that part with no error of its own.
+  A worker follows the policy of its own script, which alone may compile WebAssembly.
+  A form that the browser sends by itself may not lead to another site, also not through a redirect: the server answers it with a page that goes on (`writeOnwardPage` in `github_link.go` beside that file).
+  A Vite development server sends no policy, so only the browser suite shows a refusal (`e2e/csp.e2e.ts`).
 
 ## Build and deploy
 
