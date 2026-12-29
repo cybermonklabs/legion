@@ -1293,7 +1293,7 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	if unfinished {
 		limited, secondary = c.cutOffGraphQLLimit(status, header, body)
 	} else {
-		limited, secondary = readGraphQLLimitEvidence(status, body).pacingLimit(status, header, body, c.limitNow())
+		limited, secondary = readGraphQLLimitEvidence(http.StatusOK, body).pacingLimit(status, header, body, c.limitNow())
 	}
 	if limited == nil {
 		return body, status, header, times, nil
