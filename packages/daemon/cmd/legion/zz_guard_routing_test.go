@@ -158,18 +158,20 @@ func instrumentHooksForProbe(t *testing.T, pluginDir, probePath string) {
 	qd := q(probePath + ".diag")
 	qs := q(probePath + ".diag.js")
 	// Shell wrapper: save PLUGIN_DATA, capture stdin, run the real hook with
-	// original stdin (teeing stdout), capture exit code, run the diagnostic
-	// extractor, clean up temp files, preserve the hook's exit code.
+	// original stdin (capturing stdout and stderr separately), run the
+	// diagnostic extractor, clean up temp files, preserve the hook's exit code.
 	instrumentedCmd := strings.Join([]string{
 		`printf '%s' "$PLUGIN_DATA" > ` + qp + ` 2>/dev/null`,
 		`_in=` + qp + `.in.$$`,
 		`_out=` + qp + `.out.$$`,
+		`_err=` + qp + `.err.$$`,
 		`cat > "$_in"`,
-		originalCmd + ` < "$_in" > "$_out"`,
+		originalCmd + ` < "$_in" > "$_out" 2>"$_err"`,
 		`_rc=$?`,
 		`cat "$_out"`,
-		`bun ` + qs + ` "$_in" "$_out" "$_rc" >> ` + qd + ` 2>/dev/null`,
-		`rm -f "$_in" "$_out"`,
+		`cat "$_err" >&2`,
+		`bun ` + qs + ` "$_in" "$_out" "$_err" "$_rc" >> ` + qd + ` 2>/dev/null`,
+		`rm -f "$_in" "$_out" "$_err"`,
 		`exit "$_rc"`,
 	}, "; ")
 	serializedOrig, _ := json.Marshal(originalCmd)
@@ -190,23 +192,25 @@ func instrumentHooksForProbe(t *testing.T, pluginDir, probePath string) {
 }
 
 // writeDiagScript creates the diagnostic extractor script that the hook
-// wrapper calls after each invocation. It parses the hook's stdin JSON and
-// stdout to record booleans and counts only. It replicates the rolloutThreadId
-// logic from codex-tool-hook.ts: parsing the rollout filename with the same
-// regex and date validation, then comparing the extracted thread UUID against
-// the session_id.
+// wrapper calls after each invocation. It parses the hook's stdin JSON,
+// stdout and stderr to record booleans and counts only. It replicates the
+// rolloutThreadId logic from codex-tool-hook.ts and also checks whether the
+// inbox path the hook would construct (using encodeURIComponent) has waiting
+// files at the time of the call.
 func writeDiagScript(t *testing.T, probePath, sessionID, canary string) {
 	t.Helper()
 	sid, _ := json.Marshal(sessionID)
 	can, _ := json.Marshal(canary)
-	script := fmt.Sprintf(`const { basename } = require("path");
+	script := fmt.Sprintf(`const { basename, join } = require("path");
 const fs = require("fs");
 const inp = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const out = fs.readFileSync(process.argv[3], "utf8");
-const rc = parseInt(process.argv[4], 10);
+let hookStderr = "";
+try { hookStderr = fs.readFileSync(process.argv[4], "utf8"); } catch {}
+const rc = parseInt(process.argv[5], 10);
 const UUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
 const ROLLOUT_FILE_NAME = new RegExp(
-  ` + "`" + `^rollout-(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2})-(\\d{2})-(\\d{2})-(${UUID})(?:_${UUID})?\\.jsonl(?:\\.zst)?$` + "`" + `
+  `+"`"+`^rollout-(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2})-(\\d{2})-(\\d{2})-(${UUID})(?:_${UUID})?\\.jsonl(?:\\.zst)?$`+"`"+`
 );
 function rolloutThreadId(tp) {
   if (typeof tp !== "string") return undefined;
@@ -222,15 +226,30 @@ function rolloutThreadId(tp) {
   return valid ? thread.toLowerCase() : undefined;
 }
 const parentSID = %s;
+const canaryStr = %s;
 const threadFromPath = rolloutThreadId(inp.transcript_path);
+// Replicate codexInboxDirectory: join(pluginData, "codex-inbox", encodeURIComponent(sessionId))
+const pluginData = process.env.PLUGIN_DATA || process.env.CLAUDE_PLUGIN_DATA || "";
+const hookSessionId = typeof inp.session_id === "string" ? inp.session_id : "";
+const encodedSid = encodeURIComponent(hookSessionId);
+const inboxWaiting = pluginData ? join(pluginData, "codex-inbox", encodedSid, "waiting") : "";
+let waitingCount = 0;
+try {
+  if (inboxWaiting) waitingCount = fs.readdirSync(inboxWaiting).filter(n => n.endsWith(".json")).length;
+} catch {}
 const d = {
   agent_id_nonempty: typeof inp.agent_id === "string" && inp.agent_id !== "",
   session_is_parent: inp.session_id === parentSID,
   rollout_thread_matches: threadFromPath === parentSID.toLowerCase(),
   rollout_thread_valid: threadFromPath !== undefined,
-  canary_in_output: out.includes(%s),
+  canary_in_output: out.includes(canaryStr),
   tool_name: typeof inp.tool_name === "string" ? inp.tool_name : "",
   exit: rc,
+  hook_stderr_nonempty: hookStderr.length > 0,
+  hook_stderr_has_error: hookStderr.toLowerCase().includes("error"),
+  sid_encoded_differs: encodedSid !== hookSessionId,
+  waiting_files_at_hook: waitingCount,
+  has_plugin_data: pluginData.length > 0,
 };
 process.stdout.write(JSON.stringify(d) + "\n");
 `, string(sid), string(can))
@@ -248,6 +267,11 @@ type diagEntry struct {
 	CanaryInOutput     bool   `json:"canary_in_output"`
 	ToolName           string `json:"tool_name"`
 	Exit               int    `json:"exit"`
+	HookStderrNonempty bool   `json:"hook_stderr_nonempty"`
+	HookStderrHasError bool   `json:"hook_stderr_has_error"`
+	SidEncodedDiffers  bool   `json:"sid_encoded_differs"`
+	WaitingFilesAtHook int    `json:"waiting_files_at_hook"`
+	HasPluginData      bool   `json:"has_plugin_data"`
 }
 
 func parseDiag(t *testing.T, probePath string) []diagEntry {
@@ -716,20 +740,23 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	diag := parseDiag(t, dataProbe)
 	t.Logf("diagEntries=%d", len(diag))
 	for i, e := range diag {
-		t.Logf("diag[%d]: agent_id_nonempty=%t session_is_parent=%t rollout_thread_matches=%t rollout_thread_valid=%t canary_in_output=%t tool=%s exit=%d",
-			i, e.AgentIDNonempty, e.SessionIsParent, e.RolloutThreadMatch, e.RolloutThreadValid, e.CanaryInOutput, e.ToolName, e.Exit)
+		t.Logf("diag[%d]: agent_id=%t session_parent=%t thread_match=%t thread_valid=%t canary_out=%t tool=%s exit=%d stderr=%t stderr_err=%t sid_enc=%t waiting=%d plugin=%t",
+			i, e.AgentIDNonempty, e.SessionIsParent, e.RolloutThreadMatch, e.RolloutThreadValid,
+			e.CanaryInOutput, e.ToolName, e.Exit,
+			e.HookStderrNonempty, e.HookStderrHasError, e.SidEncodedDiffers,
+			e.WaitingFilesAtHook, e.HasPluginData)
 	}
 
-	// At least one diagnostic entry must come from the exec_command tool calls
-	// we explicitly issued (root_probe, child_probe, or postchild_probe).
-	var diagFromProbe int
+	// At least one diagnostic entry must come from the Bash tool calls
+	// (the native PostToolUse event name for exec_command).
+	var diagFromBash int
 	for _, e := range diag {
-		if e.ToolName == "exec_command" {
-			diagFromProbe++
+		if e.ToolName == "Bash" {
+			diagFromBash++
 		}
 	}
-	if diagFromProbe == 0 {
-		t.Error("no diagnostic entries from exec_command tool calls")
+	if diagFromBash == 0 {
+		t.Error("no diagnostic entries from Bash tool calls")
 	}
 
 	if gotHelperReqs < 2 {
