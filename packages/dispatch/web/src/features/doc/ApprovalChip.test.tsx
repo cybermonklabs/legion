@@ -2852,3 +2852,32 @@ test("the Reviews dialog hands the focus of a link in it to its error's Retry wh
     reviews.mockRestore();
   }
 });
+
+test("Retry of reviews that never loaded stays in the Reviews dialog, held and with the focus, while its read is out", async () => {
+  const user = userEvent.setup();
+  const reviews = spyOn(api, "listArtifactReviews").mockRejectedValue(noAnswer());
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const doc = artifact({ latest_version: 3, state: "changes_requested", version: 3 });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ApprovalChip artifact={doc} read={["artifact", doc.id]} variant="header" />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: /^Changes requested/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Reviews" });
+    const retry = await within(dialog).findByRole("button", { name: "Retry" });
+    reviews.mockImplementation(() => new Promise<never>(() => {}));
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(retry).toHaveFocus();
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+  } finally {
+    view.unmount();
+    client.clear();
+    reviews.mockRestore();
+  }
+});

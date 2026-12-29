@@ -9,7 +9,7 @@ import {
   isCapExceeded,
   isSpecFormRefusal,
 } from "../../api/client";
-import { usePageRead, useReadState } from "../../api/page-error";
+import { readFailed, usePageRead, useReadState } from "../../api/page-error";
 import { readWithinBound } from "../../api/read-bound";
 import type { Artifact, ArtifactApproval } from "../../api/types";
 import { pressOfWrite, useFocusLossOwner, type WritePress } from "../../components/focus-place";
@@ -199,12 +199,12 @@ function ReviewsDialog({
               Close
             </button>
           </div>
-          {reviews.isPending ? (
+          {readFailed(reviews) ? (
+            <SectionError message="Could not load reviews." reads={[read]} />
+          ) : reviews.data === undefined ? (
             <p className={`text-sm ${page === null ? textMutedOnSurface : ON_PAGE.pending}`}>
               Loading reviews…
             </p>
-          ) : reviews.isError ? (
-            <SectionError message="Could not load reviews." reads={[read]} />
           ) : reviews.data.length === 0 ? (
             <p className={`text-sm ${page === null ? textMutedOnSurface : ON_PAGE.pending}`}>
               No reviews yet.

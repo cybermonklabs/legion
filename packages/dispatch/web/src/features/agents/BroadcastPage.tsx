@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../../api/client";
-import { usePageRead } from "../../api/page-error";
+import { readFailed, usePageRead } from "../../api/page-error";
 import { broadcastQuery } from "../../api/queries";
 import { useReadBound } from "../../api/read-bound";
 import type {
@@ -195,15 +195,16 @@ export function BroadcastPage(): ReactNode {
   const broadcast = useQuery(broadcastQuery(id));
   const read = usePageRead(broadcastQuery(id).queryKey, broadcast);
 
-  if (broadcast.isPending) return <LoadingSkeleton label="Loading broadcast" />;
-  if (broadcast.isError) {
+  if (readFailed(broadcast)) {
     return (
       <SectionError
-        message={`Could not load this broadcast: ${broadcast.error instanceof Error ? broadcast.error.message : "network error"}`}
+        message={`Could not load this broadcast: ${read.error instanceof Error ? read.error.message : "network error"}`}
         reads={[read]}
       />
     );
   }
+
+  if (broadcast.data === undefined) return <LoadingSkeleton label="Loading broadcast" />;
 
   const sent = broadcast.data;
   const recipients = sent.recipients ?? [];

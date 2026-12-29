@@ -13,7 +13,7 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
-import { usePageReads } from "../../api/page-error";
+import { readFailed, usePageReads } from "../../api/page-error";
 import { agentMessagesQuery, userAgentStateQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
@@ -434,14 +434,14 @@ function AgentMessageList({
       if (next !== null) storeAgentState(queryClient, agent.session_id, next);
     },
   });
-  if (messages.isPending || agentState.isPending) return null;
-  if (messages.isError || agentState.isError) {
+  if (readFailed(messages) || readFailed(agentState)) {
     return (
       <div className="mt-3">
         <SectionError message={CONVERSATION_NOT_LOADED} reads={reads} />
       </div>
     );
   }
+  if (messages.isPending || agentState.isPending) return null;
   if (all.length === 0) return null;
   const row = (read: MessageRead) => (
     <AgentTargetedMessage

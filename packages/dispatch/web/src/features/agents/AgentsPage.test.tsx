@@ -33,7 +33,7 @@ import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
-import { refusal } from "../../__tests__/kept-page";
+import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { listOf, panelOf, pickNamed, textBoxes } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
@@ -6233,3 +6233,30 @@ test.each([
     }
   }
 );
+
+test("Retry of an agent's exchanges that never loaded stays, held and with the focus, while its read is out", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents({
+    listedAgents: steerCapableAgents(),
+    queryClient: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
+  });
+  page.listAgentMessages.mockRejectedValue(noAnswer());
+  try {
+    const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
+    await expand(user, planner, "Planner");
+    const words = await within(planner).findByText("Could not load this conversation.");
+    const error = words.closest<HTMLElement>('[role="alert"]');
+    if (error === null) throw new Error("the failed conversation stands in no alert");
+    const retry = within(error).getByRole("button", { name: "Retry" });
+    page.listAgentMessages.mockImplementation(() => new Promise<never>(() => {}));
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(retry).toHaveFocus();
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+  } finally {
+    page.view.unmount();
+    page.queryClient.clear();
+    page.restore();
+  }
+});

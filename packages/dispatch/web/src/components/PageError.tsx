@@ -10,18 +10,18 @@ import {
 import { QueryError } from "./QueryError";
 
 export function useErrorControl(
-  reads: readonly Pick<PageRead, "replaced" | "stateNow">[],
+  reads: readonly Pick<PageRead, "hash" | "replaced" | "stateNow">[],
   stands: (read: ReadState) => boolean = ({ replaced }) => replaced
 ): RefCallback<HTMLElement> {
   const goes = useFocusOfReplaced();
   const standsNow = useRef<() => boolean>(() => false);
   standsNow.current = () => reads.some((read) => stands(read.stateNow()));
   const drawn = useRef<HTMLElement | null>(null);
-  const replaced = useRef<readonly boolean[]>([]);
+  const replaced = useRef<ReadonlySet<string>>(new Set());
   useLayoutEffect(() => {
     const before = replaced.current;
-    replaced.current = reads.map((read) => read.replaced);
-    const oneMore = replaced.current.some((now, at) => now && before[at] !== true);
+    replaced.current = new Set(reads.flatMap((read) => (read.replaced ? [read.hash] : [])));
+    const oneMore = [...replaced.current].some((hash) => !before.has(hash));
     if (!oneMore) return;
     if (drawn.current === null) oweFocusOfReplaced(goes.current);
     else takeFocusOfReplaced(drawn.current, goes.current);

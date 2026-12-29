@@ -4420,6 +4420,36 @@ test.each(["the comment's own read is refused too", "another pinned read has no 
   }
 );
 
+test("a pinned comment that goes beside the standing error of another one moves nobody", async () => {
+  const [first, second] = ["comment-first", "comment-second"];
+  const page = await openPinnedComments(userEvent.setup(), [
+    `comment:${first}`,
+    `comment:${second}`,
+  ]);
+  page.ownRead.mockImplementation(async (id) => {
+    if (id !== first) throw new ApiError(404, { error: "not yours" });
+    return { comment: { ...comment, id } } as Awaited<ReturnType<typeof api.getComment>>;
+  });
+  try {
+    const held = await page.open(0);
+    expect(held).toHaveFocus();
+    expect(retryBeside(PINNED_ERROR)).toBeInTheDocument();
+    spyOn(api, "getMyState").mockResolvedValue({
+      [issue.key]: {
+        dismissed: [`pinned_items:comment:${second}`],
+        last_read_seq: 0,
+        pinned: false,
+        seq: 1,
+      },
+    });
+    await page.readAgain(["user-state"]);
+    expect(held).not.toBeInTheDocument();
+    expect(document.body).toHaveFocus();
+  } finally {
+    page.restore();
+  }
+});
+
 test("a pinned comment of another document, refused after the comments, hands the focus to the Retry that stands by then", async () => {
   const elsewhere = { ...comment, id: "comment-elsewhere" };
   const page = await openPinnedComments(userEvent.setup(), [

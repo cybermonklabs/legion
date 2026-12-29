@@ -1113,7 +1113,7 @@ export function armAcceptedHandOff(
 }
 
 export function armAcceptedPress(control: Element): void {
-  typedSinceSave.delete(control);
+  if (!readerActs) typedSinceSave.delete(control);
   armAcceptedHandOff(control);
   if (armed?.control === control) armed.watchControl();
 }

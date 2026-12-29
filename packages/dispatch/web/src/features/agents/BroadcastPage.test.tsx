@@ -8,7 +8,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { holdNotifications } from "../../__tests__/commits";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
-import { refusal } from "../../__tests__/kept-page";
+import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
@@ -528,3 +528,28 @@ test.each([
     }
   }
 );
+
+test("Retry of a broadcast that never loaded stays, held and with the focus, while its read is out", async () => {
+  const user = userEvent.setup();
+  const page = renderBroadcast(
+    broadcast([attempt({ state: "sent" })]),
+    undefined,
+    {},
+    agents,
+    new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+  );
+  try {
+    page.getBroadcast.mockRejectedValue(noAnswer());
+    await act(() => page.queryClient.resetQueries({ queryKey: ["broadcast"] }));
+    const retry = within(await screen.findByRole("alert")).getByRole("button", { name: "Retry" });
+    page.getBroadcast.mockImplementation(() => new Promise<never>(() => {}));
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(retry).toHaveFocus();
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});

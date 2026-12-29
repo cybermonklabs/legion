@@ -445,7 +445,7 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
       <PinnedTab
         conversations={items.pinnedConversations}
         events={items.pinned}
-        reads={[]}
+        reads={items.pinnedReads}
         onUnpin={() => {}}
         onUnpinConversation={() => {}}
         pinnedIds={items.pinnedIds}

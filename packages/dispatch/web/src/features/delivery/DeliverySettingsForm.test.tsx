@@ -1212,6 +1212,27 @@ test("a reader who types on in the field they saved from is not moved to Retry w
   }
 });
 
+test("a reader whose Enter in another field saves nothing is not moved to Retry when the Save's refresh fails", async () => {
+  const user = userEvent.setup();
+  const form = renderHeldReread();
+  try {
+    await form.save(user, () => field("Deploy workflow"));
+    await user.type(field("Deploy repository"), " not valid !");
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    const flushFrames = holdFrames();
+    let retry: HTMLElement;
+    try {
+      retry = await form.failReread(flushFrames);
+    } finally {
+      await flushFrames();
+    }
+    expect(focusedName(retry, "Retry")).toBe("BODY");
+  } finally {
+    form.release();
+  }
+});
+
 test("clicking back into a field without submitting hands focus to Retry when the first Save's refresh fails", async () => {
   const user = userEvent.setup();
   const form = renderHeldReread();

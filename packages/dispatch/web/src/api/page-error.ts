@@ -1,4 +1,5 @@
 import {
+  hashKey,
   notifyManager,
   type QueryClient,
   type QueryKey,
@@ -57,6 +58,7 @@ type PageQuery = Pick<
 export type PageRead = ReadState &
   Pick<PageQuery, "fetchStatus" | "refetch"> & {
     readonly ended: { readonly error: unknown };
+    readonly hash: string;
     readonly stateNow: () => ReadState;
   };
 
@@ -75,6 +77,7 @@ export function usePageReads(
     ...stateOf(failedRead(client, queryKeys[at] ?? []), data !== undefined),
     ended: { error },
     fetchStatus,
+    hash: hashKey(queryKeys[at] ?? []),
     refetch,
     stateNow: () => readState(client, queryKeys[at] ?? []),
   }));
