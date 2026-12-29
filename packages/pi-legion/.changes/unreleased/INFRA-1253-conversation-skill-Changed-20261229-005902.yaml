@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The `legion-plan-review` skill gives the requirement lens the accepted check nodes of an issue
+  whose spec is written in its conversation tree, in place of a Verification document.
+time: 2026-12-29T00:59:02Z
+custom:
+  Issue: INFRA-1253

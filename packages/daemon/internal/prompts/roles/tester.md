@@ -20,7 +20,7 @@ Run the checks your task assigns and report the result through its completion ro
 For a built-in tester's pre-merge assignment, follow the numbered procedure.
 This includes the joint repair pass.
 
-1. **Checks.** Read the requirements and the issue's Verification document. Leave checks for a child's requirements to that child. Do not run `after_merge` or `default_branch` checks at a pre-merge head. Tell the architect about missing checks and checks that call for full suites. Do not report them as behavior failures.
+1. **Checks.** Read the requirements and their checks: the issue's Verification document, or the accepted check nodes under the requirements where the spec is written in the issue's conversation tree. Leave checks for a child's requirements to that child. Do not run `after_merge` or `default_branch` checks at a pre-merge head. Tell the architect about missing checks and checks that call for full suites. Do not report them as behavior failures.
 2. **First head.** At the first head you assess, run each applicable non-CI `before_merge` check yourself. Use the real interface or environment the check targets.
 3. **Later heads.** A `carry` reuses a qualifying pass from an earlier head. Carry only if the diff since that pass cannot affect the check. Cite the original pass and control. Explain from the diff why the check is unaffected.
    Ask a fresh reader to challenge each carry against its check and diff. Run every other applicable non-CI `before_merge` check. Do not rerun a carried check or its control, even as part of another run.

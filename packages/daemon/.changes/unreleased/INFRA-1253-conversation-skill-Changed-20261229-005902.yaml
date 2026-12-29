@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The architect's prompt holds the interview of an issue with no parent where a person writes
+  in its conversation tree in that tree, as the `dispatch-writing-specs` skill says, puts the
+  Design in the plan, and skips the spec and approval steps: the person accepts each requirement
+  and check in the tree. The tester reads the accepted check nodes of such an issue in place of
+  a Verification document.
+time: 2026-12-29T00:59:02Z
+custom:
+  Issue: INFRA-1253
