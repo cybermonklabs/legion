@@ -22,6 +22,13 @@ test("a compact secondary button keeps the narrow-screen target and native focus
   expect(button.hasAttribute("data-design-focus")).toBe(false);
 });
 
+test("a small secondary button keeps the native focus outline", () => {
+  render(<Button variant="secondary-small">Details</Button>);
+  const button = screen.getByRole("button", { name: "Details" });
+  expect(button.hasAttribute("data-design-focus")).toBe(false);
+  expect(button.className).not.toContain("outline");
+});
+
 test.each([
   ["link", ["text-primary", "dark:text-accent"]],
   ["link-danger", ["text-danger"]],
