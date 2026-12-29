@@ -46,8 +46,9 @@ Four questions exist for every language:
   Give them as a value: `{"value": [{"unit": "upper"}, {"unit": "count", "needs": ["upper"]}]}`.
   For a unit with `"makes": true` the engine asks `{"units": "<its name>"}` once it is settled.
   Use this if running a unit decides which units there are or what they need.
-  A unit that has no result yet can say where its run writes, as its outputs are named: `"writes": ["out/new.txt"]`.
-  A status then says that a unit that read there, and that nothing orders after it, waits for it; without `writes`, nobody waits for a unit that never ran.
+  A unit can say where its run, or a run of the units that it makes, can write or remove something beyond the outputs of its results, as outputs are named: `"writes": ["out/new.txt"]`.
+  Do so for a unit that never ran, and for one that makes others and removes the outputs of those that it no longer makes.
+  A unit that read there is then decided after it, unless the two wait for each other, and a status says that it waits for it; without `writes`, nobody waits for a unit that never ran.
   The engine asks for all units when it starts and again when everything ran, and not in between.
 
 - `{"asks": "upper"}`: which questions are known to matter before this unit runs, and whether they are all: `{"value": {"asks": [{"file": "lines.txt"}], "complete": true}}`.

@@ -15,6 +15,10 @@ use std::rc::Rc;
 /// The number of a unit that makes something.
 type MakerNo = u32;
 
+/// Set in the number of a maker of a place that the plug-in named ([`Unit::writes`]), and not of one that a result names.
+/// A unit that reads such a place is ordered after it, which a read that only turned out so never is.
+const SAID: MakerNo = 1 << 31;
+
 /// The makers of a directory and of those above it. `None` where there is none, as for most.
 type Above = Option<Rc<[MakerNo]>>;
 
@@ -93,7 +97,8 @@ pub struct Reads {
 
 impl Reads {
     /// The units that make something that each of these units asked about by its path when it ran, as far as the results of
-    /// all these units say what each makes. Every result counts that a decision can use, since an older one can come back.
+    /// all these units say what each makes, and the plug-in where each writes ([`Unit::writes`]). Every result counts that a
+    /// decision can use, since an older one can come back. Each with whether the plug-in says that it writes there.
     ///
     /// A maker that was named in an earlier call still counts. Whoever orders the units leaves out one that is no more.
     pub fn of<'u>(
@@ -102,8 +107,9 @@ impl Reads {
         world: &World,
         units: &[Unit],
         makers: impl Iterator<Item = &'u str>,
-    ) -> BTreeMap<String, BTreeSet<String>> {
+    ) -> BTreeMap<String, BTreeMap<String, bool>> {
         makers.for_each(|maker| self.take(store, world, maker));
+        units.iter().for_each(|unit| self.take_writes(world, unit));
         let mut reads = BTreeMap::new();
         if self.made.is_empty() {
             return reads;
@@ -114,7 +120,7 @@ impl Reads {
         }
         let mut ways = Ways::new(world);
         for unit in units {
-            let (mut lists, mut found) = (Set::default(), BTreeSet::new());
+            let (mut lists, mut found) = (Set::default(), BTreeSet::<MakerNo>::new());
             for list in records(store, &unit.unit).flat_map(|record| &record.notes) {
                 // Records share lists.
                 if !lists.insert(list.as_ptr()) {
@@ -128,10 +134,16 @@ impl Reads {
                     found.extend(&self.of[&question].falls);
                 }
             }
-            let found = found.into_iter().map(|maker| self.makers.get(maker)).filter(|maker| **maker != unit.unit);
-            let found: BTreeSet<String> = found.cloned().collect();
-            if !found.is_empty() {
-                reads.insert(unit.unit.clone(), found);
+            let mut makers: BTreeMap<String, bool> = BTreeMap::new();
+            for maker in found {
+                let name = self.makers.get(maker & !SAID);
+                if *name == unit.unit {
+                    continue;
+                }
+                *makers.entry(name.clone()).or_default() |= maker & SAID != 0;
+            }
+            if !makers.is_empty() {
+                reads.insert(unit.unit.clone(), makers);
             }
         }
         reads
@@ -146,7 +158,8 @@ impl Reads {
         makers: impl Iterator<Item = &'u str>,
     ) -> Vec<String> {
         makers.for_each(|maker| self.take(store, world, maker));
-        self.falls(at).into_iter().map(|maker| self.makers.get(maker).clone()).collect()
+        let falls: BTreeSet<MakerNo> = self.falls(at).into_iter().map(|maker| maker & !SAID).collect();
+        falls.into_iter().map(|maker| self.makers.get(maker).clone()).collect()
     }
 
     /// How many questions were compared with the outputs of the project, each time that it was done.
@@ -166,6 +179,26 @@ impl Reads {
         for kept in done.flat_map(|record| record.outputs.values()) {
             let Kept::Path(path, _) = kept else { continue };
             let Some(at) = world.places().at(path) else { continue };
+            for at in ways.of_output(&at).as_output() {
+                if self.made.entry(at.to_owned()).or_default().insert(maker) {
+                    self.of.values_mut().for_each(|one| one.add(maker, at));
+                    self.above.clear();
+                }
+            }
+        }
+    }
+
+    /// Takes the places at which the plug-in says that a run of this unit, or of those that it makes, can write
+    /// ([`Unit::writes`]), as if a result of it named them, with [`SAID`]. They count for who reads from whom, and for nothing
+    /// else.
+    fn take_writes(&mut self, world: &World, unit: &Unit) {
+        if unit.writes.is_empty() {
+            return;
+        }
+        let maker = self.makers.number(unit.unit.clone()) | SAID;
+        let mut ways = Ways::new(world);
+        for below in &unit.writes {
+            let Some(at) = world.places().at(below) else { continue };
             for at in ways.of_output(&at).as_output() {
                 if self.made.entry(at.to_owned()).or_default().insert(maker) {
                     self.of.values_mut().for_each(|one| one.add(maker, at));

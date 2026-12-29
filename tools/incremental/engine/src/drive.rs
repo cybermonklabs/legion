@@ -191,8 +191,8 @@ fn statuses(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, N
 
 /// Of the units that hold, or that the run puts back, each that reads where a unit writes that can run in this run waits
 /// for it, and in turn each that reads where that one writes. Nothing orders the two ([`Engine::reads_from`]): the run
-/// decides the one before the other writes there, or after. A unit writes at the places of its results, or, where it has
-/// none, at those that the plug-in says ([`Unit::writes`]); where it says none, nobody waits for it. Where every unit
+/// decides the one before the other writes there, or after. A unit writes at the places of its results, and at those that
+/// the plug-in says ([`Unit::writes`]); where it has no result and says none, nobody waits for it. Where every unit
 /// holds, nothing writes, and nothing is compared.
 fn unordered(engine: &Engine, plan: &Plan, now: &mut BTreeMap<String, Now>) {
     let is_settled = |is: &Now| matches!(is, Now::Holds(_) | Now::Restores(..) | Now::Unplaced(_));

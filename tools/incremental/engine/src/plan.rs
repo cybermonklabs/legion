@@ -16,18 +16,32 @@ pub struct Plan {
     held_back: Vec<No>,
 }
 
+/// Why a unit waits for another.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wait {
+    /// It needs it.
+    Needs,
+    /// It reads where the plug-in says that the other one writes ([`Unit::writes`]).
+    Said,
+    /// It only turned out to read from it.
+    Reads,
+}
+
 struct Planned {
     unit: Unit,
-    /// The units from which it only turned out to read.
+    /// The units from which it reads and does not need them: where the plug-in says that they write, or where it only
+    /// turned out so.
     reads: Vec<No>,
     is_needed: bool,
     is_decided: bool,
     /// How many units it still waits for, which it needs.
     waits: usize,
+    /// How many it still waits for where the plug-in says that they write.
+    waits_said: usize,
     /// How many it still waits for from which it only turned out to read.
     waits_to_read: usize,
-    /// The units that wait for it, and whether they need it.
-    behind: Vec<(No, bool)>,
+    /// The units that wait for it, and why.
+    behind: Vec<(No, Wait)>,
     /// Itself, until it has an end, and the units that it made and that are not settled.
     open: usize,
     maker: Option<No>,
@@ -36,13 +50,13 @@ struct Planned {
 }
 
 impl Plan {
-    /// Adds the units that this one made, or those of the project. `reads` has the units from which each one turned out to
-    /// read.
+    /// Adds the units that this one made, or those of the project. `reads` has the units from which each one reads, each
+    /// with whether the plug-in says that it writes there ([`Unit::writes`]); else it only turned out so.
     pub fn add(
         &mut self,
         maker: Option<&str>,
         units: Vec<Unit>,
-        reads: &BTreeMap<String, BTreeSet<String>>,
+        reads: &BTreeMap<String, BTreeMap<String, bool>>,
         wanted: impl Fn(&str) -> bool,
     ) -> Result<()> {
         let maker = maker.map(|maker| self.number(maker)).transpose()?;
@@ -57,6 +71,7 @@ impl Plan {
                 is_needed: false,
                 is_decided: false,
                 waits: 0,
+                waits_said: 0,
                 waits_to_read: 0,
                 behind: Vec::new(),
                 open: 1,
@@ -87,16 +102,16 @@ impl Plan {
             let needs =
                 self.all[no].unit.needs.iter().map(|need| self.number(need)).collect::<Result<BTreeSet<No>>>()?;
             let reads = reads.get(&self.all[no].unit.unit).into_iter().flatten();
-            let reads: BTreeSet<No> = reads.filter_map(|unit| self.by_name.get(unit).copied()).collect();
-            for (other, is_need) in
-                needs.iter().map(|need| (*need, true)).chain(reads.difference(&needs).map(|other| (*other, false)))
-            {
+            let reads = reads.filter_map(|(unit, said)| Some((*self.by_name.get(unit)?, *said)));
+            let reads: BTreeMap<No, bool> = reads.filter(|(other, _)| !needs.contains(other)).collect();
+            let reads = reads.into_iter().map(|(other, said)| (other, if said { Wait::Said } else { Wait::Reads }));
+            for (other, wait) in needs.iter().map(|need| (*need, Wait::Needs)).chain(reads) {
                 if self.all[other].open == 0 || !self.all[other].is_needed || self.made(no, other) {
                     continue;
                 }
-                self.all[other].behind.push((no, is_need));
-                *self.count(no, is_need) += 1;
-                if !is_need {
+                self.all[other].behind.push((no, wait));
+                *self.count(no, wait) += 1;
+                if wait != Wait::Needs {
                     self.all[no].reads.push(other);
                 }
             }
@@ -114,24 +129,33 @@ impl Plan {
         std::iter::successors(self.all[no].maker, |no| self.all[*no].maker).any(|one| one == maker)
     }
 
-    fn count(&mut self, no: No, is_need: bool) -> &mut usize {
+    fn count(&mut self, no: No, wait: Wait) -> &mut usize {
         let one = &mut self.all[no];
-        if is_need { &mut one.waits } else { &mut one.waits_to_read }
+        match wait {
+            Wait::Needs => &mut one.waits,
+            Wait::Said => &mut one.waits_said,
+            Wait::Reads => &mut one.waits_to_read,
+        }
     }
 
     fn look(&mut self, no: No) {
         let one = &self.all[no];
-        if one.waits + one.waits_to_read == 0 && !one.is_decided {
+        if one.waits + one.waits_said + one.waits_to_read == 0 && !one.is_decided {
             self.ready.push(no);
         }
     }
 
-    /// Takes the units that are ready. Where there is none and nothing runs, these are the units that wait only for what
-    /// they turned out to read: two of them can wait for each other.
+    /// Takes the units that are ready. Where there is none and nothing runs, units wait for each other, and one of them
+    /// reads from another without needing it: these are the units that wait only for what they turned out to read, or, where
+    /// there is none, those that wait also where the plug-in says that another one writes.
     pub fn take(&mut self, is_idle: bool) -> Vec<Unit> {
         if self.ready.is_empty() && self.held_back.is_empty() && is_idle {
-            let waits = |one: &Planned| one.is_needed && !one.is_decided && one.waits == 0;
+            let open = |one: &Planned| one.is_needed && !one.is_decided && one.waits == 0;
+            let waits = |one: &Planned| open(one) && one.waits_said == 0;
             self.ready = (0..self.all.len()).filter(|no| waits(&self.all[*no])).collect();
+            if self.ready.is_empty() {
+                self.ready = (0..self.all.len()).filter(|no| open(&self.all[*no])).collect();
+            }
         }
         let ready = std::mem::take(&mut self.ready);
         let ready = ready.into_iter().filter(|no| !std::mem::replace(&mut self.all[*no].is_decided, true));
@@ -166,8 +190,8 @@ impl Plan {
             if self.all[no].open > 0 {
                 return Ok(());
             }
-            for (behind, is_need) in std::mem::take(&mut self.all[no].behind) {
-                *self.count(behind, is_need) -= 1;
+            for (behind, wait) in std::mem::take(&mut self.all[no].behind) {
+                *self.count(behind, wait) -= 1;
                 self.look(behind);
             }
             let Some(maker) = self.all[no].maker else { return Ok(()) };
@@ -182,7 +206,7 @@ impl Plan {
         needs.filter_map(|need| self.all[*need].bad).map(|bad| self.all[bad].unit.unit.as_str()).next()
     }
 
-    /// The units from which this one only turned out to read.
+    /// The units from which this one reads and that it does not need.
     pub fn reads(&self, unit: &str) -> impl Iterator<Item = &str> {
         let reads = self.by_name.get(unit).into_iter().flat_map(|no| &self.all[*no].reads);
         reads.map(|other| self.all[*other].unit.unit.as_str())

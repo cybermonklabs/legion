@@ -907,12 +907,13 @@ impl<'a> Engine<'a> {
     }
 
     /// The units that make something that each of these units asked about by its path when it ran, as far as the results of
-    /// all these units say what each makes. Every result counts that a decision can use, since an older one can come back.
+    /// all these units say what each makes, and the plug-in where each writes. Every result counts that a decision can use,
+    /// since an older one can come back. Each with whether the plug-in says that it writes there ([`Reads::of`]).
     pub fn reads<'u>(
         &mut self,
         units: &[Unit],
         makers: impl Iterator<Item = &'u str>,
-    ) -> Result<BTreeMap<String, BTreeSet<String>>> {
+    ) -> Result<BTreeMap<String, BTreeMap<String, bool>>> {
         let _span = profile::Span::new(profile::Class::Reads);
         // It follows each path, and the decision after it looks at the same ones.
         self.begin_looks()?;
@@ -1837,19 +1838,14 @@ impl<'a> Engine<'a> {
     }
 
     /// Where a run of this unit writes: the places of the outputs that its results name, also where an output that is a link
-    /// leads, or, where it has no result, these that the plug-in says (`writes`, [`Unit::writes`]). None where it has no
-    /// result and the plug-in says none: then nobody knows, and nobody is said to read there.
+    /// leads, and those that the plug-in says (`writes`, [`Unit::writes`]). None where it has no result and the plug-in
+    /// says none: then nobody knows, and nobody is said to read there.
     pub fn places_of(&self, unit: &str, writes: &[Below]) -> Vec<PathBuf> {
         let places = self.world.places();
         let older = self.store.older(unit).iter().take(OLDER);
-        let mut records = self.store.records(unit).iter().chain(older).peekable();
-        let paths: Vec<&Below> = match records.peek() {
-            Some(_) => {
-                let outputs = records.flat_map(|record| record.outputs.values());
-                outputs.filter_map(|kept| if let Kept::Path(path, _) = kept { Some(path) } else { None }).collect()
-            }
-            None => writes.iter().collect(),
-        };
+        let outputs = self.store.records(unit).iter().chain(older).flat_map(|record| record.outputs.values());
+        let outputs = outputs.filter_map(|kept| if let Kept::Path(path, _) = kept { Some(path) } else { None });
+        let paths: Vec<&Below> = outputs.chain(writes).collect();
         let mut ways = Ways::new(&self.world);
         let at = paths.into_iter().filter_map(|path| places.at(path));
         at.flat_map(|at| ways.of_output(&at).as_output().map(Path::to_owned).collect::<Vec<_>>()).collect()

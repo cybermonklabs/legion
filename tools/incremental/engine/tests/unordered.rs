@@ -5,8 +5,9 @@
 mod common;
 
 use common::*;
-use incremental::drive::{Now, status};
-use incremental::message::{Answer, Asked, Question, Unit};
+use incremental::drive::{End, Now, status};
+use incremental::message::{Answer, Asked, Ended, Question, Ran, Unit};
+use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs;
 
@@ -91,4 +92,110 @@ fn where_nothing_runs_a_reader_holds() {
     assert!(said.values().all(|is| matches!(is, Now::Holds(_))), "{said:?}");
     let ends = scratch.drive(&mut plugin);
     assert!(ends.values().all(|end| *end == KEPT), "{ends:?}");
+}
+
+/// `pack` makes `pack.x`, whose output is `pack/x.txt`, while `plan` names x. `use` reads `pack/x.txt`, fails without it, and
+/// needs nothing. Once `plan` names x no more, a run of `pack` removes that file, as a plug-in removes what a unit that is no
+/// more made. With `writes`, the plug-in says so of `pack`. The file is there from the start.
+fn maker_and_reader(scratch: &Scratch, writes: bool) -> Closures<'_> {
+    maker_needing(scratch, writes, &[])
+}
+
+/// The same, where `pack` needs these. Where it needs `r1`, there are `r1` and `r2` too, each of which reads what the other
+/// writes.
+fn maker_needing<'s>(scratch: &'s Scratch, writes: bool, needs: &[&str]) -> Closures<'s> {
+    let names_x = || scratch.read("plan").contains('x');
+    let run = move |name: &str| match name {
+        "pack" => {
+            if !names_x() {
+                let _ = fs::remove_file(scratch.path("pack/x.txt"));
+            }
+            done(name, vec![Asked::Alone(file("plan"))])
+        }
+        "pack.x" => {
+            scratch.write("pack/x.txt", "x");
+            with_path(done(name, Vec::new()), "x", "pack/x.txt")
+        }
+        "r1" | "r2" => {
+            let other = file(if name == "r1" { "r2.txt" } else { "r1.txt" });
+            scratch.write(&format!("{name}.txt"), name);
+            with_path(done(name, vec![Asked::Alone(other)]), "text", &format!("{name}.txt"))
+        }
+        // Without the file it fails, so that no result of it holds while the file is not there.
+        _ if scratch.path("pack/x.txt").exists() => done(name, vec![Asked::Alone(file("pack/x.txt"))]),
+        _ => Ran { ended: Ended::Failed, ..done(name, vec![Asked::Got(file("pack/x.txt"), Answer::Absent)]) },
+    };
+    let answer = move |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(Some(_)) => value(json!(if names_x() { vec![unit("pack.x")] } else { Vec::new() })),
+        _ => yes(asked),
+    };
+    scratch.write("pack/x.txt", "x");
+    let writes = if writes { vec!["pack/x.txt".into()] } else { Vec::new() };
+    let pair = needs.contains(&"r1");
+    let needs = needs.iter().map(|need| (*need).to_owned()).collect();
+    let mut units = vec![Unit { makes: true, writes, needs, ..unit("pack") }, unit("use")];
+    if pair {
+        units.extend([unit("r1"), unit("r2")]);
+    }
+    Closures::new(units, answer, run)
+}
+
+#[test]
+fn a_unit_that_reads_what_a_maker_removes_waits_for_it_where_the_plug_in_says_so() {
+    for writes in [true, false] {
+        let scratch = Scratch::new();
+        scratch.write("plan", "x");
+        let mut plugin = maker_and_reader(&scratch, writes);
+        let settled = (0..3).any(|_| scratch.drive(&mut plugin).values().all(|end| *end == KEPT));
+        assert!(settled, "writes {writes}");
+        scratch.write("plan", "");
+        let said: BTreeMap<String, Now> = status(&mut scratch.engine(&mut plugin), &[]).unwrap();
+        let ends = scratch.drive(&mut plugin);
+        assert!(!scratch.path("pack/x.txt").exists());
+        if writes {
+            assert_eq!(said["use"], Now::Waits("pack".to_owned()), "{said:?}");
+            assert!(matches!(ends["use"], End::Failed(..)), "{ends:?}");
+        } else {
+            // The wrong keep that `writes` repairs: `use` is kept on a file that the same run removed.
+            assert!(matches!(said["use"], Now::Holds(_)), "{said:?}");
+            assert_eq!(ends["use"], KEPT, "{ends:?}");
+        }
+    }
+}
+
+/// `pack` needs `use`, and `use` reads where the plug-in says that `pack` writes: the two wait for each other, and the run
+/// decides `use` first, as one that only turned out to read from the other. The next run runs it, and it fails.
+#[test]
+fn a_unit_that_reads_where_a_maker_writes_that_needs_it_is_decided_first() {
+    let scratch = Scratch::new();
+    scratch.write("plan", "x");
+    let mut plugin = maker_needing(&scratch, true, &["use"]);
+    let settled = (0..3).any(|_| scratch.drive(&mut plugin).values().all(|end| *end == KEPT));
+    assert!(settled);
+    scratch.write("plan", "");
+    let said: BTreeMap<String, Now> = status(&mut scratch.engine(&mut plugin), &[]).unwrap();
+    assert_eq!(said["use"], Now::Waits("pack".to_owned()), "{said:?}");
+    assert!(matches!(said["pack"], Now::Runs(_)), "{said:?}");
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!(ends["use"], KEPT, "{ends:?}");
+    assert!(matches!(ends["pack"], End::Ran(..)), "{ends:?}");
+    let next = scratch.drive(&mut plugin);
+    assert!(matches!(next["use"], End::Failed(..)), "{next:?}");
+}
+
+/// `pack` needs `r1`, and `r1` and `r2` read each other: nothing is ready, and the run takes those two, as each only turned
+/// out to read from the other. `use`, which reads where the plug-in says that `pack` writes, still waits for `pack`.
+#[test]
+fn where_units_read_each_other_a_unit_still_waits_where_the_plug_in_says_that_a_maker_writes() {
+    let scratch = Scratch::new();
+    scratch.write("plan", "x");
+    let mut plugin = maker_needing(&scratch, true, &["r1"]);
+    let settled = (0..4).any(|_| scratch.drive(&mut plugin).values().all(|end| *end == KEPT));
+    assert!(settled);
+    scratch.write("plan", "");
+    let said: BTreeMap<String, Now> = status(&mut scratch.engine(&mut plugin), &[]).unwrap();
+    assert_eq!(said["use"], Now::Waits("pack".to_owned()), "{said:?}");
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!([&ends["r1"], &ends["r2"]], [&KEPT, &KEPT], "{ends:?}");
+    assert!(matches!(ends["use"], End::Failed(..)), "{ends:?}");
 }
