@@ -39,12 +39,13 @@ type composedCloseRecord struct {
 }
 
 type composedCloseState struct {
-	Issue       string                 `json:"issue"`
-	Revision    *int64                 `json:"revision"`
-	State       string                 `json:"state"`
-	Blockers    []composedCloseBlocker `json:"blockers"`
-	Disposition *string                `json:"disposition"`
-	Request     *composedCloseRecord   `json:"request"`
+	Issue          string                 `json:"issue"`
+	Revision       *int64                 `json:"revision"`
+	State          string                 `json:"state"`
+	Blockers       []composedCloseBlocker `json:"blockers"`
+	Disposition    *string                `json:"disposition"`
+	CloseRequestID *string                `json:"close_request_id"`
+	Request        *composedCloseRecord   `json:"request"`
 }
 
 func (f *composedOutside) readClose(label, issue string) composedCloseState {
