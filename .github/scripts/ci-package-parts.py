@@ -40,6 +40,8 @@ def plan(packages):
     mixed_listener = PROGRAMS + '/listener' in packages and CLIENT in packages and (infra_subpackage or plugins)
     if not (WEB in packages or SCRIPTS in packages or mixed_scripts or mixed_listener or
             (dispatch and ('' in packages or touches(INFRA) or API in packages))):
+        if '' in packages and PROGRAMS + '/listener' in packages:
+            return ['tools', 'other']
         return []
     parts = []
     if WEB in packages:
