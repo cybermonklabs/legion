@@ -88,10 +88,11 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string) (map[s
 	if err != nil {
 		return nil, false, err
 	}
-	buckets := make(map[string]int64)
+	buckets := make(map[string]struct{})
 	for _, bucket := range c.Buckets {
-		buckets[bucket] = 0
+		buckets[bucket] = struct{}{}
 	}
+	supplyingReads := make(map[string]int64)
 	allSourcesKnown := true
 	for _, generation := range generations {
 		if !ValidGeneration(generation) {
@@ -103,7 +104,8 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string) (map[s
 			allSourcesKnown = false
 			continue
 		}
-		buckets[bucket] = 0
+		buckets[bucket] = struct{}{}
+		supplyingReads[bucket] = 0
 	}
 	var failures []error
 	keys := make([]string, 0, len(buckets))
@@ -122,9 +124,11 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string) (map[s
 			failures = append(failures, fmt.Errorf("apply marks for %s from %s: %w", repo, bucket, err))
 			continue
 		}
-		buckets[bucket] = readAt
+		if _, suppliesBase := supplyingReads[bucket]; suppliesBase {
+			supplyingReads[bucket] = readAt
+		}
 	}
-	return buckets, allSourcesKnown, errors.Join(failures...)
+	return supplyingReads, allSourcesKnown, errors.Join(failures...)
 }
 
 func readSourceBucket(filename string) (string, error) {

@@ -109,6 +109,36 @@ func TestMarksUsesEachGenerationsSupplyingBucket(t *testing.T) {
 	}
 }
 
+func TestMarksAdvancesClockDespiteMissingNonsupplyingIndexes(t *testing.T) {
+	root := t.TempDir()
+	engine := strings.Repeat("a", 64)
+	const otherRepo = "forge.example/team/other"
+	lifecycleWrite(t, filepath.Join(root, engine, lifecycleRepo, "bases", lifecycleGeneration, "source-bucket"), "fixture-west\n")
+	lifecycleWrite(t, filepath.Join(root, engine, otherRepo, "bases", lifecycleGeneration, "source-bucket"), "fixture-central\n")
+	lifecycleWrite(t, filepath.Join(root, engine, "marks-read"), `{"fixture-west":1234,"fixture-central":5678}`)
+
+	client := marksFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/b/fixture-west/o/v1/"+lifecycleRepo+"/") ||
+			strings.Contains(r.URL.Path, "/b/fixture-central/o/v1/"+otherRepo+"/") {
+			writeMarksIndex(w, engine, lifecycleOtherGeneration)
+			return
+		}
+		http.NotFound(w, r)
+	})
+	buckets := BucketPair{"us-west1": "fixture-west", "us-central1": "fixture-central"}
+	c := Consumer{Root: root, Objects: Store{Client: client}, Buckets: buckets}
+	before := time.Now().UnixMilli()
+	if err := c.Marks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	clock := marksClock(t, root, engine)
+	for _, bucket := range buckets {
+		if clock[bucket] < before || clock[bucket] > time.Now().UnixMilli() {
+			t.Errorf("%s clock = %d, want a recent Unix millisecond timestamp", bucket, clock[bucket])
+		}
+	}
+}
+
 func TestMarksLogsEachFailedReadAndPreservesMarksAndClock(t *testing.T) {
 	root := t.TempDir()
 	engine := strings.Repeat("a", 64)
