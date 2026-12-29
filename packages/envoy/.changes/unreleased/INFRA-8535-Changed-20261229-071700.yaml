@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  After a stop of the listeners, of the sign-in or of the role service itself for more than 3 minutes, an
+  ordinary claim no longer takes a role from a session that is still at work. For 5 minutes after the stop
+  such a claim hears `unavailable` where it would have found the holder gone. A hard claim takes the role
+  as before.
+time: 2026-12-29T07:17:00Z
+custom:
+    Issue: INFRA-8535

@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Each record that says which side serves a group of roles lies in two buckets, `envoy_role_groups` and
+  `envoy_role_groups_copy`, and has a number that rises with each write. If one bucket is missing, gives no
+  answer or has lost its record, the role service goes on by the other one, and its minute pass writes the
+  record back. The alert rule `envoy_role_group_records_apart` fires when the two have not held the same
+  records for 5 minutes. **Make the second bucket before you start this release of the role service,**
+  with the settings of the first one.
+time: 2026-12-29T07:15:00Z
+custom:
+    Issue: INFRA-8535

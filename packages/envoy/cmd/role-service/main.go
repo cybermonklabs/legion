@@ -39,7 +39,7 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 		_, _ = stderr.Write(flagOutput.Bytes())
 		return 2
 	}
-	if flags.NArg() != 0 {
+	if flags.NArg() != 0 && flags.Arg(0) != "groups" {
 		logger.Error("role service arguments refused", "error", "unexpected argument")
 		return 2
 	}
@@ -47,6 +47,18 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 	if err != nil {
 		logger.Error("role service settings refused", "error", err)
 		return 2
+	}
+	if flags.NArg() != 0 {
+		err := server.Groups(ctx, values, flags.Args()[1:], stdout, logger)
+		if errors.Is(err, server.ErrGroupsUsage) {
+			_, _ = fmt.Fprintf(stderr, "%v\n\n%s", err, server.GroupsUsage)
+			return 2
+		}
+		if err != nil {
+			logger.Error("the records of the groups are not as asked", "error", err)
+			return 1
+		}
+		return 0
 	}
 	if err := server.Run(ctx, values, logger); err != nil {
 		logger.Error("role service failed", "error", err)
@@ -56,10 +68,11 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 }
 
 func usage(w io.Writer) {
-	fmt.Fprintf(w, "usage: %s\n\nSay who holds each role, keep its messages, and pass a send for any other role on to a listener.\nThe service reads only these settings:\n\n", name)
+	fmt.Fprintf(w, "usage: %s [groups ...]\n\nSay who holds each role, keep its messages, and pass a send for any other role on to a listener.\nThe service reads only these settings:\n\n", name)
 	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	for _, row := range server.Settings() {
 		fmt.Fprintf(table, "  %s\t%s (default: %s; %s)\n", row.Name, row.Description, row.Default, row.RuleText)
 	}
 	_ = table.Flush()
+	fmt.Fprintf(w, "\nWith groups it serves nothing, and an operator reads and writes which side serves each group of roles:\n\n%s", server.GroupsUsage)
 }

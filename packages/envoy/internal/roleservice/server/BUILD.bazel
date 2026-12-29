@@ -11,6 +11,7 @@ go_library(
     srcs = [
         "calls.go",
         "endpoint.go",
+        "groups.go",
         "login.go",
         "metrics.go",
         "pass.go",
@@ -28,6 +29,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/ratelimit",
+        "//packages/envoy/internal/roles",
         "//packages/envoy/internal/roleservice",
         "//packages/envoy/internal/rolestore",
         "//packages/envoy/internal/serviceboot",
@@ -50,6 +52,7 @@ go_test(
     size = "small",
     srcs = [
         "calls_test.go",
+        "groups_test.go",
         "metrics_test.go",
         "plain_calls_test.go",
         "plain_cases_test.go",

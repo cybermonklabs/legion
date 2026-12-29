@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `envoy-role-service groups` prints and writes the records of the role groups, in both buckets and in the
+  right order. `note-loss` and `note-restore` note a loss of the leases or a restore of role mail, `list`
+  names the roles of the small group, and `write` puts both records back after both buckets have lost them.
+  Do not write these records with `nats kv` any more: one without the next number is followed by nobody.
+time: 2026-12-29T07:16:00Z
+custom:
+    Issue: INFRA-8535

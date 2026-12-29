@@ -124,6 +124,8 @@ It needs no listener to start, and the two can start in either order.
 The service creates no store.
 A new process takes no request before it has opened every store, so each request goes to a replica that stands beside it.
 While a bucket or a stream is missing or has a form that could lose a message, `/readyz` answers 503 and names it, and so does an error in the log.
+One of the two stores of the groups' records may be missing or give no answer ("Which side serves a role").
+While the metadata of `KV_envoy_role_groups` holds `envoy_group_keys` with the value `unwritten`, the stores are still being made, and no process starts.
 A connection that the hub never ends, or ends later than that, counts as a missing store.
 The process looks again every 2 seconds, and starts once the store is right.
 
@@ -137,7 +139,7 @@ While one of them has no leader, a send, a page and a receipt hear `unavailable`
 A claim and the question who holds the role need no mail, and every other role is served.
 A minute pass does its work for the others and is not whole.
 Until all waiting mail can be listed again, the ages of the unread messages rise and never fall, so an alert can go on for a message that has ended.
-After a loss or a restore of one stream, set `restored_at` in the record of both groups: every holder then hears of a gap, also one whose mail lies in another stream.
+After a loss or a restore of one stream, run `envoy-role-service groups note-restore`: every holder then hears of a gap, also one whose mail lies in another stream.
 
 ## Which side serves a role
 
@@ -160,16 +162,37 @@ Two calls are about no single role.
 `successors` gets its answer whatever the records say.
 `holders` lists the roles of the groups that this service serves, and hears `unavailable` while one of the two records is missing.
 
-Outside a hold, the grants of this repository let only the service's own login `role-storage` write a group's record or delete a key of the role stores, and the service writes such a record only to put back a spoiled value.
+Each record lies in two buckets, `envoy_role_groups` and `envoy_role_groups_copy`, so that the loss of one stops no role.
+It has a number that rises with each write, and the higher one counts.
+Its `leases_lost_at` and `restored_at` count from whichever bucket names the later time.
+If one bucket is missing, gives no answer or has lost its record, the other alone counts.
+Each minute pass writes the record that counts into the bucket that lacks it, also into one that was made again empty.
+`envoy_role_service_group_records_whole` is 0 while the two do not hold the same records, and after 5 minutes the alert `envoy_role_group_records_apart` fires (`alerts/README.md`).
+
+Nobody follows a record of a later release, or two records that name different sides under one number.
+The group counts as one without a record then, and the log says why.
+
+Outside a hold, the grants of this repository let only the service's own login `role-storage` write a group's record or delete a key of the role stores.
 So the step that makes the stores, and whoever moves a group or deletes a key, needs a login that has these rights.
 
-Write a group's record with `nats kv create` or `nats kv update`, which name the revision that they replace.
-The service takes a record that `nats kv put` wrote for one that the hub was made to store, and puts the last good one back.
-If the key had no good record before, the service deletes that one, and every send to a role of the group hears `unavailable`.
+**Write no group's record by hand.** One without the next number is followed by nobody.
+Start the service's program once with its own settings and its own account instead:
+
+| Command | What it does |
+| --- | --- |
+| `envoy-role-service groups` | Prints both records of each bucket. |
+| `envoy-role-service groups note-loss` | Notes in both groups that the leases were lost, as of now. |
+| `envoy-role-service groups note-restore` | Notes in both groups that role mail or links were lost or restored, as of now. |
+| `envoy-role-service groups list <role>…` | Gives the small group these roles, each as `<PROJECT>.<role>`, and no other. It works only while both groups are with the listener and no move is begun, and it takes no name that begins with `legion-`. |
+| `envoy-role-service groups write <small> <rest>` | Writes both records whole. It works only where no bucket holds a good record, or an earlier one than the given text ("An older record of a group"). |
+
+Each command writes both buckets, `envoy_role_groups` first, and prints what they hold afterwards.
+It exits with 1 if a record is not as asked, for example because a bucket gives no answer.
+Run it again then: a note that is made twice does no harm.
 
 Delete a key of the role stores with `nats stream purge KV_<bucket> --subject '$KV.<bucket>.<key>'`.
 `nats kv del` writes a marker, which the service takes for one that the hub was made to store, and `nats kv purge` writes one that these stores refuse.
-Note the time of a deleted lease as `leases_lost_at` in the record of the role's group, with `nats kv update`.
+After you delete a lease, run `envoy-role-service groups note-loss`.
 
 ## Sends
 
@@ -382,6 +405,7 @@ The engine has these series, and each replica reports its own:
 | `envoy_role_service_messages_ended_total` | Messages that ended, by `how`: `receipt`, `refusal` or `age`. |
 | `envoy_role_service_clock_difference_seconds` | How far this replica's clock and the stores' are apart. Above 10 seconds it answers no claim, release or send, and ends nothing by its age. |
 | `envoy_role_service_group_side` | 1 for the side that each group's record names. |
+| `envoy_role_service_group_records_whole` | 1 while both buckets hold the same records of the groups, else 0. The log names the record and says why. |
 
 ### An older lease
 
@@ -394,7 +418,7 @@ Where the leader names an older one, every act on that role hears `unavailable`,
    The errors end once a server leads that holds the newest lease.
 
 2. If they go on under each server, none holds the newest lease any more.
-   Delete the leases that the log names, and at once set `leases_lost_at` to the present time in both records of `envoy_role_groups`.
+   Delete the leases that the log names, and at once run `envoy-role-service groups note-loss`.
    Do this only while the leader names no older lease but those that you delete, since each process then forgets what it has seen.
    The agents then claim their roles again, and get them from 30 seconds after that time on.
 
@@ -402,7 +426,7 @@ When the bucket of the leases is lost as a whole:
 
 1. Delete the bucket if it still stands, so that nobody claims a role in between.
 
-2. Set `leases_lost_at` to the present time, not to the time of the loss, in both records of `envoy_role_groups`.
+2. Run `envoy-role-service groups note-loss`.
 
 3. Wait 30 seconds.
    A process can go by the old record for that long.
@@ -410,7 +434,7 @@ When the bucket of the leases is lost as a whole:
 
 4. Make the bucket again.
 
-5. If a role stays `unavailable`, set `leases_lost_at` to the present time once more.
+5. If a role stays `unavailable`, run `envoy-role-service groups note-loss` once more.
 
 Without the note each role that a process has seen in the old bucket is `unavailable`.
 A process that has just started has seen nothing, and believes what the leader names.
@@ -418,17 +442,20 @@ So does one that could not follow the leases for 50 minutes, since a role can ha
 
 ### An older record of a group
 
-Each process also remembers the newest record of each group that it has read, over all its connections.
-Where the leader of `KV_envoy_role_groups` names an older one, or none, nobody follows it, since a group would else be served by two sides.
+Each process also remembers the latest record of each group that it has read, by its number and over all its connections.
+Where both buckets hold an earlier one, or none, nobody follows it, since a group would else be served by two sides.
 Such a record counts as a missing one: every act on a role of the group hears `unavailable`, and the owner of a suspended agent hears `waits`, since a listener may keep mail for it.
-The log says `the leader names an older record of a group than this process has read, or none`.
+The log says `the stores hold an earlier record of a group than this process has read, or none`, with the record that the process has read.
 
-1. Let each of the other servers lead the stream `KV_envoy_role_groups` in turn.
-   The errors end once a server leads that holds the newest record.
+1. Let each of the other servers lead the streams `KV_envoy_role_groups` and `KV_envoy_role_groups_copy` in turn.
+   The errors end once a server leads that holds the latest record of one of them.
 
-2. If they go on under each server, write both records again as they were last, with `restored_at` at the present time.
-   A process follows a record with a lower revision only if it notes a later loss or a later restore, so the same holds after the bucket was made again.
-   Each holder then hears of a gap, also if it lost no mail.
+2. If they go on under each server, run `envoy-role-service groups write` with the two records from the log.
+   Take those with the highest number that any process names.
+
+If every value of a record is spoiled in both buckets, no process that starts can say which side serves the group.
+Run the same command with the records from the log of a process that still runs, or with the side that you know to serve each group.
+It notes a loss of the leases then, so that each process follows it.
 
 ## Logs
 

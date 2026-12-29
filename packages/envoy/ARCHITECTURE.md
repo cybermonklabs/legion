@@ -551,7 +551,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A leader can also name an older lease than the newest, or none.
   So each process remembers the newest good lease of each role that it has read or written, over all its connections (`rolestore.Seen`), and an older one is unknown.
   A deletion leaves nothing behind, so a lease that is not there any more counts as deleted only if the last one that was seen shows that it may be (`rolelease.Lease.MayBeGone`).
-  It remembers the newest record of each group too (`roles.GroupMemory`), and follows an older one only if that notes a later loss or a later restore: a group with two sides would have two holders of a role.
+  It remembers the latest record of each group too (`roles.GroupMemory`), and follows an earlier one only if that notes a later loss or a later restore: a group with two sides would have two holders of a role.
+
+- Each group's record lies in two buckets and has a number (`roles.GroupStores`): one lost note must not stop every role until an operator acts.
+  The write into `envoy_role_groups` decides between two writers, and what a record says holds once the second bucket has it too.
+  The service, the listener, the program that moves a group and the recovery all read and write it through that one type, so they agree which of two records counts.
+
+- An old or missing presence says that a session is gone only while its writer has run without a break: the read service for a native session, and the listeners of the stack for every one, since a native session can go back to a listener without a new claim (`rolelease.Presence`).
+  The service notes its own minute passes for the same reason (`rolelease.Passes`): a stop of the sign-in cuts sessions off while both writers go on, and it stops the service too.
   A new process has nothing to compare, so it can store a message for a role that a listener serves: an old message ends there too, and its sender is told.
   Which side serves a role is such a thing too: a service without its stores hands no send to a listener, and a new process takes no request before it has opened them.
 
