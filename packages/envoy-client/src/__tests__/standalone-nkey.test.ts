@@ -90,7 +90,7 @@ async function session(
         frame.done();
         delivered.resolve(envelope);
       },
-      gap: (notice) => { log(notice.message) },
+      gap: (notice) => void log(notice.message),
       log,
     },
     publish: (reply, body) => conn.publish(reply, body),
