@@ -102,7 +102,7 @@ func TestTheMeaningInputsTakeWhatDispatchTakesAtBoot(t *testing.T) {
 		}},
 		{"meaning slots beside a small pool where api does not run", func(a *gcp.DispatchArgs) {
 			*a = *dispatchRoleArgs()
-			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(3)}
+			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(4)}
 			a.MeaningSlots = pulumi.IntRef(10)
 		}},
 		{"values with whitespace at either end", func(a *gcp.DispatchArgs) {

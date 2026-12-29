@@ -632,13 +632,15 @@ func TestASearchAndItsHelperOutliveTheirWaitForEachOther(t *testing.T) {
 		}
 		both := false
 		testwait.Until(t, "the search's session and its helper's to sit idle past the bound", func() (int, bool) {
-			var idle, past int
-			if err := w.database.Pool.QueryRow(t.Context(), `select count(*), count(*) filter (where clock_timestamp() - state_change > $1)
-				from pg_stat_activity where datname = current_database() and state = 'idle in transaction'`, 3*shortIdleBound).Scan(&idle, &past); err != nil {
+			var open, idle, past int
+			if err := w.database.Pool.QueryRow(t.Context(), `select count(*), count(*) filter (where state = 'idle in transaction'),
+					count(*) filter (where state = 'idle in transaction' and clock_timestamp() - state_change > $1)
+				from pg_stat_activity where datname = current_database() and backend_type = 'client backend'
+				  and xact_start is not null and pid <> pg_backend_pid()`, 3*shortIdleBound).Scan(&open, &idle, &past); err != nil {
 				t.Errorf("read the idle sessions: %v", err)
 				return 0, true
 			}
-			if both && idle < 2 {
+			if both && open < 2 {
 				ended.Store(true)
 			}
 			both = both || idle >= 2
