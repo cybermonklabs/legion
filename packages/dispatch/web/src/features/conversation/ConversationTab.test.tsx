@@ -941,6 +941,92 @@ test("an attempt a post's delete ended offers no Retry or mode change, and a sta
   }
 });
 
+test("a message a hidden session received reads as sent to the role it was addressed to, with no session link", async () => {
+  const received = { envelope_id: null, session_id: "", state: "sent" } as const;
+  const stub = stubLists({
+    messages: [
+      thread(
+        message("message-1", {
+          deliveries: [
+            attempt({ ...received, delivery: "btw" }),
+            attempt({ ...received, attempt: 2, delivery: "steer" }),
+          ],
+          target: "role:reviewer",
+        })
+      ),
+      thread(
+        message("message-2", {
+          body: "Did it fail?",
+          deliveries: [
+            attempt({
+              delivery: "btw",
+              envelope_id: null,
+              error: "the delivery failed",
+              message_id: "message-2",
+              session_id: "",
+              state: "failed",
+            }),
+          ],
+          target: "role:reviewer",
+        })
+      ),
+    ],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+
+  try {
+    const latest = await screen.findByText("Sent to role:reviewer (Send)");
+    const sentCard = latest.closest<HTMLElement>("[data-turn]");
+    if (sentCard === null) throw new Error("the sent message is drawn in no turn");
+    expect(
+      within(sentCard).getByText("Attempt 1: Sent to role:reviewer (BTW)")
+    ).toBeInTheDocument();
+    expect(within(sentCard).queryByRole("link")).not.toBeInTheDocument();
+
+    const failedHeadline = await screen.findByText(
+      `Failed: the delivery failed. ${safeRetryGuidance("card", "the delivery failed")}`
+    );
+    const failedCard = failedHeadline.closest<HTMLElement>("[data-turn]");
+    if (failedCard === null) throw new Error("the failed message is drawn in no turn");
+    expect(within(failedCard).getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(failedCard.textContent).not.toContain(answeredWithErrorGuidance("card"));
+    expect(within(failedCard).queryByRole("link")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+test("a mention a hidden session received reads as sent to the role it was addressed to, with no session link", async () => {
+  const stub = stubLists({
+    comments: [
+      comment("comment-1", {
+        body: "@reviewer take a look",
+        deliveries: [
+          mentionAttempt({
+            envelope_id: null,
+            error: null,
+            session_id: null,
+            state: "sent",
+            target: "role:reviewer",
+          }),
+        ],
+        mentions: [{ delivery: "steer", session_id: null, target: "role:reviewer" }],
+      }),
+    ],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+
+  try {
+    const deliveries = await screen.findByRole("list", { name: "Mention deliveries" });
+    expect(within(deliveries).getByText(wholeText("role:reviewer · sent"))).toBeInTheDocument();
+    expect(within(deliveries).queryByRole("link")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
 test("a targeted message asked by a session names that session as the asker", async () => {
   const asker = { id: "s2", kind: "session", origin: { session_title: "reviewer" } } as const;
   const stub = stubLists({
