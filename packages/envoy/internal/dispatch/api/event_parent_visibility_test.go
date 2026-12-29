@@ -5,21 +5,34 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+// TestGlobalChildEventsConcealPrivateParent: a public issue has a private parent, and an agent of the private project puts
+// another one under a private parent, moves it to a second one and takes it out. Whoever does not see the project reads each
+// event without its parent, and the agent's as Dispatch's.
 func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context()})
 	parent := rig.issue(t, privateTestProject, "Private parent", nil)
 	child := rig.issue(t, brokerTestProject, "Public child", map[string]any{"parent": parent})
+	second := rig.issue(t, privateTestProject, "Second private parent", nil)
+	moved := rig.issue(t, brokerTestProject, "Public issue that an agent moves", nil)
+	const moverToken = "a-token-of-the-agent-that-moves"
+	mover := personScopedTokenAnswer(rig.caller.jkt)
+	mover.Session, mover.Projects = agentOfHidden, []string{privateTestProject}
+	rig.broker.Says(moverToken, mover)
+	seedExec(t, rig.database, "an agent of the project that turns private", `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, $2, true)`, agentOfHidden, privateTestProject)
 	server := httptest.NewServer(rig.handler)
 	testcleanup.Add(t, server.Close)
 	dial := func(t *testing.T, authorized bool) *socketClient {
@@ -40,11 +53,55 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 		rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+parent, nil), http.StatusNotFound)
 	requireTaken(t, "change the public child's status",
 		rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "in_progress"}), http.StatusOK)
+	for _, to := range []any{parent, second, nil} {
+		requireTaken(t, fmt.Sprintf("have the agent give the public issue the parent %v", to),
+			rig.send(t, moverToken, http.MethodPatch, "/api/v1/issues/"+moved, map[string]any{"parent": to}), http.StatusOK)
+	}
 	const markerTitle = "End of public child events"
 	last := rig.issue(t, brokerTestProject, markerTitle, nil)
 
+	assertMoves := func(t *testing.T, events []json.RawMessage, authorized bool, want int) {
+		t.Helper()
+		moves := 0
+		for _, raw := range events {
+			var event struct {
+				Type     string      `json:"type"`
+				IssueKey *string     `json:"issue_key"`
+				Actor    model.Actor `json:"actor"`
+				Payload  struct {
+					Child string `json:"child_key"`
+				} `json:"payload"`
+			}
+			if err := json.Unmarshal(raw, &event); err != nil {
+				t.Fatal(err)
+			}
+			itself := event.Type == "issue.updated" && event.IssueKey != nil && *event.IssueKey == moved
+			if !itself && event.Payload.Child != moved {
+				continue
+			}
+			moves++
+			if authorized {
+				if event.Actor.ID != agentOfHidden || event.IssueKey == nil {
+					t.Errorf("a member of the private project lost the agent or the parent of a move: %s", raw)
+				}
+				continue
+			}
+			if event.Actor.Kind != "system" || event.Actor.ID != contracts.DispatchHiddenWorkflowActorID {
+				t.Errorf("%s of the moved issue names %+v, want Dispatch in the place of the hidden agent", event.Type, event.Actor)
+			}
+			for _, name := range []string{parent, second, agentOfHidden} {
+				if strings.Contains(string(raw), name) {
+					t.Errorf("%s of the moved issue holds %s: %s", event.Type, name, raw)
+				}
+			}
+		}
+		if moves != want {
+			t.Errorf("read %d events of the three moves, want %d (authorized=%t): %s", moves, want, authorized, events)
+		}
+	}
 	assert := func(t *testing.T, events []json.RawMessage, authorized bool) {
 		t.Helper()
+		assertMoves(t, events, authorized, 7)
 		for _, raw := range events {
 			var event struct {
 				Type     string          `json:"type"`
@@ -129,6 +186,25 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 			}
 		})
 	}
+	for _, version := range []string{"v1", "v2"} {
+		path := "/api/" + version + "/issues/" + moved + "/events"
+		t.Run(path, func(t *testing.T) {
+			for _, authorized := range []bool{true, false} {
+				var response *httptest.ResponseRecorder
+				if authorized {
+					response = rig.asPerson(t, http.MethodGet, path, nil)
+				} else {
+					response = rig.send(t, scopedToken, http.MethodGet, path, nil)
+				}
+				requireTaken(t, path, response, http.StatusOK)
+				if version == "v1" {
+					assertMoves(t, decodeBody[[]json.RawMessage](t, response), authorized, 3)
+				} else {
+					assertMoves(t, decodeBody[page[json.RawMessage]](t, response).Items, authorized, 3)
+				}
+			}
+		})
+	}
 }
 
 func TestLiveProjectionReadsGrantsBeforeALowerEventIDArrives(t *testing.T) {
@@ -180,5 +256,130 @@ func TestLiveProjectionReadsGrantsBeforeALowerEventIDArrives(t *testing.T) {
 			t.Errorf("queued event %d named the parent after revocation: %s", event.ID, event.Payload)
 		}
 		break
+	}
+}
+
+func TestLiveArtifactEventsProjectPrivateWritersOnStreamAndReplay(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context()})
+	issue := rig.issue(t, brokerTestProject, "Readable streamed document", nil)
+	hidden := rig.issue(t, privateTestProject, "Hidden writer", nil)
+	rig.makePrivate(t)
+	requireTaken(t, "deny the source-only reader the private writer's issue",
+		rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+hidden, nil), http.StatusNotFound)
+	const writerToken = "private-streamed-document-writer"
+	answer := liveNamedToken(rig.caller.jkt)
+	answer.Projects, answer.Session = []string{privateTestProject}, "session-private-streamed-writer"
+	rig.broker.Says(writerToken, answer)
+	server := httptest.NewServer(rig.handler)
+	testcleanup.Add(t, server.Close)
+	dial := func(authorized bool) *socketClient {
+		t.Helper()
+		header := asUser(brokerTestPerson)
+		if !authorized {
+			header = rig.caller.presenting(t, http.MethodGet, "/ws/live", scopedToken, nil).Header
+		}
+		return openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=private-read-test", header).
+			servedBy(rig.database).read()
+	}
+	after := eventHead(t, rig.database)
+	inside, outside := dial(true), dial(false)
+	subscribeEvents(t, inside, "events", nil)
+	subscribeEvents(t, outside, "events", nil)
+	created := rig.send(t, writerToken, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{
+		"name": "streamed.md", "content": "Readable streamed document.",
+	})
+	requireTaken(t, "upload the streamed document", created, http.StatusCreated)
+	document := decodeBody[struct {
+		Artifact model.Artifact `json:"artifact"`
+	}](t, created).Artifact
+	edited := rig.send(t, writerToken, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/edits", map[string]any{
+		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "Readable streamed revision."}},
+		"summary": "Readable revision",
+	})
+	requireTaken(t, "write the streamed revision", edited, http.StatusOK)
+	written := decodeBody[editArtifactResponse](t, edited)
+	if written.Version == nil || len(written.Version.Authors) != 1 || written.Version.Authors[0].Project == nil ||
+		*written.Version.Authors[0].Project != privateTestProject {
+		t.Fatalf("real streamed write did not record the private writer: %s", edited.Body)
+	}
+	requireTaken(t, "rename the streamed document", rig.asPerson(t, http.MethodPatch, "/api/v2/artifacts/"+document.ID,
+		map[string]string{"name": "renamed-streamed.md"}), http.StatusOK)
+	last := rig.issue(t, brokerTestProject, "End of streamed attribution", nil)
+	read := func(client *socketClient, authorized bool) {
+		t.Helper()
+		seen := map[string]bool{}
+		for {
+			frame, event := nextEvent(t, client, "events")
+			if event.IssueKey != nil && *event.IssueKey == last {
+				break
+			}
+			if event.IssueKey == nil || *event.IssueKey != issue || !strings.HasPrefix(event.Type, "artifact.") {
+				continue
+			}
+			var published struct {
+				model.Event
+				Payload struct {
+					Artifact   model.Artifact `json:"artifact"`
+					ArtifactID string         `json:"artifact_id"`
+					Version    model.Version  `json:"version"`
+				} `json:"payload"`
+			}
+			if err := json.Unmarshal(frame.Event, &published); err != nil {
+				t.Fatal(err)
+			}
+			if published.Payload.Artifact.ID != document.ID && published.Payload.ArtifactID != document.ID {
+				continue
+			}
+			seen[event.Type] = true
+			var canonical struct {
+				Actor model.Actor `json:"actor"`
+				Seq   int         `json:"seq"`
+			}
+			var stored []byte
+			if err := rig.database.Pool.QueryRow(t.Context(), `select jsonb_build_object('actor', actor, 'seq', seq) from events where id = $1`,
+				published.ID).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(stored, &canonical); err != nil {
+				t.Fatal(err)
+			}
+			want := canonical.Actor
+			if !authorized && want.Project != nil && *want.Project == privateTestProject {
+				want = model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
+			}
+			if published.Seq != canonical.Seq || published.Project != brokerTestProject || !reflect.DeepEqual(published.Actor, want) {
+				t.Fatalf("streamed event identity or actor changed: %s", frame.Event)
+			}
+			versions := published.Payload.Artifact.Versions
+			if event.Type == "artifact.version" {
+				versions = []model.Version{published.Payload.Version}
+			} else if !authorized && !reflect.DeepEqual(published.Payload.Artifact.CreatedBy,
+				model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}) {
+				t.Errorf("streamed snapshot disclosed the creator: %s", frame.Event)
+			}
+			for _, version := range versions {
+				privateAuthor := slices.ContainsFunc(version.Authors, func(author model.Actor) bool {
+					return author.Project != nil && *author.Project == privateTestProject
+				})
+				if authorized != privateAuthor {
+					t.Errorf("streamed version attribution authorized=%t: %s", authorized, frame.Event)
+				}
+			}
+		}
+		for _, kind := range []string{"artifact.created", "artifact.version", "artifact.renamed"} {
+			if !seen[kind] {
+				t.Errorf("readable %s was dropped", kind)
+			}
+		}
+	}
+	read(inside, true)
+	read(outside, false)
+	for _, authorized := range []bool{true, false} {
+		client := dial(authorized)
+		if start := subscribeEventsStart(t, client, "events", &after); !start.ReplayComplete {
+			t.Fatalf("replay omitted readable document history: %+v", start)
+		}
+		read(client, authorized)
 	}
 }

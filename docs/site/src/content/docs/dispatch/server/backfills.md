@@ -1,6 +1,61 @@
 ---
 title: Backfills
 ---
+### Filling the keys of stored rows
+
+A row of Dispatch belongs to a project or to an owner, which its key columns name.
+A migration adds those columns empty, with a trigger that sets them on each later insert, and one background job of the server fills the rows stored before it (`store.FillKeys`).
+The job starts after boot and holds the lease `key-fill`, so one process fills at a time.
+On a database that already held rows when the job's control row was made, the job starts paused, and an operator starts it with one statement; on a new database it runs at once.
+It keeps to a share of the time and a write-ahead log rate, which `duty` and `wal_bytes_per_second` of the same row (`key_fill_control`) set.
+An operator changes them with one SQL statement, `update key_fill_control set duty = 0.125, wal_bytes_per_second = 1048576;`, and the job keeps to the new pace from its next batch, with no restart.
+Where `watched_until` of that row holds a time, the job also pauses itself once the time has passed, so a program that watches the fill moves the time on; empty, the default, asks for no watch.
+The [store documentation](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#key-fill) has the operator's steps, and says what happens while the meaning vector fill runs too.
+It starts each table with batches of 64 blocks.
+A batch has half the connection's current PostgreSQL `deadlock_timeout` to take its progress-row lock, fill its rows and commit.
+The server's `transaction_timeout` bounds that whole span, including time between statements and the commit, rather than giving each statement a new budget.
+Before it prepares a statement that fills rows, and again before it runs the statement, the batch sets `statement_timeout` to nine tenths of the time that its transaction has left, so an overrun cancels the statement and keeps the connection.
+The fill retries from its committed progress at half the batch size, after a one-second pause.
+The first run of a fill statement on a connection takes longer than the later ones, because the server reads its catalog, plans the statement and compiles the triggers.
+The kept connection holds all that for the next try, so the fill also ends on a server where the first run alone takes longer than the limit.
+Only an overrun between two statements reaches `transaction_timeout`, which closes the connection.
+The batch also waits for a lock for a quarter of `deadlock_timeout` at most, so a row that another transaction holds is told from one that does not fit.
+When one block does not fit, the fill takes it in row-offset parts, narrowing those parts down to one row if needed.
+Each part commits its filled rows and its `stale` and `filled` counts together, while `next_block` stays at the unfinished block.
+After a completed block, the step grows toward 64 blocks only when the transaction used less than a third of its time limit.
+When one row does not fit in eight tries, the job logs an error that names the row by its primary key and says how long the last try ran, and goes on with each table that takes no keys from that row's table, directly or through another one.
+One row of `search_items` gets more time, because a new key on a long text rebuilds the word indexes of the whole text: after its first try ran out of time, each later try has 5 seconds, with the same short wait for a lock, and the next row has the usual limit again.
+No other table has a longer limit, because a fill that asks for one more lock after such a long time could have a save that waits for the row cancelled as a deadlock, and the fill of `search_items` writes no other table than its progress.
+A write that waits for the row gets it in the pause after the try that it met.
+A row that another transaction holds is no such row: the job tries it again each second, for about a minute, before it does the same.
+The log line lists the tables left out, and the leased job tries them again later.
+`graph_tuples`, the largest table, comes last, so an operator can pause the job once every other table is done and fill this one at another time.
+Before each batch of that table the job waits until no mark in `session_tuple_marks` is left, which a worker of its own works off, and it logs each minute how many there are.
+A walk that found a row to fill is followed by another, and the table is done after a walk that found none.
+Where a row takes keys from another row of its table, as a reply does in a direct thread, the fill carries the keys on to the rows that it has already passed, in transactions of their own, so a long thread needs no walk for each reply.
+What a crash leaves out there, the next walk finds, because it compares each such row with its source.
+
+Three steps fill `agent_sessions` before any other table, since other rows take their project from a session.
+The first walks `events` and stores a row for each agent session that wrote before the table existed.
+The second, `agent_sessions_projects`, gives such a session the project of its earliest entry that notes one which still exists.
+It reads the entries of one session in pages, each in a transaction of its own, so a session with very many entries that note no project does not stop it.
+Its `filled` counts the sessions that it looked at, and a session whose entries note no project stays without one.
+At its end it logs `dispatch: the key fill leaves sessions without a project`: `sessions` counts them, and `wrote_in_the_last_30_days` counts the ones among them that wrote in that time.
+The third, `agent_sessions_keys`, fills the keys of the rows themselves.
+
+`key_fills` holds a row for each table, and for each further step over a table a row under the step's name: `next_block`, where the next batch starts; `stale`, the rows filled in this walk; `filled`, the rows filled so far; `started_at`, when a fill first began to write the table; and `done_at`, when the table was done.
+Before the first block of a table, the job commits `started_at` and waits until each transaction of this database that had begun to write by then has ended.
+The server's other databases hold no row of its tables, so their transactions do not count, whether open or prepared.
+It holds no lock while it waits, and it waits again after a restart, so a long transaction delays the fill and the fill delays no request.
+A process that stops loses at most one uncommitted batch, and the next one repeats any unfinished block from its beginning.
+To see what is left, run this as the tables' owner:
+
+```sql
+select table_name, next_block, filled, done_at from key_fills order by table_name;
+```
+
+The job logs `dispatch: key fill` with the table, the step's name in `key_fills`, its rows and its block once a minute, and when a table is done.
+
 ### Backfilling the node and tuple store
 
 Before its passes `envoy-dispatch backfill-graph-store` analyzes `node_kind` of `comments`, `document_blocks` and `block_refs` (`TestTheBackfillAnalyzesTheColumnsItsWalksReadBy`): with no statistics of those columns the planner guesses that a fraction of a percent of the rows name no node and reads every such row through a bitmap for each batch instead of one batch through the index.

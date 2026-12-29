@@ -102,7 +102,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	encoded, err := encodeListAnswer(reads)
+	encoded, err := s.encodeListAnswer(r.Context(), reads)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -162,9 +162,11 @@ func (s *server) readCommentListBasis(ctx context.Context, owner owner) (comment
 	}
 	basis.settle()
 	basis.createdAt = timeOrZero(createdAt)
-	if viewerHidesRows(ctx) {
-		basis.sight = listAnswerSight(ctx)
+	agents, err := s.hiddenCommentAgents(ctx, owner)
+	if err != nil {
+		return commentListBasis{}, err
 	}
+	basis.sight = listAnswerSight(ctx) + agents
 	return basis, nil
 }
 
@@ -359,6 +361,9 @@ func (s *server) readCommentThreadWithBlocks(ctx context.Context, who model.Acto
 	var blocks displaymodel.ItemBlocks
 	err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var err error
+		if ctx, _, err = snapshotViewerOf(ctx, tx); err != nil {
+			return err
+		}
 		if comment, replies, err = s.readCommentThreadRows(ctx, tx, who, id); err != nil {
 			return err
 		}
@@ -774,7 +779,8 @@ var scopedCommentSideTablesQuery = `
 		` + refs.CommentScopesReaderBound("ids.id", "ids.replies_to_block") + `
 	from ` + refs.CommentScopes(4, "$3") + ` ids
 	order by comment_id, target, attempt
-`
+` + asof.ListAsks(`array(`+refs.CommentScopeAsks(4)+`)`) + asof.ListComments(`array(`+refs.CommentScopeParents(4)+`
+	union select d.reply_id::text from public.comment_deliveries d where d.comment_id = any($1::uuid[]) and d.reply_id is not null)`)
 
 type commentSideRows struct {
 	mentions   []model.Mention

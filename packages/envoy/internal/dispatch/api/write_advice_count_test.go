@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-const (
-	adviceCountPersonIndex = "events_issue_person_events"
-	adviceCountWritesIndex = "events_issue_session_writes"
-)
-
 const adviceCountCaller = "session-caller"
 
 var adviceCountActors = map[string]string{
@@ -183,13 +178,16 @@ func requireAdviceCountThroughItsIndexes(t testing.TB, plan json.RawMessage, sub
 	var read float64
 	var reads []string
 	for _, scan := range explaintest.ScanReads(t, plan) {
-		if scan.Relation != "events" {
+		if scan.Relation != "events" || scan.Node.Type == "Bitmap Index Scan" {
 			continue
 		}
 		read += scan.RowsRead
 		reads = append(reads, scan.String())
 	}
 	t.Logf("%s reads:\n  %s", subject, strings.Join(reads, "\n  "))
+	if called := calledEventKeys(t, plan); !slices.Equal(called, []string{"dispatch_session_write_event_keys"}) {
+		t.Errorf("%s finds the session's writes by %v, want dispatch_session_write_event_keys:\n%s", subject, called, plan)
+	}
 	if len(reads) == 0 {
 		t.Errorf("%s reads no event, so its plan shows nothing of how it reads them:\n%s", subject, plan)
 	} else if limit := float64(contracts.SessionWritesSinceHumanMax + 1); read > limit {
@@ -242,7 +240,7 @@ func TestSessionWritesSinceHumanReadsThroughItsIndexes(t *testing.T) {
 	for issueNumber, issue := range []string{agentOnly, personFirst} {
 		arguments := adviceCountArguments(issue)
 		parameters, literals := benchtime.PreparedArguments(t, "the count", arguments...)
-		withSeqScansOff := []string{"set local enable_seqscan = off"}
+		withSeqScansOff := append(slices.Clone(requestSettings), "set local enable_seqscan = off")
 		plans := []struct {
 			name string
 			plan json.RawMessage
@@ -250,7 +248,7 @@ func TestSessionWritesSinceHumanReadsThroughItsIndexes(t *testing.T) {
 			{"the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection,
 				fmt.Sprintf("advice_count_%d", issueNumber), sessionWritesSinceHumanQuery, parameters, literals, withSeqScansOff...)},
 			{"the plan for its values", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, sessionWritesSinceHumanQuery, withSeqScansOff, arguments...)},
-			{"the plan for its values with the default settings", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, sessionWritesSinceHumanQuery, nil, arguments...)},
+			{"the plan for its values with the default settings", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, sessionWritesSinceHumanQuery, requestSettings, arguments...)},
 		}
 		for _, plan := range plans {
 			subject := fmt.Sprintf("the count on %s under %s", issue, plan.name)

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -81,7 +82,10 @@ func sessionAskCounts(rows []inboxCountRow, viewer string, now time.Time) []sess
 var inboxCountRowsStatement = `
 		with ask_visibility as materialized (select ` + access.ResolveArgumentSQL("$3") + ` as arg)
 		select coalesce(a.author->>'kind', ''), coalesce(a.author->>'id', ''), a.issue_key,
-		       ` + inboxsql.WaitingOnExpression + `, ` + inboxsql.AskedOfPersonExpression + `, sn.snoozed_until
+		       ` + inboxsql.WaitingOnExpression + `, ` + inboxsql.AskedOfPersonExpression + `, sn.snoozed_until,
+		       a.author,
+		       array(select jsonb_array_elements_text(` + inboxViewer + `::jsonb->'sees')),
+		       ` + access.ViewerFlag(inboxViewer, "open") + `, ` + access.ViewerFlag(inboxViewer, "private") + `
 		` + inboxsql.AskReadFrom + `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $2
 		where ` + inboxsql.InboxListedAsks("$1", inboxViewer)
@@ -104,18 +108,37 @@ func (s *server) readInboxCountRows(r *http.Request, statement, project, login s
 	}
 	defer rows.Close()
 	var asks []inboxCountRow
+	var authors []model.Actor
+	var viewer model.Viewer
 	for rows.Next() {
 		var ask inboxCountRow
 		var person *string
-		if err := rows.Scan(&ask.Author.Kind, &ask.Author.ID, &ask.IssueKey, &ask.WaitingOn, &person, &ask.SnoozedUntil); err != nil {
+		var author model.Actor
+		if err := rows.Scan(&ask.Author.Kind, &ask.Author.ID, &ask.IssueKey, &ask.WaitingOn, &person, &ask.SnoozedUntil,
+			&author, &viewer.Sees, &viewer.Open, &viewer.AnyPrivate); err != nil {
 			return nil, err
 		}
 		if person != nil {
 			ask.WaitingOnPerson = *person
 		}
-		asks = append(asks, ask)
+		asks, authors = append(asks, ask), append(authors, author)
 	}
-	return asks, rows.Err()
+	if err := rows.Err(); err != nil || len(asks) == 0 {
+		return asks, err
+	}
+	rows.Close()
+	identity := projectionViewer(r.Context())
+	viewer.Person, viewer.Session, viewer.HeldTo = identity.Person, identity.Session, identity.HeldTo
+	hides, err := hiddenActorsOf(withHeldViewer(r.Context(), viewer), s.deps.Store.Pool, authors...)
+	if err != nil {
+		return nil, err
+	}
+	for index, author := range authors {
+		if hides(author) {
+			asks[index].Author = inboxCountsAuthor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
+		}
+	}
+	return asks, nil
 }
 
 type asksWaitingCount struct {
@@ -168,5 +191,21 @@ func (s *server) getSessionAskCounts(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, sessionAskCountsRead{Sessions: sessionAskCounts(asks, login, s.clock().Now())})
+	counts := sessionAskCounts(asks, login, s.clock().Now())
+	ids := make([]string, len(counts))
+	for index, count := range counts {
+		ids[index] = count.SessionID
+	}
+	viewer, err := s.requestViewer(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	seen, err := s.projectVisibleSessions(r.Context(), ids, viewer)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	counts = slices.DeleteFunc(counts, func(count sessionAskCount) bool { return !seen[count.SessionID] })
+	WriteJSON(w, http.StatusOK, sessionAskCountsRead{Sessions: counts})
 }

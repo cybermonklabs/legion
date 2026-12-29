@@ -15,6 +15,7 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 
@@ -418,39 +419,40 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		beforeText, beforeVersion := rig.storedDocument(t)
 		brokerPeer := sockets[2].peer
 		const marker = "Typed by the read-only broker after project loss."
-		typeParagraph(t, brokerPeer, marker)
-		if room := rig.roomState(t, brokerPeer); strings.Contains(room, marker) {
-			t.Fatalf("the read-only broker's update appeared in the room's answer: %q", room)
+		if brokerPeer.Write(ygsync.EncodeUpdate(typedUpdate(t, brokerPeer, marker))) == nil && brokerPeer.AskForDocument() == nil {
+			select {
+			case <-brokerPeer.Answers:
+			case <-brokerPeer.Ended:
+			case <-testwait.Context(t).Done():
+				t.Fatal("the broker token's socket neither answered nor closed after its write")
+			}
 		}
 		if text, version := rig.storedDocument(t); text != beforeText || version != beforeVersion {
 			t.Fatalf("broker's write changed stored version %d to %d: %q", beforeVersion, version, text)
 		}
-		awaitCheck := func(at time.Time, count int) {
-			end := time.Now().Add(5 * time.Second)
-			testwait.Until(t, "the sockets to arm their next check", func() ([]time.Time, bool) {
-				for _, socket := range sockets {
-					select {
-					case <-socket.peer.Ended:
-						t.Fatalf("%s closed before the project read was due", socket.name)
-					default:
-					}
+		open := func(peers ...*documentPeer) int {
+			count := 0
+			for _, peer := range peers {
+				select {
+				case <-peer.Ended:
+				default:
+					count++
 				}
+			}
+			return count
+		}
+		awaitCheck := func(at time.Time, peers ...*documentPeer) {
+			testwait.Until(t, "each open socket to arm its check at "+at.Format(time.RFC3339Nano)+" or close (the deadlines armed)", func() ([]time.Time, bool) {
 				armed := fake.Armed()
-				if time.Now().After(end) {
-					t.Fatalf("only %d of %d checks armed at %s, all timers: %v", armedAt(armed, at), count, at, armed)
-				}
-				return armed, armedAt(armed, at) >= count
+				return armed, armedAt(armed, at) >= open(peers...)
 			})
 		}
 		validity := time.Duration(*answer.ValidFor) * time.Second
 		for at := opened.Add(validity); at.Before(due); at = at.Add(validity) {
-			awaitCheck(at, 1)
+			awaitCheck(at, brokerPeer)
 			fake.Set(at)
 		}
-		awaitCheck(due, len(sockets))
-		for _, socket := range sockets {
-			rig.roomState(t, socket.peer)
-		}
+		awaitCheck(due, sockets[0].peer, sockets[1].peer, brokerPeer)
 		fake.Set(due)
 		deadline, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
@@ -467,7 +469,7 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		for _, socket := range sockets {
 			_ = socket.peer.Write(ygsync.EncodeUpdate(typedUpdate(t, socket.peer, "Typed after the loss through "+socket.name+".")))
 		}
-		if text := rig.documentTextAs(t, rig.other, rig.artifactID); strings.Contains(text, "Typed after the loss") {
+		if text := rig.documentTextAs(t, rig.other, rig.artifactID); strings.Contains(text, "Typed after the loss") || strings.Contains(text, marker) {
 			t.Fatalf("the document reads %q: an edit sent after the owner lost the project was applied", text)
 		}
 	})
@@ -729,7 +731,7 @@ func newAgentBearerRigWithCheck(t *testing.T, fake *clocktest.Fake, check time.D
 		t.Fatalf("build the broker token verifier: %v", err)
 	}
 
-	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
+	options := withDocuments(t, AppContextOptions{
 		SigningKey: testSigningKey,
 		People:     people,
 		Sessions:   sessions,
@@ -740,7 +742,9 @@ func newAgentBearerRigWithCheck(t *testing.T, fake *clocktest.Fake, check time.D
 		Store:        database,
 		BrokerTokens: verifier,
 		Lifetime:     t.Context(),
-	}))
+	})
+	options.Store, options.System = storetest.RequestAsReleased(t, database), database
+	ctx, err := BuildAppContext(options)
 	if err != nil {
 		t.Fatalf("build context: %v", err)
 	}
@@ -854,21 +858,14 @@ func (rig *agentBearerRig) giveProjectAway(t *testing.T) {
 func (rig *agentBearerRig) makePrivate(t *testing.T, project, owner string) {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := rig.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the access write of %s: %v", project, err)
-	}
-	defer tx.Rollback(ctx)
 	by := model.Actor{Kind: "user", ID: owner}
-	if _, _, err := access.SetOwner(ctx, tx, rig.events, project, owner, by); err != nil {
-		t.Fatalf("give %s to %s: %v", project, owner, err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, rig.events, project, model.ProjectPrivate, by); err != nil {
-		t.Fatalf("make %s private: %v", project, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the access write of %s: %v", project, err)
-	}
+	storetest.WriteAccess(t, rig.database, "make "+project+" private to "+owner, func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(ctx, tx, rig.events, project, owner, by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(ctx, tx, rig.events, project, model.ProjectPrivate, by)
+		return err
+	})
 }
 
 type mintedToken struct {

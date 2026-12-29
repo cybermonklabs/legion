@@ -88,6 +88,7 @@ func TestMeaningVectorOwnersAndChanges(t *testing.T) {
 		t.Fatalf("control: disabled embedding-delete trigger did not leave the window")
 	}
 	exec(`alter table comments disable trigger meaning_vectors_comment_changed`)
+	exec(`alter table comments disable trigger zz_row_security_propagate`)
 	exec(`update comments set issue_key = 'LABL-1', artifact_id = null, author = '{"kind":"user","id":"alice"}' where id = $1::uuid`, comment)
 	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
 		t.Fatal(err)

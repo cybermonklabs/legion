@@ -82,9 +82,10 @@ const (
 )
 
 // ClaimHolderUnknown is what an issue read says about the session holding its claim when it
-// cannot judge: the listener gave it no list. It is this read's own answer and never a state the
-// registry reports - those are the registry's own three, which a reader names through the
-// listener client (envoy.StateLive, envoy.StateUnresponsive, envoy.StateGone).
+// cannot judge, since the listener gave it no list, and to a reader who may not see that session.
+// It is this read's own answer and never a state the registry reports - those are the registry's
+// own three, which a reader names through the listener client (envoy.StateLive,
+// envoy.StateUnresponsive, envoy.StateGone).
 const ClaimHolderUnknown = "unknown"
 
 // IssueClaimLiveness is what an issue read says about the session holding its claim: its state,
@@ -98,7 +99,9 @@ const ClaimHolderUnknown = "unknown"
 //
 // Every field is null when nobody holds the issue, and when a person does: a human holder has no
 // session state to read, and only a person releases their claim. TakeableAt is null for a live
-// holder, which no waiting frees, and for an unknown one, which the read cannot judge.
+// holder, which no waiting frees, and for an unknown one, which the read cannot judge. To a reader
+// who may not see the holder, HolderState is ClaimHolderUnknown, LastSeen is null, and TakeableAt is
+// the time of the read once the claim can be taken, and null until then.
 type IssueClaimLiveness struct {
 	HolderState *string    `json:"holder_state"`
 	LastSeen    *time.Time `json:"last_seen"`

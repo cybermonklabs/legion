@@ -32,9 +32,13 @@ var touchedTablePatterns = []struct {
 	{regexp.MustCompile(`(?is)\bupdate\s+(?:only\s+)?([\w."]+)(?:\s+(?:as\s+)?[\w"]+)?\s+set\b`), writesRows, nil},
 	{regexp.MustCompile(`(?is)\bdelete\s+from\s+(?:only\s+)?([\w."]+)`), writesRows, nil},
 	{regexp.MustCompile(`(?is)\binsert\s+into\s+([\w."]+)`), writesRows, nil},
-	{regexp.MustCompile(`(?is)\block\s+(?:table\s+)?(?:only\s+)?([\w."]+(?:\s*,\s*[\w."]+)*)`), 0, nil},
+	{regexp.MustCompile(`(?is)\block\s+(?:table\s+)?((?:only\s+)?[\w."]+(?:\s*,\s*(?:only\s+)?[\w."]+)*)`), 0, nil},
 	{regexp.MustCompile(`(?is)\breferences\s+(?:only\s+)?([\w."]+)`), 0, nil},
 }
+
+// touchedPolicyPattern finds the tables whose policies a statement changes. That locks a partitioned table without its
+// partitions.
+var touchedPolicyPattern = regexp.MustCompile(`(?is)\b(?:create|alter|drop)\s+policy\s+(?:if\s+exists\s+)?[\w."]+\s+on\s+([\w."]+)`)
 
 func alterTableTouch(sql string, tokens []sqlToken) touch {
 	r := headReader{sql: sql, tokens: tokens}
@@ -123,6 +127,9 @@ func matchedTouches(sql string) (string, []touch) {
 			out = append(out, touch{name: name, writes: form.writes})
 		}
 	}
+	for _, name := range matchedNames(code, touchedPolicyPattern, nil) {
+		out = append(out, touch{name: name, only: true})
+	}
 	return code, out
 }
 
@@ -134,6 +141,8 @@ func indexMatches(code string) []string {
 	return out
 }
 
+var onlyBeforeName = regexp.MustCompile(`(?i)^only\s+`)
+
 func matchedNames(code string, pattern *regexp.Regexp, skipFirst []string) []string {
 	var names []string
 	for _, match := range pattern.FindAllStringSubmatch(code, -1) {
@@ -142,7 +151,7 @@ func matchedNames(code string, pattern *regexp.Regexp, skipFirst []string) []str
 			continue
 		}
 		for _, raw := range raws {
-			name := normalizeMatchedName(strings.TrimSpace(raw))
+			name := normalizeMatchedName(onlyBeforeName.ReplaceAllString(strings.TrimSpace(raw), ""))
 			if name != "" {
 				names = append(names, name)
 			}
@@ -215,6 +224,7 @@ func foreignKeys(ctx context.Context, q Querier) ([]foreignKey, error) {
 
 func readMigration(sql string, code *strings.Builder, out []touch, inBody bool) []touch {
 	statement := ""
+	executes := false
 	var alter []sqlToken
 	finishAlter := func() {
 		if table := alterTableTouch(sql, alter); table.name != "" {
@@ -241,11 +251,11 @@ func readMigration(sql string, code *strings.Builder, out []touch, inBody bool) 
 			code.WriteByte(' ')
 		case token.kind == sqlString, token.kind == sqlUnicodeEscape && text[2] == '\'':
 			code.WriteString("''")
-		case token.kind == sqlDollarString && statement == "do":
+		case token.kind == sqlDollarString && (statement == "do" || executes):
 			open := strings.IndexByte(text[1:], '$') + 2
 			body := strings.TrimSuffix(text[open:], text[:open])
 			code.WriteByte(' ')
-			out = readMigration(body, code, out, true)
+			out = readMigration(body, code, out, !executes)
 			code.WriteByte(' ')
 		case token.kind == sqlDollarString:
 			code.WriteString("''")
@@ -257,6 +267,9 @@ func readMigration(sql string, code *strings.Builder, out []touch, inBody bool) 
 				statement = ""
 			}
 			code.WriteString(text)
+		}
+		if token.kind != sqlSpace && token.kind != sqlComment {
+			executes = inBody && token.kind == sqlWord && strings.EqualFold(text, "execute")
 		}
 		return nil
 	})

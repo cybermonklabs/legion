@@ -646,8 +646,7 @@
 //   - In boardrank: a project's board rank (Lock) and a contended rank key a move waits for alone
 //     (WaitKey's lockKey).
 //   - In access: a group's name, the Slack channels and an owner's groups. Also a person's
-//     machine-login approvals (store.LockMachineLoginApprovals) and the per-person session-owner
-//     locks of accessrule.RecordReachedProjects.
+//     machine-login approvals (store.LockMachineLoginApprovals).
 //   - In delivery: a program's deploys, the session groups, the change log's lock, a merged head's
 //     kept CI runs (lockMergedHeadCI), the heads of the stored pull requests a pass writes
 //     (lockStoredPullRequestHeads), a pull request's facts row, which a settlement holding its
@@ -663,8 +662,9 @@
 //   - In store: the search items lock of the worker and the BM25 counts fill (lockSearchItems); the
 //     share lock that fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
 //     snippet cache's publication (lockSnippetCachePublication); a
-//     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); and a
-//     GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
+//     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); a
+//     session's first use, which waits for each open row that names the session (lockFirstUse); and
+//     a GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
 //     (Pool.TakeGraphQLSlot).
 //   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
 //     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
@@ -692,13 +692,18 @@
 // read whose answer its caller reads, and a lock inside a larger statement, such as a with … for no
 // key update ahead of the update or the delete it guards. A try (pg_try_advisory_lock, for update
 // skip locked) waits for nothing. The shutdown settlement's room lock keeps its own 100 ms
-// lock_timeout, the meaning vectors partition attach its own 500 ms lock_timeout
-// (attachMeaningVectorPartitionInTx), the text trees' partition key its own 500 ms lock_timeout
+// lock_timeout, the attach of a meaning vectors partition and the protection of a partition their own
+// 500 ms lock_timeout (holdMeaningVectorPartitions), the text trees' partition key its own 500 ms lock_timeout
 // (withTextTreePartitionKey), their guarded drop its own 1 s lock_timeout
 // (guardedDropTextTreePartition) and the write counts' triggers install its own 500 ms
 // lock_timeout (store.InstallEmbeddingsWriteCountsTriggers), and a migration's lock waits run under
 // pgmigrate.LockTimeout. The write phase's owner lock (store.QueueLockOwner) waits past the
 // default like every lock-only statement, and returns at once where the read phase holds it.
+//
+// Go writes the text of some triggers and functions for a migration to install
+// (internal/dispatch/store, row_security_*.go) and never sends it, so the analyzer lockwaits (below)
+// does not read those files. A lock in one waits inside the statement that calls it, and that
+// statement's own bounds end the wait.
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault and

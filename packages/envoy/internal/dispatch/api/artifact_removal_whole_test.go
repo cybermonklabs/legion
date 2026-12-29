@@ -114,6 +114,7 @@ func everyArtifactIDColumn(t *testing.T, database *store.Store) []artifactColumn
 
 var censusExempt = []artifactColumn{
 	{table: "question_document_revisions", column: "artifact_id"},
+	{table: "question_document_removals", column: "artifact_id"},
 	{table: "question_owner_revisions", column: "artifact_id"},
 	{table: "question_version_revisions", column: "artifact_id"},
 }
@@ -198,6 +199,9 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 			owner := "/api/v1/issues/" + issue.Key
 			document := emptyDocument(t, handler, issue.Key, "Lauch notes")
 			reference := "dispatch://" + issue.Key + "/artifact/" + document.Slug
+			seedExec(t, database, "a compaction the document owes", `
+				insert into doc_compaction_owed (artifact_id) values ($1::uuid) on conflict do nothing
+			`, document.ID)
 
 			if response := removalAt(t, handler, version, document.ID); response.Code != http.StatusNoContent || response.Body.Len() != 0 {
 				t.Fatalf("remove the untouched document at /api/%s: status=%d body=%s, want 204 and no body",

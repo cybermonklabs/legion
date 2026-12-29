@@ -206,6 +206,9 @@ const SessionAccessChannel = "dispatch_session_access_changed"
 
 const AnnounceSessionAccess = `pg_notify('` + SessionAccessChannel + `', '')`
 
+// eventOwnerKey admits an event without an issue, a document or a project only by its payload. Name the type of a new one
+// in store's ownerlessEventTypes too: row security shows any other to those who see every project alone, once one is
+// private.
 func eventOwnerKey(e model.Event) (string, error) {
 	owners := 0
 	if e.IssueKey != nil {
@@ -323,7 +326,7 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 	case store.OwnerArtifact:
 		what = "unlinked artifact"
 		row = `
-			select project_key, pg_current_xact_id()
+			select coalesce(project_key, ''), pg_current_xact_id()
 			from artifacts
 			where id = $1 and issue_key is null
 			for no key update

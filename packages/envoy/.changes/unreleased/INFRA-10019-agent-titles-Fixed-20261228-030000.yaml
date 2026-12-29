@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An agent that belongs to no project keeps its id and its owner for every full member. Its title and its directory are empty, in an entry and in the lists of agents, for a reader from whom a project is hidden that the agent can have worked in: one on the list of a credential that used it, or one that a person sees who used it without such a list. They are empty as well where nobody is known to have used it. The agent itself reads its own title, and a title comes back once that person has left the project.
+time: 2026-12-28T03:00:00Z
+custom:
+  Issue: INFRA-10019

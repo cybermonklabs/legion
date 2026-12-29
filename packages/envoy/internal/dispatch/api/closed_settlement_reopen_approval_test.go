@@ -16,6 +16,68 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// TestAReopenAboveNamesTheDocumentEventsOfTheIssueItReopens: the write that reopens a child also reopens the closed
+// issue above it. Its write_recipients name each event of that issue, those of its documents among them.
+func TestAReopenAboveNamesTheDocumentEventsOfTheIssueItReopens(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database, documents := closedSettlementHandlerOn(t, docs.Deps{Settle: pastTheRun}, func(input *DepsInput) {
+		input.ParentStatusRule = ParentStatusRule{projects: []string{"TEST"}}
+	})
+	parent := createInteractionIssue(t, handler, "TEST", "Issue reopened from below", "Context\n")
+	spec := parent.PrimaryArtifactID
+	settle := func(what string) {
+		t.Helper()
+		if err := documents.SettleIssueDocuments(ctx, parent.Key); err != nil {
+			t.Fatalf("settle %s: %v", what, err)
+		}
+		awaitSettled(t, database, spec)
+	}
+	settle("the spec")
+	requestApproval(t, handler, spec)
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "TEST", "title": "Child reopened later", "parent": parent.Key, "force": true,
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("file the child: status=%d body=%s", created.Code, created.Body.String())
+	}
+	child := decodeBody[model.Issue](t, created).Key
+	setIssueStatus(t, handler, child, "done")
+	settle("the issue's documents")
+	peer := connectBrowserPeer(t, documents, spec)
+	closeIssueThroughPatch(t, handler, database, parent.Key)
+	stored := storedUpdateCount(t, database, spec)
+	peer.edit(t, replaceFirstParagraph("Context", "Context, edited in the margin"))
+	peer.barrier(t)
+	awaitStoredUpdates(t, database, spec, stored+1)
+	settle("the closed issue's documents")
+	peer.closeAndWait(t)
+
+	seq := issueLastSeq(t, database, parent.Key)
+	reopened := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "in_progress"}, "alice")
+	if reopened.Code != http.StatusOK {
+		t.Fatalf("reopen the child: status=%d body=%s", reopened.Code, reopened.Body.String())
+	}
+	recipients := decodeBody[struct {
+		Recipients model.WriteRecipients `json:"write_recipients"`
+	}](t, reopened).Recipients
+	var ids []int64
+	var kinds []string
+	if err := database.Pool.QueryRow(ctx, `
+		select array_agg(id order by seq), array_agg(type order by seq) from events where issue_key = $1 and seq > $2
+	`, parent.Key, seq).Scan(&ids, &kinds); err != nil {
+		t.Fatalf("read the events of %s: %v", parent.Key, err)
+	}
+	if !slices.Contains(kinds, "ask.edited") {
+		t.Fatalf("the reopen appended %v on %s, want the approval request moved to the newest version among them", kinds, parent.Key)
+	}
+	for index, id := range ids {
+		if !slices.Contains(recipients.EventIDs, id) {
+			t.Errorf("write_recipients name the events %v without the %s %d of %s", recipients.EventIDs, kinds[index], id, parent.Key)
+		}
+	}
+}
+
 func TestAReopenedIssuesApprovalRequestStillWaitsOnThePersonOnceItsDocumentsSettle(t *testing.T) {
 	t.Parallel()
 	f := newCloseAsksFixtureSettlingAfter(t, pastTheRun)

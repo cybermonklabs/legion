@@ -1,0 +1,11 @@
+alter function public.dispatch_title_writer_keys(jsonb, text, text, boolean, text, text) parallel unsafe;
+alter function public.dispatch_writer_keys(jsonb, text, text, boolean, text, text) parallel unsafe;
+alter function public.dispatch_session_reader_person(text, timestamptz, boolean) parallel unsafe;
+alter function public.dispatch_search_coverage(text) parallel unsafe;
+alter function public.dispatch_search_project_share(text[]) parallel unsafe;
+alter function public.dispatch_search_condition_words(tsquery, integer, interval, jsonb) parallel unsafe;
+alter function public.dispatch_search_items_policy() parallel unsafe;
+alter function public.session_title_readable(text, jsonb) parallel unsafe;
+alter function public.dispatch_project_hidden_private(text, text[]) parallel unsafe;
+alter function public.dispatch_search_sees_every_project() parallel unsafe;
+alter function public.dispatch_projects_cover_all(text[]) parallel unsafe;

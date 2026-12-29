@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -14,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const resultCarryDescription = "Record a pass carried from an earlier commit. Send check, commit, carried_from, reason (one nonblank line of at most 300 characters), and optionally actor and screenshots. Other members and malformed carries are 400 RESULT_INPUT. " +
@@ -92,6 +96,8 @@ func carryResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}...), more...)
 }
 
+// prepareResultCarry judges the source commit by every result there, so that a carry is refused alike to everybody, and
+// copies the newest pass that the caller sees.
 func (s *server) prepareResultCarry(ctx context.Context, q queryer, check resolvedCheck, input *resultWrite) (*string, error) {
 	if docs.CarriesCICheck(check.Attributes) {
 		return nil, errorf(apicode.CheckProvedByCI, "check %s names CI job %q, so its pass does not carry; obtain a new result at %s", check.BlockID, check.Attributes.CICheck, input.Commit)
@@ -113,34 +119,45 @@ func (s *server) prepareResultCarry(ctx context.Context, q queryer, check resolv
 		ArtifactID: check.ArtifactID, BlockID: check.BlockID, Version: check.Version, SHA256: check.SHA256,
 		When: docs.CheckWhenBeforeMerge,
 	}
-	rows, err := q.Query(ctx, `
-		select `+checkResultColumns+`
-		from check_results
-		where check_artifact_id = $1 and check_block_id = $2 and commit_sha = $3
-		  and not exists (select from check_result_retractions where result_id = check_results.id)
-		order by created_at desc, id desc`, check.ArtifactID, check.BlockID, from)
-	if err != nil {
-		return nil, err
-	}
 	basis := model.ResultCommitStands{Answer: model.CommitAtBasis}
-	for rows.Next() {
-		result, err := scanCheckResult(rows)
+	if err := store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `
+			select `+checkResultColumns+`
+			from check_results
+			where check_artifact_id = $1 and check_block_id = $2 and commit_sha = $3
+			  and not exists (select from check_result_retractions where result_id = check_results.id)
+			order by created_at desc, id desc`, check.ArtifactID, check.BlockID, from)
 		if err != nil {
-			rows.Close()
-			return nil, err
+			return err
 		}
-		result.CommitStands = &basis
-		atSource.Results = append(atSource.Results, result)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+		atSource.Results, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (displaymodel.CheckResult, error) {
+			result, err := scanCheckResult(row)
+			result.CommitStands = &basis
+			return result, err
+		})
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	var words checkWordsMemo
 	if err := words.annotate(ctx, q, &atSource); err != nil {
 		return nil, err
 	}
-	state := subjectState(atSource, model.CheckBasis{Commit: from}, repo, false, passAndFailCommits(atSource), nil)
+	judge := func() model.PassStandsSubject {
+		return subjectState(atSource, model.CheckBasis{Commit: from}, repo, false, passAndFailCommits(atSource), nil)
+	}
+	state := judge()
+	if state.Answer == model.PassStandsYes {
+		seen, err := checkResultsSeen(ctx, q, resultIDsOf(atSource.Results))
+		if err != nil {
+			return nil, err
+		}
+		atSource.Results = slices.DeleteFunc(atSource.Results, func(result displaymodel.CheckResult) bool {
+			_, held := seen[result.ID]
+			return !held
+		})
+		state = judge()
+	}
 	if state.Answer != model.PassStandsYes {
 		return nil, errorf(apicode.CarrySourceHasNoPass,
 			"check %s has no standing pass at %s for its current revision (state %s: %s)", check.BlockID, from, state.Answer, state.Reason)

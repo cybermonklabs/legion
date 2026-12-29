@@ -52,6 +52,8 @@ func seedPlanCorpus(t *testing.T, f projectAccessFixture) {
 	} {
 		seedExec(t, f.database, "the plan corpus", statement)
 	}
+	seedExec(t, f.database, "the plan corpus' source statistics",
+		`analyze issues, artifacts, artifact_versions, comments, asks, messages`)
 	withEmbeddingsGraphsBuiltAfter(t, context.Background(), f.database, func() {
 		for _, rows := range []string{
 			`select 'issue' as kind, key as id, project_key from issues where number between 2 and 601`,
@@ -99,6 +101,8 @@ type planCorpusStatement struct {
 	arguments []any
 	bm25Read  bool
 	scan      []string
+	// asSent leaves the candidate functions as calls, so the plan estimates their rows as the server's does.
+	asSent bool
 }
 
 func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Viewer, severalProjects []string) []planCorpusStatement {
@@ -235,13 +239,17 @@ type planCorpusReads struct {
 }
 
 type planCorpusNodeRead struct {
-	line, relation string
-	own            int
+	line, relation, nodeType string
+	own                      int
+	rows                     float64
 }
 
 func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string, statement planCorpusStatement, sql, mode string) planCorpusReads {
 	t.Helper()
 	ctx := context.Background()
+	if !statement.asSent {
+		sql = expandSearchCandidateStatements(t, ctx, connection, sql)
+	}
 	var types, literals []string
 	if !statement.bm25Read {
 		types, literals = statementLiterals(t, connection, sql, statement.arguments)
@@ -251,6 +259,7 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string
 		t.Fatalf("begin the read of %s: %v", name, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	searchTestViewerFromArguments(t, ctx, tx, statement.arguments)
 	for _, setting := range append(append([]string{}, searchMeaningScan...), "set local jit = off", "set local plan_cache_mode = force_"+mode+"_plan") {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
@@ -293,7 +302,7 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string
 		if node.Index != "" {
 			on += " using " + node.Index
 		}
-		reads.nodes = append(reads.nodes, planCorpusNodeRead{relation: node.Relation, own: own,
+		reads.nodes = append(reads.nodes, planCorpusNodeRead{relation: node.Relation, nodeType: node.NodeType, own: own, rows: node.Rows,
 			line: fmt.Sprintf("%s%s%s: %d shared buffers of its own, %d with its children, %.0f loops, %.0f rows",
 				strings.Repeat("  ", depth), node.NodeType, on, own, node.SharedHit+node.SharedRead, node.Loops, node.Rows)})
 		for _, child := range node.Plans {
@@ -344,12 +353,14 @@ type planCorpusNode struct {
 // (searchMeaningCandidates), for bob as for any reader whose candidates do not fill it.
 //
 // The counts are only the plans' while nothing else changes the server: the seed turns autovacuum
-// off on the corpus's tables and analyzes once the corpus is drained (seedPlanCorpus), and the test
-// runs in a Bazel part of its own, on a Postgres no other test's DDL reaches (ACCESS_PLAN,
+// off on the corpus's tables. Source rows are analyzed before dependent writes so trigger lookups
+// use the grown corpus's statistics; the drained corpus is analyzed before measurement (seedPlanCorpus).
+// The test runs in a Bazel part of its own, on a Postgres no other test's DDL reaches (ACCESS_PLAN,
 // BUILD.bazel). While another database on the same server ran DDL, the statement with its access
-// tests read 817 shared buffers where it reads 606. Each BM25 statement is read once before its
-// measured reads: a connection's first BM25 read reads some 350 shared buffers more than the same
-// read again, in its probe's text-search calls, which would count against whichever read came first.
+// tests read 817 shared buffers where it reads 606. Each BM25 statement is read once with its
+// access tests and once without them before its measured reads: a connection's first BM25 read
+// reads some 350 shared buffers more than the same read again, in its probe's text-search calls,
+// and the first with its access tests some 200 more for the functions that they call.
 //
 // Where a read fails a bound, the test logs each node of both reads' plans with the shared
 // buffers it read itself, beside each read run again at once (logPlanCorpusReads), so a failure
@@ -394,14 +405,19 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 				t.Fatalf("acquire a connection for %s: %v", statement.name, err)
 			}
 			defer connection.Release()
-			if !strings.Contains(statement.sql, searchAccessTestMarker) {
+			without := strings.ReplaceAll(statement.sql, searchAccessTestMarker+"(", searchAccessTestMarker+"(true or ")
+			if strings.Contains(statement.sql, "public.dispatch_search_items(") {
+				without = bm25ReadReplacingOwnerFilter(t, without, func(string) string { return "true" })
+			} else if !strings.Contains(statement.sql, searchAccessTestMarker) {
 				t.Fatalf("%s binds no access test, so this check reads it beside itself", statement.name)
 			}
-			without := strings.ReplaceAll(statement.sql, searchAccessTestMarker+"(", searchAccessTestMarker+"(true or ")
 			bob, readable := forBob[statement.name], narrowed[statement.name]
 			modes := []string{"generic", "custom"}
 			if statement.bm25Read {
 				modes = []string{"custom"}
+			}
+			for _, sql := range []string{without, statement.sql} {
+				readPlanCorpusStatement(t, connection, statement.name+" before its measured reads", statement, sql, "custom")
 			}
 			readPlanCorpusStatement(t, connection, statement.name+" before its measured reads", statement, statement.sql, modes[0])
 			for _, mode := range modes {
@@ -437,13 +453,17 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 		}
 		statements := parameters.statements()
 		arguments := searchBM25ReadArguments(parameters, engine, statements.bm25ReadNames[path])
+		var policy string
+		if err := connection.QueryRow(ctx, `select public.dispatch_search_items_policy()`).Scan(&policy); err != nil {
+			t.Fatalf("read the stored search protection: %v", err)
+		}
 		planted := planCorpusStatement{name: "bm25Read with an unindexed lookup planted", bm25Read: true, arguments: arguments, scan: parameters.readScan(nil),
-			sql: bm25ReadReplacingOwnerFilter(t, statements.bm25Read[path], func(filter string) string {
-				return strings.Replace(filter, "i.key = s.id and ",
-					"i.key = s.id and exists (select from issues plan_bound_control where plan_bound_control.title = s.text offset 0) and ", 1)
+			sql: bm25ReadReplacingOwnerFilter(t, statements.bm25Read[path], func(string) string {
+				return "(" + policy + ") and exists (select from issues plan_bound_control where plan_bound_control.title = s.text offset 0)"
 			})}
 		original := planCorpusStatement{name: "bm25Read", sql: statements.bm25Read[path], arguments: arguments, bm25Read: true, scan: parameters.readScan(nil)}
 		without := strings.ReplaceAll(original.sql, searchAccessTestMarker+"(", searchAccessTestMarker+"(true or ")
+		without = bm25ReadReplacingOwnerFilter(t, without, func(string) string { return "true" })
 		with := readPlanCorpusStatement(t, connection, planted.name, planted, planted.sql, "custom")
 		bare := readPlanCorpusStatement(t, connection, "bm25Read without its access tests", original, without, "custom")
 		log := &planCorpusLog{TB: t}

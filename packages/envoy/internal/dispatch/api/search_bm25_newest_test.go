@@ -59,6 +59,7 @@ func TestAQueryOfConditionsAloneReadsEachKindsNewestMatchesAndStops(t *testing.T
 		if err != nil {
 			t.Fatalf("%s: begin the read's transaction: %v", name, err)
 		}
+		setSearchReader(t, ctx, tx, parameters.viewer)
 		read, err := readBM25ForTest(ctx, tx, parameters, SearchStatementBound)
 		_ = tx.Rollback(context.WithoutCancel(ctx))
 		if err != nil {
@@ -116,15 +117,14 @@ func numberedNewestRead(parameters searchParameters, engine searchEngine) (strin
 		window = searchUntil
 	}
 	params := searchBM25ReadParams(window)
-	filters := searchBM25Filters(parameters.projectScope(), parameters.kinds.candidateKinds(), params)
+	source := searchCandidateSource("newest", "$1", searchParam(params.must), parameters.projectScope(), parameters.kinds.candidateKinds(), params, "", searchTotalCap+1, "null::tid[]", "null::text[]")
 	arguments := searchBM25ReadArguments(parameters, engine, false)
 	return fmt.Sprintf(`select list, kind, id, written_at
   from (select %[1]s as list, s.kind, s.id, s.written_at,
                row_number() over (partition by s.kind order by s.written_at desc, s.id) as at
-          from search_items s
-         where numnode(plainto_tsquery('english', $1)) = 0 and $3 <> ''%[2]s) newest
+          from %[2]s s) newest
  where at <= %[3]d
- order by list, written_at desc, kind, id`, store.QuoteLiteral(searchListKeyword), filters, contracts.SearchKindDepth),
+ order by list, written_at desc, kind, id`, store.QuoteLiteral(searchListKeyword), source, contracts.SearchKindDepth),
 		arguments
 }
 
@@ -137,6 +137,7 @@ func withNumberedNewestRead(t testing.TB, ctx context.Context, database *store.S
 		t.Fatalf("begin the control's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	setSearchReader(t, ctx, tx, parameters.viewer)
 	engine, err := readSearchEngine(ctx, tx, parameters.text)
 	if err != nil {
 		t.Fatalf("read %q: %v", parameters.text, err)
@@ -155,6 +156,7 @@ func numberedNewestPlan(t testing.TB, ctx context.Context, database *store.Store
 	var plan json.RawMessage
 	withNumberedNewestRead(t, ctx, database, parameters, settings, func(tx pgx.Tx, read string, arguments []any) {
 		var raw []byte
+		read = expandSearchCandidateStatements(t, ctx, tx, read)
 		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+read, arguments...).Scan(&raw); err != nil {
 			t.Fatalf("explain the control for %q: %v", parameters.text, err)
 		}

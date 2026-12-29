@@ -40,6 +40,33 @@ const AskReplyChains = `
 		from replies
 		order by thread_id, created_at, id`
 
+// ProjectAsks is the SQL array of the ids (text[]) of the asks that the project named by the SQL expression project
+// owns, or of every ask that the reader may see where project is empty: the asks whose state at a cut decides whether
+// the Inbox lists them (InboxListedAsks), for asof.ListAsks.
+func ProjectAsks(project string) string {
+	return `array(select k.id::text from public.asks k where ` + project + ` = ''
+		or k.issue_key = any(array(select i.key from public.issues i where i.project_key = ` + project + `))
+		or k.artifact_id = any(array(select d.id from public.artifacts d where d.project_key = ` + project + `)))`
+}
+
+// OpenAsks is the SQL array of the ids (uuid[]) of the asks that are open.
+const OpenAsks = `array(select a.id from asks a where a.state = 'open')`
+
+// AskReplies is the SQL array of the ids (text[]) of the comments that LastReplyJoin reads of the asks whose ids the SQL
+// array asks (uuid[]) holds, for asof.ListComments.
+func AskReplies(asks string) string {
+	return `array(select c.id::text from public.comments c where c.ask_id = any(` + asks + `))`
+}
+
+// AskThreadComments is AskReplies with the replies to those comments, which AskReplyChains reads.
+func AskThreadComments(asks string) string {
+	return `array(with recursive threaded as (
+			select c.id from public.comments c where c.ask_id = any(` + asks + `)
+			union
+			select c.id from public.comments c join threaded t on c.reply_to = t.id
+		) select t.id::text from threaded t)`
+}
+
 // CommentDeliveryColumns is the comment_deliveries select list scanCommentDelivery reads, in
 // scan order. Keep CommentMentionColumns and the scope arm in scopedCommentSideTablesQuery
 // aligned with it.
@@ -95,14 +122,15 @@ func StoppedRewrite(alias, bound string) string {
 
 // AskRewrites reads, $1 the ask ids and $2 askRewriteBound, each ask's newest ask.edited
 // and its ask_rewrites row, for the asks that have a rewrite's edit or a row. The edits are read
-// by ask id in a materialized step of their own, as the other present ask reads do: its type and
-// its payload->>'id' are the predicate and the key of the partial index events_ask_payload_id, so
-// the read seeks that index by ask id rather than scanning events in id order for each ask.
+// in a materialized step of their own by the event ids that dispatch_ask_event_keys gives for the
+// whole page, which searches events_ask_payload_id once: a policy keeps a request's own test of
+// payload->>'id' out of that index.
 var AskRewrites = `
 	with edits as materialized (
 		select e.id, e.created_at, e.payload
 		from events e
-		where e.type = 'ask.edited' and e.payload->>'id' = any($1::uuid[]::text[])
+		where e.type = 'ask.edited'
+		  and e.id = any(array(select found.id from public.dispatch_ask_event_keys($1::uuid[]::text[]) found))
 	),
 	newest as (
 		select distinct on (payload->>'id') payload->>'id' as ask_id, created_at, payload
@@ -120,7 +148,7 @@ var AskRewrites = `
 // AskEventsSource is where a read of the edits or the answers of the asks whose ids $1 holds
 // (text[]) reads their events, aliased e: from is the from item, and filter the test of its events
 // that it needs, which the read joins to its own tests with `and`. At the present it is `events e`
-// and the test of each event's ask id, which a read of one type takes through
+// and the test of the event ids that dispatch_ask_event_keys finds for all of those asks through
 // events_ask_payload_id. At the cut that ctx carries it is asof.AskEventsAtCut, which holds those
 // asks' events alone, and true. Only a read at a cut may take events_ask_state (migration
 // 20261120004316, TestPresentAskReadsDoNotUseEventsAskState).
@@ -128,5 +156,5 @@ func AskEventsSource(ctx context.Context) (from, filter string) {
 	if cut, atCut := asof.CutFrom(ctx); atCut {
 		return asof.AskEventsAtCut("$1::text[]", cut.Literal()), `true`
 	}
-	return `events e`, `e.payload->>'id' = any($1::text[])`
+	return `events e`, `e.id = any(array(select found.id from public.dispatch_ask_event_keys($1::text[]) found))`
 }

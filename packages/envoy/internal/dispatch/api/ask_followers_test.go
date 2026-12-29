@@ -661,7 +661,7 @@ func TestAFollowerWritePastTheRouterAsAnotherSessionIsTheServersFault(t *testing
 			t.Parallel()
 			response := httptest.NewRecorder()
 			request := httptest.NewRequest(http.MethodPut, "/api/v1/asks/a1/followers/s-2", nil)
-			actor, ok := served.askFollowerActor(response, request, c.caller, false, "s-2", c.named)
+			actor, ok := served.askFollowerActor(response, request, followerCaller{actor: c.caller, named: c.named}, "s-2")
 			if c.acts == "" {
 				if ok || response.Code != http.StatusInternalServerError {
 					t.Fatalf("recorded %+v (ok %t), answered %d %s; want 500 and nothing recorded", actor, ok, response.Code, response.Body.String())
@@ -677,7 +677,8 @@ func TestAFollowerWritePastTheRouterAsAnotherSessionIsTheServersFault(t *testing
 
 func TestAHumanAddsAndRemovesAnyFollower(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
+	seedStoredSessions(t, database, "s3")
 	issue := createInteractionIssue(t, handler, "TEST", "Human follow", "A spec")
 	askID := openAskAs(t, handler, issue.Key, "s1", "Ship it?")
 	replyToAskAs(t, handler, issue.Key, askID, "s2", "Hold.")
@@ -748,6 +749,7 @@ func TestAV2FollowReadsItsAnswerBeforeItCommits(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "FOLV", "Followed", "# Spec\n\nA passage.")
 	askID := openAskAs(t, handler, issue.Key, "session-asker", "Which way?")
 	target := "/api/v2/asks/" + askID + "/followers/session-follower"
+	seedStoredSessions(t, database, "session-follower")
 	alter := func(t *testing.T, statement string) {
 		t.Helper()
 		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {

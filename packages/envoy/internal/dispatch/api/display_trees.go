@@ -241,7 +241,7 @@ func askOptionReads(options []model.AskOption) []askOptionRead {
 
 func newShapedAsk(ask model.Ask, trees bool) shapedAsk {
 	read := shapedAsk{Ask: ask}
-	shapeBuilt(trees, read.shape)
+	shapeBuilt(trees, func(reader *displayTreeReader) { read.shape(reader) })
 	return read
 }
 

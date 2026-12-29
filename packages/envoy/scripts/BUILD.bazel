@@ -938,7 +938,10 @@ sh_binary(
         ":pinned_jq",
         "//bazel/go:test2json",
     ],
-    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+    visibility = [
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
 )
 
 tool_harness_test(

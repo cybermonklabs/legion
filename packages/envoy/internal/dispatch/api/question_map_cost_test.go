@@ -278,7 +278,8 @@ func ranStatements(t *testing.T, sent *storetest.SentStatements, before int, rea
 
 func transactionControl(sql string) bool {
 	sql = strings.ToLower(strings.TrimSpace(sql))
-	return strings.HasPrefix(sql, "begin") || sql == "commit" || sql == "rollback"
+	return strings.HasPrefix(sql, "begin") || sql == "commit" || sql == "rollback" || strings.HasPrefix(sql, "select set_config('role', ") ||
+		strings.HasPrefix(sql, "select set_config('dispatch.viewer_sees', ")
 }
 
 func resultBytes(statements []storetest.SentStatement) int {

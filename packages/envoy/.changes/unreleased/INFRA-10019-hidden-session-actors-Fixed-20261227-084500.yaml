@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Dispatch replaces a session actor of a project the reader cannot see with `{"kind":"system","id":"dispatch"}` in every JSON answer, including lists, compressed comment lists, repeated keyed answers and refusals, and in every event, including lists, live events and replays, while keeping the visible item and its text. A payload of any event kind leaves out `references_changed` entries the reader cannot see. A limited member's event lists leave out other people's pins, read marks, snoozes, dismissals and default-assignee changes before the limit. A project's own events hide an actor whom the limited member may not know, and a controller change hides a session the reader cannot see.
+  An answer to a message that its reader cannot see gives `in_reply_to` as null, and its event leaves out the first words of that message. The answer opens as the start of its thread. It stands in no list or count of threads. A message whose answer its reader cannot see gives the delivery's `reply_id` as null, and a broadcast does not count such an answer in `replies`.
+time: 2026-12-27T08:45:00Z
+custom:
+  Issue: INFRA-10019

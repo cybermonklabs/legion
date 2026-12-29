@@ -175,7 +175,7 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	if s.refusePersonPodDecision(w, r, "an answer") {
 		return model.Ask{}, false
 	}
-	actor, ok := actSessionFromBody(w, r, actor, input.Actor)
+	actor, ok := s.actSessionFromBody(w, r, actor, input.Actor)
 	if !ok {
 		return model.Ask{}, false
 	}
@@ -428,7 +428,7 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 	if s.refusePersonPodDecision(w, r, "a decline") {
 		return model.Ask{}, false
 	}
-	actor, ok := actSessionFromBody(w, r, actor, input.Actor)
+	actor, ok := s.actSessionFromBody(w, r, actor, input.Actor)
 	if !ok {
 		return model.Ask{}, false
 	}
@@ -614,7 +614,7 @@ func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id s
 		return err
 	})
 	events.QueueOpenedEventIDs(ctx, b, []string{canonical}, opened)
-	if err := ledger.QueueAskReads(b, canonical); err != nil {
+	if err := ledger.QueueAskReads(ctx, tx, b, canonical); err != nil {
 		return model.Ask{}, nil, "", false, err
 	}
 	if err := tx.SendBatch(ctx, b).Close(); err != nil {

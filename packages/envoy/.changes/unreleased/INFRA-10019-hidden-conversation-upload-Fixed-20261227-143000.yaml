@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A file that a person uploads to an agent's conversation belongs to the agent's project if that person may see the agent, so a member outside a private project does not read it. An upload by a full member to an agent that they may not see is answered as one to an unknown agent. It stays the person's own, and neither the agent nor a reader of the agent finds it in the conversation. A limited member who uploads to an agent that they may not see gets the same `404` as for an unknown agent, before the file is read.
+time: 2026-12-27T14:30:00Z
+custom:
+  Issue: INFRA-10019

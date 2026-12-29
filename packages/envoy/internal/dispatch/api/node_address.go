@@ -59,6 +59,12 @@ func decodeNodeAddress(id string) (kind, address string, ok bool) {
 }
 
 func nodeOf(ctx context.Context, q store.Queryer, who model.Actor, key, kind, address string) (model.GraphNode, bool, error) {
+	if kind == graphstore.KindInteraction {
+		target := refs.Target{Kind: kind, ID: address}
+		nodes, err := refs.Nodes(ctx, q, who, []refs.Target{target})
+		node, found := nodes[target]
+		return node, found, err
+	}
 	if kind == refs.BlockNodeKind {
 		node, found, _, err := documentBlockNode(ctx, q, who, key, address)
 		return node, found, err

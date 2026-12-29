@@ -2,9 +2,12 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var routePostV1IssuesKeyNodesIdFindings = declareRoute(routeDecl{
+	OwnerRules:  []store.OwnerRule{store.OwnerStatesDerivedGraph},
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/issues/{key}/nodes/{id}/findings",
 	Caller:      callerRule{Kind: callerSignedIn},

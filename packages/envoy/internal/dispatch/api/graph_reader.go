@@ -55,7 +55,7 @@ func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 	if !ok {
 		return false
 	}
-	project, _, err := resolve(r.Context(), s.deps.Store.Pool, r)
+	project, _, _, err := resolve(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the project of %s: %w", r.URL.Path, err))
 		return false
@@ -72,7 +72,7 @@ func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, 
 	if !ok {
 		return r, false
 	}
-	project, _, err := resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, r)
+	project, _, _, err := resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the project of %s: %w", r.URL.Path, err))
 		return r, false
@@ -114,7 +114,19 @@ func (s *server) requestCredentialArgument(r *http.Request) ([]byte, error) {
 }
 
 func (s *server) viewerOf(ctx context.Context, caller model.Actor) (model.Viewer, error) {
-	return access.Resolve(asof.WithoutCut(ctx), s.deps.System.Pool, caller)
+	ctx = asof.WithoutCut(ctx)
+	viewer, err := access.Resolve(ctx, s.deps.System.Pool, caller)
+	if err != nil || !viewer.SessionTuplesMarked {
+		return viewer, err
+	}
+	ctx, cancel := boundedTransaction(ctx)
+	defer cancel()
+	if !s.knownPublic(ctx, s.deps.System.Pool) {
+		if err := s.drainSessionTuples(ctx, viewer.Session); err != nil {
+			return model.Viewer{}, err
+		}
+	}
+	return viewer, nil
 }
 
 func (s *server) viewerAt(ctx context.Context, caller model.Actor) (model.Viewer, error) {
@@ -166,12 +178,13 @@ func snapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, mo
 	if err != nil {
 		return ctx, model.Viewer{}, err
 	}
-	fresh := &lazyViewer{caller: lazy.caller, viewer: read}
+	fresh := &lazyViewer{caller: lazy.caller, viewer: read, latest: lazy.latest}
 	if transaction && boundary == nil {
 		if err := store.SetViewer(ctx, tx, fresh.storeViewer()); err != nil {
 			return ctx, model.Viewer{}, err
 		}
 	}
+	fresh.recordLatest()
 	return withReadViewer(ctx, fresh), read, nil
 }
 
@@ -187,6 +200,7 @@ type lazyViewer struct {
 	err      error
 	hold     atomic.Pointer[model.Viewer]
 	listed   atomic.Pointer[string]
+	latest   *atomic.Pointer[model.Viewer]
 
 	prepared, preparedHold atomic.Pointer[store.PreparedViewer]
 }
@@ -196,6 +210,43 @@ func (v *lazyViewer) storeViewer() store.Viewer {
 		Sees: v.viewer.Sees, Person: v.viewer.Person, Session: v.viewer.Session,
 		HeldTo: v.viewer.HeldTo, Open: v.viewer.Open,
 	}
+}
+
+func (v *lazyViewer) recordLatest() {
+	if v.latest != nil {
+		v.latest.Store(&v.viewer)
+	}
+}
+
+func recordAnswerViewer(ctx context.Context, viewer model.Viewer) {
+	if gate, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried && gate.latest != nil {
+		gate.latest.Store(&viewer)
+	}
+}
+
+func (v *lazyViewer) hidesNothing() bool {
+	if v.latest != nil {
+		if latest := v.latest.Load(); latest != nil {
+			return access.SeesEveryRow(*latest)
+		}
+	}
+	return v.read.Load() && v.err == nil && access.SeesEveryRow(v.viewer)
+}
+
+func withAnswerViewer(ctx context.Context) context.Context {
+	gate, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
+	if !carried || gate.latest == nil {
+		return ctx
+	}
+	latest := gate.latest.Load()
+	if latest == nil {
+		return ctx
+	}
+	judge := &lazyViewer{caller: gate.caller, viewer: *latest}
+	if listed := gate.listed.Load(); listed != nil {
+		holdListed(judge, judge.viewer, *listed)
+	}
+	return withReadViewer(ctx, judge)
 }
 
 func (v *lazyViewer) forStore() (*store.PreparedViewer, error) {
@@ -227,7 +278,7 @@ func (v *lazyViewer) prepareForStore(write bool) (*store.PreparedViewer, error) 
 
 var errNoRequestViewer = errors.New("api: the caller's projects were read on a request that carries none")
 
-var errServerViewerOnRequest = errors.New("api: the server's own viewer cannot run on the request store")
+var errServerViewerOnRequest = errors.New("api: a statement of the server's own viewer was sent on the request store: send it on the system store")
 
 var errViewerCallerMismatch = errors.New("api: the caller's projects were read on a request that carries another caller's")
 
@@ -241,11 +292,20 @@ func withRequestViewer(ctx context.Context, caller model.Actor) context.Context 
 		}
 		return withReadViewer(ctx, &lazyViewer{caller: caller, err: errViewerCallerMismatch})
 	}
-	return context.WithValue(ctx, requestViewerKey{}, &lazyViewer{caller: caller})
+	return context.WithValue(ctx, requestViewerKey{}, &lazyViewer{caller: caller, latest: new(atomic.Pointer[model.Viewer])})
 }
 
 func withHeldViewer(ctx context.Context, viewer model.Viewer) context.Context {
 	return withReadViewer(ctx, &lazyViewer{viewer: viewer, held: true})
+}
+
+func withWriteViewer(ctx context.Context) context.Context {
+	if lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried {
+		if hold := lazy.hold.Load(); hold != nil {
+			return withReadViewer(ctx, &lazyViewer{caller: lazy.caller, viewer: *hold, held: true})
+		}
+	}
+	return ctx
 }
 
 func asServer(ctx context.Context) context.Context {
@@ -310,12 +370,24 @@ func (s *server) transactionViewer(ctx context.Context, tx pgx.Tx, options pgx.T
 	if lazy.held {
 		read = lazy.viewer
 	} else {
+		work := store.TransactionViewerWorkContext(ctx)
 		started := time.Now()
 		var err error
-		read, err = access.Resolve(asof.WithoutCut(ctx), tx, lazy.caller)
+		read, err = access.Resolve(asof.WithoutCut(work), tx, lazy.caller)
 		accesslog.TimingOf(ctx).AddAccessCheck(time.Since(started))
 		if err != nil {
 			return ctx, nil, err
+		}
+		if read.SessionTuplesMarked {
+			deadline := time.Now().Add(serverTransactionBound)
+			if !s.knownPublic(asof.WithoutCut(work), tx) {
+				return ctx, nil, &store.TransactionViewerRestartError{
+					Deadline: deadline, Expired: sessionTuplesTimeout(),
+					AfterRollback: func(ctx context.Context) error {
+						return s.drainSessionTuples(ctx, read.Session)
+					},
+				}
+			}
 		}
 		if lazy.read.Load() {
 			if err := refuseChangedGrants(ctx, lazy.viewer, read); err != nil {
@@ -323,7 +395,8 @@ func (s *server) transactionViewer(ctx context.Context, tx pgx.Tx, options pgx.T
 			}
 		}
 	}
-	fresh := &lazyViewer{caller: lazy.caller, viewer: read, held: lazy.held, snapshot: true}
+	fresh := &lazyViewer{caller: lazy.caller, viewer: read, held: lazy.held, snapshot: true, latest: lazy.latest}
+	fresh.recordLatest()
 	prepared, err := fresh.forStore()
 	return withReadViewer(ctx, fresh), prepared, err
 }

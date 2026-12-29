@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const threadActivityTime = "2006-01-02T15:04:05.000000Z"
@@ -165,8 +166,8 @@ func selectThreads(ctx context.Context, q queryer, statement string, args ...any
 func threadAuthorMatches(actor string) string {
 	return fmt.Sprintf(`(case %[1]s->>'kind'
   when 'user' then user_threads_login(%[1]s->>'id') = user_threads_login($2)
-  when 'session' then %[1]s->>'id' = $2
-  else false end)`, actor)
+  when 'session' then %[1]s->>'id' = $2 and %[2]s
+  else false end)`, actor, store.NamesAgentSQL(actor, "$2::text"))
 }
 
 type commentThreadRow struct {
@@ -193,8 +194,6 @@ var commentThreadsWith = `
     (reply_to is null and anchor is not null) or replies_to_quote is not null))
  )`
 
-// Historical replies can point to other replies. Walk only the descendants
-// of this artifact page's selected roots, without changing unscoped pages.
 const scopedCommentThreadRows = `
  with recursive thread_ids as (
   select id from comments where id = any($1::uuid[]) and issue_key = $2 and ask_id is null
@@ -208,6 +207,11 @@ const scopedCommentThreadRows = `
 var commentThreadPageQuery = commentThreadsWith + selectThreadPage
 
 func (s *server) readCommentThreadPage(ctx context.Context, who model.Actor, key, artifact string, page threadPage, trees bool) (commentThreadPage, error) {
+	author, err := s.sessionToRead(ctx, page.author)
+	if err != nil {
+		return commentThreadPage{}, err
+	}
+	page.author = author
 	pool := s.deps.Store.Pool
 	selected, err := selectThreads(ctx, pool, commentThreadPageQuery, page.commentArgs(key, artifact)...)
 	if err != nil {
@@ -309,6 +313,11 @@ var messageThreadPageQuery = `
  )` + selectThreadPage
 
 func (s *server) readMessageThreadPage(ctx context.Context, who model.Actor, key string, page threadPage, trees bool) (messageThreadPage, error) {
+	author, err := s.sessionToRead(ctx, page.author)
+	if err != nil {
+		return messageThreadPage{}, err
+	}
+	page.author = author
 	pool := s.deps.Store.Pool
 	selected, err := selectThreads(ctx, pool, messageThreadPageQuery, append(page.args(key), page.person, legionDaemonSessionOf(key))...)
 	if err != nil {
@@ -386,6 +395,11 @@ func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, st
 	default:
 		statement = askThreadPageQueryAll
 	}
+	author, err := s.sessionToRead(ctx, page.author)
+	if err != nil {
+		return askThreadPage{}, err
+	}
+	page.author = author
 	pool := s.deps.Store.Pool
 	selected, err := selectThreads(ctx, pool, statement, page.args(key)...)
 	if err != nil {
@@ -414,7 +428,6 @@ func (s *server) shapeIssueAskRows(ctx context.Context, who model.Actor, asks []
 	rows := make([]issueAskRow, len(asks))
 	for i, ask := range asks {
 		rows[i].shapedAsk.Ask = ask
-		rows[i].shapedAsk.shape(reader)
 		if reply, ok := lastReplies[ask.ID]; ok {
 			rows[i].LastReply = &reply
 		}
@@ -423,6 +436,17 @@ func (s *server) shapeIssueAskRows(ctx context.Context, who model.Actor, asks []
 		if err := s.attachIssueAskThreads(ctx, who, rows, reader); err != nil {
 			return nil, err
 		}
+	}
+	var threaded []model.Ask
+	var threads []*askThread
+	for i, ask := range asks {
+		if rows[i].Thread != nil {
+			threaded, threads = append(threaded, ask), append(threads, rows[i].Thread)
+		}
+		rows[i].shapedAsk.shape(reader)
+	}
+	if err := s.projectAskThreads(ctx, projectionViewer(ctx), threaded, threads); err != nil {
+		return nil, err
 	}
 	reader.resolve()
 	return rows, nil

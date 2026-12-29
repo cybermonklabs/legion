@@ -4,9 +4,11 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRoute(routeDecl{
+	OwnerRules:  []store.OwnerRule{store.OwnerChecksResultsRepository},
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/projects/{key}/results",
 	Caller:      callerRule{Kind: callerResultsToken},

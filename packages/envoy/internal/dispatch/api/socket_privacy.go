@@ -18,3 +18,12 @@ func socketReaderContext(ctx context.Context, reader model.Actor) context.Contex
 		Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open,
 	})
 }
+
+func epochEnded(epoch <-chan struct{}) bool {
+	select {
+	case <-epoch:
+		return true
+	default:
+		return false
+	}
+}

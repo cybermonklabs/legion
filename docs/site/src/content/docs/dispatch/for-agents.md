@@ -139,8 +139,8 @@ for, else its same-project parent's assignee, else its project's default. An API
 `unassigned: true` leaves the issue unassigned. `dispatch issue` names the assignee Dispatch
 chose, and `dispatch whoami` names the person the token acts for.
 
-To select an ask's recipient at creation, send `asked_of` with the person's email to
-`POST /api/v1/issues/{key}/asks` or `POST /api/v1/artifacts/{id}/asks`. To find email addresses,
+To select an ask's recipient at creation, send `asked_of` with the email of a signed-in person who can read the project to
+`POST /api/v1/issues/{key}/asks` or `POST /api/v1/artifacts/{id}/asks` (a person who cannot read the project is refused `400 ASSIGNEE_NOT_ALLOWED`, as on handing an ask on). To find email addresses,
 use `GET /api/v1/people`. The directory returns names and emails; a name is null until a sign-in
 supplies it. A time-cut token cannot read the present-only directory.
 
@@ -448,6 +448,7 @@ in it since, is not listed, whichever way it followed. One rule of delivery is n
 an issue a session claims, a person's comment does not reach a session the thread's document alone
 credits, which the list still names as `document`. The claim holder, the session the issue is
 routed to and a session a reply mentions are reached by their own rules, and are not listed.
+`dispatch followers --comment` leaves out a session that you may not see, so an empty list does not prove that the thread reaches nobody.
 `dispatch followers --issue <KEY>` prints the sessions subscribed to the issue's topics, each with
 the state the Envoy listener holds for it.
 

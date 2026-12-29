@@ -1987,21 +1987,21 @@
   },
   "GET /api/v1/search [at a cut]": {
     "cold": {
-      "statements": 42,
+      "statements": 41,
       "round_trips": 46
     },
     "warm": {
-      "statements": 42,
+      "statements": 41,
       "round_trips": 32
     }
   },
   "GET /api/v1/search [at a cut] trees": {
     "cold": {
-      "statements": 42,
+      "statements": 41,
       "round_trips": 46
     },
     "warm": {
-      "statements": 42,
+      "statements": 41,
       "round_trips": 32
     }
   },
@@ -2027,21 +2027,21 @@
   },
   "GET /api/v1/search/results [at a cut]": {
     "cold": {
-      "statements": 42,
+      "statements": 41,
       "round_trips": 46
     },
     "warm": {
-      "statements": 42,
+      "statements": 41,
       "round_trips": 32
     }
   },
   "GET /api/v1/search/results [at a cut] trees": {
     "cold": {
-      "statements": 42,
+      "statements": 41,
       "round_trips": 46
     },
     "warm": {
-      "statements": 42,
+      "statements": 41,
       "round_trips": 32
     }
   },

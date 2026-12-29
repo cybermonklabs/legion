@@ -3,17 +3,22 @@
 // each candidate to (refs.Viewer.Projects): an item of a project the caller does not read is no
 // candidate, so it never makes a short id ambiguous, no answer lists or names it, and a short id
 // that names nothing else the caller reads is kept, and refused, as it was written. The path
-// layer's case is TestAShortIDOfAPrivateProjectsItemNamesNothingToACallerWhoDoesNotReadIt. The rig
-// is private_project_documents_test.go's.
+// layer's case is TestAShortIDOfAPrivateProjectsItemNamesNothingToACallerWhoDoesNotReadIt. A short id
+// inside a text that is written names its item for whoever may read it, so there the answers to the
+// writer are held to it instead. The rig is private_project_documents_test.go's.
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var shortIDOwner = documentCaller{name: "the owner", present: func(r *http.Request) { r.Header.Set("X-Dispatch-User", brokerTestPerson) }}
@@ -230,5 +235,146 @@ func TestAShortIDThatNamesNothingTheCallerReadsKeepsTheIDItWrote(t *testing.T) {
 					to.route, caller.name, unheldBlockPrefix, answer.Code, strings.TrimSpace(answer.Body.String()))
 			}
 		}
+	}
+}
+
+var (
+	wholeIDPattern    = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+	ownFieldsOfAWrite = []struct {
+		pattern *regexp.Regexp
+		as      string
+	}{
+		{regexp.MustCompile(`[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+-][0-9:]+)`), "TIME"},
+		{regexp.MustCompile(`"(id|number|seq|[a-z_]+_seq|[a-z_]*event[a-z_]*)":[0-9]+`), `"$1":N`},
+		{regexp.MustCompile(`"event_ids":\[[0-9,]*\]`), `"event_ids":[N]`},
+		{regexp.MustCompile(`"rank":"[^"]*"`), `"rank":"R"`},
+		// A new issue's event names the issues that its place in the list passed.
+		{regexp.MustCompile(`"forced":\{[^}]*\},`), ""},
+		{regexp.MustCompile(`[0-9a-f]{8,}`), "HEX"},
+	}
+)
+
+// comparableText is body without what differs between any two writes: each whole id becomes its place among those of the
+// body, so a further id still shows.
+func comparableText(body string, named *strings.Replacer) string {
+	body = named.Replace(body)
+	places := map[string]string{}
+	body = wholeIDPattern.ReplaceAllStringFunc(body, func(id string) string {
+		if places[id] == "" {
+			places[id] = fmt.Sprintf("ID-%d", len(places)+1)
+		}
+		return places[id]
+	})
+	for _, own := range ownFieldsOfAWrite {
+		body = own.pattern.ReplaceAllString(body, own.as)
+	}
+	return body
+}
+
+func whereBodiesPart(got, want string) string {
+	at := 0
+	for at < min(len(got), len(want)) && got[at] == want[at] {
+		at++
+	}
+	around := func(body string) string { return body[max(0, at-160):min(len(body), at+240)] }
+	return fmt.Sprintf("%q and %q", around(got), around(want))
+}
+
+// TestAWriterIsAnsweredAHiddenItemsShortIDAsOneNobodyHas: the server resolves a short id that a text writes among every
+// item, so the text cites the private project's item for whoever reads that project. The writer who does not is answered
+// by the write, and by each read of the text after it, as for a short id that nobody has. The owner is the control: for
+// them the first text cites the item and the second cites nothing.
+func TestAWriterIsAnsweredAHiddenItemsShortIDAsOneNobodyHas(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateDocumentRig(t, testServerOptions{})
+	type citedItem struct{ name, address, one, none, whole string }
+	var items []citedItem
+	for _, item := range privateShortIDItems(rig) {
+		one := item.stem + "000001"
+		item.write(t, rig, chosenID(one, 1), "The private "+item.kind+" that a stranger cites.")
+		items = append(items, citedItem{item.name, item.reference, one, item.stem + "000009", chosenID(one, 1)})
+	}
+	const block, nobodysBlock = "b2000001", "b2000009"
+	seedExec(t, rig.database, "a block of the private project's handbook", `insert into document_blocks
+		(artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+		select id, $2, ref_key || '#' || $2, 'paragraph', 'sha', 'The private block that a stranger cites.', 1, now() from artifacts where id = $1::uuid`,
+		rig.private.document, block+"feed")
+	items = append(items, citedItem{"a block of the private project's handbook", rig.private.address() + "#b-", block, nobodysBlock, block + "feed"})
+
+	type written struct {
+		answers map[string]*httptest.ResponseRecorder
+		edges   map[string]string
+		named   *strings.Replacer
+	}
+	write := func(t *testing.T, writer documentCaller, address, short string) written {
+		t.Helper()
+		issue := rig.issue(t, brokerTestProject, "The issue whose texts cite", nil)
+		text := "See " + address + short + "."
+		comment := rig.answer(writer, http.MethodPost, "/api/v1/issues/"+issue+"/comments", jsonOf(map[string]string{"body": text}), "")
+		requireTaken(t, "write the comment", comment, http.StatusCreated)
+		document := rig.answer(writer, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts",
+			jsonOf(map[string]string{"name": "notes.md", "content": "# Notes\n\n" + text + "\n"}), "")
+		requireTaken(t, "write the document", document, http.StatusCreated)
+		commentID := decodeBody[struct {
+			ID string `json:"id"`
+		}](t, comment).ID
+		made := decodeBody[struct {
+			Artifact struct {
+				ID   string `json:"id"`
+				Slug string `json:"slug"`
+			} `json:"artifact"`
+		}](t, document).Artifact
+		answers := map[string]*httptest.ResponseRecorder{"the comment's write": comment, "the document's write": document}
+		edges := map[string]string{
+			"the comment":  "/api/v1/references?from=" + url.QueryEscape("dispatch://"+issue+"/comment/"+commentID),
+			"the document": "/api/v1/references?from=" + url.QueryEscape("dispatch://"+issue+"/artifact/"+made.Slug),
+		}
+		reads := []string{"comments/" + commentID, "artifacts/" + made.ID, "issues/" + issue, "issues/" + issue + "/events",
+			"issues/" + issue + "/comments", "issues/" + issue + "/references"}
+		for _, version := range []string{"/api/v1/", "/api/v2/"} {
+			for _, path := range reads {
+				named := strings.NewReplacer(issue, "ISSUE", commentID, "COMMENT", made.ID, "DOCUMENT").Replace(version + path)
+				answers[named] = rig.answer(writer, http.MethodGet, version+path, "", "")
+			}
+			for of, path := range edges {
+				answers["the edges of "+of+" by "+version] = rig.answer(writer, http.MethodGet, strings.Replace(path, "/api/v1/", version, 1), "", "")
+			}
+		}
+		for name, answer := range answers {
+			if answer.Code >= http.StatusBadRequest {
+				t.Fatalf("%s: status %d, body %s", name, answer.Code, answer.Body)
+			}
+		}
+		return written{answers, edges, strings.NewReplacer(issue, "ISSUE", short, "SHORT")}
+	}
+	cited := func(target string) []string {
+		t.Helper()
+		response := rig.answer(shortIDOwner, http.MethodGet, target, "", "")
+		requireTaken(t, "read the edges as the owner", response, http.StatusOK)
+		var ends []string
+		for _, edge := range decodeBody[model.GraphReferences](t, response).Edges {
+			ends = append(ends, edge.Node.ID)
+		}
+		return ends
+	}
+	writer := rig.deniedCallers(t)[0]
+	for _, item := range items {
+		t.Run(item.name, func(t *testing.T) {
+			hidden, nobodys := write(t, writer, item.address, item.one), write(t, writer, item.address, item.none)
+			for name, answer := range hidden.answers {
+				other := nobodys.answers[name]
+				got, want := comparableText(answer.Body.String(), hidden.named), comparableText(other.Body.String(), nobodys.named)
+				if answer.Code != other.Code || got != want {
+					t.Errorf("%s: a hidden item's short id is answered %d and one nobody has %d, and the bodies part at %s",
+						name, answer.Code, other.Code, whereBodiesPart(got, want))
+				}
+			}
+			for of := range hidden.edges {
+				cites, citesNone := cited(hidden.edges[of]), cited(nobodys.edges[of])
+				if !slices.ContainsFunc(cites, func(id string) bool { return strings.Contains(id, item.whole) }) || len(citesNone) != len(cites)-1 {
+					t.Errorf("%s: the owner reads the ends %q, and for the short id nobody has %q, want %s more in the first", of, cites, citesNone, item.whole)
+				}
+			}
+		})
 	}
 }

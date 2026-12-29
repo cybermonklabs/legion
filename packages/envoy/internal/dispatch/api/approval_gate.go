@@ -50,7 +50,8 @@ func issueApprovalGate(issue model.Issue, steps []string, artifacts []model.Arti
 	line := func(id string) displaymodel.ApprovalGateLine {
 		for index := range artifacts {
 			if artifacts[index].ID == id {
-				return displaymodel.ApprovalGateLine{ArtifactID: &artifacts[index].ID, Approval: artifactApprovalWithTree(artifacts[index].Approval)}
+				return displaymodel.ApprovalGateLine{ArtifactID: &artifacts[index].ID,
+					Approval: artifactApprovalWithTree(artifacts[index].Approval)}
 			}
 		}
 		return displaymodel.ApprovalGateLine{}

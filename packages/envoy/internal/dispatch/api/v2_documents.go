@@ -370,8 +370,13 @@ func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	var list artifactList
-	list.where("session_id = " + list.argument(session))
+	shown, args, err := conversationFilesSQL(r.Context(), s.deps.Store.Pool, session, "artifacts.id", session)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	list := artifactList{arguments: args}
+	list.where("session_id = $1" + shown)
 	if query.Slug != "" {
 		list.where("slug = " + list.argument(query.Slug))
 	}
@@ -415,7 +420,7 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var list artifactList
-	list.where("project_key = " + list.argument(key))
+	list.where("artifacts.project_key = " + list.argument(key))
 	list.where("not is_primary")
 	switch {
 	case query.Issue.None:
@@ -611,6 +616,9 @@ func (s *server) artifactCommentsV2ETag(who model.Actor, artifactID string, basi
 	_, _ = fmt.Fprintf(hash, "version=v2\nartifact=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
 		artifactID, basis.watermark, basis.raisedBy, basis.epoch, basis.storage, basis.lastSeq, query.Limit, query.Offset)
 	writeReader(hash, who)
+	if basis.sight != "" {
+		_, _ = fmt.Fprintf(hash, "sight=%s\n", basis.sight)
+	}
 	return s.listETag(hash, trees)
 }
 
@@ -647,7 +655,7 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	reader := s.readDisplayTrees(r.Context(), trees)
 	reads := shapedComments(listed.Items, reader)
 	reader.resolve()
-	encoded, err := encodeListAnswer(newPage(reads, listed.Total, query))
+	encoded, err := s.encodeListAnswer(r.Context(), newPage(reads, listed.Total, query))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -793,7 +801,7 @@ func (s *server) createArtifactReviewV2(w http.ResponseWriter, r *http.Request) 
 	if !ok || !s.requireArtifactV2(w, r, r.PathValue("id")) {
 		return
 	}
-	actor, ok = actSessionFromBody(w, r, actor, input.Actor)
+	actor, ok = s.actSessionFromBody(w, r, actor, input.Actor)
 	if !ok {
 		return
 	}
@@ -840,7 +848,16 @@ type artifactVersionsV2Query struct {
 func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) {
 	ctx, pool := r.Context(), s.deps.Store.Pool
 	var total int
-	artifact, err := liveArtifact(loadArtifactRowByIDWith(ctx, pool, r.PathValue("id"), model.KeptVersionCount, &total))
+	artifact, err := liveArtifact(loadArtifactRowByIDWith(ctx, pool, r.PathValue("id"), visibleArtifactVersionCount, &total))
+	if id, parseErr := parseArtifactID(r.PathValue("id")); parseErr == nil && isArtifactNotFound(err) {
+		var newest int
+		if readErr := pool.QueryRow(ctx, `select coalesce(max(number), 0), count(*) from artifact_versions where artifact_id = $1`,
+			id).Scan(&newest, &total); readErr != nil {
+			err = readErr
+		} else if newest > 0 {
+			artifact, err = s.artifactVersionAddress(ctx, pool, r, newest)
+		}
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -894,13 +911,13 @@ func (s *server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
 	shape.list("include", query.Include)
 	shape.flag("task-identities", query.TaskIdentities)
 	noteReadShape(r.Context(), shape)
-	artifact, err := loadLiveArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	number, valid := parseVersionNumber(r.PathValue("number"))
+	artifact, err := s.artifactVersionAddress(r.Context(), s.deps.Store.Pool, r, number)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	missing := errorf(apicode.VersionNotFound, "%s has no version %s", artifact.Name, r.PathValue("number"))
-	number, valid := parseVersionNumber(r.PathValue("number"))
 	if !valid {
 		s.writeHandlerError(w, r, missing)
 		return

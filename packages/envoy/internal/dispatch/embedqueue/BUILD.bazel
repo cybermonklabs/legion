@@ -58,6 +58,7 @@ go_test(
         "coverage_foreign_rows_test.go",
         "coverage_main_statement_test.go",
         "coverage_oracle_test.go",
+        "coverage_reader_test.go",
         "coverage_rows_test.go",
         "coverage_scale_test.go",
         "coverage_sources_test.go",
@@ -70,9 +71,12 @@ go_test(
         "nothingtoembed_test.go",
         "pace_claim_test.go",
         "queue_backoff_test.go",
+        "queue_lock_test.go",
         "queue_test.go",
+        "row_security_lock_test.go",
         "sqlstate_sites_test.go",
         "statement_bounds_test.go",
+        "window_writer_lock_test.go",
         "write_counts_test.go",
     ],
     args = [
@@ -98,6 +102,7 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embed/embedtest",

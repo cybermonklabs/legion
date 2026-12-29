@@ -373,21 +373,6 @@ func (r *seedRun) drawComment(comment commentPlan) (body, beforeEdit string, anc
 }
 
 func (r *seedRun) writeComments(ctx context.Context) error {
-	hasAnswers, err := r.hasColumn(ctx, "comments", "answers")
-	if err != nil {
-		return err
-	}
-	columns := "id, issue_key, artifact_id, author, body, anchor, reply_to, resolved, created_at, ask_id, replies_to_block, edited_at"
-	parameters := "$1, $2, $3, $4::jsonb, $5, $6::jsonb, $7, $8, $9, $10, $11, $12"
-	next := 13
-	if hasAnswers {
-		columns += ", answers"
-		parameters += fmt.Sprintf(", $%d", next)
-		next++
-	}
-	columns += ", node_kind, node_address"
-	parameters += fmt.Sprintf(", $%d, $%d", next, next+1)
-	insert := "insert into comments (" + columns + ") values (" + parameters + ")"
 	author, err := json.Marshal(seedAuthor)
 	if err != nil {
 		return fmt.Errorf("encode the comments' author: %w", err)
@@ -434,13 +419,12 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 			if comment.Edited {
 				editedAt = comment.CreatedAt.Add(time.Hour)
 			}
-			arguments := []any{comment.ID, issueKey, artifactID, author, body, anchor, replyTo, index%5 == 0,
-				comment.CreatedAt, askID, repliesTo, editedAt}
-			if hasAnswers {
-				arguments = append(arguments, answers)
-			}
-			arguments = append(arguments, graphstore.KindComment, comment.ID)
-			if _, err := tx.Exec(ctx, insert, arguments...); err != nil {
+			if _, err := tx.Exec(ctx, `
+				insert into comments (id, issue_key, artifact_id, author, body, anchor, reply_to, resolved, created_at, ask_id,
+				                      replies_to_block, edited_at, answers, node_kind, node_address)
+				values ($1, $2, $3, $4::jsonb, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+			`, comment.ID, issueKey, artifactID, author, body, anchor, replyTo, index%5 == 0, comment.CreatedAt, askID,
+				repliesTo, editedAt, answers, graphstore.KindComment, comment.ID); err != nil {
 				return fmt.Errorf("comment %s: %w", comment.ID, err)
 			}
 			if comment.Edited {

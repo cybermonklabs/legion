@@ -65,7 +65,7 @@ func (s *server) loadInboxAskFollowers(ctx context.Context, q queryer, askIDs []
 	for _, askID := range askIDs {
 		followers[askID] = []model.AskFollower{}
 	}
-	rows, err := q.Query(ctx, inboxsql.AskFollowers, askIDs)
+	rows, err := q.Query(ctx, inboxsql.AskFollowers(ctx), askIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load inbox ask followers: %w", err)
 	}
@@ -187,7 +187,7 @@ func (s *server) askRouteReachReader(ctx context.Context) func(*askReach) {
 			return
 		}
 		if !loaded {
-			roster = s.routeRosterOrUnknown(ctx)
+			roster = s.shownRosterOrUnknown(ctx)
 			loaded = true
 		}
 		reach.IssueRouteReach = roster.reach(reach.Route)
@@ -196,6 +196,8 @@ func (s *server) askRouteReachReader(ctx context.Context) func(*askReach) {
 
 func scanAskReaches(ctx context.Context, q queryer, askIDs []string) (map[string]askReach, error) {
 	reaches := make(map[string]askReach, len(askIDs))
+	var ids []string
+	var read []*askReach
 	rows, err := q.Query(ctx, inboxsql.AskReaches, askIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load ask reach: %w", err)
@@ -206,29 +208,46 @@ func scanAskReaches(ctx context.Context, q queryer, askIDs []string) (map[string
 		if err != nil {
 			return nil, err
 		}
-		reaches[askID] = reach
+		ids, read = append(ids, askID), append(read, &reach)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("load ask reach: %w", err)
+	}
+	rows.Close()
+	if err := hideClaimants(ctx, q, read); err != nil {
+		return nil, err
+	}
+	for index, askID := range ids {
+		reaches[askID] = *read[index]
 	}
 	return reaches, nil
 }
 
 func scanAskReach(row pgx.Row) (string, askReach, error) {
 	var askID string
+	var claimed *model.Actor
 	var reach askReach
-	if err := row.Scan(&askID, &reach.Claimant, &reach.Route); err != nil {
+	if err := row.Scan(&askID, &claimed, &reach.Route); err != nil {
 		return "", askReach{}, fmt.Errorf("scan ask reach: %w", err)
+	}
+	if claimed != nil && claimed.ID != "" && claimed.Kind == "session" {
+		reach.Claimant, reach.claimed = &claimed.ID, claimed
 	}
 	return askID, reach, nil
 }
+
+var inboxAskReplyChainsAtCutQuery = inboxsql.AskReplyChainsAtCut + asof.ListComments(inboxsql.AskThreadComments(`$1::uuid[]`))
 
 func (s *server) loadInboxAskReplyChains(ctx context.Context, q queryer, who model.Actor, askIDs []string) (map[string][]model.Comment, error) {
 	replies := make(map[string][]model.Comment, len(askIDs))
 	for _, askID := range askIDs {
 		replies[askID] = []model.Comment{}
 	}
-	rows, err := q.Query(ctx, inboxsql.AskReplyChains, askIDs)
+	query := inboxsql.AskReplyChains
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		query = inboxAskReplyChainsAtCutQuery
+	}
+	rows, err := q.Query(ctx, query, askIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load inbox ask replies: %w", err)
 	}

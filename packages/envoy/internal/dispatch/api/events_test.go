@@ -62,6 +62,10 @@ func TestEventPayloadsAreServedAsStoredForEveryEventKind(t *testing.T) {
 		t.Fatalf("read issue sequence: %v", err)
 	}
 	firstSeq := lastSeq
+	var undelivered int64
+	if err := database.Pool.QueryRow(context.Background(), `select max(id) from events where issue_key = $1`, issue.Key).Scan(&undelivered); err != nil {
+		t.Fatalf("read the event that a role did not get: %v", err)
+	}
 	var firstID int64
 	stored := map[int64]storedEvent{}
 	const nonAskPayload = `{"zeta":"last","scaled":1.00,"precise":9007199254740993,"alpha":{"kept":true},"values":["one","two"],"html":"a < b && c > d","separators":"x\u2028y\u2029z"}`
@@ -69,8 +73,11 @@ func TestEventPayloadsAreServedAsStoredForEveryEventKind(t *testing.T) {
 		lastSeq++
 		payload := nonAskPayload
 		isAsk := askEventTypes[eventType]
-		if isAsk {
+		switch {
+		case isAsk:
 			payload = fmt.Sprintf(`{"id":%q,"anchor":null}`, ask.ID)
+		case eventType == "role.undelivered":
+			payload = fmt.Sprintf(`{"event_id":%d,%s`, undelivered, nonAskPayload[1:])
 		}
 		var id int64
 		var text string
@@ -231,7 +238,7 @@ func TestIssueEventsSayWhatTheWriteChanged(t *testing.T) {
 	if want := []string{child.Key, root.Key}; !slices.Equal(retitled.Ancestors, want) || retitled.ThreadLogins != nil {
 		t.Fatalf("a title-only PATCH's issue.updated = %#v, want ancestors %#v and no thread_logins", retitled, want)
 	}
-	if want := []model.ChangedReference{{Kind: "issue", ID: child.Key}}; !reflect.DeepEqual(retitled.ReferencesChanged, want) {
+	if want := []model.ChangedReference{{Kind: "issue", ID: child.Key, Project: new("TEST")}}; !reflect.DeepEqual(retitled.ReferencesChanged, want) {
 		t.Fatalf("a retitle's references_changed = %#v, want the parent whose panel shows the title, %#v", retitled.ReferencesChanged, want)
 	}
 	patch(map[string]any{"priority": 1})
