@@ -1,0 +1,5 @@
+kind: Fixed
+body: "A command run refreshes the agent listener's answer before it opens its transaction, so a plan and its write no longer wait for the listener while they hold a lock."
+time: 2026-12-29T09:13:07Z
+custom:
+  Issue: INFRA-1588

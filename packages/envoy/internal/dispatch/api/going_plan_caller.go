@@ -108,6 +108,9 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		}
 	}
 	defer store.ReportDeadline(ctx, a.s.log(), goingCallTime, "the write of a command run's approved row")
+	if err := a.s.freshenRouteRoster(ctx); err != nil {
+		return none, goingWorkerError(agentwire.CallCall, request.Run, err)
+	}
 	guard, err := a.s.serializeGoingWrites(ctx, request.Run)
 	if err != nil {
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)

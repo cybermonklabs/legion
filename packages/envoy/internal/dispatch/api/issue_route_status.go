@@ -106,6 +106,13 @@ func (s *server) finishRouteRoster(ctx context.Context, roster routeRoster, fres
 	}
 }
 
+// freshenRouteRoster refreshes the stored listener answer before a caller opens a transaction, so
+// that nothing inside the transaction waits for the listener while it holds a lock.
+func (s *server) freshenRouteRoster(ctx context.Context) error {
+	_, err := s.readRouteRoster(ctx)
+	return err
+}
+
 func (s *server) routeRosterOrUnknown(ctx context.Context) routeRoster {
 	roster, err := s.readRouteRoster(ctx)
 	return routeRosterOrUnknown(ctx, roster, err)
