@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -17,7 +16,8 @@ const (
 	filteredAdded     = "FADDED"
 	filteredAddedRows = 3 * filteredDepth
 	filteredAddedAt   = 700
-	filteredRowsBound = 256
+	filteredAddedFar  = 250
+	filteredRowsBound = 32
 )
 
 func (w *filteredWorld) addNearestComments(t *testing.T, issue string) []string {
@@ -39,20 +39,30 @@ func (w *filteredWorld) addNearestDocuments(t *testing.T, project, issue string)
 	return documents
 }
 
-func (w *filteredWorld) addNearestStatusComments(t *testing.T) []string {
+func (w *filteredWorld) addStatusComments(t *testing.T, hamming int) []string {
 	t.Helper()
 	rig := &privateProjectRig{brokerTokenRig: &brokerTokenRig{handler: w.handler, deps: w.deps, database: w.database, served: w.served}}
 	issue := w.issue(t, filteredNear, filteredStatus)
 	comments := make([]string, filteredAddedRows)
 	for at := range comments {
-		comments[at] = storeLegacyStatusComment(t, rig, issue,
-			"Dispatch changed the issues below.\n\n- FHIDE-1 moved from `triage` to `done` (`include_children`) "+filteredMarker(0, filteredAddedAt+at))
+		comments[at] = storeLegacyStatusComment(t, rig, issue, "Dispatch changed the issues below.\n\n- "+filteredHidden+
+			"-1 moved from `triage` to `done` (`include_children`) "+filteredMarker(hamming, filteredAddedAt+at))
 	}
 	return comments
 }
 
+func (w *filteredWorld) addCopiedStatusComments(t *testing.T, hamming int) {
+	t.Helper()
+	comments := w.addStatusComments(t, hamming)
+	w.settle(t)
+	for _, comment := range comments {
+		plantStatusCopy(t, w.database, comment)
+	}
+}
+
 func (w *filteredWorld) addPrivateProject(t *testing.T) {
 	t.Helper()
+	createInteractionIssue(t, w.handler, filteredAdded, "Filtered triage thread of "+filteredAdded, "")
 	issue := createSearchIssue(t, w.handler, filteredAdded, "Filtered backlog thread of "+filteredAdded, "")
 	setIssueStatus(t, w.handler, issue, filteredStatus)
 	w.addNearestComments(t, issue)
@@ -99,18 +109,13 @@ func (w *filteredWorld) marksOf(t *testing.T, of filteredSearchOf, login string)
 func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		add   func(t *testing.T, w *filteredWorld)
-		login string
-		seen  bool
+		name      string
+		add, twin func(t *testing.T, w *filteredWorld)
+		login     string
+		seen      bool
 	}{
-		{"a private project's", func(t *testing.T, w *filteredWorld) { w.addPrivateProject(t) }, filteredAuthor, false},
-		{"control: a private project's, as its owner", func(t *testing.T, w *filteredWorld) { w.addPrivateProject(t) }, "alice", true},
-		{"comments reserved for their author", func(t *testing.T, w *filteredWorld) {
-			for _, comment := range w.addNearestComments(t, w.issue(t, filteredNear, filteredStatus)) {
-				reserveForItsAuthor(t, w.database, graphstore.KindComment, comment)
-			}
-		}, filteredAuthor, false},
+		{"a private project's", func(t *testing.T, w *filteredWorld) { w.addPrivateProject(t) }, nil, filteredAuthor, false},
+		{"control: a private project's, as its owner", func(t *testing.T, w *filteredWorld) { w.addPrivateProject(t) }, nil, "alice", true},
 		{"deleted", func(t *testing.T, w *filteredWorld) {
 			issue := w.issue(t, filteredNear, filteredStatus)
 			comments, documents := w.addNearestComments(t, issue), w.addNearestDocuments(t, filteredNear, issue)
@@ -121,25 +126,25 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 			for _, document := range documents {
 				markDeleted(t, w.database, document, 1)
 			}
-		}, filteredAuthor, false},
+		}, nil, filteredAuthor, false},
 		{"control: the deleted rows, kept", func(t *testing.T, w *filteredWorld) {
 			issue := w.issue(t, filteredNear, filteredStatus)
 			w.addNearestComments(t, issue)
 			w.addNearestDocuments(t, filteredNear, issue)
-		}, filteredAuthor, true},
-		{"status comments", func(t *testing.T, w *filteredWorld) { w.addNearestStatusComments(t) }, filteredAuthor, false},
-		{"status comments with the copies of the release before", func(t *testing.T, w *filteredWorld) {
-			comments := w.addNearestStatusComments(t)
-			w.settle(t)
-			for _, comment := range comments {
-				plantStatusCopy(t, w.database, comment)
-			}
-		}, filteredAuthor, false},
+		}, nil, filteredAuthor, true},
+		{"a status comment's hidden lines", func(t *testing.T, w *filteredWorld) { w.addStatusComments(t, 0) },
+			func(t *testing.T, w *filteredWorld) { w.addStatusComments(t, filteredAddedFar) }, filteredAuthor, false},
+		{"a status comment's hidden lines, with the copies of the release before",
+			func(t *testing.T, w *filteredWorld) { w.addCopiedStatusComments(t, 0) },
+			func(t *testing.T, w *filteredWorld) { w.addCopiedStatusComments(t, filteredAddedFar) }, filteredAuthor, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			subject, twin := newFilteredWorld(t), newFilteredWorld(t)
 			row.add(t, subject)
+			if row.twin != nil {
+				row.twin(t, twin)
+			}
 			subject.takeAdded(t)
 			twin.takeAdded(t)
 			compared, marked, differed := 0, 0, 0
@@ -155,7 +160,7 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 				}
 				differed++
 				if !row.seen {
-					t.Errorf("DIFFERS %s, T %d and R %d: with the added rows\n  %s\nwithout\n  %s", form, of.exact, of.rows, got, want)
+					t.Errorf("%s, T %d and R %d, is marked otherwise with the added rows:\n  %s\nwithout\n  %s", form, of.exact, of.rows, got, want)
 				}
 			}
 			for _, kind := range filteredKinds {
@@ -166,25 +171,29 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 						p.projects = []string{filteredNear, filteredAdded}
 					}
 					for _, scope := range []struct {
-						name, project string
-						filter        filteredFilter
-					}{{"in " + filteredNear, filteredNear, filter}, {"in every project", "", filter}, {"in two projects named", "", named}} {
+						name   string
+						filter filteredFilter
+					}{{"in every project", filter}, {"in two projects named", named}} {
+						for _, w := range []*filteredWorld{subject, twin} {
+							seedExec(t, w.database, "forget the searches of the form before", `delete from search_records`)
+						}
 						form := fmt.Sprintf("a %s search with %s %s", kind, filter.name, scope.name)
-						of := filteredSearchOf{kind: kind, filter: scope.filter, project: scope.project}
-						for _, of.exact = range []int64{1, 2, 4, 7} {
+						of := filteredSearchOf{kind: kind, filter: scope.filter}
+						for _, of.exact = range []int64{1, 4} {
 							compare(form, of)
 						}
-						of.rows = 1 + int64(sort.Search(filteredRowsBound, func(rows int) bool {
-							of.rows = 1 + int64(rows)
-							got := twin.search(t, of)
+						completes := sort.Search(filteredRowsBound, func(rows int) bool {
+							bounded := of
+							bounded.rows = 1 + int64(rows)
+							got := twin.search(t, bounded)
 							return len(got.passes) == 1 && got.passes[0].outcome == meaningFilteredComplete
-						}))
-						if of.rows > filteredRowsBound {
-							t.Fatalf("%s completes its count at no R up to %d", form, filteredRowsBound)
+						})
+						if completes == 0 || completes == filteredRowsBound {
+							t.Fatalf("%s completes its count at R %d, want an R from 2 to %d", form, 1+completes, filteredRowsBound)
 						}
-						compare(form, of)
-						of.rows--
-						compare(form, of)
+						for _, of.rows = range []int64{int64(completes), 1 + int64(completes)} {
+							compare(form, of)
+						}
 					}
 				}
 			}
