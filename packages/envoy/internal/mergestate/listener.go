@@ -104,15 +104,9 @@ func (l *Listener) Observe(ctx context.Context, event string, body map[string]an
 }
 
 func (l *Listener) headPushed(p PullRequest, base string) error {
-	interested := len(l.Subscribers.Sessions(p)) > 0
-	now := l.now()
-	_, _, err := update(l.Bucket, p, interested, func(r *Record) error {
+	_, _, err := update(l.Bucket, p, len(l.Subscribers.Sessions(p)) > 0, func(r *Record) error {
 		r.Owe(base)
-		until := now
-		if interested {
-			until = until.Add(3 * ScanInterval)
-		}
-		r.InterestUntil = ms(until)
+		r.InterestUntil = l.leaseEnd(p)
 		r.PullRequest = p
 		r.ClosedAt, r.Merged = 0, false
 		return nil
@@ -121,20 +115,14 @@ func (l *Listener) headPushed(p PullRequest, base string) error {
 }
 
 func (l *Listener) closePushed(p PullRequest, base string, merged bool) error {
-	interested := len(l.Subscribers.Sessions(p)) > 0
-	now := l.now()
-	_, _, err := update(l.Bucket, p, interested, func(r *Record) error {
+	_, _, err := update(l.Bucket, p, len(l.Subscribers.Sessions(p)) > 0, func(r *Record) error {
 		r.Owe(base)
 		r.PullRequest = p
 		r.Merged = r.Merged || merged
 		if r.ClosedAt == 0 {
-			r.ClosedAt = ms(now)
+			r.ClosedAt = ms(l.now())
 		}
-		until := now
-		if interested {
-			until = until.Add(3 * ScanInterval)
-		}
-		r.InterestUntil = ms(until)
+		r.InterestUntil = l.leaseEnd(p)
 		return nil
 	})
 	return err
@@ -174,15 +162,21 @@ func (l *Listener) oweEach(pulls []PullRequest) error {
 	return onEachKey(pulls, func(p PullRequest) error {
 		_, _, err := update(l.Bucket, p, false, func(r *Record) error {
 			r.Owe("")
-			until := l.now()
-			if len(l.Subscribers.Sessions(p)) > 0 {
-				until = until.Add(3 * ScanInterval)
-			}
-			r.InterestUntil = ms(until)
+			r.InterestUntil = l.leaseEnd(p)
 			return nil
 		})
 		return err
 	})
+}
+
+// leaseEnd is for the write that calls it: a write that lost its race asks again, since the last
+// session may have left meanwhile.
+func (l *Listener) leaseEnd(p PullRequest) int64 {
+	until := l.now()
+	if len(l.Subscribers.Sessions(p)) > 0 {
+		until = until.Add(3 * ScanInterval)
+	}
+	return ms(until)
 }
 
 func onEachKey(pulls []PullRequest, work func(PullRequest) error) error {

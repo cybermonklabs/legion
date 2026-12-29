@@ -331,7 +331,11 @@ func TestAPassThatLosesItsRaceCountsTheSessionsAndTheTimeOfItsNextTry(t *testing
 	t.Parallel()
 	started := time.Unix(100, 0)
 	pushed := started.Add(20 * time.Second)
-	for _, p := range passes {
+	pushes := []pass{
+		{"push to the head", func(l *Listener) error { return l.headPushed(testPR, "main") }},
+		{"close", func(l *Listener) error { return l.closePushed(testPR, "main", false) }},
+	}
+	for _, p := range slices.Concat(passes, pushes) {
 		for _, stays := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, session stays %t", p.name, stays), func(t *testing.T) {
 				t.Parallel()
@@ -359,8 +363,12 @@ func TestAPassThatLosesItsRaceCountsTheSessionsAndTheTimeOfItsNextTry(t *testing
 						seq = 4
 					}
 				}
-				if r, _ := readRecord(t, bucket, testPR); r.InterestUntil != until.UnixMilli() || r.OwedSeq != seq {
+				r, _ := readRecord(t, bucket, testPR)
+				if r.InterestUntil != until.UnixMilli() || r.OwedSeq != seq {
 					t.Fatalf("the next try left a lease until %d and sequence %d, want %d and %d", r.InterestUntil, r.OwedSeq, until.UnixMilli(), seq)
+				}
+				if p.name == "close" && r.ClosedAt != pushed.UnixMilli() {
+					t.Errorf("the next try dated the close %d, want its own time %d", r.ClosedAt, pushed.UnixMilli())
 				}
 			})
 		}
