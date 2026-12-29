@@ -1127,7 +1127,9 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ issue: "DSP-1", labels_add: ["x".repeat(41)] }).success).toBe(false);
     const update: DispatchToolSpec = specFor("dispatch_issue_update");
     expect(update.validation?.message).toContain("labels_add goes without labels.");
-    expect(argumentDescription("dispatch_issue_update", "labels")).toContain("Use labels or labels_add, not both.");
+    expect(argumentDescription("dispatch_issue_update", "labels")).toContain(
+      "Use labels or labels_add, not both."
+    );
   });
 
   // If this test fails because it is brittle, delete it.
@@ -1189,9 +1191,7 @@ describe("dispatchToolSpecs", () => {
       ).toEqual([refusal]);
     }
     const update: DispatchToolSpec = specFor("dispatch_issue_update");
-    expect(update.validation?.message).toEndWith(
-      "Omit all other update fields."
-    );
+    expect(update.validation?.message).toEndWith("Omit all other update fields.");
   });
 
   test("dispatch_issue_update states the closed-issue rule and takes no include_parent", () => {
@@ -1272,6 +1272,46 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ ...reply, reply_to_ask: "ask-1", turn: "nobody" }).success).toBe(
       false
     );
+  });
+
+  test("dispatch_ask and dispatch_comment keep under, and refuse it beside another place", () => {
+    const under = "dispatch://DSP-1/ask/6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
+    const ask = schemaFor("dispatch_ask");
+    const question = { question: "Ship it?" };
+    expect(ask.safeParse({ ...question, issue: "DSP-1", under })).toMatchObject({
+      success: true,
+      data: { under },
+    });
+    for (const beside of [
+      { project: "CORE", artifact: "runbook" },
+      { issue: "DSP-1", artifact: "spec" },
+      { issue: "DSP-1", anchor: { artifact: "spec", quote: "the dashboard" } },
+    ]) {
+      const refused = ask.safeParse({ ...question, ...beside, under });
+      expect(refused.error?.message, JSON.stringify(beside)).toContain(
+        "under places the ask in its issue's conversation tree"
+      );
+    }
+
+    const comment = schemaFor("dispatch_comment");
+    const body = { body: "Placed under the ask." };
+    expect(comment.safeParse({ ...body, issue: "DSP-1", under })).toMatchObject({
+      success: true,
+      data: { under },
+    });
+    expect(comment.safeParse({ ...body, ref: "dispatch://DSP-1", under }).success).toBe(true);
+    for (const beside of [
+      { project: "CORE", artifact: "runbook" },
+      { issue: "DSP-1", artifact: "spec" },
+      { issue: "DSP-1", artifact: "spec", quote: "the dashboard" },
+      { issue: "DSP-1", reply_to: "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c" },
+      { issue: "DSP-1", reply_to_ask: "ask-1" },
+    ]) {
+      const refused = comment.safeParse({ ...body, ...beside, under });
+      expect(refused.error?.message, JSON.stringify(beside)).toContain(
+        "under places the comment in its issue's conversation tree"
+      );
+    }
   });
 
   test("rejects a document edit op carrying an unknown key rather than stripping it", () => {

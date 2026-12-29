@@ -18,6 +18,7 @@ import {
   WrittenAskEventPayloadSchema,
   WrittenAskFollowerEventPayloadSchema,
   WrittenCommentDeliverySchema,
+  WrittenCommentEventPayloadSchema,
   WrittenMessageEventPayloadSchema,
 } from "./dispatch-api";
 
@@ -176,6 +177,67 @@ describe("an ask event reads the same with and without the document of its quest
       expect(unscoped.data).not.toHaveProperty("scope_artifact_id");
       const { scope_artifact_id: _, ...rest } = scoped.data as Record<string, unknown>;
       expect(rest).toEqual(unscoped.data as Record<string, unknown>);
+    });
+  }
+});
+
+describe("ask.opened and comment.created keep under, and read a payload without it as before", () => {
+  const under = "dispatch://DSP-1";
+  const opened = {
+    id: "ask-1",
+    issue_key: "DSP-1",
+    author: { kind: "session", id: "session-asker" },
+    kind: "question",
+    question: "Should we ship?",
+    options: [{ label: "Ship" }, { label: "Hold" }],
+    multiple: false,
+    urgency: "med",
+    anchor: null,
+    state: "open",
+    answer: null,
+    opened_event_id: 12,
+    created_at: "2026-11-29T09:00:00Z",
+    asked_of: null,
+    asked_of_by: null,
+    asked_of_at: null,
+    edited_at: null,
+  };
+  const created = {
+    id: "comment-1",
+    issue_key: "DSP-1",
+    author: { kind: "session", id: "session-writer" },
+    body: "Placed at the top of the tree.",
+    anchor: null,
+    reply_to: null,
+    ask_id: null,
+    turn: null,
+    resolved: false,
+    resolved_by: null,
+    resolved_at: null,
+    edited_at: null,
+    created_at: "2026-11-29T09:00:00Z",
+    artifact_name: "",
+  };
+  const readers = [
+    { name: "ask.opened's written schema", schema: WrittenAskEventPayloadSchema, payload: opened },
+    { name: "ask.opened's bus reading", schema: AskEventPayloadSchema, payload: opened },
+    {
+      name: "comment.created's written schema",
+      schema: WrittenCommentEventPayloadSchema,
+      payload: created,
+    },
+    { name: "comment.created's bus reading", schema: CommentEventPayloadSchema, payload: created },
+  ] as const;
+
+  for (const reader of readers) {
+    test(reader.name, () => {
+      const placed = reader.schema.safeParse({ ...reader.payload, under });
+      expect(placed.error).toBeUndefined();
+      expect(placed.data).toMatchObject({ under });
+      const unplaced = reader.schema.safeParse(reader.payload);
+      expect(unplaced.error).toBeUndefined();
+      expect(unplaced.data).not.toHaveProperty("under");
+      expect(reader.schema.safeParse({ ...reader.payload, under: 7 }).success).toBe(false);
     });
   }
 });
