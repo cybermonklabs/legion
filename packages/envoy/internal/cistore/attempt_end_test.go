@@ -11,7 +11,7 @@ import (
 
 func (r *missedRig) attemptEnds(h head, suite string, n int, ended string) {
 	r.t.Helper()
-	if err := r.store.RecordSuiteEvent(r.t.Context(), contracts.SuiteEventObservation{
+	if _, err := r.store.RecordSuiteEvent(r.t.Context(), contracts.SuiteEventObservation{
 		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
 		SuiteID: suite, Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "48668129" + suite, Attempt: n, RunEndedAt: ended,
 	}); err != nil {
@@ -485,7 +485,7 @@ func TestALaterPassReplacesTheRunsOfASuiteThatEndedAtACountOfZero(t *testing.T) 
 			r.record(concludedRun(h, "private-names", 101, empty, "cancelled", "08:00", "10:00"),
 				suiteObservation(h, empty, contracts.GithubActionsAppID, "completed", "startup_failure", completed))
 			r.attemptEnds(h, empty, 1, tc.ended)
-			if err := r.store.RecordSuiteEvent(t.Context(), contracts.SuiteEventObservation{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
+			if _, err := r.store.RecordSuiteEvent(t.Context(), contracts.SuiteEventObservation{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
 				SuiteID: later, Event: "pull_request", Path: tc.workflow, RunID: "48668130", Attempt: 1, RunStartedAt: "2026-11-19T15:20:00Z"}); err != nil {
 				t.Fatal(err)
 			}
@@ -550,7 +550,7 @@ func TestAnUnfinishedJobOfAnEarlierAttemptIsOver(t *testing.T) {
 			r, h := newMissedRig(t), missedHead(4740+i)
 			flow := func(suite string, n int, started, ended string) {
 				t.Helper()
-				if err := r.store.RecordSuiteEvent(t.Context(), contracts.SuiteEventObservation{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
+				if _, err := r.store.RecordSuiteEvent(t.Context(), contracts.SuiteEventObservation{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
 					SuiteID: suite, Event: "pull_request", Path: ".github/workflows/" + suite + ".yaml", RunID: "9" + suite, Attempt: n, RunStartedAt: started, RunEndedAt: ended}); err != nil {
 					t.Fatal(err)
 				}

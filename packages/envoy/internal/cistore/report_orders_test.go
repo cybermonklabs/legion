@@ -195,10 +195,10 @@ func (o *reportOrder) delivered(run contracts.CIObservation) {
 	} else {
 		o.github = append(o.github, run)
 	}
-	o.must(o.r.store.Record(o.t.Context(), run))
+	o.must(errorOf(o.r.store.Record(o.t.Context(), run)))
 	if run.SuiteID != "" {
-		o.must(o.r.store.RecordSuiteEvent(o.t.Context(), o.workflowRun(run)))
-		o.must(o.r.store.RecordSuite(o.t.Context(), completedSuite(o.h, run.SuiteID, 1, run.CompletedAt)))
+		o.must(errorOf(o.r.store.RecordSuiteEvent(o.t.Context(), o.workflowRun(run))))
+		o.must(errorOf(o.r.store.RecordSuite(o.t.Context(), completedSuite(o.h, run.SuiteID, 1, run.CompletedAt))))
 	}
 }
 

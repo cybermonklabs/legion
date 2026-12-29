@@ -62,7 +62,7 @@ func claimWindowHead(t *testing.T, listenerApp string, options ...Option) *windo
 		window: windowRun(2, "failure", "2026-11-22T00:06:00Z", windowApp),
 	}
 	for _, run := range []contracts.CIObservation{h.ciOK, h.window} {
-		if err := h.s.Record(context.Background(), run); err != nil {
+		if _, err := h.s.Record(context.Background(), run); err != nil {
 			t.Fatalf("record %s: %v", run.CheckName, err)
 		}
 	}
@@ -86,7 +86,7 @@ func (h *windowHead) pass() {
 
 func (h *windowHead) observe(t *testing.T, run contracts.CIObservation) {
 	t.Helper()
-	if err := h.s.Record(context.Background(), run); err != nil {
+	if _, err := h.s.Record(context.Background(), run); err != nil {
 		t.Fatalf("record %s run %d: %v", run.CheckName, run.CheckRunID, err)
 	}
 	waitHeadCached(t, func(st State) bool { return uint64(st.Checks[run.CheckName].CheckRunID) == run.CheckRunID }, h.s)
@@ -328,7 +328,7 @@ func TestReconcileDoesNotRetainAnOlderRunOfTheMarkedApp(t *testing.T) {
 			}
 			settled, revision := settleRecordRunsHead(t, s, fake)
 			fake.Advance(time.Second)
-			if err := s.Record(t.Context(), row.final); err != nil {
+			if _, err := s.Record(t.Context(), row.final); err != nil {
 				t.Fatalf("record run %d's completion: %v", row.final.CheckRunID, err)
 			}
 			st, again := recordRunsStored(t, s)
@@ -449,7 +449,7 @@ func TestCIStoreMarksTheMergeBotRun(t *testing.T) {
 			t.Fatalf("the listener logged %d %q lines after two runs, want 2: %v", len(marked), mergeBotRunMarked, marked)
 		}
 		finished := botRun(5, "success", "2026-11-22T00:10:00Z", botApp)
-		if err := h.s.Record(context.Background(), finished); err != nil {
+		if _, err := h.s.Record(context.Background(), finished); err != nil {
 			t.Fatalf("record run %d again: %v", finished.CheckRunID, err)
 		}
 		waitHeadCached(t, func(st State) bool { return st.Checks[checknames.MergeBotCheck].Status == "completed" }, h.s)
@@ -572,7 +572,7 @@ func TestAMarkAloneTakesNoClaimAndSettlesOnce(t *testing.T) {
 				ciOK:   recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z"),
 			}
 			listing := HeadListing{Runs: []contracts.CIObservation{h.ciOK, mine, windowRun(400, "success", "2026-11-22T00:04:00Z", foreignApp)}}
-			if err := h.s.Record(t.Context(), h.ciOK); err != nil {
+			if _, err := h.s.Record(t.Context(), h.ciOK); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := h.writer.RecordHeadRuns(t.Context(), contracts.CIHead{Owner: key.owner, Repo: key.repo, Number: key.number, SHA: key.sha}, listing); err != nil {
@@ -584,7 +584,7 @@ func TestAMarkAloneTakesNoClaimAndSettlesOnce(t *testing.T) {
 			h.request = asked(t, h.z)
 			h.claimed, _ = recordRunsStored(t, h.s)
 			mark := func() {
-				if err := h.s.Record(t.Context(), mine); err != nil {
+				if _, err := h.s.Record(t.Context(), mine); err != nil {
 					t.Fatal(err)
 				}
 				awaitRowAtStored(t, h.s, key)

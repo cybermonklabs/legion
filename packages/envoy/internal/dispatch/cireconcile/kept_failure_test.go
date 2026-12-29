@@ -61,6 +61,8 @@ func startOfWorkflow(w listedWorkflow) contracts.SuiteEventObservation {
 	}
 }
 
+func errorOf(_ cistore.Decision, err error) error { return err }
+
 func (h *harness) workflowDelivered(w listedWorkflow) {
 	h.t.Helper()
 	require := func(what string, err error) {
@@ -71,14 +73,14 @@ func (h *harness) workflowDelivered(w listedWorkflow) {
 	}
 	run := startOfWorkflow(w)
 	if !w.untold {
-		require("the start", h.listener.RecordSuiteEvent(h.ctx, run))
+		require("the start", errorOf(h.listener.RecordSuiteEvent(h.ctx, run)))
 	}
 	for _, job := range w.attempt.jobs {
 		if job.copied {
 			continue
 		}
 		if !w.untold {
-			require(job.name, h.listener.NoteJobAttempt(h.ctx, contracts.JobAttempt{Owner: gitHubOwner, Repo: gitHubName, SHA: headSHA, JobID: uint64(job.id), Attempt: w.attempt.number}))
+			require(job.name, errorOf(h.listener.NoteJobAttempt(h.ctx, contracts.JobAttempt{Owner: gitHubOwner, Repo: gitHubName, SHA: headSHA, JobID: uint64(job.id), Attempt: w.attempt.number})))
 		}
 		run := contracts.CIObservation{
 			Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, AppID: contracts.GithubActionsAppID,
@@ -89,15 +91,15 @@ func (h *harness) workflowDelivered(w listedWorkflow) {
 		if job.id != w.unended {
 			run.Status, run.Conclusion, run.CompletedAt, run.ObservedAt = "completed", job.conclusion, job.ended, job.ended
 		}
-		require(job.name, h.listener.Record(h.ctx, run))
+		require(job.name, errorOf(h.listener.Record(h.ctx, run)))
 	}
-	require("the end", h.listener.RecordSuite(h.ctx, contracts.CIObservation{
+	require("the end", errorOf(h.listener.RecordSuite(h.ctx, contracts.CIObservation{
 		Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, SuiteID: fmt.Sprint(w.suite), AppID: contracts.GithubActionsAppID,
 		Status: "completed", Conclusion: w.attempt.conclusion(), ObservedAt: w.attempt.ended, SuiteLatestRuns: len(w.attempt.jobs),
-	}))
+	})))
 	if !w.untold {
 		run.RunEndedAt = w.attempt.ended
-		require("the end of the run", h.listener.RecordSuiteEvent(h.ctx, run))
+		require("the end of the run", errorOf(h.listener.RecordSuiteEvent(h.ctx, run)))
 	}
 }
 
@@ -223,7 +225,7 @@ func TestAReadEndsTheWaitForAWorkflowWithNoJobWhoseEndWasLost(t *testing.T) {
 			cancelled := workflowRun(rerunRun+1, rerunSuite+1, "pull_request", ".github/workflows/lint.yaml", 1, "2026-11-05T02:30:00Z")
 			cancelled["conclusion"], cancelled["updated_at"] = "cancelled", "2026-11-05T02:32:00Z"
 			h.github.setWorkflowRuns(gitHubRepository, headSHA, ended, cancelled)
-			if err := h.listener.RecordSuiteEvent(h.ctx, startOfWorkflow(listedWorkflow{run: rerunRun + 1, suite: rerunSuite + 1, path: ".github/workflows/lint.yaml", attempt: attemptAt(1, "30", "32")})); err != nil {
+			if _, err := h.listener.RecordSuiteEvent(h.ctx, startOfWorkflow(listedWorkflow{run: rerunRun + 1, suite: rerunSuite + 1, path: ".github/workflows/lint.yaml", attempt: attemptAt(1, "30", "32")})); err != nil {
 				t.Fatal(err)
 			}
 			h.workflowDelivered(ci)
@@ -246,7 +248,7 @@ func TestAReadConfirmsAReplacementBetweenWorkflowRunsBeforeTheEvent(t *testing.T
 	settlements := h.subscribe()
 	older := listedWorkflow{run: rerunRun, suite: rerunSuite, path: rerunWorkflow, attempt: attemptAt(1, "10", "13")}
 	newer := listedWorkflow{run: rerunRun + 1, suite: rerunSuite + 1, path: rerunWorkflow, attempt: attemptAt(1, "15", "42", jobAt(201, "test", "success", "40", "42", false))}
-	if err := h.listener.RecordSuiteEvent(h.ctx, startOfWorkflow(older)); err != nil {
+	if _, err := h.listener.RecordSuiteEvent(h.ctx, startOfWorkflow(older)); err != nil {
 		t.Fatal(err)
 	}
 	older.attempt, older.untold = attemptAt(2, "20", "23", jobAt(102, "test", "failure", "21", "23", false)), true

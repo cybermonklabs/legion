@@ -224,7 +224,7 @@ func TestARunTheVerdictRuleLeavesOutStopsNoReplacement(t *testing.T) {
 			r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
 			r.attempt(h, "601", 1, "2026-11-19T15:49:00Z")
 			r.record(cancelled, actionsRun(h, "test", 201, "601", "2026-11-19T15:50:00Z", "2026-11-19T15:55:00Z"))
-			if err := r.store.NoteDroppedRun(t.Context(), actionsRun(h, "tester", 299, suite, "2026-11-19T15:50:00Z", "2026-11-19T15:51:00Z")); err != nil {
+			if _, err := r.store.NoteDroppedRun(t.Context(), actionsRun(h, "tester", 299, suite, "2026-11-19T15:50:00Z", "2026-11-19T15:51:00Z")); err != nil {
 				t.Fatal(err)
 			}
 			for _, id := range []string{"501", "601"} {
@@ -788,7 +788,7 @@ func TestMissingWorkflowSourceAndAttemptFactsRepublishWhenResolved(t *testing.T)
 				case "attempt":
 					event.Attempt = 0
 				}
-				if err := r.store.RecordSuiteEvent(t.Context(), event); err != nil {
+				if _, err := r.store.RecordSuiteEvent(t.Context(), event); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -1999,8 +1999,10 @@ func TestAKeptRunKeepsItsLinkAndApp(t *testing.T) {
 	}{
 		{"an earlier build's write", func(*missedRig) error { return nil }},
 		{"a listing without it", listing},
-		{"a newer run that takes its place as the concluded one", func(r *missedRig) error { return r.store.Record(t.Context(), appRun(h, "test", 103, "success")) }},
-		{"a newer run of its App that did not run", func(r *missedRig) error { return r.store.Record(t.Context(), sameApp) }},
+		{"a newer run that takes its place as the concluded one", func(r *missedRig) error {
+			return errorOf(r.store.Record(t.Context(), appRun(h, "test", 103, "success")))
+		}},
+		{"a newer run of its App that did not run", func(r *missedRig) error { return errorOf(r.store.Record(t.Context(), sameApp)) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newMissedRig(t)
@@ -2616,7 +2618,7 @@ func TestAReplacedRunWithNoEndIsNoPassInTheNameLevelFields(t *testing.T) {
 	belowBoth := func(conclusion, status string) func(*missedRig, head) {
 		return func(r *missedRig, h head) {
 			for i, path := range []string{"501", "502", "503"} {
-				if err := r.store.RecordSuiteEvent(r.t.Context(), contracts.SuiteEventObservation{
+				if _, err := r.store.RecordSuiteEvent(r.t.Context(), contracts.SuiteEventObservation{
 					Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, SuiteID: path, Event: "pull_request",
 					Path: ".github/workflows/" + path + ".yaml", RunID: "70" + strconv.Itoa(i), Attempt: 1, RunStartedAt: "2026-11-19T15:28:00Z",
 				}); err != nil {
@@ -2628,7 +2630,7 @@ func TestAReplacedRunWithNoEndIsNoPassInTheNameLevelFields(t *testing.T) {
 			bad.Conclusion, unfinished.Status = conclusion, status
 			r.record(bad, completedSuite(h, "502", 1, "2026-11-19T15:34:00Z"), actionsRun(h, "test", 108, "503", "2026-11-19T15:28:40Z", "2026-11-19T15:35:00Z"),
 				completedSuite(h, "503", 1, "2026-11-19T15:36:00Z"), unfinished)
-			if err := r.store.RecordSuiteEvent(r.t.Context(), contracts.SuiteEventObservation{
+			if _, err := r.store.RecordSuiteEvent(r.t.Context(), contracts.SuiteEventObservation{
 				Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, SuiteID: "501", Event: "pull_request",
 				Path: ".github/workflows/501.yaml", RunID: "700", Attempt: 2, RunStartedAt: "2026-11-19T16:00:00Z",
 			}); err != nil {
@@ -2718,5 +2720,171 @@ func TestAnUnresolvedPassBelowAnUnfinishedRunIsNoPassInTheNameLevelFields(t *tes
 	}
 	if !slices.Equal(sum.Passed.Checks, []string{"lint"}) || !slices.Equal(sum.Skipped.Checks, []string{"test"}) || sum.Running.Count != 0 {
 		t.Fatalf("passed %+v, skipped %+v and running %+v, want lint, test and none", sum.Passed, sum.Skipped, sum.Running)
+	}
+}
+
+func TestEachRuleThatKeepsPlacesOrDropsARunAnswersWhatItChanged(t *testing.T) {
+	t.Parallel()
+	const suite, started, ended, later = "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z", "2026-11-19T15:50:00Z"
+	run := func(id uint64, edits ...func(*contracts.CIObservation)) contracts.CIObservation {
+		observation := actionsRun(head{}, "test", id, suite, started, ended)
+		for _, edit := range edits {
+			edit(&observation)
+		}
+		return observation
+	}
+	running := func(o *contracts.CIObservation) {
+		o.Status, o.Conclusion, o.CompletedAt, o.ObservedAt = "in_progress", "", "", o.StartedAt
+	}
+	older := func(o *contracts.CIObservation) { o.ObservedAt = started }
+	noApp := func(o *contracts.CIObservation) { o.AppID = "" }
+	noSuite := func(o *contracts.CIObservation) { o.SuiteID = "" }
+	noStart := func(o *contracts.CIObservation) { o.StartedAt = "" }
+	noLink := func(o *contracts.CIObservation) { o.URL = "" }
+	secondAttempt := func(o *contracts.CIObservation) { o.RunAttempt = 2 }
+	otherLink := func(o *contracts.CIObservation) { o.URL = "https://example-host/runs/other" }
+	event := func(edit func(*contracts.SuiteEventObservation)) contracts.SuiteEventObservation {
+		observation := contracts.SuiteEventObservation{SuiteID: suite, Name: "ci", Event: "pull_request", Path: ".github/workflows/ci.yaml",
+			RunID: "701", Attempt: 1, RunStartedAt: started}
+		edit(&observation)
+		return observation
+	}
+	asDelivered := func(*contracts.SuiteEventObservation) {}
+	over := func(o *contracts.SuiteEventObservation) { o.RunEndedAt = ended }
+	nameless := func(o *contracts.SuiteEventObservation) { o.Name = "" }
+	counted := func(count int) contracts.CIObservation { return completedSuite(head{}, suite, count, ended) }
+
+	type write func(r *missedRig, h head) (Decision, error)
+	place := func(o contracts.CIObservation, h head) contracts.CIObservation {
+		o.Owner, o.Repo, o.Number, o.SHA = h.owner, h.repo, h.number, h.sha
+		return o
+	}
+	check := func(o contracts.CIObservation) write {
+		return func(r *missedRig, h head) (Decision, error) { return r.store.Record(t.Context(), place(o, h)) }
+	}
+	dropped := func(o contracts.CIObservation) write {
+		return func(r *missedRig, h head) (Decision, error) {
+			return r.store.NoteDroppedRun(t.Context(), place(o, h))
+		}
+	}
+	whole := func(o contracts.CIObservation) write {
+		return func(r *missedRig, h head) (Decision, error) { return r.store.RecordSuite(t.Context(), place(o, h)) }
+	}
+	workflow := func(edit func(*contracts.SuiteEventObservation)) write {
+		return func(r *missedRig, h head) (Decision, error) {
+			observation := event(edit)
+			observation.Owner, observation.Repo, observation.Number, observation.SHA = h.owner, h.repo, h.number, h.sha
+			return r.store.RecordSuiteEvent(t.Context(), observation)
+		}
+	}
+	edited := func(edit func(*State)) write {
+		return func(r *missedRig, h head) (Decision, error) {
+			r.put(h, edit)
+			return "", nil
+		}
+	}
+
+	own := func(st State) Check { return st.Checks["test"] }
+	keptRun := func(st State) Check {
+		for _, kept := range st.Runs["test"] {
+			if kept.CheckRunID == 101 {
+				return kept
+			}
+		}
+		return Check{}
+	}
+	full := func(kept Check, attempt int) bool {
+		return kept.CheckRunID == 101 && kept.Conclusion == "success" && kept.ObservedAt == ended && kept.AppID == contracts.GithubActionsAppID &&
+			kept.SuiteID == suite && kept.StartedAt == started && kept.URL == "https://example-host/runs/101" && kept.RunAttempt == attempt
+	}
+	isKept := func(st State) bool { return own(st).CheckRunID == 102 && full(keptRun(st), 0) }
+	isOwn := func(st State) bool { return full(own(st), 0) }
+	inPlaces := func(edit func(*State)) func(*State) {
+		return func(st *State) {
+			st.Runs = nil
+			edit(st)
+		}
+	}
+
+	for i, tc := range []struct {
+		name  string
+		held  []write
+		write write
+		want  Decision
+		holds func(State) bool
+	}{
+		{"a run the record did not hold", nil, check(run(101)), DecisionNew, isOwn},
+		{"a redelivery of the name's own run", []write{check(run(101))}, check(run(101)), DecisionRepeat, isOwn},
+		{"the end of the name's own run", []write{check(run(101, running))}, check(run(101)), DecisionTransition, isOwn},
+		{"an end that names no App, suite, start or attempt", []write{check(run(101, running, secondAttempt))}, check(run(101, noApp, noSuite, noStart)), DecisionTransition,
+			func(st State) bool { return full(own(st), 2) }},
+		{"a newer run of the name", []write{check(run(101))}, check(run(102)), DecisionTransition, isKept},
+		{"a newer run beside one still in progress", []write{check(run(101, running))}, check(run(102)), DecisionTransition,
+			func(st State) bool { return own(st).CheckRunID == 102 && keptRun(st).Status == "in_progress" }},
+		{"an older run of the name", []write{check(run(102))}, check(run(101)), DecisionTransition, isKept},
+		{"a redelivery of a kept run", []write{check(run(102)), check(run(101))}, check(run(101)), DecisionRepeat, isKept},
+		{"the end of a kept run", []write{check(run(102)), check(run(101, running))}, check(run(101)), DecisionTransition, isKept},
+		{"the late start of a kept run that ended", []write{check(run(102)), check(run(101))}, check(run(101, running)), DecisionRepeat, isKept},
+
+		{"the App of the name's own run", []write{check(run(101, noApp))}, check(run(101, older)), DecisionRepeat, isOwn},
+		{"the suite of the name's own run", []write{check(run(101, noSuite))}, check(run(101, older)), DecisionRepeat, isOwn},
+		{"the start of the name's own run", []write{check(run(101, noStart))}, check(run(101, older)), DecisionRepeat, isOwn},
+		{"the attempt of the name's own run", []write{check(run(101))}, check(run(101, older, secondAttempt)), DecisionRepeat, func(st State) bool { return full(own(st), 2) }},
+		{"the link of the name's own run", []write{check(run(101, noLink))}, check(run(101, older)), DecisionRepeat, isOwn},
+		{"another link of the name's own run", []write{check(run(101, otherLink))}, check(run(101)), DecisionTransition, isOwn},
+		{"the App of a kept run", []write{check(run(102)), check(run(101, noApp))}, check(run(101, older)), DecisionRepeat, isKept},
+		{"the suite of a kept run", []write{check(run(102)), check(run(101, noSuite))}, check(run(101, older)), DecisionRepeat, isKept},
+		{"the start of a kept run", []write{check(run(102)), check(run(101, noStart))}, check(run(101, older)), DecisionRepeat, isKept},
+		{"the attempt of a kept run", []write{check(run(102)), check(run(101))}, check(run(101, older, secondAttempt)), DecisionRepeat, func(st State) bool { return full(keptRun(st), 2) }},
+		{"the link of a kept run", []write{check(run(102)), check(run(101, noLink))}, check(run(101, older)), DecisionRepeat, isKept},
+		{"another link of a kept run", []write{check(run(102)), check(run(101, otherLink))}, check(run(101)), DecisionTransition, isKept},
+
+		{"a run an earlier build held as the concluded one alone", []write{check(run(101)), check(run(102, running)), edited(inPlaces(func(*State) {}))}, check(run(101)), DecisionTransition, isKept},
+		{"a run an earlier build held as its App's newest alone", []write{check(run(102)), edited(inPlaces(func(st *State) {
+			st.ChecksByApp = map[string]map[string]AppRun{"test": {"271000": {CheckRunID: 101, Status: "completed", Conclusion: "success", ObservedAt: ended}}}
+		}))}, check(run(101, func(o *contracts.CIObservation) { o.AppID = "271000" })), DecisionTransition,
+			func(st State) bool { return keptRun(st).CheckRunID == 101 && keptRun(st).AppID == "271000" }},
+
+		{"a run the webhook route dropped", []write{check(run(102))}, dropped(run(101)), DecisionTransition,
+			func(st State) bool {
+				return slices.Equal(st.DroppedRuns[suite], []checkRunID{101}) && keptRun(st).CheckRunID == 0
+			}},
+		{"a redelivery of a dropped run", []write{check(run(102)), dropped(run(101))}, dropped(run(101)), DecisionRepeat,
+			func(st State) bool { return slices.Equal(st.DroppedRuns[suite], []checkRunID{101}) }},
+		{"the attempt of a dropped run", []write{check(run(102)), dropped(run(101))}, dropped(run(101, secondAttempt)), DecisionTransition,
+			func(st State) bool {
+				return st.JobAttempts[101] == 2 && slices.Equal(st.DroppedRuns[suite], []checkRunID{101})
+			}},
+		{"a redelivery of a dropped run and its attempt", []write{check(run(102)), dropped(run(101, secondAttempt))}, dropped(run(101, secondAttempt)), DecisionRepeat,
+			func(st State) bool { return st.JobAttempts[101] == 2 }},
+
+		{"the end of an attempt", []write{check(run(101)), workflow(asDelivered)}, workflow(over), DecisionTransition,
+			func(st State) bool {
+				return slices.Equal(st.SuiteFacts[suite].Attempts, []Attempt{{Number: 1, StartedAt: started, EndedAt: ended}})
+			}},
+		{"a later end of an attempt that ended", []write{check(run(101)), workflow(over)}, workflow(func(o *contracts.SuiteEventObservation) { o.RunEndedAt = later }), DecisionRepeat,
+			func(st State) bool { return st.SuiteFacts[suite].Attempts[0].EndedAt == ended }},
+		{"the name of a workflow", []write{check(run(101)), workflow(nameless)}, workflow(asDelivered), DecisionTransition,
+			func(st State) bool { return st.SuiteFacts[suite].Name == "ci" }},
+		{"a delivery without the name of a named workflow", []write{check(run(101)), workflow(asDelivered)}, workflow(nameless), DecisionRepeat,
+			func(st State) bool { return st.SuiteFacts[suite].Name == "ci" }},
+		{"the count of a whole suite", []write{check(run(101)), whole(counted(1))}, whole(counted(2)), DecisionRepeat,
+			func(st State) bool { return st.Suites[suite].LatestRuns == 2 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, h := newMissedRig(t), missedHead(400+i)
+			for _, held := range tc.held {
+				if _, err := held(r, h); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got, err := tc.write(r, h); err != nil || got != tc.want {
+				t.Errorf("the write answered %q, %v, want %q", got, err, tc.want)
+			}
+			if st := getState(t, r.store, h.owner, h.repo, h.number, h.sha); !tc.holds(st) {
+				t.Errorf("the record does not hold what the write gave it: test %+v, runs %+v, dropped %v, job attempts %v, facts %+v, suites %+v",
+					st.Checks["test"], st.Runs, st.DroppedRuns, st.JobAttempts, st.SuiteFacts, st.Suites)
+			}
+		})
 	}
 }

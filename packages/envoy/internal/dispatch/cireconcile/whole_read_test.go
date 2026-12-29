@@ -965,7 +965,7 @@ func TestARecordMadeAfterARerunSettlesOnceAReadPlacesItsJobs(t *testing.T) {
 
 			h.expireRecord(gitHubRepository, pullOfRerun, headSHA)
 			if row.marked {
-				if err := h.listener.Record(h.ctx, contracts.CIObservation{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, AppID: "271000",
+				if _, err := h.listener.Record(h.ctx, contracts.CIObservation{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, AppID: "271000",
 					CheckName: "scan", CheckRunID: 900, URL: "https://example-host/runs/900", Status: "completed", Conclusion: "success",
 					StartedAt: "2026-11-05T03:00:00Z", CompletedAt: "2026-11-05T03:01:00Z", ObservedAt: "2026-11-05T03:01:00Z"}); err != nil {
 					t.Fatal(err)
@@ -1025,13 +1025,13 @@ func TestAReadPlacesTheJobsARerunKeptWhileAnotherWorkflowRuns(t *testing.T) {
 			if ended != "" {
 				job.Status, job.Conclusion, job.CompletedAt, job.ObservedAt = "completed", "success", ended, ended
 			}
-			if err := errors.Join(h.listener.RecordSuiteEvent(h.ctx, run), h.listener.Record(h.ctx, job)); err != nil {
+			if err := errors.Join(errorOf(h.listener.RecordSuiteEvent(h.ctx, run)), errorOf(h.listener.Record(h.ctx, job))); err != nil {
 				t.Fatal(err)
 			}
 			if ended == "" {
 				return
 			}
-			if err := h.listener.RecordSuite(h.ctx, contracts.CIObservation{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, SuiteID: slow,
+			if _, err := h.listener.RecordSuite(h.ctx, contracts.CIObservation{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, SuiteID: slow,
 				AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: ended, SuiteLatestRuns: 1}); err != nil {
 				t.Fatal(err)
 			}

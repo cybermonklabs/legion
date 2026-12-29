@@ -187,7 +187,8 @@ func (h *harness) rerunDelivered(a rerunAttempt) {
 		Event: "pull_request", Path: rerunWorkflow, RunID: fmt.Sprint(rerunRun), Attempt: a.number, RunStartedAt: a.started,
 	}
 	if !a.runLost {
-		fold("the start", h.listener.RecordSuiteEvent(h.ctx, run))
+		_, err := h.listener.RecordSuiteEvent(h.ctx, run)
+		fold("the start", err)
 	}
 	for _, job := range a.jobs {
 		if !job.copied {
@@ -197,19 +198,21 @@ func (h *harness) rerunDelivered(a rerunAttempt) {
 	if a.ended == "" {
 		return
 	}
-	fold("the end", h.listener.RecordSuite(h.ctx, contracts.CIObservation{
+	_, err := h.listener.RecordSuite(h.ctx, contracts.CIObservation{
 		Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, SuiteID: fmt.Sprint(rerunSuite), AppID: contracts.GithubActionsAppID,
 		Status: "completed", Conclusion: a.conclusion(), ObservedAt: a.ended, SuiteLatestRuns: len(a.jobs),
-	}))
+	})
+	fold("the end", err)
 	if run.RunEndedAt = a.ended; !a.endLost {
-		fold("the end of the workflow run", h.listener.RecordSuiteEvent(h.ctx, run))
+		_, err := h.listener.RecordSuiteEvent(h.ctx, run)
+		fold("the end of the workflow run", err)
 	}
 }
 
 func (h *harness) rerunJobDelivered(attempt int, job rerunJob) {
 	h.t.Helper()
 	if !job.noteLost {
-		if err := h.listener.NoteJobAttempt(h.ctx, contracts.JobAttempt{Owner: gitHubOwner, Repo: gitHubName, SHA: headSHA, JobID: uint64(job.id), Attempt: attempt}); err != nil {
+		if _, err := h.listener.NoteJobAttempt(h.ctx, contracts.JobAttempt{Owner: gitHubOwner, Repo: gitHubName, SHA: headSHA, JobID: uint64(job.id), Attempt: attempt}); err != nil {
 			h.t.Fatalf("note %s in attempt %d: %v", job.name, attempt, err)
 		}
 	}
@@ -229,7 +232,7 @@ func (h *harness) rerunJobDelivered(attempt int, job rerunJob) {
 	if job.name == "tester" {
 		record = h.listener.NoteDroppedRun
 	}
-	if err := record(h.ctx, observation); err != nil {
+	if _, err := record(h.ctx, observation); err != nil {
 		h.t.Fatalf("record %s of attempt %d: %v", job.name, attempt, err)
 	}
 }

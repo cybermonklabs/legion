@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch's log line `dispatch: IAP person refused` gives its `reason` as a fixed word
+  (`not-member`, `not-in-domain`, `email-not-verified`, `no-email`, `no-person` or `refused`)
+  instead of the refusal's text, which held the person's claims. When the sign-in issuer refuses a
+  lapsed membership's refresh token, the line that ends the sign-in, or that says the failed
+  confirmation ended nothing, gives the fixed reason `oidc: the issuer refused the refresh token`
+  instead of the issuer's whole error.
+time: 2026-12-28T23:53:08Z

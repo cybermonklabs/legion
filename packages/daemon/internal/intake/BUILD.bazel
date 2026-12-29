@@ -7,7 +7,7 @@ CHECK_STATES_TESTS = [
 ]
 
 _SOURCE_WALK = [
-    "TestTheIntakeReadsTheStreamOnlyThroughReadNotificationStream",
+    "TestTheIntakeReadsTheStreamsInfoOnlyInItsTwoFunctions",
     "TestTheVocabularyNamesEveryFactType",
 ]
 
@@ -128,6 +128,7 @@ go_test(
         "dispatch_readback_inventory_test.go",
         "dispatch_readback_rig_test.go",
         "dispatch_readback_test.go",
+        "dispatch_target_test.go",
         "drain_test.go",
         "dropped_settlement_test.go",
         "duplicate_log_test.go",
@@ -163,6 +164,7 @@ go_test(
         "head_repository_test.go",
         "intake_test.go",
         "kept_hold_delivery_test.go",
+        "kept_notices_test.go",
         "kept_test.go",
         "label_setter_test.go",
         "legacy_subjects_test.go",
@@ -171,6 +173,7 @@ go_test(
         "main_test.go",
         "no_transaction_test.go",
         "nul_consume_test.go",
+        "open_tries_test.go",
         "opened_read_test.go",
         "outdated_issue_fact_test.go",
         "outdated_redelivery_test.go",

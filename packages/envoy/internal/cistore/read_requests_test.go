@@ -284,7 +284,7 @@ func TestAReadRequestThatWasNotWrittenIsAskedForAgainAfterAMinute(t *testing.T) 
 			h := head{"example-org", "example-repo", "61", "5e1d000000000000000000000000000000000061"}
 			started := func(suite string, attempt int) {
 				t.Helper()
-				if err := r.store.RecordSuiteEvent(t.Context(), contracts.SuiteEventObservation{
+				if _, err := r.store.RecordSuiteEvent(t.Context(), contracts.SuiteEventObservation{
 					Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
 					SuiteID: suite, Event: "pull_request", RunID: "9" + suite, Attempt: attempt, RunStartedAt: "2026-11-30T01:00:00Z",
 				}); err != nil {
