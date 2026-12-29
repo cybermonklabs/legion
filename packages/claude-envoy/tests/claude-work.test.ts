@@ -26,6 +26,9 @@ const restartQueued = rows("work-2.1.311-restart-queued.jsonl")
 const stopAll = rows("work-2.1.311-stop-all.jsonl")
 const nestedAgent = rows("work-2.1.311-nested-agent.jsonl")
 const stopAllOneEnded = rows("work-2.1.311-stop-all-one-ended.jsonl")
+const woken = rows("work-2.1.311-child-woken.jsonl")
+const WOKEN_AGENT = "af439b32268b713ea"
+const wokenChild = rows(`work-2.1.311-child-woken/subagents/agent-${WOKEN_AGENT}.jsonl`)
 
 const at = (time: string): number => Date.parse(`2026-12-28T${time}Z`)
 const BEFORE_ROWS = at("21:00:00.000")
@@ -36,7 +39,14 @@ interface Shown {
   readonly subagents: readonly AgentStreamSubagent[]
 }
 
-function watching(startedAt: number) {
+interface View {
+  readonly shown: Shown[]
+  readonly work: ClaudeWork
+  feed(fed: readonly Row[]): void
+  last(): Shown
+}
+
+function watching(startedAt: number): View {
   const shown: Shown[] = []
   const work = new ClaudeWork({
     publish: (plan, subagents) => void shown.push({ plan, subagents }),
@@ -760,6 +770,87 @@ test("a queued notice that Claude Code removes counts as delivered, so its row l
   ])
   view.feed(stopAllOneEnded.slice(told + 1))
   expect(view.last().subagents).toEqual([])
+})
+
+function wokenRows(): { readonly child: boolean; readonly row: Row; readonly time: number }[] {
+  const time = (row: Row): number => Date.parse(String(row["timestamp"] ?? ""))
+  return [
+    ...woken.map((row) => ({ child: false, row, time: time(row) })),
+    ...wokenChild.map((row) => ({ child: true, row, time: time(row) })),
+  ]
+    .filter(({ time }) => Number.isFinite(time))
+    .sort((one, other) => one.time - other.time)
+}
+
+function feedWoken(
+  view: View,
+  fed: readonly { readonly child: boolean; readonly row: Row }[],
+  seen: string[] = [],
+): string[] {
+  for (const { child, row } of fed) {
+    if (child) view.work.child(WOKEN_AGENT, row)
+    else view.work.row(row)
+    const state = view.shown.at(-1)?.subagents.find(({ title }) => title === "Kid")?.state ?? ""
+    if (state !== seen.at(-1)) seen.push(state)
+  }
+  return seen
+}
+
+test("a Claude Code subagent that its own background command wakes runs again until its next notice", () => {
+  const view = watching(BEFORE_ROWS)
+  expect(feedWoken(view, wokenRows())).toEqual([
+    "",
+    "running",
+    "completed",
+    "running",
+    "completed",
+    "",
+  ])
+  expect(view.work.followed()).toEqual([])
+})
+
+test("a host that starts while a woken Claude Code subagent works shows it incomplete until its next notice", () => {
+  const started = Date.parse("2026-12-29T05:29:15.000Z")
+  const view = watching(started)
+  const fed = wokenRows()
+  const live = fed.findIndex(({ time }) => time >= started)
+  view.feed(fed.slice(0, live).flatMap(({ child, row }) => (child ? [] : [row])))
+  for (const { child, row } of fed.slice(0, live)) if (child) view.work.child(WOKEN_AGENT, row)
+  view.work.historyRead()
+  view.work.publish()
+  expect(view.last().subagents.map(({ state }) => state)).toEqual(["incomplete"])
+  expect(feedWoken(view, fed.slice(live), ["incomplete"])).toEqual([
+    "incomplete",
+    "running",
+    "completed",
+    "",
+  ])
+})
+
+test("a row in a Claude Code subagent's own transcript that is not a message does not wake it", () => {
+  const view = watching(BEFORE_ROWS)
+  const fed = wokenRows()
+  const woke = fed.findIndex(
+    ({ child, time }) => child && time > Date.parse("2026-12-29T05:29:12.000Z"),
+  )
+  feedWoken(view, fed.slice(0, woke))
+  view.work.child(WOKEN_AGENT, {
+    subtype: "turn_duration",
+    timestamp: "2026-12-29T05:29:13.000Z",
+    type: "system",
+  })
+  expect(view.last().subagents.map(({ state }) => state)).toEqual(["completed"])
+})
+
+test("a Claude Code host follows the own transcript of each listed subagent whose agent id it knows", () => {
+  const view = watching(BEFORE_ROWS)
+  const launched = woken.findIndex(
+    (row) => fields(row["toolUseResult"])?.["agentId"] === WOKEN_AGENT,
+  )
+  view.feed(woken.slice(0, launched))
+  expect(view.work.followed()).toEqual([])
+  view.feed(woken.slice(launched, launched + 1))
+  expect(view.work.followed()).toEqual([WOKEN_AGENT])
 })
 
 test("a failed notification ends its subagent as failed", () => {

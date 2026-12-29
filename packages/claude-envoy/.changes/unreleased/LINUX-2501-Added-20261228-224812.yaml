@@ -18,12 +18,9 @@ body: |-
   send_input gives more work, runs again. A Codex subagent's state follows a notice only where
   Codex itself delivers it, which is a user record whose content item kind is
   `multi_agent.subagent_notification` and whose whole text is the notice, so a rollout that
-  records no content item kinds gives none. A local command such as /context starts no turn. For
-  Claude Code, one limit remains: a subagent that works again after an end that the main transcript
-  records keeps showing that end (completed, failed or incomplete) while it works, and once a new
-  turn starts it may not show at all: one that ends its turn while a command it started still runs,
-  one that a message from SendMessage or from a person reaches while it runs and that ends its run
-  before it reads the message, and one that a person resumes from its transcript view.
+  records no content item kinds gives none. A local command such as /context starts no turn. One
+  limit remains: a Claude Code subagent that works again after its row left the list, at the first
+  turn after its end, does not show while it works.
 time: 2026-12-28T22:48:12Z
 custom:
   Issue: LINUX-2501

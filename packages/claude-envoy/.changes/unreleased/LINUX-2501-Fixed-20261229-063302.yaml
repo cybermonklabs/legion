@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A Claude Code subagent that works again after an end that the main transcript records shows as
+  running again while it works, until its next notice. The host follows the own transcript of each
+  listed Claude Code subagent, and a new message there starts its run again: one that its own
+  command wakes, one that reads a message after its run ended, and one that a person resumes from
+  its transcript view. Before, it kept showing its old end, and could leave the list while it
+  worked. A host that starts while such a subagent works shows it as incomplete until it works
+  again.
+time: 2026-12-29T06:33:02Z
+custom:
+  Issue: LINUX-2501

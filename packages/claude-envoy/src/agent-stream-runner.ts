@@ -21,6 +21,8 @@ import {
 import { WorkHold } from "./agent-work"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import type { ChannelConnection } from "./channel-topics"
+import { ChildFollowers } from "./child-followers"
+import { claudeChildTranscript, followClaudeChild } from "./claude-child-transcripts"
 import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement, type ProjectedRow } from "./claude-placement"
 import { type ClaudeStop, NO_CLAUDE_STOP_PATH } from "./claude-stop"
 import { type ClaudeTranscript, createClaudeTranscript } from "./claude-transcript"
@@ -65,6 +67,7 @@ export interface AgentStreamOptions {
     readonly configDir: string
     readonly sessionId: string
     readonly discover?: typeof waitForTranscript
+    readonly followChild?: typeof followClaudeChild
   }
   readonly followsSessionId: boolean
   readonly admitted?: (session: string) => Promise<void>
@@ -153,6 +156,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   })
   const work = new ClaudeWork({ publish: hold.publish, startedAt: now() })
   work.publish()
+  let children: ChildFollowers | undefined
+  const followChildren = (): void => {
+    if (!control.stopped) children?.follow(work.followed())
+  }
   const placement = new ClaudePlacement({
     framesSubject,
     noteRow: (identity) => nativeTranscript?.noteRow(identity),
@@ -290,6 +297,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       }
     } finally {
       placement.reset()
+      children?.stop()
+      children = undefined
       owner?.stop()
     }
   }
@@ -299,6 +308,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     if (options.transcript === undefined || runtimeSession === undefined || reader === undefined) {
       return
     }
+    const followChild = options.transcript.followChild ?? followClaudeChild
     const current = (): boolean => !control.stopped && transcript === owner
     const owner = followClaudeTranscriptEvents({
       backfill: (rows, through) => {
@@ -310,6 +320,17 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         hold.release()
       },
       configDir: options.transcript.configDir,
+      found: (path) => {
+        if (!current()) return
+        children = new ChildFollowers((agentId) =>
+          followChild(claudeChildTranscript(path, agentId), agentId, {
+            row: (id, row) => {
+              if (current()) work.child(id, row)
+            },
+            warn,
+          }),
+        )
+      },
       ...(options.transcript.discover === undefined
         ? {}
         : { discover: options.transcript.discover }),
@@ -323,7 +344,9 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         if (current()) placement.record(row)
       },
       row: (row) => {
-        if (current()) work.row(row)
+        if (!current()) return
+        work.row(row)
+        followChildren()
       },
       sessionId: runtimeSession,
       warn,

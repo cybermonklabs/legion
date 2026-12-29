@@ -670,6 +670,7 @@ export interface ClaudeTranscriptFollowing {
   readonly failed: () => void
   readonly row?: (row: Record<string, unknown>) => void
   readonly caughtUp?: () => void
+  readonly found?: (path: string) => void
   readonly discover?: typeof waitForTranscript
 }
 
@@ -679,6 +680,7 @@ export function followClaudeTranscriptEvents({
   configDir,
   discover = waitForTranscript,
   failed,
+  found,
   place,
   ready,
   record,
@@ -710,6 +712,7 @@ export function followClaudeTranscriptEvents({
   void Promise.all([discover(configDir, sessionId, abort.signal), ready])
     .then(([path]) => {
       if (abort.signal.aborted) return
+      found?.(path)
       follower = followTranscript(
         path,
         (line, at) => {

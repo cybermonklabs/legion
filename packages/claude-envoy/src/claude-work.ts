@@ -158,6 +158,20 @@ export class ClaudeWork {
     this.#subagents.historyRead()
   }
 
+  followed(): string[] {
+    const listed = new Set(this.#subagents.list().map(({ id }) => id))
+    return [...this.#agents].flatMap(([agentId, id]) => (listed.has(id) ? [agentId] : []))
+  }
+
+  child(agentId: string, raw: Fields): void {
+    const row = fields(raw)
+    const id = this.#agents.get(agentId)
+    if (row === undefined || id === undefined) return
+    if (row["type"] !== "user" && row["type"] !== "assistant") return
+    if (!this.#subagents.working(id, timeOf(row["timestamp"]))) return
+    this.publish()
+  }
+
   stop(at: number): void {
     if (this.#subagents.stop(at)) this.publish()
   }
