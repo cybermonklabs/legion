@@ -446,7 +446,7 @@ row2_fork() {
   expect "the fork holds the role" "$(role_holder "$role")" "$child"
   expect_true "the parent's entry carried this instance's id" \
     test "$(instance_id omp-fork "$parent")" = "$(instance_id omp-fork "$child")"
-  evidence "${child} took ${role} from ${parent}, live inside the window and registered by this same client instance $(instance_id omp-fork "$child")"
+  evidence "${child} took ${role} from ${parent}, whose registration named this same client instance $(instance_id omp-fork "$child")"
   end_row
   end_scenario
 }
@@ -465,7 +465,7 @@ row3_move() {
   send omp-move "$(jq -nc --arg s "$moved" --arg r "$role" '{op:"switch",session:$s,reason:"resume",roles:[$r]}')"
   expect "the move claims naming the id the role was held under" "$(claim_status omp-move "$moved" "$held")" "200"
   expect "the session moved to holds the role" "$(role_holder "$role")" "$moved"
-  evidence "${moved} took ${role} from the live ${held} inside one client instance $(instance_id omp-move "$moved")"
+  evidence "${moved} took ${role} from ${held} inside one client instance $(instance_id omp-move "$moved")"
   end_row
   end_scenario
 }

@@ -179,8 +179,8 @@ Local `clear`, `deliveries` and inbox handling remain available without identity
 The control can therefore reach its expected `not admitted` rows and exit 1.
 
 The listener runs with windows of its own, because every row turns on whether a claim's holder is
-still answering for it: `ENVOY_SESSION_LIVE_WINDOW=10s`, which is how long a claim stands renewed
-after its holder's last registration, and `ENVOY_ROLE_CLAIM_REAP_INTERVAL=2s`, so every row is
+still answering for it: `ENVOY_SESSION_LIVE_WINDOW=5s`, which is how long a claim stands renewed
+after its holder's last registration, and `ENVOY_ROLE_CLAIM_REAP_INTERVAL=1s`, so every row is
 swept several times. The one claim the reaper frees in the run is the one a hand-back marked:
 no registration renews a marked claim, so it goes within one more reap interval of its renewal
 lapsing, though the client that handed it back goes on registering that session id.
@@ -201,11 +201,14 @@ The run ends with `SMOKE ROLE TAKEOVER PASS:`, or with the rows that did not hol
   the standing claim inside the live window: an Oh My Pi plugin reload, and a Claude Code channel
   server restart, each under the session id that holds the role.
 
-- **row 2** — an Oh My Pi fork gets its parent's role, because the parent's live entry carries the
-  claimant's own client instance id.
+- **row 2** — an Oh My Pi fork gets its parent's role: the fork's claim names the parent, whose
+  registration carried the claimant's own client instance id. The client deregisters the parent
+  as it switches and does not wait for the answer, so the claim usually finds no parent entry and
+  may find a live one; the row holds either way and does not tell which. The listener's own tests
+  decide each case (`TestRoleSetHandlerSoftClaimPredecessorInstance`).
 
 - **row 3** — an Oh My Pi move, in one process, to a session whose records name the held role gets
-  it, by the same case.
+  it, the same way.
 
 - **row 4** — a Claude Code `/clear` handoff gets the role: the deregistration removes the
   process's own entry, and the claim then finds no live predecessor.
@@ -243,7 +246,7 @@ The run ends with `SMOKE ROLE TAKEOVER PASS:`, or with the rows that did not hol
   both name none. The lookup reads the claim record and the listing the listener's copy of the
   role claims, so a copy that lost the claim shows as the holder listed with no role. The
   lookup's holder is read off its `200` and off its `404` (`holder_lapsed`) alike, since a
-  holder nothing renews is lapsed ten seconds on and still holds the role, and a reading counts
+  holder nothing renews is lapsed one live window on and still holds the role, and a reading counts
   only where the lookup answered one of those and the listing `200`. The row prints how long
   after the first registration the two agreed.
 
