@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -42,24 +41,6 @@ func recordSessionTitles(t *testing.T, database *store.Store, at time.Time, titl
 			from events where issue_key = 'ACME-900'
 		`, session, titles[session], at); err != nil {
 			t.Fatalf("seed title of %s: %v", session, err)
-		}
-	}
-}
-
-func seedSessionTitles(t *testing.T, database *store.Store, at time.Time, titles map[string]string) {
-	t.Helper()
-	recordSessionTitles(t, database, at, titles)
-	for session := range titles {
-		var number int
-		if err := database.Pool.QueryRow(t.Context(), `select coalesce(max(number), 0) + 1 from delivery_pull_requests where repo = 'acme/titles'`).Scan(&number); err != nil {
-			t.Fatalf("next titles PR number: %v", err)
-		}
-		merged := at
-		if err := delivery.UpsertPullRequest(t.Context(), database.Pool, delivery.DeliveryPullRequest{
-			Repo: "acme/titles", Number: number, Title: "work by " + session, URL: "https://github.com/acme/titles/pull/" + strconv.Itoa(number),
-			Author: "octocat", MergedAt: &merged, CreatedAt: &merged, Sessions: []string{session},
-		}); err != nil {
-			t.Fatalf("seed PR naming %s: %v", session, err)
 		}
 	}
 }
