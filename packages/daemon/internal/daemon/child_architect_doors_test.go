@@ -499,7 +499,7 @@ func (r *childArchitectRig) lifecycle(move intake.DispatchIssue) {
 	for _, recipient := range recipients {
 		hints = append(hints, r.board.notice(recipient, move, cause))
 	}
-	for _, hint := range hints {
+	for _, hint := range hints[:1] { // CONTROL, not for merge: each notice is on the board and its delivery is dropped.
 		if err := r.queue.reconcile(r.admissionCtx(r.ctx), hint); err != nil {
 			r.t.Fatalf("the task issue queue's worker on the %s of %s at revision %d, from the move of %s to %s: %v",
 				hint.Kind, hint.Issue, hint.Revision, move.Key, move.Status, err)
