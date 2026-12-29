@@ -4830,7 +4830,9 @@ scratch_sql_run() {
     sleep "$SCRATCH_SQL_POLL_SECONDS"
   done
   returned=$(utc_ms)
-  kube_read logs "job/$job" -c scratch-sql >"$log" 2>&1 || note "$CMD: reading the log of the tool's Job $job failed; $log holds what kubectl said"
+  kube_read logs "job/$job" -c scratch-sql >"$log" 2>&1 || {
+    note "$CMD: reading the log of the tool's Job $job failed; $log holds what kubectl said"
+  }
   code=$(kube_read get pods -l "job-name=$job" -o json 2>/dev/null |
     jq -r '[.items[].status.containerStatuses[]? | .state.terminated.exitCode | select(. != null)] | last // empty' 2>/dev/null) || code=""
   kube delete job "$job" --ignore-not-found --wait=false >/dev/null 2>&1 ||
@@ -4865,7 +4867,9 @@ scratch_sql_run() {
 
 # scratch_clone SOURCE PART DELETE_AFTER is the tool's clone, asked for up to SCRATCH_CLONE_TRIES
 # times: Cloud SQL refuses a clone beside another operation of its source, and it can take one and
-# leave the new instance FAILED, which is deleted before the next try.
+# leave the new instance FAILED, which is deleted before the next try. An instance that could not be
+# deleted, or a log that could not be read and may name one, ends the tries, so a run never pays for
+# two instances at a time.
 scratch_clone() {
   local try left
   for ((try = 1; try < SCRATCH_CLONE_TRIES; try++)); do
@@ -4875,7 +4879,8 @@ scratch_clone() {
       return 0
     fi
     left=$(sed -nE "s/^($SCRATCH_PREFIX$2-[a-z0-9]{6}): operation .*/\\1/p" -- "$SCRATCH_SQL_DIR/scratch-sql-clone-$2.log" | tail -n1)
-    [ -z "$left" ] || scratch_sql_run delete "$left" || true
+    [ -z "$left" ] || scratch_sql_run delete "$left" ||
+      die "$CMD: Cloud SQL left the clone $left FAILED and it could not be deleted, so no other clone is asked for beside it: the instance $left stands until $3, when the deployment's sweeper deletes it; delete it sooner with a Job (cluster.sh run-job) of: $(scratch_delete_command "$left")"
     SCRATCH_SQL_RETRY=""
     note "$CMD: Cloud SQL made no clone of $1 for $2 at try $try of $SCRATCH_CLONE_TRIES; the next is in $SCRATCH_CLONE_PAUSE_SECONDS s"
     sleep "$SCRATCH_CLONE_PAUSE_SECONDS"
