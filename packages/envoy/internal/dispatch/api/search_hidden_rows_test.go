@@ -351,7 +351,7 @@ func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode
 	database.TextVersionsReachMargin = asOfReachMargin
 	options := hiddenRowsServerOptions(t, database)
 	if meaning != hiddenRowsArmsOff {
-		options.meaningVectors = NewMeaningVectorResidency()
+		options.meaningVectorArms = true
 		options.forceMeaningVectorWalk = meaning == hiddenRowsWholeGraphs
 	}
 	handler, _, deps, served := newRegisteredTestServer(t, options)
@@ -361,7 +361,7 @@ func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode
 		labels: map[string]string{}, meaning: meaning, walked: map[string]bool{}, read: map[string]bool{},
 	}
 	if meaning != hiddenRowsArmsOff {
-		options.meaningVectors.Prewarm(t.Context(), database, time.Minute)
+		NewMeaningVectorResidency().Prewarm(t.Context(), database, time.Minute)
 		indexes, err := store.ReadMeaningVectorIndexes(t.Context(), database.Pool, nil)
 		if err != nil || len(indexes) == 0 {
 			t.Fatalf("%s: read the prewarmed graphs: %v (found %d)", side, err, len(indexes))

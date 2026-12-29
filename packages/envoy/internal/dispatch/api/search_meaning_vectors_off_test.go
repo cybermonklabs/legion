@@ -9,19 +9,18 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 // TestTheArmsSettingOffDarkensTheReadSideAlone holds DISPATCH_MEANING_VECTOR_ARMS off
-// (Deps.MeaningVectorArms), on a server that holds its residency as every deployment does: it sends,
-// for a search of documents and comments, the statement main sent before the arms - the set's own
-// meaning forms, whose issue, ask and message arms walk the graphs of embeddings and whose documents
-// and comments take the meaning of their own windows, named by their shape alone (runMeaningSearch
-// adds +vectors exactly where its meaning queue runs) and marked nothing - for a small project and
-// for a large one whose graphs the database records as read by another process's pass. The world's
-// comment and document share no word with the query, so that statement finds neither.
+// (Deps.MeaningVectorArms): the server sends, for a search of documents and comments, the statement
+// main sent before the arms - the set's own meaning forms, whose issue, ask and message arms walk
+// the graphs of embeddings and whose documents and comments take the meaning of their own windows,
+// named by their shape alone (runMeaningSearch adds +vectors exactly where its meaning queue runs)
+// and marked nothing - for a small project and for a large one whose graphs the database records as
+// read by a prewarm's pass. The world's comment and document share no word with the query, so that
+// statement finds neither.
 //
 // With the arms off only the read side goes dark: in each off case a hiding write still deletes its
 // owner's copies in its own transaction, and the maintenance pass's stale-copy sweep still deletes a
@@ -45,18 +44,10 @@ func TestTheArmsSettingOffDarkensTheReadSideAlone(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			w := buildVectorArmWorld(t, row.project, testServerOptions{meaningVectorExactWindows: row.bound}, NewMeaningVectorResidency())
-			w.served.deps.MeaningVectorArms = row.arms
+			w := buildVectorArmWorld(t, row.project, testServerOptions{meaningVectorArms: row.arms, meaningVectorExactWindows: row.bound})
 			graphs(t, w.database)
-			ctx := context.Background()
 			if row.bound < 0 {
-				NewMeaningVectorResidency().Prewarm(ctx, w.database, time.Minute)
-				if resident := residentProjects(t, w.database); !slices.Contains(resident, row.project) {
-					t.Fatalf("the other process's pass records %v resident, without %s", resident, row.project)
-				}
-				if row.arms {
-					w.prewarm(t, row.project)
-				}
+				w.prewarm(t, row.project)
 			}
 			target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {row.project}}.Encode()
 			comments, documents, shape, degraded := w.meaningMarked(t, target)
@@ -78,11 +69,10 @@ func TestTheArmsSettingOffDarkensTheReadSideAlone(t *testing.T) {
 }
 
 // TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone holds meaningVectorArmsHeader on a
-// server that holds its residency, whose fill is done and whose DISPATCH_MEANING_VECTOR_ARMS is off.
-// A search without the header, one at a past time that sends it, and the related-item check with its
-// leg to other projects, sent it too, read no slice of meaning_vectors. A search of the present that
-// sends it does, names its shape +vectors and finds the readable document that shares no word with
-// the query.
+// server whose fill is done and whose DISPATCH_MEANING_VECTOR_ARMS is off. A search without the
+// header, one at a past time that sends it, and the related-item check with its leg to other
+// projects, sent it too, read no slice of meaning_vectors. A search of the present that sends it
+// does, names its shape +vectors and finds the readable document that shares no word with the query.
 //
 // Rows of PRIV hold the vectors nearest the query. The reader who may not open PRIV is answered none
 // of them, nor is a slice of PRIV read; the control is the same search by a reader who may, whom it
@@ -95,7 +85,7 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 		`update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
 	graphs(t, w.database)
 	w.meaning, w.served.beforeMeaningItem = hiddenRowsExactSlices, w.sawItem
-	w.served.deps.MeaningVectors, w.served.deps.MeaningVectorArms = NewMeaningVectorResidency(), true
+	w.served.deps.MeaningVectorArms = true
 	hiddenRowsMeaningBounds(t, w)
 	w.addRowsOfAnotherProject(t)
 	w.settle(t)

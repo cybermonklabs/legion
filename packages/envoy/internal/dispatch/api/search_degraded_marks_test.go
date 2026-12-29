@@ -201,7 +201,7 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 			case "embedding fails":
 				options.embedder = &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){"meridian": embeddingFails}}
 			case "meaning timeout with the arms off":
-				options.meaningVectors = nil
+				options.meaningVectorArms = false
 			case "embedding timeout", "embedding canceled":
 				options.embedder = &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){"meridian": embeddingSignals(entered)}}
 			}

@@ -18,7 +18,7 @@ func TestTheRelatedCheckReachesItsNearestIssueAtItsOneProjectDepth(t *testing.T)
 	query := (relatedRequest{Title: walkTwinCheckTitle, Text: walkTwinCheckText}).checkText()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{query: queryVector()}}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		embedder: embedder, meaningVectors: NewMeaningVectorResidency(), meaningVectorExactWindows: 1,
+		embedder: embedder, meaningVectorArms: true, meaningVectorExactWindows: 1,
 	})
 	createSuggestionProject(t, handler, project)
 	served.meaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
@@ -48,7 +48,7 @@ func TestTheRelatedCheckReachesItsNearestIssueAtItsOneProjectDepth(t *testing.T)
 			offered.Related, nearest, offered.Search)
 	}
 
-	exactOptions := testServerOptions{store: database, embedder: embedder, meaningVectors: NewMeaningVectorResidency(), meaningVectorExactWindows: 1 << 30}
+	exactOptions := testServerOptions{store: database, embedder: embedder, meaningVectorArms: true, meaningVectorExactWindows: 1 << 30}
 	exact, _, _, _ := newRegisteredTestServer(t, exactOptions)
 	reference := decodeBody[displaymodel.Suggestions](t, wantStatus(t, "the exact related-item check of HOME",
 		dispatchRequest(t, exact, http.MethodPost, "/api/v1/projects/HOME/related",
@@ -59,7 +59,7 @@ func TestTheRelatedCheckReachesItsNearestIssueAtItsOneProjectDepth(t *testing.T)
 }
 
 func relatedQueueOptions(embedder embed.Embedder) testServerOptions {
-	return testServerOptions{embedder: embedder, meaningVectors: NewMeaningVectorResidency(), clock: clocktest.Held()}
+	return testServerOptions{embedder: embedder, meaningVectorArms: true, clock: clocktest.Held()}
 }
 
 func failTheReachRead(t *testing.T, database *store.Store) {

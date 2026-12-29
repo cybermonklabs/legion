@@ -25,7 +25,7 @@ func TestAStatusCommentHasNoCopyInTheMeaningVectors(t *testing.T) {
 	t.Parallel()
 	const words = "wibbleflorp"
 	embedder := &fakeEmbedder{vectors: map[string][]float32{words: queryVector()}}
-	rig := newPrivateProjectRig(t, testServerOptions{embedder: embedder, meaningVectors: NewMeaningVectorResidency()})
+	rig := newPrivateProjectRig(t, testServerOptions{embedder: embedder, meaningVectorArms: true})
 	parent := rig.issue(t, brokerTestProject, "Parent of a status change", nil)
 	hidden := rig.issue(t, privateTestProject, "Child moved to another status", nil)
 	body := "Dispatch changed the issues below.\n\n- " + hidden + " moved from `triage` to `done` (`include_children`)"
@@ -123,7 +123,7 @@ func TestAStatusCommentsCopyOfTheReleaseBeforeIsFoundByNoMeaningArm(t *testing.T
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
 			embedder := &fakeEmbedder{vectors: map[string][]float32{words: queryVector()}}
-			rig := newPrivateProjectRig(t, testServerOptions{embedder: embedder, meaningVectors: NewMeaningVectorResidency(), forceMeaningVectorWalk: form.walked})
+			rig := newPrivateProjectRig(t, testServerOptions{embedder: embedder, meaningVectorArms: true, forceMeaningVectorWalk: form.walked})
 			var mu sync.Mutex
 			var ran []meaningItemKind
 			rig.served.beforeMeaningItem = func(_ context.Context, item meaningItemSeen) []string {
@@ -224,7 +224,7 @@ func TestAStatusCommentFoundByItsWordsKeepsItsOwnWindowBesideItsOldCopy(t *testi
 	t.Parallel()
 	const word = "moved"
 	embedder := &fakeEmbedder{vectors: map[string][]float32{word: queryVector()}}
-	rig := newPrivateProjectRig(t, testServerOptions{embedder: embedder, meaningVectors: NewMeaningVectorResidency()})
+	rig := newPrivateProjectRig(t, testServerOptions{embedder: embedder, meaningVectorArms: true})
 	parent := rig.issue(t, brokerTestProject, "Parent of a status change", nil)
 	child := rig.issue(t, brokerTestProject, "Child in another status", nil)
 	status := storeLegacyStatusComment(t, rig, parent, "- "+child+" moved from `triage` to `done` (`include_children`)")
@@ -259,7 +259,7 @@ func TestATotalCountsOnlyTheCommentsItsReaderCanPageTo(t *testing.T) {
 	t.Parallel()
 	const word = "moved"
 	embedder := &fakeEmbedder{vectors: map[string][]float32{word: queryVector()}}
-	rig := newPrivateProjectRig(t, testServerOptions{embedder: embedder, meaningVectors: NewMeaningVectorResidency()})
+	rig := newPrivateProjectRig(t, testServerOptions{embedder: embedder, meaningVectorArms: true})
 	parent := rig.issue(t, brokerTestProject, "Parent of a status change", nil)
 	hidden := rig.issue(t, privateTestProject, "Child in another project", nil)
 	post := func(issue string) string {

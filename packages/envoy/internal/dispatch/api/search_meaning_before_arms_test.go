@@ -216,9 +216,8 @@ func newBeforeArmsMode(t *testing.T, database *store.Store, off bool) *beforeArm
 	options := hiddenRowsServerOptions(t, database)
 	mode := &beforeArmsMode{tracer: &forcedWalkTracer{}}
 	options.embedder, options.tracer = walkTwinEmbedder{}, mode.tracer
-	options.meaningVectors = NewMeaningVectorResidency()
+	options.meaningVectorArms = !off
 	mode.handler, _, _, mode.served = newRegisteredTestServer(t, options)
-	mode.served.deps.MeaningVectorArms = !off
 	return mode
 }
 
@@ -730,11 +729,7 @@ func requireNowPrivatePlanBindingConcealed(t *testing.T, arms bool) {
 	embedder := &fakeEmbedder{vectors: map[string][]float32{
 		query: queryVector(), unshared: queryVector(), issueEmbeddingText(meant, ""): angledVector(0.9, 2),
 	}}
-	options := testServerOptions{settle: time.Hour, embedder: embedder}
-	if arms {
-		options.meaningVectors = NewMeaningVectorResidency()
-	}
-	rig := newPrivateProjectRig(t, options)
+	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour, embedder: embedder, meaningVectorArms: arms})
 	rig.database.TextVersionsReachMargin = asOfReachMargin
 	producer := rig.issue(t, privateTestProject, "First producer", nil)
 	public := rig.issue(t, brokerTestProject, "Second producer", nil)
