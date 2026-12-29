@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/specquery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -53,6 +54,7 @@ func postBodyHistoryStep(kind refs.ItemKind, itemID, body string, actor model.Ac
 		b.Queue(fmt.Sprintf("keep the replaced body of %s %s", kind, itemID), `
 			insert into post_body_history (`+column+`, body, edited_by) values ($1, $2, $3)
 		`, itemID, body, editedBy)
+		specquery.QueueTouch(b, []string{string(kind)}, []string{itemID})
 		return nil
 	}, nil
 }

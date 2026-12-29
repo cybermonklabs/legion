@@ -38,6 +38,9 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, states b
 	if err := refuseConversation("the arms of a caller's statement", nodes, tuples, claims); err != nil {
 		return "", nil, Uncaused{}, err
 	}
+	if err := refuseIntoConversation(tuples, claims); err != nil {
+		return "", nil, Uncaused{}, err
+	}
 	relations, values := splitTuples(tuples)
 	if len(nodes) == 0 && len(relations) == 0 && len(values) == 0 && len(claims) == 0 {
 		return "", nil, Uncaused{}, nil
@@ -115,6 +118,24 @@ func refuseConversation(how string, nodes []Node, tuples []Tuple, claims []Claim
 	for index := range claims {
 		if claim := &claims[index]; IsConversationKind(claim.FromKind) {
 			return conversationOutsideWrite(claim.FromKind, claim.FromID, how)
+		}
+	}
+	return nil
+}
+
+func refuseIntoConversation(tuples []Tuple, claims []Claim) error {
+	refuse := func(kind, toKind, toID string) error {
+		return fmt.Errorf("the arms of a caller's statement write a %s tuple into the %s %s: a write into a requirement or a check "+
+			"advances the spec query head of its issue, which arms in a caller's statement cannot; write it through a batch", kind, toKind, toID)
+	}
+	for index := range tuples {
+		if tuple := &tuples[index]; IsConversationKind(tuple.ToKind) {
+			return refuse(tuple.Kind, tuple.ToKind, tuple.ToID)
+		}
+	}
+	for index := range claims {
+		if claim := &claims[index]; IsConversationKind(claim.ToKind) {
+			return refuse(claim.Kind, claim.ToKind, claim.ToID)
 		}
 	}
 	return nil

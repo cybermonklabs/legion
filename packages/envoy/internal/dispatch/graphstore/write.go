@@ -147,7 +147,26 @@ func queueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) []conversatio
 		run: b.Run(), changes: changedByRunMarks(b.Run(), nodes, nil, tuples),
 	})
 	queueConversationShape(b, conversation)
+	queueSpecTouch(b, nodes, len(tuples), func(index int) Tuple { return tuples[index] })
 	return conversation
+}
+
+func queueSpecTouch(b *store.WriteBatch, nodes []Node, tuples int, tuple func(index int) Tuple) {
+	var kinds, ids []string
+	for _, node := range nodes {
+		if node.Kind == KindConstraint {
+			kinds, ids = append(kinds, node.Kind), append(ids, node.ID)
+		}
+	}
+	for index := range tuples {
+		switch written := tuple(index); {
+		case written.FromKind == KindConstraint:
+			kinds, ids = append(kinds, written.FromKind), append(ids, written.FromID)
+		case IsConversationKind(written.ToKind) && !IsConversationKind(written.FromKind):
+			kinds, ids = append(kinds, written.ToKind), append(ids, written.ToID)
+		}
+	}
+	specquery.QueueTouch(b, kinds, ids)
 }
 
 type Uncaused struct {
@@ -205,6 +224,7 @@ func QueueNodes(b *store.WriteBatch, write Uncaused) {
 	queueNodes(b, write.Nodes, write.mark, len(write.Tuples), func(index int) Tuple {
 		return write.Tuples[index].Tuple
 	})
+	queueSpecTouch(b, write.Nodes, len(write.Tuples), func(index int) Tuple { return write.Tuples[index].Tuple })
 }
 
 func uncausedConversation(write Uncaused) error {
@@ -287,6 +307,7 @@ func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 		cause: &event, sentinel: write.sentinel, appended: write.appended,
 		run: b.Run(), changes: changes,
 	})
+	queueSpecTouch(b, write.Nodes, len(write.Tuples), stated)
 }
 
 const (
