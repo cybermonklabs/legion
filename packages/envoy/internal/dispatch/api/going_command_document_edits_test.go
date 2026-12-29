@@ -373,3 +373,22 @@ func TestCommandBarUndoesTwoRemovalsBesideOneBlock(t *testing.T) {
 		t.Fatalf("after Undo the document reads %q, want %q", got, blocksDocument)
 	}
 }
+
+func TestCommandBarSaysWhyItWritesNoAskBlockIntoADocument(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	issue := createInteractionIssue(t, w.alice, commandWitnessProject, "CSV export keeps files", blocksDocument)
+	blocks := topLevelBlockIDs(t, w.alice, issue.PrimaryArtifactID)
+	written := commandJSON(t, map[string]any{"parts": []map[string]any{{"id": "1", "summary": editSummary,
+		"blocks": []map[string]string{{"id": blocks[1], "markdown": ":::ask{#q1 urgency=\"med\"}\nWhich one?\n\n- A\n- B\n:::"}}}}})
+	startChangePlanner(t, w.server, &scriptedDecisions{yes: []string{"op:document", "direct"},
+		picks: map[string]string{"document": issue.PrimaryArtifactID, "do:1": "change"}}, string(written))
+	path := w.ask(t, goingRunInput{Words: "edit the spec directly: ask which one", Line: "do",
+		Context: &goingContextInput{Path: "/issues/" + issue.Key + "/spec", Issue: issue.Key, Project: commandWitnessProject}})
+	if run := w.reaches(t, path, "done"); run.Plan != nil {
+		t.Fatalf("a direct edit holding an ask block made a plan: %+v", run.Plan)
+	}
+	if got, want := w.replies(t, path), "I write no ask block into a document, because an ask block there opens an ask to people."; got != want {
+		t.Fatalf("reply = %q, want %q", got, want)
+	}
+}

@@ -36,7 +36,8 @@ func (b *planBackend) observeRewrite(ctx context.Context, issue model.Issue, art
 ) (goingplan.Observation, error) {
 	for _, edit := range edits {
 		if itemblocks.CheckDecisionBlocks("edits", edit.After) != nil {
-			return goingplan.Observation{}, goingplan.Refusal{Reason: "the command bar writes no ask block into a document, because an ask block there opens an ask to people"}
+			return goingplan.Observation{}, goingplan.Refusal{Reason: "the command bar writes no ask block into a document, because an ask block there opens an ask to people",
+				Plain: "I write no ask block into a document, because an ask block there opens an ask to people."}
 		}
 	}
 	found, err := b.server.deps.Docs.RewriteBlocks(ctx, artifact.ID, docsBlockEdits(edits))
