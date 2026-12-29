@@ -688,7 +688,9 @@ _RELEASE_WORKFLOW_DATA = [
             ".github/scripts",
             module + "." + case,
         ],
-        data = _RELEASE_WORKFLOW_DATA + ([] if module == "release_workflows_test" else [".github/scripts/" + module + ".py"]),
+        data = _RELEASE_WORKFLOW_DATA +
+               ([] if module == "release_workflows_test" else [".github/scripts/" + module + ".py"]) +
+               (["docs/kubernetes/worker-image.md"] if case == "ReleaseWorkflowsTest" else []),
         tags = ["block-network"],
         tools = [
             "git",

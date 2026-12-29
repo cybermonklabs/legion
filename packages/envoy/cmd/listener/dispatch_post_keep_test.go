@@ -310,7 +310,8 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 	t.Parallel()
 	t.Run("a the copy's hour ends: one notice naming the post, and no dead letter", func(t *testing.T) {
 		rig := newHourRig(t)
-		const role = "hour-delivery-told"
+		const role = "legion-tt-tt-1-implementer"
+		noControllerCopy := rig.watchExpiryController("tt")
 		held := rig.keptForDispatch(rig.listeners[0], role, "btw")
 		if held.item.SourceSession != "" {
 			t.Fatalf("the kept copy names source session %q, want none", held.item.SourceSession)
@@ -339,6 +340,8 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 		if lines := rig.lines(expiryNoticeLine, map[string]any{"role": role, "event_id": held.item.EventID}); len(lines) != 1 || lines[0]["kept_by"] != keptByListener {
 			t.Fatalf("the notice lines are %v, want one naming kept_by %s", lines, keptByListener)
 		}
+		rig.checkNoLateExpiryDelivery(role, "ses_hour_dispatch_dropped_late_holder")
+		noControllerCopy()
 	})
 
 	t.Run("b a copy no walk reached until its hour had ended more than an hour before is told to Dispatch all the same", func(t *testing.T) {
