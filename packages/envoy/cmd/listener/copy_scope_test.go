@@ -60,11 +60,11 @@ func TestEveryJudgeReadsTheScopeTheFunctionDerives(t *testing.T) {
 	status.Topic = statusSubject
 	origin := func(subject string) natsgo.Header { return natsgo.Header{native.HeaderOriginSubject: {subject}} }
 	for _, row := range []struct {
-		name                         string
-		copyOf                       func(reader string) (subject string, header natsgo.Header, data []byte)
-		withoutPasses                bool
-		withoutChanges               bool
-		privatePassesOwnAgentSubject bool
+		name           string
+		copyOf         func(reader string) (subject string, header natsgo.Header, data []byte)
+		withoutPasses  bool
+		withoutChanges bool
+		privatePasses  bool
 	}{
 		{"Dispatch's form", func(reader string) (string, natsgo.Header, []byte) {
 			return formSubject(t, "PRIV", reader), nil, routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "private")), contracts.AgentSubject("PRIV", reader), "")
@@ -125,6 +125,12 @@ func TestEveryJudgeReadsTheScopeTheFunctionDerives(t *testing.T) {
 			own := contracts.LegacyAgentSubject(reader)
 			return own, origin(contracts.AgentSubject("PRIV", previous)), envelope(own, "agent")
 		}, false, false, false},
+		{"a hand-over copy whose origin is a predecessor's merge-state form", func(reader string) (string, natsgo.Header, []byte) {
+			own := contracts.LegacyAgentSubject(reader)
+			item := listenerTestEnvelope(own, "scope-judge-merge-state-origin")
+			item.Source, item.Payload = "github", `{"kind":"merge_state","repo":"acme/priv"}`
+			return own, origin(native.GithubMergeStatePrefix + previous + ".acme.priv.1"), marshalListenerEnvelope(t, item)
+		}, false, false, true},
 		{"a copy on a project agent subject whose origin header names another project's form", func(reader string) (string, natsgo.Header, []byte) {
 			stored := contracts.AgentSubject("PRIV", reader)
 			return stored, origin(native.NoticePrefix + "INFRA." + previous), envelope(stored, "agent")
@@ -139,10 +145,14 @@ func TestEveryJudgeReadsTheScopeTheFunctionDerives(t *testing.T) {
 				msg := bus.SessionMessage{Subject: subject, Header: header, Data: data}
 				privately := relays.privateWithholds(reader, msg)
 				edge := edgeFrameVerdict(repositories, projects[reader], messageScope(reader, msg))
+				requireRecordedVerdict(t, "the private rule", relays, reader, msg, privately)
+				delivery := &sessionDelivery{}
+				delivery.admissions.admit(reader, projects[reader])
+				requireRecordedVerdict(t, "the edge rule", &sessionRelays{delivery: delivery, repositories: repositories}, reader, msg, edge)
 				wantPass := reader == with || row.withoutPasses
-				if (privately.action == framePass) != (wantPass || row.privatePassesOwnAgentSubject) || (edge.action == framePass) != wantPass {
+				if (privately.action == framePass) != (wantPass || row.privatePasses) || (edge.action == framePass) != wantPass {
 					t.Errorf("%s: the private rule's action is %d (%q) and the edge rule's %d (%q), want the private rule to pass %t and the edge rule %t",
-						reader, privately.action, privately.reason, edge.action, edge.reason, wantPass || row.privatePassesOwnAgentSubject, wantPass)
+						reader, privately.action, privately.reason, edge.action, edge.reason, wantPass || row.privatePasses, wantPass)
 				}
 				if !bytes.Equal(privately.data(data), edge.data(data)) {
 					t.Errorf("%s: the private rule shows %.300s and the edge rule %.300s, want the same bytes", reader, privately.data(data), edge.data(data))
