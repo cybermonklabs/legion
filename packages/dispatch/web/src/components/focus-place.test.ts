@@ -1,4 +1,5 @@
 import { expect, jest, spyOn, test } from "bun:test";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: an armed press is live only until a frame and a task after it, and user-event waits a task after every press it makes, so the click the armed cases make and the commit after it must come in the same task, which user-event has no form for; nor has it one for a key marked as an input method's, at keyCode 229.
 import { act, fireEvent, render, renderHook } from "@testing-library/react";
@@ -888,6 +889,36 @@ function landing(): string | null {
   return focused === null || focused === document.body ? "the page" : nameOf(focused);
 }
 
+function messagesByHand(): {
+  readonly queue: (task: () => void) => void;
+  readonly restore: () => void;
+  readonly run: () => Promise<void>;
+} {
+  const own = globalThis.MessageChannel;
+  const queued: (() => void)[] = [];
+  globalThis.MessageChannel = class {
+    port1: { close: () => void; onmessage: (() => void) | null } = {
+      close: () => {
+        this.port1.onmessage = null;
+      },
+      onmessage: null,
+    };
+    port2 = { postMessage: () => queued.push(() => this.port1.onmessage?.()) };
+  } as unknown as typeof MessageChannel;
+  return {
+    queue: (task) => queued.push(task),
+    restore: () => {
+      globalThis.MessageChannel = own;
+    },
+    run: async () => {
+      for (let task = queued.shift(); task !== undefined; task = queued.shift()) {
+        task();
+        await Promise.resolve();
+      }
+    },
+  };
+}
+
 const LINE = ["One", "Two", "Three"] as const;
 
 test("an armed press whose commit takes its control away hands the focus to the control now at its place, scrolling nothing", async () => {
@@ -933,6 +964,38 @@ test("an armed press whose commit leaves its container nothing walks back over t
   expect(landed).toEqual({
     "the line goes": "Filter",
     "the line keeps only a disabled box": "Filter",
+  });
+});
+
+test("an armed press outlives its frame's timer until the commits queued before its frame have run", async () => {
+  const landed: Record<string, string | null> = {};
+  for (const way of [
+    "a commit queued before the frame",
+    "a commit queued before the frame, once the reader has moved on",
+    "a commit after the press",
+  ] as const) {
+    landed[way] = await inMain(["Filter"], async (main) => {
+      const line = armedLineIn(main, { labels: LINE });
+      const messages = messagesByHand();
+      const commit = () => line.redraw({ labels: ["One", "Three"] });
+      try {
+        clickPress(line.button("Two"));
+        if (way !== "a commit after the press") messages.queue(commit);
+        await frameAndTasks();
+        if (way.endsWith("moved on")) buttonNamed("Filter").focus();
+        await messages.run();
+        if (way === "a commit after the press") commit();
+        return landing();
+      } finally {
+        messages.restore();
+        line.remove();
+      }
+    });
+  }
+  expect(landed).toEqual({
+    "a commit after the press": "the page",
+    "a commit queued before the frame": "Three",
+    "a commit queued before the frame, once the reader has moved on": "Filter",
   });
 });
 
@@ -1419,6 +1482,7 @@ test("an armed press whose hold never ends is disarmed at its bound, and a later
           jest.advanceTimersByTime(wait);
           await nextFrame();
           jest.advanceTimersByTime(0);
+          await turn();
           line.redraw({ labels: ["One", "Three"] });
           answered();
           return landing();
@@ -1458,6 +1522,7 @@ test("each write an armed press's action begins counts its bound from there, and
           jest.advanceTimersByTime(after);
           await nextFrame();
           jest.advanceTimersByTime(0);
+          await turn();
           line.redraw({ labels: ["One", "Three"] });
           answered();
           return landing();

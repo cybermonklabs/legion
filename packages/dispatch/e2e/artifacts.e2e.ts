@@ -826,6 +826,37 @@ test("a window the reader narrows moves a focused Upload into More and hands the
   await expect(more).toBeFocused();
 });
 
+// SLOW(>=2s): it seeds an issue and loads its Artifacts tab.
+test("Upload pressed with Enter hands the focus to New document when a message queued in the press's frame takes Upload away @webkit @firefox", async ({
+  page,
+}) => {
+  await createProject({ key: "QUEUE", name: "Queued removal" });
+  const issue = await createIssue({ project: "QUEUE", title: "An action a message takes away" });
+  await page.setViewportSize({ height: 900, width: 1600 });
+  await page.goto(`/issues/${issue.key}/artifacts`);
+  const upload = page.getByRole("button", { exact: true, name: "Upload" });
+  await expect(upload).toBeEnabled();
+  await upload.evaluate((button) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => button.remove();
+    let clicked = false;
+    const queueInTheFrame = (event: Event) => {
+      if (event.target instanceof HTMLInputElement) event.preventDefault();
+      clicked ||= event.type === "click";
+      requestAnimationFrame(() => {
+        if (clicked) port2.postMessage(null);
+      });
+    };
+    for (const type of ["keydown", "click"]) window.addEventListener(type, queueInTheFrame, true);
+  });
+  await upload.focus();
+  await expect(upload).toBeFocused();
+
+  await page.keyboard.press("Enter");
+  await expect(upload).toHaveCount(0);
+  await expect(page.getByRole("button", { exact: true, name: "New document" })).toBeFocused();
+});
+
 test("the Artifacts badge counts the rows the tab lists, and a row's details are not truncated @phone", async ({
   page,
 }) => {
