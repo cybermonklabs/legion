@@ -595,6 +595,14 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 		{name: "additional_failure_annotation", want: ownCINotReady, world: withAnnotations([]any{timeout, warning, failure})},
 		{name: "additional_failure_annotation_first", want: ownCINotReady, world: withAnnotations([]any{failure, warning, timeout})},
 		{name: "duplicate_timeout_annotation", want: ownCINotReady, world: withAnnotations([]any{timeout, timeout})},
+		{name: "timeout_annotation_at_a_longer_limit", want: ownCIReady, world: withAnnotations([]any{
+			map[string]any{"annotation_level": "failure", "message": "The action 'Build and test' has timed out after 60 minutes."}, warning})},
+		{name: "timeout_annotation_of_another_action", want: ownCINotReady, world: withAnnotations([]any{
+			map[string]any{"annotation_level": "failure", "message": "The action 'Lint' has timed out after 60 minutes."}})},
+		{name: "timeout_annotation_without_a_number", want: ownCINotReady, world: withAnnotations([]any{
+			map[string]any{"annotation_level": "failure", "message": "The action 'Build and test' has timed out after sixty minutes."}})},
+		{name: "timeout_annotation_in_seconds", want: ownCINotReady, world: withAnnotations([]any{
+			map[string]any{"annotation_level": "failure", "message": "The action 'Build and test' has timed out after 60 seconds."}})},
 		{name: "empty_annotations", want: ownCINotReady, world: withAnnotations([]any{})},
 		{name: "malformed_annotation", want: ownCIUnreadFact, world: withAnnotations([]any{timeout, map[string]any{"annotation_level": true}})},
 		{name: "annotation_level_missing", want: ownCIUnreadFact, world: withAnnotations([]any{timeout, map[string]any{"message": "The checkout failed to write a file."}})},

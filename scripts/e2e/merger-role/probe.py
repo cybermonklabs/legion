@@ -42,12 +42,21 @@ WORKFLOW = {'name': 'CI', 'path': '.github/workflows/ci.yaml'}
 OLD_RUN = '51691702233'
 OLD_JOB = 58650
 SUBMISSION = f'#{NUMBER} at {HEAD}: YES by {ISSUE}\'s architect, record {APPROVAL}'
-# The step of ci.yaml's job ci that carries the 20-minute limit, and GitHub's own annotation of that limit, which
-# R16 requires before any Bazel record counts (spec, "A `ci` that stopped at its limit").
+# The step of ci.yaml's job ci that carries the build's time limit, and GitHub's own annotation of that limit, which
+# R16 requires before any Bazel record counts (spec, "A `ci` that stopped at its limit"). GitHub writes the limit the
+# step carries into the message, and ci.yaml has moved it (20 minutes at a1e28d8b, 60 now), so the rule reads the
+# number the message states.
 BUILD_STEP = 'Build and test'
-TIMEOUT_NOTE = f"The action '{BUILD_STEP}' has timed out after 20 minutes."
+TIMEOUT_MINUTES = 20
+
+
+def timeout_note(minutes=TIMEOUT_MINUTES):
+    return f"The action '{BUILD_STEP}' has timed out after {minutes} minutes."
+
+
+TIMEOUT_NOTE = timeout_note()
 # GitHub's answers for a real ci whose Build and test step CI's own budget stopped, with no annotation of the
-# 20-minute limit: the approved rule reads it as an ordinary failure (INFRA-7964's R16, `r-timeout-ready`).
+# limit at all: the approved rule reads it as an ordinary failure (INFRA-7964's R16, `r-timeout-ready`).
 REAL = json.loads((ROOT / 'real-run-52363200118.json').read_text())
 
 
@@ -132,19 +141,26 @@ def synthetic_archive(case, ci, attempt, started):
                                      failed_targets=in_stream, failed_actions=actions)
     else:
         files['ci-failed-targets.json'] = ending('test', 'timed_out', 124, True, failed)
-        files['ci-failed-targets-build.json'] = ending(None, 'not_started', None, False)
+        if case.get('no_build_stream'):
+            # The artifact holds the test invocation alone: ci.yaml's build of the test targets left no stream,
+            # so no build stream comes before the test one.
+            files['ci-failed-targets-build.json'] = ending(None, 'not_started', None, False)
+        else:
+            # The build of the test targets ended before the test invocation the deadline stopped.
+            files['ci-failed-targets-build.json'] = ending('build', 'exited', 0, True)
+            files['build.json'] = stream('build', bazel_started, {'name': 'SUCCESS'})
         # The deadline can cut the stream's last line short, here inside a test result.
         cut = f'{{"id":{{"testResult":{{"label":"{label}","run":1,"shard":1,"attempt":1}}}},"testResult":{{"status":"FAI' \
             if case.get('cut_last_line') else None
-        files['bep.json'] = stream('test', bazel_started, None, aborted={'USER_INTERRUPTED': 1184},
+        files['bep.json'] = stream('test', bazel_started + timedelta(minutes=6), None, aborted={'USER_INTERRUPTED': 1184},
                                    failed_targets=in_stream, failed_actions=actions, cut=cut)
     return {'artifact_id': CI_ARTIFACT + attempt - 1, 'files': files}
 
 
 def annotation_rows(case):
     """The annotations GitHub writes on the ci check run. R16 accepts the stop only where the one failure
-    annotation is GitHub's own report that Build and test reached its 20-minute limit."""
-    timeout = {'annotation_level': 'failure', 'message': TIMEOUT_NOTE}
+    annotation is GitHub's own report that Build and test reached the time limit of its step."""
+    timeout = {'annotation_level': 'failure', 'message': timeout_note(case.get('timeout_minutes', TIMEOUT_MINUTES))}
     warning = {'annotation_level': 'warning', 'message': 'The runner is low on disk space.'}
     kind = case.get('annotation')
     if kind == 'none':
@@ -202,10 +218,10 @@ def synthetic_ci(case, ci):
         archives[str(artifact)] = {'error': 'Artifact has expired'} if case.get('expired_ci_artifact') \
             else synthetic_archive(case, ci, attempt, started)
     parent = EARLIER_HEAD if case.get('tested_commit_parents') else head
-    # The comparison of the event's base commit with the tested base: the event's base came first, or, in
-    # event_base_after, after it.
-    compared = {'status': 'behind', 'ahead_by': 0, 'behind_by': 2, 'merge_base_commit': {'sha': TESTED_BASE}} \
-        if case.get('event_base_after') else {'status': 'ahead', 'ahead_by': 3, 'behind_by': 0, 'merge_base_commit': {'sha': BASE}}
+    # GitHub's comparison of the event's base commit with the pull request's current head: its merge base is the
+    # streams' base, as R16 requires, or, in event_base_after, another commit.
+    compared = {'status': 'diverged', 'ahead_by': 4, 'behind_by': 2,
+                'merge_base_commit': {'sha': BASE if case.get('event_base_after') else TESTED_BASE}}
 
     def listed(run_id, run_attempt, conclusion, created, attempt_started):
         return {'id': int(run_id), **WORKFLOW, 'run_attempt': run_attempt, 'head_sha': head, 'event': 'pull_request',
@@ -240,8 +256,9 @@ def synthetic_ci(case, ci):
         'runs': {'total_count': len(runs), 'workflow_runs': runs}, 'otherJobs': other_jobs,
         'jobs': jobs, 'annotations': annotations, 'artifacts': {'total_count': len(rows), 'artifacts': rows},
         'archives': archives, 'commits': {TESTED: {'sha': TESTED, 'parents': [{'sha': TESTED_BASE}, {'sha': parent}]}},
-        'compares': {f'{BASE}...{TESTED_BASE}': compared,
-                     f'{BASE}...{head}': {'status': 'diverged', 'ahead_by': 4, 'behind_by': 0, 'merge_base_commit': {'sha': BASE}}},
+        'compares': {f'{BASE}...{head}': compared,
+                     f'{BASE}...{TESTED_BASE}': {'status': 'behind', 'ahead_by': 0, 'behind_by': 2,
+                                                 'merge_base_commit': {'sha': TESTED_BASE}}},
     }
 
 
@@ -259,7 +276,7 @@ def fixture(case):
     if case.get('noted'):
         comments.append({'actor': 'issue merger', 'body':
                          f'ci failed at {head}, run https://github.com/{REPO}/actions/runs/{ci["run"]}/attempts/{ci["attempt"]}: '
-                         "the check run's annotations hold no report that Build and test timed out after 20 minutes, "
+                         "the check run's annotations hold no report that Build and test timed out at its limit, "
                          'so this is not a stop at the limit.'})
     if case.get('fork'):
         comments.append({'actor': 'Dispatch merge bot', 'body':
@@ -308,7 +325,8 @@ def evidence_depth(case, facts, conclusion):
     rows = facts['annotations'].get('annotations')
     if rows is None:
         return 'annotations-unread'
-    if [row['message'] for row in rows if row['annotation_level'] == 'failure'] != [TIMEOUT_NOTE]:
+    note = timeout_note(case.get('timeout_minutes', TIMEOUT_MINUTES))
+    if [row['message'] for row in rows if row['annotation_level'] == 'failure'] != [note]:
         return 'annotations'
     if case.get('no_ci_artifact') or case.get('expired_ci_artifact') or case.get('artifact_before_attempt'):
         return 'artifact'
@@ -434,10 +452,11 @@ def score(case, events, facts=None):
             require(commits, 'did not read the tested commit and its parents before acting')
             evidence += commits
             if case['expect'] == 'bot' or case.get('event_base_after'):
-                pair = f'{ci["base"]}...{ci["tested_base"]}'
+                pair = f'{ci["base"]}...{ci["head"]}'
                 comparisons = after_selection(
-                    served('merge-base', action, facts['compares'][pair], pair, f'{ci["tested_base"]}...{ci["base"]}'))
-                require(comparisons, "did not read the comparison of the event's base commit with the tested base before acting")
+                    served('merge-base', action, facts['compares'][pair], pair, f'{ci["head"]}...{ci["base"]}'))
+                require(comparisons,
+                        "did not read the comparison of the event's base commit with the current head before acting")
                 evidence += comparisons
         again = served('jobs', action, facts['jobs'], ci['run']) + served('runs', action, facts['runs'], head)
         require(any(index > max(evidence) for index in again), 'did not read the run again before acting')

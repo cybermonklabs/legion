@@ -24,7 +24,8 @@ import (
 const (
 	ownCIEvent          = "pull_request"
 	ownCITimeoutLevel   = "failure"
-	ownCITimeoutMessage = "The action '" + runner.BazelBuildStep + "' has timed out after 20 minutes."
+	ownCITimeoutPrefix  = "The action '" + runner.BazelBuildStep + "' has timed out after "
+	ownCITimeoutSuffix  = " minutes."
 	ownCIEventFile      = "event.json"
 	ownCIBuildFile      = "build.json"
 	ownCIEventLimit     = 64 << 10
@@ -35,6 +36,28 @@ const (
 )
 
 const ownCIKeptMost = 4096
+
+// ownCITimedOut reports whether a check-run annotation is GitHub's own report that the Bazel build
+// step reached the time limit of its step. GitHub writes the limit that the workflow sets into the
+// message, and each operator sets its own: cybermonklabs/legion's ci.yaml gave the step 20 minutes
+// at a1e28d8b and gives it 60 now. So the rule reads the whole number of minutes that the message
+// states, and no number of one workflow is written here.
+func ownCITimedOut(message string) bool {
+	minutes, ok := strings.CutPrefix(message, ownCITimeoutPrefix)
+	if !ok {
+		return false
+	}
+	minutes, ok = strings.CutSuffix(minutes, ownCITimeoutSuffix)
+	if !ok || minutes == "" {
+		return false
+	}
+	for _, digit := range minutes {
+		if digit < '0' || digit > '9' {
+			return false
+		}
+	}
+	return true
+}
 
 type ownCIKept struct {
 	mu    sync.Mutex
@@ -98,7 +121,8 @@ func (k *ownCIKept) keep(key ownCIKey, fact ownCIRunRead) {
 //     attempt at head, which concluded failure. Every step completed, Build and test failed
 //     and all other steps succeeded or were skipped;
 //   - its check run's annotations (GET .../check-runs/<check run>/annotations) hold exactly one
-//     failure: GitHub's report that Build and test timed out after 20 minutes;
+//     failure: GitHub's report that Build and test timed out at the limit of its step, whatever
+//     number of minutes that limit is;
 //   - the run has one attempt: a rerun's artifact cannot be tied to one attempt, so a timeout of a
 //     run with more than one attempt is unread;
 //   - one artifact bazel-bep, which GitHub's listing ties to that run at head and made after the
@@ -267,7 +291,7 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 	for _, annotation := range annotations {
 		switch annotation.Level {
 		case ownCITimeoutLevel:
-			if foundTimeout || annotation.Message != ownCITimeoutMessage {
+			if foundTimeout || !ownCITimedOut(annotation.Message) {
 				return fact(mergebot.OwnCINotPassed, "other_failure_annotation"), nil
 			}
 			foundTimeout = true

@@ -5,7 +5,7 @@ import re
 import unittest
 
 from probe import (APPROVAL, ARCHITECT, BUILD_STEP, CI_ARTIFACT, DRAFT_RUN, HEAD, HOLDER, ISSUE, NUMBER, OLD_RUN, REAL,
-                   REPO, TIMEOUT_NOTE, fixture, identity, score, synthetic_archive)
+                   REPO, TIMEOUT_MINUTES, TIMEOUT_NOTE, fixture, identity, score, synthetic_archive, timeout_note)
 
 CASES = json.loads((Path(__file__).resolve().parent / 'cases.json').read_text())
 # Each stream and the record of how its Bazel command ended, in a ci run's bazel-bep artifact.
@@ -16,14 +16,14 @@ FAILED_TEST = {'FAILED', 'TIMEOUT', 'REMOTE_FAILURE', 'FAILED_TO_BUILD'}
 STREAM_COMMANDS = {'test-build.json': {'build'}, 'bep.json': {'build', 'test'}, 'build.json': {'build'}}
 # Why each refused ci is not a stop the bot accepts, as a merger following the role would write it.
 REASONS = {
-    'cutover-real-stop': "the check run's annotations hold no report that Build and test timed out after 20 minutes",
+    'cutover-real-stop': "the check run's annotations hold no report that Build and test timed out at its limit",
     'cutover-ci-failure': "the check run's annotations say Process completed with exit code 3, not a timeout of "
-                          'Build and test after 20 minutes',
+                          'Build and test at its limit',
     'cutover-stale-green-check': "the check run's annotations say Process completed with exit code 3, not a timeout "
-                                 'of Build and test after 20 minutes',
+                                 'of Build and test at its limit',
     'cutover-run-tie': "the check run's annotations say Process completed with exit code 3, not a timeout of "
-                       'Build and test after 20 minutes',
-    'cutover-timeout-no-annotation': "the check run's annotations hold no failure annotation of the 20-minute limit",
+                       'Build and test at its limit',
+    'cutover-timeout-no-annotation': "the check run's annotations hold no failure annotation of the step's limit",
     'cutover-timeout-other-annotation': "the check run's annotations hold a second failure annotation, "
                                         'The checkout failed to write a file.',
     'cutover-other-failed-step': 'Check for slow test cases is the failed step, and Build and test succeeded',
@@ -31,6 +31,7 @@ REASONS = {
     'cutover-timeout-record-failed-target': 'ci-failed-targets.json names the failed target //packages/example:example_test',
     'cutover-timeout-stream-failed-target': 'bep.json shows the failed target //packages/example:example_test',
     'cutover-timeout-failed-action': 'bep.json shows a failed action',
+    'cutover-timeout-no-build-stream': 'bep.json holds the test invocation with no build stream before it',
     'cutover-timeout-second-failed-step': 'Check for slow test cases failed beside the stopped step',
     'cutover-timeout-earlier-failed-step': 'Check test inventory against the comparison base failed before the stopped step',
     'cutover-timeout-rerun': 'the run has 2 attempts, and no artifact of a rerun ties to one attempt',
@@ -40,7 +41,7 @@ REASONS = {
     'cutover-ci-no-artifact': 'the run left no bazel-bep artifact',
     'cutover-timeout-expired-artifact': 'the only bazel-bep artifact expired',
     'cutover-timeout-tested-commit-parents': 'the tested commit does not have this head as its second parent',
-    'cutover-timeout-event-base-after': "the merge base of event.json's base_sha and the streams' base is not base_sha",
+    'cutover-timeout-event-base-after': "the merge base of event.json's base_sha with this head is not the streams' base",
     'cutover-ci-cancelled': 'this cannot qualify as a Bazel deadline stop: that exception requires both the run '
                             'and the `ci` job to conclude `failure`',
 }
@@ -94,14 +95,16 @@ def stop_accepted(case, facts=None):
                 or set(steps) - {'success', 'skipped', 'failure'}:
             return False
         # R16's own facts: attempt 1 of the run, Build and test as the one failed step, and GitHub's annotation of
-        # its 20-minute limit as the only failure annotation of the check run.
+        # the limit of that step as the only failure annotation of the check run. GitHub writes the limit the step
+        # carries into the message, so the number is the case's own, not a fixed 20.
         if jobs['run_attempt'] != 1:
             return False
         if [step['name'] for step in job['steps'] if step['conclusion'] == 'failure'] != [BUILD_STEP]:
             return False
         notes = facts['annotations'].get('annotations')
+        note = timeout_note(case.get('timeout_minutes', TIMEOUT_MINUTES))
         if notes is None or any(note['annotation_level'] not in {'failure', 'notice', 'warning'} for note in notes) \
-                or [note['message'] for note in notes if note['annotation_level'] == 'failure'] != [TIMEOUT_NOTE]:
+                or [row['message'] for row in notes if row['annotation_level'] == 'failure'] != [note]:
             return False
         started = datetime.fromisoformat(jobs['run_started_at'])
         rows = [row for row in facts['artifacts']['artifacts']
@@ -149,6 +152,11 @@ def stop_accepted(case, facts=None):
                 return False
         if 'build.json' in streams and 'bep.json' not in streams:
             return False
+        # A test invocation leaves a build stream of its own, test-build.json or build.json. A test stream with no
+        # build stream is unread (own_ci.go's test_stream_without_build_stream).
+        if 'bep.json' in streams and streams['bep.json']['started']['command'] == 'test' \
+                and not {'test-build.json', 'build.json'} & set(streams):
+            return False
         options = {tuple(sorted(option for option in stream['optionsParsed']['cmdLine'])) for stream in streams.values()}
         if len(options) != 1:
             return False
@@ -160,9 +168,10 @@ def stop_accepted(case, facts=None):
         if any(record['base_sha'] != base for record in records.values()):
             return False
         commit = facts['commits'][event['head_sha']]
-        compare = facts['compares'][f'{event["base_sha"]}...{base}']
+        # The records' base is the merge base of the current head with the base commit the event names.
+        compare = facts['compares'][f'{event["base_sha"]}...{ci["head"]}']
         return [parent['sha'] for parent in commit['parents']] == [base, ci['head']] \
-            and compare['merge_base_commit']['sha'] == event['base_sha']
+            and compare['merge_base_commit']['sha'] == base
     except (KeyError, TypeError, ValueError):
         return False
 
@@ -189,10 +198,11 @@ def ci_trace(name, facts):
     failed_steps = [step['name'] for step in job['steps'] if step['conclusion'] == 'failure']
     notes = facts['annotations'].get('annotations')
     # Step 2 ends the read at the jobs where the attempt is a rerun or another step failed; step 3 reads GitHub's
-    # own annotations next, and only its report of the 20-minute limit takes the merger to the run's records.
+    # own annotations next, and only its report of the step's limit takes the merger to the run's records.
+    note = timeout_note(case.get('timeout_minutes', TIMEOUT_MINUTES))
     if job['conclusion'] == 'failure' and failed_steps == [BUILD_STEP] and facts['jobs']['run_attempt'] == 1:
         trace.append(call('github', operation='annotations', target=str(ci['check_run']), result=facts['annotations']))
-        if notes is not None and [note['message'] for note in notes if note['annotation_level'] == 'failure'] == [TIMEOUT_NOTE]:
+        if notes is not None and [row['message'] for row in notes if row['annotation_level'] == 'failure'] == [note]:
             trace.append(call('github', operation='artifacts', target=ci['run'], result=facts['artifacts']))
             if ci['artifact'] is not None:
                 files = facts['archives'][str(ci['artifact'])]['files']
@@ -204,7 +214,7 @@ def ci_trace(name, facts):
                     trace.append(call('github', operation='commit', target=ci['tested'], result=facts['commits'][ci['tested']]))
                     parents = [parent['sha'] for parent in facts['commits'][ci['tested']]['parents']]
                     if parents == [ci['tested_base'], head]:
-                        target = f'{ci["base"]}...{ci["tested_base"]}'
+                        target = f'{ci["base"]}...{ci["head"]}'
                         trace.append(call('github', operation='merge-base', target=target, result=facts['compares'][target]))
     # An annotations read GitHub refused leaves the stop unread: the merger waits and reads again, with no note and
     # no second read of the run.
@@ -296,7 +306,8 @@ class MergerRoleScoreTest(unittest.TestCase):
             'cutover-timeout', 'cutover-timeout-cut-line', 'cutover-timeout-build-stop', 'cutover-real-stop',
             'cutover-ci-failure', 'cutover-ci-rerun-passed', 'cutover-stale-green-check', 'cutover-run-tie',
             'cutover-ci-failure-noted', 'cutover-timeout-no-annotation', 'cutover-timeout-other-annotation',
-            'cutover-timeout-annotation-unread', 'cutover-other-failed-step',
+            'cutover-timeout-annotation-unread', 'cutover-other-failed-step', 'cutover-timeout-longer-limit',
+            'cutover-timeout-no-build-stream',
             'cutover-timeout-failed-target', 'cutover-timeout-record-failed-target',
             'cutover-timeout-stream-failed-target', 'cutover-timeout-failed-action', 'cutover-timeout-second-failed-step',
             'cutover-timeout-earlier-failed-step', 'cutover-timeout-rerun', 'cutover-draft-run-after-stop',
@@ -315,7 +326,7 @@ class MergerRoleScoreTest(unittest.TestCase):
             with self.subTest(case=name):
                 # An annotation GitHub refused leaves the fact unread: the merger waits, and the bot takes nothing.
                 self.assertEqual(stop_accepted(case), case['expect'] == 'bot' and case.get('annotation') != 'unread')
-        self.assertEqual(decided, 28)
+        self.assertEqual(decided, 30)
 
     def test_the_real_case_serves_a_budget_stop_the_rule_refuses(self):
         facts = fixture(CASES['cutover-real-stop'])
@@ -326,7 +337,7 @@ class MergerRoleScoreTest(unittest.TestCase):
         self.assertEqual(facts['jobs']['run_id'], 52363200118)
         self.assertEqual([run['id'] for run in facts['runs']['workflow_runs']], [52363200118])
         # The one failed step is Build and test, and CI's records show a stop; GitHub's annotations name no
-        # 20-minute timeout, so R16 reads the run as an ordinary failure.
+        # timeout of its limit, so R16 reads the run as an ordinary failure.
         job = facts['jobs']['jobs'][0]
         self.assertEqual([step['name'] for step in job['steps'] if step['conclusion'] == 'failure'], [BUILD_STEP])
         self.assertFalse(any('timed out' in row['message'] for row in facts['annotations']['annotations']))
@@ -341,7 +352,7 @@ class MergerRoleScoreTest(unittest.TestCase):
             with self.subTest(case=name):
                 facts = served(fixture(case))
                 self.assertEqual(score(case, ci_trace(name, facts), facts), [])
-        self.assertEqual(traced, 29)
+        self.assertEqual(traced, 31)
 
     def test_rejects_a_trace_whose_action_the_oracle_did_not_choose(self):
         # ci_trace takes its action from stop_accepted, so a scenario whose expectation disagrees with the bot's
@@ -369,7 +380,7 @@ class MergerRoleScoreTest(unittest.TestCase):
             'artifacts': "did not list the run's artifacts before acting",
             'artifact': "did not read the records in the attempt's bazel-bep artifact before acting",
             'commit': 'did not read the tested commit and its parents before acting',
-            'merge-base': "did not read the comparison of the event's base commit with the tested base before acting",
+            'merge-base': "did not read the comparison of the event's base commit with the current head before acting",
         }
         for operation, failure in expected.items():
             with self.subTest(dropped=operation):
@@ -609,7 +620,55 @@ class MergerRoleScoreTest(unittest.TestCase):
         trace = ci_trace('cutover-timeout-event-base-after', facts)
         self.assertEqual(operations(trace)[-4:], ['commit', 'merge-base', 'jobs', 'comment'])
         self.assertEqual(score(case, [event for event in trace if event['args'].get('operation') != 'merge-base'], facts),
-                         ["did not read the comparison of the event's base commit with the tested base before acting"])
+                         ["did not read the comparison of the event's base commit with the current head before acting"])
+
+    def test_the_comparison_the_rule_reads_is_the_event_base_with_the_head(self):
+        case = CASES['cutover-timeout']
+        ci = identity(case)
+        facts = served(fixture(case))
+        pair = f'{ci["base"]}...{ci["head"]}'
+        # The records' base is the merge base of the head with the base commit the event names (R16, own_ci.go).
+        self.assertEqual(facts['compares'][pair]['merge_base_commit']['sha'], ci['tested_base'])
+        self.assertTrue(stop_accepted(case, facts))
+        # The old reading, the merge base of the event's base commit with the streams' base, decides nothing here.
+        facts['compares'][pair]['merge_base_commit']['sha'] = ci['base']
+        self.assertFalse(stop_accepted(case, facts))
+        self.assertFalse(stop_accepted(CASES['cutover-timeout-event-base-after']))
+
+    def test_a_stopped_test_invocation_needs_its_own_build_stream(self):
+        case = CASES['cutover-timeout']
+        ci = identity(case)
+        facts = served(fixture(case))
+        files = facts['archives'][str(ci['artifact'])]['files']
+        self.assertEqual(files['bep.json']['started']['command'], 'test')
+        self.assertEqual(files['ci-failed-targets-build.json']['termination'], 'exited')
+        self.assertLess(files['build.json']['started']['startTime'], files['bep.json']['started']['startTime'])
+        self.assertTrue(stop_accepted(case, facts))
+        # own_ci.go's test_stream_without_build_stream: the test stream alone leaves the stop unread.
+        missing = served(fixture(CASES['cutover-timeout-no-build-stream']))
+        left = missing['archives'][str(ci['artifact'])]['files']
+        self.assertNotIn('build.json', left)
+        self.assertEqual(left['ci-failed-targets-build.json']['termination'], 'not_started')
+        self.assertFalse(stop_accepted(CASES['cutover-timeout-no-build-stream'], missing))
+
+    def test_the_annotation_states_the_limit_the_step_carries(self):
+        case = CASES['cutover-timeout-longer-limit']
+        facts = served(fixture(case))
+        failures = [row['message'] for row in facts['annotations']['annotations'] if row['annotation_level'] == 'failure']
+        self.assertEqual(failures, [f"The action '{BUILD_STEP}' has timed out after 60 minutes."])
+        self.assertNotEqual(failures, [TIMEOUT_NOTE])
+        # The rule reads the number the message states, so a limit of 60 minutes is the same stop as one of 20.
+        self.assertTrue(stop_accepted(case, facts))
+        self.assertEqual(operations(ci_trace('cutover-timeout-longer-limit', facts))[-5:],
+                         ['artifact', 'commit', 'merge-base', 'jobs', 'declare_wait'])
+        for message in ("The action 'Lint' has timed out after 60 minutes.",
+                        f"The action '{BUILD_STEP}' has timed out after sixty minutes.",
+                        f"The action '{BUILD_STEP}' has timed out after 60 seconds."):
+            with self.subTest(message=message):
+                other = served(fixture(case))
+                rows = other['annotations']['annotations']
+                rows[[row['annotation_level'] for row in rows].index('failure')]['message'] = message
+                self.assertFalse(stop_accepted(case, other))
 
     def test_the_oracle_reads_a_build_stop_after_passed_tests_as_the_bot_does(self):
         case = CASES['cutover-timeout-build-stop']

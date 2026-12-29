@@ -72,8 +72,8 @@
   On each wake, read the current head’s checks and reviews and the issue’s comments (`dispatch read --ref dispatch://<issue>/comments`).
   For a failed required check other than `merge-bot`, follow “Diagnosis” and “Return”.
   The merge bot and the merge window judge the pull request’s own `ci` even though `main` no longer requires it.
-  A pass satisfies that fact, and so does a stop of the step `Build and test` at its 20-minute limit, where GitHub’s own annotation of the `ci` check run and CI’s records of how Bazel ended both show that stop.
-  GitHub’s annotation naming `Build and test` and its 20 minutes decides the stop: a failed `ci` without that annotation is an ordinary failure, whatever CI’s records show.
+  A pass satisfies that fact, and so does a stop of the step `Build and test` at the time limit of that step, where GitHub’s own annotation of the `ci` check run and CI’s records of how Bazel ended both show that stop.
+  GitHub’s annotation naming `Build and test` and the minutes it ran out of decides the stop: a failed `ci` without that annotation is an ordinary failure, whatever CI’s records show.
   On each wake, use this checklist before handling staging departures or waiting, whatever the `ci` check on the pull request shows: that check and its link choose no run.
 
   1. List the runs of the workflow `.github/workflows/ci.yaml` that pull-request events started at the current head (`gh api 'repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?event=pull_request&head_sha=<head>'`).
@@ -88,10 +88,11 @@
      If both passed, continue with the review and staging checks below.
   2. A stop qualifies only in attempt 1 of its run: a rerun’s artifact cannot be tied to one attempt, so a run whose newest attempt is a rerun gives no stop.
      It qualifies only when the run and the job concluded `failure`, every step completed, exactly one step concluded `failure`, and each other step concluded `success` or `skipped`.
-     That one failed step must be `Build and test`, the step that carries the 20-minute limit; where another step is the failed one, the `ci` is an ordinary failure.
+     That one failed step must be `Build and test`, the step that carries the build’s time limit; where another step is the failed one, the `ci` is an ordinary failure.
      Otherwise go to step 8.
   3. Read the annotations of that job’s check run (`gh api --paginate 'repos/cybermonklabs/legion/check-runs/<check run>/annotations'`).
-     Exactly one annotation of level `failure` must be there, and its message must be GitHub’s `The action 'Build and test' has timed out after 20 minutes.`
+     Exactly one annotation of level `failure` must be there, and its message must be GitHub’s report of that limit: `The action 'Build and test' has timed out after <N> minutes.`, where `<N>` is the whole number of minutes the message itself states.
+     Read the number from the message; GitHub writes the limit the step carries, which the workflow can change, so no one number is the rule.
      A second `failure` annotation, another message, or no `failure` annotation at all means an ordinary failure: go to step 8.
      Each other annotation must be of level `notice` or `warning`.
      If this read fails, or an annotation holds another level, the stop is unread: post no note, declare the timed wait below, and read the annotations again on the next wake.
@@ -111,6 +112,7 @@
      `ci-failed-targets-test-build.json` describes the stream `test-build.json`, `ci-failed-targets.json` describes `bep.json`, and `ci-failed-targets-build.json` describes `build.json`.
      The stream of each record that says `timed_out` or `exited` must be in the artifact, and its `started` event must name the record’s `command`: `build` or `test` in `bep.json`, and `build` in `test-build.json` and `build.json`.
      A command whose record says `not_started`, or that has no record, must have no stream, and a `build.json` needs a `bep.json`.
+     A `bep.json` that names the command `test` needs a build stream in the artifact as well, `test-build.json` or `build.json`: a test stream with no build stream of its own does not qualify.
      The stopped stream is the stream of the record that says `timed_out`.
      Read each stream line by line, where a line ends with a newline: a last line cut short without one is not read, and is not a failure.
      Each line read must be one JSON event, each stream must hold exactly one `started` event, and each test result and test summary must carry a status.
@@ -121,7 +123,7 @@
      Each stream’s options must hold `--repo_env=LEGION_BASE_KIND=pull-request` and one same `--repo_env=LEGION_BASE_SHA=<base>`, and each record’s `base_sha` must equal that base.
   7. Read from GitHub the commit that `event.json`’s `head_sha` names.
      Its parents must be exactly the streams’ base, then this pull request’s current head.
-     Read GitHub’s comparison of `event.json`’s `base_sha` with the streams’ base: its merge base must be `event.json`’s `base_sha`.
+     Read GitHub’s comparison of `event.json`’s `base_sha` with this pull request’s current head: its merge base must be the streams’ base.
      Then read the run again: its newest attempt must still be the selected one, completed with `failure` at this head.
      If all these conditions hold, continue with the review and staging checks below.
      If a successful read shows a required record missing or mismatched, or shows a failure, go to step 8.
