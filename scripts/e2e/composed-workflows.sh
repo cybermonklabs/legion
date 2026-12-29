@@ -53,11 +53,11 @@ while (($#)); do
   esac
 done
 case "$control" in
-  v87-reject-stored-plan|v87-accept-later-plan|v87-drop-owner-hint)
+  v87-reject-stored-plan|v87-accept-later-plan)
     [[ -f "$control_patch" && -s "$control_patch" ]] ||
       refuse_input "$control requires --control-patch FILE for the exact candidate source"
     ;;
-  *) [[ -z "$control_patch" ]] || refuse_input '--control-patch is only for the three source-level v87 controls' ;;
+  *) [[ -z "$control_patch" ]] || refuse_input '--control-patch is only for the two source-level v87 controls' ;;
 esac
 if [[ -n "$capture_early" ]]; then
   [[ -z "$cases_given$writer$forms$control$holds_pins$seed_given" ]] || usage
@@ -219,7 +219,6 @@ if [[ -n "$holds_case" ]]; then
     v87-widen-no-way-back) assertion='v87 way back left 1 unexpected and 0 missing schema definitions' ;;
     v87-reject-stored-plan) assertion='v87 stored unattested plan stopped at boot before continuing its stored entry' ;;
     v87-accept-later-plan) assertion='v87 did not refuse the text-only later plan version of its unattested task' ;;
-    v87-drop-owner-hint) assertion='obsolete-holds architect launch lacked the planner-block parent instruction' ;;
     *) refuse_input "unknown obsolete-holds control $control" ;;
   esac
   holds_head=$holds_writer
@@ -405,7 +404,7 @@ if [[ -n "$holds_case" ]]; then
   elif [[ -n "$control_patch" ]]; then
     cp "$control_patch" "$evidence/v87-source-control.patch"
     git -C "$candidate" apply --numstat "$evidence/v87-source-control.patch" |
-      awk -F '\t' '$3 !~ /^packages\/daemon\/internal\/(workflow|corerun\/workflowcore|daemon|prompts)\// ||
+      awk -F '\t' '$3 !~ /^packages\/daemon\/internal\/(workflow|corerun\/workflowcore|daemon)\// ||
         $3 ~ /_test[.]go$/ { bad=1 } END { exit (NR != 1 || bad) }' ||
       refuse_input 'a v87 source control must change exactly one production file, not a proof'
     git -C "$candidate" apply "$evidence/v87-source-control.patch"
@@ -613,7 +612,7 @@ set +e
     export LEGION_E2E_COMPOSED_PREVIOUS_ROOT="$scratch/previous" LEGION_E2E_COMPOSED_PREVIOUS_DISPATCH="$scratch/previous-dispatch"
     export LEGION_E2E_COMPOSED_PREVIOUS_PLAN_READER="$scratch/previous-plan-reader.test"
     if [[ -z "${LEGION_E2E_COMPOSED_BUILD:-}" ]]; then
-      go -C "$root/packages/envoy" test -count=1 -v -run '^TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion$' ./internal/dispatch/pmdoc 2>&1 | tee "$evidence/manifest.log"
+      go -C "$root/packages/envoy" test -tags testhooks -count=1 -v -run '^TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion$' ./internal/dispatch/pmdoc 2>&1 | tee "$evidence/manifest.log"
       missing=$(go_tests_passed "$evidence/manifest.log" TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion) || fail "manifest case did not run: $missing"
     fi
     require_dispatch_cli

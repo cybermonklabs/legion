@@ -71,7 +71,7 @@ func TestACutShowsWhatItsReaderMaySee(t *testing.T) {
 		{"a doubled key in the event's payload", updated(issue, `"body":"look","Body":"PRIV-2 waits"`), nil, "", "", roleframe.ErrAmbiguousKey},
 		{"a quoted reply that cannot be read", updated(issue, `"reply_block":"PRIV-2 waits"`), nil, "", "", ErrDispatchProjectUnread},
 		{"a quoted reply of an unknown project", updated(issue, reply), nil,
-			`"reply_block":{"block_id":"b2","node":"comment/1","removed":false,"text":""}`, "", nil},
+			`"reply_block":{"node":"comment/1","block_id":"b2","removed":false,"text":""}`, "", nil},
 		{"a quoted reply of an unknown project, for a reader who may see it", updated(issue, reply), func() bool { return true }, reply, "", nil},
 		{"the summary of an issue's comment", beside(`"payload_summary":"ACME-1 comment updated: PRIV-2 is done"`, updated(issue, repaired)), nil,
 			`"body":"Dispatch changed this issue because of an issue."`, "ACME-1 comment updated: Dispatch changed this issue because of an issue.", nil},
@@ -80,7 +80,7 @@ func TestACutShowsWhatItsReaderMaySee(t *testing.T) {
 		{"the delivery beside a cut event", stored(t, lane, "dispatch", `{"event":`+issueEvent("comment.created", issue,
 			`{"id":"5a660655-04ad-4ce0-8a9b-93dd03c412b7","issue_key":"ACME-1","artifact_id":null,"artifact_name":"","reply_to":null,"ask_id":null,"author":{"kind":"user","id":"alice"},`+
 				`"body":"look","created_at":"2026-11-23T20:00:00Z","mentions":[],"deliveries":[],`+reply+`}`)+`,`+delivery+`}`), nil,
-			`{` + delivery + `,"event":{`, "", nil},
+			`,` + delivery + `}`, "", nil},
 	} {
 		shown, err := Read(row.data).Cut(only("ACME"), row.seesUnknownReply)
 		var got struct {

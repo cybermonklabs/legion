@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -53,7 +54,12 @@ func receiverProcessOf(t *testing.T, binary, url string, platformPort bool, envi
 		addr, metrics := net.JoinHostPort(host, strconv.Itoa(ports[0])), net.JoinHostPort(host, strconv.Itoa(ports[1]))
 		listen := "ENVOY_INTAKE_LISTEN=" + addr
 		if platformPort {
-			listen = "PORT=" + strconv.Itoa(ports[0])
+			reservation, port, err := testport.Reserve(&syscall.SockaddrInet4{})
+			if err != nil {
+				return err
+			}
+			defer func() { _ = syscall.Close(reservation) }()
+			addr, listen = net.JoinHostPort(host, strconv.Itoa(port)), "PORT="+strconv.Itoa(port)
 		}
 		command := exec.Command(binary)
 		command.Env = append([]string{
