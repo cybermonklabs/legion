@@ -423,6 +423,37 @@ func formerLeader(x *keptLaneIndex) {
 	x.leader = bus.StreamLeader{Name: "a-former-leader", Since: time.Unix(1, 0)}
 }
 
+// TestADrainUnderTheIndexOfAPassThatFoundNoKeptCopyForwardsTheCopy runs one sweep pass over a
+// stream that holds no kept copy, so the pass publishes an index through sequence 0, which is no
+// message. It then keeps a copy on a role's lane, and a holder claims the role. The drain reads the
+// lane under that index: the index rests on no message a leader could fail to read, so the drain
+// must read the lane from its cursor and forward the copy once, with no failed read. Sequence 0 is
+// not a read the server takes (it answers "bad request"), so a drain that asks the stream about the
+// index's end fails and the walk returns an error.
+func TestADrainUnderTheIndexOfAPassThatFoundNoKeptCopyForwardsTheCopy(t *testing.T) {
+	t.Parallel()
+	rig := newKeptDrainRig(t, "index-at-zero")
+	ctx := testwait.Context(t)
+	lane := keptLane{role: rig.role}
+	if end, _, err := rig.harness.client.NewestKeptPosition(ctx); err != nil || end.Sequence != 0 {
+		t.Fatalf("UNKNOWN: the newest kept message is at %d (%v), want none, so that the pass reads through no message", end.Sequence, err)
+	}
+	sweepAgain(t, rig.cfg, newKeptRoleSweep())
+	if view := rig.cfg.keptIndex.view(lane); !view.ready || view.through != 0 {
+		t.Fatalf("UNKNOWN: the pass left an index that is ready %v, through %d; want a published index through 0 (log:\n%s)", view.ready, view.through, rig.harness.logs.String())
+	}
+	item, _ := rig.keep(t, rig.role, "a copy kept after a pass that found none")
+
+	result := rig.claimAndWalk(t)
+
+	if forwarded := rig.forwardsSoFar(); !slices.Equal(forwarded, []string{item.EventID}) || result.forwarded != 1 || result.end == roleKeepDrainFailed {
+		t.Fatalf("the drain forwarded %v (%d forwards) and ended %v, want %s once and no failed drain (log:\n%s)", forwarded, result.forwarded, result.end, item.EventID, rig.harness.logs.String())
+	}
+	if logs := rig.harness.logs.String(); strings.Contains(logs, "bad request") {
+		t.Fatalf("the listener logged a refused read; want none (log:\n%s)", logs)
+	}
+}
+
 // TestACopyBelowTheReadFloorIsDeliveredAfterALeaderChangeWithNoNotice keeps a copy no drain ended
 // and, two seconds later, a copy on another lane, then sets the floor of the sweep's reads past the
 // copy with one bound alone, as a copy older than four hours, or behind the stream's newest 300 MB,
