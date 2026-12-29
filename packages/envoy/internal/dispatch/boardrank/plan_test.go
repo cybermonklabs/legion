@@ -3,6 +3,7 @@ package boardrank
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -68,10 +69,10 @@ func TestPlanAndAllocateAMoveBetweenEqualNeighboursOfOtherProjects(t *testing.T)
 	for _, issue := range plan.Run {
 		run = append(run, issue.Key)
 	}
-	if !plan.Equal || !slices.Equal(run, []string{"BB-1", "CC-1"}) || !slices.Equal(plan.Owners, []string{"BB-1", "CC-1"}) ||
+	if !plan.Renumber || !slices.Equal(run, []string{"BB-1", "CC-1"}) || !slices.Equal(plan.Owners, []string{"BB-1", "CC-1"}) ||
 		!slices.Equal(plan.RankProjects, []string{"PP", "BB", "CC"}) {
-		t.Fatalf("plan: equal %t, run %v, owners %v, rank projects %v; want equal, run and owners [BB-1 CC-1], rank projects [PP BB CC]",
-			plan.Equal, run, plan.Owners, plan.RankProjects)
+		t.Fatalf("plan: renumber %t, run %v, owners %v, rank projects %v; want a renumber, run and owners [BB-1 CC-1], rank projects [PP BB CC]",
+			plan.Renumber, run, plan.Owners, plan.RankProjects)
 	}
 	tx := begin(t, database)
 	placed, err := Allocate(ctx, tx, everyProject, plan)
@@ -131,9 +132,9 @@ func TestALoneNeighbourLocksTheIssueOnItsOtherSide(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if plan.Equal || !slices.Equal(plan.Owners, []string{row.owner}) {
-			t.Fatalf("plan of a move %s: equal %t, owners %v; want an ordinary move that locks %s",
-				row.name, plan.Equal, plan.Owners, row.owner)
+		if plan.Renumber || !slices.Equal(plan.Owners, []string{row.owner}) {
+			t.Fatalf("plan of a move %s: renumber %t, owners %v; want an ordinary move that locks %s",
+				row.name, plan.Renumber, plan.Owners, row.owner)
 		}
 	}
 	plan, err := PlanMove(ctx, database.Pool, everyProject, "RR-1", nil, &before)
@@ -158,5 +159,185 @@ func TestNewIssueRankGoesAfterItsProjectsLastIssue(t *testing.T) {
 	}
 	if !(got > "N") {
 		t.Fatalf("the new issue of XX ranks %q, want after XX's last rank N", got)
+	}
+}
+
+const (
+	keyRank = "0000000000000000001"
+	rowTen  = keyRank + "0"
+)
+
+func applyMove(t *testing.T, database *store.Store, self string, after, before *string) Plan {
+	t.Helper()
+	ctx := context.Background()
+	plan, err := PlanMove(ctx, database.Pool, everyProject, self, after, before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := begin(t, database)
+	placed, err := Allocate(ctx, tx, everyProject, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteRun(ctx, tx, placed.Rewritten); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `update issues set rank = $2 where key = $1`, self, placed.Rank); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return plan
+}
+
+func runKeys(plan Plan) []string {
+	var keys []string
+	for _, issue := range plan.Run {
+		keys = append(keys, issue.Key)
+	}
+	return keys
+}
+
+func rankOf(t *testing.T, database *store.Store, key string) string {
+	t.Helper()
+	var value string
+	if err := database.Pool.QueryRow(context.Background(), `select rank from issues where key = $1`, key).Scan(&value); err != nil {
+		t.Fatal(err)
+	}
+	return value
+}
+
+// A move to a place where no key fits between the rank below it and the rank above it gives the
+// issues of the rank above new ranks, in their order, above the moved issue's; also an issue of
+// another project that lies between two named neighbours.
+func TestAMoveWhereNoKeyFitsRenumbersTheIssuesOfTheRankAbove(t *testing.T) {
+	t.Parallel()
+	aa1, aa2, bb1 := "AA-1", "AA-2", "BB-1"
+	for _, row := range []struct {
+		name          string
+		after, before *string
+		owners        []string
+	}{
+		{"after AA-1", &aa1, nil, []string{"BB-1"}},
+		{"before BB-1", nil, &bb1, []string{"BB-1", "AA-1"}},
+		{"between AA-1 and AA-2", &aa1, &aa2, []string{"BB-1"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			seedBoard(t, database, [3]any{"AA-1", keyRank, 1}, [3]any{"BB-1", rowTen, 2}, [3]any{"AA-2", keyRank + "1", 3}, [3]any{"XX-1", "z", 4})
+			plan := applyMove(t, database, "XX-1", row.after, row.before)
+			if !plan.Renumber || !slices.Equal(runKeys(plan), []string{"BB-1"}) || !slices.Equal(plan.Owners, row.owners) ||
+				!slices.Equal(plan.RankProjects, []string{"XX", "BB"}) {
+				t.Fatalf("plan: renumber %t, run %v, owners %v, rank projects %v; want a renumber of run [BB-1], owners %v, rank projects [XX BB]",
+					plan.Renumber, runKeys(plan), plan.Owners, plan.RankProjects, row.owners)
+			}
+			if got, want := oneOrder(t, database), []string{"AA-1", "XX-1", "BB-1", "AA-2"}; !slices.Equal(got, want) {
+				t.Fatalf("the one order after the move: %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// A move between two issues of one rank gives the moved issue and the run above it a key each.
+// Where fewer fit below the next rank, the run takes in that rank's issues too; where enough fit,
+// even in a run of zeros, the run is the equal issues alone.
+func TestAMoveBetweenEqualNeighboursTakesInTheRankAboveOnlyWhereTooFewKeysFit(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		cards [][3]any
+		run   []string
+		order []string
+	}{
+		{"one key fits below the next rank", [][3]any{{"AA-1", "U", 1}, {"AA-2", "U", 2}, {"BB-1", "U00", 3}, {"CC-1", "V", 4}, {"XX-1", "z", 5}},
+			[]string{"AA-2", "BB-1"}, []string{"AA-1", "XX-1", "AA-2", "BB-1", "CC-1"}},
+		{"three keys fit below the next rank", [][3]any{{"AA-1", "U", 1}, {"AA-2", "U", 2}, {"AA-3", "U", 3}, {"BB-1", "U0000", 4}, {"XX-1", "z", 5}},
+			[]string{"AA-2", "AA-3"}, []string{"AA-1", "XX-1", "AA-2", "AA-3", "BB-1"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			seedBoard(t, database, row.cards...)
+			after, before := "AA-1", "AA-2"
+			plan := applyMove(t, database, "XX-1", &after, &before)
+			if !plan.Renumber || !slices.Equal(runKeys(plan), row.run) {
+				t.Fatalf("plan: renumber %t, run %v; want a renumber of run %v", plan.Renumber, runKeys(plan), row.run)
+			}
+			if got := oneOrder(t, database); !slices.Equal(got, row.order) {
+				t.Fatalf("the one order after the move: %v, want %v", got, row.order)
+			}
+		})
+	}
+}
+
+// The one key between a rank and that rank followed by two zeros leaves no room on either side of
+// it; the moves that come next to it renumber, and every move lands where it was asked to.
+func TestMovesNextToTheOneKeyOfTwoZerosLandWhereAsked(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedBoard(t, database, [3]any{"AA-1", keyRank, 1}, [3]any{"AA-2", keyRank + "00", 2}, [3]any{"XX-1", "x", 3}, [3]any{"YY-1", "y", 4}, [3]any{"ZZ-1", "z", 5})
+	aa1, aa2 := "AA-1", "AA-2"
+	if plan := applyMove(t, database, "XX-1", &aa1, nil); plan.Renumber || rankOf(t, database, "XX-1") != keyRank+"0" {
+		t.Fatalf("XX-1 after AA-1: renumber %t, rank %q; want rank %q and no renumber", plan.Renumber, rankOf(t, database, "XX-1"), keyRank+"0")
+	}
+	if plan := applyMove(t, database, "YY-1", &aa1, nil); !plan.Renumber {
+		t.Fatalf("YY-1 after AA-1: no renumber, want one, since no key fits between %q and %q", keyRank, keyRank+"0")
+	}
+	applyMove(t, database, "ZZ-1", nil, &aa2)
+	if got, want := oneOrder(t, database), []string{"AA-1", "YY-1", "XX-1", "ZZ-1", "AA-2"}; !slices.Equal(got, want) {
+		t.Fatalf("the one order after the moves: %v, want %v", got, want)
+	}
+}
+
+func TestAllocateAnswersErrPlanChangedWhenTheRoomRanOutUnderTheMove(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	seedBoard(t, database, [3]any{"AA-1", keyRank, 1}, [3]any{"AA-2", keyRank + "00", 2}, [3]any{"XX-1", "z", 3})
+	after := "AA-1"
+	plan, err := PlanMove(ctx, database.Pool, everyProject, "XX-1", &after, nil)
+	if err != nil || plan.Renumber {
+		t.Fatalf("plan: renumber %t, %v; want an ordinary move", plan.Renumber, err)
+	}
+	seedBoard(t, database, [3]any{"BB-1", keyRank + "0", 4})
+	tx := begin(t, database)
+	if _, err := Allocate(ctx, tx, everyProject, plan); !errors.Is(err, ErrPlanChanged) {
+		t.Fatalf("Allocate after BB-1 took the one key: %v, want ErrPlanChanged", err)
+	}
+}
+
+// Where no key fits after a parent and before its project's next rank, a new issue under it
+// takes the parent's rank, and the next one under it takes the rank of the first: the board orders
+// issues of one rank by their creation.
+func TestNewIssueRankTakesTheRankItGoesAfterWhereNoKeyFits(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, row := range []struct {
+		name, next string
+		ranks      []string
+	}{
+		{"next rank one zero longer", rowTen, []string{keyRank, keyRank}},
+		{"next rank two zeros longer", keyRank + "00", []string{keyRank + "0", keyRank + "0"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			seedBoard(t, database, [3]any{"PP-1", keyRank, 1}, [3]any{"PP-2", row.next, 2})
+			for i, want := range row.ranks {
+				got, err := NewIssueRank(ctx, database.Pool, "PP", "PP-1")
+				if err != nil || got != want {
+					t.Fatalf("child %d of PP-1: rank %q, %v; want %q", i+1, got, err, want)
+				}
+				if _, err := database.Pool.Exec(ctx, `insert into issues (key, project_key, number, title, created_by, rank, parent_key)
+					values ($1, 'PP', $2, $1, '{"kind":"user","id":"alice"}', $3, 'PP-1')`, fmt.Sprintf("PP-%d", i+3), i+3, got); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got, want := oneOrder(t, database), []string{"PP-1", "PP-3", "PP-4", "PP-2"}; !slices.Equal(got, want) {
+				t.Fatalf("the one order after two children of PP-1: %v, want %v", got, want)
+			}
+		})
 	}
 }

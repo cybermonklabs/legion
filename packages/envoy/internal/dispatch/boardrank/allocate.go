@@ -22,6 +22,9 @@ const (
 		where issues.key = w.key`
 )
 
+// Allocate plans the move again under its locks and answers the ranks it writes. It answers
+// ErrPlanChanged where the move now renumbers other issues than its plan locked, or where the
+// neighbour PlanMove found for a lone named one is another issue.
 func Allocate(ctx context.Context, tx pgx.Tx, visibility []byte, plan Plan) (Placed, error) {
 	self := plan.self.Key
 	now, err := PlanMove(ctx, tx, visibility, self, plan.namedAfter, plan.namedBefore)
@@ -31,49 +34,27 @@ func Allocate(ctx context.Context, tx pgx.Tx, visibility []byte, plan Plan) (Pla
 	if err != nil {
 		return Placed{}, err
 	}
-	if now.Equal != plan.Equal || (now.Equal && (now.Before.Rank != plan.Before.Rank || !sameIssues(now.Run, plan.Run))) {
+	if now.Renumber != plan.Renumber || (now.Renumber && (now.Before.Rank != plan.Before.Rank || !sameIssues(now.Run, plan.Run))) {
 		return Placed{}, ErrPlanChanged
 	}
-	if now.Equal {
-		return placeRun(ctx, tx, self, now)
+	if plan.namedAfter == nil && plan.namedBefore == nil {
+		lower, err := readRank(tx.QueryRow(ctx, lastStatement, plan.self.Project, self), "")
+		if err != nil {
+			return Placed{}, fmt.Errorf("read the board gap of %s: %w", self, err)
+		}
+		return Placed{Rank: rank.Between(lower, "")}, nil
 	}
-	var lower, upper string
-	switch {
-	case plan.namedAfter == nil && plan.namedBefore == nil:
-		lower, err = readRank(tx.QueryRow(ctx, lastStatement, plan.self.Project, self), "")
-	case plan.namedAfter != nil && plan.namedBefore != nil:
-		lower = now.After.Rank
-		upper, err = readRank(tx.QueryRow(ctx, gapStatement, self, lower, now.Before.Rank), now.Before.Rank)
-	default:
-		if positionKey(now.After) != positionKey(plan.After) || positionKey(now.Before) != positionKey(plan.Before) {
-			return Placed{}, ErrPlanChanged
-		}
-		if now.After != nil {
-			lower = now.After.Rank
-		}
-		if now.Before != nil {
-			upper = now.Before.Rank
+	if (plan.namedAfter == nil || plan.namedBefore == nil) &&
+		(positionKey(now.After) != positionKey(plan.After) || positionKey(now.Before) != positionKey(plan.Before)) {
+		return Placed{}, ErrPlanChanged
+	}
+	placed := Placed{Rank: now.keys[0]}
+	if now.Renumber {
+		placed.Rewritten = slices.Clone(now.Run)
+		for i := range placed.Rewritten {
+			placed.Rewritten[i].Rank = now.keys[i+1]
 		}
 	}
-	if err != nil {
-		return Placed{}, fmt.Errorf("read the board gap of %s: %w", self, err)
-	}
-	return Placed{Rank: rank.Between(lower, upper)}, nil
-}
-
-func placeRun(ctx context.Context, tx pgx.Tx, self string, plan Plan) (Placed, error) {
-	value := plan.Before.Rank
-	limit, err := readRank(tx.QueryRow(ctx, gapStatement, self, value, ""), "")
-	if err != nil {
-		return Placed{}, fmt.Errorf("read the rank above %q: %w", value, err)
-	}
-	placed := Placed{Rewritten: slices.Clone(plan.Run)}
-	bound := value
-	for i := range placed.Rewritten {
-		bound = rank.Between(bound, limit)
-		placed.Rewritten[i].Rank = bound
-	}
-	placed.Rank = rank.Between(value, placed.Rewritten[0].Rank)
 	return placed, nil
 }
 
