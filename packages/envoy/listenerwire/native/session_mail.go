@@ -205,8 +205,10 @@ func (r *recordReader) storeID(key string) string {
 		fmt.Sprintf("1 to %d letters, digits, dots, hyphens and underscores", SessionStoreIDMaxBytes))
 }
 
+const sessionWordForm = "one lowercase word of at most 64 bytes"
+
 func (r *recordReader) sessionWord(key string) string {
-	return r.matching(key, sessionWordPattern.MatchString, "one lowercase word of at most 64 bytes")
+	return r.matching(key, sessionWordPattern.MatchString, sessionWordForm)
 }
 
 func (r *recordReader) sessionWordOr(key string, known []string, other string) string {

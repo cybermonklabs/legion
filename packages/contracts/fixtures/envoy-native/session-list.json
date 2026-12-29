@@ -1142,6 +1142,60 @@
       "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[]}}"
     },
     {
+      "name": "words of a later release at their longest",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[{\"topic\":\"a\",\"what\":[\"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww\"]}],\"taken_off\":{\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\":[\"a\"]}},\"added\":[],\"refused\":[]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "stored",
+          "list": {
+            "log_id": "lNOTIFICATIONS.0a1b",
+            "list_seq": 90211,
+            "list_id": "s1.0a",
+            "topics": [
+              "notifications.github.acme.api.pr.>",
+              "notifications.dispatch.acme.issue.ACME-1"
+            ],
+            "leaves_out": [
+              {
+                "topic": "a",
+                "what": ["wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww"]
+              }
+            ],
+            "taken_off": {
+              "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr": ["a"]
+            }
+          },
+          "added": [],
+          "refused": []
+        }
+      }
+    },
+    {
+      "name": "topics for later that name none, which count for nothing",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[],\"later\":{\"topics\":[],\"retry_after_ms\":3000}}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "stored",
+          "list": {
+            "log_id": "lNOTIFICATIONS.0a1b",
+            "list_seq": 90211,
+            "list_id": "s1.0a",
+            "topics": [
+              "notifications.github.acme.api.pr.>",
+              "notifications.dispatch.acme.issue.ACME-1"
+            ],
+            "leaves_out": [],
+            "taken_off": {}
+          },
+          "added": [],
+          "refused": []
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[]}}"
+    },
+    {
       "name": "a list beside no_list, which counts for nothing",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}}}}",
       "decoded": {
@@ -1291,6 +1345,36 @@
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":[]},\"added\":[],\"refused\":[]}}",
       "refused": true,
       "reason": "not a JSON object"
+    },
+    {
+      "name": "a topic that was taken off for a reason with a space",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{\"BAD REASON\":[\"a\"]}},\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": "a reason is not one lowercase word of at most 64 bytes"
+    },
+    {
+      "name": "a topic that was taken off for an empty reason",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{\"\":[\"a\"]}},\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": "a reason is not one lowercase word of at most 64 bytes"
+    },
+    {
+      "name": "a topic that was taken off for a reason of 65 characters",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\":[\"a\"]}},\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": "a reason is not one lowercase word of at most 64 bytes"
+    },
+    {
+      "name": "a topic that leaves out an empty word",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[{\"topic\":\"a\",\"what\":[\"later_word\",\"\"]}],\"taken_off\":{}},\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": "what 1 is not one lowercase word of at most 64 bytes"
+    },
+    {
+      "name": "a topic that leaves out a word with a space",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[{\"topic\":\"a\",\"what\":[\"Bad Word\"]}],\"taken_off\":{}},\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": "what 0 is not one lowercase word of at most 64 bytes"
     },
     {
       "name": "a topic that was taken off as one text",

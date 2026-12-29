@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"time"
 )
@@ -134,11 +133,7 @@ func (r *recordReader) heartbeatMail() *HeartbeatMail {
 		mail.Newest = mailboxesOf(r, "newest", func(newest *recordReader, session string) uint64 {
 			return newest.integerWithin(session, 0, JSONSequenceMax)
 		})
-		takenOff := r.object("taken_off", r.fields["taken_off"])
-		mail.TakenOff = make(map[string][]string, len(takenOff.fields))
-		for _, reason := range slices.Sorted(maps.Keys(takenOff.fields)) {
-			mail.TakenOff[reason] = takenOff.texts(reason)
-		}
+		mail.TakenOff = r.takenOff()
 		mail.Gaps, mail.GivenAgain, mail.ReplacesWanted = r.boolean("gaps"), r.boolean("given_again"), r.boolean("replaces_wanted")
 	}
 	return mail

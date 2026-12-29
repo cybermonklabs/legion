@@ -157,3 +157,19 @@ export function texts(reader: RecordReader, key: string): readonly string[] {
 export function textsText(values: readonly string[]): string {
   return list(values.map(quoted));
 }
+
+export function words(reader: RecordReader, key: string): readonly string[] {
+  return texts(reader, key).map((value, i) =>
+    isWord(value) ? value : reader.fail(`${key} ${i} is not ${WORD}`)
+  );
+}
+
+export function takenOff(reader: RecordReader): ReadonlyMap<string, readonly string[]> {
+  const topics = reader.object("taken_off");
+  return new Map(
+    topics.names().map((reason) => {
+      if (!isWord(reason)) topics.fail(`a reason is not ${WORD}`);
+      return [reason, texts(topics, reason)];
+    })
+  );
+}
