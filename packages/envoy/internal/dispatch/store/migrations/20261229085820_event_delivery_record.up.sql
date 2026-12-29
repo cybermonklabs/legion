@@ -45,6 +45,9 @@ begin
             result.attempt_count := attempts;
             result.publish_error := failure;
             result.next_attempt_at := now() + make_interval(secs => delay_seconds);
+            if not legacy then
+                result.published_at := now();
+            end if;
         elsif outcome = 'blocked' then
             result.next_attempt_at := least(now() + make_interval(secs => delay_seconds), retry_until);
         elsif outcome <> 'owed_again' then
