@@ -751,17 +751,17 @@ func (s *server) putThreadRead(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.begin(r.Context())
+	var event *model.Event
+	tx, err := s.beginMarkInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		event = nil
+		event, err = s.moveThreadReadIn(ctx, tx, actor, r.PathValue("id"), *input.ReadThrough)
+		return err
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	event, err := s.moveThreadReadIn(r.Context(), tx, actor, r.PathValue("id"), *input.ReadThrough)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	if event != nil {
 		written, err := s.appendEvent(r.Context(), tx, *event)
 		if err == nil {
