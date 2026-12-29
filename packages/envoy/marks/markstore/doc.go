@@ -5,13 +5,11 @@
 // operator. Owner is for a runtime that sets marks, and may read its own keys alone. Package markowner is the
 // loop over it.
 //
-// Every write names the reading or the look that it rests on: the store refuses it once the key has
-// changed, and this package once the connection has, which a reconnect changes too. After a loss of the store
-// each connection from before is closed. For a Store one moment stays open: a process that stands still between this
-// check and its write writes on its next connection, where the key has the same number then. A Store writes over marks
-// that are there and over the complete key alone, so that is the case only in a store that was made again, and the
-// owner's next pass writes the mark again. An Owner also writes where no mark is, so its connections never come back
-// (Connect).
+// Every write names the reading or the look that it rests on: the store refuses it once the key has changed, and this
+// package once the connection has, which a reconnect changes too. A write can still arrive in a store that was made
+// again meanwhile. That one starts at a number of its own (topology.FirstMarkNumber), so it refuses every write that
+// names one of the store before. A write to a key that held nothing names none. An Owner writes marks there, so its
+// connections never come back (Connect).
 //
 // # Following the marks
 //
