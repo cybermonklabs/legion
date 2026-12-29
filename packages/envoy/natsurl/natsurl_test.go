@@ -1,6 +1,7 @@
 package natsurl
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -76,6 +77,30 @@ func TestEntryRefusal(t *testing.T) {
 	} {
 		if got := EntryRefusal(tc.server); got != tc.reason {
 			t.Errorf("EntryRefusal(%q) = %q, want %q", tc.server, got, tc.reason)
+		}
+	}
+}
+
+func TestNamedGivesEachServerTheSchemeThatTheListGivesIt(t *testing.T) {
+	for _, tc := range []struct{ list, named []string }{
+		{[]string{"host:4222", "other:4222"}, []string{"nats://host:4222", "nats://other:4222"}},
+		{[]string{"tls://host:4222", "other:4222"}, []string{"tls://host:4222", "nats://other:4222"}},
+		{[]string{"WSS://host", "other:443"}, []string{"WSS://host", "wss://other:443"}},
+		{[]string{"ws://host", "other:80", "wss://third"}, []string{"ws://host", "ws://other:80", "wss://third"}},
+	} {
+		if named := Named(tc.list); !slices.Equal(named, tc.named) {
+			t.Errorf("Named(%q) = %q, want %q", tc.list, named, tc.named)
+		}
+	}
+}
+
+func TestAsksForTLSReadsTheSchemeAsTheClientDoes(t *testing.T) {
+	for server, want := range map[string]bool{
+		"tls://host:4222": true, "TLS://host:4222": true, "wss://host": true, "tls:x://host": true,
+		"nats://host:4222": false, "ws://host": false, "host:4222": false, "tls:4222": false,
+	} {
+		if asks := AsksForTLS(server); asks != want {
+			t.Errorf("AsksForTLS(%q) = %t, want %t", server, asks, want)
 		}
 	}
 }
