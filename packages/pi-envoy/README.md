@@ -359,7 +359,8 @@ is told that it was not run. A command that already runs goes on.
 A Send or Aside whose accept Dispatch has not yet answered when Stop arrives is not withdrawn,
 since Stop cannot know yet whether Dispatch accepts it. If Dispatch accepts it, it reaches the
 host after the stop, and the stopped answer does not name it.
-The stopped answer names each withdrawn message once, and Dispatch shows it as **Not run**.
+The stopped answer names each withdrawn message once, and Dispatch shows it as **Not run**. Dispatch
+marks the newest attempt of a named message, so a message with a Retry is named by that attempt alone.
 Cards and inputs the host already wrote or sent to the model stay untouched.
 Once the abort call returns successfully, the plugin records each withdrawn frame as a `withdrawn`
 completion in a private `envoy-host-record` transcript entry before answering Stop, so it does not

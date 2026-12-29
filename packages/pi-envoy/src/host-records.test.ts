@@ -1961,6 +1961,111 @@ describe("a Stop says only what it knows", () => {
     })
   );
 
+  test.each<readonly [string, PersonMail, PersonMail]>([
+    ["a message", {}, {}],
+    ["a direct post", { post: true }, {}],
+    ["a message whose Retry has new words", {}, { body: "Where is the new dashboard?" }],
+  ])(
+    "both attempts of %s are told once, when neither the store nor Dispatch answers at the Stop",
+    async (kind, mail, corrected) =>
+      await inRow(async () => {
+        const journal = new ConfirmedJournal();
+        const dispatch = service();
+        const host = await bootRecordedHost(`stop-two-attempts-${kind.length}`, journal, {
+          dispatch,
+        });
+        await host.startTurn();
+        const queued = "queued by Oh My Pi";
+        const { inbox } = await bringTo(queued, host, 1, personMail(mail), RECORDED_MESSAGE);
+        const editedAt = corrected.body === undefined ? undefined : new Date().toISOString();
+        const retry = host.relay(
+          2,
+          personMail({ ...mail, ...corrected, ...(editedAt && { editedAt }), attempt: 2 })
+        );
+        await settle();
+
+        journal.fail(new Error("the journal's store did not answer"));
+        dispatch.refusesReplies = { status: 503, code: "UNAVAILABLE" };
+        await host.pressStop();
+        await host.abortTurn();
+        await until(
+          "Dispatch to refuse what the person is told of both attempts",
+          rowProbe(() => {
+            passStopLimit();
+            return new Set(dispatch.refusedReplies.map(({ body }) => body.attempt)).size === 2;
+          })
+        );
+        expect([inbox, retry].map(host.settled)).toEqual([[], []]);
+
+        journal.fail(undefined);
+        dispatch.refusesReplies = undefined;
+        await until("both attempts to end", async () => {
+          await host.beat();
+          return [inbox, retry].every((each) => host.settled(each).length > 0);
+        });
+        expect([inbox, retry].map(host.settled)).toEqual([["done"], ["done"]]);
+        expect(dispatch.replies.map(({ body }) => body.attempt).toSorted()).toEqual([1, 2]);
+        expect([1, 2].map((attempt) => recorded(journal, attempt))).toEqual([
+          "stop-not-known",
+          "stop-not-known",
+        ]);
+        expect(typedRows(journal)).toEqual([]);
+        expect(host.shown("dashboard")).toEqual([]);
+      })()
+  );
+
+  test.each([
+    { first: "is lost by Oh My Pi", retry: "is withdrawn", named: [RECORDED_MESSAGE] },
+    { first: "is withdrawn", retry: "is withdrawn, but not saved", named: [] },
+    { first: "is withdrawn", retry: "waits for Dispatch to accept it", named: [] },
+  ] as const)(
+    "a Stop speaks of the newest attempt, as Dispatch does: the first $first, its Retry $retry",
+    async ({ first, retry, named }) =>
+      await inRow(async () => {
+        const journal = new ConfirmedJournal();
+        const host = await bootRecordedHost(`stop-names-${first.length}-${retry.length}`, journal, {
+          dispatch: service(),
+        });
+        await host.startTurn();
+        const queued = "queued by Oh My Pi";
+        const { inbox } = await bringTo(queued, host, 1, personMail(), RECORDED_MESSAGE);
+        const isAccepting = retry === "waits for Dispatch to accept it";
+        const accept = isAccepting ? holdRequest(host.dispatch, "/accept") : undefined;
+        const mode = isAccepting ? "aside" : "steer";
+        const later = host.relay(2, personMail({ attempt: 2, mode }));
+        await until(
+          "the Retry to come as far as it can",
+          rowProbe(() => accept?.isAsked() !== false)
+        );
+        await settle();
+        if (first === "is lost by Oh My Pi") host.loseQueued(RECORDED_MESSAGE);
+        if (retry === "is withdrawn, but not saved") {
+          journal.hold(
+            (row) => withdrawnIn([row]).length > 0 && JSON.stringify(row).includes('"attempt":2')
+          );
+        }
+
+        const withdrawn = await host.pressStop();
+        await host.abortTurn();
+        await until(
+          "the Stop's answer",
+          rowProbe(() => {
+            passStopLimit();
+            return host.stopAnswers().length > 0;
+          })
+        );
+        expect(withdrawn()).toEqual([...named]);
+
+        accept?.letGo();
+        journal.release();
+        await until("both attempts to end", async () => {
+          await host.beat();
+          return [inbox, later].every((each) => host.settled(each).length > 0);
+        });
+        expect([inbox, later].map(host.settled)).toEqual([["done"], ["done"]]);
+      })()
+  );
+
   test(
     "a message that the records already show is neither named nor told when it comes again before a Stop",
     inRow(async () => {
