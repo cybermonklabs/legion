@@ -290,6 +290,39 @@ func (w commandWitness) requireRowsDone(t *testing.T, run goingRunWithPlan, coun
 	}
 }
 
+func TestAFaultWhileAPlanIsApprovedIsNotAnEndedSignIn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, plant, lift string }{
+		{"before the review", `update going_run_grants set kind = 'unreadable'`, `update going_run_grants set kind = 'sign_in'`},
+		{"after the review", `create function spoil_grant() returns trigger language plpgsql as $$
+			begin
+				update going_run_grants set kind = 'unreadable' where run_id = new.id;
+				return new;
+			end $$;
+			create trigger spoil_grant after update on going_runs for each row execute function spoil_grant()`,
+			`drop trigger spoil_grant on going_runs`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newCommandWitness(t)
+			issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
+			startChangePlanner(t, w.server, &scriptedDecisions{yes: []string{"op:status"}, picks: map[string]string{"status:" + issue: "done"}}, "")
+			path := w.ask(t, goingRunInput{Words: "close " + issue, Line: "do"})
+			plan := w.reaches(t, path, "waiting").Plan
+			seedExec(t, w.db, "let the grant hold a kind no server reads", `alter table going_run_grants drop constraint going_run_grants_kind_check`)
+			seedExec(t, w.db, "plant the fault", tc.plant)
+			refused := w.review(t, path, *plan, commandTick{Row: 0, Tick: true})
+			requireCommandStatus(t, "approve while the grant cannot be read", refused, http.StatusInternalServerError)
+			if strings.Contains(refused.Body.String(), "sign-in") || strings.Contains(refused.Body.String(), "credential") {
+				t.Fatalf("a fault reads as an ended sign-in: %s", refused.Body)
+			}
+			seedExec(t, w.db, "lift the fault", tc.lift)
+			w.approve(t, path)
+			w.requireRowsDone(t, w.reaches(t, path, "done"), 1)
+		})
+	}
+}
+
 func TestCommandBarMakesTwoChangesToOneIssueOnOneApproval(t *testing.T) {
 	t.Parallel()
 	for words, script := range map[string]scriptedDecisions{

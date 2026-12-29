@@ -22,6 +22,7 @@ go_library(
 
 go_test(
     name = "changeplan_test",
+    size = "small",
     srcs = [
         "planner_test.go",
         "requests_test.go",
