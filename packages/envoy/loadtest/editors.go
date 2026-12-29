@@ -63,20 +63,21 @@ type editorDoc struct {
 }
 
 type editorStats struct {
-	mu              sync.Mutex
-	sent            int
-	acked           int
-	refused         int
-	awarenessSent   int
-	notSent         map[string]int
-	connects        int
-	readOnly        int
-	denied          int
-	connectFailures map[string]int
-	closes          map[string]int
-	relayMs         []float64
-	markers         int
-	markerRelayMs   map[int64][]float64
+	mu                sync.Mutex
+	sent              int
+	acked             int
+	refused           int
+	awarenessSent     int
+	awarenessReceived int
+	notSent           map[string]int
+	connects          int
+	readOnly          int
+	denied            int
+	connectFailures   map[string]int
+	closes            map[string]int
+	relayMs           []float64
+	markers           int
+	markerRelayMs     map[int64][]float64
 }
 
 func newEditorStats() *editorStats {
@@ -291,6 +292,11 @@ func (c *editorConn) handle(message []byte, at time.Time) error {
 				c.stats.add(func(s *editorStats) { s.readOnly++ })
 			}
 		}
+	case hocuspocusAwareness:
+		if _, err := decoder.ReadVarBytes(); err != nil {
+			return err
+		}
+		c.stats.add(func(s *editorStats) { s.awarenessReceived++ })
 	case hocuspocusSyncStatus:
 		applied, err := decoder.ReadVarUint()
 		if err != nil {
@@ -662,6 +668,7 @@ type editorsSummary struct {
 	Acknowledged                     int              `json:"acknowledged"`
 	Refused                          int              `json:"refused"`
 	AwarenessSent                    int              `json:"awareness_sent"`
+	AwarenessReceived                int              `json:"awareness_received"`
 	NotSent                          map[string]int   `json:"not_sent"`
 	Connects                         int              `json:"connects"`
 	ConnectFailures                  map[string]int   `json:"connect_failures"`
@@ -751,7 +758,8 @@ func (w *editorWorkload) summary(durationS float64) *editorsSummary {
 		TargetPerS: float64(w.cfg.editors) * w.cfg.rate, Sent: s.sent, Acknowledged: s.acked, Refused: s.refused,
 		NotSent: s.notSent, Connects: s.connects, ConnectFailures: s.connectFailures, ReadOnlyConnections: s.readOnly,
 		AuthDenied: s.denied, Closes: s.closes, RelayMs: mkStat(s.relayMs), Markers: s.markers,
-		AwarenessSent: s.awarenessSent,
+		AwarenessSent:     s.awarenessSent,
+		AwarenessReceived: s.awarenessReceived,
 	}
 	if durationS > 0 {
 		out.SentPerS = float64(s.sent) / durationS

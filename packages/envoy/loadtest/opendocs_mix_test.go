@@ -332,6 +332,14 @@ func TestAnEditorSendsAndRenewsAwareness(t *testing.T) {
 			t.Fatalf("awareness count %d client %d clock %d state %s, errors %v; want clock %d edit %d",
 				count, client, clock, raw, errors.Join(e1, e2, e3, e4, e5), wantClock, wantEdit)
 		}
+		frame := encoding.EncodeBytes(func(e *encoding.Encoder) {
+			e.WriteVarString("doc")
+			e.WriteVarUint(hocuspocusAwareness)
+			e.WriteVarBytes(payload)
+		})
+		if err := peer.WriteMessage(gws.BinaryMessage, frame); err != nil {
+			t.Fatal(err)
+		}
 	}
 	awareness(1, 0)
 	testwait.Eventually(t, "the editor to finish sync", conn.synced.Load)
@@ -341,10 +349,10 @@ func TestAnEditorSendsAndRenewsAwareness(t *testing.T) {
 	read(hocuspocusSync)
 	awareness(2, 1)
 	awareness(3, 1)
-	testwait.Eventually(t, "three successful awareness sends", func() bool {
+	testwait.Eventually(t, "three successful awareness sends and receipts", func() bool {
 		stats.mu.Lock()
 		defer stats.mu.Unlock()
-		return stats.awarenessSent == 3
+		return stats.awarenessSent == 3 && stats.awarenessReceived == 3
 	})
 	bad := encoding.EncodeBytes(func(e *encoding.Encoder) {
 		e.WriteVarString("doc")
@@ -374,7 +382,9 @@ func TestOpenDocsHandoverRequiresOwnersAndEveryLiveProcess(t *testing.T) {
 		{name: "no owner moved", change: func(_ *openDocsMarkersFile, h *openDocsHandover) { h.Owners[1].Owner = "owner-a" }, want: "no owner moved"},
 		{name: "no fence raised", change: func(_ *openDocsMarkersFile, h *openDocsHandover) { h.Owners[1].Fence = 4 }, want: "fence"},
 		{name: "only one process served", change: func(f *openDocsMarkersFile, _ *openDocsHandover) { f.Documents[0].Serving = []string{"pod-b"} }, want: "only 1 process"},
-		{name: "a browser cannot replace a live room", change: func(f *openDocsMarkersFile, _ *openDocsHandover) { f.Documents[0].Copies = slices.Delete(f.Documents[0].Copies, 2, 3) }, want: "pod-c has no live copy"},
+		{name: "a browser cannot replace a live room", change: func(f *openDocsMarkersFile, _ *openDocsHandover) {
+			f.Documents[0].Copies = slices.Delete(f.Documents[0].Copies, 2, 3)
+		}, want: "pod-c has no live copy"},
 		{name: "a process identity is missing", change: func(f *openDocsMarkersFile, _ *openDocsHandover) { f.Documents[0].Serving = []string{"pod-b", ""} }, want: "only 1 process"},
 		{name: "a replaced process ended outside the window", change: func(_ *openDocsMarkersFile, h *openDocsHandover) { h.Processes[0].Ended = at(-1) }, want: "outside the measured window"},
 		{name: "an owner moved only after the window", change: func(_ *openDocsMarkersFile, h *openDocsHandover) { h.Owners[1].At = at(61) }, want: "no owner moved"},

@@ -104,11 +104,14 @@ func TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs(t *testing.T) {
 	if report.AwarenessSent < 3+report.Updates.Sent {
 		t.Errorf("awareness writes %d, want at least three synced sockets and %d edits", report.AwarenessSent, report.Updates.Sent)
 	}
+	if report.AwarenessReceived == 0 {
+		t.Fatal("no browser socket received awareness from Dispatch")
+	}
 	started, err := openDocsReportTime(out, "started", report.Started)
 	if err != nil {
 		t.Fatal(err)
 	}
-	window := "open-docs: measured from=" + *openDocsStamp(started) + " to=" + *openDocsStamp(started.Add(2*time.Second))
+	window := "open-docs: measured from=" + *openDocsStamp(started) + " to=" + *openDocsStamp(started.Add(2 * time.Second))
 	if !strings.Contains(driveLog.String(), window) {
 		t.Errorf("drive log has no measured window %q: %s", window, driveLog.String())
 	}

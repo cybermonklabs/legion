@@ -2678,6 +2678,7 @@ document websocket, as the dashboard's editor does
   step 2 has arrived.
 - After sync, each socket sends its user and cursor awareness, renews it every 15 s, and changes its cursor state with each edit.
   `awareness_sent` counts successful awareness writes over the whole drive, including warm-up and reconnects.
+  `awareness_received` counts awareness frames the browser sockets received over the same interval.
 - The editors connect before the step starts, and the step waits, up to 2 min, until every editor
   is synced (`run.log`: `editors: <n> of <N> synced <t> after the first dial, before the load
   starts`); only then do the warm-up, the events and the requests start. Dialled under a load that
@@ -3066,6 +3067,7 @@ drive never reached is `null`.
 | `closes` | The connections the server ended, by close code (`1006` for one with no close frame), or `read error`. The drive's own closes at its end are not among them. |
 | `updates` | `sent`; `acknowledged` and `refused`, the sent updates the room answered with SyncStatus 1 and 0; and `not_sent`, the updates due that were not sent, by reason (`disconnected`, `write failed`). Every socket types into its copy, so the editors' reason `no paragraph` never occurs here. |
 | `awareness_sent` | Successful awareness writes over the whole drive, including warm-up and reconnects. The cluster outage report copies this total. |
+| `awareness_received` | Awareness frames the browser sockets received over the whole drive, including warm-up and reconnects. |
 
 `markers.json` holds the `nonce` of a `-markers` run and, for each document, its `id`, `sockets`, final `acknowledged`, `refused` and `unanswered` marker numbers, and its `copies`, each a `source`, `process` and `state_vector`.
 `serving` names the processes serving the document at the live-copy capture.

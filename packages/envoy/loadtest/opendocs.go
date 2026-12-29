@@ -71,6 +71,7 @@ type openDocsReport struct {
 	Closes            map[string]int           `json:"closes"`
 	Updates           openDocsReportUpdates    `json:"updates"`
 	AwarenessSent     int                      `json:"awareness_sent"`
+	AwarenessReceived int                      `json:"awareness_received"`
 }
 
 type openDocsReportDocument struct {
@@ -556,6 +557,7 @@ func (dr *openDocsDrive) hold(ctx context.Context) error {
 	dr.report.Closes = stats.closes
 	dr.report.Updates = openDocsReportUpdates{Sent: stats.sent, Acknowledged: stats.acked, Refused: stats.refused, NotSent: stats.notSent}
 	dr.report.AwarenessSent = stats.awarenessSent
+	dr.report.AwarenessReceived = stats.awarenessReceived
 	stats.mu.Unlock()
 	return checked
 }
@@ -714,8 +716,8 @@ func (dr *openDocsDrive) write() error {
 	}
 	u := dr.report.Updates
 	fmt.Fprintf(dr.stderr, "open-docs: ended: %d documents, %d socket connections (%d connects, connect failures %v, closes %v); "+
-		"updates sent %d, acknowledged %d, refused %d, not sent %v; awareness sent %d; wrote %s\n",
+		"updates sent %d, acknowledged %d, refused %d, not sent %v; awareness sent %d, received %d; wrote %s\n",
 		len(dr.report.Documents), len(dr.report.Sockets), dr.report.Connects, dr.report.ConnectFailures, dr.report.Closes,
-		u.Sent, u.Acknowledged, u.Refused, u.NotSent, dr.report.AwarenessSent, path)
+		u.Sent, u.Acknowledged, u.Refused, u.NotSent, dr.report.AwarenessSent, dr.report.AwarenessReceived, path)
 	return nil
 }
