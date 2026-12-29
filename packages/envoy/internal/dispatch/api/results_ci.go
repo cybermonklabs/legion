@@ -205,12 +205,12 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		if reader.at != noCommitNamed {
 			for key, subject := range bridgeSubjects {
 				if head, found := ciUnscopedBridgeHead(p.check, p.scope, subject); key.commit == reader.at && found {
-					p.heads = withCIHead(p.heads, head)
+					p.heads = withCIRowHead(p.heads, head)
 				} else if key.commit == reader.at && (p.scope == "" || p.scope == key.repo) &&
 					hasCIAbsenceAt(p.check, key.repo, key.commit) {
 					p.heads = withCIHead(p.heads, delivery.NewestHead{Repo: subject.repo, Number: subject.pullRequests[0].number, HeadSHA: key.commit})
 				} else if head, found := ciScopedBridgeHead(p.check, p.scope, subject); key.commit == reader.at && found {
-					p.heads = withCIHead(p.heads, head)
+					p.heads = withCIRowHead(p.heads, head)
 				}
 			}
 			sortCIHeads(p.heads)
@@ -758,6 +758,17 @@ func (r *ciRecordHeads) of(ctx context.Context, head delivery.NewestHead, scope 
 			open[ciPullKey(row.Repo, row.Number)] = open[ciPullKey(row.Repo, row.Number)] || row.Open
 		}
 	}
+	// A former head of a parent's pull request the bridge admits (ciScopedBridgeHead,
+	// ciUnscopedBridgeHead) is keyed under its own row, which no longer holds the commit: another
+	// repository's current pull request at the same commit must not take its place, as main, which
+	// names that head by its row, reads the row's own record there (review of 0b0561a4, blocker 2).
+	if !strings.EqualFold(head.CommitRepo(), head.Repo) && head.Number != 0 &&
+		!slices.ContainsFunc(candidates, func(c delivery.NewestHead) bool {
+			return c.Number == head.Number && strings.EqualFold(c.Repo, head.Repo)
+		}) {
+		candidates = append(candidates, head)
+		open[ciPullKey(head.Repo, head.Number)] = true
+	}
 	if row, found := r.gateRow(head); found {
 		candidates = []delivery.NewestHead{row.Newest()}
 	}
@@ -1052,6 +1063,18 @@ func gateCI(gateKey *ciHeadKey, atHead map[ciHeadKey]*model.CheckCI, ci *model.C
 func withCIHead(heads []delivery.NewestHead, head delivery.NewestHead) []delivery.NewestHead {
 	key := ciHeadKeyOf(head.CommitRepo(), head.HeadSHA)
 	if slices.ContainsFunc(heads, func(held delivery.NewestHead) bool { return ciHeadKeyOf(held.CommitRepo(), held.HeadSHA) == key }) {
+		return heads
+	}
+	return append(heads, head)
+}
+
+// withCIRowHead is withCIHead keyed by the head's own row (its repository and commit) instead of its
+// commit's repository: a former head of a parent's pull request the bridge admits is its own head,
+// which another repository's current pull request at the same commit does not stand for, as main,
+// which names that head by its row, holds both (review of 0b0561a4, blocker 2).
+func withCIRowHead(heads []delivery.NewestHead, head delivery.NewestHead) []delivery.NewestHead {
+	key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+	if slices.ContainsFunc(heads, func(held delivery.NewestHead) bool { return ciHeadKeyOf(held.Repo, held.HeadSHA) == key }) {
 		return heads
 	}
 	return append(heads, head)
