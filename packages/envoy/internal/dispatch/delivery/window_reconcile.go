@@ -757,7 +757,15 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	reviews := rules.reviews
 	stage = "record repository"
 	err = writeRepositoryBranch(ctx, r.pool, r.broker, full, queue.branch, queue.started, func(writeCtx context.Context, tx pgx.Tx) (bool, error) {
+		var previousBase *string
+		if slices.Contains(r.readiness, full) {
+			err := tx.QueryRow(writeCtx, `select base_sha from merge_window_repositories where repo = $1 for no key update`, full).Scan(&previousBase)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return false, err
+			}
+		}
 		var changed bool
+		var storedBase string
 		err := tx.QueryRow(writeCtx, `
 		with prior as (
 			select `+store.RepositoryDefaultBranch+` as effective
@@ -785,13 +793,16 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 				else 1 end,
 			mergeable_unknown_base = case when not $15 then merge_window_repositories.mergeable_unknown_base when $17 then $3 end,
 			code_owners_owed = case when $14 and merge_window_repositories.base_sha = $6 then false else merge_window_repositories.code_owners_owed end
-		returning repo, default_branch, read_at
+		returning repo, default_branch, read_at, base_sha
 		)
-		select prior.effective is distinct from `+store.RepositoryDefaultBranch+`
+		select prior.effective is distinct from `+store.RepositoryDefaultBranch+`, r.base_sha
 		from prior cross join written r left join repository_default_branches b using (repo)`,
 			full, queue.branch, queue.base, rules.required, readAt, prior, apps, rules.mergeQueue,
 			reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers, codeOwnersRead,
-			complete, queue.started, unknown, queue.private).Scan(&changed)
+			complete, queue.started, unknown, queue.private).Scan(&changed, &storedBase)
+		if err == nil && previousBase != nil && *previousBase != storedBase {
+			_, err = tx.Exec(writeCtx, `select pg_notify($1, $2)`, MergeWindowRefreshChannel, full)
+		}
 		return changed, err
 	})
 	return whole, err

@@ -104,7 +104,9 @@ func TestGitHubReadinessRepairsAnOwedPendingCandidate(t *testing.T) {
 		t.Fatalf("the fresh pending observation was read again before its retry was due: %v", got)
 	}
 	if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set github_readiness = jsonb_set(
-		github_readiness, '{read_at}', to_jsonb(clock_timestamp() - interval '6 minutes'))
+		github_readiness, '{read_at}', to_jsonb(clock_timestamp() - interval '6 minutes')),
+		github_readiness_fence = jsonb_set(github_readiness_fence, '{pending_merge_at}',
+			to_jsonb(clock_timestamp() - interval '6 minutes'), false)
 		where repo = 'acme/widgets' and number = 7`); err != nil {
 		t.Fatal(err)
 	}

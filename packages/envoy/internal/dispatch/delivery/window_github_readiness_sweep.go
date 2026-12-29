@@ -378,7 +378,7 @@ type windowReadinessRepo struct {
 	windowRepo
 	trunk        string
 	taskSubjects map[int]windowReadinessTaskSubject
-	repairHeads  map[int]windowReadinessRepair
+	repairing    bool
 }
 
 type windowReadinessTaskSubject struct {
@@ -393,8 +393,8 @@ func (r *WindowReconcile) readinessRepo(ctx context.Context, repo windowRepo, tr
 		select h.number, h.head_sha, h.base_ref, coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0)
 		from (
 			select distinct on (number) number, head_sha, base_ref, state, issue_key, attribution_complete, pull_repository_id, pull_request_id
-			from pull_request_heads where lower(repo) = $1 and ($2::integer[] is null or number = any($2))
-			order by number, event_at desc nulls last, checked_at desc nulls last, repo collate "C"
+			from pull_request_heads h where lower(h.repo) = $1 and ($2::integer[] is null or h.number = any($2))
+			order by h.number, `+windowReadinessHeadOrder+`
 		) h
 		join workflow_task_readiness_repositories watched on watched.repo = $1
 		left join workflow_task_pull_requests b on b.repo = $1 and b.number = h.number
@@ -456,14 +456,14 @@ func readinessCoverageError(uncovered map[int]error) error {
 	return fmt.Errorf("%w: %v", errReadinessIncomplete, uncovered[first])
 }
 
-func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowReadinessRepo, numbers []int,
-	expected map[int]windowReadinessCensusHead, cost *windowPassCost) (map[int]error, error) {
+func (r *WindowReconcile) queryReadinessBatch(ctx context.Context, repo windowRepo, numbers []int,
+	repairs map[int]windowReadinessRepair, cost *windowPassCost) (map[int]*windowGitHubPull, time.Time, error) {
 	vars := map[string]any{"owner": repo.owner, "name": repo.name}
 	var declared, fields strings.Builder
 	for i, number := range numbers {
 		fmt.Fprintf(&declared, ",$n%d:Int!", i)
 		selection := windowReadinessSubjectSelection
-		if !repo.repairHeads[number].light {
+		if !repairs[number].light {
 			selection = windowReadinessIdentity + windowReadinessSelection +
 				` latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReadinessReviewNodes + `}`
 		}
@@ -471,25 +471,35 @@ func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowRea
 		vars["n"+strconv.Itoa(i)] = number
 	}
 	var data windowDirectRead
-	started, err := r.query(ctx, repo.windowRepo, `query($owner:String!,$name:String!`+declared.String()+`){
+	started, err := r.query(ctx, repo, `query($owner:String!,$name:String!`+declared.String()+`){
 		repository(owner:$owner,name:$name){nameWithOwner`+fields.String()+`}rateLimit{cost}}`, vars, &data, cost)
+	if err != nil {
+		return nil, started, err
+	}
+	if data.Repository == nil || !strings.EqualFold(data.Repository.NameWithOwner, repo.gitHubName()) {
+		return nil, started, errors.New("the readiness batch did not answer its repository")
+	}
+	pulls := make(map[int]*windowGitHubPull, len(numbers))
+	for i, number := range numbers {
+		p := data.Repository.Pulls["p"+strconv.Itoa(i)]
+		if p != nil && p.Number == number && p.Refused == "" {
+			pulls[number] = p
+		}
+	}
+	return pulls, started, nil
+}
+
+func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowReadinessRepo, numbers []int,
+	expected map[int]windowReadinessCensusHead, cost *windowPassCost) (map[int]error, error) {
+	pulls, started, err := r.queryReadinessBatch(ctx, repo.windowRepo, numbers, nil, cost)
 	if err != nil {
 		return nil, err
 	}
-	if data.Repository == nil || !strings.EqualFold(data.Repository.NameWithOwner, repo.gitHubName()) {
-		return nil, errors.New("the readiness batch did not answer its repository")
-	}
 	observations := make([]windowReadinessSubject, 0, len(numbers))
 	missing := map[int]error{}
-	repaired := false
-	for i, number := range numbers {
-		p := data.Repository.Pulls["p"+strconv.Itoa(i)]
-		if p == nil || p.Number != number || p.Refused != "" {
-			if held, repairing := repo.repairHeads[number]; repairing {
-				if err := r.reserveReadinessHeadRepair(ctx, repo.full, held, started); err != nil {
-					return missing, err
-				}
-			}
+	for _, number := range numbers {
+		p := pulls[number]
+		if p == nil {
 			missing[number] = fmt.Errorf("the batch did not answer #%d", number)
 			continue
 		}
@@ -497,58 +507,10 @@ func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowRea
 			missing[number] = fmt.Errorf("the batch did not answer the listed pull request, head and target branch of #%d", number)
 			continue
 		}
-		if held, repairing := repo.repairHeads[number]; repairing &&
-			(p.State != "OPEN" || p.Head != held.head || p.BaseRef != held.baseRef) {
-			if err := r.reserveReadinessHeadRepair(ctx, repo.full, held, started); err != nil {
-				return missing, err
-			}
-			if !repo.canRepairHead(*p) {
-				missing[number] = fmt.Errorf("the batch did not answer the state, head and base of #%d", number)
-				continue
-			}
-			current, err := r.repairReadinessHead(ctx, repo.windowRepo, *p, started, cost)
-			if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil {
-				return missing, errors.Join(err, ctx.Err())
-			}
-			if err != nil {
-				missing[number] = fmt.Errorf("confirm the head of #%d: %w", number, err)
-				continue
-			}
-			if !current {
-				missing[number] = fmt.Errorf("the head read of #%d did not confirm its readiness answer", number)
-				continue
-			}
-			held.head, held.baseRef = p.Head, p.BaseRef
-			repo.repairHeads[number] = held
-			repaired = true
-		}
 		observations = append(observations, windowReadinessSubject{pull: *p, started: started})
 	}
-	if repaired {
-		current, err := r.readinessRepo(ctx, repo.windowRepo, repo.trunk, numbers)
-		if err != nil {
-			return missing, err
-		}
-		repo.taskSubjects = current.taskSubjects
-	}
-	var full []int
-	observations = slices.DeleteFunc(observations, func(subject windowReadinessSubject) bool {
-		number := subject.pull.Number
-		held := repo.repairHeads[number]
-		if !held.light || !repo.candidate(subject.pull) {
-			return false
-		}
-		held.light = false
-		repo.repairHeads[number] = held
-		full = append(full, number)
-		return true
-	})
 	uncovered, err := r.storeReadinessSubjects(ctx, repo, observations, cost)
 	maps.Copy(missing, uncovered)
-	if err == nil && len(full) != 0 {
-		uncovered, err = r.readReadinessBatch(ctx, repo, full, nil, cost)
-		maps.Copy(missing, uncovered)
-	}
 	return missing, err
 }
 
@@ -581,7 +543,7 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 		}
 		covered, err := r.storeReadinessSubject(ctx, repo, p, subject.started, observation, verified)
 		if err != nil {
-			return nil, err
+			return incomplete, err
 		}
 		if !covered {
 			if observation == nil {
@@ -659,6 +621,10 @@ func (repo windowReadinessRepo) covered(p windowGitHubPull, o *mergewindow.GitHu
 	if o.NonCandidate && ref != "" && repo.trunk != "" && ref != repo.trunk {
 		return true
 	}
+	return readinessCandidateCovered(o)
+}
+
+func readinessCandidateCovered(o *mergewindow.GitHubReadiness) bool {
 	return o.Rules != nil && o.HeadChecks != nil && (o.MergeabilityPending || o.Conflict == "MERGEABLE" && o.MergeChecks != nil)
 }
 
@@ -706,9 +672,9 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	if held != nil && held.Head != p.Head {
 		var holdsCurrentHead bool
 		if err := tx.QueryRow(ctx, `
-			select coalesce((select head_sha = $3 from pull_request_heads
-				where lower(repo) = $1 and number = $2
-				order by event_at desc nulls last, checked_at desc nulls last, repo collate "C" limit 1), false)`,
+			select coalesce((select h.head_sha = $3 from pull_request_heads h
+				where lower(h.repo) = $1 and h.number = $2
+				order by `+windowReadinessHeadOrder+` limit 1), false)`,
 			repo.full, p.Number, held.Head).Scan(&holdsCurrentHead); err != nil {
 			return false, err
 		}
@@ -745,20 +711,50 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		}
 	}
 	covered := repo.covered(p, o)
-	if fence == nil && !covered {
+	if newerHeld {
+		covered = (fence == nil || !fence.Incomplete && !fence.Retry) && o.Review != "" &&
+			(o.NonCandidate || readinessCandidateCovered(o))
+	}
+	repairing := repo.repairing
+	samePendingMerge := held != nil && o != nil && held.MergeabilityPending && o.MergeabilityPending &&
+		held.Head == o.Head && held.BaseRef == o.BaseRef && held.Base == o.Base && held.NonCandidate == o.NonCandidate
+	pendingCandidate := o != nil && o.MergeabilityPending && !o.NonCandidate
+	if fence == nil && (!covered || pendingCandidate || repairing && samePendingMerge) {
 		fence = &windowReadinessFence{Head: p.Head}
 	}
 	if fence != nil {
+		if !newerHeld {
+			if !samePendingMerge {
+				fence.MergeabilityRetried, fence.PendingMergeAt = false, nil
+			}
+			if pendingCandidate && fence.PendingMergeAt == nil && !fence.MergeabilityRetried {
+				pendingAt := o.ReadAt
+				if samePendingMerge {
+					pendingAt = held.ReadAt
+				}
+				fence.PendingMergeAt = &pendingAt
+			}
+			if repairing && samePendingMerge && !fence.MergeabilityRetried {
+				retryAt := held.ReadAt.Add(windowReadinessRetry)
+				if fence.PendingMergeAt != nil {
+					retryAt = fence.PendingMergeAt.Add(windowReadinessMergeabilityRetry)
+				}
+				fence.MergeabilityRetried = !started.Before(retryAt)
+			}
+			if fence.MergeabilityRetried {
+				fence.PendingMergeAt = nil
+			}
+		}
 		wantsRetry := !covered && (invalidated != nil || o != nil && o.Rules != nil && len(fence.Statuses) > 0)
 		fence.Retry = wantsRetry || newerHeld && fence.Retry
 		fence.Incomplete = !covered || newerHeld && fence.Incomplete
 		covered = !fence.Incomplete && !fence.Retry
-		if _, repairing := repo.repairHeads[p.Number]; repairing && p.State == "OPEN" && o == nil &&
+		if repairing && !covered && !newerHeld && p.State == "OPEN" &&
 			(fence.HeadRepairAt == nil || started.After(*fence.HeadRepairAt)) {
-			fence.HeadRepairAt = &started
+			fence.HeadRepairAt, fence.HeadRepairHead, fence.HeadRepairBaseRef = &started, p.Head, p.BaseRef
 		}
 		if covered && fence.HeadRepairAt != nil && !fence.HeadRepairAt.After(started) {
-			fence.HeadRepairAt = nil
+			fence.HeadRepairAt, fence.HeadRepairHead, fence.HeadRepairBaseRef = nil, "", ""
 		}
 	}
 	if o != nil && o.BaseRef != "" && o.Base != "" {

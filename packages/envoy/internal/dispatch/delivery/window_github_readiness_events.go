@@ -228,14 +228,18 @@ func (f *windowReadinessFence) rememberStatus(s windowReadinessStatus) bool {
 }
 
 type windowReadinessFence struct {
-	Head         string                         `json:"head,omitempty"`
-	Review       bool                           `json:"review,omitempty"`
-	Dismissals   []windowReadinessReviewRef     `json:"dismissals,omitempty"`
-	Requests     []windowReadinessChangeRequest `json:"change_requests,omitempty"`
-	Statuses     []windowReadinessStatus        `json:"statuses,omitempty"`
-	Retry        bool                           `json:"retry,omitempty"`
-	Incomplete   bool                           `json:"incomplete,omitempty"`
-	HeadRepairAt *time.Time                     `json:"head_repair_at,omitempty"`
+	Head                string                         `json:"head,omitempty"`
+	Review              bool                           `json:"review,omitempty"`
+	Dismissals          []windowReadinessReviewRef     `json:"dismissals,omitempty"`
+	Requests            []windowReadinessChangeRequest `json:"change_requests,omitempty"`
+	Statuses            []windowReadinessStatus        `json:"statuses,omitempty"`
+	Retry               bool                           `json:"retry,omitempty"`
+	Incomplete          bool                           `json:"incomplete,omitempty"`
+	MergeabilityRetried bool                           `json:"mergeability_retried,omitempty"`
+	PendingMergeAt      *time.Time                     `json:"pending_merge_at,omitempty"`
+	HeadRepairAt        *time.Time                     `json:"head_repair_at,omitempty"`
+	HeadRepairHead      string                         `json:"head_repair_head,omitempty"`
+	HeadRepairBaseRef   string                         `json:"head_repair_base_ref,omitempty"`
 }
 
 func (f *windowReadinessFence) atHead(head string) {
@@ -597,8 +601,10 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			}
 		default:
 			if h.o != nil {
-				h.o.Conflict, h.o.MergeabilityPending, h.o.Review, h.o.HeadChecks, h.o.MergeChecks = "UNKNOWN", false, "", nil, nil
-				h.o.NonCandidate = false
+				h.o.Conflict, h.o.Review, h.o.HeadChecks, h.o.MergeChecks = "UNKNOWN", "", nil, nil
+				if kind != "pr" || p["action"] != "edited" {
+					h.o.MergeabilityPending, h.o.NonCandidate = false, false
+				}
 			}
 		}
 		if _, err := tx.Exec(ctx, `update pull_request_window_facts set github_readiness = $3, github_readiness_fence = $4,

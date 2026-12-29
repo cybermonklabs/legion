@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -58,19 +60,6 @@ func TestRunReadinessRepairsAfterOrdinaryPush(t *testing.T) {
 	}
 	rig.advance(t, 5*time.Minute+time.Second)
 	rig.require(t, "APPROVED", "base-2", 1)
-}
-
-func TestRunReadinessRepairsBaseWhilePushesContinue(t *testing.T) {
-	t.Parallel()
-	rig := startReadinessRun(t, "APPROVED", true, false)
-	rig.answer("APPROVED", "base-2")
-	rig.pushBase(t, "readiness-first-base-push", "base", "base-2")
-	rig.advance(t, 3*time.Minute)
-	rig.require(t, "APPROVED", "base", 1)
-	rig.answer("APPROVED", "base-3")
-	rig.pushBase(t, "readiness-second-base-push", "base-2", "base-3")
-	rig.advance(t, 2*time.Minute+time.Second)
-	rig.require(t, "APPROVED", "base-3", 1)
 }
 
 func TestRunReadinessStartsBaseDeadlineAtFirstPush(t *testing.T) {
@@ -271,6 +260,8 @@ func TestRunReadinessPacesInvalidatedTerminalHeads(t *testing.T) {
 			p["repository"] = map[string]any{"fullDatabaseId": "300"}
 			rest := windowRESTPullAt(7, "a change", "main", "head-7")
 			rest["state"], rest["merged"] = "closed", true
+			rest["id"] = 701
+			rest["base"].(map[string]any)["repo"].(map[string]any)["id"] = 300
 			rig.fake.mu.Lock()
 			rig.fake.pulls, rig.fake.direct[7], rig.fake.rest[7] = nil, p, rest
 			rig.fake.mu.Unlock()
@@ -409,6 +400,276 @@ func TestRunReadinessWaitsToRetryHeadConfirmation(t *testing.T) {
 	}
 }
 
+func TestRunReadinessKeepsWorkingAfterAnUnansweredPull(t *testing.T) {
+	t.Parallel()
+	r, fake := newReadinessTestReconcile(t)
+	ctx := t.Context()
+	seedWindowRepository(t, ctx, r.pool)
+	last := windowRepairReads + 1
+	if _, err := r.pool.Exec(ctx, `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, checked_at)
+		select 'acme/widgets', n, 'head-' || n, 'branch-' || n, 'main', 'open', now() - interval '6 minutes'
+		from generate_series(1, $1::integer) n
+		on conflict (repo, number) do update set checked_at = excluded.checked_at, event_at = null`, last); err != nil {
+		t.Fatal(err)
+	}
+	fake.omitDirect = map[int]bool{1: true}
+	for n := 2; n <= last; n++ {
+		p := windowTestPullAt(n, "main", fmt.Sprintf("head-%d", n))
+		p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base"}}
+		p["reviewDecision"], p["mergeable"] = "REVIEW_REQUIRED", "UNKNOWN"
+		fake.direct[n] = p
+	}
+	var buffer lockedBuffer
+	r.logger = slog.New(slog.NewJSONHandler(&buffer, nil))
+	clock := startReadinessLoop(t, r, windowReadinessRepairLease, func(ctx context.Context, leases duty.Leases) {
+		r.splitReadinessWake(ctx, leases, nil)
+	})
+	retry := windowTestStart.Add(windowWakeGap)
+	awaitLeaseLine(t, &buffer, "dispatch duty: leased pass ran", windowReadinessRepairLease)
+	armed := clock.AwaitArmed(t, "the continuation past one unanswered pull", 1)
+	if len(armed) != 1 || !armed[0].Equal(retry) {
+		t.Fatalf("one unanswered pull moved the backlog deadline to %v, want [%s]", armed, retry)
+	}
+	clock.Set(retry)
+	testwait.Until(t, "the remaining answered pulls to have stored readiness", func() (int, bool) {
+		var covered int
+		if err := r.pool.QueryRow(ctx, `select count(*) from pull_request_window_facts
+			where repo = 'acme/widgets' and github_readiness->>'review' = 'REVIEW_REQUIRED'`).Scan(&covered); err != nil {
+			t.Fatal(err)
+		}
+		return covered, covered == last-1
+	})
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if got := fake.initialReads[1]; got != 1 {
+		t.Errorf("the unanswered pull was read %d times before its retry deadline, want once", got)
+	}
+}
+
+func TestRunReadinessKeepsAnUnrelatedDeadlineAfterAMissingPull(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	seedWindowRepository(t, ctx, r.pool)
+	seedWindowHead(t, ctx, r.pool, "acme/widgets", 8, "main")
+	fake.direct[7] = readinessTestPull("MERGEABLE", "base")
+	fake.omitDirect = map[int]bool{8: true}
+	if _, err := r.pool.Exec(ctx, `
+		update pull_request_heads set event_at = null, checked_at = now() - interval '4 minutes 40 seconds'
+		where repo = 'acme/widgets' and number = 7;
+		insert into pull_request_window_facts (repo, number, head_sha, github_readiness_invalidated_at)
+		values ('acme/widgets', 8, 'head-8', now())`); err != nil {
+		t.Fatal(err)
+	}
+	var buffer lockedBuffer
+	r.logger = slog.New(slog.NewJSONHandler(&buffer, nil))
+	clock := startReadinessLoop(t, r, windowReadinessRepairLease, func(ctx context.Context, leases duty.Leases) {
+		r.splitReadinessWake(ctx, leases, nil)
+	})
+	awaitLeaseLine(t, &buffer, "dispatch duty: leased pass ran", windowReadinessRepairLease)
+	armed := clock.AwaitArmed(t, "the deadline of pull #7 after GitHub omitted #8", 1)
+	if len(armed) != 1 || armed[0].Before(windowTestStart.Add(windowWakeGap)) || armed[0].After(windowTestStart.Add(20*time.Second)) {
+		t.Fatalf("one unanswered pull moved its neighbor's deadline to %v, want within 20 seconds", armed)
+	}
+	next := armed[0]
+	if _, err := r.pool.Exec(ctx, `update pull_request_heads set checked_at = checked_at - interval '20 seconds'
+		where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	clock.Set(next)
+	testwait.Until(t, "the timer to store pull #7's readiness", func() (string, bool) {
+		var review string
+		if err := r.pool.QueryRow(ctx, `select coalesce((select github_readiness->>'review'
+			from pull_request_window_facts where repo = 'acme/widgets' and number = 7), '')`).Scan(&review); err != nil {
+			t.Fatal(err)
+		}
+		return review, review == "APPROVED"
+	})
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if got := fake.initialReads[8]; got != 1 {
+		t.Errorf("the unanswered pull was read %d times before its own deadline, want once", got)
+	}
+}
+
+func TestReadinessRetriesPendingMergeabilityEarlyOnce(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("UNKNOWN", "base")}
+	fake.direct[7] = fake.pulls[0]
+	primeReadiness(t, r)
+	if stored := readGitHubReadinessTest(t, r); stored["mergeability_pending"] != true {
+		t.Fatalf("initial listing did not store pending mergeability: %v", stored)
+	}
+	if _, err := r.pool.Exec(ctx, `update pull_request_window_facts
+		set github_readiness = jsonb_set(github_readiness, '{read_at}', to_jsonb(clock_timestamp() - interval '10 seconds')),
+			github_readiness_fence = jsonb_set(coalesce(github_readiness_fence, '{}'), '{pending_merge_at}',
+				to_jsonb(clock_timestamp() - interval '10 seconds'))
+		where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	now, err := r.windowClock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
+		heldDurable: heldDurable{tuning: tuningFor(t)}}
+	body := windowPullRequestBody("edited", 7, "head-7", now.UTC().Format(time.RFC3339Nano), 1, 2, 1)
+	body["changes"] = map[string]any{"title": map[string]any{"from": "the old title"}}
+	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "pending-title-edit", "pr.7", "pull_request", body)); err != nil {
+		t.Fatal(err)
+	}
+	before := fake.initialReads[7]
+	if _, err := r.refreshGitHubReadiness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := fake.initialReads[7] - before; got != 1 {
+		t.Fatalf("the invalidation did not read ongoing mergeability, got %d by-number reads", got)
+	}
+	if at, err := r.nextPendingGitHubReadiness(ctx); err != nil || at.IsZero() || at.After(r.clock.Now().Add(7*time.Second)) {
+		t.Fatalf("the early event moved the deadline of the first pending answer, got %s, %v", at, err)
+	}
+	for i, step := range []struct {
+		age  time.Duration
+		want int
+	}{{10 * time.Second, 0}, {16 * time.Second, 1}, {16 * time.Second, 0}, {5*time.Minute + time.Second, 1}} {
+		if i == 3 {
+			fake.direct[7] = readinessTestPull("MERGEABLE", "base")
+		}
+		if _, err := r.pool.Exec(ctx, `update pull_request_window_facts
+			set github_readiness = jsonb_set(github_readiness, '{read_at}',
+				to_jsonb(clock_timestamp() - $1::interval)), github_readiness_invalidated_at = null,
+				github_readiness_fence = jsonb_set(github_readiness_fence, '{pending_merge_at}',
+					to_jsonb(clock_timestamp() - $1::interval), false)
+			where repo = 'acme/widgets' and number = 7`, step.age); err != nil {
+			t.Fatal(err)
+		}
+		before := fake.initialReads[7]
+		if _, err := r.refreshGitHubReadiness(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := fake.initialReads[7] - before; got != step.want {
+			t.Fatalf("attempt %d: %d by-number reads after %s, want %d", i+1, got, step.age, step.want)
+		}
+	}
+	if held := readGitHubReadinessTest(t, r); held["conflict"] != "MERGEABLE" || held["mergeability_pending"] == true {
+		t.Fatalf("the five-minute fallback did not store settled mergeability: %v", held)
+	}
+}
+
+func TestReadinessRetriesPendingNonCandidateOnce(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	p := readinessTestPull("UNKNOWN", "base")
+	p["reviewDecision"] = "REVIEW_REQUIRED"
+	fake.pulls, fake.direct[7] = []map[string]any{p}, p
+	primeReadiness(t, r)
+	if held := readGitHubReadinessTest(t, r); held["mergeability_pending"] != true || held["non_candidate"] != true {
+		t.Fatalf("control: expected a non-candidate with pending mergeability, got %v", held)
+	}
+	for _, step := range []struct {
+		age  time.Duration
+		want int
+	}{{16 * time.Second, 0}, {5*time.Minute + time.Second, 1}, {5*time.Minute + time.Second, 0}} {
+		if _, err := r.pool.Exec(ctx, `update pull_request_window_facts
+			set github_readiness = jsonb_set(github_readiness, '{read_at}', to_jsonb(clock_timestamp() - $1::interval))
+			where repo = 'acme/widgets' and number = 7`, step.age); err != nil {
+			t.Fatal(err)
+		}
+		before := fake.initialReads[7]
+		if _, err := r.refreshGitHubReadiness(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := fake.initialReads[7] - before; got != step.want {
+			t.Fatalf("after %s, got %d by-number reads, want %d", step.age, got, step.want)
+		}
+	}
+}
+
+func TestReadinessWakesWhenOrdinaryPassDiscoversABase(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake, _ := newPrimedReadinessIntake(t)
+	conn := listenConn(t, ctx, r.pool, MergeWindowRefreshChannel)
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := notificationsBeforeMarker(t, ctx, r.pool, conn, MergeWindowRefreshChannel); len(got) != 0 {
+		t.Fatalf("control: an unchanged pass notified the readiness worker: %v", got)
+	}
+	fake.base = "base-2"
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var base string
+	if err := r.pool.QueryRow(ctx, `select base_sha from merge_window_repositories where repo = 'acme/widgets'`).Scan(&base); err != nil {
+		t.Fatal(err)
+	}
+	if base != "base-2" {
+		t.Fatalf("control: ordinary reconciliation stored %q, want base-2", base)
+	}
+	got := notificationsBeforeMarker(t, ctx, r.pool, conn, MergeWindowRefreshChannel)
+	if len(got) != 1 || got[0].Payload != "acme/widgets" {
+		t.Fatalf("after storing a new base without a push delivery, got %v, want one wake for acme/widgets", got)
+	}
+}
+
+func TestReadinessPrunesExpiredCheckRunsWithoutTheFeed(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, _, _ := newPrimedReadinessIntake(t)
+	if _, err := r.pool.Exec(ctx, `insert into merge_window_readiness_check_runs (repo, sha, name, app, recorded_at, witness)
+		values ('acme/widgets', 'old', 'ci-ok', 1, now() - $1::interval, '{}'),
+			('acme/widgets', 'new', 'ci-ok', 1, now(), '{}')`, windowGapKeep+time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	if err := r.pool.QueryRow(ctx, `select array_agg(sha order by sha) from merge_window_readiness_check_runs
+		where repo = 'acme/widgets'`).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	if len(kept) != 1 || kept[0] != "new" {
+		t.Errorf("check runs after reconciliation without the feed = %v, want only the recent row", kept)
+	}
+}
+
+func TestReadinessHeadMetadataDoesNotPostponeAPendingRepair(t *testing.T) {
+	t.Parallel()
+	for _, hasOldObservation := range []bool{false, true} {
+		t.Run(fmt.Sprintf("old observation=%t", hasOldObservation), func(t *testing.T) {
+			ctx := t.Context()
+			r, fake, _ := newPrimedReadinessIntake(t)
+			fake.direct[7] = fake.pulls[0]
+			if _, err := r.pool.Exec(ctx, `update pull_request_heads
+				set event_at = now(), checked_at = now()
+				where repo = 'acme/widgets' and number = 7;
+				update merge_window_repositories
+				set github_readiness_complete_at = now() - interval '6 minutes'
+				where repo = 'acme/widgets'`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.pool.Exec(ctx, `update pull_request_window_facts
+				set github_readiness = case when $1 then github_readiness || jsonb_build_object(
+					'head', 'previous-head', 'read_at', now() - interval '6 minutes') end
+				where repo = 'acme/widgets' and number = 7`, hasOldObservation); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.refreshGitHubReadiness(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got := readGitHubReadinessTest(t, r); got["head"] != "head-7" {
+				t.Errorf("a head metadata update postponed the due observation: %v", got)
+			}
+		})
+	}
+}
+
 func TestRunReadinessRepairsStaleStoredHead(t *testing.T) {
 	t.Parallel()
 	rig := startReadinessRun(t, "APPROVED", true, false)
@@ -433,6 +694,140 @@ func TestRunReadinessRepairsStaleStoredHead(t *testing.T) {
 	}
 	if head != "head-7b" || got == nil || got.Head != head || got.Review != "APPROVED" {
 		t.Errorf("stored head %q, readiness %+v, want head-7b and its approval", head, got)
+	}
+}
+
+func TestReadinessPacesAPullWithAnUnansweredDismissal(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, _, in := newPrimedReadinessIntake(t)
+	if _, err := in.route(ctx, nil, readinessDismissal(t)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.refreshGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) {
+		t.Fatalf("control: the first read must leave the stale approval unread, got %v", err)
+	}
+	if _, err := r.pool.Exec(ctx, `update pull_request_heads set checked_at = clock_timestamp()
+		where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.refreshGitHubReadiness(ctx); err != nil {
+		t.Fatalf("another wake immediately retried the fenced dismissal: %v", err)
+	}
+	if at, err := r.nextPendingGitHubReadiness(ctx); err != nil || at.Before(r.clock.Now().Add(4*time.Minute)) {
+		t.Errorf("the unanswered dismissal should have its own five-minute retry, got %s, %v", at, err)
+	}
+}
+
+func TestReadinessKeepsTheOpenHeadWhenGitHubDisagrees(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake, _ := newPrimedReadinessIntake(t)
+	p := readinessTestPull("MERGEABLE", "base")
+	p["headRefOid"] = "head-7b"
+	fake.direct[7] = p
+	rest := windowRESTPullAt(7, "a change", "main", "head-7")
+	rest["state"] = "closed"
+	fake.rest[7] = rest
+	if _, err := r.pool.Exec(ctx, `update pull_request_window_facts
+		set github_readiness_invalidated_at = clock_timestamp()
+		where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.refreshGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) {
+		t.Fatalf("control: the mismatched REST answer must leave the observation unread, got %v", err)
+	}
+	if got := windowRESTReads(fake)["acme/widgets#7"]; got != 1 {
+		t.Fatalf("control: expected one REST confirmation, got %d", got)
+	}
+	if got := readHead(t, ctx, r.pool, "acme/widgets", 7); got.State != "open" || got.HeadSHA != "head-7" {
+		t.Errorf("GitHub did not agree to change the head, but Dispatch stored %s at %s", got.State, got.HeadSHA)
+	}
+}
+
+func TestReadinessRejectsAHeadConfirmationForAnotherPull(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake, _ := newPrimedReadinessIntake(t)
+	seedWindowHead(t, ctx, r.pool, "acme/widgets", 8, "main")
+	p := readinessTestPull("MERGEABLE", "base")
+	p["state"] = "CLOSED"
+	fake.direct[7] = p
+	rest := windowRESTPullAt(8, "another change", "main", "head-8")
+	rest["state"] = "closed"
+	fake.rest[7] = rest
+	if _, err := r.pool.Exec(ctx, `update pull_request_window_facts
+		set github_readiness_invalidated_at = clock_timestamp()
+		where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.refreshGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) {
+		t.Fatalf("control: the other pull cannot confirm #7, got %v", err)
+	}
+	if got := windowRESTReads(fake)["acme/widgets#7"]; got != 1 {
+		t.Fatalf("control: expected one REST confirmation, got %d", got)
+	}
+	if got := readHead(t, ctx, r.pool, "acme/widgets", 8); got.State != "open" {
+		t.Errorf("the confirmation for #7 changed #8 to %s", got.State)
+	}
+}
+
+func TestReadinessRejectsATerminalReadOvertakenByOpenEvidence(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake, _ := newPrimedReadinessIntake(t)
+	p := readinessTestPull("MERGEABLE", "base")
+	p["state"] = "CLOSED"
+	fake.direct[7] = p
+	rest := windowRESTPullAt(7, "a change", "main", "head-7")
+	rest["state"] = "closed"
+	fake.rest[7] = rest
+	fake.beforeREST = func() {
+		if _, err := r.pool.Exec(ctx, `update pull_request_window_facts
+			set github_readiness = jsonb_set(github_readiness, '{read_at}', to_jsonb(clock_timestamp()))
+			where repo = 'acme/widgets' and number = 7`); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set github_readiness_invalidated_at = clock_timestamp()
+		where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.refreshGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) {
+		t.Fatalf("control: the overtaken response should leave readiness unread, got %v", err)
+	}
+	if got := windowRESTReads(fake)["acme/widgets#7"]; got != 1 {
+		t.Fatalf("control: expected one REST confirmation, got %d", got)
+	}
+	if got := readHead(t, ctx, r.pool, "acme/widgets", 7); got.State != "open" {
+		t.Errorf("the overtaken terminal answer changed #7 to %s", got.State)
+	}
+}
+
+func TestReadinessRejectsAHeadConfirmationForAnotherRepository(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake, _ := newPrimedReadinessIntake(t)
+	p := readinessTestPull("MERGEABLE", "base")
+	p["state"] = "CLOSED"
+	p["repository"] = map[string]any{"fullDatabaseId": "300"}
+	fake.direct[7] = p
+	rest := windowRESTPullAt(7, "another change", "main", "head-7")
+	rest["state"] = "closed"
+	rest["base"].(map[string]any)["repo"].(map[string]any)["id"] = 400
+	fake.rest[7] = rest
+	if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set github_readiness_invalidated_at = clock_timestamp()
+		where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.refreshGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) {
+		t.Errorf("the other repository cannot confirm #7, got %v", err)
+	}
+	if got := windowRESTReads(fake)["acme/widgets#7"]; got != 1 {
+		t.Fatalf("control: expected one REST confirmation, got %d", got)
+	}
+	if got := readHead(t, ctx, r.pool, "acme/widgets", 7); got.State != "open" {
+		t.Errorf("the other repository's terminal answer changed #7 to %s", got.State)
 	}
 }
 
@@ -488,7 +883,9 @@ func TestReadinessRetriesWhenPendingMergeSettlesWithoutRules(t *testing.T) {
 	ageObservation := func() {
 		t.Helper()
 		if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set github_readiness =
-			jsonb_set(github_readiness, '{read_at}', to_jsonb(clock_timestamp() - interval '6 minutes'))
+			jsonb_set(github_readiness, '{read_at}', to_jsonb(clock_timestamp() - interval '6 minutes')),
+			github_readiness_fence = jsonb_set(github_readiness_fence - 'head_repair_at', '{pending_merge_at}',
+				to_jsonb(clock_timestamp() - interval '6 minutes'), false)
 			where repo = 'acme/widgets' and number = 7`); err != nil {
 			t.Fatal(err)
 		}
@@ -545,6 +942,41 @@ func TestReadinessLateWriteKeepsNewerRetry(t *testing.T) {
 	if err := r.pool.QueryRow(ctx, `select coalesce((github_readiness_fence->>'retry')::boolean, false)
 		from pull_request_window_facts where repo = $1 and number = 7`, repo).Scan(&retry); err != nil || !retry {
 		t.Fatalf("late draft answer cleared the newer retry, got %t: %v", retry, err)
+	}
+}
+
+func TestReadinessLateIncompleteReadKeepsTheNewerPendingMerge(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("UNKNOWN", "base")}
+	primeReadiness(t, r)
+	repo := "acme/widgets"
+	var held mergewindow.GitHubReadiness
+	if err := r.pool.QueryRow(ctx, `select github_readiness from pull_request_window_facts
+		where repo = $1 and number = 7`, repo).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	if !held.MergeabilityPending || held.NonCandidate || held.Rules == nil || held.HeadChecks == nil {
+		t.Fatalf("control: want covered readiness for a pending merge, got %+v", held)
+	}
+	older := held
+	older.ReadAt = held.ReadAt.Add(-time.Second)
+	pull := windowGitHubPull{Number: 7, State: "OPEN", Head: held.Head, BaseRef: held.BaseRef, Mergeable: "UNKNOWN", ReviewsUnread: true}
+	parsed, err := settingRepo(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if covered, err := r.storeReadinessSubject(ctx, windowReadinessRepo{windowRepo: parsed, trunk: "main"}, pull, older.ReadAt, &older, nil); err != nil || !covered {
+		t.Errorf("an older unread review left the newer read incomplete: covered=%t, %v", covered, err)
+	}
+	if err := r.reserveReadinessHeadRepair(ctx, repo, windowReadinessRepair{number: 7, head: held.Head, baseRef: held.BaseRef}, older.ReadAt); err != nil {
+		t.Fatal(err)
+	}
+	var repairAt *time.Time
+	if err := r.pool.QueryRow(ctx, `select (github_readiness_fence->>'head_repair_at')::timestamptz
+		from pull_request_window_facts where repo = $1 and number = 7`, repo).Scan(&repairAt); err != nil || repairAt != nil {
+		t.Errorf("an older missing answer set a retry on the newer read, got %v, %v", repairAt, err)
 	}
 }
 
@@ -662,10 +1094,11 @@ func (rig *readinessRunTest) advance(t *testing.T, d time.Duration) {
 			github_readiness = case when github_readiness->>'read_at' is not null then
 				jsonb_set(github_readiness, '{read_at}', to_jsonb((github_readiness->>'read_at')::timestamptz - $1::interval))
 				else github_readiness end,
-			github_readiness_fence = case when github_readiness_fence->>'head_repair_at' is not null then
-				jsonb_set(github_readiness_fence, '{head_repair_at}',
-					to_jsonb((github_readiness_fence->>'head_repair_at')::timestamptz - $1::interval))
-				else github_readiness_fence end,
+			github_readiness_fence = case when github_readiness_fence is not null then
+				(github_readiness_fence - 'head_repair_at' - 'pending_merge_at') || jsonb_strip_nulls(jsonb_build_object(
+					'head_repair_at', (github_readiness_fence->>'head_repair_at')::timestamptz - $1::interval,
+					'pending_merge_at', (github_readiness_fence->>'pending_merge_at')::timestamptz - $1::interval))
+				end,
 			github_readiness_invalidated_at = github_readiness_invalidated_at - $1::interval
 		where repo = 'acme/widgets';
 	`, d)

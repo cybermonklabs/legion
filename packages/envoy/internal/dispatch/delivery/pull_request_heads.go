@@ -67,6 +67,7 @@ type PullRequestHead struct {
 	windowClaimRead          bool
 	windowClaimInRepo        bool
 	windowAttributionPending bool
+	windowReadinessReadAt    *time.Time
 	commitKeys               *headCommitKeys
 	readInputs               *string
 	keep                     *keptRead
@@ -471,6 +472,19 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	readIssue, readSource := head.IssueKey, head.AttributionSource
 	if err := store.ExecLockWait(ctx, tx, pullRequestHeadWriteLocks, head.Repo, head.Number); err != nil {
 		return headWritten{}, markHeadNotStored(err)
+	}
+	if began := head.windowReadinessReadAt; began != nil {
+		var superseded bool
+		err := tx.QueryRow(ctx, `select greatest((github_readiness->>'read_at')::timestamptz,
+			github_readiness_invalidated_at, '-infinity') > $3::timestamptz
+			from pull_request_window_facts where repo = lower($1) and number = $2 for update`,
+			head.Repo, head.Number, *began).Scan(&superseded)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return headWritten{}, markHeadNotStored(err)
+		}
+		if superseded {
+			return headWritten{repo: head.Repo, overtaken: true}, nil
+		}
 	}
 	if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
 		return headWritten{}, markHeadNotStored(err)
@@ -2702,9 +2716,11 @@ type headRefresh struct {
 }
 
 type headReadMode struct {
-	owedRead       bool
-	forClose       bool
-	ownPullRequest bool
+	owedRead        bool
+	forClose        bool
+	ownPullRequest  bool
+	accept          func(PullRequestHead) bool
+	readinessReadAt *time.Time
 }
 
 func refusalStands(read headRead) bool {
@@ -2726,6 +2742,10 @@ func (a *Attributor) freshPullRequestHead(
 		return headRefresh{}, err
 	}
 	head := &read.head
+	if mode.accept != nil && !mode.accept(*head) {
+		return headRefresh{}, nil
+	}
+	head.windowReadinessReadAt = mode.readinessReadAt
 	head.windowAttributionPending = !mode.owedRead && head.State == "open" && !head.AttributionComplete &&
 		!refusalStands(read) && a.servesWindow(head.Repo)
 	head.attributionCheck = &headAttributionCheck{
