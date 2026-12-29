@@ -268,8 +268,8 @@ go_test rule //{root}/store:store_test
             with self.subTest(path=self.git('diff', '--name-only', self.base, head)):
                 self.git('checkout', '-q', '--detach', head)
                 workspace = self.comparison(build)
-                self.assertEqual(['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux'],
-                                 self.select(head, build).stdout.splitlines())
+                self.assertEqual(['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux', '//packages/envoy:unit'],
+                                 self.select(head, build + 'sh_test rule //packages/envoy:unit\n').stdout.splitlines())
                 self.git('worktree', 'remove', '--force', str(workspace))
 
     def test_an_entry_that_the_changelog_test_does_not_read_selects_its_package(self):
