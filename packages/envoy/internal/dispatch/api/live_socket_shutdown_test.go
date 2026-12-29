@@ -13,7 +13,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -292,7 +292,7 @@ func (s heldAgentUnsubscribe) Subscribe(sessionID string, deliver func(agentstre
 func dialShutdownAgentStream(t *testing.T, url string) *natsgo.Conn {
 	t.Helper()
 	emptyEnv := func(string) (string, bool) { return "", false }
-	conn, err := bus.Dial("dispatch-agent-stream", []string{url}, emptyEnv, bus.WithConnectInBackground(), bus.WithSilentCutDetection())
+	conn, err := envoybustest.Dial("dispatch-agent-stream", []string{url}, emptyEnv, envoybustest.WithConnectInBackground(), envoybustest.WithSilentCutDetection())
 	if err != nil {
 		t.Fatalf("dial Dispatch's agent-stream connection: %v", err)
 	}

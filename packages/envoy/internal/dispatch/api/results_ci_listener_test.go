@@ -12,7 +12,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -26,42 +26,42 @@ import (
 
 type listenerBridgeFixture struct {
 	mu         sync.Mutex
-	state      cistore.State
+	state      cirecord.State
 	held       bool
 	err        error
 	errNumber  string
 	gapNumber  string
 	gap        error
-	byNumber   map[string]cistore.State
+	byNumber   map[string]cirecord.State
 	repository string
 	commit     string
 	beforeRead func(context.Context)
 }
 
-func (f *listenerBridgeFixture) set(state cistore.State, held bool, err error) {
+func (f *listenerBridgeFixture) set(state cirecord.State, held bool, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.state, f.held, f.err = state, held, err
 }
 
-func (f *listenerBridgeFixture) setNumber(number string, state cistore.State) {
+func (f *listenerBridgeFixture) setNumber(number string, state cirecord.State) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.byNumber == nil {
-		f.byNumber = map[string]cistore.State{}
+		f.byNumber = map[string]cirecord.State{}
 	}
 	f.byNumber[number] = state
 }
 
-func (f *listenerBridgeFixture) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+func (f *listenerBridgeFixture) Head(ctx context.Context, owner, repo, number, sha string) (cirecord.State, bool, error) {
 	commit := f.commit
 	if commit == "" {
 		commit = headCommit
 	}
 	if owner == "acme" && repo == "gadgets" && number == "71" && sha == commit {
-		return cistore.State{
+		return cirecord.State{
 			Owner: owner, Repo: repo, Number: number, SHA: sha, RunsWhole: true,
-			Checks: map[string]cistore.Check{"runme": {
+			Checks: map[string]cirecord.Check{"runme": {
 				Name: "runme", CheckRunID: 4, Status: "in_progress", AppID: contracts.GithubActionsAppID, SuiteID: "100",
 			}},
 			SuiteFacts: bridgeSuiteFacts(),
@@ -72,7 +72,7 @@ func (f *listenerBridgeFixture) Head(ctx context.Context, owner, repo, number, s
 		repository = "acme/widgets"
 	}
 	if owner+"/"+repo != repository || sha != commit {
-		return cistore.State{}, false, nil
+		return cirecord.State{}, false, nil
 	}
 	if f.beforeRead != nil && number == "70" {
 		f.beforeRead(ctx)
@@ -80,16 +80,16 @@ func (f *listenerBridgeFixture) Head(ctx context.Context, owner, repo, number, s
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if number == f.errNumber {
-		return cistore.State{}, false, errors.New("listener read interrupted")
+		return cirecord.State{}, false, errors.New("listener read interrupted")
 	}
 	if number == f.gapNumber {
-		return cistore.State{}, false, f.gap
+		return cirecord.State{}, false, f.gap
 	}
 	if state, ok := f.byNumber[number]; ok {
 		return state, true, nil
 	}
 	if number != "70" {
-		return cistore.State{}, false, nil
+		return cirecord.State{}, false, nil
 	}
 	return f.state, f.held, f.err
 }
@@ -160,8 +160,8 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 		return response
 	}
 	post := func() *httptest.ResponseRecorder { return postNamed("fixture") }
-	run := func(name, status, conclusion, app string) cistore.Check {
-		check := cistore.Check{Name: name, Status: status, Conclusion: conclusion, AppID: app,
+	run := func(name, status, conclusion, app string) cirecord.Check {
+		check := cirecord.Check{Name: name, Status: status, Conclusion: conclusion, AppID: app,
 			StartedAt: ciRunStartedAt, ObservedAt: ciRunCompletedAt, CheckRunID: 3}
 		if name == "other" {
 			check.CheckRunID = 2
@@ -174,9 +174,9 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 		}
 		return check
 	}
-	record := func(check *cistore.Check, settled bool) cistore.State {
-		state := cistore.State{Owner: "acme", Repo: "widgets", Number: "70", SHA: headCommit, RunsWhole: true,
-			Checks:     map[string]cistore.Check{"other": run("other", "completed", "failure", contracts.GithubActionsAppID)},
+	record := func(check *cirecord.Check, settled bool) cirecord.State {
+		state := cirecord.State{Owner: "acme", Repo: "widgets", Number: "70", SHA: headCommit, RunsWhole: true,
+			Checks:     map[string]cirecord.Check{"other": run("other", "completed", "failure", contracts.GithubActionsAppID)},
 			SuiteFacts: bridgeSuiteFacts()}
 		if check != nil {
 			state.Checks[check.Name] = *check
@@ -195,16 +195,16 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 		unknown = run("runme", "completed", "success", "")
 	)
 	rawKeys := record(nil, true)
-	rawKeys.HeadRecords = []cistore.State{record(nil, true), record(nil, false)}
+	rawKeys.HeadRecords = []cirecord.State{record(nil, true), record(nil, false)}
 	for _, tc := range []struct {
 		name  string
-		state cistore.State
+		state cirecord.State
 		held  bool
 		err   error
 	}{
-		{"no record", cistore.State{}, false, nil},
-		{"read failure", cistore.State{}, false, errors.New("listener read interrupted")},
-		{"overflow", cistore.State{}, false, &cistore.OverflowError{}},
+		{"no record", cirecord.State{}, false, nil},
+		{"read failure", cirecord.State{}, false, errors.New("listener read interrupted")},
+		{"overflow", cirecord.State{}, false, &cirecord.OverflowError{}},
 		{"not settled", record(nil, false), true, nil},
 		{"another raw key not settled", rawKeys, true, nil},
 		{"pending", record(&waiting, false), true, nil},
@@ -263,9 +263,9 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 	if a, b, c := read(); a != model.PassStandsYes || b != model.PassStandsYes || c != model.PassStandsYes {
 		t.Errorf("settled skipped run: results=%s settler=%s gate=%s; all must count the tester's pass", a, b, c)
 	}
-	withStatus := func(check *cistore.Check, settled bool) cistore.State {
+	withStatus := func(check *cirecord.Check, settled bool) cirecord.State {
 		state := record(check, false)
-		state.Statuses = map[string]cistore.Status{"runme": {Context: "runme", State: "failure", CreatedAt: ciRunCompletedAt}}
+		state.Statuses = map[string]cirecord.Status{"runme": {Context: "runme", State: "failure", CreatedAt: ciRunCompletedAt}}
 		if settled {
 			state.SettledHash = state.Hash()
 		}
@@ -290,13 +290,13 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 	}
 	for _, tc := range []struct {
 		name  string
-		state cistore.State
+		state cirecord.State
 		held  bool
 		err   error
 	}{
-		{"no record", cistore.State{}, false, nil},
-		{"read failure", cistore.State{}, false, errors.New("listener read interrupted")},
-		{"overflow", cistore.State{}, false, &cistore.OverflowError{}},
+		{"no record", cirecord.State{}, false, nil},
+		{"read failure", cirecord.State{}, false, errors.New("listener read interrupted")},
+		{"overflow", cirecord.State{}, false, &cirecord.OverflowError{}},
 		{"not settled", record(nil, false), true, nil},
 		{"unsettled success", record(new(run("runme", "completed", "success", contracts.GithubActionsAppID)), false), true, nil},
 		{"foreign app", record(&foreign, true), true, nil},
@@ -345,7 +345,7 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 	if err != nil || len(named.Checks) != 2 || named.Checks[0].CI == nil || named.Checks[0].CI.State != model.CIStateUnread || named.Checks[0].PassStands.Answer == model.PassStandsYes {
 		t.Errorf("an absent former head must not recover a superseded verdict: %+v, err=%v", named, err)
 	}
-	f.set(cistore.State{}, false, nil)
+	f.set(cirecord.State{}, false, nil)
 	named, _, err = served.readIssueChecks(t.Context(), issue.Key, headCommit, false, nil, nil)
 	if err != nil || len(named.Checks) != 2 || named.Checks[0].CI == nil || named.Checks[0].CI.State != model.CIStateUnread || named.Checks[0].PassStands.Answer == model.PassStandsYes {
 		t.Errorf("expiry must not recover a verdict or revive the old fallback: %+v, err=%v", named, err)
@@ -356,7 +356,7 @@ func TestVerifiedCIAbsenceRecordsWithoutARolloutSetting(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
 	f := &listenerBridgeFixture{}
-	state := cistore.State{Owner: "acme", Repo: "widgets", Number: "70", SHA: headCommit, RunsWhole: true}
+	state := cirecord.State{Owner: "acme", Repo: "widgets", Number: "70", SHA: headCommit, RunsWhole: true}
 	state.SettledHash = state.Hash()
 	f.set(state, true, nil)
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{ciRecords: f, stagedCI: true})
@@ -407,7 +407,7 @@ func TestOrdinaryResultRetryDoesNotKeepTheAbandonedCICommitRepository(t *testing
 			}
 		})
 	}}
-	state := cistore.State{Owner: "acme", Repo: "widgets", Number: "70", SHA: headCommit, RunsWhole: true}
+	state := cirecord.State{Owner: "acme", Repo: "widgets", Number: "70", SHA: headCommit, RunsWhole: true}
 	state.SettledHash = state.Hash()
 	f.set(state, true, nil)
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{ciRecords: f, stagedCI: true})
@@ -553,7 +553,7 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 				}
 			}
 			writeHeadOf(t, database, repo, 70, issue.Key, pushOf(headCommit, newHeadCommit, 1))
-			f.set(cistore.State{}, false, nil)
+			f.set(cirecord.State{}, false, nil)
 			if named, settled := namedAt(), settlerAt(); named != row.evicted || settled != row.evicted {
 				t.Errorf("after eviction: named=%q settled=%q, want %q", named, settled, row.evicted)
 			}
@@ -737,11 +737,11 @@ func testCIRunLeavesTheAgentResultInCharge(t *testing.T, repo string) {
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		ciCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="ci"`))
 	holdRole(t, handler, issue.Key, "tester", "ses-ci-rollup-tester")
-	run := cistore.Check{Name: "ci", CheckRunID: 23, Status: "completed", Conclusion: "success",
+	run := cirecord.Check{Name: "ci", CheckRunID: 23, Status: "completed", Conclusion: "success",
 		AppID: contracts.GithubActionsAppID, SuiteID: "100", ObservedAt: ciRunCompletedAt}
-	stateFor := func(run cistore.Check) cistore.State {
-		return cistore.State{Owner: owner, Repo: name, Number: "70", SHA: headCommit, RunsWhole: true,
-			Checks: map[string]cistore.Check{run.Name: run}, SuiteFacts: bridgeSuiteFacts()}
+	stateFor := func(run cirecord.Check) cirecord.State {
+		return cirecord.State{Owner: owner, Repo: name, Number: "70", SHA: headCommit, RunsWhole: true,
+			Checks: map[string]cirecord.Check{run.Name: run}, SuiteFacts: bridgeSuiteFacts()}
 	}
 	post := func() *httptest.ResponseRecorder {
 		body := resultBody("fixture", "pass", headCommit, map[string]any{
@@ -800,19 +800,19 @@ func testCIRunLeavesTheAgentResultInCharge(t *testing.T, repo string) {
 	assertStanding(model.PassStandsYes, failed)
 }
 
-func bridgeSuiteFacts() map[string]cistore.SuiteFacts {
-	return map[string]cistore.SuiteFacts{
+func bridgeSuiteFacts() map[string]cirecord.SuiteFacts {
+	return map[string]cirecord.SuiteFacts{
 		"100": {
 			Path: ".github/workflows/ci.yaml", Event: "pull_request", RunID: "100",
-			Attempts: []cistore.Attempt{{Number: 1, StartedAt: ciSuiteStartedAt}},
+			Attempts: []cirecord.Attempt{{Number: 1, StartedAt: ciSuiteStartedAt}},
 		},
 	}
 }
 
-func settledBridgeFixture(conclusion string) cistore.State {
-	state := cistore.State{Owner: "acme", Repo: "widgets", Number: "70", SHA: headCommit, RunsWhole: true}
+func settledBridgeFixture(conclusion string) cirecord.State {
+	state := cirecord.State{Owner: "acme", Repo: "widgets", Number: "70", SHA: headCommit, RunsWhole: true}
 	if conclusion != "" {
-		state.Checks = map[string]cistore.Check{"runme": {
+		state.Checks = map[string]cirecord.Check{"runme": {
 			Name: "runme", AppID: contracts.GithubActionsAppID, SuiteID: "100", CheckRunID: 23, Status: "completed", Conclusion: conclusion,
 			StartedAt: ciRunStartedAt, CompletedAt: ciRunCompletedAt, ObservedAt: ciRunCompletedAt,
 		}}
@@ -985,7 +985,7 @@ func TestSparseRetainedCIAtAMergedHeadReadsUnreadAfterEviction(t *testing.T) {
 			if _, held, err := delivery.MergedHeadCI(t.Context(), database.Pool, repo, headCommit); err != nil || !held {
 				t.Fatalf("the fixture did not retain the final-head runs: held=%t err=%v", held, err)
 			}
-			f.set(cistore.State{}, false, nil)
+			f.set(cirecord.State{}, false, nil)
 			check := checkOf(t, readResults(t, handler, issue.Key), "fixture")
 			if check.CI == nil || check.CI.State != model.CIStateUnread || check.PassStands.Answer != model.PassStandsUnknown {
 				t.Errorf("after expiry at the merged head: CI=%+v, standing=%+v; sparse %s history must prove no verdict", check.CI, check.PassStands, row.conclusion)
@@ -999,7 +999,7 @@ func TestFallbackReadsEveryPullRequestSharingTheCommit(t *testing.T) {
 	const repo = "acme/widgets"
 	f := &listenerBridgeFixture{}
 	absent70 := settledBridgeFixture("")
-	absent70.Checks = map[string]cistore.Check{"other": {
+	absent70.Checks = map[string]cirecord.Check{"other": {
 		Name: "other", AppID: contracts.GithubActionsAppID, SuiteID: "100", CheckRunID: 2,
 		Status: "completed", Conclusion: "failure", StartedAt: ciRunStartedAt, CompletedAt: ciRunCompletedAt,
 	}}
@@ -1087,10 +1087,10 @@ func TestFallbackReadsEveryPullRequestSharingTheCommit(t *testing.T) {
 	second := first
 	second.CheckRunID, second.Conclusion = 32, "success"
 	ambiguous.Checks = nil
-	ambiguous.Runs = map[string][]cistore.Check{"runme": {first, second}}
-	ambiguous.SuiteFacts = map[string]cistore.SuiteFacts{"200": {
+	ambiguous.Runs = map[string][]cirecord.Check{"runme": {first, second}}
+	ambiguous.SuiteFacts = map[string]cirecord.SuiteFacts{"200": {
 		Path: ".github/workflows/ci.yaml", Event: "pull_request", RunID: "200",
-		Attempts: []cistore.Attempt{{Number: 2, StartedAt: ciSuiteStartedAt}},
+		Attempts: []cirecord.Attempt{{Number: 2, StartedAt: ciSuiteStartedAt}},
 	}}
 	ambiguous.SettledHash = ambiguous.Hash()
 	missingSuite := settledBridgeFixture("success")
@@ -1105,15 +1105,15 @@ func TestFallbackReadsEveryPullRequestSharingTheCommit(t *testing.T) {
 	for _, row := range []struct {
 		name, fact string
 		err        error
-		current    cistore.State
-		former     cistore.State
+		current    cirecord.State
+		former     cirecord.State
 		missing    []any
 		ambiguous  bool
 	}{
-		{name: "overflow", fact: "record overflowed", err: &cistore.OverflowError{}},
+		{name: "overflow", fact: "record overflowed", err: &cirecord.OverflowError{}},
 		{name: "missing", fact: "no record"},
 		{name: "unsettled", fact: "settlement not verified"},
-		{name: "current ambiguity and former overflow", fact: "record overflowed", current: ambiguous, err: &cistore.OverflowError{}},
+		{name: "current ambiguity and former overflow", fact: "record overflowed", current: ambiguous, err: &cirecord.OverflowError{}},
 		{name: "former-only attempts unrecorded", fact: "earlier attempts not recorded", former: ambiguous, ambiguous: true},
 		{name: "former-only suite facts missing", fact: "suite facts missing", former: missingSuite, missing: []any{float64(300)}},
 		{name: "former-only suite facts missing and unsettled", fact: "settlement not verified", former: unsettledMissingSuite, missing: []any{float64(300)}},
@@ -1204,7 +1204,7 @@ func TestLegacyListedRunSupersedesAnAbsentJobResult(t *testing.T) {
 			t.Parallel()
 			f := &listenerBridgeFixture{}
 			record := settledBridgeFixture("")
-			record.Checks = map[string]cistore.Check{"other": {
+			record.Checks = map[string]cirecord.Check{"other": {
 				Name: "other", AppID: contracts.GithubActionsAppID, SuiteID: "100", CheckRunID: 2,
 				Status: "completed", Conclusion: "success", StartedAt: ciRunStartedAt, CompletedAt: ciRunCompletedAt,
 			}}

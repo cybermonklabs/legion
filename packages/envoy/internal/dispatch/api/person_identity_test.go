@@ -18,10 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
-	"github.com/sjawhar/envoy/internal/session"
-	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const (
@@ -423,16 +423,16 @@ func (r *identityRig) publish(t *testing.T, issue string) {
 
 type provedSessionHoldsTheRole struct{}
 
-func (provedSessionHoldsTheRole) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
-	return envoystore.RoleClaim{HolderSessionID: brokerTestSession}, nil
+func (provedSessionHoldsTheRole) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
+	return roleresolution.RoleClaim{HolderSessionID: brokerTestSession}, nil
 }
 
-func (provedSessionHoldsTheRole) Holder(context.Context, string) (session.SessionEntry, error) {
-	return session.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
+func (provedSessionHoldsTheRole) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
+	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
 }
 
-func (provedSessionHoldsTheRole) EntryState(entry session.SessionEntry) session.State {
-	return session.StateOf(entry, time.Now(), session.LiveWindow, session.GoneHorizon)
+func (provedSessionHoldsTheRole) EntryState(entry roleresolution.SessionEntry) listenerwire.SessionState {
+	return roleresolution.Windows{}.EntryState(entry)
 }
 
 func (provedSessionHoldsTheRole) LastSeen(string) int64 { return time.Now().UnixMilli() }

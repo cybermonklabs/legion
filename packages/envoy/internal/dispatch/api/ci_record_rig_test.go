@@ -10,12 +10,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 type ciRecordRig struct {
@@ -76,7 +76,7 @@ func ciStreamOf(subject string) string {
 	case strings.HasPrefix(subject, cievidence.ReceiptsSubjectPrefix):
 		return cievidence.ReceiptsStream
 	default:
-		return bus.Stream
+		return testnatsstream.NotificationsStream
 	}
 }
 
