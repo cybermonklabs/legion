@@ -28,8 +28,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 /// Goes up with each change of what a step's identity holds. At "2" a path of the project or of the toolchain stands in
-/// an identity as a path from the one or the other, so that two checkouts share one store.
-const VERSION: &str = "2";
+/// an identity as a path from the one or the other, so that two checkouts share one store. At "3" a step whose
+/// arguments name a path that leaves the project, or hide its place in the output, keeps its own place in its identity.
+const VERSION: &str = "3";
 
 /// What lakeside says of the native code of a library (`programs/lakeside.lean`, `nativeOf`).
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -624,6 +625,23 @@ fn compile_args(tools: &Tools, lib: &Lib) -> Vec<String> {
     args
 }
 
+/// `text` with each path below `place` as a path from `name`. A path ends at the boundary of a name, so `<place>2/x`
+/// is not below `place` and stays as it is.
+fn below(text: &str, place: &str, name: &str) -> String {
+    if place.is_empty() {
+        return text.to_owned();
+    }
+    let (mut out, mut rest) = (String::with_capacity(text.len()), text);
+    while let Some(at) = rest.find(place) {
+        let after = &rest[at + place.len()..];
+        out.push_str(&rest[..at]);
+        out.push_str(if after.is_empty() || after.starts_with('/') { name } else { place });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 /// A text of the identity, with each path below the project's root, or below the toolchain, as a path from it. Two
 /// checkouts of one project ask the same question of a step, so that one store serves both: what a step reads is a
 /// question of its own ([`reads`]), and the toolchain's files are the question of its digest.
@@ -634,22 +652,42 @@ fn without_places(project: &Project, text: &str) -> String {
     } else {
         ((sysroot, "<toolchain>"), (root, "<root>"))
     };
-    text.replace(&first.0, first.1).replace(&second.0, second.1)
+    below(&below(text, &first.0, first.1), &second.0, second.1)
+}
+
+/// Whether a text names a path that leaves the project: a `..` among the names of a path. The same words then mean
+/// another file in another checkout, as `../shared/x.h` does, and what a step reads outside the root is asked by its
+/// whole name, which is the first checkout's. A step that holds one keeps its own place (case 46 of the contract).
+fn leaves(text: &str) -> bool {
+    let ends = |rest: &str| rest.is_empty() || rest.starts_with(['/', ',', ':', '=', ' ', '"', '\'']);
+    text.match_indices("..").any(|(at, _)| !text[..at].ends_with('.') && ends(&text[at + 2..]))
+}
+
+/// Whether a text asks for debug sections that are compressed. The place of the project in an output is then no text
+/// of it, and the look for that place ([`crate::place`] of the engine) does not find it, so the step keeps its own
+/// place as a path that leaves the project does.
+fn hides(text: &str) -> bool {
+    text.split([',', '=', ' ']).any(|part| part == "-gz" || part == "--compress-debug-sections")
 }
 
 /// The identity of a step, for the question `{"own": ["native", name]}`: its command and the arguments of its link, the
 /// environment of its tool, the toolchain, and what the compiler or linker is. Each path of the project or of the
-/// toolchain stands in it as a path from the one or the other ([`without_places`]).
+/// toolchain stands in it as a path from the one or the other ([`without_places`]), so that one store serves two
+/// checkouts. Where an argument names a path that leaves the project ([`leaves`]), or hides the project's place in the
+/// output ([`hides`]), the identity holds the project's own place and no other checkout takes the step's outputs.
 pub fn identity(project: &Project, step: &Step) -> Result<String> {
     let tools = tools(project)?;
     let (tool, link) = tool_of(project, step)?;
     let said = |text: &String| without_places(project, text);
-    let command: Vec<String> =
-        command(project, step, &step.output, Path::new("<src>"), Path::new("<rsp>"))?.iter().map(said).collect();
+    let command = command(project, step, &step.output, Path::new("<src>"), Path::new("<rsp>"))?;
+    let values: Vec<&String> = tools.env.iter().map(|(_, value)| value).collect();
+    let bound = command.iter().chain(&link).chain(values).any(|text| leaves(text) || hides(text));
+    let place = bound.then(|| project.root.display().to_string());
+    let command: Vec<String> = command.iter().map(said).collect();
     let link: Vec<String> = link.iter().map(said).collect();
     let env: Vec<(String, String)> = tools.env.iter().map(|(name, value)| (name.clone(), said(value))).collect();
     let made = format!("{:?}", step.made);
-    let of = json!([VERSION, step.name, made, command, link, env, project.toolchain_digest, tool.hash]);
+    let of = json!([VERSION, step.name, made, command, link, env, project.toolchain_digest, tool.hash, place]);
     Ok(sha256(of.to_string().as_bytes()))
 }
 
@@ -970,5 +1008,39 @@ mod tests {
             }
         }
         assert!(several > 1000 && own > 1000 && refused > 1000, "{several}, {own}, {refused}");
+    }
+
+    /// A path stands as one from the project only where the name ends there: `/w/a2` is not below `/w/a`.
+    #[test]
+    fn a_path_below_the_root_ends_at_the_name() {
+        assert_eq!(below("/w/a/x.c", "/w/a", "<root>"), "<root>/x.c");
+        assert_eq!(below("/w/a", "/w/a", "<root>"), "<root>");
+        assert_eq!(below("-I/w/a/native", "/w/a", "<root>"), "-I<root>/native");
+        assert_eq!(below("/w/a2/x.c", "/w/a", "<root>"), "/w/a2/x.c");
+        assert_eq!(below("/w/a2/x.c", "/w/a2", "<root>"), "<root>/x.c");
+        assert_eq!(below("-L/w/a/n:/w/a2/n", "/w/a", "<root>"), "-L<root>/n:/w/a2/n");
+        assert_eq!(below("/w/a/x.c", "", "<root>"), "/w/a/x.c");
+    }
+
+    /// An argument that names a file beside the project means another file in another checkout.
+    #[test]
+    fn a_path_that_leaves_the_project_is_seen() {
+        for text in ["../shared/shim.h", "-I../shared", "-L..", "-Wl,-rpath,../shared", "/w/a/../shared/libfoo.a"] {
+            assert!(leaves(text), "{text}");
+        }
+        for text in ["native/shim.h", "/w/a/native/libfoo.a", "-I/w/a/native", "-DNAME=a..b", "-ffinite-math-only"] {
+            assert!(!leaves(text), "{text}");
+        }
+    }
+
+    /// Debug sections that are compressed hide the place of the project in an output from the look for it.
+    #[test]
+    fn an_argument_that_hides_the_place_is_seen() {
+        for text in ["-gz", "-gz=zlib", "-Wl,--compress-debug-sections=zlib", "-Wa,--compress-debug-sections"] {
+            assert!(hides(text), "{text}");
+        }
+        for text in ["-g", "-g3", "-gdwarf-4", "-DGZ=1", "-lz"] {
+            assert!(!hides(text), "{text}");
+        }
     }
 }
