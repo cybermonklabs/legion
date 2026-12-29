@@ -203,6 +203,7 @@ _TEST_MEMBERSHIP = {
         "listing_blocks",
         "norace",
         "on_request",
+        "personal_tokens",
         "pg_stat",
         "reads_rest_on",
         "references_access",
@@ -279,6 +280,7 @@ go_test(
             _TEST_MEMBERSHIP["issue_list_stream"] +
             _TEST_MEMBERSHIP["listing_blocks"] +
             _TEST_MEMBERSHIP["on_request"] +
+            _TEST_MEMBERSHIP["personal_tokens"] +
             _TEST_MEMBERSHIP["reads_rest_on"] +
             _TEST_MEMBERSHIP["references_access"] +
             _TEST_MEMBERSHIP["references_access_backlinks"] +
@@ -645,6 +647,7 @@ go_test_part(
         tags = _API_PART_TAGS,
     )
     for group in [
+        "personal_tokens",
         "reads_rest_on",
         "references_access",
         "references_access_backlinks",
