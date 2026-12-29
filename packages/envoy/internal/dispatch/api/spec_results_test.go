@@ -215,6 +215,7 @@ type specGitHub struct {
 	treeReads      int
 	blobReads      int
 	workflowsAsked []string
+	githubWords    string
 }
 
 func (g *specGitHub) serve(t *testing.T) string {
@@ -233,7 +234,7 @@ func (g *specGitHub) serve(t *testing.T) string {
 		g.checkRunReads++
 		if g.checkRunStatus != 0 {
 			w.WriteHeader(g.checkRunStatus)
-			fmt.Fprint(w, `{"message":"Server Error"}`)
+			fmt.Fprintf(w, `{"message":%q}`, "Server Error"+g.githubWords)
 			return
 		}
 		var id int64
@@ -252,7 +253,7 @@ func (g *specGitHub) serve(t *testing.T) string {
 		g.treeReads++
 		if g.filesStatus != 0 {
 			w.WriteHeader(g.filesStatus)
-			fmt.Fprint(w, `{"message":"Server Error"}`)
+			fmt.Fprintf(w, `{"message":%q}`, "Server Error"+g.githubWords)
 			return
 		}
 		commit, dir, _ := strings.Cut(r.PathValue("ref"), ":")
@@ -291,7 +292,7 @@ func (g *specGitHub) serve(t *testing.T) string {
 		g.workflowsAsked = append(g.workflowsAsked, commit+" "+path)
 		if g.workflowStatus != 0 {
 			w.WriteHeader(g.workflowStatus)
-			fmt.Fprint(w, `{"message":"Server Error"}`)
+			fmt.Fprintf(w, `{"message":%q}`, "Server Error"+g.githubWords)
 			return
 		}
 		content, ok := g.workflows[commit][path]
@@ -1491,5 +1492,41 @@ func TestTheReadIsRefusedToAResultsToken(t *testing.T) {
 	response := rig.serve(rig.caller.presenting(t, http.MethodGet, "/api/v1/projects/"+specResultsProject+"/results?commit="+specResultsCommit, rig.token(nil), nil))
 	if why := notTheGatesRefusal(response, apicode.ResultsOnlyToken.Name(), ""); why != "" {
 		t.Fatalf("the read %s, want 403 %s", why, apicode.ResultsOnlyToken.Name())
+	}
+}
+
+// A result that GitHub's read of its check run, its spec files or its workflow file refuses is
+// answered in Dispatch's own words, and the log line beside it names the error's fields: the words
+// GitHub answered with reach neither the refusal nor the log.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
+func TestAGitHubReadRefusalKeepsGitHubsWordsOutOfItsAnswerAndLog(t *testing.T) {
+	logged := captureLog(t)
+	const canary = "canary-spec-results-github-words"
+	for _, row := range []struct {
+		name   string
+		setUp  func(*specGitHub)
+		status int
+		code   string
+	}{
+		{name: "the check run, GitHub answering 502", setUp: func(g *specGitHub) { g.checkRunStatus = http.StatusBadGateway }, status: http.StatusServiceUnavailable, code: "CHECK_RUN_UNREADABLE"},
+		{name: "the check run, GitHub answering 404", setUp: func(g *specGitHub) { g.checkRunStatus = http.StatusNotFound }, status: http.StatusForbidden, code: "CHECK_RUN_NOT_SHOWN"},
+		{name: "the files, GitHub answering 502", setUp: func(g *specGitHub) { g.filesStatus = http.StatusBadGateway }, status: http.StatusServiceUnavailable, code: "FILES_UNREADABLE"},
+		{name: "the workflow file, GitHub answering 500", setUp: func(g *specGitHub) { g.workflowStatus = http.StatusInternalServerError }, status: http.StatusServiceUnavailable, code: "WORKFLOW_UNREADABLE"},
+		{name: "the workflow file, GitHub answering 404", setUp: func(g *specGitHub) { g.workflowStatus = http.StatusNotFound }, status: http.StatusConflict, code: "WORKFLOW_NOT_SHOWN"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newSpecResultsRig(t)
+			rig.github.githubWords = " " + canary
+			row.setUp(rig.github)
+			response := rig.post(t, specResultsProject, rig.checkRunNamed(61, "build (linux)"), passOf(buildCheck))
+			rig.refusedWith(t, response, row.status, row.code)
+			if strings.Contains(response.Body.String(), canary) {
+				t.Errorf("the refusal holds GitHub's words: %s", response.Body.String())
+			}
+		})
+	}
+	if logs := logged.String(); strings.Contains(logs, canary) {
+		t.Errorf("the log holds GitHub's words:\n%s", logs)
 	}
 }

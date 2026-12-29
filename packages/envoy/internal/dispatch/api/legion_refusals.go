@@ -3,16 +3,8 @@ package api
 import "github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
 var (
-	pathProjectMalformedRefusal  = apicode.Refusal{Condition: apicode.PathProjectMalformed, Code: apicode.InvalidProject}
 	legionUnconfiguredRefusal    = apicode.Refusal{Condition: apicode.LegionUnconfigured, Code: apicode.LegionNotConfigured}
 	legionStateURLInvalidRefusal = apicode.Refusal{Condition: apicode.LegionStateURLInvalid, Code: apicode.LegionSettingInput}
 	legionDaemonUnsetRefusal     = apicode.Refusal{Condition: apicode.LegionDaemonUnset, Code: apicode.NotFound}
 	bearerNamesNoSessionRefusal  = apicode.Refusal{Condition: apicode.BearerNamesNoSession, Code: apicode.ActorKind}
 )
-
-var handlerJSONBodyRefusals = []apicode.Refusal{
-	{Condition: apicode.JSONBodyNotJSON, Code: apicode.JSONContentType},
-	{Condition: apicode.JSONBodyInvalid, Code: apicode.InvalidJSON},
-	{Condition: apicode.JSONBodyTooLarge, Code: apicode.RequestTooLarge},
-	{Condition: apicode.JSONBodyHoldsNUL, Code: apicode.NULCharacter},
-}

@@ -246,6 +246,9 @@ var tourRefusals = map[string][]tourRefusal{
 	"GET /api/v2/projects/{key}/plans": {
 		{Name: "a from that is not before its to", Change: refusalReversedWindow, Code: apicode.InvalidQuery},
 	},
+	"GET /api/v2/projects/{key}/issues": {
+		{Name: "a q past 200 characters", Change: refusalQuery("q", strings.Repeat("a", 201)), Code: apicode.InvalidQuery},
+	},
 	"POST /api/v2/projects/{key}/legion-outages": {
 		{Name: "an action that is neither join nor end", Change: refusalBody("action", "pause"), Code: apicode.InvalidBody},
 		{Name: "a start error past its comment's block bound", Change: refusalBody("last_error", strings.Repeat("x", contracts.DispatchBlockUnits+1)), Code: apicode.CapExceeded},

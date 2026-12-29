@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
-func (a *AgentListener) blockCall(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
+func (a *AgentListener) blockCall(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
 	block, err := going.ParseRunBlock(request.Block)
 	if err != nil {
 		return agentwire.CallAnswer{}, goingAgentRefusal(apicode.AgentBlockRefused, "%v", err)
@@ -39,12 +39,12 @@ func (a *AgentListener) blockCall(ctx context.Context, request agentwire.CallReq
 	}
 	body, err := json.Marshal(drawn)
 	if err != nil {
-		return agentwire.CallAnswer{}, goingAgentFailed(agentwire.CallCall, err)
+		return agentwire.CallAnswer{}, a.s.goingAgentFailed(agentwire.CallCall, err)
 	}
 	return agentwire.CallAnswer{Status: http.StatusOK, Body: body, ContentType: "application/json"}, nil
 }
 
-func (s *server) goingRunResults(ctx context.Context, run string, steps []int) ([]going.Result, *apirefusal.AgentRefusal) {
+func (s *server) goingRunResults(ctx context.Context, run string, steps []int) ([]going.Result, *agentwire.Error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		with sized as materialized (
 			select coalesce(sum(octet_length(body::text)::bigint + coalesce(octet_length(whole), 0)), 0) as saved_bytes
@@ -56,7 +56,7 @@ func (s *server) goingRunResults(ctx context.Context, run string, steps []int) (
 		order by s.step
 	`, run, agentwire.StepTool, steps, agentwire.CallBodyLimit)
 	if err != nil {
-		return nil, goingAgentFailed(agentwire.CallCall, err)
+		return nil, s.goingAgentFailed(agentwire.CallCall, err)
 	}
 	var size int64
 	results, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (going.Result, error) {
@@ -84,7 +84,7 @@ func (s *server) goingRunResults(ctx context.Context, run string, steps []int) (
 		return result, nil
 	})
 	if err != nil {
-		return nil, goingAgentFailed(agentwire.CallCall, err)
+		return nil, s.goingAgentFailed(agentwire.CallCall, err)
 	}
 	if size > agentwire.CallBodyLimit {
 		return nil, goingAgentRefusal(apicode.AgentBlockRefused,

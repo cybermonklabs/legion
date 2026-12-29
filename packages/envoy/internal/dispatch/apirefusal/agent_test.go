@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
@@ -36,7 +37,7 @@ func TestAgentFramesKeepTheirProtocolBytes(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		body    any
-		refusal *apirefusal.AgentRefusal
+		refusal *agentwire.Error
 		want    string
 	}{
 		{"success", json.RawMessage(`{"freed":2}`), nil, `{"body":{"freed":2}}`},
@@ -67,7 +68,7 @@ func TestAgentFrameBoundsTheEncodedEnvelope(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		body    any
-		refusal *apirefusal.AgentRefusal
+		refusal *agentwire.Error
 	}{
 		{"success one byte over", json.RawMessage(`{"pad":"` + padding + `x"}`), nil},
 		{"refusal over", nil, apirefusal.AgentError(apicode.AgentGrantEnded, strings.Repeat("x", limit), "SESSION_ENDED")},

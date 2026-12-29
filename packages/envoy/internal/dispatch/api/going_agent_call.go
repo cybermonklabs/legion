@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest) (answer agentwire.CallAnswer, refusal *apirefusal.AgentRefusal) {
+func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest) (answer agentwire.CallAnswer, refusal *agentwire.Error) {
 	if refusal := goingRunID(request.Run, request.LeaseToken); refusal != nil {
 		return answer, refusal
 	}
@@ -52,7 +52,7 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 		err := a.s.deps.Store.Pool.QueryRow(ctx, `select coalesce((select state = 'approved'
 			from going_plans where run_id = $1::uuid order by plan desc limit 1), false)`, request.Run).Scan(&approved)
 		if err != nil {
-			return answer, goingWorkerError(agentwire.CallCall, request.Run, err)
+			return answer, a.s.goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 		if approved {
 			return answer, goingAgentRefusal(apicode.AgentCallRefused, "run the approved rows before making another decision")
@@ -79,20 +79,20 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 	return answer, nil
 }
 
-func (a *AgentListener) authorizeCall(ctx context.Context, request agentwire.CallRequest) (resolvedCaller, *apirefusal.AgentRefusal) {
+func (a *AgentListener) authorizeCall(ctx context.Context, request agentwire.CallRequest) (resolvedCaller, *agentwire.Error) {
 	return a.authorizeCallWith(ctx, a.s.deps.Store.Pool, request, a.s.goingGrantCaller)
 }
 
-func (a *AgentListener) authorizeCallOn(ctx context.Context, q queryer, request agentwire.CallRequest, hold bool) (resolvedCaller, *apirefusal.AgentRefusal) {
+func (a *AgentListener) authorizeCallOn(ctx context.Context, q queryer, request agentwire.CallRequest, hold bool) (resolvedCaller, *agentwire.Error) {
 	return a.authorizeCallWith(ctx, q, request, func(ctx context.Context, run string, budgetEnds time.Time) (resolvedCaller, error) {
 		return a.s.goingGrantCallerOn(ctx, q, run, budgetEnds, hold)
 	})
 }
 
-func (a *AgentListener) authorizeCallWith(ctx context.Context, q queryer, request agentwire.CallRequest, grant func(context.Context, string, time.Time) (resolvedCaller, error)) (resolvedCaller, *apirefusal.AgentRefusal) {
+func (a *AgentListener) authorizeCallWith(ctx context.Context, q queryer, request agentwire.CallRequest, grant func(context.Context, string, time.Time) (resolvedCaller, error)) (resolvedCaller, *agentwire.Error) {
 	lease, err := goingrun.ReadLease(ctx, q, request.Run, request.LeaseToken)
 	if err != nil {
-		return resolvedCaller{}, goingWorkerError(agentwire.CallCall, request.Run, err)
+		return resolvedCaller{}, a.s.goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	caller, err := grant(ctx, request.Run, lease.BudgetEnds)
 	var ended goingGrantEnded
@@ -104,17 +104,17 @@ func (a *AgentListener) authorizeCallWith(ctx context.Context, q queryer, reques
 	case errors.Is(err, identity.ErrSignInUnavailable):
 		return resolvedCaller{}, goingAgentRefusal(apicode.AgentSignInUnavailable, "the server could not confirm the person's sign-in")
 	case err != nil:
-		return resolvedCaller{}, goingAgentFailed(agentwire.CallCall, err)
+		return resolvedCaller{}, a.s.goingAgentFailed(agentwire.CallCall, err)
 	case !caller.actor.SameAs(model.Actor{Kind: "user", ID: lease.Login}):
 		return resolvedCaller{}, goingAgentRefusal(apicode.AgentGrantEnded, "the grant does not name the run's owner")
 	}
 	if _, err := goingrun.ReadLease(ctx, q, request.Run, request.LeaseToken); err != nil {
-		return resolvedCaller{}, goingWorkerError(agentwire.CallCall, request.Run, err)
+		return resolvedCaller{}, a.s.goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	return caller, nil
 }
 
-func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.CallRequest, woken <-chan struct{}) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
+func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.CallRequest, woken <-chan struct{}) (agentwire.CallAnswer, *agentwire.Error) {
 	input := request.Decision
 	if input == nil || len(input.Questions) == 0 || len(input.State) == 0 {
 		return agentwire.CallAnswer{}, goingAgentRefusal(apicode.AgentBadRequest, "a decision needs state and typed questions")
@@ -129,7 +129,7 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 	case errors.Is(err, goingrun.ErrDecisionTimeBudget):
 		return agentwire.CallAnswer{}, goingAgentRefusal(apicode.AgentTimeBudget, "%s", goingrun.ErrDecisionTimeBudget.Error())
 	case err != nil:
-		return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
+		return agentwire.CallAnswer{}, a.s.goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	running, cancel := context.WithTimeout(ctx, remaining)
 	defer cancel()
@@ -164,7 +164,7 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 		return agentwire.CallAnswer{}, refusal
 	}
 	if err != nil {
-		var refused *apirefusal.AgentRefusal
+		var refused *agentwire.Error
 		if errors.As(err, &refused) {
 			return agentwire.CallAnswer{}, refused
 		}
@@ -183,7 +183,7 @@ func goingAgentReadRoute(pattern string) bool {
 	return false
 }
 
-func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
+func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
 	if request.Row != nil || goingWriteTool(request.Tool) {
 		return a.callApprovedRow(ctx, request, caller)
 	}
@@ -194,12 +194,12 @@ func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallReq
 	answer := a.serveRead(ctx, caller, path)
 	if request.Tool == agentwire.ReadRoster {
 		answer, err := a.s.goingRosterTold(ctx, caller.actor, answer)
-		return answer, goingWorkerError(agentwire.CallCall, request.Run, err)
+		return answer, a.s.goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	return answer, nil
 }
 
-func (a *AgentListener) readPath(ctx context.Context, request agentwire.CallRequest) (string, *apirefusal.AgentRefusal) {
+func (a *AgentListener) readPath(ctx context.Context, request agentwire.CallRequest) (string, *agentwire.Error) {
 	var path string
 	switch request.Tool {
 	case "dispatch_whoami":
@@ -216,7 +216,7 @@ func (a *AgentListener) readPath(ctx context.Context, request agentwire.CallRequ
 			return "", goingAgentRefusal(apicode.AgentBadRequest, "a read's arguments must be a JSON object")
 		}
 		if err := a.s.goingPageArguments(ctx, request.Run, request.Tool, &args); err != nil {
-			return "", goingWorkerError(agentwire.CallCall, request.Run, err)
+			return "", a.s.goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 		switch {
 		case request.Tool == agentwire.ReadProgress && text.IsIssueKey(args.Issue):
@@ -236,7 +236,7 @@ func (a *AgentListener) readPath(ctx context.Context, request agentwire.CallRequ
 	return path, nil
 }
 
-func (a *AgentListener) checkSavedRead(ctx context.Context, caller resolvedCaller, run, tool string, args json.RawMessage, saved []byte, checked map[string]bool) *apirefusal.AgentRefusal {
+func (a *AgentListener) checkSavedRead(ctx context.Context, caller resolvedCaller, run, tool string, args json.RawMessage, saved []byte, checked map[string]bool) *agentwire.Error {
 	req := agentwire.CallRequest{Run: run, Tool: tool, Arguments: args}
 	path, refusal := a.readPath(ctx, req)
 	if refusal != nil {
@@ -250,7 +250,7 @@ func (a *AgentListener) checkSavedRead(ctx context.Context, caller resolvedCalle
 	}
 	answer := a.serveRead(ctx, caller, path)
 	if err := ctx.Err(); err != nil {
-		return goingAgentFailed(agentwire.CallCall, err)
+		return a.s.goingAgentFailed(agentwire.CallCall, err)
 	}
 	if answer.Status == 0 || answer.Status >= http.StatusInternalServerError {
 		return goingAgentRefusal(apicode.AgentCallFailed, "could not re-read a saved evidence source (status %d)", answer.Status)
@@ -261,7 +261,7 @@ func (a *AgentListener) checkSavedRead(ctx context.Context, caller resolvedCalle
 	if tool == agentwire.ReadRoster {
 		answer, err := a.s.goingRosterTold(ctx, caller.actor, answer)
 		if err != nil {
-			return goingAgentFailed(agentwire.CallCall, err)
+			return a.s.goingAgentFailed(agentwire.CallCall, err)
 		}
 		if answer.Cut || !sameGoingRoster(saved, answer.Body) {
 			return goingAgentRefusal(apicode.AgentCallRefused, "the saved view of roster claims cannot be reused; read the current roster")

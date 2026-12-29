@@ -13,6 +13,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/dispatchwire",
+        "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/apicode",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -32,6 +33,7 @@ go_test(
     deps = [
         ":apirefusal",
         "//packages/envoy/dispatchwire",
+        "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/githubapp",
