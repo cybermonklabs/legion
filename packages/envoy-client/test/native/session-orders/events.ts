@@ -1,0 +1,230 @@
+import type { SessionMailRequest } from "@legion/contracts/envoy-native";
+import { RESTORES, restores, stores, storesAgain, storesGap } from "./stored";
+import { HIDDEN, KEPT, RIGHTS, SEEN, SESSION, sees } from "./wire";
+import type { World } from "./world";
+
+export const FIRST_TOPIC = "notifications.dispatch.ACME-1.>";
+export const NEXT_TOPIC = "notifications.dispatch.ACME-2.>";
+export const THIRD_TOPIC = "notifications.dispatch.ACME-3.>";
+const LATER_MS = 3_000;
+const WAIT_MS = 2_000;
+
+const VERBS = ["mail", "list", "receipt", "refuse", "heartbeat"] as const;
+const FATES = ["is answered", "is answered late", "gets its late answer"] as const;
+
+const OTHER_EVENTS = [
+  "a copy comes live",
+  "a copy is stored, and its live copy is lost",
+  "a copy is stored, and its live copy is late",
+  "a late live copy comes",
+  "a copy of another project is stored",
+  "a message gets a second number",
+  "a gap is stored",
+  "mail is answered with more",
+  "mail is answered with a wait",
+  "an older mail is answered",
+  "list is answered, and its topics have to wait",
+  "the host handles the oldest",
+  "the host handles the newest",
+  "the host puts off the oldest",
+  "the host puts off the newest",
+  "the host refuses the oldest",
+  "the host changes a topic",
+  "the host changes another topic",
+  "the connection breaks",
+  "a connection stands",
+  "a new connection takes the place of the old one",
+  "the rights grow",
+  "the rights shrink",
+  "time passes",
+] as const;
+
+export type OrderEvent =
+  | (typeof OTHER_EVENTS)[number]
+  | `${(typeof VERBS)[number]} ${(typeof FATES)[number]}`
+  | `${(typeof RESTORES)[number]} are restored`;
+
+export const EVENTS: readonly OrderEvent[] = [
+  ...OTHER_EVENTS,
+  ...VERBS.flatMap((verb) => FATES.map((fate) => `${verb} ${fate}` as const)),
+  ...RESTORES.map((what) => `${what} are restored` as const),
+];
+
+function wayOf(world: World, kind: "request" | "answer", verb: string, isOldest = false): number {
+  const fits = world.ways.flatMap((way, at) =>
+    way.kind === kind &&
+    way.verb === verb &&
+    (kind === "answer" || way.link.name === world.link?.name)
+      ? [at]
+      : []
+  );
+  return (isOldest || kind === "answer" ? fits[0] : fits.at(-1)) ?? -1;
+}
+
+/** @internal Plays one event in this world, or says that it cannot come now. */
+export function play(world: World, event: OrderEvent): boolean {
+  const { host, link, level } = world;
+  switch (event) {
+    case "a copy comes live":
+      stores(world, sees(level, SEEN) ? SEEN : KEPT, "comes");
+      return true;
+    case "a copy is stored, and its live copy is lost":
+      stores(world, sees(level, SEEN) ? SEEN : KEPT, "lost");
+      return true;
+    case "a copy is stored, and its live copy is late":
+      if (link === undefined) return false;
+      stores(world, sees(level, SEEN) ? SEEN : KEPT, "late");
+      return true;
+    case "a late live copy comes": {
+      const at = world.ways.findIndex(({ kind }) => kind === "live");
+      if (at === -1) return false;
+      world.comes(at);
+      return true;
+    }
+    case "a copy of another project is stored":
+      stores(world, HIDDEN, "comes");
+      return true;
+    case "a message gets a second number":
+      return storesAgain(world);
+    case "a gap is stored":
+      storesGap(world);
+      return true;
+    case "mail is answered with more":
+    case "mail is answered with a wait": {
+      const at = wayOf(world, "request", "mail");
+      if (at === -1) return false;
+      return event.endsWith("more") ? servesOne(world, at) : servesWait(world, at);
+    }
+    case "an older mail is answered": {
+      const at = wayOf(world, "request", "mail", true);
+      if (at === wayOf(world, "request", "mail")) return false;
+      world.serves(at);
+      return true;
+    }
+    case "list is answered, and its topics have to wait": {
+      const at = wayOf(world, "request", "list");
+      if (at === -1) return false;
+      judgesTopics(world, false);
+      world.serves(at);
+      return true;
+    }
+    case "the host handles the oldest":
+      return says(world, 0, "handled");
+    case "the host handles the newest":
+      return host.open.length > 1 && says(world, host.open.length - 1, "handled");
+    case "the host puts off the oldest":
+      return says(world, 0, "not-now");
+    case "the host puts off the newest":
+      return host.open.length > 1 && says(world, host.open.length - 1, "not-now");
+    case "the host refuses the oldest":
+      return host.open[0]?.item.kind === "message" && says(world, 0, "never");
+    case "the host changes a topic":
+      world.changes(NEXT_TOPIC);
+      return true;
+    case "the host changes another topic":
+      world.changes(THIRD_TOPIC);
+      return true;
+    case "the connection breaks":
+      if (link === undefined) return false;
+      world.breaks();
+      return true;
+    case "a connection stands":
+      if (link !== undefined) return false;
+      world.connects();
+      return true;
+    case "a new connection takes the place of the old one":
+      if (link === undefined) return false;
+      world.connects();
+      return true;
+    case "the rights grow":
+      if (level + 1 >= RIGHTS.length) return false;
+      world.turns(level + 1);
+      return true;
+    case "the rights shrink":
+      if (level === 0) return false;
+      world.turns(level - 1);
+      return true;
+    case "time passes": {
+      const at = world.next();
+      if (at === undefined) return false;
+      world.passes(at);
+      return true;
+    }
+    default:
+      return playFrame(world, event);
+  }
+}
+
+function readFrom(world: World, at: number): bigint | undefined {
+  const way = world.ways[at];
+  if (way === undefined || way.kind === "live" || way.verb !== "mail") return undefined;
+  const { mailbox_id, after } = way.request.request as SessionMailRequest;
+  if (mailbox_id !== undefined && mailbox_id !== world.store) return undefined;
+  return after.get(SESSION) ?? world.service.place(SESSION).seq;
+}
+
+function servesOne(world: World, at: number): boolean {
+  const { copies, host, level } = world;
+  const from = readFrom(world, at);
+  if (from === undefined) return false;
+  const next = copies.filter(
+    ({ id, store, seq, project }) =>
+      store === world.store && seq > from && sees(level, project) && !host.refused.has(id)
+  );
+  if (next.length < 2) return false;
+  world.own.gives(1, () => world.serves(at));
+  return true;
+}
+
+function servesWait(world: World, at: number): boolean {
+  const { last, service } = world;
+  const from = readFrom(world, at);
+  if (from === undefined || last <= from) return false;
+  service.hold(last, WAIT_MS);
+  world.arrives(at);
+  world.service.hold(last);
+  world.comes(world.ways.length - 1);
+  return true;
+}
+
+function playFrame(world: World, event: OrderEvent): boolean {
+  const what = RESTORES.find((what) => event === `${what} are restored`);
+  if (what !== undefined) {
+    if (world.restored.length > 0) return false;
+    restores(world, what);
+    return true;
+  }
+  const verb = VERBS.find((verb) => event.startsWith(`${verb} `));
+  if (verb === undefined) throw new Error(`no event is ${event}`);
+  if (event.endsWith("gets its late answer")) {
+    const at = wayOf(world, "answer", verb);
+    if (at === -1) return false;
+    world.comes(at);
+    return true;
+  }
+  if (verb === "heartbeat") {
+    if (world.link === undefined) return false;
+    world.beat();
+  }
+  const at = wayOf(world, "request", verb);
+  if (at === -1) return false;
+  if (verb === "list") judgesTopics(world, true);
+  if (event.endsWith("late")) world.arrives(at);
+  else world.serves(at);
+  return true;
+}
+
+function says(world: World, at: number, word: Parameters<World["says"]>[1]): boolean {
+  if (world.host.open.length === 0) return false;
+  world.says(at, word);
+  return true;
+}
+
+/** @internal While it cannot judge them, the service puts each topic that a list names anew into `later`. */
+export function judgesTopics(world: World, isAble: boolean): void {
+  if (world.canJudgeTopics === isAble) return;
+  world.canJudgeTopics = isAble;
+  for (const topic of [FIRST_TOPIC, NEXT_TOPIC, THIRD_TOPIC]) {
+    world.service.topic(topic, isAble ? undefined : { later: LATER_MS });
+  }
+}
