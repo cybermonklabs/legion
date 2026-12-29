@@ -792,47 +792,41 @@ func TestAHolderThatLostItsKeyCommitsNoWrite(t *testing.T) {
 func TestAHolderWhoseKeyWasReleasedSinceLeavesTheNextHolderAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name        string
-		commitsLate bool
-		ends        func(s *server, w http.ResponseWriter, r *http.Request, committed error)
+		name   string
+		ends   func(s *server, w http.ResponseWriter, r *http.Request, write rigWrite)
+		status int
 	}{
-		{"it_commits_its_write", true, func(s *server, w http.ResponseWriter, r *http.Request, committed error) {
-			if committed != nil {
-				s.writeHandlerError(w, r, committed)
+		{"it_commits_its_write", func(s *server, w http.ResponseWriter, r *http.Request, write rigWrite) {
+			if err := write(r.Context(), nil); err != nil {
+				s.writeHandlerError(w, r, err)
 				return
 			}
 			answerRun(1, w, r)
-		}},
-		{"it_says_that_it_lost_its_key", false, func(s *server, w http.ResponseWriter, r *http.Request, committed error) {
-			s.writeHandlerError(w, r, committed)
-		}},
-		{"it_answers_a_refusal_of_its_own", false, func(_ *server, w http.ResponseWriter, _ *http.Request, _ error) {
+		}, http.StatusConflict},
+		{"it_says_that_it_lost_its_key", func(s *server, w http.ResponseWriter, r *http.Request, _ rigWrite) {
+			s.writeHandlerError(w, r, errRequestKeyTakenOver)
+		}, http.StatusConflict},
+		{"it_answers_a_refusal_of_its_own", func(_ *server, w http.ResponseWriter, _ *http.Request, _ rigWrite) {
 			WriteJSON(w, http.StatusBadRequest, errorBody{Code: "OF_THE_OLD_HOLDER", Error: "the old holder refuses"})
-		}},
-		{"it_fails", false, func(s *server, w http.ResponseWriter, r *http.Request, _ error) {
+		}, http.StatusBadRequest},
+		{"it_fails", func(s *server, w http.ResponseWriter, r *http.Request, _ rigWrite) {
 			s.writeHandlerError(w, r, errors.New("the old holder fails"))
-		}},
+		}, http.StatusInternalServerError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			const key = "released-since"
-			oldHolds, newHolds := make(chan struct{}), make(chan struct{})
-			commitOld, letOldCommit := heldUntilReleased(t)
-			answerOld, letOldAnswer := heldUntilReleased(t)
+			oldRuns, newHolds := make(chan struct{}), make(chan struct{})
+			endOld, letOldEnd := heldUntilReleased(t)
 			commitNew, letNewCommit := heldUntilReleased(t)
-			oldCommit := make(chan error, 1)
 			rig := newWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite) {
 				s := &server{}
 				var err error
 				switch run {
 				case 1:
-					err = write(r.Context(), func() {
-						close(oldHolds)
-						<-commitOld
-					})
-					oldCommit <- err
-					<-answerOld
-					tc.ends(s, w, r, err)
+					close(oldRuns)
+					<-endOld
+					tc.ends(s, w, r, write)
 					return
 				case 2:
 					err = errors.New("the repeat fails before it writes")
@@ -858,7 +852,7 @@ func TestAHolderWhoseKeyWasReleasedSinceLeavesTheNextHolderAlone(t *testing.T) {
 			}
 
 			old := send()
-			testwait.Receive(t, "the old holder to hold its write", oldHolds)
+			testwait.Receive(t, "the old holder to run", oldRuns)
 			seedExec(t, rig.database, "lapse the old holder's lease", `update request_keys set leased_at = now() - interval '2 minutes'`)
 			if repeat := awaitResponse(t, send()); repeat.Code != http.StatusInternalServerError {
 				t.Fatalf("the repeat that fails: HTTP %d %s, want 500", repeat.Code, repeat.Body)
@@ -866,22 +860,12 @@ func TestAHolderWhoseKeyWasReleasedSinceLeavesTheNextHolderAlone(t *testing.T) {
 			if rows := countRequestKeys(t, rig.database); rows != 0 {
 				t.Fatalf("the failed repeat left %d key rows, want its key released", rows)
 			}
-			if !tc.commitsLate {
-				letOldCommit()
-				if err := testwait.Receive(t, "the old holder's commit result", oldCommit); !errors.Is(err, errRequestKeyTakenOver) {
-					t.Fatalf("the old holder's commit = %v, want %v", err, errRequestKeyTakenOver)
-				}
-			}
 			next := send()
 			testwait.Receive(t, "the next holder to hold its write", newHolds)
-			letOldCommit()
-			if tc.commitsLate {
-				if err := testwait.Receive(t, "the old holder's commit result", oldCommit); !errors.Is(err, errRequestKeyTakenOver) {
-					t.Errorf("the old holder's commit = %v, want %v", err, errRequestKeyTakenOver)
-				}
+			letOldEnd()
+			if ended := awaitResponse(t, old); ended.Code != tc.status {
+				t.Errorf("the old holder: HTTP %d %s, want %d", ended.Code, ended.Body, tc.status)
 			}
-			letOldAnswer()
-			awaitResponse(t, old)
 			beside := awaitResponse(t, send())
 			if code, _ := refusalOf(t, beside); beside.Code != http.StatusConflict || code != contracts.IdempotencyKeyInFlight {
 				t.Errorf("a repeat beside the next holder: HTTP %d %s, want 409 %s", beside.Code, beside.Body, contracts.IdempotencyKeyInFlight)

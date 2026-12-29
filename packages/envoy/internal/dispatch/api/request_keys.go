@@ -906,6 +906,11 @@ func (s *server) lookUpRequestKeyAnswers(ctx context.Context, w http.ResponseWri
 	return answers, false
 }
 
+// claimAttempt gives each claim the number of its own transaction. A release deletes the key's row, so
+// a count from 1 would come back, and a run that outlived its lease would pass for the next holder. The
+// cut keeps the number in the column's int4.
+const claimAttempt = "1 + txid_current() % 1073741824"
+
 func (s *server) claimRequestKey(
 	w http.ResponseWriter, r *http.Request, login, key, digest string, route keyedRoute,
 ) (claim requestKeyClaim, answered bool) {
@@ -916,11 +921,9 @@ func (s *server) claimRequestKey(
 	for range keyedClaimTries {
 		claim = requestKeyClaim{login: login, key: key}
 		recovery = nil
-		// A release deletes the row, so attempts that began at 1 would come back: a run that outlived its
-		// lease would then match the next row of its key. No later transaction has this one's id.
 		err := pool.QueryRow(ctx, `
 			insert into request_keys (login, idempotency_key, request_digest, method, path, attempt)
-			values ($1, $2, $3, $4, $5, 1 + txid_current() % 1073741824)
+			values ($1, $2, $3, $4, $5, `+claimAttempt+`)
 			on conflict do nothing
 			returning attempt
 		`, login, key, digest, r.Method, r.URL.Path).Scan(&claim.attempt)
@@ -955,27 +958,27 @@ func (s *server) claimRequestKey(
 			continue
 		}
 		recovery = held.recovery
-		var tag pgconn.CommandTag
 		if route.resumes {
-			tag, err = pool.Exec(ctx, `
-				update request_keys set attempt = attempt + 1, leased_at = now()
+			err = pool.QueryRow(ctx, `
+				update request_keys set attempt = `+claimAttempt+`, leased_at = now()
 				where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
 				  and (recovery is null or not coalesce((recovery->>'`+pointFinished+`')::boolean, false))
-			`, login, key, held.attempt)
+				returning attempt
+			`, login, key, held.attempt).Scan(&claim.attempt)
 		} else {
-			tag, err = pool.Exec(ctx, `
-				update request_keys set attempt = attempt + 1, leased_at = now()
+			err = pool.QueryRow(ctx, `
+				update request_keys set attempt = `+claimAttempt+`, leased_at = now()
 				where login = $1 and idempotency_key = $2 and attempt = $3
 				  and status is null and recovery is null and committed_at is null
-			`, login, key, held.attempt)
+				returning attempt
+			`, login, key, held.attempt).Scan(&claim.attempt)
 		}
-		if err != nil {
+		if err == nil {
+			return claim, false
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
 			s.refuseKeyed(w, r, route, fmt.Errorf("take over an idempotency key: %w", err), nil)
 			return claim, true
-		}
-		if tag.RowsAffected() == 1 {
-			claim.attempt = held.attempt + 1
-			return claim, false
 		}
 	}
 	s.writeKeyInFlight(w, r, route, key, recovery)

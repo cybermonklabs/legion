@@ -944,7 +944,7 @@ func TestIncludeParentPatchResumesAfterTheNamedStep(t *testing.T) {
 	if got := changedOf(t, answer); !slices.Equal(got, []string{named + " todo under " + parent}) {
 		t.Fatalf("retry changed entries: %v, want only %s in todo under %s", got, named, parent)
 	}
-	if recovered := rig.keyRow(t, key); recovered.attempt != held.attempt+1 || recovered.point == nil || !recovered.point.Finished {
+	if recovered := rig.keyRow(t, key); recovered.attempt == held.attempt || recovered.point == nil || !recovered.point.Finished {
 		t.Fatalf("the retry left %+v with recovery point %+v; want the second attempt to finish", recovered, recovered.point)
 	}
 	rig.requireIssue(t, parent, "backlog", "")
@@ -2136,8 +2136,8 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		if recipients := decodeBody[struct{ writeRecipientFields }](t, repeat).Recipients; recipients == nil || recipients.Known {
 			t.Errorf("%s repeated past the lease answered the recipients %+v, want an unknown audience", write, recipients)
 		}
-		if held := rig.keyRow(t, key); held.attempt != stopped+1 || !held.point.Finished || !slices.Equal(held.pointKeys(), []string{first, second, named}) {
-			t.Errorf("the key holds attempt %d and the point %+v, want attempt %d with every entry, marked", held.attempt, held.point, stopped+1)
+		if held := rig.keyRow(t, key); held.attempt == stopped || !held.point.Finished || !slices.Equal(held.pointKeys(), []string{first, second, named}) {
+			t.Errorf("the key holds attempt %d and the point %+v, want an attempt after %d with every entry, marked", held.attempt, held.point, stopped)
 		}
 		if stopped := resume(); stopped.Code != http.StatusConflict {
 			t.Errorf("the stopped run went on and answered %d %s, want 409", stopped.Code, stopped.Body.String())
@@ -2175,8 +2175,8 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		resumeFirst := rig.stopAfterStep(t, write, key, 0)
 		stopped := rig.lapse(t, key)
 		resumeSecond := rig.stopAfterStep(t, write, key, 0)
-		if held := rig.keyRow(t, key); held.attempt != stopped+1 || !slices.Equal(held.pointKeys(), children[:2]) {
-			t.Fatalf("the second run left attempt %d with the point %+v, want attempt %d with the first two children's entries", held.attempt, held.point, stopped+1)
+		if held := rig.keyRow(t, key); held.attempt == stopped || !slices.Equal(held.pointKeys(), children[:2]) {
+			t.Fatalf("the second run left attempt %d with the point %+v, want an attempt after %d with the first two children's entries", held.attempt, held.point, stopped)
 		}
 		rig.lapse(t, key)
 		requireStatusChange(t, write.String()+" repeated a second time", rig.keyedStatusChange(t, write, key), http.StatusOK, wantAnswer(
@@ -2315,8 +2315,8 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		if err != nil || !slices.Equal(appended, []string{named + " comment.created"}) {
 			t.Errorf("the repeat appended %q (%v), want the comment.created of %s alone: no step was left", appended, err, named)
 		}
-		if held := rig.keyRow(t, key); held.attempt != stopped+1 || !held.point.Finished {
-			t.Errorf("the key holds attempt %d and the point %+v, want attempt %d, marked", held.attempt, held.point, stopped+1)
+		if held := rig.keyRow(t, key); held.attempt == stopped || !held.point.Finished {
+			t.Errorf("the key holds attempt %d and the point %+v, want an attempt after %d, marked", held.attempt, held.point, stopped)
 		}
 		if stopped := resume(); stopped.Code != http.StatusConflict || refusalCode(stopped.Body.Bytes()) != contracts.IdempotencyKeyInFlight {
 			t.Errorf("the stopped run went on and answered %d %s, want 409 %s: its mark found the key taken over",
