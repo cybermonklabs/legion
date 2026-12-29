@@ -192,7 +192,7 @@ func TestTheRefreshStoresIssuesOfTenThousandClaimChanges(t *testing.T) {
 	if err := admin.Exec(t.Context(), "ALTER USER "+telemetrytest.Schema.User+" SETTINGS max_memory_usage = "+strconv.Itoa(refreshLimit)); err != nil {
 		t.Fatal(err)
 	}
-	refreshReads(t, store)
+	markRefreshReads(t, store)
 	refreshTimeline(t, store)
 	t.Logf("the refresh of the 20 issues: %d bytes at its peak", refreshPeak(t, store))
 	if got := count(t, store, "SELECT count() FROM events.issue_timeline_rows FINAL WHERE project = 'CLM' AND notEmpty(segments)"); got != 20 {

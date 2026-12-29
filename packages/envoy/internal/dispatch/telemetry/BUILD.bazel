@@ -69,6 +69,7 @@ CONTAINER_PARTS = {
         "TestLegionReaderReadsTheDeploysOfAPublicProjectAlone",
     ],
     "telemetry_containers_timeline_refresh_test": [
+        "TestFollowsEachChangePartsTileTheSteps",
         "TestTheStoredTimelineFollowsEachChangeBehindItsMark",
         "TestTheStoredTimelineFollowsEachChangeOfACredit",
         "TestTheStoredTimelineFollowsEachChangeOfADefault",

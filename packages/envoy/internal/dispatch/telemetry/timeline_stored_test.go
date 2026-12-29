@@ -2,6 +2,7 @@ package telemetry_test
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"maps"
 	"os"
@@ -424,6 +425,19 @@ func TestFollowsEachChangePartsTileTheSteps(t *testing.T) {
 	unrun["TestTheStoredTimelineFollowsEachChangeOfAThirdTesterVisit"] = struct{ first, end int }{19, 20}
 	if followsEachChangeDeclared(unrun, followsEachChangePartTests) == "" {
 		t.Error("control: a part no test of this file declares is a part the target runs")
+	}
+	if strings.HasSuffix(os.Getenv("TEST_TARGET"), "//packages/envoy/internal/dispatch/telemetry:telemetry_containers_timeline_refresh_test") &&
+		os.Getenv("TESTBRIDGE_TEST_ONLY") == "" {
+		pattern, err := regexp.Compile(flag.Lookup("test.run").Value.String())
+		if err != nil {
+			t.Fatalf("UNKNOWN: cannot read the Bazel timeline refresh selection: %v", err)
+		}
+		for _, name := range slices.Sorted(maps.Keys(followsEachChangeParts)) {
+			if !pattern.MatchString(name) {
+				part := followsEachChangeParts[name]
+				t.Errorf("the Bazel timeline refresh selection drops %s and its steps [%d, %d)", name, part.first, part.end)
+			}
+		}
 	}
 }
 

@@ -231,8 +231,14 @@ func (v *readsOneIssue) storesEveryIssue() {
 func refreshWhileStale(t *testing.T, store *telemetrytest.Store, limit int) int {
 	t.Helper()
 	refreshes := 0
-	for ; refreshes < limit && staleIssues(t, store) > 0; refreshes++ {
+	stale := staleIssues(t, store)
+	for ; refreshes < limit && stale > 0; refreshes++ {
 		refreshTimeline(t, store)
+		remaining := staleIssues(t, store)
+		if remaining >= stale {
+			t.Fatalf("a fill refresh left %d issues stale after starting with %d, want it to store more issues", remaining, stale)
+		}
+		stale = remaining
 	}
 	return refreshes
 }
@@ -248,17 +254,20 @@ func (v *readsOneIssue) refreshesAfterTheFill() {
 	}
 	bound := quietBound()
 	refreshTimeline(t, store)
-	quiet := refreshReads(t, store)
-	t.Logf("a refresh with no new event read %d rows, bound %d", quiet, bound)
+	quiet, written := refreshReadCounts(t, store, 1)
+	t.Logf("a refresh with no new event read %d rows, bound %d, and wrote %d rows", quiet, bound, written)
 	if quiet > bound {
 		t.Errorf("a refresh with no new event read %d rows, want at most %d", quiet, bound)
+	}
+	if written != 0 {
+		t.Errorf("a refresh with no new event rewrote %d timeline rows, want none", written)
 	}
 	restore := changedView(t, store, "person_waits", "FROM events.project_default_assignees\n",
 		"FROM (SELECT project, event_id, issued_at, JSONExtractString(payload, 'assignee') AS assignee, 1 AS source_rank, 0 AS is_deleted FROM events.dispatch_events "+
 			"WHERE issue_key = '' AND type = 'settings.project_default_assignee.updated')\n")
 	bound = quietBound()
 	refreshTimeline(t, store)
-	whole := refreshReads(t, store)
+	whole, _ := refreshReadCounts(t, store, 1)
 	t.Logf("control: a refresh with no new event over a whole input read %d rows", whole)
 	if whole <= bound {
 		t.Errorf("control: a refresh over the whole of events.dispatch_events' project events read %d rows, want over %d", whole, bound)
@@ -270,7 +279,7 @@ func (v *readsOneIssue) refreshesAfterTheFill() {
 	f.comment("TL-1", "2026-12-10T14:25:00Z", farm, "A note.")
 	f.send(store)
 	refreshTimeline(t, store)
-	one := refreshReads(t, store)
+	one, _ := refreshReadCounts(t, store, 1)
 	t.Logf("a refresh after one new event of TL-1 read %d rows", one)
 	if one*100 >= fill {
 		t.Errorf("a refresh after one new event read %d rows, the fill %d: want under a hundredth", one, fill)
@@ -539,11 +548,12 @@ func firstTimelineVolumeRefresh(t *testing.T, store *telemetrytest.Store) (peak 
 		return got, got == "1"
 	})
 	t.Logf("the server's memory before the fill's refreshes: %s", storeMemory(t, store))
-	refreshReads(t, store)
+	markRefreshReads(t, store)
 	refreshTimeline(t, store)
 	stored := count(t, store, volumeStoredRows)
-	if stale := staleIssues(t, store); stored == 0 || stale == 0 || stored+stale != volumeChangedIssues {
-		t.Fatalf("the first refresh stored %d distinct issues and left %d stale, want a batch stored and the rest of the %d stale", stored, stale, volumeChangedIssues)
+	const batch = 250
+	if stale := staleIssues(t, store); stored != batch || stale != volumeChangedIssues-batch {
+		t.Fatalf("the first refresh stored %d distinct issues and left %d stale, want exactly %d stored and %d stale", stored, stale, batch, volumeChangedIssues-batch)
 	}
 	peak = refreshPeak(t, store)
 	t.Logf("the first refresh's batch of %d issues peaked at %d bytes", stored, peak)
@@ -563,10 +573,10 @@ func checkTimelineVolumeFill(t *testing.T, store *telemetrytest.Store, refreshes
 		t.Fatalf("%d refreshes left %d changed issues without a stored row", refreshes, got)
 	}
 	peak := refreshPeak(t, store)
-	if got := count(t, store, "SELECT count() FROM system.query_log WHERE type = 'QueryFinish' "+refreshLogSinceMark); got != refreshes || peak <= 0 {
-		t.Fatalf("the query log holds %d refresh inserts with a peak of %d bytes, want %d and a measured peak", got, peak, refreshes)
+	if peak <= 0 {
+		t.Fatalf("the query log shows a measured peak of %d bytes for the fill, want a positive peak", peak)
 	}
-	fill := refreshReads(t, store)
+	fill, _ := refreshReadCounts(t, store, refreshes)
 	t.Logf("the stored rows filled in %d refreshes, the %d after the first in %s; they read %d rows and a refresh's peak memory was %d bytes", refreshes, refreshes-1, elapsed, fill, peak)
 	if peak > refreshPeakBound {
 		t.Errorf("a refresh of the fill used %d bytes at its peak, want at most %d", peak, refreshPeakBound)
@@ -582,19 +592,35 @@ func logMemoryAtFailure(t *testing.T, store *telemetrytest.Store) {
 
 const volumeFixtureLogComment = "timeline-volume-fixture"
 
-const refreshLogSinceMark = "AND query_kind = 'Insert' AND query LIKE 'INSERT INTO events.issue_timeline_rows%' " +
+const refreshLogSinceMark = "AND query_kind = 'Insert' AND query LIKE 'INSERT INTO events.issue_timeline_rows (%' " +
+	"AND client_name = 'refreshable materialized view' " +
 	"AND log_comment != '" + volumeFixtureLogComment + "' " +
 	"AND event_time_microseconds > (SELECT ifNull(max(event_time_microseconds), toDateTime64(0, 6)) " +
 	"FROM system.query_log WHERE query LIKE 'SELECT ''refresh mark''%' AND type = 'QueryFinish')"
 
-func refreshReads(t *testing.T, store *telemetrytest.Store) int {
+func refreshReadCounts(t *testing.T, store *telemetrytest.Store, expected int) (readRows, writtenRows int) {
 	t.Helper()
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
 		t.Fatal(err)
 	}
-	rows := count(t, store, "SELECT sum(read_rows) FROM system.query_log WHERE type = 'QueryFinish' "+refreshLogSinceMark)
+	result := store.Query(t, telemetrytest.Admin, "SELECT count(), sum(read_rows), sum(written_rows) "+
+		"FROM system.query_log WHERE type = 'QueryFinish' "+refreshLogSinceMark)
+	fields := strings.Split(result, "\t")
+	if len(fields) != 3 || fields[0] != strconv.Itoa(expected) {
+		t.Fatalf("UNKNOWN: the query log returned %q, want %d completed timeline refresh inserts and their read and written rows", result, expected)
+	}
+	readRows, readErr := strconv.Atoi(fields[1])
+	writtenRows, writeErr := strconv.Atoi(fields[2])
+	if readErr != nil || writeErr != nil {
+		t.Fatalf("UNKNOWN: cannot read the timeline refresh row counts from %q", result)
+	}
+	markRefreshReads(t, store)
+	return readRows, writtenRows
+}
+
+func markRefreshReads(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
 	store.Query(t, telemetrytest.Admin, "SELECT 'refresh mark'")
-	return rows
 }
 
 func refreshPeak(t *testing.T, store *telemetrytest.Store) int {

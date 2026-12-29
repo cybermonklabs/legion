@@ -201,7 +201,7 @@ func TestTheRefreshStoresIssuesOfManyClaimStatesAndWaitsUnder256MiB(t *testing.T
 				t.Fatal(err)
 			}
 		}
-		refreshReads(t, store)
+		markRefreshReads(t, store)
 		refreshTimeline(t, store)
 		peak := refreshPeak(t, store)
 		t.Logf("refresh %d of the %d issues, its definer held to %d bytes: %d bytes at its peak", round, issues, limit, peak)
