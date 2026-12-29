@@ -1,15 +1,7 @@
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { oneForm, RecordReader } from "./envoy-native-record-reader";
-import { HEARTBEAT_REFUSAL_CODE_PATTERN } from "./envoy-native-heartbeat";
-import {
-  compareBytes,
-  isRandomId,
-  number,
-  objectText,
-  quoted,
-  RANDOM_ID_HEX_LENGTH,
-  textBytes,
-} from "./envoy-native-text";
+import { HEARTBEAT_REFUSAL_CODE_PATTERN, requestId } from "./envoy-native-heartbeat";
+import { compareBytes, number, objectText, quoted, textBytes } from "./envoy-native-text";
 
 export const SESSION_CALL_REFUSALS = [
   "unavailable",
@@ -41,9 +33,8 @@ export type SessionCallAnswer<Result> =
   | { readonly request_id: string; readonly result: Result }
   | { readonly request_id: string; readonly refusal: SessionCallRefusal };
 
-export const REQUEST_ID = `${RANDOM_ID_HEX_LENGTH} lowercase hexadecimal characters`;
-export const STORE_ID = `1 to ${SESSION_STORE_ID_MAX_BYTES} letters, digits, dots, hyphens and underscores`;
-export const WORD = "one lowercase word of at most 64 bytes";
+const STORE_ID = `1 to ${SESSION_STORE_ID_MAX_BYTES} letters, digits, dots, hyphens and underscores`;
+const WORD = "one lowercase word of at most 64 bytes";
 
 export const list = (texts: readonly string[]): string => `[${texts.join(",")}]`;
 
@@ -79,15 +70,11 @@ export function isWord(value: unknown): value is string {
   return typeof value === "string" && SESSION_WORD_PATTERN.test(value);
 }
 
-export function requestId(reader: RecordReader): string {
-  return reader.matching("request_id", isRandomId, REQUEST_ID);
-}
-
 export function storeId(reader: RecordReader, key: "mailbox_id" | "log_id"): string {
   return reader.matching(key, (value) => SESSION_STORE_ID_PATTERN.test(value), STORE_ID);
 }
 
-export function readRefusal(reader: RecordReader): SessionCallRefusal {
+function readRefusal(reader: RecordReader): SessionCallRefusal {
   const code = word(reader, "code");
   switch (code) {
     case "unavailable":
@@ -99,7 +86,7 @@ export function readRefusal(reader: RecordReader): SessionCallRefusal {
   }
 }
 
-export function refusalText(refusal: SessionCallRefusal): string {
+function refusalText(refusal: SessionCallRefusal): string {
   const { code, retry_after_ms: retry, mailbox_id: mailbox } = refusal;
   if (!(SESSION_CALL_REFUSALS as readonly string[]).includes(code)) {
     throw new Error(

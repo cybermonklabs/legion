@@ -401,6 +401,8 @@ func TestASessionCallEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 		"neither a page nor a refusal":    neither,
 		"a copy with a short digest":      page(func(c *native.SessionMailCopy) { c.PublicationDigest = "4" }),
 		"a copy with no kind":             page(func(c *native.SessionMailCopy) { c.Kind = "" }),
+		"a later copy past 2^53 - 1":      page(func(c *native.SessionMailCopy) { c.Kind, c.ListSeq = "digest-2", 1<<53 }),
+		"a later copy of no word":         page(func(c *native.SessionMailCopy) { c.Kind = "Later" }),
 		"a case beside another reason":    reason(native.RefuseKindHostRefused, "a_later_one", 0),
 		"a format beside another reason":  reason(native.RefuseKindHostRefused, "", 3),
 		"a refused input with no case":    reason(native.AgentInputRefused, "", 0),

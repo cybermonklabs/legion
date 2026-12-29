@@ -50,8 +50,9 @@ type SessionMailRequest struct {
 }
 
 // SessionMailCopy is one copy of a session's mailbox. Before is the number of the copy before it, and a page is
-// not checked for it. FirstAt is in milliseconds, and Body is the text of the message's envelope. For SessionMailCopyKindTooLarge, Body
-// is an envelope of envoy that says so, and every other field is the message's own. A copy of the kind
+// not checked for it. FirstAt is in milliseconds, and Body is the text of the message's envelope. For
+// SessionMailCopyKindTooLarge, Body is an envelope of envoy that says so, and every other field is the
+// message's own. A copy of the kind
 // SessionMailCopyKindProjectRemoved says that the session may no longer see OriginProject, and has no
 // digest, publisher, mentions, subject or body. HandledElsewhere is empty in a live copy, since only a page
 // knows it, and another word than its constants is read as SessionHandledElsewhereMaybe.
@@ -145,7 +146,7 @@ type SessionPlaces struct {
 	Places    map[string]SessionPlace
 }
 
-// SessionRefuseReason is why a host can never take a copy. Kind is one of the RefuseKind constants or a word of a
+// SessionRefuseReason is why a host can never take a copy. Kind is AgentInputRefused, one of the RefuseKind constants or a word of a
 // later release. Case stands beside AgentInputRefused alone, and may be one of a later release too. Format is the
 // number of the copy's format beside RefuseKindNewerFormat, and 0 where the copy has none.
 type SessionRefuseReason struct {
@@ -166,14 +167,6 @@ type SessionRefuseRequest struct {
 // SessionRefuseStatusNotHere.
 type SessionRefuseResult struct {
 	Status string
-}
-
-func (r *recordReader) requestID() string {
-	id := r.matching("request_id", isRandomID, "32 lowercase hexadecimal characters")
-	if r.failed() != nil {
-		return ""
-	}
-	return id
 }
 
 func (r *recordReader) storeID(key string) string {
@@ -218,8 +211,15 @@ func (o *markObject) ownLogID(own, logID string) *markObject {
 	return o
 }
 
-func (r *recordReader) sessionHandled(logID string) *SessionHandled {
-	return &SessionHandled{LogID: logID, LogSeq: r.integerWithin("log_seq", 1, JSONSequenceMax), MessageID: r.digest("message_id")}
+func (r *recordReader) sessionHandled(key, logID string) *SessionHandled {
+	handled := r.object(key, r.fields[key])
+	return &SessionHandled{
+		LogID: handled.ownLogID(logID), LogSeq: handled.integerWithin("log_seq", 1, JSONSequenceMax), MessageID: handled.digest("message_id"),
+	}
+}
+
+func (h SessionHandled) object(logID string) *markObject {
+	return newMarkObject().ownLogID(h.LogID, logID).number("log_seq", h.LogSeq).text("message_id", h.MessageID)
 }
 
 func (r *recordReader) sessionPlaces(key, logID string) map[string]SessionPlace {
@@ -251,10 +251,12 @@ func placesObject(places map[string]SessionPlace, logID string) *markObject {
 	})
 }
 
-func (r *recordReader) sessionGaps() []SessionMailGap {
-	values := r.array("gaps")
-	gaps := make([]SessionMailGap, 0, len(values))
+func (r *recordReader) sessionGaps(values []json.RawMessage) []SessionMailGap {
+	gaps := []SessionMailGap{}
 	for i, value := range values {
+		if r.failed() != nil {
+			break
+		}
 		gap := r.object("gap "+strconv.Itoa(i), value)
 		g := SessionMailGap{Kind: gap.sessionWord("kind"), Session: gap.session("session"), MailboxID: gap.storeID("mailbox_id")}
 		if gap.has("last_lost") {
@@ -480,8 +482,10 @@ func (r *recordReader) sessionPage() SessionMailPage {
 		}
 		p.RetryAfterMs = r.integerWithin("retry_after_ms", 1, JSONSequenceMax)
 	}
-	p.MailboxID, p.Gaps = r.storeID("mailbox_id"), r.sessionGaps()
-	r.atMost(SessionMailPageMaxGaps, "gaps", len(p.Gaps))
+	p.MailboxID = r.storeID("mailbox_id")
+	gaps := r.array("gaps")
+	r.atMost(SessionMailPageMaxGaps, "gaps", len(gaps))
+	p.Gaps = r.sessionGaps(gaps)
 	again := r.array("given_again")
 	r.atMost(SessionMailPageMaxGivenAgain, "copies given again", len(again))
 	for i, value := range again {
@@ -491,8 +495,7 @@ func (r *recordReader) sessionPage() SessionMailPage {
 		p.GivenAgain = append(p.GivenAgain, r.object(fmt.Sprintf("copy %d given again", i), value).sessionCopy(0, p.LogID))
 	}
 	if r.has("host_handled") {
-		handled := r.object("host_handled", r.fields["host_handled"])
-		p.HostHandled = handled.sessionHandled(handled.ownLogID(p.LogID))
+		p.HostHandled = r.sessionHandled("host_handled", p.LogID)
 	}
 	if len(p.Through) == 0 && !p.More && !r.has("retry_after_ms") {
 		r.fail("the page names no mailbox, and neither more nor a wait")
@@ -520,22 +523,16 @@ func (r *recordReader) sessionPage() SessionMailPage {
 // DecodeSessionMailAnswer reads the answer to a session's read of its mail. Two faults only the session can
 // see, since they rest on its request: More with no Through above its After, and a page that does not name
 // the session's own mailbox and has neither More nor a wait. A copy that cannot be read takes nothing from
-// the others: it has a Fault.
+// the others: it has a Fault. Only a text that is no strict JSON, as one with a lone surrogate, is refused as a
+// whole.
 func DecodeSessionMailAnswer(raw []byte) (SessionCallAnswer[SessionMailPage], error) {
 	return decodeSessionAnswer("session mail answer", raw, (*recordReader).sessionPage)
 }
 
 // EncodeSessionMailAnswer is the text of a. A copy that has a Fault, or whose Kind is none of the
 // SessionMailCopyKind constants, is written by its name and its Kind alone, so that a session refuses that one
-// and gets the others. A copy with neither a Kind nor a Fault is an error: nobody has said what it is.
+// and gets the others. A copy without a Fault that a session could not read is an error.
 func EncodeSessionMailAnswer(a SessionCallAnswer[SessionMailPage]) ([]byte, error) {
-	if p := a.Result; p != nil {
-		for _, c := range slices.Concat(p.GivenAgain, p.Copies) {
-			if c.Kind == "" && c.Fault == "" {
-				return nil, fmt.Errorf("native: the copy %d has neither a kind nor a fault", c.Seq)
-			}
-		}
-	}
 	return encodeSessionAnswer(a, SessionMailPage.object, func(raw []byte) (SessionCallAnswer[SessionMailPage], error) {
 		read, err := DecodeSessionMailAnswer(raw)
 		if err != nil || a.Result == nil {
@@ -543,7 +540,7 @@ func EncodeSessionMailAnswer(a SessionCallAnswer[SessionMailPage]) ([]byte, erro
 		}
 		copies := slices.Concat(read.Result.GivenAgain, read.Result.Copies)
 		for i, given := range slices.Concat(a.Result.GivenAgain, a.Result.Copies) {
-			if given.whole() == nil && copies[i].whole() != nil {
+			if given.Fault == "" && copies[i].Fault != "" {
 				return read, copies[i].whole()
 			}
 		}
@@ -560,7 +557,7 @@ func (p SessionMailPage) object() *markObject {
 	copyText := func(c SessionMailCopy) []byte { return c.json(p.LogID) }
 	o.raw("gaps", markList(p.Gaps, SessionMailGap.json)).raw("given_again", markList(p.GivenAgain, copyText))
 	if h := p.HostHandled; h != nil {
-		o.object("host_handled", newMarkObject().ownLogID(h.LogID, p.LogID).number("log_seq", h.LogSeq).text("message_id", h.MessageID))
+		o.object("host_handled", h.object(p.LogID))
 	}
 	return o.raw("copies", markList(p.Copies, copyText))
 }
@@ -662,14 +659,14 @@ func DecodeSessionReceiptRequest(raw []byte) (SessionReceiptRequest, error) {
 	c := SessionReceiptRequest{RequestID: r.requestID(), MailboxID: r.storeID("mailbox_id"), LogID: r.storeID("log_id")}
 	c.Places = r.sessionPlaces("places", c.LogID)
 	if r.failed() == nil && !isJSONNull(r.fields["handled"]) {
-		handled := r.object("handled", r.fields["handled"])
-		c.Handled = handled.sessionHandled(handled.ownLogID(c.LogID))
+		c.Handled = r.sessionHandled("handled", c.LogID)
 	}
-	c.Gaps = r.sessionGaps()
+	c.Gaps = r.sessionGaps(r.array("gaps"))
 	r.decode("given_again", &c.GivenAgain, "a list")
 	for i, id := range c.GivenAgain {
 		if !isDigestHex(id) {
 			r.fail("given_again %d is not 64 lowercase hexadecimal characters", i)
+			break
 		}
 	}
 	if err := r.failed(); err != nil {
@@ -685,7 +682,7 @@ func EncodeSessionReceiptRequest(c SessionReceiptRequest) ([]byte, error) {
 	if c.Handled == nil {
 		o.raw("handled", []byte("null"))
 	} else {
-		o.object("handled", newMarkObject().ownLogID(c.Handled.LogID, c.LogID).number("log_seq", c.Handled.LogSeq).text("message_id", c.Handled.MessageID))
+		o.object("handled", c.Handled.object(c.LogID))
 	}
 	o.raw("gaps", markList(c.Gaps, SessionMailGap.json))
 	o.raw("given_again", markList(c.GivenAgain, func(id string) []byte { return appendJSONString(nil, id) }))

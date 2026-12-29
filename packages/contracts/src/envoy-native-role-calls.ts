@@ -467,10 +467,7 @@ export function encodeRoleReceiptRequest(request: RoleReceiptRequest): string {
 
 export function decodeRoleRefuseRequest(body: string | Uint8Array): RoleRefuseRequest {
   const reader = readRequest("role refusal", body, [...RECEIPT_FIELDS, "reason"]);
-  return {
-    ...readReceipt(reader),
-    reason: readDeadLetterReason(reader.object("reason").keys(["kind"], ["case"])),
-  };
+  return { ...readReceipt(reader), reason: readDeadLetterReason(reader.object("reason")) };
 }
 
 export function encodeRoleRefuseRequest(request: RoleRefuseRequest): string {

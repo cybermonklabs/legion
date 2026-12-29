@@ -28,13 +28,13 @@ const (
 // its gaps, and has no copy of this kind. Generated from SESSION_LIVE_GAP.
 const SessionLiveGap = "gap"
 
-// Why a session, or the holder of a role, can never take a copy. A service stores another word as it stands, and
-// the sender hears no reason then. Generated from REFUSE_KINDS.
+// Why a session can never take a copy, beside AgentInputRefused, and with all but the first why the holder of a
+// role cannot. A service stores another word as it stands, and the sender hears no reason then. Generated from
+// REFUSE_KINDS.
 const (
-	RefuseKindNewerFormat       = "newer_format"
-	RefuseKindUnreadable        = "unreadable"
-	RefuseKindAgentInputRefused = "agent_input_refused"
-	RefuseKindHostRefused       = "host_refused"
+	RefuseKindNewerFormat = "newer_format"
+	RefuseKindUnreadable  = "unreadable"
+	RefuseKindHostRefused = "host_refused"
 )
 
 // Why mail may be missing. Generated from SESSION_MAIL_GAP_KINDS.

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { NATS_SEQUENCE_HEADER, type NativeHeaders } from "./envoy-native-frames";
+import type { NativeHeaders } from "./envoy-native-frames";
 import * as mail from "./envoy-native-session-mail";
 import { textBytes } from "./envoy-native-text";
 import { refusalOf } from "./envoy-native-vectors.test-support";
@@ -195,6 +195,20 @@ test("an encoder refuses a copy that its decoder could not read", () => {
     const { seq: _seq, handled_elsewhere: _handled, ...sent } = message;
     return refusalOf(() => mail.encodeSessionLiveCopy("m", { ...sent, ...copy }));
   };
+  const later = (copy: Partial<mail.SessionNewerCopy>) => {
+    const { session, seq, before, log_id, log_seq, list_seq, message_id } = message;
+    const newer: mail.SessionNewerCopy = {
+      ...{ session, seq, before, log_id, log_seq, list_seq, message_id },
+      kind: "newer_format",
+      word: "digest-2",
+      ...copy,
+    };
+    const result: mail.SessionMailPage = {
+      ...{ mailbox_id: "m", log_id: "l", through: new Map([["ses_a", place]]) },
+      ...{ more: false, gaps: [], given_again: [], copies: [newer] },
+    };
+    return refusalOf(() => mail.encodeSessionMailAnswer({ request_id, result }));
+  };
   expect(page({})).toBeUndefined();
   expect(live({})).toBeUndefined();
   expect(page({ publication_digest: "4" })).toEndWith("64 lowercase hexadecimal characters");
@@ -204,12 +218,10 @@ test("an encoder refuses a copy that its decoder could not read", () => {
   expect(live({ handled_elsewhere: "no" })).toContain("handled_elsewhere");
   expect(page({ kind: "digest" as "message" })).toContain("which this release does not know");
   expect(live({ kind: "digest" as "message" })).toContain("which this release does not know");
-});
-
-test("a live copy is written without the number that NATS gives it", () => {
-  const { seq: _seq, handled_elsewhere: _handled, ...copy } = message;
-  const { headers } = mail.encodeSessionLiveCopy("m", copy);
-  expect(headers.map(([name]) => name)).not.toContain(NATS_SEQUENCE_HEADER);
+  expect(live({ kind: "gap" as "message" })).toContain("a gap is no copy");
+  expect(later({})).toBeUndefined();
+  expect(later({ list_seq: 0n })).toContain("list_seq is not a whole number");
+  expect(later({ word: "Later" })).toContain("kind is not one lowercase word");
 });
 
 test("a refusal carries the fields of its own code alone", () => {

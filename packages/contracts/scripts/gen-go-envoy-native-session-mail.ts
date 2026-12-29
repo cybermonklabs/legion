@@ -17,7 +17,10 @@ import {
   SESSION_STORE_ID_PATTERN,
   SESSION_WORD_PATTERN,
 } from "../src/envoy-native-session-mail";
+import { AGENT_INPUT_REFUSED } from "../src/envoy-native-subjects";
 import { goNamedValues, goRegexp, goWordList } from "./gen-go-words";
+
+const ownRefuseKinds = REFUSE_KINDS.filter((kind) => kind !== AGENT_INPUT_REFUSED);
 
 const WORDS = {
   SESSION_CALL_REFUSALS: [
@@ -107,10 +110,11 @@ ${headers.join("\n")}
 // its gaps, and has no copy of this kind. Generated from SESSION_LIVE_GAP.
 const SessionLiveGap = ${JSON.stringify(SESSION_LIVE_GAP)}
 
-// Why a session, or the holder of a role, can never take a copy. A service stores another word as it stands, and
-// the sender hears no reason then. Generated from REFUSE_KINDS.
+// Why a session can never take a copy, beside AgentInputRefused, and with all but the first why the holder of a
+// role cannot. A service stores another word as it stands, and the sender hears no reason then. Generated from
+// REFUSE_KINDS.
 const (
-${goNamedValues("RefuseKind", REFUSE_KINDS)}
+${goNamedValues("RefuseKind", ownRefuseKinds)}
 )
 
 // Why mail may be missing. Generated from SESSION_MAIL_GAP_KINDS.

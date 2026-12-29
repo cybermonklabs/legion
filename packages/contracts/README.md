@@ -193,10 +193,10 @@ A role form's is `mailbox_stream_id`, `mailbox_subject` and `mailbox_seq`, with 
 `decodeRolePush` and `encodeRolePush`, with Go's `DecodeRolePush` and `EncodeRolePush`, are the codec of the push that tells the holder of a role that mail waits: `{"protocol":1,"role":"<role>","holder_epoch":<epoch>}`.
 The role is one subject token of at most `ENVOY_ROLE_MAX_BYTES`, and the epoch a whole number from 1 to `JSON_SEQUENCE_MAX`.
 The reader passes over each field that it does not know.
-A push is the body of a message on the session's live subject, which also carries the session's frames.
-A frame always has the header `Nats-Stream`, and a push has no header, so `Nats-Stream` alone tells them apart.
-A client reads a message with `Nats-Stream` as a frame (`decodeFrame`) and any other as a push.
-It never gives the push reader a message that has this header, not even one that `decodeFrame` refused: the push reader sees the body alone, and a session's mail can hold `role` and `holder_epoch` too, as `session_frames` in `role-push.json` shows.
+A push is the body of a message on the session's live subject, which also carries the session's frames and the live copies of its mail.
+A live copy has the header `Envoy-Mailbox-Id`, a frame always has `Nats-Stream`, and a push has no header.
+NATS puts `Nats-Stream` on a live copy too, so a client looks for `Envoy-Mailbox-Id` first: it reads a message with it as a live copy (`decodeSessionLiveCopy`), any other with `Nats-Stream` as a frame (`decodeFrame`), and the rest as a push.
+It never gives the push reader a message that has one of these headers, not even one that its own reader refused: the push reader sees the body alone, and a session's mail can hold `role` and `holder_epoch` too, as `session_frames` in `role-push.json` shows.
 `Envoy-Frame` does not tell the two apart, because a republished frame has none.
 
 Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role lease reads, the calls of a role holder, role pushes, the calls of session mail, the catch-up forms, the role service's chain request and answer, a role send's request, answer and authority, a token's authority, and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
