@@ -10,11 +10,6 @@
 #
 #   .github/scripts/release-smoke-legion.sh
 #
-# It reads $VERSION, $PI_LEGION_VERSION, $PI_ENVOY_VERSION, $LEGION_CONTRACT_ORDER and $GITHUB_SHA
-# from the step's environment, and $PI_DISPATCH_VERSION when the binary links a pi-dispatch beside
-# the pair.  It runs out/legion-linux-amd64/legion and out/legion-linux-amd64/legiond, which
-# release-build-legion.sh wrote.
-#
 # Run from the repository root:
 #   VERSION=<version> PI_LEGION_VERSION=<version> PI_ENVOY_VERSION=<version> \
 #     LEGION_CONTRACT_ORDER=<stamp> GITHUB_SHA=<commit> .github/scripts/release-smoke-legion.sh
