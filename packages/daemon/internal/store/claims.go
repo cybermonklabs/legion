@@ -1127,9 +1127,7 @@ func (s *Store) TransactTask(ctx context.Context, token claim.Token, kept []byte
 	if len(kept) == 0 {
 		err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var holds bool
-			if err := tx.QueryRow(ctx, `select exists (select 1 from parked_decisions where held_by_claim = $1)
-				or exists (select 1 from readmitted_approvals where held_by_claim = $1)
-				or exists (select 1 from pending_task_deliveries where claim_token = $1 and kept_decisions <> '{}'::jsonb)`, string(token)).Scan(&holds); err != nil {
+			if err := tx.QueryRow(ctx, `select exists (select 1 from parked_decisions where held_by_claim = $1)`, string(token)).Scan(&holds); err != nil {
 				return fmt.Errorf("read whether %s holds what a person decided: %w", token, err)
 			}
 			if holds {
