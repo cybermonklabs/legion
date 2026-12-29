@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -72,7 +71,7 @@ func TestSuspendedRolesAreReadWholeOrNotAtAll(t *testing.T) {
 	codec(t, rolelease.EncodeSuspendedRole, func(raw []byte) (rolelease.SuspendedRole, error) {
 		return rolelease.DecodeSuspendedRole(architect, raw)
 	},
-		[]rolelease.SuspendedRole{good, changed(func(s *rolelease.SuspendedRole) { s.Process, s.Owner, s.Sees = "", "", native.Visibility{} })},
+		[]rolelease.SuspendedRole{good, changed(func(s *rolelease.SuspendedRole) { s.Process, s.Owner, s.Sees = "", "", rolelease.Visibility{} })},
 		map[string]rolelease.SuspendedRole{
 			"nothing":               {},
 			"no session":            changed(func(s *rolelease.SuspendedRole) { s.Session = "" }),

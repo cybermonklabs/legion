@@ -4,8 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // SuspendedRole is the key of a role whose holder is suspended. After a loss of the leases it stands for the
@@ -17,7 +15,7 @@ type SuspendedRole struct {
 	Process   string
 	Principal string
 	Owner     string
-	Sees      native.Visibility
+	Sees      Visibility
 	Epoch     uint64
 	Mark      string
 }
@@ -94,7 +92,7 @@ func DecodeSuspendedRole(role Role, raw []byte) (SuspendedRole, error) {
 	return decodeRecord("the key of the suspended role "+role.Key(), raw, func(wire suspendedWire) SuspendedRole {
 		return SuspendedRole{
 			Role: Role{Project: wire.Project, Name: wire.Role}, Session: wire.Session, Process: wire.Process, Principal: orZero(wire.Principal), Owner: wire.Owner,
-			Sees: native.Visibility{Known: wire.Sees != nil, Projects: orZero(wire.Sees)}, Epoch: wire.Epoch, Mark: wire.Mark,
+			Sees: Visibility{Known: wire.Sees != nil, Projects: orZero(wire.Sees)}, Epoch: wire.Epoch, Mark: wire.Mark,
 		}
 	}, func(s SuspendedRole) ([]byte, error) {
 		if s.Role != role {

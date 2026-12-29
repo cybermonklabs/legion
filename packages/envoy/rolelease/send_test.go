@@ -126,7 +126,7 @@ func TestWhatElseDecidesASend(t *testing.T) {
 	connectedOnly := func(in *rolelease.SendInput) { in.Mode = rolelease.ModeConnectedOnly }
 	was := rolelease.SendAnswer{Result: rolelease.SendDelivered, Holder: &rolelease.AnswerHolder{Session: "s0", Process: "p0", State: native.HolderLive, Epoch: 9}}
 	unclaimed := rolelease.SendAnswer{Result: rolelease.SendRefused, Reason: rolelease.SendUnclaimed}
-	sighted := heldBy(func(l *rolelease.Lease) { l.Holder.Sees = native.Visibility{} })
+	sighted := heldBy(func(l *rolelease.Lease) { l.Holder.Sees = rolelease.Visibility{} })
 	for _, row := range []struct {
 		what           string
 		in             rolelease.SendInput

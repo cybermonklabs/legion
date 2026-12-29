@@ -250,7 +250,7 @@ func suspend(t *testing.T, world *storetest.World, holder rolelease.Caller, role
 	world.Mark(holder.Session, standing)
 	key, err := rolelease.EncodeSuspendedRole(rolelease.SuspendedRole{
 		Role: acme(role), Session: holder.Session, Process: "p", Principal: holder.Principal,
-		Owner: holder.Owner, Sees: native.Visibility{Known: true, Projects: holder.Projects}, Epoch: epoch, Mark: standing.ID,
+		Owner: holder.Owner, Sees: rolelease.Visibility{Known: true, Projects: holder.Projects}, Epoch: epoch, Mark: standing.ID,
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -1,5 +1,5 @@
 // Package rolenotice builds the dead letter Envoy sends the session that published a role message
-// Envoy dropped. It is the one renderer of that letter: the listener sends it for a kept copy its
+// Envoy kept and dropped. It is the one renderer of it: the listener sends it for a kept copy its
 // walk ends (ListenerDeadLetter), and a role service sends it for a message no session read or the
 // holder refused (ServiceDeadLetter). Both are a contracts.Envelope from source envoy that names
 // the message, the role, the times and the reason. What only the caller can work out - the key the
@@ -99,13 +99,21 @@ const (
 	RecipientRefused Reason = listenerwire.ReasonRecipientRefused
 )
 
-// Drop is why Envoy dropped a message.
+// Drop is why Envoy dropped a message. Forwarded says that Envoy started to send the message to a
+// session that held the role and never confirmed the send, so that session may have it. Holder is a
+// different session for each reason, and "" where there was none or the writer names none: for
+// Expired the one that holds the role at the drop, which did not take the message; for DeliveryMode
+// the one that Envoy did not send it to; for RecipientRefused the one that refused it. KeyConflict
+// and TooLarge do not read it. Mode and Unreadable belong to DeliveryMode: the mode the message
+// asked for, and that Envoy could not read it. KeepFor gives a listener expiry's explicit keep
+// duration. Zero means the ordinary hour.
 type Drop struct {
 	Reason     Reason
 	Forwarded  bool
 	Holder     string
 	Mode       string
 	Unreadable bool
+	KeepFor    time.Duration
 }
 
 func (d Drop) rendered() Drop {
@@ -113,10 +121,23 @@ func (d Drop) rendered() Drop {
 	return d
 }
 
+func (d Drop) expiryPeriod() string {
+	switch d.KeepFor {
+	case 0, time.Hour:
+		return "hour"
+	case 3 * time.Hour:
+		return "three hours"
+	default:
+		return "retention period"
+	}
+}
+
 func (d Drop) summary() string {
 	switch {
 	case d.Reason == KeyConflict:
 		return "its key is already in use for another role"
+	case d.Reason == TooLarge && d.Forwarded:
+		return "it is too large for the message bus, and an earlier forward attempt may have reached a holder"
 	case d.Reason == TooLarge:
 		return "it is too large for the message bus"
 	case d.Reason == DeliveryMode && d.Unreadable:
@@ -126,11 +147,11 @@ func (d Drop) summary() string {
 	case d.Reason == RecipientRefused:
 		return "the session that held the role refused it"
 	case d.Forwarded:
-		return "its hour ended before Envoy confirmed that the session that held the role got it"
+		return "its " + d.expiryPeriod() + " ended before Envoy confirmed that the session that held the role got it"
 	case d.Holder != "":
-		return "its hour ended before the session that holds the role now took it"
+		return "its " + d.expiryPeriod() + " ended before the session that holds the role now took it"
 	}
-	return "no session held the role in the hour that Envoy kept it"
+	return "no session held the role in the " + d.expiryPeriod() + " that Envoy kept it"
 }
 
 const readRole = "You can use envoy_role_get to see which session holds the role before you send the message again."
@@ -152,11 +173,11 @@ func (d Drop) explanation() string {
 	switch {
 	case d.Forwarded:
 		return "Envoy started to send the message to the session that held the role. " +
-			"The hour ended before Envoy confirmed that send. The message may have reached that session. " + readRole
+			"The " + d.expiryPeriod() + " ended before Envoy confirmed that send. The message may have reached that session. " + readRole
 	case d.Holder != "":
-		return "The hour ended before session " + d.Holder + ", which holds the role now, took the message. " + readRole
+		return "The " + d.expiryPeriod() + " ended before session " + d.Holder + ", which holds the role now, took the message. " + readRole
 	}
-	return "No session held the role in the hour that Envoy kept the message. " + readRole
+	return "No session held the role in the " + d.expiryPeriod() + " that Envoy kept the message. " + readRole
 }
 
 func (d Drop) earlierForward() string {

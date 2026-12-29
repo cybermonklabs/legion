@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/modelreplay"
 	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/sessiontiming"
@@ -179,7 +178,7 @@ func (w world) facts(silent, over bool) rolelease.Facts {
 	return f
 }
 
-var sight = native.Visibility{Known: true, Projects: []string{architect.Project}}
+var sight = rolelease.Visibility{Known: true, Projects: []string{architect.Project}}
 
 func standing(mark uint64) rolelease.Mark {
 	return rolelease.Mark{Stands: rolelease.Yes, ID: markID(mark)}
