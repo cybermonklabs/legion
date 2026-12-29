@@ -502,6 +502,11 @@ impl Moment {
         self.time > time
     }
 
+    /// Whether it is earlier than this time, for the files.
+    pub(crate) fn is_before(&self, time: SystemTime) -> bool {
+        self.time < time
+    }
+
     /// Whether what had these times changed at it or later.
     pub(crate) fn is_changed(&self, stamp: &Stamp) -> bool {
         stamp.since(self.time)

@@ -20,6 +20,7 @@ use crate::today::{
 use crate::world::{self, At, Moment, Since, Stamps, WRITTEN_TO, Ways, World};
 use crate::{Early, Error, On, Result, foreseen};
 use serde::de::DeserializeOwned;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
@@ -142,6 +143,8 @@ pub struct Engine<'a> {
     part: usize,
     /// Each file system whose clock does not tell a unit's writes from a later change, with why: nothing there is kept.
     clocks: BTreeMap<u64, String>,
+    /// How often it waited for the clock before it looked ([`Engine::waited`]).
+    waits: Cell<usize>,
     /// The record that each unit's run made in this engine, once it is written.
     made_now: HashMap<String, Rc<Record>>,
     /// The newest answer to the units of the project, and to those that each unit makes, each with the units of that answer.
@@ -458,6 +461,7 @@ impl<'a> Engine<'a> {
             reads: Reads::default(),
             part: PART,
             clocks: BTreeMap::new(),
+            waits: Cell::new(0),
             made_now: HashMap::new(),
             listed: BTreeMap::new(),
             load: None,
@@ -937,6 +941,12 @@ impl<'a> Engine<'a> {
     /// serve on: they are from after the last end of a unit, and what the engine wrote since then is no longer among them
     /// ([`World::puts`]).
     fn begin_looks(&self) -> Result<Moment> {
+        self.begin_looks_after(None)
+    }
+
+    /// The same, where all that was written so far and counts has a time before `written`, if that is known. Else it waits
+    /// until the clock of the files moves on, since what was written in the same step would count as changed since then.
+    fn begin_looks_after(&self, written: Option<SystemTime>) -> Result<Moment> {
         // Of a unit that another engine or a host runs nobody hears when it ends.
         if self.today.others_run {
             self.world.moved();
@@ -945,7 +955,17 @@ impl<'a> Engine<'a> {
             Some(at) => Ok(at),
             None => {
                 let began = Instant::now();
-                let at = self.store.tick().map(Moment::now)?;
+                let at = match written.filter(|_| !self.today.others_run) {
+                    Some(written) => Some(self.now()?).filter(|at| !at.is_before(written)),
+                    None => None,
+                };
+                let at = match at {
+                    Some(at) => at,
+                    None => {
+                        self.waits.set(self.waits.get() + 1);
+                        self.store.tick().map(Moment::now)?
+                    }
+                };
                 profile::note("looks_begun", 1);
                 profile::note("tick_ns", u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX));
                 Ok(if self.today.others_run { at } else { self.world.begin_looks(at) })
@@ -1042,6 +1062,11 @@ impl<'a> Engine<'a> {
             rests.into_inner()
         };
         Ok(self.reads.of(store, world, units, makers, &self.touched_by, rests_on))
+    }
+
+    /// How often this engine waited until the clock of the files moved on, before it looked at anything.
+    pub fn waited(&self) -> usize {
+        self.waits.get()
     }
 
     /// How many paths were followed to see whose output they lead to ([`World::followed`]).
@@ -2614,7 +2639,10 @@ impl<'a> Engine<'a> {
                 Output::Path(path) => Some((name.clone(), said.changed(&self.world.places().at(path)?)?)),
                 Output::Text(_) => None,
             };
+            // Whether these times are later than each write of the unit that counts.
+            let mut is_over = true;
             if let Some((name, doubt)) = ran.outputs.iter().find_map(changed) {
+                is_over = false;
                 if let Some((device, why)) = &doubt.clock {
                     self.clocks.entry(*device).or_insert_with(|| why.clone());
                 }
@@ -2624,6 +2652,8 @@ impl<'a> Engine<'a> {
             }
             // An output that is a link counts as there only while what it leads to is as it was then: a directory whole.
             for led_to in self.led_to(&outputs) {
+                // Nobody compared these times with those of what it leads to.
+                is_over = false;
                 match led_to {
                     Ok(path) => {
                         let file = Question::File(path.clone());
@@ -2657,6 +2687,7 @@ impl<'a> Engine<'a> {
                     (Some(_), Some(at)) => said.changed(&at).map(|doubt| doubt.why),
                 };
                 used.extend(answer.map(|answer| Asked::Got(question.clone(), answer)));
+                is_over &= doubt.is_none();
                 if let Some(why) = doubt.filter(|_| !matches!(ran.complete, Complete::No(_))) {
                     ran.complete = Complete::No(format!("{path}, which it read and wrote, {why}"));
                 }
@@ -2665,10 +2696,13 @@ impl<'a> Engine<'a> {
                 ran.ended = Ended::Failed;
                 ran.word = Some(why);
             }
+            ran.said_at = is_over.then_some(said);
         }
         if ran.ended == Ended::Done {
             self.out.remove(&unit);
             self.settle_with(&unit, outputs.clone());
+        } else {
+            ran.said_at = None;
         }
         self.note_touched(&unit, &ran.touched);
         let (ended, word) = (ran.ended, ran.word.clone());
@@ -2828,7 +2862,8 @@ impl<'a> Engine<'a> {
         }
         // All of these ended, so one look at each path serves all their records, and what is decided next.
         if !ran.is_empty() && self.world.shares_looks() {
-            self.begin_looks()?;
+            let times: Option<Vec<SystemTime>> = ran.iter().map(|(ran, ..)| self.wrote_before(ran)).collect();
+            self.begin_looks_after(times.and_then(|times| times.into_iter().max()))?;
         }
         self.ask_again(ran.iter().map(|(ran, ..)| ran.unit.as_str()))?;
         let mut seen = HashMap::new();
@@ -2848,6 +2883,12 @@ impl<'a> Engine<'a> {
             self.keep_later(record);
         }
         if self.write_by().is_some_and(|by| by <= Instant::now()) { self.flush() } else { Ok(()) }
+    }
+
+    /// A time that all that this unit made is older than, where that is known ([`Said::after`]). It left [`Engine::hear_end`]
+    /// with its times only where none of what it made was in doubt.
+    fn wrote_before(&self, ran: &Ran) -> Option<SystemTime> {
+        ran.said_at.as_ref()?.after(&self.clock().paths(&ran.wrote()))
     }
 
     /// The known questions of the plug-in for this unit, and its standpoint, each with what was found before it ran.
