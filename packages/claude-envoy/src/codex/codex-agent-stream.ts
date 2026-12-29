@@ -239,6 +239,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
         hold.release()
       }
       children?.follow([])
+      toolFacts.clear()
       childRollouts.clear()
       childPages.clear()
       childRecords.clear()
