@@ -5,7 +5,8 @@ body: |-
   document that already has the name: the plan and the run both refuse it. Undo deletes a new document of an
   issue only while nobody has changed it, commented on it, asked on it or linked to it since the run wrote it;
   otherwise Undo keeps the document and says why. Undo keeps a new document of a project, since Dispatch
-  deletes no document of a project. Only the run's own person can undo a run.
+  deletes no document of a project, and the plan row says so before the person approves it. Only the run's own
+  person can undo a run.
 time: 2026-12-29T03:05:26Z
 custom:
   Issue: INFRA-1588

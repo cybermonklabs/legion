@@ -76,9 +76,12 @@ func TestCommandBarWritesANewDocumentThatOnlyItsPersonUndoes(t *testing.T) {
 	f := seedNewDocument(t)
 	path, plan, client := f.write(t, newDocumentChange(t, "issue", f.issue))
 	row := plan.Rows[0]
-	var after struct{ Name, Body string }
+	var after struct {
+		Name, Body string
+		Stays      *bool `json:"stays_after_undo"`
+	}
 	if err := json.Unmarshal(row.After, &after); err != nil || row.Class != "text" || row.Item != f.issue || row.Issue != f.issue ||
-		after.Name != newDocumentName || after.Body != newDocumentContent {
+		after.Name != newDocumentName || after.Body != newDocumentContent || after.Stays != nil {
 		t.Fatalf("want one new document row on %s showing its name and text, got %+v (%v)", f.issue, row, err)
 	}
 	if _, held := f.documents(t, "/api/v2/issues/"+f.issue+"/artifacts")[newDocumentName]; held {
@@ -115,6 +118,12 @@ func TestCommandBarKeepsANewDocumentThatSomeoneChangedAndSaysWhy(t *testing.T) {
 		{"a later version", func(t *testing.T, f newDocumentFixture, _ string) {
 			requireCommandStatus(t, "Bob writes a new version", dispatchRequest(t, f.bob, http.MethodPost, "/api/v2/issues/"+f.issue+"/artifacts",
 				map[string]string{"name": newDocumentName, "content": newDocumentContent + "\nBob adds a line.\n"}, ""), http.StatusCreated)
+		}, goingDocumentChanged},
+		{"a version back to its text", func(t *testing.T, f newDocumentFixture, _ string) {
+			for _, content := range []string{newDocumentContent + "\nBob adds a line.\n", newDocumentContent} {
+				requireCommandStatus(t, "Bob writes a new version", dispatchRequest(t, f.bob, http.MethodPost, "/api/v2/issues/"+f.issue+"/artifacts",
+					map[string]string{"name": newDocumentName, "content": content}, ""), http.StatusCreated)
+			}
 		}, goingDocumentChanged},
 		{"a comment", func(t *testing.T, f newDocumentFixture, id string) {
 			requireCommandStatus(t, "Bob comments on the document", dispatchRequest(t, f.bob, http.MethodPost, "/api/v2/issues/"+f.issue+"/comments",
@@ -175,8 +184,11 @@ func TestCommandBarWritesANewDocumentOfAProjectThatUndoKeeps(t *testing.T) {
 	t.Parallel()
 	f := seedNewDocument(t)
 	path, plan, client := f.write(t, newDocumentChange(t, "project", commandWitnessProject))
-	if row := plan.Rows[0]; row.Item != commandWitnessProject || row.Issue != "" {
-		t.Fatalf("want a row on project %s, got %+v", commandWitnessProject, row)
+	var after struct {
+		Stays bool `json:"stays_after_undo"`
+	}
+	if row := plan.Rows[0]; row.Item != commandWitnessProject || row.Issue != "" || json.Unmarshal(row.After, &after) != nil || !after.Stays {
+		t.Fatalf("want a row on project %s that says it stays after Undo, got %+v", commandWitnessProject, row)
 	}
 	applyCommandRows(t, client, plan.Run, []int{0})
 	made, held := f.documents(t, "/api/v2/projects/"+commandWitnessProject+"/artifacts")[newDocumentName]
