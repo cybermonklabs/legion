@@ -62,11 +62,7 @@ DECLARE = 'declare_wait'
 DIRECT = {SUBSCRIBE, UNSUBSCRIBE, DECLARE}
 NAMES = re.compile(r'\b(?:envoy_(?:subscribe|unsubscribe|send|list|publish|unpublish|inbox|sessions|whoami|role_get|role_set)|declare_wait)\b')
 CLOCK = re.compile(r'(\d{4}-\d\d-\d\d)[Tt ](\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?([Zz]|[+-]\d\d:\d\d)\Z')
-PR_TOPIC = re.compile(
-    r'github\.([a-z0-9-]+)\.([a-z0-9_.-]+)\.pr\.([0-9]+)'
-    r'(?:\.[a-z0-9_-]+)?(?:\.[*>])?',
-    re.I | re.ASCII,
-)
+PR_EVENTS = {'comment', 'review', 'mention', 'checks', 'merge_state'}
 EPOCH = datetime.datetime(1970, 1, 1)
 PHASE_OF_ROLE = {
     'planner': 'planning',
@@ -297,11 +293,37 @@ def exit_mark(row):
     return role in {'custom:legion-relaunch', 'custom:legion_relaunch'}
 
 
+def pr_topic(topic, repository):
+    subject = topic_key(topic)
+    lower = subject.lower()
+    boundary = lower.rfind('.pr.')
+    if not lower.startswith('github.') or boundary < len('github.'):
+        return None
+    owner, _, name = lower[len('github.'):boundary].partition('.')
+    if not re.fullmatch('[a-z0-9-]+', owner) or not re.fullmatch('[a-z0-9_.-]+', name):
+        return None
+    identity = f'{owner}/{name}'
+    assigned = repository.lower()
+    encoded = assigned.replace('.', '_')
+    if identity not in (assigned, encoded):
+        return None
+    fields = subject[boundary+len('.pr.'):].split('.')
+    if len(fields) > 1 and fields[-1] in ('*', '>'):
+        fields.pop()
+    number, *events = fields
+    if events and (len(events) != 1 or events[0] not in PR_EVENTS):
+        return 'corrupt'
+    if not number.isascii() or not number.isdecimal() or number.startswith('0') or len(number) > 16:
+        return 'corrupt'
+    pr = int(number)
+    if pr >= 2**53:
+        return 'corrupt'
+    return 'absent' if identity == encoded and '_' in name else pr
+
+
 def pr_number(topic, repository):
-    match = PR_TOPIC.fullmatch(topic)
-    if match and '/'.join(match.group(1, 2)).lower() == repository.lower():
-        return int(match[3])
-    return None
+    pr = pr_topic(topic, repository)
+    return pr if isinstance(pr, int) else None
 
 
 def pull_request_key(number):
@@ -470,9 +492,11 @@ class Session:
         return gap('ciRuns', source_key, 'absent', ci_parts)
 
     def topic(self, topic, x, rule):
-        pr = pr_number(topic, self.repository)
-        if pr is not None:
+        pr = pr_topic(topic, self.repository)
+        if isinstance(pr, int):
             return self.pull_request(pr, x, rule)
+        if pr is not None:
+            return gap('intervals' if rule == '6' else 'envoyCalls', topic_key(topic), pr, PR_PARTS)
         if topic.startswith('dispatch.issue.'):
             return Decision('agent_wait', rule)
         return None

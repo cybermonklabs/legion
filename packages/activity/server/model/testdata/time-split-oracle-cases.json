@@ -728,6 +728,112 @@
       "fields": { "sums_ns.merge_queue_wait": "0" }
     },
     {
+      "id": "C-REF12-underscore-repository-without-identity-witness",
+      "rows": {
+        "repository": "example/project_v2",
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 0,
+          "classified_to": 2000,
+          "in_window": [
+            ["message_wait", 0, 2000, "envoy", [["envoy", "github.example.project_v2.pr.7.>", ""]]]
+          ]
+        },
+        "pullRequestSpans": [{ "pr": 7, "queue": [[0, 1250]] }]
+      },
+      "points": [
+        ["0", "cause_unknown", "gap", [["intervals", "github.example.project_v2.pr.7.>", "absent"]]]
+      ],
+      "fields": { "sums_ns.merge_queue_wait": "0", "sums_ns.cause_unknown": "2000000000" }
+    },
+    {
+      "id": "C-REF13-numeric-topic-suffix",
+      "rows": {
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 0,
+          "classified_to": 2000,
+          "in_window": [
+            ["message_wait", 0, 2000, "envoy", [["envoy", "github.example.project.pr.7.8", ""]]]
+          ]
+        },
+        "pullRequestSpans": [{ "pr": 7, "queue": [[0, 1250]] }]
+      },
+      "points": [
+        ["0", "cause_unknown", "gap", [["intervals", "github.example.project.pr.7.8", "corrupt"]]]
+      ],
+      "fields": { "sums_ns.merge_queue_wait": "0", "sums_ns.cause_unknown": "2000000000" }
+    },
+    {
+      "id": "C-REF14-invented-topic-event",
+      "rows": {
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 0,
+          "classified_to": 2000,
+          "in_window": [
+            [
+              "message_wait",
+              0,
+              2000,
+              "envoy",
+              [["envoy", "github.example.project.pr.7.invented", ""]]
+            ]
+          ]
+        },
+        "pullRequestSpans": [{ "pr": 7, "queue": [[0, 1250]] }]
+      },
+      "points": [
+        [
+          "0",
+          "cause_unknown",
+          "gap",
+          [["intervals", "github.example.project.pr.7.invented", "corrupt"]]
+        ]
+      ],
+      "fields": { "sums_ns.merge_queue_wait": "0", "sums_ns.cause_unknown": "2000000000" }
+    },
+    {
+      "id": "C-REF15-zero-padded-pull-number",
+      "rows": {
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 0,
+          "classified_to": 2000,
+          "in_window": [
+            ["message_wait", 0, 2000, "envoy", [["envoy", "github.example.project.pr.007", ""]]]
+          ]
+        },
+        "pullRequestSpans": [{ "pr": 7, "queue": [[0, 1250]] }]
+      },
+      "points": [
+        ["0", "cause_unknown", "gap", [["intervals", "github.example.project.pr.007", "corrupt"]]]
+      ],
+      "fields": { "sums_ns.merge_queue_wait": "0", "sums_ns.cause_unknown": "2000000000" }
+    },
+    {
+      "id": "C-REF16-confirmed-subscription-to-numeric-suffix",
+      "rows": {
+        "calls": [
+          {
+            "call_id": "subscribe",
+            "newest": [
+              "envoy_subscribe",
+              0,
+              false,
+              "{\"topics\":[\"github.example.project.pr.7.8\"]}",
+              false
+            ]
+          }
+        ],
+        "pullRequestSpans": [{ "pr": 7, "queue": [[0, 2000]] }]
+      },
+      "points": [
+        ["0", "cause_unknown", "gap", [["envoyCalls", "github.example.project.pr.7.8", "corrupt"]]]
+      ],
+      "fields": { "sums_ns.merge_queue_wait": "0", "sums_ns.cause_unknown": "2000000000" }
+    },
+    {
       "id": "C-MODEL1-failed-request",
       "rows": {
         "intervals": {

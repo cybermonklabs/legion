@@ -593,8 +593,10 @@ function prStateGap(pr: number, facts: PullRequestFacts): PullRequestFacts["stat
   return stateGap;
 }
 
-const pullRequestTopic =
-  /^github\.([a-z0-9-]+)\.([a-z0-9_.-]+)\.pr\.([0-9]+)(?:\.[a-z0-9_-]+)?(?:\.[*>])?$/i;
+const pullRequestTopic = /^github\.([a-z0-9-]+)\.([a-z0-9_.-]+)\.pr\.([\s\S]*)$/i;
+const pullRequestSelector =
+  /^([1-9][0-9]*)(?:\.(?:checks|merge_state|comment|review|mention))?(?:\.[*>])?$/;
+type PullRequestTopic = number | "absent" | "corrupt" | undefined;
 
 class Session {
   readonly next: boolean;
@@ -829,17 +831,35 @@ class Session {
     );
   }
 
-  private pullRequestOf(topic: string): number | undefined {
+  private pullRequestOf(topic: string): PullRequestTopic {
     const match = pullRequestTopic.exec(topic.replace(/^notifications\./, ""));
     if (match === null) return undefined;
     const repository = `${match[1]}/${match[2]}`.toLowerCase();
-    return repository === this.input.repository.toLowerCase() ? Number(match[3]) : undefined;
+    const assigned = this.input.repository.toLowerCase();
+    const encoded = assigned.replaceAll(".", "_");
+    if (repository !== assigned && repository !== encoded) return undefined;
+    const selector = pullRequestSelector.exec(match[3] ?? "");
+    const pr = Number(selector?.[1]);
+    if (!Number.isSafeInteger(pr)) return "corrupt";
+    return repository === encoded && match[2]?.includes("_") ? "absent" : pr;
   }
 
-  private topic(topic: string, x: Ns, rule: "6" | "7"): Verdict {
-    const pr = this.pullRequestOf(topic);
-    if (pr !== undefined) return this.pullRequest(pr, x, rule);
-    return /^dispatch\.issue\.[^.]+\.[^.]+/.test(topic.replace(/^notifications\./, ""))
+  private topic(topic: string, x: Ns, rule: "6" | "7", pr = this.pullRequestOf(topic)): Verdict {
+    if (typeof pr === "number") return this.pullRequest(pr, x, rule);
+    const subject = topic.replace(/^notifications\./, "");
+    if (pr !== undefined)
+      return gap(
+        prMembers,
+        reason(
+          rule === "6" ? "intervals" : "envoyCalls",
+          subject,
+          pr,
+          pr === "absent"
+            ? "the encoded topic does not establish the pull request's repository"
+            : "the topic has no valid pull request number and event selector"
+        )
+      );
+    return /^dispatch\.issue\.[^.]+\.[^.]+/.test(subject)
       ? cause("agent_wait", rule, "Dispatch issue topic")
       : null;
   }
@@ -965,7 +985,7 @@ class Session {
     const latest = new Map<number, number>();
     for (const [topic, state] of live) {
       const pr = this.pullRequestOf(topic);
-      if (pr !== undefined && state.doubts.length === 0)
+      if (typeof pr === "number" && state.doubts.length === 0)
         latest.set(pr, Math.max(latest.get(pr) ?? -Infinity, state.since));
     }
     for (const call of this.waits) {
@@ -979,9 +999,10 @@ class Session {
     const found: { verdict: Verdict; since: number }[] = [];
     for (const [topic, state] of live) {
       const pr = this.pullRequestOf(topic);
-      const facts = pr === undefined || missing(pullRequests) ? undefined : pullRequests.get(pr);
+      const facts =
+        typeof pr !== "number" || missing(pullRequests) ? undefined : pullRequests.get(pr);
       const doubts = [...state.doubts];
-      if (pr !== undefined && facts !== undefined) {
+      if (typeof pr === "number" && facts !== undefined) {
         const renewed = Math.max(state.since, latest.get(pr) ?? -Infinity);
         if (facts.subscriptionCloses.some((at) => at > renewed && nsOfMs(at) <= x)) continue;
         const occurrences = [...facts.subscriptionCloses].sort(order);
@@ -1002,7 +1023,7 @@ class Session {
           }
         }
       }
-      const verdict = this.topic(topic, x, "7");
+      const verdict = this.topic(topic, x, "7", pr);
       found.push({
         verdict: doubts.length === 0 ? verdict : either(verdict, null, doubts),
         since: state.since,

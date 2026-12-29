@@ -3163,6 +3163,48 @@ test("an Envoy pull request subscription keeps the event subject and trailing wi
   expect(split.slices[0]?.ruleId).toBe("7");
 });
 
+test.each([
+  [
+    "shared repository spelling",
+    "example/project_v2",
+    "github.example.project_v2.pr.7.>",
+    "absent",
+  ],
+  ["numeric suffix", "example/project", "github.example.project.pr.7.8", "corrupt"],
+  ["invented event", "example/project", "github.example.project.pr.7.invented", "corrupt"],
+  ["zero-padded number", "example/project", "github.example.project.pr.007", "corrupt"],
+] as const)(
+  "an Envoy pull request topic with %s gives no queue credit",
+  (_, repository, topic, defect) => {
+    const pullRequests = new Map([[7, prFacts({ queue: [{ from: 0, to: 2000 }] })]]);
+    const direct = splitSession(
+      recoveryInput([iv("message_wait", 0, 2000, [["envoy", topic]])], {
+        repository,
+        pullRequests,
+      }),
+      exact(0, 2000)
+    );
+    expect(direct.sumsNs.merge_queue_wait).toBe(0n);
+    expect(exactSlices(direct)).toEqual([["cause_unknown", 0n, 2_000_000_000n]]);
+    expect(direct.slices[0]?.sources).toEqual([source("intervals", topic, defect)]);
+  }
+);
+
+test("a confirmed Envoy subscription to a numeric suffix gives no queue credit", () => {
+  const topic = "github.example.project.pr.7.8";
+  const split = splitSession(
+    recoveryInput([iv("message_wait", 0, 2000)], {
+      repository: "example/project",
+      envoyCalls: [envoy(0, "subscribe", [topic])],
+      pullRequests: new Map([[7, prFacts({ queue: [{ from: 0, to: 2000 }] })]]),
+    }),
+    exact(0, 2000)
+  );
+  expect(split.sumsNs.merge_queue_wait).toBe(0n);
+  expect(exactSlices(split)).toEqual([["cause_unknown", 0n, 2_000_000_000n]]);
+  expect(split.slices[0]?.sources).toEqual([source("envoyCalls", topic, "corrupt")]);
+});
+
 test("recovery C-CUT1 and C-CUT2 preserve cut notes only on decided time", () => {
   const over = { kind: "worker", cutCalls: [{ at: 50, tool: "eval" }] } as const;
   const read = (legion: LegionRecords) =>
