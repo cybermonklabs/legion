@@ -655,8 +655,11 @@ export const experimentCollectionSchema = withReasons(
     total: count.nullable(),
     total_unknown: z
       .strictObject({
-        /** A linked experiment candidate that is not verified, or a refused membership read. */
-        reason: z.enum(["unverified_candidate", "membership_refused"]),
+        /**
+         * A linked experiment candidate that is not verified, a refused membership read, or a window
+         * the server's read model does not cover, whose `detail` names the span it does cover.
+         */
+        reason: z.enum(["unverified_candidate", "membership_refused", "window_not_covered"]),
         detail: name,
       })
       .nullable(),

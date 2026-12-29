@@ -1443,6 +1443,28 @@ describe("the collection's answer", () => {
       expect([wrong, listed({ total: null, total_unknown: wrong })]).toEqual([wrong, false]);
   });
 
+  test("a window the read model does not cover answers empty items and a null total with window_not_covered, never 0", () => {
+    const listed = (members: object) =>
+      accepts(experimentCollectionSchema, { ...collection(), ...members });
+    const outside = {
+      reason: "window_not_covered",
+      detail: "The read model covers 2026-12-20T00:00:00Z to 2026-12-24T00:00:00Z.",
+    };
+    expect(listed({ items: [], total: null, total_unknown: outside })).toBe(true);
+    expect(listed({ items: [], total: 0, total_unknown: outside })).toBe(false);
+    expect(listed({ items: [], total: 0, total_unknown: null })).toBe(true);
+    expect(listed({ total: 2, total_unknown: outside })).toBe(false);
+    for (const wrong of [
+      { ...outside, detail: "" },
+      { reason: outside.reason },
+      { ...outside, reason: "window_outside" },
+    ])
+      expect([wrong, listed({ items: [], total: null, total_unknown: wrong })]).toEqual([
+        wrong,
+        false,
+      ]);
+  });
+
   test("each item is a label, its experiment and its session count, which is never 0: a label with no returned tie has a null count", () => {
     const first = holder(experimentCollectionSchema, collection, (answer) => answer.items[0]);
     expect(accepts(first.schema, first.with({ sessions: 0 }))).toBe(false);
