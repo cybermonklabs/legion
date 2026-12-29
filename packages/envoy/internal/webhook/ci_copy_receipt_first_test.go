@@ -68,7 +68,7 @@ func (p *steppedStoredPublisher) PublishStoredOnceWithin(ctx context.Context, it
 
 func receiptFirstHandler(publisher Publisher, epoch func() int64) http.Handler {
 	return GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
-		WithCICopies(true, epoch, nil), WithCILane(nil, nil), WithCISessionFollowers(nil))
+		WithCICopies(true, epoch, func(context.Context) (int64, error) { return epoch(), nil }), WithCILane(nil, nil), WithCISessionFollowers(nil))
 }
 
 type storedReceipt struct {
@@ -295,7 +295,11 @@ func TestADeliveryToACopyStreamOfAnotherIdentityStoresNothing(t *testing.T) {
 	actual := addCopyStream(t, rig.js, 12*time.Hour)
 	refreshes := 0
 	handler := GitHubHandler("s", "@legion", "", rig.client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
-		WithCICopies(true, func() int64 { return held }, func(context.Context) { refreshes++; held = actual }), WithCILane(nil, nil), WithCISessionFollowers(nil))
+		WithCICopies(true, func() int64 { return held }, func(context.Context) (int64, error) {
+			refreshes++
+			held = actual
+			return held, nil
+		}), WithCILane(nil, nil), WithCISessionFollowers(nil))
 	delivery, body := uuid.NewString(), recordedJob(t, "completed")
 	if result := serveSigned(handler, "workflow_job", delivery, body, "", ""); result.Code != http.StatusServiceUnavailable || refreshes != 1 {
 		t.Fatalf("a stale copy stream identity answered HTTP %d after %d refreshes, want 503 after one: %s", result.Code, refreshes, result.Body.String())
@@ -335,11 +339,13 @@ func TestACopyStreamReplacedBetweenTheReceiptAndTheCopyIsAnswered503(t *testing.
 		}
 	}}
 	handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
-		WithCICopies(true, func() int64 { return epoch }, func(ctx context.Context) {
+		WithCICopies(true, func() int64 { return epoch }, func(ctx context.Context) (int64, error) {
 			refreshes++
-			if state, err := rig.client.CIStreamInfo(ctx, receiptFirstCopies); err == nil {
+			state, err := rig.client.CIStreamInfo(ctx, receiptFirstCopies)
+			if err == nil {
 				epoch = state.Epoch
 			}
+			return state.Epoch, err
 		}), WithCILane(nil, nil), WithCISessionFollowers(nil))
 	delivery, body := uuid.NewString(), recordedJob(t, "completed")
 	if result := serveSigned(handler, "workflow_job", delivery, body, "", ""); result.Code != http.StatusServiceUnavailable || refreshes != 1 || epoch == original {

@@ -73,6 +73,7 @@ type Response struct {
 	// it is already in) and not at its own process, which ends with the command. A helper from
 	// before this field sends none, and such a client refuses that answer.
 	RootPID             int           `json:"root_pid,omitempty"`
+	Service             bool          `json:"service,omitempty"` // register, with OK and without: the caller is a service of omp's service broker, so its session is the one its OMP_SERVICE_REQUESTER leads to, whose RootPID need not be above it
 	Operator            string        `json:"operator,omitempty"`
 	State               string        `json:"state,omitempty"`                 // register: enrolling | enrolled | refused (the broker refused the session for good, 403 RESTRICTED_MEMBER_ENROLLS_NOTHING, named in Error; the helper asks no more)
 	VerificationURI     string        `json:"verification_uri,omitempty"`      // login: where a person types the code, the broker's device authorization verification_uri; empty from a helper before this field
@@ -205,14 +206,14 @@ const (
 	// CodeDraining answers register and enroll-session-key once `drain` found no sessions: the
 	// helper is about to be restarted, and the caller should retry against the new one.
 	CodeDraining = "DRAINING"
-	// CodeServiceSession answers sign, sign-request or unregister from a process below omp's
-	// service broker (`omp __omp_worker_daemon_broker`), with no registered session root between
+	// CodeServiceSession answers register, sign, sign-request or unregister from a process below omp's
+	// service broker (serviceBrokerArgs), with no registered session root between
 	// them, for which Registry.Signer names no session: its own OMP_SERVICE_REQUESTER, or the one a
 	// requester under the broker was started with, is unset or malformed, or names a process of
 	// another boot, one that exited or is another one, or one in no session registered with this
 	// helper; its requesters stay under the broker past four of them or name one twice; or its
 	// ancestry holds a process started with the broker's argument whose executable cannot be read.
-	// The broker runs the services of every omp session in its project and descends from the one
+	// The broker runs the services of several omp sessions and descends from the one
 	// that started it, so such a process signs as the session of the process its value names, not
 	// by its ancestry. The error says which it was.
 	CodeServiceSession = "SERVICE_SESSION_UNKNOWN"
