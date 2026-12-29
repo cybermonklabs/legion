@@ -85,6 +85,24 @@ func TestARepairThatTakesLongHoldsUpNoOtherOwner(t *testing.T) {
 	}
 }
 
+func TestAStatementAtItsLimitHoldsUpNoOtherOwner(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := testwait.Context(t)
+	seedOwnerToRepair(t, ctx, db, repairedDocument, 1)
+	seedOwnerToRepair(t, ctx, db, documentBehind, 1)
+	slowCopies(t, ctx, db, "6", "")
+	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 10); err != nil {
+		t.Errorf("the pass that meets a statement at its limit: %v", err)
+	}
+	if copies := copiesOf(t, db, documentBehind, "second"); copies != 1 {
+		t.Errorf("the pass repaired %d copies of the owner behind it, want 1", copies)
+	}
+	if queued := queuedOwners(t, ctx, db); !slices.Equal(queued, []string{repairedDocument}) {
+		t.Errorf("after the pass the queue is %q, want the owner that is not repaired", queued)
+	}
+}
+
 func TestAWriteWaitsForOneBatchOfItsOwnersRepair(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
