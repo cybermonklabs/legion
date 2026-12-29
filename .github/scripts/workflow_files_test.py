@@ -1,4 +1,4 @@
-"""Each action a workflow or a composite action uses is pinned, and no workflow file is too large."""
+"""Check workflow and action pins, workflow file sizes, and safe use of background steps."""
 
 import re
 import tempfile
@@ -10,6 +10,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_BYTES = 64_000
 PINNED = re.compile(r"\./\.github/(?!.*\.\.).+|docker://.+@sha256:[0-9a-f]{64}|[^@:]+@[0-9a-f]{40}")
+ENV_FILE_WRITE = re.compile(r'(?:>|\btee\b[^\n]*)[ \t]*"?\$(?:GITHUB_ENV\b|\{GITHUB_ENV[}:])')
 RULES = f"""
 Pin each action and reusable workflow to a full commit (owner/name@<40 hex characters>) and each
 image to its digest (docker://name@sha256:<64 hex characters>). A local path starts with ./.github/
@@ -122,3 +123,46 @@ class WorkflowFilesTest(unittest.TestCase):
         path = ".github/workflows/a.yaml"
         self.assertEqual([], self.findings_of(path, "##" + "é" * 31_999))
         self.assertEqual([(f"{path}:2", "64001 bytes")], self.findings_of(path, "#\n#" + "é" * 31_999))
+
+
+class BackgroundStepsTest(unittest.TestCase):
+    def test_exact_targets_wait_for_background_disk_cleanup_before_testing(self):
+        path = ROOT / ".github/workflows/test-target-run.yaml"
+        steps = yaml.safe_load(path.read_bytes())["jobs"]["test-target"]["steps"]
+        cleanup = [
+            i for i, step in enumerate(steps)
+            if step.get("id") == "free-disk" and step.get("background") is True
+        ]
+        self.assertEqual(1, len(cleanup), "expected one background step with id free-disk")
+        waits = [i for i, step in enumerate(steps) if step.get("wait") == "free-disk"]
+        self.assertEqual(1, len(waits), "expected one wait for free-disk")
+        names = [step.get("name") for step in steps]
+        self.assertLess(cleanup[0], waits[0], "wait must follow free-disk")
+        self.assertLess(names.index("Set up tested tools and configuration"), waits[0])
+        self.assertLess(waits[0], names.index("Test exact labels"))
+
+    def test_background_steps_have_ids_and_later_waits_and_do_not_write_github_env(self):
+        for path in workflows(ROOT):
+            jobs = yaml.safe_load(path.read_bytes())["jobs"]
+            for job_id, job in jobs.items():
+                steps = job.get("steps", [])
+                for i, step in enumerate(steps):
+                    if step.get("background") is not True:
+                        continue
+                    with self.subTest(path=path.name, job=job_id, step=step.get("name", i + 1)):
+                        step_id = step.get("id")
+                        self.assertTrue(step_id, "background step needs an id")
+                        later_steps = steps[i + 1:]
+                        waits = [later.get("wait") for later in later_steps]
+                        self.assertTrue(
+                            any(
+                                wait == step_id or (isinstance(wait, list) and step_id in wait)
+                                for wait in waits
+                            )
+                            or any(later.get("wait-all") is True for later in later_steps),
+                            f"background step {step_id} needs a later wait",
+                        )
+                        self.assertNotRegex(
+                            step.get("run", ""), ENV_FILE_WRITE,
+                            "background step must not write to $GITHUB_ENV",
+                        )
