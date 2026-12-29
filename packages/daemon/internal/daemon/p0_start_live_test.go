@@ -111,10 +111,13 @@ type stateAnswer struct {
 	admission json.RawMessage
 }
 
-func (r *p0StartLive) fetchState() *stateAnswer {
+func (r *p0StartLive) readState() (*stateAnswer, bool) {
 	t := r.t
 	t.Helper()
 	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
+	if status == http.StatusServiceUnavailable && strings.TrimSpace(string(body)) == stateChangedWhileReading {
+		return nil, false
+	}
 	if status != http.StatusOK {
 		t.Fatalf("GET the state = %d %s, want 200", status, body)
 	}
@@ -128,7 +131,12 @@ func (r *p0StartLive) fetchState() *stateAnswer {
 	if err := json.Unmarshal(body, &answer.state); err != nil {
 		t.Fatalf("decode the state %s: %v", body, err)
 	}
-	return answer
+	return answer, true
+}
+
+func (r *p0StartLive) fetchState() *stateAnswer {
+	r.t.Helper()
+	return testwait.Until(r.t, "a read of the state that no change cut short", r.readState)
 }
 
 func (r *p0StartLive) quote(what string, answer *stateAnswer) {
@@ -165,7 +173,11 @@ func (r *p0StartLive) waitForState(what string, want func(api.State) bool) api.S
 		}
 	}()
 	testwait.Eventually(r.t, what, func() bool {
-		judged = r.fetchState()
+		answer, read := r.readState()
+		if !read {
+			return false
+		}
+		judged = answer
 		return want(judged.state)
 	})
 	held = true
