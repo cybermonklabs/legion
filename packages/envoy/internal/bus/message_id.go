@@ -10,21 +10,18 @@ import (
 
 const storageIDPrefix = "envoy.storage.v1."
 
-func (c *Client) storageID(kind, subject, logical string) string {
+type physicalMessageID string
+
+func (c *Client) storageID(kind, logical string) physicalMessageID {
 	if logical == "" || c.messageIDKey == nil {
-		return logical
+		return physicalMessageID(logical)
 	}
-	if kind == "envelope" {
-		if role, _, kept := ParseKeptRoleSubject(subject); kept {
-			subject = KeptRoleSubject(role)
-		}
-	}
-	data, _ := json.Marshal([3]string{kind, subject, logical})
+	data, _ := json.Marshal([2]string{kind, logical})
 	mac := hmac.New(sha256.New, c.messageIDKey.key[:])
 	_, _ = mac.Write(data)
 	var digest [sha256.Size]byte
 	out := mac.Sum(digest[:0])
-	return storageIDPrefix + hex.EncodeToString(out)
+	return physicalMessageID(storageIDPrefix + hex.EncodeToString(out))
 }
 
 func canonicalStorageID(id string) bool {

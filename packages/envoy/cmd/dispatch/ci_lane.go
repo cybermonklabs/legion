@@ -281,7 +281,7 @@ func ciLaneControl(ctx context.Context, op string, args []string, env settingVal
 	if beforePublish != nil {
 		beforePublish()
 	}
-	ack, err := natsClient.PublishIndependentAck(ctx, envelope.Topic, envelope, control.MessageID())
+	ack, err := natsClient.PublishStoredAck(ctx, envelope.Topic, envelope, control.MessageID())
 	if err != nil {
 		return report.done(3, "the stream did not acknowledge the publish, which it may still hold; run ci-lane status, then this command again: %v", err)
 	}

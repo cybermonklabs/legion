@@ -370,11 +370,11 @@ type failingKeepsWindow struct {
 	keeps failingKeeps
 }
 
-func (w failingKeepsWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
+func (w failingKeepsWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *bus.KeptCopyIdentity) <-chan error {
 	if subject == envoybustest.KeptRoleSubject(w.keeps.role) {
 		return answered(fmt.Errorf("test window: %w", w.keeps.err))
 	}
-	return w.Sender.PublishStoredAsync(subject, item, msgID)
+	return w.Sender.PublishStoredAsync(subject, item, msgID, identity)
 }
 
 func expiredOnce(t *testing.T, rig *roleRig, outbox *Outbox, role string) model.Event {

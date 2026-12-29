@@ -576,6 +576,11 @@ The reader-capable release reads both clear and keyed storage ids without needin
 Once the file is mounted, removing it returns to clear writes but does not permit a release older than that reader-capable floor.
 Compare the startup fingerprint across the writers without printing the key.
 Replacing the file does not change an existing client's key; a new client reads it at startup.
+An invalid configured file refuses Dispatch startup and `config check` even with `DISPATCH_NATS_DISABLED=1`.
+
+Only keyed writes add compatibility metadata on role kept lanes; clear writes retain their existing headers and size boundary.
+The listener reserves predictable future-copy room only while the original sender awaits acceptance.
+Delivery of accepted mail checks the actual copy against the payload and header-block limits; a failed terminal report leaves the copy pending for retry.
 
 During mixed modes and for 72 hours afterward, a message can be stored twice.
 A host drops the second copy when both carry the same event id, but an HTTP resend can carry a fresh event id and reach the session twice.

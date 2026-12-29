@@ -3,8 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -19,16 +17,7 @@ import (
 
 func keyedReaderWriter(t *testing.T, uri string) *bus.Client {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "public-message-id-key")
-	if err := os.WriteFile(path, []byte(strings.Repeat("19", 32)), 0600); err != nil {
-		t.Fatal(err)
-	}
-	writer, err := bus.Connect([]string{uri}, bus.WithEnvironment(func(name string) (string, bool) {
-		if name == bus.MessageIDKeyFileEnvVar {
-			return path, true
-		}
-		return "", false
-	}))
+	writer, err := bus.Connect([]string{uri}, bus.WithEnvironment(keyedProofEnvironment(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,12 +56,13 @@ func TestAKeylessListenerDrainsAndSweepsBothOrdersOfKeyedWithdrawal(t *testing.T
 				first, second = mark, copy
 			}
 			subject := bus.KeptRoleSubject(role)
-			logical := bus.TakenFrameMsgID(item.DedupeKey, role, original.Sequence)
-			ack, err := writer.PublishStoredAckKeptFor(ctx, subject, first, logical, bus.Keep{Receipts: true})
+			identity := &bus.KeptCopyIdentity{Key: item.DedupeKey, Role: role, Frame: original.Sequence, Attempt: 1}
+			logical := identity.LogicalID()
+			ack, err := writer.PublishStoredAckKeptFor(ctx, subject, first, logical, bus.Keep{Receipts: true, WriterCopy: identity})
 			if err != nil {
 				t.Fatal(err)
 			}
-			again, err := writer.PublishStoredAckKeptFor(ctx, subject, second, logical, bus.Keep{Receipts: true})
+			again, err := writer.PublishStoredAckKeptFor(ctx, subject, second, logical, bus.Keep{Receipts: true, WriterCopy: identity})
 			if err != nil || !again.Duplicate || ack.Sequence != again.Sequence {
 				t.Fatalf("copy/mark arbitration changed: %+v, %+v, %v", ack, again, err)
 			}
@@ -115,7 +105,7 @@ func TestAKeylessListenerNeverDeliversOrWakesForInvalidKeyedMarks(t *testing.T) 
 	d := harness.publishDeps(t)
 	writer := keyedReaderWriter(t, uri)
 	ctx := testwait.Context(t)
-	for index, metadata := range []string{"", "{", `{"key":"wrong","role":"invalid-keyed-mark","attempt":1,"frame":1}`} {
+	for index, metadata := range []string{"", "{", "1 1 1 0 d3Jvbmc"} {
 		role := "invalid-keyed-mark"
 		item := contracts.MessageEnvelope(contracts.Message{Source: "agent", Text: ""}, contracts.RoleTopicPrefix+role, "withdrawn.agent.takeover.invalid")
 		header := natsgo.Header{natsgo.MsgIdHdr: {"envoy.storage.v1." + strings.Repeat(string(rune('a'+index)), 64)}}
@@ -147,12 +137,13 @@ func TestKeyedExpiryNoticesCarryTheValidatedLogicalAttempt(t *testing.T) {
 	ctx := testwait.Context(t)
 	const role = "keyed-expiry-fields"
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "kept"}, contracts.RoleTopicPrefix+role, "dispatch-42")
-	_, err := writer.PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role))
+	identity := &bus.KeptCopyIdentity{Key: item.DedupeKey, Role: role, Attempt: 1}
+	_, err := writer.PublishStoredAckKeptFor(ctx, bus.KeptRoleSubject(role), item, identity.LogicalID(), bus.Keep{WriterCopy: identity})
 	if err != nil {
 		t.Fatal(err)
 	}
-	logical := bus.KeptAttemptMsgID(item.DedupeKey, role, 2) + ":after:1"
-	ack, err := writer.PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, logical)
+	identity = &bus.KeptCopyIdentity{Key: item.DedupeKey, Role: role, Attempt: 2, After: 1}
+	ack, err := writer.PublishStoredAckKeptFor(ctx, bus.KeptRoleSubject(role), item, identity.LogicalID(), bus.Keep{WriterCopy: identity})
 	if err != nil {
 		t.Fatal(err)
 	}

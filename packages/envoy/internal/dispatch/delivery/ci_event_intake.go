@@ -509,7 +509,7 @@ func (c *CIIntake) publishReplay(ctx context.Context, item contracts.Envelope) e
 			return err
 		}
 	}
-	_, err := c.nats.PublishIndependentAck(ctx, item.Topic, item, item.SourceEventID)
+	_, err := c.nats.PublishStoredAck(ctx, item.Topic, item, item.SourceEventID)
 	return err
 }
 

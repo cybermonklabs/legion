@@ -397,7 +397,8 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 func (f *roleForward) keep(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope, handed *keptHandovers) <-chan error {
 	keptAt := deps.now()
 	item.MentionDedupeKeys = f.settledKeys
-	refusal, stored := refusedAtOnce(sender.PublishStoredAsync(bus.KeptRoleSubject(f.keptFor), item, bus.KeptAttemptMsgID(item.DedupeKey, f.keptFor, f.keepAttempt)))
+	identity := &bus.KeptCopyIdentity{Key: bus.MsgIDKey(item).String(), Role: f.keptFor, Attempt: max(1, f.keepAttempt)}
+	refusal, stored := refusedAtOnce(sender.PublishStoredAsync(bus.KeptRoleSubject(f.keptFor), item, identity.LogicalID(), identity))
 	if refusal != nil {
 		return failedAnswer(refusal)
 	}
@@ -770,11 +771,10 @@ func (b boundedKeptLanes) StreamID(ctx context.Context) (string, error) {
 // the lane in front of this one and would otherwise hold it back. The cursor is read first - a
 // lane no walk has written one for has none, and its first copy is the first past it
 // (bus.Client.ReadKeptRoleCursor) - and then the first copy stored after the further of the two,
-// which is this one when the lane holds nothing else unreached. The copies carry no header of
-// their own here, so the one found is this copy when its bus.MsgIDKey is item's, which a caller's
-// copy under the same raw key is not: every writer of the lane stores the envelope as its sender
-// sent it, under that key (keep, keepRoleMessage). A copy no read can decode is not this one
-// either - the lane takes the raw role publishes the listener kept as well, and this copy was
+// so a caller's copy under the same raw key cannot stand in for this publisher's copy: the
+// envelope's bus.MsgIDKey keeps them separate regardless of its physical storage ID. A copy no
+// read can decode is not this one either - the lane takes the raw role publishes the listener
+// kept as well, and this copy was
 // decoded to be sent - so it is a lane this copy does not lead rather than a failure, and it is
 // the drain that passes such a copy over and logs it, once (walkKeptRole).
 //

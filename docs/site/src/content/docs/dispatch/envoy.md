@@ -1274,7 +1274,7 @@ there. The two copies are one envelope with one event id, but for its topic, whi
 subject that holds the copy.
 The shared copy's logical publication id is the report's key, and the project copy's is that key, a
 colon and the project's subject. With `ENVOY_MESSAGE_ID_KEY_FILE` set, the bus derives each copy's
-opaque storage id from its own logical id and destination.
+opaque storage id from its operation kind and logical id.
 A report counts as stored only when both copies are stored.
 A role wake's project is the token in its role's name, `legion-<project>-…`.
 An agent or followed-topic wake's project is the `legion_project` in the session's `legion_agents`

@@ -822,6 +822,11 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			cancel()
 		}
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
+			if item.Role != "" {
+				if err := d.client.RoleCopyAdmissionTooLarge(item.Topic, item, keep); err != nil {
+					return bus.StoredAck{}, err
+				}
+			}
 			if epoch != "" {
 				var err error
 				original, err = d.client.PublishEnrolledDirectSend(ctx, item, *send, epoch)

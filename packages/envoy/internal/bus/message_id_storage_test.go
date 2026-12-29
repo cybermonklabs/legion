@@ -2,12 +2,12 @@ package bus
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -16,12 +16,8 @@ import (
 
 func TestAKeyedWriterAndAKeylessReaderShareStoredEnvelopeIdentity(t *testing.T) {
 	t.Parallel()
-	keyFile := filepath.Join(t.TempDir(), "message-id-key")
-	if err := os.WriteFile(keyFile, []byte(strings.Repeat("19", 32)), 0600); err != nil {
-		t.Fatal(err)
-	}
+	keyed := messageIDKeyTestLookup(messageIDKeyTestFile(t, messageIDKeyTestHex))
 	urls := []string{testnats.URL(t)}
-	keyed := lookupOf(map[string]string{"ENVOY_MESSAGE_ID_KEY_FILE": keyFile})
 	writer, err := ConnectOwningStream(urls, WithEnvironment(keyed))
 	if err != nil {
 		t.Fatal(err)
@@ -65,11 +61,15 @@ func TestAKeyedWriterAndAKeylessReaderShareStoredEnvelopeIdentity(t *testing.T) 
 	}
 	other := item
 	other.EventID, other.SourceEventID, other.DedupeKey = "other-event", "other-source", "github.other-event"
-	if _, err := reader.PublishIndependentAck(ctx, item.Topic, other, held.MsgID); err != nil {
+	data, err := json.Marshal(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.JS().PublishMsg(&nats.Msg{Subject: item.Topic, Header: nats.Header{nats.MsgIdHdr: {"unrelated-clear-id"}}, Data: data}, nats.Context(ctx)); err != nil {
 		t.Fatal(err)
 	}
 	otherFound, err := reader.HoldsWithin(ctx, other, held.Time.Add(-time.Second), time.Now().Add(time.Second))
 	if err != nil || otherFound {
-		t.Errorf("a keyed-looking id substituted for another envelope's identity: %t, %v", otherFound, err)
+		t.Errorf("an unrelated stored ID or another envelope's keyed copy satisfied the lookup: %t, %v", otherFound, err)
 	}
 }

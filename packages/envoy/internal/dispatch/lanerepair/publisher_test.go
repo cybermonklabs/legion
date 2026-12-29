@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -107,11 +110,9 @@ func ciEventsConfig(t *testing.T) nats.StreamConfig {
 	return config
 }
 
-// stored is the message the notification stream holds at seq: its subject, its message id and its
-// payload decoded as a JSON object.
 type stored struct {
-	subject, id string
-	payload     map[string]json.RawMessage
+	subject, id, sourceEventID string
+	payload                    map[string]json.RawMessage
 }
 
 // messages are the messages the notification stream holds, oldest first, from the sequence from on.
@@ -135,7 +136,7 @@ func (r *repairRig) messages(t *testing.T, from uint64) []stored {
 		if err := json.Unmarshal([]byte(item.Payload), &payload); err != nil {
 			t.Fatalf("decode the payload at %d: %v", seq, err)
 		}
-		held = append(held, stored{subject: msg.Subject, id: msg.Header.Get(nats.MsgIdHdr), payload: payload})
+		held = append(held, stored{subject: msg.Subject, id: msg.Header.Get(nats.MsgIdHdr), sourceEventID: item.SourceEventID, payload: payload})
 	}
 	return held
 }
@@ -427,4 +428,82 @@ func TestPublishReadRetriesTheRemainingAnswersUnderTheirIDs(t *testing.T) {
 			t.Fatalf("the stream's last sequence is %d, want the seed's 1 alone", last)
 		}
 	})
+}
+
+func keyedBus(t *testing.T) *bus.Client {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "public-message-id-key")
+	if err := os.WriteFile(path, []byte(strings.Repeat("19", 32)), 0o600); err != nil {
+		t.Fatalf("write the message id key: %v", err)
+	}
+	client, err := bus.Connect([]string{testnats.URL(t)}, bus.WithEnvironment(func(name string) (string, bool) {
+		if name == bus.MessageIDKeyFileEnvVar {
+			return path, true
+		}
+		return "", false
+	}))
+	if err != nil {
+		t.Fatalf("connect a bus that holds the message id key: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, client) })
+	return client
+}
+
+func TestAKeyedAnswerIsStoredOnceDespiteAMessageUnderItsPredictableID(t *testing.T) {
+	t.Parallel()
+	rig := newRepairRig(t, nil)
+	rig.publisher.Bus = keyedBus(t)
+	repair := Fields{Reason: contracts.RepairSuiteShort, Need: "3"}
+	oversized := listing(1)
+	oversized.Answers[0].ID = 2
+	oversized.Answers[0].Body = json.RawMessage(`{"id":2,"output":{"summary":"` + strings.Repeat("a", 1<<20) + `"}}`)
+	for _, row := range []struct {
+		name     string
+		read     Read
+		fields   Fields
+		clearID  string
+		tooLarge bool
+	}{
+		{"a repair", listing(1), repair, "repair:check_run:octo-org/octo-repo:1:1797651667500000000", false},
+		{"a backfill", listing(1), Fields{Reason: contracts.RepairColdStart, Need: "10"},
+			"backfill:check_run:octo-org/octo-repo:1:037c9214eef74cc3:1797651667500000000", false},
+		{"an answer past the hub's payload", oversized, repair, "repair:check_run:octo-org/octo-repo:2:1797651667500000000", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			planted, err := rig.js.Publish(contracts.LegacyAgentSubject("ses_planted"), []byte(`{}`), nats.MsgId(row.clearID))
+			if err != nil {
+				t.Fatalf("store another program's message under %s: %v", row.clearID, err)
+			}
+			var first bus.StoredAck
+			for try := range 2 {
+				acks, ids, err := rig.publisher.PublishIDs(testwait.Context(t), repairSubject, row.read, row.fields)
+				if err != nil || len(acks) != 1 || !slices.Equal(ids, []string{row.clearID}) {
+					t.Fatalf("publish %d = %v under %v, %v; want one acknowledgement under the protocol id %s", try+1, acks, ids, err, row.clearID)
+				}
+				if try == 0 {
+					first = acks[0]
+					if first.Duplicate || first.Sequence <= planted.Sequence {
+						t.Fatalf("the first publish = %+v, want it stored after the message planted at %d", first, planted.Sequence)
+					}
+				} else if !acks[0].Duplicate || acks[0].Sequence != first.Sequence {
+					t.Fatalf("the same publish again = %+v, want a duplicate of sequence %d", acks[0], first.Sequence)
+				}
+			}
+			held := rig.messages(t, planted.Sequence+1)
+			if len(held) != 1 {
+				t.Fatalf("two publishes of one answer stored %d messages, want one", len(held))
+			}
+			m := held[0]
+			if m.sourceEventID != row.clearID {
+				t.Errorf("the stored answer's source_event_id is %q, want %q", m.sourceEventID, row.clearID)
+			}
+			if m.id == "" || m.id == row.clearID || strings.Contains(m.id, repairRepo) {
+				t.Errorf("the answer is stored under %q, want an id that tells nothing of %q", m.id, row.clearID)
+			}
+			_, whole := m.payload["body"]
+			if tooLarge := member[bool](t, m, "too_large"); tooLarge != row.tooLarge || whole == row.tooLarge {
+				t.Errorf("the stored answer has too_large %t and a body %t, want %t and %t", tooLarge, whole, row.tooLarge, !row.tooLarge)
+			}
+		})
+	}
 }

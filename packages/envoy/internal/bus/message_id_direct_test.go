@@ -108,7 +108,7 @@ func TestKeylessDirectRecordsRejectMissingMalformedAndServerWrittenIDs(t *testin
 	}
 	for index, id := range []string{"", storageIDPrefix, storageIDPrefix + strings.Repeat("A", 64), storageIDPrefix + strings.Repeat("a", 63), "unrelated"} {
 		subject := fmt.Sprintf("%sorigin.ses_controls.%d.1", DirectSendReceiptPrefix, index)
-		if _, err := client.JS().PublishMsg(&nats.Msg{Subject: subject, Data: data, Header: msgIDHeader(id)}); err != nil {
+		if _, err := client.JS().PublishMsg(&nats.Msg{Subject: subject, Data: data, Header: msgIDHeader(physicalMessageID(id))}); err != nil {
 			t.Fatal(err)
 		}
 		if _, found, err := readDirectSendRecord[DirectSendPublication](ctx, client.LastStoredMessage, subject); err == nil || found {

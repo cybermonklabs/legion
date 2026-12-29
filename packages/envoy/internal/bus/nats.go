@@ -2137,27 +2137,19 @@ type StoredAck struct {
 }
 
 func (c *Client) PublishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string) (StoredAck, error) {
-	return c.publishStoredAck(ctx, subject, item, msgID, nil, nil)
-}
-
-// PublishIndependentAck preserves an ID supplied by an independently keyed or random writer.
-func (c *Client) PublishIndependentAck(ctx context.Context, subject string, item contracts.Envelope, msgID string) (StoredAck, error) {
-	if err := checkSubject(subject); err != nil {
-		return StoredAck{}, err
-	}
-	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
-		return StoredAck{}, subjectNotDeployed(subject)
-	}
-	return c.publishStoredEnvelopeAs(ctx, subject, item, msgID, nil, nil)
+	return c.publishStoredAck(ctx, subject, item, msgID, nil, nil, nil)
 }
 
 func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (StoredAck, error) {
-	return c.publishStoredAck(ctx, subject, item, msgID, keep.header(), keep.OriginDropped)
+	return c.publishStoredAck(ctx, subject, item, msgID, keep.WriterCopy, keep.header(), keep.OriginDropped)
 }
 
 func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error) {
+	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), item.Topic) {
+		return 0, subjectNotDeployed(item.Topic)
+	}
 	header := nats.Header{nats.ExpectedStreamHdr: {stream}}
-	ack, err := c.publishJetStreamAs(ctx, item, header, ForwardMsgID(privateKey, item.Topic))
+	ack, err := c.publishJetStreamAs(ctx, item, header, physicalMessageID(ForwardMsgID(privateKey, item.Topic)))
 	if err != nil {
 		return 0, err
 	}
@@ -2167,22 +2159,25 @@ func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Env
 	return ack.Sequence, nil
 }
 
-func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header, originDropped func(contracts.Envelope)) (StoredAck, error) {
+func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, identity *KeptCopyIdentity, header nats.Header, originDropped func(contracts.Envelope)) (StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
-	return c.publishStoredEnvelope(ctx, subject, item, msgID, header, originDropped)
+	return c.publishStoredEnvelope(ctx, subject, item, msgID, identity, header, originDropped)
 }
 
-func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header, originDropped func(contracts.Envelope)) (StoredAck, error) {
-	header = keptEnvelopeHeader(subject, item, msgID, header)
-	return c.publishStoredEnvelopeAs(ctx, subject, item, c.storageID("envelope", subject, msgID), header, originDropped)
+func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, identity *KeptCopyIdentity, header nats.Header, originDropped func(contracts.Envelope)) (StoredAck, error) {
+	header, err := c.envelopeHeader(subject, item, msgID, identity, header)
+	if err != nil {
+		return StoredAck{}, err
+	}
+	return c.publishStoredEnvelopeAs(ctx, subject, item, "", header, originDropped)
 }
 
-func (c *Client) publishStoredEnvelopeAs(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header, originDropped func(contracts.Envelope)) (StoredAck, error) {
+func (c *Client) publishStoredEnvelopeAs(ctx context.Context, subject string, item contracts.Envelope, msgID physicalMessageID, header nats.Header, originDropped func(contracts.Envelope)) (StoredAck, error) {
 	data, err := json.Marshal(item)
 	if err != nil {
 		return StoredAck{}, err
@@ -2203,20 +2198,20 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, 
 	if msgID == "" {
 		msgID = StoredMsgID(item)
 	}
-	header = keptEnvelopeHeader(item.Topic, item, msgID, header)
-	return c.publishJetStreamAs(ctx, item, header, c.storageID("envelope", item.Topic, msgID))
+	header, err := c.envelopeHeader(item.Topic, item, msgID, nil, header)
+	if err != nil {
+		return StoredAck{}, err
+	}
+	return c.publishJetStreamAs(ctx, item, header, "")
 }
 
-func (c *Client) publishJetStreamAs(ctx context.Context, item contracts.Envelope, header nats.Header, msgID string) (StoredAck, error) {
+func (c *Client) publishJetStreamAs(ctx context.Context, item contracts.Envelope, header nats.Header, msgID physicalMessageID) (StoredAck, error) {
 	data, err := json.Marshal(item)
 	if err != nil {
 		return StoredAck{}, err
 	}
 	msg := &nats.Msg{Subject: item.Topic, Data: data, Header: withMsgID(header, msgID)}
 	if err := ownTopicTooLarge(int64(len(data)), msg.Header, item.Topic, c.payloadLimit()); err != nil {
-		return StoredAck{}, err
-	}
-	if err := c.roleCopyTooLarge(item.Topic, item, KeepOf(item.Topic, msg.Header), c.payloadLimit()); err != nil {
 		return StoredAck{}, err
 	}
 	if err := checkSubject(item.Topic); err != nil {
@@ -2387,7 +2382,7 @@ func (c *Client) PublishRetained(ctx context.Context, subject string, data []byt
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
-	return c.publishStoredRaw(ctx, subject, data, msgIDHeader(c.storageID("retained", subject, msgID)))
+	return c.publishStoredRaw(ctx, subject, data, msgIDHeader(c.storageID("retained", msgID)))
 }
 
 func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, header nats.Header) (StoredAck, error) {
@@ -2546,7 +2541,10 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 	if err != nil {
 		return nil, err
 	}
-	header := keptEnvelopeHeader(subject, item, msgID, forwardHeader(c.storageID("envelope", subject, msgID), keep))
+	header, err := c.envelopeHeader(subject, item, msgID, keep.WriterCopy, keep.header())
+	if err != nil {
+		return nil, err
+	}
 	forward := &nats.Msg{Subject: subject, Data: data, Header: header}
 	if err := c.fitForward(forward, item, keep.OriginDropped); err != nil {
 		return nil, err

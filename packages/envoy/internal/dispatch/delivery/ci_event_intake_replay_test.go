@@ -5,16 +5,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -301,6 +306,82 @@ func TestAReplayedRowThatNeedsAHoldIsPublishedAgainAndAppliedOnce(t *testing.T) 
 	}
 	if got := r.metricValue("envoy_dispatch_ci_intake_replayed_total", `kind="`+ciTestKind+`"`); got != "1" {
 		t.Errorf("envoy_dispatch_ci_intake_replayed_total{kind=%s} = %q, want 1", ciTestKind, got)
+	}
+}
+
+func TestAKeyedReplayIsStoredOnceDespiteAMessageUnderItsPredictableID(t *testing.T) {
+	t.Parallel()
+	registry := cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_keyed_replay", &recordingCI{}, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
+		if !msg.CanHold() {
+			return cievents.NeedsMessage
+		}
+		return writeRow(ctx, tx, msg)
+	}))
+	r := newCIRig(t, registry, ciRigOptions{})
+	r.standIn()
+	r.rowsTable()
+	keyFile := filepath.Join(t.TempDir(), "public-message-id-key")
+	if err := os.WriteFile(keyFile, []byte(strings.Repeat("19", 32)), 0o600); err != nil {
+		t.Fatalf("write the message id key: %v", err)
+	}
+	client, err := envoybustest.Connect([]string{r.url}, envoybustest.WithName(ciIntakeConnectionName), envoybustest.WithEnvironment(func(name string) (string, bool) {
+		if name == "ENVOY_MESSAGE_ID_KEY_FILE" {
+			return keyFile, true
+		}
+		return "", false
+	}))
+	if err != nil {
+		t.Fatalf("connect a CI intake that holds the message id key: %v", err)
+	}
+	epoch := r.streamEpoch()
+	clearID := fmt.Sprintf("replay:check_run:%d:7", epoch)
+	planted := ciEnvelope(ciTestKind, "planted", `{}`)
+	planted.Topic = contracts.LegacyAgentSubject("ses_planted")
+	r.publishWithID(planted, clearID)
+	parked := r.parkedAt(epoch, 7)
+	intake := newCIIntake(r.tuning, client, r.pool, storetest.RawLeases(t, r.pool), registry, r.metrics)
+	r.run(intake, client)
+	testwait.Until(t, "the parked row to be published again and deleted", func() (ciParked, bool) {
+		row, held := r.parked(epoch, 7)
+		return row, !held
+	})
+	lastReplay := func() *natsgo.RawStreamMsg {
+		t.Helper()
+		stored, err := r.js.GetLastMsg(testnatsstream.NotificationsStream, contracts.GithubCIRepairSubject("octo-org", "octo-repo"))
+		if err != nil {
+			t.Fatalf("read the replay message of the deleted row: %v", err)
+		}
+		return stored
+	}
+	first := lastReplay()
+	var item contracts.Envelope
+	if err := json.Unmarshal(first.Data, &item); err != nil {
+		t.Fatalf("decode the replay message: %v", err)
+	}
+	if item.SourceEventID != clearID {
+		t.Errorf("the replay message's source_event_id is %q, want %q", item.SourceEventID, clearID)
+	}
+	if id := first.Header.Get(natsgo.MsgIdHdr); id == "" || id == clearID || strings.Contains(id, ciTestKind) {
+		t.Errorf("the replay message is stored under %q, want an id that tells nothing of %q", id, clearID)
+	}
+
+	original, err := json.Marshal(parked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := cievents.ReplayEnvelope(ciCopySubject(ciTestKind), original, epoch, 7, parkedPublished(7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := intake.publishReplay(testwait.Context(t), again); err != nil {
+		t.Fatalf("publish the same replay again: %v", err)
+	}
+	if last := lastReplay(); last.Sequence != first.Sequence {
+		t.Errorf("the same replay again is stored at %d, want only the first at %d", last.Sequence, first.Sequence)
+	}
+	r.awaitAckFloor(first.Sequence)
+	if rows := r.rows(); len(rows) != 1 || rows[0].delivery != "parked-7" || rows[0].epoch != epoch || rows[0].seq != 7 {
+		t.Errorf("the replay wrote %+v, want parked-7 once at its own (%d, 7)", rows, epoch)
 	}
 }
 

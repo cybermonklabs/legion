@@ -31,6 +31,7 @@ type Keep struct {
 	Origin      string
 	Copy        *KeptCopyIdentity
 	CopyInvalid bool
+	WriterCopy  *KeptCopyIdentity
 	// OriginDropped runs before each send of a copy that goes out without Origin, since only that
 	// header took it past the server's max payload, and is given that copy. No header carries it.
 	OriginDropped func(contracts.Envelope)
@@ -272,6 +273,6 @@ func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpir
 	}
 	msgID := KeptExpiryMsgID(notice.Role, notice.Sequence)
 	subject := KeptExpiredSubject(notice.Role)
-	_, err = c.publishStoredRaw(ctx, subject, data, msgIDHeader(c.storageID("kept-expiry", subject, msgID)))
+	_, err = c.publishStoredRaw(ctx, subject, data, msgIDHeader(c.storageID("kept-expiry", msgID)))
 	return err
 }

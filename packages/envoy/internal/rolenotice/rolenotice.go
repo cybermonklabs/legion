@@ -93,7 +93,7 @@ const (
 	DeliveryMode Reason = "delivery_mode"
 	// KeyConflict: the message's key names a withdrawn forward for another role.
 	KeyConflict Reason = "key_conflict"
-	// TooLarge: the message fits the bus only without the header that names where it was first published.
+	// TooLarge: the message cannot fit with a header its next copy requires.
 	TooLarge Reason = "too_large"
 	// RecipientRefused: the session that held the role took the message and refused it.
 	RecipientRefused Reason = listenerwire.ReasonRecipientRefused
@@ -105,7 +105,8 @@ const (
 // Expired the one that holds the role at the drop, which did not take the message; for DeliveryMode
 // the one that Envoy did not send it to; for RecipientRefused the one that refused it. KeyConflict
 // and TooLarge do not read it. Mode and Unreadable belong to DeliveryMode: the mode the message
-// asked for, and that Envoy could not read it. KeepFor gives a listener expiry's explicit keep
+// asked for, and that Envoy could not read it. Metadata distinguishes a required kept-copy identity
+// header from an origin header in a TooLarge refusal. KeepFor gives a listener expiry's explicit keep
 // duration. Zero means the ordinary hour.
 type Drop struct {
 	Reason     Reason
@@ -113,6 +114,7 @@ type Drop struct {
 	Holder     string
 	Mode       string
 	Unreadable bool
+	Metadata   bool
 	KeepFor    time.Duration
 }
 
@@ -161,6 +163,9 @@ func (d Drop) explanation() string {
 	case KeyConflict:
 		return "Envoy could not send this copy because its key names a withdrawn forward for another role." + d.earlierForward()
 	case TooLarge:
+		if d.Metadata {
+			return "The message and its required kept-copy identity metadata exceed the message bus's size limit. Envoy does not store a copy without that metadata." + d.earlierForward()
+		}
 		return "Envoy adds a header that names where the message was first published. With that header, the message is too large for the message bus, so Envoy could not send it." + d.earlierForward()
 	case DeliveryMode:
 		return d.modeText()

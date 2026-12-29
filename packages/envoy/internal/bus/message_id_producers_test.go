@@ -119,11 +119,12 @@ func TestMatchingSynchronousAndWindowProducersShareKeyedSequences(t *testing.T) 
 	const role, holder = "matching-producers", "ses_matching_producers"
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "matching"}, contracts.RoleTopicPrefix+role, "dispatch-42")
 	kept := KeptRoleSubject(role)
-	first, err := listener.PublishStoredAck(ctx, kept, item, KeptMsgID(item.DedupeKey, role))
+	identity := &KeptCopyIdentity{Key: item.DedupeKey, Role: role, Attempt: 1}
+	first, err := listener.PublishStoredAckKeptFor(ctx, kept, item, identity.LogicalID(), Keep{WriterCopy: identity})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := <-dispatch.WindowUntil(nil).PublishStoredAsync(kept, item, KeptAttemptMsgID(item.DedupeKey, role, 1)); err != nil {
+	if err := <-dispatch.WindowUntil(nil).PublishStoredAsync(kept, item, identity.LogicalID(), identity); err != nil {
 		t.Fatal(err)
 	}
 	forward := item
@@ -134,7 +135,7 @@ func TestMatchingSynchronousAndWindowProducersShareKeyedSequences(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := <-dispatch.WindowUntil(nil).Request(subject, forward, RequestOptions{MsgID: logical, Timeout: time.Second}); err != nil {
+	if err := <-dispatch.WindowUntil(nil).Request(subject, forward, RequestOptions{MsgID: logical, Timeout: testwait.Remaining(t, time.Second)}); err != nil {
 		t.Fatal(err)
 	}
 	queued := contracts.AgentSendEnvelope(holder, "queued", contracts.Message{Source: "dispatch", Text: "direct"})
@@ -161,7 +162,7 @@ func TestMatchingSynchronousAndWindowProducersShareKeyedSequences(t *testing.T) 
 		{subject, forward, logical, second.Sequence},
 		{queued.Topic, queued, StoredMsgID(queued), third.Sequence},
 	} {
-		ack, err := dispatch.PublishStoredAck(ctx, row.subject, row.item, row.logical)
+		ack, err := dispatch.PublishStoredAckKeptFor(ctx, row.subject, row.item, row.logical, Keep{WriterCopy: identity})
 		if err != nil || !ack.Duplicate || ack.Sequence != row.seq {
 			t.Fatalf("restarted producer disagrees: %+v, %v; want %d", ack, err, row.seq)
 		}
@@ -172,7 +173,7 @@ func TestMatchingSynchronousAndWindowProducersShareKeyedSequences(t *testing.T) 
 	}
 }
 
-func TestKeyedWritersKeepPhysicalExceptionsAndExplicitIndependentIDs(t *testing.T) {
+func TestKeyedWritersEncodeCanonicalLookingLogicalIDsAndKeepExceptionsUnidentified(t *testing.T) {
 	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithEnvironment(messageIDKeyTestLookup(messageIDKeyTestFile(t, messageIDKeyTestHex))))
 	if err != nil {
@@ -182,7 +183,7 @@ func TestKeyedWritersKeepPhysicalExceptionsAndExplicitIndependentIDs(t *testing.
 	ctx := testwait.Context(t)
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "body"}, "notifications.dispatch.independent", "dispatch-independent")
 	independent := storageIDPrefix + strings.Repeat("a", 64)
-	ack, err := client.PublishIndependentAck(ctx, item.Topic, item, independent)
+	ack, err := client.publishStoredEnvelopeAs(ctx, item.Topic, item, physicalMessageID(independent), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +228,7 @@ func TestIndependentOwnIDWritersRemainPhysicalWithAKey(t *testing.T) {
 	ctx := testwait.Context(t)
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "body"}, "notifications.dispatch.independent-own", "dispatch-independent-own")
 	item.SourceEventID = "independent-random-ci-event"
-	ack, err := client.publishOnOwnID(ctx, item, Stream, time.Second)
+	ack, err := client.publishOnOwnID(ctx, item, Stream, testwait.Remaining(t, time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,23 +249,65 @@ func TestKeyedDefaultAndTimedKeepsRetainTheirSharedSequence(t *testing.T) {
 	const role = "matching-keep-lanes"
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "one logical keep"}, contracts.RoleTopicPrefix+role, "dispatch-keep-lanes")
 	logical := KeptMsgID(item.DedupeKey, role)
-	first, err := client.PublishStoredAck(ctx, KeptRoleSubject(role), item, logical)
+	identity := &KeptCopyIdentity{Key: item.DedupeKey, Role: role, Attempt: 1}
+	first, err := client.PublishStoredAckKeptFor(ctx, KeptRoleSubject(role), item, logical, Keep{WriterCopy: identity})
 	if err != nil {
 		t.Fatal(err)
 	}
-	timed, err := client.PublishStoredAckKeptFor(ctx, KeptRoleForSubject(time.Hour, role), item, logical, KeepFor(time.Hour, item.DedupeKey))
+	timed, err := client.PublishStoredAckKeptFor(ctx, KeptRoleForSubject(time.Hour, role), item, logical, Keep{For: time.Hour, Key: item.DedupeKey, WriterCopy: identity})
 	if err != nil || !timed.Duplicate || timed.Sequence != first.Sequence {
 		t.Fatalf("timed lane split the legacy keep's identity: %+v, %v; first %+v", timed, err, first)
 	}
 	other := item
 	other.EventID, other.DedupeKey = "timed-first-event", "dispatch-timed-first"
-	logical = KeptMsgID(other.DedupeKey, role)
-	first, err = client.PublishStoredAckKeptFor(ctx, KeptRoleForSubject(time.Hour, role), other, logical, KeepFor(time.Hour, other.DedupeKey))
+	identity = &KeptCopyIdentity{Key: other.DedupeKey, Role: role, Attempt: 1}
+	logical = identity.LogicalID()
+	first, err = client.PublishStoredAckKeptFor(ctx, KeptRoleForSubject(time.Hour, role), other, logical, Keep{For: time.Hour, Key: other.DedupeKey, WriterCopy: identity})
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain, err := client.PublishStoredAck(ctx, KeptRoleSubject(role), other, logical)
+	plain, err := client.PublishStoredAckKeptFor(ctx, KeptRoleSubject(role), other, logical, Keep{WriterCopy: identity})
 	if err != nil || !plain.Duplicate || plain.Sequence != first.Sequence {
 		t.Fatalf("default lane split the timed keep's identity: %+v, %v; first %+v", plain, err, first)
+	}
+}
+
+func TestCanonicalSessionAliasesShareOneStoredSequenceInBothModes(t *testing.T) {
+	t.Parallel()
+	for _, keyed := range []bool{false, true} {
+		name := "clear"
+		if keyed {
+			name = "keyed"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := lookupOf(nil)
+			if keyed {
+				env = messageIDKeyTestLookup(messageIDKeyTestFile(t, messageIDKeyTestHex))
+			}
+			client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithEnvironment(env))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			ctx := testwait.Context(t)
+			const old = "notifications.agent.ses_alias"
+			const current = "notifications.agent.INFRA.ses_alias"
+			item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "same session copy"}, old, "dispatch-alias")
+			logical := StoredMsgID(item)
+			first, err := client.PublishStoredAck(ctx, old, item, logical)
+			if err != nil {
+				t.Fatal(err)
+			}
+			item.Topic = current
+			again, err := client.PublishStoredAck(ctx, current, item, logical)
+			if err != nil || !again.Duplicate || again.Sequence != first.Sequence {
+				t.Fatalf("aliases split one logical publication: first %+v, again %+v, %v", first, again, err)
+			}
+			stored, err := client.NextStoredMessage(ctx, old, first.Sequence)
+			if err != nil || (!keyed && stored.MsgID != logical) || canonicalStorageID(stored.MsgID) != keyed {
+				t.Fatalf("stored identity changed mode: %q, %v", stored.MsgID, err)
+			}
+		})
 	}
 }

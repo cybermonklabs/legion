@@ -2,8 +2,9 @@ package bus
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -14,20 +15,41 @@ import (
 
 const keptIdentityHeader = "Envoy-Kept-Copy"
 const keptFrameSeparator = ":frame:"
-const keptAfterSeparator = ":after:"
+
+// KeptAfterSeparator joins a legacy publication to the ended copy it follows.
+const KeptAfterSeparator = ":after:"
 
 // TakenFrameKeyPrefix reserves the listener's takeover-copy envelope keys.
 const TakenFrameKeyPrefix = "agent.takeover."
-const withdrawnCopyPrefix = "withdrawn."
+
+// WithdrawnCopyPrefix distinguishes withdrawal envelopes from takeover mail.
+const WithdrawnCopyPrefix = "withdrawn."
 
 // KeptCopyIdentity carries logical coordinates on a trusted role kept lane.
 type KeptCopyIdentity struct {
-	Key     string `json:"key"`
-	Role    string `json:"role"`
-	Frame   uint64 `json:"frame,omitempty"`
-	Attempt int    `json:"attempt"`
-	After   uint64 `json:"after,omitempty"`
+	Key     string
+	Role    string
+	Frame   uint64
+	Attempt int
+	After   uint64
 }
+
+// LogicalID derives a publication name from explicit writer coordinates, without parsing an ID.
+func (identity KeptCopyIdentity) LogicalID() string {
+	var logical string
+	if identity.Frame != 0 {
+		logical = TakenFrameMsgID(identity.Key, identity.Role, identity.Frame)
+	} else {
+		logical = KeptAttemptMsgID(identity.Key, identity.Role, identity.Attempt)
+	}
+	if identity.After != 0 {
+		logical += KeptAfterSeparator + strconv.FormatUint(identity.After, 10)
+	}
+	return logical
+}
+
+// ErrInvalidKeptIdentity refuses a keyed kept publication without valid writer coordinates.
+var ErrInvalidKeptIdentity error = refusal("a keyed kept copy has missing or invalid identity coordinates")
 
 // TakenFrameMsgID names the logical publication shared by a copy and its withdrawal.
 func TakenFrameMsgID(key, role string, seq uint64) string {
@@ -55,14 +77,14 @@ func LegacyTakenFrameOf(logical, role string) (key string, seq uint64, ok bool) 
 		return "", 0, false
 	}
 	seq, err := strconv.ParseUint(logical[at+len(suffix):], 10, 64)
-	return logical[:at], seq, err == nil && seq > 0 && strconv.FormatUint(seq, 10) == logical[at+len(suffix):]
+	return logical[:at], seq, err == nil
 }
 
 func copyKeyMatches(item contracts.Envelope, identity KeptCopyIdentity) bool {
 	if identity.Frame == 0 {
 		return identity.Key == MsgIDKey(item).String()
 	}
-	return takenCopyKeyMatches(item.DedupeKey, identity) || takenCopyKeyMatches(strings.TrimPrefix(item.DedupeKey, withdrawnCopyPrefix), identity)
+	return takenCopyKeyMatches(item.DedupeKey, identity) || takenCopyKeyMatches(strings.TrimPrefix(item.DedupeKey, WithdrawnCopyPrefix), identity)
 }
 
 func takenCopyKeyMatches(key string, identity KeptCopyIdentity) bool {
@@ -73,11 +95,11 @@ func logicalKeptIdentity(logical, role string, item contracts.Envelope) (KeptCop
 	if identity, ok := logicalKeptBase(logical, role, item); ok {
 		return identity, true
 	}
-	at := strings.LastIndex(logical, keptAfterSeparator)
+	at := strings.LastIndex(logical, KeptAfterSeparator)
 	if at < 0 {
 		return KeptCopyIdentity{}, false
 	}
-	raw := logical[at+len(keptAfterSeparator):]
+	raw := logical[at+len(KeptAfterSeparator):]
 	after, err := strconv.ParseUint(raw, 10, 64)
 	if err != nil || after == 0 || strconv.FormatUint(after, 10) != raw {
 		return KeptCopyIdentity{}, false
@@ -108,63 +130,89 @@ func logicalKeptBase(logical, role string, item contracts.Envelope) (KeptCopyIde
 }
 
 func keptIdentityOf(subject string, header nats.Header) (*KeptCopyIdentity, bool) {
-	if _, _, trusted := ParseKeptRoleSubject(subject); !trusted {
+	role, _, trusted := ParseKeptRoleSubject(subject)
+	if !trusted {
 		return nil, false
 	}
 	values := header.Values(keptIdentityHeader)
 	if len(values) == 0 {
 		return nil, false
 	}
-	var identity KeptCopyIdentity
-	if len(values) != 1 || json.Unmarshal([]byte(values[0]), &identity) != nil {
+	if len(values) != 1 {
 		return nil, true
 	}
-	return &identity, false
+	fields := strings.Split(values[0], " ")
+	if len(fields) < 4 || len(fields) > 5 || fields[0] != "1" {
+		return nil, true
+	}
+	attempt, err := strconv.Atoi(fields[1])
+	if err != nil || attempt < 1 || strconv.Itoa(attempt) != fields[1] {
+		return nil, true
+	}
+	frame, frameErr := strconv.ParseUint(fields[2], 10, 64)
+	after, afterErr := strconv.ParseUint(fields[3], 10, 64)
+	if frameErr != nil || afterErr != nil || strconv.FormatUint(frame, 10) != fields[2] || strconv.FormatUint(after, 10) != fields[3] ||
+		(frame == 0 && len(fields) != 4) || (frame != 0 && (len(fields) != 5 || attempt != 1)) {
+		return nil, true
+	}
+	identity := &KeptCopyIdentity{Role: role, Frame: frame, Attempt: attempt, After: after}
+	if frame != 0 {
+		key, err := base64.RawURLEncoding.Strict().DecodeString(fields[4])
+		if err != nil || len(key) == 0 || base64.RawURLEncoding.EncodeToString(key) != fields[4] {
+			return nil, true
+		}
+		identity.Key = string(key)
+	}
+	return identity, false
 }
 
-func keptEnvelopeHeader(subject string, item contracts.Envelope, logical string, header nats.Header) nats.Header {
-	role, _, kept := ParseKeptRoleSubject(subject)
-	if !kept {
-		return header
+func (c *Client) envelopeHeader(subject string, item contracts.Envelope, logical string, identity *KeptCopyIdentity, header nats.Header) (nats.Header, error) {
+	if c.messageIDKey != nil {
+		if role, _, kept := ParseKeptRoleSubject(subject); kept {
+			if identity == nil || !validCopyCoordinates(*identity, item, role) || identity.LogicalID() != logical {
+				return nil, fmt.Errorf("%w: role %s", ErrInvalidKeptIdentity, role)
+			}
+			if header == nil {
+				header = make(nats.Header, 2)
+			}
+			value := "1 " + strconv.Itoa(identity.Attempt) + " " + strconv.FormatUint(identity.Frame, 10) + " " + strconv.FormatUint(identity.After, 10)
+			if identity.Frame != 0 {
+				value += " " + base64.RawURLEncoding.EncodeToString([]byte(identity.Key))
+			}
+			header.Set(keptIdentityHeader, value)
+		}
 	}
-	identity, ok := logicalKeptIdentity(logical, role, item)
-	if !ok {
-		return header
+	physical := c.storageID("envelope", logical)
+	if physical != "" {
+		if header == nil {
+			header = make(nats.Header, 1)
+		}
+		header.Set(nats.MsgIdHdr, string(physical))
 	}
-	if header == nil {
-		header = make(nats.Header, 1)
-	}
-	data, _ := json.Marshal(identity)
-	header.Set(keptIdentityHeader, string(data))
-	return header
+	return header, nil
+}
+
+func validCopyCoordinates(identity KeptCopyIdentity, item contracts.Envelope, role string) bool {
+	return identity.Role == role && identity.Key != "" && identity.Attempt >= 1 &&
+		(identity.Frame == 0 || identity.Attempt == 1) && keptEnvelopeMatches(item, role) && copyKeyMatches(item, identity)
 }
 
 func validatedKeptIdentity(stored StoredMessage, item contracts.Envelope, role string) (KeptCopyIdentity, bool) {
+	if !canonicalStorageID(stored.MsgID) {
+		return logicalKeptIdentity(stored.MsgID, role, item)
+	}
 	owner, _, trusted := ParseKeptRoleSubject(stored.Subject)
-	if !trusted || owner != role || stored.Keep.CopyInvalid || !keptEnvelopeMatches(item, role) {
+	if !trusted || owner != role || !keptEnvelopeMatches(item, role) {
 		return KeptCopyIdentity{}, false
 	}
-	identity := KeptCopyIdentity{}
-	if stored.Keep.Copy != nil {
-		identity = *stored.Keep.Copy
-		if identity.Role != role || identity.Key == "" || identity.Attempt < 1 ||
-			identity.Frame != 0 && identity.Attempt != 1 || !copyKeyMatches(item, identity) {
-			return KeptCopyIdentity{}, false
-		}
-		if !canonicalStorageID(stored.MsgID) {
-			legacy, valid := logicalKeptIdentity(stored.MsgID, role, item)
-			if !valid || legacy != identity {
-				return KeptCopyIdentity{}, false
-			}
-		}
-	} else {
-		var valid bool
-		identity, valid = logicalKeptIdentity(stored.MsgID, role, item)
-		if !valid {
-			return KeptCopyIdentity{}, false
-		}
+	if stored.Keep.CopyInvalid || stored.Keep.Copy == nil {
+		return KeptCopyIdentity{}, false
 	}
-	if stored.Sequence != 0 && identity.After >= stored.Sequence {
+	identity := *stored.Keep.Copy
+	if identity.Frame == 0 && identity.Key == "" {
+		identity.Key = MsgIDKey(item).String()
+	}
+	if !validCopyCoordinates(identity, item, role) || stored.Sequence != 0 && identity.After >= stored.Sequence {
 		return KeptCopyIdentity{}, false
 	}
 	return identity, true
@@ -181,7 +229,7 @@ func keptEnvelopeMatches(item contracts.Envelope, role string) bool {
 
 // InvalidKeptIdentity rejects contradictory or missing keyed-copy metadata on role kept lanes.
 func InvalidKeptIdentity(stored StoredMessage, item contracts.Envelope, role string) bool {
-	if stored.Keep.Copy == nil && !stored.Keep.CopyInvalid && !canonicalStorageID(stored.MsgID) {
+	if !canonicalStorageID(stored.MsgID) {
 		return false
 	}
 	_, valid := validatedKeptIdentity(stored, item, role)
@@ -197,8 +245,8 @@ func KeptFrameOriginal(stored StoredMessage, item contracts.Envelope, role strin
 // WithdrawnKeptFrame recognizes a withdrawal without requiring the writer's key.
 func WithdrawnKeptFrame(stored StoredMessage, item contracts.Envelope, role string) bool {
 	identity, valid := validatedKeptIdentity(stored, item, role)
-	return valid && identity.Frame > 0 && strings.HasPrefix(item.DedupeKey, withdrawnCopyPrefix) &&
-		takenCopyKeyMatches(strings.TrimPrefix(item.DedupeKey, withdrawnCopyPrefix), identity)
+	return valid && identity.Frame > 0 && strings.HasPrefix(item.DedupeKey, WithdrawnCopyPrefix) &&
+		takenCopyKeyMatches(strings.TrimPrefix(item.DedupeKey, WithdrawnCopyPrefix), identity)
 }
 
 // ValidatedKeptAttempt returns known source coordinates, never the legacy parser's default.

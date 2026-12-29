@@ -99,20 +99,6 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 								t.Fatalf("the message-ID header takes %d bytes, want more than the %d-byte relay reserve so the physical boundary is decisive", headerBytes, RelayFrameHeaderBytes(transport.subject))
 							}
 						}
-						if transport.stored && transport.explicit {
-							copy := item
-							copy.DedupeKey = TakenFrameDedupeKey(item.DedupeKey, item.Source, ^uint64(0))
-							identity, err := json.Marshal(KeptCopyIdentity{Key: item.DedupeKey, Role: "physical-payload", Frame: ^uint64(0), Attempt: 1})
-							if err != nil {
-								t.Fatal(err)
-							}
-							future := nats.Header{
-								nats.MsgIdHdr:      {TakenFrameMsgID(item.DedupeKey, "physical-payload", ^uint64(0))},
-								keptIdentityHeader: {string(identity)},
-								KeptSinceHeader:    {"9223372036854775807"},
-							}
-							headerBytes = max(headerBytes, MessageBytes(&nats.Msg{Header: future})+encodedSize(t, copy)-encodedSize(t, item))
-						}
 						dataSize := int(limit) - headerBytes
 						var keep Keep
 						switch size {
@@ -163,10 +149,7 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 							if ended != nil && errors.Is(err, ended) {
 								t.Fatalf("size refusal wraps %v, want the size verdict alone: %v", ended, err)
 							}
-							wantSize := len(data) + MessageBytes(&nats.Msg{Header: forwardHeader(msgID, keep)})
-							if transport.stored && transport.explicit && size == "headers-over-limit" {
-								wantSize = len(data) + headerBytes
-							}
+							wantSize := len(data) + MessageBytes(&nats.Msg{Header: withMsgID(keep.header(), physicalMessageID(msgID))})
 							if want := fmt.Sprintf("a message of %d bytes, its headers included, against the server's max payload of %d bytes", wantSize, limit); !strings.Contains(err.Error(), want) {
 								t.Fatalf("size refusal = %v, want %q", err, want)
 							}

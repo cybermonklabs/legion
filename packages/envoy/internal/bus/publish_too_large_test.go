@@ -138,7 +138,7 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 	t.Parallel()
 	rig := newSizeRig(t)
 	const topic = "notifications.team.too-large"
-	header := MessageBytes(&nats.Msg{Header: msgIDHeader(StoredMsgID(sizeEnvelope(topic, "")))})
+	header := MessageBytes(&nats.Msg{Header: msgIDHeader(physicalMessageID(StoredMsgID(sizeEnvelope(topic, ""))))})
 	if header == 0 {
 		t.Fatal("UNKNOWN: the envelope earns no message id, so its publish carries no header to count")
 	}
@@ -188,7 +188,7 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 			item.DedupeKey = "dispatch-size-" + strings.Repeat("k", 300)
 			return item
 		}
-		header := MessageBytes(&nats.Msg{Header: msgIDHeader(StoredMsgID(long("")))})
+		header := MessageBytes(&nats.Msg{Header: msgIDHeader(physicalMessageID(StoredMsgID(long(""))))})
 		if header <= reserved {
 			t.Fatalf("UNKNOWN: the message id header takes %d bytes and the relay's headers %d: the row wants the message id the larger reserve", header, reserved)
 		}
@@ -226,7 +226,7 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 			if prefix, suffix := key+"#", ":"+topic; !strings.HasPrefix(msgID, prefix) || !strings.HasSuffix(msgID, suffix) || len(msgID) != len(prefix)+64+len(suffix) {
 				t.Fatalf("the outbox envelope is stored under %q, want %s, a 64-digit digest of its content and %s", msgID, prefix, suffix)
 			}
-			header := MessageBytes(&nats.Msg{Header: msgIDHeader(msgID)})
+			header := MessageBytes(&nats.Msg{Header: msgIDHeader(physicalMessageID(msgID))})
 			if (header > reserved) != row.headerBounds {
 				t.Fatalf("UNKNOWN: under %q the message id header takes %d bytes and the relay's headers %d: the row wants the message id the larger reserve: %v", key, header, reserved, row.headerBounds)
 			}
@@ -259,8 +259,8 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 		if contracts.DedupeKeyNamesTheUpstreamEvent(minted("p")) {
 			t.Fatalf("UNKNOWN: the envelope %+v names its event, so its id is already the dedupe key's", minted("p"))
 		}
-		byKey := MessageBytes(&nats.Msg{Header: msgIDHeader(KeyedMsgID(minted("p"), topic))})
-		byEvent := MessageBytes(&nats.Msg{Header: msgIDHeader(StoredMsgID(minted("p")))})
+		byKey := MessageBytes(&nats.Msg{Header: msgIDHeader(physicalMessageID(KeyedMsgID(minted("p"), topic)))})
+		byEvent := MessageBytes(&nats.Msg{Header: msgIDHeader(physicalMessageID(StoredMsgID(minted("p"))))})
 		if byKey <= reserved || byEvent >= byKey {
 			t.Fatalf("UNKNOWN: the by-key header takes %d bytes, the event-id header %d and the relay's headers %d: the row wants the by-key header the larger reserve", byKey, byEvent, reserved)
 		}
@@ -425,7 +425,7 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 		control    func(error) bool
 		pinned     func() bool
 	}{
-		{"a stored publish", "its context ended", stored, msgIDHeader(storedID), func(payload string) error {
+		{"a stored publish", "its context ended", stored, msgIDHeader(physicalMessageID(storedID)), func(payload string) error {
 			_, err := rig.client.PublishAckWithin(ended, sizeEnvelope(stored, payload))
 			return err
 		}, refusedFor(context.Canceled), nil},
@@ -436,18 +436,18 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 			_, err := rig.client.PublishCursorAt(ended, stored+"-cursor", []byte(data), 0)
 			return err
 		}, refusedFor(context.Canceled), nil},
-		{"a role forward", "its window of no time", core, msgIDHeader(forwardID), func(payload string) error {
+		{"a role forward", "its window of no time", core, msgIDHeader(physicalMessageID(forwardID)), func(payload string) error {
 			forward, err := rig.client.StartRequestStoredTo(holder, sizeEnvelope(core, payload), forwardID, 0, Keep{})
 			if err == nil {
 				_, err = forward.Wait()
 			}
 			return err
 		}, refusedFor(ErrWindowEndedBeforePublish), nil},
-		{"a publish window's send", "its deadline live", stored, windowHeader(storedID), func(payload string) error {
+		{"a publish window's send", "its deadline live", stored, windowHeader(physicalMessageID(storedID)), func(payload string) error {
 			lastWindow = freshWindow()
-			return <-lastWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID)
+			return <-lastWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID, nil)
 		}, sent, pinned},
-		{"a publish window's request", "its deadline live", core, windowHeader(forwardID), func(payload string) error {
+		{"a publish window's request", "its deadline live", core, windowHeader(physicalMessageID(forwardID)), func(payload string) error {
 			lastWindow = freshWindow()
 			return <-lastWindow.Request(holder, sizeEnvelope(core, payload), RequestOptions{MsgID: forwardID})
 		}, sent, pinned},
@@ -498,7 +498,7 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 		send func(payload string) error
 	}{
 		{"a publish window's send", func(payload string) error {
-			return <-spentWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID)
+			return <-spentWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID, nil)
 		}},
 		{"a publish window's request", func(payload string) error {
 			return <-spentWindow.Request(holder, sizeEnvelope(core, payload), RequestOptions{MsgID: forwardID})
@@ -517,7 +517,7 @@ func TestARefusalNatsGoMakesIsTheSameErrTooLargeHeadersIncluded(t *testing.T) {
 	const topic = contracts.RoleTopicPrefix + "unread"
 	holder := contracts.LegacyAgentSubject("ses_size_unread")
 	msgID := ForwardMsgID("dispatch-size", holder)
-	header := MessageBytes(&nats.Msg{Header: msgIDHeader(msgID)})
+	header := MessageBytes(&nats.Msg{Header: msgIDHeader(physicalMessageID(msgID))})
 	item := sizeEnvelope(topic, sizedPayload(t, topic, rig.maxPayload+1-header))
 	says := sizeText(rig.maxPayload+1, rig.maxPayload)
 
@@ -525,7 +525,7 @@ func TestARefusalNatsGoMakesIsTheSameErrTooLargeHeadersIncluded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode the forward: %v", err)
 	}
-	msg := &nats.Msg{Subject: holder, Data: data, Header: msgIDHeader(msgID)}
+	msg := &nats.Msg{Subject: holder, Data: data, Header: msgIDHeader(physicalMessageID(msgID))}
 	refusal := rig.client.Conn.PublishMsg(msg)
 	if !errors.Is(refusal, nats.ErrMaxPayload) {
 		t.Fatalf("nats.go's refusal = %v, want ErrMaxPayload", refusal)

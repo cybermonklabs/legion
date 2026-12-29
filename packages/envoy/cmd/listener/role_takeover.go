@@ -702,7 +702,8 @@ func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	kept := item
 	kept.DedupeKey = takenFrameDedupeKey(key, item.Source, seq)
 	kept.HolderEpoch = nil
-	msgID := takenFrameMsgID(key, role, seq)
+	keep.WriterCopy = &bus.KeptCopyIdentity{Key: key, Role: role, Frame: seq, Attempt: 1}
+	msgID := keep.WriterCopy.LogicalID()
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
 	if keep.Since.IsZero() && item.KeptAt != nil {
 		keep.Since = time.UnixMilli(*item.KeptAt)
@@ -725,11 +726,9 @@ func takenFrameKeep(keep bus.Keep, item contracts.Envelope, storedAt time.Time) 
 	return keep
 }
 
-const withdrawnFrameKeyPrefix = "withdrawn."
-
 func withdrawnFrame(forwarded contracts.Envelope, key string, seq uint64) contracts.Envelope {
 	mark := forwarded
-	mark.DedupeKey = withdrawnFrameKeyPrefix + takenFrameDedupeKey(key, "", seq)
+	mark.DedupeKey = bus.WithdrawnCopyPrefix + takenFrameDedupeKey(key, "", seq)
 	mark.Payload = ""
 	mark.HolderEpoch = nil
 	return mark
@@ -743,7 +742,8 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	key := strings.TrimPrefix(forwarded.DedupeKey, contracts.RoleForwardDedupePrefix)
 	mark := withdrawnFrame(forwarded, key, seq)
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
-	msgID := takenFrameMsgID(key, role, seq)
+	keep.WriterCopy = &bus.KeptCopyIdentity{Key: key, Role: role, Frame: seq, Attempt: 1}
+	msgID := keep.WriterCopy.LogicalID()
 	keep.OriginDropped = originDropReport(cfg, originCopyLate, keep.Origin)
 	faults := cfg.takeoverFaults.faults()
 	if faults.beforeWithdraw != nil {

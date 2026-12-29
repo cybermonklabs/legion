@@ -2838,12 +2838,17 @@ Every other base is `envoy.caller.` followed by the forward's dedupe key.
 The base and agent subject make the forward id.
 An envelope whose key names no event and is no daemon outbox key instead uses its `event_id` and the agent subject, since distinct envelopes can share a caller-chosen key.
 The readable names above are logical publication ids, not necessarily the stored `Nats-Msg-Id`.
-At the physical header boundary, each bus client with `ENVOY_MESSAGE_ID_KEY_FILE` uses the deployment's shared key and Go's HMAC-SHA256 implementation over one JSON array containing the operation kind and logical inputs.
+At the physical header boundary, each bus client with `ENVOY_MESSAGE_ID_KEY_FILE` uses the deployment's shared key and Go's HMAC-SHA256 implementation over the JSON array of operation kind and logical id.
 The stored id has a fixed version prefix and lowercase digest, with no clear suffix.
 Without the setting, the client writes the existing clear form.
 Retries on one connection and after reconnect keep the already constructed header bytes; a later publication derives its own storage id from its own logical inputs.
 Envelope ids and keys, receipt coordinates and the role service's `publication_id` remain clear protocol values.
-A kept copy's original key, role, keep attempt and forward sequence travel as validated metadata on the listener-owned role kept lanes, so a keyless compatible reader never needs to reconstruct a keyed id to recognize a withdrawal.
+A keyed kept copy carries versioned ASCII metadata on the listener-owned role kept lanes; the lane supplies its role and a validated envelope supplies an ordinary keep's key.
+A takeover copy and withdrawal mark retain their original key as unpadded base64url, with the attempt, original frame sequence and after-mark lineage supplied explicitly by the writer.
+A keyed kept publication with missing or invalid coordinates is refused before storage.
+A keyless compatible reader uses that metadata for keyed copies and the existing parser for clear copies, whose headers remain unchanged.
+Only keyed listener admission reserves predictable future-copy room before accepting the original request.
+General stored sends, async windows and accepted-mail delivery check actual publication bytes, including required headers and JetStream's 65,535-byte header-block bound, without reserving a hypothetical later copy.
 Independently keyed CI copies and nonce-backed publication ids retain their own forms.
 Within either storage form, the stream stores one copy of a message per recipient however often it is forwarded, and
 two messages under one key as two. Upgrade every Legion daemon before the listener: a daemon that
@@ -3013,8 +3018,9 @@ it creates on the stream itself, `legion-go-<P>-kept`, filtered on
 The listener reports each wake of a released Legion pod on the shared wake subject, `notifications.legion.wake` (`bus.LegionWakeTopic`), which every Legion daemon reads.
 Except under `ENVOY_LISTENER_ROLE=host`, it stores each report of a known project on that project's wake subject too, `notifications.legion.<project token>.wake`.
 The host listener shares its publishing grant with sessions and stores only the shared copy, so a refusal on the project subject cannot make it redeliver work it already woke.
-The shared copy goes first, under the report's key as its stream message id and its dedupe key.
-When the listener stores a project copy, it goes second, with stream message ID `<key>:<project subject>` (`bus.ForwardMsgID`).
+The shared copy goes first, with the report's key as its logical publication id and dedupe key.
+When the listener stores a project copy, it goes second, with logical publication id `<key>:<project subject>` (`bus.ForwardMsgID`).
+The bus derives each stored `Nats-Msg-Id` from that copy's operation kind and logical id when the key is configured, and otherwise uses its clear logical id.
 The two copies are one envelope but for its topic, which names the subject that stores the copy, so both carry one event id.
 Where the stream answers that it already held the shared copy, the project copy is the copy the stream holds, read by the sequence its answer names (`STREAM.MSG.GET`, which the listener's grant holds), so the copies match also where two listeners raced to store one keyed report.
 A report counts as stored only once all its required copies are stored.

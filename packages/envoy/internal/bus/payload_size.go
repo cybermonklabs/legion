@@ -16,7 +16,7 @@ import (
 )
 
 func (c *Client) checkSend(msg *nats.Msg) error {
-	return payloadTooLarge(int64(MessageBytes(msg)), c.payloadLimit())
+	return copyPayloadTooLarge(int64(len(msg.Data)), msg.Header, c.payloadLimit())
 }
 
 func (c *Client) payloadLimit() int64 {
@@ -61,11 +61,11 @@ func (c *Client) tooLargeUnder(item contracts.Envelope, msgID string) error {
 	if c.publishPathOf(item.Topic) != overJetStream {
 		return payloadTooLarge(size, maxPayload)
 	}
-	header := keptEnvelopeHeader(item.Topic, item, msgID, msgIDHeader(c.storageID("envelope", item.Topic, msgID)))
-	if err := ownTopicTooLarge(size, header, item.Topic, maxPayload); err != nil {
+	header, err := c.envelopeHeader(item.Topic, item, msgID, nil, nil)
+	if err != nil {
 		return err
 	}
-	return c.roleCopyTooLarge(item.Topic, item, Keep{}, maxPayload)
+	return ownTopicTooLarge(size, header, item.Topic, maxPayload)
 }
 
 func (c *Client) TooLargeToStore(item contracts.Envelope, msgID string) error {
@@ -73,8 +73,11 @@ func (c *Client) TooLargeToStore(item contracts.Envelope, msgID string) error {
 	if !measured {
 		return nil
 	}
-	header := keptEnvelopeHeader(item.Topic, item, msgID, msgIDHeader(c.storageID("envelope", item.Topic, msgID)))
-	return payloadTooLarge(size+int64(MessageBytes(&nats.Msg{Header: header})), maxPayload)
+	header, err := c.envelopeHeader(item.Topic, item, msgID, nil, nil)
+	if err != nil {
+		return err
+	}
+	return copyPayloadTooLarge(size, header, maxPayload)
 }
 
 func (c *Client) RelayFrameTooLarge(subject string, item contracts.Envelope, msgID string, keep Keep) error {
@@ -82,19 +85,23 @@ func (c *Client) RelayFrameTooLarge(subject string, item contracts.Envelope, msg
 	if !measured {
 		return nil
 	}
-	header := keptEnvelopeHeader(subject, item, msgID, forwardHeader(c.storageID("envelope", subject, msgID), keep))
-	fitted, _, err := fitHeader(size, header, item, maxPayload)
+	header, err := c.envelopeHeader(subject, item, msgID, keep.WriterCopy, keep.header())
 	if err != nil {
 		return err
 	}
-	if err := c.roleCopyTooLarge(subject, item, KeepOf(subject, fitted), maxPayload); err != nil {
+	if _, _, err := fitHeader(size, header, item, maxPayload); err != nil {
 		return err
 	}
 	return relayFrameTooLarge(size, subject, maxPayload)
 }
 
-func (c *Client) roleCopyTooLarge(subject string, item contracts.Envelope, keep Keep, maxPayload int64) error {
-	if maxPayload <= 0 || !strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
+// RoleCopyAdmissionTooLarge reserves a keyed takeover copy only while the original sender awaits acceptance.
+func (c *Client) RoleCopyAdmissionTooLarge(subject string, item contracts.Envelope, keep Keep) error {
+	if c.messageIDKey == nil || !strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
+		return nil
+	}
+	maxPayload := c.payloadLimit()
+	if maxPayload <= 0 {
 		return nil
 	}
 	role := item.Role
@@ -113,8 +120,12 @@ func (c *Client) roleCopyTooLarge(subject string, item contracts.Envelope, keep 
 	if !ok {
 		return nil
 	}
-	if keep.Since.IsZero() && item.KeptAt == nil {
-		keep.Since = time.UnixMilli(math.MaxInt64)
+	if keep.Since.IsZero() {
+		if item.KeptAt != nil {
+			keep.Since = time.UnixMilli(*item.KeptAt)
+		} else {
+			keep.Since = time.UnixMilli(math.MaxInt64)
+		}
 	}
 	keep.Receipt = KeptReceipt{}
 	if keep.Origin == "" {
@@ -124,8 +135,11 @@ func (c *Client) roleCopyTooLarge(subject string, item contracts.Envelope, keep 
 	if keep.For > 0 {
 		keptSubject = KeptRoleForSubject(keep.For, claim.Key)
 	}
-	logical := TakenFrameMsgID(key, claim.Key, math.MaxUint64)
-	header := keptEnvelopeHeader(keptSubject, copy, logical, forwardHeader(c.storageID("envelope", keptSubject, logical), keep))
+	identity := &KeptCopyIdentity{Key: key, Role: claim.Key, Frame: math.MaxUint64, Attempt: 1}
+	header, err := c.envelopeHeader(keptSubject, copy, identity.LogicalID(), identity, keep.header())
+	if err != nil {
+		return err
+	}
 	_, _, err = fitHeader(size, header, copy, maxPayload)
 	return err
 }
@@ -140,7 +154,7 @@ func (c *Client) measured(item contracts.Envelope) (size, maxPayload int64, ok b
 }
 
 func ownTopicTooLarge(size int64, header nats.Header, topic string, maxPayload int64) error {
-	if err := payloadTooLarge(size+int64(MessageBytes(&nats.Msg{Header: header})), maxPayload); err != nil {
+	if err := copyPayloadTooLarge(size, header, maxPayload); err != nil {
 		return err
 	}
 	return relayFrameTooLarge(size, topic, maxPayload)
@@ -180,11 +194,17 @@ func pastMaxPayload(size, maxPayload int64) error {
 	return &MessageTooLargeError{Size: size, MaxPayload: maxPayload}
 }
 
+const maxHeaderBytes = 65_535
+
 type MessageTooLargeError struct {
 	Size, Data, MaxPayload int64
+	HeaderBytes           int64
 }
 
 func (e *MessageTooLargeError) Error() string {
+	if e.HeaderBytes > maxHeaderBytes {
+		return fmt.Sprintf("%s: a header block of %d bytes against JetStream's maximum of %d bytes", ErrTooLarge, e.HeaderBytes, maxHeaderBytes)
+	}
 	if e.Data > 0 {
 		return fmt.Sprintf("%s: a message of %d bytes, which reaches a session in a relay frame of %d bytes with the relay's headers, against the server's max payload of %d bytes",
 			ErrTooLarge, e.Data, e.Size, e.MaxPayload)
@@ -198,25 +218,14 @@ func MessageBytes(msg *nats.Msg) int {
 	return msg.Size() - len(msg.Subject) - len(msg.Reply)
 }
 
-func msgIDHeader(msgID string) nats.Header {
+func msgIDHeader(msgID physicalMessageID) nats.Header {
 	if msgID == "" {
 		return nil
 	}
-	return nats.Header{nats.MsgIdHdr: []string{msgID}}
+	return nats.Header{nats.MsgIdHdr: []string{string(msgID)}}
 }
 
-func forwardHeader(msgID string, keep Keep) nats.Header {
-	header := keep.header()
-	if header == nil {
-		return msgIDHeader(msgID)
-	}
-	if msgID != "" {
-		header.Set(nats.MsgIdHdr, msgID)
-	}
-	return header
-}
-
-func withMsgID(header nats.Header, msgID string) nats.Header {
+func withMsgID(header nats.Header, msgID physicalMessageID) nats.Header {
 	if msgID == "" {
 		return header
 	}
@@ -224,7 +233,7 @@ func withMsgID(header nats.Header, msgID string) nats.Header {
 		return msgIDHeader(msgID)
 	}
 	header = maps.Clone(header)
-	header.Set(nats.MsgIdHdr, msgID)
+	header.Set(nats.MsgIdHdr, string(msgID))
 	return header
 }
 

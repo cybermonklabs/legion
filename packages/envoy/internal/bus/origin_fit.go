@@ -37,31 +37,35 @@ func (e *KeptMetadataTooLargeError) Error() string {
 
 func (e *KeptMetadataTooLargeError) Unwrap() error { return &e.MessageTooLargeError }
 
-func copyPayloadTooLarge(size int64, header nats.Header, maxPayload int64) error {
-	if err := payloadTooLarge(size, maxPayload); err != nil {
-		if header.Get(keptIdentityHeader) != "" {
-			without := maps.Clone(header)
-			without.Del(keptIdentityHeader)
-			identityBytes := MessageBytes(&nats.Msg{Header: header}) - MessageBytes(&nats.Msg{Header: without})
-			if payloadTooLarge(size-int64(identityBytes), maxPayload) == nil {
-				return &KeptMetadataTooLargeError{MessageTooLargeError{Size: size, MaxPayload: maxPayload}}
-			}
-		}
+func copyPayloadTooLarge(data int64, header nats.Header, maxPayload int64) error {
+	headerBytes := int64(MessageBytes(&nats.Msg{Header: header}))
+	size := data + headerBytes
+	err := payloadTooLarge(size, maxPayload)
+	if err == nil && headerBytes > maxHeaderBytes {
+		err = &MessageTooLargeError{Size: size, MaxPayload: maxPayload, HeaderBytes: headerBytes}
+	}
+	if err == nil || header.Get(keptIdentityHeader) == "" {
 		return err
 	}
-	return nil
+	without := maps.Clone(header)
+	without.Del(keptIdentityHeader)
+	withoutBytes := int64(MessageBytes(&nats.Msg{Header: without}))
+	if payloadTooLarge(data+withoutBytes, maxPayload) == nil && withoutBytes <= maxHeaderBytes {
+		return &KeptMetadataTooLargeError{MessageTooLargeError{Size: size, MaxPayload: maxPayload, HeaderBytes: headerBytes}}
+	}
+	return err
 }
 
 func fitHeader(data int64, header nats.Header, item contracts.Envelope, maxPayload int64) (fitted nats.Header, originDropped bool, err error) {
 	size := func(header nats.Header) int64 { return data + int64(MessageBytes(&nats.Msg{Header: header})) }
-	tooLarge := copyPayloadTooLarge(size(header), header, maxPayload)
+	tooLarge := copyPayloadTooLarge(data, header, maxPayload)
 	origin := header.Get(native.HeaderOriginSubject)
 	if tooLarge == nil || origin == "" {
 		return header, false, tooLarge
 	}
 	without := maps.Clone(header)
 	without.Del(native.HeaderOriginSubject)
-	if tooLarge := copyPayloadTooLarge(size(without), without, maxPayload); tooLarge != nil {
+	if tooLarge := copyPayloadTooLarge(data, without, maxPayload); tooLarge != nil {
 		return header, false, tooLarge
 	}
 	if OriginNamesMore(origin, item) {
@@ -77,9 +81,6 @@ func (c *Client) fitForward(msg *nats.Msg, item contracts.Envelope, originDroppe
 		return err
 	}
 	msg.Header = header
-	if err := c.roleCopyTooLarge(msg.Subject, item, KeepOf(msg.Subject, header), maxPayload); err != nil {
-		return err
-	}
 	if dropped && originDropped != nil {
 		originDropped(item)
 	}

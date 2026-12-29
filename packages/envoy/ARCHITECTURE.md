@@ -714,11 +714,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A message's logical identity and its storage id are two values.
   The logical identity (`bus.ForwardMsgID`, `bus.KeptMsgID`, `bus.KeptAttemptMsgID`) is a protocol value: receipts, the role service's `publication_id` and the listener's records carry it in clear.
-  The storage id is the `Nats-Msg-Id` header alone, and `internal/bus` makes it where it builds the header: with `ENVOY_MESSAGE_ID_KEY_FILE` set it is an HMAC-SHA256 under the deployment's shared key, and without it the logical identity itself.
+  The storage id is the `Nats-Msg-Id` header alone, and `internal/bus` makes it where it builds the header: with `ENVOY_MESSAGE_ID_KEY_FILE` set it is an HMAC-SHA256 of the operation kind and logical id under the deployment's shared key, and without it the logical id itself.
   The stream drops a second message under one id on any subject, so a session that could work out an id could make another program's message vanish.
-  Nothing appends to a storage id or reads an identity out of one: a kept copy carries its original key, role, attempt and frame sequence in a header of its own, which counts only on the role kept lanes, where the listener and Dispatch alone write.
-  So a reader without the key still knows a withdrawal mark and a direct send's record that a program with the key stored.
-  A program that runs beside sessions holds no key, and an id that another secret or a random value already protects is stored as it is (`bus.Client.PublishIndependentAck`).
+  Nothing appends to a keyed storage id or extracts logical coordinates from it.
+  A keyed kept copy carries versioned ASCII metadata on the listener-owned role kept lanes; the lane supplies its role, its validated envelope supplies an ordinary keep's key, and a takeover copy or withdrawal mark retains the original key in base64url.
+  Writers supply the attempt, original frame sequence and after-mark lineage explicitly, and a keyed kept publication without valid coordinates is refused before storage.
+  Clear copies keep their existing headers and legacy identity parser.
+  A compatible reader without the key still recognizes a keyed withdrawal mark and direct-send record.
+  A program that runs beside sessions holds no key; independently keyed CI writers and nonce-backed publication protocols keep their own storage ids.
+  Only keyed listener admission reserves predictable future-copy room, before the original request is accepted; delivery of accepted mail checks the actual publication's bytes, not a hypothetical later copy.
+  Preflight and publication count complete headers and body against the payload limit and headers against JetStream's 65,535-byte header-block limit.
 
 - A lane naming one role compares by its full canonical claim key, so genuine aliases share one claim without joining roles of different projects.
   Message routing and other topic families compare the old and project forms through `contracts.TopicForms`.

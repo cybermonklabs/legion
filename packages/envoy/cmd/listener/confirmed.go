@@ -635,6 +635,10 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 				send.refused(err)
 				return
 			}
+			if err := d.client.RoleCopyAdmissionTooLarge(subject, attempt, keep); err != nil {
+				send.refused(err)
+				return
+			}
 			send.attempts++
 			ack, err := d.delivery.forwardAndWait(ctx, subject, attempt, msgID, window, keep)
 			if err == nil {

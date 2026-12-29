@@ -26,18 +26,19 @@ import (
 var everyKeepFrom = time.Date(2026, 11, 3, 10, 2, 33, 0, time.UTC)
 
 type undeliveredComment struct {
-	id       string
-	issue    string
-	document string
-	body     string
-	eventID  int64
-	notify   bool
+	id        string
+	issue     string
+	document  string
+	body      string
+	eventID   int64
+	eventBody string
+	notify    bool
 }
 
 func undeliveredComments(t *testing.T, database *store.Store) []undeliveredComment {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select c.id::text, coalesce(c.issue_key, ''), coalesce(c.artifact_id::text, ''), c.body, e.id, e.notify
+		select c.id::text, coalesce(c.issue_key, ''), coalesce(c.artifact_id::text, ''), c.body, e.id, coalesce(e.payload ->> 'body', ''), e.notify
 		from comments c join events e on e.type = 'comment.created' and e.payload ->> 'id' = c.id::text
 		where c.author ->> 'kind' = $1 and c.author ->> 'id' = $2 order by e.id
 	`, graphWriter.Kind, graphWriter.ID)
@@ -48,7 +49,7 @@ func undeliveredComments(t *testing.T, database *store.Store) []undeliveredComme
 	var found []undeliveredComment
 	for rows.Next() {
 		var comment undeliveredComment
-		if err := rows.Scan(&comment.id, &comment.issue, &comment.document, &comment.body, &comment.eventID, &comment.notify); err != nil {
+		if err := rows.Scan(&comment.id, &comment.issue, &comment.document, &comment.body, &comment.eventID, &comment.eventBody, &comment.notify); err != nil {
 			t.Fatalf("scan a comment of the outbox's: %v", err)
 		}
 		found = append(found, comment)
@@ -90,11 +91,34 @@ func capturedEnds(deps *Deps) *[]rolesend.End {
 	return ends
 }
 
-func requireEnd(t *testing.T, ends []rolesend.End, eventID int64, role string, arrival rolesend.Arrival) {
+var senderIsTold = map[rolesend.Arrival][]string{
+	rolesend.NotDelivered: {
+		"Dispatch did not deliver ",
+		": it was kept for this role until its three tries were used up, and no session took it. ",
+		"To deliver it, find the session that should hold this role, and send it the work again.",
+	},
+	rolesend.MayHaveArrived: {
+		"Dispatch does not know whether ",
+		": it was kept for this role until its three tries were used up, and Envoy did not confirm whether the last copy arrived. ",
+		"Check whether the work is done before you ask for it again.",
+	},
+}
+
+func requireEnd(t *testing.T, ends []rolesend.End, comment undeliveredComment, eventID int64, role string, arrival rolesend.Arrival) {
 	t.Helper()
 	if len(ends) != 1 || ends[0].EventID != eventID || ends[0].Role != role ||
 		!ends[0].FirstKept.Equal(everyKeepFrom) || ends[0].Known.Arrival != arrival {
 		t.Fatalf("the outbox ended %+v, want event %d ended once on role %s, first kept at %s and %q", ends, eventID, role, everyKeepFrom, arrival)
+	}
+	for outcome, words := range senderIsTold {
+		for _, part := range words {
+			if told := strings.Contains(comment.body, part); told != (outcome == arrival) {
+				t.Fatalf("the stored comment on an end that is %q says %q: %t, want %t:\n%s", arrival, part, told, !told, comment.body)
+			}
+		}
+	}
+	if comment.eventBody != comment.body {
+		t.Fatalf("the comment's event tells its readers\n%s\nwant the stored comment\n%s", comment.eventBody, comment.body)
 	}
 }
 
@@ -134,7 +158,7 @@ func TestARoleNobodyTakesGetsOneCommentAfterThreeKeeps(t *testing.T) {
 	outbox.scan(ctx, unfenced{})
 
 	comment, last := endAfterEveryKeep(t, rig, outbox, role, event.ID, false)
-	requireEnd(t, *ends, event.ID, role, rolesend.NotDelivered)
+	requireEnd(t, *ends, comment, event.ID, role, rolesend.NotDelivered)
 
 	if comment.issue != "TT-1" {
 		t.Fatalf("the outbox's comment is %+v, want it on TT-1", comment)
@@ -189,9 +213,9 @@ func TestTheEndDoesNotDenyACopyThatMayHaveArrived(t *testing.T) {
 	outbox := holding(t, deps)
 	outbox.scan(context.Background(), unfenced{})
 
-	endAfterEveryKeep(t, rig, outbox, role, event.ID, true)
+	comment, _ := endAfterEveryKeep(t, rig, outbox, role, event.ID, true)
 
-	requireEnd(t, *ends, event.ID, role, rolesend.MayHaveArrived)
+	requireEnd(t, *ends, comment, event.ID, role, rolesend.MayHaveArrived)
 }
 
 func projectDocumentAnswer(t *testing.T, rig *roleRig, role string) (event int64, askID, documentID string) {

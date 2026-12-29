@@ -349,30 +349,65 @@ func TestConfigCheckNamesEachInvalidSettingWithoutItsValue(t *testing.T) {
 
 func TestConfigCheckValidatesMessageIDKeyWithoutNATSCredentials(t *testing.T) {
 	t.Parallel()
-	valid := strings.Repeat("a", 64)
-	for _, row := range []struct {
-		name  string
-		value string
-		code  int
-	}{
-		{"valid", writeFile(t, "public-message-id-key", valid), 0},
-		{"empty path", "", 1},
-		{"missing", filepath.Join(t.TempDir(), "never-print-this-key-path"), 1},
-		{"malformed", writeFile(t, "invalid-message-id-key", strings.Repeat("!", 64)), 1},
+	const setting = "ENVOY_MESSAGE_ID_KEY_FILE"
+	valid, malformed := strings.Repeat("a", 64), strings.Repeat("!", 64)
+	for mode, nats := range map[string]map[string]string{
+		"NATS on":  nil,
+		"NATS off": {"DISPATCH_NATS_DISABLED": "1"},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			want := "OK"
-			if row.code != 0 {
-				want = "ENVOY_MESSAGE_ID_KEY_FILE: invalid"
-			}
-			out, errOut := requireConfigCheck(t, map[string]string{"ENVOY_MESSAGE_ID_KEY_FILE": row.value}, row.code, want)
-			for _, forbidden := range []string{row.value, valid, strings.Repeat("!", 64)} {
-				if forbidden != "" && strings.Contains(out+errOut, forbidden) {
-					t.Error("config check printed the key path or contents")
+		for _, row := range []struct {
+			name string
+			key  map[string]string
+			code int
+		}{
+			{"unset", nil, 0},
+			{"valid", map[string]string{setting: writeFile(t, "public-message-id-key", valid)}, 0},
+			{"empty path", map[string]string{setting: ""}, 1},
+			{"missing", map[string]string{setting: filepath.Join(t.TempDir(), "never-print-this-key-path")}, 1},
+			{"malformed", map[string]string{setting: writeFile(t, "invalid-message-id-key", malformed)}, 1},
+		} {
+			t.Run(mode+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				want := "OK"
+				if row.code != 0 {
+					want = setting + ": invalid"
 				}
+				out, errOut := requireConfigCheck(t, withOverrides(nats, row.key), row.code, want)
+				for _, forbidden := range []string{row.key[setting], valid, malformed} {
+					if forbidden != "" && strings.Contains(out+errOut, forbidden) {
+						t.Error("config check printed the key path or contents")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestTheServerRefusesABrokenMessageIDKeyWithNATSOffBeforeAnyConnection(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	malformed := strings.Repeat("!", 64)
+	for name, path := range map[string]string{
+		"missing":   filepath.Join(t.TempDir(), "never-print-this-key-path"),
+		"malformed": writeFile(t, "invalid-message-id-key", malformed),
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, out, errOut := runReleaseCommand(t, map[string]string{
+				"DATABASE_URL":              "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
+				"DISPATCH_NATS_DISABLED":    "1",
+				"ENVOY_MESSAGE_ID_KEY_FILE": path,
+			})
+			if code != 1 || !strings.Contains(errOut, "ENVOY_MESSAGE_ID_KEY_FILE") {
+				t.Errorf("the server exited %d, want 1 with a refusal naming ENVOY_MESSAGE_ID_KEY_FILE:\n%s%s", code, out, errOut)
+			}
+			if strings.Contains(out+errOut, path) || strings.Contains(out+errOut, malformed) {
+				t.Error("the server printed the key path or contents")
 			}
 		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("the refused server made %d connections, want none", n)
 	}
 }
 

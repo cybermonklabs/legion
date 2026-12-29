@@ -62,15 +62,16 @@ var ErrWindowDeadline = errors.New("the window's deadline has passed")
 // Sender sends envelopes without waiting for NATS's answers (Client.WindowUntil).
 type Sender interface {
 	PublishAsync(item contracts.Envelope) <-chan error
-	PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error
+	PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *KeptCopyIdentity) <-chan error
 	Request(subject string, item contracts.Envelope, opts RequestOptions) <-chan error
 	Probe(timeout time.Duration) error
 }
 
 // RequestOptions shapes one Request.
 type RequestOptions struct {
-	MsgID   string
-	Timeout time.Duration
+	MsgID    string
+	Timeout  time.Duration
+	KeptCopy *KeptCopyIdentity
 }
 
 // WindowUntil returns a Sender whose sends all go out on one connection, or not at all. Its first
@@ -144,11 +145,11 @@ type window struct {
 // PublishAsync uses the same message id as a publish of this envelope through the client, so
 // repeated sends under a non-empty id on the same topic store one copy (StoredMsgID).
 func (w *window) PublishAsync(item contracts.Envelope) <-chan error {
-	return outcomeOf(w.send(item.Topic, item, StoredMsgID(item)))
+	return outcomeOf(w.send(item.Topic, item, StoredMsgID(item), nil))
 }
 
-func (w *window) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
-	return outcomeOf(w.send(subject, item, msgID))
+func (w *window) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *KeptCopyIdentity) <-chan error {
+	return outcomeOf(w.send(subject, item, msgID, identity))
 }
 
 func outcomeOf(answer func() error, err error) <-chan error {
@@ -161,7 +162,7 @@ func outcomeOf(answer func() error, err error) <-chan error {
 	return outcome
 }
 
-func (w *window) send(subject string, item contracts.Envelope, msgID string) (func() error, error) {
+func (w *window) send(subject string, item contracts.Envelope, msgID string, identity *KeptCopyIdentity) (func() error, error) {
 	if err := w.expired(); err != nil {
 		return nil, err
 	}
@@ -175,12 +176,12 @@ func (w *window) send(subject string, item contracts.Envelope, msgID string) (fu
 	if err != nil {
 		return nil, err
 	}
-	header := keptEnvelopeHeader(subject, item, msgID, windowHeader(w.client.storageID("envelope", subject, msgID)))
-	msg := &nats.Msg{Subject: subject, Data: data, Header: header}
-	if err := w.client.checkSend(msg); err != nil {
+	header, err := w.client.envelopeHeader(subject, item, msgID, identity, windowHeader(""))
+	if err != nil {
 		return nil, err
 	}
-	if err := w.client.roleCopyTooLarge(subject, item, Keep{}, w.client.payloadLimit()); err != nil {
+	msg := &nats.Msg{Subject: subject, Data: data, Header: header}
+	if err := w.client.checkSend(msg); err != nil {
 		return nil, err
 	}
 	if err := w.pinToSend(); err != nil {
@@ -304,10 +305,10 @@ func (w *window) lifeEnded() <-chan struct{} {
 	return w.life
 }
 
-func windowHeader(msgID string) nats.Header {
+func windowHeader(msgID physicalMessageID) nats.Header {
 	header := nats.Header{nats.ExpectedStreamHdr: []string{Stream}}
 	if msgID != "" {
-		header[nats.MsgIdHdr] = []string{msgID}
+		header[nats.MsgIdHdr] = []string{string(msgID)}
 	}
 	return header
 }
@@ -326,9 +327,10 @@ const requestReplies = 4
 
 // Request publishes item's encoding to subject over core NATS on the window's connection. It
 // subscribes a reply inbox first, then sends with Nats-Expected-Stream set to Stream and Nats-Msg-Id
-// set to opts.MsgID. An empty msg ID is refused as ErrNoForwardMsgID before anything is sent. The
-// request is pinned and refused as a send of the window is: a subject NATS would not accept answers
-// ErrRefused, and a window whose connection was lost or reconnected answers ErrUnavailable, both in
+// set to the physical ID derived from opts.MsgID. An empty logical ID is refused as
+// ErrNoForwardMsgID before anything is sent. The request is pinned and refused as a send of the
+// window is: a subject NATS would not accept answers ErrRefused, and a window whose connection was
+// lost or reconnected answers ErrUnavailable, both in
 // the channel when Request returns, before anything is sent. So does a read of the connection's
 // state before the send that has not answered by the request's deadline, or by the window's
 // (observeToSend): ErrUnavailable named the ErrReconnecting it is taken for, or ErrWindowDeadline.
@@ -375,12 +377,12 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	if err != nil {
 		return nil, err
 	}
-	header := keptEnvelopeHeader(subject, item, opts.MsgID, windowHeader(w.client.storageID("envelope", subject, opts.MsgID)))
-	msg := &nats.Msg{Subject: subject, Data: data, Header: header}
-	if err := w.client.checkSend(msg); err != nil {
+	header, err := w.client.envelopeHeader(subject, item, opts.MsgID, opts.KeptCopy, windowHeader(""))
+	if err != nil {
 		return nil, err
 	}
-	if err := w.client.roleCopyTooLarge(subject, item, Keep{}, w.client.payloadLimit()); err != nil {
+	msg := &nats.Msg{Subject: subject, Data: data, Header: header}
+	if err := w.client.checkSend(msg); err != nil {
 		return nil, err
 	}
 	if err := w.pinToSend(); err != nil {

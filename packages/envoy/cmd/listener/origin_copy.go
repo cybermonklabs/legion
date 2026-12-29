@@ -127,7 +127,7 @@ func (e endedOriginCopy) deadLetter(at time.Time) (contracts.Envelope, string) {
 	explanation := "The message fits the message bus only without the header that says where it was first published. A reader needs that header to tell who may see the message, so Envoy does not deliver it without the header."
 	var metadata *bus.KeptMetadataTooLargeError
 	if errors.As(e.refusal, &metadata) {
-		explanation = "The message and its required kept-copy identity metadata exceed the message bus's payload limit. Envoy does not store a copy without that metadata."
+		explanation = "The message and its required kept-copy identity metadata exceed the message bus's size limit. Envoy does not store a copy without that metadata."
 	}
 	return contracts.Envelope{
 		EventID:        id.Keyed(key),

@@ -234,7 +234,7 @@ func (p *Publisher) PublishIDs(ctx context.Context, subject string, r Read, f Fi
 func (p *Publisher) publishOne(ctx context.Context, subject string, in *contracts.RepairInput) (bus.StoredAck, error) {
 	item := contracts.GithubCIRepairEnvelope(*in)
 	item.Topic = subject
-	ack, err := p.Bus.PublishIndependentAck(ctx, item.Topic, item, item.SourceEventID)
+	ack, err := p.Bus.PublishStoredAck(ctx, item.Topic, item, item.SourceEventID)
 	if !errors.Is(err, bus.ErrTooLarge) {
 		return ack, err
 	}
@@ -244,5 +244,5 @@ func (p *Publisher) publishOne(ctx context.Context, subject string, in *contract
 	in.TooLarge, in.Body = true, nil
 	item = contracts.GithubCIRepairEnvelope(*in)
 	item.Topic = subject
-	return p.Bus.PublishIndependentAck(ctx, item.Topic, item, item.SourceEventID)
+	return p.Bus.PublishStoredAck(ctx, item.Topic, item, item.SourceEventID)
 }
