@@ -94,6 +94,14 @@ func v2Query[T any](r *http.Request) T {
 	return query
 }
 
+func v2QueryValues(r *http.Request) url.Values {
+	decoded, ok := decodedV2(r)
+	if !ok {
+		panic(fmt.Sprintf("v2QueryValues: the decoder read no query of %s %s: only the handler of a route it reads reads one", r.Method, r.Pattern))
+	}
+	return decoded.values
+}
+
 func v2Body[T any](r *http.Request) T {
 	body, ok := v2BodyArm(r).(T)
 	if !ok {

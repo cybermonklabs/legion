@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
+func (unfenced) TakeID() uuid.UUID { return uuid.Nil }
+
 func lapseHold(t *testing.T, database *store.Store, holder uuid.UUID) {
 	t.Helper()
 	tag, err := database.Pool.Exec(t.Context(), `
