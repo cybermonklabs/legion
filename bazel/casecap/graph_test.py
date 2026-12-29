@@ -9,8 +9,8 @@ from tempfile import TemporaryDirectory
 from unittest import mock
 
 from bazel_patterns import RuleGraph
-from casecap import stale
 from casecap.go_census import go_request
+from casecap import stale
 from casecap.graph import (
     cap_inputs_changed,
     compare,

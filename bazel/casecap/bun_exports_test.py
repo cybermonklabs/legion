@@ -18,7 +18,7 @@ import unittest
 
 sys.path.insert(0, "bazel")
 
-from casecap.bun_timeouts import export_target
+from casecap.bun_timeouts import export_target  # noqa: E402
 
 TARGETS = ("./x.js", "./y.js", "./z.js")
 CONDITIONS = ("bun", "node", "node-addons", "import", "default", "types", "require", "browser",

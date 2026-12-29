@@ -1,14 +1,7 @@
 import json
 import re
 
-from bazel_patterns import (
-    bazel_args,
-    built_gotags,
-    flag_value,
-    named_test_args,
-    path_of,
-    values,
-)
+from bazel_patterns import bazel_args, built_gotags, flag_value, named_test_args, path_of, values
 from casecap.graph import env_of
 
 
