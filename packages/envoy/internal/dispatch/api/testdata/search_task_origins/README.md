@@ -78,13 +78,11 @@ Every reused source still produces a separate document/ask record.
 The existing fixtures and test commands remain unchanged.
 At this baseline, `api/search_headline_test.go` and `api/search_snippet_tags_test.go` obtain their headlines on real PostgreSQL; the measured headline/tag literals are in `pmdoc/fragment_test.go`, `pmdoc/headline_tags_test.go` and `pmdoc/display_json_test.go`.
 Those API files do not read a headline/tag JSON golden or expose a capture environment variable.
-This capture follows the opt-in database-test command pattern in `TestSearchReadSplitScript` and `testdata/search_split/README.md`, and the command/base/input-hash record pattern of `pmdoc/attribute_encodings_test.go`.
-It adds a sibling of the `api/testdata/search_split` captures, not a replacement for their records or for the measured tag literals.
 
 The existing real-PostgreSQL headline/tag cases can still be run from the repository root with:
 
 ```bash
-go -C packages/envoy test -count=1 -run '^(TestSearchScanTakesARowWithANullHeadline|TestSearchScanReadsTheSnippetOutOfTheTextTheHeadlineWasCutFrom|TestSearchSnippetsKeepTagTextInACommentAndADocument|TestSearchSnippetKeepsEveryTagShapeTheParserReads|TestSearchScanMarksAMatchInsideABlockOfHTMLTags|TestSearchSnippetsKeepTagsBesideStoredSentinels|TestASearchHitIsReadWithTheLastFreeSentinelPairAndAloneWhereNoneIsFree)$' ./internal/dispatch/api/
+go -C packages/envoy test -tags testhooks -count=1 -run '^(TestSearchScanTakesARowWithANullHeadline|TestSearchScanReadsTheSnippetOutOfTheTextTheHeadlineWasCutFrom|TestSearchSnippetsKeepTagTextInACommentAndADocument|TestSearchSnippetKeepsEveryTagShapeTheParserReads|TestSearchScanMarksAMatchInsideABlockOfHTMLTags|TestSearchSnippetsKeepTagsBesideStoredSentinels|TestASearchHitIsReadWithTheLastFreeSentinelPairAndAloneWhereNoneIsFree)$' ./internal/dispatch/api/
 ```
 
 ## Main symbols used by the harness

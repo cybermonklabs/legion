@@ -61,12 +61,12 @@ go_test(
         "//packages/envoy/scripts:fixtures/github/push.json",  # keep
     ],
     embed = [":architecture"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/consumernames",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/githubrate",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/auth",

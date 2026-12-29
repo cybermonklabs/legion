@@ -1,8 +1,5 @@
 # envoy-probe
 
-The probe of Envoy's delivery.
-It holds a test session of its own on a listener, as a session plugin does, and sends that session a direct message and a role message every interval, as a second session of its own.
-For each path it serves on `/metrics` the time of its last accepted send, the send time of its oldest message with no receipt, the count of messages with no receipt the receipt bound after their send, judged by its own clock, and a send-to-receipt histogram.
 Its target listener and hub are settings, so it runs against any cluster.
 
 The envoy image carries it as `/usr/local/bin/envoy-probe`.
@@ -10,7 +7,8 @@ The envoy image carries it as `/usr/local/bin/envoy-probe`.
 
 ## Settings
 
-Every setting is a variable of its environment; the probe takes no command-line argument.
+Every setting is a variable of its environment.
+The probe starts with no command-line argument, and refuses any but its one command, [`role-send`](#role-send).
 
 | Variable | Meaning |
 | --- | --- |
@@ -52,31 +50,6 @@ The probe dials the hub with `bus.Dial` (`internal/bus`), so the hub's rules are
 
 A hub it cannot connect to within the bus's ten first tries ends the probe, exit 1.
 
-## What it does
-
-At its start the probe serves `/metrics`, dials the hub, subscribes its session's relay subject (`bus.DeliverSubject`), registers both sessions in consumer delivery (`POST /v1/interests/subscribe`) under one client instance id it makes for this run, and claims its role for its session as that instance (`POST /v1/roles/set`).
-It registers both again every 90 s, a session plugin's heartbeat (`contracts.SessionHeartbeat`), on the real clock.
-At each heartbeat whose registration of its session succeeds, it reads its role's claim back (`GET /v1/roles/<role>`) where a claim landed, as a session plugin does, since a registration renews a claim the listener holds but makes none: a 404, or a holder that is not its session as its instance or as no instance, or that the listener marked handed back, is a claim the listener lost, which it logs and claims again at once, and a read that fails otherwise changes nothing until the next heartbeat.
-At those passes it also claims its role where its claim has not landed.
-A session whose registration the listener refuses or does not answer, or whose answer the probe cannot read, registers again 20 to 40 s later, a fresh draw for each retry and a session plugin's own window (`heartbeatRetryDelayMs` in `packages/envoy-client`), on the real clock and on top of the heartbeat, and again after each retry that fails, until a registration of it succeeds.
-A role claim the listener refuses or does not answer arms that same retry of its session, unless one is pending, and the retry registers the session and then claims the role where its claim has still not landed, again after each retry whose claim fails, until a claim succeeds; a retry reads no claim back.
-While the observation build's control holds the role released (`POST /test/role`), the probe neither reads the claim back nor claims it.
-The session's registration carries its resume point once the listener or a frame named the stream: the highest sequence it answered done, raised to the one below its consumer's start.
-
-One interval after its start, and every interval from then on, the probe sends, as its sender session, a direct message to its session (`POST /v1/messages/send`) and a role message to its role (`POST /v1/messages/publish`, topic `notifications.role.<role>`).
-A role message the holder itself sends would be an echo the listener delivers to no one, which is why the sender is a session of its own.
-Each message's text is `envoy-probe <id> <send time>`: the id is `<run>-<path>-<n>`, the run an id the probe makes at its start and `n` counting the path's sends from 1.
-A send counts as accepted when the listener answers it 2xx, as refused on a 4xx, and as failed on a 5xx, a redirect it does not follow, or no answer within 10 s; each path's last send is the send time of its newest accepted send, whatever order the listener answered in.
-The probe sends nothing again for a send the listener did not accept.
-
-The probe answers each frame on its relay subject `received`, then `done`.
-A frame of an accepted message of this run records that message's receipt, once, at the moment it arrives on the probe's clock, also when it arrives before the listener answered the send.
-A later copy of a received message counts as a duplicate and nothing else.
-A frame with no id of this run, of a message the listener did not accept, or of no probe at all, is answered `done` and counted in no path; so is the listener's connection probe.
-An overdue scan every second of the probe's clock, from its start, counts each accepted message with no receipt the receipt bound after its send, once; a receipt that comes at the bound or later before a scan reached it is counted overdue at the receipt instead.
-A receipt that comes after the message was counted still records its send-to-receipt time, lowers the overdue gauge and leaves the count.
-The probe keeps each awaited message until its receipt, and of the received ones only their numbers, as ranges.
-
 ## Series
 
 Every series is by `path`, `direct` or `role`, with `other` for neither, which the probe never writes; every series of these lists is served from the start, at 0.
@@ -111,6 +84,53 @@ Each object has `event`; times are RFC 3339 on the probe's clock.
 | `foreign` | `topic`, `source_session` | a frame of no message of this run was answered |
 
 The probe exits 0 at SIGTERM or an interrupt.
+
+## `role-send`
+
+`envoy-probe role-send` sends one message to a role through the role service and prints the service's answer.
+It proves the whole path after a deployment: the auth service's grant, the role service, the hand-over to a listener and the listener's answer.
+It starts no probe, serves nothing and reads no `ENVOY_PROBE_` setting.
+
+Run it in the environment of a session.
+It sends as that session, with the sign-in that the session's own clients use: the broker that `AGENT_SECRETS_URL` names, the identity that `AGENT_SECRETS_MACHINE_IDENTITY` and its own variables name, the session `AGENT_SECRETS_SESSION`, and in a pod the key in `AGENT_SECRETS_KEY_DIR`.
+A session whose tokens its runtime renews in a file (`token-file`) cannot run it.
+`NATS_URLS` names the hub, and a hub on another machine needs `ENVOY_ALLOW_REMOTE_NATS=1`, as for the probe.
+No flag takes a secret, and the command prints none.
+
+| Flag | Meaning |
+| --- | --- |
+| `--project` | Required. The project of the role, or `_` for a role of no project. |
+| `--role` | Required. The role, as its topic names it after the project. |
+| `--text` | The message. Without it, the text says that this is a test send. |
+| `--id` | The `publication_id` of an earlier send, to make the same send again. Without it, the command makes a new one. An empty one is refused, since a script with an empty variable would send a second message. |
+
+**The message is real.** A holder of the role gets it in its conversation, and a role with no holder keeps it for the next one.
+So name a role whose holder expects it, or one that nobody uses.
+
+Standard output holds one JSON object: `publication_id`, `outcome`, `reason` and `event_id`, each empty where the answer has none, and `holder`, the session that got the message, where the answer names it.
+Everything else goes to standard error, the id among it before the message is sent.
+
+```console
+$ envoy-probe role-send --project EXAMPLE --role reviewer
+envoy-probe role-send: sending publish.6a5e0007d684146c0b8148abbd12f177 as session example-worker-session
+{"publication_id":"publish.6a5e0007d684146c0b8148abbd12f177","outcome":"stored","reason":"","event_id":"b5c624654ef311a5642f4b0c54bb3cb9"}
+```
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | `delivered` or `stored`, and nothing else. |
+| 2 | Nothing was sent: a wrong argument or setting, `--help`, a sign-in that failed, or a session that may not send. An auth service of an earlier release gives no session the right, and the command says to upgrade it. |
+| 3 | The role service answered something else. `outcome` is `refused` with its `reason`; `unavailable`, with the reason `maybe_stored` where nobody can tell whether the message is stored; `ended`, where the first message under this id has ended unread, so do not send it again; or `error`, where the service refused the request itself and `reason` is its status and text. |
+| 4 | No answer came: the hub cannot be reached, it has no role service, or the wait of 12 seconds ended, which is 3 seconds longer than the role service waits for a listener. `outcome` is empty. |
+
+`refused` with `forbidden_caller` means that the role service did not take the rights that the session stated, which is a fault of the setup and not of the message: bring this program, the auth service and the role service to releases that know the same members of `authority`.
+
+**A repeat with the same `--id` is the same message.** The stream drops the second copy, and the answer names the event id of the first.
+So after exit 4, or after `unavailable`, send it again with the printed id: the role gets the message once.
+That holds for 72 hours after the first send, after which the stream no longer knows the id.
+A message that was kept for the role's next holder is an exception: once it has been handed over or has expired, a repeat to a role with no live holder is kept as a new message with an event id of its own.
+If another session took the role in between, that session gets the message too, with an event id of its own, unless it is the sender itself.
+An id that another session's message holds is refused with `key_taken`.
 
 ## The observation build
 

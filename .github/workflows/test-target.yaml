@@ -12,6 +12,10 @@ on:
         description: Full 40-character lowercase commit SHA to test
         required: true
         type: string
+      base_sha:
+        description: Optional full commit SHA of the comparison base
+        required: false
+        type: string
       labels:
         description: Whitespace-separated exact main-repository Bazel test labels
         required: true
@@ -37,8 +41,6 @@ jobs:
     runs-on: ubuntu-24.04
     cache-mode: read
     timeout-minutes: 5
-    outputs:
-      use: ${{ steps.cache.outputs.use }}
     env:
       TESTED_SHA: ${{ inputs.tested_sha }}
     steps:
@@ -52,6 +54,8 @@ jobs:
           path: workflow-runner
           fetch-depth: 1
           filter: blob:none
+          sparse-checkout: /.github/scripts/test-target.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - name: Preserve workflow checkout outside tested workspace
@@ -60,23 +64,23 @@ jobs:
       - name: Validate exact request
         env:
           WORKFLOW_SHA: ${{ github.sha }}
+          BASE_SHA: ${{ inputs.base_sha }}
           REQUESTED_LABELS: ${{ inputs.labels }}
           REQUEST_ID: ${{ inputs.request_id }}
           EVIDENCE: ${{ inputs.evidence }}
         run: |
           python3 "$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py" prepare \
             --workflow-checkout "$RUNNER_TEMP/test-target-runner" --workflow-sha "$WORKFLOW_SHA" \
-            --tested-sha="$TESTED_SHA" --labels="$REQUESTED_LABELS" \
+            --tested-sha="$TESTED_SHA" --base-sha="$BASE_SHA" --labels="$REQUESTED_LABELS" \
             --request-id="$REQUEST_ID" --evidence="$EVIDENCE" --output "$BEP_DIR"
 
-      - name: Choose whether the tested commit gets the shared cache
-        id: cache
+      - name: Verify repository provenance of the tested commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 "$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py" cache --output "$BEP_DIR"
 
       - name: Upload the request and the decision
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: test-target-trust-${{ github.run_id }}-${{ github.run_attempt }}
@@ -85,29 +89,12 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-  with-cache:
-    needs: trust
-    if: needs.trust.outputs.use == 'true'
-    uses: ./.github/workflows/test-target-run.yaml
-    with:
-      tested_sha: ${{ inputs.tested_sha }}
-      labels: ${{ inputs.labels }}
-      request_id: ${{ inputs.request_id }}
-      evidence: ${{ inputs.evidence }}
-      shared_cache: true
-    secrets:
-      LEGION_CACHE_R2_ENDPOINT: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
-      LEGION_CACHE_R2_BUCKET: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
-      LEGION_CACHE_R2_ACCESS_KEY_ID: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
-      LEGION_CACHE_R2_SECRET_ACCESS_KEY: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
-
   without-cache:
     needs: trust
-    if: needs.trust.outputs.use == 'false'
     uses: ./.github/workflows/test-target-run.yaml
     with:
       tested_sha: ${{ inputs.tested_sha }}
+      base_sha: ${{ inputs.base_sha }}
       labels: ${{ inputs.labels }}
       request_id: ${{ inputs.request_id }}
       evidence: ${{ inputs.evidence }}
-      shared_cache: false

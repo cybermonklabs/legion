@@ -18,7 +18,7 @@ ci_tools_fetch "$bazel_row" "$work/bazel"
 chmod +x "$work/bazel"
 bazel=("$work/bazel" "--output_base=$work/bazel-output")
 # Publishing must use source assembly even when the archive consumer has a matching pin.
-flags=(--config=ci --remote_cache= "--repository_cache=$work/downloads" "--repo_contents_cache=$work/contents"
+flags=(--config=ci --remote_cache= "--repository_cache=$work/downloads"
   --repo_env=LEGION_BUILD_DISPATCH_CI_INPUTS=1 --repo_env=TWO_BUILDS_PREVIOUS=)
 
 rows=$(python3 .github/scripts/dispatch-ci-input-inventory.py rows)
@@ -30,25 +30,21 @@ while IFS=$'\t' read -r name commit variant; do
   variants[$name]=$variant
 done <<< "$rows"
 
-# Limit concurrent source assembly, not the cold-fetch benchmark or Bazel's timeout.
-for ((index=0; index<${#names[@]}; index+=2)); do
-  pair=("${names[@]:index:2}")
-  repos=()
-  for name in "${pair[@]}"; do repos+=("--repo=@$name"); done
-  "${bazel[@]}" fetch "${flags[@]}" --loading_phase_threads=2 "${repos[@]}"
-  for name in "${pair[@]}"; do
-    repo=$(realpath -e -- "$work/bazel-output/external/+dispatch_release_sources+$name")
-    [[ $repo == "$work/contents/"* && -s "$repo/source.tar" && -s "$repo/node_modules.tar" && -d "$repo/goproxy" ]]
-    commit=$(git get-tar-commit-id < "$repo/source.tar")
-    [[ $commit == "${commits[$name]}" ]]
-    grep -Fxq "    commit = \"$commit\"," "$repo/BUILD.bazel"
-    archive="$output/$name-$commit-$platform-${variants[$name]}.tar.zst"
-    LC_ALL=C tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
-      -cf - -C "$repo" -- source.tar node_modules.tar goproxy | zstd -qT1 -10 -o "$archive"
-    bytes=$(stat -c %s -- "$archive")
-    ((bytes > 0 && bytes < 2**31))
-    zstd -qt -- "$archive"
-    sha256sum -- "$archive"
-  done
+targets=("${names[@]/#/@}")
+# Each fetch has a time limit of its own, and ten at once would share one network.
+"${bazel[@]}" build "${flags[@]}" --jobs=2 "${targets[@]/%/\/\/:release}"
+bin=$("${bazel[@]}" info "${flags[@]}" bazel-bin)
+for name in "${names[@]}"; do
+  release="$bin/external/+dispatch_release_sources+$name/release"
+  [[ -s "$release/source.tar" && -s "$release/node_modules.tar" && -d "$release/goproxy" ]]
+  commit=$(git get-tar-commit-id < "$release/source.tar")
+  [[ $commit == "${commits[$name]}" ]]
+  archive="$output/$name-$commit-$platform-${variants[$name]}.tar.zst"
+  LC_ALL=C tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+    -cf - -C "$release" -- source.tar node_modules.tar goproxy | zstd -qT1 -10 -o "$archive"
+  bytes=$(stat -c %s -- "$archive")
+  ((bytes > 0 && bytes < 2**31))
+  zstd -qt -- "$archive"
+  sha256sum -- "$archive"
 done
 "${bazel[@]}" shutdown

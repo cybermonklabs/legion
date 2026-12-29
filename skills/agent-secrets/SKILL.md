@@ -1,6 +1,8 @@
 ---
 name: agent-secrets
 description: Use when a command needs a token, key or password, when storing a secret for agents, before reporting a service or API unreachable, or when instructions name `agent-secrets`.
+metadata:
+  plugins: pi-envoy pi-cipher claude-code-cipher codex-cipher
 ---
 
 # agent-secrets
@@ -53,6 +55,7 @@ See `skill://agent-secrets/references/pending-requests.md` for status lookup, gr
   Never print a value or use `curl -v`, `curl --trace` or `set -x` around it.
 
 - **Choose the service route.** Read and post Slack with the secret and tool your deployment names.
+  Send the `Authorization` header on every call to `api.github.com`, also when the repository is public.
   For GitHub calls from a Kubernetes pod or for GitHub Actions stores, read `skill://agent-secrets/references/github.md`. Legion sets `POD_UID` in its pods.
 
 To check a value's shape, compare values or extract a credential from JSON, read `skill://agent-secrets/references/inspect-a-secret.md`.

@@ -1,0 +1,9 @@
+kind: Removed
+body: >-
+  `/state` and the issue record serve no pull request or merge-wait field: `pullRequest`,
+  `pullRequests`, `mergeWait`, `closeWait` and `submittedReviews` on an issue, and `pullRequest`
+  and `mergeWait` on a task, are gone (entry 20261225164057, state-pull-request-fields-removed).
+  Dispatch holds a pull request's state; a caller reads it from the issue's workflow there.
+time: '2026-12-25T18:23:56Z'
+custom:
+    Issue: INFRA-3570

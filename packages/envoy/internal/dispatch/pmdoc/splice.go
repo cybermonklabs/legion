@@ -243,7 +243,7 @@ func (d ValidDocument) BlockIndexes(target Range) (first, last int, err error) {
 	return first, last, nil
 }
 
-func (d ValidDocument) InsertTableRows(target Range, markdown string, after bool, budget *WriteBudget) (*Node, bool, error) {
+func (d ValidDocument) InsertTableRows(target Range, markdown string, after bool, labels []string, budget *WriteBudget) (*Node, bool, error) {
 	doc := d.doc
 	if doc == nil {
 		return nil, false, wantsDocument("InsertTableRows")
@@ -271,7 +271,7 @@ func (d ValidDocument) InsertTableRows(target Range, markdown string, after bool
 	table := nodeAtPath(doc, tablePath)
 	width := len(table.Children[0].Children)
 	trial := *budget
-	rows, supported, err := parseTableRows(markdown, width, &trial)
+	rows, supported, err := parseTableRows(markdown, width, labels, &trial)
 	if err != nil || !supported {
 		return nil, supported, err
 	}

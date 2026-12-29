@@ -160,7 +160,7 @@ func newClusteredHubListener(ctx *pulumi.Context, s clusteredHubSettings, classR
 	_, err = policyv1.NewPodDisruptionBudget(ctx, name, &policyv1.PodDisruptionBudgetArgs{
 		Metadata: objectMeta(name, s.namespace),
 		Spec: &policyv1.PodDisruptionBudgetSpecArgs{
-			MaxUnavailable: pulumi.Int(1),
+			MaxUnavailable: pulumi.Int(0),
 			Selector:       &metav1.LabelSelectorArgs{MatchLabels: pods},
 		},
 	}, opts...)

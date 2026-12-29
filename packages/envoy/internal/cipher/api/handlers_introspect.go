@@ -44,6 +44,12 @@ type introspectionResponse = oauthwire.Introspection
 // claim does not read, rather than 500 STORED_CLAIM_MALFORMED, whose message would name its row to
 // a caller it may not be bound to.
 //
+// A request whose envoy_path is "stored" is also answered the mail path of the token's session as it
+// is stored now, and why the hub gives the session's program no mail with this token
+// (oauth.Provider.IntrospectStoredPathAs). A path that cannot be read is answered as unknown and
+// refuses nothing. Without the field, and with any other value, no path is read and the answer names
+// none.
+//
 // authenticate spends the source address's DefaultIntrospectionLimit bucket once before
 // verifying the caller's token. The handler spends nothing more, and an introspection flood
 // spends none of the account bucket that protects approval and sign-in traffic. The listed caller
@@ -59,8 +65,12 @@ func (s *server) introspect(w http.ResponseWriter, r *http.Request, reader ident
 		writeError(w, http.StatusBadRequest, "TOKEN_REQUIRED", "token is required")
 		return
 	}
+	read := s.deps.OAuth.IntrospectAs
+	if r.PostForm.Get(oauthwire.FormPath) == oauthwire.FormPathStored {
+		read = s.deps.OAuth.IntrospectStoredPathAs
+	}
 	var answer introspectionResponse
-	answer, err := s.deps.OAuth.IntrospectAs(r.Context(), r.PostForm.Get("token"), reader)
+	answer, err := read(r.Context(), r.PostForm.Get("token"), reader)
 	var uncheckable *oauth.HoldUncheckableError
 	switch {
 	case errors.Is(err, oauth.ErrStoredClaimMalformed):

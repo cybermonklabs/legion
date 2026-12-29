@@ -37,7 +37,7 @@ func (r *roomServer) CloseRoom(room string, force bool) error {
 
 func (r *roomServer) closeRoom(ctx context.Context, room string, force bool) error {
 	return r.closeWhenFree(ctx, room, func() error {
-		return r.closeHeld(room, func() error { return r.Server.CloseRoom(room, force) })
+		return r.closeHeld(room, func() error { return r.Server.CloseRoomContext(ctx, room, force) })
 	})
 }
 
@@ -97,13 +97,15 @@ func (r *roomServer) closeInstance(room string, doc *crdt.Doc) (bool, error) {
 	if r.GetDoc(room) != doc {
 		return false, nil
 	}
-	if err := r.closeHeld(room, func() error { return r.Server.CloseRoomWithin(room, doc, true) }); err != nil {
-		if errors.Is(err, websocket.ErrRoomNotFound) {
-			return false, nil
-		}
-		return false, err
+	return r.closeWithin(room, doc)
+}
+
+func (r *roomServer) closeWithin(room string, doc *crdt.Doc) (bool, error) {
+	err := r.closeHeld(room, func() error { return r.Server.CloseRoomWithin(room, doc, true) })
+	if errors.Is(err, websocket.ErrRoomNotFound) {
+		return false, nil
 	}
-	return true, nil
+	return err == nil, err
 }
 
 func (r *roomServer) retireInstance(room string, doc *crdt.Doc, unadopted func() bool) (bool, error) {

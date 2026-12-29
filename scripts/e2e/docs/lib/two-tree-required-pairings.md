@@ -7,7 +7,9 @@ python3 scripts/e2e/lib/two-tree-required-pairings.py pairings.json receipts.jso
 The checker reads only these two files.
 The inventory is a JSON object with a `promises` array, whose objects each name a nonempty `row`, the promised `server` and `client` builds, the `hosts`, the `expected_registration` and the promise's `id` and `source`.
 Rows retain the original promised route: `server-ref:<ref>:omp|claude`, `plugins-ref:<ref>:omp|claude`, or `rollback:<ref>:omp|claude`.
-A receipt is one JSON object per line, written by [late-completion.sh](../late-completion.md) or [completion-rollback.sh](../completion-rollback.md) after a row's assertions pass.
+A receipt is one JSON object per line.
+[late-completion.sh](../late-completion.md) writes its receipt after the row's assertions pass.
+The checker also reads previously recorded rollback receipts.
 
 A receipt covers a promise only when all of these hold:
 
@@ -39,7 +41,7 @@ The receipt still needs a resolution naming that original promise's exact id and
 No other row alias is accepted.
 A receipt missing any required trace cannot cover either route.
 
-The reader requires exactly the four runs written by [completion-rollback.sh](../completion-rollback.md):
+The reader requires exactly four runs in a canonical rollback receipt:
 
 - `rollback-reapply`: the separately observed H → R → H path, normal reapplication, retained-run preservation, discarded selections still unknown and original Dispatch records preserved;
 
