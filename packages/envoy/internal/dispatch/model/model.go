@@ -1134,8 +1134,8 @@ type IssueCloseMark struct {
 	ExpectedSeq int64   `json:"expected_sequence,omitempty"`
 }
 
-// IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between
-// equal neighbours appended on an issue of their run.
+// IssueEventCauseRank is the kind of the cause of an issue.updated that a board move appended on
+// an issue it gave a new rank (boardrank.Plan.Renumber).
 const IssueEventCauseRank = "rank"
 
 //carry:part issues_model.go

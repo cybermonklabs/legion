@@ -2,6 +2,7 @@ package rank
 
 import (
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -211,5 +212,63 @@ func TestNoKeyFitsBetweenAKeyAndItWithOneZeroMore(t *testing.T) {
 			}()
 			Between(bound.prev, bound.next)
 		}()
+	}
+}
+
+// Spread fails only where next is prev followed by k '0's and n is more than k-1, or where the
+// bounds are out of order; anywhere else its keys are in order, strictly between the bounds and made
+// of the alphabet. Checked on every pair of keys of up to three characters of 0, 1, U and z.
+func TestSpreadMakesKeysInOrderWhereverThatManyFit(t *testing.T) {
+	keys := []string{""}
+	for _, last := range []int{0, 1, 2} {
+		for _, key := range keys {
+			if len(key) == last {
+				for _, char := range "01Uz" {
+					keys = append(keys, key+string(char))
+				}
+			}
+		}
+	}
+	for _, prev := range keys {
+		for _, next := range keys {
+			ordered := prev == "" || next == "" || prev < next
+			zeros, prefixed := strings.CutPrefix(next, prev)
+			room := 1_000
+			if next != "" && prefixed && strings.Trim(zeros, "0") == "" {
+				room = len(zeros) - 1
+			}
+			for n := 1; n <= 4; n++ {
+				spread, ok := Spread(prev, next, n)
+				if want := ordered && n <= room; ok != want {
+					t.Fatalf("Spread(%q, %q, %d) fits %t, want %t", prev, next, n, ok, want)
+				}
+				if ok != Fits(prev, next) && n == 1 {
+					t.Fatalf("Spread(%q, %q, 1) fits %t where Fits says %t", prev, next, ok, !ok)
+				}
+				if !ok {
+					continue
+				}
+				if len(spread) != n {
+					t.Fatalf("Spread(%q, %q, %d) made %d keys", prev, next, n, len(spread))
+				}
+				below := prev
+				for _, key := range spread {
+					if key == "" || below != "" && !(below < key) || strings.Trim(key, alphabet) != "" {
+						t.Fatalf("Spread(%q, %q, %d) made %q: not in order after %q, or outside the alphabet", prev, next, n, spread, prev)
+					}
+					below = key
+				}
+				if next != "" && !(below < next) {
+					t.Fatalf("Spread(%q, %q, %d) made %q: its last key is not before %q", prev, next, n, spread, next)
+				}
+			}
+		}
+	}
+}
+
+func TestSpreadTakesTheLongestKeysOfARunOfZeros(t *testing.T) {
+	spread, ok := Spread("K", "K0000", 2)
+	if want := []string{"K00", "K000"}; !ok || !slices.Equal(spread, want) {
+		t.Fatalf("Spread(K, K0000, 2) = %q, %t, want %q", spread, ok, want)
 	}
 }
