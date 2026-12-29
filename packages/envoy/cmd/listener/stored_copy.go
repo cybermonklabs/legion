@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -20,6 +21,11 @@ type storedPublish func(ctx context.Context, item contracts.Envelope) (bus.Store
 
 type storedReader interface {
 	NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error)
+}
+
+type copyReader interface {
+	storedReader
+	StoredCopyAt(ctx context.Context, seq uint64) (bus.StoredMessage, error)
 }
 
 type requestSender struct {
@@ -75,7 +81,7 @@ func (s requestSender) mayRead(held contracts.Envelope) bool {
 		(!s.proven || held.SourceSession == s.tokenSession)
 }
 
-func publishHeld(ctx context.Context, reader storedReader, publish storedPublish, record *requestRecord, sender requestSender, item *contracts.Envelope) (duplicate bool, err error) {
+func publishHeld(ctx context.Context, reader copyReader, publish storedPublish, record *requestRecord, sender requestSender, item *contracts.Envelope) (duplicate bool, err error) {
 	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) { return publish(ctx, *item) })
 	record.charge.published(ack, err)
 	if err != nil || !ack.Duplicate {
@@ -104,8 +110,8 @@ type mayBeOwnUnread struct{ error }
 
 func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnacknowledged} }
 
-func storedCopy(ctx context.Context, reader storedReader, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, bus.StoredMessage, error) {
-	stored, err := readStoredAt(ctx, reader, subject, seq)
+func storedCopy(ctx context.Context, reader copyReader, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, bus.StoredMessage, error) {
+	stored, err := readCopyAt(ctx, reader, subject, seq)
 	if err != nil {
 		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: %w", errStoredCopyUnread, err)
 	}
@@ -118,6 +124,22 @@ func storedCopy(ctx context.Context, reader storedReader, subject string, item c
 			errStoredCopyUnread, seq, subject, held.DedupeKey, item.DedupeKey)
 	}
 	return held, stored, nil
+}
+
+func readCopyAt(ctx context.Context, reader copyReader, subject string, seq uint64) (bus.StoredMessage, error) {
+	if seq == 0 || !strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
+		return readStoredAt(ctx, reader, subject, seq)
+	}
+	stored, err := reader.StoredCopyAt(ctx, seq)
+	if err != nil {
+		return bus.StoredMessage{}, fmt.Errorf("read sequence %d of %s: %w", seq, subject, err)
+	}
+	form, _ := contracts.PerSessionFormOf(stored.Subject)
+	onDispatchForm := form.Kind == contracts.PerSessionFormDispatch && form.Session == visible.SessionOf(subject)
+	if stored.Subject != subject && !onDispatchForm {
+		return bus.StoredMessage{}, fmt.Errorf("the stream holds no copy for %s at sequence %d", subject, seq)
+	}
+	return stored, nil
 }
 
 func readStoredAt(ctx context.Context, reader storedReader, subject string, seq uint64) (bus.StoredMessage, error) {

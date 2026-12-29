@@ -186,6 +186,8 @@ type RecordedFacts struct {
 //
 // The record does not say whether a mention that has to be hidden can be cut out, so it counts as one that can.
 // A record that names projects is judged by them alone, also where the event is GitHub's.
+// A record that names no project is Whole even for a limited member where Judge withholds a GitHub or Slack event.
+// Quotes of unknown projects are not recorded, so they do not cause Cut or NotNow here.
 func JudgeRecorded(reader Reader, private PrivateList, facts RecordedFacts) (Answer, error) {
 	var mentions readMentions
 	if len(facts.Projects) != 0 {
