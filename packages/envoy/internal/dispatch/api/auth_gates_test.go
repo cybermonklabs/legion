@@ -496,7 +496,7 @@ func twoProjectGateRows(t *testing.T, gates *gateReads) []gateRow {
 			return response
 		}},
 		{"a person's read of a person's page", "api.(*server).readPersonNodes", http.StatusOK, asPerson(http.MethodGet, "/api/v1/people/"+brokerTestPerson+"/nodes", nil)},
-		{"a daemon's read of a run's report", "api.(*server).readRunReport", http.StatusNotFound, by("daemon-"+own.key, http.MethodGet, "/api/v2/issues/"+own.issue+"/runs/"+uuid.NewString()+"/report", nil)},
+		{"a daemon's read of a run's report", "api.readReportProject", http.StatusNotFound, by("daemon-"+own.key, http.MethodGet, "/api/v2/issues/"+own.issue+"/runs/"+uuid.NewString()+"/report", nil)},
 		{"a person's search for related work, an issue left out", "api.(*server).requireProjectIssue", http.StatusOK, asPerson(http.MethodPost, "/api/v1/projects/"+own.key+"/related",
 			map[string]any{"title": "The parent", "exclude_issue": own.issue, "keywords_only": true})},
 		{"a person's read of the children of an issue", "api.issueTreeRoot", http.StatusOK, asPerson(http.MethodGet, "/api/v2/issues/"+parent+"/tree?kind=issue", nil)},
