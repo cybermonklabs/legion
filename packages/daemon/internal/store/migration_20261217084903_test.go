@@ -3,8 +3,8 @@ package store
 import (
 	"context"
 	"errors"
+	"math"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -48,23 +48,45 @@ func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *tes
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the outbox after the way back = %q, want %q: each row the release before cannot decode deleted, the start's three keys taken off and every other row and key kept", got, want)
 	}
+	requireTheWaysBackLeaveTheReleaseBefore(t, coreRunnerVersion-1, taskWorkflowImportsVersion-1)
+}
+
+func requireTheWaysBackLeaveTheReleaseBefore(t *testing.T, below, through int) {
+	t.Helper()
+	st := emptyStore(t)
+	migrateThrough(t, st, through)
+	runTheWaysBack(t, openWayBackConn(t, st), below, through, "LEGION")
 	before := emptyStore(t)
-	migrateThrough(t, before, coreRunnerVersion-1)
-	applyNoWayBackAbove(t, before, coreRunnerVersion-1)
-	if got, want := slices.DeleteFunc(slices.DeleteFunc(schemaShape(t, st), severalMergesRollbackResidue), cancelledCloseSeqKept), schemaShape(t, before); !reflect.DeepEqual(got, want) {
+	migrateThrough(t, before, below)
+	applyNoWayBackBetween(t, before, below, through)
+	if got, want := schemaShape(t, st), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
-		t.Fatalf("the way back left a schema other than the release before's with the migrations that carry no way back: extra %q; missing %q", extra, missing)
+		t.Fatalf("the ways back from %d to %d left a schema other than the release before's with the migrations of that interval that carry no way back: extra %q; missing %q",
+			through, below, extra, missing)
+	}
+	migrateThrough(t, st, through)
+	straight := emptyStore(t)
+	migrateThrough(t, straight, through)
+	if got, want := schemaShape(t, st), schemaShape(t, straight); !reflect.DeepEqual(got, want) {
+		extra, missing := shapeDiff(got, want)
+		t.Fatalf("the roll forward from %d to %d after the ways back left a schema other than a straight upgrade's: extra %q; missing %q",
+			below, through, extra, missing)
 	}
 }
 
 func applyNoWayBackAbove(t *testing.T, store *Store, version int) {
+	t.Helper()
+	applyNoWayBackBetween(t, store, version, math.MaxInt)
+}
+
+func applyNoWayBackBetween(t *testing.T, store *Store, below, through int) {
 	t.Helper()
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	for _, migration := range all {
-		if migration.Version <= version {
+		if migration.Version <= below || migration.Version > through {
 			continue
 		}
 		if _, err := migrations.WayBack(migration.Version); errors.Is(err, migrations.ErrNoWayBack) {
