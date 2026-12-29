@@ -12,6 +12,12 @@ test("a button is a native button of type button that runs its press", () => {
   expect(press).toHaveBeenCalledTimes(1);
 });
 
+test("a small secondary button keeps the native focus outline", () => {
+  render(<Button variant="secondary-small">Details</Button>);
+  const button = screen.getByRole("button", { name: "Details" });
+  expect(button.hasAttribute("data-design-focus")).toBe(false);
+});
+
 test("a refused button keeps its label and Tab stop, says why, and a press does nothing", () => {
   const press = mock(() => {});
   render(

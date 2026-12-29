@@ -493,9 +493,10 @@
 // gives each database it makes the same default, and each test that takes its store there runs
 // under it.
 //
-// The operator passes envoy-dispatch census --store and envoy-dispatch delivery-audit run their
-// read-only transactions with set local statement_timeout = 0. With a store present, the census
-// closes its graph-store snapshot before reading the decisions census in a separate snapshot.
+// The operator passes envoy-dispatch census --store, envoy-dispatch census --issue-lists and
+// envoy-dispatch delivery-audit run their read-only transactions with set local
+// statement_timeout = 0. With a store present, census --store closes its graph-store snapshot
+// before reading the decisions census in a separate snapshot.
 // dispatch-seed runs its bulk vacuum (analyze) with statement_timeout off, on a dedicated
 // connection that closes after it. The command's context still cancels the vacuum, and pooled
 // connections keep their own timeouts.
@@ -660,10 +661,11 @@
 //   - The owner lock (store.LockOwner, LockOwners, LockOwnersShared, LockOwnerAndRead,
 //     LockOwnersAndRead and QueueLockOwner), and so docs' lockArtifactOwner and api's
 //     lockIssueOwners. A try (TryLockOwners) waits for nothing.
-//   - The decision step's boot lock (docs/decision_step.go), a room's append lock
-//     (docs/room_appends.go) and lockRoom's waiting room lock (docs/persistence.go, for
-//     withRoomLock writers and a failed room's eviction through passRoomLock or writeCompaction),
-//     all session-level.
+//   - The decision step's boot lock (docs/decision_step.go) and a prune's room lock on a connection
+//     of its own (docs/persistence.go, PruneAfter), both session-level.
+//   - A room's append lock (docs/room_appends.go) and withRoomTx's waiting room lock
+//     (docs/persistence.go, for its writers and a failed room's eviction through passRoomLock or
+//     writeCompaction), both transaction-level.
 //   - In docs: a document's room (lockDocumentRoom), a project's documents (LockProjectArtifacts), a
 //     project's copied asks (lockProjectCopies), a document's conditional edit queue
 //     (lockConditionalEditQueue) and a settlement's take of the document's revision fence row
