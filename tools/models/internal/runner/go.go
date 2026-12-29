@@ -152,7 +152,11 @@ func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.G
 	if fuzz != "" {
 		row.Bounds += " fuzztime=" + fuzz
 	}
-	module, err := manifest.ReadSource(filepath.Join(s.Root, test.Module, "go.mod"))
+	owner, err := manifest.ModuleDirectory(s.Root, test.Module)
+	if err != nil {
+		return report.Row{}, err
+	}
+	module, err := manifest.ReadSource(filepath.Join(s.Root, owner, "go.mod"))
 	if err != nil {
 		return report.Row{}, err
 	}

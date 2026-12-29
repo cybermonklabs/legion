@@ -22,7 +22,6 @@ interface DeadLetterFields {
 
 interface DeadLetterHolder {
   holder: string;
-  holder_generation: number;
   holder_epoch: number;
 }
 
@@ -43,7 +42,7 @@ const DEAD_LETTER_KEYS = [
   "reason",
   "sender_routing",
 ] as const;
-const HOLDER_KEYS = ["holder", "holder_generation", "holder_epoch"] as const;
+const HOLDER_KEYS = ["holder", "holder_epoch"] as const;
 
 function isNonEmpty(value: string): boolean {
   return value !== "";
@@ -114,7 +113,6 @@ export function decodeDeadLetter(body: string | Uint8Array): DeadLetter {
       ...fields,
       recipient,
       holder: reader.session("holder"),
-      holder_generation: reader.integer("holder_generation"),
       holder_epoch: reader.integer("holder_epoch"),
     };
   }
@@ -158,7 +156,6 @@ export function encodeDeadLetter(value: DeadLetter): string {
     ...(value.form === "role"
       ? {
           holder: value.holder,
-          holder_generation: value.holder_generation,
           holder_epoch: value.holder_epoch,
         }
       : {}),

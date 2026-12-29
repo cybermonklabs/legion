@@ -215,11 +215,6 @@ func checkTaskRunText(ctx context.Context, q store.Queryer, artifactID string, v
 	return true, nil
 }
 
-// taskOpenerFence is how many bytes of a nesting fence the read allows before a recorded text's
-// type name. A plan task holds paragraphs alone, so its own fence is three colons; the slack costs
-// only the bytes the read takes of each recorded text.
-const taskOpenerFence = 16
-
 // extendTaskRunsFromBlockIndex lowers each run in starts to the version it began at, read from the
 // block index, and reports whether it settled every one of them. The index records a block at each
 // version that changed its text and records it with no text at the version that dropped it, so the
@@ -229,9 +224,9 @@ const taskOpenerFence = 16
 // index holds every version up to the one read: a version no pass indexed records no change of its
 // own, and a run that crossed it would read as unbroken. It also settles nothing where a recorded
 // text opens as no plan task of that id, which the id naming a block of another type, a fence
-// deeper than taskOpenerFence and a text another writer cut each make. The walk over the stored
-// versions answers each of them, so this read moves nothing into starts until it has settled
-// every run.
+// so long that the history's opening cuts the id off and a text another writer cut each make. The
+// walk over the stored versions answers each of them, so this read moves nothing into starts until
+// it has settled every run.
 func extendTaskRunsFromBlockIndex(ctx context.Context, q store.Queryer, artifactID string, selected int, starts map[string]int) (bool, error) {
 	var indexed int
 	if err := q.QueryRow(ctx, `
@@ -244,16 +239,14 @@ func extendTaskRunsFromBlockIndex(ctx context.Context, q store.Queryer, artifact
 	}
 	ids := slices.Sorted(maps.Keys(starts))
 	openers := make(map[string]string, len(ids))
-	opener := 0
 	for _, id := range ids {
 		openers[id] = planTaskBlockType + "{" + pmdoc.TypedBlockIDAttribute(id)
-		opener = max(opener, taskOpenerFence+len(openers[id])+1)
 	}
 	rows, err := q.Query(ctx, `
-		select block_id, version, left(text, $4) from document_block_texts
+		select block_id, version, opening from document_block_history
 		where artifact_id = $1 and block_id = any($2) and version <= $3
 		order by block_id, version
-	`, artifactID, ids, selected, opener)
+	`, artifactID, ids, selected)
 	if err != nil {
 		return false, err
 	}
