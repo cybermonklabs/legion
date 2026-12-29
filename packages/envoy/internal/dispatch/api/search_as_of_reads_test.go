@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"text/tabwriter"
 	"time"
@@ -23,6 +24,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -192,16 +195,15 @@ func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 	}
 }
 
-// TestTheTestOfATextAtACutCostsNoMoreInAProjectOfMoreIssues: the estimated cost of the ask and the
-// message arm of a search of one project does not double when the database has two thousand times
-// its issues, with each filter: a read of the kept posts' issues, once for the arm, may add to it.
-// It stands for the choice between two ways to the nearest texts of a project: a sort of them all,
-// which is exact, and a walk of the vector index, which can miss some. Postgres takes the two for
-// equal once their difference is under 1% of the whole, and the test of each text is in the whole,
-// so a test that reads the issues of the project for each text can turn the sort into the walk on a
-// large database. This one is too small to show the turn, so the planner is told of three million
-// issues.
-func TestTheTestOfATextAtACutCostsNoMoreInAProjectOfMoreIssues(t *testing.T) {
+// TestTheTestOfATextAtACutCostsNoMoreOverMoreIssues: the estimated cost of the ask and the message
+// arm of a search of every project does not double when the database has two thousand times its
+// issues, with each filter: a read of the kept posts' issues, once for the arm, may add to it.
+// It stands for the choice that Postgres makes there between a sort of every text, which is exact,
+// and a walk of the vector index, which can miss some. It takes the two for equal once their
+// difference is under 1% of the whole, and the test of each text is in the whole, so a test that
+// reads the issues for each text can turn the sort into the walk on a large database. This one is
+// too small to show the turn, so the planner is told of three million issues.
+func TestTheTestOfATextAtACutCostsNoMoreOverMoreIssues(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutReadsCounts, false)
 	database, cut := built.database, built.cut
@@ -225,10 +227,10 @@ func TestTheTestOfATextAtACutCostsNoMoreInAProjectOfMoreIssues(t *testing.T) {
 		t.Helper()
 		found := make([]map[string]float64, len(filters))
 		for index, filter := range filters {
-			parameters := searchParameters{text: searchAtCutQuery, project: built.project, limit: searchDefaultLimit,
+			parameters := searchParameters{text: searchAtCutQuery, limit: searchDefaultLimit,
 				who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
 			filter.set(&parameters)
-			bound, err := asof.Bind(searchAsOfMeaningScopedQuery(at, parameters.ranksFirstAtACut(), 0), cut)
+			bound, err := asof.Bind(searchAsOfMeaningQuery(at, parameters.ranksFirstAtACut(), 0), cut)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -277,8 +279,8 @@ func TestASearchWalksNoApproximateIndexOfAKindItComparesWhole(t *testing.T) {
 		return slices.Compact(indexes)
 	}
 	indexes := map[int]string{searchIssueKind: "embeddings_cosine_issue", searchAskKind: "embeddings_cosine_ask_part", searchMessageKind: "embeddings_cosine_message_block"}
-	for whole := range searchMeaningIndexedKinds + 1 {
-		if whole&^searchMeaningIndexedKinds != 0 {
+	for whole := range searchEveryKindWhole + 1 {
+		if whole&^searchEveryKindWhole != 0 {
 			continue
 		}
 		var want []string
@@ -340,7 +342,7 @@ func TestASearchAtACutComparesAKindWholeUpToItsLimit(t *testing.T) {
 			}
 			for limit, name := range map[int]string{held[of.texts]: "as many as", held[of.texts] - 1: "one more than"} {
 				served.searchWholeTexts = limit
-				var whole searchKinds
+				var whole searchWholeKinds
 				for _, other := range kinds {
 					if held[other.texts] <= limit && asked&(1<<other.kind) == 0 {
 						whole |= 1 << other.kind
@@ -357,6 +359,49 @@ func TestASearchAtACutComparesAKindWholeUpToItsLimit(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+type countAhead struct {
+	*statementCounter
+	by    time.Duration
+	ahead atomic.Int64
+}
+
+func (d *countAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "held) <= $2") {
+		d.ahead.Add(int64(d.by))
+	}
+	return d.statementCounter.TraceQueryStart(ctx, conn, data)
+}
+
+func TestASearchAtACutTakesTheTimeOfItsCountFromItsBound(t *testing.T) {
+	t.Parallel()
+	built := newCutReadsCorpus(t, cutReadsCounts, false)
+	ahead := &countAhead{statementCounter: &statementCounter{}}
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: built.database, tracer: ahead,
+		clock:    clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(time.Duration(ahead.ahead.Load())) }),
+		embedder: &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}})
+	bound, _ := served.searchBoundsAtACut()
+	ahead.by = bound / 2
+	searchStatementSent(t, ahead.statementCounter, handler,
+		withAsOf(t, "/api/v1/search/results?"+url.Values{"q": {searchAtCutQuery}, "project": {built.project}}.Encode(), built.cut), built.cut.String(),
+		"meaning statements", func(sql string) bool { return strings.Contains(sql, "meaning_ask_candidates") }, cutRoutedPageCheck(0))
+	left := time.Duration(-1)
+	for _, sent := range ahead.sent {
+		if strings.Contains(sent.sql, "meaning_ask_candidates") {
+			break
+		}
+		if text, set := strings.CutPrefix(sent.sql, "set local statement_timeout = "); set {
+			milliseconds, err := strconv.Atoi(text)
+			if err != nil {
+				t.Fatalf("read the timeout of %q: %v", sent.sql, err)
+			}
+			left = time.Duration(milliseconds) * time.Millisecond
+		}
+	}
+	if most := bound - ahead.by; left > most || left < most/2 {
+		t.Errorf("after a count that took %s of the %s of its search, the search's own statement may take %s, want what is left, at most %s", ahead.by, bound, left, most)
 	}
 }
 

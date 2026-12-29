@@ -1679,7 +1679,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	switch {
 	case parameters.keywordsOnly:
 		run = s.runKeywordsOnly
-	case parameters.wordsAloneAtACut():
+	case parameters.wordsAloneAtACut(), parameters.project != "" && !viewerReads(parameters.viewer, parameters.project):
 		run = s.runKeywordsOnly
 	case s.deps.Embedder == nil:
 		trace.noteNoEmbedder()
@@ -2037,10 +2037,11 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	var statement, shape string
 	if parameters.versions != nil {
-		if parameters.wholeKinds, err = s.searchKindsWithFewTexts(ctx, tx, parameters); err != nil {
+		whole, err := s.searchKindsComparedWhole(ctx, tx, parameters, bound)
+		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
-		statement, shape = meaningStatementAtACut(parameters)
+		statement, shape = meaningStatementAtACut(parameters, whole)
 	} else {
 		filtered := parameters.filtered()
 		statements := parameters.statements()
@@ -2126,10 +2127,10 @@ func meaningStatementForSeveral(statements *searchStatements, filtered bool) (st
 	return statements.meaningSeveral, searchShapeMeaningScoped
 }
 
-func meaningStatementAtACut(parameters searchParameters) (statement, shape string) {
+func meaningStatementAtACut(parameters searchParameters, whole searchWholeKinds) (statement, shape string) {
 	versions, ranksFirst := *parameters.versions, parameters.ranksFirstAtACut()
 	if parameters.project != "" {
-		return searchAsOfMeaningQueryComparing(versions, ranksFirst, meaningOneProject, parameters.wholeKinds, parameters.kinds), searchShapeMeaningAsOfScoped
+		return searchAsOfMeaningQueryComparing(versions, ranksFirst, meaningOneProject, whole, parameters.kinds), searchShapeMeaningAsOfScoped
 	}
 	return searchAsOfMeaningQuery(versions, ranksFirst, parameters.kinds), searchShapeMeaningAsOf
 }

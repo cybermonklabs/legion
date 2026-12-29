@@ -599,6 +599,25 @@ func TestNumericIssueKeysKeepExplicitPrecedenceAndProjectNarrowing(t *testing.T)
 // which is what shows each read can see them. alice's personal token, whose list names no
 // project, reads as bob does.
 // If this test fails because it is brittle, delete it.
+func TestASearchOfAProjectItsCallerMayNotReadComparesNoTextOfIt(t *testing.T) {
+	t.Parallel()
+	held := seedProjectAccess(t, true)
+	embedder := held.served.deps.Embedder.(*fakeEmbedder)
+	target := "/api/v1/search/results?q=" + projectAccessWord + "&project=VAULT"
+	for _, at := range []struct{ name, target string }{{"now", target}, {"at the cut", withAsOf(t, target, held.cut)}} {
+		for login, want := range map[string]int{"bob": 0, "alice": 1} {
+			before := embedderCalls(embedder)
+			found := held.search(t, at.target, login)
+			if made := embedderCalls(embedder) - before; made != want {
+				t.Errorf("%s, as %s: the search embedded its query %d times, want %d", at.name, login, made, want)
+			}
+			if (len(found.hits) > 0) != (want > 0) || found.degraded != "" {
+				t.Errorf("%s, as %s: the search found %v, degraded %q", at.name, login, found.hits, found.degraded)
+			}
+		}
+	}
+}
+
 func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	t.Parallel()
 	held := seedProjectAccess(t, true)
