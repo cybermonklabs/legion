@@ -61,7 +61,7 @@ func (r *runner) tellOnce(ctx context.Context) (all bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.free() && len(r.journal.Unconfirmed()) == 0 {
-		r.dropWaits()
+		r.dropSaved()
 	}
 	return all
 }

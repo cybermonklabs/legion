@@ -447,6 +447,13 @@ export const LauncherMayStartSchema = /* @__PURE__ */ lazySchema("LauncherMaySta
     launch: z.number().int().min(1),
     /** The binding of that launch. */
     binding_id: z.string(),
+    /**
+     * The path of the newest saved report of this attempt that came too late to count, because its
+     * launch was over. Its answer lies beside it. Absent when there is none. The command names it
+     * before the text of the task, so that the agent checks the work that is there and does not do it
+     * again.
+     */
+    earlier_report: z.string().optional(),
   })
 );
 export type LauncherMayStart = z.infer<typeof LauncherMayStartSchema>;
@@ -539,8 +546,9 @@ export const LAUNCHER_SAVED_REQUEST_BYTES = 983040;
  * nobody locks the file. The file holds no credential.
  *
  * After the answer, the launcher gives it to the daemon, and deletes both files when the daemon has
- * saved it and has answered the end of the turn that carries the key. A refusal goes to the
- * architect with its reason.
+ * saved it and has answered the end of the turn that carries the key. A report that came too late
+ * to count stays longer: until a report of its attempt counts, or start-task gives another attempt.
+ * A refusal goes to the architect with its reason.
  */
 export const LauncherSavedRequestSchema = /* @__PURE__ */ lazySchema("LauncherSavedRequestSchema", () =>
   z.union([LauncherSavedReportSchema, LauncherSavedWaitSchema])

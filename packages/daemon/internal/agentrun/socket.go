@@ -235,6 +235,8 @@ func (r *runner) startTask(ctx context.Context, id string) launcherwire.StartTas
 			Attempt:   answer.Launch.Attempt,
 			Launch:    answer.Launch.Number,
 			BindingID: answer.Launch.BindingID,
+
+			EarlierReport: r.lateReport(answer.Launch),
 		}
 	case answer.Wait != "":
 		return wait(answer.Wait)

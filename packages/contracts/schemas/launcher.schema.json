@@ -323,7 +323,11 @@
           "type": "integer",
           "minimum": 1
         },
-        "binding_id": { "description": "The binding of that launch.", "type": "string" }
+        "binding_id": { "description": "The binding of that launch.", "type": "string" },
+        "earlier_report": {
+          "description": "The path of the newest saved report of this attempt that came too late to count, because its launch was over. Its answer lies beside it. Absent when there is none. The command names it before the text of the task, so that the agent checks the work that is there and does not do it again.",
+          "type": "string"
+        }
       }
     },
     "MustWait": {
@@ -390,7 +394,7 @@
       "const": 983040
     },
     "SavedRequest": {
-      "description": "A report or a declared wait, as the dispatch command saves it before it is sent. It goes out again until there is a final answer. Dispatch gives an identical report the same receipt and an identical wait the first declaration at any time, so two sends at the same moment do no harm, and nobody locks the file. The file holds no credential.\n\nAfter the answer, the launcher gives it to the daemon, and deletes both files when the daemon has saved it and has answered the end of the turn that carries the key. A refusal goes to the architect with its reason.",
+      "description": "A report or a declared wait, as the dispatch command saves it before it is sent. It goes out again until there is a final answer. Dispatch gives an identical report the same receipt and an identical wait the first declaration at any time, so two sends at the same moment do no harm, and nobody locks the file. The file holds no credential.\n\nAfter the answer, the launcher gives it to the daemon, and deletes both files when the daemon has saved it and has answered the end of the turn that carries the key. A report that came too late to count stays longer: until a report of its attempt counts, or start-task gives another attempt. A refusal goes to the architect with its reason.",
       "oneOf": [{ "$ref": "#/$defs/SavedReport" }, { "$ref": "#/$defs/SavedWait" }]
     },
     "SavedReport": {

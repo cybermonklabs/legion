@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,7 +13,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
+
+const lateReceipt = "historical"
 
 type savedRequest struct {
 	key      string
@@ -21,6 +25,7 @@ type savedRequest struct {
 	request  launcherwire.SavedRequest
 	savedAt  time.Time
 	answered bool
+	receipt  string
 }
 
 func (r *runner) savedKeys() (keys []string, err error) {
@@ -76,8 +81,13 @@ func (r *runner) savedRequest(key string) (savedRequest, error) {
 	case launcherwire.SavedWait:
 		saved.savedAt = request.SavedAt
 	}
-	_, err = r.savedAnswer(key)
+	answer, err := r.savedAnswer(key)
 	saved.answered = err == nil
+	if answer.Status == http.StatusOK {
+		var receipt struct{ Status string }
+		_ = json.Unmarshal([]byte(answer.Body), &receipt)
+		saved.receipt = receipt.Status
+	}
 	return saved, nil
 }
 
@@ -191,15 +201,36 @@ func (r *runner) saveAnswer(key string, answer launcherwire.SavedAnswer) error {
 	return errors.Join(directory.Sync(), directory.Close())
 }
 
-func (r *runner) dropWaits() {
+func (r *runner) lateReport(launch journal.Launch) (path string) {
 	requests, _ := r.savedRequests()
+	var newest time.Time
 	for _, request := range requests {
-		if _, wait := request.request.(launcherwire.SavedWait); !wait || !request.answered || !r.journal.Given(request.key) {
+		report, _ := request.request.(launcherwire.SavedReport)
+		if request.receipt == lateReceipt && report.Attempt == launch.Attempt && report.Launch < launch.Number && !request.savedAt.Before(newest) {
+			path, newest = request.path, request.savedAt
+		}
+	}
+	return path
+}
+
+func (r *runner) dropSaved() {
+	requests, _ := r.savedRequests()
+	launch, _ := r.journal.Launch()
+	counts := map[string]bool{}
+	for _, request := range requests {
+		if report, _ := request.request.(launcherwire.SavedReport); request.receipt != "" && request.receipt != lateReceipt {
+			counts[report.Attempt] = true
+		}
+	}
+	for _, request := range requests {
+		report, _ := request.request.(launcherwire.SavedReport)
+		stays := request.receipt == lateReceipt && !counts[report.Attempt] && (launch.Attempt == "" || launch.Attempt == report.Attempt)
+		if stays || !request.answered || !r.journal.Given(request.key) {
 			continue
 		}
 		answer := strings.TrimSuffix(request.path, launcherwire.SavedRequestSuffix) + launcherwire.SavedAnswerSuffix
 		if err := errors.Join(os.Remove(request.path), os.Remove(answer)); err != nil {
-			r.log.Error("an answered wait stays on the disk", "key", request.key, "error", err)
+			r.log.Error("an answered request stays on the disk", "key", request.key, "error", err)
 		}
 	}
 }

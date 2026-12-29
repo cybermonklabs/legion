@@ -3,6 +3,7 @@ package agentrun_test
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -536,6 +537,7 @@ type daemon struct {
 	noWaits  bool
 	noReport bool
 	untaken  bool
+	receipt  string
 	answer   agentrun.StartAnswer
 	onEnd    func()
 	onChange func(agentrun.State)
@@ -600,7 +602,7 @@ func (d *daemon) SendReport(_ context.Context, report json.RawMessage) (int, str
 	if d.down || d.noReport {
 		return 0, "", errDown
 	}
-	return 200, receipt, nil
+	return 200, cmp.Or(d.receipt, receipt), nil
 }
 
 func (d *daemon) DeclareWait(_ context.Context, wait launcherwire.SavedWait) (int, string, error) {

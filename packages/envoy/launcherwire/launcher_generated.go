@@ -779,6 +779,11 @@ type MayStart struct {
 	Launch uint64 `json:"launch"`
 	// The binding of that launch.
 	BindingID string `json:"binding_id"`
+	// The path of the newest saved report of this attempt that came too late to count, because its
+	// launch was over. Its answer lies beside it. Absent when there is none. The command names it
+	// before the text of the task, so that the agent checks the work that is there and does not do it
+	// again.
+	EarlierReport string `json:"earlier_report,omitempty"`
 }
 
 var mayStartMembers = []member{
@@ -789,6 +794,7 @@ var mayStartMembers = []member{
 	{key: "attempt", required: true},
 	{key: "launch", required: true, least: 1},
 	{key: "binding_id", required: true},
+	{key: "earlier_report"},
 }
 
 // UnmarshalJSON refuses an object that lacks a required field, or has a value that the contract
@@ -967,8 +973,9 @@ const SavedRequestBytes = 983040
 // nobody locks the file. The file holds no credential.
 //
 // After the answer, the launcher gives it to the daemon, and deletes both files when the daemon has
-// saved it and has answered the end of the turn that carries the key. A refusal goes to the
-// architect with its reason.
+// saved it and has answered the end of the turn that carries the key. A report that came too late
+// to count stays longer: until a report of its attempt counts, or start-task gives another attempt.
+// A refusal goes to the architect with its reason.
 //
 // Each SavedRequest is a SavedReport or SavedWait.
 type SavedRequest interface{ isSavedRequest() }

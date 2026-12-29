@@ -33,6 +33,7 @@ go_test(
         "export_test.go",
         "failure_test.go",
         "kill_test.go",
+        "late_test.go",
         "order_test.go",
         "restart_test.go",
         "rig_test.go",
