@@ -4,12 +4,12 @@ import { turn } from "@legion/test-fixtures/fake-clock";
 import type { SessionInfo } from "../transport";
 import {
   createTransportPath,
-  tokenPathRequest,
   type NativePathCapabilities,
   type PathToken,
   type TokenPathRequest,
   type TokenReplacement,
   type TransportConnection,
+  tokenPathRequest,
 } from "./transport-path";
 
 const capable: NativePathCapabilities = {
@@ -315,36 +315,39 @@ test("unknown path and missing rights each tell once while asking again, then st
   await host.selector.close();
 });
 
-test.each(["relay", "native"] as const)("failed and pathless renewals keep a running %s until it disconnects", async (path) => {
-  const host = rig();
-  const initial = answer(path === "relay" ? "legacy" : "native");
-  host.answers.push(
-    initial,
-    new Error("renewal failed"),
-    answer("", "", null),
-    answer("", "try_again")
-  );
-  await host.selector.start();
-  const connection = host.connections[0];
-  await host.selector.renew();
-  await host.selector.renew();
-  await host.selector.renew();
-  host.answers.push(answer("native", "", null), answer("future"));
-  await host.selector.renew();
-  await host.selector.renew();
-  expect(host.connections).toHaveLength(1);
-  expect(connection?.tokens).toEqual([initial]);
-  expect(host.selector.status()).toEqual({ kind: "connected", path });
-  host.answers.push(new Error("new trade failed"));
-  connection?.disconnect();
-  await turn();
-  expect(host.selector.status()).toEqual({ kind: "disconnected" });
-  expect(host.requests).toHaveLength(7);
-  host.answers.push(answer("native"));
-  await host.retry();
-  expect(host.selector.status()).toEqual({ kind: "connected", path: "native" });
-  await host.selector.close();
-});
+test.each(["relay", "native"] as const)(
+  "failed and pathless renewals keep a running %s until it disconnects",
+  async (path) => {
+    const host = rig();
+    const initial = answer(path === "relay" ? "legacy" : "native");
+    host.answers.push(
+      initial,
+      new Error("renewal failed"),
+      answer("", "", null),
+      answer("", "try_again")
+    );
+    await host.selector.start();
+    const connection = host.connections[0];
+    await host.selector.renew();
+    await host.selector.renew();
+    await host.selector.renew();
+    host.answers.push(answer("native", "", null), answer("future"));
+    await host.selector.renew();
+    await host.selector.renew();
+    expect(host.connections).toHaveLength(1);
+    expect(connection?.tokens).toEqual([initial]);
+    expect(host.selector.status()).toEqual({ kind: "connected", path });
+    host.answers.push(new Error("new trade failed"));
+    connection?.disconnect();
+    await turn();
+    expect(host.selector.status()).toEqual({ kind: "disconnected" });
+    expect(host.requests).toHaveLength(7);
+    host.answers.push(answer("native"));
+    await host.retry();
+    expect(host.selector.status()).toEqual({ kind: "connected", path: "native" });
+    await host.selector.close();
+  }
+);
 
 test("same-path renewal passes the new token object to the existing connection", async () => {
   const host = rig();
@@ -434,19 +437,22 @@ test.each([
   ["session mail", { library: { roleMail: true, sessionMailR7ToR11: false } }],
   ["listener socket", { listenerSocket: true }],
   ["Codex", { host: "codex" as const }],
-] as const)("a build missing %s advertises relay alone and cannot start native", async (_name, missing) => {
-  const capabilities = { ...capable, ...missing };
-  expect(
-    tokenPathRequest({ capabilities, firstConnectionStands: false, replaced: [] }).paths
-  ).toEqual(["legacy"]);
-  const host = rig({ capabilities });
-  host.answers.push(answer("native"));
-  await host.selector.start();
-  expect(host.selector.status().kind).toBe("unavailable");
-  expect(host.connections).toEqual([]);
-  expect(host.notices).toHaveLength(1);
-  await host.selector.close();
-});
+] as const)(
+  "a build missing %s advertises relay alone and cannot start native",
+  async (_name, missing) => {
+    const capabilities = { ...capable, ...missing };
+    expect(
+      tokenPathRequest({ capabilities, firstConnectionStands: false, replaced: [] }).paths
+    ).toEqual(["legacy"]);
+    const host = rig({ capabilities });
+    host.answers.push(answer("native"));
+    await host.selector.start();
+    expect(host.selector.status().kind).toBe("unavailable");
+    expect(host.connections).toEqual([]);
+    expect(host.notices).toHaveLength(1);
+    await host.selector.close();
+  }
+);
 
 test("only an approved Codex take-back decision permits native capability", () => {
   expect(
@@ -593,7 +599,10 @@ test("unchanged modes keep native, and a mode that can arrive later is never ref
   expect(host.selector.status()).toEqual({ kind: "waiting-modes", path: "native" });
   expect(host.connections).toHaveLength(1);
   await host.selector.setDeliveryModes({ kind: "known", takes: ["aside", "btw", "steer"] });
-  expect(host.takes).toEqual([["aside", "steer"], ["aside", "btw", "steer"]]);
+  expect(host.takes).toEqual([
+    ["aside", "steer"],
+    ["aside", "btw", "steer"],
+  ]);
   expect(host.notices).toEqual([]);
   expect(host.maximum).toBe(1);
   await host.selector.close();
