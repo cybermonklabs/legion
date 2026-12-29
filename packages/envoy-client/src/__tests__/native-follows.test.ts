@@ -714,6 +714,7 @@ test("rule 13: a start after the session's own end names the list saved before i
     saved(answer(newFollows({ changes: [], isNew: true }), stored(list(12, ["T"]))))
   );
   expect(ended.news).toEqual([]);
+  expect(ended.savedList).toEqual({ at: { logId: "l1", listSeq: 12n }, topics: ["T"] });
   const { savedList } = ended;
   if (savedList === undefined) throw new Error("the end forgot the saved list");
   const resumed = newFollows({ changes: [], isNew: false, savedList });
