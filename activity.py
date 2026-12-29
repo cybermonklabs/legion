@@ -13,4 +13,5 @@ def most(span):
         if j is None: break
         best = max(best, (used[j] - used[i]) / (at[j] - at[i]))
     return best
+peak, busy = most(1), 13.3; print(f'NAMED {name} HEADROOM: most in 1 s {peak:.1f} vCPU, with {busy} of production in its busiest hour {peak + busy:.1f}, at most 32: {"holds" if peak + busy <= 32 else "DOES NOT HOLD"}')
 print(f'NAMED {name} CPU of PostgreSQL: mean {(used[-1] - used[0]) / (at[-1] - at[0]):.1f} vCPU | most in 1 s {most(1):.1f}, in 10 s {most(10):.1f}, in 60 s {most(60):.1f} | throttled {int(looks[-1][5]) - int(looks[0][5])} times, {(int(looks[-1][6]) - int(looks[0][6])) / 1e6:.2f} s')
