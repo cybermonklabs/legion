@@ -159,6 +159,7 @@ go_test(
         "conn_status_test.go",
         "connect_background_test.go",
         "connect_deadline_test.go",
+        "connect_server_list_test.go",
         "connect_trailing_wait_test.go",
         "connected_cut_during_hooks_test.go",
         "connected_flag_hooks_test.go",
@@ -457,4 +458,10 @@ filegroup(
     name = "reads_envoy_client",
     srcs = ["testdata/private-stream-subjects.json"],
     visibility = ["//packages/envoy-client:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["nats.go"],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
 )
