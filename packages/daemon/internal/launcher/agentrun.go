@@ -331,6 +331,7 @@ func (d *agentDaemon) Changed(state agentrun.State) {
 	} else {
 		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn}
 	}
+	d.active.keeper.follow(state.Conversation)
 	first := !d.active.agentOpened
 	d.active.agentOpened = true
 	d.m.mu.Unlock()
