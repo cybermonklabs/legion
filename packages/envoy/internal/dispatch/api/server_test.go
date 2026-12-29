@@ -204,7 +204,7 @@ type testServerOptions struct {
 	newIssueSession          string
 	specRoots                string
 	testHooks                bool
-	documentTestHooks        bool
+	documentTestHooks        docs.TestHooks
 	searchItemsWorkerRuns    bool
 	servedOrigins            []string
 	formerOrigins            []string
@@ -313,6 +313,14 @@ type testServerOptions struct {
 }
 
 var applyTestServerHooks = func(*DepsInput, testServerOptions, *safedeletehooks.Switches) {}
+
+var documentHooksOn docs.TestHooks
+
+var documentsIdle = func(t testing.TB, _ context.Context, _ *docs.Service) error {
+	t.Helper()
+	t.Skip("waiting out a document service's work needs the testhooks build (docs.Service.IdleForTest)")
+	return nil
+}
 
 func testHooksBuilt() bool {
 	return slices.ContainsFunc(packageRegistries().declarations(), func(route routeDecl) bool { return route.TestHook })
@@ -2873,7 +2881,7 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 			continue
 		}
 		joined[quiet.documents] = true
-		if err := quiet.documents.IdleForTest(ctx); err != nil {
+		if err := documentsIdle(t, ctx, quiet.documents); err != nil {
 			return at + ": its document service: " + err.Error()
 		}
 	}

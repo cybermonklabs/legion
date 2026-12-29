@@ -64,6 +64,7 @@ go_library(
         "display_json.go",
         "display_places.go",
         "display_tree_version.go",
+        "display_tree_version_testhooks.go",
         "doc.go",
         "elements.go",
         "emphasis.go",
@@ -92,6 +93,7 @@ go_library(
         "nesting.go",
         "node.go",
         "node_exchange.go",
+        "nohooks.go",
         "panic.go",
         "parse.go",
         "parts_headline.go",
@@ -290,6 +292,7 @@ go_test(
         "schema_test.go",
         "search_origins_test.go",
         "span_escape_test.go",
+        "staged_test.go",
         "strikethrough_test.go",
         "strip_anchor_marks_test.go",
         "sublist_opening_with_a_block_test.go",
@@ -464,6 +467,26 @@ go_test_part(
     ],
 )
 
+# pmdoc_test compiles with testhooks, so only this target runs what the package compiles without it
+# (nohooks.go).
+# keep
+go_test_part(
+    name = "pmdoc_untagged_test",
+    size = "small",
+    timeout = "short",
+    of = "pmdoc_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheProductionBuildRefusesToCreateAStagedElement"]),
+    ],
+    check = "//packages/envoy/scripts:required_cases_check",
+    data = [],
+    deadline = 60,
+    gotags = select({"//conditions:default": []}),  # a list would get testhooks added (_module_gotags)
+    package_test_files = False,
+    tags = [],
+)
+
 # keep
 go_coverage_test_binary(
     name = "pmdoc_counted_binary",
@@ -474,6 +497,7 @@ go_coverage_test_binary(
         "//:go_work",
     ],
     covermode = "count",
+    gotags = ["testhooks"],
     modules = "pmdoc_counted_modules.txt",
     overlay_tool = "//packages/envoy/internal/dispatch/pmdoc/genbytealg/cmd",
     std_coverpkg = [

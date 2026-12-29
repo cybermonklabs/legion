@@ -1078,6 +1078,7 @@ go_test(
         "session_read_fault_test.go",
         "session_relay_backoff_test.go",
         "session_relay_lapsed_record_test.go",
+        "session_relay_reconnect_hooks_test.go",
         "session_relay_reconnect_test.go",
         "session_relay_refusal_measure_test.go",
         "session_relay_refusal_states_test.go",
