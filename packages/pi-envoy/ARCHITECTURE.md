@@ -79,6 +79,7 @@ claude-envoy is the same design for Claude Code.
   Where Dispatch is still asked for the message, its answer decides: an accepted message is taken back then, and the Stop's answer waits for it.
   That Stop is saved on the attempt at the press, so a kill before Dispatch's answer leaves the message taken back.
   A Stop names a message as withdrawn only once the records hold the withdrawal of its newest attempt made up to the press, the one that Dispatch marks as not run, and no copy of that attempt has shown or still waits, since the person would otherwise read "not run" of words that the agent has.
+  The same possible-repeat fact that adds the warning to a recovered message makes its Stop outcome `stop-not-known`, even if this process removes its waiting card before Pi takes it.
   The answer waits at most `STOP_SAVE_WAIT_MS` for those records, and the person of each message that it leaves out is told that the outcome is not known, which the record then says too (`stop-not-known`).
   Where Dispatch refuses to say what a Stop told the person, nobody knows it, so the message neither runs nor shows and counts as a failed delivery, and after the last try the agent gets the notice of a message that was not shown.
   On a host without `withdrawQueued` a Stop takes no message back: it aborts the turn, and keeps a shell command from its start while that start is still being saved.

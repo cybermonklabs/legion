@@ -996,6 +996,7 @@ interface PendingDispatchInput {
   readonly identity: HandledIdentity;
   readonly delivery: DispatchDelivery;
   readonly work: DeliveryWork<unknown>;
+  mayBeRepeat: boolean;
   isShell: boolean;
   silentSince: number;
   silentBefore: number;
@@ -3561,7 +3562,6 @@ interface PersonTurnOutcome {
   accepted: HandoffAcceptance | undefined;
   input: PendingDispatchInput | undefined;
   settledHere: boolean;
-  mayBeRepeat: boolean;
 }
 
 function newPendingInput(scope: {
@@ -3570,6 +3570,7 @@ function newPendingInput(scope: {
   readonly identity: HandledIdentity;
   readonly claim: RelayDeliveryClaim;
   readonly work: DeliveryWork<unknown>;
+  readonly mayBeRepeat: boolean;
 }): PendingDispatchInput {
   const { session, delivery, identity, claim, work } = scope;
   const cancellation = new AbortController();
@@ -3585,6 +3586,7 @@ function newPendingInput(scope: {
     identity,
     delivery,
     work,
+    mayBeRepeat: scope.mayBeRepeat,
     isShell: false,
     silentSince: Date.now(),
     silentBefore: 0,
@@ -3680,7 +3682,6 @@ function* acceptPersonTurn(
     accepted: undefined,
     input: undefined,
     settledHere: false,
-    mayBeRepeat: owner.earlier.cards.some((card) => repeats(heldAs(card, STILL_HELD), identity, 0)),
   };
   let acceptance: Promise<void> | undefined;
   if (claim !== undefined && held !== undefined && isUserTurnCandidate(rendered)) {
@@ -3735,6 +3736,8 @@ function* acceptPersonTurn(
       if (held.cancellation.signal.aborted) return undefined;
       const endedAs =
         ended ?? (shown === undefined ? undefined : stopOutcome(shown, session, delivery));
+      held.mayBeRepeat ||=
+        shown?.delivery.accepted_at != null && owner.earlier.attempts.has(key);
       if (endedAs !== undefined) {
         endAs(endedAs);
         return undefined;
@@ -3752,17 +3755,16 @@ function* acceptPersonTurn(
           identity,
           delivery,
           via: "typed",
+          mayBeRepeat: held.mayBeRepeat,
         });
         return undefined;
       }
-      outcome.mayBeRepeat ||=
-        shown?.delivery.accepted_at != null && owner.earlier.attempts.has(key);
       const queued = queuedCommand(view, identity);
       const taken = shown?.delivery.accepted_at != null ? shown.body : undefined;
       const body = queued?.command ?? taken ?? delivery.body;
       const kind = commandKind(body);
       const notAccepted = shown !== undefined && taken === undefined && queued === undefined;
-      if (notAccepted && !outcome.mayBeRepeat) owner.attempts.delete(key);
+      if (notAccepted && !held.mayBeRepeat) owner.attempts.delete(key);
       if (kind !== undefined && !notAccepted) {
         const replying = answers.get(scoped);
         cancelReturnedShell(scoped);
@@ -4223,6 +4225,7 @@ function* handPersonTurn(
       claim,
       via: "text",
       delivery: accepted.delivery,
+      mayBeRepeat: input?.mayBeRepeat,
     });
   } else {
     unwritten.awaitTurn(turn.messageId, {
@@ -4231,6 +4234,7 @@ function* handPersonTurn(
       claim,
       via: "typed",
       delivery: accepted.delivery,
+      mayBeRepeat: input?.mayBeRepeat,
     });
     runTypedInput(
       owner,
@@ -4501,7 +4505,10 @@ function installDelivery(
     let input: PendingDispatchInput | undefined;
     if (claim !== undefined && isUserTurnCandidate(rendered)) {
       const { delivery } = rendered;
-      input = newPendingInput({ session, delivery, identity, claim, work });
+      input = newPendingInput({
+        session, delivery, identity, claim, work,
+        mayBeRepeat: owner.earlier.cards.some((card) => repeats(heldAs(card, STILL_HELD), identity, 0)),
+      });
       if (!owner.works.has(work)) owner.heldInputs.set(claim, input);
     }
     owner.works.add(work);
@@ -4659,7 +4666,7 @@ function installDelivery(
           returnBtw,
           outcome.input,
           held,
-          outcome.mayBeRepeat
+          held?.mayBeRepeat === true
         );
       });
       owner.handoff = handoff.catch(() => undefined);
@@ -6948,7 +6955,7 @@ function installAgentStream(
           else input.claim.release();
           continue;
         }
-        const recorded =
+        const record = () =>
           input === undefined
             ? unwritten.turnWithdrawn(messageID, WITHDRAWN_UNHANDED)
             : unwritten.withdrawUnhanded(
@@ -6959,9 +6966,16 @@ function installAgentStream(
                   identity: input.identity,
                   delivery: input.delivery,
                   via: "typed",
+                  mayBeRepeat: input.mayBeRepeat,
                 },
                 WITHDRAWN_UNHANDED
               );
+        const recorded =
+          input?.mayBeRepeat && owner !== undefined
+            ? within(saveStop(owner, input, pressedAt), STOP_SAVE_WAIT_MS, "saving a Stop")
+                .catch(() => undefined)
+                .then(record)
+            : record();
         saves.push(
           recorded.then(
             (isSaved) => {

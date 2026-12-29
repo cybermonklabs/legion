@@ -14,7 +14,7 @@ import {
 } from "../test/confirmed-host";
 import { onPassClock, rowProbe, settle, useExtensionHarness } from "../test/extension-harness";
 import { inRow } from "../test/listener-stand-in";
-import { holdRequest } from "../test/recorded-rows";
+import { holdRequest, recorded, toldNotKnown } from "../test/recorded-rows";
 import { completionsIn } from "../test/stored-records";
 
 useExtensionHarness();
@@ -86,9 +86,14 @@ describe("a card whose hand-over is saved first", () => {
       })
   );
 
-  test.each(["the note saves", "the recovered card's picture loads"] as const)(
-    "a Stop while %s takes the person's message back, also after a restart",
-    (stage) =>
+  test.each([
+    ["the note saves", false, "withdrawn"],
+    ["the recovered card's picture loads", true, "stop-not-known"],
+    ["the recovered own input's picture loads", true, "stop-not-known"],
+    ["the never-handed card's picture loads", false, "withdrawn"],
+  ] as const)(
+    "a Stop while %s records %s's fixed outcome %s, also after a restart",
+    (stage, handedBefore, expected) =>
       inRow(async () => {
         const dispatch = oncePerMessage();
         let journal = new ConfirmedJournal();
@@ -105,14 +110,19 @@ describe("a card whose hand-over is saved first", () => {
           release = () => journal.release();
         } else {
           raw = personMail({ body: pictured });
-          await host.startTurn();
-          host.relay(1, raw);
-          await until(
-            "the typed message to wait",
-            rowProbe(() => host.queued(RECORDED_MESSAGE))
-          );
+          if (handedBefore) {
+            await host.startTurn();
+            host.relay(1, raw);
+            await until(
+              "the typed message to wait",
+              rowProbe(() => host.queued(RECORDED_MESSAGE))
+            );
+          } else {
+            dispatch.storesAccepted(raw);
+          }
           const kept = journal.reopened();
           const nextDispatch = new RecordedDispatch(dispatch);
+          if (stage === "the recovered own input's picture loads") nextDispatch.stores(raw);
           await host.kill();
           journal = kept;
           host = await bootRecordedHost("stop-at-picture", journal, { dispatch: nextDispatch });
@@ -136,7 +146,16 @@ describe("a card whose hand-over is saved first", () => {
           "the Stop's answer",
           rowProbe(() => host.stopAnswers().length > 0)
         );
-        expect(withdrawn()).toEqual([RECORDED_MESSAGE]);
+        expect(withdrawn()).toEqual(expected === "withdrawn" ? [RECORDED_MESSAGE] : []);
+        const attempt = stage === "the note saves" ? 2 : 1;
+        await until(
+          "the fixed Stop outcome to be saved",
+          rowProbe(() => recorded(journal, attempt) === expected)
+        );
+        expect(recorded(journal, attempt)).toBe(expected);
+        expect(host.dispatch.replies).toEqual(
+          expected === "stop-not-known" ? [toldNotKnown()] : []
+        );
         expect(host.settled(retry)).toEqual(["done"]);
         expect(host.shown(WORDS)).toEqual([]);
 
@@ -148,6 +167,11 @@ describe("a card whose hand-over is saved first", () => {
         await settlement(back, again);
         expect(back.settled(again)).toEqual(["done"]);
         expect(back.shown(WORDS)).toEqual([]);
+        const next = back.relay(3, personMail({ attempt: attempt + 1 }), { delivered: 1 });
+        await settlement(back, next);
+        expect(back.settled(next)).toEqual(["done"]);
+        expect(back.typed.length + back.shown(WORDS).length).toBe(1);
+        expect(recorded(kept, attempt)).toBe(expected);
       })()
   );
 

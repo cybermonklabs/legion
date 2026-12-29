@@ -47,6 +47,7 @@ export interface HandedTurn extends Unwritten {
   readonly claim: TurnClaim;
   readonly via: "text" | "typed";
   readonly delivery: DispatchDelivery;
+  readonly mayBeRepeat?: boolean;
 }
 
 interface UnwrittenTurn extends HandedTurn {
@@ -224,6 +225,15 @@ export class UnwrittenFrames {
 
   async withdrawUnhanded(messageID: string, turn: HandedTurn, reason: string): Promise<boolean> {
     this.#host.turnWithdrawn(turn.sessionID, messageID);
+    if (turn.mayBeRepeat) {
+      const late = Promise.withResolvers<undefined>();
+      const timer = setTimeout(() => late.resolve(undefined), STOP_SAVE_WAIT_MS);
+      await Promise.race([
+        this.#tellWithdrawn({ ...turn, messageID, withdrawnAt: this.#moments }),
+        late.promise,
+      ]).finally(() => clearTimeout(timer));
+      return false;
+    }
     const late = Promise.withResolvers<undefined>();
     const timer = setTimeout(() => late.resolve(undefined), STOP_SAVE_WAIT_MS);
     const saved = await Promise.race([
@@ -389,16 +399,20 @@ export class UnwrittenFrames {
     this.#tellStopped(messageID, turn, false, () => this.#turns.set(messageID, turn));
   }
 
-  #tellWithdrawn(turn: WithdrawnTurn): void {
+  #tellWithdrawn(turn: WithdrawnTurn): Promise<void> {
     this.#untold.delete(turn);
-    this.#tellStopped(turn.messageID, turn, true, () => this.#untold.add(turn));
+    return this.#tellStopped(
+      turn.messageID, turn, turn.mayBeRepeat !== true, () => this.#untold.add(turn)
+    );
   }
 
-  #tellStopped(messageID: string, turn: HandedTurn, withdrawn: boolean, keep: () => void): void {
-    void this.#host.tellStopped(turn, withdrawn).then(
+  #tellStopped(
+    messageID: string, turn: HandedTurn, withdrawn: boolean, keep: () => void
+  ): Promise<void> {
+    return this.#host.tellStopped(turn, withdrawn).then(
       (outcome) => {
         this.#host.turnWithdrawn(turn.sessionID, messageID);
-        void turn.claim.settle(outcome);
+        return turn.claim.settle(outcome).then(() => undefined);
       },
       (error: unknown) => {
         if (this.#host.sessionID() === turn.sessionID) keep();
