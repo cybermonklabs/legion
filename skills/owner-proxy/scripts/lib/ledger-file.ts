@@ -69,6 +69,10 @@ export function fileBackend(ref: string): LedgerBackend {
         [
           "flock",
           "--exclusive",
+          "--wait",
+          "5",
+          "--conflict-exit-code",
+          "75",
           "--no-fork",
           `${path}.lock`,
           process.execPath,
@@ -86,6 +90,7 @@ export function fileBackend(ref: string): LedgerBackend {
         new Response(child.stdout).text(),
         new Response(child.stderr).text(),
       ]);
+      if (end === 75) return { status: "rejected", reason: "The ledger file lock stayed busy" };
       return end === 0
         ? (JSON.parse(stdout) as InsertResult)
         : { status: "ambiguous", reason: stderr.trim() };
