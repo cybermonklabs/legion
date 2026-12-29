@@ -234,7 +234,7 @@ test("a turn that starts after a finished plan clears it, and one after an open 
   expect(view.last().plan).toEqual([])
 })
 
-test("a collaboration subagent runs from its start record until its own rollout ends its turn; the parent's records do not end it", () => {
+test("a collaboration subagent runs from its start record until its own rollout ends its turn; with no rollout of its own read, the parent's completion record ends it, and the child's own end replaces that end once read", () => {
   const view = watching(BEFORE_LINES, children("work-0.174.0-collaboration"), collaboration)
   view.to('"kind":"started"')
   expect(view.last().subagents).toEqual([
@@ -252,10 +252,23 @@ test("a collaboration subagent runs from its start record until its own rollout 
   ])
   const parentOnly = watching(BEFORE_LINES)
   parentOnly.feed(collaboration)
-  expect(parentOnly.last().subagents).toMatchObject([{ id: CHILD, state: "running" }])
+  expect(parentOnly.last().subagents).toMatchObject([
+    { endedAt: at("21:26:29.484"), id: CHILD, state: "completed" },
+  ])
+  const before = parentOnly.shown.length
+  const readChild = transcriptReader()
+  for (const raw of children("work-0.174.0-collaboration").get(CHILD) ?? []) {
+    for (const event of readChild(raw)) parentOnly.work.child(CHILD, event)
+  }
+  expect(parentOnly.shown.slice(before).map(({ subagents }) => subagents[0]?.state)).toEqual([
+    "completed",
+  ])
+  expect(parentOnly.last().subagents).toMatchObject([
+    { endedAt: at("21:26:29.481"), id: CHILD, state: "completed" },
+  ])
 })
 
-test("a multi-agent subagent takes its nickname, and its own rollout ends it, not the states the parent's tool calls report", () => {
+test("a multi-agent subagent takes its nickname, and its own rollout ends it; with no rollout of its own, the parent's wait result does", () => {
   const view = watching(BEFORE_LINES, children("work-0.174.0-multi-agent-v1"), multiAgent)
   view.to('"tool":"spawn_agent"')
   expect(view.last().subagents).toEqual([
@@ -273,7 +286,7 @@ test("a multi-agent subagent takes its nickname, and its own rollout ends it, no
   ])
   const parentOnly = watching(BEFORE_LINES)
   parentOnly.feed(multiAgent)
-  expect(parentOnly.last().subagents).toMatchObject([{ id: RUSSELL, state: "running" }])
+  expect(parentOnly.last().subagents).toMatchObject([{ id: RUSSELL, state: "completed" }])
   view.line(
     edited(only(multiAgent, '"tool":"close_agent"'), "21:28:19.500", (entry) => {
       collabItem(entry)["agents_states"] = { [RUSSELL]: "running" }
@@ -674,7 +687,7 @@ test("send_input to a finished v1 child runs it again in the same turn and in a 
   ])
   const parentOnly = watching(BEFORE_LINES)
   parentOnly.feed(notWaited)
-  expect(parentOnly.last().subagents).toMatchObject([{ id: CARSON, state: "running" }])
+  expect(parentOnly.states()).toEqual(["running", "completed", ""])
   for (const status of ["not_found", "shutdown"]) {
     const gone = watching(BEFORE_LINES, rollouts)
     gone.feed(through(sendInput, '"id":"wait_1"'))

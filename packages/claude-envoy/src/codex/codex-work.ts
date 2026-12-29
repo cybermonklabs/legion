@@ -11,6 +11,7 @@ import {
 } from "../agent-work"
 import { rememberBounded, rememberBoundedEntry } from "../bounded-set"
 import {
+  type CodexAgentStatus,
   type CodexSubagentItem,
   type CodexTranscriptEvent,
   type CodexTurnOutcome,
@@ -30,6 +31,17 @@ const OUTCOMES: Readonly<Record<CodexTurnOutcome, AgentStreamSubagentState>> = {
   incomplete: "incomplete",
 }
 
+const REPORTED_ENDS: Partial<Record<CodexAgentStatus, AgentStreamSubagentState>> = {
+  completed: "completed",
+  errored: "failed",
+  interrupted: "incomplete",
+}
+
+const ACTIVITY_ENDS = new Map<unknown, AgentStreamSubagentState>([
+  ["completed", "completed"],
+  ["interrupted", "incomplete"],
+])
+
 type Launch = Omit<SubagentStart, "at">
 
 interface Want {
@@ -40,6 +52,11 @@ interface Want {
 interface Wanted {
   readonly launch: Launch
   readonly wants: readonly Want[]
+}
+
+interface Own {
+  readonly at: number
+  readonly running: boolean
 }
 
 const WANTS_MAX = 8
@@ -85,6 +102,7 @@ export class CodexWork {
   readonly #paths = new Map<string, string>()
   readonly #spawned = new Map<string, Launch>()
   readonly #wanted = new Map<string, Wanted>()
+  readonly #own = new Map<string, Own>()
   readonly #followups = new Set<string>()
   #plan: readonly AgentStreamPlanEntry[] = []
   #changed = false
@@ -133,11 +151,20 @@ export class CodexWork {
     if (event.kind === "turn-started") {
       const at = dated(event.at)
       this.#passed(id, at)
+      this.#heard(id, at, true)
       this.#childStarted(id, at)
     } else if (event.kind === "turn-ended") {
       const at = dated(event.at)
       this.#passed(id, at)
-      this.#mark(this.#subagents.end(id, OUTCOMES[event.outcome], at))
+      const own = this.#own.get(id)
+      const newest = at !== undefined && (own === undefined || at > own.at)
+      this.#heard(id, at, false)
+      const state = OUTCOMES[event.outcome]
+      this.#mark(
+        newest && this.#subagents.ended(id)
+          ? this.#subagents.settle(id, state, at)
+          : this.#subagents.end(id, state, at),
+      )
     }
     this.#publishChanges()
   }
@@ -161,6 +188,7 @@ export class CodexWork {
     this.#paths.clear()
     this.#spawned.clear()
     this.#wanted.clear()
+    this.#own.clear()
     this.#followups.clear()
     this.#plan = []
     this.#subagents.clear()
@@ -232,9 +260,24 @@ export class CodexWork {
     else rememberBoundedEntry(this.#wanted, id, { launch, wants }, WORK_ROWS_MAX)
   }
 
+  #heard(id: string, at: number | undefined, running: boolean): void {
+    if (at === undefined) return
+    const own = this.#own.get(id)
+    if (own === undefined || at >= own.at) {
+      rememberBoundedEntry(this.#own, id, { at, running }, WORK_ROWS_MAX)
+    }
+  }
+
+  #reported(id: string, state: AgentStreamSubagentState | undefined, at: number | undefined): void {
+    if (state === undefined || !this.#subagents.has(id)) return
+    const own = this.#own.get(id)
+    if (own !== undefined && (own.running || at === undefined || own.at > at)) return
+    this.#mark(this.#subagents.end(id, state, at))
+  }
+
   #subagent(item: CodexSubagentItem, started: number | undefined, at: number | undefined): void {
     if (item.type === "activity") {
-      this.#activity(item, started)
+      this.#activity(item, started, at)
       return
     }
     if (item.type === "shutdown") {
@@ -253,8 +296,9 @@ export class CodexWork {
       if (status === "shutdown") this.#shutDown(id, at)
       else if (status !== "not_found") {
         this.#want(id, this.#spawned.get(id), started)
-        if (item.tool === "send_input" && !item.failed)
-          this.#mark(this.#subagents.given(id, started))
+        if (item.tool === "send_input") {
+          if (!item.failed) this.#mark(this.#subagents.given(id, started))
+        } else this.#reported(id, REPORTED_ENDS[status], at)
       }
     }
   }
@@ -262,6 +306,7 @@ export class CodexWork {
   #activity(
     item: Extract<CodexSubagentItem, { type: "activity" }>,
     started: number | undefined,
+    at: number | undefined,
   ): void {
     const { id, path } = item
     if (path !== undefined) rememberBoundedEntry(this.#paths, path, id, WORK_ROWS_MAX)
@@ -274,7 +319,7 @@ export class CodexWork {
       if (item.call !== undefined && this.#followups.has(item.call)) {
         this.#mark(this.#subagents.given(id, started))
       }
-    }
+    } else this.#reported(id, ACTIVITY_ENDS.get(item.activity), at)
   }
 
   #want(id: string, launch: Launch | undefined, at: number | undefined): void {
@@ -287,8 +332,10 @@ export class CodexWork {
     if (notice === undefined) return
     const notification = fields(parsed(notice))
     const path = text(notification?.["agent_path"])
-    if (path === undefined || codexAgentStatus(notification?.["status"]) !== "shutdown") return
-    this.#shutDown(this.#pathId(path), at)
+    const status = codexAgentStatus(notification?.["status"])
+    if (path === undefined || status === undefined) return
+    if (status === "shutdown") this.#shutDown(this.#pathId(path), at)
+    else this.#reported(this.#pathId(path), REPORTED_ENDS[status], at)
   }
 
   #pathId(path: string): string {

@@ -250,6 +250,16 @@ export class Subagents {
     return true
   }
 
+  settle(id: string, state: AgentStreamSubagentState, at: number): boolean {
+    const row = this.#rows.get(id)
+    if (row === undefined || !this.ended(id)) return false
+    if (row.state === state && row.endedAt === at) return false
+    this.#rows.set(id, { ...row, endedAt: at, state })
+    this.#changed(id, at)
+    this.#endedNow(id, at)
+    return true
+  }
+
   queued(id: string): void {
     if (this.ended(id)) this.#endedIn.set(id, Number.POSITIVE_INFINITY)
   }

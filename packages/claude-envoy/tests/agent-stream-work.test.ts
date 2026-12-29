@@ -447,8 +447,9 @@ test("a Codex session watched before its read sends the work its rollout and eac
   }
 })
 
-test("a Codex child whose rollout name adds a rollout id after its thread id ends with its own turn", async () => {
+test("a Codex child whose rollout name adds a rollout id after its thread id ends with its own turn, and one with no rollout of its own ends with the main agent's record, live and after a restart", async () => {
   const rolloutId = "01a2be8c-0000-7000-8000-000000000000"
+  const none: ReadonlyMap<string, readonly string[]> = new Map()
   for (const [how, now, children, endedAt] of [
     [
       "named with a rollout id",
@@ -456,6 +457,8 @@ test("a Codex child whose rollout name adds a rollout id after its thread id end
       childRollouts("work-0.174.0-collaboration"),
       1_798_493_189_481,
     ],
+    ["absent", BEFORE_ROWS, none, 1_798_493_189_484],
+    ["absent when the host starts after it", AFTER_ROWS, none, 1_798_493_189_484],
   ] as const) {
     const rollout = await codexRollout(
       fixture("codex/work-0.174.0-collaboration.jsonl"),
@@ -944,7 +947,7 @@ test("a Codex child's own rollout ends its row while the host runs, runs it agai
   const LATE = "01a2bf24-7cc2-7122-926c-ba2d17c90e7f"
   const child = fixture(`codex/work-0.174.0-late/${LATE}.jsonl`)
   const rollout = await codexRollout(
-    fixture("codex/work-0.174.0-late.jsonl"),
+    fixture("codex/work-0.174.0-late.jsonl").filter((line) => !line.includes('"kind":"completed"')),
     new Map([[LATE, child.slice(0, 4)]]),
   )
   const childPath = join(
@@ -1057,15 +1060,7 @@ test("a Codex host whose first read fails, stops or moves half-way sends the lis
   for (const [how, at, session, known] of [
     ["fails", 3, CODEX_SESSION, [a]],
     ["stops", 3, CODEX_SESSION, [a, ["checker_1_b", "completed"]]],
-    [
-      "host stops",
-      4,
-      CODEX_SESSION,
-      [
-        ["checker_1_a", "incomplete"],
-        ["checker_1_b", "incomplete"],
-      ],
-    ],
+    ["host stops", 4, CODEX_SESSION, [a, ["checker_1_b", "incomplete"]]],
     ["moves", 3, moved, []],
     ["follows another rollout", 1, CODEX_SESSION, turnTwo],
   ] as const) {
