@@ -10,7 +10,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules:            []store.OwnerRule{store.OwnerWalksIssueTree, store.OwnerReadsIssueInheritance},
+		OwnerRules:            []store.OwnerRule{store.OwnerReadsIssueEligibility, store.OwnerReadsIssueInheritance, store.OwnerWalksIssueTree},
 		Method:                http.MethodPut,
 		Pattern:               "/going-runs/{id}/plan-review",
 		Caller:                callerRule{Kind: callerSignInApprove},
