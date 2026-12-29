@@ -16,9 +16,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -102,6 +104,59 @@ func TestShutdownJoinsDetachedWorkARequestStartsWhileHTTPDrains(t *testing.T) {
 	testwait.Receive(t, "shutdown to return once the detached work returned", done)
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err == nil {
 		t.Fatal("shutdown left the pool open")
+	}
+}
+
+func shutdownStateOf(router interruptRouter) *startupState {
+	none := func() {}
+	return &startupState{
+		server: &http.Server{Handler: router.handler}, documentService: router.documents, database: router.database,
+		background: router.background, appCtx: router.appCtx, runner: jobRunner{roles: roles.All},
+		waitFill: none, waitCounts: none, waitShares: none, waitCancel: none, waitMergeReads: none, waitMergeBot: none, waitPush: none,
+	}
+}
+
+func TestThePlannedShutdownKeepsThePoolsOpenWhileTheAPIsJoinIsHeld(t *testing.T) {
+	t.Parallel()
+	router := newInterruptRouter(t, agentstream.NewMemory())
+	database := router.database
+	state := shutdownStateOf(router)
+	joining, release := make(chan struct{}), make(chan struct{})
+	releaseJoin := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseJoin)
+	state.background.Wait = func() {
+		close(joining)
+		<-release
+		router.background.Wait()
+	}
+
+	router.stop()
+	exitDeadline := time.Now().Add(stopGrace - shutdownExitReserve)
+	router.background.ArmExit(exitDeadline)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		shutdown(clock.Real(), state.planShutdown(new(sync.WaitGroup), nil, func() {}), exitDeadline)
+	}()
+	t.Cleanup(func() {
+		releaseJoin()
+		testwait.Receive(t, "shutdown to return at the test's end", done)
+	})
+	select {
+	case <-joining:
+	case <-done:
+		t.Fatal("shutdown returned without waiting for the API's work")
+	case <-testwait.Context(t).Done():
+		t.Fatal("shutdown never called the API's Wait")
+	}
+	if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {
+		t.Fatalf("the pool closed while the API's Wait was held: %v", err)
+	}
+
+	releaseJoin()
+	testwait.Receive(t, "shutdown to return once the API's Wait returned", done)
+	if _, err := database.Pool.Exec(context.Background(), "select 1"); err == nil {
+		t.Fatal("shutdown left the pool open after the API's Wait returned")
 	}
 }
 

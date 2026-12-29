@@ -48,6 +48,7 @@ func (s heldInterruptStream) Interrupt(context.Context, context.Context, string,
 type interruptRouter struct {
 	handler    http.Handler
 	background api.Background
+	appCtx     *routes.AppContext
 	documents  *docs.Service
 	database   *store.Store
 	stop       context.CancelFunc
@@ -71,7 +72,7 @@ func newInterruptRouter(t *testing.T, source agentstream.Source) interruptRouter
 		t.Fatalf("build the router: %v", err)
 	}
 	handler, background := routes.New(appCtx, app.MountAPI, roles.All)
-	return interruptRouter{handler: handler, background: background, documents: documentService, database: database, stop: stop}
+	return interruptRouter{handler: handler, background: background, appCtx: appCtx, documents: documentService, database: database, stop: stop}
 }
 
 //nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
@@ -119,12 +120,6 @@ func TestShutdownPassesAHeldAgentInterruptAtTheExitDeadlineThenClosesThePool(t *
 			running:       router.background.Running, deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
 		}, exitDeadline)
 	}()
-
-	testwait.Quiet(t, "the join's pass of the held interrupt", passed, time.Until(exitDeadline)-250*time.Millisecond,
-		"the exit deadline is on the real clock (natsExitWait.arm uses time.AfterFunc), and the real Postgres pool keeps this test out of a synctest bubble, so no state shows an early pass")
-	if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {
-		t.Fatalf("the pool closed before the exit deadline with the interrupt held: %v", err)
-	}
 
 	passedAt := testwait.Receive(t, "the join to pass the held interrupt at the exit deadline", passed)
 	if late := passedAt.Sub(exitDeadline); late < 0 || late > time.Second {

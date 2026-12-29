@@ -188,6 +188,7 @@ func (state *startupState) prepareServer() {
 		waitShares()
 		waitCancel()
 		state.waitMergeReads()
+		state.waitMergeBot()
 		waitPush()
 		state.stopGitHubRate()
 		state.exitBoot()
@@ -213,7 +214,6 @@ func (state *startupState) serve() {
 	serving, background := state.serving, state.background
 	intakes, waitFill, waitCounts := state.intakes, state.waitFill, state.waitCounts
 	waitShares, waitCancel := state.waitShares, state.waitCancel
-	outboxStopped := state.outboxStopped
 	sweeper := state.sweeper
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
 	decisionStep := state.decisionStep
@@ -248,6 +248,7 @@ func (state *startupState) serve() {
 				waitShares()
 				waitCancel()
 				state.waitMergeReads()
+				state.waitMergeBot()
 				state.waitPush()
 				slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
 				return
@@ -295,33 +296,39 @@ func (state *startupState) serve() {
 	deferredIndexesDone := state.startDeferredIndexMigrations()
 	slog.Info("dispatch: jobs", "jobs", strings.Join(runner.started, ", "))
 	close(serving)
-	backgroundSteps := []shutdownStep{
-		{"api", background.Wait},
-		{"boot_repairs", repairWorkers.Wait},
-		{"architecture_import", appCtx.Architecture().Close},
-		{"keyword_fill", waitFill},
-		{"search_coverage_counts", waitCounts},
-		{"caller_shares", waitShares},
-		{"merge_group_cancel", waitCancel},
-		{"merge_state_reads", state.waitMergeReads},
-		{"push_sender", state.waitPush},
-		{"deferred_indexes", func() { waitForJob(deferredIndexesDone) }},
-	}
-	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	if !boot.MigrateStep {
 		state.serveErr = startServing(cancel, state.server, state.listener)
 	}
-	exitDeadline, err := serveUntilStopped(ctx, cancel, state.serveErr, registration.Lost(), background.ArmExit, shutdownPlan{
-		server: state.server, documents: documentService, pool: database.Pool,
-		background: backgroundSteps, intakes: intakes, stopAdmission: background.Stop, running: background.Running,
-		deregister: deregisterAfterDrain(registration), outboxStopped: outboxStopped, httpDrain: httpDrain,
-		probes: shutdownProbes(boot.ShutdownProbe),
-	})
+	exitDeadline, err := serveUntilStopped(ctx, cancel, state.serveErr, registration.Lost(), background.ArmExit,
+		state.planShutdown(&repairWorkers, deferredIndexesDone, deregisterAfterDrain(registration)))
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
 		state.stopGitHubRate()
 		os.Exit(1)
+	}
+}
+
+func (state *startupState) planShutdown(repairWorkers *sync.WaitGroup, deferredIndexesDone <-chan struct{}, deregister func()) shutdownPlan {
+	background := state.background
+	return shutdownPlan{
+		server: state.server, documents: state.documentService, pool: state.database.Pool,
+		background: []shutdownStep{
+			{"api", background.Wait},
+			{"boot_repairs", repairWorkers.Wait},
+			{"architecture_import", state.appCtx.Architecture().Close},
+			{"keyword_fill", state.waitFill},
+			{"search_coverage_counts", state.waitCounts},
+			{"caller_shares", state.waitShares},
+			{"merge_group_cancel", state.waitCancel},
+			{"merge_state_reads", state.waitMergeReads},
+			{"merge_bot", state.waitMergeBot},
+			{"push_sender", state.waitPush},
+			{"deferred_indexes", func() { waitForJob(deferredIndexesDone) }},
+		},
+		intakes: state.intakes, stopAdmission: background.Stop, running: background.Running,
+		deregister: deregister, outboxStopped: state.outboxStopped, httpDrain: cmp.Or(state.boot.HTTPDrain, httpDrainBeforeDocuments),
+		probes: shutdownProbes(state.boot.ShutdownProbe),
 	}
 }
 
