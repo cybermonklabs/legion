@@ -21,8 +21,12 @@ export function actorActText(person: string, act: ActorAct | WrittenActorAct | u
   return person;
 }
 
+export function isLegionDaemonSession(id: string): boolean {
+  return id.startsWith("legion-daemon:");
+}
+
 export function shortSessionId(id: string): string {
-  return id.startsWith("legion-daemon:") ? id : `session:${id.slice(0, 8)}…`;
+  return isLegionDaemonSession(id) ? id : `session:${id.slice(0, 8)}…`;
 }
 
 export function sessionLabel(sessionId: string, title: string | undefined): string {

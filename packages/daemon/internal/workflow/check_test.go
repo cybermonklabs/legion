@@ -746,7 +746,7 @@ func reenterChild(t *testing.T, rig checkRig) {
 	seedSlot(t, rig.pool, record.Slot{Issue: "LEGION-208", Index: 0})
 	child := issueRecord(t, rig.pool, "LEGION-209")
 	applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-		return rig.engine.ReenterChild(ctx, tx, *child, intake.DispatchIssue{Key: "LEGION-209", Seq: 3, Type: "issue.updated", Status: "todo",
+		return rig.engine.ReenterChild(ctx, tx, *child, intake.DispatchIssue{Key: "LEGION-209", Seq: 3, Type: "issue.updated", Status: "todo", StatusChanged: true,
 			Title: "child", Parent: "LEGION-208", Rank: "V"})
 	})
 }

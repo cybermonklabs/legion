@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The card of a message that a Legion daemon sent names the daemon and no longer offers a reply, neither to the daemon nor to a role it holds, in Claude Code and in Codex.
+  No daemon reads such a reply, and Envoy refuses one sent to the daemon's name. The card of a session's message still offers its replies.
+time: 2026-12-29T06:00:00Z
+custom:
+  Issue: INFRA-8526
