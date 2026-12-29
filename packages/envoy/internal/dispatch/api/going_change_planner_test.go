@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -387,6 +388,33 @@ func TestCommandBarWritesApprovedChangesOnceTheDatabaseTakesThem(t *testing.T) {
 	}
 }
 
+// The planner's search of the closest issues says when it could not look everywhere, so that the
+// bar never tells the person that no issue fits as though it had read them all.
+func TestThePlannersSearchSaysWhenItCouldNotLookEverywhere(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	w := newCookieCommandWitnessWith(t, storetest.Open(t), testServerOptions{embedder: &fakeEmbedder{}})
+	dropSearchIndex(t, w.db, searchBM25CountIndex)
+	createTestIssue(t, w.alice, commandWitnessProject, "Repaint the hull")
+	res := dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns, goingRunInput{Words: "repaint", Line: "do"}, "")
+	requireCommandStatus(t, "start a command-bar run", res, http.StatusCreated)
+	planner := w.server.changePlanner(ctx)
+	claim, refusal := planner.claim(ctx, agentwire.ClaimRequest{Instance: "incomplete-witness"})
+	if refusal != nil || claim.Run == nil {
+		t.Fatalf("claim the run: %+v, %v", claim, refusal)
+	}
+	work := &changeWork{a: planner, run: *claim.Run}
+	if _, incomplete, err := work.Closest(ctx, commandWitnessProject, "hull paint"); err != nil || !incomplete {
+		t.Fatalf("with %s dropped the closest issues read incomplete %t, %v; want an incomplete search", searchBM25CountIndex, incomplete, err)
+	}
+	if _, err := w.db.BuildSearchIndexes(ctx); err != nil {
+		t.Fatalf("build the search indexes: %v", err)
+	}
+	if _, incomplete, err := work.Closest(ctx, commandWitnessProject, "hull paint"); err != nil || incomplete {
+		t.Fatalf("with every index built the closest issues read incomplete %t, %v; want a whole search", incomplete, err)
+	}
+}
+
 func TestThePlannerReadsAsItsPerson(t *testing.T) {
 	t.Parallel()
 	ctx, w := t.Context(), newCommandWitness(t)
@@ -414,7 +442,7 @@ func TestThePlannerReadsAsItsPerson(t *testing.T) {
 		t.Fatalf("the issue's text is %q, %v; want its newest 50 comments, the newest first", told, err)
 	}
 
-	if _, err := work.Closest(ctx, commandWitnessProject, "hull paint"); err != nil {
+	if _, _, err := work.Closest(ctx, commandWitnessProject, "hull paint"); err != nil {
 		t.Fatal(err)
 	}
 	records := searchRecordsWhere(t, w.db, "words = $1", "hull paint")

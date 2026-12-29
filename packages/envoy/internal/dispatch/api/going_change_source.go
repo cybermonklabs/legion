@@ -184,25 +184,31 @@ func (w *changeWork) Labels(ctx context.Context, project string) ([]string, erro
 	return answer.Labels, err
 }
 
-func (w *changeWork) Closest(ctx context.Context, project, words string) ([]string, error) {
+// Closest gives the issues nearest the person's words. Its second answer says that the search was
+// degraded, which means it could not look everywhere: the bar then never says that no issue fits
+// as though it had read them all.
+func (w *changeWork) Closest(ctx context.Context, project, words string) ([]string, bool, error) {
 	origin, err := goingrun.OriginOf(ctx, w.a.s.deps.Store.Pool, w.run.ID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	ctx = searchorigin.WithAnswerer(ctx, origin)
 	asked, _ := text.HeadUnits16(words, changeQueryUnits)
 	var keys []string
+	var incomplete bool
 	for offset := 0; offset < changeClosestMax; offset += searchMaxLimit {
 		var found struct {
 			Items []struct {
 				Issue *struct{ Key string } `json:"issue"`
 			} `json:"items"`
+			Degraded string `json:"degraded"`
 		}
 		_, err := w.read(ctx, "/api/v2/search-results", url.Values{"q": {asked}, "project": {project}, "kind": {"issue"},
 			"limit": {strconv.Itoa(searchMaxLimit)}, "offset": {strconv.Itoa(offset)}}, &found)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
+		incomplete = incomplete || found.Degraded != ""
 		for _, item := range found.Items {
 			if item.Issue != nil && !slices.Contains(keys, item.Issue.Key) {
 				keys = append(keys, item.Issue.Key)
@@ -212,7 +218,7 @@ func (w *changeWork) Closest(ctx context.Context, project, words string) ([]stri
 			break
 		}
 	}
-	return keys, nil
+	return keys, incomplete, nil
 }
 
 func (w *changeWork) Text(ctx context.Context, key string) (string, error) {

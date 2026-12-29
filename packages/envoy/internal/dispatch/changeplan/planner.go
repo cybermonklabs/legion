@@ -64,7 +64,9 @@ type Source interface {
 	Issue(ctx context.Context, key string) (Issue, bool, error)
 	Issues(ctx context.Context, filter Filter) (found []Issue, total int, err error)
 	Labels(ctx context.Context, project string) ([]string, error)
-	Closest(ctx context.Context, project, words string) ([]string, error)
+	// Closest gives the keys of the issues nearest the words, and says when the search could not
+	// look everywhere, so that the bar never says there is no such issue on a partial reading.
+	Closest(ctx context.Context, project, words string) (keys []string, incomplete bool, err error)
 	Text(ctx context.Context, key string) (string, error)
 	People(ctx context.Context) ([]Person, error)
 	Projects(ctx context.Context) ([]string, error)
@@ -216,12 +218,15 @@ type planner struct {
 	shut           map[string][]string
 	settled        map[string]bool
 	agentsUnread   bool
-	describedOnly  bool
-	searched       bool
-	gone           []string
-	agentsLeft     []string
-	agentsLater    []target
-	agentsCapped   int
+	// searchIncomplete says that a search of the issues could not look everywhere, so the bar
+	// never tells the person that no issue fits as though it had read them all.
+	searchIncomplete bool
+	describedOnly    bool
+	searched         bool
+	gone             []string
+	agentsLeft       []string
+	agentsLater      []target
+	agentsCapped     int
 }
 
 func (p *planner) plan() (*agentwire.PlanProposal, error) {

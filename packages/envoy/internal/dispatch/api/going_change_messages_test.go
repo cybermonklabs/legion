@@ -353,7 +353,7 @@ func readsEverything(t *testing.T, restricted bool) {
 			return err
 		},
 		"Labels":            func() error { _, err := work.Labels(ctx, commandWitnessProject); return err },
-		"Closest":           func() error { _, err := work.Closest(ctx, commandWitnessProject, "ferry"); return err },
+		"Closest":           func() error { _, _, err := work.Closest(ctx, commandWitnessProject, "ferry"); return err },
 		"Text":              func() error { _, err := work.Text(ctx, issue); return err },
 		"Agents on issue":   func() error { _, err := work.Agents(ctx, issue); return err },
 		"Agents everywhere": func() error { _, err := work.Agents(ctx, ""); return err },

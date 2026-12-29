@@ -728,6 +728,30 @@ func TestAMessageWithNoIssueIsLeftOutAloneForARestrictedMember(t *testing.T) {
 	}
 }
 
+// When the search of the issues could not look everywhere, the bar says so and never tells the
+// person that no issue fits as though it had read them all.
+func TestAnIncompleteSearchIsSaidAndNeverReadsAsNoSuchIssue(t *testing.T) {
+	t.Parallel()
+	var many []Issue
+	for number := 1; number <= 60; number++ {
+		many = append(many, demo(fmt.Sprintf("DEMO-%d", number), nil))
+	}
+	for name, incomplete := range map[string]bool{"the search could look everywhere": false, "the search could not look everywhere": true} {
+		var notes []string
+		source := scripted{issues: board(many...), total: len(many), notes: &notes, searchIncomplete: incomplete,
+			yes: yesTo("op:priority")}
+		got := calls(t, source, Request{Words: "make the ferry ramp issue P1", Project: "DEMO"})
+		step := strings.Join(notes, "\n")
+		if strings.Contains(step, "could not look everywhere") != incomplete {
+			t.Errorf("%s: the step lines say %q; want them to say \"could not look everywhere\": %t", name, step, incomplete)
+		}
+		asked := strings.Join(got, "\n")
+		if strings.Contains(asked, "could not look everywhere") != incomplete {
+			t.Errorf("%s: the bar asked %q; want the question to say \"could not look everywhere\": %t", name, asked, incomplete)
+		}
+	}
+}
+
 // A restricted member's message is left out whenever the bar can name no issue for it: when the
 // agent works on none, so that the plan asks no question at all, and when it works on issues but
 // none of them is the one the request means.

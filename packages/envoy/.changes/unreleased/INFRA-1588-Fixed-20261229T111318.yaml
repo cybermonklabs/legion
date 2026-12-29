@@ -1,0 +1,5 @@
+kind: Fixed
+body: "The command bar says when its search of the issues could not look everywhere, and never tells the person that no issue fits as though it had read them all."
+time: 2026-12-29T11:13:18Z
+custom:
+  Issue: INFRA-1588

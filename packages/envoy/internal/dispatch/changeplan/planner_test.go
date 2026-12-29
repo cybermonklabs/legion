@@ -34,6 +34,8 @@ type scripted struct {
 	agents  map[string][]Agent
 	bodies  string
 	unread  bool
+	// searchIncomplete makes the search of the closest issues say it could not look everywhere.
+	searchIncomplete bool
 }
 
 func (s scripted) Issue(_ context.Context, key string) (Issue, bool, error) {
@@ -47,11 +49,13 @@ func (s scripted) Issues(_ context.Context, filter Filter) ([]Issue, int, error)
 	}
 	return slices.Clone(s.listed), max(s.total, len(s.listed)), nil
 }
-func (s scripted) Labels(context.Context, string) ([]string, error)          { return s.labels, nil }
-func (s scripted) Closest(context.Context, string, string) ([]string, error) { return nil, nil }
-func (s scripted) Text(context.Context, string) (string, error)              { return s.text, nil }
-func (s scripted) People(context.Context) ([]Person, error)                  { return s.people, nil }
-func (s scripted) Projects(context.Context) ([]string, error)                { return []string{"DEMO", "OPS"}, nil }
+func (s scripted) Labels(context.Context, string) ([]string, error) { return s.labels, nil }
+func (s scripted) Closest(context.Context, string, string) ([]string, bool, error) {
+	return nil, s.searchIncomplete, nil
+}
+func (s scripted) Text(context.Context, string) (string, error) { return s.text, nil }
+func (s scripted) People(context.Context) ([]Person, error)     { return s.people, nil }
+func (s scripted) Projects(context.Context) ([]string, error)   { return []string{"DEMO", "OPS"}, nil }
 func (s scripted) Agents(_ context.Context, issue string) ([]Agent, error) {
 	if s.unread && issue == "" {
 		return nil, ErrAgentsUnread

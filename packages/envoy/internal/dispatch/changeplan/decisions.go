@@ -275,6 +275,9 @@ func (p *planner) target(asked intent) error {
 		return err
 	}
 	if len(p.targets) == 0 && !asked.create && all > len(candidates) {
+		if p.searchIncomplete {
+			return ask("I looked at the %d issues closest to your words, out of %d in %s, and none of those fits; the search could not look everywhere just now, so there may be others I did not see. Which issue do you mean?", len(candidates), all, filter.Project)
+		}
 		return ask("I looked at the %d issues closest to your words, out of %d in %s, and none fits. Which issue do you mean? A label, a status or a person narrows it.", len(candidates), all, filter.Project)
 	}
 	if len(p.targets) == 0 && !asked.create {
@@ -319,10 +322,11 @@ func (p *planner) candidates(filter Filter, assignee string) (kept []Issue, all 
 	if len(found) <= maxCandidates && read >= all {
 		return found, all, p.source.Note(p.ctx, fmt.Sprintf("Checked %s in %s", counted(len(found), "issue"), filter.Project))
 	}
-	nearest, err := p.source.Closest(p.ctx, filter.Project, p.typed)
+	nearest, incomplete, err := p.source.Closest(p.ctx, filter.Project, p.typed)
 	if err != nil {
 		return nil, 0, err
 	}
+	p.searchIncomplete = p.searchIncomplete || incomplete
 	near := make(map[string]int, len(found))
 	for _, issue := range found {
 		near[issue.Key] = sharedWords(p.said, issue.Title+" "+strings.Join(issue.Labels, " "))
@@ -332,7 +336,11 @@ func (p *planner) candidates(filter Filter, assignee string) (kept []Issue, all 
 	}
 	slices.SortStableFunc(found, func(a, b Issue) int { return near[b.Key] - near[a.Key] })
 	kept = found[:min(len(found), maxCandidates)]
-	return kept, all, p.source.Note(p.ctx, fmt.Sprintf("Checked only the %d of %d issues in %s closest to your words, so others may fit too", len(kept), all, filter.Project))
+	note := fmt.Sprintf("Checked only the %d of %d issues in %s closest to your words, so others may fit too", len(kept), all, filter.Project)
+	if incomplete {
+		note += "; the search could not look everywhere just now"
+	}
+	return kept, all, p.source.Note(p.ctx, note)
 }
 
 func (p *planner) filter() (Filter, string, error) {
