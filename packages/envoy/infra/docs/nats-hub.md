@@ -594,7 +594,9 @@ database, and so knows neither the newest hold nor a stored path.
 The auth service stores one mail path for each session: `legacy`, today's way, or `native`. A
 session gets its path at its first connection and keeps it, whatever the settings say later. Its
 program learns the path from its token answer, and the hub gives the connection the rights of the
-stored path. A session on `legacy` that has not connected for 33 days counts as new.
+stored path. A session on `legacy` that has not connected for 33 days counts as new: the 31 days of the
+longest month, one because a use is noted again only once it is a day old, and one because a listener
+says once a day that it serves the session (below).
 
 A host whose mail comes over a listener's relay never signs in at the hub. So a listener that is about
 to serve a session on the old path can say so, and again each day: `POST /v1/oauth/introspect` with the
