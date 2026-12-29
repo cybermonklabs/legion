@@ -61,6 +61,9 @@ func init() {
 	observeBeforeBind = observeBeforeBindControl
 	observeBeforeHealthCheck = observeBeforeHealthCheckControl
 	observeBeforeOwnershipDrain = observeBeforeOwnershipDrainControl
+	observeBeforePresenceExit = observeBeforePresenceExitControl
+	observeBeforeKVLoopsWait = observeBeforeKVLoopsWaitControl
+	observeBeforeDrain = observeBeforeDrainControl
 	observeLoopPass = observeLoopPassControl
 	observeStopAll = observeStopAllControl
 	observeGainStart = observeGainStartControl
@@ -207,6 +210,18 @@ func observeBeforeHealthCheckControl(ctx context.Context) {
 
 func observeBeforeOwnershipDrainControl(ctx context.Context) {
 	listenerObservation.wait(ctx, barrierListenerBeforeOwnershipDrain, observationPoint{}, nil)
+}
+
+func observeBeforePresenceExitControl() {
+	listenerObservation.wait(context.Background(), barrierPresenceObserverBeforeExit, observationPoint{}, nil)
+}
+
+func observeBeforeKVLoopsWaitControl() {
+	listenerObservation.record(observationEvent{Kind: observationKVLoopsWait})
+}
+
+func observeBeforeDrainControl() {
+	listenerObservation.wait(context.Background(), barrierListenerBeforeDrain, observationPoint{}, nil)
 }
 
 func observeLoopPassControl(owned bool) {

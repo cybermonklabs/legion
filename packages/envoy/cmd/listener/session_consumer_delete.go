@@ -124,8 +124,8 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 // the consumer is gone (tryDelete answers what else became of it); a failure is logged, not
 // returned, since the deregistration that asked for it answers the same either way. A delete
 // whose read of the session's record did not answer, or whose delete call failed, keeps the
-// consumer's name, and the next interval deletes it by that name with no list
-// (failedDeletes, retryFailedDeletes), on every listener.
+// consumer's name for a retry by name with no list in the holder-owned sweep loop
+// (failedDeletes, retryFailedDeletes).
 //
 // Under the session's lock the bucket is read again (listenerDeps.sessions), and only
 // nats.ErrKeyNotFound - no record for the session at all - lets the delete through. A record
